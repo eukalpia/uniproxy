@@ -119,6 +119,12 @@ impl LogFmt {
         compile_impl(text, acls, backrefs, false)
     }
 
+    /// Whether an item reads bytes that may still come, as an expression does (see
+    /// `Expr::eval_with_change`): the value of the format is then not settled yet.
+    pub fn reads_changing(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> bool {
+        self.nodes.iter().any(|node| matches!(&node.what, What::Expr(e) if e.eval_with_change(ctx, scratch).1))
+    }
+
     /// Tells `f` what the converters of this format do besides their results.
     pub fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
         for node in &self.nodes {

@@ -229,3 +229,58 @@ proptest! {
         prop_assert_eq!(got, want);
     }
 }
+
+/// A rule that adds what a client sends must not fill the memory: an entry is bounded in size, the
+/// entries of rules in bytes, and the regular expressions of rules in number (each one is tried in
+/// turn once the list is changed at run time).
+#[test]
+fn what_a_rule_adds_is_bounded() {
+    let l = list("");
+    let w = l.way(TEXT).unwrap();
+    let big = vec![b'x'; super::list::MAX_ENTRY_BYTES + 1];
+    assert!(l.add_by_rule(&big).is_err());
+    assert!(l.set_by_rule(b"k", &big).is_err());
+    assert_eq!(value(&l, w, Probe::Text(b"k")), None);
+    let fits = vec![b'x'; super::list::MAX_ENTRY_BYTES];
+    l.add_by_rule(&fits).expect("an entry at the limit");
+    assert!(keys(&l, None).len() == 1);
+}
+
+/// What is in the file is the operator's: however much that is, a rule can add something.
+#[test]
+fn what_is_loaded_does_not_count_against_the_rules() {
+    let text: String = (0..super::list::MAX_REGEXES_BY_RULES + 10).map(|i| format!("^f{i}$\n")).collect();
+    let l = List::load("t", Columns::Key, text.as_bytes()).unwrap();
+    l.way(Way { method: Method::Reg, icase: false, op: None }).unwrap();
+    l.add_by_rule(b"^r$").unwrap();
+}
+
+#[test]
+fn a_rule_adds_no_more_bytes_than_its_budget() {
+    let l = list("");
+    let text = vec![b'y'; super::list::MAX_ENTRY_BYTES];
+    let mut added = 0usize;
+    for i in 0..(super::list::MAX_BYTES_BY_RULES / super::list::MAX_ENTRY_BYTES + 8) {
+        let mut key = text.clone();
+        key[..8].copy_from_slice(format!("{i:08}").as_bytes());
+        if l.add_by_rule(&key).is_ok() {
+            added += 1;
+        }
+    }
+    assert!(added * super::list::MAX_ENTRY_BYTES <= super::list::MAX_BYTES_BY_RULES, "{added}");
+    assert!(added > 0);
+}
+
+#[test]
+fn a_rule_adds_no_more_regular_expressions_than_its_limit() {
+    let l = List::load("t", Columns::Key, b"").unwrap();
+    let re = Way { method: Method::Reg, icase: false, op: None };
+    let _ = l.way(re).unwrap();
+    let mut added = 0usize;
+    for i in 0..super::list::MAX_REGEXES_BY_RULES + 10 {
+        if l.add_by_rule(format!("^r{i}$").as_bytes()).is_ok() {
+            added += 1;
+        }
+    }
+    assert_eq!(added, super::list::MAX_REGEXES_BY_RULES);
+}

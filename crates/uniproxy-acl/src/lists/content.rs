@@ -26,6 +26,10 @@ impl Ready {
         let parsed = ways.iter().map(|w| w.parse(key)).collect::<Result<_, _>>()?;
         Ok(Ready { key: key.into(), value: value.into(), parsed })
     }
+
+    pub(super) fn is_regex(&self) -> bool {
+        self.parsed.iter().any(|p| matches!(p, Parsed::Regex(_)))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -36,6 +40,19 @@ pub(super) struct Content {
     next: u64,
     by_key: Table<Arc<[u8]>>,
     indexes: Vec<(Way, Index)>,
+    /// The bytes of the keys and values of all entries.
+    bytes: usize,
+    /// What there was when the list was loaded.
+    loaded: Size,
+}
+
+/// How much there is in a list.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Size {
+    pub entries: usize,
+    /// Of keys and values.
+    pub bytes: usize,
+    pub regexes: usize,
 }
 
 impl Content {
@@ -45,6 +62,20 @@ impl Content {
 
     pub(super) fn len(&self) -> usize {
         self.entries.len() - self.free.len()
+    }
+
+    fn size(&self) -> Size {
+        Size { entries: self.len(), bytes: self.bytes, regexes: self.indexes.iter().map(|(_, index)| index.regexes()).sum() }
+    }
+
+    /// What has been added since it was loaded.
+    pub(super) fn added(&self) -> Size {
+        let now = self.size();
+        Size {
+            entries: now.entries.saturating_sub(self.loaded.entries),
+            bytes: now.bytes.saturating_sub(self.loaded.bytes),
+            regexes: now.regexes.saturating_sub(self.loaded.regexes),
+        }
     }
 
     /// Fails when there are more entries than slots have numbers.
@@ -60,6 +91,7 @@ impl Content {
         let at = At { seq: self.next, slot };
         self.next += 1;
         self.by_key.add(ready.key.clone(), at);
+        self.bytes += ready.key.len() + ready.value.len();
         for ((_, index), parsed) in self.indexes.iter_mut().zip(ready.parsed) {
             index.add(parsed, at);
         }
@@ -77,12 +109,14 @@ impl Content {
         }
         index.loaded();
         self.indexes.push((way, index));
+        self.loaded = self.size();
         Ok(())
     }
 
     /// To be called after many entries have been added.
     pub(super) fn loaded(&mut self) {
         self.indexes.iter_mut().for_each(|(_, i)| i.loaded());
+        self.loaded = self.size();
     }
 
     fn placed(&self) -> impl Iterator<Item = (At, &Entry)> {
@@ -126,6 +160,7 @@ impl Content {
 
     fn remove(&mut self, at: At) {
         let Some(e) = self.entries.get_mut(at.slot as usize).and_then(Option::take) else { return };
+        self.bytes = self.bytes.saturating_sub(e.key.len() + e.value.len());
         self.free.push(at.slot);
         self.by_key.remove(&*e.key, at);
         for (way, index) in &mut self.indexes {
@@ -138,6 +173,7 @@ impl Content {
         let all = self.with_key(key);
         for at in &all {
             if let Some(e) = self.entries.get_mut(at.slot as usize).and_then(Option::as_mut) {
+                self.bytes = self.bytes.saturating_sub(e.value.len()).saturating_add(value.len());
                 e.value = value.clone();
             }
         }
@@ -147,6 +183,7 @@ impl Content {
     pub(super) fn set_id(&mut self, id: EntryId, value: &Arc<[u8]>) -> bool {
         let at = self.by_id(id);
         if let Some(e) = at.and_then(|at| self.entries.get_mut(at.slot as usize)?.as_mut()) {
+            self.bytes = self.bytes.saturating_sub(e.value.len()).saturating_add(value.len());
             e.value = value.clone();
         }
         at.is_some()

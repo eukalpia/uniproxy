@@ -1117,6 +1117,7 @@
 "action/redirect":
   status: done
   ours: "crates/uniproxy-rules/src/eval/reply.rs; тест redirect_scheme_builds_https_url_from_host_and_uri"
+  note: "append-slash ставит / перед строкой запроса, а не после неё; Host, который не имя хоста, даёт 400"
 "action/set-header":
   status: done
   ours: "crates/uniproxy-rules/src/eval/mod.rs; тест set_header_replaces_all_case_insensitive_occurrences_and_appends; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
@@ -1200,6 +1201,7 @@
 "action/set-path":
   status: done
   ours: "crates/uniproxy-rules/src/eval/headers.rs; тест set_path_keeps_the_query_and_set_query_edits_it"
+  note: "пробел, #, ? и байты вне ASCII кодируются в проценты"
 "action/set-pathq":
   status: done
   ours: "crates/uniproxy-rules/src/eval/headers.rs; тест set_pathq_removes_the_query_when_empty_path_is_given"
@@ -1723,7 +1725,7 @@
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест method_and_meth_are_strings"
 "fetch-l7/hdr":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_without_occurrence_returns_last_comma_part"
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тесты hdr_without_occurrence_returns_last_comma_part, hdr_in_a_value_is_of_the_response, hdr_in_a_condition_is_of_the_request"
 "fetch-l7/base":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест base_is_host_header_then_path"

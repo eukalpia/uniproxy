@@ -283,9 +283,22 @@ fn json_value_out(v: &serde_json::Value, int: bool) -> Option<Vec<u8>> {
     }
 }
 
+/// The most bytes of a document that `json_query` reads. The tree that a parser builds takes
+/// several times the bytes of the text, so a larger body is not read at all. Nesting is limited by
+/// the parser itself.
+const MAX_DOC: usize = 1 << 20;
+
+/// Parses a document, if it is within [`MAX_DOC`].
+fn parse_doc(bytes: &[u8]) -> Option<serde_json::Value> {
+    if bytes.len() > MAX_DOC {
+        return None;
+    }
+    serde_json::from_slice(bytes).ok()
+}
+
 pub(super) fn c_json_query<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
     let Data::Json { path, int } = &p.data else { return None };
-    let doc: serde_json::Value = serde_json::from_slice(&bytes_of(s)?).ok()?;
+    let doc = parse_doc(&bytes_of(s)?)?;
     let v = path.select(&doc)?;
     let out = json_value_out(v, *int)?;
     if *int {
@@ -308,7 +321,7 @@ fn jwt_query<'s>(s: Sample<'s>, p: &Prepared, index: usize) -> Option<Sample<'s>
     match &p.data {
         Data::None => str_out(part),
         Data::Json { path, int } => {
-            let doc: serde_json::Value = serde_json::from_slice(&part).ok()?;
+            let doc = parse_doc(&part)?;
             let v = path.select(&doc)?;
             let out = json_value_out(v, *int)?;
             if *int {

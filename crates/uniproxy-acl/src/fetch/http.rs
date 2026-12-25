@@ -5,8 +5,9 @@
 //! - `hdr` / `req.hdr` count occurrences over comma parts (see `parse::parts`); `fhdr` over
 //!   header lines. The default occurrence (no argument) is the last one.
 //! - `hdr` with no name is not supported (the doc's ACL-only iteration form).
-//! - `hdr` is the request-side fetch. The doc says it reads response headers in response
-//!   rules; `Ctx` does not say which direction a rule runs in, so that needs a Ctx change.
+//! - `hdr` and `fhdr` follow the direction of the rule that runs them (`Ctx::in_response`):
+//!   the response headers in an http-response rule. `hdr_val`, `hdr_cnt` and `hdr_ip` stay on
+//!   the request, as the manual says for them.
 //! - Cookies: named lookups return the last match, unnamed the first. Only `Set-Cookie`
 //!   first segments count for `res.*`.
 //! - `http_auth_*` use the first `Authorization` header. Only the Basic scheme is accepted
@@ -110,6 +111,35 @@ fn header_names(ctx: &dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'static>
 
 pub(super) fn req_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     comma_part(ctx, Dir::Req, args)
+}
+
+/// The direction of `hdr` and `fhdr`: the response in an http-response rule, else the request.
+fn by_direction(ctx: &dyn Ctx) -> Dir {
+    if ctx.in_response() { Dir::Res } else { Dir::Req }
+}
+
+pub(super) fn hdr_by_direction<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    comma_part(ctx, by_direction(ctx), args)
+}
+
+pub(super) fn hdr_by_direction_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
+    each_value(ctx, by_direction(ctx), args, false, f)
+}
+
+pub(super) fn fhdr_by_direction<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    line_value(ctx, by_direction(ctx), args)
+}
+
+pub(super) fn fhdr_by_direction_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
+    each_value(ctx, by_direction(ctx), args, true, f)
 }
 
 pub(super) fn req_fhdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {

@@ -333,6 +333,11 @@ pub(super) fn c_b64dec<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scr
     Some(Sample::Bin(Cow::Owned(v)))
 }
 
+/// base64url without padding, as RFC 7515 writes the segments of a token.
+pub(super) fn b64_url_encode(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
 /// base64url without padding (`a2base64url` in src/base64.c writes no '=').
 pub(super) fn c_ub64enc<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
     str_out(URL_SAFE_NO_PAD.encode(bytes_of(s)?).into_bytes())

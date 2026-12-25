@@ -469,7 +469,9 @@ impl Sink<'_> {
     // ---- CBOR primitives: bytes are written raw with BIN, else as two hex digits each
 
     fn cbor_bytes(&mut self, bytes: &[u8]) {
-        if self.flags & BIN != 0 {
+        // A rule field is a header value: raw bytes could be CR or LF and split the header.
+        let in_header = self.style == Style::Header;
+        if self.flags & BIN != 0 && !in_header {
             self.out.extend_from_slice(bytes);
         } else {
             for &b in bytes {

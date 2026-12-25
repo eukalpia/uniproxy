@@ -70,6 +70,28 @@ fn push_content_type(headers: &mut Vec<(Vec<u8>, Vec<u8>)>, spec: &ReplySpec) {
     }
 }
 
+/// The path of a location with the slash of `append-slash` (before the query), and the query
+/// unless `drop-query` removes it.
+fn tail_of(r: &Redirect, parts: &uri::UriParts<'_>, path: &[u8]) -> Vec<u8> {
+    let mut path = path.to_vec();
+    if r.append_slash && !path.ends_with(b"/") {
+        path.push(b'/');
+    }
+    let query = if r.drop_query { None } else { parts.query };
+    uri::join(b"", &path, query)
+}
+
+/// HAProxy's `http_redirect_protect_self_path`: a path that starts with `//` or `/\\`.
+fn is_self_path(path: &[u8]) -> bool {
+    path.len() >= 2 && path[0] == b'/' && (path[1] == b'/' || path[1] == b'\\')
+}
+
+/// A host as a Host header may carry it: a name, an IPv4 address, or a bracketed IPv6 address,
+/// with an optional port. Empty is allowed, as without a Host header.
+fn is_host(host: &[u8]) -> bool {
+    host.iter().all(|&b| b.is_ascii_alphanumeric() || b"-._~:[]!$&'()*+,;=%".contains(&b))
+}
+
 /// The redirect reply, or `None` when `ignore-empty` skips an empty target.
 pub(super) fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch) -> Option<Reply> {
     let target = render(&r.target, view, scratch, None);
@@ -78,7 +100,7 @@ pub(super) fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch
     }
     let url = view.url().unwrap_or(b"");
     let parts = uri::split(url);
-    let mut location = match r.kind {
+    let location = match r.kind {
         RedirectKind::Location => {
             let mut loc = target;
             if let Some(q) = parts.query.filter(|q| r.keep_query && !q.is_empty()) {
@@ -88,41 +110,34 @@ pub(super) fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch
             loc
         }
         RedirectKind::Prefix => {
-            let path_part = uri::join(
-                b"",
-                parts.path,
-                if r.drop_query { None } else { parts.query },
-            );
-            if target == b"/" {
-                path_part
-            } else {
-                let mut loc = target;
-                loc.extend_from_slice(&path_part);
-                loc
+            let tail = tail_of(r, &parts, parts.path);
+            let mut loc = if target == b"/" { Vec::new() } else { target };
+            // Nothing in front of the path: "//host" would be a location on another host.
+            if loc.is_empty() && is_self_path(&tail) {
+                loc.extend_from_slice(b"/.");
             }
+            loc.extend_from_slice(&tail);
+            loc
         }
         RedirectKind::Scheme => {
             let host = header_value(view, b"host").unwrap_or(b"");
-            let path = if parts.path.is_empty() || parts.path == b"*" {
-                &b"/"[..]
+            if !is_host(host) {
+                // The Host is copied into the location: one that is not a host is refused.
+                return Some(super::bad_request());
+            }
+            let path: &[u8] = if parts.path.is_empty() || parts.path == b"*" {
+                b"/"
             } else {
                 parts.path
             };
-            let path_part = uri::join(b"", path, if r.drop_query { None } else { parts.query });
+            let tail = tail_of(r, &parts, path);
             let mut loc = target;
             loc.extend_from_slice(b"://");
             loc.extend_from_slice(host);
-            loc.extend_from_slice(&path_part);
+            loc.extend_from_slice(&tail);
             loc
         }
     };
-    if r.drop_query
-        && r.append_slash
-        && r.kind != RedirectKind::Location
-        && !parts.path.ends_with(b"/")
-    {
-        location.push(b'/');
-    }
 
     let mut headers = Vec::with_capacity(1 + r.cookies.len());
     let mut safe = Vec::with_capacity(location.len());

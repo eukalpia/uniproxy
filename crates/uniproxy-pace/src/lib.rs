@@ -60,6 +60,10 @@ impl Rate {
     }
 }
 
+/// The most keys that a shared limit keeps clocks for. A key that a client can choose would
+/// otherwise make the table grow with every request.
+pub const MAX_KEYS: usize = 65_536;
+
 /// A piece is about what passes in this time: more would come in jerks, less would cost more
 /// wake-ups than the bytes are worth.
 const PIECE: Duration = Duration::from_millis(20);
@@ -116,7 +120,7 @@ impl Limit {
             None => Turns { limit: self.clone(), rate, clock: Arc::new(Clock::new(now)), id: None },
             Some(shared) => {
                 let (id, clock) = shared.enter(key, now);
-                Turns { limit: self.clone(), rate: self.rate, clock, id: Some(id) }
+                Turns { limit: self.clone(), rate: self.rate, clock, id }
             }
         }
     }

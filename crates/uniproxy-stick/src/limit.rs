@@ -84,7 +84,8 @@ impl<K: Hash + Eq + Clone + Send> RateLimiter<K> {
             };
         }
         let before = counter.total(now_ms);
-        let admit = before.saturating_add(p) <= u64::from(self.limit) * p;
+        // The product can be larger than 64 bits; saturating keeps the comparison right.
+        let admit = before.saturating_add(p) <= u64::from(self.limit).saturating_mul(p);
         counter.add(now_ms, 1);
         if admit {
             return Decision::Allow;
@@ -92,7 +93,7 @@ impl<K: Hash + Eq + Clone + Send> RateLimiter<K> {
         // Retry-After: one more event fits once the window total, now including this
         // denied event, has fallen to (limit - 1) * P. The solver returns the smallest
         // such delay in ms. At least 1 ms, so clients never retry with 0.
-        let target = (u64::from(self.limit) - 1) * p;
+        let target = (u64::from(self.limit) - 1).saturating_mul(p);
         let ms = counter.ms_until_total_at_most(now_ms, target).max(1);
         Decision::Deny {
             retry_after: Duration::from_millis(ms),

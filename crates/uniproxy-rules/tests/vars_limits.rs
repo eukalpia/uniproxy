@@ -113,3 +113,17 @@ fn the_global_limit_is_for_the_variables_of_all_and_what_is_dropped_makes_room()
         assert_eq!(b.get("sess.y"), text(ENTRY));
     }
 }
+
+/// A rule names the variable with a value from the request, so the process table must not grow past
+/// its limit by way of a rule either; the runtime API and a rule's `set-var` share the one table.
+#[test]
+fn a_rule_cannot_add_process_names_beyond_the_table() {
+    use uniproxy_rules::vars::MAX_PROCESS_NAMES;
+    let mut rule = Vars::default();
+    for i in 0..MAX_PROCESS_NAMES {
+        rule.put(&format!("proc.n{i}"), Some(Sample::Int(i as i64)));
+    }
+    rule.put("proc.one_more", Some(Sample::Int(1)));
+    assert_eq!(rule.get("proc.one_more"), None);
+    assert_eq!(rule.get("proc.n0"), Some(Sample::Int(0)));
+}

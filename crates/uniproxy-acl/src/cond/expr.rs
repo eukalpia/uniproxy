@@ -149,9 +149,11 @@ impl Expr {
 }
 
 /// Resolves a fetch name, accepting the ACL-only declinations (`hdr_beg` is `hdr` with `beg`).
-/// Returns the fetch and the match method that the name implies, if any.
+/// Returns the fetch and the match method that the name implies, if any. In a condition `hdr` is of
+/// the request even in a response rule, as in `acl_kws` of http_acl.c; elsewhere it follows the rule.
 fn resolve_fetch(reg: &Registry, name: &str, allow_suffix: bool) -> Option<(&'static FetchDef, Option<Method>)> {
-    if let Some(def) = reg.fetch(name) {
+    let named = |name: &str| reg.fetch(if allow_suffix && name == "hdr" { "req.hdr" } else { name });
+    if let Some(def) = named(name) {
         return Some((def, None));
     }
     if !allow_suffix {
@@ -167,7 +169,7 @@ fn resolve_fetch(reg: &Registry, name: &str, allow_suffix: bool) -> Option<(&'st
         ("_len", Method::Len),
     ] {
         if let Some(base) = name.strip_suffix(suffix)
-            && let Some(def) = reg.fetch(base)
+            && let Some(def) = named(base)
         {
             return Some((def, Some(method)));
         }

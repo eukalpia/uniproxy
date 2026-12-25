@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
-use uniproxy_pace::{Limit, Limits, Rate, Turns, Way};
+use uniproxy_pace::{Limit, Limits, MAX_KEYS, Rate, Turns, Way};
 
 const SECOND: Duration = Duration::from_secs(1);
 const MS: Duration = Duration::from_millis(1);
@@ -139,6 +139,22 @@ fn many_short_streams_are_not_faster_than_one() {
     let (now, limit) = (start(), together(1_000, 1));
     let begins: Vec<Duration> = (0..4).map(|_| begin(&limit, "x", now).book(5_000, now) - now).collect();
     assert_eq!(begins, [0, 5, 10, 15].map(|s| s * SECOND));
+}
+
+/// Keys that a client chooses cannot make the table grow without end: those booked far ahead
+/// give their place to the next key, and streams that are open keep their own clock.
+#[test]
+fn the_keys_kept_have_a_bound() {
+    let (now, limit) = (start(), together(1_000, 1));
+    for i in 0..MAX_KEYS + 10_000 {
+        begin(&limit, &format!("ahead {i}"), now).book(1_000_000, now);
+    }
+    assert!(limit.keys() <= MAX_KEYS, "{}", limit.keys());
+
+    let held: Vec<Turns> = (0..MAX_KEYS + 100).map(|i| begin(&limit, &format!("held {i}"), now)).collect();
+    assert!(limit.keys() <= MAX_KEYS, "{}", limit.keys());
+    let last = held.last().expect("a stream");
+    assert!(last.piece() > 0);
 }
 
 #[test]

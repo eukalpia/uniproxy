@@ -111,6 +111,7 @@ fn replace_each_value(
 
 /// The request target with one part replaced by `value`.
 pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Vec<u8> {
+    let value = uri::encode_target(&value, in_path(part));
     let url = view.url().unwrap_or(b"");
     let parts = uri::split(url);
     let no_path = parts.path.is_empty() || parts.path == b"*";
@@ -130,6 +131,12 @@ pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Vec
     }
 }
 
+/// Whether the part is only the path: a `?` written there would start the query. The path and
+/// query part takes its `?` as the separator.
+fn in_path(part: UriPart) -> bool {
+    matches!(part, UriPart::Path)
+}
+
 /// `replace-path`, `replace-pathq`, `replace-uri`: the regex is matched against the part, and a
 /// match replaces the whole part with the format. `None` when there is no match.
 pub(super) fn replace_uri_part(
@@ -141,19 +148,21 @@ pub(super) fn replace_uri_part(
 ) -> Option<Vec<u8>> {
     let url = view.url().unwrap_or(b"");
     let parts = uri::split(url);
+    let put = |caps: &regex::bytes::Captures<'_>, scratch: &mut Scratch| {
+        let value = render(fmt, view, scratch, Some(caps));
+        uri::encode_target(&value, in_path(part))
+    };
     match part {
-        UriPart::Uri => re
-            .captures(url)
-            .map(|caps| render(fmt, view, scratch, Some(&caps))),
+        UriPart::Uri => re.captures(url).map(|caps| put(&caps, scratch)),
         UriPart::Path => {
             let caps = re.captures(parts.path)?;
-            let new_path = render(fmt, view, scratch, Some(&caps));
+            let new_path = put(&caps, scratch);
             Some(uri::join(parts.prefix, &new_path, parts.query))
         }
         UriPart::PathQ => {
             let subject = uri::join(b"", parts.path, parts.query);
             let caps = re.captures(&subject)?;
-            let new = render(fmt, view, scratch, Some(&caps));
+            let new = put(&caps, scratch);
             Some(uri::join(parts.prefix, &new, None))
         }
         UriPart::Query => None,

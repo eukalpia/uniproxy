@@ -16,7 +16,7 @@ use self::bandwidth::bandwidth_of;
 use self::client::change_client;
 use crate::edits::{EditedCtx, Edits, StickOp, Suspend, TimeoutKind};
 use crate::logfmt::{LogFmt, RuleInfo, put_sample};
-use crate::rule::{Action, ReplyKind, RuleSet, StickAction};
+use crate::rule::{Action, Phase, ReplyKind, RuleSet, StickAction};
 use crate::vars::VarCond;
 use self::headers::{header_updates, replace_uri_part, set_uri_part};
 use self::lists::change_list;
@@ -75,6 +75,7 @@ impl RuleSet {
         }
         // Resuming: the wait is over. A new wait sets it again.
         edits.clear_suspend();
+        edits.set_response(matches!(self.phase, Phase::Response | Phase::AfterResponse));
         for (index, rule) in self.rules.iter().enumerate().skip(start) {
             if let Some(cond) = &rule.condition {
                 let matched = {
@@ -217,7 +218,9 @@ impl RuleSet {
             }
             Action::SetMethod(fmt) => {
                 let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
-                edits.set_method(value);
+                if is_token(&value) {
+                    edits.set_method(value);
+                }
             }
             Action::ReplaceUri { part, re, fmt } => {
                 let new = {
@@ -361,6 +364,14 @@ fn bad_request() -> Reply {
         error_page: Some(crate::rule::ErrorPage::Default),
         refusal: false,
     }
+}
+
+/// A method is a token (RFC 9110, 5.6.2): one or more of the tchar bytes.
+fn is_token(m: &[u8]) -> bool {
+    !m.is_empty()
+        && m.iter().all(|&b| {
+            b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+        })
 }
 
 /// Renders a format to a fresh buffer, with the captures of a regular expression when given.

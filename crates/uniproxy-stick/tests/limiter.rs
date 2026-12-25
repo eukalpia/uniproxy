@@ -164,3 +164,18 @@ fn from_config_minute_and_hour_periods() {
         Duration::from_secs(3600)
     );
 }
+
+/// `limit * period` in milliseconds does not fit in 64 bits for a large limit and a long period;
+/// the decision must not overflow (a panic in a debug build, a wrong answer in a release one).
+#[test]
+fn a_large_limit_over_a_long_period_does_not_overflow() {
+    let table = Table::new(TableConfig {
+        threads: 1,
+        max_entries: 16,
+        expire: Duration::from_secs(2),
+        rate_period: Duration::from_millis(1 << 33),
+    });
+    let rl = RateLimiter::new(table, 1 << 31);
+    assert!(is_allow(rl.check(&ip(1), 0)));
+    assert!(is_allow(rl.check(&ip(1), 1)));
+}

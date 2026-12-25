@@ -96,6 +96,8 @@ impl LogLevel {
 /// connection and phase while it waits.
 #[derive(Clone, Default)]
 pub struct Edits {
+    /// Whether the rules that run now are http-response rules (see [`Ctx::in_response`]).
+    response: bool,
     req_headers: Option<Vec<Header>>,
     res_headers: Option<Vec<Header>>,
     /// The fields of the request that rules have written.
@@ -292,6 +294,11 @@ impl Edits {
                 collect(base.req_header_count(), |i| base.req_header(i))
             }
         })
+    }
+
+    /// Whether the rules that run now are http-response rules.
+    pub(crate) fn set_response(&mut self, response: bool) {
+        self.response = response;
     }
 
     pub(crate) fn set_uri(&mut self, uri: Vec<u8>) {
@@ -539,6 +546,9 @@ impl Ctx for EditedCtx<'_> {
             Some(h) => h.get(i).map(|(n, v)| (n.as_slice(), v.as_slice())),
             None => self.base.res_header(i),
         }
+    }
+    fn in_response(&self) -> bool {
+        self.edits.response
     }
     fn var(&self, name: &str) -> Option<Sample<'_>> {
         if let Some((_, value)) = self.edits.written.borrow().vars.iter().rfind(|(n, _)| n == name) {

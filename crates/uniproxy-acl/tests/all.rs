@@ -2,6 +2,7 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod bench;
+mod binary_no_panic;
 mod cast;
 mod cond;
 mod conv;
@@ -21,7 +22,10 @@ mod fetch_timers;
 mod tls_facts;
 mod fetch_tls_facts;
 mod fetch_url;
+mod hdr_direction;
+mod json_limits;
 mod jwt;
+mod jwt_spelling;
 mod mqtt;
 mod multi_value;
 mod names;

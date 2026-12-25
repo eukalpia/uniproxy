@@ -215,6 +215,18 @@ impl Core {
         Ok(())
     }
 
+    /// Whether `ty[idx]` can be set to `value`.
+    pub(super) fn check_set(&self, ty: DataType, idx: u32, value: &Value) -> Result<(), StickError> {
+        if ty.is_rate() || ty.is_local() {
+            return Err(StickError::NotSettable(ty));
+        }
+        if ty == DataType::ServerKey {
+            return Err(StickError::NoData(ty));
+        }
+        self.check_index(ty, idx)?;
+        if value.matches(ty.std_type()) { Ok(()) } else { Err(StickError::BadValue(ty)) }
+    }
+
     /// Adds `n` to the counter `cnt` and the rate `rate` of a row, if the table has them.
     pub(super) fn bump(&self, row: &Row, now: u64, cnt: DataType, rate_ty: DataType, n: u64) {
         if let Some(Cell::Counter(a)) = self.cell(row, cnt) {

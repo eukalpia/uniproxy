@@ -301,6 +301,18 @@ fn non_ascii_host_name_is_malformed() {
     assert!(is_invalid(&handshake_record(0x0303, 1, &body)));
 }
 
+/// The host name ends up in headers and logs (`ssl_fc_sni` in a rule), so a control byte or a
+/// space in it must not get through: it would split the line it is written to.
+#[test]
+fn control_or_space_in_host_name_is_malformed() {
+    for bad in [&b"h\r\nX: y"[..], b"h\x00t", b"h t", b"h\x7f"] {
+        let (t, data) = sni_extension(bad);
+        let block = extensions_block(&[(t, data)]);
+        let body = client_hello_body(0x0303, &[], &[0x13, 0x01], Some(&block));
+        assert!(is_invalid(&handshake_record(0x0303, 1, &body)), "{bad:?}");
+    }
+}
+
 #[test]
 fn duplicate_server_name_is_malformed() {
     let block = extensions_block(&[sni_extension(b"a.test"), sni_extension(b"b.test")]);

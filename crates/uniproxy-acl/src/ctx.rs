@@ -132,6 +132,11 @@ pub trait Ctx {
     fn res_header(&self, _i: usize) -> Option<(&[u8], &[u8])> {
         None
     }
+    /// Whether the rule that asks is an http-response rule. `hdr` then reads the response headers,
+    /// as HAProxy does by the direction of the sample.
+    fn in_response(&self) -> bool {
+        false
+    }
 
     // --- Raw buffers (layer 5/6, 7.3.5): TCP content and response inspection ---
     /// The request bytes buffered so far (`req.payload`, `req.ssl_sni`, ...). `None` when the
@@ -306,6 +311,8 @@ pub struct TestCtx {
     pub body: Option<Vec<u8>>,
     pub status: Option<u16>,
     pub res_headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Whether the rule that asks is an http-response rule, see [`Ctx::in_response`].
+    pub response: bool,
     pub counters: Vec<(String, Option<String>, i64)>,
     pub facts: Vec<(Fact, Sample<'static>)>,
     pub vars: Vec<(String, Sample<'static>)>,
@@ -456,6 +463,9 @@ impl Ctx for TestCtx {
     }
     fn res_header(&self, i: usize) -> Option<(&[u8], &[u8])> {
         self.res_headers.get(i).map(|(n, v)| (n.as_slice(), v.as_slice()))
+    }
+    fn in_response(&self) -> bool {
+        self.response
     }
     fn req_payload(&self) -> Option<&[u8]> {
         self.req_payload.as_deref()

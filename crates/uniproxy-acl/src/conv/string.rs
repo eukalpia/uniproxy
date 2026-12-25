@@ -203,9 +203,13 @@ fn fields(text: &[u8], delims: &[u8], skip_empty: bool) -> Vec<(usize, usize)> {
 /// field (negative: `-1` is the last), returning the byte span from the first to the last
 /// selected field, delimiters included. `count` 0 means "all remaining".
 fn select_fields(text: &[u8], index: i64, delims: &[u8], count: i64, skip_empty: bool) -> Option<Vec<u8>> {
+    // The count can come from a variable: a negative one selects nothing.
+    if index == 0 || count < 0 {
+        return None;
+    }
     let toks = fields(text, delims, skip_empty);
     let n = i64::try_from(toks.len()).ok()?;
-    if index == 0 || n == 0 {
+    if n == 0 {
         return None;
     }
     let (first, last) = if index > 0 {
@@ -213,7 +217,7 @@ fn select_fields(text: &[u8], index: i64, delims: &[u8], count: i64, skip_empty:
             return None;
         }
         let first = index - 1;
-        let last = if count == 0 { n - 1 } else { (first + count - 1).min(n - 1) };
+        let last = if count == 0 { n - 1 } else { first.saturating_add(count - 1).min(n - 1) };
         (first, last)
     } else {
         // Negative indexes count back from the end; the range runs back towards the start.
@@ -221,7 +225,7 @@ fn select_fields(text: &[u8], index: i64, delims: &[u8], count: i64, skip_empty:
         if pos < 0 {
             return None;
         }
-        let first = if count == 0 { 0 } else { (pos - count + 1).max(0) };
+        let first = if count == 0 { 0 } else { pos.saturating_sub(count - 1).max(0) };
         (first, pos)
     };
     let (start, _) = toks[usize::try_from(first).ok()?];
@@ -230,8 +234,9 @@ fn select_fields(text: &[u8], index: i64, delims: &[u8], count: i64, skip_empty:
 }
 
 pub(super) fn prep_field(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
-    match args.first() {
-        Some(Arg::Int(0)) => Err("index must not be zero".into()),
+    match (args.first(), args.get(2)) {
+        (Some(Arg::Int(0)), _) => Err("index must not be zero".into()),
+        (_, Some(Arg::Int(c))) if *c < 0 => Err("count must not be negative".into()),
         _ => Ok(Data::None),
     }
 }
@@ -327,11 +332,28 @@ pub(super) fn prep_language(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
     Ok(Data::Languages(list.split(';').map(|l| l.as_bytes().to_vec()).collect()))
 }
 
+/// A quality value in thousandths, read as HAProxy's `http_parse_qvalue` reads it: up to three
+/// decimals, and anything that is not a digit where one is expected gives 1.
+fn qvalue(v: &[u8]) -> u32 {
+    let digit = |i: usize| v.get(i).filter(|c| c.is_ascii_digit()).map(|c| u32::from(c - b'0'));
+    let Some(whole) = digit(0) else { return 1000 };
+    let mut q = whole * 1000;
+    if v.get(1) == Some(&b'.') {
+        let mut scale = 100;
+        for i in 2..5 {
+            let Some(d) = digit(i) else { break };
+            q += d * scale;
+            scale /= 10;
+        }
+    }
+    q.min(1000)
+}
+
 /// Picks the best language of an `Accept-Language` value among the configured list (7.3.1).
 pub(super) fn c_language<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
     let Data::Languages(list) = &p.data else { return None };
     let header = bytes_of(s)?;
-    let mut best: Option<(f32, &[u8])> = None;
+    let mut best: Option<(u32, &[u8])> = None;
     for item in header.split(|&c| c == b',') {
         let item = item.trim_ascii();
         if item.is_empty() {
@@ -340,15 +362,12 @@ pub(super) fn c_language<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut S
         let (lang, q) = match item.iter().position(|&c| c == b';') {
             Some(i) => {
                 let params = std::str::from_utf8(&item[i + 1..]).ok()?.trim();
-                let q = params
-                    .strip_prefix("q=")
-                    .and_then(|v| v.parse::<f32>().ok())
-                    .unwrap_or(1.0);
+                let q = params.strip_prefix("q=").map_or(1000, |v| qvalue(v.trim_ascii_start().as_bytes()));
                 (item[..i].trim_ascii(), q)
             }
-            None => (item, 1.0),
+            None => (item, 1000),
         };
-        if q <= 0.0 {
+        if q == 0 {
             continue;
         }
         // A variant such as "fr-CH" matches the list only as written, or else by its base.

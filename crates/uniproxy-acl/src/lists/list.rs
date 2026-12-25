@@ -14,8 +14,26 @@ use crate::sample::Sample;
 /// clients send would otherwise fill the memory.
 const MAX_BY_RULES: usize = 1_000_000;
 
+/// The most bytes of a key, or of a value, that a rule may add.
+pub(crate) const MAX_ENTRY_BYTES: usize = 16 * 1024;
+
+/// The most bytes that the entries of the rules take in all.
+pub(crate) const MAX_BYTES_BY_RULES: usize = 64 << 20;
+
+/// How many regular expressions the rules may add. Once a list is changed at run time its
+/// regular expressions are tried one after another, so their number is what a lookup costs.
+pub(crate) const MAX_REGEXES_BY_RULES: usize = 1024;
+
 /// How many entries are changed at a time: requests wait for no longer than that takes.
 const BATCH: usize = 256;
+
+/// Refuses a key or a value that is too long for a rule to add.
+fn check_entry(key: &[u8], value: &[u8]) -> Result<(), String> {
+    if key.len() > MAX_ENTRY_BYTES || value.len() > MAX_ENTRY_BYTES {
+        return Err(format!("a key or a value of a rule may be at most {MAX_ENTRY_BYTES} bytes"));
+    }
+    Ok(())
+}
 
 pub struct List {
     name: String,
@@ -59,6 +77,7 @@ impl List {
             let ready = Ready::new(key, value, &[]);
             ready.and_then(|r| content.add(r)).map_err(|e| format!("line {line}: {e}"))?;
         }
+        content.loaded();
         Ok(List { name: name.to_owned(), columns, content: ManyReaders::new(content), changes: Mutex::default() })
     }
 
@@ -184,26 +203,34 @@ impl List {
 
     /// Sets the value of a key for a rule, or adds it.
     pub fn set_by_rule(&self, key: &[u8], value: &[u8]) -> Result<(), String> {
+        check_entry(key, value)?;
         // Mostly nothing changes, and that can be found out without stopping the readers.
         let same = self.content.read(|c| c.value_of(key).is_some_and(|v| v == value));
-        if same || self.set(Change::Key(key), value) {
+        if same {
             return Ok(());
         }
         self.insert_by_rule(key, value)
     }
 
     fn insert_by_rule(&self, key: &[u8], value: &[u8]) -> Result<(), String> {
+        check_entry(key, value)?;
         let changes = self.changes();
+        let added = self.content.read(Content::added);
+        if added.bytes + key.len() + value.len() > MAX_BYTES_BY_RULES {
+            return Err(format!("rules may add no more than {MAX_BYTES_BY_RULES} bytes"));
+        }
+        if self.has_key(key) {
+            self.content.write(|c| c.set_key(key, &value.into()));
+            return Ok(());
+        }
         let ready = Ready::new(key, value, &changes.ways)?;
-        self.content.write(|c| match () {
-            // Another thread was faster.
-            () if c.has_key(key) => {
-                c.set_key(key, &value.into());
-                Ok(())
-            }
-            () if c.len() >= MAX_BY_RULES => Err(format!("rules may add no more than {MAX_BY_RULES} entries")),
-            () => c.add(ready),
-        })
+        if added.entries >= MAX_BY_RULES {
+            return Err(format!("rules may add no more than {MAX_BY_RULES} entries"));
+        }
+        if ready.is_regex() && added.regexes >= MAX_REGEXES_BY_RULES {
+            return Err(format!("rules may add no more than {MAX_REGEXES_BY_RULES} regular expressions"));
+        }
+        self.content.write(|c| c.add(ready))
     }
 
     /// Removes entries. Returns whether there were any.

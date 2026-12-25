@@ -224,6 +224,55 @@ fn field_index_zero_is_a_configuration_error() {
 }
 
 #[test]
+fn field_negative_count_is_a_configuration_error() {
+    assert!(set().expr("str(a_b_c),field(1,_,-1)").is_err());
+    assert!(set().expr("str(a_b_c),word(1,_,-1)").is_err());
+}
+
+/// The count and the index can come from a variable, so the converter must not trust them:
+/// a count below zero or one that overflows the index arithmetic gives no value, never a panic.
+#[test]
+fn field_and_word_with_hostile_runtime_counts_return_none() {
+    for (index, count) in [
+        (3, i64::MIN),
+        (3, -1),
+        (1, -1),
+        (-1, -5),
+        (-1, i64::MIN),
+        (-3, i64::MIN),
+        (2, i64::MAX),
+        (-2, i64::MAX),
+        (i64::MIN, 1),
+        (i64::MAX, 0),
+    ] {
+        let mut ctx = TestCtx::default();
+        ctx.vars.push(("txn.c".to_owned(), Sample::Int(count)));
+        ctx.vars.push(("txn.i".to_owned(), Sample::Int(index)));
+        for verb in ["field", "word"] {
+            let by_literal = format!("str(a_b_c),{verb}({index},_,{count})");
+            if count >= 0 {
+                let _ = run_ctx(&by_literal, &ctx);
+            } else {
+                assert!(set().expr(&by_literal).is_err(), "{by_literal}");
+            }
+            let by_var = format!("str(a_b_c),{verb}(txn.i,_,txn.c)");
+            let got = run_ctx(&by_var, &ctx);
+            if count < 0 {
+                assert_eq!(got, None, "{by_var} with index {index}");
+            }
+        }
+    }
+}
+
+#[test]
+fn field_count_larger_than_the_rest_takes_what_is_left() {
+    let mut ctx = TestCtx::default();
+    ctx.vars.push(("txn.c".to_owned(), Sample::Int(i64::MAX)));
+    assert_eq!(run_ctx("str(a_b_c),field(2,_,txn.c)", &ctx), st("b_c"));
+    assert_eq!(run_ctx("str(a_b_c),field(-2,_,txn.c)", &ctx), st("a_b"));
+}
+
+#[test]
 fn param_examples_from_the_doc() {
     check("str(a=b&c=d&a=r),param(a)", st("b"));
     check("str(a&b=c),param(a)", st(""));
@@ -419,6 +468,10 @@ fn language_picks_by_q_factor() {
     check(r#"str("de, it"),language(es;fr;en,xx)"#, st("xx"));
     check(r#"str("en;q=0, fr;q=0.1"),language(es;fr;en)"#, st("fr"));
     check(r#"str("en-US,en;q=0.9"),language(en-US;es)"#, st("en-US"));
+    // A quality is a number of thousandths, as http_parse_qvalue reads it: "NaN" is no number,
+    // and reads as 1 like any other text there.
+    check(r#"str("fr;q=0.5, en;q=NaN"),language(fr;en)"#, st("en"));
+    check(r#"str("fr;q=0.5, en;q=inf"),language(fr;en)"#, st("en"));
 }
 
 // --- Time ----------------------------------------------------------------------------------------

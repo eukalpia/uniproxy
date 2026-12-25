@@ -114,6 +114,11 @@ impl StickTable {
         })
     }
 
+    /// Whether `ty[idx]` of an entry can be set to `value` ([`StickEntry::set`]).
+    pub fn check_set(&self, ty: crate::DataType, idx: u32, value: &crate::Value) -> Result<(), StickError> {
+        self.core.check_set(ty, idx, value)
+    }
+
     /// The schema this table was built from.
     pub fn schema(&self) -> &TableSchema {
         &self.core.schema

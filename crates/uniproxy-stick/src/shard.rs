@@ -16,8 +16,9 @@ use std::sync::Arc;
 /// "No slot" in the arena links.
 pub(crate) const NIL: usize = usize::MAX;
 
-/// How many entries from the head an eviction may skip while looking for an unpinned one.
-pub(crate) const EVICT_SCAN: usize = 32;
+/// How many entries an eviction may skip while looking for an unpinned one: it holds the lock of the
+/// shard. The next one goes on where it ended.
+pub(crate) const EVICT_SCAN: usize = 256;
 
 /// How many expired entries an insert may purge from the head before it evicts.
 pub(crate) const TAIL_PURGE: usize = 4;
@@ -47,6 +48,9 @@ pub(crate) struct Shard<K, V> {
     mru: usize,
     /// Smallest order.
     lru: usize,
+    /// Where an eviction begins to look: behind those that were pinned at the last one. `NIL`: at
+    /// the smallest order. (One that is not pinned any more goes when it expires.)
+    hand: usize,
 }
 
 impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
@@ -57,6 +61,7 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
             free: Vec::new(),
             mru: NIL,
             lru: NIL,
+            hand: NIL,
         }
     }
 
@@ -91,6 +96,9 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
             let s = self.slot(i);
             (s.newer, s.older)
         };
+        if self.hand == i {
+            self.hand = newer;
+        }
         if newer != NIL {
             self.slot_mut(newer).older = older;
         } else {
@@ -225,22 +233,18 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
         self.evict_one(hook)
     }
 
-    /// Evicts the head-most unpinned entry within the first `EVICT_SCAN` positions.
+    /// Evicts the first unpinned entry from the hand on, if there is one among `EVICT_SCAN`.
     fn evict_one(&mut self, hook: &mut dyn FnMut(&V)) -> bool {
-        let mut cur = self.lru;
-        for _ in 0..EVICT_SCAN {
-            if cur == NIL {
-                break;
+        for _ in 0..self.len().min(EVICT_SCAN) {
+            if self.hand == NIL {
+                self.hand = self.lru;
             }
-            let (newer, pinned) = {
-                let s = self.slot(cur);
-                (s.newer, s.value.pinned())
-            };
-            if !pinned {
-                self.remove(cur, hook);
+            let at = self.hand;
+            if !self.value(at).pinned() {
+                self.remove(at, hook);
                 return true;
             }
-            cur = newer;
+            self.hand = self.slot(at).newer;
         }
         false
     }
@@ -290,5 +294,61 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
             self.remove(i, hook);
         }
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Val {
+        order: u64,
+        pinned: bool,
+    }
+
+    impl Lru for Val {
+        fn order(&self) -> u64 {
+            self.order
+        }
+        fn pinned(&self) -> bool {
+            self.pinned
+        }
+    }
+
+    /// Live connections at the head (the oldest entries) must not make a full shard refuse a new
+    /// key while an entry behind them is free to go.
+    #[test]
+    fn pinned_entries_at_the_head_do_not_block_eviction() {
+        let mut s: Shard<u32, Val> = Shard::new();
+        for k in 0..40u32 {
+            s.insert(k, Val { order: u64::from(k), pinned: true });
+        }
+        s.insert(100, Val { order: 1000, pinned: false });
+        let never = |_: &Val, _: u64| false;
+        let mut hook = |_: &Val| {};
+        assert!(s.ensure_room(41, 0, false, &never, &never, &mut hook));
+        assert!(s.find_index(&100).is_none());
+        assert_eq!(s.len(), 40);
+    }
+
+    /// However many are in use, a place is found after some refusals, and from then on at once: the
+    /// oldest that is free goes first.
+    #[test]
+    fn those_in_use_are_passed_once() {
+        const PINNED: u32 = 10 * EVICT_SCAN as u32;
+        let mut s: Shard<u32, Val> = Shard::new();
+        for k in 0..PINNED + 3 {
+            s.insert(k, Val { order: u64::from(k), pinned: k < PINNED });
+        }
+        let cap = s.len();
+        let never = |_: &Val, _: u64| false;
+        let room = |s: &mut Shard<u32, Val>| s.ensure_room(cap, 0, false, &never, &never, &mut |_| {});
+        assert_eq!((0..11).filter(|_| !room(&mut s)).count(), 10);
+        for k in PINNED..PINNED + 50 {
+            assert!(s.find_index(&k).is_none() && s.find_index(&(k + 1)).is_some(), "{k}");
+            s.insert(k + 3, Val { order: u64::from(k + 3), pinned: false });
+            assert!(room(&mut s));
+        }
     }
 }

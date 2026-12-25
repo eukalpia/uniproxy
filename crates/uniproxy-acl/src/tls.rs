@@ -283,7 +283,8 @@ fn parse_server_name(data: &[u8]) -> Step<Option<&[u8]>> {
         let name_len = usize::from(r.u16()?);
         let name = r.take(name_len)?;
         if name_type == NAME_HOST {
-            if seen_host || name_len == 0 || !name.is_ascii() {
+            // A DNS name: printable ASCII, no spaces or control bytes.
+            if seen_host || name_len == 0 || !name.iter().all(|b| (0x21..=0x7e).contains(b)) {
                 return Err(Stop::Invalid);
             }
             seen_host = true;

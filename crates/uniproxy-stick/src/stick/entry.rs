@@ -271,17 +271,8 @@ impl StickEntry {
     /// Sets `ty[idx]` to `value`, for the runtime `set table ... data.<type>`. Rates and
     /// `server_key` cannot be set.
     pub fn set(&self, ty: DataType, idx: u32, value: Value, now: u64) -> Result<(), StickError> {
-        if ty.is_rate() || ty.is_local() {
-            return Err(StickError::NotSettable(ty));
-        }
-        if ty == DataType::ServerKey {
-            return Err(StickError::NoData(ty));
-        }
         let core = &*self.table.core;
-        core.check_index(ty, idx)?;
-        if !value.matches(ty.std_type()) {
-            return Err(StickError::BadValue(ty));
-        }
+        core.check_set(ty, idx, &value)?;
         let raw: u64 = match value {
             Value::Sint(v) => u64::from(v as u32),
             Value::Uint(v) => u64::from(v),

@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use ring::{hmac, signature};
 
 use super::crypto::Operand;
-use super::encode::b64_url_decode;
+use super::encode::{b64_url_decode, b64_url_encode};
 use super::jwt_key::{self, PublicKey};
 use super::{ConvDef, Data, PrepEnv, Prepared, Scratch, arg_literal, bytes_of, is_var_name};
 use crate::ctx::Ctx;
@@ -212,10 +212,17 @@ fn parts(token: &[u8]) -> Option<Token<'_>> {
     Some(Token { header: token.get(..first)?, signed: token.get(..second)?, signature: token.get(second + 1..)? })
 }
 
+/// The bytes of a segment, if the segment is spelled the one way that its bytes have. The decoder
+/// ignores the bits after the last whole byte, so another spelling would decode to the same bytes.
+fn canonical(segment: &[u8]) -> Option<Vec<u8>> {
+    let bytes = b64_url_decode(segment)?;
+    (b64_url_encode(&bytes).as_bytes() == segment).then_some(bytes)
+}
+
 /// Whether the header of the token names `alg`, and asks for nothing that is not known here
 /// (`crit`; RFC 7515, 4.1.11). `None` when it is not a header.
 fn header_agrees(header: &[u8], alg: Algorithm) -> Option<bool> {
-    let header = b64_url_decode(header)?;
+    let header = canonical(header)?;
     let serde_json::Value::Object(fields) = serde_json::from_slice(&header).ok()? else { return None };
     let named = fields.get("alg").and_then(|v| v.as_str()).and_then(|n| Algorithm::parse(n.as_bytes()));
     Some(named == Some(alg) && !fields.contains_key("crit"))
@@ -236,7 +243,7 @@ fn status(spec: &Spec, token: &[u8], ctx: &dyn Ctx) -> Option<i64> {
         Some(false) => return Some(KO),
         None => return Some(INVALID_TOKEN),
     }
-    let Some(signature) = b64_url_decode(token.signature) else { return Some(INVALID_TOKEN) };
+    let Some(signature) = canonical(token.signature) else { return Some(INVALID_TOKEN) };
     let good = match check {
         Check::Hmac(how, secret) => {
             let secret = match secret {

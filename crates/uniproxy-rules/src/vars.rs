@@ -80,6 +80,12 @@ pub const MAX_PROCESS_NAMES: usize = 256;
 /// Sets or removes a process-wide variable from the runtime API. The caller cuts a text to the
 /// size it allows. A new name beyond [`MAX_PROCESS_NAMES`] is refused.
 pub fn set_process_value(name: &str, value: Option<Sample<'static>>) -> Result<(), &'static str> {
+    put_process(name, value)
+}
+
+/// The one way into the process table, for the runtime API and for rules alike: a new name
+/// beyond the limit is refused, and nothing changes.
+fn put_process(name: &str, value: Option<Sample<'static>>) -> Result<(), &'static str> {
     let mut table = PROCESS.write().unwrap_or_else(PoisonError::into_inner);
     if table.list.len() >= MAX_PROCESS_NAMES && !table.list.iter().any(|(n, _)| n == name) {
         return Err("Too many process-wide variables.");
@@ -111,7 +117,9 @@ impl Vars {
             text.to_mut().truncate(LONGEST);
         }
         if of_process(name) {
-            return PROCESS.write().unwrap_or_else(PoisonError::into_inner).put_own(name, value, None);
+            // As for a variable that finds no room: it does not come into being.
+            let _ = put_process(name, value);
+            return;
         }
         self.put_own(name, value, session);
     }
@@ -161,13 +169,13 @@ impl Vars {
     /// Takes `n` bytes more for the variable `name`, if no limit is against it.
     fn reserve(&mut self, name: &str, n: usize, session: Option<&mut Vars>) -> bool {
         let most = limits();
-        let fits = |limit: usize, taken: usize| limit == 0 || taken + n <= limit;
+        let fits = |limit: usize, taken: usize| limit == 0 || taken.saturating_add(n) <= limit;
         let (reqres, txn) = (is_reqres(name), is_reqres(name) || name.starts_with("txn."));
         let of_session = session.as_deref().or(name.starts_with("sess.").then_some(self));
         if reqres && !fits(most.reqres, self.reqres)
             || txn && !fits(most.txn, self.size)
             || name.starts_with("check.") && !fits(most.check, self.size)
-            || of_session.is_some_and(|s| !fits(most.sess, s.size + s.below))
+            || of_session.is_some_and(|s| !fits(most.sess, s.size.saturating_add(s.below)))
         {
             return false;
         }

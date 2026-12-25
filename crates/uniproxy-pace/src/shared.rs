@@ -5,6 +5,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use crate::MAX_KEYS;
 use crate::clock::Clock;
 
 /// Stands for a key. Clients often choose the key (a header, a cookie), and could choose a long
@@ -12,6 +13,9 @@ use crate::clock::Clock;
 pub(crate) type Id = [u64; 2];
 
 const SHARDS: usize = 16;
+
+/// The clocks a shard keeps.
+const PER_SHARD: usize = MAX_KEYS / SHARDS;
 
 /// Every key of which there is a stream has a clock. When the last stream ends, the clock stays
 /// as long as it is ahead: a client could get around the limit with many short requests
@@ -50,21 +54,33 @@ impl Shared {
         lock(&self.shards[id[0] as usize % SHARDS])
     }
 
-    /// The clock of `key`, for one more stream.
-    pub fn enter(&self, key: &[u8], now: Instant) -> (Id, Arc<Clock>) {
+    /// The clock of `key`, for one more stream. `None` for the id means the clock is not kept:
+    /// when the shard is full of streams that are open, the stream has a clock of its own.
+    pub fn enter(&self, key: &[u8], now: Instant) -> (Option<Id>, Arc<Clock>) {
         let id = [self.hashers[0].hash_one(key), self.hashers[1].hash_one(key)];
         let mut shard = self.shard(id);
         if let Some(clock) = shard.clocks.get(&id) {
             clock.join();
-            return (id, clock.clone());
+            return (Some(id), clock.clone());
         }
         if shard.clocks.len() >= shard.sweep_at.max(FEW) {
             shard.clocks.retain(|_, c| c.streams() > 0 || c.is_ahead(now));
             shard.sweep_at = 2 * shard.clocks.len();
         }
+        if shard.clocks.len() >= PER_SHARD {
+            // A clock with no stream that is still booked ahead gives its place up. Its
+            // booked time is lost, which is what a client gets for a key that it does not reuse.
+            let idle = shard.clocks.iter().find(|(_, c)| c.streams() == 0).map(|(k, _)| *k);
+            match idle {
+                Some(k) => {
+                    shard.clocks.remove(&k);
+                }
+                None => return (None, Arc::new(Clock::new(now))),
+            }
+        }
         let clock = Arc::new(Clock::new(now));
         shard.clocks.insert(id, clock.clone());
-        (id, clock)
+        (Some(id), clock)
     }
 
     /// One stream less.

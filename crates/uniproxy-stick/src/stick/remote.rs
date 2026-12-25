@@ -110,8 +110,9 @@ impl StickTable {
         for u in updates {
             core.apply_remote(shard.value(i), u);
         }
+        // The table's expiry is the most a peer may ask for (peers.c: "if (expire > table->expire)").
         let ms = expire.map_or(core.expire_ms, |d| {
-            u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+            u64::try_from(d.as_millis()).unwrap_or(u64::MAX).min(core.expire_ms)
         });
         shard
             .value(i)

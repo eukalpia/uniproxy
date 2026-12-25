@@ -735,6 +735,23 @@ fn cbor_global_map_in_hex_and_raw_form() {
     );
 }
 
+/// A header value cannot carry raw bytes: a CR or LF in a binary item would split the header
+/// line. In header style the binary CBOR output is hex, as the text CBOR output is.
+#[test]
+fn binary_cbor_in_a_rule_field_never_writes_a_control_byte() {
+    let mut ctx = TestCtx::get("/a");
+    ctx.headers.push((b"x".to_vec(), b"a\r\nX-Evil: 1".to_vec()));
+    let header_bytes = |text: &str| {
+        let fmt = LogFmt::compile(text, &AclSet::new(), true).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let mut out = Vec::new();
+        fmt.render(&ctx, &RuleInfo(&ctx), &mut Scratch::default(), &mut out);
+        out
+    };
+    let raw = header_bytes("%{+cbor,+bin}o%(v)[req.hdr(x)]");
+    assert!(raw.iter().all(|&b| (0x20..0x7f).contains(&b) || b >= 0x80), "{raw:?}");
+    assert_eq!(raw, header_bytes("%{+cbor}o%(v)[req.hdr(x)]"));
+}
+
 // ---------------------------------------------------------------- compile errors
 
 #[test]

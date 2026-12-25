@@ -1,12 +1,15 @@
 //! The TCP rule set (`tcp-request connection|session|content`, `tcp-response content`), following
 //! tcp_rules.c: its verdict, its flow, and the rule loop over the TCP actions.
 
+use std::borrow::Cow;
+
 use uniproxy_acl::cond::Tri;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 use super::Flow;
-use crate::logfmt::put_sample;
+use crate::logfmt::{RuleInfo, put_sample};
+use crate::vars::VarCond;
 use crate::edits::{EditedCtx, Edits, StickOp};
 use crate::rule::{Action, RuleSet, StickAction};
 use super::bandwidth::bandwidth_of;
@@ -211,6 +214,40 @@ impl RuleSet {
                     Ok(Some(limit)) => edits.set_bandwidth(limit),
                     Ok(None) => {}
                     Err(Unsettled) => return TcpFlow::Wait,
+                }
+                TcpFlow::Next
+            }
+            // As a capture: a value from bytes that may still grow is not stored yet.
+            Action::SetVar { name, conds, expr } => {
+                let stored = {
+                    let view = tcp_view(ctx, edits, may_change);
+                    let (sample, changing) = expr.eval_with_change(&view, scratch);
+                    if changing {
+                        return TcpFlow::Wait;
+                    }
+                    match sample {
+                        Some(s) if VarCond::all_hold(conds, name, &s, &view) => Some(s.into_owned()),
+                        _ => None,
+                    }
+                };
+                if let Some(s) = stored {
+                    edits.set_var(name, Some(s));
+                }
+                TcpFlow::Next
+            }
+            Action::SetVarFmt { name, conds, fmt } => {
+                let stored = {
+                    let view = tcp_view(ctx, edits, may_change);
+                    if fmt.reads_changing(&view, scratch) {
+                        return TcpFlow::Wait;
+                    }
+                    let mut out = Vec::new();
+                    fmt.render(&view, &RuleInfo(&view), scratch, &mut out);
+                    let s = Sample::Str(Cow::Owned(out));
+                    VarCond::all_hold(conds, name, &s, &view).then_some(s)
+                };
+                if let Some(s) = stored {
+                    edits.set_var(name, Some(s));
                 }
                 TcpFlow::Next
             }

@@ -453,3 +453,19 @@ fn explicit_touch_refreshes_expiry_and_reports_removal() {
     assert!(t.clear_key(&ip(1)).unwrap());
     assert!(!e.touch(900), "a removed entry reports false");
 }
+
+/// A peer gives the lifetime of its entries. The table's own expiry is the most it may be, as in
+/// peers.c: a peer that asks for more must not keep entries for ever.
+#[test]
+fn a_remote_lifetime_is_capped_by_the_table_expiry() {
+    let t = plain(16, 1000);
+    let upd = [RemoteUpdate {
+        ty: DataType::HttpReqCnt,
+        index: 0,
+        value: RemoteValue::Scalar(1),
+    }];
+    assert!(t.set_remote(&ip(1), 0, Some(Duration::from_secs(10_000_000)), &upd).unwrap());
+    assert_eq!(t.purge(999), 0);
+    assert_eq!(t.purge(1000), 1, "the table's expiry, not the peer's");
+    assert!(t.is_empty());
+}

@@ -296,6 +296,14 @@ impl Index {
         }
     }
 
+    /// How many regular expressions the index holds.
+    pub(super) fn regexes(&self) -> usize {
+        match self {
+            Index::Regex { keys, .. } => keys.len(),
+            _ => 0,
+        }
+    }
+
     /// To be called when a list has been loaded.
     pub(super) fn loaded(&mut self) {
         if let Index::Regex { keys, together, fold } = self

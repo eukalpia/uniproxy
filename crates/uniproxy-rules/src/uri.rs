@@ -66,6 +66,24 @@ pub fn join(prefix: &[u8], path: &[u8], query: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
+/// Percent-encodes what may not stand in a request target: bytes outside 0x21..=0x7e, and `#`.
+/// With `in_path` the `?` is encoded too, so that it cannot start the query. `%` is kept: an
+/// operator's escapes are written as they are.
+pub fn encode_target(value: &[u8], in_path: bool) -> Vec<u8> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = Vec::with_capacity(value.len());
+    for &b in value {
+        if (0x21..=0x7e).contains(&b) && b != b'#' && !(in_path && b == b'?') {
+            out.push(b);
+        } else {
+            out.push(b'%');
+            out.push(HEX[usize::from(b >> 4)]);
+            out.push(HEX[usize::from(b & 15)]);
+        }
+    }
+    out
+}
+
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
