@@ -79,7 +79,7 @@ fn seen_or_none(port: u16) -> Option<u16> {
     let mut s = connect(port);
     s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n").unwrap();
     let mut said = String::new();
-    s.read_to_string(&mut said).unwrap();
+    s.read_to_string(&mut said).ok()?;
     Some(said.rsplit("\r\n\r\n").next()?.parse::<SocketAddr>().ok()?.port())
 }
 

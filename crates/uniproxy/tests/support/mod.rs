@@ -50,11 +50,17 @@ pub fn connect(port: u16) -> TcpStream {
 /// The whole answer of the admin endpoint to `request`, sent with these header lines and body. The
 /// endpoint answers to localhost by name (see `listen.admin.names` for others).
 fn ask(port: u16, request: &str, fields: &str, body: &str) -> String {
+    try_ask(port, request, fields, body).expect("a head")
+}
+
+/// The same; `None`: the connection has ended without one, as it may when the process that took it ends.
+fn try_ask(port: u16, request: &str, fields: &str, body: &str) -> Option<String> {
     let mut s = connect(port);
     s.write_all(format!("{request} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n{body}").as_bytes()).unwrap();
     let mut said = String::new();
-    s.read_to_string(&mut said).unwrap();
-    said.split_once("\r\n\r\n").expect("a head").1.to_owned()
+    let read = s.read_to_string(&mut said);
+    assert!(read.is_ok() || said.is_empty(), "{read:?} after {said}");
+    Some(said.split_once("\r\n\r\n")?.1.to_owned())
 }
 
 pub fn get(port: u16, path: &str) -> String {
@@ -63,8 +69,13 @@ pub fn get(port: u16, path: &str) -> String {
 
 /// Runs a command of the runtime API; `token` lets it change things.
 pub fn api(port: u16, token: &str, command: &str) -> String {
+    try_api(port, token, command).expect("a head")
+}
+
+/// The same while one worker takes the place of another.
+pub fn try_api(port: u16, token: &str, command: &str) -> Option<String> {
     let fields = format!("Authorization: Bearer {token}\r\nContent-Length: {}\r\n", command.len());
-    ask(port, "POST /api", &fields, command)
+    try_ask(port, "POST /api", &fields, command)
 }
 
 /// A running uniproxy. Stopped with SIGTERM first: the master forwards it to its worker. A

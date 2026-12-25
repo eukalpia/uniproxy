@@ -467,3 +467,54 @@ fn who_posts_to_a_broken_connection_hears_of_it_when_receiving() {
         assert!(matches!(got, Ok(0) | Err(_)), "{got:?}");
     });
 }
+
+/// Room for one byte.
+fn one_byte() -> Buf {
+    let mut buf = Buf::from_vec(vec![0]);
+    buf.clear();
+    buf
+}
+
+/// What is posted runs with the sockets that are ready, and the flow that waits for it there as well: it has
+/// to go on by itself after that.
+#[test]
+fn a_flow_that_begins_behind_a_posted_buffer_goes_on() {
+    rt::block_on(async {
+        let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let at = l.local_addr().unwrap();
+        let mut source = std::net::TcpStream::connect(at).unwrap();
+        let (from, _) = l.accept().await.unwrap();
+        let mut sink = std::net::TcpStream::connect(at).unwrap();
+        let (to, _) = l.accept().await.unwrap();
+        sink.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // More than a buffer takes: the flow has to receive again and again.
+        const LEN: usize = 200_000;
+        let writer = std::thread::spawn(move || std::io::Write::write_all(&mut source, &vec![b'b'; LEN]));
+        let reader = std::thread::spawn(move || {
+            let mut all = Vec::new();
+            sink.read_to_end(&mut all).map(|_| all)
+        });
+        writer.join().unwrap().unwrap();
+        in_a_batch(async move {
+            // (It is known that there is something to receive.)
+            let (got, first) = from.recv(one_byte()).await;
+            got.unwrap();
+            to.post(Buf::from_vec(vec![b'a'; 1000])).expect("nothing is under way");
+            let flow = Rc::new(rt::flow());
+            loop {
+                match from.serve(&to, &flow).await {
+                    rt::Over::Much => {}
+                    over => break assert_eq!(over, rt::Over::End),
+                }
+            }
+            assert_eq!(flow.moved() as usize + first.len(), LEN);
+            AsyncStream::settle(&to).await;
+        })
+        .await;
+        while !reader.is_finished() {
+            rt::sleep(Duration::from_millis(2)).await;
+        }
+        let all = reader.join().unwrap().expect("it goes on");
+        assert_eq!((all.iter().filter(|b| **b == b'a').count(), all.len()), (1000, 1000 + LEN - 1));
+    });
+}

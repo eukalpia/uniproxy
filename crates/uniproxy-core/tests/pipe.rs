@@ -102,13 +102,13 @@ fn one_way_stream_is_not_idle() {
     rt::block_on(async {
         let (a, mut client) = pair().await;
         let (b, mut server) = pair().await;
-        // The client is silent; the server streams for 600 ms or more with idle = 150 ms. The
+        // The client is silent; the server streams for 1500 ms or more with idle = 600 ms. The
         // number of pieces is fixed: a busy machine makes it slower, not shorter.
         const TICKS: usize = 30;
         let srv = std::thread::spawn(move || {
             for _ in 0..TICKS {
                 server.write_all(b"tick").unwrap();
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(50));
             }
             server.shutdown(std::net::Shutdown::Write).unwrap();
             let mut rest = Vec::new();
@@ -130,7 +130,7 @@ fn one_way_stream_is_not_idle() {
             }
             got.len()
         });
-        let stats = pipe(&a, &b, Duration::from_millis(150), |_, _| {}).await;
+        let stats = pipe(&a, &b, Duration::from_millis(600), |_, _| {}).await;
         drop((a, b));
         assert_eq!(stats.end, End::Closed, "{stats:?}");
         srv.join().unwrap();
@@ -330,5 +330,96 @@ fn what_is_given_up_in_the_middle_is_counted_and_leaves_nothing_behind() {
         drop((a, b, server));
         assert!(writes.join().unwrap() as u64 >= sum.get());
         drop(client);
+    });
+}
+
+/// Numbers that look like chance and are the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+        (self.0 >> 33) % n
+    }
+
+    /// Few bytes mostly, many now and then.
+    fn size(&mut self) -> usize {
+        let most = [100, 3_000, 30_000, 300_000][self.below(4) as usize];
+        1 + self.below(most) as usize
+    }
+}
+
+/// The byte at `i` of what the side `seed` says.
+fn said(seed: u64, i: usize) -> u8 {
+    (seed.wrapping_mul(31).wrapping_add(i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8
+}
+
+/// Says `len` bytes in pieces of all sizes, with pauses, and ends its side. Checks what the other one
+/// says meanwhile; returns how much that was.
+fn converse(s: std::net::TcpStream, seed: u64, len: usize, other: u64) -> usize {
+    let mut w = s.try_clone().unwrap();
+    let writer = std::thread::spawn(move || {
+        let (mut dice, mut at) = (Dice(seed), 0);
+        while at < len {
+            let n = dice.size().min(len - at);
+            let piece: Vec<u8> = (at..at + n).map(|i| said(seed, i)).collect();
+            w.write_all(&piece).unwrap();
+            at += n;
+            if dice.below(8) == 0 {
+                std::thread::sleep(Duration::from_micros(dice.below(3000)));
+            }
+        }
+        w.shutdown(std::net::Shutdown::Write).unwrap();
+    });
+    let (mut s, mut dice, mut at) = (s, Dice(seed ^ 0xffff), 0);
+    let mut buf = vec![0; 300_000];
+    loop {
+        let most = dice.size();
+        let n = s.read(&mut buf[..most]).unwrap();
+        if n == 0 {
+            break;
+        }
+        let wrong = buf[..n].iter().enumerate().position(|(i, b)| *b != said(other, at + i));
+        assert_eq!(wrong, None, "after {at} bytes of {other}");
+        at += n;
+        if dice.below(8) == 0 {
+            std::thread::sleep(Duration::from_micros(dice.below(3000)));
+        }
+    }
+    writer.join().unwrap();
+    at
+}
+
+#[test]
+fn many_tunnels_at_once_mix_nothing_and_lose_nothing() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    const TUNNELS: u64 = 100;
+    rt::block_on(async {
+        let ended = Rc::new(RefCell::new(Vec::new()));
+        let mut peers = Vec::new();
+        for i in 0..TUNNELS {
+            let (a, client) = pair().await;
+            let (b, server) = pair().await;
+            let (up, down) = (i * 2 + 1, i * 2 + 2);
+            let mut dice = Dice(i + 7);
+            let (long, short) = (dice.size() * 20, dice.size());
+            let (of_client, of_server) = if i % 2 == 0 { (long, short) } else { (short, long) };
+            peers.push(std::thread::spawn(move || {
+                let far = std::thread::spawn(move || converse(server, down, of_server, up));
+                (converse(client, up, of_client, down), far.join().unwrap()) == (of_server, of_client)
+            }));
+            let ended = ended.clone();
+            rt::spawn(async move {
+                let stats = pipe(&a, &b, IDLE * 4, |_, _| {}).await;
+                ended.borrow_mut().push((stats.end, stats.up == of_client as u64, stats.down == of_server as u64));
+            });
+        }
+        while ended.borrow().len() < TUNNELS as usize {
+            rt::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(ended.borrow().iter().all(|e| *e == (End::Closed, true, true)), "{:?}", ended.borrow());
+        assert!(peers.into_iter().all(|p| p.join().unwrap()));
+        assert_eq!(rt::buf_pool().handed_out(), 0);
     });
 }

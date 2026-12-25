@@ -492,13 +492,14 @@ impl Driver {
     /// appends finished operations to `out`. Returns early on a notifier wake-up.
     pub fn poll(&mut self, timeout: Option<Duration>, out: &mut Vec<Completion>) -> io::Result<()> {
         self.clock = None;
-        let dirty = std::mem::take(&mut self.dirty);
-        for &fd in &dirty {
+        // Those that are there now: what runs may make others run soon, or itself once more.
+        let ran = self.dirty.len();
+        for i in 0..ran {
+            let fd = self.dirty[i];
             self.fds[fd as usize].dirty = false;
             self.run_ops(fd);
         }
-        self.dirty = dirty;
-        self.dirty.clear();
+        self.dirty.drain(..ran);
         self.pass_on();
 
         let timeout = if self.ready.is_empty() && self.dirty.is_empty() { timeout } else { Some(Duration::ZERO) };
