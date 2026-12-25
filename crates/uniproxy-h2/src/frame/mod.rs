@@ -267,8 +267,10 @@ pub fn parse_frame(header: FrameHeader, payload: &[u8]) -> Result<Frame<'_>, H2E
                 let (pbytes, rest) =
                     split_at_checked(body, 5).ok_or(conn(ErrorCode::FRAME_SIZE_ERROR))?;
                 let priority = parse_priority(pbytes);
+                // For the connection, not for the stream alone: nobody would read the block, and the
+                // next one would be read with another table than it was written with.
                 if priority.dependency == sid {
-                    return Err(H2Error::stream(sid, ErrorCode::PROTOCOL_ERROR));
+                    return Err(conn(ErrorCode::PROTOCOL_ERROR));
                 }
                 (Some(priority), rest)
             } else {

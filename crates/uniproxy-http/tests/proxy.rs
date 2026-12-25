@@ -407,6 +407,25 @@ fn http10_client_gets_connection_close() {
     });
 }
 
+/// Who leaves out the header that he is known by is known by his address, and counts as well. The
+/// server gets the path as it came, whatever route it is for.
+#[test]
+fn a_limit_by_a_header_holds_without_the_header() {
+    rt::block_on(async {
+        let b = backend(|s| ok(s.head.split(' ').nth(1).unwrap()));
+        let yaml = format!("sites:\n  a.test:\n    rate_limit: 2/h per header:x-key\n    routes:\n      - {{ path: /open/*, to: [\"{}\"] }}\n", b.addr);
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || {
+            let get = |path: &str, key: &str| one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n{key}\r\n").as_bytes()).unwrap();
+            assert_eq!(get("//open/%61;x=1", "").body, b"//open/%61;x=1");
+            let of = |key: &str| [0; 3].map(|_| get("/open/", key).status);
+            assert_eq!(of(""), [200, 429, 429]);
+            assert_eq!(of("x-key: a\r\n"), [200, 200, 429]);
+        })
+        .await;
+    });
+}
+
 #[test]
 fn rate_limit_answers_429_with_retry_after() {
     rt::block_on(async {

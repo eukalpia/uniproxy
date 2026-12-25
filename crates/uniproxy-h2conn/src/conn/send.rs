@@ -179,7 +179,7 @@ impl Connection {
             return Err(SendError::Closed);
         }
         if self.streams.remove(&stream).is_some() {
-            self.tombstone(stream);
+            self.tombstone(stream, false);
             self.write_rst(stream, code);
         }
         Ok(())

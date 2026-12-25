@@ -155,6 +155,10 @@ impl Generation {
             return Whose::Ours;
         }
         if let Some((_, to)) = self.older.iter().find(|(n, _)| *n == generation) {
+            // Longer than any client was told that it may send.
+            if datagram.len() > LONGEST - BEFORE_DATAGRAM {
+                return Whose::Passed;
+            }
             out.clear();
             Word::Datagram(arrival, datagram).write(out);
             return if to.send(out) == Sent::Gone { Whose::Nobodys } else { Whose::Passed };
@@ -175,6 +179,8 @@ pub(crate) enum Word<'a> {
 
 const READS: u8 = 1;
 const DATAGRAM: u8 = 2;
+/// What stands before the bytes of a datagram: the kind, two addresses, and two bytes.
+const BEFORE_DATAGRAM: usize = 1 + 2 * 23 + 2;
 
 impl<'a> Word<'a> {
     fn write(&self, out: &mut Vec<u8>) {
@@ -249,6 +255,14 @@ mod tests {
         let mut room = [0; LONGEST];
         let len = inbox.recv(&mut room).ok()?;
         Some(Word::read(&room[..len]).map_or_else(|| format!("{len} bytes"), |w| format!("{w:?}")))
+    }
+
+    #[test]
+    fn the_longest_datagram_just_fits() {
+        let mut out = Vec::new();
+        let longest = [7; LONGEST - BEFORE_DATAGRAM];
+        Word::Datagram(arrival("[fe80::1%7]:65535", Some("1.2.3.4")), &longest).write(&mut out);
+        assert_eq!(out.len(), LONGEST);
     }
 
     #[test]

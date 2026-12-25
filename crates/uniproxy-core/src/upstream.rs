@@ -343,7 +343,8 @@ impl TlsBuilder {
             (Some(base), true) => base.join(p),
             _ => p.to_path_buf(),
         };
-        std::fs::read(&full).map_err(|e| format!("backend_tls {}: {e}", full.display()))
+        // (`add server` comes here as well, on a thread that serves clients.)
+        uniproxy_io::file::read_whole(&full, 16 << 20).map_err(|e| format!("backend_tls {}: {e}", full.display()))
     }
 
     /// TLS settings for backend `b`, or `None` for a plain one.

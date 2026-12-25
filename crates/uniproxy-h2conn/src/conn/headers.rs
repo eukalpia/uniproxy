@@ -16,10 +16,9 @@ impl Connection {
         let kind = if let Some(st) = self.streams.get(&sid) {
             if st.head_received { Kind::Trailers } else { Kind::Response }
         } else if sid <= self.highest {
-            if self.is_tombstone(sid) {
-                Kind::Discard
-            } else {
-                return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "unexpected stream id"));
+            match self.tombstone_of(sid) {
+                Some(by_peer) => Kind::Discard { by_peer },
+                None => return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "unexpected stream id")),
             }
         } else if self.role == Role::Client {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "HEADERS on idle stream"));
@@ -96,7 +95,7 @@ impl Connection {
             return Err(self.fail(ErrorCode::COMPRESSION_ERROR, "HPACK decoding failed"));
         }
         match kind {
-            Kind::Discard => Ok(()),
+            Kind::Discard { by_peer } => self.after_reset(by_peer),
             Kind::Refused { after_shutdown } => self.refuse(stream, after_shutdown),
             Kind::Trailers => self.on_trailers(stream, end_stream, fields),
             Kind::New => self.on_request(stream, end_stream, fields),

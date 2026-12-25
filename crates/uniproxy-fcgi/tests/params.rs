@@ -165,6 +165,13 @@ fn names_that_map_to_one_fastcgi_name_are_joined_not_split() {
     assert_eq!(get(&p, "HTTP_X_FOO"), Some(&b"one, two, three"[..]));
 }
 
+/// A comma would be a part of the value before it, and that cookie would be another one.
+#[test]
+fn the_pieces_of_a_cookie_make_one() {
+    let r = Req::get("/a").header("cookie", "a=1").header("Cookie", "sid=x; b=2").header("Cookies", "no");
+    assert_eq!(get(&params_of(&r), "HTTP_COOKIE"), Some(&b"a=1; sid=x; b=2"[..]));
+}
+
 #[test]
 fn a_client_header_cannot_take_a_cgi_variable_name() {
     let r = Req::get("/a").header("Script-Name", "/evil").header("Server-Software", "x");

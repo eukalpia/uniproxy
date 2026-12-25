@@ -362,7 +362,7 @@ fn headers_padded_with_empty_payload_is_connection_frame_size_error() {
 }
 
 #[test]
-fn headers_depending_on_itself_is_stream_protocol_error() {
+fn headers_depending_on_itself_is_connection_protocol_error() {
     let payload = [0, 0, 0, 3, 0, b'h'];
     assert_eq!(
         p(
@@ -371,7 +371,7 @@ fn headers_depending_on_itself_is_stream_protocol_error() {
             3,
             &payload
         ),
-        Err(strm(3, C::PROTOCOL_ERROR))
+        Err(conn(C::PROTOCOL_ERROR))
     );
 }
 

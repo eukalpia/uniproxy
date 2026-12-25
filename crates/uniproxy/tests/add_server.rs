@@ -135,6 +135,7 @@ fn what_cannot_be_added_is_told_and_changes_nothing() {
         ("add server app/b localhost:1", "is a name"),
         ("add server app/b 127.0.0.1:1 track c", "No such server."),
         ("add server app/b 127.0.0.1:1 ssl ca-file /nonexistent.pem", "/nonexistent.pem"),
+        ("add server app/b 127.0.0.1:1 ssl ca-file /dev/zero", "not a regular file"),
         ("del server app/b", "No such server."),
         ("del server nope/b", "No such backend."),
         ("disable server app/a; del server app/a", "cannot be removed at runtime due to other configuration elements"),

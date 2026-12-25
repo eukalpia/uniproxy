@@ -77,7 +77,7 @@ impl Connection {
             dropped.sort_unstable();
             for stream in dropped {
                 self.streams.remove(&stream);
-                self.tombstone(stream);
+                self.tombstone(stream, true);
                 self.events.push_back(Event::Reset { stream, code: ErrorCode::REFUSED_STREAM, by_peer: true });
             }
         }
@@ -210,7 +210,7 @@ impl Connection {
             return Err(self.fail(ErrorCode::ENHANCE_YOUR_CALM, "RST_STREAM flood"));
         }
         if self.streams.remove(&sid).is_some() {
-            self.tombstone(sid);
+            self.tombstone(sid, true);
             self.events.push_back(Event::Reset {
                 stream: sid,
                 code,
@@ -242,8 +242,8 @@ impl Connection {
                 }
                 // Closed or reset: the bytes are discarded, their credit returned.
                 self.release(None, flow_len);
-                if self.is_tombstone(sid) {
-                    return Ok(());
+                if let Some(by_peer) = self.tombstone_of(sid) {
+                    return self.after_reset(by_peer);
                 }
                 return Err(self.fail(ErrorCode::STREAM_CLOSED, "DATA after END_STREAM"));
             }

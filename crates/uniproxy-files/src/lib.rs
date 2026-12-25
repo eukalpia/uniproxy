@@ -26,4 +26,4 @@ pub use answer::{Answer, Asked, Content, Found, Part, answer};
 pub use coding::{Coding, Codings, accepted};
 pub use listing::{Entry, listing};
 pub use mime::content_type;
-pub use name::{Named, Options, name};
+pub use name::{Named, Options, may_link_to, name};

@@ -17,10 +17,10 @@ mod path;
 
 use std::collections::HashMap;
 
-use uniproxy_config::model::{Action, Config, Route, Site};
+use uniproxy_config::model::{Action, Config, PathMatch, Route, Site};
 
 pub use host::{MAX_HOST_LEN, host_name};
-pub use path::is_suspicious_path;
+pub use path::{is_suspicious_path, plain_path};
 
 /// Индекс сайта в `Router`. Выдаётся только `Router::build`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,7 +58,8 @@ pub trait HeaderLookup {
     fn get(&self, name: &[u8]) -> Option<&[u8]>;
 }
 
-/// Вид запроса для сопоставления. Всё в сырых байтах, без декодирования процентов.
+/// Вид запроса для сопоставления. Всё в сырых байтах, без декодирования процентов: путь приводит к
+/// одному виду сам роутер ([`plain_path`]).
 #[derive(Clone, Copy)]
 pub struct RequestView<'a> {
     /// Метод, например `GET` (регистр важен).
@@ -93,6 +94,15 @@ pub struct Router {
     route_slots: Vec<Slot>,
 }
 
+/// The path of a route is compared with the one spelling of the path of a request, so it has to have
+/// that as well.
+fn spell_plainly(path: &mut PathMatch) {
+    let (PathMatch::Exact(text) | PathMatch::Prefix(text)) = path;
+    if let Some(plain) = plain_path(text.as_bytes()).and_then(|p| String::from_utf8(p.into_owned()).ok()) {
+        *text = plain;
+    }
+}
+
 impl Router {
     /// Строит роутер из конфига. Конфиг должен пройти `uniproxy_config::from_yaml`.
     ///
@@ -102,7 +112,8 @@ impl Router {
     /// # Panics
     /// Если сайтов или маршрутов больше `u32::MAX`.
     pub fn build(config: &Config) -> Router {
-        let sites = config.sites.clone();
+        let mut sites = config.sites.clone();
+        sites.iter_mut().flat_map(|s| &mut s.routes).for_each(|r| spell_plainly(&mut r.matcher.path));
         let mut exact = HashMap::with_capacity(sites.len());
         let mut wildcard = HashMap::new();
         let mut fallback = None;
@@ -188,9 +199,8 @@ impl Router {
 
     /// [`route`](Router::route), but those that match and are not `usable` are passed over.
     pub fn route_usable(&self, site: SiteId, req: &RequestView<'_>, mut usable: impl FnMut(RouteId) -> bool) -> Option<RouteId> {
-        if is_suspicious_path(req.path) {
-            return None;
-        }
+        let path = plain_path(req.path)?;
+        let req = &RequestView { path: &path, ..*req };
         let s = self.sites.get(site.0 as usize)?;
         let base = self.route_base[site.0 as usize];
         s.routes

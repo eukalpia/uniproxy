@@ -2,7 +2,7 @@
 
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::{IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 
 use super::{Links, Moment};
 use crate::sys::cvt;
@@ -59,8 +59,9 @@ impl Reading {
         Some(unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast()) }.to_bytes().to_vec())
     }
 
-    /// What `name` is; `None` if it is nothing that is served, or has gone.
-    fn entry(&self, name: Vec<u8>, links: Links) -> Option<Entry> {
+    /// What `name` is; `None` if it is nothing that is served, or has gone. `open` opens it as a client
+    /// would get it.
+    fn entry(&self, name: Vec<u8>, open: &dyn Fn(&[u8]) -> io::Result<OwnedFd>, links: Links) -> Option<Entry> {
         let path = std::ffi::CString::new(name.as_slice()).ok()?;
         let look = |flags| {
             // SAFETY: `stat` is numbers, for which zeroes are valid.
@@ -74,10 +75,11 @@ impl Reading {
             match links {
                 Links::Refuse => return None,
                 Links::Follow => st = look(0)?,
-                // Where it leads is seen when it is opened. Its own length says nothing.
+                // Nobody is to hear of one that leads to where it may not.
                 Links::Inside => {
-                    let modified = Moment { secs: st.st_mtime, nanos: 0 };
-                    return Some(Entry { name, dir: false, len: 0, modified });
+                    let there = open(&name).ok()?;
+                    // SAFETY: the descriptor is open, and `st` is writable.
+                    cvt(unsafe { libc::fstat(there.as_raw_fd(), &raw mut st) }).ok()?;
                 }
             }
         }
@@ -89,7 +91,7 @@ impl Reading {
     }
 }
 
-pub(super) fn list(dir: OwnedFd, links: Links, most: usize) -> io::Result<Listed> {
+pub(super) fn list(dir: OwnedFd, open: &dyn Fn(&[u8]) -> io::Result<OwnedFd>, links: Links, most: usize) -> io::Result<Listed> {
     let mut dir = Reading::of(dir)?;
     let mut out = Listed::default();
     while let Some(name) = dir.next() {
@@ -100,7 +102,7 @@ pub(super) fn list(dir: OwnedFd, links: Links, most: usize) -> io::Result<Listed
             out.more = true;
             break;
         }
-        out.entries.extend(dir.entry(name, links));
+        out.entries.extend(dir.entry(name, open, links));
     }
     Ok(out)
 }

@@ -273,3 +273,18 @@ fn router_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Router>();
 }
+
+/// A server may take each of these for `/admin`: they are not to come to it by the route for the rest.
+#[test]
+fn a_route_is_not_walked_around_by_another_spelling() {
+    let r = one_site(vec![exact("/admin", "guarded"), prefix("/admin", "guarded"), prefix("/%d0%bf/x", "ru"), prefix("", "open")]);
+    let to = |path: &str| get(&r, sid(&r), b"GET", path.as_bytes(), b"", &[]);
+    for path in ["/admin", "//admin", "/%61dmin/x", "/admin;v=1", "/admin;v=1/x", "/;a/admin/", "///admin//x"] {
+        assert_eq!(to(path).as_deref(), Some("guarded"), "{path}");
+    }
+    for path in ["/administrator", "/a/admin", "/admin%2Bx", "/ADMIN"] {
+        assert_eq!(to(path).as_deref(), Some("open"), "{path}");
+    }
+    assert_eq!(to("/%D0%BF/x/y").as_deref(), Some("ru"), "the path of a route has the same spelling");
+    assert_eq!(to("/admin/..;/x"), None);
+}

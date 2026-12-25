@@ -216,6 +216,43 @@ fn frames_that_cross_the_end_of_a_stream_are_no_glitches() {
 }
 
 /// Streams that are open when the polite way has been tried still count.
+/// Who has reset a stream has nothing more to say on it. Every block has to be read all the same.
+#[test]
+fn frames_after_the_peers_own_reset_are_glitches() {
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(1, GET, false)).unwrap();
+    feed_all(&mut conn, &Client::rst(1, ErrorCode::CANCEL)).unwrap();
+    let before = conn.glitches();
+    feed_all(&mut conn, &client.headers(1, &[(b"x-new", b"in the table")], true)).unwrap();
+    assert_eq!(conn.glitches(), before + 1);
+    let err = (0..limits().glitches_threshold).find_map(|_| conn.feed(&client.headers(1, &[(b"a", b"b")], true), 0).err());
+    assert_eq!(err.unwrap().code, ErrorCode::ENHANCE_YOUR_CALM);
+    // One that we have reset is another matter: the frames may have crossed.
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(1, GET, false)).unwrap();
+    conn.send_reset(1, ErrorCode::CANCEL).unwrap();
+    let before = conn.glitches();
+    feed_all(&mut conn, &client.headers(1, &[(b"a", b"b")], true)).unwrap();
+    assert_eq!(conn.glitches(), before);
+}
+
+/// A block that nobody reads leaves the table of the reader behind that of the writer: the next request
+/// would have the fields of another one.
+#[test]
+fn a_stream_that_depends_on_itself_ends_the_connection() {
+    let (mut conn, mut client) = server();
+    let mut wire = client.headers(1, GET, true);
+    // The same block with a priority in front: 5 bytes, of which the first 4 name the stream.
+    let block = wire.split_off(9);
+    let len = (block.len() + 5) as u32;
+    wire[..3].copy_from_slice(&len.to_be_bytes()[1..]);
+    wire[4] |= flags::PRIORITY;
+    wire.extend([0, 0, 0, 1, 15]);
+    wire.extend(block);
+    let err = conn.feed(&wire, 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PROTOCOL_ERROR);
+}
+
 #[test]
 fn at_the_threshold_the_connection_closes() {
     let mut conn = server_with(|s| s.abuse.glitches_threshold = 4);

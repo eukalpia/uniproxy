@@ -207,6 +207,15 @@ fn parameters_and_headers_of_the_configuration() {
     assert_eq!((got.get("SCRIPT_FILENAME"), got.get("HTTP_AUTHORIZATION")), ("/srv/www/new", ""));
 }
 
+/// The application decides by the address whom it trusts.
+#[test]
+fn an_application_hears_of_the_client_that_the_rules_name() {
+    let more = "      set_param:\n        - { name: SEEN, value: \"%[src]\" }\n";
+    let rest = "    http_request:\n      - \"set-src req.hdr(x-real-ip)\"\n      - \"set-dst-port int(8443)\"\n";
+    let got = given(more, rest, "GET / HTTP/1.1\r\nHost: a.test\r\nX-Real-IP: 9.8.7.6\r\n\r\n");
+    assert_eq!((got.get("REMOTE_ADDR"), got.get("SEEN"), got.get("SERVER_PORT")), ("9.8.7.6", "9.8.7.6", "8443"));
+}
+
 /// The name that a client gives is not a user until its password was right.
 #[test]
 fn the_user_is_one_whose_password_was_checked() {

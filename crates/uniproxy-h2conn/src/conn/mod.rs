@@ -81,7 +81,8 @@ pub struct Connection {
     highest: u32,
     /// Streams the peer has opened on this connection (for `max_total_streams`).
     opened: u32,
-    tombstones: VecDeque<u32>,
+    /// Streams that were reset, and whether the peer did it.
+    tombstones: VecDeque<(u32, bool)>,
     block: Option<Block>,
 
     decoder: Decoder,
@@ -175,8 +176,8 @@ enum Kind {
     /// Streams over the concurrency limit are a glitch instead: the peer went
     /// beyond what we advertised.
     Refused { after_shutdown: bool },
-    /// A block for a tombstoned stream. It is decoded and dropped.
-    Discard,
+    /// A block for a stream that was reset. It is decoded and dropped.
+    Discard { by_peer: bool },
 }
 
 /// Connection-level failure inside the state machine.

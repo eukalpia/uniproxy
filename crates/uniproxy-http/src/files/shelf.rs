@@ -228,7 +228,7 @@ impl Shelf {
         };
         let (files, name, path) = (files.clone(), wanted.name.clone(), wanted.path.clone());
         elsewhere(move || {
-            let listed = match dir.list(&name, files.links, MOST_LISTED) {
+            let listed = match dir.list(&name, files.links, &|real| files.may_link_to(real), MOST_LISTED) {
                 Err(e) if is_absent(&e) => return Ok(None),
                 listed => listed?,
             };
@@ -261,7 +261,7 @@ fn push_below(all: &mut Vec<u8>, dir: &[u8], name: &[u8]) {
 }
 
 fn look(dir: &Dir, files: &Files, name: &[u8], known: &[Facts], disk: Disk) -> io::Result<Seen> {
-    let open = |name: &[u8]| match dir.open(name, files.links, disk) {
+    let open = |name: &[u8]| match dir.open(name, files.links, &|real| files.may_link_to(real), disk) {
         Ok(Opened::File(file)) => Ok(Some(Seen::File { plain: Raw { file, bytes: None }, packed: Vec::new() })),
         Ok(Opened::Dir) => Ok(Some(Seen::Dir)),
         Ok(Opened::Other) => Ok(None),
@@ -325,6 +325,11 @@ fn whole(file: &File, disk: Disk) -> io::Result<Option<Vec<u8>>> {
 }
 
 impl Files {
+    /// Whether a link may lead to the file of this name: not if the name itself is not served.
+    fn may_link_to(&self, real: &[u8]) -> bool {
+        uniproxy_files::may_link_to(real, self.names) && !is_php(real)
+    }
+
     /// Once for each configuration: a link that is not followed looks like a file that is missing.
     fn tell_of_link(&self, name: &[u8]) {
         if !self.told.swap(true, std::sync::atomic::Ordering::Relaxed) {

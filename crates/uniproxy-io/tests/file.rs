@@ -4,7 +4,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 
-use uniproxy_io::file::{Dir, Disk, File, Links, Opened, is_absent, is_refused_link};
+use uniproxy_io::file::{Dir, Disk, File, Links, Opened, is_absent, is_refused_link, read_whole};
 
 /// A directory of the test's own, removed at its end.
 struct Temp(PathBuf);
@@ -29,7 +29,7 @@ impl Drop for Temp {
 }
 
 fn file(dir: &Dir, name: &str) -> File {
-    match dir.open(name.as_bytes(), Links::Inside, Disk::Wait).unwrap() {
+    match dir.open(name.as_bytes(), Links::Inside, &|_| true, Disk::Wait).unwrap() {
         Opened::File(f) => f,
         other => panic!("{name}: {other:?}"),
     }
@@ -43,7 +43,7 @@ fn only_regular_files_are_files() {
     let _socket = std::os::unix::net::UnixListener::bind(t.0.join("s")).unwrap();
     assert!(std::process::Command::new("mkfifo").arg(t.0.join("p")).status().unwrap().success());
     let dir = t.dir();
-    let open = |name: &str| dir.open(name.as_bytes(), Links::Inside, Disk::Wait);
+    let open = |name: &str| dir.open(name.as_bytes(), Links::Inside, &|_| true, Disk::Wait);
     assert!(matches!(open("d"), Ok(Opened::Dir)));
     assert!(matches!(open(""), Ok(Opened::Dir)));
     assert_eq!(file(&dir, "f").facts().len, 3);
@@ -56,12 +56,25 @@ fn only_regular_files_are_files() {
 }
 
 #[test]
+fn only_a_regular_file_of_a_sane_size_is_read_whole() {
+    let t = Temp::new("whole");
+    fs::write(t.0.join("f"), "abc").unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(t.0.join("p")).status().unwrap().success());
+    let read = |name: &str, most| read_whole(&t.0.join(name), most);
+    assert_eq!(read("f", 3).unwrap(), b"abc");
+    assert!(read("f", 2).is_err());
+    assert!(read("p", 9).is_err(), "nobody writes to it");
+    assert!(read("", 9).is_err() && read("none", 9).is_err());
+    assert!(read_whole("/dev/zero".as_ref(), 9).is_err());
+}
+
+#[test]
 fn a_link_that_leads_out_is_told_apart() {
     let t = Temp::new("links");
     std::os::unix::fs::symlink("/etc/passwd", t.0.join("out")).unwrap();
-    let e = t.dir().open(b"out", Links::Inside, Disk::Wait).unwrap_err();
+    let e = t.dir().open(b"out", Links::Inside, &|_| true, Disk::Wait).unwrap_err();
     assert!(is_refused_link(&e) && is_absent(&e), "{e}");
-    assert!(matches!(t.dir().open(b"out", Links::Follow, Disk::Wait), Ok(Opened::File(_))));
+    assert!(matches!(t.dir().open(b"out", Links::Follow, &|_| true, Disk::Wait), Ok(Opened::File(_))));
 }
 
 #[test]
@@ -177,19 +190,25 @@ fn a_directory_is_listed() {
     fs::create_dir(t.0.join("sub")).unwrap();
     fs::write(t.0.join("sub/a.txt"), "abcd").unwrap();
     fs::create_dir(t.0.join("sub/d")).unwrap();
-    std::os::unix::fs::symlink("a.txt", t.0.join("sub/link")).unwrap();
+    for (to, name) in [("a.txt", "link"), ("none", "sub-dangling"), ("../../x", "out"), ("d", "to-d"), (".env", "to-hidden")] {
+        std::os::unix::fs::symlink(to, t.0.join("sub").join(name)).unwrap();
+    }
+    fs::write(t.0.join("sub/.env"), "secret").unwrap();
+    let may = |real: &[u8]| real != b"sub/.env";
     let names = |links| {
-        let listed = t.dir().list(b"sub", links, 100).unwrap();
+        let listed = t.dir().list(b"sub", links, &may, 100).unwrap();
         assert!(!listed.more);
         let mut all: Vec<_> = listed.entries.into_iter().map(|e| (String::from_utf8(e.name).unwrap(), e.dir, if e.dir { 0 } else { e.len })).collect();
         all.sort();
         all
     };
-    let plain = [("a.txt".to_owned(), false, 4), ("d".to_owned(), true, 0)];
+    let own = |name: &str, dir, len| (name.to_owned(), dir, len);
+    let plain = [own(".env", false, 6), own("a.txt", false, 4), own("d", true, 0)];
     assert_eq!(names(Links::Refuse), plain);
-    assert_eq!(names(Links::Follow)[2], ("link".to_owned(), false, 4));
-    assert_eq!(names(Links::Inside)[2], ("link".to_owned(), false, 0));
-    let two = t.dir().list(b"sub", Links::Inside, 2).unwrap();
+    let inside = [&plain[..], &[own("link", false, 4), own("to-d", true, 0)]].concat();
+    assert_eq!(names(Links::Inside), inside, "nothing that cannot be had is told of");
+    assert_eq!(names(Links::Follow), [&inside[..], &[own("to-hidden", false, 6)]].concat());
+    let two = t.dir().list(b"sub", Links::Inside, &may, 2).unwrap();
     assert!(two.more && two.entries.len() == 2);
-    assert!(t.dir().list(b"sub/a.txt", Links::Inside, 2).is_err());
+    assert!(t.dir().list(b"sub/a.txt", Links::Inside, &may, 2).is_err());
 }

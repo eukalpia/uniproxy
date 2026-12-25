@@ -44,24 +44,28 @@ pub(super) fn root(path: &Path, disk: Disk) -> io::Result<OwnedFd> {
     }
 }
 
-pub(super) fn beneath(dir: BorrowedFd<'_>, name: &[u8], links: Links, disk: Disk) -> io::Result<OwnedFd> {
+/// `may`: whether a link may lead to the file or directory of this name below `dir`. It is asked with
+/// [`Links::Inside`] only.
+pub(super) fn beneath(dir: BorrowedFd<'_>, name: &[u8], links: Links, may: &dyn Fn(&[u8]) -> bool, disk: Disk) -> io::Result<OwnedFd> {
     let path = checked(name)?;
     #[cfg(target_os = "linux")]
     {
         let how = match links {
-            Links::Inside => libc::RESOLVE_BENEATH,
-            Links::Refuse => libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
+            // The kernel does not say where a link has led.
+            Links::Inside | Links::Refuse => libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
             Links::Follow => 0,
         };
-        if let Some(done) = kernel::open(dir.as_raw_fd(), &path, ANY, how, disk) {
-            return done;
+        match kernel::open(dir.as_raw_fd(), &path, ANY, how, disk) {
+            Some(Err(e)) if links == Links::Inside && e.raw_os_error() == Some(libc::ELOOP) => {}
+            Some(done) => return done,
+            None => {}
         }
     }
     match (disk, links) {
         (Disk::Never, _) => Err(io::ErrorKind::WouldBlock.into()),
         (Disk::Wait, Links::Follow) => openat(dir.as_raw_fd(), &path, ANY),
-        (Disk::Wait, Links::Inside) => walk(dir, name, true),
-        (Disk::Wait, Links::Refuse) => walk(dir, name, false),
+        (Disk::Wait, Links::Inside) => walk(dir, name, Some(may)),
+        (Disk::Wait, Links::Refuse) => walk(dir, name, None),
     }
 }
 
@@ -100,29 +104,44 @@ fn read_link(dir: RawFd, name: &CStr) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Goes from `root` along `name` one part at a time.
-fn walk(root: BorrowedFd<'_>, name: &[u8], follow: bool) -> io::Result<OwnedFd> {
+/// Whether a link may lead to the file of this name.
+type May<'a> = &'a dyn Fn(&[u8]) -> bool;
+
+/// A directory on the way, by the name it has in the one before.
+struct Step {
+    dir: OwnedFd,
+    name: Vec<u8>,
+}
+
+/// Goes from `root` along `name` one part at a time. Links are followed to where they `may` lead, or not
+/// at all.
+fn walk(root: BorrowedFd<'_>, name: &[u8], may: Option<May<'_>>) -> io::Result<OwnedFd> {
     let mut parts: VecDeque<Vec<u8>> = parts_of(name).collect();
     // The directories below `root` that lead to where we are: `..` goes back to the one before,
     // whatever has been renamed meanwhile, and there is none before the first.
-    let mut way: Vec<OwnedFd> = Vec::new();
+    let mut way: Vec<Step> = Vec::new();
     let mut links = 0;
+    let checked = |fd: OwnedFd, way: &[Step], last: Option<&[u8]>, links: usize| {
+        let names: Vec<&[u8]> = way.iter().map(|step| step.name.as_slice()).chain(last).collect();
+        let good = links == 0 || may.is_some_and(|may| may(&names.join(&b'/')));
+        if good { Ok(fd) } else { Err(error(libc::EXDEV)) }
+    };
     while let Some(part) = parts.pop_front() {
         if part == b".." {
             way.pop().ok_or_else(|| error(libc::EXDEV))?;
             continue;
         }
-        let here = way.last().map_or(root, AsFd::as_fd).as_raw_fd();
+        let here = way.last().map_or(root, |step| step.dir.as_fd()).as_raw_fd();
         let part = CString::new(part)?;
         let flags = if parts.is_empty() { ANY } else { PASS };
         match openat(here, &part, flags | libc::O_NOFOLLOW) {
-            Ok(last) if parts.is_empty() => return Ok(last),
-            Ok(dir) => way.push(dir),
+            Ok(last) if parts.is_empty() => return checked(last, &way, Some(part.as_bytes()), links),
+            Ok(dir) => way.push(Step { dir, name: part.into_bytes() }),
             // Every system has its own word for a link here; Linux says that it is no directory.
             Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::EMLINK | libc::ENOTDIR)) => {
                 let Some(to) = read_link(here, &part)? else { return Err(e) };
                 links += 1;
-                if !follow || links > MOST_LINKS {
+                if may.is_none() || links > MOST_LINKS {
                     return Err(error(libc::ELOOP));
                 }
                 if to.first() == Some(&b'/') {
@@ -135,7 +154,8 @@ fn walk(root: BorrowedFd<'_>, name: &[u8], follow: bool) -> io::Result<OwnedFd> 
             Err(e) => return Err(e),
         }
     }
-    openat(way.last().map_or(root, AsFd::as_fd).as_raw_fd(), c".", ANY)
+    let last = openat(way.last().map_or(root, |step| step.dir.as_fd()).as_raw_fd(), c".", ANY)?;
+    checked(last, &way, None, links)
 }
 
 fn parts_of(name: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + '_ {
@@ -246,15 +266,26 @@ mod tests {
         let all = good.iter().map(|(n, w)| (*n, Ok((*w).to_owned())));
         let all = all.chain(leaving.iter().map(|n| (*n, Err(libc::EXDEV)))).chain(bad.iter().map(|(n, e)| (*n, Err(*e))));
         for (name, want) in all {
-            assert_eq!(look(walk(root.as_fd(), name.as_bytes(), true)), want, "walk {name}");
-            assert_eq!(look(beneath(root.as_fd(), name.as_bytes(), Links::Inside, Disk::Wait)), want, "beneath {name}");
+            assert_eq!(look(walk(root.as_fd(), name.as_bytes(), Some(&|_| true))), want, "walk {name}");
+            assert_eq!(look(beneath(root.as_fd(), name.as_bytes(), Links::Inside, &|_| true, Disk::Wait)), want, "beneath {name}");
         }
+        // Where a link leads is told by the names that are there without it.
+        for (name, real) in [("to-g", "a/b/g"), ("to-b/g", "a/b/g"), ("to-b", "a/b"), ("a/b/up", "f"), ("a/b/top", ""), ("a/b/top/a", "a")] {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let refuse = |real: &[u8]| {
+                asked.borrow_mut().push(String::from_utf8(real.to_vec()).unwrap());
+                false
+            };
+            assert_eq!(look(beneath(root.as_fd(), name.as_bytes(), Links::Inside, &refuse, Disk::Wait)), Err(libc::EXDEV), "{name}");
+            assert_eq!(*asked.borrow(), [real], "{name}");
+        }
+        assert_eq!(look(beneath(root.as_fd(), b"a/b/g", Links::Inside, &|_| false, Disk::Wait)), Ok("g".to_owned()), "there is no link");
         for name in ["to-g", "to-b/g", "leak", "absolute", "round"] {
-            assert_eq!(look(walk(root.as_fd(), name.as_bytes(), false)), Err(libc::ELOOP), "walk {name} without links");
-            assert_eq!(look(beneath(root.as_fd(), name.as_bytes(), Links::Refuse, Disk::Wait)), Err(libc::ELOOP), "{name} without links");
+            assert_eq!(look(walk(root.as_fd(), name.as_bytes(), None)), Err(libc::ELOOP), "walk {name} without links");
+            assert_eq!(look(beneath(root.as_fd(), name.as_bytes(), Links::Refuse, &|_| true, Disk::Wait)), Err(libc::ELOOP), "{name} without links");
         }
-        assert_eq!(look(walk(root.as_fd(), b"a/b/g", false)), Ok("g".to_owned()));
-        assert_eq!(look(beneath(root.as_fd(), b"leak", Links::Follow, Disk::Wait)), Ok("secret".to_owned()));
+        assert_eq!(look(walk(root.as_fd(), b"a/b/g", None)), Ok("g".to_owned()));
+        assert_eq!(look(beneath(root.as_fd(), b"leak", Links::Follow, &|_| false, Disk::Wait)), Ok("secret".to_owned()));
         fs::remove_dir_all(&top).unwrap();
     }
 

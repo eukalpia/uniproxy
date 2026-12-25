@@ -88,7 +88,12 @@ fn rate_limit(d: &Deciding<'_>) -> Result<(), Halt> {
     let Some(lim) = &svc.rate_limits[d.site.index()] else { return Ok(()) };
     let key = match &lim.key {
         RateKey::Ip => d.conn.peer.ip().map(StickKey::Ip),
-        RateKey::Header(name) => header(d.parts.req.headers, name.as_bytes()).map(|v| StickKey::Bytes(v.into())),
+        // Without the header a client is known by its address: it must not get around the limit by
+        // leaving the header out.
+        RateKey::Header(name) => match header(d.parts.req.headers, name.as_bytes()) {
+            Some(value) => Some(StickKey::Bytes(value.into())),
+            None => d.conn.peer.ip().map(StickKey::Ip),
+        },
     };
     let Some(key) = key else { return Ok(()) };
     let now_ms = rt::now().saturating_duration_since(svc.epoch).as_millis() as u64;

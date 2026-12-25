@@ -158,7 +158,11 @@ fn multipart_parts_add_up_to_the_declared_length() {
 fn the_boundary_is_the_same_for_the_same_file() {
     let first = range_of("bytes=0-0,2-2");
     let second = range_of("bytes=0-0,2-2");
-    assert_eq!(header(&first.headers, "Content-Type"), header(&second.headers, "Content-Type"));
+    let kind = header(&first.headers, "Content-Type").unwrap();
+    assert_eq!(Some(kind), header(&second.headers, "Content-Type"));
+    // A file could have in it what everybody can know: then its reader would see parts of its making.
+    let tag = header(&first.headers, "ETag").unwrap().trim_matches('"');
+    assert!(!kind.contains(tag), "{kind}: {tag}");
 }
 
 #[test]

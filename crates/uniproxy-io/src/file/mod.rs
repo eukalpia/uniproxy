@@ -87,10 +87,13 @@ impl Dir {
     /// Opens what `name` names: parts separated by single slashes, without `.` and `..`, or
     /// nothing at all for the directory itself.
     ///
-    /// `EXDEV` tells of a link that leads out, `ELOOP` of one that is not followed: see
-    /// [`is_refused_link`].
-    pub fn open(&self, name: &[u8], links: Links, disk: Disk) -> io::Result<Opened> {
-        let file = std::fs::File::from(open::beneath(self.0.as_fd(), name, links, disk)?);
+    /// With [`Links::Inside`] a link leads only to what it `may`: that is asked with the name below
+    /// this directory that has no link in it.
+    ///
+    /// `EXDEV` tells of a link that leads out or to where it may not, `ELOOP` of one that is not
+    /// followed: see [`is_refused_link`].
+    pub fn open(&self, name: &[u8], links: Links, may: &dyn Fn(&[u8]) -> bool, disk: Disk) -> io::Result<Opened> {
+        let file = std::fs::File::from(open::beneath(self.0.as_fd(), name, links, may, disk)?);
         let meta = file.metadata()?;
         if meta.is_dir() {
             return Ok(Opened::Dir);
@@ -102,11 +105,32 @@ impl Dir {
         Ok(Opened::File(File { file, facts }))
     }
 
-    /// The entries of the directory `name`, at most `most` of them, in no order. This waits for
-    /// the disk.
-    pub fn list(&self, name: &[u8], links: Links, most: usize) -> io::Result<Listed> {
-        list::list(open::beneath(self.0.as_fd(), name, links, Disk::Wait)?, links, most)
+    /// The entries of the directory `name`, at most `most` of them, in no order. Links are among them
+    /// if [`open`](Self::open) follows them. This waits for the disk.
+    pub fn list(&self, name: &[u8], links: Links, may: &dyn Fn(&[u8]) -> bool, most: usize) -> io::Result<Listed> {
+        let open = |entry: &[u8]| {
+            let path = if name.is_empty() { entry.to_vec() } else { [name, b"/", entry].concat() };
+            open::beneath(self.0.as_fd(), &path, links, may, Disk::Wait)
+        };
+        list::list(open::beneath(self.0.as_fd(), name, links, may, Disk::Wait)?, &open, links, most)
     }
+}
+
+/// The bytes of the regular file at `path`, `most` at most: a pipe that nobody writes to does not hold up
+/// the thread, and a device without an end does not fill the memory.
+pub fn read_whole(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(io::Error::other(format!("longer than {most} bytes")));
+    }
+    Ok(bytes)
 }
 
 /// Whether `e` is of [`Dir::open`] and says that there is nothing under this name. A link that is

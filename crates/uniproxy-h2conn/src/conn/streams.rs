@@ -42,7 +42,7 @@ impl Connection {
     /// tombstone, the reset counts toward the own-reset limit, and the error is a glitch.
     pub(super) fn stream_error(&mut self, sid: u32, code: ErrorCode) -> Step {
         let existed = self.streams.remove(&sid).is_some();
-        self.tombstone(sid);
+        self.tombstone(sid, false);
         self.write_rst(sid, code);
         if existed {
             self.events.push_back(Event::Reset {
@@ -60,7 +60,7 @@ impl Connection {
     }
 
     pub(super) fn refuse(&mut self, sid: u32, after_shutdown: bool) -> Step {
-        self.tombstone(sid);
+        self.tombstone(sid, false);
         self.write_rst(sid, ErrorCode::REFUSED_STREAM);
         if !after_shutdown {
             return self.glitch();
@@ -76,15 +76,22 @@ impl Connection {
         Ok(())
     }
 
-    pub(super) fn is_tombstone(&self, sid: u32) -> bool {
-        self.tombstones.contains(&sid)
+    /// Whether the stream was reset, and if so, whether by the peer.
+    pub(super) fn tombstone_of(&self, sid: u32) -> Option<bool> {
+        self.tombstones.iter().find(|(id, _)| *id == sid).map(|(_, by_peer)| *by_peer)
     }
 
-    pub(super) fn tombstone(&mut self, sid: u32) {
+    pub(super) fn tombstone(&mut self, sid: u32, by_peer: bool) {
         if self.tombstones.len() == TOMBSTONES {
             self.tombstones.pop_front();
         }
-        self.tombstones.push_back(sid);
+        self.tombstones.push_back((sid, by_peer));
+    }
+
+    /// A frame has come for a stream that was reset. It may have crossed our reset on its way; who has
+    /// reset it himself knows better (RFC 9113 section 5.1).
+    pub(super) fn after_reset(&mut self, by_peer: bool) -> Step {
+        if by_peer { self.glitch() } else { Ok(()) }
     }
 
     /// Counts an event against the protocol that the connection survives. At 3/4 of the

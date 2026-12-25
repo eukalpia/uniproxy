@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx as _;
 use uniproxy_config::model::RestrictHdrNames;
+use uniproxy_core::greeting::Ends;
 use uniproxy_core::pace::Pace;
 use uniproxy_h1::{BodyKind, Header, Request};
 use uniproxy_rt::Parting;
@@ -18,7 +19,7 @@ use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
 use super::plan::Persistence;
 use crate::stick::Sticking;
 use super::{BODY_SEEN, Deciding, Memo, header};
-use crate::ctx::{AuthCtx, ReqCtx};
+use crate::ctx::{AuthCtx, ConnInfo, ReqCtx};
 use crate::fastcgi::{App, Asked};
 use crate::head::{method_bytes, method_from, split_target};
 use crate::reply::{self, Halt, Over, OwnReply, Resume, Wait};
@@ -245,7 +246,11 @@ impl Eval<'_> {
             version: received.version,
             headers: &headers,
         };
-        let ctx = ReqCtx { req: &req, ..self.ctx };
+        // The client as the rules left it, too (`set-src`, `set-dst`).
+        let mut ends = Ends { client: self.ctx.conn.peer, local: self.ctx.conn.local };
+        edits.iter().for_each(|e| ends.moved(e.client()));
+        let conn = ConnInfo { peer: ends.client, local: ends.local, ..self.ctx.conn };
+        let ctx = ReqCtx { conn, req: &req, ..self.ctx };
         app.asked(&ctx, self.d.conn.https(), memo.user.get().cloned(), &mut self.scratch)
     }
 

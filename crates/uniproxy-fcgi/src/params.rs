@@ -180,20 +180,22 @@ fn write_headers(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) -
         if total > MAX_PAIR_PART {
             return Err(FcgiError::BadField);
         }
-        put_group(s, parts, group.iter().map(|h| h.value), total);
+        // HTTP/2 clients send a cookie in pieces (RFC 9113, 8.2.3).
+        let between = if name_eq(name, b"cookie") { b"; " } else { b", " };
+        put_group(s, parts, group.iter().map(|h| h.value), between, total);
     }
     Ok(())
 }
 
-/// Writes one parameter whose value is several values joined with `, `.
-fn put_group<'a>(s: &mut Stream<'_>, name: &[&[u8]], values: impl Iterator<Item = &'a [u8]>, total: usize) {
+/// Writes one parameter whose value is several values with `between` between them.
+fn put_group<'a>(s: &mut Stream<'_>, name: &[&[u8]], values: impl Iterator<Item = &'a [u8]>, between: &[u8; 2], total: usize) {
     let name_len: usize = name.iter().map(|p| p.len()).sum();
     put_length(s, name_len);
     put_length(s, total);
     s.name_parts(name);
     for (i, v) in values.enumerate() {
         if i > 0 {
-            s.bytes(b", ");
+            s.bytes(between);
         }
         s.bytes(v);
     }

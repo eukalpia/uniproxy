@@ -2,6 +2,9 @@
 //! the body. It writes nothing. The caller writes `Content-Length` from `len`, and leaves the
 //! body out for HEAD.
 
+use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
+
 use uniproxy_time::http_date;
 
 use crate::coding::Coding;
@@ -118,8 +121,7 @@ fn single(found: &Found<'_>, tag: &Validator, from: u64, to: u64) -> Answer {
 }
 
 fn several(found: &Found<'_>, tag: &Validator, list: &[(u64, u64)]) -> Answer {
-    // Derived from the validator, so no randomness, and the same for the same file.
-    let boundary = format!("uniproxy-{}", tag.inner);
+    let boundary = boundary(tag);
     let (parts, len) = multipart::build(list, found.len, &boundary, file_type(found));
     let content_type = format!("multipart/byteranges; boundary={boundary}");
     Answer {
@@ -128,6 +130,14 @@ fn several(found: &Found<'_>, tag: &Validator, list: &[(u64, u64)]) -> Answer {
         len,
         content: Content::Parts(parts),
     }
+}
+
+/// The same for the same file. Nobody can know it before he has got it, so no file has it inside: a new
+/// file has another one.
+fn boundary(tag: &Validator) -> String {
+    static KEYS: LazyLock<[RandomState; 2]> = LazyLock::new(Default::default);
+    let [a, b] = KEYS.each_ref().map(|key| key.hash_one(&tag.inner));
+    format!("uniproxy-{a:016x}{b:016x}")
 }
 
 fn unsatisfiable(found: &Found<'_>, tag: &Validator) -> Answer {

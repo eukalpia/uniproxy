@@ -345,6 +345,34 @@ fn a_file_that_is_written_over_while_it_is_sent_is_cut() {
     });
 }
 
+/// What is not served under its own name does not come out under the name of a link.
+#[test]
+fn a_link_does_not_lead_to_what_is_hidden() {
+    let site = Site::new("links", &[(".env", b"secret"), (".git/config", b"secret"), ("lib/conf.php", b"<?php 1"), ("..2024/page.html", b"page"), ("x.txt", b"x")]);
+    let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, site.root().join(name)).unwrap();
+    for (to, name) in [(".env", "a.txt"), (".git", "git"), ("lib/conf.php", "conf.txt"), ("../nowhere", "out")] {
+        link(to, name);
+    }
+    // As in a volume of Kubernetes.
+    link("..2024", "..data");
+    link("..data/page.html", "page.html");
+    link("x.txt", "y.txt");
+    rt::block_on(async {
+        let p = site.proxy(", listing: true");
+        client(move || {
+            for path in ["/a.txt", "/git/config", "/git/", "/conf.txt", "/out"] {
+                assert_eq!(get(p, path).status, 404, "{path}");
+            }
+            assert_eq!((get(p, "/page.html").body, get(p, "/y.txt").body), (b"page".to_vec(), b"x".to_vec()));
+            let list = String::from_utf8(get(p, "/").body).unwrap();
+            for (name, shown) in [("a.txt", false), ("git", false), ("conf.txt", false), ("out", false), ("page.html", true), ("y.txt", true)] {
+                assert_eq!(list.contains(&format!("\"{name}")) || list.contains(&format!(">{name}")), shown, "{name}: {list}");
+            }
+        })
+        .await;
+    });
+}
+
 #[test]
 fn a_page_for_every_path_that_is_not_there() {
     let site = Site::new("fallback", &[("index.html", b"app"), ("app.js", b"js"), ("img/x", b"x")]);

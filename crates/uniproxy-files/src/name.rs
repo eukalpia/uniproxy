@@ -203,6 +203,13 @@ fn is_hidden(seg: &[u8], first: bool, options: Options) -> bool {
     !options.hidden && seg.first() == Some(&b'.') && !(first && seg == b".well-known")
 }
 
+/// Whether a link may lead to `file`, a name like that of [`Named::File`]: what is not served under its
+/// own name is not served under another. A name with two dots in front is no secret but the way in
+/// which Kubernetes keeps a volume: `index.html` leads to `..data/index.html`.
+pub fn may_link_to(file: &[u8], options: Options) -> bool {
+    file.split(|&b| b == b'/').enumerate().all(|(i, seg)| seg.starts_with(b"..") || !is_hidden(seg, i == 0, options))
+}
+
 /// The bytes that stand for themselves in a segment (RFC 3986 3.3), and are escaped only by those
 /// who want to be seen as something else.
 fn is_pchar(b: u8) -> bool {
