@@ -1,10 +1,11 @@
 //! Thread-per-core runtime: N threads, each with its own executor and driver.
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use uniproxy_addr::Addr;
@@ -12,6 +13,7 @@ use uniproxy_io::Sock;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::unix::SocketFile;
 
+use crate::balance::{self, Chooser, Given, Hatches, Place};
 use crate::channel::{Receiver, Sender, channel};
 use crate::close::{CloseHandle, Closing};
 use crate::exec::{block_on, spawn};
@@ -67,6 +69,7 @@ impl Runtime {
                     .spawn(move || {
                         crate::overload::start_watchdog();
                         let index = ctx.index;
+                        balance::begin(index);
                         block_on(async move {
                             crate::spawn(crate::overload::monitor(ctx.index, ctx.threads));
                             f(ctx).await
@@ -90,9 +93,10 @@ impl Runtime {
     /// Opens a listener shared by all threads.
     ///
     /// Linux / FreeBSD: one `SO_REUSEPORT` socket per thread, the kernel spreads
-    /// connections. Elsewhere (macOS): thread 0 accepts and hands sockets to threads
-    /// round-robin, so thread 0 must call [`SharedListener::local`] for anyone to accept. A unix
-    /// socket is one everywhere: it is shared in the second way.
+    /// connections, and a thread that has more than another gives its new ones away (see [`crate::spread`]).
+    /// Elsewhere (macOS): thread 0 accepts and hands sockets to the threads, so thread 0 must call
+    /// [`SharedListener::local`] for anyone to accept. A unix socket is one everywhere: it is shared in the
+    /// second way.
     pub fn listen(&self, addr: SocketAddr) -> io::Result<SharedListener> {
         self.listen_with(addr.into(), &ListenOpts::default(), StreamOpts::default())
     }
@@ -123,7 +127,7 @@ impl Runtime {
                 socks.push(socks[i % opened].try_clone()?);
             }
             socks.truncate(n);
-            Inner::PerThread { socks: Mutex::new(socks.into_iter().map(Some).collect()), addr }
+            Inner::per_thread(socks, addr)
         } else {
             let (txs, rxs): (Vec<_>, Vec<_>) = (0..n).map(|_| channel::<Handoff>()).unzip();
             Inner::Distributed {
@@ -141,6 +145,7 @@ impl Runtime {
 pub struct Handoff {
     sock: Sock,
     peer: Addr,
+    place: Option<Place>,
     _room: Room,
 }
 
@@ -161,6 +166,7 @@ impl Drop for Room {
 enum Inner {
     PerThread {
         socks: Mutex<Vec<Option<Sock>>>,
+        hatches: Arc<Hatches>,
         addr: Addr,
     },
     Distributed {
@@ -170,6 +176,12 @@ enum Inner {
         rxs: Mutex<Vec<Option<Receiver<Handoff>>>>,
         addr: Addr,
     },
+}
+
+impl Inner {
+    fn per_thread(socks: Vec<Sock>, addr: Addr) -> Inner {
+        Inner::PerThread { hatches: Arc::new(Hatches::new(socks.len())), socks: Mutex::new(socks.into_iter().map(Some).collect()), addr }
+    }
 }
 
 /// A listener every runtime thread accepts from. Cheap to clone.
@@ -194,9 +206,16 @@ impl SharedListener {
     /// This thread's accept side. Call once per thread, inside [`Runtime::run`].
     pub fn local(&self, ctx: &ThreadCtx) -> LocalAccept {
         match &*self.inner {
-            Inner::PerThread { socks, .. } => {
+            Inner::PerThread { socks, hatches, .. } => {
                 let s = socks.lock().unwrap()[ctx.index].take().expect("local() called twice on a thread");
-                LocalAccept::Closable(TcpListener::from_sock(s).with_accepted(self.accepted), self.close.watch())
+                hatches.open(ctx.index);
+                LocalAccept::Shared(Box::new(Shared {
+                    own: TcpListener::from_sock(s).with_accepted(self.accepted),
+                    closing: self.close.watch(),
+                    hatches: hatches.clone(),
+                    chooser: Chooser::new(ctx.index),
+                    index: ctx.index,
+                }))
             }
             Inner::Distributed { sock, txs, rxs, .. } => {
                 if ctx.index == 0 {
@@ -211,9 +230,9 @@ impl SharedListener {
     }
 }
 
-/// Accepts on thread 0 and deals connections round-robin. The file goes when the listener does.
+/// Accepts on thread 0 and deals the connections out. The file goes when the listener does.
 async fn distribute(l: TcpListener, txs: Vec<Sender<Handoff>>, _file: Option<SocketFile>, closing: Closing) {
-    let mut next = 0usize;
+    let mut next = txs.len() - 1; // the first one is for thread 0
     let (back, places) = channel();
     let mut free = MOST_HANDED * txs.len();
     loop {
@@ -222,13 +241,13 @@ async fn distribute(l: TcpListener, txs: Vec<Sender<Handoff>>, _file: Option<Soc
             None if closing.until(pin!(places.recv())).await.is_none() => return,
             None => {}
         }
-        let got = closing.until(pin!(l.accept())).await;
+        let got = closing.until(pin!(l.next())).await;
         // Graceful shutdown or a close: stop accepting; dropping the listener closes the port.
         let Some(got) = got else { return };
         match got {
             Ok((s, peer)) => {
-                txs[next].send(Handoff { sock: s.into_sock(), peer, _room: Room(back.clone()) });
-                next = (next + 1) % txs.len();
+                next = balance::next_of(txs.len(), next);
+                txs[next].send(Handoff { sock: s, peer, place: Place::on(next), _room: Room(back.clone()) });
             }
             Err(e) => {
                 free += 1;
@@ -251,9 +270,57 @@ async fn accept_backoff(e: &io::Error) {
 /// One thread's view of a [`SharedListener`].
 pub enum LocalAccept {
     Own(TcpListener),
-    /// Of a listener that [`SharedListener::close_handle`] can close.
-    Closable(TcpListener, Closing),
+    /// Of a listener with a socket for each thread.
+    Shared(Box<Shared>),
     Handed(Receiver<Handoff>),
+}
+
+/// The accept loop of one thread, beside those of the others.
+pub struct Shared {
+    own: TcpListener,
+    /// [`SharedListener::close_handle`] can close it.
+    closing: Closing,
+    hatches: Arc<Hatches>,
+    chooser: Chooser,
+    index: usize,
+}
+
+impl Shared {
+    async fn accept(&self) -> (TcpStream, Addr) {
+        loop {
+            let own = {
+                let mut own = pin!(self.own.next());
+                let next = poll_fn(|cx| match own.as_mut().poll(cx) {
+                    Poll::Ready(got) => Poll::Ready(Ok(got)),
+                    // (Nothing has been accepted that would be lost with `own`.)
+                    Poll::Pending => self.hatches.poll(self.index, cx).map(Err),
+                });
+                match next.await {
+                    Ok(own) => own,
+                    Err(given) => return stream(given),
+                }
+            };
+            match own {
+                Ok((sock, peer)) => {
+                    if let Some((sock, peer)) = self.chooser.keep(&self.hatches, sock, peer) {
+                        return (TcpStream::accepted(sock, Place::here()), peer);
+                    }
+                }
+                Err(e) => accept_backoff(&e).await,
+            }
+        }
+    }
+}
+
+/// Nobody serves what comes now.
+impl Drop for Shared {
+    fn drop(&mut self) {
+        while self.hatches.close(self.index).is_some() {}
+    }
+}
+
+fn stream(Given { sock, peer, place }: Given) -> (TcpStream, Addr) {
+    (TcpStream::accepted(sock, place), peer)
 }
 
 impl From<TcpListener> for LocalAccept {
@@ -296,7 +363,11 @@ impl LocalAccept {
         let next = pin!(self.accept());
         let next = match self {
             LocalAccept::Own(_) => crate::until_shutdown(next).await?,
-            LocalAccept::Closable(_, closing) => closing.until(next).await?,
+            LocalAccept::Shared(shared) => match shared.closing.until(next).await {
+                Some(next) => next,
+                // What the others have given is served, one after the other, and no more comes.
+                None => return shared.hatches.close(shared.index).map(stream),
+            },
             // These have been accepted already and must not be dropped. No more of them come once the
             // distributor has stopped, for the same reasons.
             LocalAccept::Handed(_) => next.await,
@@ -308,16 +379,99 @@ impl LocalAccept {
     /// pause rather than returned, so an accept loop never spins.
     pub async fn accept(&self) -> io::Result<(TcpStream, Addr)> {
         match self {
-            LocalAccept::Own(l) | LocalAccept::Closable(l, _) => loop {
+            LocalAccept::Shared(shared) => Ok(shared.accept().await),
+            LocalAccept::Own(l) => loop {
                 match l.accept().await {
                     Ok(v) => return Ok(v),
                     Err(e) => accept_backoff(&e).await,
                 }
             },
             LocalAccept::Handed(rx) => match rx.recv().await {
-                Some(Handoff { sock, peer, .. }) => Ok((TcpStream::from_sock(sock), peer)),
+                Some(Handoff { sock, peer, place, .. }) => Ok((TcpStream::accepted(sock, place), peer)),
                 None => Err(io::Error::new(io::ErrorKind::NotConnected, "listener closed")),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::net::TcpStream as Client;
+
+    use super::*;
+
+    const THREADS: usize = 4;
+
+    /// Every client is greeted with the number of the thread that has it, and kept. All of them come to
+    /// thread 0: the others listen elsewhere.
+    fn serve_all_from_one() -> (SocketAddr, CloseHandle, std::thread::JoinHandle<()>) {
+        let open = || sock::open("127.0.0.1:0".parse().unwrap(), 1, &ListenOpts::default()).unwrap().swap_remove(0);
+        let socks: Vec<Sock> = (0..THREADS).map(|_| open()).collect();
+        let addr = sock::local_addr(&socks[0]).unwrap();
+        let shared = SharedListener { inner: Arc::new(Inner::per_thread(socks, addr.into())), accepted: StreamOpts::default(), close: CloseHandle::of(None) };
+        let close = shared.close_handle();
+        let threads = std::thread::spawn(move || {
+            let serve = move |ctx: ThreadCtx| {
+                let accept = shared.local(&ctx);
+                async move {
+                    let mut kept = Vec::new();
+                    while let Some((client, _)) = accept.accept_until_shutdown().await {
+                        let hello = uniproxy_buf::Buf::from_vec(vec![b'0' + ctx.index as u8]);
+                        client.send_all(hello).await.0.unwrap();
+                        kept.push(client);
+                    }
+                    assert_eq!(balance::served_here() as usize, kept.len());
+                }
+            };
+            Runtime::new(THREADS).run(serve).unwrap();
+        });
+        (addr, close, threads)
+    }
+
+    #[test]
+    fn a_thread_that_gets_all_connections_shares_them() {
+        let (addr, close, threads) = serve_all_from_one();
+        let mut clients = Vec::new();
+        let mut counts = [0; THREADS];
+        for _ in 0..400 {
+            let mut client = Client::connect(addr).unwrap();
+            let mut by = [0];
+            client.read_exact(&mut by).unwrap();
+            counts[usize::from(by[0] - b'0')] += 1;
+            clients.push(client);
+        }
+        assert!(counts.iter().all(|n| (85..=115).contains(n)), "{counts:?}");
+        close.close();
+        threads.join().unwrap();
+    }
+
+    #[test]
+    fn what_a_thread_has_been_given_is_served_when_the_listener_closes() {
+        for _ in 0..5 {
+            let (addr, close, threads) = serve_all_from_one();
+            let clients: Vec<_> = (0..8)
+                .map(|_| {
+                    std::thread::spawn(move || {
+                        let mut greeted = 0;
+                        // (Not without end: each takes a port of this machine for a while.)
+                        for _ in 0..50 {
+                            let Ok(mut client) = Client::connect(addr) else { break };
+                            match client.read(&mut [0]) {
+                                Ok(0) => panic!("it was accepted, and nobody served it"),
+                                Ok(_) => greeted += 1,
+                                // Nobody had accepted it.
+                                Err(_) => break,
+                            }
+                        }
+                        greeted
+                    })
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(3));
+            close.close();
+            threads.join().unwrap();
+            assert!(clients.into_iter().map(|c| c.join().unwrap()).sum::<usize>() > 0);
         }
     }
 }

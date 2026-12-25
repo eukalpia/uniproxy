@@ -8,6 +8,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod aside;
+mod balance;
 mod channel;
 mod close;
 mod exec;
@@ -20,6 +21,7 @@ mod runtime;
 mod time;
 
 pub use aside::aside;
+pub use balance::{Spread, served_here, spread};
 pub use uniproxy_io::file;
 pub use channel::{Receiver, Sender, channel};
 pub use close::{CloseHandle, Closing};

@@ -14,7 +14,7 @@ pub const PRESSURE: Duration = Duration::from_millis(100);
 /// Loop lag above which the process is overloaded.
 pub const OVERLOAD: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(100);
-const MAX_THREADS: usize = 1024;
+pub(crate) const MAX_THREADS: usize = 1024;
 
 /// Process overload level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,6 +118,16 @@ pub fn max_lag() -> Duration {
 /// How much of the last half second this thread had nothing to do, percent.
 pub fn idle_here() -> u8 {
     IDLE.get()
+}
+
+/// The same of the thread `index`.
+pub(crate) fn idle_of(index: usize) -> u8 {
+    THREAD_IDLE[index].load(Relaxed)
+}
+
+/// Whether the loop of the thread `index` is behind.
+pub(crate) fn is_late(index: usize) -> bool {
+    THREAD_LEVEL[index].load(Relaxed) > 0
 }
 
 /// The same of all threads, on average.

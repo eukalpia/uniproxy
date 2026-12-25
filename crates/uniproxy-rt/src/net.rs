@@ -26,6 +26,7 @@ use uniproxy_io::connect::socket_for;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Accepted, Datagram, Op, Parting, Sock, SockKey, Token};
 
+use crate::balance::Place;
 use crate::exec::{try_with, with};
 
 /// A socket registered with the current thread's driver; deregisters on drop.
@@ -203,12 +204,17 @@ impl TcpListener {
     ///
     /// The address is that of the client, or of the listener if that is a unix socket.
     pub async fn accept(&self) -> io::Result<(TcpStream, Addr)> {
+        self.next().await.map(|(s, from)| (TcpStream::accepted(s, Place::here()), from))
+    }
+
+    /// [`TcpListener::accept`] of a socket that this thread may give away.
+    pub(crate) async fn next(&self) -> io::Result<(Sock, Addr)> {
         loop {
             let next = self.waiting.borrow_mut().pop_front();
             if let Some((s, client)) = next {
                 let ready = client.is_none() || sock::prepare_accepted(&s, &self.accepted).is_ok();
                 if ready && let Some(from) = client.map(Addr::Ip).or(self.at) {
-                    return Ok((TcpStream::from_sock(s), from));
+                    return Ok((s, from));
                 }
                 continue;
             }
@@ -229,11 +235,18 @@ impl TcpListener {
 #[derive(Debug)]
 pub struct TcpStream {
     sock: Registered,
+    /// Of a client: it counts for the thread.
+    _place: Option<Place>,
 }
 
 impl TcpStream {
     pub(crate) fn from_sock(s: Sock) -> TcpStream {
-        TcpStream { sock: Registered::new(s) }
+        TcpStream { sock: Registered::new(s), _place: None }
+    }
+
+    /// One that a listener has accepted.
+    pub(crate) fn accepted(s: Sock, place: Option<Place>) -> TcpStream {
+        TcpStream { sock: Registered::new(s), _place: place }
     }
 
     pub async fn connect(addr: impl Into<Addr>) -> io::Result<TcpStream> {
