@@ -39,6 +39,7 @@ jobs:
           ref: e796a922661b0ddc8c7d8849b8a6728811cc8170
           path: reference/haproxy
           persist-credentials: false
+      - run: python3 -I scripts/parity.py --check # its statuses name tests that are there
       - run: cargo nextest run --workspace --locked --profile ci
       # What only root can do: becoming another user, connecting from the address of a client.
       - run: |

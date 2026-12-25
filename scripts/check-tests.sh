@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
+# What the compiler does not tell.
+#
 # The integration tests of a crate are modules of one program, tests/all.rs. A file that nothing
-# names would never run, and nobody would notice: this tells about it.
+# names would never run, and nobody would notice. And unsafe code is for uniproxy-io alone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 rc=0
@@ -16,5 +18,11 @@ for all in crates/*/tests/all.rs; do
       rc=1
     fi
   done
+done
+for root in crates/*/src/lib.rs crates/*/src/main.rs; do
+  if [ "$root" != crates/uniproxy-io/src/lib.rs ] && ! grep -q '^#!\[forbid(unsafe_code)\]' "$root"; then
+    echo "check-tests: $root does not say #![forbid(unsafe_code)]"
+    rc=1
+  fi
 done
 exit $rc

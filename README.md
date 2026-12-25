@@ -3,14 +3,16 @@
 A reverse proxy and load balancer in Rust. The goal is all of HAProxy's functionality with a
 simpler configuration, memory safety, and more speed.
 
-> **Status: early.** Not ready for production, not audited. The configuration format still
-> changes. About 62% of the 2035 keywords in HAProxy's documentation are covered; the exact
-> state of each one is in [docs/parity.md](docs/parity.md).
+> **Status: early.** Not ready for production. The configuration format still changes. About 73% of the
+> 2035 keywords in HAProxy's documentation are covered; the exact state of each one is in
+> [docs/parity.md](docs/parity.md). A first security review has been worked through; no outside party has
+> audited it.
 
 ## What works
 
-- HTTP/1.1 and HTTP/2 to clients and to servers (gRPC with trailers and streaming both ways),
-  FastCGI servers, WebSocket, raw TCP, unix sockets
+- HTTP/1.1, HTTP/2 and HTTP/3 to clients, HTTP/1.1 and HTTP/2 to servers (gRPC with trailers and
+  streaming both ways), FastCGI servers, WebSocket, raw TCP, unix sockets
+- Files from the disk as a web server: ranges, conditions, precompressed files, listings
 - TLS with SNI, automatic certificates (ACME), client certificates (mTLS), TLS to servers
 - Routing by host, path, method, header and query
 - HAProxy ACLs, sample fetches and converters; `http-request`, `http-response`,

@@ -1,5 +1,6 @@
 {
  "baseline-http10-get-host": "HTTP/1.0 пересылается как HTTP/1.1",
+ "baseline-http10-get-no-host": "HTTP/1.0 пересылается как HTTP/1.1, с пустым Host (RFC 9112 3.2)",
  "chunk-body-chunk-chunk-with-huge-size-claim": "тело оборвано: UniProxy не пересылает запрос дальше того, что пришло",
  "chunk-body-chunk-eof-in-chunk-data": "тело оборвано: UniProxy не пересылает запрос дальше того, что пришло",
  "chunk-body-chunk-size-ext-4100": "слишком длинное расширение чанка отвергается",

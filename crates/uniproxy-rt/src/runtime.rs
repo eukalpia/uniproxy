@@ -17,6 +17,19 @@ use crate::close::{CloseHandle, Closing};
 use crate::exec::{block_on, spawn};
 use crate::net::{TcpListener, TcpStream};
 
+/// Runs `work` in an event loop on a thread of its own, for what takes long now and then and is not
+/// for clients: those of the [`Runtime`] do not wait for it. The watchdog watches it as well. There is
+/// one such thread in a process.
+pub fn beside<F: Future<Output = ()>>(name: &str, work: impl FnOnce() -> F + Send + 'static) -> io::Result<()> {
+    let body = move || {
+        block_on(async move {
+            spawn(crate::overload::beat_beside());
+            work().await
+        });
+    };
+    std::thread::Builder::new().name(name.to_owned()).spawn(body).map(drop)
+}
+
 /// Which thread a closure passed to [`Runtime::run`] is running on.
 #[derive(Debug, Clone, Copy)]
 pub struct ThreadCtx {

@@ -20,6 +20,10 @@ pub(crate) const NIL: usize = usize::MAX;
 /// shard. The next one goes on where it ended.
 pub(crate) const EVICT_SCAN: usize = 256;
 
+/// How many entries a new one is compared with to find its place. A whole table from a peer would take
+/// the square of its size otherwise, with the lock held.
+const LINK_SCAN: usize = 64;
+
 /// How many expired entries an insert may purge from the head before it evicts.
 pub(crate) const TAIL_PURGE: usize = 4;
 
@@ -112,11 +116,16 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
     }
 
     /// Links detached slot `i` at its sorted position. Walks from the largest order down,
-    /// so a value whose order is the largest is O(1).
+    /// so a value whose order is the largest is O(1). One that has less left than many others, as those
+    /// that a peer tells of, stands a little too far from the head: it goes later than it might, and
+    /// is not found once it has expired.
     fn link_sorted(&mut self, i: usize) {
         let order = self.slot(i).value.order();
         let mut cur = self.mru;
-        while cur != NIL && self.slot(cur).value.order() > order {
+        for _ in 0..LINK_SCAN {
+            if cur == NIL || self.slot(cur).value.order() <= order {
+                break;
+            }
             cur = self.slot(cur).older;
         }
         if cur == NIL {
@@ -330,6 +339,23 @@ mod tests {
         assert!(s.ensure_room(41, 0, false, &never, &never, &mut hook));
         assert!(s.find_index(&100).is_none());
         assert_eq!(s.len(), 40);
+    }
+
+    /// Entries from a peer come with any time left.
+    #[test]
+    fn a_whole_table_in_any_order_is_taken_in_quickly() {
+        const N: u32 = 200_000;
+        let mut s: Shard<u32, Val> = Shard::new();
+        let began = std::time::Instant::now();
+        for k in 0..N {
+            s.insert(k, Val { order: u64::from(k.wrapping_mul(0x9e37_79b9) >> 8), pinned: false });
+        }
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+        let never = |_: &Val, _: u64| false;
+        for left in (0..N as usize).rev() {
+            assert!(s.ensure_room(left + 1, 0, false, &never, &never, &mut |_| {}));
+        }
+        assert_eq!(s.len(), 0);
     }
 
     /// However many are in use, a place is found after some refusals, and from then on at once: the

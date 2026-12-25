@@ -44,6 +44,18 @@ fn epoch_ms() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
+/// The same of the loop beside those of the clients, see [`crate::beside`].
+static BESIDE_BEAT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Shows the watchdog that this loop runs. It says nothing of how busy the process is: nobody waits
+/// for this one.
+pub(crate) async fn beat_beside() {
+    loop {
+        BESIDE_BEAT_MS.store(epoch_ms(), Relaxed);
+        crate::sleep(TICK).await;
+    }
+}
+
 /// How long a thread's loop may stop before the watchdog acts.
 pub const WATCHDOG: Duration = Duration::from_secs(10);
 
@@ -62,7 +74,8 @@ pub(crate) fn start_watchdog() {
                 std::thread::sleep(Duration::from_secs(1));
                 let now = epoch_ms();
                 let n = (THREADS.load(Relaxed) as usize).min(MAX_THREADS);
-                for (i, beat) in THREAD_BEAT_MS[..n].iter().enumerate() {
+                let of_clients = THREAD_BEAT_MS[..n].iter().enumerate().map(|(i, beat)| (i.to_string(), beat));
+                for (i, beat) in of_clients.chain([("beside".to_owned(), &BESIDE_BEAT_MS)]) {
                     let last = beat.load(Relaxed);
                     if last != 0 && now.saturating_sub(last) > WATCHDOG.as_millis() as u64 {
                         note!(

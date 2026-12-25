@@ -145,6 +145,12 @@ fn loop_edge(outs: &[Vec<SocketAddr>], listens: &[Vec<SocketAddr>]) -> Option<(u
 }
 
 impl Forwarder {
+    /// What is done before the process ends.
+    pub(crate) fn last_words(&self) -> impl FnOnce() + Send + 'static {
+        let relay = self.relay.clone();
+        move || relay.targets.finish()
+    }
+
     fn open(def: &LogForwardDef, relay: Arc<Relay>, runtime: &Runtime) -> Result<Forwarder, String> {
         let accepted = StreamOpts { keepalive: Some(KEEPALIVE), ..StreamOpts::default() };
         let mut streams = Vec::new();

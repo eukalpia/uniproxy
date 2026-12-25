@@ -31,5 +31,5 @@ pub use uniproxy_io::{Md5Key, Parting, may_mark};
 pub use uniproxy_io::path::PathState;
 pub use uniproxy_io::connect::{ConnectOpts, Source, failed_here};
 pub use uniproxy_io::sock::{KeepAlive, ListenOpts, StreamOpts};
-pub use runtime::{AcceptLoop, LocalAccept, Runtime, SharedListener, ThreadCtx, accept_loops};
+pub use runtime::{AcceptLoop, LocalAccept, Runtime, SharedListener, ThreadCtx, accept_loops, beside};
 pub use time::{Elapsed, Sleep, sleep, sleep_until, timeout, yield_now};

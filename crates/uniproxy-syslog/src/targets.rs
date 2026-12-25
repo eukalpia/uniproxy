@@ -61,6 +61,16 @@ pub struct LogTargets {
 }
 
 impl LogTargets {
+    /// Before the process ends: what is queued goes out, if the servers take it at once. Nothing more
+    /// is taken.
+    pub fn finish(&self) {
+        for target in &self.targets {
+            if let Transport::Queued { queue, .. } = &target.transport {
+                queue.finish();
+            }
+        }
+    }
+
     pub fn new(ident: Ident) -> LogTargets {
         LogTargets {
             ident,

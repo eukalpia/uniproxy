@@ -1,9 +1,10 @@
-# difftest: UniProxy на :8082, сайт t.test -> эхо-бэкенд этого прокси.
+# difftest: UniProxy на :8082, любой хост -> эхо-бэкенд этого прокси. Сайт с именем отвечал бы 404 там,
+# где Host прочитан не так, и ошибка выглядела бы как строгость.
 # health: off на маршруте: иначе фоновые проверки писали бы свои запросы в лог эха.
 listen: { http: ":8082" }
 log: { access: off }
 sites:
-  t.test:
+  "*":
     tls: off
     http_request: # как в haproxy.cfg
       - "redirect location /elsewhere if { path /moved }"

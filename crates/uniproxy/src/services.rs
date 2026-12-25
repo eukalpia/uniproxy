@@ -34,7 +34,7 @@ use crate::log_forward::{self, Forwarder};
 use crate::peers::{self, Peers};
 use crate::rings;
 use crate::tcp_log::{self, TcpFormat};
-use crate::{certs, http3, servers, sockopts};
+use crate::{certs, http3, lifecycle, servers, sockopts};
 use uniproxy_rt::note;
 
 /// The admin endpoint until its thread takes it: listener, state, and the TLS configuration if any.
@@ -60,12 +60,10 @@ pub(crate) struct Services {
     log_forwards: Vec<Forwarder>,
     /// Follows the addresses of the servers until dropped.
     _names: Arc<Names>,
-    /// The `mailers` sections, when the configuration has any: their senders start on thread 0.
+    /// The `mailers` sections, when the configuration has any.
     mail: Option<Arc<Mail>>,
     /// The `peers` sections with stick tables: their tasks start on thread 0.
     peers: Option<Peers>,
-    /// Write the access log until dropped.
-    _loggers: Vec<Logger>,
 }
 
 /// The handles of one thread, one per logger, each taken once.
@@ -144,6 +142,7 @@ impl Services {
         let loggers = loggers(config, &routes, &rings)?;
         rings::forward(&rings, &config.rings)?;
         let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &rings, runtime)?;
+        log_forwards.iter().for_each(|f| lifecycle::at_the_end(f.last_words()));
         // Each thread gets its own handle per handle spec: its ring, and the tag of the spec.
         let handles = |used: bool| -> ThreadLogs {
             (0..threads)
@@ -165,6 +164,8 @@ impl Services {
             })
             .collect::<Result<Vec<_>, String>>()?;
         let tcp_logs = TcpLogs { layouts, separate_errors: config.log.separate_errors, handles: handles(tcp.iter().any(|t| t.logging.on)) };
+        // They write until they are dropped, and then what they hold.
+        lifecycle::at_the_end(move || drop(loggers));
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
         let admin = match &config.listen.admin {
             Some(address) => {
@@ -201,7 +202,7 @@ impl Services {
             let tasks: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(tcp.iter().map(|t| (t.pool.clone(), t.checks.clone()))).collect();
             crate::server_state::start(state, dir, overviews, &tasks);
         }
-        Ok(Services { global, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), logs, tcp_logs, log_forwards, _loggers: loggers })
+        Ok(Services { global, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), logs, tcp_logs, log_forwards })
     }
 
     /// Tells the workers before this one that it serves now. Nothing may fail after it.
@@ -227,26 +228,15 @@ impl Services {
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
     pub(crate) fn run_on(&self, ctx: &ThreadCtx) {
-        let first = ctx.index == 0;
+        if ctx.index == 0 {
+            self.run_beside();
+        }
         self.log_forwards.iter().for_each(|f| f.run_on(ctx));
         if let Some(p) = &self.peers {
             p.run_on(ctx);
         }
-        if first && let Some(mail) = &self.mail {
-            for section in mail.sections() {
-                rt::spawn(section.clone().run());
-            }
-        }
         if let Some(h) = &self.http {
             let log = self.logs[ctx.index].lock().unwrap().take();
-            if first {
-                for (pool, checks) in h.svc.health_tasks() {
-                    rt::spawn(run_checks(pool, checks));
-                }
-                if let Some(a) = h.acme.lock().unwrap().take() {
-                    rt::spawn(a.run());
-                }
-            }
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
             if let Some((shared, tls)) = &h.https {
@@ -262,21 +252,8 @@ impl Services {
                 rt::spawn(serve_http_with(shared.local(ctx), worker, h.own.0));
             }
         }
-        if first && let Some((l, admin, tls)) = self.admin.lock().unwrap().take() {
-            let accept = l.local(&ThreadCtx { index: 0, threads: 1 });
-            match tls {
-                None => rt::spawn(uniproxy_admin::serve(accept, admin, |tcp| async move { Some(tcp) })),
-                Some(cfg) => rt::spawn(uniproxy_admin::serve(accept, admin, move |tcp| {
-                    let cfg = cfg.clone();
-                    async move { uniproxy_tls::TlsStream::accept(tcp, cfg.get(), ADMIN_HANDSHAKE).await.ok() }
-                })),
-            };
-        }
         let tcp_log = self.tcp_logs.handles[ctx.index].lock().unwrap().take().map(Rc::new);
         for (i, (l, meter)) in self.tcp.iter().zip(self.meters.of_thread(ctx.index)).enumerate() {
-            if first {
-                rt::spawn(run_checks(l.pool.clone(), l.checks.clone()));
-            }
             let journal = match (&tcp_log, &self.tcp_logs.layouts[i]) {
                 (Some(logs), Some(layout)) if l.logging.on => {
                     let told = tcp_log::Listener {
@@ -292,6 +269,47 @@ impl Services {
                 _ => None,
             };
             rt::spawn(serve(l.shared.local(ctx), l.pool.picker(ctx.index), Rc::new(l.cfg.clone()), meter, journal));
+        }
+    }
+}
+
+impl Services {
+    /// What is not for clients has a thread of its own: the answers of the admin endpoint, the checks of
+    /// the servers, the certificates and the mail. A long answer or a handshake there holds up nobody.
+    fn run_beside(&self) {
+        let mail: Vec<_> = self.mail.iter().flat_map(|m| m.sections()).cloned().collect();
+        let of_tcp = self.tcp.iter().map(|l| (l.pool.clone(), l.checks.clone()));
+        let checks: Vec<_> = self.http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).collect();
+        let acme = self.http.as_ref().and_then(|h| h.acme.lock().unwrap().take());
+        let admin = self.admin.lock().unwrap().take();
+        let work = move || async move {
+            for section in mail {
+                rt::spawn(section.run());
+            }
+            for (pool, checks) in checks {
+                rt::spawn(run_checks(pool, checks));
+            }
+            if let Some(acme) = acme {
+                rt::spawn(acme.run());
+            }
+            if let Some((l, admin, tls)) = admin {
+                let accept = l.local(&ThreadCtx { index: 0, threads: 1 });
+                match tls {
+                    None => uniproxy_admin::serve(accept, admin, |tcp| async move { Some(tcp) }).await,
+                    Some(cfg) => {
+                        let handshake = move |tcp| {
+                            let cfg = cfg.clone();
+                            async move { uniproxy_tls::TlsStream::accept(tcp, cfg.get(), ADMIN_HANDSHAKE).await.ok() }
+                        };
+                        uniproxy_admin::serve(accept, admin, handshake).await
+                    }
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        if let Err(e) = rt::beside("uniproxy-beside", work) {
+            note!("no thread for the checks and the admin endpoint: {e}");
+            lifecycle::end(1);
         }
     }
 }

@@ -25,6 +25,39 @@ fn received(s: &UdpSocket) -> Vec<String> {
     all
 }
 
+/// The request that the process has waited for is in the log, though the process ends right after it: in
+/// the file, and at a server that takes the lines over TCP, for which they wait in a queue.
+#[test]
+fn the_last_line_is_not_lost_when_the_process_ends() {
+    for round in 0..5 {
+        let (http, server) = (free_port(), std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let port = server.local_addr().unwrap().port();
+        let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let backend = slow.local_addr().unwrap();
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("last-line-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let config = format!(
+            "listen: {{ http: \"127.0.0.1:{http}\" }}\nlog: {{ access: \"{}\", format: \"%HU\", targets: [\"tcp@127.0.0.1:{port} local0\"] }}\nsites:\n  \"*\": {{ to: \"{backend}\", health: off, tls: off }}\n",
+            file.display()
+        );
+        let running = start(&write_config("last-line", &config));
+        let mut s = connect(http);
+        s.write_all(b"GET /last HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        let mut asked = slow.accept().unwrap().0;
+        assert!(asked.read(&mut [0; 1000]).unwrap() > 0);
+        let stop = std::thread::spawn(move || drop(running));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        asked.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+        stop.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "/last\n", "round {round}");
+        let mut told = String::new();
+        server.set_nonblocking(true).unwrap();
+        server.accept().expect("the target was called").0.read_to_string(&mut told).unwrap();
+        assert!(told.contains("/last"), "round {round}: {told:?}");
+        let _ = std::fs::remove_file(&file);
+    }
+}
+
 #[test]
 fn the_lines_of_a_site_go_where_it_says() {
     let ((common, common_port), (own, own_port), http) = (syslog(), syslog(), free_port());

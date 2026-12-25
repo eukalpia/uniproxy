@@ -180,7 +180,7 @@ impl Shared {
         // one-byte frames would otherwise hold many times its limit in memory.
         let cost = frame.len() + LINE_COST;
         let mut state = lock(&self.state);
-        if state.bytes + cost > self.limit {
+        if state.closed || state.bytes + cost > self.limit {
             drop(state);
             counters.dropped();
             return false;
@@ -233,8 +233,9 @@ impl Queue {
     }
 }
 
-impl Drop for Queue {
-    fn drop(&mut self) {
+impl Queue {
+    /// Takes no more frames, and gives the worker a moment for those that it has.
+    pub(crate) fn finish(&self) {
         let mut state = lock(&self.shared.state);
         state.closed = true;
         self.shared.ready.notify_all();
@@ -242,6 +243,12 @@ impl Drop for Queue {
         while let Some(left) = until.checked_duration_since(Instant::now()).filter(|_| !state.done) {
             state = self.shared.ready.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         }
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 

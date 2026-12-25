@@ -596,9 +596,13 @@ def new_differences(rows):
     нет в known.json. Каждое печатается; известные объяснены там же."""
     with open(os.path.join(HERE, "known.json"), encoding="utf-8") as f:
         known = json.load(f)
-    fresh = [r for r in rows if r["bucket"] in ("b", "c") and r["case"].split("-", 1)[1] not in known]
+    # Двусмысленный запрос, который переслали оба, тоже находка: согласие двух прокси не делает его ясным
+    # для сервера.
+    suspect = lambda r: r["bucket"] in ("b", "c") or r["ambiguous"].get("uniproxy")
+    fresh = [r for r in rows if suspect(r) and r["case"].split("-", 1)[1] not in known]
     for r in fresh:
-        print("НОВОЕ РАСХОЖДЕНИЕ [%s] %s: %s" % (r["bucket"], r["case"], "; ".join(r["notes"])), file=sys.stderr)
+        what = r["notes"] + ["неоднозначно: " + ", ".join(r["ambiguous"]["uniproxy"])] if r["ambiguous"].get("uniproxy") else r["notes"]
+        print("НОВОЕ РАСХОЖДЕНИЕ [%s] %s: %s" % (r["bucket"], r["case"], "; ".join(what)), file=sys.stderr)
     return 1 if fresh else 0
 
 

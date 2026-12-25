@@ -1,7 +1,7 @@
 //! The life of the process: its pid file, signals, privileges, and a worker that outlives its
 //! master.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use uniproxy_core::gate::Global;
@@ -96,11 +96,40 @@ pub(crate) fn drop_privileges(run: &uniproxy_config::model::RunAs, keep: uniprox
 /// The answer of the state that the first termination signal asks for, and the wait for it.
 static ANSWER: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>> = std::sync::Mutex::new(None);
 
+type LastWord = Box<dyn FnOnce() + Send>;
+
+/// What has to be done before the process ends: lines of the logs are on their way.
+static LAST_WORDS: Mutex<Vec<LastWord>> = Mutex::new(Vec::new());
+
+/// `word` is done when the process ends in good order. It may take a second or two, not more.
+pub(crate) fn at_the_end(word: impl FnOnce() + Send + 'static) {
+    LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner).push(Box::new(word));
+}
+
+/// Nobody waits for long: a disk or a server that takes nothing does not keep the process.
+fn say_last_words() {
+    let words = std::mem::take(&mut *LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner));
+    let (done, all_done) = std::sync::mpsc::channel::<()>();
+    for word in words {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            word();
+            drop(done);
+        });
+    }
+    drop(done);
+    // An error: the last one is done.
+    let _ = all_done.recv_timeout(Duration::from_secs(2));
+}
+
 /// Ends the process here and now. A state that is being answered is given up to a second.
 pub(crate) fn end(code: i32) -> ! {
     let answer = ANSWER.lock().ok().and_then(|mut a| a.take());
     if let Some(rx) = answer {
         let _ = rx.recv_timeout(Duration::from_secs(1));
+    }
+    if code == 0 {
+        say_last_words();
     }
     remove_pidfile();
     note::flush();
