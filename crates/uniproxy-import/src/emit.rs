@@ -36,6 +36,10 @@ pub fn quote(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            // YAML reads these as line breaks too.
+            '\u{2028}' | '\u{2029}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c if c.is_control() => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
@@ -301,6 +305,9 @@ fn peers(out: &mut String, list: &[uniproxy_config::model::PeersDef]) {
         }
         if p.shards > 0 {
             let _ = writeln!(out, "    shards: {}", p.shards);
+        }
+        if let Some(t) = &p.tls {
+            let _ = writeln!(out, "    tls: {{cert: {}, key: {}, ca: {}, any_name: {}}}", quote(&t.cert.display().to_string()), quote(&t.key.display().to_string()), quote(&t.ca.display().to_string()), t.any_name);
         }
         let _ = writeln!(out, "    members:");
         for m in &p.members {

@@ -3,7 +3,9 @@
 //! - UDP and unix datagrams use non-blocking sockets. EAGAIN is a drop.
 //! - TCP and stdio hand frames to a worker thread through a bounded byte queue. The worker
 //!   connects with backoff (1 s doubling to 30 s), writes, and re-sends the frame after a
-//!   failure. A full queue, or a contended queue lock, is a drop.
+//!   failure, up to a few failed writes: a frame the peer refuses every time is dropped, so that it
+//!   cannot hold up the ones behind it. A full queue, or a contended queue lock, is a drop. When
+//!   the target is dropped, the worker still writes what is queued, as long as the peer answers.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -14,6 +16,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::ring::LINE_COST;
+
+/// Failed writes of one frame after which it is dropped.
+const FRAME_FAILURES: u32 = 3;
+/// How long the drop of a target waits for its last frames.
+const LAST_WRITES: Duration = Duration::from_secs(1);
 pub(crate) const BACKOFF_MIN: Duration = Duration::from_secs(1);
 pub(crate) const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -153,6 +161,8 @@ struct QueueState {
     frames: VecDeque<Vec<u8>>,
     bytes: usize,
     closed: bool,
+    /// The worker has ended.
+    done: bool,
 }
 
 /// Bounded frame queue shared by a caller and its worker.
@@ -166,13 +176,16 @@ impl Shared {
     /// The worker holds the lock only to take a frame out, never while it writes: waiting for it
     /// is short, and giving up instead would lose a line now and then for no reason.
     fn enqueue(&self, frame: Vec<u8>, counters: &Counters) -> bool {
+        // A frame costs its bytes and what its allocation costs, as a ring line does: a queue of
+        // one-byte frames would otherwise hold many times its limit in memory.
+        let cost = frame.len() + LINE_COST;
         let mut state = lock(&self.state);
-        if state.bytes + frame.len() > self.limit {
+        if state.bytes + cost > self.limit {
             drop(state);
             counters.dropped();
             return false;
         }
-        state.bytes += frame.len();
+        state.bytes += cost;
         state.frames.push_back(frame);
         drop(state);
         self.ready.notify_one();
@@ -180,7 +193,8 @@ impl Shared {
     }
 }
 
-/// Owns the worker's shared queue. Dropping it asks the worker to exit.
+/// Owns the worker's shared queue. Dropping it gives the worker a moment to write what is queued:
+/// the process may end right after.
 pub(crate) struct Queue {
     shared: Arc<Shared>,
 }
@@ -198,6 +212,7 @@ impl Queue {
                 frames: VecDeque::new(),
                 bytes: 0,
                 closed: false,
+                done: false,
             }),
             ready: Condvar::new(),
             limit,
@@ -205,7 +220,11 @@ impl Queue {
         let worker_shared = Arc::clone(&shared);
         thread::Builder::new()
             .name(name)
-            .spawn(move || run_worker(worker_shared, counters, connect))?;
+            .spawn(move || {
+                run_worker(&worker_shared, &counters, connect);
+                lock(&worker_shared.state).done = true;
+                worker_shared.ready.notify_all();
+            })?;
         Ok(Queue { shared })
     }
 
@@ -216,8 +235,13 @@ impl Queue {
 
 impl Drop for Queue {
     fn drop(&mut self) {
-        lock(&self.shared.state).closed = true;
+        let mut state = lock(&self.shared.state);
+        state.closed = true;
         self.shared.ready.notify_all();
+        let until = Instant::now() + LAST_WRITES;
+        while let Some(left) = until.checked_duration_since(Instant::now()).filter(|_| !state.done) {
+            state = self.shared.ready.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
     }
 }
 
@@ -267,17 +291,18 @@ impl Connect for StderrConnect {
     }
 }
 
-fn run_worker(shared: Arc<Shared>, counters: Arc<Counters>, mut connect: Box<dyn Connect>) {
+fn run_worker(shared: &Shared, counters: &Counters, mut connect: Box<dyn Connect>) {
     let mut conn: Option<Box<dyn Write + Send>> = None;
     let mut backoff = BACKOFF_MIN;
-    while let Some(frame) = next_frame(&shared) {
+    while let Some(frame) = next_frame(shared) {
+        let mut failed_writes = 0;
         loop {
             if conn.is_none() {
                 match connect.connect() {
                     Ok(sink) => conn = Some(sink),
                     Err(_) => {
                         counters.error();
-                        if !pause(&shared, backoff) {
+                        if !wait_again(shared, counters, backoff) {
                             return;
                         }
                         backoff = (backoff * 2).min(BACKOFF_MAX);
@@ -295,7 +320,12 @@ fn run_worker(shared: Arc<Shared>, counters: Arc<Counters>, mut connect: Box<dyn
                 Err(_) => {
                     counters.error();
                     conn = None;
-                    if !pause(&shared, backoff) {
+                    failed_writes += 1;
+                    if failed_writes == FRAME_FAILURES {
+                        counters.dropped();
+                        break;
+                    }
+                    if !wait_again(shared, counters, backoff) {
                         return;
                     }
                     backoff = (backoff * 2).min(BACKOFF_MAX);
@@ -305,16 +335,32 @@ fn run_worker(shared: Arc<Shared>, counters: Arc<Counters>, mut connect: Box<dyn
     }
 }
 
-/// Waits for the next frame. Returns `None` once the queue is closed.
+/// Waits before the next try. `false` when the queue is closed: then nothing more will come, so
+/// the frames that are left are dropped and counted, without another wait.
+fn wait_again(shared: &Shared, counters: &Counters, backoff: Duration) -> bool {
+    if pause(shared, backoff) {
+        return true;
+    }
+    let mut state = lock(&shared.state);
+    for _ in 0..state.frames.len() {
+        counters.dropped();
+    }
+    state.frames.clear();
+    state.bytes = 0;
+    false
+}
+
+/// Waits for the next frame. Returns `None` once the queue is closed and empty: frames that were
+/// queued before the close are still written.
 fn next_frame(shared: &Shared) -> Option<Vec<u8>> {
     let mut state = lock(&shared.state);
     loop {
+        if let Some(frame) = state.frames.pop_front() {
+            state.bytes -= frame.len() + LINE_COST;
+            return Some(frame);
+        }
         if state.closed {
             return None;
-        }
-        if let Some(frame) = state.frames.pop_front() {
-            state.bytes -= frame.len();
-            return Some(frame);
         }
         state = shared
             .ready
@@ -340,5 +386,65 @@ fn pause(shared: &Shared, dur: Duration) -> bool {
             .wait_timeout(state, deadline - now)
             .unwrap_or_else(PoisonError::into_inner)
             .0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes into a shared log. A write of a frame that contains "poison" fails.
+    struct Fake(Arc<Mutex<Vec<u8>>>);
+
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.windows(6).any(|w| w == b"poison") {
+                return Err(io::Error::other("refused"));
+            }
+            lock_log(&self.0).extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn lock_log(m: &Mutex<Vec<u8>>) -> MutexGuard<'_, Vec<u8>> {
+        m.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    impl Connect for Fake {
+        fn connect(&mut self) -> io::Result<Box<dyn Write + Send>> {
+            Ok(Box::new(Sink(self.0.clone())))
+        }
+    }
+
+    #[test]
+    fn a_frame_the_peer_refuses_every_time_does_not_hold_up_the_next_one() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let counters = Arc::new(Counters::default());
+        let queue = Queue::spawn("test".into(), 1 << 16, Box::new(Fake(log.clone())), counters.clone()).unwrap();
+        assert!(queue.enqueue(b"poison".to_vec(), &counters));
+        assert!(queue.enqueue(b"after".to_vec(), &counters));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !lock_log(&log).ends_with(b"after") {
+            assert!(Instant::now() < deadline, "the frame behind the poisoned one was never written");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(counters.dropped.load(Ordering::Relaxed), 1, "the poisoned frame is dropped once");
+    }
+
+    #[test]
+    fn frames_queued_before_the_target_is_dropped_are_still_written() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let counters = Arc::new(Counters::default());
+        let queue = Queue::spawn("test".into(), 1 << 16, Box::new(Fake(log.clone())), counters.clone()).unwrap();
+        assert!(queue.enqueue(b"one".to_vec(), &counters));
+        assert!(queue.enqueue(b"two".to_vec(), &counters));
+        drop(queue);
+        assert_eq!(*lock_log(&log), b"onetwo");
     }
 }

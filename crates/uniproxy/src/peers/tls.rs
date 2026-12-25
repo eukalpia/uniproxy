@@ -11,6 +11,8 @@ use uniproxy_tls::{CertStore, ClientAuthPem, ClientConfig, ClientOptions, RootsC
 pub(super) struct Tls {
     pub(super) server: Arc<ServerConfig>,
     pub(super) client: Arc<ClientConfig>,
+    /// `any_name`: a certificate of the CA is enough for any member, and the name is not checked.
+    pub(super) any_name: bool,
 }
 
 /// Reads the files of `t` (relative paths are taken from the directory of the configuration) and
@@ -36,7 +38,7 @@ pub(super) fn load(t: &PeersTls, dir: Option<&Path>) -> Result<Tls, String> {
         ..ClientOptions::default()
     })
     .map_err(|e| format!("peers tls: {e}"))?;
-    Ok(Tls { server, client })
+    Ok(Tls { server, client, any_name: t.any_name })
 }
 
 /// Whether `ip` is one that only this machine or its own network reaches. A section with a member

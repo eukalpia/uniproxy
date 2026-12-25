@@ -3,12 +3,22 @@
 //! `localpeer` says which member this machine is. A member without an address is this machine,
 //! and it listens on `bind`. `shards N` and a member's `shard K` divide the entries among members.
 
-use uniproxy_config::model::{Address, PeerDef, PeersDef};
+use uniproxy_config::model::{Address, PeerDef, PeersDef, PeersTls};
 use uniproxy_config::value;
 
 use crate::diag::Diags;
 use crate::interp::email_alert::valid_name;
+use crate::lexer::Word;
 use crate::sections::{Directive, Kind, Section};
+
+/// The TLS of a `bind` line of a peers section: `ssl crt FILE ca-file FILE verify required`.
+#[derive(Debug, Clone)]
+struct BindTls {
+    /// The `crt` file: HAProxy reads the certificate and the key from it.
+    crt: String,
+    ca: String,
+    line: usize,
+}
 
 /// A member as the lines give it: name, address (none for this machine), line, shard.
 type Member = (String, Option<Address>, usize, u32);
@@ -29,10 +39,11 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
         }
         let mut members: Vec<Member> = Vec::new();
         let mut bind: Option<(Address, usize)> = None;
+        let mut bind_tls: Option<BindTls> = None;
         let mut shards: u32 = 0;
         let mut ok = true;
         for d in &s.body {
-            ok &= directive(d, &mut members, &mut bind, &mut shards, diags);
+            ok &= directive(d, &mut members, &mut bind, &mut bind_tls, &mut shards, diags);
         }
         if out.iter().any(|p| p.name == name) {
             diags.error(s.line, format!("секция peers \"{name}\" уже объявлена"));
@@ -78,8 +89,19 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
             diags.error(s.line, format!("секция peers \"{name}\" без членов"));
             ok = false;
         }
+        let tls = bind_tls.map(|t| {
+            // HAProxy checks no name of the peer in its certificate. A certificate that the CA signed
+            // is enough there; here it is enough too, and the warning says what the strict way is.
+            diags.warn(
+                t.line,
+                format!(
+                    "peers \"{name}\": HAProxy не проверяет имя члена в сертификате, записано any_name: true. Строже: отдельный сертификат для каждого члена с его именем (DNS-имя в SAN или CN) и без any_name; тогда член называется в рукопожатии именем своего сертификата"
+                ),
+            );
+            PeersTls { cert: t.crt.clone().into(), key: t.crt.into(), ca: t.ca.into(), any_name: true }
+        });
         if ok {
-            out.push(PeersDef { name, localpeer: localpeer.clone(), members: defs, allow: Vec::new(), shards, tls: None, file: String::new(), line: s.line });
+            out.push(PeersDef { name, localpeer: localpeer.clone(), members: defs, allow: Vec::new(), shards, tls, file: String::new(), line: s.line });
         }
     }
     out
@@ -97,7 +119,7 @@ fn localpeer(sections: &[Section]) -> Option<String> {
 }
 
 /// One line of a `peers` section. Returns false when it is an error.
-fn directive(d: &Directive, members: &mut Vec<Member>, bind: &mut Option<(Address, usize)>, shards: &mut u32, diags: &mut Diags) -> bool {
+fn directive(d: &Directive, members: &mut Vec<Member>, bind: &mut Option<(Address, usize)>, bind_tls: &mut Option<BindTls>, shards: &mut u32, diags: &mut Diags) -> bool {
     let kw = d.words[0].text.as_str();
     let args = &d.words[1..];
     match (kw, args) {
@@ -127,11 +149,15 @@ fn directive(d: &Directive, members: &mut Vec<Member>, bind: &mut Option<(Addres
                 false
             }
         },
-        ("bind", [addr]) => match parse(&addr.text) {
-            Ok(a) if bind.is_none() => {
-                *bind = Some((a, d.line));
-                true
-            }
+        ("bind", [addr, opts @ ..]) => match parse(&addr.text) {
+            Ok(a) if bind.is_none() => match bind_options(d, opts, diags) {
+                Some(tls) => {
+                    *bind = Some((a, d.line));
+                    *bind_tls = tls;
+                    true
+                }
+                None => false,
+            },
             Ok(_) => {
                 diags.error(d.line, "bind: в секции peers нужна одна строка bind");
                 false
@@ -159,6 +185,56 @@ fn directive(d: &Directive, members: &mut Vec<Member>, bind: &mut Option<(Addres
             false
         }
     }
+}
+
+/// The options of a `bind` line after its address. `Some(None)`: plain. `Some(Some(_))`: TLS with
+/// client certificates, which is all UniProxy takes. `None`: an error, reported here.
+fn bind_options(d: &Directive, opts: &[Word], diags: &mut Diags) -> Option<Option<BindTls>> {
+    let (mut ssl, mut crt, mut ca, mut verify, mut ok) = (false, None, None, None, true);
+    let mut it = opts.iter();
+    while let Some(w) = it.next() {
+        match w.text.as_str() {
+            "ssl" => ssl = true,
+            "crt" | "ca-file" | "verify" => {
+                let Some(v) = it.next() else {
+                    diags.error(d.line, format!("bind: {} требует значение", w.text));
+                    return None;
+                };
+                match w.text.as_str() {
+                    "crt" => crt = Some(v.text.clone()),
+                    "ca-file" => ca = Some(v.text.clone()),
+                    _ => verify = Some(v.text.clone()),
+                }
+            }
+            other => {
+                diags.error(d.line, format!("bind: параметр \"{other}\" в секции peers не переносится"));
+                ok = false;
+            }
+        }
+    }
+    if !ok {
+        return None;
+    }
+    if !ssl {
+        if crt.is_some() || ca.is_some() || verify.is_some() {
+            diags.error(d.line, "bind: crt, ca-file и verify без ssl не действуют");
+            return None;
+        }
+        return Some(None);
+    }
+    let Some(crt) = crt else {
+        diags.error(d.line, "bind ssl: нужен crt FILE: сертификат и ключ члена");
+        return None;
+    };
+    let Some(ca) = ca else {
+        diags.error(d.line, "bind ssl: нужен ca-file FILE: CA, которым подписаны сертификаты членов");
+        return None;
+    };
+    if verify.as_deref() != Some("required") {
+        diags.error(d.line, "bind ssl: нужен verify required: UniProxy требует сертификат от каждого члена");
+        return None;
+    }
+    Some(Some(BindTls { crt, ca, line: d.line }))
 }
 
 /// A member line with an address.

@@ -17,8 +17,13 @@ const BOOL_HINT: &str = "в YAML 1.2 yes, no, on и off — это строки;
 
 /// Сколько правок превращают один ключ в другой: вставка, удаление, замена или перестановка
 /// соседних букв (`tsl` и `tls` отличаются на одну).
+/// The hint asks only for distances up to two, so a pair of keys whose lengths differ by more is
+/// not measured: that keeps the table small for a key of any length.
 fn edit_distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 2 {
+        return usize::MAX;
+    }
     let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for i in 0..=a.len() {
         for j in 0..=b.len() {
@@ -226,8 +231,12 @@ pub(super) fn validate_email(s: &str) -> Result<String, ValueError> {
 
 pub(super) fn path_text(d: &mut Diags, node: &Node) -> Option<PathBuf> {
     let t = text(d, node)?;
-    if t.is_empty() || t.contains('\0') {
+    if t.is_empty() {
         d.err(node.pos, "путь не может быть пустым", None);
+        return None;
+    }
+    if t.chars().any(char::is_control) {
+        d.err(node.pos, "в пути не может быть управляющих символов", None);
         return None;
     }
     Some(PathBuf::from(t))

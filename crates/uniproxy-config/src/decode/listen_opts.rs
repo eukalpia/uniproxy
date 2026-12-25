@@ -54,7 +54,7 @@ const IP_KEYS: &[&str] = &[
 ];
 const FILE_KEYS: &[&str] = &["mode", "user", "group"];
 /// Ключи, которые есть только у `listen.admin`: TLS эндпоинта.
-const ADMIN_EXTRA_KEYS: &[&str] = &["tls", "client_auth"];
+const ADMIN_EXTRA_KEYS: &[&str] = &["tls", "client_auth", "names"];
 const KEEPALIVE_KEYS: &[&str] = &["idle", "interval", "count"];
 const INT_MSG: &str = "ожидалось целое число";
 const KEEPALIVE_HINT: &str = "например: keepalive: {idle: 2m, interval: 30s, count: 5} или keepalive: true";

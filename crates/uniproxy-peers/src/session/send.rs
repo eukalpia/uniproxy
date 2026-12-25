@@ -95,9 +95,8 @@ impl Session {
 
     fn finish_teach(&mut self) -> Vec<u8> {
         self.teach_finished = true;
-        for t in &mut self.tables {
-            t.last_pushed = lock(&t.store).localupdate();
-        }
+        // The cursors stay where the log was last read. Moving them to the current counter here
+        // would skip a write that another thread made after the check that found nothing pending.
         let kind = if self.up_to_date {
             CTRL_RESYNC_FINISHED
         } else {
@@ -186,6 +185,9 @@ fn scan_frame(t: &mut LocalTable, scan: super::state::Scan, now: u64, timed: boo
     let Some((key, id, key_shard)) = next else {
         t.scan = None;
         t.last_pushed = scan.id;
+        // The peer counts from the last entry of the walk, not from ours: the next log update
+        // must say its id.
+        t.force_id = true;
         return Step::Passed;
     };
     t.scan = Some(super::state::Scan { after: Some(key.clone()), id: scan.id });

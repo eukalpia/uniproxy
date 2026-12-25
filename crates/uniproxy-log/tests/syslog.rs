@@ -23,7 +23,7 @@ fn udp_target_on_localhost_gets_an_rfc3164_line() {
     let directive = format!("udp@127.0.0.1:{port} local0 info");
     let targets = syslog_targets("uniproxy", [directive.as_str()]).unwrap();
 
-    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    let logger = Logger::try_start_with_syslog(Sink::Discard, LogOptions::default(), targets).unwrap();
     let h = logger.handle();
     h.log(|lb| lb.push_str("\"GET /hello\" 200"));
     drop(logger); // Drains the rings and sends before it returns.
@@ -50,7 +50,7 @@ fn sink_and_syslog_both_receive_each_line() {
     let _ = std::fs::remove_file(&path);
 
     let logger =
-        Logger::start_with_syslog(Sink::File(path.clone()), LogOptions::default(), targets);
+        Logger::try_start_with_syslog(Sink::File(path.clone()), LogOptions::default(), targets).unwrap();
     let h = logger.handle();
     h.log(|lb| lb.push_str("one"));
     h.log(|lb| lb.push_str("two"));
@@ -78,7 +78,7 @@ fn unix_datagram_target_gets_the_line() {
     let directive = format!("unix:{} local1", path.display());
     let targets = syslog_targets("uniproxy", [directive.as_str()]).unwrap();
 
-    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    let logger = Logger::try_start_with_syslog(Sink::Discard, LogOptions::default(), targets).unwrap();
     logger.handle().log(|lb| lb.push_str("over the socket"));
     drop(logger);
 
@@ -106,7 +106,7 @@ fn down_targets_count_drops_and_errors_without_slowing_the_writer() {
     let unix = format!("unix:{} local0", missing.display());
     let targets = syslog_targets("uniproxy", [tcp.as_str(), unix.as_str()]).unwrap();
 
-    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    let logger = Logger::try_start_with_syslog(Sink::Discard, LogOptions::default(), targets).unwrap();
     let h = logger.handle();
     let start = Instant::now();
     let total = 200_000u64;
@@ -161,7 +161,7 @@ fn down_targets_count_drops_and_errors_without_slowing_the_writer() {
 
 #[test]
 fn no_syslog_targets_means_no_stats() {
-    let logger = Logger::start(Sink::Discard, LogOptions::default());
+    let logger = Logger::try_start(Sink::Discard, LogOptions::default()).unwrap();
     assert!(logger.syslog_stats().is_empty());
 }
 
@@ -175,7 +175,7 @@ fn a_line_is_sent_at_its_level() {
     let targets = syslog_targets("uniproxy", [directive.as_str()]).unwrap();
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("syslog-levels-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let logger = Logger::start_with_syslog(Sink::File(path.clone()), LogOptions::default(), targets);
+    let logger = Logger::try_start_with_syslog(Sink::File(path.clone()), LogOptions::default(), targets).unwrap();
     let h = logger.handle();
     h.log(|lb| lb.push_str("fine"));
     h.log_at(Level::Err, |lb| lb.push_str("bad"));
@@ -203,7 +203,7 @@ fn the_hostname_of_the_header_is_the_one_given() {
     let port = rx.local_addr().unwrap().port();
     let directive = format!("udp@127.0.0.1:{port} local1 info");
     let targets = uniproxy_log::syslog_targets_as("edge", Some("edge-7".to_string()), [directive.as_str()]).unwrap();
-    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    let logger = Logger::try_start_with_syslog(Sink::Discard, LogOptions::default(), targets).unwrap();
     logger.handle().log(|lb| lb.push_str("one"));
     drop(logger);
     let mut buf = [0u8; 2048];
@@ -219,7 +219,7 @@ fn structured_data_goes_into_the_rfc5424_header_of_its_line() {
     let port = rx.local_addr().unwrap().port();
     let directive = format!("udp@127.0.0.1:{port} format rfc5424 local0");
     let targets = uniproxy_log::syslog_targets_as("edge", Some("edge-7".to_string()), [directive.as_str()]).unwrap();
-    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    let logger = Logger::try_start_with_syslog(Sink::Discard, LogOptions::default(), targets).unwrap();
     let h = logger.handle();
     assert!(h.wants_sd());
     h.log_sd_at(Level::Info, |lb| lb.push_str("[ex@1 k=\"v\"]"), |lb| lb.push_str("msg"));
@@ -243,7 +243,7 @@ fn a_line_without_structured_data_has_nil_there_and_the_file_gets_only_the_messa
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("syslog-sd-file-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let logger = Logger::start_with_syslog(Sink::File(path.clone()), LogOptions::default(), targets);
+    let logger = Logger::try_start_with_syslog(Sink::File(path.clone()), LogOptions::default(), targets).unwrap();
     let h = logger.handle();
     h.log_sd_at(Level::Info, |lb| lb.push_str("[ex@1 k=\"v\"]"), |lb| lb.push_str("with"));
     h.log_sd_at(Level::Info, |lb| lb.push_str(""), |lb| lb.push_str("without"));
@@ -260,7 +260,7 @@ fn a_line_without_structured_data_has_nil_there_and_the_file_gets_only_the_messa
 
 #[test]
 fn without_syslog_targets_the_structured_data_is_not_rendered() {
-    let logger = Logger::start(Sink::Discard, LogOptions::default());
+    let logger = Logger::try_start(Sink::Discard, LogOptions::default()).unwrap();
     let h = logger.handle();
     assert!(!h.wants_sd());
     let mut rendered = false;
@@ -275,7 +275,7 @@ fn one_writer_sends_each_handles_own_tag() {
     let port = rx.local_addr().unwrap().port();
     let directive = format!("udp@127.0.0.1:{port} local1 info");
     let targets = syslog_targets("edge", [directive.as_str()]).unwrap();
-    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    let logger = Logger::try_start_with_syslog(Sink::Discard, LogOptions::default(), targets).unwrap();
     logger.handle_tagged("api").log(|lb| lb.push_str("one"));
     logger.handle_tagged("web").log(|lb| lb.push_str("two"));
     logger.handle().log(|lb| lb.push_str("three"));

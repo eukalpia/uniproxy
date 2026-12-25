@@ -1,0 +1,172 @@
+//! What the importer does with hostile or security-relevant input: text that goes into the YAML,
+//! `setenv` growth, files named by the configuration, and directives that change the security of the
+//! result. Each of them either comes through unchanged or stops the import with a message.
+
+use crate::common::*;
+use uniproxy_import::{Severity, convert};
+
+fn one_rule(rule_line: &str) -> String {
+    format!(
+        "frontend web\n\
+        \x20   bind :8080\n\
+        \x20   mode http\n\
+        {rule_line}\
+        \x20   default_backend app\n\
+backend app\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.1:8080\n"
+    )
+}
+
+fn global(line: &str) -> String {
+    format!("global\n{line}\n{}", one_rule(""))
+}
+
+#[test]
+fn a_header_value_with_a_control_character_is_an_error_at_its_line() {
+    // A line break or NUL in a value would reach the YAML as an escape and end up in the header.
+    for escape in ["\\x00", "\\x0d", "\\x0a"] {
+        let d = fail(&one_rule(&format!("    http-request set-header X-T \"a{escape}b\"\n")));
+        assert!(has_error(&d, 4, "управляющие"), "{escape}: {d:#?}");
+    }
+}
+
+#[test]
+fn a_line_separator_in_a_value_is_quoted_in_the_yaml() {
+    let src = one_rule(&format!("    http-request set-header X-T 'a{}b'\n", '\u{2028}'));
+    let c = conv(&src);
+    let yaml = c.yaml.expect("yaml");
+    assert!(!yaml.contains('\u{2028}'), "{yaml}");
+    let (cfg, _) = ok(&src);
+    assert_eq!(site(&cfg, "*").routes[0].headers.set[0].1, "a\u{2028}b");
+}
+
+#[test]
+fn comments_with_line_breaks_cannot_end_the_comment() {
+    // The file name is the first comment, a warning the second: both are escaped.
+    let c = convert(&global("    ssl-server-verify none"), "a\u{2028}b\rc.cfg", None);
+    let yaml = c.yaml.expect("a warning only");
+    assert!(!yaml.contains('\r') && !yaml.contains('\u{2028}'), "{yaml}");
+    assert!(yaml.contains("a\\u2028b\\u000Dc.cfg"), "{yaml}");
+    assert!(yaml.lines().take_while(|l| l.starts_with('#')).count() >= 2, "{yaml}");
+}
+
+#[test]
+fn setenv_cannot_grow_a_value_without_bound() {
+    let mut src = String::from("global\n    setenv A x\n");
+    for _ in 0..30 {
+        src.push_str("    setenv A \"${A}${A}\"\n");
+    }
+    src.push_str("defaults\n    mode http\n");
+    let d = fail(&src);
+    assert!(d.iter().any(|x| x.severity == Severity::Error && x.message.contains("длиннее")), "{d:#?}");
+}
+
+#[test]
+fn one_line_cannot_expand_past_the_limit() {
+    let mut src = String::from("global\n    setenv A ");
+    src.push_str(&"x".repeat(60 * 1024));
+    src.push_str("\n    setenv B 1\ndefaults\n    mode http\n");
+    let rule = format!("    http-request set-header X-Long \"{}\"\n", "${A}".repeat(40));
+    let d = fail(&format!("{src}{}", one_rule(&rule)));
+    assert!(d.iter().any(|x| x.message.contains("1 МиБ")), "{d:#?}");
+}
+
+#[test]
+fn a_crt_list_is_not_read_without_the_directory_of_the_configuration() {
+    let src = "frontend web\n\
+        \x20   bind :443 ssl crt /etc/ssl/a.pem crt-list /dev/zero\n\
+        \x20   mode http\n\
+        \x20   default_backend app\n\
+backend app\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.1:8080\n";
+    let c = conv(src);
+    assert!(c.diagnostics.iter().any(|d| d.message.contains("каталог конфига не задан")), "{:#?}", c.diagnostics);
+}
+
+#[test]
+fn a_crt_list_that_is_not_a_regular_file_is_not_read() {
+    let src = "frontend web\n\
+        \x20   bind :443 ssl crt /etc/ssl/a.pem crt-list /dev/zero\n\
+        \x20   mode http\n\
+        \x20   default_backend app\n\
+backend app\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.1:8080\n";
+    let c = convert(src, "haproxy.cfg", Some(std::env::temp_dir().as_path()));
+    assert!(c.diagnostics.iter().any(|d| d.message.contains("не проверен")), "{:#?}", c.diagnostics);
+}
+
+fn with_backend_line(line: &str) -> String {
+    one_rule("").replace("\nbackend app\n", &format!("\nbackend app\n{line}"))
+}
+
+#[test]
+fn http_reuse_never_is_a_warning_and_no_idle_connection_is_kept() {
+    // HAProxy reads the mode from the backend, so the directive belongs there.
+    let (cfg, d) = ok(&with_backend_line("        http-reuse never\n"));
+    assert!(has_warning(&d, 6, "новое соединение"), "{d:#?}");
+    assert_eq!(proxy(&site(&cfg, "*").routes[0]).pool_max_conn, Some(0));
+    let (cfg, d) = ok(&with_backend_line("        http-reuse safe\n"));
+    assert!(d.is_empty(), "{d:#?}");
+    assert_eq!(proxy(&site(&cfg, "*").routes[0]).pool_max_conn, None);
+}
+
+#[test]
+fn http_reuse_never_in_a_frontend_is_said_to_do_nothing() {
+    let (cfg, d) = ok(&one_rule("    http-reuse never\n"));
+    assert!(has_warning(&d, 4, "не действует"), "{d:#?}");
+    assert_eq!(proxy(&site(&cfg, "*").routes[0]).pool_max_conn, None);
+}
+
+#[test]
+fn chroot_is_run_chroot_and_a_required_verification_is_silent() {
+    let (cfg, d) = ok(&global("    chroot /var/empty"));
+    assert!(d.is_empty(), "{d:#?}");
+    assert_eq!(cfg.run.chroot.as_deref(), Some(std::path::Path::new("/var/empty")));
+    let d = warns(&global("    ssl-server-verify required"));
+    assert!(!d.iter().any(|x| x.message.contains("ssl-server-verify")), "{d:#?}");
+    let d = warns(&global("    ssl-server-verify none"));
+    assert!(d.iter().any(|x| x.message.contains("ssl-server-verify none")), "{d:#?}");
+}
+
+#[test]
+fn bind_namespace_is_an_error() {
+    let src = "frontend web\n\
+        \x20   bind :8080 namespace blue\n\
+        \x20   mode http\n\
+        \x20   default_backend app\n\
+backend app\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.1:8080\n";
+    let d = fail(src);
+    assert!(has_error(&d, 2, "namespace"), "{d:#?}");
+}
+
+/// Warnings of a configuration that imports.
+fn warns(src: &str) -> Vec<uniproxy_import::Diagnostic> {
+    conv(src).diagnostics
+}
+
+#[test]
+fn a_warning_that_names_a_line_break_keeps_it_inside_its_comment() {
+    // The directive name is quoted with an escaped line break; the warning repeats it.
+    let src = format!("global\n    \"wurfl-\\x0a    injected: 1\"\n{}", one_rule(""));
+    let c = conv(&src);
+    let yaml = c.yaml.expect("a warning only");
+    assert!(!yaml.lines().any(|l| l.trim_start().starts_with("injected")), "{yaml}");
+    assert!(yaml.contains("\\u000A"), "{yaml}");
+}
+
+#[test]
+fn chroot_auto_and_a_relative_directory_are_said_about() {
+    let (cfg, d) = ok(&global("    chroot auto"));
+    assert!(has_warning(&d, 2, "chroot auto"), "{d:#?}");
+    assert!(cfg.run.chroot.is_none());
+    let d = fail(&global("    chroot var/empty"));
+    assert!(has_error(&d, 2, "абсолютный"), "{d:#?}");
+    let (cfg, d) = ok(&global("    chroot /"));
+    assert!(d.is_empty(), "{d:#?}");
+    assert!(cfg.run.chroot.is_none());
+}

@@ -45,7 +45,7 @@ fn site(a: SocketAddr, b: SocketAddr, options: &str) -> String {
 fn cut(path: &'static str, options: &str) -> (String, String) {
     let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cut{}-{}.log", path.replace('/', "-"), std::process::id()));
     let _ = std::fs::remove_file(&file);
-    let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(file.clone()), uniproxy_log::LogOptions::default());
+    let logger = uniproxy_log::Logger::try_start(uniproxy_log::Sink::File(file.clone()), uniproxy_log::LogOptions::default()).unwrap();
     let log = logger.handle();
     let answer = rt::block_on(async {
         let (a, b) = (dying(), backend(|_| ok("from b")));

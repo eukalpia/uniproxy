@@ -160,10 +160,15 @@ fn dynamic_header_value_is_verbatim_rule() {
 }
 
 #[test]
-fn option_forwardfor_is_warning_not_error() {
+fn option_forwardfor_writes_no_rule_and_warns_about_trusted_proxies() {
     let src = BASE.replace("    server s1", "    option forwardfor\n    server s1");
-    let (_, d) = ok(&src);
-    assert!(has_warning(&d, 8, "X-Forwarded-For"), "{d:#?}");
+    let (cfg, d) = ok(&src);
+    assert!(has_warning(&d, 8, "trusted_proxies"), "{d:#?}");
+    assert!(texts(&site(&cfg, "a.example.com").routes[0].http_request).iter().all(|t| !t.contains("x-forwarded-for")));
+}
+
+fn texts(v: &[uniproxy_config::model::RuleText]) -> Vec<&str> {
+    v.iter().map(|r| r.text.as_str()).collect()
 }
 
 #[test]
@@ -196,13 +201,15 @@ fn balance_uri_in_http_backend_with_modifier_is_error() {
 }
 
 #[test]
-fn set_header_forwarded_is_warning_because_proxy_sets_it_itself() {
+fn set_header_forwarded_stays_a_rule_and_needs_no_warning() {
+    // A rule that writes the header makes UniProxy leave its own value out, as HAProxy does.
     let src = BASE.replace(
         "    server s1",
         "    http-request set-header X-Forwarded-Proto https\n    server s1",
     );
-    let (_, d) = ok(&src);
-    assert!(has_warning(&d, 8, "X-Forwarded-Proto"), "{d:#?}");
+    let (cfg, d) = ok(&src);
+    assert!(d.is_empty(), "{d:#?}");
+    assert_eq!(texts(&site(&cfg, "a.example.com").routes[0].http_request), ["set-header X-Forwarded-Proto https"]);
 }
 
 #[test]

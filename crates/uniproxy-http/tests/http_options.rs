@@ -30,7 +30,7 @@ fn with_access_log(
 ) -> (String, support::Backend) {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("http-options-{}-{}.log", std::process::id(), rand_tag()));
     let _ = std::fs::remove_file(&path);
-    let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
+    let logger = uniproxy_log::Logger::try_start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default()).unwrap();
     let handle = logger.handle();
     let (b, text) = rt::block_on(async {
         let b = backend(respond);

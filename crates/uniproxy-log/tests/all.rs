@@ -4,6 +4,7 @@
 mod bench;
 mod delivery;
 mod failure;
+mod file_open;
 mod format;
 mod injection;
 mod json;

@@ -37,6 +37,8 @@ pub struct TableStore {
     /// Ordered by key, so that a full resync can walk every entry with a cursor.
     slots: BTreeMap<Vec<u8>, Slot>,
     changes: BTreeMap<u32, Vec<u8>>,
+    /// No entry expires before this time (ms). A lower bound: `expire` scans only when it is due.
+    next_expire: u64,
     localupdate: u32,
     max_entries: usize,
     /// Shards of the section (0: none), see [`crate::shard`]. Nothing is hashed without them.
@@ -63,6 +65,7 @@ impl TableStore {
             starts,
             slots: BTreeMap::new(),
             changes: BTreeMap::new(),
+            next_expire: u64::MAX,
             localupdate: 0,
             max_entries,
             shards: 0,
@@ -127,6 +130,7 @@ impl TableStore {
         self.localupdate = self.localupdate.wrapping_add(1);
         let id = self.localupdate;
         let expire_at = now.saturating_add(u64::from(self.def.expire_ms));
+        self.next_expire = self.next_expire.min(expire_at);
         if let Some(old) = self.slots.get(key).and_then(|s| s.change) {
             self.changes.remove(&old);
         }
@@ -153,19 +157,14 @@ impl TableStore {
         incoming: &[(usize, Vec<Scalar>)],
         expire_ms: u32,
     ) -> bool {
+        // Every write of an expiry time also lowers `next_expire`: `expire` relies on it.
+        let expire_at = now.saturating_add(u64::from(expire_ms));
         if !self.slots.contains_key(key) {
             if self.slots.len() >= self.max_entries {
                 return false;
             }
             let zero = self.def.zero_values().into_iter().flatten().collect();
-            self.slots.insert(
-                key.to_vec(),
-                Slot {
-                    values: zero,
-                    expire_at: 0,
-                    change: None,
-                },
-            );
+            self.slots.insert(key.to_vec(), Slot { values: zero, expire_at, change: None });
         }
         let Some(slot) = self.slots.get_mut(key) else {
             return false;
@@ -177,7 +176,8 @@ impl TableStore {
                 }
             }
         }
-        slot.expire_at = now.saturating_add(u64::from(expire_ms));
+        slot.expire_at = expire_at;
+        self.next_expire = self.next_expire.min(expire_at);
         true
     }
 
@@ -196,20 +196,43 @@ impl TableStore {
         self.slots.get(key).map(|s| s.expire_at)
     }
 
-    /// The first log record with an update id greater than `after`.
+    /// The first log record after `after`, in update order. Ids are compared modulo 2^32, as
+    /// HAProxy does: the records from `after` up to the last local update are pending. Records
+    /// older than that (left from before the counter wrapped) are not.
     pub fn next_change_after(&self, after: u32) -> Option<(u32, &[u8])> {
-        self.changes
-            .range((Bound::Excluded(after), Bound::Unbounded))
-            .next()
-            .map(|(id, key)| (*id, key.as_slice()))
+        let span = u64::from(self.localupdate.wrapping_sub(after));
+        if span == 0 {
+            return None;
+        }
+        let end = u64::from(after) + span;
+        let found = if end <= u64::from(u32::MAX) {
+            self.changes
+                .range((Bound::Excluded(after), Bound::Included(end as u32)))
+                .next()
+        } else {
+            // The update counter wrapped: the ids above `after` come first, then the small ones.
+            self.changes
+                .range((Bound::Excluded(after), Bound::Unbounded))
+                .next()
+                .or_else(|| {
+                    let wrapped = (end - (u64::from(u32::MAX) + 1)) as u32;
+                    self.changes.range(..=wrapped).next()
+                })
+        };
+        found.map(|(id, key)| (*id, key.as_slice()))
     }
 
     /// Removes entries whose lifetime ended at or before `now`. Returns how many went.
     pub fn expire(&mut self, now: u64) -> usize {
+        if now < self.next_expire {
+            return 0;
+        }
         let mut removed = 0;
+        let mut next = u64::MAX;
         let changes = &mut self.changes;
         self.slots.retain(|_, slot| {
             if slot.expire_at > now {
+                next = next.min(slot.expire_at);
                 return true;
             }
             if let Some(id) = slot.change {
@@ -218,6 +241,7 @@ impl TableStore {
             removed += 1;
             false
         });
+        self.next_expire = next;
         removed
     }
 
@@ -235,5 +259,66 @@ impl TableStore {
             .iter()
             .map(|(k, s)| (k.clone(), self.nested(&s.values)))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::table::{DataSpec, DataType};
+
+    fn store() -> TableStore {
+        let def = TableDef::new("t", KeyType::Str, 4, 10_000, vec![DataSpec::new(DataType::Gpc0)]).unwrap();
+        TableStore::new(def)
+    }
+
+    fn put(s: &mut TableStore, key: &[u8]) -> u32 {
+        s.upsert(0, key, vec![vec![Scalar::Uint(1)]]).unwrap()
+    }
+
+    #[test]
+    fn updates_after_the_counter_wraps_are_pending() {
+        let mut s = store();
+        s.localupdate = u32::MAX - 1;
+        let before = put(&mut s, b"a"); // u32::MAX
+        let after = put(&mut s, b"b"); // 0: the counter wrapped
+        assert_eq!((before, after), (u32::MAX, 0));
+        assert_eq!(s.next_change_after(u32::MAX - 2), Some((u32::MAX, &b"a"[..])));
+        assert_eq!(s.next_change_after(u32::MAX), Some((0, &b"b"[..])));
+        assert_eq!(s.next_change_after(0), None);
+    }
+
+    #[test]
+    fn records_from_before_the_wrap_are_not_pending_once_passed() {
+        let mut s = store();
+        s.localupdate = u32::MAX - 1;
+        put(&mut s, b"old"); // u32::MAX - 0
+        put(&mut s, b"x"); // 0 (wrapped)
+        put(&mut s, b"y"); // 1
+        // Pushed up to 0: the next pending record is 1, not the old u32::MAX - 0 record.
+        assert_eq!(s.next_change_after(0), Some((1, &b"y"[..])));
+        assert_eq!(s.next_change_after(1), None);
+    }
+
+    #[test]
+    fn an_entry_learned_from_a_peer_expires_when_it_is_due() {
+        let def = TableDef::new("t", KeyType::Str, 4, 10_000, vec![DataSpec::new(DataType::Gpc0)]).unwrap();
+        let mut s = TableStore::new(def);
+        assert!(s.apply_remote(0, b"a", &[(0, vec![Scalar::Uint(1)])], 10_000));
+        assert_eq!(s.expire(9_999), 0);
+        assert_eq!(s.expire(10_000), 1);
+    }
+
+    #[test]
+    fn expiry_removes_each_entry_when_it_is_due() {
+        let def = TableDef::new("t", KeyType::Str, 4, 10_000, vec![DataSpec::new(DataType::Gpc0)]).unwrap();
+        let mut s = TableStore::new(def);
+        s.upsert(0, b"a", vec![vec![Scalar::Uint(1)]]).unwrap();
+        s.upsert(5_000, b"b", vec![vec![Scalar::Uint(1)]]).unwrap();
+        assert_eq!(s.expire(9_999), 0);
+        assert_eq!(s.expire(10_000), 1, "a is due at 10 s");
+        assert_eq!(s.expire(14_999), 0);
+        assert_eq!(s.expire(15_000), 1, "b is due at 15 s");
+        assert!(s.is_empty());
     }
 }

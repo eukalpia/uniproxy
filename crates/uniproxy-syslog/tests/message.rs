@@ -164,3 +164,16 @@ proptest! {
         prop_assert!(message.ends_with(got.text));
     }
 }
+
+#[test]
+fn control_bytes_of_a_received_message_never_start_a_line() {
+    // Every field and the text can carry any byte that the sender chose. None may end the line.
+    let forged = "<165>1 2003-10-11T22:14:15.003Z web\n1 app\r 77 ID47 [a@1 k=\"x\ny\0\x7f\"] it\nbroke\0\n";
+    let line = kept("format rfc5424 local0 info", forged);
+    assert!(!line.bytes().any(|b| b < 0x20 || b == 0x7f), "{line:?}");
+    assert!(line.contains("web#0A1") && line.contains("it#0Abroke"), "{line:?}");
+    let old = "<34>Oct  1 22:14:15 we\nb1 su\r[230]: it\nbroke";
+    let line = kept("format rfc3164 local0 info", old);
+    assert!(!line.bytes().any(|b| b < 0x20 || b == 0x7f), "{line:?}");
+    assert!(line.ends_with("su#0D[230]: it#0Abroke"), "{line:?}");
+}

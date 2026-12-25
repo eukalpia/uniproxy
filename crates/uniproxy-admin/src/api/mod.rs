@@ -48,6 +48,12 @@ fn find(pool: &Pool, name: &str) -> Option<Arc<Server>> {
     pool.server_named(name).or_else(|| pool.servers().iter().find(|s| s.addr().to_string() == name).cloned())
 }
 
+/// Commands in one request: enough to change every server of a large backend at once.
+const MAX_COMMANDS: usize = 1024;
+
+/// The reply of one request. What comes after the command that passes it is not run.
+const MAX_REPLY: usize = 16 * 1024 * 1024;
+
 /// Runs the commands of a request body at `level` and returns the reply text. A payload (`<<`)
 /// runs over the following lines of the body. The executor does not wait: a `wait` is run here,
 /// and what only the threads can say or do is asked of them before it.
@@ -56,10 +62,17 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level) -> String {
         Ok(c) => c,
         Err(e) => return format!("{e}\n"),
     };
+    if commands.len() > MAX_COMMANDS {
+        return format!("{} commands in one request: at most {MAX_COMMANDS}\n", commands.len());
+    }
     let mut session = Session::new(level);
     let mut api = Api::new(admin);
     let mut out = String::new();
     for command in &commands {
+        if out.len() > MAX_REPLY {
+            out.push_str(&format!("the reply is longer than {MAX_REPLY} bytes: the rest is not run\n"));
+            break;
+        }
         let allowed = session.level() >= command.required_level();
         match command {
             Command::Wait { delay, condition, .. } if allowed => {

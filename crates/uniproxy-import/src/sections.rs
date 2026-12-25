@@ -207,10 +207,13 @@ fn apply_env_directive(kw: &str, words: &[Word], environment: &mut Env, line: us
                 diags.error(line, format!("{kw}: неверное имя переменной \"{}\"", name.text));
                 return;
             }
-            if kw == "setenv" {
-                environment.set(&name.text, &value.text);
+            let set = if kw == "setenv" {
+                environment.set(&name.text, &value.text)
             } else {
-                environment.preset(&name.text, &value.text);
+                environment.preset(&name.text, &value.text)
+            };
+            if let Err(msg) = set {
+                diags.error(line, format!("{kw} {}: {msg}", name.text));
             }
         }
         "unsetenv" | "resetenv" => {

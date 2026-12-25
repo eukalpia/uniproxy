@@ -1,6 +1,5 @@
 //! The single background writer thread and the public [`Logger`].
 
-use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -13,6 +12,7 @@ use std::time::{Duration, Instant};
 use uniproxy_syslog::{Level, LogRecord, LogTargets, TargetStats, Timestamp};
 
 use crate::LogHandle;
+use crate::file::LogFile;
 use crate::out::Out;
 use crate::ring::{Ring, SD_SEP, TAG_SEP};
 
@@ -23,14 +23,15 @@ pub enum Sink {
     Stdout,
     /// Process standard error.
     Stderr,
-    /// A file opened in append mode and created if missing. It is not
-    /// reopened on SIGHUP.
+    /// A file opened in append mode and created with mode 0640 if missing. The last name is not
+    /// followed when it is a link (see `file.rs`). When another file has the name, or none, the log goes
+    /// on in that one within a second or so.
     File(PathBuf),
     /// Lines are formatted and counted, then thrown away.
     Discard,
 }
 
-/// Tuning for [`Logger::start`].
+/// Tuning for [`Logger::try_start`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogOptions {
     /// Capacity of each per-thread ring in bytes. It is rounded up to a power
@@ -74,16 +75,13 @@ pub struct Logger {
 impl Logger {
     /// Starts the writer thread and opens `sink`.
     ///
-    /// # Panics
-    ///
-    /// Panics if the file sink cannot be opened or the thread cannot be spawned.
-    /// Both are startup errors, and the caller has no sensible way to go on
-    /// without the log.
-    pub fn start(sink: Sink, opts: LogOptions) -> Logger {
-        Self::spawn(open_sink(sink), opts, None)
+    /// Fails when the file sink cannot be opened: a link, a directory, a socket or a block device is
+    /// refused, and so is a pipe that nobody reads.
+    pub fn try_start(sink: Sink, opts: LogOptions) -> io::Result<Logger> {
+        Ok(Self::spawn(open_sink(sink)?, opts, None))
     }
 
-    /// Like [`start`](Self::start), and every line is also sent to each syslog target. The
+    /// Like [`try_start`](Self::try_start), and every line is also sent to each syslog target. The
     /// writer thread does the sending, so a proxy thread never waits on the network. A line
     /// a target cannot take is counted as dropped there (see [`syslog_stats`](Self::syslog_stats)).
     /// Build the targets with [`syslog_targets`](crate::syslog_targets).
@@ -91,11 +89,9 @@ impl Logger {
     /// Each line is sent at the level it was logged at, with no `tag` override and the time the
     /// writer took it. A target's own `level` (for example `local0 notice`) may filter it out.
     ///
-    /// # Panics
-    ///
-    /// As [`start`](Self::start).
-    pub fn start_with_syslog(sink: Sink, opts: LogOptions, syslog: LogTargets) -> Logger {
-        Self::spawn(open_sink(sink), opts, Some(syslog))
+    /// Fails when the file sink cannot be opened.
+    pub fn try_start_with_syslog(sink: Sink, opts: LogOptions, syslog: LogTargets) -> io::Result<Logger> {
+        Ok(Self::spawn(open_sink(sink)?, opts, Some(syslog)))
     }
 
     /// Counters of each syslog target, in the order they were configured. Empty when the
@@ -173,19 +169,13 @@ impl Drop for Logger {
     }
 }
 
-fn open_sink(sink: Sink) -> Box<dyn Write + Send> {
-    match sink {
+fn open_sink(sink: Sink) -> io::Result<Box<dyn Write + Send>> {
+    Ok(match sink {
         Sink::Stdout => Box::new(io::stdout()),
         Sink::Stderr => Box::new(io::stderr()),
         Sink::Discard => Box::new(io::sink()),
-        Sink::File(path) => Box::new(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .unwrap_or_else(|e| panic!("uniproxy-log: cannot open {}: {e}", path.display())),
-        ),
-    }
+        Sink::File(path) => Box::new(LogFile::open(&path)?),
+    })
 }
 
 fn lock(m: &Mutex<LogTargets>) -> MutexGuard<'_, LogTargets> {

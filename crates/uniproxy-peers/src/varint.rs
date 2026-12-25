@@ -4,7 +4,8 @@
 //! Values below 240 are one byte. Larger values take a first byte `0xf0 | low nibble`, then
 //! 7-bit groups, each with bit 7 set while more groups follow. Decoding adds each byte
 //! unmasked (bit 7 included) at shift 4, 11, 18, ..., exactly as `intdecode` does. A byte
-//! whose shift would reach 64 is rejected.
+//! whose shift would reach 64, a byte with bits above bit 63, or a sum that wraps is rejected:
+//! no valid encoding of a u64 has them.
 
 use crate::error::Error;
 
@@ -41,7 +42,12 @@ pub fn decode_varint(buf: &[u8]) -> Result<(u64, usize), Error> {
         if shift >= 64 {
             return Err(Error::Overflow);
         }
-        value = value.wrapping_add(u64::from(byte) << shift);
+        // The bits of a byte that would pass bit 63, and a sum that wraps, are no valid value.
+        let part = u64::from(byte) << shift;
+        if part >> shift != u64::from(byte) {
+            return Err(Error::Overflow);
+        }
+        value = value.checked_add(part).ok_or(Error::Overflow)?;
         shift += 7;
         pos += 1;
         if byte < 0x80 {

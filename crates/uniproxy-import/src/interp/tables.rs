@@ -5,7 +5,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
     "stats",
     "description",
     "id",
-    "http-reuse",
     "bind-process",
 ];
 

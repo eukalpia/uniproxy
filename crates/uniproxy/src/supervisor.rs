@@ -13,13 +13,15 @@
 //!   one serving.
 //! - SIGTERM / SIGINT: forwarded to the worker (graceful shutdown); the master exits with it.
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::fs::File;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
@@ -36,6 +38,16 @@ use uniproxy_rt::note;
 
 use state::{Keeper, Link};
 mod state;
+
+/// This program, as it is on the disk at the time: after an upgrade in place a reload starts the new one.
+/// The system says of the running one only that it is gone, so its path is kept from the start.
+static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+
+/// The path by which it was called counts: it may be a link to the version in use.
+fn program(called: Option<&OsStr>) -> std::io::Result<PathBuf> {
+    let called = called.map(Path::new).filter(|p| p.is_absolute() && p.is_file());
+    called.map_or_else(std::env::current_exe, |p| Ok(p.to_owned()))
+}
 
 /// The worker marker.
 pub(crate) const WORKER_ENV: &str = "UNIPROXY_WORKER";
@@ -200,8 +212,7 @@ impl Workers {
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
 fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: bool) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut command = Command::new(exe);
+    let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
     command.args(args).env(WORKER_ENV, "1");
     if reload {
         command.env(RELOAD_ENV, "1");
@@ -238,6 +249,8 @@ fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: b
 /// the signal that ends it all. The master writes the state file, see [`state`].
 pub(crate) fn run(args: &Args) -> Result<(), String> {
     uniproxy_io::signal::block_termination().map_err(|e| format!("cannot block signals: {e}"))?;
+    let path = program(std::env::args_os().next().as_deref()).map_err(|e| format!("the path of the program: {e}"))?;
+    let _ = PROGRAM.set(path);
     note::start_writer();
     std::thread::Builder::new()
         .name("uniproxy-master-signals".into())
@@ -298,15 +311,6 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                 match args.source.load().and_then(|c| listeners.with(&c, args).map(|l| (c, l))) {
                     Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
                     Ok((config, open)) => {
-                        // Workers that outlive too many reloads are killed: `mworker-max-reloads`.
-                        for w in retiring.iter_mut() {
-                            w.reloads += 1;
-                            let limit = config.run.mworker_max_reloads;
-                            if limit > 0 && w.reloads > limit {
-                                note!("worker {} outlived {limit} reloads: killed", w.id());
-                                let _ = inherit::kill(w.id(), libc::SIGKILL);
-                            }
-                        }
                         // The old worker's state is written before the new one starts: it reads it.
                         keeper.save(worker.id(), &mut worker.link);
                         match workers.start(&open, true) {
@@ -319,6 +323,15 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                                 old.signal(libc::SIGTERM);
                                 retiring.push(old);
                                 started = Instant::now();
+                                // Those that outlive too many reloads are killed: `mworker-max-reloads`.
+                                let limit = config.run.mworker_max_reloads;
+                                for w in &mut retiring {
+                                    if limit > 0 && w.reloads > limit {
+                                        note!("worker {} outlived {limit} reloads: killed", w.id());
+                                        w.signal(libc::SIGKILL);
+                                    }
+                                    w.reloads += 1;
+                                }
                             }
                             Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
                         }
@@ -329,7 +342,6 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                 note!("signal {sig}: stopping the worker");
                 worker.signal(libc::SIGTERM);
                 keeper.save_last(&mut worker.link);
-                retiring.iter().chain([&worker]).for_each(|w| w.signal(libc::SIGTERM));
                 let status = worker.process.wait().map_err(|e| format!("waiting for the worker: {e}"))?;
                 for mut w in retiring {
                     let _ = w.process.wait();

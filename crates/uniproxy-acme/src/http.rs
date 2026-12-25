@@ -149,9 +149,10 @@ pub(crate) fn build_request(
 /// Tries to parse one complete response from `acc`, the bytes received so far.
 ///
 /// Returns `Ok(None)` when more input is needed. `eof` says the peer has closed: a body
-/// delimited by close is complete then. `method` is the request method, which decides whether
-/// the response can have a body at all (`HEAD` cannot).
-pub(crate) fn parse_message(acc: &[u8], method: &str, eof: bool) -> Result<Option<Response>, Error> {
+/// delimited by close is complete then, but only if `clean`: the TLS connection ended with its
+/// close_notify. Without it the peer may have cut the body short. `method` is the request method,
+/// which decides whether the response can have a body at all (`HEAD` cannot).
+pub(crate) fn parse_message(acc: &[u8], method: &str, eof: bool, clean: bool) -> Result<Option<Response>, Error> {
     let limits = Limits::default();
     let mut fields = vec![Header::default(); limits.max_headers];
     let (head, head_len) = match parse_response(acc, &limits, &mut fields).map_err(h1_error)? {
@@ -194,6 +195,9 @@ pub(crate) fn parse_message(acc: &[u8], method: &str, eof: bool) -> Result<Optio
         BodyKind::UntilClose => {
             if !eof {
                 return Ok(None);
+            }
+            if !clean {
+                return Err(Error::Protocol("the body was closed without TLS close_notify, it may be cut short".into()));
             }
             if rest.len() > MAX_BODY {
                 return Err(body_too_large());
@@ -272,10 +276,12 @@ impl HttpClient {
 
 /// Connects to the first address `host` resolves to that accepts the connection.
 ///
-/// Resolution uses the system resolver (`getaddrinfo`), which blocks the calling thread. That
-/// is acceptable for ACME traffic, which is rare; do not call it on a hot path.
+/// Resolution uses the system resolver (`getaddrinfo`), which waits for its answer: on another thread,
+/// for this one has clients.
 async fn connect(host: &str, port: u16) -> Result<TcpStream, Error> {
-    let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
+    let name = host.to_owned();
+    let looked = uniproxy_rt::aside(move || (name.as_str(), port).to_socket_addrs().map(|all| all.collect::<Vec<SocketAddr>>())).await;
+    let addrs = looked.unwrap_or_else(|| Err(io::Error::other("no thread to look up the name")))?;
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("no address for {host}"));
     for addr in addrs {
         match TcpStream::connect(addr).await {
@@ -293,8 +299,9 @@ async fn read_response(tls: &TlsClientStream, method: &str) -> Result<Response, 
     const MAX_RAW: usize = MAX_BODY + 64 * 1024;
     let mut acc: Vec<u8> = Vec::new();
     let mut eof = false;
+    let mut clean = false;
     loop {
-        if let Some(response) = parse_message(&acc, method, eof)? {
+        if let Some(response) = parse_message(&acc, method, eof, clean)? {
             return Ok(response);
         }
         if eof {
@@ -304,7 +311,10 @@ async fn read_response(tls: &TlsClientStream, method: &str) -> Result<Response, 
         buf.clear();
         let (received, buf) = tls.recv(buf).await;
         match received {
-            Ok(0) => eof = true,
+            Ok(0) => {
+                eof = true;
+                clean = true;
+            }
             Ok(_) => {
                 acc.extend_from_slice(buf.as_slice());
                 if acc.len() > MAX_RAW {
@@ -400,7 +410,14 @@ mod tests {
     }
 
     fn parse(raw: &str, method: &str, eof: bool) -> Result<Option<Response>, Error> {
-        parse_message(raw.as_bytes(), method, eof)
+        parse_message(raw.as_bytes(), method, eof, eof)
+    }
+
+    #[test]
+    fn a_body_delimited_by_close_needs_close_notify() {
+        let raw = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nthe whole body";
+        assert_eq!(parse_message(raw.as_bytes(), "GET", true, true).unwrap().unwrap().body, b"the whole body");
+        assert!(parse_message(raw.as_bytes(), "GET", true, false).is_err(), "a cut body is no body");
     }
 
     #[test]

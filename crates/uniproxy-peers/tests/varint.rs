@@ -128,3 +128,15 @@ fn round_trip_edges() {
 fn u64_max_takes_ten_bytes() {
     assert_eq!(enc(u64::MAX).len(), 10);
 }
+
+#[test]
+fn tenth_byte_beyond_u64_overflows() {
+    // The encoding of u64::MAX ends with 0x0e at shift 60 (the encoder subtracts 128 per group,
+    // as HAProxy does). A larger last byte, or one with bits past bit 63, does not fit.
+    let mut bytes = enc(u64::MAX);
+    assert_eq!(bytes.last(), Some(&0x0e));
+    for last in [0x0f, 0x10, 0x7f] {
+        *bytes.last_mut().unwrap() = last;
+        assert_eq!(decode_varint(&bytes), Err(Error::Overflow), "last byte {last:#x}");
+    }
+}

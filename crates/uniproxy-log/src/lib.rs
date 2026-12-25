@@ -14,7 +14,7 @@
 //! use std::time::{Duration, SystemTime};
 //! use uniproxy_log::{AccessRecord, LogOptions, Logger, Request, Sink, format_default};
 //!
-//! let logger = Logger::start(Sink::Discard, LogOptions::default());
+//! let logger = Logger::try_start(Sink::Discard, LogOptions::default()).unwrap();
 //! let handle = logger.handle(); // create on the thread that logs, or move it there
 //! let rec = AccessRecord {
 //!     ts: SystemTime::now(),
@@ -37,6 +37,7 @@
 
 mod access;
 mod failure;
+mod file;
 mod line;
 mod logger;
 mod out;

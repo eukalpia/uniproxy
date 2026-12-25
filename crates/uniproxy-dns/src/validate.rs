@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 
 use crate::name::Name;
-use crate::wire::{Message, RData, TYPE_A, TYPE_AAAA, TYPE_SRV};
+use crate::wire::{CLASS_IN, Message, RData, TYPE_A, TYPE_AAAA, TYPE_SRV};
 
 /// Longest CNAME chain accepted for one query.
 pub const MAX_CNAME_CHAIN: usize = 8;
@@ -71,7 +71,12 @@ pub(crate) fn check(msg: &Message, qname: &Name, qtype: u16) -> Result<Answers, 
     }
 
     let mut out = Answers::default();
-    for rr in msg.answers.iter().filter(|rr| rr.name == current) {
+    // Records of another class are not about the Internet, whatever their owner says.
+    for rr in msg
+        .answers
+        .iter()
+        .filter(|rr| rr.name == current && rr.class == CLASS_IN)
+    {
         match (qtype, &rr.data) {
             (TYPE_A, RData::A(ip)) => out.addrs.push((IpAddr::V4(*ip), rr.ttl)),
             (TYPE_AAAA, RData::Aaaa(ip)) => out.addrs.push((IpAddr::V6(*ip), rr.ttl)),
@@ -83,7 +88,7 @@ pub(crate) fn check(msg: &Message, qname: &Name, qtype: u16) -> Result<Answers, 
                     target,
                     ..
                 },
-            ) => out.srv.push(SrvRec {
+            ) if !target.labels().is_empty() => out.srv.push(SrvRec {
                 target: target.clone(),
                 port: *port,
                 weight: *weight,
@@ -100,7 +105,7 @@ pub(crate) fn check(msg: &Message, qname: &Name, qtype: u16) -> Result<Answers, 
     // address is used only when its owner is the target of an SRV record.
     if qtype == TYPE_SRV {
         for rr in &msg.additional {
-            let wanted = out.srv.iter().any(|s| s.target == rr.name);
+            let wanted = rr.class == CLASS_IN && out.srv.iter().any(|s| s.target == rr.name);
             if !wanted {
                 continue;
             }

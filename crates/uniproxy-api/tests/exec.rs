@@ -496,6 +496,16 @@ fn unknown_commands_use_haproxy_help_text() {
 }
 
 #[test]
+fn a_long_unknown_word_gets_no_suggestions() {
+    let mut be = Mock::new();
+    let word = "x".repeat(4000);
+    assert_eq!(
+        text(&mut be, Level::User, &word),
+        format!("Unknown command: '{word}', but maybe one of the following ones is a better match:\n")
+    );
+}
+
+#[test]
 fn unsupported_commands_say_not_implemented() {
     let mut be = Mock::new();
     let out = text(&mut be, Level::Admin, "show threads");

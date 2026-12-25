@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The same parser as uniproxy-tls and uniproxy-acme: it reads the names of a client certificate.
+x509-parser = { version = "0.18.1", default-features = false }
 
 [dev-dependencies]
 proptest = { workspace = true }

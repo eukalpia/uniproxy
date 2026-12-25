@@ -39,6 +39,16 @@ fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
 }
 
 #[test]
+fn a_very_long_unknown_key_gets_the_allowed_list_without_measuring_it() {
+    // The table of distances is as big as both keys; a key of this length is not measured.
+    let key = "k".repeat(100_000);
+    let src = format!("? {key}\n: 1\nsites:\n  a.com:\n    to: a:1\n");
+    let errors = errs(&src);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("допустимые ключи: listen, tls"), "{}", errors[0]);
+}
+
+#[test]
 fn unknown_key_within_two_edits_suggests_sites() {
     let src = "sitse:\n  a.com:\n    to: a:1\nsites:\n  b.com:\n    to: b:1\n";
     one(

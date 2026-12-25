@@ -35,6 +35,8 @@ mod rings;
 mod run_identity;
 mod review;
 mod schema;
+mod schema_drift;
+mod config_hardening;
 mod server_options;
 mod server_socket;
 mod syntax;

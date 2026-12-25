@@ -21,7 +21,7 @@ use crate::challenge::ChallengeStore;
 use crate::error::{Error, Problem};
 use crate::http::{HttpClient, Response, parse_url};
 use crate::jws::{AccountKey, b64, key_authorization};
-use crate::storage::write_atomic;
+use crate::storage::{make_current, pair_paths, stage_pair};
 
 /// Attempts after the first for a throttled or failing response.
 const MAX_RETRIES: u32 = 4;
@@ -191,11 +191,12 @@ impl AcmeClient {
         let (chain, key_pem) = self.order_certificate(&names, deadline, &mut published).await?;
         drop(published);
 
+        // The pair is written as one generation and made current with a single rename: a crash
+        // between the two files, or a reader in between, sees the old pair or the new one.
         let dir = self.state_dir.join(&names[0]);
-        let key_path = dir.join("key.pem");
-        let cert_path = dir.join("cert.pem");
-        write_atomic(&key_path, key_pem.as_bytes(), 0o600)?;
-        write_atomic(&cert_path, &chain, 0o644)?;
+        let generation = stage_pair(&dir, &chain, key_pem.as_bytes())?;
+        make_current(&dir, &generation)?;
+        let (cert_path, key_path) = pair_paths(&dir);
         Ok(Issued { names, cert_path, key_path })
     }
 
@@ -347,11 +348,7 @@ impl AcmeClient {
             if now >= deadline {
                 return Err(Error::Deadline);
             }
-            let wait = resp
-                .header("retry-after")
-                .and_then(retry_after_secs)
-                .map_or(delay, Duration::from_secs)
-                .min(deadline - now);
+            let wait = poll_wait(resp.header("retry-after"), delay).min(deadline - now);
             uniproxy_rt::sleep(wait).await;
             delay = (delay * 2).min(POLL_MAX);
         }
@@ -571,6 +568,12 @@ pub(crate) fn retry_after_secs(value: &str) -> Option<u64> {
     v.parse().ok()
 }
 
+/// How long to wait between two polls of an order: the server's `Retry-After` when it gives one,
+/// else `delay`. Never less than a second: a `Retry-After: 0` would make a tight loop of requests.
+pub(crate) fn poll_wait(retry_after: Option<&str>, delay: Duration) -> Duration {
+    retry_after.and_then(retry_after_secs).map_or(delay, |secs| Duration::from_secs(secs.max(1)))
+}
+
 /// How long to wait before retry number `attempt` (from 0). `None` means give up: the server
 /// asked for longer than [`MAX_RETRY_AFTER_SECS`].
 ///
@@ -642,6 +645,10 @@ fn check_chain(chain: &[u8], names: &[String], public_point: &[u8]) -> Result<()
             return Err(Error::Crypto(format!("issued certificate does not cover {name}")));
         }
     }
+    // (Not when it begins: the clock here may be behind.)
+    if cert.validity().not_after < x509_parser::time::ASN1Time::now() {
+        return Err(Error::Crypto("the issued certificate has expired already".into()));
+    }
     if cert.public_key().subject_public_key.data.as_ref() != public_point {
         return Err(Error::Crypto("issued certificate does not match the key we generated".into()));
     }
@@ -697,6 +704,15 @@ mod tests {
         assert_eq!(backoff(0, Some("0")), Some(Duration::from_secs(1)));
         assert_eq!(backoff(0, Some("301")), None);
         assert_eq!(backoff(0, Some("Wed, 21 Oct 2015 07:28:00 GMT")), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn poll_wait_is_never_a_tight_loop() {
+        let delay = Duration::from_millis(500);
+        assert_eq!(poll_wait(Some("0"), delay), Duration::from_secs(1));
+        assert_eq!(poll_wait(Some("9"), delay), Duration::from_secs(9));
+        assert_eq!(poll_wait(Some("Wed, 21 Oct 2015 07:28:00 GMT"), delay), delay);
+        assert_eq!(poll_wait(None, delay), delay);
     }
 
     #[test]

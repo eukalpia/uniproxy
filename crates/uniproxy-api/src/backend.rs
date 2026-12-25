@@ -271,8 +271,12 @@ pub trait StickTable {
     /// Creates or updates the entry for `key` with the given `<type> <value>` pairs (the
     /// `data.` prefix already removed).
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String>;
-    /// Removes the entry for `key`. Returns false when there was none.
+    /// Removes the entry for `key`, as `entries` prints it. Returns false when there was none.
     fn remove(&mut self, key: &str) -> bool;
+    /// The key a typed one stands for, as `entries` prints it: `clear table` compares these.
+    fn printed_key(&self, typed: &str) -> String {
+        typed.to_owned()
+    }
     /// Removes every entry. Returns how many there were.
     fn clear(&mut self) -> usize;
 }

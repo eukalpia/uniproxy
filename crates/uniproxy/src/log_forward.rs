@@ -44,6 +44,7 @@ pub(crate) fn datagram_place(address: &Address) -> Result<(SocketAddr, ListenOpt
 
 /// Opens the ports and the targets of every forwarder.
 pub(crate) fn open(defs: &[LogForwardDef], global: &[RuleText], tag: &str, hostname: Option<&str>, rings: &RingSet, runtime: &Runtime) -> Result<Vec<Forwarder>, String> {
+    check_loops(defs, global)?;
     defs.iter()
         .map(|def| {
             let own = if def.global { global } else { &[] };
@@ -63,6 +64,84 @@ pub(crate) fn open(defs: &[LogForwardDef], global: &[RuleText], tag: &str, hostn
             Forwarder::open(def, relay, runtime).map_err(|e| format!("log_forwards {}: {e}", def.name))
         })
         .collect()
+}
+
+/// Stops a configuration in which messages go round: a target that is the port of a listener of
+/// the same forwarder, or a chain of forwarders that leads back to the first. A loop through
+/// another machine is not seen here.
+fn check_loops(defs: &[LogForwardDef], global: &[RuleText]) -> Result<(), String> {
+    let outs: Vec<Vec<SocketAddr>> = defs
+        .iter()
+        .map(|def| {
+            let own = if def.global { global } else { &[] };
+            own.iter()
+                .chain(&def.targets)
+                .filter_map(|t| uniproxy_log::LogDirective::parse(&t.text).ok())
+                .flat_map(|d| match d.destination {
+                    uniproxy_log::Destination::Udp(addr) => vec![addr],
+                    uniproxy_log::Destination::Tcp(addrs) => addrs,
+                    _ => Vec::new(),
+                })
+                .collect()
+        })
+        .collect();
+    let listens: Vec<Vec<SocketAddr>> = defs
+        .iter()
+        .map(|def| {
+            def.bind
+                .iter()
+                .chain(&def.dgram_bind)
+                .filter_map(|a| match a {
+                    Address::Ip(addr) => Some(*addr),
+                    Address::Any { port } => Some(SocketAddr::from(([0, 0, 0, 0], *port))),
+                    Address::Name { .. } | Address::Unix(_) => None,
+                })
+                .collect()
+        })
+        .collect();
+    match loop_edge(&outs, &listens) {
+        None => Ok(()),
+        Some((from, to)) => {
+            let (a, b) = (&defs[from], &defs[to]);
+            Err(format!("{}:{}: log_forwards {}: messages go round: a target sends to log_forwards {}, which leads back here", a.file, a.line, a.name, b.name))
+        }
+    }
+}
+
+/// An edge of a cycle among the forwarders, as (sender, receiver): forwarder `from` has a target
+/// that a listener of forwarder `to` takes. `None` when the forwarders form no cycle.
+fn loop_edge(outs: &[Vec<SocketAddr>], listens: &[Vec<SocketAddr>]) -> Option<(usize, usize)> {
+    let takes = |dest: &SocketAddr, listen: &SocketAddr| dest.port() == listen.port() && (listen.ip().is_unspecified() || listen.ip() == dest.ip());
+    let adj: Vec<Vec<usize>> = outs
+        .iter()
+        .map(|dests| (0..listens.len()).filter(|&g| dests.iter().any(|d| listens[g].iter().any(|l| takes(d, l)))).collect())
+        .collect();
+    // 0: not visited, 1: on the path being searched, 2: done.
+    fn visit(f: usize, adj: &[Vec<usize>], state: &mut [u8]) -> Option<(usize, usize)> {
+        state[f] = 1;
+        for &g in &adj[f] {
+            match state[g] {
+                1 => return Some((f, g)),
+                0 => {
+                    if let Some(edge) = visit(g, adj, state) {
+                        return Some(edge);
+                    }
+                }
+                _ => {}
+            }
+        }
+        state[f] = 2;
+        None
+    }
+    let mut state = vec![0u8; adj.len()];
+    for f in 0..adj.len() {
+        if state[f] == 0
+            && let Some(edge) = visit(f, &adj, &mut state)
+        {
+            return Some(edge);
+        }
+    }
+    None
 }
 
 impl Forwarder {
@@ -119,7 +198,6 @@ struct Relay {
 impl Relay {
     /// Passes one message on. `sender` is the address it came from, if there is one.
     fn pass(&self, message: &mut [u8], sender: &str, now: Timestamp) {
-        flatten(message);
         match self.host {
             None => self.targets.relay(&Received::unread(message), b"", now),
             Some(policy) => {
@@ -128,13 +206,6 @@ impl Relay {
             }
         };
     }
-}
-
-/// A line break inside a message would make two lines of it, and the second one could look like
-/// a message of somebody else.
-fn flatten(message: &mut [u8]) {
-    let end = message.iter().rposition(|b| !matches!(b, b'\n' | 0)).map_or(0, |last| last + 1);
-    message[..end].iter_mut().filter(|b| matches!(b, b'\n' | b'\r')).for_each(|b| *b = b' ');
 }
 
 /// The seat of an open connection among `maxconn`.
@@ -171,6 +242,8 @@ impl Drop for Seat {
 async fn accept(from: LocalAccept, relay: Arc<Relay>) {
     let _alive = rt::AcceptLoop::enter();
     while let Some((client, peer)) = from.accept_until_shutdown().await {
+        // A place is awaited after the accept: a place taken before it would sit idle on a listener
+        // that has no connection, while the other listeners of this forwarder wait for one.
         let place = Seat::wait(&relay).await;
         // The process does not end before the connection is read to its end.
         let alive = rt::AcceptLoop::enter();
@@ -252,14 +325,39 @@ async fn datagrams(from: UdpListener, relay: Arc<Relay>) {
 
 #[cfg(test)]
 mod tests {
-    use super::flatten;
+    use super::loop_edge;
+    use std::net::SocketAddr;
+
+    fn addr(s: &str) -> SocketAddr {
+        s.parse().unwrap()
+    }
 
     #[test]
-    fn a_line_break_inside_a_message_becomes_a_space_and_the_last_one_stays() {
-        for (text, flat) in [("a\nb\r\nc\n\0", "a b  c\n\0"), ("\n\n", "\n\n"), ("", ""), ("plain", "plain")] {
-            let mut m = text.as_bytes().to_vec();
-            flatten(&mut m);
-            assert_eq!(m, flat.as_bytes());
-        }
+    fn a_target_that_is_a_listener_of_the_same_forwarder_is_a_loop() {
+        let outs = vec![vec![addr("127.0.0.1:514")]];
+        let listens = vec![vec![addr("127.0.0.1:514")]];
+        assert_eq!(loop_edge(&outs, &listens), Some((0, 0)));
+    }
+
+    #[test]
+    fn a_wildcard_listener_takes_the_targets_of_its_port() {
+        let outs = vec![vec![addr("127.0.0.1:514")]];
+        let listens = vec![vec![addr("0.0.0.0:514")]];
+        assert_eq!(loop_edge(&outs, &listens), Some((0, 0)));
+    }
+
+    #[test]
+    fn two_forwarders_that_pass_messages_to_each_other_are_a_loop() {
+        // 0 sends to 1 and 1 sends to 0: the edge that closes the cycle is reported.
+        let outs = vec![vec![addr("127.0.0.1:601")], vec![addr("127.0.0.1:600")]];
+        let listens = vec![vec![addr("127.0.0.1:600")], vec![addr("127.0.0.1:601")]];
+        assert!(loop_edge(&outs, &listens).is_some());
+    }
+
+    #[test]
+    fn a_chain_of_forwarders_is_no_loop() {
+        let outs = vec![vec![addr("127.0.0.1:601")], vec![addr("127.0.0.1:602")], vec![]];
+        let listens = vec![vec![addr("127.0.0.1:600")], vec![addr("127.0.0.1:601")], vec![addr("127.0.0.1:602")]];
+        assert_eq!(loop_edge(&outs, &listens), None);
     }
 }

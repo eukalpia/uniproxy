@@ -3,6 +3,8 @@
 //! Предупреждения идут в stderr. YAML — в stdout, только если ошибок нет.
 //! Коды выхода: 0 — чисто, 1 — ошибки (или неверное использование), 2 — только предупреждения.
 
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -13,7 +15,7 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     };
 
-    let src = match std::fs::read_to_string(path) {
+    let src = match uniproxy_import::read_config(Path::new(path)) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{path}: не читается: {e}");

@@ -18,6 +18,7 @@
 
 pub mod error;
 pub mod handshake;
+pub mod identity;
 pub mod shard;
 pub mod session;
 pub mod store;

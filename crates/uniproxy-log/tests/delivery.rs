@@ -22,7 +22,7 @@ fn four_producers_100k_lines_arrive_exactly_once_in_order() {
         ring_bytes_per_thread: 8 << 20,
         ..LogOptions::default()
     };
-    let logger = Logger::start(Sink::File(path.clone()), opts);
+    let logger = Logger::try_start(Sink::File(path.clone()), opts).unwrap();
 
     let workers: Vec<_> = (0..THREADS)
         .map(|t| {
@@ -70,7 +70,7 @@ fn dropping_logger_flushes_everything() {
 
     let path = tmp_path("drop-flush");
     let _ = fs::remove_file(&path);
-    let logger = Logger::start(Sink::File(path.clone()), LogOptions::default());
+    let logger = Logger::try_start(Sink::File(path.clone()), LogOptions::default()).unwrap();
     let h = logger.handle();
     for seq in 0..LINES {
         h.log(|lb| {
@@ -94,7 +94,7 @@ fn dropping_logger_flushes_everything() {
 
 #[test]
 fn nested_log_on_same_handle_is_dropped_not_interleaved() {
-    let logger = Logger::start(Sink::Discard, LogOptions::default());
+    let logger = Logger::try_start(Sink::Discard, LogOptions::default()).unwrap();
     let h = logger.handle();
     h.log(|lb| {
         lb.push_str("outer");

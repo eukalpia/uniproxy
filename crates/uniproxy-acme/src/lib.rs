@@ -41,4 +41,5 @@ pub use challenge::ChallengeStore;
 pub use client::{AcmeClient, AcmeConfig, Issued};
 pub use error::{Error, Problem};
 pub use renewal::needs_renewal;
+pub use storage::pair_paths;
 pub use uniproxy_tls::RootsChoice;

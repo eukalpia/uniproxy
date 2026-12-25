@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use uniproxy_peers::session::{CloseReason, Event, Role, Session};
 use uniproxy_peers::store::TableStore;
 use uniproxy_peers::table::{DataSpec, DataType, Freq, KeyType, Scalar, TableDef};
+use uniproxy_peers::wire::{CLASS_STICKTABLE, STKT_UPDATE_TIMED, STKT_INCUPDATE_TIMED};
 
 type Shared = Arc<Mutex<TableStore>>;
 
@@ -476,4 +477,34 @@ fn progress_is_a_map_from_table_name_to_acked_update() {
     pump(&mut a, &mut b);
     let expected: BTreeMap<String, u32> = [("only".to_owned(), 1)].into_iter().collect();
     assert_eq!(a.progress(), expected);
+}
+
+#[test]
+fn first_log_update_after_a_full_resync_carries_its_id() {
+    // A resync sends each entry with its own id, so the peer's counter is not ours any more.
+    // The next log update must say its id, or the peer would count it from its last entry.
+    let a_t = shared(defs().remove(0));
+    let b_t = shared(defs().remove(0));
+    let mut rng = Rng(11);
+    let def = a_t.lock().unwrap().def().clone();
+    for slot in 0..5u64 {
+        let values = random_values(&mut rng, &def, 500);
+        a_t.lock().unwrap().upsert(500, &random_key(&def, slot), values).unwrap();
+    }
+    let (mut a, mut b) = connected(500);
+    a.add_table(Arc::clone(&a_t)).unwrap();
+    b.add_table(Arc::clone(&b_t)).unwrap();
+    pump(&mut a, &mut b);
+    assert!(b.request_resync());
+    pump(&mut a, &mut b);
+
+    let values = random_values(&mut rng, &def, 600);
+    a_t.lock().unwrap().upsert(600, &random_key(&def, 99), values).unwrap();
+    a.on_tick(600);
+    let kinds: Vec<u8> = frames_of(&mut a)
+        .into_iter()
+        .filter(|f| f[0] == CLASS_STICKTABLE && matches!(f[1], STKT_UPDATE_TIMED | STKT_INCUPDATE_TIMED))
+        .map(|f| f[1])
+        .collect();
+    assert_eq!(kinds, [STKT_UPDATE_TIMED], "the id is explicit");
 }

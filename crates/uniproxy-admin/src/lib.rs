@@ -11,6 +11,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod api;
+mod guard;
 mod pages;
 mod request;
 
@@ -68,6 +69,8 @@ pub struct Admin {
     pub resolvers: Vec<Resolver>,
     /// Lifts the runtime API to the admin level; `None`: it only shows.
     pub token: Option<String>,
+    /// By which names it is called.
+    pub names: HostNames,
     pub threads: usize,
     /// Limits shared by the frontends: `set maxconn global`, `set rate-limit connections`.
     pub global: Arc<uniproxy_core::gate::Global>,
@@ -108,6 +111,7 @@ impl Events for NoEvents {
     }
 }
 
+pub use guard::HostNames;
 pub use uniproxy_api::events::MAX_EVENT_LINES;
 
 /// The rows of `show servers state` for these listeners: also what the state file keeps.
@@ -139,6 +143,10 @@ const MAX_CLIENTS: usize = 256;
 
 /// How long a client may take to receive its answer.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the commands of one request may run. A `wait` holds its place for its delay, a minute at
+/// most, and a request may chain several.
+const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Serves `admin` until accepting fails. `handshake` turns each accepted TCP connection into the
 /// stream that is read and answered: the identity, for TLS, or the connection itself. It runs in
@@ -185,11 +193,16 @@ impl Drop for Place {
 
 async fn answer<S: AsyncStream>(s: &S, admin: &Admin) {
     let reply = match request::read(s).await {
-        Ok(request) => match &request.what {
-            request::What::Commands(line) => {
-                Reply::ok(pages::TEXT, api::run(admin, line, pages::level(admin, &request)).await)
+        Ok(request) => match (guard::refusal(&request, &admin.names), &request.what) {
+            (Some(why), _) => Reply::forbidden(why),
+            (None, request::What::Commands(line)) => {
+                let level = pages::level(admin, &request);
+                let text = rt::timeout(RUN_TIMEOUT, api::run(admin, line, level))
+                    .await
+                    .unwrap_or_else(|_| "the commands did not finish within 120s\n".to_owned());
+                Reply::ok(pages::TEXT, text)
             }
-            _ => pages::reply(admin, &request),
+            (None, _) => pages::reply(admin, &request),
         },
         Err(request::Unread::Gone) => return,
         Err(request::Unread::Bad(why)) => pages::bad_request(why),

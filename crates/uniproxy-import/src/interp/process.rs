@@ -15,6 +15,8 @@ pub struct Process {
     pub strict_limits: Option<(bool, usize)>,
     /// `mworker-max-reloads`: run.mworker_max_reloads.
     pub max_reloads: Option<(u32, usize)>,
+    /// `chroot DIR`: run.chroot.
+    pub chroot: Option<(String, usize)>,
 }
 
 /// `user`/`uid` and `group`/`gid`, `ulimit-n`, `fd-hard-limit`, `strict-limits`. `false`: not one
@@ -57,6 +59,7 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
                 }
             }
         }
+        "chroot" => chroot(p, args, line, cx),
         "noreuseport" => cx.diags.warn(
             line,
             "noreuseport не переносится: каждый поток принимает со своего сокета SO_REUSEPORT, и ядро распределяет соединения сам",
@@ -64,6 +67,21 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         _ => return false,
     }
     true
+}
+
+/// `chroot DIR` is `run.chroot`. `chroot /` is no jail at all. `auto` and `opportunistic` pick a
+/// directory of their own: UniProxy has none to pick, so the process is not jailed.
+fn chroot(p: &mut Process, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    match args {
+        [dir] if dir.is("auto") || dir.is("opportunistic") => cx.diags.warn(
+            line,
+            format!("chroot {}: UniProxy не выбирает каталог сам, процесс не запирается; задайте run.chroot", dir.text),
+        ),
+        [dir] if dir.text == "/" => {}
+        [dir] if dir.text.starts_with('/') => p.chroot = Some((dir.text.clone(), line)),
+        [_] => cx.diags.error(line, "chroot: нужен абсолютный путь каталога"),
+        _ => cx.diags.error(line, "chroot: нужен один каталог"),
+    }
 }
 
 fn one_text(cx: &mut Ctx<'_>, line: usize, kw: &str, args: &[Word]) -> Option<String> {

@@ -87,9 +87,12 @@ impl<R: Rng> Resolvers<R> {
     /// Sends the entry's current query to every nameserver under a new id.
     pub(super) fn send(&mut self, key: &Key, now: Instant) {
         let Some(id) = self.fresh_id() else {
-            // No free id. The entry stays idle and the next poll tries again.
-            if let Some(entry) = self.entries.get_mut(key) {
-                entry.query_id = None;
+            // No free id. The entry stays idle and the next poll tries again. Its old id goes
+            // too: a late answer to it must not find the entry.
+            if let Some(entry) = self.entries.get_mut(key)
+                && let Some(old) = entry.query_id.take()
+            {
+                self.ids.remove(&old);
             }
             return;
         };

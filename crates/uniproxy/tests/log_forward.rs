@@ -84,9 +84,9 @@ fn messages_go_on_with_the_header_they_came_with() {
     let sender = Sender::to(udp);
     sender.send(NEW);
     assert_eq!(out.line(), NEW);
-    // What looks like a second message is a part of the first one.
+    // What looks like a second message is a part of the first one, with its LF escaped.
     sender.send(&format!("{NEW}\n<0>forged\n"));
-    assert_eq!(out.line(), format!("{NEW} <0>forged"));
+    assert_eq!(out.line(), format!("{NEW}#0A<0>forged"));
 }
 
 #[test]

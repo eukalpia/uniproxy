@@ -107,6 +107,15 @@ pub fn parse_duration(s: &str) -> Result<Duration, ValueError> {
 
 /// `512b`, `16k`, `1m`, `2g` (двоичные единицы). Голые числа не принимаются.
 pub fn parse_size(s: &str) -> Result<ByteSize, ValueError> {
+    let size = parse_size_any(s)?;
+    if size.0 == 0 {
+        return Err(ValueError::new("размер должен быть больше 0"));
+    }
+    Ok(size)
+}
+
+/// As [`parse_size`], and zero is a size too: `header_table_size: 0` is legal in HTTP/2.
+fn parse_size_any(s: &str) -> Result<ByteSize, ValueError> {
     let Some((digits, suffix)) = split_digits(s) else {
         return Err(ValueError::with_hint(
             format!("неверный размер \"{s}\""),
@@ -138,9 +147,6 @@ pub fn parse_size(s: &str) -> Result<ByteSize, ValueError> {
     let too_large = || ValueError::new(format!("размер слишком большой: \"{s}\""));
     let n: u64 = digits.parse().map_err(|_| too_large())?;
     let bytes = n.checked_mul(mult).ok_or_else(too_large)?;
-    if bytes == 0 {
-        return Err(ValueError::new("размер должен быть больше 0"));
-    }
     Ok(ByteSize(bytes))
 }
 
@@ -245,7 +251,7 @@ pub fn parse_weight(s: &str) -> Result<u16, ValueError> {
 
 /// Размер в байтах (`64k`, `1m`) от `min` до `max` включительно.
 pub fn parse_size_between(s: &str, name: &str, min: u64, max: u64) -> Result<u32, ValueError> {
-    let ByteSize(n) = parse_size(s)?;
+    let ByteSize(n) = parse_size_any(s)?;
     if (min..=max).contains(&n) {
         return Ok(n as u32);
     }

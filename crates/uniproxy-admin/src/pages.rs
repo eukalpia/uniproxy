@@ -11,7 +11,7 @@ const UI_JS: &str = include_str!("ui/app.js");
 const UI_CSS: &str = include_str!("ui/app.css");
 /// Extra headers for the dashboard. The script comes from this origin only, nothing is
 /// framed, and no referrer leaves the page. `Cache-Control: no-store` is on every reply.
-const UI_HEADERS: &str = "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\n";
+const UI_HEADERS: &str = "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nreferrer-policy: no-referrer\r\n";
 
 pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 
@@ -32,6 +32,10 @@ impl Reply {
         Reply { status, content_type: TEXT, extra: "", body: body.to_owned() }
     }
 
+    pub(crate) fn forbidden(why: &'static str) -> Reply {
+        Reply::text("403 Forbidden", why)
+    }
+
     fn of_ui(content_type: &'static str, body: &str) -> Reply {
         Reply { extra: UI_HEADERS, ..Reply::ok(content_type, body.to_owned()) }
     }
@@ -41,7 +45,7 @@ impl Reply {
         let length = body.len();
         format!(
             "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {length}\r\n\
-             cache-control: no-store\r\n{extra}connection: close\r\n\r\n{body}"
+             cache-control: no-store\r\nx-content-type-options: nosniff\r\n{extra}connection: close\r\n\r\n{body}"
         )
         .into_bytes()
     }
@@ -95,4 +99,17 @@ pub(crate) fn level(admin: &Admin, request: &Request) -> Level {
 /// Equality whose time depends only on the lengths.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_reply_says_not_to_sniff_its_type() {
+        for reply in [Reply::ok(TEXT, "x".into()), Reply::text("404 Not Found", "n"), Reply::forbidden("f")] {
+            let text = String::from_utf8(reply.into_bytes()).unwrap();
+            assert!(text.contains("\r\nx-content-type-options: nosniff\r\n"), "{text}");
+        }
+    }
 }

@@ -2,7 +2,7 @@
 
 use crate::cond::{self, Dnf};
 use crate::diag::Diags;
-use crate::extras::SRC_FILE;
+use crate::extras::{CacheDef, SRC_FILE};
 use crate::interp::{AclDef, CondSrc, Ctx, HttpAction, HttpRule, Proxy};
 use std::collections::{HashMap, HashSet};
 use uniproxy_config::model::{NamedText, RuleText};
@@ -60,6 +60,67 @@ pub(super) fn header_order(rules: &[&HttpRule], cx: &mut Ctx<'_>) {
     }
 }
 
+/// `cache-use` answers a hit where it stands, so in HAProxy the request rules after it do not run for
+/// a hit. UniProxy runs the rules of the site and of the route before its cache, so a hit meets all of
+/// them. What that changes is said here, one warning per rule; nothing of it is refused.
+pub(super) fn cache_use_order(p: &Proxy, used: &[&Proxy], caches: &HashMap<String, CacheDef>, cx: &mut Ctx<'_>) {
+    let frontend = p.http_rules.iter().filter(|r| r.frontend);
+    let backend = used.iter().flat_map(|b| b.http_rules.iter().filter(|r| !r.frontend));
+    // A `cache-use` of the frontend comes before every backend rule; one of a backend before the rules
+    // of that backend that follow it.
+    for cache in p.cache_refs.iter().filter(|c| !c.store) {
+        let vary = caches.get(&cache.name).is_some_and(|c| c.vary);
+        let after = frontend.clone().filter(|r| r.line > cache.line).chain(backend.clone());
+        for r in after {
+            say(r, cache.line, vary, cx);
+        }
+    }
+    for b in used {
+        for cache in b.cache_refs.iter().filter(|c| !c.store) {
+            let vary = caches.get(&cache.name).is_some_and(|c| c.vary);
+            for r in b.http_rules.iter().filter(|r| !r.frontend && r.line > cache.line) {
+                say(r, cache.line, vary, cx);
+            }
+        }
+    }
+}
+
+fn say(r: &HttpRule, cache_line: usize, vary: bool, cx: &mut Ctx<'_>) {
+    if let Some(why) = cache_effect(r, vary) {
+        cx.diags.warn(r.line, format!("правило после cache-use (строка {cache_line}): {why}"));
+    }
+}
+
+/// What a request rule changes for a request that a cache answers. `None`: nothing it can see.
+fn cache_effect(r: &HttpRule, vary: bool) -> Option<&'static str> {
+    const STOPS: &str = "останавливает или отвечает запросу; в HAProxy попадание в кеш этого правила не видит, здесь видит: строже, чем в HAProxy";
+    const KEY: &str = "меняет адрес, метод или Host: ключ кеша в UniProxy считается после этого правила, в HAProxy — до него";
+    const HEADERS: &str = "меняет заголовки, которые кеш читает (process-vary on): ключ может отличаться";
+    let word = match &r.action {
+        HttpAction::Redirect { .. } => "redirect",
+        HttpAction::SetHeader { name, .. } | HttpAction::DelHeader { name } => {
+            return if name == "host" { Some(KEY) } else if vary { Some(HEADERS) } else { None };
+        }
+        HttpAction::Verbatim { response: true, .. } => return None,
+        HttpAction::Verbatim { text, response: false } => {
+            let mut words = text.split_whitespace();
+            let first = words.next().unwrap_or("");
+            if first.ends_with("-header") || first.ends_with("-headers-bin") {
+                let host = words.next().is_some_and(|n| n.eq_ignore_ascii_case("host"));
+                return if host { Some(KEY) } else if vary { Some(HEADERS) } else { None };
+            }
+            first
+        }
+    };
+    match word {
+        "deny" | "redirect" | "return" | "auth" | "tarpit" | "silent-drop" => Some(STOPS),
+        // A hit is counted here, and HAProxy never counts it: the limits see more requests.
+        w if w.starts_with("track-sc") => Some("считает и ответы из кеша: счётчики (stick-table) растут быстрее, чем в HAProxy"),
+        "set-path" | "set-pathq" | "set-query" | "set-uri" | "set-method" | "replace-path" | "replace-pathq" | "replace-query" | "replace-uri" | "normalize-uri" => Some(KEY),
+        _ => None,
+    }
+}
+
 /// Условие правила, разобранное без вывода диагностик: `None`, если нативно не переводится.
 pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &Ctx<'_>) -> Option<Dnf> {
     let mut tmp = Diags::new();
@@ -70,6 +131,7 @@ pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &Ctx<'_>) -> Option<Dnf>
         unix_bind: Default::default(),
         tls_defaults: Default::default(),
         socks4: cx.socks4,
+        lift: cx.lift.clone(),
     };
     let dnf = rule_dnf(cond, p, &mut tcx)?;
     if tmp.has_errors() { None } else { Some(dnf) }

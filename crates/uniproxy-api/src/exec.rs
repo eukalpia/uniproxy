@@ -559,10 +559,11 @@ fn clear_table(name: &str, filters: &[DataFilter], key: Option<&str>, backend: &
         table.clear();
         return Response::ok("");
     }
+    let wanted = key.map(|k| table.printed_key(k));
     let victims: Vec<String> = table
         .entries()
         .into_iter()
-        .filter(|e| key.is_none_or(|k| k == e.key))
+        .filter(|e| wanted.as_deref().is_none_or(|w| w == e.key))
         .filter(|e| filters_match(&e.data, filters))
         .map(|e| e.key)
         .collect();

@@ -168,19 +168,58 @@ fn counters_survive_a_reload_without_the_other_proxy() {
 
 /// A CA and one certificate for 127.0.0.1 signed by it: the peers of this test trust each other
 /// through it, both ways.
-fn peers_ca() -> (String, String, String) {
+/// A CA, and for each member of the section a certificate that names it, as the proxy requires
+/// of a peer over TLS. Each one also has `localhost` and 127.0.0.1, for the name the other side
+/// dials. Returns the CA and (certificate, key) of each member.
+fn peers_ca() -> (String, Vec<(String, String)>) {
     use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, SanType};
     let ca_key = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(vec!["peers-test-ca".to_string()]).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let issuer = Issuer::from_params(&ca_params, &ca_key);
-    let leaf_key = KeyPair::generate().unwrap();
-    let mut leaf_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    // A DNS name too: the certificate loader of the proxy wants one.
-    leaf_params.subject_alt_names = vec![SanType::DnsName("localhost".try_into().unwrap()), SanType::IpAddress([127, 0, 0, 1].into())];
-    let leaf = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
-    (ca.pem(), leaf.pem(), leaf_key.serialize_pem())
+    let members = ["pa", "pb"].map(|name| {
+        let leaf_key = KeyPair::generate().unwrap();
+        let mut leaf_params = CertificateParams::new(vec![name.to_string()]).unwrap();
+        leaf_params.subject_alt_names = vec![
+            SanType::DnsName(name.try_into().unwrap()),
+            SanType::DnsName("localhost".try_into().unwrap()),
+            SanType::IpAddress([127, 0, 0, 1].into()),
+        ];
+        let leaf = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
+        (leaf.pem(), leaf_key.serialize_pem())
+    });
+    (ca.pem(), members.to_vec())
+}
+
+#[test]
+fn any_name_lets_both_members_share_one_certificate() {
+    // HAProxy checks no name: one certificate for every member replicates, with any_name: true.
+    let be = backend();
+    let (pa, pb) = (free_port(), free_port());
+    let (sa, sb) = (free_port(), free_port());
+    let (ma, mb) = (free_port(), free_port());
+    let (ca, members) = peers_ca();
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let id = std::process::id();
+    let write = |name: &str, text: &str| {
+        let p = dir.join(format!("{name}-{id}.pem"));
+        std::fs::write(&p, text).unwrap();
+        p.display().to_string()
+    };
+    let (cert, key) = &members[0];
+    let tls = format!(
+        "    tls: {{cert: \"{}\", key: \"{}\", ca: \"{}\", any_name: true}}\n",
+        write("peers-shared-cert", cert),
+        write("peers-shared-key", key),
+        write("peers-shared-ca", &ca)
+    );
+    let _a = start(&write_config("peers-shared-a", &config_tls("pa", sa, ma, [pa, pb], be, &tls)));
+    let _b = start(&write_config("peers-shared-b", &config_tls("pb", sb, mb, [pa, pb], be, &tls)));
+    for _ in 0..3 {
+        request(sa, "a.test");
+    }
+    wait_gpc0(mb, "127.0.0.1", 3);
 }
 
 #[test]
@@ -189,7 +228,7 @@ fn over_tls_the_counters_replicate_and_a_plain_stranger_gets_no_session() {
     let (pa, pb) = (free_port(), free_port());
     let (sa, sb) = (free_port(), free_port());
     let (ma, mb) = (free_port(), free_port());
-    let (ca, cert, key) = peers_ca();
+    let (ca, members) = peers_ca();
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let id = std::process::id();
     let write = |name: &str, text: &str| {
@@ -197,14 +236,16 @@ fn over_tls_the_counters_replicate_and_a_plain_stranger_gets_no_session() {
         std::fs::write(&p, text).unwrap();
         p.display().to_string()
     };
-    let tls = format!(
-        "    tls: {{cert: \"{}\", key: \"{}\", ca: \"{}\"}}\n",
-        write("peers-tls-cert", &cert),
-        write("peers-tls-key", &key),
-        write("peers-tls-ca", &ca)
-    );
-    let cfg_a = write_config("peers-tls-a", &config_tls("pa", sa, ma, [pa, pb], be, &tls));
-    let cfg_b = write_config("peers-tls-b", &config_tls("pb", sb, mb, [pa, pb], be, &tls));
+    let ca_file = write("peers-tls-ca", &ca);
+    let tls_of = |member: &str, (cert, key): &(String, String)| {
+        format!(
+            "    tls: {{cert: \"{}\", key: \"{}\", ca: \"{ca_file}\"}}\n",
+            write(&format!("peers-tls-cert-{member}"), cert),
+            write(&format!("peers-tls-key-{member}"), key)
+        )
+    };
+    let cfg_a = write_config("peers-tls-a", &config_tls("pa", sa, ma, [pa, pb], be, &tls_of("pa", &members[0])));
+    let cfg_b = write_config("peers-tls-b", &config_tls("pb", sb, mb, [pa, pb], be, &tls_of("pb", &members[1])));
     let _a = start(&cfg_a);
     let _b = start(&cfg_b);
 

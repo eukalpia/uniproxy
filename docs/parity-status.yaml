@@ -223,8 +223,8 @@
   note: "имя или числовой gid"
 "global/chroot":
   status: partial
-  ours: "run.chroot -> crates/uniproxy-io/src/privs.rs (chroot, затем chdir)"
-  note: "тестов chroot нет; импортёр выводит предупреждение и директиву не переносит"
+  ours: "run.chroot -> crates/uniproxy-io/src/privs.rs; тесты as_root_the_groups_of_the_user_are_found_with_a_chroot, chroot_is_run_chroot_and_a_required_verification_is_silent"
+  note: "auto и opportunistic не переносятся"
 
 "global/setenv":
   status: replaced
@@ -915,7 +915,7 @@
 "proxy/option forwardfor":
   status: done
   ours: "crates/uniproxy-http/src/head.rs (X-Forwarded-For всегда); тест hop_by_hop_and_spoofed_forwarding_headers_are_dropped"
-  note: "включено всегда, отключить нельзя; подменённый клиентом заголовок перезаписывается"
+  note: "включено всегда; список клиента остаётся только от trusted_proxies; except, header и if-none импортёр пишет правилами"
 "proxy/option http-keep-alive":
   status: done
   ours: "keep-alive на обеих сторонах (crates/uniproxy-http/src/exchange/mod.rs, pool.rs); тест get_with_keepalive_reuses_one_backend_connection"
@@ -1092,7 +1092,7 @@
 "proxy/http-reuse":
   status: done
   ours: "crates/uniproxy-http/src/pool.rs, crates/uniproxy-http/src/exchange/attempt.rs (Kept); тесты get_with_keepalive_reuses_one_backend_connection, posts_reuse_a_live_server_connection_and_avoid_a_closed_one"
-  note: "поведение режима safe; режимов never, aggressive и always нет"
+  note: "поведение режима safe; never — pool_max_conn: 0; aggressive и always нет"
 "proxy/http-check connect":
   status: partial
   ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs; тесты crates/uniproxy-import/tests/check_links.rs (a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, connect_port_as_a_sample_expression_is_an_error), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect); рантайм: crates/uniproxy-core/src/health/connect.rs, crates/uniproxy-core/tests/health_links.rs (both_connections_are_made_and_the_check_passes_when_both_pass, a_variable_set_on_one_connection_is_read_by_the_next, a_failing_second_connection_takes_the_server_down_with_its_own_reason)"

@@ -39,6 +39,9 @@ pub struct Session {
     local_name: String,
     remote_name: String,
     known_peers: Vec<String>,
+    /// Names the client certificate of this connection identifies its holder by, when TLS
+    /// authenticated it. The peer named in the handshake must be one of them.
+    certificate: Option<Vec<String>>,
     busy: bool,
     pid: u32,
     rel_pid: u32,
@@ -96,6 +99,7 @@ impl Session {
             local_name: local_name.to_owned(),
             remote_name: remote_name.to_owned(),
             known_peers: vec![remote_name.to_owned()],
+            certificate: None,
             busy: false,
             pid: 0,
             rel_pid: DEFAULT_RELATIVE_PID,
@@ -145,6 +149,14 @@ impl Session {
     /// remote name given to [`Session::new`].
     pub fn with_known_peers(mut self, names: &[&str]) -> Self {
         self.known_peers = names.iter().map(|s| (*s).to_owned()).collect();
+        self
+    }
+
+    /// Accepting side over TLS: the names of the client certificate (see
+    /// [`crate::identity::certificate_names`]). The peer that the handshake names must be one of
+    /// them, or the handshake is refused with 504. Without a call, no check is made.
+    pub fn with_certificate_names(mut self, names: Vec<String>) -> Self {
+        self.certificate = Some(names.into_iter().map(|n| n.to_ascii_lowercase()).collect());
         self
     }
 

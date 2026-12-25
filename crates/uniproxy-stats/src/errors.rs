@@ -113,9 +113,14 @@ pub fn all() -> Vec<SeenError> {
 fn hidden(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     let mut secret = false;
-    for line in out.split_mut(|&b| b == b'\n' || b == b'\r') {
+    for line in out.split_mut(|&b| b == b'\n') {
+        // The CR of a CRLF ends the line. Any other CR is not a line end for the parser, so the
+        // text after it may still be the value of a credential header: such a line is starred
+        // from its first colon.
+        let end = if line.last() == Some(&b'\r') { line.len() - 1 } else { line.len() };
+        let line = &mut line[..end];
+        let bare_cr = line.contains(&b'\r');
         let value = match line.iter().position(|&b| b == b':') {
-            // A lone line end between the two bytes of CRLF.
             _ if line.is_empty() => continue,
             _ if matches!(line[0], b' ' | b'\t') => 0,
             Some(colon) => {
@@ -123,12 +128,10 @@ fn hidden(bytes: &[u8]) -> Vec<u8> {
                 secret = SECRET_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h.as_bytes()));
                 colon + 1
             }
-            None => {
-                secret = false;
-                0
-            }
+            // Not a header of its own: the rest of the value that the line before it had.
+            None => 0,
         };
-        if secret {
+        if secret || bare_cr {
             line[value..].fill(b'*');
         }
     }
@@ -159,7 +162,10 @@ mod tests {
         assert_eq!(stars("cookie : a=1\r\nX: y"), "cookie :****\r\nX: y");
         assert_eq!(stars("Authorization: Basic\r\n c2VjcmV0\r\nX: y"), "Authorization:******\r\n*********\r\nX: y");
         assert_eq!(stars("Cookie: a\nX: y"), "Cookie:**\nX: y");
-        assert_eq!(stars("Cookie: a\rb\r\nX: y"), "Cookie:**\rb\r\nX: y");
+        assert_eq!(stars("Cookie: a\rb\r\nX: y"), "Cookie:****\r\nX: y");
+        // The text after a bare CR is a value of the header that has come before it, not a
+        // header of its own.
+        assert_eq!(stars("Authorization: Basic c2VjcmV0\rX-Other: 1\r\nHost: a\r\n"), "Authorization:**************************\r\nHost: a\r\n");
     }
 
     #[test]

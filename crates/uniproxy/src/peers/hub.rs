@@ -6,7 +6,9 @@
 //!   one is closed (`superseded`). A connect side that lost its session waits a random delay
 //!   before it connects again.
 //! - Our own name is accepted only from the machine itself: a loopback address, or the address we
-//!   listen on. Such a session is the old process of a reload teaching the new one.
+//!   listen on. Such a session is the old process of a reload teaching the new one. With TLS the
+//!   client certificate decides, as it names the holder: the name the handshake gives must be one
+//!   of the names of the certificate, and our own name needs a certificate with our name.
 //! - After a reload the new process waits a few seconds for its old teacher before it asks the
 //!   remote members for the whole table.
 
@@ -52,6 +54,9 @@ pub(crate) struct Hub {
     pub(super) allow: Vec<Net>,
     /// When the last refusal was noted: one note a minute per section.
     refused_at: Cell<Option<Instant>>,
+    /// When a refusal of a handshake (an unknown peer, a certificate that does not name it) was
+    /// last told.
+    handshake_refusal_at: Cell<Option<Instant>>,
     /// Remote learning waits until this instant (hub clock, ms), for a teacher of this machine.
     hold_until: Option<u64>,
     /// The shards whose members have answered with a full table (HAProxy's resync per shard).
@@ -100,6 +105,7 @@ impl Hub {
             max_frames: parts.max_frames,
             allow: parts.allow,
             refused_at: Cell::new(None),
+            handshake_refusal_at: Cell::new(None),
             hold_until,
             covered: RefCell::new(BTreeSet::new()),
             told_in_part: RefCell::new(BTreeSet::new()),
@@ -320,6 +326,16 @@ impl Hub {
                     CloseReason::ProtocolError | CloseReason::SizeLimit | CloseReason::PeerProtocolError | CloseReason::PeerSizeLimit => {
                         note!("peers {}: session with {} ended: {reason:?}", self.name, s.remote_name());
                     }
+                    CloseReason::UnknownPeer { claimed } => {
+                        if may_note(&self.handshake_refusal_at) {
+                            note!("{}", unknown_peer_text(&self.name, &claimed));
+                        }
+                    }
+                    CloseReason::UncertifiedPeer { claimed, names } => {
+                        if may_note(&self.handshake_refusal_at) {
+                            note!("{}", uncertified_peer_text(&self.name, &claimed, &names));
+                        }
+                    }
                     CloseReason::Timeout | CloseReason::Shutdown => {}
                 },
                 Event::TableDefined { matched: false, name, .. } => {
@@ -489,5 +505,55 @@ impl Hub {
             tables: self.mirrors.iter().map(|m| (m.name().to_owned(), m.entries())).collect(),
             complete: self.complete.get(),
         }
+    }
+}
+
+/// Whether a refusal may be told now: at most once a minute, like the connections refused at the
+/// port. `at` remembers when it was last told.
+fn may_note(at: &Cell<Option<Instant>>) -> bool {
+    let now = Instant::now();
+    let due = at.get().is_none_or(|t| now.duration_since(t) >= Duration::from_secs(60));
+    if due {
+        at.set(Some(now));
+    }
+    due
+}
+
+/// What is told when a stranger, a name that is no member, asks for a session. Names come from the
+/// network: they are shown quoted, so that no byte of them ends the line.
+pub(super) fn unknown_peer_text(section: &str, claimed: &str) -> String {
+    format!(
+        "peers {section}: {claimed:?} is not a member of this section, so its handshake is refused; to let it in, add it as a member"
+    )
+}
+
+/// What is told when a member presents a certificate that does not name it. The way out is a
+/// certificate with the member's name, or `any_name` for the section.
+pub(super) fn uncertified_peer_text(section: &str, claimed: &str, names: &[String]) -> String {
+    format!(
+        "peers {section}: {claimed:?} is a member, but its certificate names {names:?}, not {claimed:?}, so its handshake is refused; the way out: a certificate that names {claimed:?} (a DNS name in its SAN, or its CN without SAN), or any_name: true in the tls of this section to accept any certificate of the CA"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_member_with_the_wrong_certificate_is_told_apart_from_a_stranger() {
+        let stranger = unknown_peer_text("pp", "evil\n");
+        let wrong = uncertified_peer_text("pp", "pa", &["pb".to_string()]);
+        assert!(stranger.contains("not a member") && !stranger.contains("certificate"));
+        assert!(wrong.contains("certificate names [\"pb\"], not \"pa\"") && wrong.contains("any_name: true"));
+        assert!(!stranger.contains('\n') && !wrong.contains('\n'), "a name from the network must not end the line");
+    }
+
+    #[test]
+    fn a_refusal_is_told_once_a_minute() {
+        let at = Cell::new(None);
+        assert!(may_note(&at));
+        assert!(!may_note(&at));
+        at.set(Some(Instant::now() - Duration::from_secs(61)));
+        assert!(may_note(&at));
     }
 }

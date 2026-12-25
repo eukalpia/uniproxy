@@ -21,6 +21,8 @@ mod compression;
 pub(crate) mod email_alert;
 mod cookie;
 mod errorpages;
+mod forwardfor;
+mod http_reuse;
 mod hash;
 mod healthcheck_section;
 mod http_rules;
@@ -95,6 +97,7 @@ use self::server::{ServerParams, default_server, server};
 use self::server_template::server_template;
 use self::stick_table::{stick_line, stick_table};
 use self::tables::{IGNORED_PROXY, REFUSED_PROXY};
+
 use self::tcp::{TcpRule, tcp_request};
 use self::timeouts::timeout;
 use self::use_backend::{UseRule, default_backend, use_backend};
@@ -120,6 +123,8 @@ pub struct Ctx<'a> {
     pub tls_defaults: tls_defaults::TlsDefaults,
     /// Some server is behind a SOCKS4 proxy: only then checks have to say whether they are as well.
     pub socks4: bool,
+    /// Header rules that may become the native `headers:` of a route, see `lift`.
+    pub lift: crate::lift::Lift,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +155,10 @@ pub struct Proxy {
     pub quic_rules: Vec<TcpRule>,
     /// `cache-use` / `cache-store`: ссылки на секции `cache`.
     pub cache_refs: Vec<CacheRef>,
+    /// `option forwardfor` of this section, see `forwardfor`.
+    pub xff: Option<forwardfor::Xff>,
+    /// Line of `http-reuse never`: the backend keeps no idle connection.
+    pub reuse_never: Option<usize>,
     /// `use-fcgi-app NAME` and its line: the backend talks FastCGI with that application.
     pub fcgi_app: Option<(String, usize)>,
     /// `compression algo ...` (имена как в haproxy.cfg, `identity` тоже здесь) и его строка.
@@ -211,6 +220,8 @@ impl Proxy {
             tcp_rules: Vec::new(),
             quic_rules: Vec::new(),
             cache_refs: Vec::new(),
+            xff: None,
+            reuse_never: None,
             compress_algos: None,
             compress_types: None,
             balance: None,
@@ -336,6 +347,10 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
     }
     if matches!(kw, "load-server-state-from-file" | "server-state-file-name") {
         crate::server_state::proxy(d, cx);
+        return;
+    }
+    if kw == "http-reuse" {
+        http_reuse::directive(p, args, line, inherited, cx);
         return;
     }
     if IGNORED_PROXY.contains(&kw) {

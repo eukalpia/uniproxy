@@ -145,6 +145,28 @@ fn a_worker_that_outlives_the_reload_limit_is_killed() {
     let _ = child.wait();
 }
 
+/// A package puts the new program in the place of the running one, and then asks for a reload: the system
+/// knows the running one only as a file that is gone.
+#[test]
+fn a_reload_after_an_upgrade_in_place_starts_what_is_there_now() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("upgrade-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("uniproxy");
+    std::fs::hard_link(BIN, &program).unwrap();
+    let port = free_port();
+    let config = write_config("upgrade", &format!("listen: {{http: \"127.0.0.1:{port}\", https: off}}\nsites:\n  \"*\":\n    http_request: [\"return status 200\"]\n    to: a:1\n"));
+    let mut child = Command::new(&program).arg("-c").arg(&config).args(["--threads", "1"]).spawn().unwrap();
+    drop(connect(port));
+    let old = workers(child.id());
+    std::fs::remove_file(&program).unwrap();
+    std::fs::hard_link(BIN, &program).unwrap();
+    signal(&child.id().to_string(), "-HUP");
+    wait_for("another worker", || workers(child.id()).iter().any(|w| !old.contains(w)));
+    signal(&child.id().to_string(), "-TERM");
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The processes that are children of `master`.
 fn workers(master: u32) -> Vec<u32> {
     let out = Command::new("pgrep").args(["-P", &master.to_string()]).output().unwrap();

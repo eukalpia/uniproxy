@@ -171,6 +171,10 @@
                     "fastinter": {
                       "$ref": "#/$defs/duration"
                     },
+                    "h2": {
+                      "description": "HTTP-проверка по HTTP/2 (h2c, или h2 по ALPN с TLS).",
+                      "type": "boolean"
+                    },
                     "init_state": {
                       "description": "Состояние этого сервера до первой проверки.",
                       "enum": [
@@ -1938,6 +1942,15 @@
                   "maximum": 65535,
                   "minimum": 88,
                   "type": "integer"
+                },
+                "names": {
+                  "description": "Имена, по которым эндпоинт отвечает сверх localhost и адресов (Host без порта). Без регистра.",
+                  "items": {
+                    "minLength": 1,
+                    "pattern": "^[^/:\\s]+$",
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
@@ -3894,7 +3907,7 @@
       "type": "string"
     },
     "tcpBalance": {
-      "pattern": "^(round-robin|least-conn|random|source|first)$",
+      "pattern": "^(round-robin|least-conn|random( draws [0-9]+)?|source|first)$",
       "type": "string"
     },
     "tcpListener": {
@@ -4876,6 +4889,11 @@
                   "description": "IP:порт или :порт (локальный член, все адреса).",
                   "minLength": 1,
                   "type": "string"
+                },
+                "shard": {
+                  "description": "Доля члена, 1..shards секции; 0 или нет — член получает все записи.",
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "required": [
@@ -4888,9 +4906,19 @@
             "minProperties": 1,
             "type": "object"
           },
+          "shards": {
+            "description": "Сколько долей у членов (shards). Запись уходит только членам её доли; у члена shard — его доля, 1..shards. По умолчанию 0: долей нет.",
+            "maximum": 256,
+            "minimum": 1,
+            "type": "integer"
+          },
           "tls": {
             "additionalProperties": false,
             "properties": {
+              "any_name": {
+                "description": "true: сертификат, которому доверяет ca, годится для члена любого имени (общий сертификат всех членов, как в HAProxy). false (по умолчанию): сертификат должен называть член по имени (DNS-имя в SAN, а без SAN — CN).",
+                "type": "boolean"
+              },
               "ca": {
                 "description": "PEM CA, которыми подписаны сертификаты членов. Клиенты и серверы проверяют друг друга.",
                 "minLength": 1,

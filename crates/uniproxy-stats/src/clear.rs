@@ -29,6 +29,8 @@ pub(crate) fn object_cumulative() -> impl Iterator<Item = usize> {
         be::CONNECT_ERRORS,
         be::RESPONSE_ERRORS,
         be::RETRIES,
+        be::CLIENT_ABORTS,
+        be::SERVER_ABORTS,
     ]
     .into_iter()
     .chain(be::RESPONSES..be::RESPONSES + HTTP_CLASSES)
@@ -121,6 +123,6 @@ mod tests {
     fn cumulative_slots_stay_inside_their_objects() {
         assert!(frontend_cumulative().all(|s| s < fe::SLOTS));
         assert!(object_cumulative().all(|s| s < be::SLOTS));
-        assert!(object_cumulative().count() == 7 + HTTP_CLASSES + 3 * hist::SLOTS);
+        assert!(object_cumulative().count() == 9 + HTTP_CLASSES + 3 * hist::SLOTS);
     }
 }

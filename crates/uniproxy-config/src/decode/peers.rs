@@ -5,12 +5,12 @@ use crate::model::*;
 use crate::syntax::Node;
 
 use crate::value;
-use super::util::{block, fields, get, parse_count, plain_typed, required, text, typed, valid_ident};
+use super::util::{block, bool_value, fields, get, parse_count, plain_typed, required, text, typed, valid_ident};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
 const PEERS_KEYS: &[&str] = &["localpeer", "members", "tls", "allow", "shards"];
-const TLS_KEYS: &[&str] = &["cert", "key", "ca"];
+const TLS_KEYS: &[&str] = &["cert", "key", "ca", "any_name"];
 const MEMBER_KEYS: &[&str] = &["address", "shard"];
 const MAX_PEERS: usize = 64;
 const MAX_MEMBERS: usize = 64;
@@ -122,13 +122,17 @@ fn parse_net(text: &str) -> Option<Net> {
     Some(Net { addr, prefix })
 }
 
-/// `tls: { cert, key, ca }`: all three are required.
+/// `tls: { cert, key, ca, any_name }`: the first three are required.
 fn decode_tls(d: &mut Diags, node: &Node) -> Option<PeersTls> {
     let f = fields(d, node, TLS_KEYS)?;
     let cert = required(d, f, node.pos, "cert").and_then(|n| text(d, n)).map(PathBuf::from);
     let key = required(d, f, node.pos, "key").and_then(|n| text(d, n)).map(PathBuf::from);
     let ca = required(d, f, node.pos, "ca").and_then(|n| text(d, n)).map(PathBuf::from);
-    Some(PeersTls { cert: cert?, key: key?, ca: ca? })
+    let any_name = match get(f, "any_name") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    Some(PeersTls { cert: cert?, key: key?, ca: ca?, any_name: any_name? })
 }
 
 fn decode_members(d: &mut Diags, node: &Node) -> Option<Vec<PeerDef>> {

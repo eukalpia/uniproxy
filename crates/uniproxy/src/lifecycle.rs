@@ -16,10 +16,26 @@ pub(crate) static HARD_STOP: OnceLock<Duration> = OnceLock::new();
 /// The connections of the clients: the process ends when there are none left.
 pub(crate) static CONNECTIONS: OnceLock<Arc<Global>> = OnceLock::new();
 
-/// Writes this process's pid to `path` (overwriting it) and remembers the file for removal.
+/// Writes this process's pid to `path` and remembers the file for removal. The pid goes to a new
+/// file beside `path`, which then replaces `path`: a link at `path` is replaced, not followed.
 pub(crate) fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
-    std::fs::write(path, format!("{}\n", std::process::id()))
-        .map_err(|e| format!("run.pidfile {}: {e}", path.display()))?;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let fail = |e: std::io::Error| format!("run.pidfile {}: {e}", path.display());
+    let name = path.file_name().ok_or_else(|| format!("run.pidfile {}: not a file name", path.display()))?;
+    let mut temp_name = name.to_os_string();
+    temp_name.push(format!(".{}.tmp", std::process::id()));
+    let temp = path.with_file_name(temp_name);
+    // One that was left behind, or that somebody has put there. `create_new` fails on any name that
+    // exists, a link included: nothing is written through it.
+    let _ = std::fs::remove_file(&temp);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&temp).map_err(fail)?;
+    let written = file.write_all(format!("{}\n", std::process::id()).as_bytes());
+    drop(file);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&temp, path)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(fail(e));
+    }
     let _ = PIDFILE.set(path.to_path_buf());
     Ok(())
 }
@@ -173,4 +189,66 @@ pub(crate) fn watch_master() {
             }
         })
         .expect("master watch thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_pidfile;
+
+    /// An empty directory under `$TMPDIR`, removed when the test ends.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let dir = std::env::temp_dir().join(format!("uniproxy-pidfile-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_pid_is_written_and_no_temporary_file_is_left() {
+        let dir = Dir::new("plain");
+        let dir = &dir.0;
+        let path = dir.join("uniproxy.pid");
+        std::fs::write(&path, "old\n").unwrap();
+        write_pidfile(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{}\n", std::process::id()));
+        let names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    #[test]
+    fn a_link_at_the_path_is_replaced_and_its_target_is_not_written() {
+        let dir = Dir::new("link");
+        let dir = &dir.0;
+        let target = dir.join("victim");
+        std::fs::write(&target, "untouched\n").unwrap();
+        let path = dir.join("uniproxy.pid");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        write_pidfile(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
+        assert!(!std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn a_planted_temporary_name_is_not_written_through() {
+        let dir = Dir::new("planted");
+        let dir = &dir.0;
+        let target = dir.join("victim");
+        std::fs::write(&target, "untouched\n").unwrap();
+        let path = dir.join("uniproxy.pid");
+        let temp = dir.join(format!("uniproxy.pid.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&target, &temp).unwrap();
+        write_pidfile(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{}\n", std::process::id()));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched\n");
+    }
 }

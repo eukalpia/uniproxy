@@ -288,14 +288,15 @@ fn trailing_lf_and_nul_bytes_are_stripped_from_message() {
 }
 
 #[test]
-fn embedded_newlines_are_kept() {
+fn embedded_newlines_are_escaped_so_they_cannot_start_a_line() {
+    // HAProxy writes them raw. Here a client's LF would start a second message at the receiver.
     let out = line(
         "127.0.0.1:514 format raw local0 info",
         &ident(),
         Level::Info,
-        b"a\nb",
+        b"a\nb\x7f\0c",
     );
-    assert_eq!(out, "a\nb");
+    assert_eq!(out, "a#0Ab#7F#00c");
 }
 
 #[test]

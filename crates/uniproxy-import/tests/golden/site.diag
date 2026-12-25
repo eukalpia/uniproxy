@@ -1,6 +1,6 @@
 8	warning	директива "daemon" не переносится: на поведение маршрутов не влияет
 9	warning	директива "pidfile" не переносится: на поведение маршрутов не влияет
-16	warning	option forwardfor не нужна: UniProxy всегда добавляет X-Forwarded-For
+16	warning	option forwardfor: UniProxy сам пишет X-Forwarded-For с адресом клиента, а заголовок клиента передаёт только из trusted_proxies. Если перед этим прокси стоит другой прокси, задайте trusted_proxies, иначе его X-Forwarded-For будет отброшен
 26	warning	пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
 43	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
 56	warning	сертификат по умолчанию этого фронтенда не используется: UniProxy берёт его у первого (строка 42); его файлы обслуживаются под своими именами

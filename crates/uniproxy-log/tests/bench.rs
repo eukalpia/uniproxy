@@ -9,7 +9,7 @@ use uniproxy_log::{AccessRecord, LineBuf, LogOptions, Logger, Request, Sink, for
 #[ignore]
 fn log_call_cost_default_format() {
     const N: u64 = 2_000_000;
-    let logger = Logger::start(Sink::Discard, LogOptions::default());
+    let logger = Logger::try_start(Sink::Discard, LogOptions::default()).unwrap();
     let h = logger.handle();
     let rec = AccessRecord {
         ts: UNIX_EPOCH + Duration::from_millis(1_700_000_000_123),

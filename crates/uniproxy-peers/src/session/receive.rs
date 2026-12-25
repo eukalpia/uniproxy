@@ -21,8 +21,12 @@ impl Session {
     }
 
     fn refuse(&mut self, code: u16) {
+        self.refuse_as(code, CloseReason::RefusedHandshake(code));
+    }
+
+    fn refuse_as(&mut self, code: u16, reason: CloseReason) {
         self.out.push_back(handshake::encode_status(code));
-        self.fail(CloseReason::RefusedHandshake(code), None);
+        self.fail(reason, None);
     }
 
     pub(super) fn process(&mut self) {
@@ -112,9 +116,17 @@ impl Session {
                     .find(|k| k.as_bytes() == name)
                     .cloned()
                 else {
-                    self.refuse(STATUS_PEER);
+                    let claimed = String::from_utf8_lossy(name).into_owned();
+                    self.refuse_as(STATUS_PEER, CloseReason::UnknownPeer { claimed });
                     return false;
                 };
+                if let Some(names) = &self.certificate
+                    && !names.iter().any(|n| n.as_bytes() == known.to_ascii_lowercase().as_bytes())
+                {
+                    let reason = CloseReason::UncertifiedPeer { claimed: known, names: names.clone() };
+                    self.refuse_as(STATUS_PEER, reason);
+                    return false;
+                }
                 if self.busy {
                     self.refuse(STATUS_TRY_AGAIN);
                     return false;
@@ -179,7 +191,10 @@ impl Session {
             // our counter (we restarted), resend everything.
             let acked = self.progress_in.get(&t.name).copied().unwrap_or(0);
             t.acked = acked;
-            t.last_pushed = if acked > localupdate { 0 } else { acked };
+            // Ids are compared modulo 2^32: an acknowledgement is ahead of us when it is ahead by
+            // less than half the range (peers.c does the same with `(int)(localupdate - update)`).
+            let ahead = (acked.wrapping_sub(localupdate) as i32) > 0;
+            t.last_pushed = if ahead { 0 } else { acked };
             t.last_get = 0;
             t.last_acked = 0;
             t.remote_id = 0;
@@ -240,11 +255,15 @@ impl Session {
                 self.events.push(Event::ResyncRequested);
             }
             CTRL_RESYNC_FINISHED | CTRL_RESYNC_PARTIAL => {
-                self.learning = false;
-                self.events.push(Event::ResyncFinished {
-                    partial: kind == CTRL_RESYNC_PARTIAL,
-                });
-                self.out.push_back(control_frame(CTRL_RESYNC_CONFIRM));
+                // Only the end of a resync we are learning from counts. Anything else is
+                // ignored, as peers.c does, so that a peer cannot make us queue replies.
+                if self.learning {
+                    self.learning = false;
+                    self.events.push(Event::ResyncFinished {
+                        partial: kind == CTRL_RESYNC_PARTIAL,
+                    });
+                    self.out.push_back(control_frame(CTRL_RESYNC_CONFIRM));
+                }
             }
             CTRL_RESYNC_CONFIRM => {
                 self.teaching = false;

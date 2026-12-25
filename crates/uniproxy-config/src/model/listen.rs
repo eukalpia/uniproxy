@@ -21,6 +21,9 @@ pub struct Listen {
     pub admin: Option<Address>,
     /// TLS админ-эндпоинта (`listen.admin: {tls, client_auth}`). `None`: открытый HTTP.
     pub admin_tls: Option<AdminTls>,
+    /// Имена, по которым эндпоинт можно звать сверх `localhost` и адресов (`listen.admin.names`),
+    /// в нижнем регистре.
+    pub admin_names: Vec<String>,
     /// Параметры сокетов `listen.http` (объектная форма). По умолчанию все не заданы.
     pub http_opts: ListenOptions,
     /// Параметры сокетов `listen.https`.

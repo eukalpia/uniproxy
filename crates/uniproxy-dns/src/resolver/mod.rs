@@ -76,7 +76,7 @@ pub struct Slot {
 pub enum DropReason {
     /// Larger than `accepted_payload_size`.
     TooLarge,
-    /// Shorter than a header, or the question section does not decode.
+    /// Shorter than a header, the question section does not decode, or OPCODE is not QUERY.
     Malformed,
     /// QR bit clear: a query, not a response.
     NotResponse,
@@ -345,10 +345,15 @@ impl<R: Rng> Resolvers<R> {
         if !header.response {
             return Verdict::Dropped(DropReason::NotResponse);
         }
-        let entry = self
-            .entries
-            .get_mut(&key)
-            .expect("an outstanding id has an entry");
+        // Our queries are standard queries (OPCODE 0). Anything else is not an answer to them.
+        if header.opcode != 0 {
+            return Verdict::Dropped(DropReason::Malformed);
+        }
+        let Some(entry) = self.entries.get_mut(&key) else {
+            // The resolution is gone and so is the id that pointed at it.
+            self.ids.remove(&header.id);
+            return Verdict::Dropped(DropReason::UnknownId);
+        };
         // The question must be exactly the one we sent. A response that does
         // not match is dropped, not counted as an error, so a spoofed packet
         // cannot force a failure status.

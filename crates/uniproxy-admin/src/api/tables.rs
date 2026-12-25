@@ -118,12 +118,63 @@ impl OwnedKey {
         })
     }
 
+    /// The bytes the table stores for this key, before its length is fitted.
+    fn bytes(&self, kt: KeyType) -> Vec<u8> {
+        match self {
+            OwnedKey::Ip(IpAddr::V4(a)) if kt == KeyType::Ipv6 => a.to_ipv6_mapped().octets().to_vec(),
+            OwnedKey::Ip(IpAddr::V4(a)) => a.octets().to_vec(),
+            OwnedKey::Ip(IpAddr::V6(a)) => a.octets().to_vec(),
+            OwnedKey::Int(i) => i.to_be_bytes().to_vec(),
+            OwnedKey::Bytes(b) => b.clone(),
+        }
+    }
+
+    /// A key as `entries` prints it (see [`key_text`]); the text of a key that does not parse is
+    /// kept as it is.
+    fn parse_printed(kt: KeyType, text: &str) -> Result<Self, String> {
+        if kt != KeyType::String {
+            return Self::parse(kt, text);
+        }
+        let bad = || "Invalid key".to_string();
+        let mut out = Vec::with_capacity(text.len());
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'\\' {
+                out.push(bytes[i]);
+                i += 1;
+                continue;
+            }
+            match bytes.get(i + 1) {
+                Some(&c @ (b'\\' | b' ' | b'=')) => {
+                    out.push(c);
+                    i += 2;
+                }
+                Some(b'x') => {
+                    let hex = text.get(i + 2..i + 4).and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or_else(bad)?;
+                    out.push(hex);
+                    i += 4;
+                }
+                _ => return Err(bad()),
+            }
+        }
+        Ok(OwnedKey::Bytes(out))
+    }
+
     fn as_key(&self) -> Key<'_> {
         match self {
             OwnedKey::Ip(a) => Key::Ip(*a),
             OwnedKey::Int(i) => Key::Int(*i),
             OwnedKey::Bytes(b) => Key::Str(b),
         }
+    }
+}
+
+/// The key of a typed `clear table` command as `entries` prints it.
+fn printed_key(kt: KeyType, typed: &str) -> String {
+    match OwnedKey::parse(kt, typed) {
+        Ok(key) => key_text(kt, &key.bytes(kt)),
+        Err(_) => typed.to_owned(),
     }
 }
 
@@ -217,6 +268,7 @@ impl uniproxy_api::StickTable for TableCtl {
                 return Err("Data type not stored in this table".into());
             }
             let value = Value::parse(ty, text).ok_or("Require a valid integer value to store")?;
+            self.table.check_set(ty, idx, &value).map_err(stick_error)?;
             writes.push((ty, idx, value));
         }
         let now = self.now();
@@ -227,8 +279,12 @@ impl uniproxy_api::StickTable for TableCtl {
         Ok(())
     }
 
+    fn printed_key(&self, typed: &str) -> String {
+        printed_key(self.table.schema().key_type, typed)
+    }
+
     fn remove(&mut self, key: &str) -> bool {
-        let Ok(owned) = OwnedKey::parse(self.table.schema().key_type, key) else {
+        let Ok(owned) = OwnedKey::parse_printed(self.table.schema().key_type, key) else {
             return false;
         };
         self.table.clear_key(&owned.as_key()).unwrap_or(false)
@@ -236,5 +292,57 @@ impl uniproxy_api::StickTable for TableCtl {
 
     fn clear(&mut self) -> usize {
         self.table.clear()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use uniproxy_api::StickTable as _;
+    use uniproxy_stick::TableSchema;
+
+    fn table() -> Arc<uniproxy_stick::StickTable> {
+        let schema = TableSchema {
+            name: "t".into(),
+            key_type: KeyType::String,
+            key_len: 16,
+            size: 16,
+            expire: Duration::from_secs(60),
+            nopurge: false,
+            peers: false,
+            gpc_rate_len: 0,
+            data: vec![],
+        };
+        let table = Arc::new(uniproxy_stick::StickTable::new(schema, 1).unwrap());
+        table.lookup_or_insert(&Key::Str(b"a b"), 0).unwrap();
+        table.lookup_or_insert(&Key::Str(b"a\\ b"), 0).unwrap();
+        table
+    }
+
+    #[test]
+    fn clear_table_removes_the_entry_that_show_table_printed() {
+        let table = table();
+        let mut ctl = TableCtl::new(&table, Instant::now());
+        // `show table` prints the key `a b` as `a\ b`. Removing by the printed text must not touch
+        // the other entry, whose key is the backslash, the space and `b`.
+        assert_eq!(ctl.printed_key("a b"), "a\\ b");
+        assert!(ctl.remove("a\\ b"));
+        assert!(table.clear_key(&Key::Str(b"a\\ b")).unwrap(), "the other entry was removed");
+        assert_eq!(table.len(), 0);
+    }
+
+    #[test]
+    fn a_pair_that_cannot_be_set_leaves_the_table_as_it_was() {
+        let schema = TableSchema { name: "t".into(), data: vec![(DataType::Gpc, Some(2)), (DataType::ConnCnt, None)], ..table().schema().clone() };
+        let table = Arc::new(uniproxy_stick::StickTable::new(schema, 1).unwrap());
+        let mut ctl = TableCtl::new(&table, Instant::now());
+        let pairs = |last: &str| [("conn_cnt", "5"), (last, "7")].map(|(k, v)| (k.to_owned(), v.to_owned()));
+        rt::block_on(async {
+            assert!(ctl.set("a", &pairs("gpc[2]")).is_err());
+            assert_eq!(table.len(), 0);
+            ctl.set("a", &pairs("gpc[1]")).unwrap();
+            assert_eq!(table.len(), 1);
+        });
     }
 }

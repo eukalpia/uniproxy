@@ -178,7 +178,7 @@ fn the_log_line_of_a_tls_request_has_the_facts_of_its_connection() {
             b.addr
         );
         let svc = service(&yaml, HttpOptions::default());
-        let log = uniproxy_log::Logger::start(uniproxy_log::Sink::File(written.clone()), uniproxy_log::LogOptions::default());
+        let log = uniproxy_log::Logger::try_start(uniproxy_log::Sink::File(written.clone()), uniproxy_log::LogOptions::default()).unwrap();
         let ck = rcgen::generate_simple_self_signed(vec!["a.test".to_string()]).unwrap();
         let mut store = CertStore::new();
         store.add_pem(ck.cert.pem().as_bytes(), ck.signing_key.serialize_pem().as_bytes()).unwrap();

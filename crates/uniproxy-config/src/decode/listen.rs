@@ -9,7 +9,7 @@ use super::http3::decode_listen_http3;
 use super::listen_opts::{ListenSockets, Role, decode_listener};
 use super::rules::{decode_acls, decode_rule_list};
 use super::tls::decode_admin_tls;
-use super::util::{fields, get, typed};
+use super::util::{fields, get, text, typed};
 
 const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin", "acls", "tcp_request", "quic_initial"];
 
@@ -63,6 +63,7 @@ pub(super) struct ListenBlock {
     pub(super) http3: Option<(Http3Listen, Pos)>,
     pub(super) admin: Option<Listener>,
     pub(super) admin_tls: Option<AdminTls>,
+    pub(super) admin_names: Vec<String>,
     pub(super) sockets: ListenSockets,
     pub(super) acls: Vec<NamedText>,
     pub(super) tcp_request: Vec<RuleText>,
@@ -77,6 +78,7 @@ impl Default for ListenBlock {
             http3: None,
             admin: None,
             admin_tls: None,
+            admin_names: Vec::new(),
             sockets: ListenSockets::default(),
             acls: Vec::new(),
             tcp_request: Vec::new(),
@@ -120,6 +122,28 @@ pub(super) fn check_listener_conflicts(listeners: &[(Listener, Pos)], d: &mut Di
     }
 }
 
+/// `listen.admin.names: [host, ...]`: names that the admin endpoint answers to, besides localhost
+/// and IP addresses. A name is what a `Host` header carries without its port, so it has no `/`,
+/// `:` or space. Kept in lower case, as they are compared without case.
+fn decode_admin_names(d: &mut Diags, node: &Node) -> Vec<String> {
+    let Kind::Map(entries) = &node.kind else { return Vec::new() };
+    let Some(e) = get(entries, "names") else { return Vec::new() };
+    let Kind::Seq(items) = &e.value.kind else {
+        d.err(e.value.pos, "names: ожидался список имён", Some("например: names: [admin.example.com]".into()));
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for item in items {
+        let Some(name) = text(d, item) else { continue };
+        if name.is_empty() || name.contains(['/', ':']) || name.chars().any(char::is_whitespace) {
+            d.err(item.pos, format!("имя \"{name}\" не годится: без /, : и пробелов"), Some("порт в имени не пишут: имя — то, что стоит в Host до двоеточия".into()));
+            continue;
+        }
+        names.push(name.to_ascii_lowercase());
+    }
+    names
+}
+
 pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
     let Some(entries) = fields(d, node, LISTEN_KEYS) else {
         return ListenBlock { http: Web::Bad, https: Web::Bad, ..ListenBlock::default() };
@@ -127,6 +151,7 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
     let mut block = ListenBlock::default();
     if let Some(e) = get(entries, "admin") {
         block.admin_tls = decode_admin_tls(d, &e.value).flatten();
+        block.admin_names = decode_admin_names(d, &e.value);
     }
     if let Some(e) = get(entries, "acls") {
         block.acls = decode_acls(d, &e.value).unwrap_or_default();

@@ -1,0 +1,149 @@
+//! The JSON schema for editors must accept every key the decoder accepts. Each probe is a block
+//! with one unknown key: the decoder lists the keys it allows there, and each of them must be a
+//! property of the schema at the same place.
+
+use serde_json::Value;
+
+const UNKNOWN: &str = "zzzzzzzz";
+
+/// `(config, place)`: the place is a path through the schema, from the root. A token is `p:NAME`
+/// (a property), `d:NAME` (a definition), `*` (the values of a map) or `[]` (the items of a list).
+/// `$ref`s are followed.
+const PROBES: &[(&str, &str)] = &[
+    ("KEY: 1\n", ""),
+    ("listen:\n  KEY: 1\n", "p:listen"),
+    ("limits:\n  KEY: 1\n", "p:limits"),
+    ("tls:\n  KEY: 1\n", "p:tls"),
+    ("log:\n  KEY: 1\n", "p:log"),
+    ("run:\n  KEY: 1\n", "p:run"),
+    ("api:\n  KEY: 1\n", "p:api"),
+    ("dns:\n  KEY: 1\n", "p:dns"),
+    ("peers:\n  p:\n    KEY: 1\n", "p:peers/*"),
+    ("rings:\n  r:\n    KEY: 1\n", "p:rings/*"),
+    ("listen:\n  admin:\n    address: 127.0.0.1:1\n    KEY: 1\n", "p:listen/p:admin"),
+    ("peers:\n  p:\n    members:\n      m:\n        address: :1\n        KEY: 1\n", "p:peers/*/p:members/*"),
+    ("tcp:\n  - listen: 127.0.0.1:1\n    KEY: 1\n", "p:tcp/[]"),
+    ("tcp:\n  - listen: 127.0.0.1:1\n    tls:\n      KEY: 1\n", "p:tcp/[]/p:tls"),
+    ("sites:\n  a.com:\n    routes:\n      - KEY: 1\n", "p:sites/*/p:routes/[]"),
+    (
+        "sites:\n  a.com:\n    routes:\n      - path: /\n        to: 1.2.3.4:80\n        health:\n          KEY: 1\n",
+        "p:sites/*/p:routes/[]/p:health",
+    ),
+    ("sites:\n  a.com:\n    to:\n      - addr: 1.2.3.4:80\n        check:\n          KEY: 1\n", "d:backendItem/p:check"),
+];
+
+/// Keys that the decoder lists at a place and then refuses there with its own message about the
+/// role (`decode_listen_options`: the web-only socket keys on `listen.admin`). The schema leaves
+/// them out, which is right.
+const REFUSED_FOR_THIS_PLACE: &[(&str, &str)] = &[
+    ("p:listen/p:admin", "proxy_protocol"),
+    ("p:listen/p:admin", "max_connections"),
+    ("p:listen/p:admin", "max_connections_per_second"),
+    ("p:listen/p:admin", "idle_ping"),
+];
+
+/// The keys the decoder allows at the place of `config`, from its own message about the key.
+fn decoder_keys(config: &str) -> Vec<String> {
+    let src = config.replace("KEY", UNKNOWN);
+    let errors = match uniproxy_config::from_yaml(&src, "config.yaml") {
+        Ok(_) => panic!("the unknown key was accepted:\n{src}"),
+        Err(list) => list.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
+    };
+    let text = errors
+        .iter()
+        .find(|e| e.contains(UNKNOWN))
+        .unwrap_or_else(|| panic!("no error about the key:\n{src}\n{errors:?}"));
+    let list = text
+        .split("допустимые ключи: ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("the decoder does not list its keys here:\n{src}\n{text}"));
+    list.split(", ").map(|k| k.trim().to_string()).collect()
+}
+
+/// Follows `$ref`s until the node has none.
+fn resolve<'a>(root: &'a Value, node: &'a Value) -> &'a Value {
+    match node.get("$ref").and_then(Value::as_str) {
+        Some(r) => {
+            let name = r.strip_prefix("#/$defs/").unwrap_or_else(|| panic!("unknown reference {r}"));
+            resolve(root, &root["$defs"][name])
+        }
+        None => node,
+    }
+}
+
+/// The node at `place`, or `None` when the schema does not describe it.
+fn node_at<'a>(root: &'a Value, place: &str) -> Option<&'a Value> {
+    let mut node = resolve(root, root);
+    for token in place.split('/').filter(|t| !t.is_empty()) {
+        node = if let Some(name) = token.strip_prefix("p:") {
+            find_property(root, node, name)?
+        } else if token == "*" {
+            resolve(root, node.get("additionalProperties")?)
+        } else if let Some(name) = token.strip_prefix("d:") {
+            resolve(root, root.get("$defs")?.get(name)?)
+        } else if token == "[]" {
+            resolve(root, node.get("items")?)
+        } else {
+            panic!("bad token {token}")
+        };
+    }
+    Some(node)
+}
+
+/// The schema of property `name` of a node, looking into the alternatives it is one of.
+fn find_property<'a>(root: &'a Value, node: &'a Value, name: &str) -> Option<&'a Value> {
+    if let Some(found) = node.get("properties").and_then(|p| p.get(name)) {
+        return Some(resolve(root, found));
+    }
+    for alternatives in ["anyOf", "oneOf"] {
+        for alt in node.get(alternatives).and_then(Value::as_array).into_iter().flatten() {
+            if let Some(found) = find_property(root, resolve(root, alt), name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// The properties of a node, and of the alternatives it is one of (`anyOf`, `oneOf`).
+fn property_names(root: &Value, node: &Value, out: &mut Vec<String>) {
+    if let Some(props) = node.get("properties").and_then(Value::as_object) {
+        out.extend(props.keys().cloned());
+    }
+    for alternatives in ["anyOf", "oneOf"] {
+        for alt in node.get(alternatives).and_then(Value::as_array).into_iter().flatten() {
+            property_names(root, resolve(root, alt), out);
+        }
+    }
+}
+
+#[test]
+fn every_key_the_decoder_accepts_is_in_the_schema() {
+    let schema: Value = serde_json::from_str(&uniproxy_config::json_schema()).expect("schema is JSON");
+    let mut missing = Vec::new();
+    for (config, place) in PROBES {
+        let keys = decoder_keys(config);
+        let node = node_at(&schema, place).unwrap_or_else(|| panic!("the schema has no place {place}"));
+        let mut props = Vec::new();
+        property_names(&schema, node, &mut props);
+        for key in keys {
+            if REFUSED_FOR_THIS_PLACE.contains(&(place, key.as_str())) {
+                continue;
+            }
+            if !props.contains(&key) {
+                missing.push(format!("{place}: {key}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "decoded but not in the schema:\n{}", missing.join("\n"));
+}
+
+#[test]
+fn the_tcp_balance_pattern_takes_what_the_decoder_takes() {
+    // `random draws N` is valid for tcp listeners (`parse_balance`), so the schema must allow it.
+    let schema: Value = serde_json::from_str(&uniproxy_config::json_schema()).expect("schema is JSON");
+    let pattern = schema["$defs"]["tcpBalance"]["pattern"].as_str().expect("tcpBalance has a pattern");
+    assert_eq!(pattern, "^(round-robin|least-conn|random( draws [0-9]+)?|source|first)$");
+    let src = "tcp:\n  - listen: 127.0.0.1:1\n    to: 127.0.0.1:2\n    balance: random draws 2\n";
+    assert!(uniproxy_config::from_yaml(src, "config.yaml").is_ok(), "the decoder refuses it");
+}

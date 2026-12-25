@@ -1,5 +1,6 @@
 //! The rows of `show stat`.
 
+use uniproxy_core::lb::AdminState;
 use uniproxy_api::{ProxyKind, StatRow};
 use uniproxy_core::gate::Gate;
 use uniproxy_core::overview::{Backend, Mode, Overview};
@@ -86,7 +87,8 @@ impl Out {
         let live = live.and_then(|b| b.pool.server(s.id));
         let mut r = self.row(ProxyKind::Server, &s.backend, &s.name, s.id as usize);
         self.traffic(&mut r, &s.traffic);
-        r.set("status", if s.up { "UP" } else { "DOWN" });
+        let admin = live.as_ref().map(|server| server.admin_state());
+        r.set("status", server_status(admin, s.up));
         if let Some(server) = &live {
             r.set("qmax", server.queued_most().to_string());
         }
@@ -149,5 +151,34 @@ impl Out {
 fn responses(r: &mut StatRow, counts: &[u64; 6]) {
     for (name, n) in RESPONSES.iter().zip(counts) {
         r.set(name, n.to_string());
+    }
+}
+
+/// The `status` of a server in `show stat`, as `stats_fill_sv_line` (stats-proxy.c) words it. MAINT
+/// wins over the health check. DRAIN is shown only while the server is up: a drained server that is
+/// down is DOWN there. Not modelled here: `MAINT (via <proxy>/<server>)` for a server that follows a
+/// tracked one, and `MAINT (resolution)` for a name that does not resolve.
+fn server_status(admin: Option<AdminState>, up: bool) -> &'static str {
+    match admin {
+        Some(AdminState::Maint) => "MAINT",
+        Some(AdminState::Drain) if up => "DRAIN",
+        _ if up => "UP",
+        _ => "DOWN",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maint_and_drain_are_words_of_show_stat() {
+        assert_eq!(server_status(Some(AdminState::Maint), true), "MAINT");
+        assert_eq!(server_status(Some(AdminState::Maint), false), "MAINT");
+        assert_eq!(server_status(Some(AdminState::Drain), true), "DRAIN");
+        assert_eq!(server_status(Some(AdminState::Drain), false), "DOWN");
+        assert_eq!(server_status(Some(AdminState::Ready), true), "UP");
+        assert_eq!(server_status(Some(AdminState::Ready), false), "DOWN");
+        assert_eq!(server_status(None, true), "UP");
     }
 }

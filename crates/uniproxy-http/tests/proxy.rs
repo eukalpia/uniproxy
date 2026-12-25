@@ -457,7 +457,7 @@ fn access_log_records_each_request_and_escapes_paths() {
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("access-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&path);
     {
-        let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
+        let logger = uniproxy_log::Logger::try_start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default()).unwrap();
         let handle = logger.handle();
         let written = path.clone();
         rt::block_on(async move {
@@ -838,7 +838,7 @@ fn access_log_in_haproxy_httplog_and_custom_formats() {
     let _ = std::fs::remove_file(&path);
     let backend_addr;
     {
-        let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
+        let logger = uniproxy_log::Logger::try_start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default()).unwrap();
         let handle = logger.handle();
         let (h1, h2) = (handle, logger.handle());
         let written = path.clone();

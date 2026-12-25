@@ -58,9 +58,14 @@ impl Framer {
 
     /// The connection has ended in good order: a last line without its LF is a message too.
     pub fn finish(mut self, message: impl FnOnce(&mut [u8])) {
-        if !self.skipping && !self.buf.is_empty() && (self.lines_only || !self.buf[0].is_ascii_digit()) {
-            message(&mut self.buf);
+        if self.skipping || self.buf.is_empty() {
+            return;
         }
+        // A count whose message is cut off by the end of the connection is not a line.
+        if !self.lines_only && count_then_space(&self.buf) {
+            return;
+        }
+        message(&mut self.buf);
     }
 
     fn next(&mut self, at: usize) -> Result<Next, BadFrame> {
@@ -90,12 +95,26 @@ impl Framer {
     }
 }
 
+/// Most digits a length may have. More than that is a line, however it ends: a count that long
+/// could not be read in any case, and the line rule keeps the buffer bounded.
+const MAX_DIGITS: usize = 10;
+
+/// Digits of a length at the start of `rest`; at most `MAX_DIGITS + 1` of them are looked at.
+fn digits_at_start(rest: &[u8]) -> usize {
+    rest.iter().take(MAX_DIGITS + 1).take_while(|b| b.is_ascii_digit()).count()
+}
+
+/// Whether `rest` starts with a length and its space: a counted message, whole or not.
+fn count_then_space(rest: &[u8]) -> bool {
+    let digits = digits_at_start(rest);
+    (1..=MAX_DIGITS).contains(&digits) && rest.get(digits) == Some(&b' ')
+}
+
 /// A message with its length in front. `None`: these bytes do not start with a length, so they
 /// are a line.
 fn counted(rest: &[u8]) -> Result<Option<Next>, BadFrame> {
-    const DIGITS: usize = 9;
-    let digits = rest.iter().take(DIGITS + 1).take_while(|b| b.is_ascii_digit()).count();
-    if digits == 0 || digits > DIGITS {
+    let digits = digits_at_start(rest);
+    if digits == 0 || digits > MAX_DIGITS {
         return Ok(None);
     }
     match rest.get(digits) {
@@ -103,10 +122,12 @@ fn counted(rest: &[u8]) -> Result<Option<Next>, BadFrame> {
         Some(b' ') => {}
         Some(_) => return Ok(None),
     }
-    let length = rest[..digits].iter().fold(0usize, |n, d| n * 10 + usize::from(d - b'0'));
-    if length == 0 || length > MAX_MESSAGE {
+    // At most ten digits: the sum fits in a u64, and anything above MAX_MESSAGE is an error.
+    let length = rest[..digits].iter().fold(0u64, |n, d| n * 10 + u64::from(d - b'0'));
+    if length == 0 || length > MAX_MESSAGE as u64 {
         return Err(BadFrame);
     }
     let start = digits + 1;
+    let length = length as usize;
     Ok(Some(if rest.len() < start + length { Next::Partial } else { Next::Message(start..start + length, start + length) }))
 }

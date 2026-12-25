@@ -132,7 +132,14 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
                 ssl = true;
             }
             "accept-proxy" => accept_proxy = true,
-            "name" | "process" | "thread" | "namespace" | "nice" | "proto" | "id" => {
+            "namespace" => {
+                cx.diags.error(
+                    line,
+                    "bind namespace не переносится: слушатель открылся бы в основном сетевом пространстве имён, а не в указанном",
+                );
+                return None;
+            }
+            "name" | "process" | "thread" | "nice" | "proto" | "id" => {
                 i += 1;
                 cx.diags.warn(
                     line,

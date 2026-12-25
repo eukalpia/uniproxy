@@ -47,10 +47,11 @@ pub fn connect(port: u16) -> TcpStream {
     s
 }
 
-/// The whole answer of the admin endpoint to `request`, sent with these header lines and body.
+/// The whole answer of the admin endpoint to `request`, sent with these header lines and body. The
+/// endpoint answers to localhost by name (see `listen.admin.names` for others).
 fn ask(port: u16, request: &str, fields: &str, body: &str) -> String {
     let mut s = connect(port);
-    s.write_all(format!("{request} HTTP/1.1\r\nHost: x\r\n{fields}\r\n{body}").as_bytes()).unwrap();
+    s.write_all(format!("{request} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n{body}").as_bytes()).unwrap();
     let mut said = String::new();
     s.read_to_string(&mut said).unwrap();
     said.split_once("\r\n\r\n").expect("a head").1.to_owned()

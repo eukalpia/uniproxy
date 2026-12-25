@@ -20,7 +20,7 @@ const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
 const SPEED: &str = "^[1-9][0-9]*(b|k|m|g)/(s|m|h|[1-9][0-9]*(ms|s|m|h))$";
 const RATE: &str = "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$";
 const BALANCE: &str = "^(round-robin|least-conn|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+)$";
-const TCP_BALANCE: &str = "^(round-robin|least-conn|random|source|first)$";
+const TCP_BALANCE: &str = "^(round-robin|least-conn|random( draws [0-9]+)?|source|first)$";
 
 fn address(desc: &str) -> Value {
     json!({ "type": "string", "minLength": 1, "description": desc })
@@ -68,6 +68,11 @@ fn admin_listen_object() -> Value {
         &["cert", "key"],
     );
     v["properties"]["client_auth"] = json!({ "$ref": "#/$defs/clientAuth" });
+    v["properties"]["names"] = json!({
+        "type": "array",
+        "items": { "type": "string", "minLength": 1, "pattern": "^[^/:\\s]+$" },
+        "description": "Имена, по которым эндпоинт отвечает сверх localhost и адресов (Host без порта). Без регистра."
+    });
     v
 }
 

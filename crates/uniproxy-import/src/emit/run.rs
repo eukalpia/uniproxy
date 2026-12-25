@@ -23,6 +23,9 @@ pub(super) fn run(out: &mut String, built: &Built) {
     if let Some((g, _)) = &p.group {
         lines.push(format!("  group: {}", quote(g)));
     }
+    if let Some((dir, _)) = &p.chroot {
+        lines.push(format!("  chroot: {}", quote(dir)));
+    }
     if let Some((n, _)) = p.max_open_files {
         lines.push(format!("  max_open_files: {n}"));
     }

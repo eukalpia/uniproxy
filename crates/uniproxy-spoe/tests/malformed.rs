@@ -241,3 +241,13 @@ fn decoder_reports_truncated_only_through_the_frame_body() {
     dec.push(&frame(50, FIN, 0, 0, b"ok"));
     assert_eq!(dec.next_frame().unwrap().unwrap().payload, b"ok");
 }
+
+#[test]
+fn frames_that_only_haproxy_sends_are_invalid_from_an_agent() {
+    // HAPROXY-HELLO (1), HAPROXY-DISCONNECT (2) and NOTIFY (3) are sent by HAProxy.
+    for kind in [1u8, 2, 3] {
+        let mut s = ready();
+        let events = s.feed(&frame(kind, FIN, 1, 1, b""));
+        assert_eq!(fatal_status(&events), StatusCode::INVALID, "frame type {kind}");
+    }
+}

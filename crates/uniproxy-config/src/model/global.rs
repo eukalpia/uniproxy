@@ -4,11 +4,18 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// `api: { token }`. Без токена API только читает (`show ...`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ApiConfig {
     /// Токен (`Authorization: Bearer ...`) для команд, меняющих состояние. Значение
     /// `env:ИМЯ` читается из переменной окружения при загрузке.
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for ApiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The token is a secret: a debug print of the configuration must not show it.
+        f.debug_struct("ApiConfig").field("token", &self.token.as_ref().map(|_| "<redacted>")).finish()
+    }
 }
 
 /// `server_state: { file, save }`: the state of the servers (operational state, health counter,

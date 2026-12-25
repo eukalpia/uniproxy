@@ -92,11 +92,26 @@ pub(super) async fn accept(hub: Rc<Hub>, from: LocalAccept) {
         }
         hub.accepted.set(hub.accepted.get() + 1);
         let hub = hub.clone();
-        let is_self = hub.is_self(peer.ip());
         rt::spawn(async move {
             let _slot = Slot(hub.clone());
             let Some(conn) = answer(&hub, tcp).await else { return };
-            if let Some((mut s, serial)) = hub.session(Role::Accept, &hub.local, is_self, false) {
+            // With TLS the certificate says who the peer is; without it, the address does.
+            // With `any_name` the certificate is only checked by the CA: the address decides, as
+            // it does without TLS.
+            let names = hub.tls.as_ref().filter(|t| !t.any_name).map(|_| identity_of(&conn));
+            let allow_self = match &names {
+                Some(n) => n.iter().any(|name| name.eq_ignore_ascii_case(&hub.local)),
+                None => hub.is_self(peer.ip()),
+            };
+            if let Some((s, serial)) = hub.session(Role::Accept, &hub.local, allow_self, false) {
+                let mut s = match names {
+                    Some(n) => s.with_certificate_names(n),
+                    None => s,
+                };
+                // Our own name is the old process of a reload teaching us: we learn from it.
+                if allow_self {
+                    s.expect_resync();
+                }
                 run(&hub, &conn, &mut s, serial, None).await;
             }
         });
@@ -149,6 +164,16 @@ async fn answer(hub: &Hub, tcp: TcpStream) -> Option<Conn> {
         return Some(Conn::Plain(tcp));
     };
     TlsStream::accept(tcp, tls.server.clone(), CONNECT).await.ok().map(Conn::Tls)
+}
+
+/// The names of the certificate that the client showed, none without one.
+fn identity_of(conn: &Conn) -> Vec<String> {
+    match conn {
+        Conn::Tls(s) => s
+            .peer_cert_der()
+            .map_or_else(Vec::new, |c| uniproxy_peers::identity::certificate_names(c.as_ref())),
+        _ => Vec::new(),
+    }
 }
 
 /// Gives the slot of an accepted connection back when its task ends.

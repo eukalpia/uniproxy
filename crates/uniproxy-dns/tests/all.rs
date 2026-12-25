@@ -3,7 +3,9 @@
 
 mod codec;
 mod common;
+mod ids;
 mod names_config;
 mod proptests;
 mod resolve;
 mod srv;
+mod strict;

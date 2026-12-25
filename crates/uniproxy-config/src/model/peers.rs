@@ -73,6 +73,9 @@ pub struct PeersTls {
     pub cert: PathBuf,
     pub key: PathBuf,
     pub ca: PathBuf,
+    /// Сертификат, которому доверяет `ca`, годится для члена любого имени (как HAProxy, которая
+    /// имени не проверяет). По умолчанию `false`: сертификат должен называть член по имени.
+    pub any_name: bool,
 }
 
 /// Член секции `peers` (HAProxy `peer`). Адрес — IP и порт; у локального члена это адрес, на

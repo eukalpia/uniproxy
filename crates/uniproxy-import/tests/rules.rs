@@ -265,7 +265,7 @@ fn route_rule_paths_are_plain_prefix_routes() {
 }
 
 #[test]
-fn rule_after_native_header_op_on_same_header_is_error() {
+fn rule_after_header_op_on_same_header_keeps_the_order() {
     let src = "frontend web\n\
         \x20   bind :8080\n\
         \x20   mode http\n\
@@ -276,16 +276,15 @@ fn rule_after_native_header_op_on_same_header_is_error() {
 backend app\n\
         \x20   mode http\n\
         \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(
-        d.iter()
-            .any(|x| x.severity == uniproxy_import::Severity::Error && x.line == 5),
-        "{d:#?}"
+    let (cfg, _) = ok(src);
+    assert_eq!(
+        texts(&site(&cfg, "a.example.com").http_request),
+        ["set-header X-A 1", "deny if { hdr(x-a) -m found }"]
     );
 }
 
 #[test]
-fn backend_rule_touching_frontend_native_header_is_error() {
+fn backend_rule_touching_frontend_header_keeps_the_order() {
     let src = "frontend web\n\
         \x20   bind :8080\n\
         \x20   mode http\n\
@@ -296,10 +295,10 @@ backend app\n\
         \x20   mode http\n\
         \x20   http-request del-header X-Mode if { path_beg /x }\n\
         \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(
-        d.iter()
-            .any(|x| x.severity == uniproxy_import::Severity::Error && x.line == 9),
-        "{d:#?}"
-    );
+    // The frontend's set-header is read by the backend's rule, so it stays in front of it.
+    let (cfg, _) = ok(src);
+    assert_eq!(texts(&site(&cfg, "a.example.com").http_request), ["set-header X-Mode fe"]);
+    let route = &site(&cfg, "a.example.com").routes[0];
+    assert_eq!(texts(&route.http_request), ["del-header X-Mode if { path_beg /x }"]);
+    assert!(route.headers.remove.is_empty() && route.headers.set.is_empty());
 }

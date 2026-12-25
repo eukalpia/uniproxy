@@ -102,9 +102,15 @@ fn every_error_status_is_sent_and_closes_the_session() {
             "input {:?}",
             String::from_utf8_lossy(input)
         );
+        // 504 is a close reason of its own: the name is told apart from the others.
+        let expected = if *code == 504 {
+            CloseReason::UnknownPeer { claimed: "z".into() }
+        } else {
+            CloseReason::RefusedHandshake(*code)
+        };
         assert_eq!(
             reason,
-            Some(CloseReason::RefusedHandshake(*code)),
+            Some(expected),
             "input {:?}",
             String::from_utf8_lossy(input)
         );

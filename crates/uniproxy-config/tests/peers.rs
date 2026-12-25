@@ -128,6 +128,23 @@ fn a_peers_tls_block_needs_cert_key_and_ca() {
 }
 
 #[test]
+fn any_name_is_false_by_default_and_read_when_given() {
+    let base = "peers:\n  pp:\n    tls: { cert: a.pem, key: a.key, ca: ca.pem%X }\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n";
+    let strict = load(&base.replace("%X", ""));
+    assert!(!strict.peers[0].tls.as_ref().unwrap().any_name);
+    let shared = load(&base.replace("%X", ", any_name: true"));
+    assert!(shared.peers[0].tls.as_ref().unwrap().any_name);
+    let off = load(&base.replace("%X", ", any_name: false"));
+    assert!(!off.peers[0].tls.as_ref().unwrap().any_name);
+}
+
+#[test]
+fn any_name_must_be_a_boolean() {
+    let e = errs("peers:\n  pp:\n    tls: { cert: a.pem, key: a.key, ca: ca.pem, any_name: \"maybe\" }\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n");
+    assert!(!e.is_empty(), "a text is no boolean");
+}
+
+#[test]
 fn allow_takes_networks_and_addresses_and_refuses_the_rest() {
     use uniproxy_config::model::{Net, allowed};
     let c = load("peers:\n  pp:\n    allow: [\"10.0.0.0/8\", \"192.168.1.5\", \"2001:db8::/32\"]\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n");

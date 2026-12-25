@@ -61,6 +61,13 @@ pub(super) fn http_request(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inher
             }
         }
         "set-header" | "del-header" => {
+            // A control character in a value would end the header line of the request: UniProxy refuses it.
+            if let [_, value] = rest
+                && value.text.chars().any(char::is_control)
+            {
+                cx.diags.error(line, "значение заголовка содержит управляющие символы");
+                return;
+            }
             let native = match (action, rest) {
                 ("set-header", [n, v]) if !v.text.contains('%') => Some((n, Some(v.text.clone()))),
                 ("del-header", [n]) => Some((n, None)),
@@ -68,13 +75,7 @@ pub(super) fn http_request(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inher
             };
             let name = native.as_ref().map(|(n, _)| n.text.to_ascii_lowercase());
             match (native, name) {
-                (Some((n, value)), Some(name)) if valid_header_name(&name) => {
-                    if n.text.to_ascii_lowercase().starts_with("x-forwarded-") {
-                        cx.diags.warn(
-                            line,
-                            format!("заголовок {} выставляет UniProxy сам: это переопределение может быть перезаписано", n.text),
-                        );
-                    }
+                (Some((_, value)), Some(name)) if valid_header_name(&name) && cx.lift.allows(&name) => {
                     let action = match value {
                         Some(v) => HttpAction::SetHeader { name, value: v },
                         None => HttpAction::DelHeader { name },

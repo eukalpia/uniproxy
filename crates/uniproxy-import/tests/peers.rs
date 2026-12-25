@@ -77,3 +77,53 @@ fn a_member_shard_above_the_shards_is_an_error_that_names_it() {
     let e = errors(src);
     assert!(e.iter().any(|m| m.contains("shard 3")), "{e:?}");
 }
+
+/// A peers section whose local member listens with TLS, given the `bind` line's options.
+fn tls_peers(bind_opts: &str) -> String {
+    format!("global\n    localpeer pa\npeers mypeers\n    bind 10.0.0.1:10000 {bind_opts}\n    peer pa\n    peer pb 10.0.0.2:10000\nfrontend web\n    bind :8080\n    mode http\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\n")
+}
+
+#[test]
+fn ssl_with_verify_required_becomes_tls_with_any_name_and_a_warning() {
+    let src = tls_peers("ssl crt /etc/haproxy/peer.pem ca-file /etc/haproxy/peers-ca.pem verify required");
+    let (cfg, diags) = ok(&src);
+    let t = cfg.peers[0].tls.as_ref().expect("tls");
+    assert_eq!(t.cert.to_str(), Some("/etc/haproxy/peer.pem"));
+    assert_eq!(t.key.to_str(), Some("/etc/haproxy/peer.pem"), "HAProxy keeps the key in the crt file");
+    assert_eq!(t.ca.to_str(), Some("/etc/haproxy/peers-ca.pem"));
+    assert!(t.any_name);
+    assert!(diags.iter().any(|d| d.severity == Severity::Warning && d.message.contains("any_name")), "{diags:?}");
+}
+
+#[test]
+fn a_plain_bind_stays_plain() {
+    let (cfg, _) = ok(&tls_peers(""));
+    assert!(cfg.peers[0].tls.is_none());
+}
+
+#[test]
+fn ssl_needs_crt_ca_file_and_verify_required() {
+    let e = errors(&tls_peers("ssl ca-file /x verify required"));
+    assert!(e.iter().any(|m| m.contains("crt")), "{e:?}");
+    let e = errors(&tls_peers("ssl crt /x verify required"));
+    assert!(e.iter().any(|m| m.contains("ca-file")), "{e:?}");
+    let e = errors(&tls_peers("ssl crt /x ca-file /y verify optional"));
+    assert!(e.iter().any(|m| m.contains("verify required")), "{e:?}");
+    let e = errors(&tls_peers("ssl crt /x ca-file /y"));
+    assert!(e.iter().any(|m| m.contains("verify required")), "{e:?}");
+}
+
+#[test]
+fn tls_options_without_ssl_and_other_bind_options_are_errors() {
+    let e = errors(&tls_peers("ca-file /y verify required"));
+    assert!(e.iter().any(|m| m.contains("без ssl")), "{e:?}");
+    let e = errors(&tls_peers("ssl crt /x ca-file /y verify required alpn h2"));
+    assert!(e.iter().any(|m| m.contains("alpn")), "{e:?}");
+}
+
+#[test]
+fn the_written_yaml_carries_any_name() {
+    let c = conv(&tls_peers("ssl crt /etc/haproxy/peer.pem ca-file /etc/haproxy/peers-ca.pem verify required"));
+    let yaml = c.yaml.expect("yaml");
+    assert!(yaml.contains("any_name: true"), "{yaml}");
+}

@@ -211,6 +211,7 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         certs: Arc::default(),
         resolvers: Vec::new(),
         token: token.map(str::to_owned),
+        names: Default::default(),
         threads: 1,
         global: svc.global(),
         hard_maxconn: svc.global().max_connections(),
@@ -460,7 +461,7 @@ pub fn log_lines_of(format: &str, rest: &str, n: usize, talk: impl AsyncFnOnce(A
     static FILES: AtomicU32 = AtomicU32::new(0);
     let name = format!("log-lines-{}-{}.log", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
+    let logger = uniproxy_log::Logger::try_start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default()).unwrap();
     let yaml = format!("log:\n  format: \"{format}\"\nsites:\n  a.test:\n{rest}");
     let (handle, written) = (logger.handle(), path.clone());
     rt::block_on(async move {

@@ -215,6 +215,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             http3: listen.http3.map(|(l, _)| l),
             admin: listen.admin.map(|a| a.addr),
             admin_tls: listen.admin_tls,
+            admin_names: listen.admin_names,
             http_opts: listen.sockets.http,
             https_opts: listen.sockets.https,
             admin_opts: listen.sockets.admin,

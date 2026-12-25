@@ -150,7 +150,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `option dontlog-normal` | `options.dontlog_normal` | |
 | `option originalto` | `options.originalto` | `except`/`header` — ошибка |
 | `option forwarded [параметры]` | `options.forwarded` | без параметров — `proto` и `for`; `*-expr` — ошибка |
-| `option forwardfor` | — | UniProxy всегда добавляет `X-Forwarded-For`: предупреждение |
+| `option forwardfor [except N] [header H] [if-none]` | — или правила `add-header` | без аргументов — предупреждение про `trusted_proxies` |
 | `option httpclose`, `option http-server-close`, `option http-keep-alive` | `options.connection` | на сайт; разные режим во фронтенде и бэкендах — ошибка |
 | `http-send-name-header N` | `options.send_name_header` | |
 | `http-restrict-req-hdr-names preserve\|delete\|reject` | `options.restrict_req_hdr_names` | |
@@ -326,8 +326,15 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 - Хост в `acl` без `-i` переносится в нижний регистр, с предупреждением.
 - Сжатие и кеш задаются на сайт, а не на бэкенд: лишние маршруты сайта получают то же поведение.
 - `option httplog` и `log-format` задают формат журнала на весь процесс, а не на секцию.
-- `option forwardfor` — UniProxy всегда добавляет `X-Forwarded-For` и перезаписывает присланный
-  клиентом заголовок; `if-none`, `except` и `header` HAProxy не переносятся.
+- `option forwardfor` без аргументов — то, что UniProxy делает и так: `X-Forwarded-For` с адресом клиента.
+  Присланный клиентом список остаётся, только если запрос пришёл от `trusted_proxies`; об этом
+  предупреждение. `except`, `header` и `if-none` становятся правилами `add-header` в конце маршрута.
+- `http-reuse never` — `pool_max_conn: 0` на маршрутах бэкенда.
+- `chroot DIR` — `run.chroot`; `auto` и `opportunistic` не переносятся.
+- `set-header` и `del-header` становятся `headers:` маршрута, только если их порядок ни на что не влияет:
+  ни одно правило, ACL или выбор бэкенда не читает этот заголовок. Иначе они остаются правилами.
+- `peers` с `bind … ssl crt … ca-file … verify required` получает `tls` с `any_name: true`: HAProxy имя члена
+  в сертификате не проверяет.
 
 ## Что не переносится и почему
 

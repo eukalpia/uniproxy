@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use uniproxy_acme::{AcmeClient, AcmeConfig, ChallengeStore, RootsChoice, needs_renewal};
+use uniproxy_acme::{AcmeClient, AcmeConfig, ChallengeStore, RootsChoice, needs_renewal, pair_paths};
 use uniproxy_config::model::GlobalTls;
 use uniproxy_rt::{self as rt, note};
 use uniproxy_tls::ListenerCerts;
@@ -51,9 +51,9 @@ pub(super) fn publicly_certifiable(host: &str) -> bool {
         .any(|z| h == *z || h.ends_with(&format!(".{z}")))
 }
 
+/// The certificate chain and the key of `name` as they are now (see `uniproxy_acme::pair_paths`).
 fn cert_files(storage: &Path, name: &str) -> (PathBuf, PathBuf) {
-    let dir = storage.join(name);
-    (dir.join("cert.pem"), dir.join("key.pem"))
+    pair_paths(&storage.join(name))
 }
 
 /// Takes the ACME certificates already on disk. A damaged pair is issued again by the next

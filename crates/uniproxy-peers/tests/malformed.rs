@@ -7,6 +7,7 @@ use uniproxy_peers::session::{CloseReason, Event, Role, Session};
 use uniproxy_peers::store::TableStore;
 use uniproxy_peers::table::{DataSpec, DataType, KeyType, Scalar, TableDef};
 use uniproxy_peers::varint::encode_varint;
+use uniproxy_peers::wire::{CLASS_CONTROL, CTRL_RESYNC_FINISHED, CTRL_RESYNC_PARTIAL};
 
 fn frame(class: u8, kind: u8, body: &[u8]) -> Vec<u8> {
     let mut f = vec![class, kind];
@@ -375,4 +376,15 @@ fn switch_to_an_unknown_table_stops_updates_until_the_next_define() {
 fn heartbeat_from_peer_is_reported() {
     let (mut b, _) = receiver();
     assert_eq!(b.feed(&[0x00, 0x04]), vec![Event::Heartbeat]);
+}
+
+#[test]
+fn resync_finished_flood_without_a_request_costs_nothing() {
+    // A peer that is not being learned from may not make us answer or report: 2 bytes each, so
+    // a flood of them would otherwise queue a confirmation and an event for every one.
+    let (mut b, _) = receiver();
+    let flood: Vec<u8> = [CLASS_CONTROL, CTRL_RESYNC_FINISHED].repeat(10_000);
+    assert_eq!(b.feed(&flood), Vec::new());
+    assert_eq!(b.feed(&[CLASS_CONTROL, CTRL_RESYNC_PARTIAL]), Vec::new());
+    assert!(drain(&mut b).is_empty(), "no confirmation for a resync nobody asked for");
 }

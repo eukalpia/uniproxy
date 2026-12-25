@@ -1,4 +1,6 @@
-//! Builds the bytes of one log line, byte-exact with HAProxy's `build_log_header`.
+//! Builds the bytes of one log line, byte-exact with HAProxy's `build_log_header`, except that
+//! control bytes of the text (which clients choose) are written as `#HH`, so that none of them
+//! can begin a line or a message.
 //!
 //! The result is header plus message, truncated to `len - 1` bytes, without the trailing
 //! LF. Transports add the framing they need: LF for datagrams and stdio, a length prefix
@@ -78,15 +80,19 @@ fn render(directive: &LogDirective, format: Format, h: &Header<'_>, now: &Local,
             push_pri(&mut out, priority);
             push_legacy_time(&mut out, h.time, now);
             if format == Format::Rfc3164 {
-                out.extend_from_slice(if h.host.is_empty() { b"localhost" } else { h.host });
+                if h.host.is_empty() {
+                    out.extend_from_slice(b"localhost");
+                } else {
+                    push_escaped(&mut out, h.host);
+                }
                 out.push(b' ');
             }
             // `tag[pid]: `, or nothing at all when there is no tag.
             if !h.tag.is_empty() {
-                out.extend_from_slice(h.tag);
+                push_escaped(&mut out, h.tag);
                 if !h.pid.is_empty() {
                     out.push(b'[');
-                    out.extend_from_slice(h.pid);
+                    push_escaped(&mut out, h.pid);
                     out.push(b']');
                 }
                 out.extend_from_slice(b": ");
@@ -100,7 +106,11 @@ fn render(directive: &LogDirective, format: Format, h: &Header<'_>, now: &Local,
                 time => push_iso_time(&mut out, time, now),
             }
             for field in [h.host, h.tag, h.pid, h.msgid, h.sd] {
-                out.extend_from_slice(if field.is_empty() { b"-" } else { field });
+                if field.is_empty() {
+                    out.push(b'-');
+                } else {
+                    push_escaped(&mut out, field);
+                }
                 out.push(b' ');
             }
         }
@@ -114,9 +124,28 @@ fn render(directive: &LogDirective, format: Format, h: &Header<'_>, now: &Local,
         Format::Raw => {}
     }
 
-    out.extend_from_slice(strip_trailing_lf_nul(message));
+    push_escaped(&mut out, strip_trailing_lf_nul(message));
     out.truncate(directive.len.saturating_sub(1));
     out
+}
+
+/// Writes `text` with every control byte but a tab as `#` and two hex digits. The text comes from
+/// clients (a path, a user agent, a received header), and none of its bytes may begin a line or a
+/// message of its own: a receiver would take that for a second message.
+pub(crate) fn push_escaped(out: &mut Vec<u8>, text: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let is_control = |b: u8| b < 0x20 && b != b'\t' || b == 0x7f;
+    // (Without a jump for each byte: lines are long, and nearly none has any.)
+    if !text.iter().fold(false, |any, b| any | is_control(*b)) {
+        return out.extend_from_slice(text);
+    }
+    for &b in text {
+        if is_control(b) {
+            out.extend_from_slice(&[b'#', HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]]);
+        } else {
+            out.push(b);
+        }
+    }
 }
 
 /// HAProxy removes trailing LF and NUL bytes from the message before sending.

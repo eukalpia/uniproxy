@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub use diag::{Diagnostic, Severity};
+pub use read_file::text as read_config;
 pub use server_line::{Around, SERVER_KEYWORDS, ServerLine, server_line};
 
 mod acme;
@@ -25,11 +26,13 @@ mod error_pages;
 mod extras;
 mod fcgi;
 mod interp;
+mod lift;
 mod lexer;
 mod log_forwards;
 mod log_profiles;
 mod mailers;
 mod peers;
+mod read_file;
 mod resolvers;
 mod rings;
 mod routes;
@@ -77,6 +80,8 @@ impl Conversion {
 pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversion {
     let mut diags = Diags::new();
     let sections = sections::parse(src, &mut diags);
+    // The directives as HAProxy reads them, after `setenv`: what a header rule may be read by.
+    let directives: Vec<&Directive> = sections.iter().flat_map(|s| &s.body).collect();
 
     let built = {
         let mut cx = Ctx {
@@ -86,6 +91,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             unix_bind: interp::UnixBind::default(),
             tls_defaults: Default::default(),
             socks4: sections.iter().flat_map(|s| &s.body).any(|d| d.words.iter().any(|w| w.is("socks4"))),
+            lift: lift::Lift::of(&directives, sections.iter().any(|s| s.kind == Kind::Cache)),
         };
         run(&sections, &mut cx)
     };
@@ -122,7 +128,8 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
     let diagnostics = diags.into_sorted();
     let mut yaml = String::new();
     yaml.push_str(&format!(
-        "# Сгенерировано uniproxy-import из {file_name}.\n"
+        "# Сгенерировано uniproxy-import из {}.\n",
+        comment(file_name)
     ));
     let warnings: Vec<&Diagnostic> = diagnostics
         .iter()
@@ -138,7 +145,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             } else {
                 format!("строка {}", w.line)
             };
-            yaml.push_str(&format!("#   {loc}: {}\n", w.message));
+            yaml.push_str(&format!("#   {loc}: {}\n", comment(&w.message)));
         }
     }
     yaml.push_str(&body);
@@ -167,6 +174,20 @@ fn check_listeners(built: &routes::Built, diags: &mut Diags) {
             }
         }
     }
+}
+
+/// Text for a comment of the YAML. A line break or any other character that YAML reads as one would
+/// end the comment, and what follows would be read as configuration: such characters are escaped.
+fn comment(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            out.push_str(&format!("\\u{:04X}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn failed(diags: Diags) -> Conversion {
@@ -374,7 +395,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
     match kw {
         "daemon"
         | "pidfile"
-        | "chroot"
         | "nbthread"
         | "nbproc"
         | "stats"
@@ -387,13 +407,21 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "setcap"
         | "numa-cpu-mapping"
         | "cpu-map"
-        | "ssl-server-verify"
         | "expose-experimental-directives" => {
             cx.diags.warn(
                 d.line,
                 format!("директива \"{kw}\" не переносится: на поведение маршрутов не влияет"),
             );
         }
+        // Verification of backends is on by default in UniProxy; `required` is that default.
+        "ssl-server-verify" => match args {
+            [v] if v.is("required") => {}
+            [v] if v.is("none") => cx.diags.warn(
+                d.line,
+                "ssl-server-verify none не переносится: UniProxy проверяет сертификаты серверов по умолчанию, и соединения с непроверенными сертификатами не пойдут",
+            ),
+            _ => cx.diags.error(d.line, "ssl-server-verify: нужно none или required"),
+        },
         "crt-base" => certstore::global_crt_base(d, cx, globals),
         "server-state-base" | "server-state-file" => server_state::global(d, cx, globals),
         // Read by the `peers` sections, which name the member that is this machine.

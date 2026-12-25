@@ -163,8 +163,11 @@ fn issues_reuses_account_and_knows_when_to_renew() {
         println!("issued: {:?}", issued);
 
         assert_eq!(issued.names, ["uniproxy-test.example.com", "www.uniproxy-test.example.com"]);
-        assert_eq!(issued.cert_path, state.join("uniproxy-test.example.com/cert.pem"));
-        assert_eq!(issued.key_path, state.join("uniproxy-test.example.com/key.pem"));
+        // The pair is the current generation of the name's directory.
+        let name_dir = state.join("uniproxy-test.example.com");
+        assert_eq!(uniproxy_acme::pair_paths(&name_dir), (issued.cert_path.clone(), issued.key_path.clone()));
+        assert_eq!(issued.cert_path.file_name().unwrap(), "cert.pem");
+        assert_eq!(issued.key_path.file_name().unwrap(), "key.pem");
 
         let cert_pem = std::fs::read(&issued.cert_path).expect("cert.pem");
         let key_pem = std::fs::read_to_string(&issued.key_path).expect("key.pem");

@@ -74,7 +74,7 @@
 | `acceptable-http-response-violations` | 3.x (стр. 1812) | replaced | crates/uniproxy-h1: строгий парсер ответов | режимов приёма нарушений нет: нарушения отвергаются всегда |
 | `acme.scheduler` | 3.x (стр. 1813) | todo |  |  |
 | `ca-base` | 3.x (стр. 1814) | done | crates/uniproxy-import/src/bases.rs (apply_ca); тесты tests/bases.rs ca_base_is_put_in_front_of_a_relative_ca_file, an_absolute_ca_file_ignores_ca_base, a_server_has_its_own_lists_versions_and_files | ca-file и crl-file строк bind и server |
-| `chroot` | 3.x (стр. 1815) | partial | run.chroot -> crates/uniproxy-io/src/privs.rs (chroot, затем chdir) | тестов chroot нет; импортёр выводит предупреждение и директиву не переносит |
+| `chroot` | 3.x (стр. 1815) | partial | run.chroot -> crates/uniproxy-io/src/privs.rs; тесты as_root_the_groups_of_the_user_are_found_with_a_chroot, chroot_is_run_chroot_and_a_required_verification_is_silent | auto и opportunistic не переносятся |
 | `cluster-secret` | 3.x (стр. 1816) | todo |  |  |
 | `cpu-affinity` | 3.x (стр. 1817) | todo |  |  |
 | `cpu-map` | 3.x (стр. 1818) | partial | run.cpu_map: auto -> crates/uniproxy-io/src/lib.rs (pin_current_thread), crates/uniproxy/src/main.rs; тест cpu_map_auto_pins_each_runtime_thread_to_its_cpu (Linux) | только auto: поток i на i-й разрешённый CPU; карт группа-CPU как в HAProxy нет; вне Linux игнорируется |
@@ -445,7 +445,7 @@
 | `http-error` | 4.1 (стр. 6606) | todo |  |  |
 | `http-request` | 4.1 (стр. 6607) | done | sites.*.http_request и routes[].http_request -> crates/uniproxy-http/src/decide/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
 | `http-response` | 4.1 (стр. 6608) | done | http_response сайта и маршрута -> conn.rs response_rules; тест response_rules_edit_headers_status_and_can_deny |  |
-| `http-reuse` | 4.1 (стр. 6609) | done | crates/uniproxy-http/src/pool.rs, crates/uniproxy-http/src/exchange/attempt.rs (Kept); тесты get_with_keepalive_reuses_one_backend_connection, posts_reuse_a_live_server_connection_and_avoid_a_closed_one | поведение режима safe; режимов never, aggressive и always нет |
+| `http-reuse` | 4.1 (стр. 6609) | done | crates/uniproxy-http/src/pool.rs, crates/uniproxy-http/src/exchange/attempt.rs (Kept); тесты get_with_keepalive_reuses_one_backend_connection, posts_reuse_a_live_server_connection_and_avoid_a_closed_one | поведение режима safe; never — pool_max_conn: 0; aggressive и always нет |
 | `http-send-name-header` | 4.1 (стр. 6610) | done | crates/uniproxy-http/src/exchange/attempt.rs (insert_header); тест send_name_header_carries_the_chosen_server_address | значение — адрес выбранного сервера |
 | `id` | 4.1 (стр. 6611) | todo |  |  |
 | `ignore-persist` | 4.1 (стр. 6612) | partial | ignore_persist -> crates/uniproxy-http/src/exchange/respond.rs (plan.cookie_ignored); тест ignore_persist_drops_the_cookie_for_matching_requests | только HTTP; для запроса не читаются, не переписываются и не ставятся cookie |
@@ -470,7 +470,7 @@
 | `option dontlog-normal` | 4.1 (стр. 6631) | done | crates/uniproxy-http/src/access_log.rs (level); тест dontlog_normal_leaves_only_what_went_wrong; TCP: crates/uniproxy/src/tcp_log.rs (level) |  |
 | `option dontlognull` | 4.1 (стр. 6632) | done | TCP: dontlog_null, crates/uniproxy/src/tcp_log.rs; тест a_connection_without_a_byte_can_be_left_out. HTTP: соединения без запроса не журналируются (crates/uniproxy-http/src/service.rs, Worker::lost); тест each_failure_has_its_reason_and_who_only_looks_is_left_out |  |
 | `option external-check` | 4.1 (стр. 6634) | todo |  |  |
-| `option forwardfor` | 4.1 (стр. 6635) | done | crates/uniproxy-http/src/head.rs (X-Forwarded-For всегда); тест hop_by_hop_and_spoofed_forwarding_headers_are_dropped | включено всегда, отключить нельзя; подменённый клиентом заголовок перезаписывается |
+| `option forwardfor` | 4.1 (стр. 6635) | done | crates/uniproxy-http/src/head.rs (X-Forwarded-For всегда); тест hop_by_hop_and_spoofed_forwarding_headers_are_dropped | включено всегда; список клиента остаётся только от trusted_proxies; except, header и if-none импортёр пишет правилами |
 | `option forwarded` | 4.1 (стр. 6636) | partial | options.forwarded -> crates/uniproxy-http/src/site_opts.rs (forwarded); тесты option_forwarded_writes_the_rfc7239_parameters_chosen, forwarded_quotes_what_the_grammar_requires | нет вариантов *-expr; присланный клиентом заголовок заменяется, а не дополняется |
 | `option h1-case-adjust-bogus-client` | 4.1 (стр. 6637) | todo |  |  |
 | `option h1-case-adjust-bogus-server` | 4.1 (стр. 6638) | todo |  |  |

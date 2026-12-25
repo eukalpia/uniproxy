@@ -134,7 +134,7 @@ fn body_of_ok(answer: &str) -> Option<&str> {
 fn plain_http(port: u16) -> String {
     let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
     sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let request = format!("POST /api HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 9\r\n\r\nshow info");
+    let request = format!("POST /api HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 9\r\n\r\nshow info");
     let _ = sock.write_all(request.as_bytes());
     let mut said = Vec::new();
     let _ = sock.read_to_end(&mut said);

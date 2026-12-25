@@ -408,6 +408,10 @@ impl ClientSession {
             Some(FrameType::AgentHello) => self.on_agent_hello(&frame, events),
             Some(FrameType::AgentDisconnect) => self.on_agent_disconnect(&frame, events),
             Some(FrameType::Ack) => self.on_ack(&frame, events),
+            // Only HAProxy sends these (SPOE.txt 3.2.2): from an agent they are a protocol error.
+            Some(FrameType::HaproxyHello | FrameType::HaproxyDisconnect | FrameType::Notify) => {
+                self.fail(StatusCode::INVALID, "frame type that only HAProxy sends", events);
+            }
             _ => self.stats.ignored_frames += 1,
         }
     }

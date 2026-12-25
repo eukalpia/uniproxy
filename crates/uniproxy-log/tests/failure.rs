@@ -80,7 +80,7 @@ fn log_failure_writes_the_line_at_its_level_to_the_sink() {
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("failure-line-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let logger = Logger::start(Sink::File(path.clone()), LogOptions::default());
+    let logger = Logger::try_start(Sink::File(path.clone()), LogOptions::default()).unwrap();
     let handle = logger.handle();
     let rec = FailRecord { ts: at_epoch_plus(0), client: client(), frontend: "in", message: "SSL handshake failure" };
     log_failure(&handle, Level::Err, b"", &rec, false);

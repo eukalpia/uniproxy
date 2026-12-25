@@ -67,6 +67,24 @@ fn a_length_that_cannot_be_ends_the_connection() {
 }
 
 #[test]
+fn a_length_with_leading_zeros_is_still_a_length() {
+    // Ten digits: the count is read, not taken for a line.
+    assert_eq!(cut(&mut Framer::new(false), &[b"0000000005 hello"]), [&b"hello"[..]]);
+}
+
+#[test]
+fn a_last_line_that_starts_with_digits_is_delivered() {
+    let last = |bytes: &[u8]| {
+        let (mut f, mut got) = (Framer::new(false), Vec::new());
+        f.push(bytes, |_| ()).unwrap();
+        f.finish(|m| got = m.to_vec());
+        got
+    };
+    assert_eq!(last(b"2024-01-01 boot"), b"2024-01-01 boot");
+    assert_eq!(last(b"1234"), b"1234");
+}
+
+#[test]
 fn the_last_line_needs_no_line_break_and_a_cut_message_is_none() {
     let last = |bytes: &[u8]| {
         let (mut f, mut got) = (Framer::new(false), Vec::new());

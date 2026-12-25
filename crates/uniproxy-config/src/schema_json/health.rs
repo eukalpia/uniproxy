@@ -126,6 +126,7 @@ pub(super) fn server_check_schema() -> Value {
                     "agent": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/agent" }], "description": "Проверка агентом этого сервера; off — без агента (no-agent-check)." },
                     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
                     "addr": { "type": "string" },
+                    "h2": { "type": "boolean", "description": "HTTP-проверка по HTTP/2 (h2c, или h2 по ALPN с TLS)." },
                     "tls": { "type": "boolean" },
                     "send_proxy": { "type": "boolean" },
                     "socks4": { "type": "boolean" },

@@ -36,10 +36,7 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
             }
         }
         "tcp-check" => p.check = Some(Check::Tcp { line }),
-        "forwardfor" => cx.diags.warn(
-            line,
-            "option forwardfor не нужна: UniProxy всегда добавляет X-Forwarded-For",
-        ),
+        "forwardfor" => super::forwardfor::option(p, rest, line, cx, inherited),
         "mysql-check" | "pgsql-check" | "ldap-check" | "ssl-hello-chk" => {
             wire_check(p, &name.text, rest, line, cx, inherited)
         }
@@ -146,6 +143,10 @@ fn handled(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'
 }
 
 pub(super) fn no_option(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    if rest.first().is_some_and(|w| w.is("forwardfor")) {
+        p.xff = None;
+        return;
+    }
     if let Some((name, args)) = rest.split_first() {
         let negated = true;
         if super::persist::option(p, &name.text, args, line, cx, negated)

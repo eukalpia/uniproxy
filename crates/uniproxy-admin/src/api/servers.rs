@@ -142,6 +142,12 @@ const NO_AGENT: &str = "Agent checks are not supported yet.\n";
 
 pub(super) struct ServerCtl(pub Arc<Server>);
 
+/// `set server ... weight <p>%`: the share of the initial weight. A percent of any size is
+/// clamped, so the caller's check against the largest weight refuses it.
+fn weight_percent(initial: u32, percent: u32) -> u32 {
+    (u64::from(initial) * u64::from(percent) / 100).min(u64::from(u32::MAX)) as u32
+}
+
 impl ServerControl for ServerCtl {
     fn set_admin_state(&mut self, st: ApiAdmin) -> Result<(), String> {
         self.0.set_admin_state(match st {
@@ -154,7 +160,7 @@ impl ServerControl for ServerCtl {
     fn set_weight(&mut self, w: Weight) -> Result<(), String> {
         let v = match w {
             Weight::Absolute(v) => v,
-            Weight::Percent(p) => u32::from(self.0.initial_weight) * p / 100,
+            Weight::Percent(p) => weight_percent(u32::from(self.0.initial_weight), p),
         };
         if v > 256 {
             return Err("Weight value is too high.\n".into());
@@ -231,5 +237,17 @@ impl ServerControl for ServerCtl {
     fn shutdown_sessions(&mut self) -> Result<(), String> {
         self.0.end_sessions(Why::Killed);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::weight_percent;
+
+    #[test]
+    fn a_percent_of_the_initial_weight_does_not_overflow() {
+        assert_eq!(weight_percent(10, 50), 5);
+        assert_eq!(weight_percent(256, 100), 256);
+        assert!(weight_percent(256, u32::MAX) > 256);
     }
 }

@@ -1605,6 +1605,7 @@ dependencies = [
 name = "uniproxy-log"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "proptest",
  "serde_json",
  "uniproxy-addr",
@@ -1625,6 +1626,7 @@ name = "uniproxy-peers"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "x509-parser",
 ]
 
 [[package]]

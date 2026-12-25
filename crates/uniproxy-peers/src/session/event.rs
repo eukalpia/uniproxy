@@ -41,6 +41,20 @@ pub struct TableCursor {
 pub enum CloseReason {
     /// We refused the handshake with this status (the status line was sent).
     RefusedHandshake(u16),
+    /// We refused the handshake because the peer that it names is not a member of the section.
+    /// `claimed` is the name as the peer wrote it (it may contain anything).
+    UnknownPeer {
+        /// The name as the peer wrote it (it may contain anything).
+        claimed: String,
+    },
+    /// We refused the handshake because the peer's certificate does not name it: the name in the
+    /// handshake is not among `names`, the names of the certificate.
+    UncertifiedPeer {
+        /// The name in the handshake.
+        claimed: String,
+        /// The names of the certificate.
+        names: Vec<String>,
+    },
     /// The peer answered our hello with this status.
     RejectedHandshake(u16),
     /// The peer sent something we could not accept. A protocol error was sent back.

@@ -399,33 +399,41 @@ pub fn unknown_command(words: &[String]) -> String {
     let mut out = format!(
         "Unknown command: '{first}', but maybe one of the following ones is a better match:\n"
     );
-    let mut scored: Vec<(usize, &'static str)> = crate::keywords::DOCUMENTED
-        .iter()
-        .map(|(n, _)| {
-            let head = n.split(' ').next().unwrap_or("");
-            (edit_distance(first, head), *n)
-        })
-        .collect();
-    scored.sort_by_key(|(d, n)| (*d, *n));
-    scored.dedup_by(|a, b| a.1 == b.1);
-    // Only near misses are worth listing; a word far from every command lists nothing.
-    let threshold = (first.chars().count() / 2).max(2);
-    for (_, name) in scored.into_iter().filter(|(d, _)| *d <= threshold).take(5) {
-        out.push_str(&format!("  {name}\n"));
+    let len = first.chars().count();
+    // A long word is not a mistyped command; comparing it costs a row per character.
+    if len <= MAX_SUGGESTED_WORD {
+        let mut scored: Vec<(usize, &'static str)> = crate::keywords::DOCUMENTED
+            .iter()
+            .map(|(n, _)| {
+                let head = n.split(' ').next().unwrap_or("");
+                (edit_distance(first, head), *n)
+            })
+            .collect();
+        scored.sort_by_key(|(d, n)| (*d, *n));
+        scored.dedup_by(|a, b| a.1 == b.1);
+        // Only near misses are worth listing; a word far from every command lists nothing.
+        let threshold = (len / 2).max(2);
+        for (_, name) in scored.into_iter().filter(|(d, _)| *d <= threshold).take(5) {
+            out.push_str(&format!("  {name}\n"));
+        }
     }
     out
 }
 
+/// The longest word that gets suggestions.
+const MAX_SUGGESTED_WORD: usize = 64;
+
 fn edit_distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
     for (i, ca) in a.chars().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
+        cur[0] = i + 1;
         for (j, cb) in b.iter().enumerate() {
             let sub = prev[j] + usize::from(ca != *cb);
             cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
         }
-        prev = cur;
+        std::mem::swap(&mut prev, &mut cur);
     }
     prev[b.len()]
 }

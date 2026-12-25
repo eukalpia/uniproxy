@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_acl::cond::AclSet;
-use uniproxy_admin::Admin;
+use uniproxy_admin::{Admin, HostNames};
 use uniproxy_config::Config;
 use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, SendHostname, TcpListener, TcpLogging};
 use uniproxy_core::announce::Introduction;
@@ -181,7 +181,8 @@ impl Services {
                 let events = Arc::new(rings::RingEvents::new(rings.clone(), &config.rings));
                 let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir, &tcp)));
                 let peers = peers.as_ref().map(|p| p.shared());
-                let admin = Admin { listen, certs, events, maker, peers, ..admin(&all, http.as_ref(), &meters, global.clone()) };
+                let mut admin = Admin { listen, certs, events, maker, peers, ..admin(&all, http.as_ref(), &meters, global.clone()) };
+                admin.names.is_public = !shared.local_addr().is_local();
                 Some((shared, admin, tls))
             }
             None => None,
@@ -496,7 +497,7 @@ fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<L
                 (AccessLog::File(p), true) => Sink::File(p.clone()),
                 _ => Sink::Discard,
             };
-            Ok(Logger::start_with_syslog(sink, LogOptions::default(), syslog))
+            Logger::try_start_with_syslog(sink, LogOptions::default(), syslog).map_err(|e| format!("access log {e}"))
         })
         .collect()
 }
@@ -530,6 +531,7 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
         certs: Arc::default(),
         resolvers: names.resolvers().to_vec(),
         token: config.api.token.clone(),
+        names: HostNames { allowed: config.listen.admin_names.clone(), is_public: false },
         threads,
         hard_maxconn: global.max_connections(),
         global,

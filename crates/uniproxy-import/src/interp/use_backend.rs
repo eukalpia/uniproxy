@@ -102,7 +102,7 @@ fn map_use(p: &mut Proxy, expr: &str, line: usize, cx: &mut Ctx<'_>) {
         return;
     };
     let path = base.join(file);
-    let text = match std::fs::read_to_string(&path) {
+    let text = match crate::read_file::text(&path) {
         Ok(t) => t,
         Err(e) => {
             cx.diags

@@ -24,7 +24,16 @@ pub(super) fn decode_stick_tables(d: &mut Diags, node: &Node) -> Vec<StickTableD
         let Some(f) = fields(d, &t.value, STICK_KEYS) else { continue };
         let key_type = required(d, f, t.value.pos, "type").and_then(|n| text(d, n)).map(str::to_string);
         let len = match get(f, "len") {
-            Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_count).map(|v| Some(v as u32)),
+            Some(e) => match plain_typed(d, &e.value, "ожидалось целое число", parse_count) {
+                Some(v) => match u32::try_from(v) {
+                    Ok(v) => Some(Some(v)),
+                    Err(_) => {
+                        d.err(e.value.pos, format!("len слишком большой: {v}"), None);
+                        None
+                    }
+                },
+                None => None,
+            },
             None => Some(None),
         };
         let size = required(d, f, t.value.pos, "size").and_then(|n| text(d, n)).and_then(|s| {

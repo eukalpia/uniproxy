@@ -15,6 +15,11 @@ pub(crate) struct Request {
     pub(crate) what: What,
     /// `Authorization: Bearer <this>`.
     pub(crate) bearer: Option<Vec<u8>>,
+    /// The browser headers that the guard reads; each at most once.
+    pub(crate) host: Option<Vec<u8>>,
+    pub(crate) origin: Option<Vec<u8>>,
+    pub(crate) fetch_site: Option<Vec<u8>>,
+    pub(crate) fetch_mode: Option<Vec<u8>>,
 }
 
 pub(crate) enum What {
@@ -76,6 +81,10 @@ fn parse(data: &[u8]) -> Result<Option<(Request, usize, Option<usize>)>, Unread>
     };
     let authorization = request.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"authorization"));
     let bearer = authorization.and_then(|h| h.value.strip_prefix(b"Bearer ")).map(<[u8]>::to_vec);
+    let host = single(request.headers, b"host")?;
+    let origin = single(request.headers, b"origin")?;
+    let fetch_site = single(request.headers, b"sec-fetch-site")?;
+    let fetch_mode = single(request.headers, b"sec-fetch-mode")?;
     let path = request.target.split(|&b| b == b'?').next().unwrap_or_default();
     let mut commands = None;
     let what = match request.method {
@@ -89,7 +98,18 @@ fn parse(data: &[u8]) -> Result<Option<(Request, usize, Option<usize>)>, Unread>
         }
         _ => What::Other,
     };
-    Ok(Some((Request { what, bearer }, head, commands)))
+    Ok(Some((Request { what, bearer, host, origin, fetch_site, fetch_mode }, head, commands)))
+}
+
+/// The value of a header that may come once; twice is refused, as a proxy in front might read the
+/// other one.
+fn single(headers: &[Header], name: &[u8]) -> Result<Option<Vec<u8>>, Unread> {
+    let mut found = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(name));
+    let first = found.next().map(|h| h.value.to_vec());
+    if found.next().is_some() {
+        return Err(Unread::Bad("a header of the request is sent twice\n"));
+    }
+    Ok(first)
 }
 
 #[cfg(test)]
@@ -119,5 +139,10 @@ mod tests {
         let Ok(Some((request, _, None))) = parse(text) else { panic!("refused") };
         assert!(matches!(request.what, What::Get(path) if path == b"/ui"));
         assert_eq!(request.bearer.as_deref(), Some(&b"secret"[..]));
+    }
+
+    #[test]
+    fn a_header_sent_twice_is_refused() {
+        assert!(refused("GET /ui HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"));
     }
 }

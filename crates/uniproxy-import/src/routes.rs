@@ -11,6 +11,7 @@ mod bind_tls;
 mod dns;
 mod front_rules;
 mod headers;
+mod forwardfor;
 mod health;
 mod health_chain;
 mod health_more;

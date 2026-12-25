@@ -2,6 +2,7 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod handshake;
+mod identity;
 mod malformed;
 mod proptests;
 mod session;

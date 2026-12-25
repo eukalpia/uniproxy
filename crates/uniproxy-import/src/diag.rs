@@ -54,6 +54,10 @@ impl Diags {
     }
 
     fn push(&mut self, severity: Severity, line: usize, message: String) {
+        // One directive can be read for several routes: the same message is said once.
+        if self.items.iter().any(|d| d.severity == severity && d.line == line && d.message == message) {
+            return;
+        }
         self.items.push(Diagnostic {
             line,
             severity,

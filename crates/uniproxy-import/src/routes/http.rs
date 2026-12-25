@@ -6,7 +6,7 @@ use super::default_target;
 use super::headers::{backend_header_rules, frontend_header_rules, headers_from};
 use super::health::health_of;
 use super::host::{host_of, matcher_of};
-use super::rules::{check_front_native, header_order, rule_dnf, rule_text, silent_dnf, verbatim_texts};
+use super::rules::{cache_use_order, check_front_native, header_order, rule_dnf, rule_text, silent_dnf, verbatim_texts};
 use super::listen::client_auth_of;
 use super::site::{build_site, tls_of, SiteBase};
 use super::site_opts;
@@ -102,6 +102,7 @@ pub(super) fn http_frontend(
             continue;
         }
         check_front_native(&front_rules, &used, cx);
+        cache_use_order(p, &used, caches, cx);
         let mut site = build_site(p, &base, host, routes, &used, caches, cx);
         if site_opts::apply(&mut site, p, &used, client_auth.clone(), pages, cx).is_none() {
             continue;
@@ -313,12 +314,18 @@ fn proxy_route(
     let headers = headers_from(front_headers, &backend_header_rules(back));
     let back_rules: Vec<&HttpRule> = back.http_rules.iter().filter(|r| !r.frontend).collect();
     header_order(&back_rules, cx);
-    let req = verbatim_texts(&back_rules, false);
+    // HAProxy adds X-Forwarded-For after the rules of the backend, so these come last.
+    let mut req = verbatim_texts(&back_rules, false);
+    req.extend(super::forwardfor::rules(front, back, cx));
     let resp = verbatim_texts(&back_rules, true);
     let after = site_opts::after_response_of(front, back, cx)?;
     let mut proxy = ProxyOut::new(Vec::new());
     proxy.alerts = super::alerts::of(back, cx.diags);
     apply_http(&mut proxy, back, &all, &mut backends_out, cx)?;
+    // `http-reuse never`: no idle connection is kept, so no connection is shared by two clients.
+    if back.reuse_never.is_some() {
+        proxy.pool_max_conn = Some(0);
+    }
     // Only those who come from another proxy pass it over.
     proxy.be_unpublished = back.persist.be_unpublished.is_some() && !std::ptr::eq(front, back);
     proxy.force_be_switch = front.persist.force_be_switch.iter().map(|c| c.text.clone()).collect();

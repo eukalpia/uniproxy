@@ -297,7 +297,7 @@ fn a_refused_upload_still_shows_its_answer() {
 fn a_reset_http2_request_is_logged() {
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("access-rst-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
+    let logger = uniproxy_log::Logger::try_start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default()).unwrap();
     let (handle, written) = (logger.handle(), path.clone());
     rt::block_on(async move {
         let addr = server(|mut s| {

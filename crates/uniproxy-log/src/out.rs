@@ -83,6 +83,8 @@ impl Out {
                 Ok(0) => break Err(ErrorKind::WriteZero.into()),
                 Ok(n) => given += n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                // A FIFO opened without blocking is full while its reader is slow.
+                Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
                 Err(e) => break Err(e),
             }
         };

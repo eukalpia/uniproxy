@@ -149,17 +149,24 @@ pub enum DecodeError {
 /// Anything else that arrives where the answer is expected is not worth ending the wait.
 pub fn is_reply(query: &[u8], message: &[u8]) -> bool {
     const HEADER: usize = 12;
-    let mut end = HEADER;
-    while let Some(&len) = query.get(end).filter(|&&len| len != 0) {
-        end += 1 + usize::from(len);
+    let mut name_end = HEADER;
+    while let Some(&len) = query.get(name_end).filter(|&&len| len != 0) {
+        name_end += 1 + usize::from(len);
     }
-    end += 5; // the root label, type and class
-    match (query.get(HEADER..end), message.get(HEADER..end)) {
-        (Some(asked), Some(answered)) => {
-            message[..2] == query[..2] && message[2] & 0x80 != 0 && answered.eq_ignore_ascii_case(asked)
-        }
-        _ => false,
-    }
+    name_end += 1; // the root label
+    // Names compare without case (RFC 4343). TYPE and CLASS are numbers: exact bytes.
+    let (Some(asked_name), Some(answered_name), Some(asked_tc), Some(answered_tc)) = (
+        query.get(HEADER..name_end),
+        message.get(HEADER..name_end),
+        query.get(name_end..name_end + 4),
+        message.get(name_end..name_end + 4),
+    ) else {
+        return false;
+    };
+    message[..2] == query[..2]
+        && message[2] & 0x80 != 0
+        && answered_name.eq_ignore_ascii_case(asked_name)
+        && answered_tc == asked_tc
 }
 
 /// Whether a response says that it did not fit into the datagram.

@@ -60,8 +60,13 @@ struct Sub {
     value_len: usize,
 }
 
+/// The most bytes that the variables of one line may add to it: `setenv` values are made of others,
+/// so a line that repeats a big one would grow without bound.
+const MAX_EXPANSION: usize = 1024 * 1024;
+
 pub fn split(line: &str, env: &Env) -> Result<Split, LexError> {
     let mut words: Vec<Word> = Vec::new();
+    let mut expanded = 0usize;
     let mut cur = String::new();
     let mut in_word = false;
     let mut start = 0;
@@ -113,6 +118,10 @@ pub fn split(line: &str, env: &Env) -> Result<Split, LexError> {
                         }
                         if r.undefined {
                             undefined.push(r.name);
+                        }
+                        expanded += r.value.len();
+                        if expanded > MAX_EXPANSION {
+                            return Err(LexError("подстановка переменных длиннее 1 МиБ в одной строке".into()));
                         }
                         cur.push_str(&r.value);
                         // The rules read the line once more: there the value must not end the quotes.
@@ -285,7 +294,7 @@ mod tests {
     fn env(pairs: &[(&str, &str)]) -> Env {
         let mut e = Env::default();
         for (k, v) in pairs {
-            e.set(k, v);
+            e.set(k, v).unwrap();
         }
         e
     }
