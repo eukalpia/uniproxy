@@ -125,7 +125,25 @@ impl Runtime {
 }
 
 /// An accepted connection handed from the accepting thread to another one.
-type Handoff = (Sock, Addr);
+pub struct Handoff {
+    sock: Sock,
+    peer: Addr,
+    _room: Room,
+}
+
+/// Connections that are accepted and that nobody has taken, at most, for each thread. The others wait
+/// with the kernel, as where every thread has a socket of its own: a proxy that is full must not
+/// collect them.
+const MOST_HANDED: usize = 32;
+
+/// The place of one of them. It is free again when this is dropped.
+struct Room(Sender<()>);
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.0.send(());
+    }
+}
 
 enum Inner {
     PerThread {
@@ -183,16 +201,26 @@ impl SharedListener {
 /// Accepts on thread 0 and deals connections round-robin. The file goes when the listener does.
 async fn distribute(l: TcpListener, txs: Vec<Sender<Handoff>>, _file: Option<SocketFile>, closing: Closing) {
     let mut next = 0usize;
+    let (back, places) = channel();
+    let mut free = MOST_HANDED * txs.len();
     loop {
+        match free.checked_sub(1) {
+            Some(less) => free = less,
+            None if closing.until(pin!(places.recv())).await.is_none() => return,
+            None => {}
+        }
         let got = closing.until(pin!(l.accept())).await;
         // Graceful shutdown or a close: stop accepting; dropping the listener closes the port.
         let Some(got) = got else { return };
         match got {
             Ok((s, peer)) => {
-                txs[next].send((s.into_sock(), peer));
+                txs[next].send(Handoff { sock: s.into_sock(), peer, _room: Room(back.clone()) });
                 next = (next + 1) % txs.len();
             }
-            Err(e) => accept_backoff(&e).await,
+            Err(e) => {
+                free += 1;
+                accept_backoff(&e).await
+            }
         }
     }
 }
@@ -274,7 +302,7 @@ impl LocalAccept {
                 }
             },
             LocalAccept::Handed(rx) => match rx.recv().await {
-                Some((s, peer)) => Ok((TcpStream::from_sock(s), peer)),
+                Some(Handoff { sock, peer, .. }) => Ok((TcpStream::from_sock(sock), peer)),
                 None => Err(io::Error::new(io::ErrorKind::NotConnected, "listener closed")),
             },
         }

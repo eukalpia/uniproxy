@@ -309,6 +309,12 @@ impl TcpStream {
         sock::is_quiet(self.sock.get())
     }
 
+    /// [`TcpStream::is_quiet`] for those who ask often: the system is asked only when the last look at
+    /// the events has shown that something may have come.
+    pub fn seems_quiet(&self) -> bool {
+        !with(|rt| rt.driver.borrow_mut().may_read(self.sock.get())) || self.is_quiet()
+    }
+
     /// Half-closes: the peer sees EOF, receiving on this side keeps working.
     pub fn shutdown_write(&self) -> io::Result<()> {
         sock::shutdown_write(self.sock.get())

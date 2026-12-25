@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
@@ -22,15 +23,18 @@ use crate::way::{Way, way_for};
 #[derive(Clone)]
 pub struct ServerTls {
     pub config: Arc<ClientConfig>,
-    /// For a server that is offered HTTP/2: the same without it.
-    pub http1: Option<Arc<ClientConfig>>,
+    /// The number of `config`, which no other one gets. (Its address in memory may be used again.)
+    pub number: u64,
+    /// For a server that is offered HTTP/2: the same without it, with its number.
+    pub http1: Option<(Arc<ClientConfig>, u64)>,
     pub name: ServerName<'static>,
 }
 
 impl ServerTls {
     /// For a connection that will speak HTTP/1.1.
     pub fn without_http2(&self) -> ServerTls {
-        ServerTls { config: self.http1.as_ref().unwrap_or(&self.config).clone(), http1: None, name: self.name.clone() }
+        let (config, number) = self.http1.clone().unwrap_or_else(|| (self.config.clone(), self.number));
+        ServerTls { config, number, http1: None, name: self.name.clone() }
     }
 }
 
@@ -124,6 +128,13 @@ impl Upstream {
     /// The TCP socket underneath.
     pub fn tcp(&self) -> &TcpStream {
         self.link.tcp()
+    }
+
+    /// Whether nothing has come that belongs to no response: the next request would take it for its
+    /// own. `surely`: also what has come this moment, which takes a system call.
+    pub fn is_quiet(&self, surely: bool) -> bool {
+        let tcp = self.tcp();
+        !self.tls().is_some_and(TlsClientStream::holds_unread) && if surely { tcp.is_quiet() } else { tcp.seems_quiet() }
     }
 
     /// The TLS session; `None` in the clear.
@@ -317,7 +328,7 @@ async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<&Anno
 /// `backend_tls` (and `http2`). Files named there are read here, so a reload reads them again.
 pub struct TlsBuilder {
     base_dir: Option<std::path::PathBuf>,
-    configs: std::collections::HashMap<(BackendTls, bool), Arc<ClientConfig>>,
+    configs: std::collections::HashMap<(BackendTls, bool), (Arc<ClientConfig>, u64)>,
 }
 
 impl TlsBuilder {
@@ -343,7 +354,7 @@ impl TlsBuilder {
         let opts = b.tls_as(opts);
         // As the rules for names go, no certificate can be for this one (RFC 6761).
         let nobody = || ServerName::try_from("no-name.invalid").expect("a valid name");
-        let config = self.config(opts, b.http2)?;
+        let (config, number) = self.config(opts, b.http2)?;
         let http1 = if b.http2 { Some(self.config(opts, false)?) } else { None };
         // SNI and the name checked against the certificate: explicit, else the host name of
         // the address, else the IP (certificates can carry IP SANs). A name that each request has of
@@ -362,12 +373,13 @@ impl TlsBuilder {
             (_, Address::Ip(addr)) => ServerName::IpAddress(addr.ip().into()),
             _ => return Err("a server with TLS and no host name needs a name in backend_tls.sni".into()),
         };
-        Ok(Some(ServerTls { config, http1, name }))
+        Ok(Some(ServerTls { config, number, http1, name }))
     }
 
     /// The settings `opts` with an offer of HTTP/1.1, and of HTTP/2 before it when `http2`.
-    fn config(&mut self, opts: &BackendTls, http2: bool) -> Result<Arc<ClientConfig>, String> {
+    fn config(&mut self, opts: &BackendTls, http2: bool) -> Result<(Arc<ClientConfig>, u64), String> {
         use uniproxy_tls::RootsChoice;
+        static MADE: AtomicU64 = AtomicU64::new(0);
         // The name is no part of it.
         let key = (BackendTls { sni: None, ..opts.clone() }, http2);
         if let Some(c) = self.configs.get(&key) {
@@ -410,7 +422,8 @@ impl TlsBuilder {
             session_reuse: opts.session_reuse,
         })
         .map_err(|e| format!("backend_tls: {e}"))?;
-        self.configs.insert(key, c.clone());
-        Ok(c)
+        let numbered = (c, MADE.fetch_add(1, Relaxed));
+        self.configs.insert(key, numbered.clone());
+        Ok(numbered)
     }
 }

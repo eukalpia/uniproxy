@@ -6,7 +6,7 @@
 //! `UNIPROXY_LISTEN_FDS=<addr>=<fd>:<fd>,udp:<addr>=<fd>` to the worker; the worker takes them by
 //! address with [`take`] and [`take_udp`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
@@ -96,13 +96,14 @@ static INHERITED: Mutex<Option<HashMap<Place, Vec<Sock>>>> = Mutex::new(None);
 fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<Place, Vec<Sock>>>> {
     let mut g = INHERITED.lock().unwrap_or_else(|p| p.into_inner());
     if g.is_none() {
-        let mut map = HashMap::new();
+        let (mut map, mut seen) = (HashMap::new(), HashSet::new());
         if let Ok(v) = std::env::var(ENV) {
             for item in v.split(',').filter(|s| !s.is_empty()) {
                 let Some((place, fds)) = item.rsplit_once('=') else { continue };
                 let Some(place) = Place::parse(place) else { continue };
                 let mut socks = Vec::new();
-                for fd in fds.split(':').filter_map(|f| f.parse::<RawFd>().ok()) {
+                // (0 to 2 are never listeners, and no number belongs to two sockets.)
+                for fd in fds.split(':').filter_map(|f| f.parse::<RawFd>().ok()).filter(|fd| *fd > 2 && seen.insert(*fd)) {
                     // Valid only if the fd really is a socket of `place` (never trust
                     // the environment blindly: a stale variable must not adopt a random fd).
                     // SAFETY: we take ownership only after checking it is a socket of that kind

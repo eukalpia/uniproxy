@@ -21,9 +21,8 @@ use uniproxy_core::way::Way;
 #[derive(PartialEq, Eq, Hash, Clone)]
 pub(crate) struct Key {
     addr: Addr,
-    /// The client configuration (one per distinct trust setting, alive as long as its servers)
-    /// and the verified name.
-    tls: Option<(usize, uniproxy_tls::ServerName<'static>)>,
+    /// The number of the client configuration (one per distinct trust setting) and the verified name.
+    tls: Option<(u64, uniproxy_tls::ServerName<'static>)>,
     /// Where it comes from, the options of its socket, and the proxy it goes through.
     way: Option<Arc<Way>>,
     /// The number of the server, if it counts its connections (`strict_max_connections`).
@@ -33,7 +32,7 @@ pub(crate) struct Key {
 impl Key {
     /// Connections to `s` at `addr`: not always where the server is now.
     pub fn of(s: &Server, addr: Addr) -> Key {
-        let tls = s.tls.as_ref().map(|t| (Arc::as_ptr(&t.config) as usize, t.name.clone()));
+        let tls = s.tls.as_ref().map(|t| (t.number, t.name.clone()));
         Key { addr, tls, way: s.way().cloned(), only: s.keeps_connections().then(|| s.number()) }
     }
 }
@@ -68,9 +67,9 @@ impl IdlePool {
     }
 
     /// Most recently used idle connection to `server` that announced `proxy`: a connection whose
-    /// PROXY header names a client serves that client only. `checked`: only one the server has
-    /// not closed, as far as this side can tell (one system call); needed when the request
-    /// cannot be sent again.
+    /// PROXY header names a client serves that client only. None on which the server has sent
+    /// something since, which would be taken for the answer. `checked`: nor has it this moment
+    /// (one system call); needed when the request cannot be sent again.
     pub fn take(&self, server: &Server, now: Instant, checked: bool, proxy: Option<&Announce>) -> Option<Upstream> {
         let mut map = self.conns.borrow_mut();
         let list = map.get_mut(&Key::of(server, server.addr()))?;
@@ -80,7 +79,7 @@ impl IdlePool {
             let Idle { conn, until } = list.remove(i)?;
             // Dropping closes the connection: too old (the server has probably closed it
             // already), or closed, or holding bytes that belong to no response of ours.
-            if now < until && conn.fate().why().is_none() && (!checked || conn.tcp().is_quiet()) {
+            if now < until && conn.fate().why().is_none() && conn.is_quiet(checked) {
                 // It may have been opened for another route's server at the same address.
                 conn.serve(server);
                 return Some(conn);

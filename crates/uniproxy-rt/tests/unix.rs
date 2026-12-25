@@ -194,3 +194,30 @@ fn names_without_a_file_are_for_linux() {
     let addr: Addr = "abns:app".parse().unwrap();
     assert_eq!(TcpListener::bind_to(addr).unwrap_err().kind(), ErrorKind::Unsupported);
 }
+
+/// Threads that take nothing (a proxy that is full) leave their clients to the kernel, and the
+/// process does not run out of files.
+#[test]
+fn connections_that_nobody_takes_are_not_collected() {
+    use uniproxy_io::sock::ListenOpts;
+    use uniproxy_rt::{Runtime, StreamOpts};
+    let file = std::env::temp_dir().join(format!("up-{}-collect", std::process::id()));
+    let addr: uniproxy_addr::Addr = format!("unix:{}", file.display()).parse().unwrap();
+    let runtime = Runtime::new(1);
+    let shared = runtime.listen_with(addr, &ListenOpts::default(), StreamOpts::default()).unwrap();
+    std::thread::spawn(move || {
+        runtime.run(move |ctx| {
+            let accept = shared.local(&ctx);
+            async move {
+                std::future::pending::<()>().await;
+                drop(accept);
+            }
+        })
+    });
+    let files = || std::fs::read_dir("/dev/fd").unwrap().count();
+    let before = files();
+    let clients: Vec<_> = (0..100).map(|_| std::os::unix::net::UnixStream::connect(&file).unwrap()).collect();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let accepted = files() - before - clients.len();
+    assert!((1..=40).contains(&accepted), "{accepted}");
+}

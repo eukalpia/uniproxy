@@ -13,7 +13,7 @@ use uniproxy_core::greeting::{ClientTls, Ends};
 use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_core::client_ctx::Wire;
 use uniproxy_core::sessions::Session;
-use uniproxy_h1::Header;
+use uniproxy_h1::{Header, check_host};
 use uniproxy_rules::ClientEdits;
 
 use crate::ctx::ConnInfo;
@@ -162,13 +162,14 @@ impl ClientConn {
             }
         }
         chain.extend(proxy.map(|ip| ip.to_string()));
-        let last = |name: &'static [u8]| values(headers, name).last().map(<[u8]>::trim_ascii);
+        // Of a list what the proxy next to us has written, which is the last.
+        let last = |name: &'static [u8]| values(headers, name).last()?.rsplit(|b| *b == b',').next().map(<[u8]>::trim_ascii);
         let https = last(b"x-forwarded-proto").and_then(|v| match () {
             _ if v.eq_ignore_ascii_case(b"https") => Some(true),
             _ if v.eq_ignore_ascii_case(b"http") => Some(false),
             _ => None,
         });
-        let via = Via { chain: chain.join(", "), https, host: last(b"x-forwarded-host").map(<[u8]>::to_vec) };
+        let via = Via { chain: chain.join(", "), https, host: last(b"x-forwarded-host").filter(|h| check_host(h).is_ok()).map(<[u8]>::to_vec) };
         let peer = match client {
             Some(ip) if client != proxy => Addr::Ip(SocketAddr::new(ip, 0)),
             _ => self.peer,
@@ -236,6 +237,17 @@ mod tests {
         let c = through("10.0.0.1:4000", TEN, &[]);
         assert_eq!(c.peer, "10.0.0.1:4000".parse().unwrap());
         assert_eq!(c.via.as_ref().unwrap().chain, "10.0.0.1");
+    }
+
+    #[test]
+    fn of_the_scheme_and_the_host_the_last_word_counts_if_it_is_one() {
+        let via = |headers: &[(&str, &str)]| through("10.0.0.1:4000", TEN, headers).via.clone().unwrap();
+        assert_eq!(via(&[("x-forwarded-proto", "http, https")]).https, Some(true));
+        assert_eq!(via(&[("x-forwarded-proto", "https"), ("x-forwarded-proto", "https,http")]).https, Some(false));
+        assert_eq!(via(&[("x-forwarded-host", "evil.test, a.test:8443")]).host.as_deref(), Some(&b"a.test:8443"[..]));
+        for bad in ["a.test/x", "a b", "u@a.test", "a.test:x"] {
+            assert_eq!(via(&[("x-forwarded-host", bad)]).host, None, "{bad}");
+        }
     }
 
     #[test]

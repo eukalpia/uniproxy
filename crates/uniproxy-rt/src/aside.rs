@@ -33,11 +33,16 @@ fn helpers() -> MutexGuard<'static, Helpers> {
 }
 
 /// Does `work` on another thread. `None` if it panicked, or if there is no thread to do it. Who
-/// waits for a request has at most one of these under way: that bounds their number.
+/// waits for a request has at most one of these under way: that bounds their number. What nobody
+/// waits for any more when its turn comes is not done.
 pub async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (done, result) = channel();
     // A panic, and a job that nobody takes, drop `done`: that ends the wait below.
-    submit(Box::new(move || done.send(work())));
+    submit(Box::new(move || {
+        if done.is_wanted() {
+            done.send(work());
+        }
+    }));
     result.recv().await
 }
 
@@ -118,6 +123,20 @@ mod tests {
             }
             assert_eq!(aside(|| 1).await, Some(1));
         });
+    }
+
+    #[test]
+    fn what_nobody_waits_for_is_not_done() {
+        static DONE: AtomicUsize = AtomicUsize::new(0);
+        crate::block_on(async {
+            let slow = || std::thread::sleep(Duration::from_millis(50));
+            for _ in 0..10 * MOST {
+                let work = move || (slow(), DONE.fetch_add(1, SeqCst));
+                assert!(crate::timeout(Duration::from_millis(1), std::pin::pin!(aside(work))).await.is_err());
+            }
+            aside(|| ()).await;
+        });
+        assert!(DONE.load(SeqCst) <= 5 * MOST, "{DONE:?}");
     }
 
     #[test]

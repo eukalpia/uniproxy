@@ -13,7 +13,7 @@ use uniproxy_h1::{BodyKind, Header, Response, Status, Version, parse_response};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, note};
 
-use super::respond::{Edited, borrowed, response_rules};
+use super::respond::{Edited, borrowed, kind_after, response_rules};
 use super::{Body, Exchange, Fail, Head, Outlet, Source, compress};
 use crate::decide::Plan;
 use crate::fields::Room;
@@ -138,6 +138,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
             Response { status: *status, reason, headers: edited_fields.as_deref().unwrap_or(resp.headers), ..resp }
         }
     };
+    let kind = kind_after(resp.status, kind, plan.client_head);
     ex.status = resp.status;
     ex.stages.answered = Some(rt::now());
 

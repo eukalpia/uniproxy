@@ -39,7 +39,7 @@ fn yaml(extra: &str, a: SocketAddr, b: SocketAddr) -> String {
 /// Runs `cmd` through `POST /api`, with or without the admin token.
 fn api(admin: SocketAddr, cmd: &str, token: Option<&str>) -> String {
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-    let req = format!("POST /api HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {}\r\n\r\n{cmd}", cmd.len());
+    let req = format!("POST /api HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Length: {}\r\n\r\n{cmd}", cmd.len());
     String::from_utf8(one(admin, req.as_bytes()).unwrap().body).unwrap()
 }
 

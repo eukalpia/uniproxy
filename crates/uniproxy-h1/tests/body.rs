@@ -28,10 +28,11 @@ fn content_length_gives_length() {
 }
 
 #[test]
-fn content_length_at_u64_max_is_accepted() {
+fn a_content_length_fits_a_signed_number() {
+    assert_eq!(body("Content-Length: 9223372036854775808\r\n"), Err(H1Error::InvalidContentLength));
     assert_eq!(
-        body("Content-Length: 18446744073709551615\r\n"),
-        Ok(BodyKind::Length(u64::MAX))
+        body("Content-Length: 9223372036854775807\r\n"),
+        Ok(BodyKind::Length(i64::MAX as u64))
     );
 }
 
@@ -211,14 +212,13 @@ fn response_content_length_and_chunked() {
 }
 
 #[test]
-fn response_with_transfer_encoding_not_ending_in_chunked_is_read_until_close() {
-    assert_eq!(
-        res_body(
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
-            Method::Get
-        ),
-        Ok(BodyKind::UntilClose)
-    );
+fn a_response_in_a_coding_that_nobody_undoes_is_an_error() {
+    for codings in ["gzip", "gzip, chunked", "chunked, gzip", "identity"] {
+        let head = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: {codings}\r\n\r\n");
+        assert_eq!(res_body(head.as_bytes(), Method::Get), Err(H1Error::UnsupportedTransferEncoding), "{codings}");
+        assert_eq!(res_body(head.as_bytes(), Method::Head), Ok(BodyKind::None), "{codings}");
+    }
+    assert_eq!(res_body(b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", Method::Get), Err(H1Error::TransferEncodingInHttp10));
 }
 
 #[test]

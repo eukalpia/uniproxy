@@ -289,6 +289,11 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u
         true => Cow::Borrowed(&rules.set),
         false => Cow::Owned(rules.set.iter().cloned().chain(extra).collect()),
     };
+    // This one we write ourselves: what a client says there is not for the server.
+    let remove: Cow<'_, [String]> = match &ext.options.send_name_header {
+        None => Cow::Borrowed(&rules.remove),
+        Some(name) => Cow::Owned(rules.remove.iter().chain([name]).cloned().collect()),
+    };
     let mut out = Vec::with_capacity(512);
     let how = Outgoing {
         client: d.conn,
@@ -297,7 +302,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u
         upgrade,
         edits,
         set: &set,
-        remove: &rules.remove,
+        remove: &remove,
     };
     head::request_head(req, &how, &mut out);
     out
@@ -311,7 +316,7 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOu
     use uniproxy_cache::{Lookup, RequestView};
     let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok((None, None)) };
     let headers: Vec<(&[u8], &[u8])> = req.headers.iter().map(|h| (h.name, h.value)).collect();
-    let key = CacheKey::of(d.conn.tls.is_some(), host, req.target);
+    let key = CacheKey::of(d.conn.https(), host, req.target);
     let view = RequestView {
         method: method_bytes(&req.method),
         scheme: &key.scheme,

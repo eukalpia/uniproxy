@@ -138,6 +138,10 @@ pub(super) fn decode_header_rules(d: &mut Diags, node: &Node) -> Option<HeaderRu
                     continue;
                 }
             };
+            if ["connection", "content-length", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"].contains(&name.as_str()) {
+                d.err(pair.key_pos, format!("заголовок {name} пишет сам прокси: он говорит, где кончается сообщение и соединение"), None);
+                continue;
+            }
             let Some(v) = text(d, &pair.value) else {
                 continue;
             };

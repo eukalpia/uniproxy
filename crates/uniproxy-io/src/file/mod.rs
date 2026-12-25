@@ -155,11 +155,21 @@ impl File {
         }
     }
 
-    /// Whether the kernel has the `len` bytes from `at` on in memory, as far as the first and the
-    /// last of them tell: it reads ahead, so that what is between them is there as well.
+    /// Whether the kernel has the `len` bytes from `at` on in memory, as far as some of them tell: it
+    /// reads ahead, and forgets, in larger pieces than there are between these.
     pub fn is_in_memory(&self, at: u64, len: u64) -> bool {
+        const APART: usize = 128 * 1024;
         let there = |at| send::read_in_memory(self.file.as_fd(), &mut [0], at).is_ok();
-        len == 0 || there(at) && (len == 1 || there(at + (len - 1)))
+        len == 0 || there(at + (len - 1)) && (0..len - 1).step_by(APART).all(|n| there(at + n))
+    }
+
+    /// Whether the file has the bytes that it had when it was opened, as far as its length and its
+    /// time tell. (Another file may have taken its name: that changes nothing here.)
+    pub fn has_same_bytes(&self) -> bool {
+        self.file.metadata().is_ok_and(|now| {
+            let now = Facts::of(&now);
+            (now.len, now.modified) == (self.facts.len, self.facts.modified)
+        })
     }
 
     /// Brings the `len` bytes from `at` on into the memory of the kernel.

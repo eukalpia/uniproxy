@@ -53,7 +53,7 @@ fn get(p: SocketAddr, path: &str, headers: &str) -> Resp {
 
 fn api(admin: SocketAddr, cmd: &str) -> String {
     let req = format!(
-        "POST /api HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {}\r\n\r\n{cmd}",
+        "POST /api HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {}\r\n\r\n{cmd}",
         cmd.len()
     );
     String::from_utf8(one(admin, req.as_bytes()).unwrap().body).unwrap()

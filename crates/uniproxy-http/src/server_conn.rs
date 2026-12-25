@@ -60,6 +60,11 @@ impl ServerConn {
         matches!(self.wire, Wire::Http2(_))
     }
 
+    /// Whether the server cannot be asked this: its limits for a head are too low.
+    pub fn cannot_ask(&self) -> bool {
+        matches!(&self.wire, Wire::Http2(c) if !c.is_asked())
+    }
+
     /// How many streams the connection may have, if it is HTTP/2.
     pub fn http2_streams(&self) -> Option<u32> {
         match &self.wire {

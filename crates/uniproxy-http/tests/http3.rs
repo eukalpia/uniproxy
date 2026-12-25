@@ -370,6 +370,30 @@ fn a_connection_outlives_a_slow_answer() {
 }
 
 #[test]
+fn a_head_that_never_ends_does_not_hold_the_connection() {
+    rt::block_on(async {
+        let b = backend(|_| ok("hi"));
+        let settings = Settings { idle_timeout: Duration::from_secs(60), ..Settings::default() };
+        let p = front3(&service(&format!("limits: {{ header_timeout: 500ms }}\nsites:\n{}", site("a.test", b.addr)), HttpOptions::default()), &["a.test"], None, settings.clone());
+        let c = Client::connect_with(p, "a.test", settings).await.unwrap();
+        c.part_of_a_head();
+        assert_eq!(c.lost().await, Lost::Closed(ErrorCode::H3_NO_ERROR.0));
+    });
+}
+
+/// The end of an answer comes with no bytes of its own, while its head still waits for the client.
+#[test]
+fn an_answer_ends_when_the_client_takes_its_head_slowly() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n".to_vec());
+        let p = front3(&service(&format!("sites:\n{}", site("a.test", b.addr)), HttpOptions::default()), &["a.test"], None, Settings::default());
+        let c = Client::connect_with(p, "a.test", Settings { stream_window: 4, ..Settings::default() }).await.unwrap();
+        let answer = c.read(c.send("GET", "a.test", "/", &[], None)).await;
+        assert_eq!((answer.status, answer.body.len()), (200, 0));
+    });
+}
+
+#[test]
 fn a_client_that_rests_makes_room_for_others() {
     rt::block_on(async {
         let b = backend(|_| ok("hi"));

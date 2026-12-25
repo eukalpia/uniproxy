@@ -105,11 +105,13 @@ pub(crate) struct Outgoing<'a> {
 /// client says goes only as far as it may, but it cannot take away what a rule has written.
 pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut Vec<u8>) {
     let (_, path) = split_target(req.target);
+    let is_host = |name: &str| name.eq_ignore_ascii_case("host");
+    let host = out.set.iter().rev().find(|(n, _)| is_host(n)).map_or(out.host, |(_, v)| v.as_bytes());
     buf.extend_from_slice(method_bytes(&req.method));
     buf.push(b' ');
     buf.extend_from_slice(path);
     buf.extend_from_slice(b" HTTP/1.1\r\nhost: ");
-    buf.extend_from_slice(out.host);
+    buf.extend_from_slice(host);
     buf.extend_from_slice(b"\r\n");
     let ruled = |name: &[u8]| out.edits.is_some_and(|e| e.wrote(name));
     for h in req.headers {
@@ -144,7 +146,7 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
     if !ruled(b"x-forwarded-host") {
         header(buf, b"x-forwarded-host", via.and_then(|v| v.host.as_deref()).unwrap_or(out.host));
     }
-    for (n, v) in out.set {
+    for (n, v) in out.set.iter().filter(|(n, _)| !is_host(n)) {
         header(buf, n.as_bytes(), v.as_bytes());
     }
     buf.extend_from_slice(b"\r\n");

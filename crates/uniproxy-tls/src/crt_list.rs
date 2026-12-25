@@ -270,13 +270,15 @@ impl CrtList {
             if let Some(shown) = self.pick(self.exact(sni), group, schemes) {
                 return Some(shown);
             }
-            if store.names(sni) {
+            if group == 0 && store.names(sni) {
                 return store.pick(sni, schemes).map(own);
             }
             if let Some(shown) = self.pick(self.wildcard(sni), group, schemes) {
                 return Some(shown);
             }
-            if let Some(key) = store.pick(sni, schemes) {
+            if group == 0
+                && let Some(key) = store.pick(sni, schemes)
+            {
                 return Some(own(key));
             }
         }

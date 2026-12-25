@@ -35,7 +35,8 @@ fn scan(headers: &[Header<'_>]) -> Result<Framing, H1Error> {
     for header in headers {
         if eq_ci(header.name, "content-length") {
             for element in list_elements(header.value) {
-                let value = parse_digits_u64(element).ok_or(H1Error::InvalidContentLength)?;
+                // Others keep it in a signed number.
+                let value = parse_digits_u64(element).filter(|n| i64::try_from(*n).is_ok()).ok_or(H1Error::InvalidContentLength)?;
                 match content_length {
                     None => content_length = Some(value),
                     Some(previous) if previous != value => {
@@ -116,9 +117,9 @@ pub fn request_body(req: &Request<'_, '_>) -> Result<BodyKind, H1Error> {
 /// Body framing for a response to a request with method `req_method`.
 ///
 /// Responses to `HEAD`, 1xx, 204, 304, and a successful `CONNECT` have no body. Otherwise
-/// `Transfer-Encoding` ending in `chunked` gives `Chunked`. A `Transfer-Encoding` that does
-/// not end in `chunked` means `UntilClose` (RFC 9112 6.3). `Transfer-Encoding` takes
-/// priority over `Content-Length`. With neither, the body is `UntilClose`.
+/// `Transfer-Encoding: chunked` gives `Chunked`. Another coding is an error: the field ends here,
+/// and the client would never hear how to read the body. `Transfer-Encoding` takes priority over
+/// `Content-Length` (RFC 9112 6.3). With neither, the body is `UntilClose`.
 ///
 /// Fields are syntax-checked even when the body is empty, so a malformed `Content-Length`
 /// is an error.
@@ -135,11 +136,11 @@ pub fn response_body(
         return Ok(BodyKind::None);
     }
     if let Some(transfer) = framing.transfer {
-        return Ok(if transfer.last_is_chunked {
-            BodyKind::Chunked
-        } else {
-            BodyKind::UntilClose
-        });
+        return match transfer {
+            _ if resp.version == Version::Http10 => Err(H1Error::TransferEncodingInHttp10),
+            TransferCodings { last_is_chunked: true, has_other_coding: false } => Ok(BodyKind::Chunked),
+            _ => Err(H1Error::UnsupportedTransferEncoding),
+        };
     }
     Ok(framing
         .content_length

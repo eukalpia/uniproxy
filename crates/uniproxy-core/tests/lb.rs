@@ -29,6 +29,23 @@ fn index_of(picker: &Picker) -> usize {
     lease.index()
 }
 
+/// The credits of the time before a change of the weights must not hide a server that is there.
+#[test]
+fn a_server_is_found_right_after_the_weights_have_fallen() {
+    let p = pool(&[(1001, 256, false), (1002, 256, false), (1003, 1, false)], Algo::RoundRobin);
+    let picker = p.picker(0);
+    for _ in 0..3 {
+        index_of(&picker);
+    }
+    p.servers().iter().for_each(|s| s.set_weight(1));
+    for _ in 0..10 {
+        for left in 0..3 {
+            let others = numbers(&p, [(left + 1) % 3, (left + 2) % 3]);
+            assert_eq!(picker.pick(client(0), &others).map(|l| l.index()), Some(left));
+        }
+    }
+}
+
 #[test]
 fn round_robin_respects_weights() {
     let p = pool(

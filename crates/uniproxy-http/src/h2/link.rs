@@ -144,12 +144,6 @@ impl<S: Side> Link<S> {
         true
     }
 
-    /// Whether the peer is asked for signs of life. Its answers say nothing of whether it needs the
-    /// connection.
-    pub fn is_asked(&self) -> bool {
-        self.ping_every.is_some()
-    }
-
     pub fn open_streams(&self) -> usize {
         self.conn.borrow().open_streams()
     }

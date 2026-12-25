@@ -241,6 +241,12 @@ impl Driver {
         attempt(&mut st.readable, s, read)
     }
 
+    /// Whether something may have come on `s` since it was read to its end, as far as the events tell
+    /// that have been seen. This asks nobody.
+    pub fn may_read(&mut self, s: &Sock) -> bool {
+        self.registered(s.as_raw_fd()).readable
+    }
+
     /// Writes to `s` with a system call of the caller, at once. `None`: the socket does not take
     /// anything now; [`Driver::writable`] waits until it may.
     pub fn write_now<R>(&mut self, s: &Sock, write: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {

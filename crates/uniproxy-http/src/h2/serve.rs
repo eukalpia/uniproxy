@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_h2conn::{Connection, ErrorCode, Fields};
@@ -110,10 +110,6 @@ impl Held for Link<Client> {
         self.is_closed()
     }
 
-    fn open_streams(&self) -> usize {
-        self.conn.borrow().open_streams()
-    }
-
     fn served(&self) -> usize {
         Link::served(self)
     }
@@ -122,10 +118,8 @@ impl Held for Link<Client> {
         Link::glitches(self)
     }
 
-    /// A client that is asked for signs of life (`idle_ping`) does not keep its connection longer by
-    /// answering.
-    fn last_heard(&self) -> Instant {
-        if self.is_asked() { self.side.conn.ready } else { self.last_read() }
+    fn is_behind(&self) -> bool {
+        !self.conn.borrow().pending_output().is_empty()
     }
 
     fn next_tick(&self) -> Duration {

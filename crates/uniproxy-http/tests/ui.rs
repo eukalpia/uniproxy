@@ -27,7 +27,7 @@ fn admin_for(b: &Backend, token: Option<&str>) -> SocketAddr {
 fn get(admin: SocketAddr, path: &str) -> Resp {
     one(
         admin,
-        format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes(),
     )
     .expect("a response")
 }
@@ -37,7 +37,7 @@ fn api(admin: SocketAddr, cmd: &str, token: Option<&str>) -> Resp {
         .map(|t| format!("Authorization: Bearer {t}\r\n"))
         .unwrap_or_default();
     let req = format!(
-        "POST /api HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {}\r\n\r\n{cmd}",
+        "POST /api HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Length: {}\r\n\r\n{cmd}",
         cmd.len()
     );
     one(admin, req.as_bytes()).expect("a response")

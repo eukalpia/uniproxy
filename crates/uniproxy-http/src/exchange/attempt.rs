@@ -145,6 +145,7 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
         Err(BodyError::SinkTimeout) => return Err(Miss::Timeout),
         // An HTTP/2 server can end a request that it has not read to its end, with an answer or
         // without: reading tells.
+        Err(BodyError::Sink) if conn.server.cannot_ask() => return Err(Miss::Final(Fail::Answer(431, "PR"))),
         Err(BodyError::Sink) if conn.server.is_http2() => {}
         Err(_) => return Err(Miss::NotSent),
     }

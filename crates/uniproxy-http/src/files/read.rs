@@ -116,6 +116,9 @@ impl Reader {
                 Err(on_disk) => on_disk,
             }
         };
+        if at > 0 && !file.has_same_bytes() {
+            return (Err(io::Error::other("the file has changed")), buf);
+        }
         let room = buf.spare_mut();
         let most = usize::try_from(left).unwrap_or(usize::MAX).min(room.len());
         let got = match file.read_at(&mut room[..most], at, Disk::Never) {
@@ -178,6 +181,10 @@ pub(crate) async fn send_file<T: AsyncStream>(to: &T, head: &mut &[u8], body: &R
             }
             there = at + left;
         } else if at >= there {
+            // Half of one file and half of another is no answer, least of all under one ETag.
+            if there > 0 && !file.has_same_bytes() {
+                return Err(BodyError::Source);
+            }
             let most = left.min(GO);
             if !file.is_in_memory(at, most) {
                 let file: Arc<File> = file.clone();

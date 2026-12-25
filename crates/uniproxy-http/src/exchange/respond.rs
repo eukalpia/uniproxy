@@ -94,6 +94,8 @@ pub(super) async fn respond<O: Outlet>(
         Err(e) => return Err(refused(e)),
     };
     let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(refused)?;
+    // Whether the server may mean another place by the end of its response than we do.
+    let doubtful = (kind == BodyKind::Chunked || resp.status == 204) && resp.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"content-length") && h.value != b"0");
     let upgrade = resp.status == 101;
     if upgrade && !(plan.upgrade && takes_up(&plan.offers, resp.headers)) {
         return Err(BAD);
@@ -117,7 +119,6 @@ pub(super) async fn respond<O: Outlet>(
     };
     // The client asked with HEAD, or the server was asked with HEAD on its behalf: the body
     // the server sends is not (exactly) what the client gets.
-    let muted = plan.client_head && kind != BodyKind::None;
     let shown_kind = match (plan.client_head, plan.server_head) {
         (true, _) => BodyKind::None,
         (false, true) if kind == BodyKind::None => BodyKind::Length(0),
@@ -151,6 +152,9 @@ pub(super) async fn respond<O: Outlet>(
             Response { status: *status, reason, headers: edited_fields.as_deref().unwrap_or(resp.headers), ..resp }
         }
     };
+    // With the status a rule changes whether there is a body.
+    let shown_kind = if upgrade { shown_kind } else { kind_after(resp.status, shown_kind, plan.client_head) };
+    let muted = shown_kind == BodyKind::None && kind != BodyKind::None;
     ex.status = resp.status;
     if route.checkcache && checkcache::blocks(plan.safe, resp.status, resp.headers) {
         note!("server {}: a cookie that a cache could keep, the response is blocked", lease.server().name());
@@ -255,6 +259,7 @@ pub(super) async fn respond<O: Outlet>(
 
     // The server connection can be kept when nothing extra is pending on it.
     let server_clean = !server_close
+        && !doubtful
         && !muted
         && !cut_request
         && kind != BodyKind::UntilClose
@@ -354,7 +359,8 @@ pub(super) async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, s
         ex.bytes_out.set(bytes.len() as u64);
         return ruled(Some(Edited::Reply(bytes)));
     }
-    let (status, reason, headers) = (edits.status(), edits.reason(), edits.response_headers());
+    // (An interim status would leave the client waiting for the real one.)
+    let (status, reason, headers) = (edits.status().filter(|s| *s >= 200), edits.reason(), edits.response_headers());
     if status.is_none() && reason.is_none() && headers.is_none() {
         return ruled(None);
     }
@@ -416,6 +422,16 @@ fn persistence_cookie(plan: &Plan, route: &ProxyRoute, lease: &Lease, resp: &Res
 /// The server's `Content-Length` on a response without a body, where it describes the would-be
 /// body (HEAD, 304), since clients use it. `emptied`: it does not (the body was never asked
 /// for).
+/// How the body follows a head with `status` that was to have one of `kind`. A client that reads
+/// one more or one less than we send takes the rest for its next answer.
+pub(super) fn kind_after(status: u16, kind: BodyKind, client_head: bool) -> BodyKind {
+    match (status, kind) {
+        (204 | 304, _) => BodyKind::None,
+        (_, BodyKind::None) if !client_head => BodyKind::Length(0),
+        (_, kind) => kind,
+    }
+}
+
 fn keep_length<'a>(resp: &Response<'a, '_>, body: BodyKind, emptied: bool) -> Option<&'a [u8]> {
     if emptied || body != BodyKind::None || resp.status == 204 || resp.status < 200 {
         return None;

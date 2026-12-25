@@ -225,6 +225,11 @@ impl Call {
         }
     }
 
+    /// The request is on its way, or something else has become of the connection meanwhile.
+    pub fn is_asked(&self) -> bool {
+        self.id.get().is_some() || self.reply.over.get().is_some()
+    }
+
     async fn write(&self, buf: &mut Buf) -> io::Result<()> {
         if matches!(*self.sending.borrow(), Sending::Head) {
             self.open(buf)?;

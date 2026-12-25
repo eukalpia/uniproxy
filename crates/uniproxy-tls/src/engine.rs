@@ -26,7 +26,7 @@
 //! read or written so far is gone and the stream cannot be resumed. Drop the stream instead.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::io::{self, IoSlice, Read, Write};
+use std::io::{self, BufRead, IoSlice, Read, Write};
 use std::time::Duration;
 
 use rustls::pki_types::CertificateDer;
@@ -318,6 +318,12 @@ impl Engine {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Plain::Pending),
             Err(e) => Err(e),
         }
+    }
+
+    /// Whether the peer has sent something that nobody has read, as far as it is here already.
+    pub(crate) fn holds_unread(&self) -> bool {
+        let is_empty = matches!(self.conn.borrow_mut().reader().fill_buf(), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+        !is_empty || self.residue_len() > 0
     }
 
     fn residue_len(&self) -> usize {

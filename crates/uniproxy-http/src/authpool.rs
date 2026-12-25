@@ -32,7 +32,10 @@ fn pool() -> &'static SyncSender<Job> {
                     loop {
                         let job = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
                         let Ok((list, header, reply)) = job else { return };
-                        reply.send(list.check(header.as_deref()).map(str::to_owned));
+                        // (A client that has left waits for nothing.)
+                        if reply.is_wanted() {
+                            reply.send(list.check(header.as_deref()).map(str::to_owned));
+                        }
                     }
                 })
                 .expect("auth thread");

@@ -497,9 +497,9 @@ fn admin_metrics_count_proxied_requests() {
                 assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 200);
             }
             assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: nope.test\r\n\r\n").unwrap().status, 404);
-            let m = one(admin, b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-            let j = one(admin, b"GET /stats.json HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-            let x = one(admin, b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let m = one(admin, b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let j = one(admin, b"GET /stats.json HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let x = one(admin, b"GET /nope HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
             (String::from_utf8(m.body).unwrap(), String::from_utf8(j.body).unwrap(), x.status)
         })
         .await;
@@ -905,7 +905,7 @@ fn runtime_api_shows_state_and_changes_servers_only_with_the_token() {
         let r = client(move || {
             let api = |cmd: &str, tok: Option<&str>| {
                 let auth = tok.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-                let req = format!("POST /api HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {}\r\n\r\n{cmd}", cmd.len());
+                let req = format!("POST /api HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Length: {}\r\n\r\n{cmd}", cmd.len());
                 String::from_utf8(one(admin, req.as_bytes()).unwrap().body).unwrap()
             };
             let info = api("show info", None);

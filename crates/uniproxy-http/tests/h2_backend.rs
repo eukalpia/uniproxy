@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use support::h2c::Client;
-use support::h2s::{H2Seen, h2_backend, h2_serve};
+use support::h2s::{H2Seen, h2_backend, h2_backend_with, h2_serve};
 use support::*;
-use uniproxy_h2conn::{ErrorCode, Event};
+use uniproxy_h2conn::{ErrorCode, Event, Settings};
 use uniproxy_http::HttpOptions;
 use uniproxy_rt::{self as rt, TcpListener};
 
@@ -469,6 +469,28 @@ fn a_server_that_speaks_only_http1_is_a_502() {
         let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
         assert_eq!(r.status, 502);
         assert!(t.elapsed() < Duration::from_secs(5));
+    });
+}
+
+/// The server says how large a head may be. Nobody waits for an answer to one that it does not get.
+#[test]
+fn a_head_that_the_server_does_not_take_is_refused_at_once() {
+    rt::block_on(async {
+        let b = h2_backend_with(Settings { max_header_list_size: 1000, ..Settings::default() }, |c, ev| {
+            if let Some(Event::Request { stream, .. }) = ev {
+                c.head(*stream, &[(":status", "200")], true);
+            }
+        });
+        let p = proxy(&site_h2(b.addr, ""), opts());
+        let (status, took) = client(move || {
+            let of = |more: &str| one(p, format!("GET / HTTP/1.1\r\nhost: a.test\r\nx-more: {more}\r\n\r\n").as_bytes()).unwrap().status;
+            let first = of("");
+            let since = std::time::Instant::now();
+            ([first, of(&"x".repeat(2000)), of("")], since.elapsed())
+        })
+        .await;
+        assert_eq!(status, [200, 431, 200]);
+        assert!(took < Duration::from_secs(5), "{took:?}");
     });
 }
 

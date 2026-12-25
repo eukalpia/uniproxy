@@ -125,6 +125,8 @@ impl Rights {
             let ours = [Data { effective: bits, permitted: bits, inheritable: 0 }, Data::default()];
             // SAFETY: as above; the sets are only read.
             check(unsafe { libc::syscall(libc::SYS_capset, &raw mut header, ours.as_ptr()) } as libc::c_int, "capset")?;
+            // SAFETY: this option takes a number.
+            check(unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 0 as libc::c_ulong) }, "prctl(PR_SET_KEEPCAPS)")?;
         }
         Ok(())
     }
@@ -144,9 +146,6 @@ fn check(r: libc::c_int, what: &str) -> io::Result<()> {
 /// so threads started earlier are covered too. Call it after every privileged step (binding
 /// ports below 1024, reading root-only key files) and before serving traffic.
 pub fn drop_privileges(d: &Drop) -> io::Result<()> {
-    if let Some(dir) = &d.chroot {
-        chroot(dir)?;
-    }
     let gid = d.group.or(d.user.as_ref().map(|u| u.gid));
     if let Some(u) = &d.user {
         let name = cstr(&u.name)?;
@@ -161,10 +160,17 @@ pub fn drop_privileges(d: &Drop) -> io::Result<()> {
             // SAFETY: zero groups, null list is allowed.
             check(unsafe { libc::setgroups(0, std::ptr::null()) }, "setgroups")?;
         }
+    } else if gid.is_some() && crate::effective_uid() == 0 {
+        // SAFETY: as above.
+        check(unsafe { libc::setgroups(0, std::ptr::null()) }, "setgroups")?;
     }
     if let Some(g) = gid {
         // SAFETY: plain syscall.
         check(unsafe { libc::setgid(g) }, "setgid")?;
+    }
+    // After the groups: who is in them stands outside of the new root. Before the user: it takes root.
+    if let Some(dir) = &d.chroot {
+        chroot(dir)?;
     }
     if let Some(u) = &d.user {
         let was_root = crate::effective_uid() == 0;

@@ -106,6 +106,12 @@ impl Client {
         self.0.carry_out();
     }
 
+    /// Begins a request, and leaves it at the first bytes of its head.
+    pub fn part_of_a_head(&self) {
+        let id = self.0.quic.open(true).unwrap();
+        self.0.quic.write(id, &mut [Bytes::from_static(&[1, 0x40, 0x64, 0])]).unwrap(); // HEADERS, 100 bytes
+    }
+
     /// Closes the connection, as a client that is done does.
     pub fn close(&self) {
         self.0.quic.close(ErrorCode::H3_NO_ERROR.0, "");

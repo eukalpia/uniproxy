@@ -315,6 +315,36 @@ fn a_changed_file_is_seen_soon() {
     });
 }
 
+/// Half of one file and half of another is worse than a download that ends early: under the same ETag
+/// a client would keep it. A file that only loses its name is sent to its end.
+#[test]
+fn a_file_that_is_written_over_while_it_is_sent_is_cut() {
+    const LEN: usize = 24 << 20;
+    let site = Site::new("over", &[("a", &vec![b'a'; LEN]), ("b", &vec![b'a'; LEN]), ("c", &vec![b'b'; LEN])]);
+    let root = site.root();
+    rt::block_on(async {
+        let p = site.proxy("");
+        client(move || {
+            for (path, written_over) in [("/a", true), ("/b", false)] {
+                let mut s = connect(p);
+                s.write_all(format!("GET {path} HTTP/1.1\r\nhost: a.test\r\nconnection: close\r\n\r\n").as_bytes()).unwrap();
+                s.read_exact(&mut [0; 1000]).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                match written_over {
+                    true => fs::write(root.join("a"), vec![b'b'; LEN]).unwrap(),
+                    false => fs::rename(root.join("c"), root.join("b")).unwrap(),
+                }
+                let mut rest = Vec::new();
+                let _ = s.read_to_end(&mut rest);
+                // (What the kernel has on the way changes with the file, as it does for everybody.)
+                assert_eq!(rest.len() > LEN - 1000, !written_over, "{path}: {}", rest.len());
+                assert!(written_over || !rest[1000..].contains(&b'b'), "{path}");
+            }
+        })
+        .await;
+    });
+}
+
 #[test]
 fn a_page_for_every_path_that_is_not_there() {
     let site = Site::new("fallback", &[("index.html", b"app"), ("app.js", b"js"), ("img/x", b"x")]);

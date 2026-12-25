@@ -41,7 +41,6 @@ impl Client {
 pub(crate) trait Held {
     fn client(&self) -> &Client;
     fn is_over(&self) -> bool;
-    fn open_streams(&self) -> usize;
     /// The requests that are being served, the one that has just ended included.
     fn served(&self) -> usize;
     /// The requests that are being served, for `show quic`.
@@ -50,8 +49,10 @@ pub(crate) trait Held {
     }
     /// How often the client has gone against the protocol.
     fn glitches(&self) -> u32;
-    /// When something came from the client.
-    fn last_heard(&self) -> Instant;
+    /// There is more to write than the client has taken. (Whoever writes has a limit for that.)
+    fn is_behind(&self) -> bool {
+        false
+    }
     /// How long until [`tick`](Self::tick).
     fn next_tick(&self) -> Duration {
         Duration::from_millis(500)
@@ -98,23 +99,23 @@ impl<H: Held> Manners for Many<H> {
 }
 
 async fn watch(held: &impl Held) {
-    let Client { w, conn, .. } = held.client();
+    let Client { w, conn, last_request, .. } = held.client();
     let opts = &w.svc.opts;
-    let mut without_streams = None;
+    // Only requests count: a head that comes byte by byte, or a ping now and then, would otherwise
+    // hold a connection for ever.
+    let mut since = rt::now();
     while !held.is_over() {
         rt::sleep(held.next_tick()).await;
+        let unused = held.served() == 0 && !held.is_behind(); // before we write something ourselves
         let sound = held.tick();
-        let unused = held.open_streams() == 0;
-        let rested = if unused {
-            let since = held.last_heard().max(*without_streams.get_or_insert_with(rt::now));
+        let now = rt::now();
+        since = if unused { last_request.get().map_or(since, |last| since.max(last)) } else { now };
+        if unused {
             conn.session.rests(since); // until the next request counts itself
-            rt::now().saturating_duration_since(since)
-        } else {
-            without_streams = None;
-            Duration::ZERO
-        };
+        }
+        let limit = if last_request.get().is_some() { opts.keepalive_timeout } else { opts.head_timeout };
         let stopping = conn.session.stops(opts.close_spread);
-        let idle = unused && rested >= opts.keepalive_timeout;
+        let idle = unused && now.saturating_duration_since(since) >= limit;
         if !sound || idle || (stopping && unused) {
             return held.finish();
         }

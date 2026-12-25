@@ -268,6 +268,11 @@ impl TlsClientStream {
     }
 
     /// See [`crate::TlsStream::shutdown_write`].
+    /// Whether the peer has sent something that nobody has read, as far as it is here already.
+    pub fn holds_unread(&self) -> bool {
+        self.eng.holds_unread()
+    }
+
     pub async fn shutdown_write(&self) -> io::Result<()> {
         self.eng.shutdown_write().await
     }

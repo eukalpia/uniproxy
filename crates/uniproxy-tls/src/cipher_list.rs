@@ -55,8 +55,8 @@ fn ciphers(text: &str) -> ListRead {
         if word.starts_with('@') {
             continue;
         }
-        let (how, what) = match word.split_at(1) {
-            (how @ ("!" | "-" | "+"), what) => (how, what),
+        let (how, what) = match word.split_at_checked(1) {
+            Some((how @ ("!" | "-" | "+"), what)) => (how, what),
             _ => ("", word),
         };
         let meant: Vec<&'static str> = all.iter().copied().filter(|suite| what.split('+').all(|w| is(suite, w))).collect();
@@ -93,5 +93,18 @@ fn is(suite: &str, word: &str) -> bool {
         "AES256" => suite.contains("_AES_256_"),
         "CHACHA20" => suite.contains("_CHACHA20_"),
         name => suite_iana_name(name) == Some(suite),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_in_any_alphabet_is_only_unknown() {
+        for read in [read_ciphers("шифр:HIGH:!é"), read_ciphersuites("é"), read_curves("é:X25519")] {
+            assert!(!read.unknown.is_empty(), "{read:?}");
+        }
+        assert!(!read_ciphers("шифр:HIGH").names.is_empty());
     }
 }

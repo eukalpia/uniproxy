@@ -77,14 +77,15 @@ impl Picker {
                 wrr_step(servers, current, tier);
             }
         }
-        // Every server of the tier comes up within one full cycle of `total` steps.
+        // Every server of the tier comes up within one full cycle of `total` steps, unless a weight has
+        // changed meanwhile: then the one that would come up next is taken.
         for _ in 0..total.max(1) {
             let i = wrr_step(servers, current, tier)?;
             if elig[i] {
                 return Some(i);
             }
         }
-        None
+        (0..servers.len()).filter(|&i| elig[i]).max_by_key(|&i| current[i])
     }
 
     pub(super) fn pick_least_conn(&self, servers: &[Arc<Server>], elig: &[bool]) -> Option<usize> {

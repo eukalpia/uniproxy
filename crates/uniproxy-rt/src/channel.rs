@@ -36,6 +36,11 @@ pub fn channel<T: Send>() -> (Sender<T>, Receiver<T>) {
 }
 
 impl<T> Sender<T> {
+    /// Whether there is a receiver.
+    pub fn is_wanted(&self) -> bool {
+        Arc::strong_count(&self.chan) > self.chan.senders.load(Ordering::Acquire)
+    }
+
     /// Queues `v` and wakes the receiver. Never blocks; delivery is silently dropped if
     /// the receiver is gone.
     pub fn send(&self, v: T) {

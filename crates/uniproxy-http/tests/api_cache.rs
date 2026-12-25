@@ -12,7 +12,7 @@ use uniproxy_rt as rt;
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 fn api(admin: SocketAddr, cmd: &str) -> String {
-    let req = format!("POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{cmd}", cmd.len());
+    let req = format!("POST /api HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{cmd}", cmd.len());
     String::from_utf8(one(admin, req.as_bytes()).unwrap().body).unwrap()
 }
 

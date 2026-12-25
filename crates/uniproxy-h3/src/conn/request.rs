@@ -183,7 +183,10 @@ impl Connection {
                     return Err(self.too_large(req));
                 }
                 if self.collecting + len > self.cfg.max_collected_bytes {
-                    return Err(Fail::Stream(ErrorCode::H3_REQUEST_REJECTED));
+                    // A request that was rejected may be sent again; one that somebody has seen may not
+                    // (RFC 9114 section 4.1.1).
+                    let unseen = self.role_is_server() && req.phase == Phase::Head;
+                    return Err(Fail::Stream(if unseen { ErrorCode::H3_REQUEST_REJECTED } else { ErrorCode::H3_REQUEST_CANCELLED }));
                 }
                 self.collecting += len;
                 req.collecting = len;

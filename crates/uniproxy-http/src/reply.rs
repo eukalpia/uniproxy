@@ -268,7 +268,11 @@ pub(crate) fn serialize<'h>(
         out.extend_from_slice(v);
         out.extend_from_slice(b"\r\n");
     }
-    out.extend_from_slice(format!("content-length: {}\r\n", body.len()).as_bytes());
+    // These have no body, whatever a rule gives them.
+    let body = if matches!(status, 204 | 304) { &[][..] } else { body };
+    if status != 204 {
+        out.extend_from_slice(format!("content-length: {}\r\n", body.len()).as_bytes());
+    }
     if close {
         out.extend_from_slice(b"connection: close\r\n");
     }

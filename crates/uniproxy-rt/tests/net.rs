@@ -8,6 +8,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
+use uniproxy_io::sock::{self, ListenOpts};
 use uniproxy_rt::{self as rt, TcpListener, TcpStream};
 
 fn local() -> std::net::SocketAddr {
@@ -367,5 +368,21 @@ fn a_task_that_can_always_send_lets_the_others_run() {
         });
         rt::sleep(Duration::from_millis(1)).await;
         assert!(sent.get() > 0);
+    });
+}
+
+/// Rules, limits and logs know a client of IPv4 by one address, whatever it connects to.
+#[test]
+fn a_client_of_ipv4_on_a_socket_of_both_versions_has_its_own_address() {
+    rt::block_on(async {
+        let both = ListenOpts { v6only: Some(false), ..ListenOpts::default() };
+        let l = TcpListener::from_sock(sock::open("[::]:0".parse().unwrap(), 1, &both).unwrap().remove(0));
+        let port = l.local_addr().unwrap().port();
+        for (to, ipv4) in [("127.0.0.1", true), ("[::1]", false)] {
+            let c = TcpStream::connect(format!("{to}:{port}").parse::<std::net::SocketAddr>().unwrap()).await.unwrap();
+            let (s, peer) = l.accept().await.unwrap();
+            assert_eq!((peer.ip().unwrap().is_ipv4(), s.bound_to().unwrap().ip().unwrap().is_ipv4()), (ipv4, ipv4), "{to}: {peer}");
+            drop(c);
+        }
     });
 }

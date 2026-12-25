@@ -3,6 +3,7 @@
 use crate::support;
 
 use std::cell::Cell;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -88,6 +89,35 @@ async fn stays(p: SocketAddr, answers: bool) -> Duration {
         begun.elapsed()
     })
     .await
+}
+
+/// Only a request shows that a client needs its connection. One that says a little now and then would
+/// hold it for ever.
+#[test]
+fn a_client_that_only_makes_noise_is_let_go() {
+    rt::block_on(async {
+        let b = backend(|_| ok("hi"));
+        let yaml = |keep: &str| format!("limits: {{ keepalive_timeout: {keep}, header_timeout: 500ms }}\nsites:\n{}", site("a.test", b.addr));
+        for (keep, asks) in [("500ms", true), ("60s", false)] {
+            let p = proxy(&yaml(keep), HttpOptions::default());
+            let stayed = client(move || {
+                let mut c = Client::connect(p);
+                if asks {
+                    let id = c.send("GET", "a.test", "/", &[], None);
+                    assert_eq!(c.read(id).status, 200);
+                }
+                // A PING every 50 ms, until nobody takes it.
+                let begun = Instant::now();
+                let ping = [&[0, 0, 8, 6, 0, 0, 0, 0, 0][..], b"01234567"].concat();
+                while begun.elapsed() < Duration::from_secs(10) && c.s.write_all(&ping).is_ok() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                begun.elapsed()
+            })
+            .await;
+            assert!(stayed >= Duration::from_millis(400) && stayed < Duration::from_secs(5), "{keep}: {stayed:?}");
+        }
+    });
 }
 
 #[test]

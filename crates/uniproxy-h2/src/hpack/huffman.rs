@@ -57,7 +57,7 @@ pub fn encode(src: &[u8], out: &mut Vec<u8>) {
 pub fn decode(src: &[u8], out: &mut Vec<u8>, max_out: usize) -> Result<(), DecodeFailure> {
     let t = fast_tables();
     let start = out.len();
-    out.reserve(src.len() * 8 / 5 + 1);
+    out.reserve((src.len() * 8 / 5 + 1).min(max_out));
     let mut acc: u64 = 0; // pending bits, MSB-aligned; the rest are zero
     let mut nbits: u32 = 0;
     let mut pos = 0usize;

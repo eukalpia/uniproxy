@@ -203,3 +203,99 @@ fn a_body_that_is_all_framing_is_refused() {
         assert!(b.seen.borrow().is_empty());
     });
 }
+
+#[test]
+fn an_answer_whose_end_nobody_can_know_is_none() {
+    rt::block_on(async {
+        for (head, status, connections) in [
+            ("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked", 200, 1),
+            ("HTTP/1.1 200 OK\r\ntransfer-encoding: gzip, chunked", 502, 2),
+            ("HTTP/1.1 200 OK\r\ntransfer-encoding: gzip", 502, 2),
+            ("HTTP/1.0 200 OK\r\ntransfer-encoding: chunked", 502, 2),
+            // It has an end, but whether the server means the same one is not sure.
+            ("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\ncontent-length: 3", 200, 2),
+        ] {
+            let b = backend(move |_| format!("{head}\r\n\r\n2\r\nok\r\n0\r\n\r\n").into_bytes());
+            let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), HttpOptions::default());
+            let get = "GET / HTTP/1.1\r\nhost: a.test\r\n\r\n";
+            let answers = client(move || [(); 2].map(|()| ask(p, &[get]).remove(0).status)).await;
+            assert_eq!((answers, b.connections.get()), ([status; 2], connections), "{head}");
+        }
+    });
+}
+
+#[test]
+fn a_rule_that_changes_the_status_changes_the_body_with_it() {
+    rt::block_on(async {
+        let b = backend(|seen| match seen.head.contains("/304") {
+            true => b"HTTP/1.1 304 Not Modified\r\netag: \"a\"\r\n\r\n".to_vec(),
+            false => ok("a body"),
+        });
+        let yaml = format!(
+            "sites:\n  a.test:\n    http_request:\n      - \"return status 204 content-type text/plain string gone if {{ path /own }}\"\n    http_response:\n      - \"set-status 204 if {{ status 200 }} {{ capture.req.uri /none }}\"\n      - \"set-status 200 if {{ status 304 }}\"\n      - \"set-status 103 if {{ capture.req.uri /early }}\"\n    to: [\"{}\"]\n",
+            b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        // One connection: what is too much in one answer would be the next.
+        let answers = client(move || {
+            let of = ["/none", "/plain", "/304", "/early", "/own", "/plain"].map(|path| format!("GET {path} HTTP/1.1\r\nhost: a.test\r\n\r\n"));
+            ask(p, &of.each_ref().map(String::as_str))
+        })
+        .await;
+        let got: Vec<_> = answers.iter().map(|a| (a.status, a.header("content-length"), a.body.len())).collect();
+        let six = Some("6".to_string());
+        assert_eq!(got, [(204, None, 0), (200, six.clone(), 6), (200, Some("0".into()), 0), (200, six.clone(), 6), (204, None, 0), (200, six, 6)]);
+    });
+}
+
+/// A server that says more than it was asked for: the next client must not get that.
+#[test]
+fn what_a_server_says_unasked_is_nobodys_answer() {
+    use std::net::TcpListener;
+    use std::time::Duration;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for (n, mut s) in l.incoming().flatten().enumerate() {
+            std::thread::spawn(move || {
+                let mut buf = [0; 4096];
+                while s.read(&mut buf).is_ok_and(|n| n > 0) {
+                    s.write_all(&ok(&n.to_string())).unwrap();
+                    std::thread::sleep(Duration::from_millis(30));
+                    let _ = s.write_all(&ok("not for you"));
+                }
+            });
+        }
+    });
+    rt::block_on(async {
+        let p = proxy(&format!("sites:\n{}", site("a.test", addr)), HttpOptions::default());
+        let bodies = client(move || {
+            [(); 3].map(|()| {
+                let body = one(p, b"GET / HTTP/1.1\r\nhost: a.test\r\n\r\n").unwrap().body;
+                std::thread::sleep(Duration::from_millis(100));
+                String::from_utf8(body).unwrap()
+            })
+        })
+        .await;
+        assert_eq!(bodies, ["0", "1", "2"]);
+    });
+}
+
+#[test]
+fn a_field_that_we_write_is_there_once() {
+    rt::block_on(async {
+        let b = backend(|_| ok("fine"));
+        let yaml = format!("sites:\n  a.test:\n    options: {{send_name_header: X-Server}}\n    routes:\n      - headers: {{set: {{Host: inner.test}}}}\n        to: [\"{}\"]\n", b.addr);
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || ask(p, &["GET / HTTP/1.1\r\nhost: a.test\r\nx-server: evil\r\n\r\n"])).await;
+        let seen = b.seen.borrow();
+        let all = |name: &str| seen[0].head.lines().filter_map(|l| l.split_once(": ")).filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_owned()).collect::<Vec<_>>();
+        assert_eq!(all("host"), ["inner.test"]);
+        assert_eq!(all("x-server"), [b.addr.to_string()]);
+        assert_eq!(all("x-forwarded-host"), ["a.test"]);
+        for name in ["Content-Length", "transfer-encoding", "Connection"] {
+            let yaml = format!("sites:\n  a.test:\n    to: a:1\n    response_headers: {{set: {{{name}: \"5\"}}}}\n");
+            assert!(uniproxy_config::from_yaml(&yaml, "t.yaml").is_err(), "{name}");
+        }
+    });
+}

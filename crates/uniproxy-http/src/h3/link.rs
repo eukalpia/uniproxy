@@ -340,6 +340,11 @@ impl Stream for Http3<'_> {
         let Http3 { link, id, served: Served { announced, .. } } = *self;
         let mut sent = 0;
         if !link.send_rest(id) {
+            if data.is_empty() && end {
+                // The end is not offered again: it waits behind what waits already.
+                link.http.borrow_mut().send_data(id, &[], true).ok()?;
+                link.carry_out();
+            }
             return Some(0);
         }
         while sent < data.len() {
@@ -390,10 +395,6 @@ impl Held for Link {
         self.over.get()
     }
 
-    fn open_streams(&self) -> usize {
-        self.http.borrow().open_streams()
-    }
-
     fn served(&self) -> usize {
         self.streams.borrow().len()
     }
@@ -414,16 +415,12 @@ impl Held for Link {
         self.http.borrow().glitches()
     }
 
-    fn last_heard(&self) -> Instant {
-        self.last_heard.get()
-    }
-
     /// A connection on which nothing moves is over for QUIC, also when a server takes its time for
     /// an answer: then the client has to be heard of.
     fn tick(&self) -> bool {
         let now = rt::now();
         let quiet = now.saturating_duration_since(self.last_heard.get().max(self.pinged.get()));
-        if self.open_streams() > 0 && quiet >= self.ping_every {
+        if !self.streams.borrow().is_empty() && quiet >= self.ping_every {
             self.pinged.set(now);
             self.quic.ping();
         }
