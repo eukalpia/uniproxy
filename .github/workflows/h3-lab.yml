@@ -1,0 +1,47 @@
+# Only for the branch exp/h3: measures the commits of bench/h3.refs and leaves the result on exp/out.
+name: h3-lab
+on:
+  push:
+    branches: [exp/h3]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: h3-lab
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lab:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - run: sudo apt-get update -q && sudo apt-get install -qy strace linux-tools-common "linux-tools-$(uname -r)"
+      - name: measure
+        run: |
+          read -ra refs < bench/h3.refs
+          # Also what the functions cost together with those that they call.
+          sed -i "s/^    report --percent-limit 0.4 .*/&\n    echo '-- with what they call'\n    report --children --percent-limit 1.2 --sort symbol | head -110/" bench/h3.sh
+          export PROFILE=1 RUSTFLAGS="-C force-frame-pointers=yes"
+          bench/h3.sh "${refs[@]}" > "$RUNNER_TEMP/out.md" 2> "$RUNNER_TEMP/err.txt" || echo "FAILED" >> "$RUNNER_TEMP/out.md"
+          { echo; echo '## stderr'; tail -60 "$RUNNER_TEMP/err.txt"; } >> "$RUNNER_TEMP/out.md"
+      - name: leave the result
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          of=$(git rev-parse --short HEAD)
+          git checkout -q --orphan result
+          git rm -rqf --cached .
+          cp "$RUNNER_TEMP/out.md" h3.md
+          git add -f h3.md
+          git commit -qm "result of $of"
+          git push -qf origin HEAD:refs/heads/exp/out
