@@ -27,7 +27,7 @@ http { access_log off; keepalive_requests 100000000; default_type text/plain;
 Y
 serve origin 0,2-3 "$NGINX" nginx -c "$T/origin.conf" -g 'daemon off;'
 O=$(address origin):80
-printf 'listen: { http: ":9080", https: off }\nlog: { access: off }\nsites:\n  "*":\n    tls: off\n    to: ["%s"]\ntcp:\n  - listen: ":9090"\n    to: ["%s"]\n' "$O" "$O" >"$T/uni.yaml"
+printf 'listen: { http: ":9080", https: off }\nlog: { access: off }\nsites:\n  "*":\n    tls: off\n    health: off\n    to: ["%s"]\ntcp:\n  - listen: ":9090"\n    health: off\n    to: ["%s"]\n' "$O" "$O" >"$T/uni.yaml"
 cat >"$T/nginx.conf" <<Y
 worker_processes 1; pid /tmp/nginx.pid; error_log stderr crit;
 events { worker_connections 4096; multi_accept on; }
