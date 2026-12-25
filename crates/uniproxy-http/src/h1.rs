@@ -1,7 +1,7 @@
 //! HTTP/1 clients: a connection's requests in a keep-alive loop, and the client's two sides of
 //! an exchange over it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use uniproxy_buf::Buf;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{Patience, pipe_at};
 use uniproxy_h1::{BodyKind, H1Error, Limits, Response, Status, expects_continue, parse_request, request_body};
+use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, AsyncStream, Leaving};
 
 use crate::access_log::{self, LogLine, Reached};
@@ -18,7 +19,7 @@ use crate::client_conn::{ClientConn, Speaks};
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet, Source};
 use crate::fields::Room;
-use crate::files::{send_file, send_parts};
+use crate::files::{Quick, send_file, send_parts};
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
 use crate::reply::{self, Halt, Over, OwnReply};
 use crate::server_conn::ServerConn;
@@ -82,7 +83,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
         if first && w.svc.opts.h2_enabled && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice()) {
             drop(counted);
             let conn = ClientConn { speaks: Speaks::Http2, ..Rc::unwrap_or_clone(conn) };
-            crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone()).await;
+            Box::pin(crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone())).await;
             return;
         }
         conn.session.count_request();
@@ -90,9 +91,11 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
         let line = w.log.as_ref().map(|_| LogLine::of_head(head));
         let head_only = head.starts_with(b"HEAD ");
         let mut memo = Memo::new(came);
+        memo.quick = true;
         let mut asked = Asked { w, conn: &conn, client: &client, leaving: &mut leaving, buf: &mut buf, head_len };
         let decided = match asked.decide(&mut memo) {
             Ok(plan) => Ok(plan),
+            Err(Halt::Over(over)) => Err(over),
             // Boxed: few requests wait, and every connection would carry the state of it.
             Err(halt) => match Box::pin(decide::settle(&mut asked, halt, &mut memo, w)).await {
                 Some(decided) => decided,
@@ -103,19 +106,39 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
 
         let who = memo.client(&conn);
         let mut ex = Exchange::new(head_len);
-        let reached = Reached { site: memo.site, route: decided.as_ref().ok().map(|p| p.route) };
+        let route = match &decided {
+            Ok(plan) => Some(plan.route),
+            Err(Over::File(file)) => Some(file.route),
+            Err(_) => None,
+        };
+        let reached = Reached { site: memo.site, route };
         let mut out = Http1Out { io: &client, head: Vec::new(), write_timeout: opts.write_timeout };
         let keep = match decided {
             Ok(plan) => {
                 let mut inn = Http1In { io: &client, buf: &mut buf };
                 let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first, last_server };
-                let kept = conn.session.unless_killed(pin!(exchange::run(&mut inn, &mut out, plan, from, &mut leaving, w, &mut ex))).await;
+                // Boxed: its state is large, and a connection that rests would carry it.
+                let run = Box::pin(exchange::run(&mut inn, &mut out, plan, from, &mut leaving, w, &mut ex));
+                let kept = conn.session.unless_killed(pin!(run)).await;
                 let keep = kept.unwrap_or_else(|| {
                     ex.term = ex.abandoned();
                     false
                 });
                 last_server = ex.served_by.or(last_server);
                 keep
+            }
+            Err(Over::File(file)) => {
+                let close = file.close || conn.session.stops(opts.close_spread);
+                ex.status = file.entry.whole.status;
+                ex.stages.answered = Some(rt::now());
+                let sent = conn.session.unless_killed(pin!(out.file(&file, reached, who, close, w, &ex.bytes_out))).await;
+                // HAProxy: "the session was locally processed and was not passed to a server".
+                ex.term = match sent {
+                    Some(Ok(())) => "LR",
+                    Some(Err(BodyError::SinkTimeout)) => "cD",
+                    _ => "CD",
+                };
+                matches!(sent, Some(Ok(()))) && !close
             }
             Err(Over::Part(how)) => {
                 conn.session.part(how);
@@ -367,15 +390,28 @@ impl<C> Counting<'_, C> {
     }
 }
 
+/// As many heads wait to be sent at a time, when the thread handles many requests in one turn.
+const SPARES: usize = 128;
+
 thread_local! {
-    /// Where the thread writes the next head, so that not each one asks for memory.
-    static SPARE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    /// Where the thread writes the next heads, so that not each one asks for memory.
+    static SPARE: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Room for a head.
+fn room() -> Vec<u8> {
+    SPARE.with_borrow_mut(Vec::pop).unwrap_or_else(|| Vec::with_capacity(512))
 }
 
 /// `head` has been sent.
-fn spare(head: Vec<u8>) {
-    if head.capacity() <= 4 * 1024 {
-        SPARE.set(head);
+fn spare(mut head: Vec<u8>) {
+    if (1..=4 * 1024).contains(&head.capacity()) {
+        head.clear();
+        SPARE.with_borrow_mut(|spare| {
+            if spare.len() < SPARES {
+                spare.push(head);
+            }
+        });
     }
 }
 
@@ -387,6 +423,21 @@ struct Http1Out<'a, C> {
     write_timeout: Duration,
 }
 
+impl<C: AsyncStream> Http1Out<'_, C> {
+    async fn file(&mut self, file: &Quick, at: Reached, who: &ClientConn, close: bool, w: &Worker, sent: &Cell<u64>) -> Result<(), BodyError> {
+        let (mut head, router) = (room(), &w.svc.router);
+        let site = at.site.expect("a file has a site");
+        let rules = [&router.site_config(site).response_headers, &router.route_config(RouteId::from_index(file.route)).response_headers];
+        file.head(rules, w.svc.alternative(who, site.index()), close, &mut head);
+        let (to, body, mut left) = (&Counting { io: self.io, sent }, file.body(), &head[..]);
+        if !send_file(to, &mut left, &body, file.idle).await? {
+            send_parts(to, [left, body.in_memory().unwrap_or_default()], file.idle).await?;
+        }
+        spare(head);
+        Ok(())
+    }
+}
+
 impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
     async fn interim(&mut self, head: &Response<'_, '_>) -> Result<(), Gone> {
         let mut bytes = Vec::with_capacity(256);
@@ -395,8 +446,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
     }
 
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {
-        self.head = SPARE.take();
-        self.head.clear();
+        self.head = room();
         crate::head::response_head(head, &mut self.head);
         Ok(())
     }
@@ -444,6 +494,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
             }
         }
         if in_place {
+            spare(out);
             let whole = buf.take().expect("buffer");
             let mut empty = send(to, whole, idle.at_once()).await?;
             empty.clear();

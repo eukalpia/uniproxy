@@ -6,6 +6,7 @@
 //! brings the rest from the disk without holding up the thread. The exchange then sends it like the answer of a
 //! server, with the rules, the compression and the limits of the route.
 
+mod quick;
 mod read;
 mod shelf;
 
@@ -19,6 +20,7 @@ use uniproxy_files::{Answer, Coding, Codings, Named, Options, accepted, name};
 use uniproxy_h1::{BodyKind, Method, Request};
 use uniproxy_rt::file::Links;
 
+pub(crate) use quick::Quick;
 pub(crate) use read::{Reader, send_file, send_parts};
 pub(crate) use shelf::{Content, Entry, Found, Shelf};
 

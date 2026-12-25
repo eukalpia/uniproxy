@@ -18,6 +18,7 @@ use uniproxy_rt::{self as rt, aside, note};
 
 use uniproxy_config::model::is_program_source;
 
+use super::quick::Heads;
 use super::{Files, Wanted, is_svgz};
 
 /// How long nobody looks whether a file has changed.
@@ -47,6 +48,7 @@ pub(crate) struct Entry {
     /// The file that the content in memory was read from, as long as the kernel has it in memory as
     /// well and there is room among the open files. Only [`Known`] changes this, which counts them.
     open: RefCell<Option<Arc<File>>>,
+    pub(super) heads: Heads,
 }
 
 #[derive(Clone)]
@@ -411,6 +413,7 @@ impl Entry {
             varies,
             whole: Answer { status: 0, headers: Vec::new(), len: 0, content: uniproxy_files::Content::Nothing },
             open: RefCell::default(),
+            heads: Heads::default(),
         };
         entry.whole = entry.answer(std::iter::empty(), false);
         (Rc::new(entry), file)

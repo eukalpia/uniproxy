@@ -35,6 +35,7 @@ mod fastcgi;
 mod fastcgi_end;
 mod files;
 mod files_audit;
+mod files_quick;
 mod front_rules;
 mod glitches;
 mod head_stalls;

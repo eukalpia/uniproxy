@@ -211,6 +211,7 @@ impl Request {
                 conn.session.part(how);
                 done.ex.parted();
             }
+            Err(Over::File(_)) => unreachable!("a stream asks for no quick file"),
             Err(Over::Reply(OwnReply { bytes, denied, delay, cached, pace, .. })) => {
                 if let Some(d) = delay {
                     rt::sleep(d).await;

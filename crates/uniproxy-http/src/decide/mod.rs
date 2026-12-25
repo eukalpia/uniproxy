@@ -65,6 +65,8 @@ pub(crate) struct Memo {
     pub(crate) site: Option<SiteId>,
     /// Where the rules stopped to wait, to go on from there.
     resume: Option<Box<Resume>>,
+    /// The protocol can send a file without an exchange.
+    pub(crate) quick: bool,
 }
 
 impl Memo {
@@ -80,6 +82,7 @@ impl Memo {
             moved: Cell::default(),
             site: None,
             resume: None,
+            quick: false,
         }
     }
 
@@ -144,6 +147,8 @@ struct Deciding<'a> {
     site: SiteId,
     /// The client connection ends after the response.
     close: bool,
+    /// See [`Memo::quick`].
+    quick: bool,
     parts: ReqParts<'a>,
 }
 
@@ -202,7 +207,7 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
         txn.identify(|| crate::site_opts::render_unique_id(u, &parts.ctx()));
     }
     let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
-    let d = Deciding { w, conn, target, body, site, close, parts };
+    let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, parts };
     admission::admit(&d, memo.first_round())?;
     if ext.rules_see_body && body != BodyKind::None && memo.body.is_none() {
         // As long as the rules would wait themselves, if that is longer.

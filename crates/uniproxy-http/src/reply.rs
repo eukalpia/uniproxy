@@ -20,6 +20,7 @@ use crate::place::Place;
 use crate::service::Worker;
 use crate::site_opts::CaptureSlots;
 use crate::timeline::Arrival;
+use crate::files::Quick;
 use crate::txn::Txn;
 
 /// Why a request does not go to a server, or not yet.
@@ -36,6 +37,8 @@ pub(crate) enum Over {
     Reply(OwnReply),
     /// Nobody answers: a rule breaks off the whole connection (`reject`, `silent-drop`).
     Part(Parting),
+    /// A file, for those who have asked for this ([`Memo::quick`](crate::decide::Memo)).
+    File(Quick),
 }
 
 /// An answer of the proxy itself, as an HTTP/1.1 message.

@@ -46,14 +46,28 @@ measure() { # NAME PID PORT FILE
   sudo timeout -s INT 2 strace -c -f -p "$2" -o "$T/calls" 2>/dev/null || true
   wait $l
   echo "## $1, $4 KB"
+  nstat -n
   load 8 "$3" "$4"
   grep -E '^Requests/sec|^ +(50|99)%' "$T/load"
+  # Of both ends, which are on this machine.
+  local n; n=$(awk '/requests in/ {print $1}' "$T/load")
+  nstat | awk -v n="$n" '$1 ~ /^(TcpOutSegs|TcpExtTCPPureAcks|TcpExtTCPHPAcks|TcpExtTCPDelivered|TcpExtDelayedACKs|TcpExtTCPAutoCorking|TcpExtTCPOrigDataSent|IpExtOutOctets)$/ {printf "%s %.3f a request\n", $1, $2 / n}'
   echo '```'
   head -9 "$T/calls"
   report() { sudo "$perf" report --no-children --no-inline -g none -i "$T/data" "$@" 2>/dev/null | grep -v '^#' | grep -v '^$' | sed 's/ *$//' | cut -c1-140; }
   report --sort dso | head -5
-  report --percent-limit 0.7 --sort dso,symbol | head -45
+  report --percent-limit 0.5 --sort dso,symbol | head -60
+  echo "-- outside of the kernel"
+  report --percent-limit 0.05 --sort symbol --dsos "$1" | head -90
+  if [ "$1" = uniproxy ]; then hottest; fi
   echo '```'
+}
+# The instructions that take the most of the largest functions, with those before them.
+hottest() {
+  report --percent-limit 0.8 --sort symbol --dsos uniproxy | sed 's/^ *[0-9.]*%  *\[\.\] //' | head -6 | while read -r of; do
+    echo "-- $of"
+    sudo "$perf" annotate -i "$T/data" --stdio -l -s "$of" 2>/dev/null | grep -E '^ +[0-9]+\.[0-9]+ ' | sort -rn | head -40 | cut -c1-170 || true
+  done
 }
 for kb in "${sizes[@]}"; do
   measure uniproxy "$uni" 9080 "$kb"

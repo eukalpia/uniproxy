@@ -16,7 +16,7 @@ use super::{Deciding, header};
 use crate::io::Idle;
 use crate::exchange::CompressReq;
 use crate::fastcgi::Asked;
-use crate::files::Ask;
+use crate::files::{Ask, Quick};
 use crate::head::{self, Outgoing, method_bytes, own_response};
 use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot};
 use crate::service::{ProxyRoute, RouteRt};
@@ -157,6 +157,9 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     if received.method == Method::Connect {
         return Err(d.error(Some(route), 501)); // forward proxying is not a reverse proxy's job
     }
+    if d.quick && let Some(file) = quick(d, &decided, proxy) {
+        return Err(Halt::Over(Over::File(file)));
+    }
     let fastcgi = decided.fastcgi.take().map(Rc::new);
     let headers = decided.headers(received);
     let wants_upgrade = fastcgi.is_none() && received.version == Version::Http11 && connection_tokens(received.headers).upgrade;
@@ -260,6 +263,21 @@ pub(crate) fn takes_up(offers: &[u8], answer: &[Header<'_>]) -> bool {
     connection_tokens(answer).upgrade
         && taken.peek().is_some()
         && taken.all(|t| !is_h2(t) && protocols(offers).any(|o| o.eq_ignore_ascii_case(t)))
+}
+
+/// The file that `d` asks for, if it is at hand and nothing is to be done but to send it.
+fn quick(d: &Deciding<'_>, decided: &Decided, proxy: &ProxyRoute) -> Option<Quick> {
+    let (route, req) = (decided.route, &d.parts.req);
+    let files = proxy.files.as_deref().filter(|f| f.alone)?;
+    let plain = req.method == Method::Get && d.body == BodyKind::None && !connection_tokens(req.headers).upgrade;
+    let untouched = decided.edits.is_none() && decided.sticking.is_none() && d.parts.txn.is_none();
+    if !plain || !untouched || proxy.compress.is_some() || rules_on_response(d, route) {
+        return None;
+    }
+    match files.ask((&d.w.shelf, route), req, d.target.origin, false, d.body)? {
+        Ask::Here(entry, None) if entry.is_in_memory() => Some(Quick { entry, route, close: d.close, idle: Times::of(proxy, None).towards_client() }),
+        _ => None,
+    }
 }
 
 /// Whether any rule runs on the response (and so needs the request).
