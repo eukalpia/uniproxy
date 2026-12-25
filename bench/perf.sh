@@ -27,14 +27,17 @@ Y
 CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build -q --release --locked -p uniproxy
 sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
 perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | tail -1 || true)
-taskset -c 1 target/release/uniproxy -c "$T/uni.yaml" --threads 1 --no-supervisor >/dev/null & uni=$!
-docker run -d --rm --name perf-nginx --network host --cpuset-cpus 1 -v "$T:$T:ro" "$NGINX" nginx -c "$T/nginx.conf" -g 'daemon off;' >/dev/null
-trap 'kill $uni; docker stop -t 1 perf-nginx >/dev/null' EXIT
+# Both in a container: its filter of system calls costs time as well.
+own=(docker run -d --rm --network host --cpuset-cpus 1 -v "$T:$T:ro")
+"${own[@]}" --name perf-uni -v "$PWD/target/release:/bin/uni:ro" ubuntu:24.04 /bin/uni/uniproxy -c "$T/uni.yaml" --threads 1 --no-supervisor >/dev/null
+"${own[@]}" --name perf-nginx "$NGINX" nginx -c "$T/nginx.conf" -g 'daemon off;' >/dev/null
+trap 'docker stop -t 1 perf-uni perf-nginx >/dev/null' EXIT
 sleep 3
+uni=$(pgrep -f '^/bin/uni/uniproxy')
 for port in 9080 9081; do curl -s -o /dev/null -w "$port: %{http_code}, %{size_download} bytes\n" "127.0.0.1:$port/${sizes[0]}"; done
 nginx=$(pgrep -f 'nginx: worker')
 
-load() { taskset -c 0,2-3 wrk -t 3 -c 64 -d "$1" --latency "http://127.0.0.1:$2/$3" >"$T/load"; }
+load() { taskset -c 0,2-3 wrk -t 3 -c "${CONNS:-256}" -d "$1" --latency "http://127.0.0.1:$2/$3" >"$T/load"; }
 measure() { # NAME PID PORT FILE
   load 3 "$3" "$4"
   load 12 "$3" "$4" & local l=$!
