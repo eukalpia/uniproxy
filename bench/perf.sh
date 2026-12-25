@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Where the time of a file from the disk goes, the kernel included: UniProxy and nginx, a core each at a
+# time, clients on the others. For .github/workflows/profile.yml (needs root, perf, wrk, docker).
+#
+# Usage: bench/perf.sh [FILE_KB ...]        default: 1 16 64
+set -euo pipefail
+cd "$(dirname "$0")/.."
+NGINX=nginx:1.30.9 # as in bench/proxies/nginx
+sizes=("$@"); [ ${#sizes[@]} -gt 0 ] || sizes=(1 16 64)
+T=$(mktemp -d); mkdir "$T/www"; chmod 755 "$T" "$T/www"
+for kb in "${sizes[@]}"; do head -c $((kb * 1024)) /dev/zero | tr '\0' x >"$T/www/$kb"; done
+cat >"$T/uni.yaml" <<Y
+listen: { http: "0.0.0.0:9080", https: off }
+log: { access: off }
+sites:
+  "*":
+    tls: off
+    files: $T/www
+Y
+cat >"$T/nginx.conf" <<Y
+worker_processes 1; pid /tmp/nginx.pid; error_log stderr crit; user root;
+events { worker_connections 4096; }
+http { access_log off; keepalive_requests 100000000; default_type text/plain;
+  sendfile on; tcp_nopush on; open_file_cache max=10000; open_file_cache_valid 1s;
+  server { listen 9081; root $T/www; } }
+Y
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build -q --release --locked -p uniproxy
+sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
+perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | tail -1 || true)
+taskset -c 1 target/release/uniproxy -c "$T/uni.yaml" --threads 1 --no-supervisor >/dev/null & uni=$!
+docker run -d --rm --name perf-nginx --network host --cpuset-cpus 1 -v "$T:$T:ro" "$NGINX" nginx -c "$T/nginx.conf" -g 'daemon off;' >/dev/null
+trap 'kill $uni; docker stop -t 1 perf-nginx >/dev/null' EXIT
+sleep 3
+for port in 9080 9081; do curl -s -o /dev/null -w "$port: %{http_code}, %{size_download} bytes\n" "127.0.0.1:$port/${sizes[0]}"; done
+nginx=$(pgrep -f 'nginx: worker')
+
+load() { taskset -c 0,2-3 wrk -t 3 -c 64 -d "$1" --latency "http://127.0.0.1:$2/$3" >"$T/load"; }
+measure() { # NAME PID PORT FILE
+  load 3 "$3" "$4"
+  load 12 "$3" "$4" & local l=$!
+  sleep 1
+  sudo "$perf" record -q -F 4999 -e cpu-clock -p "$2" -o "$T/data" -- sleep 8 >/dev/null 2>&1 || true
+  wait $l
+  load 5 "$3" "$4" & l=$!
+  sleep 1
+  sudo timeout -s INT 2 strace -c -f -p "$2" -o "$T/calls" 2>/dev/null || true
+  wait $l
+  echo "## $1, $4 KB"
+  load 8 "$3" "$4"
+  grep -E '^Requests/sec|^ +(50|99)%' "$T/load"
+  echo '```'
+  head -9 "$T/calls"
+  report() { sudo "$perf" report --no-children --no-inline -g none -i "$T/data" "$@" 2>/dev/null | grep -v '^#' | grep -v '^$' | sed 's/ *$//' | cut -c1-140; }
+  report --sort dso | head -5
+  report --percent-limit 0.7 --sort dso,symbol | head -45
+  echo '```'
+}
+for kb in "${sizes[@]}"; do
+  measure uniproxy "$uni" 9080 "$kb"
+  measure nginx "$nginx" 9081 "$kb"
+done

@@ -33,6 +33,13 @@ uniproxy-rt = { workspace = true }
 uniproxy-io = { workspace = true }
 libc = { workspace = true }
 
+# Its threads give back what is not used, also when there is nothing to do. (With musl they do not work.)
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+tikv-jemallocator = { version = "0.7", features = ["background_threads"] }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "gnu")))'.dependencies]
+tikv-jemallocator = "0.7"
+
 [dev-dependencies]
 uniproxy-h3 = { path = "../uniproxy-h3" }
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging", "ring"] }

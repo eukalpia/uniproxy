@@ -10,6 +10,9 @@ on:
       only:
         description: Only the scenarios with one of these words in their name, separated by commas
         default: ""
+      kernel:
+        description: Instead of that, the time of files with the kernel, against nginx (sizes in KB)
+        default: ""
 
 permissions:
   contents: read
@@ -20,7 +23,27 @@ defaults:
     shell: bash
 
 jobs:
+  kernel:
+    if: inputs.kernel != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      SIZES: ${{ inputs.kernel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy wrk strace linux-tools-common "linux-tools-$(uname -r)"
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+      - run: |
+          read -ra sizes <<<"$SIZES"
+          bench/perf.sh "${sizes[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
   profile:
+    if: inputs.kernel == ''
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
