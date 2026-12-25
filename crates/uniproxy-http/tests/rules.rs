@@ -1,6 +1,7 @@
 //! http_request / http_response rules wired into the proxy.
 
 use crate::support;
+use std::io::Write;
 
 use support::*;
 use uniproxy_http::{HttpOptions, HttpService};
@@ -226,4 +227,24 @@ fn stick_table_config_errors_name_the_line() {
     .err()
     .expect("accepted");
     assert!(e.contains("t.yaml:2") && e.contains("http_req_rate") && e.contains("nosuch"), "{e}");
+}
+
+/// `reject` in an http-response rule (what `tcp-response content reject` becomes in a backend of
+/// `mode http`): the client gets no answer, and its connection is closed.
+#[test]
+fn reject_in_http_response_sends_no_answer_and_closes_the_connection() {
+    rt::block_on(async {
+        let b = backend(|_| ok("backend"));
+        let cfg = with_rules(b.addr, "    http_response:\n      - \"reject if { path /secret }\"\n");
+        let p = proxy(&cfg, HttpOptions::default());
+        let (open, fine) = client(move || {
+            let mut s = connect(p);
+            s.write_all(b"GET /secret HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let closed_now = closed(&mut s);
+            (closed_now, one(p, b"GET /open HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap())
+        })
+        .await;
+        assert!(open, "a rejected response reaches the client: no answer, and the connection is closed");
+        assert_eq!(fine.status, 200, "other requests are answered as before");
+    });
 }

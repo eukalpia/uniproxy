@@ -33,7 +33,9 @@ pub const MATRIX: &[(&str, [bool; 3])] = &[
     ("normalize-uri", [true, false, false]),
     ("pause", [true, true, false]),
     ("redirect", [true, true, false]),
-    ("reject", [true, false, false]),
+    // HAProxy refuses `reject` in http-response; UniProxy takes it there: the connection is closed
+    // without an answer, as `tcp-response content reject` does in a backend of `mode http`.
+    ("reject", [true, true, false]),
     ("replace-header", [true, true, true]),
     ("replace-path", [true, false, false]),
     ("replace-pathq", [true, false, false]),
@@ -143,6 +145,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "pause",
     "set-bandwidth-limit",
     "wait-for-body",
+    "do-resolve",
+    "do-log",
     "reject",
     "silent-drop",
     "set-src",
@@ -162,9 +166,7 @@ pub const IMPLEMENTED: &[&str] = &[
 pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("cache-store", "a route says what is cached (`cache`)"),
     ("cache-use", "a route says what is cached (`cache`)"),
-    ("do-log", "per-request log destinations are not implemented"),
     ("do-ocsp-request", "OCSP is not implemented"),
-    ("do-resolve", "DNS resolution is not implemented"),
     ("send-spoe-group", "SPOE is not implemented"),
     ("set-nice", "request priority is not implemented"),
     ("set-priority-class", "request priority is not implemented"),
@@ -258,15 +260,15 @@ pub const TCP_IMPLEMENTED: &[&str] = &[
     "set-log-level",
     "capture",
     "set-bandwidth-limit",
+    "do-resolve",
+    "do-log",
 ];
 
 /// TCP actions of `TCP_MATRIX` that are not implemented, with the reason. Parsing one of them in
 /// a TCP rule set is an error "not implemented yet: <action>".
 pub const TCP_NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("attach-srv", "server attachment is not implemented"),
-    ("do-log", "per-request log destinations are not implemented"),
     ("do-ocsp-request", "OCSP is not implemented"),
-    ("do-resolve", "DNS resolution is not implemented"),
     ("expect-netscaler-cip", "the NetScaler Client IP protocol is not implemented"),
     ("send-spoe-group", "SPOE is not implemented"),
     ("set-nice", "request priority is not implemented"),

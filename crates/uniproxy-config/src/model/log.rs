@@ -110,3 +110,95 @@ pub struct SiteLog {
     /// `log-format-sd`.
     pub format_sd: Option<String>,
 }
+
+/// `log_profiles`: a named set of lines for `do-log profile <name>`, one for each rule set that
+/// can ask for a line (HAProxy `log-profile`, `on <step>`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LogProfile {
+    /// `http_request`: the line that `do-log` in `http-request` rules writes.
+    pub request: Option<ProfileLine>,
+    /// `http_response`: the line that `do-log` in `http-response` rules writes.
+    pub response: Option<ProfileLine>,
+    /// `http_after_response`: the line that `do-log` in `http-after-response` rules writes.
+    pub after_response: Option<ProfileLine>,
+    /// The steps of `steps: { <key>: {...} }`, each once: the lines that `do-log` writes at a step
+    /// that is not one of the three above (see [`LogStep`]). `any` is the line for every step that
+    /// has none of its own.
+    pub steps: Vec<(LogStep, ProfileLine)>,
+}
+
+/// The steps of a log profile (configuration.txt, `log-profile`: `on <step>`), and the logging steps
+/// of `log-steps` (accept, request, connect, response, close) that name the same things.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogStep {
+    QuicInit,
+    TcpReqConn,
+    TcpReqSess,
+    TcpReqCont,
+    TcpResCont,
+    HttpReq,
+    HttpRes,
+    HttpAfterRes,
+    Accept,
+    Request,
+    Connect,
+    Response,
+    Close,
+    Error,
+    Any,
+}
+
+impl LogStep {
+    /// Every step, in the order of their index.
+    pub const ALL: [LogStep; 15] = [
+        LogStep::QuicInit,
+        LogStep::TcpReqConn,
+        LogStep::TcpReqSess,
+        LogStep::TcpReqCont,
+        LogStep::TcpResCont,
+        LogStep::HttpReq,
+        LogStep::HttpRes,
+        LogStep::HttpAfterRes,
+        LogStep::Accept,
+        LogStep::Request,
+        LogStep::Connect,
+        LogStep::Response,
+        LogStep::Close,
+        LogStep::Error,
+        LogStep::Any,
+    ];
+
+    /// The index in [`LogStep::ALL`]: the slot of the step in a table.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The key of the step in the configuration.
+    pub const fn key(self) -> &'static str {
+        match self {
+            LogStep::QuicInit => "quic_init",
+            LogStep::TcpReqConn => "tcp_req_conn",
+            LogStep::TcpReqSess => "tcp_req_sess",
+            LogStep::TcpReqCont => "tcp_req_cont",
+            LogStep::TcpResCont => "tcp_res_cont",
+            LogStep::HttpReq => "http_request",
+            LogStep::HttpRes => "http_response",
+            LogStep::HttpAfterRes => "http_after_response",
+            LogStep::Accept => "accept",
+            LogStep::Request => "request",
+            LogStep::Connect => "connect",
+            LogStep::Response => "response",
+            LogStep::Close => "close",
+            LogStep::Error => "error",
+            LogStep::Any => "any",
+        }
+    }
+}
+
+/// What a step of a profile does with the line: `drop` writes nothing, and `format` (when given)
+/// replaces the line of the site.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProfileLine {
+    pub drop: bool,
+    pub format: Option<LogFormat>,
+}

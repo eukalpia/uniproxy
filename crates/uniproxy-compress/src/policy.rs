@@ -41,6 +41,8 @@ pub struct Policy {
     /// Bodies with a known length below this are not compressed. Chunked bodies of unknown
     /// length are always eligible.
     pub min_size: u64,
+    /// Compresses the bodies of requests for the servers, with this one: they are said to take it.
+    pub requests: Option<Algo>,
     /// Compression level. `None` means the algorithm default. Clamped to the algorithm range.
     pub level: Option<u32>,
     /// Strip `Accept-Encoding` from the request sent to the backend, so that the backend does
@@ -57,6 +59,7 @@ impl Default for Policy {
             algorithms: vec![Algo::Brotli, Algo::Gzip],
             content_types: Vec::new(),
             min_size: 1024,
+            requests: None,
             level: None,
             offload: false,
             compress_event_stream: false,

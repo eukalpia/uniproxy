@@ -313,9 +313,9 @@ fn balance_table() {
         (
             "hash",
             Err(e(
-                "неизвестный алгоритм балансировки \"hash\"",
+                "hash: нужно выражение, например \"hash src\"",
                 Some(
-                    "допустимо: round-robin, least-conn, random [draws N], source, uri [len N] [depth N] [whole] [path-only], url_param:<имя>, header:<имя> или hdr(<имя>) [use_domain_only], first",
+                    "допустимо: round-robin, static-rr, least-conn, random [draws N], source, uri [len N] [depth N] [whole] [path-only], url_param:<имя>, header:<имя> или hdr(<имя>) [use_domain_only], first, hash <выражение>, rdp-cookie[(<имя>)] (последние два только в tcp)",
                 ),
             )),
         ),

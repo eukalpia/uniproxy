@@ -7,6 +7,7 @@
 use super::Ctx;
 use super::logging::GlobalOpts;
 use crate::lexer::Word;
+use uniproxy_config::model::SpreadConnections;
 
 /// What the section says. `None`: nothing.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -36,6 +37,11 @@ pub struct Tune {
     pub compression_cpu: Option<u32>,
     /// `maxzlibmem`, in megabytes.
     pub compression_memory: Option<u32>,
+    /// `maxpipes`, and 0 for `nosplice`.
+    pub pipes: Option<u32>,
+    pub no_pipes: bool,
+    /// `tune.listener.multi-queue`: limits.spread_connections.
+    pub spread_connections: Option<SpreadConnections>,
     /// `tune.quic.*` of the frontend side.
     pub quic: super::quic::QuicTune,
     /// `tune.vars.*`: the sizes of the variables, in bytes. `None`: not set; 0 is no limit.
@@ -111,6 +117,24 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
     }
     let t = &mut g.tune;
     match kw {
+        // Whatever `maxpipes` says.
+        "nosplice" if args.is_empty() => {
+            (t.pipes, t.no_pipes) = (Some(0), true);
+            return true;
+        }
+        "maxpipes" if t.no_pipes => return true,
+        "tune.listener.multi-queue" => {
+            t.spread_connections = match args {
+                [w] if w.is("on") => Some(SpreadConnections::Load),
+                [w] if w.is("fair") => Some(SpreadConnections::Even),
+                [w] if w.is("off") => Some(SpreadConnections::Off),
+                _ => {
+                    cx.diags.error(line, "tune.listener.multi-queue: ожидалось on, fair или off");
+                    None
+                }
+            };
+            return true;
+        }
         // HAProxy: a percentage 0..50, and a delay; the first `spread-checks` line is the one that counts.
         "spread-checks" => {
             let [w] = args else {
@@ -181,6 +205,7 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "maxsslrate" => (&mut t.tls_per_second, CONNECTIONS),
         "maxcomprate" => (&mut t.compression_rate, CONNECTIONS),
         "maxcompcpuusage" => (&mut t.compression_cpu, count(1, 100, false)),
+        "maxpipes" => (&mut t.pipes, count(0, 1_000_000, false)),
         "maxzlibmem" => (&mut t.compression_memory, count(1, 1 << 20, false)),
         "tune.rcvbuf.frontend" | "tune.rcvbuf.client" => (&mut t.client.rcvbuf, BUFFER),
         "tune.rcvbuf.backend" | "tune.rcvbuf.server" => (&mut t.server.rcvbuf, BUFFER),

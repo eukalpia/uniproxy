@@ -46,7 +46,9 @@ pub(super) fn health_schema() -> Value {
                     "body": { "type": "string", "description": "Тело запроса проверки как текст." },
                     "body_fmt": { "type": "string", "description": "Тело запроса как формат (body-lf)." },
                     "send_state": { "type": "boolean", "description": "Заголовок X-Haproxy-Server-State с состоянием сервера (http-check send-state)." },
+                    "version": { "enum": ["HTTP/1.0", "HTTP/1.1"], "description": "Версия HTTP в строке запроса проверки (option httpchk ... <версия>, http-check send ver). Без ключа: HTTP/1.1." },
                     "vars": { "type": "array", "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "set_var и unset_var до запроса, по порядку." },
+                    "comment": { "type": "string", "description": "Текст первого соединения в причине сбоя проверки (comment у http-check connect или tcp-check connect)." },
                     "then": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/checkLink" }, "description": "Следующие соединения проверки по порядку (tcp-check connect). Каждое — блок connect и ключи запроса или шаги tcp того же вида." }
                 }
             }
@@ -59,7 +61,7 @@ pub(super) fn check_link_schema() -> Value {
     let health = health_schema();
     let all = &health["anyOf"][2]["properties"];
     let mut props = serde_json::Map::new();
-    for key in ["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp"] {
+    for key in ["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp", "version"] {
         if let Some(schema) = all.get(key) {
             props.insert(key.to_string(), schema.clone());
         }

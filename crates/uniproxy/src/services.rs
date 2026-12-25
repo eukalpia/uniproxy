@@ -4,23 +4,21 @@
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use uniproxy_addr::Addr;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::{Admin, HostNames};
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, SendHostname, TcpListener, TcpLogging};
-use uniproxy_core::announce::Introduction;
-use uniproxy_core::gate::{Frontend, Gate, Global};
-use uniproxy_core::health::{Begun, Checks, ChecksBuilder};
-use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
+use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, SendHostname, TcpListener};
+use uniproxy_core::gate::Global;
+use uniproxy_core::health::Begun;
 use uniproxy_core::mail::{Alert, Mail};
-use uniproxy_core::meter::{Listener, Meters};
+use uniproxy_core::meter::Meters;
 use uniproxy_core::names::Names;
+use uniproxy_core::names::lookup::LookupSet;
 use uniproxy_core::stick;
-use uniproxy_core::tcp_rules::TcpRules;
-use uniproxy_core::tcp::{Handshake, TcpProxyConfig, serve};
+use uniproxy_core::tcp::{Handshake, serve_pools};
 use uniproxy_http::{Entrance, HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
 use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_io::privs::Rights;
@@ -33,6 +31,7 @@ use crate::newcomers::{Maker, Shared};
 use crate::log_forward::{self, Forwarder};
 use crate::peers::{self, Peers};
 use crate::rings;
+use crate::tcp_listeners::{self as tcpl, Tcp, listen};
 use crate::tcp_log::{self, TcpFormat};
 use crate::{certs, http3, lifecycle, servers, sockopts};
 use uniproxy_rt::note;
@@ -87,6 +86,8 @@ struct TcpLogs {
     /// `log.separate_errors`.
     separate_errors: bool,
     handles: ThreadLogs,
+    /// `log_profiles`, for the `do-log` lines of the rules of the listeners.
+    profiles: Arc<uniproxy_http::log_line::Profiles>,
 }
 
 struct Http {
@@ -116,6 +117,7 @@ impl Services {
     /// `open_files`: how many files the sites may hold open to send them.
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, open_files: usize, dir: Option<&Path>) -> Result<Services, String> {
         uniproxy_core::health::spread::set(config.limits.spread_checks, config.limits.max_spread_checks);
+        uniproxy_core::health::set_node(&config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()));
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
         let acls = acls(config, dir)?;
@@ -126,8 +128,9 @@ impl Services {
         let global_vars = uniproxy_core::global_vars::compile(&config.global_vars, &acls)?;
         uniproxy_core::global_vars::set(&global_vars)?;
         let stick = stick_tables(config, threads)?;
-        let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick };
-        let files = Files::of(dir);
+        let lookups = Arc::new(servers::lookups(config)?);
+        let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups };
+        let files = Files::of(dir).with_del_ext(config.tls.key_del_ext);
         let mut certs = Arc::new(ServedCerts::default());
         let http = if config.sites.is_empty() { None } else { Some(http(&all, &certs)?) };
         if http.as_ref().is_none_or(|h| h.https.is_none()) {
@@ -139,14 +142,14 @@ impl Services {
         let peers = if config.peers.is_empty() {
             None
         } else {
-            Peers::build(config, &stick, runtime, dir)?
+            Peers::build(config, &stick, dir)?
         };
         let tcp = config
             .tcp
             .iter()
             .map(|t| {
                 let tls = tcp_tls(t, config, &certs, files)?;
-                tcp(&all, t, tls, &global)
+                tcpl::build(&all, t, tls, &global)
             })
             .collect::<Result<Vec<_>, _>>()?;
         unread_lists(&acls)?;
@@ -179,7 +182,8 @@ impl Services {
                 Ok(Some(TcpLayout { logger: route.handle, format: Arc::new(format) }))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let tcp_logs = TcpLogs { layouts, separate_errors: config.log.separate_errors, handles: handles(tcp.iter().any(|t| t.logging.on)) };
+        let profiles = Arc::new(uniproxy_http::log_line::compile_profiles(&config.log_profiles, &acls)?);
+        let tcp_logs = TcpLogs { layouts, separate_errors: config.log.separate_errors, handles: handles(tcp.iter().any(|t| t.logging.on)), profiles };
         // They write until they are dropped, and then what they hold.
         lifecycle::at_the_end(move || drop(loggers));
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
@@ -207,12 +211,12 @@ impl Services {
             None => None,
         };
         let of_sites = http.iter().flat_map(|h| h.svc.pools());
-        for pool in of_sites.chain(tcp.iter().map(|t| &t.pool)) {
+        for pool in of_sites.chain(tcp.iter().flat_map(|t| std::iter::once(&t.pool).chain(t.routes.iter().map(|r| &r.pool)))) {
             pool.servers().iter().for_each(|server| names.attach(server));
         }
         // All rules and log formats are compiled: the handshakes hear what they have to keep.
         uniproxy_core::greeting::keep_what_rules_read();
-        let of_tcp = tcp.iter().map(|l| (l.pool.clone(), l.checks.clone()));
+        let of_tcp = tcp.iter().flat_map(|l| std::iter::once((l.pool.clone(), l.checks.clone())).chain(l.routes.iter().map(|r| (r.pool.clone(), r.checks.clone()))));
         let checked: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).collect();
         if let Some(state) = &config.server_state {
             let mut overviews: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
@@ -280,16 +284,18 @@ impl Services {
                     let told = tcp_log::Listener {
                         name: l.name(),
                         pool: l.pool.clone(),
+                        routes: l.routes.iter().map(|r| (format!("{}/{}", l.name(), r.name), r.pool.clone())).collect(),
                         gate: l.cfg.gate.clone(),
                         meter: meter.clone(),
                         logging: l.logging,
                         separate_errors: self.tcp_logs.separate_errors,
                     };
-                    Some(tcp_log::journal(told, layout.format.clone(), logs.clone(), layout.logger))
+                    Some(tcp_log::journal(told, layout.format.clone(), logs.clone(), layout.logger, self.tcp_logs.profiles.clone()))
                 }
                 _ => None,
             };
-            rt::spawn(serve(l.shared.local(ctx), l.pool.picker(ctx.index), Rc::new(l.cfg.clone()), meter, journal));
+            let pickers = std::iter::once(&l.pool).chain(l.routes.iter().map(|r| &r.pool)).map(|p| p.picker(ctx.index)).collect();
+            rt::spawn(serve_pools(l.shared.local(ctx), pickers, Rc::new(l.cfg.clone()), meter, journal));
         }
     }
 }
@@ -344,12 +350,10 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     let acls = acls(config, dir)?;
     uniproxy_core::global_vars::compile(&config.global_vars, &acls)?;
     for t in &config.tcp {
-        let mut servers = Vec::new();
-        for b in &t.backends {
-            let named = |addrs: Addrs| b.name.clone().unwrap_or(addrs.name);
-            servers.extend(servers::of_backend(&names, b)?.into_iter().map(named));
-        }
-        TcpRules::compile(&t.acls, &t.tcp_request, with_servers(&acls, servers))?;
+        // The servers are not built here, so their stick ids are checked when the listener starts.
+        let tables = stick_tables(config, 1)?;
+        tcpl::check_rules(&names, &acls, t, &tables.tables)?;
+        tcpl::warn_about_routes(t);
     }
     rings::create(&config.rings)?;
     peers::check(config, &stick_tables(config, 1)?, dir)?;
@@ -359,7 +363,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
             TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
         }
     }
-    let (files, certs) = (Files::of(dir), Arc::new(ServedCerts::default()));
+    let (files, certs) = (Files::of(dir).with_del_ext(config.tls.key_del_ext), Arc::new(ServedCerts::default()));
     for t in &config.tcp {
         tcp_tls(t, config, &certs, files)?;
     }
@@ -390,13 +394,6 @@ fn unread_lists(acls: &AclSet) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("rules change lists that no ACL (-f) and no map reads: {}", names.join(", ")))
-}
-
-/// The rules of a TCP listener can name its servers, and nothing else.
-fn with_servers(acls: &AclSet, servers: impl IntoIterator<Item = String>) -> AclSet {
-    let servers = uniproxy_core::lb::names(servers).into_iter().collect();
-    let backends = std::collections::HashMap::from([(String::new(), servers)]);
-    acls.clone().with_names(uniproxy_acl::names::Names { backends, ..Default::default() })
 }
 
 /// `limits.vars`
@@ -449,17 +446,19 @@ pub(crate) fn alert_of(alerts: Option<&EmailAlerts>, mail: Option<&Arc<Mail>>, l
 }
 
 /// What the sites and the TCP listeners are all built with.
-struct Common<'a> {
-    config: &'a Config,
-    runtime: &'a Runtime,
-    threads: usize,
-    open_files: usize,
+pub(crate) struct Common<'a> {
+    pub(crate) config: &'a Config,
+    pub(crate) runtime: &'a Runtime,
+    pub(crate) threads: usize,
+    pub(crate) open_files: usize,
     /// The directory of the configuration.
-    dir: Option<&'a Path>,
-    names: &'a Names,
-    acls: &'a AclSet,
-    mail: Option<&'a Arc<Mail>>,
-    stick: &'a stick::Shared,
+    pub(crate) dir: Option<&'a Path>,
+    pub(crate) names: &'a Names,
+    pub(crate) acls: &'a AclSet,
+    pub(crate) mail: Option<&'a Arc<Mail>>,
+    pub(crate) stick: &'a stick::Shared,
+    /// The `resolvers` sections, which `do-resolve` asks.
+    pub(crate) lookups: &'a Arc<LookupSet>,
 }
 
 /// The stick tables of the process, and the instant they count from: the sites, the TCP listeners
@@ -470,13 +469,14 @@ fn stick_tables(config: &Config, threads: usize) -> Result<stick::Shared, String
     if errors.is_empty() { Ok(stick::Shared { tables: Arc::new(tables), epoch: Instant::now() }) } else { Err(errors.join("\n")) }
 }
 
+/// Every `do-resolve` of a listener names a `resolvers` section of the configuration.
 fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     let &Common { config, runtime, threads, open_files, dir, names, .. } = all;
     let opts = HttpOptions { threads, open_files, stick: Some(all.stick.clone()), ..http_options(all.acls, dir, all.mail.cloned()) };
-    let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
+    let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?.with_lookups(all.lookups.clone());
     let (mut https, mut http3, mut acme) = (None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
-    if let Some((h, address)) = certs::https(config, certs, Files::of(dir))?.zip(config.listen.https.as_ref()) {
+    if let Some((h, address)) = certs::https(config, certs, Files::of(dir).with_del_ext(config.tls.key_del_ext))?.zip(config.listen.https.as_ref()) {
         if let Some(a) = &h.acme {
             svc = svc.with_acme_challenges(a.challenges.clone());
         }
@@ -503,7 +503,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         note!("http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
         svc.attach_listener(false, s.close_handle());
     }
-    let of = |o: &ListenOptions| Entrance { proxy_protocol: o.proxy_protocol.clone(), idle_ping: o.idle_ping };
+    let of = |o: &ListenOptions| Entrance { proxy_protocol: o.proxy_protocol.clone(), idle_ping: o.idle_ping, proto: o.proto };
     let own = (of(&config.listen.http_opts), of(&config.listen.https_opts));
     if config.listen.http3.is_some() && http3.is_none() {
         note!("note: listen.http3: no site is served over HTTPS, so none is over HTTP/3");
@@ -544,7 +544,12 @@ fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<L
 
 /// Makes the servers that the runtime API adds.
 fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, dir: Option<&Path>, tcp: &[Tcp]) -> Maker {
-    let shared = config.tcp.iter().zip(tcp).map(|(t, l)| Shared { health: t.health.clone(), socket: t.server_socket.clone(), alert: l.checks.alert().cloned() });
+    // One entry per backend of the statistics, in their order: each listener, then its routes.
+    let shared = config.tcp.iter().zip(tcp).flat_map(|(t, l)| {
+        let own = std::iter::once((t.pool.health.clone(), t.pool.server_socket.clone(), l.checks.alert().cloned()));
+        let routes = t.routes.iter().filter(|r| r.use_route.is_none()).zip(&l.routes).map(|(r, lr)| (r.pool.health.clone(), r.pool.server_socket.clone(), lr.checks.alert().cloned()));
+        own.chain(routes).map(|(health, socket, alert)| Shared { health, socket, alert })
+    });
     Maker {
         guids: crate::newcomers::config_guids(config),
         http: http.map(|h| h.svc.clone()),
@@ -582,6 +587,7 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
         node: config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()),
         description: config.run.description.clone(),
         events: Arc::new(uniproxy_admin::NoEvents),
+        acme: http.and_then(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|a| Box::new(certs::AcmeRuntime(a.control())) as _)),
         peers: None,
     }
 }
@@ -603,80 +609,3 @@ fn admin_listener(address: &Address, opts: &ListenOptions) -> Result<SharedListe
     Ok(shared)
 }
 
-/// Opens a listener, or takes over the one the master opened.
-fn listen(runtime: &Runtime, address: &Address, opts: &ListenOptions) -> Result<SharedListener, String> {
-    let (addr, sock) = sockopts::listener(address, opts)?;
-    runtime.listen_with(addr, &sock, sockopts::accepted_opts(opts)).map_err(|e| sockopts::listen_error(addr, &e))
-}
-
-/// One TCP listener, resolved and ready to run on every thread.
-pub(crate) struct Tcp {
-    shared: SharedListener,
-    pool: Arc<Pool>,
-    checks: Checks,
-    cfg: TcpProxyConfig,
-    logging: TcpLogging,
-    /// HAProxy `id` and `guid` of the listener's proxy.
-    number: u32,
-    guid: Option<Box<str>>,
-}
-
-impl Tcp {
-    fn name(&self) -> String {
-        format!("tcp:{}", self.shared.local_addr())
-    }
-
-    /// What the statistics show of it.
-    fn listener(&self) -> Listener {
-        Listener {
-            name: self.name(),
-            pool: self.pool.clone(),
-            gate: self.cfg.gate.clone(),
-            number: self.number,
-            guid: self.guid.clone(),
-        }
-    }
-}
-
-fn tcp(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, global: &Arc<Global>) -> Result<Tcp, String> {
-    let &Common { names, acls, stick, .. } = all;
-    let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(all.dir.map(Path::to_path_buf));
-    let algo = Algo::try_from(&t.balance)
-        .map_err(|e| format!("balance {} is not available for tcp", e.0))?;
-    let mut specs = Vec::new();
-    let mut checks = ChecksBuilder::new(&t.health, &t.backend_tls, acls)?;
-    checks.alert(alert_of(t.alerts.as_ref(), all.mail, &format!("tcp {}", t.listen))?);
-    for b in &t.backends {
-        let to_server = tls_builder.server(b, &t.backend_tls)?;
-        let introduction = Introduction::compile(b, &t.backend_tls, &t.server_socket, acls)?;
-        let addrs = servers::of_backend(names, b)?;
-        checks.add(b, addrs.len(), &mut tls_builder)?;
-        specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, &t.server_socket, a, to_server.clone(), introduction.clone())));
-    }
-    let rules = TcpRules::compile(&t.acls, &t.tcp_request, with_servers(acls, specs.iter().map(ServerSpec::wanted_name)))?;
-    let shared = listen(all.runtime, &t.listen, &t.listen_opts)?;
-    let limits = Frontend { max_connections: t.max_connections, max_per_second: t.max_connections_per_second.unwrap_or(0), tls: tls.is_some() };
-    let gate = Gate::of(format!("tcp:{}", shared.local_addr()), limits, global.clone());
-    gate.attach(shared.close_handle());
-    Ok(Tcp {
-        number: t.ident.id,
-        guid: t.ident.guid.as_ref().map(|g| g.value.as_str().into()),
-        shared,
-        pool: Pool::with_limits(specs, algo),
-        checks: checks.done(),
-        logging: t.logging,
-        cfg: TcpProxyConfig {
-            gate,
-            connect_timeout: t.timeouts.connect,
-            queue_timeout: t.timeouts.queue,
-            patience: (&t.timeouts).into(),
-            retries: t.retries,
-            abort_on_close: t.abort_on_close,
-            accept_proxy: t.accept_proxy.clone(),
-            tls,
-            proxy_header_timeout: Duration::from_secs(5),
-            rules: rules.map(Arc::new),
-            stick: (!stick.tables.is_empty()).then(|| stick.clone()),
-        },
-    })
-}

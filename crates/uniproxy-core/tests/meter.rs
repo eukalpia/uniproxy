@@ -51,7 +51,7 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         let addr = l.local_addr().unwrap();
         let pool = Pool::new(servers.into_iter().map(|a| (a, 1, false)).collect(), Algo::RoundRobin);
         let gate = Gate::new("db", 100, Global::new(100));
-        let listener = Listener { name: "db".into(), pool: pool.clone(), gate, number: 2, guid: None };
+        let listener = Listener { name: "db".into(), pool: pool.clone(), gate, number: 2, guid: None, routes: Vec::new() };
         let meters = Meters::new(vec![listener], 1).unwrap();
         let meter = meters.of_thread(0).remove(0);
         rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), meter, None));

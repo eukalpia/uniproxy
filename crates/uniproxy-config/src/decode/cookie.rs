@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use crate::error::Diags;
 use crate::model::*;
-use crate::syntax::{Entry, Node};
+use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
-use super::util::{bool_value, fields, get, text, typed};
+use super::util::{bool_value, fields, get, has_ctl, string_list, text, typed};
 
 const COOKIE_KEYS: &[&str] = &[
-    "name", "mode", "preserve", "indirect", "nocache", "httponly", "secure", "domain", "maxidle", "maxlife", "dynamic", "dynamic_cookie_key",
+    "name", "mode", "preserve", "indirect", "nocache", "httponly", "secure", "domain", "postonly", "attrs", "maxidle", "maxlife", "dynamic", "dynamic_cookie_key",
 ];
 
 /// `cookie: { name, mode, indirect, nocache, httponly, secure, domain, maxidle, maxlife,
@@ -33,7 +33,9 @@ pub(super) fn decode_cookie(d: &mut Diags, node: &Node) -> Option<CookiePersist>
     let httponly = flag("httponly");
     let secure = flag("secure");
     let dynamic = flag("dynamic");
-    let domain = decode_cookie_domain(d, entries, &mut ok);
+    let postonly = flag("postonly");
+    let domains = decode_cookie_domains(d, entries, &mut ok);
+    let attrs = decode_cookie_attrs(d, entries, &mut ok);
     let maxidle = decode_cookie_duration(d, entries, "maxidle", &mut ok);
     let maxlife = decode_cookie_duration(d, entries, "maxlife", &mut ok);
     let dynamic_cookie_key = decode_dynamic_cookie_key(d, node, entries, dynamic, &mut ok);
@@ -52,7 +54,9 @@ pub(super) fn decode_cookie(d: &mut Diags, node: &Node) -> Option<CookiePersist>
         nocache,
         httponly,
         secure,
-        domain,
+        domains,
+        attrs,
+        postonly,
         maxidle,
         maxlife,
         dynamic_cookie_key,
@@ -93,25 +97,46 @@ fn decode_cookie_mode(d: &mut Diags, entries: &[Entry], ok: &mut bool) -> Cookie
     mode
 }
 
-/// `domain`: только буквы, цифры, `.` и `-`; в нижнем регистре.
-fn decode_cookie_domain(d: &mut Diags, entries: &[Entry], ok: &mut bool) -> Option<String> {
-    match get(entries, "domain") {
-        Some(e) => match text(d, &e.value) {
+/// `domain`: одна строка или список; только буквы, цифры, `.` и `-`; в нижнем регистре.
+fn decode_cookie_domains(d: &mut Diags, entries: &[Entry], ok: &mut bool) -> Vec<String> {
+    let Some(e) = get(entries, "domain") else { return Vec::new() };
+    let items: Vec<&Node> = match &e.value.kind {
+        Kind::Seq(items) => items.iter().collect(),
+        _ => vec![&e.value],
+    };
+    let mut out = Vec::new();
+    for item in items {
+        match text(d, item) {
             Some(dom) if !dom.is_empty() && dom.len() <= 253 && dom.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') => {
-                Some(dom.to_ascii_lowercase())
+                out.push(dom.to_ascii_lowercase());
             }
             Some(dom) => {
-                d.err(e.value.pos, format!("неверный домен cookie \"{dom}\""), None);
+                d.err(item.pos, format!("неверный домен cookie \"{dom}\""), None);
                 *ok = false;
-                None
             }
-            None => {
-                *ok = false;
-                None
-            }
-        },
-        None => None,
+            None => *ok = false,
+        }
     }
+    out
+}
+
+/// `attrs`: строки, которые попадут в `Set-Cookie` как есть; без управляющих символов и `;`.
+fn decode_cookie_attrs(d: &mut Diags, entries: &[Entry], ok: &mut bool) -> Vec<String> {
+    let Some(e) = get(entries, "attrs") else { return Vec::new() };
+    let Some(list) = string_list(d, &e.value, "attrs") else {
+        *ok = false;
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (attr, pos) in list {
+        if attr.is_empty() || attr.contains(';') || has_ctl(&attr) {
+            d.err(pos, format!("атрибут cookie \"{attr}\" недопустим: без управляющих символов и ;"), None);
+            *ok = false;
+        } else {
+            out.push(attr);
+        }
+    }
+    out
 }
 
 /// `maxidle` и `maxlife`: длительность или ничего.
@@ -161,6 +186,16 @@ pub(super) fn server_cookie(d: &mut Diags, node: &Node) -> Option<String> {
         d.err(node.pos, format!("неверное значение cookie сервера \"{v}\""), Some("допустимы буквы, цифры, _, - и . до 64 символов".into()));
         None
     }
+}
+
+/// `cookie:` of a server: `off` written without quotes is no cookie, any other text is a value.
+pub(super) fn server_cookie_of(d: &mut Diags, node: &Node) -> Option<ServerCookie> {
+    if let Kind::Scalar { text, quoted: false } = &node.kind
+        && text == "off"
+    {
+        return Some(ServerCookie::Off);
+    }
+    server_cookie(d, node).map(ServerCookie::Named)
 }
 
 /// A cookie name or server value: 1 to 64 of ASCII letters, digits, `_`, `-` and `.`.

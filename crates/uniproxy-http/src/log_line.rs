@@ -2,13 +2,14 @@
 //! layout per distinct route (see `uniproxy_config::log_routes`), and a site without settings of
 //! its own shares the global one.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_config::log_routes::{LineRoute, LogRoutes};
-use uniproxy_config::model::LogFormat;
-use uniproxy_rules::LogFmt;
+use uniproxy_config::model::{LogFormat, LogProfile, LogStep, ProfileLine};
+use uniproxy_rules::{LogFmt, Phase};
 use uniproxy_rules::logfmt::builtin;
 
 use crate::failure_log::FailureLog;
@@ -114,4 +115,73 @@ impl LogLayouts {
             None => self.global.as_ref(),
         }
     }
+}
+
+/// What one step of a `log_profiles` entry does: nothing (`drop`), or a line of its own (`format`).
+/// Without a format the line is the site's.
+pub struct ProfileOut {
+    pub drop: bool,
+    pub format: Option<LogFmt>,
+}
+
+/// The step of a profile that a rule set of `phase` asks for.
+fn step_of(phase: Phase) -> LogStep {
+    match phase {
+        Phase::Request => LogStep::HttpReq,
+        Phase::Response => LogStep::HttpRes,
+        Phase::AfterResponse => LogStep::HttpAfterRes,
+        Phase::QuicInitial => LogStep::QuicInit,
+        Phase::TcpRequestConnection => LogStep::TcpReqConn,
+        Phase::TcpRequestSession => LogStep::TcpReqSess,
+        Phase::TcpRequestContent => LogStep::TcpReqCont,
+        Phase::TcpResponseContent => LogStep::TcpResCont,
+    }
+}
+
+/// The profiles of the process, compiled, by name and then by step (see [`LogStep::index`]).
+#[derive(Default)]
+pub struct Profiles(HashMap<String, [Option<ProfileOut>; LogStep::ALL.len()]>);
+
+impl Profiles {
+    /// What `do-log` in a rule set of `phase` writes for `profile`: the line of its step, else the
+    /// line of `any`. `None`: the site's line.
+    pub fn of(&self, profile: &str, phase: Phase) -> Option<&ProfileOut> {
+        let steps = self.0.get(profile)?;
+        steps[step_of(phase).index()].as_ref().or(steps[LogStep::Any.index()].as_ref())
+    }
+}
+
+/// `log_profiles` of the configuration, with the formats compiled. Errors name the profile.
+pub fn compile_profiles(profiles: &[(String, LogProfile)], acls: &AclSet) -> Result<Profiles, String> {
+    let line = |name: &str, l: &ProfileLine| -> Result<ProfileOut, String> {
+        let format = match &l.format {
+            None | Some(LogFormat::Default | LogFormat::Json) => None,
+            Some(LogFormat::Haproxy(text)) => {
+                let text = match text.as_str() {
+                    "httplog" => builtin::HTTPLOG,
+                    "clf" => builtin::HTTPLOG_CLF,
+                    "httpslog" => builtin::HTTPSLOG,
+                    "tcplog" => builtin::TCPLOG,
+                    custom => custom,
+                };
+                Some(LogFmt::compile_log(text, acls).map_err(|e| format!("log_profiles {name}: {e}"))?)
+            }
+        };
+        Ok(ProfileOut { drop: l.drop, format })
+    };
+    let mut out = HashMap::new();
+    for (name, p) in profiles {
+        let mut steps: [Option<ProfileOut>; LogStep::ALL.len()] = Default::default();
+        let own = [(LogStep::HttpReq, &p.request), (LogStep::HttpRes, &p.response), (LogStep::HttpAfterRes, &p.after_response)];
+        for (step, l) in own {
+            if let Some(l) = l {
+                steps[step.index()] = Some(line(name, l)?);
+            }
+        }
+        for (step, l) in &p.steps {
+            steps[step.index()] = Some(line(name, l)?);
+        }
+        out.insert(name.clone(), steps);
+    }
+    Ok(Profiles(out))
 }

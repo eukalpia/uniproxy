@@ -32,6 +32,8 @@ pub struct BindExtra {
     pub crl_file: Option<(String, usize)>,
     /// `no-ca-names`, with its line: the certificate request names no CA of `ca-file`.
     pub no_ca_names: Option<usize>,
+    /// `ca-verify-file`, with its line: CAs that complete a chain and are not named to the client.
+    pub ca_verify: Option<(String, usize)>,
 }
 
 impl BindExtra {
@@ -210,8 +212,9 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
             }
         }
         "ca-verify-file" => {
-            let _ = value(args, i, opt, line, cx);
-            cx.diags.error(line, "bind: ca-verify-file не переносится: UniProxy проверяет клиентские сертификаты по одному набору CA (ca-file), второго набора пока нет");
+            if let Some(v) = value(args, i, opt, line, cx) {
+                b.ca_verify = Some((v.text.clone(), line));
+            }
         }
         "crt-ignore-err" | "ca-ignore-err" => {
             let _ = value(args, i, opt, line, cx);

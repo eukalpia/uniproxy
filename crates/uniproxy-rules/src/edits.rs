@@ -18,16 +18,23 @@ use uniproxy_acl::fact::{Fact, Of, Stage};
 use uniproxy_acl::sample::Sample;
 use uniproxy_syslog::Level;
 
-use crate::rule::Pos;
+use crate::rule::{Phase, Pos};
 
 mod bandwidth;
 mod client;
+mod do_log;
+mod lookup;
 mod timing;
 
 pub use bandwidth::Bandwidth;
 pub(crate) use client::{End, Peer};
 pub use client::{ClientEdits, Moved, Packets};
+pub use lookup::Lookup;
+use lookup::Lookups;
 pub use timing::{MOST_BODY, Suspend, TimeoutKind};
+
+/// The `do-log` calls of an evaluation: the profile, and the rule set.
+type DoLogs = Vec<(Option<String>, Phase)>;
 
 /// A header field as name and value bytes.
 pub type Header = (Vec<u8>, Vec<u8>);
@@ -135,6 +142,13 @@ pub struct Edits {
     bandwidth: Vec<Bandwidth>,
     /// The wait that stopped the evaluation, if one did.
     suspend: Option<Suspend>,
+    /// `do-resolve`: the lookups of the rules. Boxed: most evaluations have none.
+    lookups: Option<Box<Lookups>>,
+    /// `do-log` calls, in rule order. Boxed: most evaluations make none.
+    do_logs: Option<Box<DoLogs>>,
+    /// The rules of a TCP set whose `do-log` is already in `do_logs`: a set that is evaluated again
+    /// for more bytes runs its rules again, and each `do-log` is asked once.
+    do_log_rules: Vec<usize>,
     /// The last rule that ended a list (`last_rule_line`).
     last_rule: Option<Arc<Pos>>,
     /// What the converters of the rule that runs now have written, see [`Edits::settle`].
@@ -547,6 +561,9 @@ impl Ctx for EditedCtx<'_> {
     }
     fn req_body(&self) -> Option<&[u8]> {
         self.base.req_body()
+    }
+    fn res_body(&self) -> Option<&[u8]> {
+        self.base.res_body()
     }
     fn status(&self) -> Option<u16> {
         self.edits.status.or_else(|| self.base.status())

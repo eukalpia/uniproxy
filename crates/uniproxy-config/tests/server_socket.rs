@@ -33,7 +33,7 @@ fn a_route_says_how_its_servers_are_reached() {
     };
     assert_eq!(s, want);
     let tcp = from_yaml("tcp:\n  - listen: \":5432\"\n    to: \"10.0.0.1:5432\"\n    server_socket: {tfo: true}\n", "t.yaml").unwrap();
-    assert_eq!(tcp.tcp[0].server_socket, ServerSocket { tfo: true, ..Default::default() });
+    assert_eq!(tcp.tcp[0].pool.server_socket, ServerSocket { tfo: true, ..Default::default() });
 }
 
 /// SOCKS4 has no way to say an IPv6 address: such a server is told of when the configuration is read.

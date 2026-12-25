@@ -31,7 +31,7 @@ fn https(bind: &str) -> String {
 fn a_certificate_directory_becomes_the_set_and_the_site_is_auto() {
     let (cfg, _) = ok(&https(":443 ssl crt /etc/haproxy/certs/"));
     assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/etc/haproxy/certs/"))]);
-    assert_eq!(site(&cfg, "a.example.com").tls, TlsMode::Auto);
+    assert_eq!(site(&cfg, "a.example.com").tls, TlsMode::Auto { section: "default".into() });
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn crt_list_becomes_tls_crt_lists_and_its_lines_are_not_read_here() {
     let cfg = uniproxy_config::from_yaml(&yaml, "x.yaml").unwrap();
     assert_eq!(cfg.tls.crt_lists, vec![PathBuf::from("list.txt")]);
     assert!(cfg.tls.certs.is_empty(), "the lines are not in tls.certs");
-    assert!(cfg.sites.iter().all(|s| s.tls == TlsMode::Auto), "{:#?}", cfg.sites);
+    assert!(cfg.sites.iter().all(|s| s.tls == TlsMode::Auto { section: "default".into() }), "{:#?}", cfg.sites);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -78,7 +78,7 @@ fn a_crt_beside_a_crt_list_is_in_the_set_and_the_first_of_them_is_for_strangers(
         assert_eq!(cfg.tls.crt_lists, vec![PathBuf::from("/etc/web.list")], "{bind}");
         assert_eq!(cfg.tls.certs, vec![a.clone()], "{bind}");
         assert_eq!(cfg.tls.default_cert, default, "{bind}");
-        assert_eq!(site(&cfg, "a.example.com").tls, TlsMode::Auto, "{bind}");
+        assert_eq!(site(&cfg, "a.example.com").tls, TlsMode::Auto { section: "default".into() }, "{bind}");
     }
 }
 

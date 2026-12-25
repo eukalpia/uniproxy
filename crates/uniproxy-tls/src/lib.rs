@@ -25,9 +25,11 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod alpn_challenge;
 mod book;
 mod cert;
 mod cipher_list;
+mod system_ca;
 mod client;
 mod crl_info;
 mod conn;
@@ -58,8 +60,10 @@ mod sigalgs;
 mod tickets;
 mod trust;
 
+pub use alpn_challenge::{Challenge as AlpnChallenge, PROTOCOL as ACME_TLS_ALPN, open as open_alpn_challenge};
 pub use book::{Listing, Status};
 pub use cert::{CertStore, ReloadableCerts, pem_has_key};
+pub use system_ca::system_ca_pem;
 pub use cipher_list::{ListRead, read_ciphers, read_ciphersuites, read_curves};
 pub use info::{Details, key_algorithm};
 pub use keep::{Keep, kept, set_keep};
@@ -74,7 +78,7 @@ pub use sigalgs::{
 };
 pub use trust::ClientSetup;
 pub use trust::{CrlDetails, TrustFile, TrustItem, TrustKind, TrustListing};
-pub use client::{ClientOptions, RootsChoice, TlsClientStream, client_config, client_config_with};
+pub use client::{ClientOptions, RootsChoice, TlsClientStream, alpn_probe_config, client_config, client_config_with};
 pub use conn::Conn;
 pub use crt_line::{Errors as CrtListErrors, Filter, Line as CrtListLine, LineTls, Parsed as CrtListParsed, Verify, parse as parse_crt_list};
 pub use crt_list::{Choice, ClientCert, CrtList, ListedCert};

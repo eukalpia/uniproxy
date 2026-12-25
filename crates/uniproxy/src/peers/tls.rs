@@ -30,7 +30,7 @@ pub(super) fn load(t: &PeersTls, dir: Option<&Path>) -> Result<Tls, String> {
     let ca = read(&t.ca)?;
     let store = CertStore::from_pem(&cert, &key).map_err(|e| format!("peers tls: {}: {e}", t.cert.display()))?;
     let params = TlsParams::default();
-    let server = server_config_params(Arc::new(store), &[], &params, Some(ClientAuthPem { ca_pem: &ca, required: true, crl_pem: None }))
+    let server = server_config_params(Arc::new(store), &[], &params, Some(ClientAuthPem { ca_pem: &ca, required: true, crl_pem: None, verify_pem: None }))
         .map_err(|e| format!("peers tls: {e}"))?;
     let client = client_config_with(ClientOptions {
         roots: RootsChoice::CustomCaPem(ca),

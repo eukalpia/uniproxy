@@ -26,7 +26,9 @@ pub(super) fn cookie(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         nocache: false,
         httponly: false,
         secure: false,
-        domain: None,
+        domains: Vec::new(),
+        attrs: Vec::new(),
+        postonly: false,
         maxidle: None,
         maxlife: None,
         dynamic_cookie_key: None,
@@ -57,9 +59,18 @@ pub(super) fn cookie(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
                     return;
                 }
             }
-            "postonly" | "attr" => {
-                cx.diags.error(line, format!("cookie {opt} не переносится: UniProxy не задаёт такой атрибут"));
-                return;
+            "postonly" => c.postonly = true,
+            "attr" => {
+                let Some(v) = args.get(i) else {
+                    cx.diags.error(line, "cookie attr: нужно значение");
+                    return;
+                };
+                i += 1;
+                if v.text.is_empty() || v.text.contains(';') || v.text.chars().any(|ch| ch.is_control()) {
+                    cx.diags.error(line, format!("cookie attr \"{}\": без управляющих символов и ;", v.text));
+                    return;
+                }
+                c.attrs.push(v.text.clone());
             }
             other => {
                 cx.diags.error(line, format!("cookie: параметр \"{other}\" не переносится"));
@@ -90,10 +101,7 @@ fn cookie_value(c: &mut CookiePersist, opt: &str, value: &str, line: usize, cx: 
                 cx.diags.error(line, format!("cookie domain \"{value}\" недопустим"));
                 return false;
             }
-            if c.domain.replace(value.to_string()).is_some() {
-                cx.diags.error(line, "cookie: второй domain не переносится: UniProxy ставит один Domain");
-                return false;
-            }
+            c.domains.push(value.to_string());
         }
         _ => match time::parse_ms(value) {
             Ok(ms) => {

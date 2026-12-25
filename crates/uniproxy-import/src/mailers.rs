@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use uniproxy_config::model::{Action, Address, MailersDef};
+use uniproxy_config::model::{Address, MailersDef};
 use uniproxy_config::value;
 
 use crate::diag::Diags;
@@ -64,11 +64,8 @@ fn directive(d: &Directive, servers: &mut Vec<Address>, timeout: &mut Duration, 
 /// Every `email-alert` that names a `mailers` section which is not there is an error. The line
 /// of the alert is the one that named it.
 pub fn check_refs(built: &Built, diags: &mut Diags) {
-    let proxies = built.sites.iter().flat_map(|s| &s.routes).filter_map(|r| match &r.action {
-        Action::Proxy(p) => p.alerts.as_ref(),
-        Action::Redirect(_) => None,
-    });
-    for a in proxies.chain(built.tcp.iter().filter_map(|l| l.alerts.as_ref())) {
+    let proxies = built.sites.iter().flat_map(|s| &s.routes).filter_map(|r| r.action.proxy()?.alerts.as_ref());
+    for a in proxies.chain(built.tcp.iter().flat_map(|l| l.pools()).filter_map(|p| p.alerts.as_ref())) {
         if !built.mailers.iter().any(|m| m.name == a.mailers) {
             diags.error(a.line, format!("секция mailers \"{}\" не найдена", a.mailers));
         }

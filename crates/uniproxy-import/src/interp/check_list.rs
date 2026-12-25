@@ -37,6 +37,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub host: Option<String>,
     pub body: Option<HttpBody>,
+    /// `ver`: the HTTP version of the request line, `HTTP/1.0` or `HTTP/1.1`.
+    pub version: Option<String>,
 }
 
 /// What a rule may be after: the kinds of HTTP rules, in tcpcheck_add_http_rule's words.
@@ -173,6 +175,9 @@ fn last_real(rules: &[Item], http: bool) -> Option<&Item> {
 fn overwrite(old: &mut Request, new: &Request) {
     if new.method.is_some() {
         old.method = new.method.clone();
+    }
+    if new.version.is_some() {
+        old.version = new.version.clone();
     }
     if new.uri.is_some() {
         old.uri = new.uri.clone();

@@ -140,7 +140,7 @@ fn a_ticket_does_not_open_a_server_that_asks_clients_for_more() {
         for (min, max) in BOTH {
             let open = server(&srv, &params(Some(keys_of(&text)), min, max));
             let store = CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).expect("store");
-            let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None };
+            let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None };
             let closed = server_config_params(Arc::new(store), &[], &params(Some(keys_of(&text)), min, max), Some(auth)).unwrap();
             let client = client(&ca, min, max);
             assert!(resumes(open.clone(), open, client.clone()).await, "{min:?}");

@@ -63,8 +63,8 @@ pub(super) fn http_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
         "disable-on-404" if args.len() == 1 => p.checks.disable_on_404 = Some(line),
         "send-state" if args.len() == 1 => p.checks.send_state = Some(line),
         "connect" => {
-            p.checks.comment = None;
-            if let Some(item) = super::check_connect::connect(&args[1..], true, line, cx) {
+            let pending = p.checks.comment.take();
+            if let Some(item) = super::check_connect::connect(&args[1..], true, pending, line, cx) {
                 add(p, item, cx);
             }
         }
@@ -109,7 +109,13 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                     }
                     "body" => req.body = Some(HttpBody::Text(v.text.clone())),
                     "body-lf" => req.body = Some(HttpBody::Fmt(v.text.clone())),
-                    _ => cx.diags.warn(line, "http-check send ver: версия HTTP в проверке не переносится"),
+                    _ => match http_version(&v.text) {
+                        Some(ver) => req.version = Some(ver),
+                        None => {
+                            cx.diags.error(line, format!("http-check send ver {}: UniProxy шлёт HTTP/1.0 или HTTP/1.1", v.text));
+                            return;
+                        }
+                    },
                 }
                 i += 2;
             }
@@ -154,7 +160,7 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
         return;
     };
     let rest = &args[1..];
-    if matches!(kw, "connect" | "send" | "send-binary" | "send-lf" | "send-binary-lf") {
+    if matches!(kw, "send" | "send-binary" | "send-lf" | "send-binary-lf") {
         p.checks.comment = None;
     }
     let tcp = |s: TcpStep| RuleKind::Tcp(s);
@@ -167,7 +173,8 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
         ("send-lf", [fmt]) => add(p, Item { line, http: false, kind: tcp(TcpStep::SendFmt(fmt.text.clone())) }, cx),
         ("send-binary-lf", [fmt]) => add(p, Item { line, http: false, kind: tcp(TcpStep::SendBinaryFmt(fmt.text.clone())) }, cx),
         ("connect", _) => {
-            if let Some(item) = super::check_connect::connect(rest, false, line, cx) {
+            let pending = p.checks.comment.take();
+            if let Some(item) = super::check_connect::connect(rest, false, pending, line, cx) {
                 if p.check.is_none() {
                     p.check = Some(Check::Tcp { line });
                 }
@@ -193,6 +200,11 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
 /// `set-var` of a list: a rule of either list, in its place.
 pub(super) fn var(p: &mut Proxy, action: VarAction, line: usize, http: bool, cx: &mut Ctx<'_>) {
     add(p, Item { line, http, kind: RuleKind::Var(action) }, cx);
+}
+
+/// An HTTP version of a check's request line: UniProxy sends HTTP/1.0 or HTTP/1.1.
+pub(super) fn http_version(v: &str) -> Option<String> {
+    matches!(v, "HTTP/1.0" | "HTTP/1.1").then(|| v.to_string())
 }
 
 pub(super) fn unhex(s: &str) -> Option<Vec<u8>> {

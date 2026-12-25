@@ -214,7 +214,7 @@ fn parts(token: &[u8]) -> Option<Token<'_>> {
 
 /// The bytes of a segment, if the segment is spelled the one way that its bytes have. The decoder
 /// ignores the bits after the last whole byte, so another spelling would decode to the same bytes.
-fn canonical(segment: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn canonical(segment: &[u8]) -> Option<Vec<u8>> {
     let bytes = b64_url_decode(segment)?;
     (b64_url_encode(&bytes).as_bytes() == segment).then_some(bytes)
 }

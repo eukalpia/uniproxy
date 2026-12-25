@@ -117,7 +117,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     }
 
     let pace = std::mem::take(&mut plan.pace);
-    let ruled = response_rules(&pages, &resp, None, plan, ex).await;
+    let ruled = response_rules(&pages, &resp, None, None, plan, ex).await;
     pace.follow(&ruled.bandwidth);
     let edited = match ruled.edited {
         Some(Edited::Reply(bytes)) => return Ok(out.answer(bytes, plan.client_head, &pace).await.is_ok() && !close),
@@ -127,6 +127,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
             return Ok(false);
         }
         Some(Edited::Head { status, reason, headers }) => Some((status, reason, headers)),
+        Some(Edited::Fail(fail)) => return Err(fail),
         None => None,
     };
     let edited_fields;
@@ -146,7 +147,8 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     pace.follow(&after.bandwidth);
     let after_fields;
     let mut resp = match &after.edited {
-        None => resp,
+        // (Nobody waits for a body in these rules.)
+        None | Some(Edited::Fail(_)) => resp,
         Some(Edited::Reply(bytes)) => return Ok(out.answer(bytes.clone(), plan.client_head, &pace).await.is_ok() && !close),
         Some(Edited::Part(how)) => {
             session.part(*how);
@@ -181,7 +183,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     let router = &w.svc.router;
     let shown = Head {
         resp,
-        rules: [&router.site_config(router.site_of(id)).response_headers, &router.route_config(id).response_headers],
+        rules: [&router.sites()[plan.site].response_headers, &router.route_config(id).response_headers],
         body: if coding.is_some() { BodyKind::Chunked } else { kind },
         keep_length: (kind == BodyKind::None && !bodyless).then_some(length.as_bytes()),
         close: close || session.stops(w.svc.opts.close_spread),

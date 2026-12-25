@@ -48,6 +48,8 @@ pub(crate) struct ClientConn {
     /// `None` on plain connections.
     pub tls: Option<Rc<ClientTls>>,
     pub speaks: Speaks,
+    /// `proto h1` or `proto h2` of the listener: the only protocol it accepts (`None`: both).
+    pub proto: Option<uniproxy_config::model::HttpProto>,
     /// The fields of the PROXY header, if one came first.
     pub announced: Option<Tlvs>,
     /// `idle_ping` of its listener.
@@ -79,7 +81,8 @@ pub(crate) struct Via {
 impl ClientConn {
     /// A plain HTTP/1 connection of a client that was let in.
     pub(crate) fn of(guest: Guest, accepted: Instant, session: Session) -> ClientConn {
-        let Guest { ends, vars, stick, expects_proxy: _ } = guest;
+        // The `do-log` calls of connection rules of a site are not written (TCP listeners only).
+        let Guest { ends, vars, stick, expects_proxy: _, asked: _ } = guest;
         ClientConn { vars: Rc::new(vars.into()), stick, ..ClientConn::plain(ends, accepted, session) }
     }
 
@@ -91,6 +94,7 @@ impl ClientConn {
             tls: None,
             speaks: Speaks::Http1,
             announced: None,
+            proto: None,
             idle_ping: None,
             accepted,
             ready: accepted,

@@ -20,9 +20,9 @@ use crate::routes::Built;
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    Action, Address, Balance, Compress, CompressAlgo, Dns, EmailAlerts, FastcgiAppDef, FastcgiSource, FastcgiUse,
+    Action, Address, Balance, ByName, Compress, CompressAlgo, Decompress, Dns, EmailAlerts, Opening, FastcgiAppDef, FastcgiSource, FastcgiUse,
     HashConfig, HashFunction, HashMethod, MailersDef, PathMatch, Route, Site, SiteCache,
-    SyslogLevel, TcpListener, TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
+    SyslogLevel, TcpClientTimeouts, TcpListener, TcpPool, TcpRoute, TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
 };
 
 /// Строка YAML в двойных кавычках с экранированием.
@@ -77,6 +77,10 @@ fn balance(b: &Balance) -> String {
         Balance::LeastConn => "least-conn".into(),
         Balance::Random => "random".into(),
         Balance::Source => "source".into(),
+        Balance::StaticRr => "static-rr".into(),
+        Balance::Hash(expr) => format!("hash {expr}"),
+        Balance::RdpCookie(name) if name == "mstshash" => "rdp-cookie".into(),
+        Balance::RdpCookie(name) => format!("rdp-cookie({name})"),
         Balance::Uri(o) => {
             let mut s = String::from("uri");
             for (name, n) in [("len", o.len), ("depth", o.depth)] {
@@ -150,17 +154,21 @@ pub(super) fn size(bytes: u64) -> String {
     }
 }
 
+fn algo_name(a: CompressAlgo) -> &'static str {
+    match a {
+        CompressAlgo::Brotli => "br",
+        CompressAlgo::Gzip => "gzip",
+        CompressAlgo::Deflate => "deflate",
+    }
+}
+
 fn compress(c: &Compress) -> String {
-    let algos: Vec<&str> = c
-        .algorithms
-        .iter()
-        .map(|a| match a {
-            CompressAlgo::Brotli => "br",
-            CompressAlgo::Gzip => "gzip",
-            CompressAlgo::Deflate => "deflate",
-        })
-        .collect();
-    let mut parts = vec![format!("algorithms: [{}]", algos.join(", "))];
+    let mut parts = vec![if c.algorithms.is_empty() {
+        "algorithms: off".to_string()
+    } else {
+        let algos: Vec<&str> = c.algorithms.iter().map(|a| algo_name(*a)).collect();
+        format!("algorithms: [{}]", algos.join(", "))
+    }];
     if !c.types.is_empty() {
         let items: Vec<String> = c.types.iter().map(|t| quote(t)).collect();
         parts.push(format!("types: [{}]", items.join(", ")));
@@ -169,7 +177,29 @@ fn compress(c: &Compress) -> String {
     if let Some(l) = c.level {
         parts.push(format!("level: {l}"));
     }
+    if c.offload {
+        parts.push("offload: true".to_string());
+    }
+    if let Some(a) = c.requests {
+        parts.push(format!("requests: {}", algo_name(a)));
+    }
     format!("{{{}}}", parts.join(", "))
+}
+
+fn decompress(d: &Decompress) -> String {
+    let opening = |o: Opening| match o {
+        Opening::Off => "off",
+        Opening::Auto => "auto",
+        Opening::Always => "always",
+    };
+    let algos: Vec<&str> = d.algorithms.iter().map(|a| algo_name(*a)).collect();
+    let ratio = d.max_ratio.map_or("off".to_string(), |n| n.to_string());
+    format!(
+        "{{request: {}, response: {}, algorithms: [{}], max_ratio: {ratio}}}",
+        opening(d.request),
+        opening(d.response),
+        algos.join(", ")
+    )
 }
 
 fn cache(c: &SiteCache) -> String {
@@ -265,6 +295,17 @@ fn ident_lines(out: &mut String, indent: &str, i: &uniproxy_config::model::Ident
 
 fn route(out: &mut String, r: &Route) {
     let _ = writeln!(out, "      - path: {}", quote(&path(&r.matcher.path)));
+    if let Some(name) = &r.name {
+        let _ = writeln!(out, "        name: {}", quote(&name.name));
+    }
+    match r.by_name {
+        ByName::No => {}
+        ByName::Yes => _ = writeln!(out, "        by_name: true"),
+        ByName::Only => _ = writeln!(out, "        by_name: only"),
+    }
+    if let Some((word, cond)) = r.matcher.cond.as_ref().and_then(|c| c.text.split_once(' ')) {
+        let _ = writeln!(out, "        {word}: {}", quote(cond));
+    }
     if let Action::Proxy(p) = &r.action {
         ident_lines(out, "        ", &p.ident);
     }
@@ -282,6 +323,9 @@ fn route(out: &mut String, r: &Route) {
         let _ = writeln!(out, "        header: {{{}}}", items.join(", "));
     }
     match &r.action {
+        Action::Use(name) => {
+            let _ = writeln!(out, "        use_route: {}", quote(&name.text));
+        }
         Action::Redirect(rd) => {
             let _ = writeln!(
                 out,
@@ -386,12 +430,26 @@ fn alerts(a: &EmailAlerts) -> String {
     )
 }
 
+/// An error page the proxy builds, written as `{text, content_type, headers}`.
+fn text_page(content_type: &str, body: &str, headers: &[(String, String)]) -> String {
+    let mut out = format!("{{text: {}, content_type: {}", quote(body), quote(content_type));
+    if !headers.is_empty() {
+        let items: Vec<String> = headers.iter().map(|(k, v)| format!("{}: {}", quote(k), quote(v))).collect();
+        let _ = write!(out, ", headers: {{{}}}", items.join(", "));
+    }
+    out.push('}');
+    out
+}
+
 /// One entry of an `http_errors` section: a file path, or a redirect `{loc, code}`.
 fn error_line(e: &uniproxy_config::model::ErrorEntry) -> String {
     match &e.action {
         uniproxy_config::model::ErrorAction::File(p) => format!("{}: {}", quote(&e.code.to_string()), quote(&p.display().to_string())),
         uniproxy_config::model::ErrorAction::Loc { url, code } => {
             format!("{}: {{loc: {}, code: {code}}}", quote(&e.code.to_string()), quote(url))
+        }
+        uniproxy_config::model::ErrorAction::Text { content_type, body, headers } => {
+            format!("{}: {}", quote(&e.code.to_string()), text_page(content_type, body, headers))
         }
     }
 }
@@ -409,8 +467,11 @@ fn site(out: &mut String, s: &Site) {
         TlsMode::Off => {
             let _ = writeln!(out, "    tls: off");
         }
-        TlsMode::Auto => {
+        TlsMode::Auto { section } if section == "default" => {
             let _ = writeln!(out, "    tls: auto");
+        }
+        TlsMode::Auto { section } => {
+            let _ = writeln!(out, "    tls: {{ acme: {section} }}");
         }
         TlsMode::Manual { cert, key } => {
             let _ = writeln!(
@@ -434,6 +495,9 @@ fn site(out: &mut String, s: &Site) {
     if let Some(c) = &s.compress {
         let _ = writeln!(out, "    compress: {}", compress(c));
     }
+    if let Some(d) = &s.decompress {
+        let _ = writeln!(out, "    decompress: {}", decompress(d));
+    }
     if let Some(c) = &s.cache {
         let _ = writeln!(out, "    cache: {}", cache(c));
     }
@@ -453,40 +517,33 @@ fn site(out: &mut String, s: &Site) {
 fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     let _ = writeln!(out, "  - listen: {}", listen::tcp_listen(&l.listen, &l.listen_opts));
     ident_lines(out, "    ", &l.ident);
-    let _ = writeln!(out, "    to: {}", backends(&l.backends));
-    let _ = writeln!(out, "    balance: {}", quote(&balance(&l.balance)));
-    let _ = writeln!(out, "    health: {}", health::health(&l.health, true));
-    if let Some(a) = &l.alerts {
-        let _ = writeln!(out, "    alerts: {}", alerts(a));
-    }
+    let c: &TcpClientTimeouts = &l.client_timeouts;
     if let Some(t) = &l.tls {
         let _ = writeln!(out, "    tls: {}", listen::tcp_tls(t, top));
     }
-    let t: &TcpTimeouts = &l.timeouts;
-    let _ = writeln!(
-        out,
-        "    timeouts: {{connect: {}, idle: {}, queue: {}{}}}",
-        quote(&format_ms(t.connect.as_millis() as u64)),
-        quote(&format_ms(t.idle.as_millis() as u64)),
-        quote(&format_ms(t.queue.as_millis() as u64)),
-        set_timeouts(&[("client", t.client), ("client_fin", t.client_fin), ("server_fin", t.server_fin)])
-    );
-    if let Some(t) = backend_tls(&l.backend_tls) {
-        let _ = writeln!(out, "    backend_tls: {t}");
-    }
-    if let Some(s) = server_socket(&l.server_socket) {
-        let _ = writeln!(out, "    server_socket: {s}");
-    }
     acl_block(out, "    ", &l.acls);
     rule_list(out, "    ", "tcp_request", &l.tcp_request);
+    rule_list(out, "    ", "tcp_response", &l.tcp_response);
     let _ = writeln!(out, "    accept_proxy: {}", l.accept_proxy.is_on());
     let _ = writeln!(out, "    max_connections: {}", l.max_connections);
     if let Some(n) = l.max_connections_per_second {
         let _ = writeln!(out, "    max_connections_per_second: {n}");
     }
-    let _ = writeln!(out, "    retries: {}", l.retries);
-    if l.abort_on_close {
-        let _ = writeln!(out, "    abort_on_close: true");
+    // The listener's own pool: its `to` is absent when only routes take clients.
+    let t: &TcpTimeouts = &l.pool.timeouts;
+    let timeouts = format!(
+        "{{connect: {}, idle: {}, queue: {}{}}}",
+        quote(&format_ms(t.connect.as_millis() as u64)),
+        quote(&format_ms(t.idle.as_millis() as u64)),
+        quote(&format_ms(t.queue.as_millis() as u64)),
+        set_timeouts(&[("client", c.client), ("client_fin", c.client_fin), ("server_fin", t.server_fin)])
+    );
+    pool_keys(out, "    ", &l.pool, &timeouts, !(l.pool.backends.is_empty() && !l.routes.is_empty()));
+    if !l.routes.is_empty() {
+        let _ = writeln!(out, "    routes:");
+        for r in &l.routes {
+            tcp_route(out, r);
+        }
     }
     if let Some(sl) = &l.log {
         let _ = writeln!(out, "    log: {}", listen::site_log(sl));
@@ -497,6 +554,90 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     }
 }
 
+/// A route: its name, its condition, and its own pool with the keys of a listener's pool.
+fn tcp_route(out: &mut String, r: &TcpRoute) {
+    let name = r.name.as_deref().unwrap_or_default();
+    let _ = writeln!(out, "      - name: {}", quote(name));
+    ident_lines(out, "        ", &r.ident);
+    if let Some(c) = &r.cond {
+        // The configuration keeps `if <expr>` or `unless <expr>`; the key is the first word.
+        let (key, expr) = c.text.split_once(' ').unwrap_or(("if", &c.text));
+        let _ = writeln!(out, "        {key}: {}", quote(expr));
+    }
+    if let Some(u) = &r.use_route {
+        // A route that gives another one's pool: no servers of its own.
+        let _ = writeln!(out, "        use_route: {}", quote(&u.text));
+        match r.by_name {
+            ByName::No => {}
+            ByName::Yes => {
+                let _ = writeln!(out, "        by_name: true");
+            }
+            ByName::Only => {
+                let _ = writeln!(out, "        by_name: only");
+            }
+        }
+        return;
+    }
+    match r.by_name {
+        ByName::No => {}
+        ByName::Yes => {
+            let _ = writeln!(out, "        by_name: true");
+        }
+        ByName::Only => {
+            let _ = writeln!(out, "        by_name: only");
+        }
+    }
+    let t: &TcpTimeouts = &r.pool.timeouts;
+    let timeouts = format!(
+        "{{connect: {}, idle: {}, queue: {}{}}}",
+        quote(&format_ms(t.connect.as_millis() as u64)),
+        quote(&format_ms(t.idle.as_millis() as u64)),
+        quote(&format_ms(t.queue.as_millis() as u64)),
+        set_timeouts(&[("server_fin", t.server_fin)])
+    );
+    pool_keys(out, "        ", &r.pool, &timeouts, true);
+}
+
+/// The keys of a pool, at `ind`: its servers (`to`, when asked for), balancing, checks, pins and
+/// the server-side timeouts. `timeouts` is the value of the `timeouts` key the caller has built.
+fn pool_keys(out: &mut String, ind: &str, p: &TcpPool, timeouts: &str, with_to: bool) {
+    if with_to {
+        let _ = writeln!(out, "{ind}to: {}", backends(&p.backends));
+    }
+    let _ = writeln!(out, "{ind}balance: {}", quote(&balance(&p.balance)));
+    if p.hash != HashConfig::default() {
+        let _ = writeln!(out, "{ind}hash: {}", hash(&p.hash));
+    }
+    let _ = writeln!(out, "{ind}health: {}", health::health(&p.health, true));
+    if let Some(a) = &p.alerts {
+        let _ = writeln!(out, "{ind}alerts: {}", alerts(a));
+    }
+    let _ = writeln!(out, "{ind}timeouts: {timeouts}");
+    if let Some(t) = backend_tls(&p.backend_tls) {
+        let _ = writeln!(out, "{ind}backend_tls: {t}");
+    }
+    if let Some(s) = server_socket(&p.server_socket) {
+        let _ = writeln!(out, "{ind}server_socket: {s}");
+    }
+    rule_list(out, ind, "stick", &p.stick);
+    persist::redispatch_and_persist(out, ind, p.redispatch, p.persist);
+    if p.allbackups {
+        let _ = writeln!(out, "{ind}allbackups: true");
+    }
+    if let Some(n) = p.fullconn {
+        let _ = writeln!(out, "{ind}fullconn: {n}");
+    }
+    if let Some(name) = &p.persist_rdp_cookie {
+        let _ = writeln!(out, "{ind}persist_rdp_cookie: {}", quote(name));
+    }
+    persist::use_server(out, ind, &p.use_server);
+    persist::list(out, ind, "force_persist", &p.force_persist);
+    let _ = writeln!(out, "{ind}retries: {}", p.retries);
+    if p.abort_on_close {
+        let _ = writeln!(out, "{ind}abort_on_close: true");
+    }
+}
+
 /// Полный YAML без шапки. Шапку с предупреждениями добавляет вызывающий код.
 pub fn render(built: &Built) -> String {
     let mut out = String::new();
@@ -504,7 +645,7 @@ pub fn render(built: &Built) -> String {
     acl_block(&mut out, "  ", &built.front.acls);
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
-    if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme) {
+    if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme, built.key_del_ext) {
         out.push_str(&t);
     }
     if let Some(l) = limits::limits(built) {
@@ -529,6 +670,9 @@ pub fn render(built: &Built) -> String {
     if built.dns != Dns::default() {
         dns::dns(&mut out, &built.dns);
     }
+    if !built.resolvers.is_empty() {
+        dns::resolvers(&mut out, &built.resolvers);
+    }
     if !built.stick_tables.is_empty() {
         stick::tables(&mut out, &built.stick_tables);
     }
@@ -549,7 +693,7 @@ pub fn render(built: &Built) -> String {
             _ => None,
         })
         .flatten()
-        .chain(built.tcp.iter().flat_map(|l| l.backends.iter()));
+        .chain(built.tcp.iter().flat_map(|l| l.pools()).flat_map(|p| p.backends.iter()));
     out.push_str(&health::named_checks(backends));
     if !built.peers.is_empty() {
         peers(&mut out, &built.peers);

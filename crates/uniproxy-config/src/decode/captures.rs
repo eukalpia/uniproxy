@@ -8,7 +8,7 @@ use super::util::{LIST_MSG, fields, get, has_ctl, null_error, parse_count, plain
 
 const UNIQUE_ID_KEYS: &[&str] = &["format", "header"];
 const CAPTURES_KEYS: &[&str] = &["request", "response"];
-const CAPTURE_KEYS: &[&str] = &["header", "len"];
+const CAPTURE_KEYS: &[&str] = &["header", "cookie", "len"];
 
 /// Largest `len` of one capture (bytes). Bounds what a request can make the log keep.
 const CAPTURE_MAX_LEN: u64 = 4096;
@@ -88,6 +88,24 @@ fn decode_capture_list(d: &mut Diags, node: &Node) -> Option<Vec<CaptureSpec>> {
                 Some(header.to_ascii_lowercase())
             }
         };
+        // A cookie capture: a name without separators, that the `Cookie` and `Set-Cookie` fields use.
+        let cookie = match get(entries, "cookie") {
+            None => None,
+            Some(c) => {
+                let Some(name) = text(d, &c.value) else {
+                    continue;
+                };
+                if name.is_empty() || name.contains(['=', ';', ',', ' ', '\t']) || has_ctl(name) {
+                    d.err(c.value.pos, format!("неверное имя cookie \"{name}\""), None);
+                    continue;
+                }
+                Some(name.to_string())
+            }
+        };
+        if cookie.is_some() && header.is_some() {
+            d.err(item.pos, "захват задаёт либо header, либо cookie, не оба", None);
+            continue;
+        }
         let Some(l) = required(d, entries, item.pos, "len") else {
             continue;
         };
@@ -98,7 +116,7 @@ fn decode_capture_list(d: &mut Diags, node: &Node) -> Option<Vec<CaptureSpec>> {
             d.err(l.pos, format!("len должен быть от 1 до {CAPTURE_MAX_LEN}"), None);
             continue;
         }
-        out.push(CaptureSpec { header, len: len as usize });
+        out.push(CaptureSpec { header, cookie, len: len as usize });
     }
     Some(out)
 }

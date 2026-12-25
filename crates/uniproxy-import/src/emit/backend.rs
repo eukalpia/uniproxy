@@ -5,7 +5,7 @@ use super::server_socket::server_socket;
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{Backend, ProxyProtocol, ProxyV2, Replicas, Sni, TlsVersion};
+use uniproxy_config::model::{Backend, ProxyProtocol, ProxyV2, Replicas, ServerCookie, Sni, TlsVersion};
 
 /// Backends of a route. The short form is used only for an address with default settings.
 pub(super) fn backends(list: &[Backend]) -> String {
@@ -50,8 +50,12 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if let Some(m) = b.minconn {
                     let _ = write!(s, ", minconn: {m}");
                 }
-                if let Some(c) = &b.cookie {
-                    let _ = write!(s, ", cookie: {}", quote(c));
+                match &b.cookie {
+                    ServerCookie::Derived => {}
+                    ServerCookie::Off => s.push_str(", cookie: off"),
+                    ServerCookie::Named(c) => {
+                        let _ = write!(s, ", cookie: {}", quote(c));
+                    }
                 }
                 if b.replicas != Replicas::One {
                     let _ = write!(s, ", replicas: {}", b.replicas.count());

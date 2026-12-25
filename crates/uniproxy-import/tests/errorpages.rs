@@ -54,3 +54,26 @@ fn site_errorfile_is_kept_next_to_the_imported_section() {
     assert_eq!(s.errorfiles.as_deref(), Some("pages"));
     assert_eq!(s.errors[0], ErrorEntry { code: 404, action: ErrorAction::File(PathBuf::from("/local.http")) });
 }
+
+/// `http-error status <code> content-type <type> string <text>` is a page the proxy builds; its
+/// `hdr` lines are its headers. Log-format bodies and `file` are not converted, and say so.
+#[test]
+fn http_error_string_becomes_a_text_page_with_its_headers() {
+    let (cfg, _) = ok(&site_with("    http-error status 503 content-type text/plain string \"down soon\" hdr x-page one\n"));
+    let s = site(&cfg, "a.example.com");
+    assert_eq!(
+        s.errors[0],
+        ErrorEntry {
+            code: 503,
+            action: ErrorAction::Text { content_type: "text/plain".into(), body: "down soon".into(), headers: vec![("x-page".into(), "one".into())] }
+        }
+    );
+}
+
+#[test]
+fn http_error_without_content_type_or_with_a_log_format_header_is_refused() {
+    let d = fail(&site_with("    http-error status 503 string \"down\"\n"));
+    assert!(d.iter().any(|x| x.message.contains("content-type")), "{d:#?}");
+    let d = fail(&site_with("    http-error status 503 content-type text/plain string x hdr x-id %[uuid]\n"));
+    assert!(d.iter().any(|x| x.message.contains("формат")), "{d:#?}");
+}

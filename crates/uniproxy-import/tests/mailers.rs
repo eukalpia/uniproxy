@@ -64,7 +64,7 @@ fn email_alert_in_defaults_is_inherited_by_the_backends_that_use_them() {
 fn a_listen_in_tcp_mode_gives_its_listener_the_alerts() {
     let src = format!("{MAILERS}listen db\n    bind :5432\n    mode tcp\n{ALERTS}    server d1 10.0.0.9:5432\n");
     let (cfg, _) = ok(&src);
-    let a = cfg.tcp[0].alerts.as_ref().expect("alerts of the listener");
+    let a = cfg.tcp[0].pool.alerts.as_ref().expect("alerts of the listener");
     assert_eq!(a.to, vec!["ops@example.com".to_string()]);
 }
 

@@ -9,7 +9,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
 
 /// Директивы, которые ломают поведение, если их молча убрать: это ошибки, а не предупреждения.
 pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
-    ("tcp-response", "правила tcp-response не переносятся"),
     (
         "dispatch",
         "dispatch не переносится: выбор сервера по правилам",
@@ -19,7 +18,6 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
         "monitor-uri не переносится: ответ на проверку задаётся в HAProxy",
     ),
     ("monitor", "monitor не переносится"),
-    ("http-error", "http-error не переносится: подмена ответов"),
     (
         "block",
         "устаревшее block не переносится: блокировка запросов",

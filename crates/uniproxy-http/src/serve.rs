@@ -29,6 +29,8 @@ pub struct Entrance {
     pub proxy_protocol: AcceptProxy,
     /// A client of HTTP/2 that has said nothing for so long is asked whether it is still there.
     pub idle_ping: Option<Duration>,
+    /// `proto` of the listener: `h1` refuses the HTTP/2 preface, `h2` refuses HTTP/1.1.
+    pub proto: Option<uniproxy_config::model::HttpProto>,
 }
 
 /// [`serve_http`]; with `proxy_protocol` every client sends a PROXY protocol header first
@@ -37,7 +39,7 @@ pub struct Entrance {
 pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, own: Entrance) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(false));
-    let (has_header, idle_ping) = (own.proxy_protocol.is_on(), own.idle_ping);
+    let (has_header, idle_ping, proto) = (own.proxy_protocol.is_on(), own.idle_ping, own.proto);
     while let Some((client, peer)) = accept.accept_until_shutdown().await {
         let ends = Ends { client: peer, local: client.bound_to() };
         let (place, guest) = match worker.admit(false, Wire::New(&client), ends, &own.proxy_protocol).await {
@@ -53,7 +55,7 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, own: Entra
             let _place = place;
             let Some(Met { guest, announced, early }) = meet(&client, guest, has_header, false, &w).await else { return };
             session.is_of(guest.ends.client);
-            let mut conn = ClientConn { announced, ready: rt::now(), idle_ping, ..ClientConn::of(guest, since, session) };
+            let mut conn = ClientConn { announced, ready: rt::now(), idle_ping, proto, ..ClientConn::of(guest, since, session) };
             if w.welcomes(&mut conn) {
                 serve_connection(client, early, conn, &w).await
             }
@@ -77,7 +79,7 @@ pub async fn serve_https_with(
 ) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(true));
-    let (has_header, idle_ping) = (own.proxy_protocol.is_on(), own.idle_ping);
+    let (has_header, idle_ping, proto) = (own.proxy_protocol.is_on(), own.idle_ping, own.proto);
     while let Some((tcp, peer)) = accept.accept_until_shutdown().await {
         let ends = Ends { client: peer, local: tcp.bound_to() };
         let (place, guest) = match worker.admit(true, Wire::New(&tcp), ends, &own.proxy_protocol).await {
@@ -114,6 +116,7 @@ pub async fn serve_https_with(
                 announced,
                 ready: rt::now(),
                 idle_ping,
+                proto,
                 ..ClientConn::of(guest, since, session)
             };
             if !w.welcomes(&mut conn) {

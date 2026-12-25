@@ -24,6 +24,12 @@ pub(super) fn validate_site(site: &Site, used: &[&Proxy], lists: &HashSet<String
         check_rules(&r.http_response, Phase::Response, &acls, cx);
         check_rules(&r.http_after_response, Phase::AfterResponse, &acls, cx);
     }
+    for c in site.routes.iter().filter_map(|r| r.matcher.cond.as_ref()) {
+        if let Err(e) = acls.condition(&c.text) {
+            cx.diags.error(c.line, format!("условие «{}» не принимает UniProxy: {}", c.text, e.message));
+        }
+        check_auth(&c.text, c.line, lists, cx);
+    }
     for c in used.iter().flat_map(|b| b.persist.conditions()) {
         if let Err(e) = acls.condition(&c.text) {
             cx.diags.error(c.line, format!("условие «{}» не принимает UniProxy: {}", c.text, e.message));

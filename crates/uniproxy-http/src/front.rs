@@ -84,6 +84,7 @@ impl Worker {
             vars: &vars,
             stick: client.stick.as_deref(),
             payload: None,
+            response: None,
             may_change: false,
         });
         carry_out(&edits, Wire::Session(&client.session), &mut ends, &mut vars);

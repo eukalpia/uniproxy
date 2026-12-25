@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use uniproxy_config::model::{Address, CheckKind, ProxyProtocol, Sni};
+use uniproxy_config::model::{ServerCookie, Address, CheckKind, ProxyProtocol, Sni};
 use uniproxy_import::{Around, SERVER_KEYWORDS, ServerLine, server_line};
 
 const HTTP: Around = Around { http: true, cookies: false, http_checks: false, fastcgi: false, fullconn: None };
@@ -62,7 +62,7 @@ fn without_check_nothing_is_checked() {
 fn what_a_line_means_depends_on_its_backend() {
     let cookies = Around { cookies: true, ..HTTP };
     let s = read(cookies, "10.0.0.1:80 cookie abc").unwrap();
-    assert_eq!((s.backend.cookie.as_deref(), s.warnings.len()), (Some("abc"), 0));
+    assert_eq!((s.backend.cookie.clone(), s.warnings.len()), (ServerCookie::Named("abc".into()), 0));
     assert_eq!(read(HTTP, "10.0.0.1:80 cookie abc").unwrap().warnings.len(), 1, "there are no cookies");
 
     let checks = Around { http_checks: true, ..HTTP };
@@ -102,7 +102,7 @@ fn words_do_not_break_out_of_the_line() {
         let words = ["10.0.0.1:80", "cookie", cookie, "weight", "9"].map(str::to_owned);
         // Whether such a cookie is one is the reader's to say; the word after it must stay.
         match server_line(Around { cookies: true, ..HTTP }, "s1", &words, None) {
-            Ok(s) => assert_eq!((s.backend.cookie.as_deref(), s.backend.weight), (Some(cookie), 9)),
+            Ok(s) => assert_eq!((s.backend.cookie.clone(), s.backend.weight), (ServerCookie::Named(cookie.into()), 9)),
             Err(why) => assert!(why.contains("cookie"), "{cookie:?}: {why}"),
         }
     }

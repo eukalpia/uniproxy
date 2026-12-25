@@ -72,7 +72,7 @@ fn openssl_and_iana_spellings_of_suites_are_accepted() {
 fn client_auth_crl_is_kept_per_site() {
     let c = load("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, crl: /etc/crl.pem }\n  b.com:\n    to: b:1\n    client_auth: { ca: /etc/ca.pem }\n");
     let of = |i: usize| c.sites[i].client_auth.clone().expect("client_auth");
-    let auth = |crl| ClientAuth { ca: PathBuf::from("/etc/ca.pem"), required: true, crl, ca_names: true };
+    let auth = |crl| ClientAuth { ca: PathBuf::from("/etc/ca.pem"), required: true, crl, ca_names: true, ca_verify: None };
     assert_eq!((of(0), of(1)), (auth(Some(PathBuf::from("/etc/crl.pem"))), auth(None)));
 }
 

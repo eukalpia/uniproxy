@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use uniproxy_config::model::{BandwidthDef, BandwidthWay, Congestion};
+use uniproxy_config::model::{BandwidthDef, BandwidthWay, Congestion, SpreadConnections};
 
 use super::{quote, size};
 use crate::interp::quic::Http3Limits;
@@ -27,6 +27,15 @@ pub(super) fn limits(built: &Built) -> Option<String> {
         ("max_sessions_per_second", number(t.sessions_per_second)),
         ("max_tls_per_second", number(t.tls_per_second)),
         ("max_compressions", number(t.compression_memory.map(encoders_in))),
+        ("max_pipes", number(t.pipes)),
+        (
+            "spread_connections",
+            t.spread_connections.map(|how| match how {
+                SpreadConnections::Load => "load".to_owned(),
+                SpreadConnections::Even => "even".to_owned(),
+                SpreadConnections::Off => "off".to_owned(),
+            }),
+        ),
         ("max_compression_rate", t.compression_rate.map(|kb| quote(&size(u64::from(kb) << 10)))),
         ("max_compression_cpu", number(t.compression_cpu)),
         ("header_timeout", time(clients.header)),
@@ -73,6 +82,7 @@ fn upstream(t: &Tune) -> Option<String> {
         ("initial_window", bytes(t.server.window.or(t.window))),
         ("connection_window", bytes(t.server.connection_window)),
         ("glitches_threshold", number(t.server.glitches)),
+        ("max_frame_size", bytes(t.max_frame_size)),
     ])
 }
 

@@ -84,7 +84,7 @@ fn names_of_requests(servers: &[(usize, &Server, BackendTls)], health: &HealthCh
     let by_check = health.sni.as_ref().is_some_and(|name| name.parse::<IpAddr>().is_err());
     for s in named.iter().filter(|s| super::health_server::is_checked(s) && matches!(s.addr, Some(Address::Ip(_)))) {
         let more = &s.params.more;
-        let named = s.params.named_check.is_some() || more.check_sni.is_some() || by_check || (health.host.is_some() && !more.no_check_sni_auto);
+        let named = s.params.named_check.is_some() || more.check_sni.is_some() || by_check || (health.host.as_deref().is_some_and(|h| !h.is_empty()) && !more.no_check_sni_auto);
         if more.check_ssl != Some(false) && !named {
             cx.diags.error(s.line, format!("проверка сервера \"{}\": на какое имя проверять сертификат, не сказано; добавьте check-sni <имя>", s.name));
         }

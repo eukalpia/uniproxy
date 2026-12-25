@@ -157,3 +157,22 @@ fn a_missing_or_invalid_errorfile_fails_the_build() {
     }
     });
 }
+
+/// A page of `http_errors` written as text (`http-error ... string`): the status line of the code,
+/// its content type, its headers and its body, as a client gets it.
+#[test]
+fn a_text_page_answers_a_deny_with_its_headers_and_body() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let cfg = format!(
+            "http_errors:\n  gen:\n    403: {{text: \"denied\\n\", content_type: text/plain, headers: {{x-page: one}}}}\nsites:\n  a.test:\n    to: [\"{be}\"]\n    errorfiles: gen\n    http_request:\n      - \"deny status 403 if {{ path /gone }}\"\n",
+            be = b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let r = client(move || one(p, b"GET /gone HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+        assert_eq!(r.status, 403);
+        assert_eq!(r.body, b"denied\n");
+        assert_eq!(r.header("content-type").as_deref(), Some("text/plain"));
+        assert_eq!(r.header("x-page").as_deref(), Some("one"));
+    });
+}

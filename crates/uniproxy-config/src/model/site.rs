@@ -34,6 +34,8 @@ pub struct Site {
     pub http_after_response: Vec<RuleText>,
     /// Сжатие ответов. `None` — выключено (по умолчанию).
     pub compress: Option<Compress>,
+    /// Bodies that come compressed and are opened here. `None`: they pass as they are.
+    pub decompress: Option<Decompress>,
     /// Кеш ответов. `None` — выключен (по умолчанию).
     pub cache: Option<SiteCache>,
     /// Проверка клиентских сертификатов (mTLS). `None` — не запрашиваются.
@@ -66,6 +68,36 @@ pub struct Compress {
     pub min_size: ByteSize,
     /// Уровень сжатия. `None` — по умолчанию для алгоритма (gzip 4, br 4).
     pub level: Option<u32>,
+    /// The servers do not hear that the client takes compressed answers, so that only the proxy compresses
+    /// (HAProxy `compression offload`).
+    pub offload: bool,
+    /// Compresses the bodies of requests for the servers, which have to take this coding.
+    pub requests: Option<CompressAlgo>,
+}
+
+/// `decompress` (HAProxy `decompression`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decompress {
+    /// The bodies of requests, for the servers.
+    pub request: Opening,
+    /// Those of responses, for the rules, the cache and the clients.
+    pub response: Opening,
+    /// `gzip` and `deflate`, or one of them.
+    pub algorithms: Vec<CompressAlgo>,
+    /// So many times as large as it came may a body become, once it is larger than a megabyte.
+    /// `None`: without a limit. By default 100.
+    pub max_ratio: Option<u32>,
+}
+
+/// Which bodies of one direction are opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Opening {
+    #[default]
+    Off,
+    /// Those that can be; the others pass as they are.
+    Auto,
+    /// All: a body with another coding does not pass.
+    Always,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

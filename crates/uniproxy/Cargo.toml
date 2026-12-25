@@ -42,6 +42,7 @@ tikv-jemallocator = "0.7"
 
 [dev-dependencies]
 uniproxy-h3 = { path = "../uniproxy-h3" }
+uniproxy-h2 = { path = "../uniproxy-h2" }
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging", "ring"] }
 uniproxy-rt = { workspace = true }
 uniproxy-tls = { path = "../uniproxy-tls" }

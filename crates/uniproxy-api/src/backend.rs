@@ -126,6 +126,12 @@ pub trait Backend {
         None
     }
 
+    /// The ACME certificates for `acme status`, `acme renew` and `acme challenge_ready`. `None`:
+    /// the backend has none, and the commands say so.
+    fn acme(&self) -> Option<&dyn crate::acme::AcmeControl> {
+        None
+    }
+
     /// The CA and CRL files for `show|new|set|add|commit|abort|del ssl ca-file|crl-file`. `None`:
     /// the backend keeps none, and the commands say so.
     fn trust_files(&mut self) -> Option<&mut dyn TrustFiles> {

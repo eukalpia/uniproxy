@@ -14,6 +14,7 @@ mod check_rules;
 mod compress;
 mod cookie;
 mod dns;
+mod log_profile;
 mod errors_pages;
 mod fastcgi;
 pub(crate) mod files;
@@ -42,9 +43,13 @@ mod rules;
 mod site;
 mod stick;
 mod track;
+mod use_route;
 mod tcp;
+mod tcp_pool;
+mod tcp_routes;
 mod timeouts;
 mod tls;
+mod acme;
 mod userlists;
 mod util;
 mod listen_opts;
@@ -52,12 +57,13 @@ mod mail;
 mod peers;
 mod proxy_from;
 
-use crate::error::{Diags, Pos};
+use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 
 use self::bandwidth::decode_bandwidth;
-use self::dns::decode_dns;
+use self::dns::{decode_dns, decode_resolvers};
+use self::log_profile::decode_log_profiles;
 use self::fastcgi::{attach_checks, check_uses, decode_fastcgi_apps};
 use self::health::decode_named_checks;
 use self::errors_pages::decode_http_errors;
@@ -76,7 +82,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes"];
+    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -100,6 +106,21 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_sites(d, &e.value, &named),
         None => Vec::new(),
     };
+    let acme = match get(entries, "acme") {
+        Some(e) => self::acme::decode_sections(d, &e.value),
+        None => Vec::new(),
+    };
+    if let Some(e) = sites_entry {
+        check_site_sections(d, &e.value, &sites, &acme);
+    }
+    if let (Some(t), Some(e)) = (&tls, get(entries, "tls")) {
+        for entry in &t.crt_store {
+            if entry.section != self::acme::DEFAULT && !acme.iter().any(|a| a.name == entry.section) {
+                d.err(e.value.pos, format!("crt_store: нет секции acme.{}", entry.section), Some("объявите её в блоке acme".into()));
+            }
+        }
+        check_acme_names(d, sites_entry.map(|e| &e.value), &sites, get(entries, "tls").map(|e| &e.value), t);
+    }
     let stick_tables = match get(entries, "stick_tables") {
         Some(e) => decode_stick_tables(d, &e.value),
         None => Vec::new(),
@@ -111,6 +132,14 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let dns = match get(entries, "dns") {
         Some(e) => decode_dns(d, &e.value),
         None => Some(Dns::default()),
+    };
+    let resolvers = match get(entries, "resolvers") {
+        Some(e) => decode_resolvers(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let log_profiles = match get(entries, "log_profiles") {
+        Some(e) => decode_log_profiles(d, &e.value),
+        None => Some(Vec::new()),
     };
     let api = match get(entries, "api") {
         Some(e) => decode_api(d, &e.value),
@@ -177,6 +206,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
     track::check_tracks(d, &sites);
+    use_route::check(d, &sites);
     let mailers = match get(entries, "mailers") {
         Some(e) => decode_mailers(d, &e.value),
         None => Vec::new(),
@@ -189,11 +219,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let used_alerts = sites
         .iter()
         .flat_map(|s| &s.routes)
-        .filter_map(|r| match &r.action {
-            Action::Proxy(p) => p.alerts.as_ref(),
-            Action::Redirect(_) => None,
-        })
-        .chain(tcp.iter().filter_map(|(t, _)| t.alerts.as_ref()));
+        .filter_map(|r| r.action.proxy()?.alerts.as_ref())
+        .chain(tcp.iter().flat_map(|(t, _)| t.pools()).filter_map(|p| p.alerts.as_ref()));
     check_references(d, &mailers, used_alerts);
     let (tls, log, limits) = (tls?, log?, limits?);
     let global_vars = match get(entries, "set_vars") {
@@ -210,6 +237,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     let http_codes = HttpCodes { err: err?, fail: fail? };
     Some(Config {
+        acme,
         global_vars,
         http_codes,
         http_errors,
@@ -232,6 +260,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         limits,
         trusted_proxies: trusted_proxies?,
         dns: dns?,
+        resolvers: resolvers?,
+        log_profiles: log_profiles?,
         sites,
         tcp: tcp.into_iter().map(|(t, _)| t).collect(),
         userlists,
@@ -246,6 +276,60 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         mailers,
         peers,
     })
+}
+
+/// A name that ACME would issue in two places is an error, with both places: two `crt_store`
+/// entries, or a site and an entry of another section. A site and an entry of its own section
+/// may name the same host: the entry serves it.
+fn check_acme_names(d: &mut Diags, sites_node: Option<&Node>, sites: &[Site], tls_node: Option<&Node>, tls: &GlobalTls) {
+    struct Claim {
+        name: String,
+        section: String,
+        pos: Pos,
+        what: String,
+        store: bool,
+    }
+    let mut claims = Vec::new();
+    if let Some(Node { kind: Kind::Map(entries), .. }) = sites_node {
+        for e in entries {
+            if let Some(TlsMode::Auto { section }) = sites.iter().find(|s| s.host == e.key).map(|s| &s.tls) {
+                claims.push(Claim { name: e.key.clone(), section: section.clone(), pos: e.key_pos, what: format!("сайт {}", e.key), store: false });
+            }
+        }
+    }
+    if let Some(Node { kind: Kind::Map(entries), .. }) = tls_node
+        && let Some(store) = get(entries, "crt_store")
+        && let Kind::Seq(items) = &store.value.kind
+    {
+        for (item, entry) in items.iter().zip(&tls.crt_store) {
+            let what = format!("crt_store {}", entry.alias.as_deref().or(entry.domains.first().map(String::as_str)).unwrap_or("?"));
+            for name in entry.domains.iter().cloned().chain(entry.ips.iter().map(|ip| ip.to_string())) {
+                claims.push(Claim { name, section: entry.section.clone(), pos: item.pos, what: what.clone(), store: true });
+            }
+        }
+    }
+    for i in 0..claims.len() {
+        let earlier = (0..i).find(|&j| claims[j].name == claims[i].name && ((claims[i].store && claims[j].store) || claims[i].section != claims[j].section));
+        if let Some(j) = earlier {
+            let (a, b) = (&claims[i], &claims[j]);
+            d.err(a.pos, format!("имя {} уже выдаётся: {} ({})", a.name, b.what, first_at(b.pos)), Some("одно имя — одна секция и одна запись crt_store".into()));
+        }
+    }
+}
+
+/// A site's `tls: {acme: NAME}` names a section of the `acme` block; `default` is always there.
+/// The error is at the site's line, as the site is written.
+fn check_site_sections(d: &mut Diags, sites_node: &Node, sites: &[Site], acme: &[NamedAcme]) {
+    // Not a block: decode_sites has said so already.
+    let Kind::Map(entries) = &sites_node.kind else { return };
+    for site in sites {
+        let TlsMode::Auto { section } = &site.tls else { continue };
+        if section == self::acme::DEFAULT || acme.iter().any(|a| a.name == *section) {
+            continue;
+        }
+        let pos = entries.iter().find(|e| e.key == site.host).map_or(sites_node.pos, |e| e.key_pos);
+        d.err(pos, format!("сайт {}: нет секции acme.{section}", site.host), Some("объявите её в блоке acme".into()));
+    }
 }
 
 /// Блоки `tls`, `log` и `limits`. Без блока — значения по умолчанию.

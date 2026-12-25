@@ -7,7 +7,7 @@ use uniproxy_acl::cond::Tri;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
-use super::Flow;
+use super::{Flow, resolve};
 use crate::logfmt::{RuleInfo, put_sample};
 use crate::vars::VarCond;
 use crate::edits::{EditedCtx, Edits, StickOp};
@@ -74,6 +74,7 @@ impl RuleSet {
         if !self.phase.is_tcp() {
             return TcpVerdict::Continue;
         }
+        edits.clear_suspend();
         let final_call =
             final_call || !self.phase.inspects_content() || self.inspect_delay.is_none();
         let may_change = !final_call;
@@ -91,6 +92,18 @@ impl RuleSet {
                     Tri::Fail => continue,
                     Tri::Miss => return TcpVerdict::NeedMoreData,
                 }
+            }
+            if let Action::DoLog(profile) = &rule.action {
+                edits.push_do_log_of_rule(i, profile.clone(), self.phase);
+                edits.settle(true);
+                continue;
+            }
+            if let Action::Resolve(arg) = &rule.action {
+                let Some(key) = resolve::lookup_of(arg, ctx, scratch, edits) else { continue };
+                if resolve::apply(arg, key, i, edits) {
+                    return TcpVerdict::NeedMoreData;
+                }
+                continue;
             }
             let flow = self.run_tcp(&rule.action, ctx, scratch, edits, may_change);
             edits.settle(!matches!(flow, TcpFlow::Wait));
@@ -124,6 +137,10 @@ impl RuleSet {
             }
             Action::SendRetry => TcpFlow::Stop(TcpVerdict::SendRetry),
             Action::Close => TcpFlow::Stop(TcpVerdict::Close),
+            Action::DoLog(profile) => {
+                edits.push_do_log(profile.clone(), self.phase);
+                TcpFlow::Next
+            }
             Action::ExpectProxy => {
                 edits.expect_proxy();
                 TcpFlow::Next

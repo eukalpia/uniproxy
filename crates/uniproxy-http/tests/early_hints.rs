@@ -93,17 +93,13 @@ fn hints_go_out_as_interim_headers_to_an_http2_client() {
         let b = backend(|_| ok("x"));
         let cfg = format!("sites:\n  a.test:\n    to: [\"{}\"]\n{HINTS}", b.addr);
         let p = proxy(&cfg, HttpOptions::default());
-        let (first, answer) = client(move || {
+        let answer = client(move || {
             let mut c = Client::connect(p);
             let sid = c.send("GET", "a.test", "/", &[], None);
-            // The first head that arrives is the 103; the client keeps the answer after it.
-            let first = c.status(sid);
-            let answer = c.read(sid);
-            (first, answer)
+            c.read(sid)
         })
         .await;
-        assert_eq!(first, 103);
-        assert_eq!(answer.status, 200);
+        assert_eq!((answer.first_status, answer.status), (103, 200), "the interim head comes first");
         assert_eq!(answer.body, b"x");
         assert!(answer.headers.iter().all(|(n, _)| n != "link"), "{:?}", answer.headers);
     });

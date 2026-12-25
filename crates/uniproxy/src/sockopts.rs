@@ -174,7 +174,7 @@ fn to_servers(config: &Config) -> impl Iterator<Item = (String, &ServerSocket)> 
         });
         proxies.map(move |p| (site.host.to_string(), &p.server_socket, &p.backends))
     });
-    let of_listeners = config.tcp.iter().enumerate().map(|(i, t)| (format!("tcp listener {}", i + 1), &t.server_socket, &t.backends));
+    let of_listeners = config.tcp.iter().enumerate().map(|(i, t)| (format!("tcp listener {}", i + 1), &t.pool.server_socket, &t.pool.backends));
     of_sites.chain(of_listeners).flat_map(|(whose, route, servers)| {
         servers.iter().map(move |b| b.socket_as(route)).filter(|s| **s != ServerSocket::default()).map(move |s| (whose.clone(), s))
     })

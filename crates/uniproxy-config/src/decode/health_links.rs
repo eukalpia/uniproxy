@@ -13,10 +13,10 @@ use super::util::{LIST_MSG, block, bool_value, fields, get, has_ctl, null_error,
 /// Keys of `connect`: the parameters of one connection (HAProxy `tcp-check connect`).
 const CONNECT_KEYS: &[&str] = &["default", "port", "addr", "ssl", "sni", "alpn", "send_proxy", "socks4", "comment"];
 /// Keys of an HTTP request. They need the kind `http`, and a `path` or `path_fmt` to make a request.
-const HTTP_PROBE_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state"];
+const HTTP_PROBE_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "version"];
 /// Every probe key of an item: the request or the steps of its connection.
 const PROBE_KEYS: &[&str] = &[
-    "path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp",
+    "path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp", "version",
 ];
 /// Keys of the whole check, set once at the top of `health`.
 const WHOLE_KEYS: &[&str] = &[
@@ -184,6 +184,9 @@ fn decode_probe(d: &mut Diags, entries: &[Entry], kind: &CheckKind) -> HealthChe
     p.body = decode_body(d, entries);
     if let Some(e) = get(entries, "send_state") {
         p.send_state = bool_value(d, &e.value).unwrap_or(false);
+    }
+    if let Some(e) = get(entries, "version") {
+        p.version = super::health::http_version(d, &e.value);
     }
     if let Some(e) = get(entries, "h2") {
         p.h2 = bool_value(d, &e.value).unwrap_or(false);

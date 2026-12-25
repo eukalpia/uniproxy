@@ -47,9 +47,11 @@ const KEYS: &[&str] = &[
     "h2",
     "service",
     "then",
+    "comment",
+    "version",
 ];
 /// What only an HTTP check has: any of them makes it one, unless `type` says something else.
-const HTTP_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state"];
+const HTTP_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "version"];
 
 pub(super) fn default_http_health() -> HealthCheck {
     HealthCheck::default()
@@ -113,6 +115,12 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
             decode_health_extra(d, entries, &mut hc, tcp);
             decode_wire_keys(d, node, entries, &mut hc);
             hc.then = decode_links(d, entries, &hc.kind);
+            if let Some(e) = get(entries, "comment") {
+                hc.comment = text(d, &e.value).map(str::to_string);
+            }
+            if let Some(e) = get(entries, "version") {
+                hc.version = http_version(d, &e.value);
+            }
             if hc.path.as_deref() == Some("*") && hc.method != "OPTIONS" {
                 d.err(node.pos, "path: \"*\" бывает только с method: OPTIONS", None);
             }
@@ -131,6 +139,18 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
             None
         }
         Kind::Invalid => None,
+    }
+}
+
+/// `version`: the HTTP version of the request line. UniProxy sends HTTP/1.0 or HTTP/1.1.
+pub(super) fn http_version(d: &mut Diags, node: &Node) -> Option<String> {
+    let v = text(d, node)?;
+    match v {
+        "HTTP/1.0" | "HTTP/1.1" => Some(v.to_string()),
+        _ => {
+            d.err(node.pos, "version: UniProxy шлёт HTTP/1.0 или HTTP/1.1", None);
+            None
+        }
     }
 }
 

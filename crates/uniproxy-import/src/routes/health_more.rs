@@ -1,4 +1,4 @@
-//! Health checks beyond the base check: the rules of http-check and tcp-check. The values that
+//! Health checks beyond the base check: the ules of http-check and tcp-check. The values that
 //! servers may have of their own are in `health_values`. The first connection of a check is the
 //! keys of the check; each later one is an item of `then`.
 use super::health_chain::{self, Link};
@@ -66,9 +66,7 @@ fn set_links(base: &mut HealthCheck, links: Vec<Link>, servers: &[&Server], cx: 
     if let Some(h2) = first.h2 {
         base.h2 = h2;
     }
-    if c.comment.is_some() {
-        cx.diags.warn(first.line, "connect comment: в журнале UniProxy своя причина проверки, текст connect не переносится");
-    }
+    base.comment = c.comment.clone();
     if let Some(request) = &first.request {
         set_request(base, request);
     }
@@ -103,9 +101,11 @@ fn set_request(base: &mut HealthCheck, r: &crate::interp::Request) {
     base.path = Some(r.uri.clone().unwrap_or_else(|| "/".to_string()));
     base.path_fmt = r.uri_fmt.clone();
     base.method = r.method.clone().unwrap_or_else(|| "OPTIONS".to_string());
-    base.host = r.host.clone();
+    // HAProxy sends no Host unless `host` is set, and HTTP/1.0 unless `ver` says otherwise.
+    base.host = Some(r.host.clone().unwrap_or_default());
     base.headers = r.headers.iter().map(|(n, v)| (n.clone(), v.clone())).collect();
     base.body = r.body.clone();
+    base.version = Some(r.version.clone().unwrap_or_else(|| "HTTP/1.0".to_string()));
 }
 
 /// One later connection: what it connects with, and what it does there.
@@ -115,7 +115,8 @@ fn check_link(kind: &CheckKind, link: &Link) -> CheckLink {
         probe.path = r.uri.clone().or_else(|| r.uri_fmt.is_none().then(|| "/".to_string()));
         probe.path_fmt = r.uri_fmt.clone();
         probe.method = r.method.clone().unwrap_or_else(|| "OPTIONS".to_string());
-        probe.host = r.host.clone();
+        probe.host = Some(r.host.clone().unwrap_or_default());
+        probe.version = Some(r.version.clone().unwrap_or_else(|| "HTTP/1.0".to_string()));
         probe.headers = r.headers.clone();
         probe.body = r.body.clone();
     }

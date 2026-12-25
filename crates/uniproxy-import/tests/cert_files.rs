@@ -100,10 +100,18 @@ fn issuers_chain_path_is_an_error_with_its_line() {
 }
 
 #[test]
-fn ssl_load_extra_del_ext_is_an_error_with_its_line() {
+fn ssl_load_extra_del_ext_sets_key_del_ext_of_the_global_tls() {
     let src = format!("global\n    ssl-load-extra-del-ext\n{}", https(":443 ssl crt /etc/a.pem"));
+    let (cfg, d) = ok(&src);
+    assert!(!d.iter().any(|x| x.line == 2), "{d:#?}");
+    assert!(cfg.tls.key_del_ext);
+}
+
+#[test]
+fn ssl_load_extra_del_ext_with_an_argument_is_an_error_with_its_line() {
+    let src = format!("global\n    ssl-load-extra-del-ext yes\n{}", https(":443 ssl crt /etc/a.pem"));
     let d = fail(&src);
-    assert!(has_error(&d, 2, "ssl-load-extra-del-ext не переносится"), "{d:#?}");
+    assert!(has_error(&d, 2, "без аргументов"), "{d:#?}");
 }
 
 #[test]

@@ -40,6 +40,9 @@ impl TryFrom<&Balance> for Algo {
             Balance::Source => Ok(Algo::Source),
             Balance::First => Ok(Algo::First),
             Balance::Uri(_) | Balance::Header(_) | Balance::HeaderDomain(_) | Balance::UrlParam(_) => Ok(Algo::Hash),
+            Balance::RdpCookie(_) | Balance::Hash(_) => Ok(Algo::Hash),
+            // Round robin over the weights as they are: they are not changed at run time here.
+            Balance::StaticRr => Ok(Algo::RoundRobin),
         }
     }
 }

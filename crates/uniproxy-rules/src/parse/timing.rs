@@ -52,16 +52,13 @@ pub(super) fn pause(cx: &Cx) -> PResult<Action> {
     Ok(Action::Pause(time))
 }
 
-/// `wait-for-body time <time> [ at-least <bytes> ]`, in http-request rules. The response body
-/// is not waited for: it is forwarded as it comes. Without `at-least`, all of the body is
-/// waited for, or as much of it as [`MOST_BODY`].
+/// `wait-for-body time <time> [ at-least <bytes> ] [ use-large-buffer ] [ no-fail ]`. Without `at-least`,
+/// all of the body is waited for, or as much of it as [`MOST_BODY`], which is larger than a buffer of
+/// HAProxy, so that `use-large-buffer` changes nothing.
 pub(super) fn wait_for_body(cx: &Cx) -> PResult<Action> {
-    if cx.phase != Phase::Request {
-        return perr(cx.kw_pos, "'wait-for-body' is only for http-request rules");
-    }
     let key = cx.arg(0, "time <time>")?;
     if key.text != "time" {
-        return perr(key.pos, "expects 'time <time> [ at-least <bytes> ]'");
+        return perr(key.pos, "expects 'time <time> [ at-least <bytes> ] [ use-large-buffer ] [ no-fail ]'");
     }
     let t = cx.arg(1, "<time>")?;
     let time = constant_time(t)?;
@@ -79,8 +76,17 @@ pub(super) fn wait_for_body(cx: &Cx) -> PResult<Action> {
         };
         next = 4;
     }
+    let mut no_fail = false;
+    while let Some(w) = cx.args.get(next) {
+        match w.text.as_str() {
+            "no-fail" => no_fail = true,
+            "use-large-buffer" => {}
+            _ => break,
+        }
+        next += 1;
+    }
     cx.no_more(next)?;
-    Ok(Action::WaitForBody { time, enough })
+    Ok(Action::WaitForBody { time, enough, no_fail })
 }
 
 /// A time of the rule line: a constant (`5s`, or a bare number of milliseconds), or else an

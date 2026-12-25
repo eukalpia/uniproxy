@@ -17,6 +17,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod acme;
+pub use acme::AcmeControl;
 pub mod backend;
 pub mod errors;
 pub mod events;

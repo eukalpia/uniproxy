@@ -47,7 +47,13 @@ fn server(answer: usize) -> SocketAddr {
 
 /// A listener in front of `server` with these `content` rules.
 fn listener(server: SocketAddr, limits: &str, rules: &[&str], idle: Duration) -> SocketAddr {
+    listener_with(server, limits, rules, &[], idle)
+}
+
+/// As [`listener`], and with these `tcp-response` lines (`content ...`) too.
+fn listener_with(server: SocketAddr, limits: &str, rules: &[&str], response: &[&str], idle: Duration) -> SocketAddr {
     let texts: Vec<RuleText> = rules.iter().map(|r| RuleText { text: (*r).into(), file: "t".into(), line: 1, col: 1 }).collect();
+    let answers: Vec<RuleText> = response.iter().map(|r| RuleText { text: (*r).into(), file: "t".into(), line: 2, col: 1 }).collect();
     let cfg = TcpProxyConfig {
             stick: None,
         connect_timeout: Duration::from_secs(2),
@@ -59,7 +65,7 @@ fn listener(server: SocketAddr, limits: &str, rules: &[&str], idle: Duration) ->
         tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_secs(1),
-        rules: TcpRules::compile(&[], &texts, acls(limits)).unwrap().map(Arc::new),
+        rules: TcpRules::compile_full(&[], &texts, &answers, acls(limits), None, None).unwrap().map(Arc::new),
     };
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
@@ -96,6 +102,16 @@ fn a_download_takes_as_long_as_its_limit_says() {
         let addr = listener(server(200_000), "  d: { download: 512000b/s }\n", &["content set-bandwidth-limit d"], Duration::from_secs(5));
         let took = on_thread(move || exchange(addr, 0, 200_000)).await;
         // 390 ms, less the first piece and what a delay may be caught up by.
+        assert!(took > 300 * MS && took < 3_000 * MS, "{took:?}");
+    });
+}
+
+/// A `tcp-response` rule limits the download from the first bytes of the server on.
+#[test]
+fn a_tcp_response_rule_limits_the_download_it_has_read() {
+    rt::block_on(async {
+        let addr = listener_with(server(200_000), "  d: { download: 512000b/s }\n", &[], &["content set-bandwidth-limit d"], Duration::from_secs(5));
+        let took = on_thread(move || exchange(addr, 0, 200_000)).await;
         assert!(took > 300 * MS && took < 3_000 * MS, "{took:?}");
     });
 }

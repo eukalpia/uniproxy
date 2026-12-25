@@ -18,7 +18,7 @@ fn site(health: &str) -> Result<HealthCheck, String> {
 fn server_check(check: &str) -> Result<Option<ServerCheck>, String> {
     let src = format!("{CHECKS}tcp:\n  - listen: \":5432\"\n    health: off\n    to:\n      - addr: 10.0.0.1:5432\n        check: {check}\n");
     let c = from_yaml(&src, "t.yaml").map_err(|e| format!("{e:?}"))?;
-    Ok(c.tcp[0].backends[0].check.clone())
+    Ok(c.tcp[0].pool.backends[0].check.clone())
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn expect_rules_take_a_comment() {
 #[test]
 fn a_tcp_rule_takes_a_comment_too() {
     let src = "tcp:\n  - listen: \":6379\"\n    to: [\"10.0.0.1:6379\"]\n    health:\n      tcp:\n        - send: \"PING\\\\r\\\\n\"\n        - expect: {string: \"+PONG\", comment: pong}\n";
-    let steps = from_yaml(src, "t.yaml").unwrap().tcp.remove(0).health.tcp_steps;
+    let steps = from_yaml(src, "t.yaml").unwrap().tcp.remove(0).pool.health.tcp_steps;
     assert_eq!(steps[1], TcpStep::Expect(TcpExpect::String(b"+PONG".to_vec()), Some("pong".into()), ExpectOpts::default()));
 }
 

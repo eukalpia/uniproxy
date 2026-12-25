@@ -4,6 +4,7 @@
 //! (ключ сайта), путь, методы и заголовки. Если набор противоречив (два разных хоста), он
 //! отбрасывается: такой набор не совпадает ни с одним запросом.
 
+use crate::diag::Diags;
 use crate::interp::{AclDef, Ctx};
 use crate::lexer::Word;
 use uniproxy_config::model::{PathMatch, ValueMatch};
@@ -18,6 +19,131 @@ pub enum Prim {
     Method(Vec<String>),
     /// Заголовок (имя в нижнем регистре).
     Header(String, ValueMatch),
+    /// То, для чего своего матчера нет: часть условия `if` маршрута, как в HAProxy.
+    Acl(String),
+    /// Всё условие `unless` маршрута.
+    Unless(String),
+}
+
+/// `or` в любом регистре — то же, что `||` (acl.c).
+fn is_or(w: &Word) -> bool {
+    w.is("||") || w.text.eq_ignore_ascii_case("or")
+}
+
+/// Слово так, как его пишут в условии: в кавычках, если без них оно распалось бы.
+pub(crate) fn written(w: &str) -> String {
+    let plain = !w.is_empty() && !w.contains([' ', '\t', '#', '"', '\'', '\\', '$']);
+    if plain {
+        w.to_string()
+    } else if !w.contains('\'') {
+        format!("'{w}'")
+    } else {
+        format!("\"{}\"", w.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+/// Условие `use_backend`: что можно, становится матчерами маршрута (хост, путь, метод, заголовок), а
+/// остальное идёт в его `if` как есть. `try_native` говорит, что переносится матчерами.
+pub fn resolve_route(words: &[Word], acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Option<Dnf> {
+    let mut out: Dnf = Vec::new();
+    for group in words.split(is_or) {
+        if group.is_empty() {
+            cx.diags.error(line, "пустой операнд у «||»");
+            return None;
+        }
+        let atoms = terms(group, cx, line)?.into_iter().map(|t| term(t, acls, cx, line)).collect::<Vec<_>>();
+        let sets: Vec<Vec<Prim>> = product(&atoms).into_iter().filter_map(|set| merge(set).transpose()).collect::<Result<_, _>>().unwrap_or_else(|_| {
+            // Two paths in one condition, for example: then all of it is for `if`.
+            vec![vec![Prim::Acl(group.iter().map(|w| written(&w.text)).collect::<Vec<_>>().join(" "))]]
+        });
+        if out.len() + sets.len() > MAX_ALTERNATIVES {
+            cx.diags.error(line, "условие раскрывается более чем в 256 вариантов");
+            return None;
+        }
+        out.extend(sets);
+    }
+    if out.is_empty() {
+        cx.diags.warn(line, "условие никогда не выполняется: правило не даст маршрутов");
+    }
+    Some(out)
+}
+
+/// Одно слагаемое группы: отрицание и слова (`{`, что внутри, `}`, или имя ACL).
+pub(crate) struct Term<'a> {
+    pub(crate) negated: bool,
+    pub(crate) words: &'a [Word],
+    /// Первое слово без знаков `!`.
+    pub(crate) first: &'a str,
+}
+
+pub(crate) fn terms<'a>(group: &'a [Word], cx: &mut Ctx<'_>, line: usize) -> Option<Vec<Term<'a>>> {
+    let mut out = Vec::new();
+    let (mut i, mut negated) = (0, false);
+    while let Some(w) = group.get(i) {
+        let first = w.text.trim_start_matches('!');
+        negated ^= (w.text.len() - first.len()) % 2 == 1;
+        if first.is_empty() {
+            i += 1;
+            continue;
+        }
+        let len = match first {
+            "{" => match group[i..].iter().position(|x| x.is("}")) {
+                Some(end) => end + 1,
+                None => {
+                    cx.diags.error(line, "незакрытая «{» в условии");
+                    return None;
+                }
+            },
+            "}" => {
+                cx.diags.error(line, "лишняя «}» в условии");
+                return None;
+            }
+            _ => 1,
+        };
+        out.push(Term { negated, words: &group[i..i + len], first });
+        (i, negated) = (i + len, false);
+    }
+    if negated || out.is_empty() {
+        cx.diags.error(line, "«!» без условия после него");
+        return None;
+    }
+    Some(out)
+}
+
+/// Матчеры слагаемого, если они есть и значат то же самое, или оно само для `if`.
+fn term(t: Term<'_>, acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Vec<Prim> {
+    if !t.negated {
+        let mut tried = Diags::new();
+        let mut quiet = Ctx {
+            diags: &mut tried,
+            base_dir: cx.base_dir,
+            acls: cx.acls.clone(),
+            unix_bind: Default::default(),
+            tls_defaults: Default::default(),
+            socks4: cx.socks4,
+            lift: cx.lift.clone(),
+        };
+        let found = if t.first == "{" {
+            atom(&t.words[1..t.words.len() - 1], &mut quiet, line)
+        } else {
+            let defs: Vec<&AclDef> = acls.iter().filter(|a| a.name == t.first).collect();
+            let alts: Option<Vec<Vec<Prim>>> = defs.iter().map(|d| atom(&d.words, &mut quiet, d.line)).collect();
+            alts.filter(|a| !a.is_empty()).map(|a| a.concat())
+        };
+        if let Some(prims) = found
+            && !tried.has_errors()
+        {
+            cx.diags.extend(tried);
+            return prims;
+        }
+    }
+    let mut text = if t.negated { "!".to_string() } else { String::new() };
+    text.push_str(t.first);
+    for w in &t.words[1..] {
+        text.push(' ');
+        text.push_str(&written(&w.text));
+    }
+    vec![Prim::Acl(text)]
 }
 
 /// OR из AND-наборов. Пустой список — условие никогда не выполняется.
@@ -28,7 +154,7 @@ const MAX_ALTERNATIVES: usize = 256;
 /// Разбирает условие правила (слова после `if`). `None` — ошибка уже выдана.
 pub fn resolve(words: &[Word], acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Option<Dnf> {
     let mut out: Dnf = Vec::new();
-    for group in words.split(|w| w.is("||")) {
+    for group in words.split(is_or) {
         if group.is_empty() {
             cx.diags.error(line, "пустой операнд у «||»");
             return None;
@@ -200,6 +326,7 @@ fn merge(set: Vec<Prim>) -> Result<Option<Vec<Prim>>, String> {
                     out.push(prim);
                 }
             }
+            Prim::Acl(_) | Prim::Unless(_) => out.push(prim),
         }
     }
     Ok(Some(out))

@@ -16,6 +16,9 @@ pub struct UniqueId {
 pub struct CaptureSpec {
     /// Имя заголовка в нижнем регистре; `None` для объявленного слота.
     pub header: Option<String>,
+    /// `capture cookie <name>`: the value of this cookie (`Cookie` of the request, `Set-Cookie` of
+    /// the response). Instead of `header`.
+    pub cookie: Option<String>,
     /// Наибольшая длина сохраняемого значения (байт).
     pub len: usize,
 }

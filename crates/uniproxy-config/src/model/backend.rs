@@ -33,9 +33,8 @@ pub struct Backend {
     pub websocket_h1: bool,
     /// HAProxy `slowstart`: после возврата в строй вес растёт от нуля до полного за это время.
     pub slowstart: Option<Duration>,
-    /// Значение persistence-cookie, которое называет этот сервер (`cookie: <значение>`).
-    /// `None` — значение выводится из адреса.
-    pub cookie: Option<String>,
+    /// The persistence-cookie value of this server: derived, off, or named (`cookie:`).
+    pub cookie: ServerCookie,
     /// Имя сервера для `use_server` (`name: <имя>`). Уникально в бэкендах маршрута.
     pub name: Option<String>,
     /// `minconn`: при `fullconn` лимит соединений плавно растёт от этого до `max_connections`.
@@ -137,7 +136,7 @@ impl Backend {
             http2: false,
             websocket_h1: false,
             slowstart: None,
-            cookie: None,
+            cookie: ServerCookie::Derived,
             name: None,
             minconn: None,
             replicas: Replicas::One,
@@ -233,4 +232,18 @@ pub enum Sni {
     /// Формат с `%[…]`: у каждого запроса или TCP-клиента имя своё. Если имени не вышло, берётся
     /// имя из адреса.
     Format(String),
+}
+
+/// The persistence-cookie value of a server of a route that has `cookie:`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ServerCookie {
+    /// No `cookie:` key: an id derived from the server's address, the same between starts. While the
+    /// route has dynamic cookies, the server's own is the dynamic one.
+    #[default]
+    Derived,
+    /// `cookie: off` written without quotes: the server has no cookie, as HAProxy's server without
+    /// `cookie`. Its answers remove the client's cookie; rewrite and prefix leave it alone.
+    Off,
+    /// `cookie: <value>`: the value the server is named by.
+    Named(String),
 }

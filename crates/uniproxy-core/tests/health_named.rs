@@ -62,11 +62,11 @@ fn a_named_check_with_an_override_takes_a_server_down_and_brings_it_back() {
              tcp:\n  - listen: \":5432\"\n    health: off\n    to:\n      - addr: \"{addr}\"\n        check: {{use: hc, every: 20ms, rise: 1, fall: 1}}\n"
         );
         let l = uniproxy_config::from_yaml(&src, "t.yaml").unwrap().tcp.remove(0);
-        let b = &l.backends[0];
+        let b = &l.pool.backends[0];
         let acls = AclSet::new();
-        let mut checks = ChecksBuilder::new(&l.health, &l.backend_tls, &acls).unwrap();
+        let mut checks = ChecksBuilder::new(&l.pool.health, &l.pool.backend_tls, &acls).unwrap();
         checks.add(b, 1, &mut TlsBuilder::new(None)).unwrap();
-        let pool = Pool::with_limits(vec![ServerSpec::of(b, &l.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default())], Algo::RoundRobin);
+        let pool = Pool::with_limits(vec![ServerSpec::of(b, &l.pool.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default())], Algo::RoundRobin);
         rt::spawn(run_checks(pool.clone(), checks.done()));
         let s = pool.servers()[0].clone();
 

@@ -12,7 +12,7 @@ use uniproxy_core::lb::{Pool, Server};
 use uniproxy_log::{Level, LogHandle, is_anomaly};
 use uniproxy_route::SiteId;
 use uniproxy_rt as rt;
-use uniproxy_rules::LogLevel;
+use uniproxy_rules::{LogFmt, LogLevel};
 
 use crate::client_conn::{ClientConn, Speaks};
 use crate::ctx::ConnInfo;
@@ -78,12 +78,28 @@ pub(crate) fn finished(
         // A client that was too slow has made no mistake (as in HAProxy).
         stick.refused_request(if ex.status == 408 { 0 } else { ex.status });
     }
+    // `do-log` lines come first: the rules wrote them while the request was going on.
+    if let (Some(t), Some(logs), Some(line)) = (txn, &w.log, line) {
+        let asked = t.do_logs();
+        if let Some(spec) = w.svc.log.for_site(site.map(SiteId::index)).filter(|_| !asked.is_empty())
+            && let Some(log) = logs.get(spec.handle)
+        {
+            for (profile, phase) in asked {
+                let out = profile.as_deref().and_then(|name| w.svc.log_profiles.of(name, phase));
+                match out {
+                    Some(out) if out.drop => {}
+                    Some(out) => write_log(w, log, spec, Level::Info, conn, reached, line, ex, txn, came, out.format.as_ref()),
+                    None => write_log(w, log, spec, Level::Info, conn, reached, line, ex, txn, came, None),
+                }
+            }
+        }
+    }
     if let (Some(logs), Some(line)) = (&w.log, line)
         && let Some(spec) = w.svc.log.for_site(site.map(SiteId::index))
         && let Some(log) = logs.get(spec.handle)
         && let Some(level) = level(w, site, spec, ex, txn)
     {
-        write_log(w, log, spec, level, conn, reached, line, ex, txn, came);
+        write_log(w, log, spec, level, conn, reached, line, ex, txn, came, None);
         // `%lc` of the next line counts this one (log.c increments after the line is built).
         if let Some(written) = &w.svc.log.written {
             written[usize::from(conn.tls.is_some())].fetch_add(1, Relaxed);
@@ -170,15 +186,17 @@ fn write_log(
     ex: &Exchange,
     txn: Option<&Txn>,
     came: &Arrival,
+    over: Option<&LogFmt>,
 ) {
     let (peer, tls) = (conn.peer, conn.tls.is_some());
     let place = Place { w, tls, site: reached.site.map(SiteId::index), route: reached.route };
     let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
     // Structured data is only for syslog targets; without them nothing is rendered for it.
     let sd = spec.sd.as_ref().filter(|_| log.wants_sd());
-    let fmt = match &spec.line {
-        Line::Format(f) => Some(f),
-        Line::Default | Line::Json => None,
+    let fmt = match (over, &spec.line) {
+        (Some(f), _) => Some(f),
+        (None, Line::Format(f)) => Some(f),
+        (None, Line::Default | Line::Json) => None,
     };
     let info = (fmt.is_some() || sd.is_some()).then(|| AccessInfo {
         place,
@@ -247,6 +265,14 @@ struct AccessInfo<'a> {
 }
 
 impl AccessInfo<'_> {
+    /// `%CC` and `%CS`: the first cookie capture of the site in that direction, as the slot has it.
+    fn cookie_capture(&self, response: bool) -> Option<Cow<'_, [u8]>> {
+        let site = self.place.site?;
+        let specs = &self.place.w.svc.site_ext[site].captures[usize::from(response)].specs;
+        let slot = specs.iter().position(|s| s.cookie.is_some())?;
+        self.txn?.captured(response, slot)
+    }
+
     /// The last server that was tried.
     fn server(&self) -> Option<&Server> {
         self.ex.tried.as_ref().map(|seat| &**seat.server())
@@ -360,6 +386,12 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     }
     fn unique_id(&self) -> Option<&[u8]> {
         self.txn?.id()
+    }
+    fn request_cookie(&self) -> Option<Cow<'_, [u8]>> {
+        self.cookie_capture(false)
+    }
+    fn response_cookie(&self) -> Option<Cow<'_, [u8]>> {
+        self.cookie_capture(true)
     }
     fn request_captures(&self) -> usize {
         self.txn.map_or(0, |t| t.captures(false))

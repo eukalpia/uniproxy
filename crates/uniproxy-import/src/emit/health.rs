@@ -84,6 +84,9 @@ fn extras(out: &mut String, h: &HealthCheck) {
     if h.h2 {
         out.push_str(", h2: true");
     }
+    if let Some(c) = &h.comment {
+        let _ = write!(out, ", comment: {}", quote(c));
+    }
     let target = ServerCheck { port: h.port, addr: h.addr, tls: h.tls, send_proxy: h.send_proxy, socks4: h.socks4, sni: h.sni.clone(), ..ServerCheck::default() };
     for part in check_parts(&target) {
         let _ = write!(out, ", {part}");
@@ -111,6 +114,9 @@ fn extras(out: &mut String, h: &HealthCheck) {
 fn request_keys(out: &mut String, h: &HealthCheck) {
     if let Some(host) = &h.host {
         let _ = write!(out, ", host: {}", quote(host));
+    }
+    if let Some(v) = &h.version {
+        let _ = write!(out, ", version: {}", quote(v));
     }
     match &h.body {
         Some(HttpBody::Text(t)) => {
@@ -357,6 +363,9 @@ fn tcp_want(want: &TcpExpect) -> (String, String) {
             (quote(&format!("!{key}")), value)
         }
         TcpExpect::RString(re) => ("rstring".into(), quote(re)),
+        TcpExpect::RBinary(re) => ("rbinary".into(), quote(re)),
+        TcpExpect::StringLf(f) => ("string-lf".into(), quote(f)),
+        TcpExpect::BinaryLf(f) => ("binary-lf".into(), quote(f)),
         // The text of `string` is taken as it is written.
         TcpExpect::String(b) if b.iter().all(|c| matches!(c, 0x20..=0x7e)) => ("string".into(), quote(&String::from_utf8_lossy(b))),
         TcpExpect::String(b) | TcpExpect::Binary(b) => ("binary".into(), quote(&b.iter().map(|x| format!("{x:02x}")).collect::<String>())),

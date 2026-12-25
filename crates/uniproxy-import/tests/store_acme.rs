@@ -141,24 +141,46 @@ fn acme_directory_and_contact_become_the_tls_block() {
 }
 
 #[test]
-fn an_acme_section_without_a_key_type_warns_that_the_key_is_p256() {
+fn an_acme_section_without_a_key_type_is_p384_as_in_haproxy() {
     let src = format!("acme LE\n    directory https://ca.example/dir\n{}", https(":443 ssl crt /etc/a.pem"));
-    let (_, d) = ok(&src);
-    assert!(has_warning(&d, 1, "ECDSA P-384"), "{d:#?}");
+    let (cfg, d) = ok(&src);
+    assert_eq!(cfg.tls.acme_key_curve, uniproxy_config::model::AcmeKeyCurve::P384);
+    assert!(d.iter().all(|x| !x.message.contains("P-384")), "no warning about the key: {d:#?}");
+}
+
+#[test]
+fn profile_curve_account_key_and_map_are_carried_or_said_to_be_unneeded() {
+    let src = format!(
+        "acme LE\n\
+         \x20   directory https://ca.example/dir\n\
+         \x20   profile shortlived\n\
+         \x20   keytype ECDSA\n\
+         \x20   curves secp256r1\n\
+         \x20   account-key /etc/acme/account.pem\n\
+         \x20   map /etc/acme.map\n\
+         {}",
+        https(":443 ssl crt /etc/a.pem")
+    );
+    let (cfg, d) = ok(&src);
+    assert_eq!(cfg.tls.acme_profile.as_deref(), Some("shortlived"));
+    assert_eq!(cfg.tls.acme_key_curve, uniproxy_config::model::AcmeKeyCurve::P256);
+    assert_eq!(cfg.tls.acme_account_key, Some(PathBuf::from("/etc/acme/account.pem")));
+    assert!(has_warning(&d, 7, "map не переносится"), "{d:#?}");
+    let (cfg, _) = ok(&format!("acme LE\n    directory https://ca.example/dir\n    curves P-384\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert_eq!(cfg.tls.acme_key_curve, uniproxy_config::model::AcmeKeyCurve::P384);
 }
 
 #[test]
 fn acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line() {
     for (line, needle) in [
-        ("challenge dns-01", "challenge dns-01 не переносится"),
+        ("challenge-ready none", "challenge-ready none не переносится"),
+        ("challenge-ready dns", "challenge-ready dns не переносится"),
         ("keytype RSA", "keytype RSA не переносится"),
-        ("curves P-384", "curves P-384 не переносится"),
+        ("curves P-999", "curves P-999 не переносится"),
         ("bits 2048", "bits не переносится"),
-        ("account-key /etc/acme/a.key", "account-key не переносится"),
         ("reuse-key on", "reuse-key on не переносится"),
-        ("profile shortlived", "profile не переносится"),
-        ("eab-key-id kid", "eab-key-id не переносится"),
-        ("map /etc/acme.map", "map не переносится"),
+        ("eab-mac-alg HS999", "eab-mac-alg HS999"),
+        ("provider-name x", "provider-name не переносится"),
     ] {
         let src = format!("acme LE\n    directory https://ca.example/dir\n    {line}\n{}", https(":443 ssl crt /etc/a.pem"));
         let d = fail(&src);
@@ -175,4 +197,66 @@ fn an_acme_section_needs_a_directory_and_one_contact() {
         https(":443 ssl crt /etc/a.pem")
     ));
     assert!(has_error(&d, 4, "одну почту"), "{d:#?}");
+}
+
+#[test]
+fn acme_eab_files_become_the_binding_of_the_tls_block() {
+    let src = format!(
+        "acme LE\n\
+         \x20   directory https://ca.example/dir\n\
+         \x20   eab-key-id /etc/acme/kid\n\
+         \x20   eab-mac-key /etc/acme/mac\n\
+         \x20   eab-mac-alg HS512\n\
+         {}",
+        https(":443 ssl crt /etc/a.pem")
+    );
+    let (cfg, _) = ok(&src);
+    let eab = cfg.tls.acme_eab.expect("binding");
+    assert_eq!(eab.key_id_file, PathBuf::from("/etc/acme/kid"));
+    assert_eq!(eab.mac_key_file, PathBuf::from("/etc/acme/mac"));
+    assert_eq!(eab.mac_alg, uniproxy_config::model::AcmeMacAlg::Hs512);
+}
+
+#[test]
+fn acme_eab_without_its_mac_key_or_twice_is_an_error() {
+    let d = fail(&format!("acme LE\n    directory https://ca.example/dir\n    eab-key-id kid\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert!(has_error(&d, 1, "нужны вместе"), "{d:#?}");
+    let d = fail(&format!(
+        "acme LE\n    directory https://ca.example/dir\n    eab-key-id /a\n    eab-key-id /b\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    ));
+    assert!(has_error(&d, 4, "задан дважды"), "{d:#?}");
+}
+
+#[test]
+fn dns01_with_a_delay_is_carried_and_the_other_readiness_is_not() {
+    let (cfg, _) = ok(&format!(
+        "acme LE\n    directory https://ca.example/dir\n    challenge dns-01\n    challenge-ready delay\n    dns-delay 45s\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    ));
+    assert_eq!(cfg.tls.acme_challenge, uniproxy_config::model::AcmeChallengeType::Dns01);
+    assert_eq!(cfg.tls.acme_dns_delay, Some(std::time::Duration::from_secs(45)));
+    let d = fail(&format!("acme LE\n    directory https://ca.example/dir\n    challenge dns-01\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert!(has_error(&d, 1, "нужен challenge-ready cli или delay"), "{d:#?}");
+    let d = fail(&format!("acme LE\n    directory https://ca.example/dir\n    challenge-ready delay\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert!(has_error(&d, 1, "только с challenge dns-01"), "{d:#?}");
+}
+
+#[test]
+fn dns01_with_the_operators_signal_and_a_timeout_is_carried() {
+    let (cfg, _) = ok(&format!(
+        "acme LE\n    directory https://ca.example/dir\n    challenge dns-01\n    challenge-ready cli\n    dns-timeout 10m\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    ));
+    assert!(cfg.tls.acme_dns_cli);
+    assert_eq!(cfg.tls.acme_dns_timeout, Some(std::time::Duration::from_secs(600)));
+    assert_eq!(cfg.tls.acme_dns_delay, None);
+    let d = fail(&format!("acme LE\n    directory https://ca.example/dir\n    challenge-ready cli\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert!(has_error(&d, 1, "только с challenge dns-01"), "{d:#?}");
+}
+
+#[test]
+fn tls_alpn01_is_carried() {
+    let (cfg, _) = ok(&format!("acme LE\n    directory https://ca.example/dir\n    challenge tls-alpn-01\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert_eq!(cfg.tls.acme_challenge, uniproxy_config::model::AcmeChallengeType::TlsAlpn01);
 }

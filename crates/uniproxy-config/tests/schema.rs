@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "name, id, guid, path, methods, header, query, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, be_unpublished, force_be_switch, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, max_keep_alive_queue, checkcache, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts";
+    "name, id, guid, path, methods, header, query, if, unless, by_name, use_route, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, be_unpublished, force_be_switch, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, max_keep_alive_queue, checkcache, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -34,7 +34,7 @@ fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
     let src = "zzz: 1\nsites:\n  a.com:\n    to: a:1\n";
     one(
         src,
-        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, checks, sites, tcp, userlists, run, api, server_state, stick_tables, bandwidth, http_errors, trusted_proxies, dns, fastcgi_apps, rings, log_forwards, mailers, peers, set_vars, http_err_codes, http_fail_codes",
+        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, acme, log, limits, checks, sites, tcp, userlists, run, api, server_state, stick_tables, bandwidth, http_errors, trusted_proxies, dns, resolvers, log_profiles, fastcgi_apps, rings, log_forwards, mailers, peers, set_vars, http_err_codes, http_fail_codes",
     );
 }
 
@@ -173,7 +173,7 @@ fn route_with_neither_to_nor_redirect_is_rejected() {
     let src = "sites:\n  example.com:\n    routes:\n      - path: /old/*\n";
     one(
         src,
-        "config.yaml:4:9: маршрут должен содержать to, files или redirect",
+        "config.yaml:4:9: маршрут должен содержать to, files, redirect или use_route",
     );
 }
 
@@ -443,7 +443,7 @@ fn tcp_rejects_redirect_key() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    redirect: x\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: id, guid, listen, alerts, to, balance, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth",
+        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: id, guid, listen, alerts, to, balance, hash, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, tcp_response, stick, use_server, force_persist, persist, redispatch, allbackups, fullconn, persist_rdp_cookie, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth, routes",
     );
 }
 
@@ -533,9 +533,9 @@ fn tcp_proxy_and_limit_defaults_are_visible_in_the_model() {
     let cfg = from_yaml(src, "config.yaml").expect("valid config");
     let t = &cfg.tcp[0];
     assert!(!t.accept_proxy.is_on());
-    assert_eq!(t.backends[0].send_proxy, ProxyProtocol::Off);
+    assert_eq!(t.pool.backends[0].send_proxy, ProxyProtocol::Off);
     assert_eq!(t.max_connections, 100_000);
-    assert_eq!(t.retries, 3);
+    assert_eq!(t.pool.retries, 3);
 }
 
 #[test]
@@ -545,9 +545,9 @@ fn tcp_proxy_and_limit_values_are_decoded() {
     let cfg = from_yaml(src, "config.yaml").expect("valid config");
     let t = &cfg.tcp[0];
     assert!(t.accept_proxy.is_on());
-    assert_eq!(t.backends[0].send_proxy, ProxyProtocol::V2);
+    assert_eq!(t.pool.backends[0].send_proxy, ProxyProtocol::V2);
     assert_eq!(t.max_connections, 50_000);
-    assert_eq!(t.retries, 2);
+    assert_eq!(t.pool.retries, 2);
 }
 
 #[test]
@@ -606,7 +606,7 @@ fn tcp_listener_key_hint_lists_proxy_and_limit_keys() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    proxy: v2\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: id, guid, listen, alerts, to, balance, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth",
+        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: id, guid, listen, alerts, to, balance, hash, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, tcp_response, stick, use_server, force_persist, persist, redispatch, allbackups, fullconn, persist_rdp_cookie, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth, routes",
     );
 }
 

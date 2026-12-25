@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 mod dns;
+mod log_profile;
 mod health;
 mod http3;
 mod log_forward;
@@ -40,6 +41,7 @@ fn listen_object(web: bool) -> Value {
         "name": { "type": "string", "minLength": 1, "description": "Имя слушателя в статистике (HAProxy bind name)." },
         "label": { "type": "string", "minLength": 1, "description": "Надпись слушателя (HAProxy bind label)." },
         "guid_prefix": { "type": "string", "minLength": 1, "maxLength": 125, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Префикс глобального имени слушателя: префикс-0 (HAProxy guid-prefix)." },
+        "proto": { "enum": ["h1", "h2"], "description": "Только HTTP/1.1 (h1: без h2 в ALPN, преамбула HTTP/2 без TLS — 400) или только HTTP/2 (h2: всё, кроме преамбулы, отказ)." },
         "defer_accept": { "type": "boolean", "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные." },
         "tfo": { "type": "boolean", "description": "TCP Fast Open на слушающем сокете." },
         "mss": { "type": "integer", "minimum": 88, "maximum": 65535, "description": "TCP_MAXSEG слушающего сокета (Linux)." },
@@ -130,6 +132,7 @@ fn schema() -> Value {
         "properties": {
             "listen": { "$ref": "#/$defs/listen" },
             "tls": { "$ref": "#/$defs/globalTls" },
+            "acme": acme_sections_schema(),
             "log": { "$ref": "#/$defs/log" },
             "limits": { "$ref": "#/$defs/limits" },
             "trusted_proxies": {
@@ -138,6 +141,8 @@ fn schema() -> Value {
                 "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса, диапазоны и unix — все, кто подключается через unix-сокет."
             },
             "dns": dns::dns_schema(),
+            "resolvers": dns::resolvers_schema(),
+            "log_profiles": log_profile::log_profiles_schema(),
             "api": api_schema(),
             "server_state": server_state_schema(),
             "http_errors": http_errors_schema(),
@@ -167,6 +172,7 @@ fn schema() -> Value {
             "size": { "type": "string", "pattern": SIZE },
             "rate": { "type": "string", "pattern": RATE },
             "speed": { "type": "string", "pattern": SPEED },
+            "crtStore": crt_store_schema(),
             "certRef": {
                 "anyOf": [
                     { "type": "string", "minLength": 1, "description": "Файл PEM или каталог с ними. Ключ в том же файле или в <файл>.key." },
@@ -221,6 +227,7 @@ fn schema() -> Value {
             "httpTimeouts": http_timeouts_schema(),
             "headerRules": header_rules_schema(),
             "tcpListener": tcp_listener_schema(),
+            "tcpRoute": tcp_route_schema(),
             "alerts": mail::alerts_schema(),
             "clientAuth": object(json!({
                 "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
@@ -303,7 +310,7 @@ fn http_errors_schema() -> Value {
         "description": "Секции страниц ошибок HAProxy (http-errors): имя → коды. Сайт импортирует секцию через errorfiles.",
         "additionalProperties": {
             "type": "object",
-            "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
+            "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
             "additionalProperties": {
                 "description": "Путь к файлу с полным HTTP-ответом (errorfile) или блок {loc, code} (errorloc, errorloc303).",
                 "anyOf": [
@@ -311,7 +318,12 @@ fn http_errors_schema() -> Value {
                     object(json!({
                         "loc": { "type": "string", "minLength": 1, "description": "Адрес для Location." },
                         "code": { "enum": [302, 303], "default": 302 }
-                    }), &["loc"])
+                    }), &["loc"]),
+                    object(json!({
+                        "text": { "type": "string", "description": "Тело страницы (http-error string)." },
+                        "content_type": { "type": "string", "minLength": 1, "description": "Content-Type страницы." },
+                        "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Дополнительные заголовки ответа (hdr)." }
+                    }), &["text", "content_type"])
                 ]
             }
         }
@@ -434,6 +446,62 @@ fn with_tls_policy(mut keys: Value) -> Value {
     keys
 }
 
+/// The keys of one ACME section (`acme.<name>`), with the same meaning as `tls.acme_*` without the
+/// prefix.
+fn acme_section_props(prefix: &str) -> Value {
+    let k = |name: &str| format!("{prefix}{name}");
+    let mut props = serde_json::Map::new();
+    props.insert(k("email"), json!({ "type": "string", "format": "email", "description": "Почта для ACME." }));
+    props.insert(k("ca"), json!({ "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." }));
+    props.insert(k("challenge"), json!({ "type": "string", "enum": ["http-01", "dns-01", "tls-alpn-01"], "default": "http-01", "description": "Проверка домена, как tls.acme_challenge." }));
+    props.insert(k("dns_cli"), json!({ "type": "boolean", "default": false, "description": "С dns-01: ждать acme challenge_ready." }));
+    props.insert(k("dns_delay"), json!({ "type": "string", "description": "С dns-01: пауза до проверки записи." }));
+    props.insert(k("dns_timeout"), json!({ "type": "string", "description": "Сколько ждать сигнала или записи (10m)." }));
+    props.insert(k("key_curve"), json!({ "type": "string", "enum": ["P-256", "P-384"], "default": "P-256", "description": "Кривая ключа сертификата." }));
+    props.insert(k("profile"), json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Профиль сертификата, который просит CA." }));
+    props.insert(k("provider_name"), json!({ "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name в HAProxy); печатается с TXT-записью." }));
+    props.insert(k("vars"), json!({ "type": "string", "maxLength": 256, "description": "Произвольный текст для внешней программы (acme-vars в HAProxy); печатается с TXT-записью." }));
+    props.insert(k("account_key"), json!({ "type": "string", "minLength": 1, "description": "Файл ключа аккаунта; создаётся, если его нет." }));
+    props.insert(
+        k("eab"),
+        object(
+            json!({
+                "key_id_file": { "type": "string", "minLength": 1, "description": "Файл с ключом EAB (key id)." },
+                "mac_key_file": { "type": "string", "minLength": 1, "description": "Файл с MAC-ключом EAB в base64url." },
+                "mac_alg": { "type": "string", "enum": ["HS256", "HS384", "HS512"], "default": "HS256", "description": "Алгоритм MAC для привязки." }
+            }),
+            &["key_id_file", "mac_key_file"],
+        ),
+    );
+    Value::Object(props)
+}
+
+/// The top-level `acme` block: named sections, each with the keys of `tls.acme_*`.
+fn acme_sections_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Именованные секции ACME: у каждой свой аккаунт и каталог состояния. Сайт выбирает секцию через tls: {acme: NAME}.",
+        "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$" },
+        "additionalProperties": object(acme_section_props(""), &[])
+    })
+}
+
+/// One `tls.crt_store` entry: a certificate that a section issues for the names given.
+fn crt_store_schema() -> Value {
+    object(
+        json!({
+            "alias": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Имя сертификата (acme status, acme renew). По умолчанию первое имя." },
+            "acme": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Секция acme, которая выдаёт сертификат." },
+            "domains": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "DNS-имена в сертификате; первое — CN." },
+            "ips": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 2 }, "description": "IP-адреса как IP SAN (RFC 8738)." },
+            "keytype": { "type": "string", "enum": ["ECDSA"], "description": "Тип ключа временного сертификата (с generate_dummy)." },
+            "curves": { "type": "string", "enum": ["P-256", "P-384"], "description": "Кривая временного ключа (с generate_dummy)." },
+            "generate_dummy": { "type": "boolean", "default": false, "description": "Временный сертификат делается с ключом из keytype и curves." }
+        }),
+        &["acme"],
+    )
+}
+
 fn global_tls_schema() -> Value {
     object(with_tls_policy(json!({
         "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." },
@@ -443,6 +511,23 @@ fn global_tls_schema() -> Value {
         "default_cert": { "$ref": "#/$defs/certRef", "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}." },
         "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке." },
         "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." },
+        "key_del_ext": { "type": "boolean", "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy)." },
+        "acme_scheduler": { "type": "string", "enum": ["auto", "off"], "default": "auto", "description": "auto: сертификаты продлеваются сами; off: только по команде acme renew (acme.scheduler в HAProxy)." },
+        "acme_provider_name": { "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name)." },
+        "acme_vars": { "type": "string", "maxLength": 256, "description": "Текст для внешней программы (acme-vars)." },
+        "crt_store": { "type": "array", "items": { "$ref": "#/$defs/crtStore" }, "description": "Сертификаты, которые секция acme выдаёт на имена записи (crt-store с load ... acme в HAProxy). Пока не выдан, отдаётся временный самоподписанный." },
+        "acme_profile": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Профиль сертификата, который просит CA (draft-ietf-acme-profiles; например shortlived). Не задан — политика CA по умолчанию." },
+        "acme_key_curve": { "type": "string", "enum": ["P-256", "P-384"], "default": "P-256", "description": "Кривая ключа сертификата ACME (keytype ECDSA и curves в HAProxy; там по умолчанию P-384)." },
+        "acme_challenge": { "type": "string", "enum": ["http-01", "dns-01", "tls-alpn-01"], "default": "http-01", "description": "Проверка домена: http-01 (по умолчанию), dns-01 (нужен для имён с подстановкой *) или tls-alpn-01 (ответ даёт сам TLS-слушатель на 443, RFC 8737)." },
+        "acme_dns_cli": { "type": "boolean", "default": false, "description": "С dns-01: ждать сигнала оператора (команда acme challenge_ready) о том, что TXT-запись создана (challenge-ready cli в HAProxy)." },
+        "acme_dns_timeout": { "type": "string", "description": "Сколько ждать сигнала или записи, прежде чем отказаться (dns-timeout, 10m). Не входит в срок заказа." },
+        "acme_dns_delay": { "type": "string", "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). Обязательна с dns-01, больше нуля." },
+        "acme_account_key": { "type": "string", "minLength": 1, "description": "Файл ключа аккаунта ACME, PKCS#8 PEM, P-256; создаётся, если его нет. Не задан — account.key.pem в storage." },
+        "acme_eab": object(json!({
+            "key_id_file": { "type": "string", "minLength": 1, "description": "Файл с ключом EAB (key id), одна строка ASCII (eab-key-id в HAProxy)." },
+            "mac_key_file": { "type": "string", "minLength": 1, "description": "Файл с MAC-ключом EAB в base64url, одна строка (eab-mac-key в HAProxy)." },
+            "mac_alg": { "type": "string", "enum": ["HS256", "HS384", "HS512"], "default": "HS256", "description": "Алгоритм MAC для привязки (eab-mac-alg)." }
+        }), &["key_id_file", "mac_key_file"]),
         "ocsp": object(json!({
             "update": { "type": "boolean", "default": false, "description": "Обновлять ответы OCSP, которые отдаются вместе с сертификатами (ocsp-update в HAProxy). Выключено: ни один запрос не уходит к серверу OCSP." },
             "min_delay": { "type": "string", "description": "Самое короткое время между двумя запросами для одного сертификата (5m)." },
@@ -499,6 +584,8 @@ fn limits_schema() -> Value {
         "max_sessions_per_second": count_schema("Соединений за секунду, которые пропустили правила connection. По умолчанию без предела."),
         "max_tls_per_second": count_schema("Начатых рукопожатий TLS за секунду. По умолчанию без предела."),
         "max_compressions": count_schema("Одновременно сжимаемых ответов на процесс. По умолчанию 256."),
+        "spread_connections": { "enum": ["load", "even", "off"], "description": "Как новые соединения делятся между потоками: load — потоку, у которого меньше дел (по умолчанию), even — по очереди, off — как раздало ядро." },
+        "max_pipes": { "type": "integer", "minimum": 0, "maximum": 1000000, "description": "Каналов системы, через которые большие тела идут без копирования (Linux). 0 — копировать всё. По умолчанию — сколько позволяет лимит открытых файлов." },
         "peers_max_updates": count_schema("Обновлений таблиц peers, которые одна сессия шлёт подряд (tune.peers.max-updates-at-once). По умолчанию 200."),
         "max_compression_rate": { "$ref": "#/$defs/size", "description": "Сколько байт ответов сжимать за секунду. По умолчанию без предела." },
         "max_compression_cpu": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100." },
@@ -582,13 +669,15 @@ fn http2_upstream_schema() -> Value {
         "max_streams": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Потоков на соединение к серверу одновременно. По умолчанию 100." },
         "initial_window": { "$ref": "#/$defs/size", "description": "Окно потока, от 64k до 1m. По умолчанию 128k." },
         "connection_window": { "$ref": "#/$defs/size", "description": "Окно соединения к серверу, от 64k до 16m. По умолчанию 12800k." },
-        "glitches_threshold": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Нарушений протокола на соединение с сервером. По умолчанию 1000." }
+        "glitches_threshold": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Нарушений протокола на соединение с сервером. По умолчанию 1000." },
+        "max_frame_size": { "$ref": "#/$defs/size", "description": "Наибольший кадр, который прокси принимает от сервера, от 16k до 16m. По умолчанию 16k." }
     }), &[])
 }
 
 fn capture_spec_schema() -> Value {
     object(json!({
         "header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Заголовок; без него слот объявлен (declare capture) и заполняется правилом capture ... id." },
+        "cookie": { "type": "string", "pattern": "^[^=;, \\t]+$", "description": "Имя cookie: его значение из Cookie запроса и Set-Cookie ответа. Вместо header." },
         "len": { "type": "integer", "minimum": 1, "maximum": 4096 }
     }), &["len"])
 }
@@ -637,7 +726,7 @@ fn tcp_tls_schema() -> Value {
 }
 
 fn tcp_listener_schema() -> Value {
-    object(json!({
+    let mut v = object(json!({
         "listen": { "anyOf": [{ "$ref": "#/$defs/address" }, listen_object(false)] },
         "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов этого listener-а." },
         "to": { "$ref": "#/$defs/backends" },
@@ -656,6 +745,16 @@ fn tcp_listener_schema() -> Value {
         "server_socket": { "$ref": "#/$defs/serverSocket" },
         "acls": { "$ref": "#/$defs/acls" },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
+        "tcp_response": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-response content ... и inspect-delay 5s: что делать с первыми байтами сервера до того, как они пойдут клиенту." },
+        "stick": { "type": "array", "items": { "type": "string" }, "description": "Строки stick без слова: match, on, store-request (ключ из клиента: src, dst, req.payload, req.ssl_sni ...). store-response в TCP не поддержан." },
+        "use_server": { "type": "array", "items": { "type": "string" }, "description": "Строки «имя [if|unless условие]»: сервер по имени бэкенда для соединения, которое подходит под условие." },
+        "force_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " }, "description": "Условия, при которых сервер из use_server и stick берётся даже недоступный." },
+        "persist": { "type": "boolean", "default": false, "description": "option persist: сервер из use_server и stick берётся даже если он недоступен." },
+        "redispatch": { "$ref": "#/$defs/redispatch", "description": "option redispatch: на повторе уйти с закреплённого сервера." },
+        "persist_rdp_cookie": { "anyOf": [{ "type": "boolean" }, { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }], "description": "persist rdp-cookie(<имя>): сервер, названный RDP-cookie клиента (адрес и порт), берётся даже если он недоступен. true — имя msts." },
+        "hash": { "$ref": "#/$defs/hash", "description": "Для balance hash и rdp-cookie: hash-type, hash-balance-factor." },
+        "allbackups": { "type": "boolean", "default": false, "description": "allbackups: все резервные серверы принимают клиентов, а не только первый свободный." },
+        "fullconn": { "type": "integer", "minimum": 1, "description": "Нагрузка, при которой серверы с minconn доходят до max_connections. Без неё: 10 % от max_connections слушателя." },
         "accept_proxy": { "anyOf": [{ "type": "boolean" }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
         "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
         "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
@@ -667,7 +766,42 @@ fn tcp_listener_schema() -> Value {
         "abort_on_close": { "type": "boolean", "default": false, "description": "Клиент, закрывший свою сторону раньше, чем получил сервер, снимается с очереди." },
         "log": { "anyOf": [{ "type": "boolean" }, sites::site_log_schema()], "description": "Писать соединения в журнал доступа: true, false (no log), global или блок журнала слушателя, как у сайта. По умолчанию true." },
         "dontlog_normal": { "type": "boolean", "description": "Не писать соединения, которые закончились хорошо (option dontlog-normal)." },
-        "dontlog_null": { "type": "boolean", "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull)." }
-    }), &["listen", "to"])
+        "dontlog_null": { "type": "boolean", "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull)." },
+        "routes": { "type": "array", "items": { "$ref": "#/$defs/tcpRoute" }, "description": "Маршруты к своим пулам серверов: первый, чьё условие if выполнено, берёт соединение; без совпадения — пул листенера (to)." }
+    }), &["listen"]);
+    v["anyOf"] = json!([{ "required": ["to"] }, { "required": ["routes"] }]);
+    v
+}
+
+/// A route: a condition and its own pool. The keys it does not set are the listener's.
+fn tcp_route_schema() -> Value {
+    const POOL: &[&str] = &[
+        "to", "balance", "hash", "health", "backend_tls", "server_socket", "stick", "use_server", "force_persist", "persist", "redispatch",
+        "allbackups", "fullconn", "persist_rdp_cookie", "send_proxy", "retries", "abort_on_close", "alerts",
+    ];
+    let listener = tcp_listener_schema();
+    let mut props = serde_json::Map::new();
+    if let Some(all) = listener["properties"].as_object() {
+        for (key, value) in all {
+            if POOL.contains(&key.as_str()) {
+                props.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    props.insert("name".into(), json!({ "type": "string", "minLength": 1, "description": "Имя маршрута: без пробелов, уникально в листенере. В статистике: <листенер>/<имя>." }));
+    props.insert("if".into(), json!({ "type": "string", "minLength": 1, "description": "Условие ACL-выражением, например \"{ req.ssl_sni -i mail.example.com }\". Без него маршрут подходит всем." }));
+    props.insert(
+        "timeouts".into(),
+        object(
+            json!({
+                "connect": { "$ref": "#/$defs/duration" },
+                "idle": { "$ref": "#/$defs/duration", "description": "Допустимое молчание сервера этого маршрута." },
+                "queue": { "$ref": "#/$defs/duration" },
+                "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." }
+            }),
+            &[],
+        ),
+    );
+    object(Value::Object(props), &["to"])
 }
 

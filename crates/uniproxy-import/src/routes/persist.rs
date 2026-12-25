@@ -3,7 +3,7 @@
 
 use crate::interp::{Ctx, Proxy, Server};
 use std::time::Duration;
-use uniproxy_config::model::{Backend, CookiePersist, Proxy as ProxyOut, RetryOn, UseServer};
+use uniproxy_config::model::{Backend, CookiePersist, Proxy as ProxyOut, RetryOn, ServerCookie, UseServer};
 
 pub(super) fn apply_http(
     out: &mut ProxyOut,
@@ -13,6 +13,10 @@ pub(super) fn apply_http(
     cx: &mut Ctx<'_>,
 ) -> Option<()> {
     let ps = &back.persist;
+    if let Some((_, line)) = &ps.rdp_cookie {
+        cx.diags.error(*line, "persist rdp-cookie только в tcp: в HTTP нет RDP-cookie");
+        return None;
+    }
     out.cookie = cookie_of(back, cx)?;
     out.persist = ps.persist.is_some();
     out.allbackups = ps.allbackups.is_some();
@@ -71,6 +75,24 @@ fn redispatch_of(back: &Proxy) -> Option<i32> {
     back.persist.redispatch.and_then(|(v, _)| v)
 }
 
+/// What a TCP listener takes from the persistence of its backend: `use-server`, `force-persist`,
+/// `option persist` and `option redispatch` (the rules of HTTP, read on the connection).
+pub(super) struct ListenerPins {
+    pub use_server: Vec<UseServer>,
+    pub force_persist: Vec<String>,
+    pub persist: bool,
+    pub redispatch: Option<i32>,
+}
+
+pub(super) fn tcp_pins(back: &Proxy, enabled: &[&Server], backends: &mut [Backend], cx: &mut Ctx<'_>) -> Option<ListenerPins> {
+    Some(ListenerPins {
+        use_server: use_servers(back, enabled, backends, cx)?,
+        force_persist: back.persist.force.iter().map(|c| c.text.clone()).collect(),
+        persist: back.persist.persist.is_some(),
+        redispatch: redispatch_of(back),
+    })
+}
+
 fn use_servers(back: &Proxy, enabled: &[&Server], backends: &mut [Backend], cx: &mut Ctx<'_>) -> Option<Vec<UseServer>> {
     let mut out = Vec::new();
     for u in &back.persist.use_server {
@@ -109,50 +131,44 @@ pub(super) fn uniform<T: PartialEq + Clone>(
 
 fn server_fields(backends: &mut [Backend], enabled: &[&Server], back: &Proxy, cx: &mut Ctx<'_>) -> Option<()> {
     let has_cookie = back.persist.cookie.is_some();
+    // HAProxy's server without `cookie` has none, unless the route's cookies are dynamic.
+    let plain = has_cookie && back.persist.cookie_dynamic.is_none();
     for (b, s) in backends.iter_mut().zip(enabled) {
-        if let Some(c) = &s.params.more.cookie {
-            if has_cookie {
-                b.cookie = Some(c.clone());
-            } else {
-                cx.diags.warn(s.line, format!("cookie сервера \"{}\" не действует: в бэкенде нет cookie", s.name));
-            }
+        match &s.params.more.cookie {
+            Some(c) if has_cookie => b.cookie = ServerCookie::Named(c.clone()),
+            Some(_) => cx.diags.warn(s.line, format!("cookie сервера \"{}\" не действует: в бэкенде нет cookie", s.name)),
+            None if plain => b.cookie = ServerCookie::Off,
+            None => {}
         }
+    }
+    minconns(backends, enabled);
+    Some(())
+}
+
+/// `minconn` of each server: the limit ramps from it to `maxconn` with the load of the backend
+/// (HAProxy's `fullconn`, which is the configured one or else the automatic value).
+pub(super) fn minconns(backends: &mut [Backend], enabled: &[&Server]) {
+    for (b, s) in backends.iter_mut().zip(enabled) {
         if let Some(m) = s.params.more.minconn.filter(|&m| m > 0) {
             match b.max_connections {
                 // Without a `maxconn` above it `minconn` is the limit itself, as in HAProxy.
                 None => b.max_connections = Some(m),
                 Some(max) if m >= max => b.max_connections = Some(m),
-                Some(_) if back.persist.fullconn.is_none() => cx.diags.warn(s.line, "minconn не действует без fullconn в бэкенде"),
                 Some(_) => b.minconn = Some(m),
             }
         }
     }
-    Some(())
 }
 
 /// What a TCP backend does without. `option redispatch` needs no word: a TCP connection that fails
 /// is always tried on another server.
-pub(super) fn check_tcp(back: &Proxy, enabled: &[&Server], cx: &mut Ctx<'_>) -> bool {
+pub(super) fn check_tcp(back: &Proxy, cx: &mut Ctx<'_>) {
     let ps = &back.persist;
-    let mut ok = true;
-    let refuse = |line: usize, what: &str, cx: &mut Ctx<'_>| cx.diags.error(line, format!("{what} не переносится в TCP: нет признаков клиента"));
     if let Some((_, line)) = &ps.cookie {
         cx.diags.warn(*line, "cookie в TCP не действует, как и в HAProxy");
     }
-    if let Some(line) = ps.persist {
-        cx.diags.warn(line, "option persist в TCP не действует: привязка идёт по cookie, которой в TCP нет");
-    }
-    if let Some(u) = ps.use_server.first() {
-        refuse(u.line, "use-server", cx);
-        ok = false;
-    }
-    for c in ps.force.iter().chain(&ps.ignore) {
-        cx.diags.warn(c.line, "force-persist и ignore-persist в TCP не действуют: они касаются cookie, которой в TCP нет");
-    }
-    let backups = enabled.iter().filter(|s| s.params.backup.unwrap_or(false)).count();
-    if let Some(line) = ps.allbackups.filter(|_| backups > 1) {
-        refuse(line, "option allbackups", cx);
-        ok = false;
+    for c in &ps.ignore {
+        cx.diags.warn(c.line, "ignore-persist в TCP не действует: он касается только cookie, которой в TCP нет");
     }
     if let Some((_, line)) = &ps.retry_on {
         cx.diags.warn(*line, "retry-on в TCP не переносится: повтор идёт при ошибке подключения");
@@ -160,8 +176,4 @@ pub(super) fn check_tcp(back: &Proxy, enabled: &[&Server], cx: &mut Ctx<'_>) -> 
     if let Some(line) = ps.prefer_last {
         cx.diags.warn(line, "option prefer-last-server в TCP не переносится: клиенты не привязываются к серверу");
     }
-    if let Some((_, line)) = ps.fullconn {
-        cx.diags.warn(line, "fullconn в TCP не переносится: лимит соединений бэкенда задан max_connections");
-    }
-    ok
 }

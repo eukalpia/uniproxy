@@ -16,7 +16,9 @@ use uniproxy_rt::{self as rt, AsyncStream as _, Parting, note};
 use uniproxy_rules::{Bandwidth, Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
+use super::ahead::Ahead;
 use super::checkcache;
+use super::opened::Opened;
 use super::{Answer, Body, Caller, Exchange, Fail, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
@@ -107,6 +109,9 @@ pub(super) async fn respond<O: Outlet>(
         back.usage = server.usage();
     }
     lease.server().passive().report_response(Some(resp.status));
+    if asks_for_the_connection(&resp) {
+        session.pin_last_server();
+    }
     if let Some(txn) = &plan.txn {
         txn.stick.answered(resp.status);
         txn.capture(true, &w.svc.site_ext[plan.site].captures[1], resp.headers);
@@ -126,8 +131,30 @@ pub(super) async fn respond<O: Outlet>(
         (false, _) => kind,
     };
 
+    // The rules, the cache and the client get a body that is opened.
+    let opened = if upgrade { Ok(None) } else { compress::opened_response(&w.svc, route, &resp, kind, plan.client_head || plan.server_head) };
+    let Ok(opened) = opened else {
+        note!("server {}: a coding that is not one of `decompress`, the response is blocked", lease.server().name());
+        return Err(Fail::Answer(502, "PH"));
+    };
+    let (recoder, opened_fields) = opened.unzip();
+    let opened_fields = opened_fields.as_deref().map(borrowed);
+    let resp = match &opened_fields {
+        Some(fields) => Response { headers: fields, ..resp },
+        None => resp,
+    };
+    let shown_kind = if recoder.is_some() && shown_kind != BodyKind::None { BodyKind::Chunked } else { shown_kind };
+
+    // (A copy of what has come behind the head: `resp` lies in the buffer.)
+    let sees_body = w.svc.site_ext[plan.site].rules_see_response && !upgrade && shown_kind != BodyKind::None;
+    let mut recoder = recoder;
+    let mut ahead = match sees_body {
+        true => Some(Box::new(Ahead::new(server, &buf.as_ref().expect("buffer").as_slice()[head_len..], kind, recoder.take(), limits))),
+        false => None,
+    };
+
     // A 101 belongs to the upgrade: nothing below touches it.
-    let ruled = if upgrade { Ruled::default() } else { response_rules(&pages, &resp, Some((server, lease, *reused)), plan, ex).await };
+    let ruled = if upgrade { Ruled::default() } else { response_rules(&pages, &resp, Some((server, lease, *reused)), ahead.as_deref_mut(), plan, ex).await };
     pace.follow(&ruled.bandwidth);
     let edited = match ruled.edited {
         Some(Edited::Reply(bytes)) => {
@@ -142,6 +169,7 @@ pub(super) async fn respond<O: Outlet>(
             return Ok(Passed { client_open: false, server_clean: false, cut_request });
         }
         Some(Edited::Head { status, reason, headers }) => Some((status, reason, headers)),
+        Some(Edited::Fail(fail)) => return Err(fail),
         None => None,
     };
     let edited_fields;
@@ -188,7 +216,7 @@ pub(super) async fn respond<O: Outlet>(
     let router = &w.svc.router;
     let shown = Head {
         resp,
-        rules: [&router.site_config(router.site_of(id)).response_headers, &router.route_config(id).response_headers],
+        rules: [&router.sites()[plan.site].response_headers, &router.route_config(id).response_headers],
         body: if coding.is_some() { BodyKind::Chunked } else { shown_kind },
         keep_length: keep_length(&resp, shown_kind, plan.server_head && !plan.client_head),
         close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()) || session.stops(w.svc.opts.close_spread),
@@ -236,6 +264,7 @@ pub(super) async fn respond<O: Outlet>(
             ex.parted();
             return Ok(Passed { client_open: false, server_clean: false, cut_request });
         }
+        Some(Edited::Fail(fail)) => return Err(fail),
         Some(Edited::Head { status, reason, headers }) => {
             let headers = headers.as_deref().map(borrowed);
             let resp = Response { status, reason: &reason, headers: headers.as_deref().unwrap_or(shown.resp.headers), ..shown.resp };
@@ -276,9 +305,16 @@ pub(super) async fn respond<O: Outlet>(
     let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {
         wr.body(d);
     });
+    let opened = match ahead {
+        Some(ahead) if shown_kind != BodyKind::None => {
+            buf = ahead.buf;
+            ahead.opened
+        }
+        _ => recoder.filter(|_| shown_kind != BodyKind::None).map(|recoder| Box::new(Opened::new(server, recoder, buf.replace(rt::buf_pool().get())))),
+    };
     let relayed = {
         let relay = pin!(out.relay(Body {
-            source: Source::Server(server),
+            source: opened.as_deref().map_or(Source::Server(server), Source::Opened),
             buf: &mut buf,
             kind: shown_kind,
             limits: &limits,
@@ -297,7 +333,7 @@ pub(super) async fn respond<O: Outlet>(
             BodyError::Sink => "CD",
             BodyError::SinkTimeout => "cD",
             BodyError::Timeout => "sD",
-            BodyError::Source | BodyError::Framing(_) | BodyError::TooLarge => "SD",
+            BodyError::Source | BodyError::Framing(_) | BodyError::Coding | BodyError::TooLarge => "SD",
         })
     })?;
     if let Some(wr) = writer {
@@ -312,8 +348,20 @@ pub(super) async fn respond<O: Outlet>(
         && kind != BodyKind::UntilClose
         && w.svc.site_ext[plan.site].options.connection == uniproxy_config::model::ConnMode::KeepAlive
         && !server.has_posted()
-        && buf.as_ref().is_some_and(|b| b.is_empty());
+        && buf.as_ref().is_some_and(|b| b.is_empty())
+        && opened.is_none_or(|o| o.is_clean());
     Ok(Passed { client_open: !close_client, server_clean, cut_request })
+}
+
+/// Whether it asks for NTLM or Negotiate, which prove who a connection is, and not a request.
+fn asks_for_the_connection(resp: &Response<'_, '_>) -> bool {
+    let name: &[u8] = match resp.status {
+        401 => b"www-authenticate",
+        407 => b"proxy-authenticate",
+        _ => return false,
+    };
+    let scheme = |value: &[u8]| value.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(b"nego") || s.eq_ignore_ascii_case(b"ntlm"));
+    resp.headers.iter().any(|h| h.name.eq_ignore_ascii_case(name) && scheme(h.value))
 }
 
 /// The stick entries of the request are written with the server that answered, as HAProxy does
@@ -326,7 +374,7 @@ fn stick_stores(pages: &Pages<'_>, plan: &mut Plan, resp: &Response<'_, '_>, ser
     let mut scratch = uniproxy_acl::conv::Scratch::default();
     if let Some(snap) = pages.snap.filter(|_| rs.stores_response) {
         snap.with_ctx(w, plan.site, plan.route, |req| {
-            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server, lease, reused)), ex };
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, body: None, backend: Some(backend_view(server, lease, reused)), ex };
             rs.on_response(&ctx, &mut scratch, &mut st);
         });
     }
@@ -341,6 +389,8 @@ pub(super) enum Edited {
     Reply(Vec<u8>),
     /// A rule breaks off the connection of the client.
     Part(Parting),
+    /// A rule has waited for a body that did not come.
+    Fail(Fail),
 }
 
 /// What came of the rules on a response.
@@ -358,8 +408,16 @@ pub(super) struct Ruled {
 /// Runs the rules on a response: `http-response` of the route then of the site (HAProxy: backend,
 /// then frontend). A `pause` holds the response, and the rules after it run then. `server` has
 /// answered, on a connection that was used before or not; `None`: the response is from the disk.
-pub(super) async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
-    run_rules(pages, resp, server, plan, ex, false).await
+/// `ahead`: the body, if they look at it.
+pub(super) async fn response_rules(
+    pages: &Pages<'_>,
+    resp: &Response<'_, '_>,
+    server: Option<(&ServerConn, &Lease, bool)>,
+    ahead: Option<&mut Ahead<'_>>,
+    plan: &Plan,
+    ex: &mut Exchange,
+) -> Ruled {
+    run_rules(pages, resp, server, ahead, plan, ex, false).await
 }
 
 /// Whether any `http-after-response` rule applies to the response of `plan`.
@@ -369,10 +427,18 @@ pub(super) fn after_rules_apply(pages: &Pages<'_>, plan: &Plan) -> bool {
 
 /// `http-after-response`: the route's rules, then the site's, over the response as it goes out.
 pub(super) async fn after_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
-    run_rules(pages, resp, server, plan, ex, true).await
+    run_rules(pages, resp, server, None, plan, ex, true).await
 }
 
-async fn run_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange, after: bool) -> Ruled {
+async fn run_rules(
+    pages: &Pages<'_>,
+    resp: &Response<'_, '_>,
+    server: Option<(&ServerConn, &Lease, bool)>,
+    mut ahead: Option<&mut Ahead<'_>>,
+    plan: &Plan,
+    ex: &mut Exchange,
+    after: bool,
+) -> Ruled {
     let w = pages.w;
     let Some(snap) = pages.snap else { return Ruled::default() };
     let site = &w.svc.site_rules[plan.site];
@@ -387,10 +453,13 @@ async fn run_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&
     let mut edits = uniproxy_rules::Edits::default();
     // The list that a `pause` stopped, and the rule in it that is next.
     let (mut list, mut rule) = (0, 0);
+    if let Some(ahead) = &mut ahead {
+        ahead.look().await;
+    }
     let answer = loop {
         let verdict = snap.with_ctx(w, plan.site, plan.route, |req| {
             let backend = server.map(|(server, lease, reused)| backend_view(server, lease, reused));
-            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend, ex };
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, body: ahead.as_deref().map(Ahead::seen), backend, ex };
             let mut scratch = uniproxy_acl::conv::Scratch::default();
             while let Some(set) = sets.get(list) {
                 let verdict = set.eval_from(&ctx, &mut scratch, &mut edits, rule);
@@ -405,6 +474,20 @@ async fn run_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&
             (Verdict::Respond(r), _) => break Some(Ok(r)),
             (Verdict::Reject, _) => break Some(Err(Parting::Reset)),
             (Verdict::Vanish { hops }, _) => break Some(Err(Parting::Vanish { hops })),
+            (Verdict::Continue, Some(Suspend::Body { time, enough, no_fail })) => {
+                rule = edits.resume_at();
+                // (Without a body there is nothing to wait for.)
+                let Some(ahead) = &mut ahead else { continue };
+                match ahead.wait(enough, time).await {
+                    Ok(()) => {}
+                    Err(BodyError::Timeout) if no_fail => ahead.look().await,
+                    Err(e) => {
+                        let late = matches!(e, BodyError::Timeout);
+                        let fail = if late { Fail::Answer(504, "sD") } else { Fail::Answer(502, "SD") };
+                        return Ruled { edited: Some(Edited::Fail(fail)), ..Ruled::default() };
+                    }
+                }
+            }
             // The other waits are for requests only.
             (Verdict::Continue, Some(Suspend::Pause(time))) => {
                 rule = edits.resume_at();
@@ -482,7 +565,7 @@ fn persistence_cookie(plan: &Plan, route: &ProxyRoute, lease: &Lease, resp: &Res
     if let Some(all) = cookie.rewrite_response(resp.headers, id) {
         return Some(all);
     }
-    let added = cookie.response_headers(plan.persistence.cookie.as_ref(), id, unix_now32(), resp.headers)?;
+    let added = cookie.response_headers(plan.persistence.cookie.as_ref(), id, unix_now32(), resp.headers, plan.post)?;
     let own = resp.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec()));
     Some(own.chain(added.into_iter().map(|(n, v)| (n.to_vec(), v))).collect())
 }

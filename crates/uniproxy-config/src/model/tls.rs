@@ -42,11 +42,175 @@ pub struct GlobalTls {
     /// Файлы списков сертификатов (`crt_lists`, crt-list HAProxy): строка на сертификат, с
     /// параметрами в скобках и фильтрами SNI. Читаются процессом и перечитываются при перезагрузке.
     pub crt_lists: Vec<PathBuf>,
+    /// `crt_store`: certificates that ACME issues for names given here (HAProxy `crt-store` with
+    /// `load ... acme`). Each names its section.
+    pub crt_store: Vec<CrtStoreAcme>,
     /// `strict_sni`: a name that no certificate has, and a client without a name, get no
     /// certificate (the handshake fails), instead of the default one (HAProxy `strict-sni`).
     pub strict_sni: bool,
+    /// `key_del_ext`: the key of `foo.crt` is `foo.key`, not `foo.crt.key` (HAProxy
+    /// `ssl-load-extra-del-ext`). Only the key file beside a certificate is looked up this way.
+    pub key_del_ext: bool,
     /// `ocsp`: the automatic update of the OCSP responses that are stapled (HAProxy `ocsp-update`).
     pub ocsp: OcspUpdate,
+    /// `acme_eab`: the CA's external account binding for creating the ACME account (HAProxy
+    /// `eab-key-id`, `eab-mac-key`, `eab-mac-alg`). `None` — no binding.
+    pub acme_eab: Option<AcmeEab>,
+    /// `acme_profile`: the certificate profile requested from the CA (HAProxy `profile`). `None` —
+    /// the CA's default.
+    pub acme_profile: Option<String>,
+    /// `acme_key_curve`: the curve of the certificate key (HAProxy `keytype ECDSA` with `curves`).
+    /// P-256 by default; HAProxy's default is P-384.
+    pub acme_key_curve: AcmeKeyCurve,
+    /// `acme_account_key`: the file of the account key (HAProxy `account-key`). Created if missing.
+    /// `None` — `account.key.pem` in `storage`.
+    pub acme_account_key: Option<PathBuf>,
+    /// `acme_challenge`: `http-01` (default) or `dns-01`, which proves wildcard names (HAProxy
+    /// `challenge`). With `dns-01` the TXT records are written by the operator, and the CA is asked
+    /// after `acme_dns_delay`.
+    pub acme_challenge: AcmeChallengeType,
+    /// `acme_dns_delay`: the pause after the TXT records are published, before they are checked
+    /// (HAProxy `challenge-ready delay` with `dns-delay`). Required with `dns-01`; more than zero.
+    pub acme_dns_delay: Option<std::time::Duration>,
+    /// `acme_dns_cli`: wait until the operator says the TXT record is there, with `acme
+    /// challenge_ready` (HAProxy `challenge-ready cli`).
+    pub acme_dns_cli: bool,
+    /// `acme_dns_timeout`: the longest wait for that signal (HAProxy `dns-timeout`). `None`: 600s. It
+    /// is not counted against the order's own deadline.
+    pub acme_dns_timeout: Option<std::time::Duration>,
+    /// `acme_provider_name`: the DNS provider name passed to the external provisioning tool (HAProxy
+    /// `provider-name`). Printed with the TXT record for dns-01; no `dpapi` sink exists here.
+    pub acme_provider_name: Option<String>,
+    /// `acme_vars`: free text for the external tool (HAProxy `acme-vars`), printed with the record.
+    pub acme_vars: Option<String>,
+    /// `acme_scheduler`: `auto` renews the certificates by itself; `off` only on `acme renew`
+    /// (HAProxy `acme.scheduler`).
+    pub acme_scheduler: AcmeScheduler,
+}
+
+/// `acme_scheduler`: whether the ACME tasks renew the certificates by themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AcmeScheduler {
+    #[default]
+    Auto,
+    Off,
+}
+
+/// One ACME section: the keys `tls.acme_*` (the section `default`), or `acme.<name>` with the
+/// same keys without the prefix. Each section has its own account and state directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AcmeSection {
+    /// `email`: contact address of the account. `None`: no contact.
+    pub email: Option<String>,
+    /// `ca`: the directory URL. `None`: Let's Encrypt.
+    pub ca: Option<String>,
+    /// `eab`: the external account binding (HAProxy `eab-key-id`, `eab-mac-key`, `eab-mac-alg`).
+    pub eab: Option<AcmeEab>,
+    /// `profile`: the certificate profile the CA is asked for. `None`: the CA's default.
+    pub profile: Option<String>,
+    /// `key_curve`: the curve of the certificate key.
+    pub key_curve: AcmeKeyCurve,
+    /// `account_key`: the account key file. `None`: `account.key.pem` in the state directory.
+    pub account_key: Option<PathBuf>,
+    /// `challenge`: the challenge type.
+    pub challenge: AcmeChallengeType,
+    /// `dns_delay`: the pause after the TXT records are published.
+    pub dns_delay: Option<std::time::Duration>,
+    /// `dns_cli`: wait for `acme challenge_ready` before the CA is asked.
+    pub dns_cli: bool,
+    /// `dns_timeout`: the longest wait for that signal. `None`: 600 s.
+    pub dns_timeout: Option<std::time::Duration>,
+    /// `provider_name`: see `acme_provider_name`.
+    pub provider_name: Option<String>,
+    /// `vars`: see `acme_vars`.
+    pub vars: Option<String>,
+}
+
+/// `tls.crt_store`: a certificate that a section issues for the names given (HAProxy `load crt
+/// ... acme NAME domains ... ips ...`). The first name is the certificate's name unless `alias` is
+/// given; `acme status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrtStoreAcme {
+    /// `alias`: the name of the certificate. `None`: the first domain, or the first IP address.
+    pub alias: Option<String>,
+    /// `acme`: the section that issues it.
+    pub section: String,
+    /// `domains`: the DNS names in the certificate. The first one is the CN.
+    pub domains: Vec<String>,
+    /// `ips`: IP addresses in the certificate as IP SANs.
+    pub ips: Vec<std::net::IpAddr>,
+    /// `keytype: ECDSA` with `curves`. The key of the certificate; `P-256` unless `curves` says otherwise.
+    pub key_curve: AcmeKeyCurve,
+    /// `generate_dummy`: the temporary certificate of the entry is made with the key given here, at
+    /// once, and not with the default one (HAProxy `generate-dummy`).
+    pub generate_dummy: bool,
+}
+
+/// A section of the top-level `acme` block, with its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedAcme {
+    pub name: String,
+    pub section: AcmeSection,
+}
+
+impl GlobalTls {
+    /// The section `default`: the `tls.acme_*` keys.
+    pub fn default_acme(&self) -> AcmeSection {
+        AcmeSection {
+            email: self.acme_email.clone(),
+            ca: self.acme_ca.clone(),
+            eab: self.acme_eab.clone(),
+            profile: self.acme_profile.clone(),
+            key_curve: self.acme_key_curve,
+            account_key: self.acme_account_key.clone(),
+            challenge: self.acme_challenge,
+            dns_delay: self.acme_dns_delay,
+            dns_cli: self.acme_dns_cli,
+            dns_timeout: self.acme_dns_timeout,
+            provider_name: self.acme_provider_name.clone(),
+            vars: self.acme_vars.clone(),
+        }
+    }
+}
+
+/// The challenge of the ACME certificates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AcmeChallengeType {
+    #[default]
+    Http01,
+    Dns01,
+    /// `tls-alpn-01` (RFC 8737): the TLS listener answers the CA's handshake itself.
+    TlsAlpn01,
+}
+
+/// The curve of the ACME certificate key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AcmeKeyCurve {
+    #[default]
+    P256,
+    P384,
+}
+
+/// `tls.acme_eab`: the credential the CA gives for an account. The key id and the MAC key are
+/// read from their files when the account is created, as HAProxy does, so the secret stays out of
+/// the configuration. Only account creation uses them. An empty file means no binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcmeEab {
+    /// The key id, plain ASCII, one line (HAProxy `eab-key-id`).
+    pub key_id_file: PathBuf,
+    /// The MAC key, base64url, one line (HAProxy `eab-mac-key`).
+    pub mac_key_file: PathBuf,
+    /// The MAC algorithm of the binding (HAProxy `eab-mac-alg`).
+    pub mac_alg: AcmeMacAlg,
+}
+
+/// The MAC algorithm of `acme_eab`. HS256 by default, as in HAProxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AcmeMacAlg {
+    #[default]
+    Hs256,
+    Hs384,
+    Hs512,
 }
 
 /// `tls.ocsp`: how the stapled OCSP responses are kept up to date. Off by default: no request
@@ -169,6 +333,9 @@ pub struct ClientAuth {
     pub required: bool,
     /// PEM со списками отзыва этих CA.
     pub crl: Option<PathBuf>,
+    /// `ca_verify`: PEM с CA, которыми дополняется проверка цепочки, но которые не называются клиенту
+    /// (HAProxy `ca-verify-file`). Название в запросе — только из `ca`.
+    pub ca_verify: Option<PathBuf>,
     /// `true` (по умолчанию): CertificateRequest называет CA файла, как HAProxy. `false`
     /// (`ca_names: false`, bind `no-ca-names`): названий нет, клиент шлёт любой свой сертификат.
     pub ca_names: bool,
@@ -176,8 +343,8 @@ pub struct ClientAuth {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TlsMode {
-    /// Сертификат выпускается автоматически (ACME). Режим по умолчанию.
-    Auto,
+    /// The certificate is issued by ACME, in the section `section` (`default` for `tls: auto`).
+    Auto { section: String },
     /// Только HTTP для этого сайта.
     Off,
     /// Сертификат и ключ из файлов.

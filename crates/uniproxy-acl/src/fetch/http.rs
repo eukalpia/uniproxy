@@ -478,14 +478,32 @@ pub(super) fn req_body_len<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample
 /// `req.body_size`: the advertised `Content-Length` (first header). Without a usable one,
 /// the buffered body length (the doc's chunked case) is used.
 pub(super) fn req_body_size<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let advertised = fields(ctx, Dir::Req, Some(&b"content-length"[..]))
+    body_size(ctx, Dir::Req, ctx.req_body())
+}
+
+fn body_size<'c>(ctx: &'c dyn Ctx, dir: Dir, here: Option<&[u8]>) -> Option<Sample<'c>> {
+    let advertised = fields(ctx, dir, Some(&b"content-length"[..]))
         .next()
         .and_then(|(_, v)| parse_decimal(trim_ows(v)))
         .filter(|&n| n >= 0);
     match advertised {
         Some(n) => Some(Sample::Int(n)),
-        None => count_sample(ctx.req_body()?.len()),
+        None => count_sample(here?.len()),
     }
+}
+
+/// `res.body`: what has come of the body of the response until now.
+pub(super) fn res_body<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.res_body().map(|b| Sample::Bin(Cow::Borrowed(b)))
+}
+
+pub(super) fn res_body_len<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    count_sample(ctx.res_body()?.len())
+}
+
+/// `res.body_size`: like [`req_body_size`].
+pub(super) fn res_body_size<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    body_size(ctx, Dir::Res, ctx.res_body())
 }
 
 /// `req.body_param([name[,i]])`: first matching field of a form-encoded body, undecoded.

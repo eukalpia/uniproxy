@@ -3,9 +3,33 @@
 
 use std::sync::Arc;
 
-use crate::hashing::{ChashRing, MapTable};
+use uniproxy_config::model::{HashConfig, HashFunction, HashMethod as ConfigMethod};
+
+use crate::hashing::{ChashRing, HashFunc, MapTable};
 
 use super::server::Server;
+
+/// The hash options of a configuration, as the balancer takes them (`hash-type`,
+/// `hash-balance-factor`).
+pub fn hash_options(h: &HashConfig) -> HashOptions {
+    let method = match h.method {
+        ConfigMethod::Rendezvous => HashMethod::Rendezvous,
+        ConfigMethod::MapBased => HashMethod::MapBased,
+        ConfigMethod::Consistent => HashMethod::Consistent,
+    };
+    HashOptions { method, balance_factor: h.balance_factor }
+}
+
+/// The hash function of a configuration (`hash-type <method> <function>`).
+pub fn hash_func(f: HashFunction) -> HashFunc {
+    match f {
+        HashFunction::Sdbm => HashFunc::Sdbm,
+        HashFunction::Djb2 => HashFunc::Djb2,
+        HashFunction::Wt6 => HashFunc::Wt6,
+        HashFunction::Crc32 => HashFunc::Crc32,
+        HashFunction::None => HashFunc::None,
+    }
+}
 
 /// How a hash picks a server (HAProxy `hash-type <method>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

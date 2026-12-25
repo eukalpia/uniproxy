@@ -4,9 +4,10 @@
 use std::net::IpAddr;
 use std::pin::pin;
 use std::rc::Rc;
+use std::time::Duration;
 
 use uniproxy_core::announce::{Announce, Client};
-use uniproxy_core::lb::{Lease, Meant, PickError, Picker, Seat, Server, in_line};
+use uniproxy_core::lb::{Lease, Meant, PickError, Picker, Seat, Server, in_line, redispatch_due};
 use uniproxy_core::sessions::Session;
 use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_rt as rt;
@@ -123,7 +124,7 @@ impl<'a> Choice<'a> {
             hash_key: plan.hash_key,
             persistence: &plan.persistence,
             sticking: plan.sticking.as_deref(),
-            prefer: from.last_server.filter(|_| route.prefer_last_server),
+            prefer: from.last_server.filter(|_| route.prefer_last_server || from.session.prefers_last_server()),
             upgrade: plan.upgrade,
             websocket: plan.websocket,
             fastcgi: plan.fastcgi.as_ref(),
@@ -248,7 +249,20 @@ impl<'a> Choice<'a> {
                     if !(self.route.retry_on.conn_failure && tries.left()) {
                         return Err(Fail::Answer(503, "SC"));
                     }
-                    tries.failed(server.number(), self.is_pinned(&lease));
+                    let pinned = self.is_pinned(&lease);
+                    let alone = server.pool().is_some_and(|p| p.servers().iter().filter(|s| s.usable()).count() <= 1);
+                    // The only server is retried, not avoided: there is nothing else to pick.
+                    if alone {
+                        tries.spent();
+                    } else {
+                        tries.failed(server.number(), pinned);
+                    }
+                    if alone || (pinned && !tries.redispatch_now()) {
+                        // The same one again, which would mostly fail in the same way at once. (HAProxy
+                        // waits as long. Nobody else has to wait for this place meanwhile.)
+                        drop(lease);
+                        rt::sleep(self.times.connect.min(Duration::from_secs(1))).await;
+                    }
                     continue;
                 }
             };
@@ -310,6 +324,12 @@ impl Tries {
         self.used > 0 && self.redispatch.is_some_and(|n| redispatch_due(n, self.used, self.max))
     }
 
+    /// An attempt that failed where no other server could have been picked: it uses up one
+    /// retry, and the server stays the one to try.
+    pub(super) fn spent(&mut self) {
+        self.used += 1;
+    }
+
     /// Records a failed attempt on the server with this number. The balancer avoids it from now on; the
     /// cookie's server stays the target unless the next attempt redispatches (HAProxy: retries
     /// stay on the same server).
@@ -319,35 +339,5 @@ impl Tries {
         if !on_cookie || self.redispatch_now() {
             self.avoid.push(server);
         }
-    }
-}
-
-/// HAProxy's redispatch test for retry number `k` (counting from 1), with `retries` the
-/// retry budget: a positive interval redispatches when `k % n == 0`; a negative one counts
-/// from the last retry (`k % (retries + 1 + n) == 0`, so -1 is the last retry).
-fn redispatch_due(interval: i32, k: u32, retries: u32) -> bool {
-    match interval {
-        0 => false,
-        n if n > 0 => k.is_multiple_of(n.unsigned_abs()),
-        n => {
-            let modulus = i64::from(retries) + 1 + i64::from(n);
-            modulus > 0 && i64::from(k) % modulus == 0
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::redispatch_due;
-
-    #[test]
-    fn redispatch_interval_counts_from_either_end() {
-        let due = |n| (1..=4).filter(|&k| redispatch_due(n, k, 4)).collect::<Vec<u32>>();
-        assert_eq!(due(1), [1, 2, 3, 4]);
-        assert_eq!(due(2), [2, 4]);
-        assert_eq!(due(-1), [4]);
-        assert_eq!(due(-2), [3]);
-        assert!(due(0).is_empty());
-        assert!(due(-9).is_empty());
     }
 }

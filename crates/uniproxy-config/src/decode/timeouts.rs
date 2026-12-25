@@ -11,20 +11,18 @@ use super::util::{fields, get, typed};
 
 const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle", "client", "queue", "tarpit", "tunnel", "client_fin", "server_fin"];
 const TCP_TIMEOUT_KEYS: &[&str] = &["connect", "idle", "client", "queue", "client_fin", "server_fin"];
+const TCP_ROUTE_TIMEOUT_KEYS: &[&str] = &["connect", "idle", "queue", "server_fin"];
 
 pub(super) fn default_timeouts() -> Timeouts {
     Timeouts::default()
 }
 
 pub(super) fn default_tcp_timeouts() -> TcpTimeouts {
-    TcpTimeouts {
-        connect: Duration::from_secs(5),
-        idle: Duration::from_secs(60),
-        client: None,
-        client_fin: None,
-        server_fin: None,
-        queue: Duration::from_secs(5),
-    }
+    TcpTimeouts { connect: Duration::from_secs(5), idle: Duration::from_secs(60), queue: Duration::from_secs(5), server_fin: None }
+}
+
+pub(super) fn default_client_timeouts() -> TcpClientTimeouts {
+    TcpClientTimeouts { idle: Duration::from_secs(60), client: None, client_fin: None }
 }
 
 pub(super) fn decode_http_timeouts(d: &mut Diags, node: &Node) -> Option<Timeouts> {
@@ -61,10 +59,38 @@ fn decode_optional<const N: usize>(d: &mut Diags, entries: &[Entry], slots: [(&s
     ok
 }
 
-pub(super) fn decode_tcp_timeouts(d: &mut Diags, node: &Node) -> Option<TcpTimeouts> {
+/// `timeouts` of a listener: the client keys and the server keys. `idle` is the silence of both
+/// sides unless the server side is set in a route.
+pub(super) fn decode_tcp_timeouts(d: &mut Diags, node: &Node) -> Option<(TcpTimeouts, TcpClientTimeouts)> {
     let entries = fields(d, node, TCP_TIMEOUT_KEYS)?;
     let mut t = default_tcp_timeouts();
-    let mut ok = decode_optional(d, entries, [("client", &mut t.client), ("client_fin", &mut t.client_fin), ("server_fin", &mut t.server_fin)]);
+    let mut c = default_client_timeouts();
+    let mut ok = decode_optional(d, entries, [("server_fin", &mut t.server_fin), ("client", &mut c.client), ("client_fin", &mut c.client_fin)]);
+    for (key, slot) in [("connect", &mut t.connect), ("queue", &mut t.queue)] {
+        if let Some(e) = get(entries, key) {
+            match typed(d, &e.value, value::parse_duration) {
+                Some(v) => *slot = v,
+                None => ok = false,
+            }
+        }
+    }
+    if let Some(e) = get(entries, "idle") {
+        match typed(d, &e.value, value::parse_duration) {
+            Some(v) => {
+                t.idle = v;
+                c.idle = v;
+            }
+            None => ok = false,
+        }
+    }
+    ok.then_some((t, c))
+}
+
+/// `timeouts` of a route: the server keys only. The others are the listener's and are an error here.
+pub(super) fn decode_route_timeouts(d: &mut Diags, node: &Node, base: &TcpTimeouts) -> Option<TcpTimeouts> {
+    let entries = fields(d, node, TCP_ROUTE_TIMEOUT_KEYS)?;
+    let mut t = base.clone();
+    let mut ok = decode_optional(d, entries, [("server_fin", &mut t.server_fin)]);
     for (key, slot) in [("connect", &mut t.connect), ("idle", &mut t.idle), ("queue", &mut t.queue)] {
         if let Some(e) = get(entries, key) {
             match typed(d, &e.value, value::parse_duration) {

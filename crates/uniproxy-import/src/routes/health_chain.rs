@@ -64,15 +64,9 @@ pub(super) fn http(rules: &[Item], cx: &mut Ctx<'_>) -> Vec<Link> {
                 Some(link) => link.expects.push(rule.clone()),
                 None => cx.diags.error(item.line, "http-check expect without http-check send is not converted"),
             },
-            RuleKind::Var(action) => {
-                // Set after the request and before its expects: HAProxy reads it there, UniProxy
-                // only sets variables before a request.
-                if links.last().is_some_and(|l| l.request.is_some() && l.expects.is_empty()) {
-                    cx.diags.error(item.line, "set-var после send или expect не переносится: UniProxy задаёт переменные до запроса");
-                } else {
-                    pending.push((action.clone(), item.line));
-                }
-            }
+            // A variable set after a send is read by the next request only: the expects of this
+            // one do not read variables, so setting it before them changes nothing.
+            RuleKind::Var(action) => pending.push((action.clone(), item.line)),
             RuleKind::Tcp(_) => {}
         }
     }

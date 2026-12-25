@@ -99,6 +99,25 @@ fn forwarded(site: &mut SiteOpts, rest: &[Word], line: usize, cx: &mut Ctx<'_>, 
 /// <n>`: a slot for a `capture ... id` rule. The numbers of both kinds go by the order of the lines.
 pub(super) fn capture(p: &mut Proxy, keyword: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     let words: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+    // `capture cookie <name> len <n>` takes the cookie of the request and of the response: a slot in each.
+    if let ("capture", ["cookie", name, "len", len]) = (keyword, words.as_slice()) {
+        let Ok(len) = len.parse::<usize>() else {
+            cx.diags.error(line, format!("capture cookie: len \"{len}\" не число"));
+            return;
+        };
+        if !(1..=4096).contains(&len) {
+            cx.diags.error(line, format!("capture cookie: len {len} вне диапазона 1..4096"));
+            return;
+        }
+        for response in [false, true] {
+            if p.site.captures.iter().filter(|(_, r, _)| *r == response).count() >= 16 {
+                cx.diags.error(line, "больше 16 захватов в одном направлении не переносится");
+                return;
+            }
+            p.site.captures.push((CaptureSpec { header: None, cookie: Some(name.to_string()), len }, response, line));
+        }
+        return;
+    }
     let (dir, header, len) = match (keyword, words.as_slice()) {
         ("capture", [dir, "header", name, "len", len]) => (*dir, Some(name.to_ascii_lowercase()), *len),
         ("declare", ["capture", dir, "len", len]) => (*dir, None, *len),
@@ -131,7 +150,7 @@ pub(super) fn capture(p: &mut Proxy, keyword: &str, args: &[Word], line: usize, 
         cx.diags.error(line, "больше 16 захватов в одном направлении не переносится");
         return;
     }
-    p.site.captures.push((CaptureSpec { header, len }, response, line));
+    p.site.captures.push((CaptureSpec { header, cookie: None, len }, response, line));
 }
 
 pub(super) fn unique_id(p: &mut Proxy, name: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {

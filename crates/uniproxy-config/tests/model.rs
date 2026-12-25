@@ -37,6 +37,8 @@ fn default_health() -> HealthCheck {
         send_state: false,
         h2: false,
         then: Vec::new(),
+        comment: None,
+        version: None,
         fcgi: None,
         enabled: true,
         path: Some("/".into()),
@@ -91,7 +93,7 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
     assert_eq!(c.sites.len(), 1);
     let site = &c.sites[0];
     assert_eq!(site.host, "example.com");
-    assert_eq!(site.tls, TlsMode::Auto);
+    assert_eq!(site.tls, TlsMode::Auto { section: "default".into() });
     assert_eq!(site.rate_limit, None);
     assert_eq!(site.routes.len(), 1);
     let route = &site.routes[0];
@@ -326,6 +328,8 @@ fn health_block_overrides_only_given_fields() {
             send_state: false,
             h2: false,
             then: Vec::new(),
+            comment: None,
+            version: None,
             fcgi: None,
             enabled: true,
             path: Some("/healthz".into()),
@@ -441,9 +445,9 @@ fn tcp_listener_defaults() {
     assert_eq!(c.tcp.len(), 1);
     let t = &c.tcp[0];
     assert_eq!(t.listen, Address::Any { port: 5432 });
-    assert_eq!(t.balance, Balance::RoundRobin);
+    assert_eq!(t.pool.balance, Balance::RoundRobin);
     assert_eq!(
-        t.health,
+        t.pool.health,
         HealthCheck {
             port: None,
             addr: None,
@@ -455,6 +459,8 @@ fn tcp_listener_defaults() {
             send_state: false,
             h2: false,
             then: Vec::new(),
+            comment: None,
+            version: None,
             fcgi: None,
             enabled: true,
             path: None,
@@ -482,17 +488,15 @@ fn tcp_listener_defaults() {
         }
     );
     assert_eq!(
-        t.timeouts,
+        t.pool.timeouts,
         TcpTimeouts {
             connect: Duration::from_secs(5),
             idle: Duration::from_secs(60),
-            client: None,
-            client_fin: None,
             server_fin: None,
             queue: Duration::from_secs(5),
         }
     );
-    assert_eq!(t.backends.len(), 2);
+    assert_eq!(t.pool.backends.len(), 2);
 }
 
 #[test]

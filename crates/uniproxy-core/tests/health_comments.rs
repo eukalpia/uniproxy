@@ -39,6 +39,7 @@ fn params(probe: Probe) -> CheckParams {
         links: Vec::new(),
         comment: None,
         alpn_h2: false,
+        backend: None,
     }
 }
 

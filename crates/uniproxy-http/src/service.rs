@@ -114,6 +114,24 @@ impl Default for HttpOptions {
 pub(crate) enum RouteRt {
     Proxy(Box<ProxyRoute>),
     Redirect { to: String, code: u16 },
+    /// Another route takes the request.
+    Use(UseRoute),
+}
+
+pub(crate) enum UseRoute {
+    /// The one with this index.
+    Known(usize),
+    /// The one with the name that comes out of this, if it may be named by a request.
+    Named(Box<uniproxy_rules::LogFmt>),
+}
+
+impl RouteRt {
+    pub(crate) fn proxy(&self) -> Option<&ProxyRoute> {
+        match self {
+            RouteRt::Proxy(p) => Some(p),
+            RouteRt::Redirect { .. } | RouteRt::Use(_) => None,
+        }
+    }
 }
 
 /// A route to servers: its pool and how requests are sent there.
@@ -133,6 +151,8 @@ pub(crate) struct ProxyRoute {
     pub(crate) queue: Duration,
     /// The site's compression policy, when it compresses.
     pub(crate) compress: Option<Arc<uniproxy_compress::Policy>>,
+    /// The bodies that are opened, when the site opens any.
+    pub(crate) openings: Option<Arc<crate::exchange::Openings>>,
     /// What `balance: uri` / `header:<name>` hashes.
     pub(crate) hash_by: Option<HashKey>,
     pub(crate) checks: Checks,
@@ -295,6 +315,8 @@ pub struct HttpService {
     pub(crate) rate_limits: Vec<Option<SiteLimit>>,
     /// The layout of the lines of each site, and of the global ones.
     pub(crate) log: crate::log_line::LogLayouts,
+    /// `log_profiles`: the lines of `do-log profile <name>`.
+    pub(crate) log_profiles: crate::log_line::Profiles,
     /// Some line asks of the connection to the server.
     pub(crate) log_asks_of_server: bool,
     /// What each route is called in the log, the statistics and the rules: its `name`, or
@@ -310,6 +332,8 @@ pub struct HttpService {
     pub(crate) epoch: std::time::Instant,
     /// Pending ACME HTTP-01 challenges, served at `/.well-known/acme-challenge/<token>`.
     pub(crate) acme: Option<uniproxy_acme::ChallengeStore>,
+    /// The `resolvers` sections that `do-resolve` asks.
+    pub(crate) lookups: Arc<uniproxy_core::names::lookup::LookupSet>,
     /// Per site: does it have HTTPS (for the HTTP→HTTPS redirect)?
     pub(crate) https_sites: Vec<bool>,
     /// The crt-list lines of the HTTPS listener: what a client for a name must show (see `admission`).
@@ -337,6 +361,12 @@ pub struct HttpService {
     pub warnings: Vec<String>,
     /// Per route: (`http_request`, `http_response`) rules.
     pub(crate) route_rules: Vec<(uniproxy_rules::RuleSet, uniproxy_rules::RuleSet)>,
+    /// The routes with `by_name`: those that a request may name.
+    pub(crate) routes_for_requests: std::collections::HashMap<String, usize>,
+    /// Per route: its `if` or `unless`.
+    pub(crate) route_conds: Vec<Option<uniproxy_acl::cond::Condition>>,
+    /// Per route: whether its request rules look at the body.
+    pub(crate) route_body: Vec<crate::site_opts::BodyWatch>,
     /// Per route: `use_server`, `force_persist` and `ignore_persist` (see `RoutePins`).
     pub(crate) route_pins: Vec<RoutePins>,
     /// The error pages the proxy generates itself (per site, over the built-ins).
@@ -352,6 +382,12 @@ pub struct HttpService {
 }
 
 impl HttpService {
+    /// The lookups of the `resolvers` sections, for `do-resolve`.
+    pub fn with_lookups(mut self, lookups: Arc<uniproxy_core::names::lookup::LookupSet>) -> Self {
+        self.lookups = lookups;
+        self
+    }
+
     /// Serves ACME HTTP-01 challenges from `store` on plain HTTP, before routing.
     pub fn with_acme_challenges(mut self, store: uniproxy_acme::ChallengeStore) -> Self {
         self.acme = Some(store);
@@ -426,10 +462,7 @@ impl HttpService {
 
     /// The servers of every route that has any.
     pub fn pools(&self) -> impl Iterator<Item = &Arc<Pool>> {
-        self.routes.iter().filter_map(|r| match r {
-            RouteRt::Proxy(p) => Some(&p.pool),
-            RouteRt::Redirect { .. } => None,
-        })
+        self.routes.iter().filter_map(|r| r.proxy()).map(|p| &p.pool)
     }
 
     /// What the configuration says of the route of that name, if it goes to servers.
@@ -449,7 +482,7 @@ impl HttpService {
         let cookie = build::cookie_of(proxy, &wanted.backend, &addrs);
         let mut newcomer = Newcomer::new(wanted, addrs, (&proxy.health, &proxy.server_socket), acls, self.opts.config_dir.clone())?;
         newcomer.spec.cookie = cookie;
-        newcomer.spec.dynamic = wanted.backend.cookie.is_none();
+        newcomer.spec.dynamic = matches!(wanted.backend.cookie, uniproxy_config::model::ServerCookie::Derived);
         newcomer.alert = self.route_alert(route);
         Ok(newcomer)
     }
@@ -457,18 +490,12 @@ impl HttpService {
     /// The alerts of a route, as its checks have them.
     fn route_alert(&self, route: &str) -> Option<uniproxy_core::mail::Alert> {
         let index = *self.routes_by_name.get(route)?;
-        match self.routes.get(index)? {
-            RouteRt::Proxy(p) => p.checks.alert().cloned(),
-            RouteRt::Redirect { .. } => None,
-        }
+        self.routes.get(index)?.proxy()?.checks.alert().cloned()
     }
 
     /// The health checks of every route that has servers (run them on one thread).
     pub fn health_tasks(&self) -> impl Iterator<Item = (Arc<Pool>, Checks)> {
-        self.routes.iter().filter_map(|r| match r {
-            RouteRt::Proxy(p) => Some((p.pool.clone(), p.checks.clone())),
-            RouteRt::Redirect { .. } => None,
-        })
+        self.routes.iter().filter_map(|r| r.proxy()).map(|p| (p.pool.clone(), p.checks.clone()))
     }
 }
 
@@ -515,10 +542,7 @@ impl Worker {
         let pickers = svc
             .routes
             .iter()
-            .map(|r| match r {
-                RouteRt::Proxy(p) => Some(p.pool.picker(thread_index)),
-                RouteRt::Redirect { .. } => None,
-            })
+            .map(|r| r.proxy().map(|p| p.pool.picker(thread_index)))
             .collect();
         let idle = IdlePool::new(svc.opts.max_idle_per_server);
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");

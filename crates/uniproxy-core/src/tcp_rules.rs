@@ -2,23 +2,31 @@
 //! `content` with `inspect-delay`, on the first bytes, before any server is contacted:
 //! `"content reject if { req.ssl_sni -m end .internal }"`, `"inspect-delay 5s"`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use uniproxy_acl::cond::AclSet;
+use uniproxy_acl::cond::{AclSet, Condition};
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{NamedText, RuleText};
 use uniproxy_rt::{self as rt, AsyncStream, Parting};
-use uniproxy_rules::{Edits, Phase, RuleSet, TcpVerdict};
+use uniproxy_rules::logfmt::LogInfo;
+use uniproxy_rules::{Edits, LogFmt, Phase, Pos, RuleSet, Suspend, TcpVerdict};
 
 use crate::client_ctx::{Around, ClientCtx, Wire};
+use crate::lb::Server;
+use crate::stick::Tables;
+use crate::stick::rules::{Reads, RouteSticks};
+use crate::tcp_pins::TcpPins;
 use crate::front_rules::{Compiler, FrontRules, carry_out, parting};
 use crate::gate::Gate;
 use crate::lb::Pool;
 use crate::meter::Meter;
+use crate::names::lookup::LookupSet;
 use crate::pace::Pace;
+use crate::pipe::Patience;
 use crate::visit::Visit;
 
 /// Compiled rules of one listener.
@@ -28,12 +36,178 @@ pub struct TcpRules {
     content: RuleSet,
     /// How many of them are `capture`.
     captures: usize,
+    /// The pools of the listener: the default one first, then the routes that have one.
+    pub(crate) pools: Vec<PoolRules>,
+    /// The routes in their order: a condition, and the pool it gives (directly, or by the name that
+    /// a format gives). Empty: every client takes the default pool.
+    pub(crate) entries: Vec<Entry>,
+    /// Where `do-resolve` finds the addresses of its names.
+    lookups: Arc<LookupSet>,
+    /// `tcp-response content` rules, and their `inspect-delay`.
+    pub(crate) response: RuleSet,
 }
+
+/// What a route sets for its own pool and takes from the listener otherwise. The default pool
+/// has none: its values are the listener's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tuning {
+    pub connect_timeout: Duration,
+    /// Wait for a free server when all are at `max_connections`.
+    pub queue_timeout: Duration,
+    /// Extra attempts on other servers after a failed connect.
+    pub retries: u32,
+    /// Give up a client that ends its side before it has a server.
+    pub abort_on_close: bool,
+    /// How long the client and the server may be silent.
+    pub patience: Patience,
+}
+
+/// One pool of a listener: the default one, or a route with its condition and its own rules: the
+/// `stick` lines (which choose a server and keep the client in a table), and the pins (`use_server`,
+/// `force_persist`, `option persist` and `option redispatch`).
+pub struct PoolRules {
+    /// The route's name; `None` for the default pool and for a route without one.
+    pub name: Option<Arc<str>>,
+    /// `by_name`: a format of `use_route` may name this pool.
+    pub(crate) by_name: bool,
+    pub(crate) sticks: Option<Box<RouteSticks>>,
+    pub(crate) pins: Option<TcpPins>,
+    /// `None` for the default pool, which uses the listener's [`Tuning`].
+    pub(crate) tuning: Option<Tuning>,
+}
+
+/// One route of the listener, as a client meets it: when its condition holds, the pool it gives.
+pub(crate) struct Entry {
+    pub(crate) cond: Option<Condition>,
+    pub(crate) target: Target,
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry").field("target", &self.target).finish_non_exhaustive()
+    }
+}
+
+/// The pool that an entry gives: by its index among the pools, or by the name that a format gives
+/// for the client; a name that no route has, or that no `by_name` route has, gives the default pool.
+pub(crate) enum Target {
+    Pool(usize),
+    Format(Box<LogFmt>, Vec<(String, usize)>),
+}
+
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Target::Pool(i) => write!(f, "Pool({i})"),
+            Target::Format(_, names) => write!(f, "Format({names:?})"),
+        }
+    }
+}
+
+impl std::fmt::Debug for PoolRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PoolRules").field("name", &self.name).field("tuning", &self.tuning).finish_non_exhaustive()
+    }
+}
+
+/// What a route gives, as the configuration says it.
+pub enum EntryTarget<'a> {
+    /// The pool with this index among the pools (see [`PoolInput`]).
+    Pool(usize),
+    /// `use_route: <name>`: the route of that name; its place for errors.
+    Name(&'a RuleText),
+    /// `use_route: "<format>"`: the name that the format gives for the client.
+    Format(&'a RuleText),
+}
+
+/// One route as the configuration says it: its condition and what it gives.
+pub struct EntryInput<'a> {
+    /// The `if` or `unless` line, with its place for errors.
+    pub cond: Option<&'a RuleText>,
+    pub target: EntryTarget<'a>,
+}
+
+/// One pool as the configuration says it, to be compiled with the listener's rules.
+pub struct PoolInput<'a> {
+    pub name: Option<&'a str>,
+    /// `by_name` of the route: a format may name it.
+    pub by_name: bool,
+    pub tuning: Option<Tuning>,
+    pub sticks: Option<StickLines<'a>>,
+    pub pins: Option<PinLines<'a>>,
+}
+
+/// The `stick` lines of a listener, with what they are compiled against.
+pub struct StickLines<'a> {
+    pub lines: &'a [RuleText],
+    pub tables: &'a Tables,
+    pub servers: &'a [Arc<Server>],
+}
+
+/// The pins of a listener, with the servers they name (see [`crate::tcp_pins::PinInput`]).
+pub type PinLines<'a> = crate::tcp_pins::PinInput<'a>;
+
+/// The `tcp-response` lines, as rule sets take them: `content <rule>` without the word, and
+/// `inspect-delay`. Any other word is an error.
+fn response_lines(c: &mut Compiler, lines: &[RuleText]) -> Vec<(String, Pos)> {
+    let mut out = Vec::new();
+    for l in lines {
+        let pos = crate::front_rules::place_of(l);
+        let text = l.text.trim();
+        let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        match word {
+            "content" => out.push((rest.trim().to_string(), pos)),
+            "inspect-delay" => out.push((text.to_string(), pos)),
+            other => c.error(format!("{pos}: tcp_response: expected content or inspect-delay, got \"{other}\"")),
+        }
+    }
+    out
+}
+
+/// Nothing is known to a name that a format gives for a client: its fields read as absent.
+struct NoInfo;
+
+impl LogInfo for NoInfo {}
 
 /// The most bytes `content` rules may wait for (HAProxy: the request buffer).
 const MAX_INSPECT: usize = 16 * 1024;
 
 impl TcpRules {
+    /// Whether the listener has routes. Without them, a connection always takes the default pool.
+    pub fn routed(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// The index of the pool that takes a client: the first route whose condition holds gives its
+    /// pool (a name that a format gives gives the pool of that route, or the default one), else the
+    /// default pool (0). `ctx` is what the rules see of the client.
+    pub fn choose(&self, ctx: &ClientCtx<'_>, scratch: &mut Scratch) -> usize {
+        for e in &self.entries {
+            if e.cond.as_ref().is_none_or(|c| c.eval(ctx, scratch)) {
+                return match &e.target {
+                    Target::Pool(i) => *i,
+                    Target::Format(format, names) => {
+                        let mut name = Vec::new();
+                        format.render_raw(ctx, &NoInfo, scratch, &mut name);
+                        names.iter().find(|(n, _)| n.as_bytes() == name.as_slice()).map_or(0, |(_, i)| *i)
+                    }
+                };
+            }
+        }
+        0
+    }
+
+    /// Where `do-resolve` asks for the addresses of its names.
+    pub fn with_lookups(mut self, lookups: Arc<LookupSet>) -> Self {
+        self.lookups = lookups;
+        self
+    }
+
+    /// The `resolvers` sections that the `do-resolve` rules of the content name, with their places.
+    pub fn resolvers_used(&self) -> impl Iterator<Item = (&str, &Pos)> {
+        self.content.resolvers_used()
+    }
+
     /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`), which takes a right that few processes have.
     pub fn marks_packets(&self) -> bool {
         self.front.marks_packets() || self.content.marks_packets()
@@ -42,18 +216,94 @@ impl TcpRules {
     /// Compiles `acls` (`name: body`) and the rule lines; every error with file:line. `set` has
     /// what all listeners share: the directory of the configuration, and the lists.
     pub fn compile(acls: &[NamedText], lines: &[RuleText], set: AclSet) -> Result<Option<TcpRules>, String> {
-        if lines.is_empty() {
-            return Ok(None);
-        }
+        Self::compile_with(acls, lines, set, None, None)
+    }
+
+    /// As [`TcpRules::compile`], and with the `stick` lines and the pins of the listener, if it has
+    /// any.
+    pub fn compile_with(acls: &[NamedText], lines: &[RuleText], set: AclSet, sticks: Option<StickLines<'_>>, pins: Option<PinLines<'_>>) -> Result<Option<TcpRules>, String> {
+        Self::compile_full(acls, lines, &[], set, sticks, pins)
+    }
+
+    /// As [`TcpRules::compile_with`], and with the `tcp-response` lines of the listener: `content
+    /// ...` and `inspect-delay`.
+    pub fn compile_full(acls: &[NamedText], lines: &[RuleText], response: &[RuleText], set: AclSet, sticks: Option<StickLines<'_>>, pins: Option<PinLines<'_>>) -> Result<Option<TcpRules>, String> {
+        let pool = PoolInput { name: None, by_name: false, tuning: None, sticks, pins };
+        Self::compile_pools(acls, lines, response, set, vec![pool], Vec::new())
+    }
+
+    /// The listener's rules with its pools: the first is the default one, the others are routes
+    /// in their order, each with its condition. Every error with its place.
+    pub fn compile_pools(acls: &[NamedText], lines: &[RuleText], response: &[RuleText], set: AclSet, pools: Vec<PoolInput<'_>>, entries: Vec<EntryInput<'_>>) -> Result<Option<TcpRules>, String> {
+        let mut errors = Vec::new();
+        let mut compiled = Vec::with_capacity(pools.len());
+        // The lines of the pools may name the ACLs of the listener as well.
         let mut c = Compiler::new(acls, set);
+        let set = c.set().clone();
+        for p in pools {
+            let sticks = p.sticks.and_then(|s| crate::stick::rules::compile(s.lines, &set, s.tables, s.servers, Reads::Connection, &mut errors));
+            let pins = p.pins.and_then(|x| crate::tcp_pins::compile(x, &set, &mut errors));
+            compiled.push(PoolRules { name: p.name.map(Arc::from), by_name: p.by_name, sticks, pins, tuning: p.tuning });
+        }
+        let mut routes = Vec::with_capacity(entries.len());
+        for e in entries {
+            let cond = match e.cond {
+                Some(c) => match set.condition(&c.text) {
+                    Ok(cond) => Some(cond),
+                    Err(err) => {
+                        errors.push(format!("{}:{}:{}: условие \"{}\": {}", c.file, c.line, c.col, c.text, err.message));
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            let target = match e.target {
+                EntryTarget::Pool(i) => Target::Pool(i),
+                EntryTarget::Name(n) => match compiled.iter().position(|p| p.name.as_deref() == Some(n.text.as_str())) {
+                    Some(i) if i > 0 => Target::Pool(i),
+                    _ => {
+                        errors.push(format!("{}:{}:{}: use_route: нет маршрута с именем \"{}\"", n.file, n.line, n.col, n.text));
+                        continue;
+                    }
+                },
+                EntryTarget::Format(f) => match LogFmt::compile(&f.text, &set, false) {
+                    Ok(format) => {
+                        let names = compiled.iter().enumerate().filter(|(_, p)| p.by_name).filter_map(|(i, p)| Some((p.name.as_deref()?.to_string(), i))).collect();
+                        Target::Format(Box::new(format), names)
+                    }
+                    Err(err) => {
+                        errors.push(format!("{}:{}:{}: use_route: {err}", f.file, f.line, f.col));
+                        continue;
+                    }
+                },
+            };
+            routes.push(Entry { cond, target });
+        }
+        if lines.is_empty() && response.is_empty() && routes.is_empty() && compiled[0].sticks.is_none() && compiled[0].pins.is_none() {
+            return finish(c.done(None), errors);
+        }
         let lines = c.sort(lines);
+        let response = response_lines(&mut c, response);
         let mut slots = Vec::new();
         let rules = TcpRules {
             front: FrontRules::of(&lines, &mut c),
             content: c.rules(&lines.content, Phase::TcpRequestContent).bind_captures(&mut slots),
             captures: slots.len(),
+            pools: compiled,
+            entries: routes,
+            lookups: Arc::default(),
+            response: c.rules(&response, Phase::TcpResponseContent),
         };
-        c.done(Some(rules))
+        finish(c.done(Some(rules)), errors)
+    }
+}
+
+/// What has been compiled, if neither that nor anything else has `errors`.
+fn finish<T>(done: Result<T, String>, errors: Vec<String>) -> Result<T, String> {
+    match (done, errors.is_empty()) {
+        (Ok(done), true) => Ok(done),
+        (Ok(_), false) => Err(errors.join("\n")),
+        (Err(e), _) => Err(std::iter::once(e).chain(errors).collect::<Vec<_>>().join("\n")),
     }
 }
 
@@ -110,6 +360,7 @@ pub(crate) fn seen<'a>(at: &'a Place<'a>, visit: &'a Visit) -> ClientCtx<'a> {
         vars: &visit.vars,
         stick: visit.stick.as_deref(),
         payload: None,
+        response: None,
         may_change: false,
     }
 }
@@ -138,7 +389,18 @@ pub(crate) async fn on_session_and_content(
     loop {
         let final_call = delay.is_zero() || eof || head.len() >= MAX_INSPECT || rt::now() >= deadline;
         let ctx = ClientCtx { payload: Some(head), may_change: !final_call, ..seen(at, visit) };
-        match r.content.eval_tcp(&ctx, &mut scratch, &mut edits, final_call) {
+        let verdict = r.content.eval_tcp(&ctx, &mut scratch, &mut edits, final_call);
+        // A `do-resolve` waits for its address, and the rules run again once it is there.
+        if let (TcpVerdict::NeedMoreData, Some(Suspend::Lookup), Some(key)) = (&verdict, edits.suspended(), edits.wanted_lookup().cloned()) {
+            let answer = {
+                let mut work = std::pin::pin!(r.lookups.resolve(&key.resolvers, &key.name, key.ipv4_first));
+                client.leaving().unless(work.as_mut()).await
+            };
+            let Some(ip) = answer else { return Err(Parting::Reset) };
+            edits.learn_lookup(key, ip);
+            continue;
+        }
+        match verdict {
             TcpVerdict::NeedMoreData if !final_call => {}
             verdict => {
                 visit.follow(&edits);
@@ -165,8 +427,11 @@ pub(crate) async fn on_session_and_content(
 
 impl Visit {
     /// Does what rules want done to the client.
-    fn follow(&mut self, edits: &Edits) {
+    pub(crate) fn follow(&mut self, edits: &Edits) {
         carry_out(edits, Wire::Session(&self.session), &mut self.ends, &mut self.vars);
+        if !edits.do_logs().is_empty() {
+            self.asked.extend(edits.do_logs().iter().cloned());
+        }
     }
 }
 

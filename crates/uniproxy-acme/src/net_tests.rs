@@ -116,7 +116,7 @@ fn parse_request(acc: &[u8]) -> Option<Req> {
 }
 
 /// A raw HTTP/1.1 response with `Content-Length` and `Connection: close`.
-fn raw(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+pub(crate) fn raw(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {status}\r\n");
     for (n, v) in headers {
         out.push_str(&format!("{n}: {v}\r\n"));
@@ -127,7 +127,22 @@ fn raw(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn problem(kind: &str) -> Vec<u8> {
+/// Scripted responses say BASE where the server's own URL goes; the port is known only once the
+/// server runs. The length in `Content-Length` changes with it, so it is written again.
+pub(crate) fn substitute_base(resp: &[u8], base: &str) -> Vec<u8> {
+    let Some(at) = resp.windows(4).position(|w| w == b"\r\n\r\n") else { return resp.to_vec() };
+    let head = String::from_utf8_lossy(&resp[..at]).replace("BASE", base);
+    let body = String::from_utf8_lossy(&resp[at + 4..]).replace("BASE", base);
+    let mut out = String::new();
+    for line in head.split("\r\n").filter(|l| !l.to_ascii_lowercase().starts_with("content-length")) {
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    out.into_bytes()
+}
+
+pub(crate) fn problem(kind: &str) -> Vec<u8> {
     json!({ "type": format!("urn:ietf:params:acme:error:{kind}"), "detail": "test", "status": 400 })
         .to_string()
         .into_bytes()
@@ -214,19 +229,26 @@ fn certificate_for_another_name_is_refused() {
     });
 }
 
-/// Mock ACME CA: the directory, `newNonce` (HEAD) and `newAccount` (POST, scripted). Every POST
+/// Mock ACME CA: the directory, `newNonce` (HEAD) and every POST, which get the scripted
+/// responses in order. Every POST
 /// records the nonce in its protected header, so tests can check which nonce was used.
-struct Script {
-    /// Responses for POST /acct, in order. Anything after the script runs out is a 500.
-    posts: RefCell<VecDeque<Vec<u8>>>,
-    nonces_seen: RefCell<Vec<String>>,
-    heads: RefCell<u32>,
+pub(crate) struct Script {
+    /// Responses to the POSTs, in order. Anything after the script runs out is a 500.
+    pub(crate) posts: RefCell<VecDeque<Vec<u8>>>,
+    pub(crate) nonces_seen: RefCell<Vec<String>>,
+    /// The whole JWS of every POST /acct, as the CA received it.
+    pub(crate) acct_bodies: RefCell<Vec<Value>>,
+    /// Every POST, with its path, in order.
+    pub(crate) seen: RefCell<Vec<(String, Value)>>,
+    pub(crate) heads: RefCell<u32>,
 }
 
-fn acme_ca(script: Vec<Vec<u8>>) -> (SocketAddr, String, Rc<Script>) {
+pub(crate) fn acme_ca(script: Vec<Vec<u8>>) -> (SocketAddr, String, Rc<Script>) {
     let state = Rc::new(Script {
         posts: RefCell::new(script.into()),
         nonces_seen: RefCell::new(Vec::new()),
+        acct_bodies: RefCell::new(Vec::new()),
+        seen: RefCell::new(Vec::new()),
         heads: RefCell::new(0),
     });
     let st = state.clone();
@@ -249,12 +271,17 @@ fn acme_ca(script: Vec<Vec<u8>>) -> (SocketAddr, String, Rc<Script>) {
                 *heads += 1;
                 raw("200 OK", &[("Replay-Nonce", &format!("head-{heads}"))], b"")
             }
-            ("POST", "/acct") => {
+            ("POST", path) => {
                 let jws: Value = serde_json::from_slice(&req.body).expect("JWS JSON");
                 let prot = URL_SAFE_NO_PAD.decode(jws["protected"].as_str().unwrap()).unwrap();
                 let prot: Value = serde_json::from_slice(&prot).unwrap();
                 st.nonces_seen.borrow_mut().push(prot["nonce"].as_str().unwrap().to_string());
-                st.posts.borrow_mut().pop_front().unwrap_or_else(|| raw("500 Internal Server Error", &[], b"script ran out"))
+                if path == "/acct" {
+                    st.acct_bodies.borrow_mut().push(jws.clone());
+                }
+                st.seen.borrow_mut().push((path.to_string(), jws));
+                let resp = st.posts.borrow_mut().pop_front().unwrap_or_else(|| raw("500 Internal Server Error", &[], b"script ran out"));
+                substitute_base(&resp, &base)
             }
             _ => raw("404 Not Found", &[], b""),
         }
@@ -263,7 +290,7 @@ fn acme_ca(script: Vec<Vec<u8>>) -> (SocketAddr, String, Rc<Script>) {
 }
 
 /// Creates the account against the mock CA. Returns the client's result.
-async fn new_client(addr: SocketAddr, ca: &str, dir: &std::path::Path) -> Result<AcmeClient, Error> {
+pub(crate) async fn new_client(addr: SocketAddr, ca: &str, dir: &std::path::Path) -> Result<AcmeClient, Error> {
     let mut cfg = AcmeConfig::new(format!("https://localhost:{}/dir", addr.port()), dir, ChallengeStore::new());
     cfg.roots = RootsChoice::CustomCaPem(ca.as_bytes().to_vec());
     cfg.agree_to_terms = true;
@@ -271,13 +298,13 @@ async fn new_client(addr: SocketAddr, ca: &str, dir: &std::path::Path) -> Result
     AcmeClient::new(cfg).await
 }
 
-fn state_dir(tag: &str) -> std::path::PathBuf {
+pub(crate) fn state_dir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("uniproxy-acme-net-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
 }
 
-fn account_created() -> Vec<u8> {
+pub(crate) fn account_created() -> Vec<u8> {
     raw("201 Created", &[("Location", "https://localhost/acct/7"), ("Replay-Nonce", "after-201")], b"{}")
 }
 

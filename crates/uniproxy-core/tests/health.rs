@@ -34,6 +34,7 @@ pub(crate) fn fast_params() -> CheckParams {
         links: Vec::new(),
         comment: None,
         alpn_h2: false,
+        backend: None,
     }
 }
 

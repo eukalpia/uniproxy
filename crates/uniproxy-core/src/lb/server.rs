@@ -469,6 +469,21 @@ impl Server {
         self.is_up() && self.admin_state() == AdminState::Ready && self.weight() > 0 && !self.is_stopping()
     }
 
+    /// HAProxy's `throttle` of a server in its slowstart: the percentage of it that has passed, at
+    /// least 1. `None` once it is over or when the server has none.
+    pub fn slowstart_percent(&self) -> Option<u32> {
+        if self.slowstart_ms == 0 {
+            return None;
+        }
+        let since = self.up_at_ms.load(Relaxed);
+        if since == NEVER {
+            return None;
+        }
+        let elapsed = monotonic_ms().saturating_sub(since);
+        let ms = u64::from(self.slowstart_ms);
+        (elapsed < ms).then(|| ((100 * elapsed / ms) as u32).max(1))
+    }
+
     /// `set server <b>/<s> health stopping`: it is up, takes no new clients and keeps those that
     /// are meant for it (see [`Server::takes_its_own`]).
     pub fn set_stopping(&self, on: bool) {

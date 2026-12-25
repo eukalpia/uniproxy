@@ -203,7 +203,8 @@ impl SharedListener {
         self.close.clone()
     }
 
-    /// This thread's accept side. Call once per thread, inside [`Runtime::run`].
+    /// This thread's accept side. Call once per thread, inside [`Runtime::run`], and on every thread of
+    /// the runtime that has opened it: nobody else takes the connections that a thread is dealt.
     pub fn local(&self, ctx: &ThreadCtx) -> LocalAccept {
         match &*self.inner {
             Inner::PerThread { socks, hatches, .. } => {

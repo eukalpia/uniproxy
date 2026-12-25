@@ -53,6 +53,8 @@ struct Listed {
     requests: Cell<u32>,
     /// The number of the server ([`Server::number`]) that was asked last; zero: none yet.
     server: Cell<u64>,
+    /// A server asked for NTLM or Negotiate authentication: the connection stays with it.
+    private: Cell<bool>,
     killed: Cell<bool>,
     /// The task that serves it.
     task: RefCell<Option<Waker>>,
@@ -205,6 +207,7 @@ impl Session {
                 manners: RefCell::default(),
                 requests: Cell::new(0),
                 server: Cell::new(0),
+                private: Cell::new(false),
                 killed: Cell::new(false),
                 task: RefCell::default(),
                 at,
@@ -230,6 +233,7 @@ impl Session {
             manners: RefCell::default(),
             requests: Cell::new(0),
             server: Cell::new(0),
+            private: Cell::new(false),
             killed: Cell::new(false),
             task: RefCell::default(),
             at: 0,
@@ -319,6 +323,20 @@ impl Session {
     /// `server` is being asked for it.
     pub fn asks(&self, server: &Server) {
         self.0.server.set(server.number());
+    }
+
+    /// A 401 or 407 asked for NTLM or Negotiate: the connection is private to its server, as in
+    /// HAProxy (`SESS_FL_PREFER_LAST`), so it goes back to the server it used last. Only for a
+    /// connection that carries one request at a time: a multiplexed one (HTTP/2) is shared by
+    /// many clients, and NTLM does not work over it.
+    pub fn pin_last_server(&self) {
+        if self.0.manners.borrow().is_none() {
+            self.0.private.set(true);
+        }
+    }
+
+    pub fn prefers_last_server(&self) -> bool {
+        self.0.private.get()
     }
 
     /// Does `work` for the connection; `None` if the connection is killed before it is done.

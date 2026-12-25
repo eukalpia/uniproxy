@@ -2,6 +2,7 @@
 //! an exchange over it.
 
 use std::cell::{Cell, RefCell};
+use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -149,8 +150,22 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
             }
         };
         came.read = Some(rt::now());
-        // h2c with prior knowledge: the HTTP/2 preface instead of a request line.
-        if first && w.svc.opts.h2_enabled && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice()) {
+        // h2c with prior knowledge: the HTTP/2 preface instead of a request line. The listener's
+        // `proto` decides before anything else: `h1` refuses the preface, `h2` refuses a request line.
+        let preface = first && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice());
+        let refused = match conn.proto {
+            Some(uniproxy_config::model::HttpProto::H1) => preface,
+            Some(uniproxy_config::model::HttpProto::H2) => first && !preface,
+            None => false,
+        };
+        if refused {
+            let page = w.svc.errors.generated(None, 400, &[], true);
+            if send_bytes(client, page, opts.write_timeout).await.is_ok() {
+                io::linger(client).await;
+            }
+            return Pause::Over;
+        }
+        if preface && w.svc.opts.h2_enabled {
             return Pause::Http2;
         }
         conn.session.count_request();
@@ -270,6 +285,11 @@ impl<C: AsyncStream> Waiting for Asked<'_, C> {
         if stays(self.leaving, time).await { Ok(()) } else { Err(Broken::Gone) }
     }
 
+    async fn unless_gone<T>(&mut self, work: impl Future<Output = T>) -> Result<T, Broken> {
+        let mut work = pin!(work);
+        self.leaving.unless(work.as_mut()).await.ok_or(Broken::Gone)
+    }
+
     async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken> {
         let limits = &self.w.svc.limits;
         let mut fields = Room::within(self.head(), limits);
@@ -281,7 +301,7 @@ impl<C: AsyncStream> Waiting for Asked<'_, C> {
             send_bytes(self.client, go_on, self.w.svc.opts.head_timeout).await.map_err(|_| Broken::Gone)?;
         }
         io::peek_body(self.client, self.buf, self.head_len, body, enough, limits, time).await.map_err(|e| match e {
-            BodyError::Framing(_) | BodyError::TooLarge => Broken::Refused(400),
+            BodyError::Framing(_) | BodyError::Coding | BodyError::TooLarge => Broken::Refused(400),
             BodyError::Timeout => Broken::Refused(408),
             BodyError::Source | BodyError::Sink | BodyError::SinkTimeout => Broken::Gone,
         })
@@ -398,9 +418,9 @@ impl<C: AsyncStream> Intake for Http1In<'_, C> {
         }
     }
 
-    async fn send_body(
+    async fn send_body<T: AsyncStream>(
         &mut self,
-        server: &ServerConn,
+        server: &T,
         body: BodyKind,
         sent: u64,
         how: &BodyLimits<'_>,

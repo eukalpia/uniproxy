@@ -22,6 +22,13 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     if let Some(n) = o.backlog {
         f.push(format!("backlog: {n}"));
     }
+    if let Some(p) = o.proto {
+        let name = match p {
+            uniproxy_config::model::HttpProto::H1 => "h1",
+            uniproxy_config::model::HttpProto::H2 => "h2",
+        };
+        f.push(format!("proto: {name}"));
+    }
     if o.defer_accept {
         f.push("defer_accept: true".into());
     }
@@ -172,6 +179,7 @@ pub(super) fn tls(
     crt_lists: &[std::path::PathBuf],
     sni: &crate::routes::SniPolicy,
     acme: &crate::acme::AcmeOut,
+    key_del_ext: bool,
 ) -> Option<String> {
     let mut parts = policy_keys(policy, &TlsPolicy::default());
     if !certs.is_empty() {
@@ -188,11 +196,41 @@ pub(super) fn tls(
     if sni.strict {
         parts.push("strict_sni: true".to_string());
     }
+    if key_del_ext {
+        parts.push("key_del_ext: true".to_string());
+    }
     if let Some(ca) = &acme.directory {
         parts.push(format!("acme_ca: {}", quote(ca)));
     }
     if let Some(mail) = &acme.contact {
         parts.push(format!("acme_email: {}", quote(mail)));
+    }
+    if let (Some(key_id), Some(mac_key)) = (&acme.eab_key_id_file, &acme.eab_mac_key_file) {
+        let alg = acme.eab_mac_alg.as_deref().unwrap_or("HS256");
+        parts.push(format!("acme_eab: {{key_id_file: {}, mac_key_file: {}, mac_alg: {alg}}}", quote(key_id), quote(mac_key)));
+    }
+    if let Some(name) = &acme.profile {
+        parts.push(format!("acme_profile: {}", quote(name)));
+    }
+    if let Some(curve) = acme.key_curve {
+        parts.push(format!("acme_key_curve: {}", quote(curve)));
+    }
+    if let Some(path) = &acme.account_key {
+        parts.push(format!("acme_account_key: {}", quote(path)));
+    }
+    if acme.dns01 {
+        parts.push("acme_challenge: dns-01".to_string());
+    } else if acme.alpn01 {
+        parts.push("acme_challenge: tls-alpn-01".to_string());
+    }
+    if let Some(delay) = &acme.dns_delay {
+        parts.push(format!("acme_dns_delay: {}", quote(delay)));
+    }
+    if acme.ready_cli {
+        parts.push("acme_dns_cli: true".to_string());
+    }
+    if let Some(timeout) = &acme.dns_timeout {
+        parts.push(format!("acme_dns_timeout: {}", quote(timeout)));
     }
     (!parts.is_empty()).then(|| format!("tls: {{{}}}\n", parts.join(", ")))
 }
@@ -290,7 +328,8 @@ pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
         let verify = if c.required { "required" } else { "optional" };
         let crl = c.crl.as_ref().map(|p| format!(", crl: {}", path(p))).unwrap_or_default();
         let names = if c.ca_names { "" } else { ", ca_names: false" };
-        parts.push(format!("client_auth: {{ca: {}, verify: {verify}{crl}{names}}}", path(&c.ca)));
+        let verify_ca = c.ca_verify.as_ref().map(|p| format!(", ca_verify: {}", path(p))).unwrap_or_default();
+        parts.push(format!("client_auth: {{ca: {}, verify: {verify}{crl}{names}{verify_ca}}}", path(&c.ca)));
     }
     format!("{{{}}}", parts.join(", "))
 }

@@ -36,11 +36,13 @@ pub enum Suspend {
     /// `pause`: for a time. The rule after it is next.
     Pause(Duration),
     /// `wait-for-body`: until `enough` bytes of the body are here, or all of it, and for at most
-    /// `time`. The rule after it is next.
-    Body { time: Duration, enough: usize },
+    /// `time`. After that the message fails, unless `no_fail`. The rule after it is next.
+    Body { time: Duration, enough: usize, no_fail: bool },
     /// A fetch has asked for what is not known yet ([`uniproxy_acl::ctx::Ctx::undecided`]). The
     /// same rule is next.
     Answer,
+    /// `do-resolve`: the name is looked up ([`Edits::wanted_lookup`]). The same rule is next.
+    Lookup,
 }
 
 impl Edits {

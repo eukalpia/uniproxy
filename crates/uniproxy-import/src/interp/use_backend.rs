@@ -8,8 +8,8 @@ use crate::sections::{Directive, Kind};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CondSrc {
     Always,
-    /// Слова после `if`. ACL и `{ ... }` разбираются в `cond.rs`.
-    Words(Vec<Word>, usize),
+    /// Слова после `if` (или `unless`: третий элемент `true`). ACL и `{ ... }` разбираются в `cond.rs`.
+    Words(Vec<Word>, usize, bool),
     /// Уже разобранное условие (map-файлы): OR по AND-наборам примитивов.
     Prims(Vec<Vec<crate::cond::Prim>>, usize),
 }
@@ -19,43 +19,41 @@ pub struct UseRule {
     pub backend: String,
     pub cond: CondSrc,
     pub line: usize,
+    /// The condition as the line writes it, `if ...` or `unless ...`, with its quotes; empty when
+    /// there is none, or it comes from a map.
+    pub text: String,
 }
 
 /// `use_backend NAME [if COND]` или `use_backend %[req.hdr(host),lower,map(FILE[,DEF])] `.
-pub(super) fn use_backend(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+pub(super) fn use_backend(p: &mut Proxy, args: &[Word], line: usize, cond_text: &str, cx: &mut Ctx<'_>) {
     let Some(target) = args.first() else {
         cx.diags.error(line, "use_backend: нужно имя бэкенда");
         return;
     };
-    if target.text.starts_with("%[") {
-        if args.len() > 1 {
-            cx.diags
-                .error(line, "use_backend с map не поддерживает условия if/unless");
-            return;
-        }
-        map_use(p, &target.text, line, cx);
+    // A map of hosts is a site for each host. Any other expression is worked out for each request.
+    if args.len() == 1
+        && let Some((is_dom, map)) = map_expr(&target.text)
+    {
+        map_use(p, is_dom, map, line, cx);
         return;
     }
     let cond = match &args[1..] {
         [] => CondSrc::Always,
-        [kw, rest @ ..] if kw.is("if") && !rest.is_empty() => CondSrc::Words(rest.to_vec(), line),
-        [kw, ..] if kw.is("unless") => {
-            cx.diags.error(
-                line,
-                "unless (отрицание условия) не переносится: UniProxy не умеет «кроме»",
-            );
-            return;
-        }
+        [kw, rest @ ..] if kw.is("if") && !rest.is_empty() => CondSrc::Words(rest.to_vec(), line, false),
+        // Refused where the condition is resolved for HTTP; a TCP route carries it over.
+        [kw, rest @ ..] if kw.is("unless") && !rest.is_empty() => CondSrc::Words(rest.to_vec(), line, true),
         _ => {
             cx.diags
                 .error(line, "use_backend: после имени ожидается \"if COND\"");
             return;
         }
     };
+    let text = if matches!(cond, CondSrc::Always) { String::new() } else { cond_text.trim().to_string() };
     p.uses.push(UseRule {
         backend: target.text.clone(),
         cond,
         line,
+        text,
     });
 }
 
@@ -79,21 +77,11 @@ pub(super) fn default_backend(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, in
 }
 
 /// `%[req.hdr(host),lower,map(FILE[,DEF])]` и вариант `map_dom`. Читает файл рядом с конфигом.
-fn map_use(p: &mut Proxy, expr: &str, line: usize, cx: &mut Ctx<'_>) {
-    let Some((is_dom, args)) = map_expr(expr, line, cx) else {
-        return;
-    };
-
+fn map_use(p: &mut Proxy, is_dom: bool, args: &str, line: usize, cx: &mut Ctx<'_>) {
     let (file, default) = match args.split_once(',') {
         Some((f, d)) => (f, Some(d)),
         None => (args, None),
     };
-    if let Some(d) = default {
-        cx.diags.warn(
-            line,
-            format!("значение по умолчанию карты \"{d}\" не переносится: UniProxy не обслуживает неизвестные хосты"),
-        );
-    }
     let Some(base) = cx.base_dir else {
         cx.diags.error(
             line,
@@ -154,34 +142,23 @@ fn map_use(p: &mut Proxy, expr: &str, line: usize, cx: &mut Ctx<'_>) {
             backend: (*backend).to_string(),
             cond: CondSrc::Prims(dnf, line),
             line,
+            text: String::new(),
         });
+    }
+    // Whoever is not in the map gets the default of the map, and no later rule is asked.
+    if let Some(backend) = default {
+        p.uses.push(UseRule { backend: backend.to_string(), cond: CondSrc::Always, line, text: String::new() });
     }
 }
 
-fn map_expr<'e>(expr: &'e str, line: usize, cx: &mut Ctx<'_>) -> Option<(bool, &'e str)> {
-    let inner = expr.strip_prefix("%[").and_then(|s| s.strip_suffix(']'));
-    let parts: Vec<&str> = inner.map(|s| s.split(',').collect()).unwrap_or_default();
-    let (is_dom, args) = match parts.as_slice() {
-        [h, "lower", m] if matches!(*h, "req.hdr(host)" | "hdr(host)") => {
-            if let Some(a) = m.strip_prefix("map(").and_then(|s| s.strip_suffix(')')) {
-                (false, a)
-            } else if let Some(a) = m.strip_prefix("map_dom(").and_then(|s| s.strip_suffix(')')) {
-                (true, a)
-            } else {
-                cx.diags.error(
-                    line,
-                    format!("use_backend: выражение \"{expr}\" не поддерживается"),
-                );
-                return None;
-            }
-        }
-        _ => {
-            cx.diags.error(
-                line,
-                format!("use_backend: выражение \"{expr}\" не поддерживается"),
-            );
-            return None;
-        }
+fn map_expr(expr: &str) -> Option<(bool, &str)> {
+    let inner = expr.strip_prefix("%[")?.strip_suffix(']')?;
+    let map = inner.strip_prefix("req.hdr(host),lower,").or_else(|| inner.strip_prefix("hdr(host),lower,"))?;
+    let (is_dom, args) = match (map.strip_prefix("map("), map.strip_prefix("map_dom(")) {
+        (Some(args), _) => (false, args),
+        (_, Some(args)) => (true, args),
+        _ => return None,
     };
-    Some((is_dom, args))
+    let args = args.strip_suffix(')')?;
+    (!args.contains(')')).then_some((is_dom, args))
 }

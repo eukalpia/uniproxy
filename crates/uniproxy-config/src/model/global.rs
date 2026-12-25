@@ -136,6 +136,11 @@ pub struct Limits {
     /// Одновременно сжимаемых ответов на процесс (у каждого ~300 КиБ состояния). Сверх —
     /// ответ уходит без сжатия. По умолчанию 256.
     pub max_compressions: u32,
+    /// Pipes of the system in use at once, through which large bodies go without being copied (Linux;
+    /// HAProxy `maxpipes`). 0: every body is copied (`nosplice`). `None`: as many as the open files allow.
+    pub max_pipes: Option<u32>,
+    /// Как новые соединения делятся между потоками (HAProxy `tune.listener.multi-queue`).
+    pub spread_connections: SpreadConnections,
     /// Обновлений таблиц, которые одна сессия `peers` отправляет подряд (HAProxy
     /// `tune.peers.max-updates-at-once`). По умолчанию 200.
     pub peers_max_updates: u32,
@@ -212,6 +217,8 @@ impl Default for Limits {
             max_compression_rate: None,
             max_compression_cpu: 100,
             max_compressions: 256,
+            max_pipes: None,
+            spread_connections: SpreadConnections::default(),
             peers_max_updates: 200,
             header_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),
@@ -328,4 +335,16 @@ impl Default for HttpCodes {
     fn default() -> HttpCodes {
         HttpCodes { err: DEFAULT_ERR_CODES, fail: DEFAULT_FAIL_CODES }
     }
+}
+
+/// `limits.spread_connections`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpreadConnections {
+    /// `load`: тому из двух потоков, у которого меньше дел.
+    #[default]
+    Load,
+    /// `even`: по очереди (HAProxy `fair`).
+    Even,
+    /// `off`: как раздало ядро.
+    Off,
 }

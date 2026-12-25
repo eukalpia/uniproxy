@@ -225,7 +225,7 @@ fn mtls_server(ca: &Ca, srv: &Leaf, crl_pem: Option<&[u8]>, required: bool) -> A
     server(
         srv,
         &TlsParams::default(),
-        Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required, crl_pem }),
+        Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required, crl_pem, verify_pem: None }),
     )
 }
 
@@ -309,7 +309,7 @@ fn an_unparsable_crl_stops_the_configuration() {
         Arc::new(store),
         &[],
         &TlsParams::default(),
-        Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: Some(b"-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n") }),
+        Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: Some(b"-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n"), verify_pem: None }),
     );
     assert!(r.is_err());
 }

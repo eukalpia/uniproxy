@@ -94,13 +94,17 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod algo;
+mod decoder;
 mod encoder;
 mod headers;
 mod negotiate;
+mod opening;
 mod policy;
 
 pub use algo::Algo;
+pub use decoder::{DecodeError, Decoded, Decoder, STEP};
 pub use encoder::{EncodeError, Encoder};
 pub use headers::{HeaderEdit, response_header_edits};
 pub use negotiate::{Header, RequestHead, ResponseHead, is_eligible, negotiate, should_strip_accept_encoding};
+pub use opening::{Opening, Verdict, tells_of_the_coding};
 pub use policy::Policy;

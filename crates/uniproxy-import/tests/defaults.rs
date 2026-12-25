@@ -180,10 +180,10 @@ fn listen_tcp_mode_is_tcp_listener_with_its_own_servers() {
     assert_eq!(cfg.tcp.len(), 1);
     assert_eq!(cfg.tcp[0].listen, Address::Any { port: 5432 });
     assert_eq!(
-        cfg.tcp[0].backends[0].addr,
+        cfg.tcp[0].pool.backends[0].addr,
         Address::Ip("10.0.1.1:5432".parse().unwrap())
     );
-    assert_eq!(cfg.tcp[0].balance, Balance::First);
+    assert_eq!(cfg.tcp[0].pool.balance, Balance::First);
 }
 
 /// `balance` из `defaults` наследуется во фронтенд, где HAProxy его просто игнорирует.

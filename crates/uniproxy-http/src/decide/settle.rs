@@ -1,6 +1,7 @@
 //! A request that has to wait before it can be decided: for its body, for a password check, or
 //! because a rule says so (`pause`). The protocols differ only in how they wait ([`Waiting`]).
 
+use std::future::Future;
 use std::time::Duration;
 
 use super::{Memo, Plan, own_error};
@@ -20,6 +21,11 @@ pub(crate) trait Waiting {
     fn decide(&self, memo: &mut Memo) -> Result<Plan, Halt>;
     /// Lets the time pass, unless the client goes away.
     async fn pause(&mut self, time: Duration) -> Result<(), Broken>;
+    /// Waits for `work`, unless the client goes away first. A protocol that can tell that the client
+    /// has left should drop `work` then; by default it is waited for.
+    async fn unless_gone<T>(&mut self, work: impl Future<Output = T>) -> Result<T, Broken> {
+        Ok(work.await)
+    }
     /// What has arrived of the body, once that is `enough` bytes or all of it. It stays where
     /// it is, for the server.
     async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken>;
@@ -38,11 +44,31 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
         }
         let waited = match why {
             Wait::Time(time) => request.pause(time).await,
-            Wait::Body { enough, time } => request.body(enough, time).await.map(|b| memo.body = Some(b)),
+            Wait::Body { enough, time, no_fail } => {
+                memo.sought = memo.sought.max(enough);
+                // (What did not come in that time is not waited for again.)
+                let known = no_fail && !memo.in_vain.is_zero() && time <= memo.in_vain;
+                let mut body = request.body(if known { 0 } else { enough }, time).await;
+                if no_fail && matches!(body, Err(Broken::Refused(408))) {
+                    memo.in_vain = time;
+                    // What is here has to do.
+                    body = request.body(0, time).await;
+                }
+                body.map(|b| memo.body = Some(b))
+            }
             Wait::Password { list, header } => {
                 memo.verify(w, list, header).await;
                 Ok(())
             }
+            Wait::Lookup(key) => match request.unless_gone(w.svc.lookups.resolve(&key.resolvers, &key.name, key.ipv4_first)).await {
+                Ok(ip) => {
+                    if let Some(resume) = memo.resume.as_mut() {
+                        resume.edits.learn_lookup(key, ip);
+                    }
+                    Ok(())
+                }
+                Err(gone) => Err(gone),
+            },
         };
         match waited {
             Ok(()) => {}

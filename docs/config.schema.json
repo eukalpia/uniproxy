@@ -236,7 +236,7 @@
               "description": "Что в проверках этого сервера иначе, чем в health. off: сервер не проверяется и считается живым. Имя: проверка из раздела checks вместо проверки маршрута."
             },
             "cookie": {
-              "description": "Значение persistence-cookie этого сервера.",
+              "description": "Значение persistence-cookie этого сервера. Без ключа — значение выводится из адреса. off без кавычек — у сервера нет cookie (как у HAProxy), ответ такого сервера убирает cookie клиента.",
               "pattern": "^[A-Za-z0-9_.-]{1,64}$",
               "type": "string"
             },
@@ -545,6 +545,11 @@
     "captureSpec": {
       "additionalProperties": false,
       "properties": {
+        "cookie": {
+          "description": "Имя cookie: его значение из Cookie запроса и Set-Cookie ответа. Вместо header.",
+          "pattern": "^[^=;, \\t]+$",
+          "type": "string"
+        },
         "header": {
           "description": "Заголовок; без него слот объявлен (declare capture) и заполняется правилом capture ... id.",
           "pattern": "^[A-Za-z0-9_-]+$",
@@ -711,6 +716,13 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "version": {
+          "description": "Версия HTTP в строке запроса проверки (option httpchk ... <версия>, http-check send ver). Без ключа: HTTP/1.1.",
+          "enum": [
+            "HTTP/1.0",
+            "HTTP/1.1"
+          ]
         }
       },
       "type": "object"
@@ -749,10 +761,29 @@
     "cookie": {
       "additionalProperties": false,
       "properties": {
+        "attrs": {
+          "description": "Атрибуты Set-Cookie как есть: без ; и управляющих символов.",
+          "items": {
+            "pattern": "^[^;\\x00-\\x1f\\x7f]+$",
+            "type": "string"
+          },
+          "type": "array"
+        },
         "domain": {
-          "description": "Атрибут Domain.",
-          "maxLength": 253,
-          "type": "string"
+          "description": "Атрибут Domain: строка или список доменов.",
+          "oneOf": [
+            {
+              "maxLength": 253,
+              "type": "string"
+            },
+            {
+              "items": {
+                "maxLength": 253,
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ]
         },
         "dynamic": {
           "default": false,
@@ -798,6 +829,11 @@
           "description": "Cache-Control: private к ответу с Set-Cookie.",
           "type": "boolean"
         },
+        "postonly": {
+          "default": false,
+          "description": "Ставить cookie только в ответах на POST.",
+          "type": "boolean"
+        },
         "preserve": {
           "default": false,
           "description": "Только insert: cookie, которую ставит сам сервер, не трогается.",
@@ -810,6 +846,63 @@
       },
       "required": [
         "name"
+      ],
+      "type": "object"
+    },
+    "crtStore": {
+      "additionalProperties": false,
+      "properties": {
+        "acme": {
+          "description": "Секция acme, которая выдаёт сертификат.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+          "type": "string"
+        },
+        "alias": {
+          "description": "Имя сертификата (acme status, acme renew). По умолчанию первое имя.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+          "type": "string"
+        },
+        "curves": {
+          "description": "Кривая временного ключа (с generate_dummy).",
+          "enum": [
+            "P-256",
+            "P-384"
+          ],
+          "type": "string"
+        },
+        "domains": {
+          "description": "DNS-имена в сертификате; первое — CN.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "generate_dummy": {
+          "default": false,
+          "description": "Временный сертификат делается с ключом из keytype и curves.",
+          "type": "boolean"
+        },
+        "ips": {
+          "description": "IP-адреса как IP SAN (RFC 8738).",
+          "items": {
+            "minLength": 2,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "keytype": {
+          "description": "Тип ключа временного сертификата (с generate_dummy).",
+          "enum": [
+            "ECDSA"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "acme"
       ],
       "type": "object"
     },
@@ -1051,14 +1144,105 @@
     "globalTls": {
       "additionalProperties": false,
       "properties": {
+        "acme_account_key": {
+          "description": "Файл ключа аккаунта ACME, PKCS#8 PEM, P-256; создаётся, если его нет. Не задан — account.key.pem в storage.",
+          "minLength": 1,
+          "type": "string"
+        },
         "acme_ca": {
           "description": "Каталог ACME, по умолчанию Let's Encrypt.",
           "pattern": "^https://",
           "type": "string"
         },
+        "acme_challenge": {
+          "default": "http-01",
+          "description": "Проверка домена: http-01 (по умолчанию), dns-01 (нужен для имён с подстановкой *) или tls-alpn-01 (ответ даёт сам TLS-слушатель на 443, RFC 8737).",
+          "enum": [
+            "http-01",
+            "dns-01",
+            "tls-alpn-01"
+          ],
+          "type": "string"
+        },
+        "acme_dns_cli": {
+          "default": false,
+          "description": "С dns-01: ждать сигнала оператора (команда acme challenge_ready) о том, что TXT-запись создана (challenge-ready cli в HAProxy).",
+          "type": "boolean"
+        },
+        "acme_dns_delay": {
+          "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). Обязательна с dns-01, больше нуля.",
+          "type": "string"
+        },
+        "acme_dns_timeout": {
+          "description": "Сколько ждать сигнала или записи, прежде чем отказаться (dns-timeout, 10m). Не входит в срок заказа.",
+          "type": "string"
+        },
+        "acme_eab": {
+          "additionalProperties": false,
+          "properties": {
+            "key_id_file": {
+              "description": "Файл с ключом EAB (key id), одна строка ASCII (eab-key-id в HAProxy).",
+              "minLength": 1,
+              "type": "string"
+            },
+            "mac_alg": {
+              "default": "HS256",
+              "description": "Алгоритм MAC для привязки (eab-mac-alg).",
+              "enum": [
+                "HS256",
+                "HS384",
+                "HS512"
+              ],
+              "type": "string"
+            },
+            "mac_key_file": {
+              "description": "Файл с MAC-ключом EAB в base64url, одна строка (eab-mac-key в HAProxy).",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "key_id_file",
+            "mac_key_file"
+          ],
+          "type": "object"
+        },
         "acme_email": {
           "description": "Почта для ACME.",
           "format": "email",
+          "type": "string"
+        },
+        "acme_key_curve": {
+          "default": "P-256",
+          "description": "Кривая ключа сертификата ACME (keytype ECDSA и curves в HAProxy; там по умолчанию P-384).",
+          "enum": [
+            "P-256",
+            "P-384"
+          ],
+          "type": "string"
+        },
+        "acme_profile": {
+          "description": "Профиль сертификата, который просит CA (draft-ietf-acme-profiles; например shortlived). Не задан — политика CA по умолчанию.",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "type": "string"
+        },
+        "acme_provider_name": {
+          "description": "Имя провайдера DNS для внешней программы (provider-name).",
+          "maxLength": 256,
+          "type": "string"
+        },
+        "acme_scheduler": {
+          "default": "auto",
+          "description": "auto: сертификаты продлеваются сами; off: только по команде acme renew (acme.scheduler в HAProxy).",
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "type": "string"
+        },
+        "acme_vars": {
+          "description": "Текст для внешней программы (acme-vars).",
+          "maxLength": 256,
           "type": "string"
         },
         "certs": {
@@ -1100,6 +1284,13 @@
           },
           "type": "array"
         },
+        "crt_store": {
+          "description": "Сертификаты, которые секция acme выдаёт на имена записи (crt-store с load ... acme в HAProxy). Пока не выдан, отдаётся временный самоподписанный.",
+          "items": {
+            "$ref": "#/$defs/crtStore"
+          },
+          "type": "array"
+        },
         "curves": {
           "description": "X25519, P-256, P-384; пусто — все.",
           "items": {
@@ -1111,6 +1302,10 @@
         "default_cert": {
           "$ref": "#/$defs/certRef",
           "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}."
+        },
+        "key_del_ext": {
+          "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy).",
+          "type": "boolean"
         },
         "max_version": {
           "description": "Наибольшая версия TLS, по умолчанию \"1.3\".",
@@ -1280,6 +1475,10 @@
             },
             "body_fmt": {
               "description": "Тело запроса как формат (body-lf).",
+              "type": "string"
+            },
+            "comment": {
+              "description": "Текст первого соединения в причине сбоя проверки (comment у http-check connect или tcp-check connect).",
               "type": "string"
             },
             "disable_on_404": {
@@ -1462,6 +1661,13 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "version": {
+              "description": "Версия HTTP в строке запроса проверки (option httpchk ... <версия>, http-check send ver). Без ключа: HTTP/1.1.",
+              "enum": [
+                "HTTP/1.0",
+                "HTTP/1.1"
+              ]
             }
           },
           "type": "object"
@@ -1594,6 +1800,10 @@
             "initial_window": {
               "$ref": "#/$defs/size",
               "description": "Окно потока, от 64k до 1m. По умолчанию 128k."
+            },
+            "max_frame_size": {
+              "$ref": "#/$defs/size",
+              "description": "Наибольший кадр, который прокси принимает от сервера, от 16k до 16m. По умолчанию 16k."
             },
             "max_streams": {
               "description": "Потоков на соединение к серверу одновременно. По умолчанию 100.",
@@ -1731,6 +1941,12 @@
           "minimum": 1,
           "type": "integer"
         },
+        "max_pipes": {
+          "description": "Каналов системы, через которые большие тела идут без копирования (Linux). 0 — копировать всё. По умолчанию — сколько позволяет лимит открытых файлов.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        },
         "max_sessions_per_second": {
           "description": "Соединений за секунду, которые пропустили правила connection. По умолчанию без предела.",
           "maximum": 10000000,
@@ -1807,6 +2023,14 @@
           "maximum": 50,
           "minimum": 0,
           "type": "integer"
+        },
+        "spread_connections": {
+          "description": "Как новые соединения делятся между потоками: load — потоку, у которого меньше дел (по умолчанию), even — по очереди, off — как раздало ядро.",
+          "enum": [
+            "load",
+            "even",
+            "off"
+          ]
         },
         "vars": {
           "additionalProperties": false,
@@ -2028,6 +2252,13 @@
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
                 },
+                "proto": {
+                  "description": "Только HTTP/1.1 (h1: без h2 в ALPN, преамбула HTTP/2 без TLS — 400) или только HTTP/2 (h2: всё, кроме преамбулы, отказ).",
+                  "enum": [
+                    "h1",
+                    "h2"
+                  ]
+                },
                 "save_syn": {
                   "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
                   "enum": [
@@ -2222,6 +2453,13 @@
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
+                },
+                "proto": {
+                  "description": "Только HTTP/1.1 (h1: без h2 в ALPN, преамбула HTTP/2 без TLS — 400) или только HTTP/2 (h2: всё, кроме преамбулы, отказ).",
+                  "enum": [
+                    "h1",
+                    "h2"
+                  ]
                 },
                 "proxy_protocol": {
                   "anyOf": [
@@ -2485,6 +2723,13 @@
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
+                },
+                "proto": {
+                  "description": "Только HTTP/1.1 (h1: без h2 в ALPN, преамбула HTTP/2 без TLS — 400) или только HTTP/2 (h2: всё, кроме преамбулы, отказ).",
+                  "enum": [
+                    "h1",
+                    "h2"
+                  ]
                 },
                 "proxy_protocol": {
                   "anyOf": [
@@ -3055,6 +3300,14 @@
           "description": "Маршрут стартует снятым с публикации (publish backend).",
           "type": "boolean"
         },
+        "by_name": {
+          "description": "Формат use_route другого маршрута может назвать этот; only — и сам по себе он не выбирается. По умолчанию false.",
+          "enum": [
+            true,
+            false,
+            "only"
+          ]
+        },
         "checkcache": {
           "type": "boolean"
         },
@@ -3139,6 +3392,11 @@
           "maximum": 4294967295,
           "minimum": 1,
           "type": "integer"
+        },
+        "if": {
+          "description": "Условие HAProxy, после остальных условий маршрута: { src 10.0.0.0/8 } !admin || { var(txn.kind) -m str api }. Имена — из acls сайта.",
+          "minLength": 1,
+          "type": "string"
         },
         "ignore_persist": {
           "items": {
@@ -3226,6 +3484,16 @@
         },
         "to": {
           "$ref": "#/$defs/backends"
+        },
+        "unless": {
+          "description": "То же условие наоборот: маршрут подходит, если оно не выполняется. Вместе с if нельзя.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "use_route": {
+          "description": "Вместо to, files и redirect: запрос берёт маршрут с этим именем, на любом сайте. Или формат %[...] — тогда только маршрут с by_name; если такого нет, последний маршрут сайта, у которого нет условий.",
+          "minLength": 1,
+          "type": "string"
         },
         "use_server": {
           "description": "Строки «имя [if|unless условие]».",
@@ -3661,6 +3929,7 @@
               "additionalProperties": false,
               "properties": {
                 "algorithms": {
+                  "description": "По умолчанию [br, gzip].",
                   "items": {
                     "enum": [
                       "br",
@@ -3680,9 +3949,24 @@
                 "min_size": {
                   "$ref": "#/$defs/size"
                 },
+                "offload": {
+                  "default": false,
+                  "description": "Не говорить серверам, что клиент принимает сжатые ответы: сжимает только прокси.",
+                  "type": "boolean"
+                },
+                "requests": {
+                  "default": "off",
+                  "description": "Чем сжимать тела запросов для серверов: они должны это понимать.",
+                  "enum": [
+                    "off",
+                    "gzip",
+                    "deflate",
+                    "br"
+                  ]
+                },
                 "types": {
                   "items": {
-                    "pattern": "^[^/;\\s]+/[^/;\\s]+$",
+                    "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
                     "type": "string"
                   },
                   "minItems": 1,
@@ -3691,6 +3975,44 @@
               },
               "required": [],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "algorithms": {
+                  "const": "off",
+                  "description": "off — ответы не сжимаются, сжимаются только запросы (requests)."
+                },
+                "level": {
+                  "maximum": 11,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "min_size": {
+                  "$ref": "#/$defs/size"
+                },
+                "requests": {
+                  "description": "Обязателен вместе с algorithms: off.",
+                  "enum": [
+                    "gzip",
+                    "deflate",
+                    "br"
+                  ]
+                },
+                "types": {
+                  "items": {
+                    "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "algorithms",
+                "requests"
+              ],
+              "type": "object"
             }
           ],
           "description": "Сжатие ответов. По умолчанию выключено."
@@ -3698,6 +4020,122 @@
         "cookie": {
           "$ref": "#/$defs/cookie",
           "description": "Только вместе с to."
+        },
+        "decompress": {
+          "anyOf": [
+            {
+              "enum": [
+                "off"
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "algorithms": {
+                  "description": "По умолчанию [gzip, deflate].",
+                  "items": {
+                    "enum": [
+                      "gzip",
+                      "deflate"
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "max_ratio": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "off"
+                      ]
+                    },
+                    {
+                      "maximum": 10000,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Во сколько раз тело больше мегабайта может вырасти. По умолчанию 100; off — без предела."
+                },
+                "request": {
+                  "default": "off",
+                  "description": "Тела запросов — для серверов. auto: что можно; always: остальное не пропускается.",
+                  "enum": [
+                    "auto",
+                    "always"
+                  ]
+                },
+                "response": {
+                  "default": "off",
+                  "description": "Тела ответов — для правил, кеша и клиентов.",
+                  "enum": [
+                    "off",
+                    "auto",
+                    "always"
+                  ]
+                }
+              },
+              "required": [
+                "request"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "algorithms": {
+                  "description": "По умолчанию [gzip, deflate].",
+                  "items": {
+                    "enum": [
+                      "gzip",
+                      "deflate"
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "max_ratio": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "off"
+                      ]
+                    },
+                    {
+                      "maximum": 10000,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Во сколько раз тело больше мегабайта может вырасти. По умолчанию 100; off — без предела."
+                },
+                "request": {
+                  "default": "off",
+                  "description": "Тела запросов — для серверов. auto: что можно; always: остальное не пропускается.",
+                  "enum": [
+                    "off",
+                    "auto",
+                    "always"
+                  ]
+                },
+                "response": {
+                  "default": "off",
+                  "description": "Тела ответов — для правил, кеша и клиентов.",
+                  "enum": [
+                    "auto",
+                    "always"
+                  ]
+                }
+              },
+              "required": [
+                "response"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Распаковка сжатых тел. По умолчанию выключена."
         },
         "errorfiles": {
           "description": "Имя секции http_errors, которую сайт импортирует.",
@@ -3730,6 +4168,29 @@
                   "loc"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "content_type": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "headers": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text",
+                  "content_type"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -3748,6 +4209,7 @@
               "411",
               "413",
               "414",
+              "415",
               "421",
               "422",
               "425",
@@ -4036,9 +4498,23 @@
                 "key"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "acme": {
+                  "description": "Имя секции блока acme (default — tls.acme_*).",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "acme"
+              ],
+              "type": "object"
             }
           ],
-          "description": "auto (по умолчанию), off или блок с cert и key."
+          "description": "auto (по умолчанию), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
         },
         "to": {
           "$ref": "#/$defs/backends",
@@ -4087,6 +4563,18 @@
     },
     "tcpListener": {
       "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "to"
+          ]
+        },
+        {
+          "required": [
+            "routes"
+          ]
+        }
+      ],
       "properties": {
         "abort_on_close": {
           "default": false,
@@ -4126,6 +4614,11 @@
           "$ref": "#/$defs/alerts",
           "description": "Письма о смене состояния серверов этого listener-а."
         },
+        "allbackups": {
+          "default": false,
+          "description": "allbackups: все резервные серверы принимают клиентов, а не только первый свободный.",
+          "type": "boolean"
+        },
         "backend_tls": {
           "$ref": "#/$defs/backendTls"
         },
@@ -4143,12 +4636,29 @@
           "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull).",
           "type": "boolean"
         },
+        "force_persist": {
+          "description": "Условия, при которых сервер из use_server и stick берётся даже недоступный.",
+          "items": {
+            "pattern": "^(if|unless) ",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fullconn": {
+          "description": "Нагрузка, при которой серверы с minconn доходят до max_connections. Без неё: 10 % от max_connections слушателя.",
+          "minimum": 1,
+          "type": "integer"
+        },
         "guid": {
           "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей.",
           "maxLength": 127,
           "minLength": 1,
           "pattern": "^[A-Za-z0-9._:-]+$",
           "type": "string"
+        },
+        "hash": {
+          "$ref": "#/$defs/hash",
+          "description": "Для balance hash и rdp-cookie: hash-type, hash-balance-factor."
         },
         "health": {
           "$ref": "#/$defs/health",
@@ -4265,6 +4775,13 @@
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
+                },
+                "proto": {
+                  "description": "Только HTTP/1.1 (h1: без h2 в ALPN, преамбула HTTP/2 без TLS — 400) или только HTTP/2 (h2: всё, кроме преамбулы, отказ).",
+                  "enum": [
+                    "h1",
+                    "h2"
+                  ]
                 },
                 "save_syn": {
                   "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
@@ -4385,11 +4902,39 @@
           "minimum": 1,
           "type": "integer"
         },
+        "persist": {
+          "default": false,
+          "description": "option persist: сервер из use_server и stick берётся даже если он недоступен.",
+          "type": "boolean"
+        },
+        "persist_rdp_cookie": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          ],
+          "description": "persist rdp-cookie(<имя>): сервер, названный RDP-cookie клиента (адрес и порт), берётся даже если он недоступен. true — имя msts."
+        },
+        "redispatch": {
+          "$ref": "#/$defs/redispatch",
+          "description": "option redispatch: на повторе уйти с закреплённого сервера."
+        },
         "retries": {
           "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3.",
           "maximum": 10,
           "minimum": 0,
           "type": "integer"
+        },
+        "routes": {
+          "description": "Маршруты к своим пулам серверов: первый, чьё условие if выполнено, берёт соединение; без совпадения — пул листенера (to).",
+          "items": {
+            "$ref": "#/$defs/tcpRoute"
+          },
+          "type": "array"
         },
         "send_proxy": {
           "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off.",
@@ -4402,8 +4947,22 @@
         "server_socket": {
           "$ref": "#/$defs/serverSocket"
         },
+        "stick": {
+          "description": "Строки stick без слова: match, on, store-request (ключ из клиента: src, dst, req.payload, req.ssl_sni ...). store-response в TCP не поддержан.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "tcp_request": {
           "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tcp_response": {
+          "description": "Правила tcp-response content ... и inspect-delay 5s: что делать с первыми байтами сервера до того, как они пойдут клиенту.",
           "items": {
             "type": "string"
           },
@@ -4583,10 +5142,152 @@
         },
         "to": {
           "$ref": "#/$defs/backends"
+        },
+        "use_server": {
+          "description": "Строки «имя [if|unless условие]»: сервер по имени бэкенда для соединения, которое подходит под условие.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
-        "listen",
+        "listen"
+      ],
+      "type": "object"
+    },
+    "tcpRoute": {
+      "additionalProperties": false,
+      "properties": {
+        "abort_on_close": {
+          "default": false,
+          "description": "Клиент, закрывший свою сторону раньше, чем получил сервер, снимается с очереди.",
+          "type": "boolean"
+        },
+        "alerts": {
+          "$ref": "#/$defs/alerts",
+          "description": "Письма о смене состояния серверов этого listener-а."
+        },
+        "allbackups": {
+          "default": false,
+          "description": "allbackups: все резервные серверы принимают клиентов, а не только первый свободный.",
+          "type": "boolean"
+        },
+        "backend_tls": {
+          "$ref": "#/$defs/backendTls"
+        },
+        "balance": {
+          "$ref": "#/$defs/tcpBalance"
+        },
+        "force_persist": {
+          "description": "Условия, при которых сервер из use_server и stick берётся даже недоступный.",
+          "items": {
+            "pattern": "^(if|unless) ",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fullconn": {
+          "description": "Нагрузка, при которой серверы с minconn доходят до max_connections. Без неё: 10 % от max_connections слушателя.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "hash": {
+          "$ref": "#/$defs/hash",
+          "description": "Для balance hash и rdp-cookie: hash-type, hash-balance-factor."
+        },
+        "health": {
+          "$ref": "#/$defs/health",
+          "description": "По умолчанию проверка соединением (type: tcp)."
+        },
+        "if": {
+          "description": "Условие ACL-выражением, например \"{ req.ssl_sni -i mail.example.com }\". Без него маршрут подходит всем.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "Имя маршрута: без пробелов, уникально в листенере. В статистике: <листенер>/<имя>.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "persist": {
+          "default": false,
+          "description": "option persist: сервер из use_server и stick берётся даже если он недоступен.",
+          "type": "boolean"
+        },
+        "persist_rdp_cookie": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          ],
+          "description": "persist rdp-cookie(<имя>): сервер, названный RDP-cookie клиента (адрес и порт), берётся даже если он недоступен. true — имя msts."
+        },
+        "redispatch": {
+          "$ref": "#/$defs/redispatch",
+          "description": "option redispatch: на повторе уйти с закреплённого сервера."
+        },
+        "retries": {
+          "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3.",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "send_proxy": {
+          "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off.",
+          "enum": [
+            "off",
+            "v1",
+            "v2"
+          ]
+        },
+        "server_socket": {
+          "$ref": "#/$defs/serverSocket"
+        },
+        "stick": {
+          "description": "Строки stick без слова: match, on, store-request (ключ из клиента: src, dst, req.payload, req.ssl_sni ...). store-response в TCP не поддержан.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timeouts": {
+          "additionalProperties": false,
+          "properties": {
+            "connect": {
+              "$ref": "#/$defs/duration"
+            },
+            "idle": {
+              "$ref": "#/$defs/duration",
+              "description": "Допустимое молчание сервера этого маршрута."
+            },
+            "queue": {
+              "$ref": "#/$defs/duration"
+            },
+            "server_fin": {
+              "$ref": "#/$defs/duration",
+              "description": "То же для сервера."
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "to": {
+          "$ref": "#/$defs/backends"
+        },
+        "use_server": {
+          "description": "Строки «имя [if|unless условие]»: сервер по имени бэкенда для соединения, которое подходит под условие.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
         "to"
       ],
       "type": "object"
@@ -4608,6 +5309,112 @@
   ],
   "description": "Строгий YAML 1.2. Значения yes, no, on, off — строки; логические значения только true и false. Шаблон хоста с * берите в кавычки.",
   "properties": {
+    "acme": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "account_key": {
+            "description": "Файл ключа аккаунта; создаётся, если его нет.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "ca": {
+            "description": "Каталог ACME, по умолчанию Let's Encrypt.",
+            "pattern": "^https://",
+            "type": "string"
+          },
+          "challenge": {
+            "default": "http-01",
+            "description": "Проверка домена, как tls.acme_challenge.",
+            "enum": [
+              "http-01",
+              "dns-01",
+              "tls-alpn-01"
+            ],
+            "type": "string"
+          },
+          "dns_cli": {
+            "default": false,
+            "description": "С dns-01: ждать acme challenge_ready.",
+            "type": "boolean"
+          },
+          "dns_delay": {
+            "description": "С dns-01: пауза до проверки записи.",
+            "type": "string"
+          },
+          "dns_timeout": {
+            "description": "Сколько ждать сигнала или записи (10m).",
+            "type": "string"
+          },
+          "eab": {
+            "additionalProperties": false,
+            "properties": {
+              "key_id_file": {
+                "description": "Файл с ключом EAB (key id).",
+                "minLength": 1,
+                "type": "string"
+              },
+              "mac_alg": {
+                "default": "HS256",
+                "description": "Алгоритм MAC для привязки.",
+                "enum": [
+                  "HS256",
+                  "HS384",
+                  "HS512"
+                ],
+                "type": "string"
+              },
+              "mac_key_file": {
+                "description": "Файл с MAC-ключом EAB в base64url.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "key_id_file",
+              "mac_key_file"
+            ],
+            "type": "object"
+          },
+          "email": {
+            "description": "Почта для ACME.",
+            "format": "email",
+            "type": "string"
+          },
+          "key_curve": {
+            "default": "P-256",
+            "description": "Кривая ключа сертификата.",
+            "enum": [
+              "P-256",
+              "P-384"
+            ],
+            "type": "string"
+          },
+          "profile": {
+            "description": "Профиль сертификата, который просит CA.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+          },
+          "provider_name": {
+            "description": "Имя провайдера DNS для внешней программы (provider-name в HAProxy); печатается с TXT-записью.",
+            "maxLength": 256,
+            "type": "string"
+          },
+          "vars": {
+            "description": "Произвольный текст для внешней программы (acme-vars в HAProxy); печатается с TXT-записью.",
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "description": "Именованные секции ACME: у каждой свой аккаунт и каталог состояния. Сайт выбирает секцию через tls: {acme: NAME}.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"
+      },
+      "type": "object"
+    },
     "api": {
       "additionalProperties": false,
       "properties": {
@@ -4734,6 +5541,10 @@
               ],
               "default": "forever",
               "description": "То же, если ответа нет."
+            },
+            "valid": {
+              "$ref": "#/$defs/duration",
+              "description": "Как долго считать удачный ответ do-resolve годным, прежде чем спросить снова. По умолчанию 10s."
             }
           },
           "required": [],
@@ -4848,6 +5659,10 @@
                     ],
                     "default": "forever",
                     "description": "То же, если ответа нет."
+                  },
+                  "valid": {
+                    "$ref": "#/$defs/duration",
+                    "description": "Как долго считать удачный ответ do-resolve годным, прежде чем спросить снова. По умолчанию 10s."
                   }
                 },
                 "required": [],
@@ -4947,6 +5762,32 @@
                 "loc"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "content_type": {
+                  "description": "Content-Type страницы.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Дополнительные заголовки ответа (hdr).",
+                  "type": "object"
+                },
+                "text": {
+                  "description": "Тело страницы (http-error string).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "content_type"
+              ],
+              "type": "object"
             }
           ],
           "description": "Путь к файлу с полным HTTP-ответом (errorfile) или блок {loc, code} (errorloc, errorloc303)."
@@ -4965,6 +5806,7 @@
             "411",
             "413",
             "414",
+            "415",
             "421",
             "422",
             "425",
@@ -5067,6 +5909,294 @@
         "type": "object"
       },
       "description": "Пересылка журнала (HAProxy log-forward): принимает syslog по UDP и TCP и пишет в свои цели журнала.",
+      "type": "object"
+    },
+    "log_profiles": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "http_after_response": {
+            "additionalProperties": false,
+            "properties": {
+              "drop": {
+                "default": false,
+                "description": "Не писать строку.",
+                "type": "boolean"
+              },
+              "format": {
+                "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "http_request": {
+            "additionalProperties": false,
+            "properties": {
+              "drop": {
+                "default": false,
+                "description": "Не писать строку.",
+                "type": "boolean"
+              },
+              "format": {
+                "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "http_response": {
+            "additionalProperties": false,
+            "properties": {
+              "drop": {
+                "default": false,
+                "description": "Не писать строку.",
+                "type": "boolean"
+              },
+              "format": {
+                "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "steps": {
+            "additionalProperties": false,
+            "properties": {
+              "accept": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "any": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "close": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "connect": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "error": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "http_after_response": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "http_request": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "http_response": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "quic_init": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "request": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "response": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "tcp_req_conn": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "tcp_req_cont": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "tcp_req_sess": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "tcp_res_cont": {
+                "additionalProperties": false,
+                "properties": {
+                  "drop": {
+                    "default": false,
+                    "description": "Не писать строку.",
+                    "type": "boolean"
+                  },
+                  "format": {
+                    "description": "Строка журнала HAProxy с %-псевдонимами, или httplog, clf, httpslog, tcplog. Без неё — строка сайта.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "description": "Именованные наборы строк журнала для do-log profile <name>: в правилах запроса и ответа, и по шагам (steps).",
       "type": "object"
     },
     "mailers": {
@@ -5182,6 +6312,133 @@
         "type": "object"
       },
       "description": "Секции peers (HAProxy peers): стик-таблицы с `peers: <имя>` обмениваются содержимым между членами по TCP.",
+      "type": "object"
+    },
+    "resolvers": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "default": 3,
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "every": {
+            "$ref": "#/$defs/duration",
+            "description": "Как часто искать имя. По умолчанию 10s."
+          },
+          "hold": {
+            "additionalProperties": false,
+            "properties": {
+              "nx": {
+                "anyOf": [
+                  {
+                    "const": "forever"
+                  },
+                  {
+                    "$ref": "#/$defs/duration"
+                  }
+                ],
+                "default": "forever",
+                "description": "Сколько держать последний адрес, если имени больше нет."
+              },
+              "obsolete": {
+                "$ref": "#/$defs/duration",
+                "description": "Сколько держать адрес, которого нет в новом ответе (для DNS, отдающего адреса частями). По умолчанию нисколько."
+              },
+              "other": {
+                "anyOf": [
+                  {
+                    "const": "forever"
+                  },
+                  {
+                    "$ref": "#/$defs/duration"
+                  }
+                ],
+                "default": "forever",
+                "description": "То же при любой другой ошибке."
+              },
+              "refused": {
+                "anyOf": [
+                  {
+                    "const": "forever"
+                  },
+                  {
+                    "$ref": "#/$defs/duration"
+                  }
+                ],
+                "default": "forever",
+                "description": "То же, если сервер отказался отвечать."
+              },
+              "timeout": {
+                "anyOf": [
+                  {
+                    "const": "forever"
+                  },
+                  {
+                    "$ref": "#/$defs/duration"
+                  }
+                ],
+                "default": "forever",
+                "description": "То же, если ответа нет."
+              },
+              "valid": {
+                "$ref": "#/$defs/duration",
+                "description": "Как долго считать удачный ответ do-resolve годным, прежде чем спросить снова. По умолчанию 10s."
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "networks": {
+            "description": "Адреса из этих сетей идут первыми.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "packet_size": {
+            "default": 1232,
+            "description": "Наибольший ответ по UDP; больший придёт по TCP.",
+            "maximum": 8192,
+            "minimum": 512,
+            "type": "integer"
+          },
+          "prefer": {
+            "default": "ipv4",
+            "description": "Какие адреса брать первыми.",
+            "enum": [
+              "ipv4",
+              "ipv6"
+            ]
+          },
+          "servers": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            ],
+            "description": "DNS-серверы: IP-адрес, порт по желанию. system (по умолчанию) — спрашивать систему, вместе с /etc/hosts и доменами поиска."
+          },
+          "timeout": {
+            "$ref": "#/$defs/duration",
+            "description": "Сколько ждать ответа до следующей попытки. По умолчанию 1s."
+          }
+        },
+        "required": [
+          "servers"
+        ],
+        "type": "object"
+      },
+      "description": "Именованные DNS-серверы для do-resolve (http-request, tcp-request content): имя, которое ищут по правилу, по ним.",
       "type": "object"
     },
     "rings": {

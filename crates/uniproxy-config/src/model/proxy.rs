@@ -181,6 +181,13 @@ pub enum Balance {
     /// `url_param:<имя>`: значение параметра строки запроса.
     UrlParam(String),
     First,
+    /// `static-rr`: round robin with the weights as they were set (HAProxy `static-rr`).
+    StaticRr,
+    /// `rdp-cookie[(<имя>)]`, TCP only: the server named by the RDP cookie decides; the cookie's
+    /// value is hashed. Without a name the cookie is `mstshash`.
+    RdpCookie(String),
+    /// `hash <выражение>`, TCP only: the sample expression is hashed and that picks the server.
+    Hash(String),
 }
 
 /// Параметры `balance uri` (HAProxy `uri len`, `depth`, `whole`, `path-only`).

@@ -64,7 +64,12 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             }
         }
         "default-path" => match args {
-            [w] if w.is("current") || w.is("config") => {}
+            [w] if w.is("config") => {}
+            // HAProxy takes them from the directory it was started in; UniProxy from its config's.
+            [w] if w.is("current") => cx.diags.warn(
+                line,
+                "default-path current не переносится: относительные пути берутся от каталога конфига UniProxy, как у config",
+            ),
             [w] if w.is("parent") => cx.diags.warn(
                 line,
                 "default-path parent не переносится: UniProxy берёт относительные пути от каталога своего конфига",

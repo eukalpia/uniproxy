@@ -279,7 +279,28 @@ fn build_set(entries: &[uniproxy_config::model::ErrorEntry], config_dir: Option<
                 Err(msg) => errors.push(msg),
             },
             ErrorAction::Loc { url, code } => set.insert(e.code, Entry::Loc { code: *code, url: url.clone() }),
+            ErrorAction::Text { content_type, body, headers } => match text_page(e.code, content_type, body, headers) {
+                Ok(bytes) => set.insert(e.code, Entry::File(bytes.into())),
+                Err(msg) => errors.push(msg),
+            },
         }
     }
     set
+}
+
+/// The response of an `http-error` page: the status line HAProxy uses for the code, then the
+/// content type, the length, the headers of the rule and the body. It is checked as an errorfile.
+fn text_page(code: u16, content_type: &str, body: &str, headers: &[(String, String)]) -> Result<Vec<u8>, String> {
+    let reason = std::str::from_utf8(builtin(code).split(|&b| b == b'\n').next().unwrap_or(b""))
+        .ok()
+        .and_then(|line| line.trim_end().splitn(3, ' ').nth(2))
+        .unwrap_or("");
+    let mut out = format!("HTTP/1.1 {code} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n", body.len());
+    for (name, value) in headers {
+        out.push_str(&format!("{name}: {value}\r\n"));
+    }
+    out.push_str("connection: close\r\n\r\n");
+    out.push_str(body);
+    check_errorfile(out.as_bytes()).map_err(|e| format!("http-error {code}: {e}"))?;
+    Ok(out.into_bytes())
 }

@@ -1,11 +1,14 @@
 //! The integration tests of the crate, in one program: every program of its own would take
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
+mod acme_eab;
+mod acme_sections;
 mod backend_schemes;
 mod balance_variants;
 mod bandwidth;
 mod cookie_persist;
 mod dns;
+mod log_profiles;
 mod examples;
 mod files;
 mod fastcgi;
@@ -17,6 +20,7 @@ mod http2_limits;
 mod http3;
 mod global_vars;
 mod health_parse;
+mod error_page_headers;
 mod http_codes;
 mod keep_alive_queue;
 mod item4_options;
@@ -36,13 +40,17 @@ mod run_identity;
 mod review;
 mod schema;
 mod schema_drift;
+mod compress;
+mod compress_schema;
 mod config_hardening;
 mod names;
 mod server_ids;
+mod server_cookie;
 mod server_options;
 mod server_socket;
 mod syntax;
 mod ocsp_update;
+mod tcp_routes;
 mod tls_params;
 mod stick;
 mod use_server;

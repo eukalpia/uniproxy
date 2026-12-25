@@ -45,13 +45,20 @@ pub struct ChecksBuilder<'a> {
     acls: &'a AclSet,
     each: Vec<Option<CheckParams>>,
     alert: Option<Alert>,
+    /// The backend's name for the state header of each check.
+    backend: Option<String>,
 }
 
 impl<'a> ChecksBuilder<'a> {
     /// Compiles the route's check. An error is a format or an expression that does not compile.
     pub fn new(health: &HealthCheck, backend_tls: &'a BackendTls, acls: &'a AclSet) -> Result<ChecksBuilder<'a>, String> {
         let route = health.enabled.then(|| Ok::<_, String>((CheckParams::compile(health, acls)?, host_of(health)))).transpose()?;
-        Ok(ChecksBuilder { route, backend_tls, acls, each: Vec::new(), alert: None })
+        Ok(ChecksBuilder { route, backend_tls, acls, each: Vec::new(), alert: None, backend: None })
+    }
+
+    /// The name of the backend that the state header names its servers by.
+    pub fn backend(&mut self, name: impl Into<String>) {
+        self.backend = Some(name.into());
     }
 
     /// Where the changes of the servers of this route are mailed.
@@ -69,6 +76,10 @@ impl<'a> ChecksBuilder<'a> {
             (None, Some((route, host))) => of_server(route, host.clone(), b, self.backend_tls, tls)?,
             (None, None) => None,
         };
+        let check = check.map(|mut c| {
+            c.backend = self.backend.clone();
+            c
+        });
         self.each.extend(std::iter::repeat_n(check, servers));
         Ok(())
     }

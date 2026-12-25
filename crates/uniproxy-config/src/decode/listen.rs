@@ -197,7 +197,7 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
 pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site], has_certs: bool) {
     let (http_off, https_off) = (listen.http.is_off(), listen.https.is_off());
     if https_off {
-        for s in sites.iter_mut().filter(|s| s.tls == TlsMode::Auto) {
+        for s in sites.iter_mut().filter(|s| matches!(s.tls, TlsMode::Auto { .. })) {
             s.tls = TlsMode::Off;
         }
     }

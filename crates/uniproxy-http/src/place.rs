@@ -10,7 +10,7 @@ use uniproxy_core::lb::Pool;
 use uniproxy_core::proxy_protocol::Tlvs;
 
 use crate::exchange::Exchange;
-use crate::service::{ProxyRoute, RouteRt, Worker};
+use crate::service::{ProxyRoute, Worker};
 use crate::timeline::Arrival;
 use crate::txn::Txn;
 
@@ -42,10 +42,7 @@ impl<'a> Place<'a> {
     }
 
     fn proxy(&self, route: Option<usize>) -> Option<&'a ProxyRoute> {
-        match &self.w.svc.routes[route?] {
-            RouteRt::Proxy(p) => Some(p),
-            RouteRt::Redirect { .. } => None,
-        }
+        self.w.svc.routes[route?].proxy()
     }
 
     /// The servers of the route.

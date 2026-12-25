@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use uniproxy_addr::Addr;
 use uniproxy_config::Config;
-use uniproxy_config::model::{Action, Address, Backend, IpFamily, Replicas, Resolver};
+use uniproxy_config::model::{Address, Backend, IpFamily, Replicas, Resolver};
 use uniproxy_core::lb::Addrs;
+use uniproxy_core::names::lookup::{LookupSet, Section};
 use uniproxy_core::names::{self, DnsConfig, Names, Pace, Source, Sources, Target};
 use uniproxy_dns::{Family, Hold, Nameserver, Network};
 use uniproxy_rt::note;
@@ -18,11 +19,8 @@ const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// Looks up the names of all servers. Whoever is not found within a few seconds gets no requests
 /// until it is.
 pub(crate) fn names(config: &Config) -> Result<Names, String> {
-    let of_sites = config.sites.iter().flat_map(|s| &s.routes).filter_map(|r| match &r.action {
-        Action::Proxy(p) => Some(&p.backends),
-        Action::Redirect(_) => None,
-    });
-    let backends = of_sites.chain(config.tcp.iter().map(|t| &t.backends)).flatten();
+    let of_sites = config.sites.iter().flat_map(|s| &s.routes).filter_map(|r| r.action.proxy()).map(|p| &p.backends);
+    let backends = of_sites.chain(config.tcp.iter().flat_map(|t| t.pools()).map(|p| &p.backends)).flatten();
     warn_of_files(config, backends.clone());
     // The mail servers that are named are followed too: an alert is sent to what they are now.
     let mail = config.mailers.iter().flat_map(|m| &m.servers).filter_map(|a| match a {
@@ -84,6 +82,19 @@ fn source(r: &Resolver) -> Source {
         Some(servers) => Source::Dns(client(r, servers)),
         None => Source::System { lookup: Arc::new(names::system), pace: Pace { every: r.every, ..Pace::default() } },
     }
+}
+
+/// The lookups of the `resolvers` sections, which `do-resolve` asks.
+pub(crate) fn lookups(config: &Config) -> Result<LookupSet, String> {
+    let sections = config
+        .resolvers
+        .iter()
+        .map(|(name, r)| {
+            let servers = r.servers.clone().unwrap_or_default();
+            (name.clone(), Section { config: client(r, &servers).client, valid: r.hold.valid })
+        })
+        .collect();
+    LookupSet::start(sections)
 }
 
 fn client(r: &Resolver, servers: &[std::net::SocketAddr]) -> DnsConfig {

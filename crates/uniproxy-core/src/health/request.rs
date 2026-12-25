@@ -68,9 +68,13 @@ pub(super) fn http1(h: &HttpProbe, b: &Built) -> Vec<u8> {
     let mut req = Vec::new();
     req.extend_from_slice(format!("{} ", h.method).as_bytes());
     req.extend_from_slice(&b.path);
-    req.extend_from_slice(b" HTTP/1.1\r\nhost: ");
-    req.extend_from_slice(&b.host);
-    req.extend_from_slice(b"\r\nuser-agent: uniproxy-check\r\n");
+    req.extend_from_slice(if h.http10 { &b" HTTP/1.0\r\n"[..] } else { &b" HTTP/1.1\r\n"[..] });
+    if !h.no_host {
+        req.extend_from_slice(b"host: ");
+        req.extend_from_slice(&b.host);
+        req.extend_from_slice(b"\r\n");
+    }
+    req.extend_from_slice(b"user-agent: uniproxy-check\r\n");
     for (name, value) in &b.headers {
         req.extend_from_slice(format!("{name}: ").as_bytes());
         req.extend_from_slice(value);

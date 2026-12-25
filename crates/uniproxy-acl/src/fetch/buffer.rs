@@ -239,6 +239,22 @@ pub(super) fn req_rdp_cookie<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sampl
     Some(Sample::Str(Cow::Borrowed(c.value)))
 }
 
+/// `req.rdp_cookie_cnt([<name>])`: 1 when the first RDP cookie is there (with that name, if one is
+/// given), else 0. While the connection request is still arriving there is no answer yet.
+pub(super) fn req_rdp_cookie_cnt<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    if req_rdp_cookie(ctx, args).is_some() {
+        return Some(Sample::Int(1));
+    }
+    let arriving = match ctx.req_payload() {
+        Some(buf) => matches!(rdp::cookie(buf), Parse::Partial),
+        None => true,
+    };
+    if arriving && ctx.payload_may_change() {
+        return None;
+    }
+    Some(Sample::Int(0))
+}
+
 /// `res.payload_lv(<offset1>,<length>[,<offset2>])`, as [`req_payload_lv`] for the response.
 pub(super) fn res_payload_lv<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     let buf = ctx.res_payload()?;

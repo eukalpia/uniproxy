@@ -5,6 +5,7 @@ use std::io;
 use uniproxy_buf::Buf;
 use uniproxy_rt::AsyncStream;
 
+use super::opened::Opened;
 use crate::files::Reader;
 use crate::server_conn::ServerConn;
 
@@ -12,6 +13,7 @@ use crate::server_conn::ServerConn;
 pub(crate) enum Source<'a> {
     Server(&'a ServerConn),
     Files(&'a Reader),
+    Opened(&'a Opened<'a>),
 }
 
 /// Only to be read.
@@ -20,6 +22,8 @@ impl AsyncStream for Source<'_> {
         match self {
             Source::Server(server) => server.recv(buf).await,
             Source::Files(body) => body.recv(buf).await,
+            // Boxed: few bodies are opened.
+            Source::Opened(body) => Box::pin(body.recv(buf)).await,
         }
     }
 
@@ -30,7 +34,7 @@ impl AsyncStream for Source<'_> {
     async fn fill(&self, pipe: &mut uniproxy_rt::Pipe, most: usize) -> io::Result<usize> {
         match self {
             Source::Server(server) => server.fill(pipe, most).await,
-            Source::Files(_) => Err(io::ErrorKind::Unsupported.into()),
+            Source::Files(_) | Source::Opened(_) => Err(io::ErrorKind::Unsupported.into()),
         }
     }
 

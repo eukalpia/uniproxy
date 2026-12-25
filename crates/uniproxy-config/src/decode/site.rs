@@ -12,7 +12,7 @@ use super::mail::{AlertsPatch, decode_alerts};
 
 use super::cache::decode_cache;
 use super::captures::{decode_captures, decode_unique_id};
-use super::compress::decode_compress;
+use super::compress::{decode_compress, decode_decompress};
 use super::bandwidth::limits_first;
 use super::errors_pages::decode_error_entries;
 use super::files::{check_context, decode_files, file_only};
@@ -26,7 +26,7 @@ use super::util::{block, fields, get, text, typed, valid_ident};
 
 const SITE_KEYS: &[&str] = &[
     "to", "files", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
-    "http_request", "http_response", "http_after_response", "compress", "cache", "client_auth", "errorfiles", "errors",
+    "http_request", "http_response", "http_after_response", "compress", "decompress", "cache", "client_auth", "errorfiles", "errors",
     "unique_id", "captures", "options", "fastcgi", "log", "alerts",
 ];
 
@@ -116,7 +116,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
 
     let tls = match get(entries, "tls") {
         Some(e) => decode_tls(d, &e.value),
-        None => Some(TlsMode::Auto),
+        None => Some(TlsMode::Auto { section: super::acme::DEFAULT.into() }),
     };
     let rate_limit = match get(entries, "rate_limit") {
         Some(e) => typed(d, &e.value, value::parse_rate).map(Some),
@@ -156,6 +156,10 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
     let routes = decode_site_routes(d, entries, to, routes_entry, named, &site_alerts?, files);
     let compress = match get(entries, "compress") {
         Some(e) => decode_compress(d, &e.value),
+        None => Some(None),
+    };
+    let decompress = match get(entries, "decompress") {
+        Some(e) => decode_decompress(d, &e.value),
         None => Some(None),
     };
     let cache = match get(entries, "cache") {
@@ -203,6 +207,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         captures: captures?,
         options: options?,
         compress: compress?,
+        decompress: decompress?,
         cache: cache?,
         client_auth: client_auth?,
         host,
@@ -270,11 +275,13 @@ fn decode_site_routes(
     }?;
     Some(vec![Route {
         name: None,
+        by_name: Default::default(),
         matcher: Matcher {
             path: PathMatch::Prefix(String::new()),
             methods: Vec::new(),
             headers: Vec::new(),
             query: Vec::new(),
+            cond: None,
         },
         action,
         headers: HeaderRules::default(),

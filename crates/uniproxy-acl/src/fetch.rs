@@ -185,7 +185,7 @@ pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
         | "req.ssl_ver" | "req_ssl_ver" | "req.ssl_hello_type" | "req_ssl_hello_type"
         | "req.ssl_alpn" | "req.ssl_ec_ext" | "req.ssl_st_ext" | "req.ssl_cipherlist"
         | "req.ssl_supported_groups" | "req.ssl_sigalgs" | "req.ssl_keyshare_groups" | "res.ssl_hello_type"
-        | "rep_ssl_hello_type" | "req.rdp_cookie" | "rdp_cookie" | "wait_end" => Volatility::Partial,
+        | "rep_ssl_hello_type" | "req.rdp_cookie" | "rdp_cookie" | "req.rdp_cookie_cnt" | "rdp_cookie_cnt" | "wait_end" => Volatility::Partial,
         _ => Volatility::Stable,
     }
 }
@@ -448,6 +448,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("rep_ssl_hello_type", NONE, Int, buffer::res_ssl_hello_type),
     fetch!("req.rdp_cookie", upto(0, 1), Str, buffer::req_rdp_cookie),
     fetch!("rdp_cookie", upto(0, 1), Str, buffer::req_rdp_cookie),
+    fetch!("req.rdp_cookie_cnt", upto(0, 1), Int, buffer::req_rdp_cookie_cnt),
+    fetch!("rdp_cookie_cnt", upto(0, 1), Int, buffer::req_rdp_cookie_cnt),
     // HTTP request target (7.3.6).
     fetch!("method", NONE, Str, http::method),
     fetch!("url", NONE, Str, http::url),
@@ -527,6 +529,9 @@ static TABLE: &[FetchDef] = &[
     fetch!("req.body_len", NONE, Int, http::req_body_len),
     fetch!("req.body_size", NONE, Int, http::req_body_size),
     fetch!("req.body_param", upto(0, 2), Str, http::req_body_param),
+    fetch!("res.body", NONE, Bin, http::res_body),
+    fetch!("res.body_len", NONE, Int, http::res_body_len),
+    fetch!("res.body_size", NONE, Int, http::res_body_size),
     fetch!("http_auth", upto(1, 1), Bool, http::http_auth),
     fetch!("http_auth_group", upto(1, 1), Str, http::http_auth_group, each http::http_auth_group_each),
     fetch!("http_auth_type", NONE, Str, http::http_auth_type),

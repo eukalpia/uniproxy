@@ -101,6 +101,31 @@ fn force_persist_takes_the_down_cookie_server_only_when_the_condition_holds() {
 }
 
 #[test]
+fn force_persist_keeps_every_retry_on_the_cookie_server_even_with_redispatch() {
+    rt::block_on(async {
+        let live = backend(|_| ok("live"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to:\n      - addr: \"127.0.0.1:1\"\n        cookie: dead\n        name: s1\n      - addr: \"{}\"\n        cookie: alive\n        name: s0\n    balance: round-robin\n    health: off\n    redispatch: true\n    retries: 3\n    cookie: {{ name: SRV }}\n    force_persist: [\"if admin\"]\n{ADMIN_ACL}",
+            live.addr
+        );
+        let p = proxy(&cfg, opts());
+        let cookie = b"GET / HTTP/1.1\r\nHost: a.test\r\nCookie: SRV=dead\r\n";
+        let (plain, forced) = client(move || {
+            let mut admin = cookie.to_vec();
+            admin.extend_from_slice(b"X-Admin: 1\r\n\r\n");
+            let mut plain = cookie.to_vec();
+            plain.extend_from_slice(b"\r\n");
+            (one(p, &plain).unwrap(), one(p, &admin).unwrap())
+        })
+        .await;
+        assert_eq!(plain.status, 200, "without force_persist the last retry redispatches");
+        assert_eq!(plain.body, b"live");
+        assert_eq!(forced.status, 503, "force_persist disables redispatch: every retry stays on the dead cookie server");
+        assert_eq!(live.seen.borrow().len(), 1, "only the plain request reached the live server");
+    });
+}
+
+#[test]
 fn ignore_persist_drops_the_cookie_for_matching_requests() {
     rt::block_on(async {
         let a = backend(|_| ok("A"));

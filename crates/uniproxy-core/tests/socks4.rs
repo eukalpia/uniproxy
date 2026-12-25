@@ -47,11 +47,11 @@ fn server(addr: &str, more: &str) -> (Arc<Pool>, Checks) {
     let config = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{yaml}\n{e:?}"));
     let t = &config.tcp[0];
     let acls = AclSet::new();
-    let mut checks = ChecksBuilder::new(&t.health, &t.backend_tls, &acls).unwrap();
-    checks.add(&t.backends[0], 1, &mut TlsBuilder::new(None)).unwrap();
-    let introduction = Introduction::compile(&t.backends[0], &t.backend_tls, &t.server_socket, &acls).unwrap();
+    let mut checks = ChecksBuilder::new(&t.pool.health, &t.pool.backend_tls, &acls).unwrap();
+    checks.add(&t.pool.backends[0], 1, &mut TlsBuilder::new(None)).unwrap();
+    let introduction = Introduction::compile(&t.pool.backends[0], &t.pool.backend_tls, &t.pool.server_socket, &acls).unwrap();
     let addrs = Addrs::named("app", vec![addr.parse().unwrap_or_else(|_| "[::1]:80".parse().unwrap())]);
-    let spec = ServerSpec::of(&t.backends[0], &t.server_socket, addrs, None, introduction);
+    let spec = ServerSpec::of(&t.pool.backends[0], &t.pool.server_socket, addrs, None, introduction);
     (Pool::with_limits(vec![spec], Algo::RoundRobin), checks.done())
 }
 

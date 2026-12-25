@@ -32,6 +32,7 @@ pub fn client(c: &Http2Upstream, max_header_fields: u32) -> Settings {
         max_concurrent_streams: c.max_streams,
         initial_window_size: c.initial_window,
         connection_window_size: c.connection_window,
+        max_frame_size: c.max_frame_size,
         max_header_fields: max_header_fields as usize,
         abuse: AbuseLimits { glitches_threshold: c.glitches_threshold, ..base.abuse.clone() },
         ..base

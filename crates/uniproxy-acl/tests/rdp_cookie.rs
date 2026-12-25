@@ -168,3 +168,25 @@ fn fetch_is_absent_while_the_cookie_is_incomplete() {
 fn fetch_without_payload_is_absent() {
     assert_eq!(text(run("req.rdp_cookie", &TestCtx::get("/"), &[])), None);
 }
+
+// --- The count ------------------------------------------------------------------------------
+
+#[test]
+fn cookie_count_is_one_when_the_cookie_is_there_and_zero_otherwise() {
+    let ctx = with_payload(&rdp_request(b"Cookie: mstshash=alice\r\n"));
+    assert_eq!(int(run("req.rdp_cookie_cnt", &ctx, &[])), Some(1));
+    assert_eq!(int(run("rdp_cookie_cnt", &ctx, &[s("MSTSHASH")])), Some(1));
+    assert_eq!(int(run("req.rdp_cookie_cnt", &ctx, &[s("msts")])), Some(0));
+    let none = with_payload(&rdp_request(&[1, 0, 8, 0, 0, 0, 0, 0]));
+    assert_eq!(int(run("req.rdp_cookie_cnt", &none, &[])), Some(0));
+}
+
+#[test]
+fn cookie_count_waits_while_the_cookie_may_still_arrive() {
+    let frame = cookie_frame(b"Cookie: mstshash=alice\r\n");
+    let mut ctx = with_payload(&frame[..frame.len() - 2]);
+    ctx.may_change = true;
+    assert_eq!(int(run("req.rdp_cookie_cnt", &ctx, &[])), None);
+    ctx.may_change = false;
+    assert_eq!(int(run("req.rdp_cookie_cnt", &ctx, &[])), Some(0));
+}

@@ -35,7 +35,8 @@ pub struct HealthCheck {
     pub agent: Option<AgentCheck>,
     /// HTTP-метод проверки (`health.method`), по умолчанию `GET`.
     pub method: String,
-    /// `health.host`: значение заголовка Host, log-format; по умолчанию адрес (или TLS-имя).
+    /// `health.host`: значение заголовка Host, log-format; по умолчанию адрес (или TLS-имя). Пустая
+    /// строка: запрос без заголовка Host, как шлёт HAProxy по умолчанию.
     pub host: Option<String>,
     /// `health.headers`: дополнительные заголовки запроса проверки (имя, значение).
     pub headers: Vec<(String, String)>,
@@ -78,6 +79,12 @@ pub struct HealthCheck {
     /// the first `connect`). Empty for a check of one connection. The first connection is the
     /// keys above; each item here is a connection of its own, see [`CheckLink`].
     pub then: Vec<CheckLink>,
+    /// `health.version`: the HTTP version of the request line, `HTTP/1.0` or `HTTP/1.1` (HAProxy `ver`,
+    /// `option httpchk ... <version>`). Unset: HTTP/1.1, as UniProxy has always sent it.
+    pub version: Option<String>,
+    /// `health.comment`: the text of the first connection in the log of a failed check (HAProxy:
+    /// `comment` before `connect`, or `connect ... comment`). Empty: the reason has none.
+    pub comment: Option<String>,
 }
 
 /// One of the following connections of a check (`health.then`). The check's first connection is
@@ -190,6 +197,8 @@ impl Default for HealthCheck {
             h2: false,
             fcgi: None,
             then: Vec::new(),
+            comment: None,
+            version: None,
         }
     }
 }
@@ -448,6 +457,12 @@ pub enum TcpExpect {
     RString(String),
     /// `binary` (hex): подстрока в ответе.
     Binary(Vec<u8>),
+    /// `rbinary`: регулярное выражение по ответу в hex (каждый байт — две цифры).
+    RBinary(String),
+    /// `string-lf`: формат (log-format), его текст ищется в ответе, когда шаг выполняется.
+    StringLf(String),
+    /// `binary-lf`: формат, текст которого — hex-цифры; ищется как байты.
+    BinaryLf(String),
     /// `"!string"`: that is not in the reply.
     Not(Box<TcpExpect>),
 }

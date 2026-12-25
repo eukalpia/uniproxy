@@ -536,12 +536,7 @@ fn other_documented_commands_parse_to_unsupported() {
         }
     );
     assert_eq!(one("set anon on"), Command::SetAnon { on: true, key: None });
-    assert_eq!(
-        one("acme status"),
-        Command::Unsupported {
-            name: "acme status".into()
-        }
-    );
+    assert_eq!(one("acme status"), Command::AcmeStatus);
     assert_eq!(
         one("set server be/srv agent-addr 1.2.3.4"),
         Command::Unsupported {

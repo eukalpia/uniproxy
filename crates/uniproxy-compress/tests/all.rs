@@ -4,9 +4,11 @@
 mod algo_policy;
 mod bench;
 mod common;
+mod decoder;
 mod headers;
 mod negotiate;
 mod offload;
+mod opening;
 mod refusals;
 mod roundtrip;
 mod streaming;

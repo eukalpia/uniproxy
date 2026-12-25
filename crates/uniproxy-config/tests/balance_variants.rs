@@ -31,6 +31,8 @@ fn url_param_and_hdr_domain_are_read() {
 }
 
 #[test]
-fn rdp_cookie_is_rejected_for_now() {
-    assert!(parse_balance("rdp-cookie").is_err());
+fn rdp_cookie_is_the_tcp_balance_named_by_its_cookie() {
+    assert_eq!(parse_balance("rdp-cookie").unwrap(), Balance::RdpCookie("mstshash".into()));
+    assert_eq!(parse_balance("rdp-cookie(msts)").unwrap(), Balance::RdpCookie("msts".into()));
+    assert!(parse_balance("rdp-cookie()").is_err());
 }

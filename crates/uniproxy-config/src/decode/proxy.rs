@@ -41,7 +41,17 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         None => None,
     };
     let balance = match get(entries, "balance") {
-        Some(e) => plain_or_text_balance(d, &e.value),
+        Some(e) => plain_or_text_balance(d, &e.value).and_then(|b| match b {
+            Balance::RdpCookie(_) => {
+                d.err(e.value.pos, "balance rdp-cookie: только в tcp, у HTTP-маршрута нет RDP-cookie", None);
+                None
+            }
+            Balance::Hash(_) => {
+                d.err(e.value.pos, "balance hash <выражение>: пока только в tcp; в HTTP здесь uri, url_param, hdr(<имя>)", None);
+                None
+            }
+            other => Some(other),
+        }),
         None => Some(Balance::RoundRobin),
     };
     let hash = match get(entries, "hash") {
@@ -152,7 +162,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
     {
         return None;
     }
-    if !check_proxy_targets(d, &backends, fullconn, &use_server, to.value.pos) {
+    if !check_proxy_targets(d, &backends, &use_server, to.value.pos) {
         return None;
     }
     let alerts = alerts?;
@@ -191,12 +201,12 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
 }
 
 /// Проверки бэкендов маршрута: `minconn` и имена серверов в `use_server`. Первая ошибка останавливает проверку.
-fn check_proxy_targets(d: &mut Diags, backends: &[Backend], fullconn: Option<u32>, use_server: &[UseServer], pos: Pos) -> bool {
-    check_minconn(d, backends, fullconn, pos) && check_server_names(d, backends, use_server, pos)
+fn check_proxy_targets(d: &mut Diags, backends: &[Backend], use_server: &[UseServer], pos: Pos) -> bool {
+    check_minconn(d, backends, pos) && check_server_names(d, backends, use_server, pos)
 }
 
 /// `use_server`: строки `имя`, `имя if <условие>`, `имя unless <условие>`.
-fn decode_use_server(d: &mut Diags, node: &Node) -> Option<Vec<UseServer>> {
+pub(super) fn decode_use_server(d: &mut Diags, node: &Node) -> Option<Vec<UseServer>> {
     let items: Vec<&Node> = match &node.kind {
         Kind::Seq(items) => items.iter().collect(),
         _ => vec![node],
@@ -228,7 +238,7 @@ fn decode_use_server(d: &mut Diags, node: &Node) -> Option<Vec<UseServer>> {
 }
 
 /// `force_persist` / `ignore_persist` / `force_be_switch`: каждая строка — `if <условие>` или `unless <условие>`.
-fn decode_conditions(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
+pub(super) fn decode_conditions(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
     let items: Vec<&Node> = match &node.kind {
         Kind::Seq(items) => items.iter().collect(),
         _ => vec![node],
@@ -273,8 +283,8 @@ fn decode_max_keep_alive_queue(d: &mut Diags, node: &Node) -> Option<Option<u32>
     }
 }
 
-/// `minconn` требует `max_connections` не меньше и `fullconn` у маршрута.
-fn check_minconn(d: &mut Diags, backends: &[Backend], fullconn: Option<u32>, pos: Pos) -> bool {
+/// `minconn` требует `max_connections` не меньше. Без `fullconn` берётся автоматическое значение.
+pub(super) fn check_minconn(d: &mut Diags, backends: &[Backend], pos: Pos) -> bool {
     let mut ok = true;
     for b in backends {
         if let Some(min) = b.minconn {
@@ -289,17 +299,13 @@ fn check_minconn(d: &mut Diags, backends: &[Backend], fullconn: Option<u32>, pos
                     ok = false;
                 }
             }
-            if fullconn.is_none() {
-                d.err(pos, "minconn имеет смысл только с fullconn у маршрута", None);
-                ok = false;
-            }
         }
     }
     ok
 }
 
 /// Backend names are unique in a route, and every `use_server` names one of them.
-fn check_server_names(d: &mut Diags, backends: &[Backend], use_server: &[UseServer], pos: Pos) -> bool {
+pub(super) fn check_server_names(d: &mut Diags, backends: &[Backend], use_server: &[UseServer], pos: Pos) -> bool {
     let mut ok = true;
     let mut seen: Vec<&str> = Vec::new();
     for name in backends.iter().filter_map(|b| b.name.as_deref()) {
@@ -387,7 +393,7 @@ const RETRY_STATUSES: &[u16] = &[401, 403, 404, 408, 425, 429, 500, 501, 502, 50
 
 /// `redispatch: true | false | <целое>`. `true` — на последнем повторе (-1), целое — интервал,
 /// `0` и `false` — выключено.
-fn decode_redispatch(d: &mut Diags, node: &Node) -> Option<Option<i32>> {
+pub(super) fn decode_redispatch(d: &mut Diags, node: &Node) -> Option<Option<i32>> {
     let t = text(d, node)?;
     match t {
         "true" => Some(Some(-1)),

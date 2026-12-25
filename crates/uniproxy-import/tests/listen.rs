@@ -74,6 +74,16 @@ fn accept_proxy_on_http_bind_maps_to_proxy_protocol() {
     assert!(cfg.listen.http_opts.proxy_protocol.is_on());
 }
 
+/// `backlog` of a frontend is the listen backlog of its binds that have none of their own.
+#[test]
+fn frontend_backlog_applies_to_the_binds_without_their_own() {
+    let src = web(":8080").replace("    mode http\n", "    mode http\n    backlog 300\n");
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.listen.http_opts.backlog, Some(300));
+    let own = web(":8080 backlog 64").replace("    mode http\n", "    mode http\n    backlog 300\n");
+    assert_eq!(ok(&own).0.listen.http_opts.backlog, Some(64));
+}
+
 #[test]
 fn bad_backlog_is_error() {
     let d = fail(&web(":8080 backlog 0"));
@@ -125,7 +135,7 @@ fn verify_required_maps_to_client_auth_of_the_site() {
     let src = web(":8443 ssl crt /etc/ssl/a.pem verify required ca-file /etc/ssl/ca.pem");
     let (cfg, _) = ok(&src);
     let auth = site(&cfg, "a.example.com").client_auth.clone().expect("client_auth");
-    assert_eq!(auth, ClientAuth { ca: PathBuf::from("/etc/ssl/ca.pem"), required: true, crl: None, ca_names: true });
+    assert_eq!(auth, ClientAuth { ca: PathBuf::from("/etc/ssl/ca.pem"), required: true, crl: None, ca_names: true, ca_verify: None });
 }
 
 #[test]

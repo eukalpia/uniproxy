@@ -83,6 +83,8 @@ pub struct ClientCtx<'a> {
     pub stick: Option<&'a StickState>,
     /// The first bytes, for the rules that read them, and whether more may come.
     pub payload: Option<&'a [u8]>,
+    /// The first bytes of the server, for `tcp-response` rules (`res.payload`).
+    pub response: Option<&'a [u8]>,
     pub may_change: bool,
 }
 
@@ -133,6 +135,9 @@ impl Ctx for ClientCtx<'_> {
     }
     fn req_payload(&self) -> Option<&[u8]> {
         self.payload
+    }
+    fn res_payload(&self) -> Option<&[u8]> {
+        self.response
     }
     fn payload_may_change(&self) -> bool {
         self.may_change

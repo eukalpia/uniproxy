@@ -80,7 +80,7 @@ fn a_server_without_send_proxy_gets_no_header() {
 
 fn compile(config: &Config) -> Result<Introduction, String> {
     let l = &config.tcp[0];
-    Introduction::compile(&l.backends[0], &l.backend_tls, &l.server_socket, &AclSet::new())
+    Introduction::compile(&l.pool.backends[0], &l.pool.backend_tls, &l.pool.server_socket, &AclSet::new())
 }
 
 /// The introduction of a server with these lines in its block.

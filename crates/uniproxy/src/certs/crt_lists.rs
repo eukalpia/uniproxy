@@ -332,6 +332,7 @@ pub(super) fn build(
         crl: crl.as_ref().map(|(name, pem)| (name.as_str(), pem.as_slice())),
         required: eff.client == ClientCert::Required,
         ca_names: eff.ca_names,
+        verify: None,
         alpn: &alpn,
         params: &params,
     };
@@ -472,7 +473,7 @@ mod tests {
         assert!(![0, group("h.test"), group("m.test")].contains(&group("sig.test")));
         assert_eq!(loaded.router.groups(), 3);
         let (_, cfg) = loaded.router.claim(Some("h.test")).expect("a group of its own");
-        assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec()], "the line's alpn");
+        assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec(), b"acme-tls/1".to_vec()], "the line's alpn, and that of a challenge");
     }
 
     /// A mistake in a line names the file and the line.

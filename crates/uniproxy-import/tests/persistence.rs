@@ -50,7 +50,7 @@ fn cookie_domain_secure_httponly_preserve_map() {
     let (cfg, _) = ok(&src);
     let c = only_proxy(&cfg, "a.example.com").cookie.expect("cookie");
     assert!(c.preserve && c.httponly && c.secure);
-    assert_eq!(c.domain.as_deref(), Some("example.com"));
+    assert_eq!(c.domains, ["example.com"]);
 }
 
 #[test]
@@ -58,8 +58,29 @@ fn server_cookie_value_goes_to_the_backend() {
     let src = app("    cookie SRV insert\n", "    server s1 10.0.0.1:8080 cookie one\n    server s2 10.0.0.2:8080 cookie two\n");
     let (cfg, _) = ok(&src);
     let p = only_proxy(&cfg, "a.example.com");
-    assert_eq!(p.backends[0].cookie.as_deref(), Some("one"));
-    assert_eq!(p.backends[1].cookie.as_deref(), Some("two"));
+    assert_eq!(p.backends[0].cookie, ServerCookie::Named("one".into()));
+    assert_eq!(p.backends[1].cookie, ServerCookie::Named("two".into()));
+}
+
+/// HAProxy's server without `cookie` has no cookie in a backend with one: `off` keeps that when the
+/// configuration is written out, and a dynamic cookie keeps the derived id.
+#[test]
+fn a_server_without_a_cookie_is_off_unless_the_cookies_are_dynamic() {
+    let (cfg, _) = ok(&app("    cookie SRV insert
+", "    server s1 10.0.0.1:8080 cookie one
+    server s2 10.0.0.2:8080
+"));
+    assert_eq!(only_proxy(&cfg, "a.example.com").backends[1].cookie, ServerCookie::Off);
+    let dynamic = app("    cookie SRV rewrite dynamic
+    dynamic-cookie-key secret
+", TWO);
+    let (cfg, _) = ok(&dynamic);
+    assert_eq!(only_proxy(&cfg, "a.example.com").backends[0].cookie, ServerCookie::Derived);
+    let yaml = conv(&app("    cookie SRV insert
+", "    server s1 10.0.0.1:8080 cookie one
+    server s2 10.0.0.2:8080
+")).yaml.expect("yaml");
+    assert!(yaml.contains("cookie: off"), "{yaml}");
 }
 
 #[test]
@@ -74,14 +95,6 @@ fn dynamic_cookie_with_key_maps_both_fields() {
 fn dynamic_cookie_without_key_is_error_on_its_line() {
     let d = fail(&app("    cookie SRV insert dynamic\n", TWO));
     assert!(has_error(&d, 9, "dynamic-cookie-key"), "{d:#?}");
-}
-
-#[test]
-fn cookie_postonly_and_attr_are_refused() {
-    let d = fail(&app("    cookie SRV insert postonly\n", TWO));
-    assert!(has_error(&d, 9, "postonly"), "{d:#?}");
-    let d = fail(&app("    cookie SRV insert attr SameSite=Lax\n", TWO));
-    assert!(has_error(&d, 9, "attr"), "{d:#?}");
 }
 
 #[test]
@@ -207,7 +220,7 @@ fn abortonclose_maps_with_its_default_and_its_negation() {
         let (cfg, _) = ok(&app(option, TWO));
         assert_eq!(only_proxy(&cfg, "a.example.com").abort_on_close, http, "{option}");
         let (cfg, _) = ok(&format!("defaults\n    mode tcp\n    timeout connect 5s\n    timeout client 5s\n    timeout server 5s\n{option}listen db\n    bind :5432\n    server s1 10.0.0.1:5432\n"));
-        assert_eq!(cfg.tcp[0].abort_on_close, tcp, "{option}");
+        assert_eq!(cfg.tcp[0].pool.abort_on_close, tcp, "{option}");
     }
 }
 
@@ -222,11 +235,11 @@ fn fullconn_with_minconn_maps_both() {
 }
 
 #[test]
-fn minconn_without_fullconn_is_dropped_with_warning() {
+fn minconn_without_fullconn_is_kept_and_the_automatic_fullconn_applies() {
     let src = app("", "    server s1 10.0.0.1:8080 maxconn 50 minconn 10\n");
     let (cfg, diags) = ok(&src);
-    assert_eq!(only_proxy(&cfg, "a.example.com").backends[0].minconn, None);
-    assert!(diags.iter().any(|d| d.line == 9 && d.message.contains("fullconn")), "{diags:#?}");
+    assert_eq!(only_proxy(&cfg, "a.example.com").backends[0].minconn, Some(10));
+    assert!(!diags.iter().any(|d| d.message.contains("fullconn")), "{diags:#?}");
 }
 
 #[test]
@@ -252,10 +265,11 @@ fn pool_max_conn_differing_between_servers_is_error() {
 }
 
 #[test]
-fn option_persist_in_tcp_is_warning_because_there_is_no_cookie() {
+fn option_persist_in_tcp_is_kept_for_the_pins_of_the_listener() {
     let src = "frontend t\n    bind :5000\n    mode tcp\n    default_backend b\nbackend b\n    mode tcp\n    option persist\n    server s1 10.0.0.1:5000\n";
-    let (_, diags) = ok(src);
-    assert!(diags.iter().any(|d| d.severity == Severity::Warning && d.line == 7), "{diags:#?}");
+    let (cfg, diags) = ok(src);
+    assert!(cfg.tcp[0].pool.persist, "{diags:#?}");
+    assert!(!diags.iter().any(|d| d.message.contains("persist")), "{diags:#?}");
 }
 
 #[test]
@@ -269,8 +283,18 @@ fn minconn_without_a_higher_maxconn_is_the_limit_of_the_server() {
 }
 
 #[test]
-fn a_second_cookie_domain_is_an_error_not_a_replacement() {
-    let src = app("    cookie SRV insert domain a.example.com domain b.example.com\n", "    server s1 10.0.0.1:8080 cookie s1\n");
+fn several_cookie_domains_postonly_and_attr_map() {
+    let src = app("    cookie SRV insert postonly domain a.example.com domain b.example.com attr SameSite=Lax\n", TWO);
+    let (cfg, _) = ok(&src);
+    let c = only_proxy(&cfg, "a.example.com").cookie.expect("cookie");
+    assert!(c.postonly);
+    assert_eq!(c.domains, ["a.example.com", "b.example.com"]);
+    assert_eq!(c.attrs, ["SameSite=Lax"]);
+}
+
+#[test]
+fn a_cookie_attr_with_a_semicolon_is_an_error_with_its_line() {
+    let src = app("    cookie SRV insert attr \"a;b\"\n", TWO);
     let d = fail(&src);
-    assert!(d.iter().any(|x| x.message.contains("domain")), "{d:#?}");
+    assert!(d.iter().any(|x| x.message.contains("attr")), "{d:#?}");
 }

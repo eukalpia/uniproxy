@@ -14,6 +14,119 @@ pub(super) fn errorfile(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
     }
 }
 
+/// `http-error status <code> [content-type <type>] [errorfile <file> | string <text>] [hdr <name> <value>]*`.
+/// The body is a string written here, or a complete response file as `errorfile`. `file`,
+/// `lf-file`, `lf-string`, `errorfiles` and `default-errorfiles` are not converted.
+pub(super) fn http_error(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    let [kw, code, rest @ ..] = args else {
+        cx.diags.error(line, "http-error: нужен status <код>");
+        return;
+    };
+    if !kw.is("status") {
+        cx.diags.error(line, "http-error: нужен status <код>");
+        return;
+    }
+    let Some(code) = status_code(code, line, "http-error", cx) else {
+        return;
+    };
+    let (mut content_type, mut body, mut headers, mut file) = (None, None, Vec::new(), None);
+    let (mut payload_file, mut reset) = (None, false);
+    let mut i = 0;
+    while let Some(w) = rest.get(i) {
+        let value = rest.get(i + 1);
+        match (w.text.as_str(), value) {
+            ("content-type", Some(v)) => content_type = Some(v.text.clone()),
+            ("string", Some(v)) => body = Some(v.text.clone()),
+            ("errorfile", Some(v)) => file = Some(v.text.clone()),
+            ("file", Some(v)) => payload_file = Some(v.text.clone()),
+            ("default-errorfiles", _) => {
+                reset = true;
+                i += 1;
+                continue;
+            }
+            ("hdr", Some(n)) => {
+                let Some(v) = rest.get(i + 2) else {
+                    cx.diags.error(line, "http-error hdr: нужны имя и значение");
+                    return;
+                };
+                let name = n.text.as_str();
+                if !super::valid_header_name(name) {
+                    cx.diags.error(line, format!("http-error hdr: имя \"{name}\" недопустимо"));
+                    return;
+                }
+                // HAProxy drops these in an error reply and warns; the proxy writes them itself.
+                if ["content-length", "transfer-encoding", "content-type"].iter().any(|h| name.eq_ignore_ascii_case(h)) {
+                    cx.diags.warn(line, format!("http-error hdr {name}: заголовок игнорируется, как в HAProxy: ответ с ошибкой задаёт его UniProxy сам"));
+                    i += 3;
+                    continue;
+                }
+                if v.text.contains('%') {
+                    cx.diags.error(line, "http-error hdr: значение в формате журнала не переносится: UniProxy пишет значение как есть");
+                    return;
+                }
+                headers.push((name.to_string(), v.text.clone()));
+                i += 3;
+                continue;
+            }
+            (other, _) => {
+                cx.diags.error(line, format!("http-error {other}: не переносится (есть status, content-type, string, file, errorfile, hdr, default-errorfiles)"));
+                return;
+            }
+        }
+        i += 2;
+    }
+    if reset {
+        // HAProxy: the default message of the proxy for this status again.
+        p.errors.retain(|(e, _)| e.code != code);
+        return;
+    }
+    let action = match (file, body, payload_file) {
+        (Some(path), None, None) if content_type.is_none() && headers.is_empty() => ErrorAction::File(path.into()),
+        (Some(_), _, _) => {
+            cx.diags.error(line, "http-error errorfile не сочетается с string, file, content-type и hdr");
+            return;
+        }
+        (None, None, Some(path)) => {
+            let Some(content_type) = content_type else {
+                cx.diags.error(line, "http-error file: нужен content-type");
+                return;
+            };
+            // Read now, as HAProxy does at its start; the page is kept as text.
+            let full = match cx.base_dir {
+                Some(dir) => dir.join(&path),
+                None => std::path::PathBuf::from(&path),
+            };
+            match std::fs::read(&full).map(String::from_utf8) {
+                Ok(Ok(body)) => ErrorAction::Text { content_type, body, headers },
+                Ok(Err(_)) => {
+                    cx.diags.error(line, format!("http-error file: \"{path}\" не текст UTF-8: страница переносится только текстовая"));
+                    return;
+                }
+                Err(e) => {
+                    cx.diags.error(line, format!("http-error file: \"{path}\" не читается: {e}"));
+                    return;
+                }
+            }
+        }
+        (None, Some(body), None) => {
+            let Some(content_type) = content_type else {
+                cx.diags.error(line, "http-error string: нужен content-type");
+                return;
+            };
+            ErrorAction::Text { content_type, body, headers }
+        }
+        (None, Some(_), Some(_)) => {
+            cx.diags.error(line, "http-error: string и file вместе не задаются");
+            return;
+        }
+        (None, None, None) => {
+            cx.diags.error(line, "http-error: нужен string, file или errorfile");
+            return;
+        }
+    };
+    p.errors.push((ErrorEntry { code, action }, line));
+}
+
 pub(super) fn errorloc(p: &mut Proxy, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     let [code, url] = args else {
         cx.diags.error(line, format!("{kw}: нужны код статуса и адрес"));

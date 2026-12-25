@@ -179,7 +179,7 @@ fn tcp_check_steps_map_to_health_tcp() {
                \x20   tcp-check expect binary 4f4b\n\
                \x20   server m1 10.0.0.5:25 check\n";
     let (cfg, _) = ok(src);
-    let steps = &cfg.tcp[0].health.tcp_steps;
+    let steps = &cfg.tcp[0].pool.health.tcp_steps;
     assert_eq!(steps.len(), 4);
     assert_eq!(steps[0], TcpStep::Send(b"EHLO test\r\n".to_vec()));
     assert_eq!(steps[1], TcpStep::Expect(TcpExpect::RString("^250".into()), None, ExpectOpts::default()));
@@ -198,7 +198,7 @@ fn tcp_check_steps_without_option_are_dropped_with_warning() {
                \x20   tcp-check send PING\n\
                \x20   server m1 10.0.0.5:25 check\n";
     let (cfg, diags) = ok(src);
-    assert!(cfg.tcp[0].health.tcp_steps.is_empty());
+    assert!(cfg.tcp[0].pool.health.tcp_steps.is_empty());
     assert!(diags.iter().any(|d| d.line == 7 && d.message.contains("option tcp-check")), "{diags:#?}");
 }
 
@@ -215,10 +215,10 @@ fn a_tcp_backend_may_be_checked_over_http() {
                \x20   server pg2 10.0.0.2:5432 maxconn 100 check port 8008\n";
     let (cfg, _) = ok(src);
     let l = &cfg.tcp[0];
-    let h = &l.health;
+    let h = &l.pool.health;
     assert_eq!((&h.kind, &*h.method, h.path.as_deref(), h.port, h.expect.len()), (&CheckKind::Http, "OPTIONS", Some("/primary"), Some(8008), 1));
     assert_eq!((h.every, h.fall, h.rise), (Duration::from_secs(3), 3, 2));
-    assert!(l.backends.iter().all(|b| b.shutdown_when_down && b.check.is_none() && b.max_connections == Some(100)));
+    assert!(l.pool.backends.iter().all(|b| b.shutdown_when_down && b.check.is_none() && b.max_connections == Some(100)));
 }
 
 /// `http-check comment` is for the expect after it: its text is the reason of that rule's failure.
@@ -264,7 +264,7 @@ fn a_tcp_check_comment_is_for_the_expects_up_to_the_next_send() {
                \x20   tcp-check expect string bye\n\
                \x20   server m1 10.0.0.5:25 check\n";
     let (cfg, diags) = ok(src);
-    let comments: Vec<_> = cfg.tcp[0].health.tcp_steps.iter().filter_map(|s| match s {
+    let comments: Vec<_> = cfg.tcp[0].pool.health.tcp_steps.iter().filter_map(|s| match s {
         TcpStep::Expect(_, comment, _) => Some(comment.as_deref()),
         TcpStep::Send(_) | TcpStep::SendFmt(_) | TcpStep::SendBinaryFmt(_) | TcpStep::Var(_) => None,
     }).collect();

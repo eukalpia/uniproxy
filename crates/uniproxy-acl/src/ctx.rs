@@ -123,6 +123,10 @@ pub trait Ctx {
     }
 
     // --- Layer 7 response (`res.*`) ---
+    /// Response body bytes that are here so far, if any (`res.body`).
+    fn res_body(&self) -> Option<&[u8]> {
+        None
+    }
     fn status(&self) -> Option<u16> {
         None
     }

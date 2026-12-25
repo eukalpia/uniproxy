@@ -82,6 +82,12 @@ pub struct Config {
     pub trusted_proxies: Trusted,
     /// Who is asked for the addresses of servers that are given by name.
     pub dns: Dns,
+    /// `resolvers`: named DNS servers for `do-resolve`, by name.
+    pub resolvers: Vec<(String, Resolver)>,
+    /// `log_profiles`: the lines of `do-log profile <name>`, by name.
+    pub log_profiles: Vec<(String, LogProfile)>,
+    /// The sections of the top-level `acme` block, in the order of the file.
+    pub acme: Vec<NamedAcme>,
     /// Сайты в порядке объявления в файле.
     pub sites: Vec<Site>,
     /// TCP-listener-ы в порядке объявления в файле.

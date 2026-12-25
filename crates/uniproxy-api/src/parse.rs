@@ -346,6 +346,11 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "ssl", "sni"] => Command::ShowSslSni,
         ["show", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_show(rest),
         ["show", "ssl", "ocsp-updates"] => Command::ShowSslOcspUpdates,
+        ["acme", "status"] => Command::AcmeStatus,
+        ["acme", "renew", cert] => Command::AcmeRenew { cert: (*cert).to_string() },
+        ["acme", "challenge_ready", cert, "domain", domain] => {
+            Command::AcmeChallengeReady { cert: (*cert).to_string(), domain: (*domain).to_string() }
+        }
         ["set", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_set(rest, payload),
         ["update", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_update(rest),
         ["show", "ssl", "sni", ..] => invalid("'show ssl sni': -f, -A and -t are not supported yet\n"),
@@ -601,7 +606,9 @@ pub(crate) fn duration(word: &str, unit: u64) -> Option<std::time::Duration> {
 }
 
 pub(crate) fn server_ref(word: &str) -> Option<ServerRef> {
-    let (backend, server) = word.split_once('/')?;
+    // A route's backend is named `<listener>/<route>`, so the server is what follows the last `/`:
+    // a server name has no `/` in it (the configuration refuses one).
+    let (backend, server) = word.rsplit_once('/')?;
     (!backend.is_empty() && !server.is_empty())
         .then(|| ServerRef { backend: backend.to_string(), server: server.to_string() })
 }

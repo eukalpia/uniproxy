@@ -193,7 +193,7 @@ fn hold_and_timeouts_with_units_and_limits() {
          \x20 attempts: 10\n\
          \x20 prefer: ipv6\n\
          \x20 packet_size: 8192\n\
-         \x20 hold: {nx: \"1m\", refused: \"2s\", timeout: \"30s\", other: \"30s\", obsolete: \"3s\"}\n"
+         \x20 hold: {nx: \"1m\", refused: \"2s\", timeout: \"30s\", other: \"30s\", obsolete: \"3s\", valid: \"20s\"}\n"
     );
 }
 

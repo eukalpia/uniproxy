@@ -431,6 +431,12 @@ pub enum Command {
     },
     /// `show ssl ocsp-updates`.
     ShowSslOcspUpdates,
+    /// `acme status`.
+    AcmeStatus,
+    /// `acme renew <certificate>`.
+    AcmeRenew { cert: String },
+    /// `acme challenge_ready <certificate> domain <domain>`.
+    AcmeChallengeReady { cert: String, domain: String },
     /// `set ssl ocsp-response <base64 | payload>`: a DER OCSP response, in base64.
     SetSslOcspResponse {
         response: String,
@@ -573,6 +579,9 @@ impl Command {
             Command::ShowSslSni => "show ssl sni",
             Command::ShowSslOcspResponse { .. } => "show ssl ocsp-response",
             Command::ShowSslOcspUpdates => "show ssl ocsp-updates",
+            Command::AcmeStatus => "acme status",
+            Command::AcmeRenew { .. } => "acme renew",
+            Command::AcmeChallengeReady { .. } => "acme challenge_ready",
             Command::SetSslOcspResponse { .. } => "set ssl ocsp-response",
             Command::UpdateSslOcspResponse { .. } => "update ssl ocsp-response",
             Command::NewSslCert { .. } => "new ssl cert",

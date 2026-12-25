@@ -287,6 +287,8 @@ pub enum BodyError {
     SinkTimeout,
     /// Malformed chunked framing.
     Framing(H1Error),
+    /// It is not compressed as its head says.
+    Coding,
     /// More than the allowed body size.
     TooLarge,
     Timeout,
@@ -684,6 +686,7 @@ pub async fn peek_body<S: AsyncStream>(
         let mut dec = ChunkedDecoder::new(*limits);
         // Chunked: the data so far, and how far the framing has been read.
         let (mut data, mut pos) = (Vec::new(), head_len);
+        let mut ended = false;
         loop {
             let all = buf.as_ref().expect("buffer").as_slice();
             match body {
@@ -714,15 +717,18 @@ pub async fn peek_body<S: AsyncStream>(
                         return Err(BodyError::TooLarge);
                     }
                 }
-                BodyKind::None | BodyKind::UntilClose => return Ok(Vec::new()),
+                BodyKind::UntilClose if ended || all.len() - head_len >= enough => return Ok(all[head_len..].to_vec()),
+                BodyKind::UntilClose => {}
+                BodyKind::None => return Ok(Vec::new()),
             }
             let mut b = buf.take().expect("buffer");
             if b.spare_mut().is_empty() {
-                let bigger = 2 * b.capacity();
+                let bigger = 2 * b.capacity().max(1024);
                 b = grow(b, bigger);
             }
             *buf = Some(b);
-            if !fill(conn, buf).await? {
+            ended = !fill(conn, buf).await?;
+            if ended && body != BodyKind::UntilClose {
                 return Err(BodyError::Source);
             }
         }

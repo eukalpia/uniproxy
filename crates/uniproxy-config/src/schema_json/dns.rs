@@ -16,6 +16,15 @@ pub(super) fn dns_schema() -> Value {
     schema
 }
 
+/// `resolvers`: named servers for `do-resolve`, the keys of `dns` and `servers` required.
+pub(super) fn resolvers_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": object(resolver(), &["servers"]),
+        "description": "Именованные DNS-серверы для do-resolve (http-request, tcp-request content): имя, которое ищут по правилу, по ним."
+    })
+}
+
 fn resolver() -> Value {
     let hold = |what: &str| json!({
         "anyOf": [{ "const": "forever" }, { "$ref": "#/$defs/duration" }],
@@ -38,7 +47,8 @@ fn resolver() -> Value {
             "refused": hold("То же, если сервер отказался отвечать."),
             "timeout": hold("То же, если ответа нет."),
             "other": hold("То же при любой другой ошибке."),
-            "obsolete": { "$ref": "#/$defs/duration", "description": "Сколько держать адрес, которого нет в новом ответе (для DNS, отдающего адреса частями). По умолчанию нисколько." }
+            "obsolete": { "$ref": "#/$defs/duration", "description": "Сколько держать адрес, которого нет в новом ответе (для DNS, отдающего адреса частями). По умолчанию нисколько." },
+            "valid": { "$ref": "#/$defs/duration", "description": "Как долго считать удачный ответ do-resolve годным, прежде чем спросить снова. По умолчанию 10s." }
         }), &[])
     })
 }

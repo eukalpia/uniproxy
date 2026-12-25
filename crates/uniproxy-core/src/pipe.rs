@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use uniproxy_config::model::{TcpTimeouts, Timeouts};
+use uniproxy_config::model::{TcpClientTimeouts, TcpTimeouts, Timeouts};
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, AsyncStream, Flow, Over, Stage, TcpStream};
 
@@ -33,6 +33,8 @@ pub enum End {
     ClientLost,
     /// The same with the server.
     ServerLost,
+    /// What the server said at first was not to reach the client ([`pipe_after`]).
+    Refused,
 }
 
 /// Outcome of [`pipe`].
@@ -69,10 +71,11 @@ impl From<Duration> for Patience {
     }
 }
 
-impl From<&TcpTimeouts> for Patience {
-    fn from(t: &TcpTimeouts) -> Patience {
-        let client = t.client.unwrap_or(t.idle);
-        Patience { client, server: t.idle, client_fin: t.client_fin.unwrap_or(client), server_fin: t.server_fin.unwrap_or(t.idle) }
+impl Patience {
+    /// A TCP connection: the client's limits from the listener, the server's from its pool.
+    pub fn of_tcp(client: &TcpClientTimeouts, pool: &TcpTimeouts) -> Patience {
+        let c = client.client.unwrap_or(client.idle);
+        Patience { client: c, server: pool.idle, client_fin: client.client_fin.unwrap_or(c), server_fin: pool.server_fin.unwrap_or(pool.idle) }
     }
 }
 
@@ -157,11 +160,30 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patien
 
 /// [`pipe`] under the bandwidth limits of `pace`.
 pub async fn pipe_at<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patience: impl Into<Patience>, pace: &Pace, count: impl Fn(Way, u64)) -> Stats {
+    pipe_after(client, server, patience, pace, async |_: &Flow| None, count).await
+}
+
+/// [`pipe_at`], where `first` deals with what the server sends at first, and tells the flow of it.
+/// Meanwhile the client is served as ever: it may be that the server says nothing before it has heard the
+/// client. `Some`: the tunnel ends with that.
+pub async fn pipe_after<A: AsyncStream, B: AsyncStream>(
+    client: &A,
+    server: &B,
+    patience: impl Into<Patience>,
+    pace: &Pace,
+    first: impl AsyncFnOnce(&Flow) -> Option<End>,
+    count: impl Fn(Way, u64),
+) -> Stats {
     let patience = patience.into();
     let course = Course { up: Rc::new(rt::flow()), down: Rc::new(rt::flow()) };
     let counted = Counted { course: &course, told: Default::default(), count };
     let mut up = pin!(one_way(client, server, [End::ClientLost, End::ServerLost], &course.up, (pace, Way::Up)));
-    let mut down = pin!(one_way(server, client, [End::ServerLost, End::ClientLost], &course.down, (pace, Way::Down)));
+    let mut down = pin!(async {
+        match first(&course.down).await {
+            Some(end) => end,
+            None => one_way(server, client, [End::ServerLost, End::ClientLost], &course.down, (pace, Way::Down)).await,
+        }
+    });
     // Where the event loop does the work, this task is told of the first bytes after a silence, and counts
     // once a second until the next one.
     let alone = client.as_tcp().is_some() && server.as_tcp().is_some();

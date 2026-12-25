@@ -10,7 +10,7 @@ fn http(global: &str, front: &str) -> String {
 
 #[test]
 fn rates_of_the_process_become_limits() {
-    let global = "maxconnrate 1000\n    maxsessrate 900\n    maxsslrate 200\n    maxsslconn 70\n    maxcomprate 512\n    maxcompcpuusage 80\n    maxzlibmem 3\n    tune.peers.max-updates-at-once 50";
+    let global = "maxconnrate 1000\n    maxsessrate 900\n    maxsslrate 200\n    maxsslconn 70\n    maxcomprate 512\n    maxcompcpuusage 80\n    maxzlibmem 3\n    maxpipes 500\n    tune.peers.max-updates-at-once 50";
     let (cfg, d) = ok(&http(global, ""));
     let expected = Limits {
         max_connections_per_second: 1000,
@@ -20,11 +20,30 @@ fn rates_of_the_process_become_limits() {
         max_compression_rate: Some(ByteSize(512 << 10)),
         max_compression_cpu: 80,
         max_compressions: 10,
+        max_pipes: Some(500),
         peers_max_updates: 50,
         ..Limits::default()
     };
     assert_eq!(cfg.limits, expected);
-    assert!(d.iter().all(|d| d.line > 9 || d.line == 0), "{d:#?}");
+    assert!(d.iter().all(|d| d.line > 10 || d.line == 0), "{d:#?}");
+}
+
+#[test]
+fn without_splice_there_are_no_pipes_whatever_else_is_said() {
+    for global in ["nosplice", "maxpipes 0", "nosplice\n    maxpipes 100", "maxpipes 100\n    nosplice"] {
+        let (cfg, _) = ok(&http(global, ""));
+        assert_eq!(cfg.limits.max_pipes, Some(0), "{global}");
+    }
+    assert_eq!(ok(&http("maxconn 100", "")).0.limits.max_pipes, None);
+}
+
+#[test]
+fn the_queue_of_the_listeners_says_how_connections_are_spread() {
+    use uniproxy_config::model::SpreadConnections::*;
+    let how = |global: &str| ok(&http(global, "")).0.limits.spread_connections;
+    assert_eq!(["on", "fair", "off"].map(|v| how(&format!("tune.listener.multi-queue {v}"))), [Load, Even, Off]);
+    assert_eq!(how("maxconn 100"), Load);
+    assert!(has_error(&fail(&http("tune.listener.multi-queue maybe", "")), 2, "on, fair или off"));
 }
 
 #[test]

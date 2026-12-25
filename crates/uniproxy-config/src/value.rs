@@ -543,7 +543,20 @@ pub fn parse_balance(s: &str) -> Result<Balance, ValueError> {
             _ => Err(bad(format!("random: ожидалось \"random\" или \"random draws N\": \"{s}\""))),
         },
         "uri" => parse_uri_opts(rest).map(Balance::Uri).map_err(bad),
-        "rdp-cookie" => Err(bad("rdp-cookie пока не поддерживается".into())),
+        "static-rr" if rest.is_empty() => Ok(Balance::StaticRr),
+        "static-rr" => Err(bad(format!("у \"static-rr\" нет параметров: \"{s}\""))),
+        "hash" => {
+            let expr = s.trim()["hash".len()..].trim();
+            if expr.is_empty() {
+                return Err(bad("hash: нужно выражение, например \"hash src\"".into()));
+            }
+            Ok(Balance::Hash(expr.to_string()))
+        }
+        "rdp-cookie" | "rdp-cookie(" if rest.is_empty() => Ok(Balance::RdpCookie("mstshash".into())),
+        _ if head.starts_with("rdp-cookie(") && rest.is_empty() => match head.strip_prefix("rdp-cookie(").and_then(|t| t.strip_suffix(')')) {
+            Some(name) if !name.is_empty() => Ok(Balance::RdpCookie(name.to_string())),
+            _ => Err(bad(format!("rdp-cookie(<имя>): \"{s}\""))),
+        },
         _ => {
             if let Some(name) = head.strip_prefix("header:") {
                 if !rest.is_empty() {
@@ -569,7 +582,14 @@ pub fn parse_balance(s: &str) -> Result<Balance, ValueError> {
     }
 }
 
-const BALANCE_HINT: &str = "допустимо: round-robin, least-conn, random [draws N], source, uri [len N] [depth N] [whole] [path-only], url_param:<имя>, header:<имя> или hdr(<имя>) [use_domain_only], first";
+/// Whether a sample expression names a fetch that only an HTTP request has (`req.hdr`, `path`, ...):
+/// a TCP listener has nothing to read it from.
+pub fn reads_http(expr: &str) -> bool {
+    const HTTP_ONLY: &[&str] = &["req.hdr", "hdr", "req.fhdr", "fhdr", "req.cook", "cook", "req.url", "url", "path", "req.uri", "req.body", "method", "url_param", "query", "req.ver", "req.hdr_names", "hdr_ip", "req.hdr_ip"];
+    expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_')).any(|w| HTTP_ONLY.contains(&w))
+}
+
+const BALANCE_HINT: &str = "допустимо: round-robin, static-rr, least-conn, random [draws N], source, uri [len N] [depth N] [whole] [path-only], url_param:<имя>, header:<имя> или hdr(<имя>) [use_domain_only], first, hash <выражение>, rdp-cookie[(<имя>)] (последние два только в tcp)";
 
 /// Модификаторы `uri`: `len N`, `depth N`, `whole`, `path-only`, в любом порядке.
 fn parse_uri_opts(words: &[&str]) -> Result<UriOpts, String> {

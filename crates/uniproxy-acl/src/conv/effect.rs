@@ -33,6 +33,7 @@ impl Data {
     pub(crate) fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
         match self {
             Data::VarWrite { name, .. } => f(Effect::Var(name)),
+            Data::AeadSeal { tag, .. } => f(Effect::Var(tag)),
             Data::CaptureWrite { response, id } => f(Effect::Capture { response: *response, id: *id }),
             Data::Debug { .. } => f(Effect::Debug),
             // `when(acl,<name>)` evaluates the ACL, whose converters have theirs.

@@ -59,11 +59,9 @@ fn an_expression_with_quotes_keeps_them() {
 }
 
 #[test]
-fn a_session_variable_in_a_check_is_an_error_at_its_line() {
+fn a_session_variable_in_a_tcp_check_is_accepted() {
     let backend = "    option tcp-check\n    tcp-check set-var(sess.x) int(1)\n";
-    let src = app(backend, SERVERS);
-    let d = fail(&src);
-    assert!(has_error(&d, line_of(&src, "    tcp-check set-var(sess.x)"), "область sess в проверке не переносится"), "{d:#?}");
+    assert_eq!(health(&app(backend, SERVERS)).tcp_steps.len(), 1);
 }
 
 #[test]
@@ -90,12 +88,25 @@ fn http_check_body_text_is_a_plain_body() {
     assert_eq!(h.body, Some(HttpBody::Text("hello".into())));
 }
 
+/// A variable set between a send and its expect is read by the next request, as the expect does not
+/// read variables: it is the variable of the connection after.
 #[test]
-fn http_check_set_var_after_send_or_expect_is_an_error() {
-    let backend = "    option httpchk GET /up\n    http-check send meth GET\n    http-check set-var(check.x) int(1)\n";
-    let src = app(backend, SERVERS);
-    let d = fail(&src);
-    assert!(has_error(&d, line_of(&src, "    http-check set-var"), "после send или expect не переносится"), "{d:#?}");
+fn http_check_set_var_between_send_and_expect_is_for_the_next_request() {
+    let backend = "    http-check connect\n    http-check send meth GET uri /up\n    http-check set-var(check.x) int(1)\n    http-check expect status 200\n    http-check connect\n    http-check send meth GET uri /b\n";
+    let (cfg, _) = ok(&app(backend, SERVERS));
+    let h = only_proxy(&cfg, "a.example.com").health;
+    assert!(h.vars.is_empty(), "{:?}", h.vars);
+    assert_eq!(h.then.len(), 1);
+    assert_eq!(h.then[0].probe.vars.len(), 1);
+}
+
+/// `sess` is a scope of a check: its variables live for one run, as `check` ones do here.
+#[test]
+fn http_check_sess_variables_are_accepted() {
+    let backend = "    option httpchk GET /up\n    http-check set-var(sess.x) int(1)\n    http-check send meth GET\n";
+    let (cfg, _) = ok(&app(backend, SERVERS));
+    let h = only_proxy(&cfg, "a.example.com").health;
+    assert_eq!(h.vars.len(), 1);
 }
 
 #[test]

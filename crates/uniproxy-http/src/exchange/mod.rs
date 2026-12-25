@@ -14,12 +14,15 @@
 //! a server connection or a client slot for good.
 
 mod acquire;
+mod ahead;
 mod attempt;
 mod checkcache;
 mod compress;
 mod disk;
 mod duplex;
 mod facts;
+mod opened;
+mod recode;
 mod respond;
 mod sizes;
 mod source;
@@ -36,7 +39,7 @@ use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::lb::Seat;
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Limits, Response};
-use uniproxy_rt::Leaving;
+use uniproxy_rt::{AsyncStream, Leaving};
 
 use crate::ctx::Usage;
 use crate::decide::{Plan, Times};
@@ -47,7 +50,8 @@ use crate::service::{RouteRt, Worker};
 use crate::timeline::Stages;
 use watch::{Caller, Watch};
 
-pub(crate) use compress::{Coding, CompressReq};
+pub(crate) use compress::{Coding, CompressReq, Openings, for_server};
+pub(crate) use recode::Recoded;
 pub(crate) use sizes::Sizes;
 pub(crate) use source::Source;
 
@@ -309,9 +313,9 @@ pub(crate) trait Intake {
 
     /// Sends the rest of the request body, of which `sent` bytes went with the head, and adds
     /// what arrives of it to `arrived`.
-    async fn send_body(
+    async fn send_body<T: AsyncStream>(
         &mut self,
-        server: &ServerConn,
+        server: &T,
         body: BodyKind,
         sent: u64,
         how: &BodyLimits<'_>,
@@ -388,6 +392,10 @@ struct Request {
     head: Vec<u8>,
     sent: u64,
     body: BodyKind,
+    /// What becomes of the body, if the server gets it in another coding.
+    recoded: Option<Box<Recoded>>,
+    /// Nothing more of it comes from the client.
+    arrived: bool,
     /// All of it is in our hands, so that it can be sent again (HAProxy keeps the same copy for
     /// its L7 retries).
     whole: bool,
@@ -397,18 +405,24 @@ struct Request {
 
 impl Request {
     /// Takes the head out of `plan`, and what has already arrived of the body.
-    fn of(plan: &mut Plan, inn: &mut impl Intake, w: &Worker) -> Request {
+    fn of(plan: &mut Plan, inn: &mut impl Intake, w: &Worker) -> Result<Request, Fail> {
         let mut head = std::mem::take(&mut plan.head);
         let most = match (plan.body, w.svc.opts.max_body) {
             // Its size is checked on the way (a declared length has been already).
             (BodyKind::Chunked, Some(max)) => INLINE_BODY.min(usize::try_from(max).unwrap_or(usize::MAX)),
             _ => INLINE_BODY,
         };
-        let Inlined { sent, whole } = match plan.body {
+        let mut early = Vec::new();
+        let Inlined { sent, mut whole } = match plan.body {
             BodyKind::None => Inlined { sent: 0, whole: true },
-            body => inn.inline_body(body, most, &mut head),
+            body if plan.recoded.is_none() => inn.inline_body(body, most, &mut head),
+            body => inn.inline_body(body, most, &mut early),
         };
-        Request { head, sent, body: plan.body, whole, pace: std::mem::take(&mut plan.pace) }
+        let (mut recoded, arrived) = (plan.recoded.take(), whole);
+        if let Some(r) = &mut recoded {
+            whole &= r.begin(early, &mut head).map_err(|fault| duplex::clients_fault(&fault.into(), false))?;
+        }
+        Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace) })
     }
 
     /// The bytes for the server at `addr`, with the field that tells it its own address
@@ -445,10 +459,13 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 }
                 ex.times = Some(plan.times);
             }
-            let request = Request::of(&mut plan, inn, w);
+            let mut request = match Request::of(&mut plan, inn, w) {
+                Ok(request) => request,
+                Err(fail) => break 'done Err(fail),
+            };
             ex.request_read = request.whole;
             ex.bytes_in += request.sent;
-            if plan.fastcgi.is_some() && request.body == BodyKind::Chunked && !request.whole {
+            if plan.fastcgi.is_some() && (request.body == BodyKind::Chunked || request.recoded.is_some()) && !request.whole {
                 // An application reads as much as it is told: PHP would take the body for empty.
                 Err(Fail::Answer(411, "PR"))
             } else {
@@ -458,9 +475,9 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 if request.whole {
                     attempt::run(to, &request, &mut plan, route, from, pages, ex).await
                 } else {
-                    let arrived = Cell::new(0);
+                    let (arrived, recoded) = (Cell::new(0), request.recoded.take());
                     // Boxed: every connection would carry the state of it, which is large.
-                    let outcome = Box::pin(duplex::run(inn, to, &request, &mut plan, route, from, pages, ex, &arrived)).await;
+                    let outcome = Box::pin(duplex::run(inn, to, (&request, recoded), &mut plan, route, from, pages, ex, &arrived)).await;
                     ex.bytes_in += arrived.get();
                     outcome
                 }

@@ -31,7 +31,7 @@ pub struct AeadSpec {
     aad: Option<Operand>,
 }
 
-fn operand(args: &[Arg], idx: usize, what: &str) -> Result<Operand, String> {
+pub(super) fn operand(args: &[Arg], idx: usize, what: &str) -> Result<Operand, String> {
     match args.get(idx) {
         None => Err(format!("missing {what}")),
         Some(Arg::Str(name)) if is_var_name(name) => Ok(Operand::Var(name.clone())),
@@ -65,7 +65,7 @@ pub fn prep_aes_gcm_dec(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
 }
 
 /// The bytes of an operand at evaluation time. A variable holds base64 text.
-fn operand_bytes(op: &Operand, ctx: &dyn Ctx) -> Option<Vec<u8>> {
+pub(super) fn operand_bytes(op: &Operand, ctx: &dyn Ctx) -> Option<Vec<u8>> {
     match op {
         Operand::Lit(b) => Some(b.clone()),
         Operand::Var(name) => {
@@ -106,5 +106,40 @@ pub fn c_aes_gcm_dec<'s>(s: Sample<'s>, p: &Prepared, ctx: &dyn Ctx, _: &mut Scr
         .ok()?
         .len();
     buf.truncate(plain_len);
+    Some(Sample::Bin(Cow::Owned(buf)))
+}
+
+/// `aes_gcm_enc(bits,nonce,key,aead_tag[,aad])`: the tag goes base64 encoded into the variable
+/// `aead_tag`, which is why the converter is only for rules (see [`super::Effect`]).
+pub fn prep_aes_gcm_enc(args: &[Arg], env: &PrepEnv) -> Result<Data, String> {
+    let Some(Arg::Str(tag)) = args.get(3) else { return Err("the tag must be a variable name".into()) };
+    if !is_var_name(tag) {
+        return Err("the tag must be a variable name".into());
+    }
+    let tag: std::sync::Arc<str> = tag.as_str().into();
+    let Data::Aead(spec) = prep_aes_gcm_dec(args, env)? else { return Err("aes_gcm_enc: bad arguments".into()) };
+    Ok(Data::AeadSeal { spec, tag })
+}
+
+/// Seals the input with the configured key and nonce, and stores the tag in its variable.
+pub fn c_aes_gcm_enc<'s>(s: Sample<'s>, p: &Prepared, ctx: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    use base64::Engine as _;
+    let Data::AeadSeal { spec, tag } = &p.data else { return None };
+    let (alg, key_len) = if spec.bits == 256 { (&aead::AES_256_GCM, 32) } else { (&aead::AES_128_GCM, 16) };
+    let nonce = operand_bytes(&spec.nonce, ctx)?;
+    let key = operand_bytes(&spec.key, ctx)?;
+    let aad = match &spec.aad {
+        Some(op) => operand_bytes(op, ctx)?,
+        None => Vec::new(),
+    };
+    let nonce = aead::Nonce::try_assume_unique_for_key(&nonce).ok()?;
+    if key.len() < key_len {
+        return None;
+    }
+    let key = aead::LessSafeKey::new(aead::UnboundKey::new(alg, &key[..key_len]).ok()?);
+    let mut buf = bytes_of(s)?.into_owned();
+    let tagv = key.seal_in_place_separate_tag(nonce, aead::Aad::from(&aad[..]), &mut buf).ok()?;
+    let text = base64::engine::general_purpose::STANDARD.encode(tagv.as_ref());
+    ctx.write_var(tag, Some(Sample::Str(Cow::Owned(text.into_bytes()))));
     Some(Sample::Bin(Cow::Owned(buf)))
 }

@@ -11,6 +11,8 @@ use uniproxy_h2::hpack::{DecodeLimits, Decoder, Encoder, Indexing};
 #[derive(Debug, Default, Clone)]
 pub struct H2Resp {
     pub status: u16,
+    /// That of the first head: another one if an interim response came before the answer.
+    pub first_status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub trailers: Vec<(String, String)>,
@@ -252,6 +254,9 @@ impl Client {
                     match hs.iter().find(|(n, _)| n == ":status") {
                         Some((_, status)) => {
                             r.status = status.parse().unwrap();
+                            if r.first_status == 0 {
+                                r.first_status = r.status;
+                            }
                             r.headers = hs;
                         }
                         None => r.trailers = hs,

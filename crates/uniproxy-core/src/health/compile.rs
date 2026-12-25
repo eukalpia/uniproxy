@@ -41,12 +41,15 @@ fn compile_like(p: &Pattern, name: bool) -> Like {
     }
 }
 
-fn compile_want(want: &TcpExpect) -> Want {
-    match want {
+fn compile_want(want: &TcpExpect, acls: &AclSet) -> Result<Want, String> {
+    Ok(match want {
         TcpExpect::String(b) | TcpExpect::Binary(b) => Want::Bytes(b.clone()),
         TcpExpect::RString(p) => Want::Regex(compile(p)),
-        TcpExpect::Not(want) => Want::Not(Box::new(compile_want(want))),
-    }
+        TcpExpect::RBinary(p) => Want::HexRegex(compile(p)),
+        TcpExpect::StringLf(f) => Want::Fmt { fmt: Fmt::compile(f, acls)?, hex: false },
+        TcpExpect::BinaryLf(f) => Want::Fmt { fmt: Fmt::compile(f, acls)?, hex: true },
+        TcpExpect::Not(want) => Want::Not(Box::new(compile_want(want, acls)?)),
+    })
 }
 
 pub(super) fn compile_steps(steps: &[TcpStep], acls: &AclSet) -> Result<Arc<[Step]>, String> {
@@ -57,7 +60,7 @@ pub(super) fn compile_steps(steps: &[TcpStep], acls: &AclSet) -> Result<Arc<[Ste
                 TcpStep::Send(b) => Step::Send(b.clone()),
                 TcpStep::SendFmt(f) => Step::SendFmt(Fmt::compile(f, acls)?),
                 TcpStep::SendBinaryFmt(f) => Step::SendBinaryFmt(Fmt::compile(f, acls)?),
-                TcpStep::Expect(want, comment, opts) => Step::Expect(compile_want(want), comment.clone(), opts.clone()),
+                TcpStep::Expect(want, comment, opts) => Step::Expect(compile_want(want, acls)?, comment.clone(), opts.clone()),
                 TcpStep::Var(a) => Step::Var(Action::compile(a, acls)?),
             })
         })
@@ -93,6 +96,8 @@ impl CheckParams {
                 http.host = h.host.as_deref().map(|f| Fmt::compile(f, acls)).transpose()?;
                 http.send_state = h.send_state;
                 http.h2 = h.h2;
+                http.http10 = h.version.as_deref() == Some("HTTP/1.0");
+                http.no_host = h.host.as_deref() == Some("");
                 http.fcgi = h.fcgi.clone();
                 http.path_fmt = h.path_fmt.as_deref().map(|f| Fmt::compile(f, acls)).transpose()?;
                 http.body = match &h.body {
@@ -141,8 +146,9 @@ impl CheckParams {
             error_limit: h.error_limit,
             on_error: h.on_error,
             links: super::links::compile_links(h, acls)?,
-            comment: None,
+            comment: h.comment.clone(),
             alpn_h2: false,
+            backend: None,
         })
     }
 }

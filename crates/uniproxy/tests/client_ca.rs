@@ -116,6 +116,11 @@ struct Proxy {
 }
 
 fn proxy(tag: &str, ca_file: &Path, crl_file: Option<&Path>, ca_names: bool) -> Proxy {
+    proxy_with(tag, ca_file, crl_file, ca_names, None)
+}
+
+/// As `proxy`, and `verify` is the `ca_verify` file: trusted for chains, not named to the client.
+fn proxy_with(tag: &str, ca_file: &Path, crl_file: Option<&Path>, ca_names: bool, verify: Option<&Path>) -> Proxy {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("client-ca-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ck = rcgen::generate_simple_self_signed(vec!["m.test".to_string(), "t.test".to_string()]).unwrap();
@@ -125,7 +130,8 @@ fn proxy(tag: &str, ca_file: &Path, crl_file: Option<&Path>, ca_names: bool) -> 
     let (http, https, tcp, admin) = (free_port(), free_port(), free_port(), free_port());
     let crl_line = crl_file.map(|p| format!(", crl: \"{}\"", p.display())).unwrap_or_default();
     let names = if ca_names { "" } else { ", ca_names: false" };
-    let client_auth = format!("{{ ca: \"{}\", verify: required{crl_line}{names} }}", ca_file.display());
+    let verify_line = verify.map(|p| format!(", ca_verify: \"{}\"", p.display())).unwrap_or_default();
+    let client_auth = format!("{{ ca: \"{}\", verify: required{crl_line}{names}{verify_line} }}", ca_file.display());
     let text = format!(
         "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", admin: \"127.0.0.1:{admin}\" }}\n\
          api: {{ token: {TOKEN} }}\n\
@@ -503,4 +509,44 @@ fn what_a_pattern_asks_for_is_not_asked_by_a_site_with_a_name_of_its_own() {
         assert!(!served(host, None) && served(host, Some(&alice)), "{host}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `ca-file` names a directory: every `.pem`, `.crt` and `.cer` file of it is a CA, and a file
+/// that starts with a dot is not.
+#[test]
+fn a_ca_directory_trusts_every_certificate_in_it_and_skips_dot_files() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("client-ca-dir-{}", std::process::id()));
+    let cas = dir.join("cas");
+    std::fs::create_dir_all(&cas).unwrap();
+    let (first, second, other) = (ca("first.test"), ca("second.test"), ca("other.test"));
+    std::fs::write(cas.join("a.pem"), &first.pem).unwrap();
+    std::fs::write(cas.join("b.crt"), &second.pem).unwrap();
+    std::fs::write(cas.join(".hidden.pem"), &other.pem).unwrap();
+    let p = proxy("ca-dir", &cas, None, true);
+    assert_eq!(served(&p, &client(&first, "a.test", 1)), (true, true));
+    assert_eq!(served(&p, &client(&second, "b.test", 2)), (true, true));
+    assert_eq!(served(&p, &client(&other, "c.test", 3)), (false, false));
+}
+
+/// `ca_verify`: the CAs of that file complete the chains of client certificates, but the request
+/// names only the CAs of `ca`.
+#[test]
+fn a_ca_verify_file_trusts_its_certificates_and_is_not_named_to_the_client() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("client-ca-verify-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (named, extra, stranger) = (ca("named.test"), ca("extra.test"), ca("stranger.test"));
+    let (ca_path, verify_path) = (dir.join("ca.pem"), dir.join("verify.pem"));
+    std::fs::write(&ca_path, &named.pem).unwrap();
+    std::fs::write(&verify_path, &extra.pem).unwrap();
+    let p = proxy_with("verify", &ca_path, None, true, Some(&verify_path));
+    assert_eq!(served(&p, &client(&named, "n.test", 1)), (true, true));
+    assert_eq!(served(&p, &client(&extra, "e.test", 2)), (true, true));
+    assert_eq!(served(&p, &client(&stranger, "s.test", 3)), (false, false));
+
+    let (cfg, hints) = recording(&client(&extra, "e.test", 4));
+    assert!(ask(p.https, "m.test", &cfg, SITE).is_some_and(|t| t.contains("200 OK")));
+    let asked = last_request(&hints);
+    assert!(asked.iter().any(|h| names_in(h, &first_der(&named.pem))), "the named CA is asked");
+    assert!(!asked.iter().any(|h| names_in(h, &first_der(&extra.pem))), "the verify CA is not named");
+    std::fs::remove_dir_all(&dir).ok();
 }

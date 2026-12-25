@@ -5,13 +5,8 @@
 /// in `TABLE` and `MAP_TABLE`. The parity script reads this list.
 pub static NOT_IMPLEMENTED: &[&str] = &[
     "51d.single:vendor-db",
-    "aes_cbc_dec:ring-cbc",
-    "aes_cbc_enc:ring-cbc",
-    "aes_gcm_enc:var-write",
     "da-csv-conv:vendor-db",
-    "jwt_decrypt_cert:jwe",
-    "jwt_decrypt_jwk:jwe",
-    "jwt_decrypt_secret:jwe",
+    "jwt_decrypt_cert:rsa-or-ecdh-key",
     "map_match:no-c-source",
     "map_match_output:no-c-source",
 ];

@@ -21,7 +21,7 @@ fn tcp_backend(option: &str) -> String {
 
 fn listener_kind(option: &str) -> CheckKind {
     let (cfg, _) = ok(&tcp_backend(option));
-    cfg.tcp[0].health.kind.clone()
+    cfg.tcp[0].pool.health.kind.clone()
 }
 
 #[test]

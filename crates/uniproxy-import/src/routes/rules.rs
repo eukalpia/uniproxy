@@ -1,9 +1,9 @@
 //! Правила сайта: текст, порядок относительно заголовков, ACL, на которые они ссылаются.
 
-use crate::cond::{self, Dnf};
+use crate::cond::{self, Dnf, Prim};
 use crate::diag::Diags;
 use crate::extras::{CacheDef, SRC_FILE};
-use crate::interp::{AclDef, CondSrc, Ctx, HttpAction, HttpRule, Proxy};
+use crate::interp::{AclDef, CondSrc, Ctx, HttpAction, HttpRule, Proxy, UseRule};
 use std::collections::{HashMap, HashSet};
 use uniproxy_config::model::{NamedText, RuleText};
 
@@ -180,8 +180,24 @@ pub(super) fn select_acls(texts: &[&str], sources: &[&[AclDef]], cx: &mut Ctx<'_
 pub(super) fn rule_dnf(cond: &CondSrc, p: &Proxy, cx: &mut Ctx<'_>) -> Option<Dnf> {
     match cond {
         CondSrc::Always => Some(vec![Vec::new()]),
-        CondSrc::Words(words, line) => cond::resolve(words, &p.acls, cx, *line),
+        CondSrc::Words(_, line, true) => {
+            cx.diags.error(*line, "unless (отрицание условия) не переносится: UniProxy не умеет «кроме»");
+            None
+        }
+        CondSrc::Words(words, line, false) => cond::resolve(words, &p.acls, cx, *line),
         CondSrc::Prims(dnf, _) => Some(dnf.clone()),
+    }
+}
+
+/// То же для `use_backend`: чего нет среди матчеров маршрута, идёт в его `if` или `unless`.
+pub(super) fn route_dnf(rule: &UseRule, p: &Proxy, cx: &mut Ctx<'_>) -> Option<Dnf> {
+    match &rule.cond {
+        CondSrc::Words(_, _, true) => {
+            let text = rule.text.strip_prefix("unless").unwrap_or(&rule.text).trim();
+            Some(vec![vec![Prim::Unless(text.to_string())]])
+        }
+        CondSrc::Words(words, line, false) => cond::resolve_route(words, &p.acls, cx, *line),
+        other => rule_dnf(other, p, cx),
     }
 }
 

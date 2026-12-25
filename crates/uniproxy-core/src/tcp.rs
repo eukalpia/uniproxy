@@ -6,9 +6,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use uniproxy_acl::conv::Scratch;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{AcceptProxy, ProxyProtocol};
-use uniproxy_rt::{self as rt, AsyncStream, Leaving, LocalAccept, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, Flow, Leaving, LocalAccept, TcpStream};
 use uniproxy_tls::{Conn, TlsStream};
 
 use crate::announce::{Announce, Client};
@@ -16,13 +17,16 @@ use crate::gate::Gate;
 use crate::lb::{Lease, PickError, Picker, in_line};
 use crate::meter::Meter;
 use crate::pace::{Pace, Way};
-use crate::pipe::{End, Patience, pipe_at};
-use crate::client_ctx::Wire;
+use crate::pipe::{End, Patience, pipe_after, pipe_at};
+use crate::tcp_response;
+use crate::client_ctx::{ClientCtx, Wire};
 use crate::front_rules::Guest;
 use crate::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
 use crate::sessions::{Door, Session};
-use crate::tcp_rules::{self, Place, TcpRules};
-use crate::visit::{Journal, Reported};
+use crate::stick::rules::{self, Sticking};
+use crate::tcp_pins::Persist;
+use crate::tcp_rules::{self, Place, TcpRules, Tuning};
+use crate::visit::{Journal, Reported, Visit};
 
 /// PROXY protocol version sent to servers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -66,6 +70,14 @@ impl Handshake {
     }
 }
 
+impl TcpProxyConfig {
+    /// The listener's own tuning: what the default pool uses, and what a route without its own
+    /// values would take.
+    fn tuning(&self) -> Tuning {
+        Tuning { connect_timeout: self.connect_timeout, queue_timeout: self.queue_timeout, retries: self.retries, abort_on_close: self.abort_on_close, patience: self.patience }
+    }
+}
+
 impl std::fmt::Debug for Handshake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Handshake(within {:?})", self.limit)
@@ -103,7 +115,13 @@ pub struct TcpProxyConfig {
 /// for good (listener closed). `journal` is told about every client that was not turned away by
 /// a `connection` rule.
 pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>, meter: Meter, journal: Option<Journal>) {
-    let (picker, door) = (Rc::new(picker), Door::of(&cfg.gate));
+    serve_pools(accept, vec![picker], cfg, meter, journal).await
+}
+
+/// As [`serve`], for a listener with routes: `pickers` has the default pool first, then one for
+/// each route, in the order of the rules.
+pub async fn serve_pools(accept: LocalAccept, pickers: Vec<Picker>, cfg: Rc<TcpProxyConfig>, meter: Meter, journal: Option<Journal>) {
+    let (pickers, door) = (Rc::new(pickers), Door::of(&cfg.gate));
     let _alive = rt::AcceptLoop::enter();
     while let Some((client, peer)) = accept.accept_until_shutdown().await {
         let connected = meter.connected();
@@ -112,32 +130,38 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
         let mut guest = Guest::new(Ends { client: peer, local: client.bound_to() }, cfg.stick.as_ref());
         let welcome = || match &cfg.rules {
             _ if !cfg.accept_proxy.takes(peer) => Err(rt::Parting::Close),
-            Some(rules) => rules.front.on_connection(&Place { gate: &cfg.gate, pool: picker.pool(), meter: &meter }, Wire::New(&client), &mut guest),
+            Some(rules) => rules.front.on_connection(&Place { gate: &cfg.gate, pool: pickers[0].pool(), meter: &meter }, Wire::New(&client), &mut guest),
             None => Ok(()),
         };
         let place = match cfg.gate.enter_if(welcome).await {
             Ok(place) => place,
             Err(how) => {
+                // The `do-log` calls of the rules are still written; the line of the connection is not.
+                if let Some(journal) = journal.as_ref().filter(|_| !guest.asked.is_empty()) {
+                    let session = Session::begin(&door, &client, guest.ends.client);
+                    let mut visit = Reported::new(guest, session, Some(journal.clone()));
+                    visit.refused = true;
+                }
                 client.handle().part(how);
                 meter.denied();
                 continue;
             }
         };
         let session = Session::begin(&door, &client, guest.ends.client);
-        let (picker, cfg, meter, journal) = (picker.clone(), cfg.clone(), meter.clone(), journal.clone());
+        let (pickers, cfg, meter, journal) = (pickers.clone(), cfg.clone(), meter.clone(), journal.clone());
         rt::spawn(async move {
             let (_place, _connected) = (place, connected);
             let expects_proxy = cfg.accept_proxy.is_on() || guest.expects_proxy;
             let visit = Reported::new(guest, session.clone(), journal);
             // Dropped where it is when the session is killed: that is logged as such.
-            session.unless_killed(pin!(handle(client, visit, expects_proxy, &picker, &cfg, &meter))).await;
+            session.unless_killed(pin!(handle(client, visit, expects_proxy, &pickers, &cfg, &meter))).await;
         });
     }
 }
 
-async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, picker: &Picker, cfg: &TcpProxyConfig, meter: &Meter) {
+async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pickers: &[Picker], cfg: &TcpProxyConfig, meter: &Meter) {
     let stick = visit.stick.clone();
-    let at = Place { gate: &cfg.gate, pool: picker.pool(), meter };
+    let at = Place { gate: &cfg.gate, pool: pickers[0].pool(), meter };
     // 1. Who the client really is.
     let mut early = None;
     if expects_proxy {
@@ -183,11 +207,33 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         return;
     }
 
-    // 3. A server that accepts the connection.
+    // 2b. The pool: the first route whose condition holds, else the default one. Without routes
+    //     this is one check and no evaluation.
+    let idx = match &cfg.rules {
+        Some(r) if r.routed() => {
+            let ctx = ClientCtx { payload: Some(&data), ..tcp_rules::seen(&at, &visit) };
+            r.choose(&ctx, &mut Scratch::default())
+        }
+        _ => 0,
+    };
+    let tuning = match cfg.rules.as_ref().and_then(|r| r.pools[idx].tuning) {
+        Some(own) => own,
+        None => cfg.tuning(),
+    };
+    let picker = &pickers[idx];
+    visit.pool = idx;
+    // The route's sessions are counted in the route's own backend.
+    let meter = meter.pool(idx);
+    let at = Place { gate: &cfg.gate, pool: picker.pool(), meter };
+
+    // 3. A server that accepts the connection: the one that the client's entry names, if it can
+    //    take it, otherwise the balancer's.
+    let persistence = persistence(cfg, idx, &at, &visit, &data);
+    let persist = persistence.as_ref().map(|(p, _, _)| p.clone()).unwrap_or_default();
     visit.queued = Some(visit.since.elapsed().saturating_sub(visit.greeted));
     let found = {
-        let mut leaving = if cfg.abort_on_close { client.leaving() } else { Leaving::NEVER };
-        let connecting = pin!(connect_with_retries(at, picker, &mut visit, cfg, !data.is_empty()));
+        let mut leaving = if tuning.abort_on_close { client.leaving() } else { Leaving::NEVER };
+        let connecting = pin!(connect_with_retries(at, picker, &mut visit, &tuning, !data.is_empty(), &persist));
         leaving.unless(connecting).await
     };
     let Some(found) = found else {
@@ -195,8 +241,19 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         return meter.abandoned(visit.server.as_deref().map(Arc::as_ref));
     };
     let Some((server, lease, took)) = found else { return };
+    if let Some((_, stores, now)) = persistence {
+        stores.commit(lease.server().stick_id(), now);
+    }
     visit.to_server = Some(server.tcp().handle());
     let session = meter.session(lease.seat(), took);
+
+    // 4. The bytes already read from the client.
+    let read = data.len() as u64;
+    pace.turn(Way::Up, data.len(), |_| {}).await;
+    if !tcp_rules::send_head(&server, data).await {
+        visit.end = server.fate().end("SD");
+        return;
+    }
     let moved = |way, n| {
         let sum = if way == Way::Up { &visit.up } else { &visit.down };
         sum.set(sum.get() + n);
@@ -206,18 +263,17 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
             if way == Way::Up { s.count_bytes(n, 0) } else { s.count_bytes(0, n) }
         }
     };
-
-    // 4. The bytes already read from the client.
-    let read = data.len() as u64;
-    pace.turn(Way::Up, data.len(), |_| {}).await;
-    if !tcp_rules::send_head(&server, data).await {
-        visit.end = server.fate().end("SD");
-        return;
-    }
     moved(Way::Up, read);
 
     // 5. Forward until done. `lease` keeps the server's active count until here.
-    let end = pipe_at(&client, &server, cfg.patience, &pace, moved).await.end;
+    let end = match cfg.rules.as_ref().filter(|r| !r.response.is_empty()) {
+        None => pipe_at(&client, &server, tuning.patience, &pace, moved).await.end,
+        // Boxed: few listeners look at what the server says.
+        Some(r) => {
+            let first = async |flow: &Flow| tcp_response::on_first_bytes(r, &at, (&client, &server), &visit, &pace, flow).await;
+            Box::pin(pipe_after(&client, &server, tuning.patience, &pace, first, moved)).await.end
+        }
+    };
     if matches!(end, End::ClientLost | End::ServerLost) {
         session.broken(end == End::ClientLost);
     }
@@ -228,26 +284,63 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         End::ServerIdle => "sD",
         End::ClientLost => "CD",
         End::ServerLost => server.fate().end("SD"),
+        End::Refused => {
+            meter.denied();
+            "PD"
+        }
     };
     drop(visit); // while both connections are there
 }
 
-/// Tries up to `1 + retries` servers, never the same server twice for one client. `begins`: there
-/// are bytes of the client for the server. Also says how long it took to connect.
+/// What the `stick` rules and the pins of a connection say before a server is chosen: its
+/// [`Persist`], what to store once a server has taken it, and the clock of the tables. `None`
+/// when the listener has neither.
+fn persistence(cfg: &TcpProxyConfig, idx: usize, at: &Place<'_>, visit: &Visit, data: &[u8]) -> Option<(Persist, Sticking, u64)> {
+    let pool = &cfg.rules.as_ref()?.pools[idx];
+    if pool.sticks.is_none() && pool.pins.is_none() {
+        return None;
+    }
+    let epoch = cfg.stick.as_ref().map_or_else(Instant::now, |s| s.epoch);
+    let now = rules::clock(epoch);
+    let ctx = ClientCtx { payload: Some(data), ..tcp_rules::seen(at, visit) };
+    let mut scratch = Scratch::default();
+    let stored = match &pool.sticks {
+        Some(sticks) => sticks.on_request(&ctx, &mut scratch, now),
+        None => Sticking::default(),
+    };
+    let stick = stored.hits().first().copied();
+    let persist = match &pool.pins {
+        Some(pins) => pins.of(&ctx, &mut scratch, stick),
+        None => Persist::of_stick(stick),
+    };
+    Some((persist, stored, now))
+}
+
+/// Tries up to `1 + retries` servers, never the same server twice for one client, except when there is no
+/// other: that one is tried again after a wait of `min(1s, connect timeout)` (HAProxy). `begins`: there
+/// are bytes of the client for the server. `persist`: the server the connection is meant for, which
+/// an attempt takes if it can. Also says how long it took to connect.
 async fn connect_with_retries(
     at: Place<'_>,
     picker: &Picker,
     visit: &mut Reported,
-    cfg: &TcpProxyConfig,
+    tuning: &Tuning,
     begins: bool,
+    persist: &Persist,
 ) -> Option<(crate::upstream::Upstream, Lease, Duration)> {
     let mut avoid: Vec<u64> = Vec::new();
-    for attempt in 0..=cfg.retries {
+    for attempt in 0..=tuning.retries {
         (visit.end, visit.retries) = ("KQ", attempt);
         let started = Instant::now();
         let mut ahead = 0;
-        let pick = picker.pick_wait(visit.ends.client.ip(), &avoid, cfg.queue_timeout);
-        let picked = in_line(pick, || picker.pool().queued_for_any(), &mut ahead).await;
+        let kept = persist.lease(picker, attempt, tuning.retries, &avoid, tuning.queue_timeout).await;
+        let picked = match kept {
+            Some(lease) => Ok(lease),
+            None => {
+                let pick = picker.pick_wait_keyed(visit.ends.client.ip(), persist.key(), &avoid, tuning.queue_timeout);
+                in_line(pick, || picker.pool().queued_for_any(), &mut ahead).await
+            }
+        };
         visit.ahead = ahead;
         visit.queued = Some(visit.queued.unwrap_or_default() + started.elapsed());
         let lease = match picked {
@@ -265,7 +358,7 @@ async fn connect_with_retries(
         let client = visit.ends.local.map(|dst| Client { src: visit.ends.client, dst, alpn });
         let announced = server.introduction().announce(client, Some(&tcp_rules::seen(&at, visit)));
         let announced = Announce::marked(announced, visit.packets);
-        let connected = crate::upstream::connect_with(server, server.tls.as_ref(), announced, cfg.connect_timeout, begins).await;
+        let connected = crate::upstream::connect_with(server, server.tls.as_ref(), announced, tuning.connect_timeout, begins).await;
         visit.connect = Some(visit.connect.unwrap_or_default() + started.elapsed());
         match connected {
             Ok(s) => {
@@ -275,8 +368,14 @@ async fn connect_with_retries(
             Err(e) => {
                 visit.end = if e.kind() == std::io::ErrorKind::TimedOut { "sC" } else { "SC" };
                 server.unreachable(&e);
-                at.meter.unreachable(server, attempt < cfg.retries);
-                avoid.push(server.number());
+                at.meter.unreachable(server, attempt < tuning.retries);
+                let alone = !picker.pool().servers().iter().any(|s| s.usable() && s.number() != server.number());
+                if alone && attempt < tuning.retries {
+                    // The wait is a timer in this task: a client that leaves ends it.
+                    rt::sleep(tuning.connect_timeout.min(Duration::from_secs(1))).await;
+                } else {
+                    avoid.push(server.number());
+                }
             }
         }
     }

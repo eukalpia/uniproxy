@@ -130,7 +130,7 @@ fn decode_format_sd(d: &mut Diags, node: &Node, targets: Option<&[RuleText]>) ->
 }
 
 /// `default`, `json`, one of the `known` formats of HAProxy, or a log-format string.
-fn decode_format(d: &mut Diags, node: &Node, known: &[&str]) -> Option<LogFormat> {
+pub(super) fn decode_format(d: &mut Diags, node: &Node, known: &[&str]) -> Option<LogFormat> {
     match text(d, node)? {
         "default" => Some(LogFormat::Default),
         "json" => Some(LogFormat::Json),
@@ -140,6 +140,28 @@ fn decode_format(d: &mut Diags, node: &Node, known: &[&str]) -> Option<LogFormat
                 node.pos,
                 format!("недопустимое значение \"{other}\""),
                 Some(format!("допустимо: default, json, {} или строка log-format HAProxy с %-псевдонимами", known.join(", "))),
+            );
+            None
+        }
+    }
+}
+
+/// The format of a `log_profiles` line: as [`decode_format`], and also a plain text with a space in it
+/// (a line of its own that has no `%`-alias). A single word that is not a name stays an error.
+pub(super) fn decode_profile_format(d: &mut Diags, node: &Node, known: &[&str]) -> Option<LogFormat> {
+    let t = text(d, node)?;
+    match t {
+        "default" => Some(LogFormat::Default),
+        "json" => Some(LogFormat::Json),
+        t if known.contains(&t) || t.contains('%') || t.contains(char::is_whitespace) => Some(LogFormat::Haproxy(t.to_string())),
+        other => {
+            d.err(
+                node.pos,
+                format!("недопустимое значение \"{other}\""),
+                Some(format!(
+                    "допустимо: default, json, {} или строка log-format HAProxy с %-псевдонимами; текст из нескольких слов пишется как есть (если это опечатка в имени формата, поправьте её)",
+                    known.join(", ")
+                )),
             );
             None
         }

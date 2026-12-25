@@ -381,6 +381,10 @@ impl Backend for Api<'_> {
         Some(self)
     }
 
+    fn acme(&self) -> Option<&dyn uniproxy_api::AcmeControl> {
+        self.admin.acme.as_deref().map(|a| a as &dyn uniproxy_api::AcmeControl)
+    }
+
     fn crt_lists(&mut self) -> Option<&mut dyn uniproxy_api::CrtListFiles> {
         Some(self)
     }

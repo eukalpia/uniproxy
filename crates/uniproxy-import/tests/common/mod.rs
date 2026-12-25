@@ -9,6 +9,18 @@ pub fn conv(src: &str) -> Conversion {
     convert(src, "haproxy.cfg", None)
 }
 
+/// A route that names another one (`use_route`) is that one, for tests that look at the servers.
+fn with_routes_in_place(mut cfg: Config) -> Config {
+    let all: Vec<Route> = cfg.sites.iter().flat_map(|s| s.routes.clone()).collect();
+    for r in cfg.sites.iter_mut().flat_map(|s| &mut s.routes) {
+        let Action::Use(name) = &r.action else { continue };
+        if let Some(found) = all.iter().find(|x| x.name.as_ref().is_some_and(|n| n.name == name.text)) {
+            *r = Route { name: None, matcher: r.matcher.clone(), ..found.clone() };
+        }
+    }
+    cfg
+}
+
 /// Конвертация без ошибок. YAML обязан загружаться `from_yaml`: это проверяется здесь всегда.
 pub fn ok(src: &str) -> (Config, Vec<Diagnostic>) {
     let c = conv(src);
@@ -20,7 +32,7 @@ pub fn ok(src: &str) -> (Config, Vec<Diagnostic>) {
     assert!(errs.is_empty(), "неожиданные ошибки: {errs:#?}");
     let yaml = c.yaml.expect("при отсутствии ошибок YAML должен быть");
     let cfg = match from_yaml(&yaml, "uniproxy.yaml") {
-        Ok(cfg) => cfg,
+        Ok(cfg) => with_routes_in_place(cfg),
         Err(e) => panic!("сгенерированный YAML не загрузился: {e:?}\n{yaml}"),
     };
     (cfg, c.diagnostics)

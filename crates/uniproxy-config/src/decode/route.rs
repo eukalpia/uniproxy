@@ -11,13 +11,16 @@ use super::track::name_token;
 use super::health::Named;
 use super::mail::AlertsPatch;
 use super::proxy::decode_proxy;
-use super::rules::{decode_header_rules, decode_matchers, decode_rule_list};
-use super::util::{LIST_MSG, fields, get, null_error, parse_count, plain_typed, required, text};
+use super::rules::{decode_header_rules, decode_matchers, decode_route_condition, decode_rule_list};
+use super::util::{LIST_MSG, bool_value, fields, get, null_error, parse_count, plain_typed, required, text};
 
 const ROUTE_KEYS: &[&str] = &[
-    "name", "id", "guid", "path", "methods", "header", "query", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
+    "name", "id", "guid", "path", "methods", "header", "query", "if", "unless", "by_name", "use_route", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
     "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts",
 ];
+
+/// What goes with `use_route`.
+const USE_KEYS: &[&str] = &["name", "path", "methods", "header", "query", "if", "unless", "use_route"];
 
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
 
@@ -56,13 +59,30 @@ pub(super) fn decode_routes(d: &mut Diags, node: &Node, named: &[Named], site_al
     Some(routes.into_iter().map(|(r, _)| r).collect())
 }
 
+/// `use_route: <имя>` или `use_route: "%[...]"`.
+fn decode_use_route(d: &mut Diags, node: &Node) -> Option<Action> {
+    let t = text(d, node)?.trim();
+    if t.is_empty() {
+        d.err(node.pos, "use_route: нужно имя маршрута или формат %[...]", None);
+        return None;
+    }
+    Some(Action::Use(RuleText { text: t.to_string(), file: d.file().to_string(), line: node.pos.line, col: node.pos.col }))
+}
+
 fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &AlertsPatch) -> Option<(Route, Pos)> {
     let entries = fields(d, node, ROUTE_KEYS)?;
     let pos = node.pos;
     let to = get(entries, "to");
     let redirect = get(entries, "redirect");
     let files_entry = get(entries, "files");
+    let used = get(entries, "use_route");
+    if used.is_some() {
+        for e in entries.iter().filter(|e| !USE_KEYS.contains(&e.key.as_str())) {
+            d.err(e.key_pos, format!("ключ \"{}\" нельзя использовать вместе с use_route", e.key), Some("всё остальное задаёт маршрут, который здесь назван".into()));
+        }
+    }
     match (to, redirect, files_entry) {
+        _ if used.is_some() => {}
         (Some(_), Some(_), _) => {
             d.err(pos, "to и redirect нельзя использовать вместе", None);
             return None;
@@ -72,7 +92,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
             return None;
         }
         (None, None, None) => {
-            d.err(pos, "маршрут должен содержать to, files или redirect", None);
+            d.err(pos, "маршрут должен содержать to, files, redirect или use_route", None);
             return None;
         }
         _ => {}
@@ -84,6 +104,15 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
         }),
         None => Some(None),
     };
+    let by_name = match get(entries, "by_name") {
+        Some(e) if text(d, &e.value) == Some("only") => Some(ByName::Only),
+        Some(e) => bool_value(d, &e.value).map(|yes| if yes { ByName::Yes } else { ByName::No }),
+        None => Some(ByName::No),
+    };
+    if by_name.is_some_and(|b| b != ByName::No) && get(entries, "name").is_none() {
+        d.err(pos, "by_name без name: маршрут нечем назвать", None);
+        return None;
+    }
     let path = match get(entries, "path") {
         Some(e) => decode_path(d, &e.value),
         None => Some(PathMatch::Prefix(String::new())),
@@ -94,6 +123,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
     };
     let headers = decode_matchers(d, get(entries, "header"), true);
     let query = decode_matchers(d, get(entries, "query"), false);
+    let cond = decode_route_condition(d, entries);
     if let Some(f) = files_entry {
         // A path with an error of its own is not told of twice.
         let prefix = path.as_ref().is_none_or(|p| matches!(p, PathMatch::Prefix(p) if !p.is_empty()));
@@ -107,6 +137,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
     let files = files.flatten();
 
     let action = match redirect {
+        _ if used.is_some() => used.and_then(|e| decode_use_route(d, &e.value)),
         Some(r) => {
             for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache", "fastcgi", "bandwidth", "alerts"] {
                 if let Some(e) = get(entries, key) {
@@ -153,11 +184,13 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
     Some((
         Route {
             name: name?,
+            by_name: by_name?,
             matcher: Matcher {
                 path: path?,
                 methods: methods?,
                 headers: headers?,
                 query: query?,
+                cond: cond?,
             },
             action: action?,
             headers: rules?,

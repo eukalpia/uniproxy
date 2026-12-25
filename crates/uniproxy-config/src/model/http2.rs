@@ -56,6 +56,9 @@ pub struct Http2Upstream {
     pub connection_window: u32,
     /// Protocol violations of a server connection before it is closed. 1 to 100 000.
     pub glitches_threshold: u32,
+    /// SETTINGS_MAX_FRAME_SIZE announced to the servers: the largest frame we take from them.
+    /// 16 KiB to 16 MiB - 1. HAProxy's `tune.h2.max-frame-size` sets it on both sides.
+    pub max_frame_size: u32,
 }
 
 impl Default for Http2Upstream {
@@ -65,6 +68,7 @@ impl Default for Http2Upstream {
             initial_window: 128 * 1024,
             connection_window: 100 * 128 * 1024,
             glitches_threshold: 1000,
+            max_frame_size: 16_384,
         }
     }
 }

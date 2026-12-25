@@ -268,11 +268,11 @@ impl LogInfo for Info {
     fn server_addr(&self) -> Option<Addr> {
         self.server_addr
     }
-    fn request_cookie(&self) -> Option<&[u8]> {
-        self.request_cookie.as_deref()
+    fn request_cookie(&self) -> Option<Cow<'_, [u8]>> {
+        self.request_cookie.as_deref().map(Cow::Borrowed)
     }
-    fn response_cookie(&self) -> Option<&[u8]> {
-        self.response_cookie.as_deref()
+    fn response_cookie(&self) -> Option<Cow<'_, [u8]>> {
+        self.response_cookie.as_deref().map(Cow::Borrowed)
     }
     fn request_captures(&self) -> usize {
         self.req_caps.len()

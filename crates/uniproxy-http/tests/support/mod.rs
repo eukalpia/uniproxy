@@ -210,6 +210,7 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         lists: svc.lists().clone(),
         certs: Arc::default(),
         resolvers: Vec::new(),
+        acme: None,
         token: token.map(str::to_owned),
         names: Default::default(),
         threads: 1,

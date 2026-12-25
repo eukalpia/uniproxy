@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::{AdminTls, GlobalTls, TcpTls, TlsMode, TlsPolicy};
+use uniproxy_config::model::{AcmeScheduler, AdminTls, GlobalTls, TcpTls, TlsMode, TlsPolicy};
 use uniproxy_http::TlsConfigs;
 use uniproxy_rt::note;
 use uniproxy_tls::{CertStore, ListenerCerts, ListenerTls, ServedCerts, ServerConfig, TicketKeys, TlsParams, server_config_params, sigalg_schemes};
@@ -15,9 +15,10 @@ use crate::http3;
 
 mod acme;
 mod crt_lists;
+mod eab;
 mod files;
 
-pub(crate) use acme::Acme;
+pub(crate) use acme::{Acme, AcmeRuntime};
 use acme::publicly_certifiable;
 pub(crate) use files::Files;
 
@@ -58,8 +59,18 @@ fn params(p: &TlsPolicy, files: Files<'_>, place: &str) -> Result<TlsParams, Str
 
 /// The ALPN of the HTTPS listener: `h2` unless `limits.http2.enabled` is off.
 fn listener_alpn(config: &Config) -> Vec<String> {
-    let protocols: &[&str] = if config.limits.http2.enabled { &["h2", "http/1.1"] } else { &["http/1.1"] };
-    protocols.iter().map(|p| (*p).to_owned()).collect()
+    https_alpn(config).iter().map(|p| (*p).to_owned()).collect()
+}
+
+/// The ALPN protocols of the HTTPS listener: `proto h1` leaves out `h2`, `proto h2` leaves out
+/// `http/1.1`, and `limits.http2.enabled: false` leaves out `h2` (as HAProxy's tune.h2.fe.enabled).
+fn https_alpn(config: &Config) -> &'static [&'static str] {
+    use uniproxy_config::model::HttpProto;
+    match (config.limits.http2.enabled, config.listen.https_opts.proto) {
+        (false, _) | (true, Some(HttpProto::H1)) => &["http/1.1"],
+        (true, Some(HttpProto::H2)) => &["h2"],
+        (true, None) => &["h2", "http/1.1"],
+    }
 }
 
 /// Reads what the sites serve over HTTPS. `None` when no site wants it.
@@ -67,7 +78,8 @@ pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -
     let params = params(&config.tls.policy, files, "tls")?;
     let Some((certs, acme, hosts, crt)) = of_sites(config, &params, all, files)? else { return Ok(None) };
     // `limits.http2.enabled: false` takes `h2` out of ALPN, as HAProxy's tune.h2.fe.enabled does.
-    let alpn: &[&[u8]] = if config.limits.http2.enabled { &[b"h2", b"http/1.1"] } else { &[b"http/1.1"] };
+    let alpn: Vec<&[u8]> = https_alpn(config).iter().map(|p| p.as_bytes()).collect();
+    let alpn = alpn.as_slice();
     certs.resolver().check_sigalgs(&params.sigalgs).map_err(|e| format!("tls.sigalgs: {e}"))?;
     // With crt-list lines, the listener's own configuration resolves its lines first, then the store.
     let open = match &crt {
@@ -144,7 +156,7 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
     // Many sites may name one file: it is read once.
     let mut manual: Vec<(&Path, &Path, Vec<String>)> = Vec::new();
     let mut seen: HashMap<(&Path, &Path), usize> = HashMap::new();
-    let mut auto = Vec::new();
+    let mut auto: Vec<(String, String)> = Vec::new();
     let mut hosts = Vec::new();
     for site in &config.sites {
         match &site.tls {
@@ -156,34 +168,34 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
                 }
                 manual[at].2.push(site.host.clone());
             }
-            TlsMode::Auto if set_covers(&certs, &site.host) || crt_covers(crt.as_ref(), &site.host) => {
+            TlsMode::Auto { .. } if set_covers(&certs, &site.host) || crt_covers(crt.as_ref(), &site.host) => {
                 hosts.push(site.host.clone())
             }
             // Nothing would answer for it: HTTP is what it falls back to, and what ACME asks over.
-            TlsMode::Auto if config.listen.http.is_none() => {
+            TlsMode::Auto { .. } if config.listen.http.is_none() => {
                 return Err(format!(
                     "site {}: no certificate of tls.certs or tls.crt_lists is for this name, and listen.http is off, so \
                      none can be issued: give it tls: {{ cert, key }}, or turn listen.http on",
                     site.host
                 ));
             }
-            TlsMode::Auto if site.host == "*" => note!(
+            TlsMode::Auto { .. } if site.host == "*" => note!(
                 "note: site \"*\": there is no name to get a certificate for; serving HTTP only \
                  (set tls: {{ cert, key }} for HTTPS)"
             ),
-            TlsMode::Auto if site.host.starts_with("*.") => note!(
-                "warning: site {}: wildcard certificates need DNS-01, which is not supported yet; \
-                 give it tls: {{ cert, key }} or tls: off",
+            TlsMode::Auto { section } if site.host.starts_with("*.") && !acme::proves_wildcards(config, section) => note!(
+                "warning: site {}: only acme_challenge: dns-01 gets a certificate for a wildcard; \
+                 set it, or give the site tls: {{ cert, key }} or tls: off",
                 site.host
             ),
-            TlsMode::Auto if !publicly_certifiable(&site.host) => note!(
+            TlsMode::Auto { .. } if !publicly_certifiable(&site.host) => note!(
                 "note: site {}: no public certificate possible for this name; serving HTTP only \
                  (set tls: {{ cert, key }} for HTTPS)",
                 site.host
             ),
-            TlsMode::Auto => {
+            TlsMode::Auto { section } => {
                 hosts.push(site.host.clone());
-                auto.push(site.host.clone());
+                auto.push((section.clone(), site.host.clone()));
             }
             TlsMode::Off => {}
         }
@@ -198,7 +210,9 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
             note!("warning: site {site}: its certificate {} is for other names, so its HTTPS clients will be refused", pair.name);
         }
     }
-    let acme = (!auto.is_empty()).then(|| Acme::new(auto, &config.tls, certs.clone()));
+    let plans = acme::plans(config, &auto);
+    let scheduler = config.tls.acme_scheduler == AcmeScheduler::Auto;
+    let acme = (!plans.is_empty()).then(|| Acme::new(plans, certs.clone(), scheduler));
     certs.publish();
     Ok(Some((certs, acme, hosts, crt)))
 }
@@ -218,9 +232,9 @@ pub(crate) fn wants_https(config: &Config, files: Files<'_>) -> bool {
     certs.publish();
     config.sites.iter().any(|s| match &s.tls {
         TlsMode::Manual { .. } => true,
-        TlsMode::Auto => {
+        TlsMode::Auto { section } => {
             set_covers(&certs, &s.host)
-                || (!s.host.starts_with('*') && publicly_certifiable(&s.host))
+                || (publicly_certifiable(&s.host) && (!s.host.starts_with('*') || acme::proves_wildcards(config, section)))
                 || (s.host == "*" && !config.tls.crt_lists.is_empty())
         }
         TlsMode::Off => false,

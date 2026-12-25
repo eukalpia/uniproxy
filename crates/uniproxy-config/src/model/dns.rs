@@ -53,6 +53,8 @@ pub struct DnsHold {
     /// How long an address is used that is missing from the answer, for DNS servers that give
     /// only some of the addresses at a time.
     pub obsolete: Duration,
+    /// How long a valid answer is used before the name is asked again (`do-resolve`).
+    pub valid: Duration,
 }
 
 impl Default for Resolver {
@@ -65,7 +67,7 @@ impl Default for Resolver {
             prefer: IpFamily::V4,
             networks: Vec::new(),
             packet_size: 1232,
-            hold: DnsHold::default(),
+            hold: DnsHold { valid: Duration::from_secs(10), ..DnsHold::default() },
         }
     }
 }

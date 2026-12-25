@@ -39,8 +39,8 @@ pub struct NameServer {
     pub addr: SocketAddr,
 }
 
-/// `hold <статус> <срок>`, миллисекунды. `hold valid` здесь нет: это срок ответа, который никому
-/// больше не нужен (`do-resolve`), на имена серверов он не влияет (`resolv_resolution_timeout`).
+/// `hold <статус> <срок>`, миллисекунды. `hold valid` — срок годного ответа `do-resolve`; на имена
+/// серверов он не влияет (`resolv_resolution_timeout`).
 #[derive(Debug, Clone, Default)]
 pub struct Hold {
     pub nx: Option<Timed>,
@@ -48,6 +48,7 @@ pub struct Hold {
     pub timeout: Option<Timed>,
     pub other: Option<Timed>,
     pub obsolete: Option<Timed>,
+    pub valid: Option<Timed>,
 }
 
 /// Все секции `resolvers` по имени. Повтор имени уже отмечен в `sections`.
@@ -194,14 +195,13 @@ fn hold(h: &mut Hold, args: &[Word], line: usize, diags: &mut Diags) {
         diags.error(line, "hold: нужны статус и срок");
         return;
     };
-    let mut unused = None;
     let slot = match status.text.as_str() {
         "nx" => &mut h.nx,
         "refused" => &mut h.refused,
         "timeout" => &mut h.timeout,
         "other" => &mut h.other,
         "obsolete" => &mut h.obsolete,
-        "valid" => &mut unused,
+        "valid" => &mut h.valid,
         other => {
             diags.error(line, format!("hold \"{other}\": ожидалось nx, refused, timeout, other, obsolete или valid"));
             return;

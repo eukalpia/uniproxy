@@ -281,12 +281,17 @@ pub(crate) struct ResCtx<'a> {
     pub req: ReqCtx<'a>,
     pub status: u16,
     pub headers: &'a [Header<'a>],
+    /// The beginning of the body, for sites whose rules look at it.
+    pub body: Option<&'a [u8]>,
     pub ex: &'a Exchange,
     /// The backend that answered; `None` for responses the proxy made itself.
     pub backend: Option<BackendView<'a>>,
 }
 
 impl Ctx for ResCtx<'_> {
+    fn res_body(&self) -> Option<&[u8]> {
+        self.body
+    }
     fn debug_event(&self, prefix: &str, sample: &[u8]) {
         self.req.debug_event(prefix, sample);
     }

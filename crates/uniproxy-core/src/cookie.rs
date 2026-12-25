@@ -110,10 +110,13 @@ pub fn expired(now: u32, p: &Persist<'_>, maxidle: Option<u32>, maxlife: Option<
         || matches!((p.last, maxidle), (Some(d), Some(i)) if too_old(d, i))
 }
 
-/// Attributes of an inserted cookie (`httponly`, `secure`, `domain`, `maxidle`, `maxlife`).
+/// Attributes of an inserted cookie (`httponly`, `secure`, `domain`, `attr`, `maxidle`, `maxlife`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attrs<'a> {
-    pub domain: Option<&'a str>,
+    /// One `Domain=` attribute for each of them, in order.
+    pub domains: &'a [String],
+    /// Extra attributes, written after `Secure` as they are.
+    pub extra: &'a [String],
     pub httponly: bool,
     pub secure: bool,
     pub maxidle: bool,
@@ -138,7 +141,21 @@ pub fn set_cookie(name: &str, server: &str, now: u32, first: Option<u32>, a: &At
         }
     }
     out.push_str("; path=/");
-    if let Some(d) = a.domain {
+    push_attrs(&mut out, a);
+    out
+}
+
+/// The `Set-Cookie` that removes the cookie, for a server that has no cookie value (HAProxy
+/// sends it in the same way).
+pub fn removal(name: &str, a: &Attrs<'_>) -> String {
+    let mut out = format!("{name}=; Expires=Thu, 01-Jan-1970 00:00:01 GMT; path=/");
+    push_attrs(&mut out, a);
+    out
+}
+
+/// `domain`, `HttpOnly`, `Secure` and the extra attributes, in HAProxy's order.
+fn push_attrs(out: &mut String, a: &Attrs<'_>) {
+    for d in a.domains {
         out.push_str("; domain=");
         out.push_str(d);
     }
@@ -148,7 +165,10 @@ pub fn set_cookie(name: &str, server: &str, now: u32, first: Option<u32>, a: &At
     if a.secure {
         out.push_str("; Secure");
     }
-    out
+    for attr in a.extra {
+        out.push_str("; ");
+        out.push_str(attr);
+    }
 }
 
 /// The server id used when a server has no `cookie:` value: stable for an address (and, with

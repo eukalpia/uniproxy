@@ -4,6 +4,30 @@ use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{CookieMode, CookiePersist, Proxy, RetryOn};
 
+/// `redispatch` and `persist`, as a route and as a TCP listener have them.
+pub(super) fn redispatch_and_persist(out: &mut String, indent: &str, redispatch: Option<i32>, persist: bool) {
+    if let Some(n) = redispatch {
+        let _ = writeln!(out, "{indent}redispatch: {n}");
+    }
+    if persist {
+        let _ = writeln!(out, "{indent}persist: true");
+    }
+}
+
+/// `use_server`, as a route and as a TCP listener have it.
+pub(super) fn use_server(out: &mut String, indent: &str, servers: &[uniproxy_config::model::UseServer]) {
+    if !servers.is_empty() {
+        let items: Vec<String> = servers
+            .iter()
+            .map(|u| match &u.cond {
+                Some(c) => quote(&format!("{} {c}", u.server)),
+                None => quote(&u.server),
+            })
+            .collect();
+        let _ = writeln!(out, "{indent}use_server: [{}]", items.join(", "));
+    }
+}
+
 pub(super) fn route_lines(out: &mut String, indent: &str, p: &Proxy) {
     if let Some(c) = &p.cookie {
         let _ = writeln!(out, "{indent}cookie: {}", cookie(c));
@@ -14,23 +38,8 @@ pub(super) fn route_lines(out: &mut String, indent: &str, p: &Proxy) {
     if p.retry_on != RetryOn::default() {
         let _ = writeln!(out, "{indent}retry_on: [{}]", retry_words(&p.retry_on).join(", "));
     }
-    if let Some(n) = p.redispatch {
-        let _ = writeln!(out, "{indent}redispatch: {n}");
-    }
-    if p.persist {
-        let _ = writeln!(out, "{indent}persist: true");
-    }
-    if !p.use_server.is_empty() {
-        let items: Vec<String> = p
-            .use_server
-            .iter()
-            .map(|u| match &u.cond {
-                Some(c) => quote(&format!("{} {c}", u.server)),
-                None => quote(&u.server),
-            })
-            .collect();
-        let _ = writeln!(out, "{indent}use_server: [{}]", items.join(", "));
-    }
+    redispatch_and_persist(out, indent, p.redispatch, p.persist);
+    use_server(out, indent, &p.use_server);
     if p.be_unpublished {
         let _ = writeln!(out, "{indent}be_unpublished: true");
     }
@@ -65,7 +74,7 @@ pub(super) fn route_lines(out: &mut String, indent: &str, p: &Proxy) {
     }
 }
 
-fn list(out: &mut String, indent: &str, key: &str, items: &[String]) {
+pub(super) fn list(out: &mut String, indent: &str, key: &str, items: &[String]) {
     if items.is_empty() {
         return;
     }
@@ -86,14 +95,20 @@ fn cookie(c: &CookiePersist) -> String {
         (c.nocache, "nocache"),
         (c.httponly, "httponly"),
         (c.secure, "secure"),
+        (c.postonly, "postonly"),
     ];
     for (on, key) in flags {
         if on {
             parts.push(format!("{key}: true"));
         }
     }
-    if let Some(d) = &c.domain {
-        parts.push(format!("domain: {}", quote(d)));
+    match c.domains.as_slice() {
+        [] => {}
+        [one] => parts.push(format!("domain: {}", quote(one))),
+        many => parts.push(format!("domain: [{}]", many.iter().map(|d| quote(d)).collect::<Vec<_>>().join(", "))),
+    }
+    if !c.attrs.is_empty() {
+        parts.push(format!("attrs: [{}]", c.attrs.iter().map(|a| quote(a)).collect::<Vec<_>>().join(", ")));
     }
     if let Some(d) = c.maxidle {
         parts.push(format!("maxidle: {}", quote(&format_ms(d.as_millis() as u64))));

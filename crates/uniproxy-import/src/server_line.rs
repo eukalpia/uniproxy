@@ -189,7 +189,7 @@ fn read(line: &str, around: Around, base_dir: Option<&Path>) -> Result<ServerLin
         Action::Proxy(p) => Some((p.backends, p.backend_tls, p.server_socket, p.health)),
         _ => None,
     });
-    let of_listener = config.tcp.into_iter().next().map(|t| (t.backends, t.backend_tls, t.server_socket, t.health));
+    let of_listener = config.tcp.into_iter().next().map(|t| (t.pool.backends, t.pool.backend_tls, t.pool.server_socket, t.pool.health));
     let (backends, tls, socket, health) = of_site.or(of_listener).ok_or("the line makes no server")?;
     let backend = backends.into_iter().next().ok_or("the line makes no server")?;
     Ok(ServerLine { backend, tls, socket, health, track: None, warnings: told(Severity::Warning) })

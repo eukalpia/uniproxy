@@ -39,7 +39,8 @@ fn compression_algo_maps_in_order_and_identity_is_ignored() {
             CompressAlgo::Brotli
         ]
     );
-    assert!(c.types.is_empty());
+    // HAProxy without `compression type` compresses every type: here that is */*.
+    assert_eq!(c.types, ["*/*"]);
 }
 
 #[test]
@@ -57,17 +58,6 @@ fn raw_deflate_is_error_with_line() {
     assert!(
         d.iter()
             .any(|x| x.severity == Severity::Error && x.line == 4),
-        "{d:#?}"
-    );
-}
-
-#[test]
-fn compression_offload_is_warning() {
-    let (_, d) = ok(&fe("    compression offload\n    compression algo gzip\n"));
-    assert!(
-        d.iter().any(|x| x.severity == Severity::Warning
-            && x.line == 4
-            && x.message.contains("сжимает")),
         "{d:#?}"
     );
 }

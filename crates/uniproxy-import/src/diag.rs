@@ -65,6 +65,13 @@ impl Diags {
         });
     }
 
+    /// Takes over what `other` has gathered.
+    pub fn extend(&mut self, other: Diags) {
+        for d in other.items {
+            self.push(d.severity, d.line, d.message);
+        }
+    }
+
     pub fn has_errors(&self) -> bool {
         self.items.iter().any(|d| d.severity == Severity::Error)
     }

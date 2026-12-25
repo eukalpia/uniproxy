@@ -85,6 +85,8 @@ pub struct ListenOptions {
     /// HAProxy `idle-ping`: клиент HTTP/2, который столько молчит, получает PING; без ответа соединение
     /// закрывается (только HTTP и HTTPS).
     pub idle_ping: Option<Duration>,
+    /// `proto`: the only HTTP protocol the listener speaks (HAProxy `bind ... proto`). `None`: both.
+    pub proto: Option<HttpProto>,
     /// Права на файл unix-сокета. `None`: 0660.
     pub mode: Option<u32>,
     /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.
@@ -170,4 +172,12 @@ impl fmt::Display for Address {
             Address::Unix(a) => a.fmt(f),
         }
     }
+}
+
+/// `proto h1` or `proto h2` on a bind: the listener speaks HTTP/1.1 only (no `h2` in ALPN, and the
+/// HTTP/2 preface in the clear is refused), or HTTP/2 only (anything else is refused).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpProto {
+    H1,
+    H2,
 }

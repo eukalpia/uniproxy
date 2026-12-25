@@ -9,9 +9,16 @@ use std::net::IpAddr;
 use uniproxy_config::model::LinkConnect;
 
 /// `connect [options]` of a list, as an item; `None` after an error, which is told at `line`.
-pub(super) fn connect(args: &[Word], http: bool, line: usize, cx: &mut Ctx<'_>) -> Option<Item> {
+/// `pending` is the `comment` before it: HAProxy gives it to the connect unless the connect has its
+/// own.
+pub(super) fn connect(args: &[Word], http: bool, pending: Option<String>, line: usize, cx: &mut Ctx<'_>) -> Option<Item> {
     let kind = match parse(args, http, cx.socks4) {
-        Ok((link, h2)) => RuleKind::Connect(link, h2),
+        Ok((mut link, h2)) => {
+            if link.comment.is_none() {
+                link.comment = pending;
+            }
+            RuleKind::Connect(link, h2)
+        }
         Err(msg) => {
             cx.diags.error(line, msg);
             return None;

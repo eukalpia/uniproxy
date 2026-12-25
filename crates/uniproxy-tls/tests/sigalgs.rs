@@ -159,7 +159,7 @@ fn a_server_refuses_a_client_certificate_outside_its_client_list_in_both_version
         for (min, max) in BOTH {
             let mut p = versions(min, max);
             p.client_sigalgs = vec![P384];
-            let cfg = server(&srv, &p, Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None }));
+            let cfg = server(&srv, &p, Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None }));
             // A P-256 client certificate signs with P-256: not in the server's list.
             let mut c = with_identity(&ca, &p256, versions(min, max));
             c.params.client_sigalgs = vec![P256];
@@ -206,7 +206,7 @@ fn a_client_signs_its_certificate_only_with_its_client_list() {
         let p384 = leaf_with(&ca, &["client.test"], &PKCS_ECDSA_P384_SHA384);
         let mut p = versions(TlsVersion::Tls12, TlsVersion::Tls13);
         p.client_sigalgs = vec![P384];
-        let cfg = server(&srv, &p, Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None }));
+        let cfg = server(&srv, &p, Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None }));
         let mut c = with_identity(&ca, &p384, versions(TlsVersion::Tls12, TlsVersion::Tls13));
         c.params.client_sigalgs = vec![P384];
         ok_both(handshake(cfg, client_config_with(c).unwrap()).await);

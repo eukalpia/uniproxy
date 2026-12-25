@@ -71,10 +71,11 @@ fn same_host_with_other_rules_in_two_frontends_is_error() {
 }
 
 #[test]
-fn invalid_host_name_is_error() {
+fn a_host_name_that_cannot_be_a_site_is_a_condition() {
     let src = BASE.replace("hdr(host) -i a.example.com", "hdr(host) -i a_b.example.com");
-    let d = fail(&src);
-    assert!(has_error(&d, 4, "a_b.example.com"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    assert_eq!(hosts(&cfg), ["*"]);
+    assert!(cfg.sites[0].routes[0].matcher.cond.is_some() && cfg.sites[0].acls[0].body.text.contains("a_b.example.com"));
 }
 
 #[test]

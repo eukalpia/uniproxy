@@ -1,24 +1,23 @@
-//! Блок `tcp`: TCP-листенеры и их балансировка.
+//! Блок `tcp`: TCP-листенеры, их пулы серверов и маршруты к ним.
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::{Kind, Node};
 use crate::value;
 
-use super::backend::{Around, decode_backend_tls, decode_backends};
 use super::bandwidth::limits_first;
-use super::health::{Named, decode_health, default_tcp_health};
-use super::server_check::check_server_checks;
-use super::server_socket;
+use super::health::Named;
 use super::listen_opts::{Role, decode_listener};
 use super::log::decode_site_log;
 use super::proxy_from::decode_accept_proxy;
-use super::mail::{AlertsPatch, complete, decode_alerts};
 use super::rules::{decode_acls, decode_rule_list};
-use super::timeouts::{decode_tcp_timeouts, default_tcp_timeouts};
+use super::tcp_pool::{decode_pool, decode_send_proxy};
+use super::tcp_routes::decode_routes;
+use super::timeouts::{decode_tcp_timeouts, default_client_timeouts, default_tcp_timeouts};
 use super::tls::decode_tcp_tls;
 use super::util::{LIST_MSG, bool_value, fields, get, null_error, plain_typed, report, required, text, typed};
 
+/// Ключи листенера и ключи пула по умолчанию (`POOL_KEYS`), в порядке, в котором их называет ошибка.
 const TCP_KEYS: &[&str] = &[
     "id",
     "guid",
@@ -26,6 +25,7 @@ const TCP_KEYS: &[&str] = &[
     "alerts",
     "to",
     "balance",
+    "hash",
     "health",
     "timeouts",
     "tls",
@@ -33,6 +33,15 @@ const TCP_KEYS: &[&str] = &[
     "server_socket",
     "acls",
     "tcp_request",
+    "tcp_response",
+    "stick",
+    "use_server",
+    "force_persist",
+    "persist",
+    "redispatch",
+    "allbackups",
+    "fullconn",
+    "persist_rdp_cookie",
     "accept_proxy",
     "send_proxy",
     "max_connections",
@@ -43,6 +52,7 @@ const TCP_KEYS: &[&str] = &[
     "dontlog_normal",
     "dontlog_null",
     "bandwidth",
+    "routes",
 ];
 
 pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPolicy) -> Vec<(TcpListener, Pos)> {
@@ -71,50 +81,15 @@ pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node, named: &[Named], tls: 
 fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPolicy) -> Option<(TcpListener, Pos)> {
     let entries = fields(d, node, TCP_KEYS)?;
     let listen_node = required(d, entries, node.pos, "listen");
-    let to_node = required(d, entries, node.pos, "to");
+    let to_node = get(entries, "to").map(|e| &e.value);
+    let routes_node = get(entries, "routes").map(|e| &e.value);
 
     let listen = listen_node.and_then(|n| decode_listener(d, n, Role::Tcp).map(|(a, o)| (a, o, n.pos)));
     let ident = super::server_ids::ident_of(d, entries);
-    let send_proxy = match get(entries, "send_proxy") {
-        Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
-        None => Some(ProxyProtocol::Off),
-    };
-    let backend_tls = match get(entries, "backend_tls") {
-        Some(e) => decode_backend_tls(d, &e.value, BackendTls::default()),
-        None => Some(BackendTls::default()),
-    };
-    let server_socket = server_socket::of_route(d, entries);
-    let around = Around {
-        send_proxy: send_proxy.unwrap_or(ProxyProtocol::Off),
-        tls: backend_tls.clone().unwrap_or_default(),
-        socket: server_socket.clone().unwrap_or_default(),
-        named,
-    };
-    let backends = to_node.zip(send_proxy).and_then(|(n, _)| decode_backends(d, n, &around)).and_then(|list| {
-        // What the TCP listeners do not do is an error, not a key without effect. `maxqueue` is for
-        // clients that belong to a server, and nothing ties them to one here.
-        if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || b.cookie.is_some() || b.minconn.is_some() || b.pool_name.is_some()) {
-            d.err(node.pos, "track, maxqueue, cookie, minconn и pool_name у сервера tcp не поддерживаются: только HTTP-маршруты", None);
-            return None;
-        }
-        Some(list)
-    });
-
-    let balance = match get(entries, "balance") {
-        Some(e) => decode_tcp_balance(d, &e.value),
-        None => Some(Balance::RoundRobin),
-    };
-    let health = match get(entries, "health") {
-        Some(e) => decode_health(d, &e.value, true, named),
-        None => Some(default_tcp_health()),
-    };
+    let send_proxy = decode_send_proxy(d, entries, ProxyProtocol::Off);
     let timeouts = match get(entries, "timeouts") {
         Some(e) => decode_tcp_timeouts(d, &e.value),
-        None => Some(default_tcp_timeouts()),
-    };
-    let tls = match get(entries, "tls") {
-        Some(e) => decode_tcp_tls(d, &e.value, tls).map(Some),
-        None => Some(None),
+        None => Some((default_tcp_timeouts(), default_client_timeouts())),
     };
     let acls = match get(entries, "acls") {
         Some(e) => decode_acls(d, &e.value),
@@ -125,30 +100,28 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
         None => Some(Vec::new()),
     };
     let tcp_request = limits_first(d, entries, "content ", tcp_request);
+    let tcp_response = match get(entries, "tcp_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let tls = match get(entries, "tls") {
+        Some(e) => decode_tcp_tls(d, &e.value, tls).map(Some),
+        None => Some(None),
+    };
     let accept_proxy = match get(entries, "accept_proxy") {
         Some(e) => decode_accept_proxy(d, &e.value, bool_value),
         None => Some(AcceptProxy::No),
     };
     let max_connections = match get(entries, "max_connections") {
-        Some(e) => plain_typed(
-            d,
-            &e.value,
-            "ожидалось целое число",
-            value::parse_max_connections,
-        ),
+        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_max_connections),
         None => Some(100_000),
     };
     let per_second = match get(entries, "max_connections_per_second") {
         Some(e) => typed(d, &e.value, value::parse_per_second).map(Some),
         None => Some(None),
     };
-    let retries = match get(entries, "retries") {
-        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_retries),
-        None => Some(3),
-    };
 
     let mut flag = |key: &str, default: bool| get(entries, key).map_or(Some(default), |e| bool_value(d, &e.value));
-    let abort_on_close = flag("abort_on_close", false);
     let dontlog_normal = flag("dontlog_normal", false);
     let dontlog_null = flag("dontlog_null", false);
     // `log: true|false`, or the log settings of the listener (see `SiteLog`).
@@ -162,47 +135,62 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     };
 
     let (addr, listen_opts, listen_pos) = listen?;
-    let (backends, health) = (backends?, health?);
-    let alerts = match get(entries, "alerts") {
-        Some(e) => decode_alerts(d, &e.value).and_then(|own| complete(d, &own, &AlertsPatch::default())),
-        None => Some(None),
-    };
-    if !check_server_checks(d, &backends, &health, node.pos) {
+    let send_proxy = send_proxy?;
+    let (pool_timeouts, client_timeouts) = timeouts?;
+    if to_node.is_none() && routes_node.is_none() {
+        d.err(node.pos, "у tcp-листенера нет серверов: задайте to или routes", Some("to — серверы листенера, routes — маршруты к своим пулам".into()));
         return None;
     }
-    if backends.iter().any(|b| b.check.as_ref().is_some_and(|c| c.observe == Some(Some(ObserveMode::Layer7)))) {
-        d.err(node.pos, "observe: layer7 смотрит на ответы HTTP, а у TCP-listener их нет: здесь только layer4", None);
+    let pool = decode_pool(d, node.pos, entries, named, to_node, None, (send_proxy, pool_timeouts))?;
+    let routes = match routes_node {
+        Some(n) => decode_routes(d, n, named, &pool, send_proxy)?,
+        None => Vec::new(),
+    };
+    if !super::tcp_routes::check_uses(d, &routes) {
         return None;
     }
     Some((
         TcpListener {
-            alerts: alerts?,
             ident: ident?,
             listen: addr,
             listen_opts,
-            server_socket: server_socket?,
+            client_timeouts,
             logging: TcpLogging { on: log?, dontlog_normal: dontlog_normal?, dontlog_null: dontlog_null? },
             log: site_log?,
-            backends,
-            balance: balance?,
-            health,
-            timeouts: timeouts?,
             tls: tls?,
-            backend_tls: backend_tls?,
             acls: acls?,
             tcp_request: tcp_request?,
+            tcp_response: tcp_response?,
             accept_proxy: accept_proxy?,
             max_connections: max_connections?,
             max_connections_per_second: per_second?,
-            retries: retries?,
-            abort_on_close: abort_on_close?,
+            pool,
+            routes,
         },
         listen_pos,
     ))
 }
 
+/// `persist_rdp_cookie: <имя>` or `true` (the name `msts`).
+pub(super) fn decode_rdp_name(d: &mut Diags, node: &Node) -> Option<Option<String>> {
+    match &node.kind {
+        Kind::Scalar { .. } if matches!(text(d, node), Some("true")) => Some(Some("msts".into())),
+        Kind::Scalar { .. } => match text(d, node)? {
+            t if !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') => Some(Some(t.to_string())),
+            t => {
+                d.err(node.pos, format!("persist_rdp_cookie: имя \"{t}\" не годится"), None);
+                None
+            }
+        },
+        _ => {
+            d.err(node.pos, "persist_rdp_cookie: ожидалось имя cookie или true", None);
+            None
+        }
+    }
+}
+
 /// Для TCP допустимы не все алгоритмы: нет HTTP-признаков `uri` и `header:<имя>`.
-fn decode_tcp_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
+pub(super) fn decode_tcp_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
     let t = text(d, node)?;
     let b = report(d, node.pos, value::parse_balance(t))?;
     match b {
@@ -214,6 +202,13 @@ fn decode_tcp_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
             );
             None
         }
+        // A sample that reads the HTTP request has nothing to read in TCP.
+        Balance::Hash(expr) if value::reads_http(&expr) => {
+            d.err(node.pos, format!("balance hash {expr}: выражение читает HTTP-запрос (заголовки, путь, cookie), а в tcp его нет"), None);
+            None
+        }
         other => Some(other),
     }
 }
+
+

@@ -276,12 +276,19 @@ fn slowstart_ramps_the_weight_after_coming_back_up() {
     let s = &p.servers()[0];
     assert_eq!(s.effective_weight(), 100, "a server that starts up is not ramped");
     s.set_up(false);
+    let back = std::time::Instant::now();
     s.set_up(true);
-    let w0 = s.effective_weight();
-    assert!(w0 <= 10, "just back: {w0}");
+    // The weight at a moment is the share of the 300 ms that is over (a busy machine sleeps for longer).
+    let share = |over: Duration| (over.as_millis() as u16 / 3).min(100);
+    let ramps = |when: &str| {
+        let from = share(back.elapsed());
+        let weight = s.effective_weight();
+        let to = share(back.elapsed());
+        assert!((from.saturating_sub(5)..=to + 5).contains(&weight), "{when}: {weight}, not {from} to {to}");
+    };
+    ramps("just back");
     std::thread::sleep(Duration::from_millis(150));
-    let mid = s.effective_weight();
-    assert!((30..=70).contains(&mid), "half way: {mid}");
+    ramps("half way");
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(s.effective_weight(), 100, "ramp over");
     assert_eq!(s.weight(), 100, "the configured/current weight is unchanged");

@@ -9,7 +9,11 @@ use uniproxy_tls::{ClientSetup, LiveConfig, Certs, ServedCerts, TlsParams};
 
 /// Reads files. A relative path starts from the directory of the configuration.
 #[derive(Clone, Copy)]
-pub(crate) struct Files<'a>(&'a Path);
+pub(crate) struct Files<'a> {
+    dir: &'a Path,
+    /// The key of `foo.crt` is `foo.key`, and not `foo.crt.key`.
+    key_del_ext: bool,
+}
 
 /// A certificate and its key: the name they are served under (the path), and both as PEM.
 pub(super) struct Pair {
@@ -31,6 +35,8 @@ pub(super) struct ClientPem {
     crl: Option<(String, Vec<u8>)>,
     required: bool,
     ca_names: bool,
+    /// `ca_verify`: trusted for chains only (see `ClientAuthPem::verify_pem`).
+    verify: Option<Vec<u8>>,
 }
 
 impl ClientPem {
@@ -43,6 +49,7 @@ impl ClientPem {
             crl,
             required: self.required,
             ca_names: self.ca_names,
+            verify: self.verify.as_deref(),
             alpn,
             params,
         };
@@ -53,12 +60,17 @@ impl ClientPem {
 impl<'a> Files<'a> {
     /// `dir`: that of the configuration, if it is in a file.
     pub(crate) fn of(dir: Option<&'a Path>) -> Files<'a> {
-        Files(dir.unwrap_or(Path::new("")))
+        Files { dir: dir.unwrap_or(Path::new("")), key_del_ext: false }
+    }
+
+    /// `ssl-load-extra-del-ext`: the key of `foo.crt` is looked up as `foo.key`.
+    pub(crate) fn with_del_ext(self, on: bool) -> Files<'a> {
+        Files { key_del_ext: on, ..self }
     }
 
     /// `what`: the setting that names the file, for the error.
     pub(super) fn read(&self, path: &Path, what: &str) -> Result<Vec<u8>, String> {
-        std::fs::read(self.0.join(path)).map_err(|e| format!("{what}: {}: {e}", path.display()))
+        std::fs::read(self.dir.join(path)).map_err(|e| format!("{what}: {}: {e}", path.display()))
     }
 
     /// The certificate `cert` with its key: in `key`, or without that in the same file or in
@@ -66,13 +78,15 @@ impl<'a> Files<'a> {
     pub(super) fn pair(&self, cert: &Path, key: Option<&Path>, what: &str) -> Result<Pair, String> {
         let name = cert.display().to_string();
         let ocsp = self.ocsp_beside(cert, what)?;
+        // A bundle member keeps its suffix (HAProxy: del-ext "won't try to remove them").
+        let bundle_member = matches!(cert.extension().and_then(|e| e.to_str()), Some("rsa" | "ecdsa" | "dsa"));
+        let beside = if self.key_del_ext && !bundle_member { cert.with_extension("key") } else { PathBuf::from(format!("{name}.key")) };
         let cert = self.read(cert, what)?;
         let key_file = key.map(|k| k.display().to_string());
         let key = match key {
             Some(key) => self.read(key, what)?,
             None if uniproxy_tls::pem_has_key(&cert) => cert.clone(),
             None => {
-                let beside = PathBuf::from(format!("{name}.key"));
                 self.read(&beside, what).map_err(|e| format!("{e} (и в {name} ключа нет)"))?
             }
         };
@@ -82,7 +96,7 @@ impl<'a> Files<'a> {
     /// `<cert>.ocsp`, if it exists.
     fn ocsp_beside(&self, cert: &Path, what: &str) -> Result<Option<Vec<u8>>, String> {
         let beside = PathBuf::from(format!("{}.ocsp", cert.display()));
-        if !self.0.join(&beside).is_file() {
+        if !self.dir.join(&beside).is_file() {
             return Ok(None);
         }
         self.read(&beside, what).map(Some)
@@ -121,8 +135,20 @@ impl<'a> Files<'a> {
 
     /// `path` itself, or at least one file of the directory that it is.
     fn files(&self, path: &Path, what: &str) -> Result<Vec<PathBuf>, String> {
-        let full = self.0.join(path);
+        let full = self.dir.join(path);
         if !full.is_dir() {
+            // A missing file is a bundle when `<file>.dsa`, `.ecdsa` or `.rsa` exists (HAProxy
+            // `ssl-load-extra-files bundle`, looked up in that order): each one is a certificate.
+            if !full.exists() {
+                let bundle: Vec<PathBuf> = ["dsa", "ecdsa", "rsa"]
+                    .iter()
+                    .map(|ext| PathBuf::from(format!("{}.{ext}", path.display())))
+                    .filter(|p| self.dir.join(p).is_file())
+                    .collect();
+                if !bundle.is_empty() {
+                    return Ok(bundle);
+                }
+            }
             return Ok(vec![path.to_path_buf()]);
         }
         let failed = |e: std::io::Error| format!("{what}: {}: {e}", path.display());
@@ -143,12 +169,52 @@ impl<'a> Files<'a> {
     }
 
     pub(super) fn client_auth(&self, c: &ClientAuth, place: &str) -> Result<ClientPem, String> {
+        let (ca, mut crl_dir) = self.ca_source(&c.ca, &format!("{place}: client_auth.ca"))?;
         let crl = match &c.crl {
-            Some(p) => Some((p.display().to_string(), self.read(p, &format!("{place}: client_auth.crl"))?)),
+            Some(p) => {
+                let mut pem = self.read(p, &format!("{place}: client_auth.crl"))?;
+                pem.append(&mut crl_dir);
+                Some((p.display().to_string(), pem))
+            }
+            None if !crl_dir.is_empty() => Some((c.ca.display().to_string(), crl_dir)),
             None => None,
         };
-        let ca = self.read(&c.ca, &format!("{place}: client_auth.ca"))?;
-        Ok(ClientPem { ca_name: c.ca.display().to_string(), ca, crl, required: c.required, ca_names: c.ca_names })
+        let verify = match &c.ca_verify {
+            Some(p) => Some(self.read(p, &format!("{place}: client_auth.ca_verify"))?),
+            None => None,
+        };
+        Ok(ClientPem { ca_name: c.ca.display().to_string(), ca, crl, required: c.required, ca_names: c.ca_names, verify })
+    }
+
+    /// The CA certificates of a `ca-file`: the PEM file, or every `.pem`, `.crt`, `.cer` (and
+    /// `.crl`, returned apart) of a directory, in name order, dot files skipped, as HAProxy
+    /// reads them. Returns the certificates and the revocation lists found in the directory.
+    fn ca_source(&self, path: &Path, what: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+        if path.as_os_str() == "@system-ca" {
+            return Ok((uniproxy_tls::system_ca_pem().map_err(|e| format!("{what}: {e}"))?, Vec::new()));
+        }
+        if !self.dir.join(path).is_dir() {
+            return Ok((self.read(path, what)?, Vec::new()));
+        }
+        let failed = |e: std::io::Error| format!("{what}: {}: {e}", path.display());
+        let mut names: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(self.dir.join(path)).map_err(failed)? {
+            let name = entry.map_err(failed)?.file_name().to_string_lossy().into_owned();
+            let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !name.starts_with('.') && ["pem", "crt", "cer", "crl"].contains(&ext) {
+                names.push(name);
+            }
+        }
+        names.sort();
+        let (mut certs, mut crls) = (Vec::new(), Vec::new());
+        for name in names {
+            let bytes = self.read(&path.join(&name), what)?;
+            if name.ends_with(".crl") { crls.extend(bytes) } else { certs.extend(bytes) }
+        }
+        if certs.is_empty() {
+            return Err(format!("{what}: {}: в каталоге нет CA-сертификатов", path.display()));
+        }
+        Ok((certs, crls))
     }
 }
 
@@ -172,5 +238,54 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(with.unwrap().ocsp.as_deref(), Some(&[0x30, 0x03, 0x0a, 0x01, 0x02][..]));
         assert!(without.unwrap().ocsp.is_none());
+    }
+
+    #[test]
+    fn a_ca_directory_gives_every_pem_certificate_in_name_order_and_skips_dot_files() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-ca-dir-{}", std::process::id()));
+        let cas = dir.join("cas");
+        std::fs::create_dir_all(&cas).unwrap();
+        let one = rcgen::generate_simple_self_signed(vec!["one.test".to_string()]).unwrap();
+        let two = rcgen::generate_simple_self_signed(vec!["two.test".to_string()]).unwrap();
+        std::fs::write(cas.join("b.crt"), two.cert.pem()).unwrap();
+        std::fs::write(cas.join("a.pem"), one.cert.pem()).unwrap();
+        std::fs::write(cas.join(".hidden.pem"), one.cert.pem()).unwrap();
+        std::fs::write(cas.join("notes.txt"), "not a certificate").unwrap();
+        let auth = ClientAuth { ca: PathBuf::from("cas"), required: true, crl: None, ca_names: true, ca_verify: None };
+        let got = Files::of(Some(&dir)).client_auth(&auth, "bind");
+        std::fs::remove_dir_all(&dir).ok();
+        let got = got.unwrap();
+        let text = String::from_utf8(got.ca).unwrap();
+        assert_eq!(text.matches("BEGIN CERTIFICATE").count(), 2);
+        assert!(text.find(&one.cert.pem()).unwrap() < text.find(&two.cert.pem()).unwrap());
+    }
+
+    #[test]
+    fn key_del_ext_looks_for_the_key_with_the_certificate_extension_removed() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-del-ext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ck = rcgen::generate_simple_self_signed(vec!["c.test".to_string()]).unwrap();
+        std::fs::write(dir.join("c.crt"), ck.cert.pem()).unwrap();
+        std::fs::write(dir.join("c.key"), ck.signing_key.serialize_pem()).unwrap();
+        let with = Files::of(Some(&dir)).with_del_ext(true).pair(Path::new("c.crt"), None, "tls.certs");
+        let without = Files::of(Some(&dir)).pair(Path::new("c.crt"), None, "tls.certs");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(with.is_ok(), "the key is c.key");
+        assert!(without.is_err(), "without the flag the key is c.crt.key");
+    }
+
+    #[test]
+    fn a_missing_file_is_the_bundle_of_its_key_types_in_haproxy_order() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-bundle-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ck = rcgen::generate_simple_self_signed(vec!["b.test".to_string()]).unwrap();
+        let pem = format!("{}{}", ck.cert.pem(), ck.signing_key.serialize_pem());
+        std::fs::write(dir.join("site.pem.rsa"), &pem).unwrap();
+        std::fs::write(dir.join("site.pem.ecdsa"), &pem).unwrap();
+        let files = Files::of(Some(&dir));
+        let set = files.set(&[CertRef::Path(PathBuf::from("site.pem"))], "tls.certs");
+        let names: Vec<String> = set.map(|v| v.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(names, vec!["site.pem.ecdsa".to_string(), "site.pem.rsa".to_string()]);
     }
 }

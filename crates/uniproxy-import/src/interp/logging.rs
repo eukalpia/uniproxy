@@ -38,6 +38,8 @@ pub struct GlobalOpts {
     /// `server-state-base` and `server-state-file` of the global section and their lines.
     pub server_state_base: Option<(String, usize)>,
     pub server_state_file: Option<(String, usize)>,
+    /// `ssl-load-extra-del-ext`: the key of `foo.crt` is `foo.key`.
+    pub key_del_ext: bool,
     /// `ca-base`, `key-base` and `default-path origin` of the global section and their lines.
     pub ca_base: Option<(String, usize)>,
     pub key_base: Option<(String, usize)>,

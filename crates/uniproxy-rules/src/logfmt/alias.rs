@@ -336,8 +336,8 @@ pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
             Some(name) if info.frontend_ssl() => s.emit(Value::Name(&[name, TILDE])),
             name => named(s, name),
         },
-        ReqCookie => single(s, info.request_cookie()),
-        RespCookie => single(s, info.response_cookie()),
+        ReqCookie => single(s, info.request_cookie().as_deref()),
+        RespCookie => single(s, info.response_cookie().as_deref()),
 
         // ---- termination state (8.5): always two or four characters
         TermState => {

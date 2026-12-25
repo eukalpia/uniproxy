@@ -11,7 +11,7 @@ use crate::value::{self, ValueError};
 use super::util::{block, fields, get, parse_count, plain_typed, text, typed};
 
 const RESOLVER_KEYS: [&str; 8] = ["servers", "every", "timeout", "attempts", "prefer", "networks", "packet_size", "hold"];
-const HOLD_KEYS: [&str; 5] = ["nx", "refused", "timeout", "other", "obsolete"];
+const HOLD_KEYS: [&str; 6] = ["nx", "refused", "timeout", "other", "obsolete", "valid"];
 
 /// `dns: { servers, every, ..., zones: { <domain>: { servers, every, ... } } }`. A zone takes from
 /// the main block what it does not say itself.
@@ -138,5 +138,37 @@ fn decode_hold(d: &mut Diags, node: &Node, base: DnsHold) -> Option<DnsHold> {
         Some(e) => typed(d, &e.value, value::parse_duration),
         None => Some(base.obsolete),
     };
-    Some(DnsHold { nx: nx?, refused: refused?, timeout: timeout?, other: other?, obsolete: obsolete? })
+    let valid = match get(entries, "valid") {
+        Some(e) => typed(d, &e.value, value::parse_duration),
+        None => Some(base.valid),
+    };
+    Some(DnsHold { nx: nx?, refused: refused?, timeout: timeout?, other: other?, obsolete: obsolete?, valid: valid? })
+}
+
+/// `resolvers: { <name>: { servers, timeout, attempts, packet_size, hold } }`: the DNS servers that
+/// `do-resolve` asks. The same keys as `dns`; `servers` is required, since there is no system
+/// resolver behind `do-resolve`.
+pub(super) fn decode_resolvers(d: &mut Diags, node: &Node) -> Option<Vec<(String, Resolver)>> {
+    let mut out = Vec::new();
+    for item in block(d, node)? {
+        let name = item.key.clone();
+        if !value::is_server_name(&name) {
+            d.err(item.key_pos, format!("неверное имя resolvers \"{name}\""), Some("например mydns".into()));
+            continue;
+        }
+        let Some(f) = fields(d, &item.value, &RESOLVER_KEYS) else { continue };
+        match get(f, "servers") {
+            None => d.err(item.key_pos, "у resolvers нет servers: do-resolve спрашивает только серверы", Some("servers: [адрес]".into())),
+            Some(e) => match decode_servers(d, &e.value) {
+                Some(Some(_)) => {
+                    if let Some(r) = resolver(d, f, &Resolver::default()) {
+                        out.push((name, r));
+                    }
+                }
+                Some(None) => d.err(e.value.pos, "servers: system не годится для do-resolve", Some("servers: [адрес]".into())),
+                None => {}
+            },
+        }
+    }
+    Some(out)
 }

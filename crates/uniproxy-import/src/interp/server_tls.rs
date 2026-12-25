@@ -81,7 +81,6 @@ pub(super) fn param(p: &mut ServerParams, opt: &str, args: &[Word], i: &mut usiz
             _ => cx.diags.error(line, "server: verify должен быть none или required"),
         },
         "ca-file" => match next_value(args, i) {
-            Some(w) if w == "@system-ca" => {} // our default roots
             Some(w) => p.ca_file = Some(w),
             None => cx.diags.error(line, "server: ca-file без пути"),
         },

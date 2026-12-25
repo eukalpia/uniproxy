@@ -132,6 +132,11 @@ impl Presenter {
 
 impl ResolvesServerCert for Presenter {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        // An ordinary handshake pays for one comparison here; a validation client gets only its
+        // challenge certificate, or none.
+        if crate::alpn_challenge::only_acme(&hello) {
+            return crate::alpn_challenge::certificate_for(&hello);
+        }
         if self.schemes.is_empty() {
             return self.certs.choose(hello.server_name(), hello.signature_schemes());
         }

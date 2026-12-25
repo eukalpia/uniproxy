@@ -336,3 +336,31 @@ fn h2c_persistence_cookies_are_set_rewritten_and_followed() {
         assert_eq!(set(&rewritten), ["APP=s0; path=/"]);
     });
 }
+
+/// A 401 with NTLM does not hold a multiplexed client connection to one server: the other
+/// clients of that connection are not its to keep, and NTLM cannot work over it anyway.
+#[test]
+fn an_ntlm_challenge_does_not_pin_an_h2_client_connection() {
+    rt::block_on(async {
+        let challenge = backend(|_| b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM\r\nContent-Length: 2\r\n\r\nb0".to_vec());
+        let b1 = backend(|_| ok("b1"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: [\"{}\", \"{}\"]\n    balance: round-robin\n    health: off\n",
+            challenge.addr, b1.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let seen = client(move || {
+            let mut c = Client::connect(p);
+            (0..4)
+                .map(|_| {
+                    let s = c.send("GET", "a.test", "/", &[], None);
+                    c.read(s).body
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        let distinct: std::collections::HashSet<_> = seen.iter().collect();
+        assert_eq!(distinct.len(), 2, "round-robin goes on for an h2 client: {seen:?}");
+    });
+}
+

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use uniproxy_acl::sample::Sample;
 use uniproxy_h1::Header;
-use uniproxy_rules::{Edits, LogLevel, Pos, Vars};
+use uniproxy_rules::{Edits, LogLevel, Phase, Pos, Vars};
 
 use crate::client_conn::ClientConn;
 use crate::service::HttpService;
@@ -34,6 +34,8 @@ pub(crate) struct Txn {
     /// The declared length of each slot in `captured`: what a converter stores is cut to it.
     captured_len: [RefCell<Vec<usize>>; 2],
     session: SessionVars,
+    /// The `do-log` calls of the rules, by the rule set that made them.
+    do_logs: RefCell<Vec<(Option<String>, Phase)>>,
 }
 
 impl Txn {
@@ -48,6 +50,7 @@ impl Txn {
             captured: Default::default(),
             captured_len: Default::default(),
             session: Rc::clone(&conn.vars),
+            do_logs: RefCell::default(),
         }
     }
 
@@ -72,7 +75,7 @@ impl Txn {
     pub(crate) fn capture(&self, response: bool, slots: &CaptureSlots, headers: &[Header<'_>]) {
         let mut captured = self.captured[usize::from(response)].borrow_mut();
         if captured.is_empty() {
-            *captured = slots.fill(headers);
+            *captured = slots.fill(headers, response);
             *self.captured_len[usize::from(response)].borrow_mut() = slots.specs.iter().map(|s| s.len).collect();
         }
     }
@@ -96,9 +99,22 @@ impl Txn {
         self.last_rule.borrow().clone()
     }
 
-    /// Keeps what an evaluation of rules has set: variables, captures, and the level of the log
+    /// The `do-log` calls kept so far, in order.
+    pub(crate) fn do_logs(&self) -> Vec<(Option<String>, Phase)> {
+        self.do_logs.borrow().clone()
+    }
+
+    /// Keeps what an evaluation of rules has set: variables, captures, `do-log`, and the level of the log
     /// line.
     pub(crate) fn keep(&self, edits: &Edits) {
+        // An evaluation that waited and went on has every call of its rule set again: they replace
+        // the calls of that rule set, and do not add to them.
+        let asked = edits.do_logs();
+        if !asked.is_empty() {
+            let mut kept = self.do_logs.borrow_mut();
+            kept.retain(|(_, phase)| !asked.iter().any(|(_, p)| p == phase));
+            kept.extend(asked.iter().cloned());
+        }
         for (response, slot, value) in edits.captures() {
             let len = self.captured_len[usize::from(*response)].borrow().get(*slot).copied().unwrap_or(usize::MAX);
             if let Some(at) = self.captured[usize::from(*response)].borrow_mut().get_mut(*slot) {

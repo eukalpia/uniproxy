@@ -85,7 +85,7 @@ impl Peers {
     }
 
     /// Opens the listeners of the local members. `None` when no table names a section.
-    pub(crate) fn build(config: &Config, stick: &Shared, runtime: &Runtime, dir: Option<&Path>) -> Result<Option<Peers>, String> {
+    pub(crate) fn build(config: &Config, stick: &Shared, dir: Option<&Path>) -> Result<Option<Peers>, String> {
         let Shared { tables, epoch } = stick;
         let reloading = std::env::var_os(crate::supervisor::RELOAD_ENV).is_some();
         // A handover ends before the process is killed for not ending.
@@ -106,7 +106,8 @@ impl Peers {
                         return Err(format!("{}:{}: peers {}: the address of this machine (\"{local}\") must be an IP address and a port", m.file, m.line, def.name));
                     }
                     let (addr, opts) = sockopts::listener(&m.address, &ListenOptions::default())?;
-                    let shared = runtime.listen_with(addr, &opts, StreamOpts::default()).map_err(|e| format!("peers {}: {}", def.name, sockopts::listen_error(addr, &e)))?;
+                    // One thread accepts: a socket for each would keep the clients that the others get.
+                    let shared = Runtime::new(1).listen_with(addr, &opts, StreamOpts::default()).map_err(|e| format!("peers {}: {}", def.name, sockopts::listen_error(addr, &e)))?;
                     note!("peers {} listens on {}", def.name, shared.local_addr());
                     let own = match shared.local_addr().inet() {
                         Some(a) => connect_to(a),

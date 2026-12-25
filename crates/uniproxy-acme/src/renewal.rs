@@ -35,6 +35,18 @@ pub fn needs_renewal(cert_pem: &[u8], now: SystemTime) -> bool {
     remaining <= 0 || 3 * remaining < lifetime
 }
 
+/// The expiry of the leaf certificate in `cert_pem` and the time its renewal is due (seconds
+/// since the epoch): `needs_renewal` turns true at that time. `None` if it cannot be read.
+pub fn expiry_and_renewal(cert_pem: &[u8]) -> Option<(i64, i64)> {
+    let der = CertificateDer::from_pem_slice(cert_pem).ok()?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).ok()?;
+    let not_before = cert.validity().not_before.timestamp();
+    let not_after = cert.validity().not_after.timestamp();
+    let lifetime = not_after - not_before;
+    // Renewal is due once less than a third remains: not_after - lifetime / 3.
+    Some((not_after, not_after - lifetime / 3))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};

@@ -44,9 +44,10 @@ pub(crate) struct Rules(Digest);
 impl Rules {
     pub fn of(client: Option<&ClientAuthPem<'_>>) -> Rules {
         let mut all = digest::Context::new(&digest::SHA256);
-        if let Some(ClientAuthPem { ca_pem, required, crl_pem }) = client {
-            all.update(&[1, u8::from(*required), u8::from(crl_pem.is_some())]);
-            for pem in [Some(*ca_pem), *crl_pem].into_iter().flatten() {
+        // (All fields by their names: one that is new here must not be forgotten.)
+        if let Some(ClientAuthPem { ca_pem, required, crl_pem, verify_pem }) = client {
+            all.update(&[1, u8::from(*required), u8::from(crl_pem.is_some()), u8::from(verify_pem.is_some())]);
+            for pem in [Some(*ca_pem), *crl_pem, *verify_pem].into_iter().flatten() {
                 all.update(&(pem.len() as u64).to_be_bytes());
                 all.update(pem);
             }
@@ -261,8 +262,19 @@ mod tests {
 
     #[test]
     fn a_ticket_opens_only_under_the_rules_for_clients_that_it_was_given_under() {
-        let of = |ca_pem, required, crl_pem| Rules::of(Some(&ClientAuthPem { ca_pem, required, crl_pem }));
-        let all = [everybody(), of(b"ca", false, None), of(b"ca", true, None), of(b"c", true, Some(b"a")), of(b"ca", true, Some(b"")), of(b"cb", true, None)];
+        let with = |ca_pem, required, crl_pem, verify_pem| Rules::of(Some(&ClientAuthPem { ca_pem, required, crl_pem, verify_pem }));
+        let of = |ca_pem, required, crl_pem| with(ca_pem, required, crl_pem, None);
+        let all = [
+            everybody(),
+            of(b"ca", false, None),
+            of(b"ca", true, None),
+            of(b"c", true, Some(b"a")),
+            of(b"ca", true, Some(b"")),
+            of(b"cb", true, None),
+            with(b"ca", true, None, Some(b"root")),
+            with(b"ca", true, None, Some(b"other")),
+            with(b"ca", true, Some(b"root"), None),
+        ];
         let key = Key::random().unwrap();
         for (i, given) in all.iter().enumerate() {
             let ticket = key.seal(b"session", given, 1000).unwrap();

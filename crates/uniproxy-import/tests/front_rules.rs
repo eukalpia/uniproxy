@@ -61,7 +61,9 @@ fn two_wishes_for_one_listener_are_an_error() {
 
 #[test]
 fn content_rules_belong_to_http_request() {
+    // HAProxy runs `tcp-request content` for each request of a `mode http` frontend, before its
+    // http-request rules: the rule is the site's first http-request rule (see tcp_content_http.rs).
     let src = front("web", ":80", "    tcp-request content reject if { src 192.0.2.1 }\n", "a.test") + APP;
-    let d = fail(&src);
-    assert!(has_error(&d, 4, "http-request"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.sites[0].http_request[0].text, "reject if { src 192.0.2.1 }");
 }

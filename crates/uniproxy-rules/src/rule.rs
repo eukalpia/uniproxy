@@ -161,19 +161,20 @@ impl RuleSet {
         self.rules.iter().any(|r| matches!(r.action, Action::Normalize(_)))
     }
 
-    /// The longest time a `wait-for-body` rule waits; zero when there is none.
-    pub fn longest_body_wait(&self) -> Duration {
+    /// The longest time a `wait-for-body` rule waits (zero when there is none), and whether one of
+    /// them goes on without the body (`no-fail`).
+    pub fn body_wait(&self) -> (Duration, bool) {
         let waits = self.rules.iter().filter_map(|r| match r.action {
-            Action::WaitForBody { time, .. } => Some(time),
+            Action::WaitForBody { time, no_fail, .. } => Some((time, no_fail)),
             _ => None,
         });
-        waits.max().unwrap_or_default()
+        waits.fold((Duration::ZERO, false), |(longest, any), (time, no_fail)| (longest.max(time), any || no_fail))
     }
 
     /// Whether a rule leaves something for later: a variable, or the level of the log line.
     pub fn leaves_state(&self) -> bool {
         self.rules.iter().any(|r| {
-            r.effects.vars || !r.effects.captures.is_empty() || matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_) | Action::SetLogLevel(_))
+            r.effects.vars || !r.effects.captures.is_empty() || matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_) | Action::SetLogLevel(_) | Action::Resolve(_) | Action::DoLog(_))
         })
     }
 
@@ -221,6 +222,22 @@ impl RuleSet {
     /// slot). Each is checked against the declared slots of its direction at load.
     pub fn converter_captures(&self) -> Vec<(bool, usize)> {
         self.rules.iter().flat_map(|r| r.effects.captures.iter().copied()).collect()
+    }
+
+    /// The `log_profiles` that the `do-log` rules of this set name, with their places.
+    pub fn log_profiles_used(&self) -> impl Iterator<Item = (&str, &Pos)> {
+        self.rules.iter().filter_map(|r| match &r.action {
+            Action::DoLog(Some(name)) => Some((name.as_str(), &*r.pos)),
+            _ => None,
+        })
+    }
+
+    /// The `resolvers` sections that the `do-resolve` rules of this set name, with their places.
+    pub fn resolvers_used(&self) -> impl Iterator<Item = (&str, &Pos)> {
+        self.rules.iter().filter_map(|r| match &r.action {
+            Action::Resolve(arg) => Some((arg.resolvers.as_str(), &*r.pos)),
+            _ => None,
+        })
     }
 
     /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`).
@@ -400,9 +417,22 @@ pub(crate) enum Action {
     Pause(TimeArg),
     /// `wait-for-body time <time> [at-least <bytes>]`: the evaluation stops until the body is
     /// there (`enough` bytes, or all of it), or the time is over.
-    WaitForBody { time: Duration, enough: usize },
+    WaitForBody { time: Duration, enough: usize, no_fail: bool },
     /// `set-bandwidth-limit <name> [limit <size or expr>] [period <time or expr>]`.
     SetBandwidth(Box<BandwidthArg>),
+    /// `do-resolve(<var>,<resolvers>[,ipv4|ipv6]) <expr>`: the address of the name, into `var`.
+    Resolve(Box<ResolveArg>),
+    /// `do-log [profile <name>]`: a line of the log, written when the request ends.
+    DoLog(Option<String>),
+}
+
+/// What `do-resolve` has: the variable, the `resolvers` section, the family that goes first, and
+/// the expression that gives the name.
+pub(crate) struct ResolveArg {
+    pub(crate) var: String,
+    pub(crate) resolvers: String,
+    pub(crate) ipv4_first: bool,
+    pub(crate) expr: Expr,
 }
 
 /// What an action changes about the connection of the client, or about the packets of the one to the

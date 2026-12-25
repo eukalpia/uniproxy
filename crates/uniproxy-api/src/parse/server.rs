@@ -114,9 +114,10 @@ pub(super) fn server_weight(target: &str, weight: &str) -> Command {
     }
 }
 
-/// `<backend>/<server>`, both parts non-empty.
+/// `<backend>/<server>`, both parts non-empty. A route's backend is `<listener>/<route>`, so the
+/// server is what follows the last `/`: a server name has no `/` (the configuration refuses one).
 pub(super) fn parse_target(s: &str) -> Result<ServerRef, Command> {
-    match s.split_once('/') {
+    match s.rsplit_once('/') {
         Some((be, srv)) if !be.is_empty() && !srv.is_empty() => Ok(ServerRef {
             backend: be.to_string(),
             server: srv.to_string(),

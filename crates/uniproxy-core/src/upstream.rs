@@ -421,6 +421,8 @@ impl TlsBuilder {
         }
         let roots = match (opts.verify, &opts.ca) {
             (false, _) => RootsChoice::DangerousInsecureSkipVerifyForTestBackends,
+            // `@system-ca`: the CA certificates of the system (see `uniproxy_tls::system_ca_pem`).
+            (true, Some(path)) if path.as_os_str() == "@system-ca" => RootsChoice::CustomCaPem(uniproxy_tls::system_ca_pem()?),
             (true, Some(path)) => RootsChoice::CustomCaPem(self.read(path)?),
             (true, None) => RootsChoice::WebPki,
         };

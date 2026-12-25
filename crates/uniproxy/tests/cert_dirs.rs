@@ -136,3 +136,55 @@ fn an_empty_certificate_directory_stops_the_start() {
     assert!(!status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `crt bundle.pem` with no such file: the certificates `bundle.pem.rsa` and `bundle.pem.ecdsa` are
+/// the bundle, and each is served for its name (HAProxy `ssl-load-extra-files bundle`).
+#[test]
+fn a_missing_file_names_a_bundle_of_its_key_types() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cert-bundle-{}", std::process::id()));
+    let certs = dir.join("certs");
+    std::fs::create_dir_all(&certs).unwrap();
+    let rsa = cert(&["bundle.test"]);
+    let ecdsa = cert(&["bundle.test"]);
+    write(&certs, "bundle.pem.rsa", &format!("{}{}", rsa.0, rsa.1));
+    write(&certs, "bundle.pem.ecdsa", &format!("{}{}", ecdsa.0, ecdsa.1));
+
+    let (https, admin, http) = (free_port(), free_port(), free_port());
+    let text = format!(
+        "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", admin: \"127.0.0.1:{admin}\" }}\n\
+         api: {{ token: {TOKEN} }}\n\
+         tls: {{ certs: [\"{}\"] }}\n\
+         sites:\n  bundle.test:\n    to: [\"127.0.0.1:9\"]\n",
+        certs.join("bundle.pem").display(),
+    );
+    let _running = start(&write_config("cert-bundle", &text));
+
+    let got = seen(https, "bundle.test");
+    assert!(got == Some(rsa.2.clone()) || got == Some(ecdsa.2.clone()), "the bundle must serve one of its certificates");
+    let listing = api(admin, TOKEN, "show ssl cert");
+    assert!(listing.contains("bundle.pem.rsa") && listing.contains("bundle.pem.ecdsa"), "{listing}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `key_del_ext`: the key of `site.crt` is `site.key` (HAProxy `ssl-load-extra-del-ext`), and the
+/// certificate is served with it.
+#[test]
+fn key_del_ext_finds_the_key_without_the_certificate_extension() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cert-del-ext-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let site = cert(&["ext.test"]);
+    write(&dir, "site.crt", &site.0);
+    write(&dir, "site.key", &site.1);
+
+    let (https, admin, http) = (free_port(), free_port(), free_port());
+    let text = format!(
+        "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", admin: \"127.0.0.1:{admin}\" }}\n\
+         api: {{ token: {TOKEN} }}\n\
+         tls: {{ certs: [\"{}\"], key_del_ext: true }}\n\
+         sites:\n  ext.test:\n    to: [\"127.0.0.1:9\"]\n",
+        dir.join("site.crt").display(),
+    );
+    let _running = start(&write_config("cert-del-ext", &text));
+    assert_eq!(seen(https, "ext.test"), Some(site.2.clone()));
+    let _ = std::fs::remove_dir_all(&dir);
+}

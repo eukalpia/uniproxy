@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
-/// Статусы, которые HAProxy умеет отдавать сам (`errorfile`, `errorloc`, `errorfiles`).
-pub const ERROR_CODES: [u16; 22] =
-    [200, 400, 401, 403, 404, 405, 407, 408, 410, 411, 413, 414, 421, 422, 425, 429, 431, 500, 501, 502, 503, 504];
+/// Статусы, которые HAProxy умеет отдавать сам (`errorfile`, `errorloc`, `errorfiles`), и 415.
+pub const ERROR_CODES: [u16; 23] =
+    [200, 400, 401, 403, 404, 405, 407, 408, 410, 411, 413, 414, 415, 421, 422, 425, 429, 431, 500, 501, 502, 503, 504];
 
 /// `http_errors: { <имя>: { <код>: <файл> | { loc: <url>, code: 302|303 } } }`: секция,
 /// которую сайт импортирует через `errorfiles: <имя>`.
@@ -29,4 +29,7 @@ pub enum ErrorAction {
     File(PathBuf),
     /// `errorloc` (302) и `errorloc303`: редирект на `url`.
     Loc { url: String, code: u16 },
+    /// `http-error status <code> content-type <type> string <text> [hdr <name> <value>]*`: the page
+    /// is `body` with these headers. The headers are fixed text, not log-format.
+    Text { content_type: String, body: String, headers: Vec<(String, String)> },
 }

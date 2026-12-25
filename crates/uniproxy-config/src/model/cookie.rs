@@ -31,8 +31,12 @@ pub struct CookiePersist {
     pub httponly: bool,
     /// Атрибут `Secure` (HAProxy `secure`).
     pub secure: bool,
-    /// Атрибут `Domain` (HAProxy `domain`).
-    pub domain: Option<String>,
+    /// Атрибуты `Domain`, по одному на каждый `domain` (HAProxy `domain`, можно повторять).
+    pub domains: Vec<String>,
+    /// Произвольные атрибуты `Set-Cookie` (HAProxy `attr`): без управляющих символов и `;`.
+    pub attrs: Vec<String>,
+    /// Ставить cookie только в ответах на POST (HAProxy `postonly`).
+    pub postonly: bool,
     /// Сколько cookie живёт без визитов (HAProxy `maxidle`).
     pub maxidle: Option<Duration>,
     /// Сколько cookie живёт с первого визита (HAProxy `maxlife`).

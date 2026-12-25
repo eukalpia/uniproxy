@@ -26,6 +26,8 @@ pub struct PersistOpts {
     pub cookie_dynamic: Option<usize>,
     pub cookie_key: Option<(String, usize)>,
     pub persist: Option<usize>,
+    /// `persist rdp-cookie[(name)]`: the name of the RDP cookie (TCP only).
+    pub rdp_cookie: Option<(String, usize)>,
     pub force: Vec<Condition>,
     pub ignore: Vec<Condition>,
     pub be_unpublished: Option<usize>,
@@ -161,6 +163,19 @@ pub(super) fn fullconn(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'
         },
         _ => cx.diags.error(line, "fullconn принимает ровно одно число"),
     }
+}
+
+/// `persist rdp-cookie` or `persist rdp-cookie(<name>)`.
+pub(super) fn persist_rdp(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    let name = match args {
+        [w] if w.text == "rdp-cookie" => "msts".to_string(),
+        [w] => match w.text.strip_prefix("rdp-cookie(").and_then(|t| t.strip_suffix(')')) {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => return cx.diags.error(line, format!("persist: ожидалось rdp-cookie или rdp-cookie(<имя>), а не \"{}\"", w.text)),
+        },
+        _ => return cx.diags.error(line, "persist: ожидалось rdp-cookie или rdp-cookie(<имя>)"),
+    };
+    p.persist.rdp_cookie = Some((name, line));
 }
 
 pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>, negated: bool) -> bool {

@@ -35,9 +35,10 @@ pub(super) fn filter(p: &mut Proxy, args: &[Word], line: usize, is_config: bool,
     let way = match kind {
         "bwlim-in" => BandwidthWay::Upload,
         "bwlim-out" => BandwidthWay::Download,
-        // These only say where a filter stands among the others: `compression`, the cache rules
-        // and `use-fcgi-app` do the work with or without the line.
-        "compression" | "comp-res" if !is_config && args.len() == 1 => return,
+        // These only say where a filter stands among the others: `compression`, `decompression`,
+        // the cache rules and `use-fcgi-app` do the work with or without the line.
+        "compression" | "comp-req" | "comp-res" | "decomp-req" | "decomp-res" if !is_config && args.len() == 1 => return,
+        "http-comp-req" | "http-comp-res" | "decomp-req" | "decomp-res" if is_config && (args.len() == 1 || (args.len() == 2 && args[1].is("enabled"))) => return,
         "cache" | "fcgi-app" if !is_config && args.len() == 2 => return,
         _ => return cx.diags.error(line, format!("{kw} {kind}: из фильтров переносятся только bwlim-in и bwlim-out")),
     };

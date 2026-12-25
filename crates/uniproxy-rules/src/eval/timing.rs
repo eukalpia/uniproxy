@@ -41,7 +41,7 @@ pub(super) fn retries_of(value: &Value, view: &dyn Ctx, scratch: &mut Scratch) -
 pub(super) fn suspension_of(action: &Action, view: &dyn Ctx, scratch: &mut Scratch) -> Option<Suspend> {
     match action {
         Action::Pause(arg) => time_of(arg, view, scratch).map(Suspend::Pause),
-        Action::WaitForBody { time, enough } => Some(Suspend::Body { time: *time, enough: *enough }),
+        Action::WaitForBody { time, enough, no_fail } => Some(Suspend::Body { time: *time, enough: *enough, no_fail: *no_fail }),
         _ => None,
     }
 }

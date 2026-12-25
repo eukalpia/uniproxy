@@ -5,6 +5,8 @@ mod bench;
 mod binary_no_panic;
 mod cast;
 mod cond;
+mod aes_cbc;
+mod jwe;
 mod conv;
 mod fetch_addresses;
 mod fetch_bench;

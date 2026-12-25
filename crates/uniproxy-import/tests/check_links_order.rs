@@ -107,7 +107,7 @@ fn an_expect_before_the_first_connect_is_refused_at_the_connect() {
 }
 
 #[test]
-fn set_var_after_a_send_and_before_its_expect_is_refused() {
+fn set_var_after_a_send_and_before_its_expect_is_for_the_next_request_and_warned_when_none() {
     let src = http_app(
         "    http-check connect\n\
          \x20   http-check send meth GET uri /a\n\
@@ -117,9 +117,9 @@ fn set_var_after_a_send_and_before_its_expect_is_refused() {
          \x20   http-check set-var(check.n) int(1)\n\
          \x20   http-check expect status 204\n",
     );
-    let d = fail(&src);
+    let (_, d) = ok(&src);
     let line = line_of(&src, "    http-check set-var");
-    assert!(has_error(&d, line, "после send или expect не переносится"), "{d:#?}");
+    assert!(has_warning(&d, line, "no request follows it"), "{d:#?}");
 }
 
 #[test]

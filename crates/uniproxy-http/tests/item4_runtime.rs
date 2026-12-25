@@ -40,6 +40,22 @@ fn prefer_last_server_keeps_a_client_connection_on_its_server() {
     });
 }
 
+#[test]
+fn an_ntlm_challenge_keeps_the_connection_on_its_server_without_prefer_last_server() {
+    rt::block_on(async {
+        let challenge = backend(|_| b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM\r\nContent-Length: 2\r\n\r\nb0".to_vec());
+        let b1 = backend(|_| ok("b1"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: [\"{}\", \"{}\"]\n    balance: round-robin\n    health: off\n",
+            challenge.addr, b1.addr
+        );
+        let p = proxy(&cfg, opts());
+        let seen = client(move || two_on_one_connection(p, 4)).await;
+        assert!(seen.windows(2).all(|w| w[0] == w[1]), "after NTLM the connection stays on one server: {seen:?}");
+        assert_eq!(seen[0], b"b0", "the first server asked for NTLM");
+    });
+}
+
 /// A server with threads of its own that says its name, for `/slow` after a while.
 fn named(name: &'static str) -> std::net::SocketAddr {
     use std::io::{BufRead, BufReader, Write};
@@ -111,6 +127,34 @@ fn pool_max_conn_zero_opens_a_new_server_connection_every_time() {
         })
         .await;
         assert_eq!(b.connections.get(), 3, "no idle connection is kept");
+    });
+}
+
+/// `pool_max_conn: 1` keeps one idle server connection: of three that were idle at once, the
+/// second wave reuses the kept one and opens two more.
+#[test]
+fn pool_max_conn_above_zero_keeps_that_many_idle_connections() {
+    use std::io::Write;
+    rt::block_on(async {
+        let b = backend(|_| ok("b"));
+        let cfg = format!("sites:\n  a.test:\n    to: [\"{}\"]\n    health: off\n    pool_max_conn: 1\n", b.addr);
+        let p = proxy(&cfg, opts());
+        let wave = move || {
+            let mut conns: Vec<_> = (0..3).map(|_| connect(p)).collect();
+            for c in conns.iter_mut() {
+                c.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            }
+            for c in conns.iter_mut() {
+                let mut pending = Vec::new();
+                assert_eq!(read_resp(c, &mut pending, false).unwrap().body, b"b");
+            }
+        };
+        client(move || {
+            wave();
+            wave();
+        })
+        .await;
+        assert_eq!(b.connections.get(), 5, "one idle connection is kept, the second wave opens two");
     });
 }
 

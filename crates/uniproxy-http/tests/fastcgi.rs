@@ -144,7 +144,8 @@ fn a_body_arrives_with_its_length() {
 #[test]
 fn a_chunked_body_gets_a_length_or_is_refused() {
     let a = app(|got| answer(&format!("\r\n{}", String::from_utf8_lossy(&got.body))));
-    let yaml = site(&[a.addr], "", "");
+    // (A rule that is content with less must not hide that the rest is missing.)
+    let yaml = site(&[a.addr], "", "    http_request: [\"wait-for-body time 5s at-least 2\"]\n");
     let (small, big) = with(yaml, |p| {
         let mut s = connect(p);
         let mut part = |bytes: &[u8]| {

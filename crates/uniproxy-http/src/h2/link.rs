@@ -144,10 +144,6 @@ impl<S: Side> Link<S> {
         true
     }
 
-    pub fn open_streams(&self) -> usize {
-        self.conn.borrow().open_streams()
-    }
-
     /// The streams that somebody is at work on, the one that has just ended included.
     pub fn served(&self) -> usize {
         self.streams.borrow().len()

@@ -168,3 +168,64 @@ fn retries_zero_gives_up_on_a_refused_connect_and_the_default_does_not() {
         assert_eq!(b.body, b"live");
     });
 }
+
+fn post() -> Vec<u8> {
+    b"POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 0\r\n\r\n".to_vec()
+}
+
+#[test]
+fn postonly_sets_the_cookie_only_on_answers_to_post() {
+    rt::block_on(async {
+        let b0 = backend(|_| ok("b0"));
+        let b1 = backend(|_| ok("b1"));
+        let p = proxy(&two_servers(b0.addr, b1.addr, ", postonly: true"), opts());
+        let (get_answer, post_answer) = client(move || (one(p, &get(None)).unwrap(), one(p, &post()).unwrap())).await;
+        assert!(get_answer.header("set-cookie").is_none(), "a GET answer gets no cookie");
+        assert!(post_answer.header("set-cookie").is_some_and(|c| c.starts_with("SRV=s")), "a POST answer gets it");
+    });
+}
+
+#[test]
+fn several_domains_and_attrs_follow_the_server_in_set_cookie() {
+    rt::block_on(async {
+        let b0 = backend(|_| ok("b0"));
+        let b1 = backend(|_| ok("b1"));
+        let block = ", domain: [a.test, .b.test], attrs: [\"SameSite=Lax\"], httponly: true";
+        let p = proxy(&two_servers(b0.addr, b1.addr, block), opts());
+        let r = client(move || one(p, &get(None)).unwrap()).await;
+        let c = r.header("set-cookie").expect("a Set-Cookie");
+        assert!(c.ends_with("; path=/; domain=a.test; domain=.b.test; HttpOnly; SameSite=Lax"), "{c}");
+    });
+}
+
+#[test]
+/// `cookie: off` is HAProxy's server without a cookie: its answers remove the client's cookie.
+fn a_server_without_a_cookie_value_has_its_cookie_removed() {
+    rt::block_on(async {
+        let b0 = backend(|_| ok("b0"));
+        let b1 = backend(|_| ok("b1"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to:\n      - addr: \"{}\"\n        cookie: s0\n        name: s0\n      - addr: \"{}\"\n        name: s1\n        cookie: off\n    balance: first\n    health: off\n    use_server: [\"s1\"]\n    cookie: {{ name: SRV }}\n",
+            b0.addr, b1.addr
+        );
+        let p = proxy(&cfg, opts());
+        let r = client(move || one(p, &get(None)).unwrap()).await;
+        assert_eq!(r.body, b"b1", "use_server sends the request to the server without a cookie");
+        assert_eq!(r.header("set-cookie").as_deref(), Some("SRV=; Expires=Thu, 01-Jan-1970 00:00:01 GMT; path=/"));
+    });
+}
+
+/// A server with no `cookie:` of its own keeps the id derived from its address, as before `off`
+/// existed: the client gets it in `Set-Cookie`, the same between starts.
+#[test]
+fn a_server_without_a_cookie_key_is_named_by_a_derived_id() {
+    rt::block_on(async {
+        let b0 = backend(|_| ok("b0"));
+        let cfg = format!("sites:\n  a.test:\n    to: [\"{}\"]\n    health: off\n    cookie: {{ name: SRV }}\n", b0.addr);
+        let p = proxy(&cfg, opts());
+        let r = client(move || one(p, &get(None)).unwrap()).await;
+        let want = cookie::id_of(&b0.addr.to_string(), None);
+        let set = r.header("set-cookie").expect("a Set-Cookie");
+        assert!(set.starts_with(&format!("SRV={want};")), "{set} must name the server by {want}");
+    });
+}

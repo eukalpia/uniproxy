@@ -165,6 +165,9 @@ fn tcp_match(words: &[Word]) -> Result<(TcpExpect, usize), String> {
         "string" => TcpExpect::String(operand(words)?.as_bytes().to_vec()),
         "rstring" => TcpExpect::RString(operand(words)?.to_string()),
         "binary" => TcpExpect::Binary(unhex(operand(words)?).ok_or("binary: ожидалась hex-строка")?),
+        "rbinary" => TcpExpect::RBinary(operand(words)?.to_string()),
+        "string-lf" => TcpExpect::StringLf(operand(words)?.to_string()),
+        "binary-lf" => TcpExpect::BinaryLf(operand(words)?.to_string()),
         _ => return Err(format!("{kw}: не переносится")),
     };
     Ok((test, 2))

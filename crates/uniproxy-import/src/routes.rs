@@ -26,7 +26,10 @@ pub use self::listen::SniPolicy;
 mod logs;
 mod persist;
 mod rules;
+mod share;
 mod site;
+pub(crate) mod tcp_content;
+mod site_compress;
 mod stick;
 mod site_opts;
 mod tcp;
@@ -83,6 +86,8 @@ pub struct Built {
     pub http_errors: Vec<HttpErrors>,
     /// `dns`: who resolves the names of servers (from the `resolvers` sections).
     pub dns: Dns,
+    /// The `resolvers` sections that `do-resolve` rules name.
+    pub resolvers: Vec<(String, uniproxy_config::model::Resolver)>,
     /// The stick tables that `stick` lines keep clients in (`stick_tables` of the output).
     pub stick_tables: Vec<StickTableDef>,
     /// run.node and run.description, from `node` and `description` of global.
@@ -92,6 +97,8 @@ pub struct Built {
     pub worker_id: Option<String>,
     /// `server_state.file` of the output, from `server-state-file` joined with `server-state-base`.
     pub server_state: Option<String>,
+    /// `ssl-load-extra-del-ext`: the global `tls` block says `key_del_ext`.
+    pub key_del_ext: bool,
     pub stop: crate::interp::stop::Stop,
     /// `tune.h2.*` and `tune.http.maxhdr`: the limits block of the output.
     pub tune: crate::interp::Tune,
@@ -149,6 +156,11 @@ pub fn build(
     let mut sites: Vec<Site> = Vec::new();
     let mut site_line: HashMap<String, usize> = HashMap::new();
     let mut tcp: Vec<TcpListener> = Vec::new();
+    // The TCP frontends that name each backend, with their lines: a backend used by more than one
+    // gets a pool of its own in each, so the limits of its servers are not shared.
+    let mut tcp_users: HashMap<String, Vec<usize>> = HashMap::new();
+    // The backends whose `id` and `guid` a TCP route already has.
+    let mut tcp_idents: HashSet<String> = HashSet::new();
     let mut quic: Vec<QuicBind> = Vec::new();
 
     for p in proxies.iter().filter(|p| p.is_frontend()) {
@@ -231,20 +243,27 @@ pub fn build(
                 }
             }
             Mode::Tcp => {
+                for name in tcp::backend_names(p) {
+                    tcp_users.entry(name).or_default().push(p.line);
+                }
+                site_compress::tcp_frontend_check(p, cx);
                 http3::tcp_frontend(p, cx);
                 let logs = site_log(p, globals, cx);
-                tcp.extend(tcp_frontend(p, &backends, &lists, cx).into_iter().map(|mut l| {
+                tcp.extend(tcp_frontend(p, &backends, &lists, &mut tcp_idents, cx).into_iter().map(|mut l| {
                     l.log = logs.clone();
                     l
                 }));
             }
         }
     }
+    tcp::share_note(&tcp_users, cx);
 
     let (h3_listen, h3_limits) = http3::finish(&quic, &globals.tune.quic, cx);
+    share::backends(&mut sites);
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
     let dns = dns::build(proxies, resolvers, cx);
+    let named = dns::named(proxies, resolvers, cx);
     Built {
         mailers: Vec::new(),
         peers: Vec::new(),
@@ -267,12 +286,14 @@ pub fn build(
         userlists,
         http_errors: pages,
         dns,
+        resolvers: named,
         stick_tables,
         front,
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
         worker_id: globals.worker_id.as_ref().map(|(id, _)| id.clone()),
         server_state: crate::server_state::file_of(globals),
+        key_del_ext: globals.key_del_ext,
         stop: globals.stop,
         tune: globals.tune.clone(),
         set_vars: globals.set_vars.clone(),

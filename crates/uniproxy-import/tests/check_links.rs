@@ -33,7 +33,7 @@ fn tcp_app(backend: &str) -> String {
 fn health_of(src: &str, host: &str) -> HealthCheck {
     let (cfg, _) = ok(src);
     if host.is_empty() {
-        return cfg.tcp[0].health.clone();
+        return cfg.tcp[0].pool.health.clone();
     }
     only_proxy(&cfg, host).health
 }

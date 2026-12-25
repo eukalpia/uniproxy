@@ -44,6 +44,8 @@ const LIMITS_KEYS: &[&str] = &[
     "max_compression_rate",
     "max_compression_cpu",
     "max_compressions",
+    "max_pipes",
+    "spread_connections",
     "peers_max_updates",
     "header_timeout",
     "keepalive_timeout",
@@ -263,6 +265,23 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, value::parse_max_connections),
         None => Some(base.max_compressions),
     };
+    let max_pipes = match get(entries, "max_pipes") {
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "max_pipes", 0, 1_000_000).map(Some)),
+        None => Some(base.max_pipes),
+    };
+    let spread_connections = match get(entries, "spread_connections") {
+        Some(e) => match text(d, &e.value) {
+            Some("load") => Some(SpreadConnections::Load),
+            Some("even") => Some(SpreadConnections::Even),
+            Some("off") => Some(SpreadConnections::Off),
+            Some(other) => {
+                d.err(e.value.pos, format!("spread_connections: \"{other}\" неизвестно"), Some("load, even или off".into()));
+                None
+            }
+            None => None,
+        },
+        None => Some(base.spread_connections),
+    };
     let spread_checks = match get(entries, "spread_checks") {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "spread_checks", 0, 50).map(|v| v as u8)),
         None => Some(base.spread_checks),
@@ -313,6 +332,8 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         max_spread_checks: max_spread_checks?,
         sockets: sockets?,
         max_compressions: max_compressions?,
+        max_pipes: max_pipes?,
+        spread_connections: spread_connections?,
         peers_max_updates: peers_max_updates?,
         max_connections: max_connections?,
         max_tls_connections,

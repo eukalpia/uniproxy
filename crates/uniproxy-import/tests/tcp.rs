@@ -26,28 +26,32 @@ fn postgres_style_tcp_listener_with_backup_and_health() {
     assert_eq!(cfg.tcp.len(), 1);
     let l = &cfg.tcp[0];
     assert_eq!(l.listen, Address::Any { port: 5432 });
-    assert_eq!(l.balance, Balance::First);
-    assert_eq!(l.backends.len(), 2);
-    assert!(l.backends[1].backup);
-    assert!(l.health.enabled);
-    assert_eq!(l.health.path, None);
-    assert_eq!(l.health.every, Duration::from_secs(3));
-    assert_eq!(l.timeouts.connect, Duration::from_secs(3));
+    assert_eq!(l.pool.balance, Balance::First);
+    assert_eq!(l.pool.backends.len(), 2);
+    assert!(l.pool.backends[1].backup);
+    assert!(l.pool.health.enabled);
+    assert_eq!(l.pool.health.path, None);
+    assert_eq!(l.pool.health.every, Duration::from_secs(3));
+    assert_eq!(l.pool.timeouts.connect, Duration::from_secs(3));
     assert_eq!(l.max_connections, 500);
 }
 
 #[test]
 fn tcp_timeouts_are_those_of_the_client_and_of_the_server() {
-    let of = |src: &str| ok(src).0.tcp[0].timeouts.clone();
+    let of = |src: &str| {
+        let t = ok(src).0.tcp.remove(0);
+        (t.client_timeouts, t.pool.timeouts)
+    };
     let minutes = |n: u64| Duration::from_secs(n * 60);
-    let t = of(PG);
-    assert_eq!((t.client, t.idle), (Some(minutes(30)), minutes(10)));
-    assert_eq!((t.client_fin, t.server_fin), (None, None));
+    let (c, t) = of(PG);
+    assert_eq!((c.client, t.idle), (Some(minutes(30)), minutes(10)));
+    assert_eq!((c.client_fin, t.server_fin), (None, None));
 
-    let t = of(&PG.replace("timeout client 30m\n", "timeout client 30m\n    timeout client-fin 1m\n"));
-    assert_eq!(t.client_fin, Some(minutes(1)));
-    let t = of(&PG.replace("timeout client 30m\n", "timeout client 30m\n    timeout tunnel 60m\n"));
-    assert_eq!((t.client, t.idle), (None, minutes(60)));
+    let (c, _) = of(&PG.replace("timeout client 30m\n", "timeout client 30m\n    timeout client-fin 1m\n"));
+    assert_eq!(c.client_fin, Some(minutes(1)));
+    // A tunnel counts for both ends, as HAProxy does.
+    let (c, t) = of(&PG.replace("timeout client 30m\n", "timeout client 30m\n    timeout tunnel 60m\n"));
+    assert_eq!((c.client, t.idle), (Some(minutes(60)), minutes(60)));
 }
 
 #[test]
@@ -66,14 +70,14 @@ fn send_proxy_v2_on_all_servers_becomes_listener_send_proxy() {
         )
         .replace("backup\n", "backup send-proxy-v2\n");
     let (cfg, _) = ok(&src);
-    assert!(cfg.tcp[0].backends.iter().all(|b| b.send_proxy == ProxyProtocol::V2));
+    assert!(cfg.tcp[0].pool.backends.iter().all(|b| b.send_proxy == ProxyProtocol::V2));
 }
 
 #[test]
 fn send_proxy_is_an_option_of_each_server() {
     let src = PG.replace("check inter 3s fall 2 rise 1\n", "check inter 3s fall 2 rise 1 send-proxy\n");
     let (cfg, _) = ok(&src);
-    let of: Vec<_> = cfg.tcp[0].backends.iter().map(|b| b.send_proxy).collect();
+    let of: Vec<_> = cfg.tcp[0].pool.backends.iter().map(|b| b.send_proxy).collect();
     assert!(of.contains(&ProxyProtocol::V1) && of.contains(&ProxyProtocol::Off), "{of:?}");
 }
 
@@ -84,8 +88,9 @@ fn tcp_rejects_uri_balance() {
     assert!(has_error(&d, 9, "uri"), "{d:#?}");
 }
 
+/// A conditional `use_backend` in TCP is a route of the listener, with the ACL it names.
 #[test]
-fn tcp_frontend_with_conditional_use_backend_is_error() {
+fn tcp_frontend_with_conditional_use_backend_is_a_route() {
     let src = "frontend pg\n\
                \x20   bind :5432\n\
                \x20   mode tcp\n\
@@ -94,8 +99,13 @@ fn tcp_frontend_with_conditional_use_backend_is_error() {
                backend db\n\
                \x20   mode tcp\n\
                \x20   server d1 10.0.1.1:5432\n";
-    let d = fail(src);
-    assert!(has_error(&d, 5, "TCP"), "{d:#?}");
+    let (cfg, _) = ok(src);
+    let l = &cfg.tcp[0];
+    assert!(l.pool.backends.is_empty(), "no default backend: no servers of its own");
+    assert_eq!(l.routes.len(), 1);
+    assert_eq!(l.routes[0].cond.as_ref().map(|c| c.text.as_str()), Some("if x"));
+    assert_eq!(l.routes[0].pool.backends.len(), 1);
+    assert!(l.acls.iter().any(|a| a.name == "x"), "the ACL of the route is the listener's");
 }
 
 #[test]
@@ -112,7 +122,7 @@ fn tcp_request_rule_is_kept_in_tcp_mode() {
 fn tcp_retries_and_maxconn_map_to_listener_fields() {
     let src = PG.replace("    balance first\n", "    balance first\n    retries 5\n");
     let (cfg, _) = ok(&src);
-    assert_eq!(cfg.tcp[0].retries, 5);
+    assert_eq!(cfg.tcp[0].pool.retries, 5);
 }
 
 #[test]
@@ -138,14 +148,14 @@ fn tcp_listener_without_backend_is_error() {
 #[test]
 fn a_disabled_tcp_server_stays_disabled() {
     let (cfg, _) = ok("listen db\n    mode tcp\n    bind :5432\n    server a 10.0.0.1:5432\n    server b 10.0.0.2:5432 disabled\n");
-    assert_eq!(cfg.tcp[0].backends.iter().map(|b| b.disabled).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(cfg.tcp[0].pool.backends.iter().map(|b| b.disabled).collect::<Vec<_>>(), [false, true]);
 }
 
 /// Nothing ties a TCP client to a server, so nobody would wait for this one.
 #[test]
 fn maxqueue_in_tcp_is_left_out_and_said_so() {
     let (cfg, diags) = ok("listen db\n    mode tcp\n    bind :5432\n    server a 10.0.0.1:5432 maxconn 5 maxqueue 7\n");
-    assert_eq!((cfg.tcp[0].backends[0].max_connections, cfg.tcp[0].backends[0].maxqueue), (Some(5), 0));
+    assert_eq!((cfg.tcp[0].pool.backends[0].max_connections, cfg.tcp[0].pool.backends[0].maxqueue), (Some(5), 0));
     assert!(diags.iter().any(|d| d.message.contains("maxqueue")), "{diags:#?}");
 }
 
@@ -165,7 +175,7 @@ fn ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener() {
     assert_eq!(t.cert, Some("/etc/d.pem".into()));
     assert_eq!(t.certs, [CertRef::Path("/etc/a.pem".into()), CertRef::Path("/etc/certs/".into())]);
     assert_eq!(t.alpn, ["imap", "pop3"]);
-    assert_eq!(t.client_auth, Some(ClientAuth { ca: "/etc/ca.pem".into(), required: false, crl: None, ca_names: true }));
+    assert_eq!(t.client_auth, Some(ClientAuth { ca: "/etc/ca.pem".into(), required: false, crl: None, ca_names: true, ca_verify: None }));
     assert_eq!((t.policy.min_version, t.policy.tickets), (TlsVersion::Tls13, false));
 
     let strict = tls_with("ssl crt /etc/a.pem strict-sni");

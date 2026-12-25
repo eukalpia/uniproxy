@@ -14,6 +14,7 @@ mod settle;
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use uniproxy_h1::{BodyKind, Header, Request, Version, connection_tokens};
 use uniproxy_route::SiteId;
@@ -23,7 +24,7 @@ use crate::client_conn::ClientConn;
 use crate::exchange::Exchange;
 use crate::head::split_target;
 use crate::place::Place;
-use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume, Wait};
+use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume};
 use crate::service::Worker;
 use crate::timeline::Arrival;
 use crate::txn::Txn;
@@ -56,6 +57,9 @@ pub(crate) struct Memo {
     pub(crate) follows: Option<Follows>,
     /// What had arrived of the body when the rules last waited for it.
     body: Option<Vec<u8>>,
+    /// The most of it that has been waited for, and the longest wait that was in vain.
+    sought: usize,
+    in_vain: Duration,
     /// Who the request is from: another than its connection says when a trusted proxy passed it on,
     /// or when a rule says so.
     client: Option<Rc<ClientConn>>,
@@ -78,6 +82,8 @@ impl Memo {
             txn: None,
             follows: None,
             body: None,
+            sought: 0,
+            in_vain: Duration::ZERO,
             client: None,
             moved: Cell::default(),
             site: None,
@@ -209,10 +215,11 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
     let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, parts };
     admission::admit(&d, memo.first_round())?;
-    if ext.rules_see_body && body != BodyKind::None && memo.body.is_none() {
-        // As long as the rules would wait themselves, if that is longer.
-        let time = w.svc.opts.head_timeout.max(ext.body_wait);
-        return Err(Halt::Wait { why: Wait::Body { enough: BODY_SEEN, time }, resume: None });
+    if body != BodyKind::None
+        && memo.sought < BODY_SEEN
+        && let Some(why) = ext.body.wait(w.svc.opts.head_timeout)
+    {
+        return Err(Halt::Wait { why, resume: None });
     }
     let decided = rules::run(&d, memo);
     let moved = conn.after(&memo.moved.take());

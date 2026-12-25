@@ -84,7 +84,17 @@ pub fn try_api(port: u16, token: &str, command: &str) -> Option<String> {
 pub struct Proc(pub Child);
 
 pub fn start(config: &Path) -> Proc {
-    Proc(Command::new(BIN).arg("-c").arg(config).args(["--threads", "2"]).spawn().unwrap())
+    start_on(2, config)
+}
+
+/// With one thread the servers take their turns in the order of the configuration. Each thread begins its
+/// round at another server, and which thread a client gets is not known.
+pub fn start_on_one(config: &Path) -> Proc {
+    start_on(1, config)
+}
+
+fn start_on(threads: u32, config: &Path) -> Proc {
+    Proc(Command::new(BIN).arg("-c").arg(config).args(["--threads", &threads.to_string()]).spawn().unwrap())
 }
 
 impl Drop for Proc {

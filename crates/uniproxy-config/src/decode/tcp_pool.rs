@@ -1,0 +1,181 @@
+//! Пул TCP-listener-а: серверы и то, что HAProxy хранит в backend. Маршрут берёт у слушателя всё,
+//! чего сам не задал: здесь это одно место.
+
+use crate::error::{Diags, Pos};
+use crate::model::*;
+use crate::syntax::{Entry, Node};
+use crate::value;
+
+use super::backend::{Around, decode_backend_tls, decode_backends};
+use super::health::{Named, decode_health, default_tcp_health};
+use super::mail::{AlertsPatch, complete, decode_alerts};
+use super::proxy::{check_minconn, check_server_names};
+use super::server_check::check_server_checks;
+use super::server_socket;
+use super::util::{bool_value, get, plain_typed, typed};
+
+/// Ключи, которые задают пул: у листенера они делают пул по умолчанию, у маршрута — его пул.
+pub(super) const POOL_KEYS: &[&str] = &[
+    "to",
+    "balance",
+    "hash",
+    "health",
+    "backend_tls",
+    "server_socket",
+    "stick",
+    "use_server",
+    "force_persist",
+    "persist",
+    "redispatch",
+    "allbackups",
+    "fullconn",
+    "persist_rdp_cookie",
+    "send_proxy",
+    "retries",
+    "abort_on_close",
+    "alerts",
+];
+
+/// `send_proxy` of the servers of a pool. A route without it takes the listener's `inherited`.
+pub(super) fn decode_send_proxy(d: &mut Diags, entries: &[Entry], inherited: ProxyProtocol) -> Option<ProxyProtocol> {
+    match get(entries, "send_proxy") {
+        Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
+        None => Some(inherited),
+    }
+}
+
+/// Builds one pool from the keys of its block. `to` is its servers; `None` is a listener with
+/// routes and no default servers. A route passes the listener's pool as `inherited`; the keys it
+/// does not set are taken from there. `timeouts` are decoded by the caller, who knows the block.
+pub(super) fn decode_pool(
+    d: &mut Diags,
+    pos: Pos,
+    entries: &[Entry],
+    named: &[Named],
+    to: Option<&Node>,
+    inherited: Option<&TcpPool>,
+    (send_proxy, timeouts): (ProxyProtocol, TcpTimeouts),
+) -> Option<TcpPool> {
+    let backend_tls = match get(entries, "backend_tls") {
+        Some(e) => decode_backend_tls(d, &e.value, BackendTls::default()),
+        None => Some(inherited.map_or_else(BackendTls::default, |p| p.backend_tls.clone())),
+    };
+    let server_socket = match get(entries, "server_socket") {
+        Some(_) => server_socket::of_route(d, entries),
+        None => Some(inherited.map_or_else(ServerSocket::default, |p| p.server_socket.clone())),
+    };
+    let around = Around {
+        send_proxy,
+        tls: backend_tls.clone().unwrap_or_default(),
+        socket: server_socket.clone().unwrap_or_default(),
+        named,
+    };
+    let backends = match to {
+        Some(n) => decode_backends(d, n, &around).and_then(|list| {
+            // What the TCP pools do not do is an error, not a key without effect. `maxqueue` is for
+            // clients that belong to a server, and nothing ties them to one here.
+            if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || !matches!(b.cookie, ServerCookie::Derived) || b.pool_name.is_some()) {
+                d.err(pos, "track, maxqueue, cookie и pool_name у сервера tcp не поддерживаются: только HTTP-маршруты", None);
+                return None;
+            }
+            Some(list)
+        }),
+        None => Some(Vec::new()),
+    };
+
+    let balance = match get(entries, "balance") {
+        Some(e) => super::tcp::decode_tcp_balance(d, &e.value),
+        None => Some(inherited.map_or(Balance::RoundRobin, |p| p.balance.clone())),
+    };
+    let hash = match get(entries, "hash") {
+        Some(e) => super::hash::decode_hash(d, &e.value),
+        None => Some(inherited.map_or_else(HashConfig::default, |p| p.hash)),
+    };
+    let health = match get(entries, "health") {
+        Some(e) => decode_health(d, &e.value, true, named),
+        None => Some(inherited.map_or_else(default_tcp_health, |p| p.health.clone())),
+    };
+    // `stick`, `use_server`, `force_persist` and `persist_rdp_cookie` name servers and table ids of
+    // their own pool: a route does not take them from the listener, only what it writes itself.
+    let stick = match get(entries, "stick") {
+        Some(e) => super::rules::decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let use_server = match get(entries, "use_server") {
+        Some(e) => super::proxy::decode_use_server(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let force_persist = match get(entries, "force_persist") {
+        Some(e) => super::proxy::decode_conditions(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let persist = match get(entries, "persist") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(inherited.is_some_and(|p| p.persist)),
+    };
+    let redispatch = match get(entries, "redispatch") {
+        Some(e) => super::proxy::decode_redispatch(d, &e.value),
+        None => Some(inherited.and_then(|p| p.redispatch)),
+    };
+    let persist_rdp_cookie = match get(entries, "persist_rdp_cookie") {
+        Some(e) => super::tcp::decode_rdp_name(d, &e.value),
+        None => Some(None),
+    };
+    let allbackups = match get(entries, "allbackups") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(inherited.is_some_and(|p| p.allbackups)),
+    };
+    let fullconn = match get(entries, "fullconn") {
+        Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),
+        None => Some(inherited.and_then(|p| p.fullconn)),
+    };
+    let retries = match get(entries, "retries") {
+        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_retries),
+        None => Some(inherited.map_or(3, |p| p.retries)),
+    };
+    let abort_on_close = match get(entries, "abort_on_close") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(inherited.is_some_and(|p| p.abort_on_close)),
+    };
+    let alerts = match get(entries, "alerts") {
+        Some(e) => decode_alerts(d, &e.value).and_then(|own| complete(d, &own, &AlertsPatch::default())),
+        None => Some(inherited.and_then(|p| p.alerts.clone())),
+    };
+
+    let (backends, health) = (backends?, health?);
+    if let Some(list) = use_server.as_ref()
+        && !check_server_names(d, &backends, list, pos)
+    {
+        return None;
+    }
+    if !check_minconn(d, &backends, pos) {
+        return None;
+    }
+    if !check_server_checks(d, &backends, &health, pos) {
+        return None;
+    }
+    if backends.iter().any(|b| b.check.as_ref().is_some_and(|c| c.observe == Some(Some(ObserveMode::Layer7)))) {
+        d.err(pos, "observe: layer7 смотрит на ответы HTTP, а у TCP-listener их нет: здесь только layer4", None);
+        return None;
+    }
+    Some(TcpPool {
+        backends,
+        balance: balance?,
+        hash: hash?,
+        health,
+        timeouts,
+        backend_tls: backend_tls?,
+        allbackups: allbackups?,
+        fullconn: fullconn?,
+        persist_rdp_cookie: persist_rdp_cookie?,
+        use_server: use_server?,
+        force_persist: force_persist?,
+        persist: persist?,
+        redispatch: redispatch?,
+        stick: stick?,
+        retries: retries?,
+        abort_on_close: abort_on_close?,
+        server_socket: server_socket?,
+        alerts: alerts?,
+    })
+}

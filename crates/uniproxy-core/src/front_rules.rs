@@ -34,13 +34,15 @@ pub struct Guest {
     pub stick: Option<Rc<StickState>>,
     /// It sends a PROXY header before anything else (`expect-proxy layer4`).
     pub expects_proxy: bool,
+    /// The `do-log` calls of the connection rules, which the visit takes over.
+    pub asked: Vec<crate::visit::Asked>,
 }
 
 impl Guest {
     /// `stick`: the tables of the process, if rules or logs may ask for them.
     pub fn new(ends: Ends, stick: Option<&Shared>) -> Guest {
         let stick = stick.map(|s| Rc::new(StickState::tcp(s.tables.clone(), s.epoch)));
-        Guest { ends, vars: Vars::default(), stick, expects_proxy: false }
+        Guest { ends, vars: Vars::default(), stick, expects_proxy: false, asked: Vec::new() }
     }
 
     /// What the rules see of it.
@@ -54,6 +56,7 @@ impl Guest {
             vars: &self.vars,
             stick: self.stick.as_deref(),
             payload: None,
+            response: None,
             may_change: false,
         }
     }
@@ -110,6 +113,9 @@ impl FrontRules {
     pub fn on_connection(&self, around: &dyn Around, wire: Wire<'_>, guest: &mut Guest) -> Result<(), Parting> {
         let (verdict, edits) = run(&self.connection, &guest.seen(around, wire));
         guest.expects_proxy = edits.expects_proxy();
+        if !edits.do_logs().is_empty() {
+            guest.asked.extend(edits.do_logs().iter().cloned());
+        }
         carry_out(&edits, wire, &mut guest.ends, &mut guest.vars);
         verdict
     }
@@ -161,7 +167,7 @@ pub(crate) struct Lines {
     pub content: Vec<(String, Pos)>,
 }
 
-fn place_of(line: &RuleText) -> Pos {
+pub(crate) fn place_of(line: &RuleText) -> Pos {
     Pos { file: line.file.clone(), line: line.line as u32 }
 }
 
@@ -182,6 +188,11 @@ impl Compiler {
             }
         }
         Compiler { set, errors }
+    }
+
+    /// All that conditions may name.
+    pub fn set(&self) -> &AclSet {
+        &self.set
     }
 
     pub fn sort(&mut self, lines: &[RuleText]) -> Lines {
@@ -207,6 +218,11 @@ impl Compiler {
             self.errors.extend(errors.iter().map(|e| format!("{}: {}", e.pos, e.message)));
             RuleSet::parse(&[], &self.set, phase).expect("no rules, no errors")
         })
+    }
+
+    /// Records an error of the lines that the compiler does not take.
+    pub fn error(&mut self, message: String) {
+        self.errors.push(message);
     }
 
     pub fn done<T>(self, compiled: T) -> Result<T, String> {

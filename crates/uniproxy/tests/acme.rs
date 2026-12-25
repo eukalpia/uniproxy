@@ -1,108 +1,281 @@
-//! Automatic HTTPS end to end: the binary gets a certificate from Pebble (Let's Encrypt's
-//! test CA, validation always succeeds) and starts serving it without a restart.
-//!
-//! ACME_PEBBLE=1 cargo test -p uniproxy --test all -- acme:: --ignored --nocapture
+//! Automatic certificates end to end: the binary gets them from a small ACME authority of the
+//! tests (`acme_ca`), serves them without a restart, and answers `acme status`, `acme renew` and
+//! `acme challenge_ready`.
 
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::support::free_port;
+use crate::acme_ca::{Ca, start as start_ca};
+use crate::support::tls::seen;
+use crate::support::{Proc, api, free_port};
 
-const IMAGE: &str = "ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef";
 const BIN: &str = env!("CARGO_BIN_EXE_uniproxy");
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const SITE: &str = "auto.uniproxy-e2e.com";
+const DNS_SITE: &str = "dns.uniproxy-e2e.com";
 
-fn docker(args: &[&str]) -> String {
-    let out = Command::new("docker").args(args).output().expect("docker");
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
+/// A directory for one test, removed when the test ends.
+struct Dir(PathBuf);
 
-struct Cleanup(String, Option<Child>, PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        if let Some(c) = &mut self.1 {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-        docker(&["rm", "-fv", &self.0]);
-        let _ = std::fs::remove_dir_all(&self.2);
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("acme-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
     }
 }
 
-/// Does a TLS handshake for `name` succeed, presenting a certificate for that name?
-fn handshake_ok(port: u16, name: &str) -> bool {
-    use rustls::pki_types::ServerName;
-    let cfg = uniproxy_tls::client_config(uniproxy_tls::RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[]).unwrap();
-    let name = name.to_string();
-    uniproxy_rt::block_on(async move {
-        let Ok(tcp) = uniproxy_rt::TcpStream::connect(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await else { return false };
-        let sni = ServerName::try_from(name).unwrap();
-        uniproxy_rt::timeout(Duration::from_secs(3), uniproxy_tls::TlsClientStream::connect(tcp, sni, Arc::clone(&cfg)))
-            .await
-            .is_ok_and(|r| r.is_ok())
-    })
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Waits until `ok` holds, for at most `secs`.
+fn wait_for(secs: u64, what: &str, mut ok: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !ok() {
+        assert!(t.elapsed() < Duration::from_secs(secs), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The certificate the proxy shows for `name`, if it is one of the authority's.
+fn served_by_ca(https: u16, ca: &Ca, name: &str) -> Option<Vec<u8>> {
+    let der = seen(https, name)?;
+    ca.state.lock().unwrap().issued.contains(&der).then_some(der)
+}
+
+struct Setup {
+    /// Stopped first: the fields are dropped in this order.
+    _proxy: Proc,
+    _dir: Dir,
+    /// The authorities, in the order given to `setup`.
+    cas: Vec<Ca>,
+    https: u16,
+    admin: u16,
+    stderr: PathBuf,
+}
+
+impl Setup {
+    fn ca(&self) -> &Ca {
+        &self.cas[0]
+    }
+}
+
+impl Drop for Setup {
+    /// A failing test shows what the proxy said.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let said = std::fs::read_to_string(&self.stderr).unwrap_or_default();
+            eprintln!("the proxy said:\n{said}");
+        }
+    }
+}
+
+/// Starts `count` authorities and the proxy. `config` gets the directory URLs of the authorities,
+/// the storage directory, and the ports of the proxy (http, https, admin), and returns the
+/// configuration text. Every authority's root is trusted by the proxy. The proxy's messages go to
+/// `stderr.txt` in the test directory.
+fn setup(tag: &str, count: usize, config: impl FnOnce(&[String], &Path, [u16; 3]) -> String) -> Setup {
+    let dir = Dir::new(tag);
+    let (http, https, admin) = (free_port(), free_port(), free_port());
+    let mut cas = Vec::new();
+    let mut roots = String::new();
+    for i in 0..count {
+        let root = dir.0.join(format!("ca-root-{i}.pem"));
+        let ca = start_ca(http, &root, false);
+        roots.push_str(&ca.root_pem);
+        cas.push(ca);
+    }
+    let roots_file = dir.0.join("ca-roots.pem");
+    std::fs::write(&roots_file, roots).unwrap();
+    let urls: Vec<String> = cas.iter().map(|c| c.url.clone()).collect();
+    let storage = dir.0.join("storage");
+    let config_file = dir.0.join("uniproxy.yaml");
+    std::fs::write(&config_file, config(&urls, &storage, [http, https, admin])).unwrap();
+    let stderr = dir.0.join("stderr.txt");
+    let child = Command::new(BIN)
+        .arg("-c")
+        .arg(&config_file)
+        .args(["--threads", "2"])
+        .env("UNIPROXY_ACME_CA_ROOT", &roots_file)
+        .stdout(Stdio::null())
+        .stderr(File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    Setup { _proxy: Proc(child), _dir: dir, cas, https, admin, stderr }
+}
+
+/// The configuration of one authority, with the sites given as text.
+fn one_ca(sites: String, tls: String) -> impl FnOnce(&[String], &Path, [u16; 3]) -> String {
+    move |urls, storage, [http, https, admin]| {
+        format!(
+            "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", admin: \"127.0.0.1:{admin}\" }}\n\
+             api: {{ token: {TOKEN} }}\n\
+             log: {{ access: off }}\n\
+             tls: {{ acme_ca: \"{}\", storage: \"{}\"{tls} }}\n\
+             sites:\n{sites}",
+            urls[0],
+            storage.display()
+        )
+    }
+}
+
+fn site(name: &str) -> String {
+    format!("  {name}:\n    to: [\"127.0.0.1:9\"]\n    tls: auto\n")
+}
+
+fn status_row(admin: u16, name: &str) -> Option<Vec<String>> {
+    api(admin, TOKEN, "acme status")
+        .lines()
+        .find(|l| l.split('\t').next() == Some(name))
+        .map(|l| l.split('\t').map(str::to_string).collect())
 }
 
 #[test]
-#[ignore]
-fn tls_auto_site_gets_a_certificate_and_serves_it_without_restart() {
-    if std::env::var_os("ACME_PEBBLE").is_none() {
-        eprintln!("set ACME_PEBBLE=1 to run");
-        return;
-    }
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("acme-e2e-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
-    let container = format!("uniproxy-e2e-pebble-{}", std::process::id());
-    docker(&["rm", "-fv", &container]);
-    docker(&["run", "-d", "--name", &container, "-e", "PEBBLE_VA_ALWAYS_VALID=1", "-e", "PEBBLE_VA_NOSLEEP=1", "-p", "127.0.0.1::14000", IMAGE]);
-    let mut guard = Cleanup(container.clone(), None, tmp.clone());
-    let pebble_port: u16 = docker(&["port", &container, "14000"])
-        .lines()
-        .next()
-        .and_then(|l| l.rsplit(':').next())
-        .and_then(|p| p.trim().parse().ok())
-        .expect("pebble port");
-    let ca = tmp.join("pebble-root.pem");
-    docker(&["cp", &format!("{container}:/test/certs/pebble.minica.pem"), ca.to_str().unwrap()]);
+fn tls_auto_site_gets_a_certificate_and_renew_replaces_it_without_restart() {
+    let s = setup("renew", 1, one_ca(site(SITE), String::new()));
+    let (https, admin) = (s.https, s.admin);
+    let ca = s.ca();
 
-    let (http, https) = (free_port(), free_port());
-    let config = tmp.join("uniproxy.yaml");
-    std::fs::write(
-        &config,
+    // The first certificate: issued by the authority, served without a restart.
+    let mut first = None;
+    wait_for(60, "no certificate was served", || {
+        first = served_by_ca(https, ca, SITE);
+        first.is_some()
+    });
+    let first = first.unwrap();
+    let row = status_row(admin, SITE).expect("acme status lists the certificate");
+    assert_eq!(row[1], "default", "{row:?}");
+    assert_eq!(row[2], "Scheduled", "{row:?}");
+    assert_ne!(row[3], "-", "expiry is shown: {row:?}");
+    assert!(seen(https, "other.uniproxy-e2e.com").is_none(), "no certificate for a name that has none");
+
+    // Renewal on request. The authority holds the challenge, so the first renewal is still running
+    // when the second one is asked for: that one is refused, and only one order is made.
+    ca.state.lock().unwrap().hold = true;
+    assert!(api(admin, TOKEN, &format!("acme renew {SITE}")).contains("Task started"));
+    wait_for(30, "the renewal order was not made", || ca.state.lock().unwrap().orders.len() == 2);
+    assert!(api(admin, TOKEN, &format!("acme renew {SITE}")).contains("already running"));
+    assert_eq!(status_row(admin, SITE).unwrap()[2], "Running");
+    ca.state.lock().unwrap().hold = false;
+
+    let mut second = None;
+    wait_for(60, "the renewed certificate was not served", || {
+        second = served_by_ca(https, ca, SITE).filter(|d| *d != first);
+        second.is_some()
+    });
+    assert_eq!(ca.state.lock().unwrap().orders.len(), 2, "one renewal, one order");
+    assert_ne!(second, Some(first));
+    assert!(api(admin, TOKEN, "acme renew nope.example").contains("not a certificate with ACME"));
+}
+
+#[test]
+fn dns01_waits_for_the_operator_and_then_the_authority_is_asked() {
+    let s = setup("dns", 1, one_ca(site(DNS_SITE), ", acme_challenge: dns-01, acme_dns_cli: true".into()));
+    let (https, admin) = (s.https, s.admin);
+    let ca = s.ca();
+
+    // The proxy names the record and its value in its message: the only place the operator learns them.
+    let mut value = String::new();
+    wait_for(30, "no TXT record was announced", || {
+        let text = std::fs::read_to_string(&s.stderr).unwrap_or_default();
+        let line = text.lines().find(|l| l.contains(&format!("create the TXT record _acme-challenge.{DNS_SITE} with the value ")));
+        value = line.and_then(|l| l.split("with the value ").nth(1)).and_then(|v| v.split_whitespace().next()).unwrap_or_default().to_string();
+        !value.is_empty()
+    });
+    assert!(!value.is_empty());
+    assert!(ca.state.lock().unwrap().challenge_posts.is_empty(), "the challenge is answered only after the operator's signal");
+
+    assert!(api(admin, TOKEN, &format!("acme challenge_ready {DNS_SITE} domain wrong.uniproxy-e2e.com")).contains("No TXT record"));
+    assert!(api(admin, TOKEN, &format!("acme challenge_ready {SITE} domain {DNS_SITE}")).contains("not a certificate with ACME"));
+    assert!(api(admin, TOKEN, &format!("acme challenge_ready {DNS_SITE} domain {DNS_SITE}")).contains("awaiting"));
+
+    wait_for(60, "the dns-01 certificate was not served", || served_by_ca(https, ca, DNS_SITE).is_some());
+    assert_eq!(ca.state.lock().unwrap().challenge_posts, vec![format!("dns {DNS_SITE}")]);
+}
+
+#[test]
+fn a_wildcard_gets_its_certificate_over_dns() {
+    let sites = site("\"*.wild.uniproxy-e2e.com\"");
+    let s = setup("wildcard", 1, one_ca(sites, ", acme_challenge: dns-01, acme_dns_delay: 100ms".into()));
+    wait_for(60, "the wildcard certificate was not served", || served_by_ca(s.https, s.ca(), "any.wild.uniproxy-e2e.com").is_some());
+    assert_eq!(s.ca().state.lock().unwrap().orders[0].names, ["*.wild.uniproxy-e2e.com"]);
+}
+
+#[test]
+fn named_sections_have_their_own_authority_and_a_slow_one_holds_back_only_its_own() {
+    const SLOW: &str = "slow.uniproxy-e2e.com";
+    const FAST: &str = "fast.uniproxy-e2e.com";
+    let sites = format!(
+        "  {SLOW}:\n    to: [\"127.0.0.1:9\"]\n    tls: {{ acme: slow }}\n  {FAST}:\n    to: [\"127.0.0.1:9\"]\n    tls: {{ acme: fast }}\n"
+    );
+    let s = setup("sections", 2, |urls, storage, [http, https, admin]| {
         format!(
-            "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\" }}\n\
+            "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", admin: \"127.0.0.1:{admin}\" }}\n\
+             api: {{ token: {TOKEN} }}\n\
              log: {{ access: off }}\n\
-             tls: {{ acme_ca: \"https://localhost:{pebble_port}/dir\", storage: \"{}\" }}\n\
-             sites:\n  auto.uniproxy-e2e.com:\n    to: [\"127.0.0.1:9\"]\n    tls: auto\n",
-            tmp.join("storage").display()
-        ),
-    )
-    .unwrap();
+             acme:\n  slow: {{ ca: \"{}\" }}\n  fast: {{ ca: \"{}\" }}\n\
+             tls: {{ storage: \"{}\" }}\n\
+             sites:\n{sites}",
+            urls[0],
+            urls[1],
+            storage.display()
+        )
+    });
+    let (https, admin) = (s.https, s.admin);
+    let (slow, fast) = (&s.cas[0], &s.cas[1]);
+    // The slow authority holds every challenge from the start.
+    slow.state.lock().unwrap().hold = true;
 
-    // Pebble needs a moment before it answers.
-    std::thread::sleep(Duration::from_secs(2));
-    let child = Command::new(BIN)
-        .arg("-c")
-        .arg(&config)
-        .args(["--threads", "2"])
-        .env("UNIPROXY_ACME_CA_ROOT", &ca)
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    guard.1 = Some(child);
+    wait_for(60, "the fast section's certificate was not served", || served_by_ca(https, fast, FAST).is_some());
+    assert!(served_by_ca(https, slow, SLOW).is_none(), "a held authority serves nothing");
+    let row = status_row(admin, SLOW).expect("the slow certificate is listed");
+    assert_eq!((row[1].as_str(), row[2].as_str()), ("slow", "Running"), "{row:?}");
 
-    let cert = tmp.join("storage/auto.uniproxy-e2e.com/cert.pem");
+    slow.state.lock().unwrap().hold = false;
     let t = Instant::now();
-    while !cert.exists() {
-        assert!(t.elapsed() < Duration::from_secs(60), "no certificate after 60 s");
-        std::thread::sleep(Duration::from_millis(200));
+    while served_by_ca(https, slow, SLOW).is_none() && t.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(50));
     }
-    // The running process swaps the new certificate in.
-    let t = Instant::now();
-    while !handshake_ok(https, "auto.uniproxy-e2e.com") {
-        assert!(t.elapsed() < Duration::from_secs(10), "issued certificate never served");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    assert!(!handshake_ok(https, "other.uniproxy-e2e.com"), "no certificate must be served for unknown names");
+    let served = served_by_ca(https, slow, SLOW).is_some();
+    let st = slow.state.lock().unwrap();
+    assert!(served, "slow: orders {} posts {:?} issued {}", st.orders.len(), st.challenge_posts, st.issued.len());
+    drop(st);
+    // Each section keeps its account and its certificates in its own directory.
+    let storage = s._dir.0.join("storage");
+    assert!(storage.join("slow").join(SLOW).is_dir() && storage.join("fast").join(FAST).is_dir());
+}
+
+#[test]
+fn crt_store_entry_is_served_at_once_by_a_temporary_certificate_then_by_its_section() {
+    const NAME: &str = "store.uniproxy-e2e.com";
+    let sites = format!("  {NAME}:\n    to: [\"127.0.0.1:9\"]\n    tls: {{ acme: internal }}\n");
+    let s = setup("store", 1, |urls, storage, [http, https, admin]| {
+        format!(
+            "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", admin: \"127.0.0.1:{admin}\" }}\n\
+             api: {{ token: {TOKEN} }}\n\
+             log: {{ access: off }}\n\
+             acme:\n  internal: {{ ca: \"{}\" }}\n\
+             tls: {{ storage: \"{}\", crt_store: [{{ alias: shop, acme: internal, domains: [\"{NAME}\", \"www.{NAME}\"] }}] }}\n\
+             sites:\n{sites}",
+            urls[0],
+            storage.display()
+        )
+    });
+    let (https, admin) = (s.https, s.admin);
+    let ca = s.ca();
+    // Until the authority has issued one, the entry serves a self-signed certificate of its own.
+    wait_for(30, "the temporary certificate was not served", || seen(https, NAME).is_some());
+    let temporary = seen(https, NAME).unwrap();
+    assert!(!ca.state.lock().unwrap().issued.contains(&temporary), "the first certificate is not the authority's");
+    assert!(seen(https, &format!("www.{NAME}")).is_some(), "every name of the entry is served");
+
+    wait_for(60, "the entry's certificate was not issued", || served_by_ca(https, ca, NAME).is_some());
+    let row = status_row(admin, "shop").expect("acme status lists the entry by its alias");
+    assert_eq!(row[1], "internal", "{row:?}");
 }

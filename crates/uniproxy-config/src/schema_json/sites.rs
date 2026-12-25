@@ -75,11 +75,28 @@ pub(super) fn site_schema() -> Value {
                 "anyOf": [
                     { "enum": ["on", "off"] },
                     object(json!({
-                        "algorithms": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["br", "gzip", "deflate"] } },
-                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[^/;\\s]+/[^/;\\s]+$" } },
+                        "algorithms": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["br", "gzip", "deflate"] }, "description": "По умолчанию [br, gzip]." },
+                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" } },
                         "min_size": { "$ref": "#/$defs/size" },
-                        "level": { "type": "integer", "minimum": 1, "maximum": 11 }
-                    }), &[])
+                        "level": { "type": "integer", "minimum": 1, "maximum": 11 },
+                        "offload": { "type": "boolean", "default": false, "description": "Не говорить серверам, что клиент принимает сжатые ответы: сжимает только прокси." },
+                        "requests": { "enum": ["off", "gzip", "deflate", "br"], "default": "off", "description": "Чем сжимать тела запросов для серверов: они должны это понимать." }
+                    }), &[]),
+                    object(json!({
+                        "algorithms": { "const": "off", "description": "off — ответы не сжимаются, сжимаются только запросы (requests)." },
+                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" } },
+                        "min_size": { "$ref": "#/$defs/size" },
+                        "level": { "type": "integer", "minimum": 1, "maximum": 11 },
+                        "requests": { "enum": ["gzip", "deflate", "br"], "description": "Обязателен вместе с algorithms: off." }
+                    }), &["algorithms", "requests"])
+                ]
+            },
+            "decompress": {
+                "description": "Распаковка сжатых тел. По умолчанию выключена.",
+                "anyOf": [
+                    { "enum": ["off"] },
+                    object(decompress_props("request"), &["request"]),
+                    object(decompress_props("response"), &["response"])
                 ]
             },
             "client_auth": { "$ref": "#/$defs/clientAuth" },
@@ -91,13 +108,16 @@ pub(super) fn site_schema() -> Value {
             }), &["size"]),
             "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
             "tls": {
-                "description": "auto (по умолчанию), off или блок с cert и key.",
+                "description": "auto (по умолчанию), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
                 "anyOf": [
                     { "enum": ["auto", "off"] },
                     object(json!({
                         "cert": { "type": "string", "minLength": 1 },
                         "key": { "type": "string", "minLength": 1 }
-                    }), &["cert", "key"])
+                    }), &["cert", "key"]),
+                    object(json!({
+                        "acme": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Имя секции блока acme (default — tls.acme_*)." }
+                    }), &["acme"])
                 ]
             },
             "rate_limit": { "$ref": "#/$defs/rate" },
@@ -110,8 +130,8 @@ pub(super) fn site_schema() -> Value {
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response: после http-response, на каждом ответе." },
             "errorfiles": { "type": "string", "minLength": 1, "description": "Имя секции http_errors, которую сайт импортирует." },
             "errors": { "description": "Страницы этого сайта; перекрывают импортированную секцию.", "type": "object",
-                "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
-                "additionalProperties": { "anyOf": [ { "type": "string", "minLength": 1 }, object(json!({ "loc": { "type": "string", "minLength": 1 }, "code": { "enum": [302, 303], "default": 302 } }), &["loc"]) ] }
+                "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
+                "additionalProperties": { "anyOf": [ { "type": "string", "minLength": 1 }, object(json!({ "loc": { "type": "string", "minLength": 1 }, "code": { "enum": [302, 303], "default": 302 } }), &["loc"]), object(json!({ "text": { "type": "string" }, "content_type": { "type": "string", "minLength": 1 }, "headers": { "type": "object", "additionalProperties": { "type": "string" } } }), &["text", "content_type"]) ] }
             },
             "unique_id": object(json!({
                 "format": { "type": "string", "minLength": 1, "description": "Строка log-format: id запроса." },
@@ -168,6 +188,10 @@ pub(super) fn route_schema() -> Value {
                 "description": "Условия по параметрам запроса. * — параметр должен быть.",
                 "additionalProperties": { "type": "string" }
             },
+            "by_name": { "enum": [true, false, "only"], "description": "Формат use_route другого маршрута может назвать этот; only — и сам по себе он не выбирается. По умолчанию false." },
+            "use_route": { "type": "string", "minLength": 1, "description": "Вместо to, files и redirect: запрос берёт маршрут с этим именем, на любом сайте. Или формат %[...] — тогда только маршрут с by_name; если такого нет, последний маршрут сайта, у которого нет условий." },
+            "if": { "type": "string", "minLength": 1, "description": "Условие HAProxy, после остальных условий маршрута: { src 10.0.0.0/8 } !admin || { var(txn.kind) -m str api }. Имена — из acls сайта." },
+            "unless": { "type": "string", "minLength": 1, "description": "То же условие наоборот: маршрут подходит, если оно не выполняется. Вместе с if нельзя." },
             "to": { "$ref": "#/$defs/backends" },
             "files": { "$ref": "#/$defs/files", "description": "Файлы с диска: что там есть, отдаётся без серверов. Без to то, что не найдено, — 404." },
             "redirect": { "$ref": "#/$defs/redirect" },
@@ -283,7 +307,9 @@ pub(super) fn cookie_schema() -> Value {
         "nocache": { "type": "boolean", "default": false, "description": "Cache-Control: private к ответу с Set-Cookie." },
         "httponly": { "type": "boolean", "default": false },
         "secure": { "type": "boolean", "default": false },
-        "domain": { "type": "string", "maxLength": 253, "description": "Атрибут Domain." },
+        "domain": { "description": "Атрибут Domain: строка или список доменов.", "oneOf": [{ "type": "string", "maxLength": 253 }, { "type": "array", "items": { "type": "string", "maxLength": 253 } }] },
+        "attrs": { "type": "array", "items": { "type": "string", "pattern": "^[^;\\x00-\\x1f\\x7f]+$" }, "description": "Атрибуты Set-Cookie как есть: без ; и управляющих символов." },
+        "postonly": { "type": "boolean", "default": false, "description": "Ставить cookie только в ответах на POST." },
         "maxidle": { "$ref": "#/$defs/duration", "description": "Просрочка после простоя." },
         "maxlife": { "$ref": "#/$defs/duration", "description": "Просрочка с первого визита." },
         "dynamic": { "type": "boolean", "default": false },
@@ -326,7 +352,7 @@ pub(super) fn backend_item_schema() -> Value {
                 "socket": { "$ref": "#/$defs/serverSocket", "description": "Чем соединения к этому серверу отличаются от server_socket маршрута." },
                 "http2": { "type": "boolean", "default": false, "description": "HTTP/2 к серверу (gRPC); то же, что h2:// (с TLS) или h2c:// (без TLS) в адресе. С TLS сервер может выбрать HTTP/1.1." },
                 "slowstart": { "$ref": "#/$defs/duration", "description": "После возврата в строй вес растёт от нуля до полного за это время." },
-                "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },
+                "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера. Без ключа — значение выводится из адреса. off без кавычек — у сервера нет cookie (как у HAProxy), ответ такого сервера убирает cookie клиента." },
                 "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя для use_server." },
                 "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер сервера в маршруте (HAProxy id). Уникален в маршруте; без него номер выдаётся по порядку, пропуская записанные." },
                 "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя сервера (HAProxy guid). Уникально во всей конфигурации." },
@@ -379,4 +405,20 @@ pub(super) fn site_log_schema() -> Value {
             }), &[])
         ]
     })
+}
+
+/// The properties of `decompress`. The direction `opened` must be opened (`auto` or `always`), which the
+/// decoder demands of at least one direction.
+fn decompress_props(opened: &str) -> Value {
+    let mut props = json!({
+        "request": { "enum": ["off", "auto", "always"], "default": "off", "description": "Тела запросов — для серверов. auto: что можно; always: остальное не пропускается." },
+        "response": { "enum": ["off", "auto", "always"], "default": "off", "description": "Тела ответов — для правил, кеша и клиентов." },
+        "algorithms": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["gzip", "deflate"] }, "description": "По умолчанию [gzip, deflate]." },
+        "max_ratio": {
+            "description": "Во сколько раз тело больше мегабайта может вырасти. По умолчанию 100; off — без предела.",
+            "anyOf": [{ "enum": ["off"] }, { "type": "integer", "minimum": 1, "maximum": 10000 }]
+        }
+    });
+    props[opened]["enum"] = json!(["auto", "always"]);
+    props
 }

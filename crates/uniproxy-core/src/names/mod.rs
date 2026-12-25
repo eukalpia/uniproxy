@@ -18,6 +18,7 @@ use crate::lb::{Addrs, Server};
 use table::Table;
 
 mod dns;
+pub mod lookup;
 mod stats;
 mod system;
 mod table;

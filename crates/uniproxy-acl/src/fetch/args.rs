@@ -147,7 +147,7 @@ fn slots(name: &str) -> &'static [Slot] {
         "req.cook_names" | "res.cook_names" => &[Delim],
         "req.payload" | "payload" | "res.payload" => &[Int, Int],
         "req.payload_lv" | "payload_lv" | "res.payload_lv" => &[Int, Int, Offset],
-        "req.rdp_cookie" | "rdp_cookie" => &[Name],
+        "req.rdp_cookie" | "rdp_cookie" | "req.rdp_cookie_cnt" | "rdp_cookie_cnt" => &[Name],
         "ssl_c_s_dn" | "ssl_c_i_dn" | "ssl_c_r_dn" | "ssl_f_s_dn" | "ssl_f_i_dn" | "ssl_s_s_dn" | "ssl_s_i_dn" => {
             &[Str, Int, Choice(&["", "rfc2253"])]
         }

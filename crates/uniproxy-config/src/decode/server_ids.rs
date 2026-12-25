@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{Diags, Pos};
-use crate::model::{Action, Backend, Guid, Ident, ListenerNames, Proxy, Site, TcpListener};
+use crate::model::{Backend, Guid, Ident, ListenerNames, Proxy, Site, TcpListener};
 use crate::syntax::{Entry, Node};
 
 use super::listen_opts::ListenSockets;
@@ -114,16 +114,17 @@ pub(super) fn check_names(d: &mut Diags, sites: &mut [Site], tcp: &mut [(TcpList
     let mut routes: Vec<&mut Proxy> = sites
         .iter_mut()
         .flat_map(|s| s.routes.iter_mut())
-        .filter_map(|r| match &mut r.action {
-            Action::Proxy(p) => Some(p),
-            Action::Redirect(_) => None,
-        })
+        .filter_map(|r| r.action.proxy_mut())
         .collect();
     let mut tcps: Vec<&mut TcpListener> = tcp.iter_mut().map(|(t, _)| t).collect();
 
     // A proxy's number is global: a written one first, then the automatic ones from 2 (as HAProxy).
     {
-        let idents: Vec<&mut Ident> = routes.iter_mut().map(|p| &mut p.ident).chain(tcps.iter_mut().map(|t| &mut t.ident)).collect();
+        let mut idents: Vec<&mut Ident> = routes.iter_mut().map(|p| &mut p.ident).collect();
+        for t in tcps.iter_mut() {
+            idents.push(&mut t.ident);
+            idents.extend(t.routes.iter_mut().map(|r| &mut r.ident));
+        }
         assign_numbers(d, idents, 2, "прокси");
     }
     // A listener's number is per proxy: a tcp proxy has one listener; http and https are one frontend.
@@ -143,7 +144,7 @@ pub(super) fn check_names(d: &mut Diags, sites: &mut [Site], tcp: &mut [(TcpList
     }
     // Servers: numbers per route.
     {
-        let backends: Vec<&mut Vec<Backend>> = routes.iter_mut().map(|p| &mut p.backends).chain(tcps.iter_mut().map(|t| &mut t.backends)).collect();
+        let backends: Vec<&mut Vec<Backend>> = routes.iter_mut().map(|p| &mut p.backends).chain(tcps.iter_mut().flat_map(|t| t.pools_mut()).map(|p| &mut p.backends)).collect();
         check_server_numbers(d, backends.into_iter());
     }
     // `guid-prefix` makes the guid of the listener: `<prefix>-0`, as HAProxy's bind_generate_guid.
@@ -163,8 +164,13 @@ pub(super) fn check_names(d: &mut Diags, sites: &mut [Site], tcp: &mut [(TcpList
     for t in &tcps {
         check_guid(d, &mut seen, t.ident.guid.as_ref());
         check_guid(d, &mut seen, t.listen_opts.names.guid.as_ref());
-        for b in &t.backends {
-            check_guid(d, &mut seen, b.guid.as_ref());
+        for r in &t.routes {
+            check_guid(d, &mut seen, r.ident.guid.as_ref());
+        }
+        for p in t.pools() {
+            for b in &p.backends {
+                check_guid(d, &mut seen, b.guid.as_ref());
+            }
         }
     }
     check_guid(d, &mut seen, listen.http.names.guid.as_ref());

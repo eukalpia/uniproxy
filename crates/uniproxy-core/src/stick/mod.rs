@@ -3,6 +3,7 @@
 //! lines of a route) to itself.
 
 pub mod build;
+pub mod rules;
 pub mod count;
 pub mod key;
 pub mod state;

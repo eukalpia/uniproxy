@@ -23,6 +23,7 @@ use uniproxy_core::client_ctx::front_conn;
 use uniproxy_core::tcp_rules::Place;
 use uniproxy_core::visit::{Journal, Visit};
 use uniproxy_http::failure_log::FailureLog;
+use uniproxy_http::log_line::Profiles;
 use uniproxy_log::{AccessRecord, Level, LogHandle, format_default, format_json, is_anomaly};
 use uniproxy_rules::{LogFmt, LogLevel};
 use uniproxy_rules::logfmt::{LogInfo, builtin};
@@ -66,6 +67,8 @@ impl TcpFormat {
 pub(crate) struct Listener {
     pub name: String,
     pub pool: Arc<Pool>,
+    /// The routes: their names as the log shows them (`<listener>/<route>`), and their pools.
+    pub routes: Vec<(String, Arc<Pool>)>,
     pub gate: Arc<Gate>,
     pub meter: Meter,
     pub logging: TcpLogging,
@@ -73,11 +76,28 @@ pub(crate) struct Listener {
     pub separate_errors: bool,
 }
 
-/// Writes the connections of `listener` to `log`.
-pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, logs: Rc<Vec<LogHandle>>, logger: usize) -> Journal {
+/// Writes the connections of `listener` to `log`, and the `do-log` lines that its rules asked for
+/// before each of them (a profile's line, or the listener's own line without a profile).
+pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, logs: Rc<Vec<LogHandle>>, logger: usize, profiles: Arc<Profiles>) -> Journal {
     let reused = RefCell::new((Vec::with_capacity(256), Vec::new(), Scratch::default()));
     Rc::new(move |visit| {
         let Some(log) = logs.get(logger) else { return };
+        let mut buffers = reused.borrow_mut();
+        // `do-log` lines come first: the rules asked for them while the connection went on.
+        for (profile, phase) in &visit.asked {
+            let out = match profile {
+                Some(name) => match profiles.of(name, *phase) {
+                    Some(out) if out.drop => continue,
+                    Some(out) => out.format.as_ref(),
+                    None => None,
+                },
+                None => None,
+            };
+            write_line(log, &listener, &format, out, Level::Info, visit, &mut buffers);
+        }
+        if visit.refused {
+            return;
+        }
         if let Some(error) = visit.lost {
             if !(listener.logging.dontlog_null && error.left()) {
                 format.failures.write(log, &listener.name, visit.ends, error);
@@ -85,26 +105,35 @@ pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, logs: Rc<Vec<L
             return;
         }
         let Some(level) = level(&listener, visit) else { return };
-        let seen = Seen { listener: &listener, visit, ended: SystemTime::now(), lasted: visit.since.elapsed() };
-        let (text, sd_text, scratch) = &mut *reused.borrow_mut();
-        text.clear();
-        sd_text.clear();
-        if let TcpLine::Haproxy(line) = &format.line {
-            line.render_log(&seen, &seen, scratch, text);
-        }
-        if let Some(sd) = format.sd.as_ref().filter(|_| log.wants_sd()) {
-            sd.render_log(&seen, &seen, scratch, sd_text);
-        }
-        log.log_sd_at(
-            level,
-            |lb| lb.push_logline(sd_text),
-            |line| match &format.line {
-                TcpLine::Default => format_default(&seen.record(), line),
-                TcpLine::Json => format_json(&seen.record(), line),
-                TcpLine::Haproxy(_) => line.push_logline(text),
-            },
-        );
+        write_line(log, &listener, &format, None, level, visit, &mut buffers);
     })
+}
+
+/// Writes one line of a connection: the listener's own, or `over` (a profile's format) in its place.
+fn write_line(log: &LogHandle, listener: &Listener, format: &TcpFormat, over: Option<&LogFmt>, level: Level, visit: &Visit, buffers: &mut (Vec<u8>, Vec<u8>, Scratch)) {
+    let seen = Seen { listener, visit, ended: SystemTime::now(), lasted: visit.since.elapsed() };
+    let (text, sd_text, scratch) = buffers;
+    text.clear();
+    sd_text.clear();
+    match (over, &format.line) {
+        (Some(line), _) => line.render_log(&seen, &seen, scratch, text),
+        (None, TcpLine::Haproxy(line)) => line.render_log(&seen, &seen, scratch, text),
+        (None, _) => {}
+    }
+    if let Some(sd) = format.sd.as_ref().filter(|_| log.wants_sd()) {
+        sd.render_log(&seen, &seen, scratch, sd_text);
+    }
+    let custom = over.is_some();
+    log.log_sd_at(
+        level,
+        |lb| lb.push_logline(sd_text),
+        |line| match (&format.line, custom) {
+            (_, true) => line.push_logline(text),
+            (TcpLine::Default, false) => format_default(&seen.record(), line),
+            (TcpLine::Json, false) => format_json(&seen.record(), line),
+            (TcpLine::Haproxy(_), false) => line.push_logline(text),
+        },
+    );
 }
 
 /// The level of the line; `None`: there is none.
@@ -134,8 +163,16 @@ impl Seen<'_> {
         self.visit.server.as_ref().map(|seat| &**seat.server())
     }
 
+    /// The pool that took the connection.
+    fn pool(&self) -> &Pool {
+        match self.listener.routes.get(self.visit.pool.wrapping_sub(1)) {
+            Some((_, pool)) if self.visit.pool > 0 => pool,
+            _ => &self.listener.pool,
+        }
+    }
+
     fn place(&self) -> Place<'_> {
-        Place { gate: &self.listener.gate, pool: &self.listener.pool, meter: &self.listener.meter }
+        Place { gate: &self.listener.gate, pool: self.pool(), meter: &self.listener.meter }
     }
 
     /// There is no request, and so no idle time either; the data flows from the connection on.
@@ -211,10 +248,14 @@ impl LogInfo for Seen<'_> {
         self.tls()?.session.map(|s| s.protocol.as_bytes())
     }
     fn backend_name(&self) -> Option<&[u8]> {
-        self.frontend_name()
+        match self.listener.routes.get(self.visit.pool.wrapping_sub(1)) {
+            Some((name, _)) if self.visit.pool > 0 => Some(name.as_bytes()),
+            _ => self.frontend_name(),
+        }
     }
+    /// `<NOSRV>` when the connection never reached a server, as HAProxy writes it.
     fn server_name(&self) -> Option<&[u8]> {
-        self.server().map(|s| s.name().as_bytes())
+        Some(self.server().map_or(&b"<NOSRV>"[..], |s| s.name().as_bytes()))
     }
     fn term_state(&self) -> Option<[u8; 2]> {
         self.visit.end.as_bytes().try_into().ok()
@@ -226,7 +267,7 @@ impl LogInfo for Seen<'_> {
         Some(self.listener.gate.open() as u64)
     }
     fn beconn(&self) -> Option<u64> {
-        Some(self.listener.pool.servers().iter().map(|s| u64::from(s.active())).sum::<u64>() + self.served())
+        Some(self.pool().servers().iter().map(|s| u64::from(s.active())).sum::<u64>() + self.served())
     }
     fn srv_conn(&self) -> Option<u64> {
         Some(self.server().map_or(0, |s| u64::from(s.active())) + self.served())

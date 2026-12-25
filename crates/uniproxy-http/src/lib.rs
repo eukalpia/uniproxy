@@ -32,7 +32,7 @@ mod h2;
 mod h3;
 pub mod head;
 pub mod io;
-mod log_line;
+pub mod log_line;
 mod mux;
 mod persist;
 mod place;

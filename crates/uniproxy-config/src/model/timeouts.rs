@@ -46,16 +46,24 @@ impl Default for Timeouts {
     }
 }
 
-/// Таймауты TCP-listener-а. По умолчанию connect 5s, idle 60s.
+/// Таймауты к серверам TCP-пула. По умолчанию connect 5s, idle 60s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpTimeouts {
     pub connect: Duration,
-    /// Сколько молчания допускается: сервера, и клиента, если для него нет отдельного `client`.
+    /// Сколько молчания допускается от сервера.
     pub idle: Duration,
-    /// Как в [`Timeouts`].
-    pub client: Option<Duration>,
-    pub client_fin: Option<Duration>,
-    pub server_fin: Option<Duration>,
     /// Как `Timeouts::queue`. 5s.
     pub queue: Duration,
+    /// Как в [`Timeouts`]: `None` — как `idle`.
+    pub server_fin: Option<Duration>,
+}
+
+/// Таймауты клиента TCP-listener-а (HAProxy `timeout client`, `client-fin`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TcpClientTimeouts {
+    /// Сколько молчания допускается от клиента, если нет отдельного `client`.
+    pub idle: Duration,
+    /// Как в [`Timeouts`]: `None` — как `idle`.
+    pub client: Option<Duration>,
+    pub client_fin: Option<Duration>,
 }

@@ -89,9 +89,10 @@ fn captures(s: &Site) -> Option<String> {
 }
 
 fn capture(c: &CaptureSpec) -> String {
-    match &c.header {
-        Some(h) => format!("{{header: {}, len: {}}}", quote(h), c.len),
-        None => format!("{{len: {}}}", c.len),
+    match (&c.header, &c.cookie) {
+        (Some(h), _) => format!("{{header: {}, len: {}}}", quote(h), c.len),
+        (None, Some(name)) => format!("{{cookie: {}, len: {}}}", quote(name), c.len),
+        (None, None) => format!("{{len: {}}}", c.len),
     }
 }
 
@@ -106,13 +107,15 @@ fn client_auth(a: &ClientAuth) -> String {
     let verify = if a.required { "required" } else { "optional" };
     let crl = a.crl.as_ref().map(|p| format!(", crl: {}", quote(&p.display().to_string()))).unwrap_or_default();
     let names = if a.ca_names { "" } else { ", ca_names: false" };
-    format!("{{ca: {}, verify: {verify}{crl}{names}}}", quote(&a.ca.display().to_string()))
+    let verify_ca = a.ca_verify.as_ref().map(|p| format!(", ca_verify: {}", quote(&p.display().to_string()))).unwrap_or_default();
+    format!("{{ca: {}, verify: {verify}{crl}{names}{verify_ca}}}", quote(&a.ca.display().to_string()))
 }
 
 fn error_entry(e: &ErrorEntry) -> String {
     let value = match &e.action {
         ErrorAction::File(p) => quote(&p.display().to_string()),
         ErrorAction::Loc { url, code } => format!("{{loc: {}, code: {code}}}", quote(url)),
+        ErrorAction::Text { content_type, body, headers } => super::text_page(content_type, body, headers),
     };
     format!("{}: {value}", quote(&e.code.to_string()))
 }

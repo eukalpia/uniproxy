@@ -251,3 +251,33 @@ fn persist_keeps_sending_to_a_down_cookie_server() {
         assert_eq!(r.status, 503, "persist: the request is still sent to the down server, which refuses it");
     });
 }
+
+/// A single server that refuses: each retry on it waits `min(1s, connect)` first, as HAProxy does.
+#[test]
+fn a_retry_on_the_only_server_waits_for_the_connect_timeout() {
+    rt::block_on(async {
+        let cfg = "sites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n    health: off\n    retries: 2\n    timeouts: { connect: 300ms }\n";
+        let p = proxy(cfg, opts());
+        let started = std::time::Instant::now();
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+        let took = started.elapsed();
+        assert_eq!(r.status, 503);
+        assert!(took >= std::time::Duration::from_millis(550), "two waits of 300ms before giving up: {took:?}");
+    });
+}
+
+/// The wait is not a sleep that holds the client's exchange: a client that leaves ends it at once.
+#[test]
+fn a_client_that_leaves_during_the_retry_wait_ends_the_wait() {
+    let lines = support::log_lines("%ST %ts %Tt", "    to: [\"127.0.0.1:1\"]\n    health: off\n    retries: 10\n", 1, |p| {
+        let mut s = connect(p);
+        s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(s);
+    });
+    // Ten waits of 1s would take 10s: the exchange ends with the client, at about 150ms.
+    let fields: Vec<&str> = lines[0].split(' ').collect();
+    assert_eq!(fields[1], "CC", "the client has gone: {}", lines[0]);
+    let total: u64 = fields[2].parse().unwrap();
+    assert!(total < 1000, "the retry wait ended with the client: {}", lines[0]);
+}

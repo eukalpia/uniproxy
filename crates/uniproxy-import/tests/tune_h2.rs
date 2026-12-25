@@ -30,6 +30,14 @@ fn the_global_streams_and_window_apply_to_both_sides() {
     assert_eq!(limits(&cfg).http2_upstream.initial_window, 128 * 1024);
 }
 
+/// HAProxy announces `tune.h2.max-frame-size` on every h2 connection, to clients and to servers.
+#[test]
+fn the_frame_size_applies_to_the_backend_side_too() {
+    let (cfg, _) = ok(&with_global(&["tune.h2.max-frame-size 32k"]));
+    assert_eq!(limits(&cfg).http2.max_frame_size, 32 * 1024);
+    assert_eq!(limits(&cfg).http2_upstream.max_frame_size, 32 * 1024);
+}
+
 #[test]
 fn a_frontend_setting_wins_over_the_global_one_whatever_the_order() {
     let (cfg, _) = ok(&with_global(&["tune.h2.fe.max-concurrent-streams 500", "tune.h2.max-concurrent-streams 250"]));

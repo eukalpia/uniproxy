@@ -20,12 +20,24 @@ pub struct Listener {
     /// HAProxy `id` and `guid` of the listener's proxy.
     pub number: u32,
     pub guid: Option<Box<str>>,
+    /// The routes, in the order of the rules: each is counted as a backend of its own.
+    pub routes: Vec<RouteListener>,
+}
+
+/// A route of a listener, as a backend of the statistics: named `<listener>/<route>`.
+pub struct RouteListener {
+    pub name: String,
+    pub pool: Arc<Pool>,
+    pub number: u32,
+    pub guid: Option<Box<str>>,
 }
 
 /// The counters of all TCP listeners.
 pub struct Meters {
     overview: Overview,
     ids: Vec<Arc<Ids>>,
+    /// Per listener, the ids of its routes.
+    routes: Vec<Vec<Arc<Ids>>>,
 }
 
 /// The counters of one listener.
@@ -34,20 +46,43 @@ struct Ids {
     backend: BackendId,
 }
 
+impl Meter {
+    /// The meter of the pool `index`: 0 is the listener's own, the others are its routes in the
+    /// order of the rules. Without routes it is always `self`.
+    pub fn pool(&self, index: usize) -> &Meter {
+        match &self.0 {
+            Some(c) if index > 0 => c.routes.get(index - 1).unwrap_or(self),
+            _ => self,
+        }
+    }
+}
+
 impl Meters {
     pub fn new(listeners: Vec<Listener>, threads: usize) -> Result<Meters, String> {
         let mut registry = RegistryBuilder::new();
         let (mut ids, mut frontends, mut backends) = (Vec::new(), Vec::new(), Vec::new());
+        // Per listener: its ids, and the ids of each route, which share the listener's frontend.
+        let mut route_ids = Vec::new();
         for l in listeners {
             let (frontend, backend) = (registry.frontend(&l.name), registry.backend(&l.name));
             ids.push(Arc::new(Ids { frontend, backend }));
+            // The listener's backend first, then its routes in their order (as the overview lists them).
             frontends.push(l.gate);
-            backends.push(Backend { id: backend, name: l.name, number: l.number, guid: l.guid, pool: l.pool, published: None });
+            backends.push(Backend { id: backend, name: l.name.clone(), number: l.number, guid: l.guid, pool: l.pool, published: None });
+            let mut of_routes = Vec::with_capacity(l.routes.len());
+            for r in l.routes {
+                let name = format!("{}/{}", l.name, r.name);
+                let route_backend = registry.backend(&name);
+                of_routes.push(Arc::new(Ids { frontend, backend: route_backend }));
+                backends.push(Backend { id: route_backend, name, number: r.number, guid: r.guid, pool: r.pool, published: None });
+            }
+            route_ids.push(of_routes);
         }
         let failed = |e| format!("stats: {e}");
         let stats = Arc::new(registry.build(threads.max(1)).map_err(failed)?);
         backends.iter().try_for_each(|b| count_servers(&stats, b.id, &b.pool)).map_err(failed)?;
-        Ok(Meters { overview: Overview { mode: Mode::Tcp, stats, frontends, backends }, ids })
+        let routes = route_ids.into_iter().collect();
+        Ok(Meters { overview: Overview { mode: Mode::Tcp, stats, frontends, backends }, ids, routes })
     }
 
     pub fn overview(&self) -> &Overview {
@@ -58,8 +93,12 @@ impl Meters {
     pub fn of_thread(&self, index: usize) -> Vec<Meter> {
         let registry = &self.overview.stats;
         let stats = Rc::new(registry.thread(index).expect("each thread asks once"));
-        let meter = |ids: &Arc<Ids>| Meter(Some(Rc::new(Counters { registry: registry.clone(), stats: stats.clone(), ids: ids.clone() })));
-        self.ids.iter().map(meter).collect()
+        let meter = |ids: &Arc<Ids>, routes: &[Arc<Ids>]| {
+            let of_route = |ids: &Arc<Ids>| Meter(Some(Rc::new(Counters { registry: registry.clone(), stats: stats.clone(), ids: ids.clone(), routes: Vec::new() })));
+            let routes = routes.iter().map(of_route).collect();
+            Meter(Some(Rc::new(Counters { registry: registry.clone(), stats: stats.clone(), ids: ids.clone(), routes })))
+        };
+        self.ids.iter().zip(&self.routes).map(|(ids, routes)| meter(ids, routes)).collect()
     }
 }
 
@@ -71,6 +110,9 @@ struct Counters {
     registry: Arc<Registry>,
     stats: Rc<ThreadStats>,
     ids: Arc<Ids>,
+    /// The meters of the routes, in the order of the rules. Their sessions go to their own backend;
+    /// the connections of the listener go to the listener's frontend in all of them.
+    routes: Vec<Meter>,
 }
 
 impl Counters {

@@ -41,6 +41,7 @@ pub enum HttpMode {
 pub struct Route {
     /// Имя маршрута (`name`): по нему другой сервер ставит `track`. Уникально во всём конфиге.
     pub name: Option<RouteName>,
+    pub by_name: ByName,
     pub matcher: Matcher,
     pub action: Action,
     /// Правила для запроса к бэкенду.
@@ -55,8 +56,19 @@ pub struct Route {
     pub http_after_response: Vec<RuleText>,
 }
 
+/// `by_name`: может ли формат `use_route` другого маршрута назвать этот.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ByName {
+    /// Имя, которое пришло с запросом, сюда не ведёт.
+    #[default]
+    No,
+    Yes,
+    /// `only`: сам по себе маршрут не выбирается никогда.
+    Only,
+}
+
 /// Условия совпадения. Пустой список значит «любой».
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Matcher {
     pub path: PathMatch,
     /// Заглавные имена методов, например `GET`.
@@ -65,6 +77,23 @@ pub struct Matcher {
     pub headers: Vec<(String, ValueMatch)>,
     /// Пары (имя параметра, условие).
     pub query: Vec<(String, ValueMatch)>,
+    /// `if` или `unless`: условие HAProxy (с этим словом), после всех остальных. Проверяется после
+    /// правил сайта и видит то, что они сделали.
+    pub cond: Option<RuleText>,
+}
+
+impl Matcher {
+    /// Whether there is no condition at all.
+    pub fn takes_all(&self) -> bool {
+        matches!(&self.path, PathMatch::Prefix(p) if p.is_empty()) && self.methods.is_empty() && self.headers.is_empty() && self.query.is_empty() && self.cond.is_none()
+    }
+}
+
+impl Default for PathMatch {
+    /// Any path.
+    fn default() -> PathMatch {
+        PathMatch::Prefix(String::new())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +119,26 @@ pub enum Action {
     Proxy(Proxy),
     /// Ответ редиректом.
     Redirect(Redirect),
+    /// `use_route`: запрос берёт другой маршрут, по имени. Имя — текст или формат журнала (`%[...]`), и
+    /// тогда годятся только маршруты с `by_name`.
+    Use(RuleText),
+}
+
+impl Action {
+    /// The servers and what belongs to them, for a route that has any.
+    pub fn proxy(&self) -> Option<&Proxy> {
+        match self {
+            Action::Proxy(p) => Some(p),
+            Action::Redirect(_) | Action::Use(_) => None,
+        }
+    }
+
+    pub fn proxy_mut(&mut self) -> Option<&mut Proxy> {
+        match self {
+            Action::Proxy(p) => Some(p),
+            Action::Redirect(_) | Action::Use(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

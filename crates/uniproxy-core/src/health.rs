@@ -49,7 +49,7 @@ mod per_server;
 mod target;
 pub use per_server::{Checks, ChecksBuilder};
 pub use http_probe::http_expect_ok;
-pub use state::{failure_line, initial_state, next_interval, step_state, success_line};
+pub use state::{failure_line, initial_state, next_interval, set_node, step_state, success_line};
 use connect::check_once;
 use agent_check::agent_loop;
 use http_probe::contains;
@@ -125,6 +125,9 @@ pub struct CheckParams {
     pub comment: Option<String>,
     /// The TLS of this connection offers h2 (`alpn h2` of a link), as a probe over HTTP/2 does.
     pub alpn_h2: bool,
+    /// The backend's name in `X-Haproxy-Server-State` (`name=<backend>/<server>`). `None`: the
+    /// server's name alone.
+    pub backend: Option<String>,
 }
 
 impl CheckParams {
@@ -180,6 +183,11 @@ pub enum Want {
     Bytes(Vec<u8>),
     /// Regular expression over the reply. `None`: the pattern did not compile, never matches.
     Regex(Option<Regex>),
+    /// Regular expression over the reply in hex (`rbinary`): two digits for each byte.
+    HexRegex(Option<Regex>),
+    /// A format (`string-lf`, or `binary-lf` with `hex`): rendered when its step runs, and then it
+    /// is one of the others. It never matches as it stands.
+    Fmt { fmt: Fmt, hex: bool },
     /// It is not in the reply.
     Not(Box<Want>),
 }
@@ -190,9 +198,17 @@ impl Want {
         match self {
             Want::Bytes(needle) => contains(window, needle),
             Want::Regex(re) => re.as_ref().is_some_and(|re| re.is_match(window)),
+            Want::HexRegex(re) => re.as_ref().is_some_and(|re| re.is_match(&hex_of(window))),
+            Want::Fmt { .. } => false,
             Want::Not(want) => !want.matches(window),
         }
     }
+}
+
+/// The hex form of `bytes`, two lowercase digits each.
+fn hex_of(bytes: &[u8]) -> Vec<u8> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    bytes.iter().flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]]).collect()
 }
 
 /// HTTP check: the request and the compiled `expect` rules.
@@ -214,6 +230,10 @@ pub struct HttpProbe {
     pub send_state: bool,
     /// `health.h2`: the request goes over HTTP/2 (h2c, or h2 by ALPN with TLS).
     pub h2: bool,
+    /// `health.version` is HTTP/1.0: the request line says so. HTTP/1.1 when false.
+    pub http10: bool,
+    /// `health.host` is empty: the request has no Host header (HAProxy sends none unless `host` is set).
+    pub no_host: bool,
     /// The FastCGI application the check runs (see `fcgi_exchange`), when the route has one.
     pub fcgi: Option<uniproxy_config::model::FcgiCheck>,
     rules: Vec<Rule>,
@@ -258,6 +278,8 @@ impl HttpProbe {
             pre: Vec::new(),
             send_state: false,
             h2: false,
+            http10: false,
+            no_host: false,
             fcgi: None,
             rules: rules.iter().map(compile_rule).collect(),
             disable_on_404,

@@ -10,6 +10,7 @@ mod feedback;
 mod maps;
 mod session;
 mod ocsp;
+mod acme;
 mod ssl;
 mod trust;
 
@@ -334,6 +335,9 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::ShowSslSni => ssl::show_sni(backend),
         Command::ShowSslOcspResponse { format, target } => ocsp::show(backend, *format, target.as_deref()),
         Command::ShowSslOcspUpdates => ocsp::updates(backend),
+        Command::AcmeStatus => acme::status(backend),
+        Command::AcmeRenew { cert } => acme::renew(backend, cert),
+        Command::AcmeChallengeReady { cert, domain } => acme::challenge_ready(backend, cert, domain),
         Command::SetSslOcspResponse { response } => ocsp::set(backend, response),
         Command::UpdateSslOcspResponse { file } => ocsp::update(backend, file),
         Command::TrustFile { kind, op } => trust::run(backend, *kind, op),

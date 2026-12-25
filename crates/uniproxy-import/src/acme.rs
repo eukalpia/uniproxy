@@ -14,6 +14,33 @@ pub struct AcmeOut {
     pub directory: Option<String>,
     /// `contact`: `tls.acme_email`.
     pub contact: Option<String>,
+    /// `eab-key-id`: the file of the key id, `tls.acme_eab.key_id_file`.
+    pub eab_key_id_file: Option<String>,
+    /// `eab-mac-key`: the file of the MAC key, `tls.acme_eab.mac_key_file`.
+    pub eab_mac_key_file: Option<String>,
+    /// `eab-mac-alg`: `tls.acme_eab.mac_alg`, HS256 when not given.
+    pub eab_mac_alg: Option<String>,
+    /// `profile`: `tls.acme_profile`.
+    pub profile: Option<String>,
+    /// `keytype ECDSA` with `curves`: `tls.acme_key_curve`, P-384 when not given (as in HAProxy).
+    pub key_curve: Option<&'static str>,
+    /// `account-key`: `tls.acme_account_key`.
+    pub account_key: Option<String>,
+    /// `challenge dns-01`: `tls.acme_challenge`.
+    pub dns01: bool,
+    /// `challenge tls-alpn-01`: `tls.acme_challenge`.
+    pub alpn01: bool,
+    /// `challenge-ready delay` with `dns-delay`: `tls.acme_dns_delay`, 30s by default.
+    pub dns_delay: Option<String>,
+    /// `challenge-ready delay` was given.
+    pub ready_delay: bool,
+    /// `challenge-ready cli` was given: `tls.acme_dns_cli`.
+    pub ready_cli: bool,
+    /// `dns-timeout`, as written, and the value carried: `tls.acme_dns_timeout`.
+    pub dns_timeout_text: Option<String>,
+    pub dns_timeout: Option<String>,
+    /// `dns-delay`, as written.
+    pub dns_delay_text: Option<String>,
 }
 
 /// The one ACME section of the file. A second one is an error: the config has one CA.
@@ -23,24 +50,44 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Option<AcmeOut> {
     if let Some(second) = acme.next() {
         diags.error(second.line, "секция acme задана дважды: UniProxy держит один ACME-каталог");
     }
-    let mut out = AcmeOut::default();
+    let mut out = AcmeOut { key_curve: Some("P-384"), ..AcmeOut::default() };
     let mut seen_directory = false;
-    let mut seen_keytype = false;
     for d in &section.body {
-        keyword(&mut out, d, &mut seen_directory, &mut seen_keytype, diags);
+        keyword(&mut out, d, &mut seen_directory, diags);
     }
     if out.directory.is_none() {
         diags.error(section.line, "acme: нужен directory (у HAProxy адреса по умолчанию нет)");
-    } else if !seen_keytype {
-        diags.warn(
-            section.line,
-            "acme: HAProxy выпускает ключи ECDSA P-384 по умолчанию, UniProxy — ECDSA P-256",
-        );
+    }
+    if out.eab_key_id_file.is_some() != out.eab_mac_key_file.is_some() {
+        diags.error(section.line, "acme: eab-key-id и eab-mac-key нужны вместе");
+    }
+    if out.dns01 {
+        if !out.ready_delay && !out.ready_cli {
+            diags.error(
+                section.line,
+                "acme: challenge dns-01 нужен challenge-ready cli или delay: без них UniProxy не знает, когда проверять запись",
+            );
+        }
+        if out.ready_delay {
+            let text = out.dns_delay_text.clone().unwrap_or_else(|| "30s".to_string());
+            match uniproxy_config::value::parse_duration(&text) {
+                Ok(_) => out.dns_delay = Some(text),
+                Err(_) => diags.error(section.line, format!("acme: dns-delay \"{text}\": нужна длительность, например 30s")),
+            }
+        }
+        if let Some(text) = out.dns_timeout_text.clone() {
+            match uniproxy_config::value::parse_duration(&text) {
+                Ok(_) => out.dns_timeout = Some(text),
+                Err(_) => diags.error(section.line, format!("acme: dns-timeout \"{text}\": нужна длительность, например 10m")),
+            }
+        }
+    } else if out.ready_delay || out.ready_cli || out.dns_delay_text.is_some() || out.dns_timeout_text.is_some() {
+        diags.error(section.line, "acme: challenge-ready, dns-delay и dns-timeout нужны только с challenge dns-01");
     }
     Some(out)
 }
 
-fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, seen_keytype: &mut bool, diags: &mut Diags) {
+fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, diags: &mut Diags) {
     let words: Vec<&str> = d.words.iter().map(|w| w.text.as_str()).collect();
     let (key, args) = match words.split_first() {
         Some((k, a)) => (*k, a),
@@ -70,32 +117,75 @@ fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, seen_key
             }
         }
         ("challenge", ["http-01"]) => {}
+        ("challenge", ["dns-01"]) => out.dns01 = true,
+        ("challenge", ["tls-alpn-01"]) => out.alpn01 = true,
+        ("challenge-ready", [list]) => {
+            for item in list.split(',') {
+                match item {
+                    "delay" => out.ready_delay = true,
+                    "cli" => out.ready_cli = true,
+                    "dns" => diags.error(d.line, "challenge-ready dns не переносится: UniProxy не проверяет запись через DNS до выдачи"),
+                    other => diags.error(d.line, format!("challenge-ready {other} не переносится")),
+                }
+            }
+        }
+        ("dns-delay", [time]) => out.dns_delay_text = Some(time.to_string()),
+        ("dns-timeout", [time]) => out.dns_timeout_text = Some(time.to_string()),
         ("challenge", [other]) => diags.error(
             d.line,
-            format!("challenge {other} не переносится: UniProxy проверяет домены только по HTTP-01"),
+            format!("challenge {other} не переносится: UniProxy умеет http-01, dns-01 и tls-alpn-01"),
         ),
         ("keytype", [kind]) => {
-            *seen_keytype = true;
             if !kind.eq_ignore_ascii_case("ECDSA") {
-                diags.error(d.line, format!("keytype {kind} не переносится: UniProxy выпускает ECDSA P-256"));
+                diags.error(d.line, format!("keytype {kind} не переносится: UniProxy выпускает только ECDSA"));
             }
         }
         ("curves", [curve]) => {
-            *seen_keytype = true;
-            if !matches!(*curve, "P-256" | "prime256v1" | "secp256r1") {
-                diags.error(d.line, format!("curves {curve} не переносится: UniProxy выпускает ECDSA P-256"));
-            }
+            out.key_curve = match *curve {
+                "P-256" | "prime256v1" | "secp256r1" => Some("P-256"),
+                "P-384" | "secp384r1" => Some("P-384"),
+                other => {
+                    diags.error(d.line, format!("curves {other} не переносится: UniProxy выпускает ECDSA P-256 или P-384"));
+                    None
+                }
+            };
         }
         ("reuse-key", ["off"]) => {}
         ("reuse-key", [_]) => diags.error(d.line, "reuse-key on не переносится: UniProxy берёт новый ключ при каждом выпуске"),
-        ("bits", _) => diags.error(d.line, "bits не переносится: UniProxy выпускает ECDSA P-256, а не RSA"),
-        ("account-key", _) => diags.error(
-            d.line,
-            "account-key не переносится: ключ аккаунта UniProxy лежит в каталоге хранилища tls.storage",
-        ),
+        ("bits", _) => diags.error(d.line, "bits не переносится: UniProxy выпускает ECDSA, а не RSA"),
+        ("account-key", [path]) => {
+            if out.account_key.is_some() {
+                diags.error(d.line, "account-key задан дважды");
+            } else {
+                out.account_key = Some(path.to_string());
+            }
+        }
+        ("profile", [name]) => {
+            if out.profile.is_some() {
+                diags.error(d.line, "profile задан дважды");
+            } else {
+                out.profile = Some(name.to_string());
+            }
+        }
+        ("map", _) => diags.warn(d.line, "map не переносится и не нужен: UniProxy отвечает на HTTP-01 сам"),
+        ("eab-key-id", [path]) => {
+            if out.eab_key_id_file.is_some() {
+                diags.error(d.line, "eab-key-id задан дважды");
+            } else {
+                out.eab_key_id_file = Some(path.to_string());
+            }
+        }
+        ("eab-mac-key", [path]) => {
+            if out.eab_mac_key_file.is_some() {
+                diags.error(d.line, "eab-mac-key задан дважды");
+            } else {
+                out.eab_mac_key_file = Some(path.to_string());
+            }
+        }
+        ("eab-mac-alg", [alg @ ("HS256" | "HS384" | "HS512")]) => out.eab_mac_alg = Some(alg.to_string()),
+        ("eab-mac-alg", [other]) => diags.error(d.line, format!("eab-mac-alg {other}: нужен HS256, HS384 или HS512")),
         (
-            "map" | "profile" | "provider-name" | "dns-delay" | "dns-timeout" | "challenge-ready" | "acme-vars" | "eab-key-id"
-            | "eab-mac-key" | "eab-mac-alg",
+            "provider-name" | "acme-vars",
             _,
         ) => diags.error(d.line, format!("{key} не переносится: UniProxy не делает этой части ACME")),
         _ => diags.error(d.line, format!("acme: директива \"{key}\" не поддерживается или задана неверно")),

@@ -21,7 +21,9 @@ pub(crate) struct CookieRt {
     preserve: bool,
     indirect: bool,
     nocache: bool,
-    domain: Option<String>,
+    domains: Vec<String>,
+    attrs: Vec<String>,
+    postonly: bool,
     httponly: bool,
     secure: bool,
     maxidle: Option<u32>,
@@ -55,7 +57,9 @@ impl CookieRt {
             preserve: ck.preserve,
             indirect: ck.indirect,
             nocache: ck.nocache,
-            domain: ck.domain.clone(),
+            domains: ck.domains.clone(),
+            attrs: ck.attrs.clone(),
+            postonly: ck.postonly,
             httponly: ck.httponly,
             secure: ck.secure,
             maxidle: ck.maxidle.map(secs),
@@ -125,22 +129,36 @@ impl CookieRt {
     /// Insert mode: the `Set-Cookie` and `Cache-Control` to add for the server `server_id` that
     /// answered. `None` when the client already holds a valid cookie for that server, when the
     /// dates need no update, when the server sets the cookie itself under `preserve`, or when
-    /// the mode is not insert.
+    /// the mode is not insert. `post`: the request is a POST (`postonly`). An empty `server_id`
+    /// is a server without a cookie value: the cookie is removed, as HAProxy does.
     pub(crate) fn response_headers(
         &self,
         req: Option<&Req>,
         server_id: &[u8],
         now: u32,
         headers: &[Header<'_>],
+        post: bool,
     ) -> Option<Vec<(&'static [u8], Vec<u8>)>> {
-        if self.mode != CookieMode::Insert {
+        if self.mode != CookieMode::Insert || (self.postonly && !post) {
             return None;
         }
         let name = self.name.as_bytes();
         if self.preserve && headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"set-cookie") && cookie::set_cookie_name(h.value) == name) {
             return None;
         }
-        let server = std::str::from_utf8(server_id).ok().filter(|s| !s.is_empty())?;
+        let attrs = Attrs {
+            domains: &self.domains,
+            extra: &self.attrs,
+            httponly: self.httponly,
+            secure: self.secure,
+            maxidle: self.maxidle.is_some(),
+            maxlife: self.maxlife.is_some(),
+        };
+        let Ok(server) = std::str::from_utf8(server_id) else { return None };
+        if server.is_empty() {
+            let removal = cookie::removal(&self.name, &attrs).into_bytes();
+            return Some(vec![(&b"set-cookie"[..], removal)]);
+        }
         let direct = req.is_some_and(|r| r.server == server_id);
         let first = req.and_then(|r| r.first);
         // Dates move forward with every visit under maxidle; under maxlife the first date is
@@ -151,13 +169,6 @@ impl CookieRt {
         if direct && !refresh {
             return None;
         }
-        let attrs = Attrs {
-            domain: self.domain.as_deref(),
-            httponly: self.httponly,
-            secure: self.secure,
-            maxidle: self.maxidle.is_some(),
-            maxlife: self.maxlife.is_some(),
-        };
         let mut out = vec![(&b"set-cookie"[..], cookie::set_cookie(&self.name, server, now, first, &attrs).into_bytes())];
         if self.nocache {
             out.push((&b"cache-control"[..], b"private".to_vec()));
@@ -170,7 +181,8 @@ impl CookieRt {
     pub(crate) fn rewrite_response(&self, headers: &[Header<'_>], server_id: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
         let name = self.name.as_bytes();
         let mode = self.mode;
-        if mode == CookieMode::Insert {
+        // A server without a cookie value leaves its cookie as it is, as HAProxy does.
+        if mode == CookieMode::Insert || server_id.is_empty() {
             return None;
         }
         let mut changed = false;

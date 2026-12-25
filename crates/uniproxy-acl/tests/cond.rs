@@ -335,10 +335,13 @@ fn predefined_http_content_needs_a_content_length_above_zero() {
 }
 
 #[test]
-fn predefined_acls_needing_missing_fetches_report_it() {
+fn predefined_rdp_cookie_matches_a_request_with_a_cookie() {
     let s = set();
-    let e = err_of(&s, "RDP_COOKIE");
-    assert!(e.message.contains("req.rdp_cookie_cnt"), "{e}");
+    let frame = crate::tls_common::rdp_request(b"Cookie: mstshash=alice\r\n");
+    let mut with = TestCtx::get("/");
+    with.req_payload = Some(frame);
+    assert!(eval(&s, "RDP_COOKIE", &with));
+    assert!(!eval(&s, "RDP_COOKIE", &TestCtx::get("/")));
 }
 
 #[test]

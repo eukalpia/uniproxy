@@ -243,7 +243,7 @@ fn site_short_form_refuses_server_keys_and_routes() {
 
 #[test]
 fn a_route_needs_to_files_or_redirect_and_names_all_three() {
-    one("sites:\n  example.com:\n    routes:\n      - path: /x/*\n", "config.yaml:4:9: маршрут должен содержать to, files или redirect");
+    one("sites:\n  example.com:\n    routes:\n      - path: /x/*\n", "config.yaml:4:9: маршрут должен содержать to, files, redirect или use_route");
 }
 
 #[test]

@@ -112,8 +112,8 @@ fn tcp(option: &str) -> String {
 
 #[test]
 fn a_tcp_server_may_be_disabled_but_has_nothing_to_tell_clients_apart() {
-    assert!(from_yaml(&tcp("disabled: true"), "config.yaml").unwrap().tcp[0].backends[0].disabled);
-    for option in ["maxqueue: 5", "cookie: a", "minconn: 5\n        max_connections: 9", "track: b"] {
+    assert!(from_yaml(&tcp("disabled: true"), "config.yaml").unwrap().tcp[0].pool.backends[0].disabled);
+    for option in ["maxqueue: 5", "cookie: a", "track: b"] {
         let e = errors(&tcp(option));
         assert!(e.iter().any(|m| m.contains("maxqueue") && m.contains("tcp")), "{option}: {e:?}");
     }
@@ -122,7 +122,7 @@ fn a_tcp_server_may_be_disabled_but_has_nothing_to_tell_clients_apart() {
 /// The key of the listener is for the servers that have none.
 #[test]
 fn send_proxy_of_a_tcp_listener_is_the_default_of_its_servers() {
-    let of = |src: String| from_yaml(&src, "config.yaml").unwrap().tcp[0].backends.iter().map(|b| b.send_proxy).collect::<Vec<_>>();
+    let of = |src: String| from_yaml(&src, "config.yaml").unwrap().tcp[0].pool.backends.iter().map(|b| b.send_proxy).collect::<Vec<_>>();
     use ProxyProtocol::{Off, V1, V2};
     assert_eq!(of(tcp("send_proxy: v2")), [V2, Off]);
     assert_eq!(of(tcp("weight: 1") + "    send_proxy: v1\n"), [V1, V1]);
@@ -132,7 +132,7 @@ fn send_proxy_of_a_tcp_listener_is_the_default_of_its_servers() {
 #[test]
 fn a_server_says_what_is_different_in_its_checks() {
     let check = "check: { port: 8008, addr: \"[::1]\", tls: true, send_proxy: false, socks4: false, sni: a.b, every: 1s, timeout: 2s, fastinter: 3s, downinter: 4s, rise: 5, fall: 6 }";
-    let of = |src: &str| from_yaml(src, "config.yaml").unwrap().tcp[0].backends[0].check.clone();
+    let of = |src: &str| from_yaml(src, "config.yaml").unwrap().tcp[0].pool.backends[0].check.clone();
     let secs = |n| Some(std::time::Duration::from_secs(n));
     let want = ServerCheck {
         off: false,

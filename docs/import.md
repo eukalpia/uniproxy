@@ -39,7 +39,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
   алгоритма в UniProxy), `cache-use` с условием (кеш сайта не выбирает запросы), правило, которое
   UniProxy не принимает.
 - **Правило, которое UniProxy не принимает, — ошибка** с номером строки `haproxy.cfg`: неизвестное
-  действие, выборка или ACL, правило на несуществующий ACL, `unless` в `use_backend`. Такое правило
+  действие, выборка или ACL, правило на несуществующий ACL. Такое правило
   не переносится молча.
 - **Предупреждение** — директива не переносится, но её отсутствие не открывает доступ и не
   меняет маршрутизацию. Примеры: `log` в секции (журнал один на процесс), `daemon`,
@@ -85,7 +85,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `acl m method GET POST` | `methods: [GET, POST]` | |
 | `acl k hdr(name) value` | `header: {name: value}` | точное значение; `-m found` даёт `*` |
 | `acl ... \|\| ...` в `use_backend` | несколько маршрутов | |
-| `use_backend B if COND` | маршрут на `B` в порядке объявления | первое совпадение побеждает |
+| `use_backend B if COND`, `unless COND` | маршрут на `B` в порядке объявления | первое совпадение побеждает. Хост, путь, метод и заголовок становятся условиями маршрута, остальное идёт в его `if` или `unless` как есть. Бэкенд, на который ведут несколько правил или сайтов, — один маршрут с именем бэкенда, остальные берут его через `use_route`: серверы, их пределы и проверки остаются общими; в `mode tcp` — маршрут TCP-листенера (`routes`) со своим пулом, условие переносится как есть |
 | `default_backend B` | последний маршрут каждого сайта и сайт `"*"` для остальных хостов | с лимитом частоты сайт `"*"` не создаётся: лимит в HAProxy один на все хосты, предупреждение |
 | фронтенды HTTP и HTTPS с одинаковыми правилами | один сайт на обоих портах | если правила различаются — ошибка |
 | `acl NAME КРИТЕРИЙ` в правилах | `acls` сайта: `NAME: "КРИТЕРИЙ"` | см. «ACL и правила» ниже |
@@ -170,9 +170,14 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `hash-type`, `hash-balance-factor` | `hash` | без `hash-type` остаётся наш `rendezvous`: ключи попадут не на те же серверы, что у HAProxy, но при отказе сервера переедут только его ключи |
 | `stick-table` любой секции | `stick_tables`, имя — имя секции | таблица, которую UniProxy не умеет (`write-to`, `key`, без `size` или `store`), — предупреждение, а правило, которое её называет, — ошибка |
 | `track-sc0..2`, `sc-inc-gpc*`, `sc-add-gpc`, `sc-set-gpt*`, `sc*_*`, `src_*`, `table_*`, `in_table` в `http-request`, `http-response`, `tcp-request` | те же строки правил | как есть; где правило не называет таблицу (`track-sc0 src`, `src_conn_rate gt 10`), дописывается таблица секции: в HAProxy имеется в виду она |
-| `use_backend %[req.hdr(host),lower,map(FILE)]` | маршрут по записям файла | `map_dom` — приближение; значение по умолчанию не переносится |
+| `use_backend %[req.hdr(host),lower,map(FILE)]` | сайт на каждую запись файла | `map_dom` — приближение; значение по умолчанию карты получают остальные хосты |
+| `use_backend %[...]` с другим выражением | `use_route: "%[...]"` | бэкенды, имя которых может получиться, переносятся маршрутами с `by_name` |
 | `tcp-request connection\|session\|content\|inspect-delay` во фронтенде `mode tcp` | `tcp.tcp_request` | как есть; `acl`, на которые они ссылаются, — в `tcp.acls` |
 | `tcp-request connection\|session` во фронтенде `mode http` | `listen.tcp_request` | один список на все сайты: у фронтендов с разными адресами каждое правило получает условие `{ fe_name http }` или `{ fe_name https }`; разные правила на одном адресе — ошибка, как и `content` |
+| `tcp-request content` во фронтенде `mode http` | первые правила `http_request` каждого сайта фронтенда | как HAProxy, для каждого запроса, до `http-request`; `inspect-delay` пропускается; `accept` кончает правила, стоящие за ним, и даёт им `unless` с его условием (если условие с `\|\|`, это ошибка с номером строки); условие только из `WAIT_END` опускается; `req.payload`, `req.len`, `req.ssl_hello_type` — ошибка |
+| `tcp-request content` в backend `mode http` | первые правила `http_request` маршрута этого бэкенда | как во фронтенде |
+| `tcp-response content` в backend `mode http` | первые правила `http_response` маршрута | `reject` в ответе закрывает соединение без ответа клиенту (расширение UniProxy: HAProxy такого не знает) |
+| `tcp-request content` в backend `mode tcp` | правила `tcp_request` слушателя, в конце его списка | только у пула по умолчанию без маршрутов; при маршрутах — ошибка с подсказкой |
 | `userlist NAME` с `user` и `group` | `userlists` | см. «Списки пользователей» |
 | `compression algo`, `compression type` | `compress` сайта | см. «Сжатие» |
 | `cache NAME` и `http-request cache-use NAME` / `http-response cache-store NAME` | `cache` сайта | см. «Кеш» |
@@ -237,11 +242,32 @@ UniProxy.
   пропускается (он ничего не сжимает). `raw-deflate` — ошибка: в UniProxy нет raw deflate.
   Неизвестный алгоритм — ошибка.
 - `compression type text/html application/json` → `compress.types`. Тип без `/` — ошибка.
-- `compression offload` — предупреждение: UniProxy сжимает ответы сам.
+- `compression algo-req gzip` → `compress.requests` (сжатие тел запросов для серверов). Берётся
+  первое имя; остальные — предупреждение.
+- `compression algo-res` — то же, что `algo`. `compression type-req` → список типов запросов;
+  `type` и `type-res` — список типов ответов. Без списка HAProxy сжимает любой тип: здесь `*/*`.
+- `compression minsize-req|minsize-res N` → `min_size`. У HAProxy по умолчанию 0; здесь
+  наименьший размер, `1b`. Если сжимаются и запросы, и ответы, их пороги должны совпасть.
+- `compression direction request|response|both`: `request` выключает сжатие ответов, `response`
+  выключает сжатие запросов.
+- `compression offload` → `compress.offload`.
 - Сжатие задаётся на сайт. Берётся сжатие фронтенда и бэкендов его маршрутов. Если они различаются,
   это ошибка (UniProxy держит одно сжатие на сайт). Если сжатие задано только бэкендом, а у
   других бэкендов сайта его нет, предупреждение: сжатие получат все маршруты сайта.
-- `compression type` без `algo` — предупреждение: используются алгоритмы UniProxy (`br`, `gzip`).
+- `compression type` без `algo` (и без `algo-req`) ничего не сжимает: так же в HAProxy.
+  Предупреждение.
+
+## Распаковка (`decompression` → `decompress`)
+
+- `decompression mode-req auto|always` (фронтенд) и `mode-res` (бэкенд); `none` — выключено. Режим
+  без `algo-req`/`algo-res` ничего не распаковывает: предупреждение.
+- `decompression algo-req gzip deflate` → `decompress.algorithms`; `raw-deflate` — это `deflate`.
+  `uslz-auto` и секции `mode tcp` — ошибка: распаковка только для HTTP.
+- Один список алгоритмов на сайт: если распаковываются оба направления и списки разные, ошибка.
+- `max_ratio: 100` — предупреждение: у HAProxy предела роста тела нет, здесь он есть (`off` снимает).
+- `filter comp-req|comp-res|decomp-req|decomp-res` (и `filter-config http-comp-*|decomp-*`) только
+  называют то, что делают директивы: строка ничего не меняет. `filter-sequence` — предупреждение:
+  порядок фильтров у UniProxy фиксированный.
 
 ## Кеш (`cache` → `cache` сайта)
 
@@ -341,10 +367,9 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 | Директива | Причина |
 |---|---|
 | `dispatch` | сервер без имени и проверок; укажите его в `server` |
-| `use_backend ... if` в TCP | в TCP-потоке нет признаков для выбора бэкенда |
-| `unless` в `use_backend` | нативный маршрут не умеет «кроме»; `unless` в правилах `http_request` переносится как есть, если UniProxy его принимает |
-| `tcp-request` в backend, `tcp-request content` в HTTP-фронтенде | клиента принимает фронтенд; на запрос смотрят правила `http-request` |
-| `tcp-response` | не поддержаны |
+| `tcp-request connection\|session` в backend | клиента принимает фронтенд |
+| `tcp-request content` в backend TCP при маршрутах листенера | условие маршрута не попадает в правила пула; перенесите правило во фронтенд |
+| `tcp-response` в backend TCP | правила ответа задаются у листенера |
 | `http-error` | подмена тела ответа не поддержана (`errorfile` переносится) |
 | `cookie ... postonly`, `cookie ... attr` | в UniProxy нет таких атрибутов |
 | `appsession` | привязка сессий по заголовкам не поддержана |

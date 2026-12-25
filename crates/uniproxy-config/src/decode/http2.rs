@@ -21,7 +21,7 @@ pub(super) const HTTP2_KEYS: &[&str] = &[
     "connection_window",
     "websocket",
 ];
-pub(super) const HTTP2_UPSTREAM_KEYS: &[&str] = &["max_streams", "initial_window", "connection_window", "glitches_threshold"];
+pub(super) const HTTP2_UPSTREAM_KEYS: &[&str] = &["max_streams", "initial_window", "connection_window", "glitches_threshold", "max_frame_size"];
 
 /// `limits.http2: { enabled, max_streams, ... }`.
 pub(super) fn decode_http2(d: &mut Diags, node: &Node) -> Option<Http2> {
@@ -53,6 +53,7 @@ pub(super) fn decode_http2_upstream(d: &mut Diags, node: &Node) -> Option<Http2U
         initial_window: size(d, entries, "initial_window", 65_535, 1 << 20, base.initial_window, &mut ok),
         connection_window: size(d, entries, "connection_window", 64 << 10, 16 << 20, base.connection_window, &mut ok),
         glitches_threshold: count(d, entries, "glitches_threshold", 1, 100_000, base.glitches_threshold, &mut ok),
+        max_frame_size: size(d, entries, "max_frame_size", 16_384, (1 << 24) - 1, base.max_frame_size, &mut ok),
     };
     ok.then_some(up)
 }

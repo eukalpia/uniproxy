@@ -3,7 +3,7 @@
 //! every other section becomes a zone for each host name that uses it. A name without `resolvers`
 //! next to others is resolved by the system, as HAProxy does at start: a zone with `servers: system`.
 
-use crate::interp::{Ctx, Proxy};
+use crate::interp::{Ctx, HttpAction, Proxy};
 use crate::resolvers::ResolversDef;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -11,6 +11,9 @@ use uniproxy_config::model::{Address, Dns, DnsHold, IpFamily, IpNet, Resolver};
 
 /// HAProxy `hold nx|refused|timeout|other`, по умолчанию 30s.
 const HOLD_DEFAULT: Duration = Duration::from_secs(30);
+
+/// HAProxy `hold valid` по умолчанию.
+const VALID_DEFAULT: Duration = Duration::from_secs(10);
 
 /// HAProxy `timeout resolve` по умолчанию.
 const RESOLVE_DEFAULT: Duration = Duration::from_secs(1);
@@ -149,6 +152,33 @@ fn main_section(hosts: &[Host]) -> Option<String> {
     best.map(|(name, _)| name.to_string())
 }
 
+/// The sections that `do-resolve` rules name: each becomes an entry of the `resolvers` block. Its
+/// servers are the nameservers of the section; without them `do-resolve` has nobody to ask.
+pub(super) fn named(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, cx: &mut Ctx<'_>) -> Vec<(String, Resolver)> {
+    let mut out: Vec<(String, Resolver)> = Vec::new();
+    for rule in proxies.iter().flat_map(|p| p.http_rules.iter()) {
+        let HttpAction::Verbatim { response: false, text } = &rule.action else { continue };
+        let Some(name) = do_resolve_name(text) else { continue };
+        if out.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        match defs.get(name) {
+            Some(def) if def.nameservers.is_empty() => {
+                cx.diags.error(def.line, format!("resolvers \"{name}\": do-resolve спрашивает только nameserver, а их нет"));
+            }
+            Some(def) => out.push((name.to_string(), block(def, IpFamily::V4, Vec::new(), cx))),
+            None => cx.diags.error(rule.line, format!("resolvers \"{name}\" не найден")),
+        }
+    }
+    out
+}
+
+/// The section name of `do-resolve(<var>,<resolvers>[,...]) <expr>`.
+fn do_resolve_name(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix("do-resolve(")?.split(')').next()?;
+    inner.split(',').nth(1)
+}
+
 /// Блок из секции. Всё записано явно: зоны не должны унаследовать чужие значения.
 fn block(def: &ResolversDef, prefer: IpFamily, networks: Vec<IpNet>, cx: &mut Ctx<'_>) -> Resolver {
     let servers = if def.nameservers.is_empty() {
@@ -179,6 +209,7 @@ fn block(def: &ResolversDef, prefer: IpFamily, networks: Vec<IpNet>, cx: &mut Ct
             timeout: Some(ms(hold.timeout, HOLD_DEFAULT)),
             other: Some(ms(hold.other, HOLD_DEFAULT)),
             obsolete: ms(hold.obsolete, Duration::ZERO),
+            valid: ms(hold.valid, VALID_DEFAULT),
         },
     }
 }

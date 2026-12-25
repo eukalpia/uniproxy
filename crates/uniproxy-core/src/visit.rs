@@ -1,12 +1,12 @@
 //! What becomes of each client of a TCP listener, for the access log.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_rt::Handle;
-use uniproxy_rules::{LogLevel, Packets, Vars};
+use uniproxy_rules::{Edits, LogLevel, Packets, Phase, Vars};
 
 use crate::front_rules::Guest;
 use crate::greeting::{ClientTls, Ends};
@@ -61,6 +61,8 @@ pub struct Visit {
     /// The variables that the rules have set, of any scope: a client is one session, and one
     /// transaction.
     pub vars: Vars,
+    /// What the rules on the answer of the server have set. It is kept with the rest when the client goes.
+    pub(crate) later: RefCell<Option<Box<Edits>>>,
     /// Why it got no further than its PROXY header or its TLS handshake.
     pub lost: Option<ConnError>,
     /// How it ended, in the two letters of HAProxy ("Session state at disconnection").
@@ -68,7 +70,17 @@ pub struct Visit {
     /// Its entries in the stick tables, when the process has any. Given back (`conn_cur`) when the
     /// visit is dropped.
     pub stick: Option<Rc<StickState>>,
+    /// The pool that took it: 0 is the listener's own, the others are its routes in order.
+    pub pool: usize,
+    /// The `do-log` calls of its rules: the profile (`None`: the listener's line) and the rule set.
+    /// Written before the line of the connection. Empty, and no allocation, unless a rule asks.
+    pub asked: Vec<Asked>,
+    /// Turned away by a `tcp-request connection` rule: only what `do-log` asked is written.
+    pub refused: bool,
 }
+
+/// A `do-log` call: the profile, and the rule set that made it.
+pub type Asked = (Option<String>, Phase);
 
 impl Visit {
     /// It is over: nothing became of it.
@@ -90,7 +102,7 @@ pub(crate) struct Reported {
 
 impl Reported {
     pub fn new(guest: Guest, session: Session, journal: Option<Journal>) -> Reported {
-        let Guest { ends, vars, stick, expects_proxy: _ } = guest;
+        let Guest { ends, vars, stick, asked, expects_proxy: _ } = guest;
         let visit = Visit {
             since: Instant::now(),
             ends,
@@ -109,9 +121,13 @@ impl Reported {
             said: Said::default(),
             packets: Packets::default(),
             vars,
+            later: RefCell::default(),
             lost: None,
+            pool: 0,
             end: "KR",
             stick,
+            asked,
+            refused: false,
         };
         Reported { visit, journal }
     }
@@ -132,6 +148,11 @@ impl std::ops::DerefMut for Reported {
 
 impl Drop for Reported {
     fn drop(&mut self) {
+        if let Some(edits) = self.visit.later.take() {
+            self.visit.vars.keep(&edits);
+            self.visit.said.level = edits.log_level().or(self.visit.said.level);
+            self.visit.asked.extend(edits.do_logs().iter().cloned());
+        }
         if let Some(journal) = &self.journal {
             journal(&self.visit);
         }

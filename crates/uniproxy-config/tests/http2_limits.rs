@@ -16,6 +16,15 @@ fn defaults_are_the_ones_the_proxy_always_had() {
 }
 
 #[test]
+fn the_upstream_frame_size_is_read_and_has_its_bounds() {
+    let src = format!("limits:\n  http2_upstream: {{max_frame_size: 32k}}\n{SITE}");
+    assert_eq!(from_yaml(&src, "t.yaml").unwrap().limits.http2_upstream.max_frame_size, 32 * 1024);
+    assert_eq!(from_yaml(SITE, "t.yaml").unwrap().limits.http2_upstream.max_frame_size, 16 * 1024);
+    let small = format!("limits:\n  http2_upstream: {{max_frame_size: 8k}}\n{SITE}");
+    assert!(from_yaml(&small, "t.yaml").is_err());
+}
+
+#[test]
 fn values_are_read_with_their_units() {
     let src = format!(
         "limits:\n  max_header_fields: 200\n  http2: {{enabled: false, max_streams: 250, initial_window: 128k, max_frame_size: 32k, header_table_size: 16k, max_total_streams: 5000, connection_window: 2m}}\n  http2_upstream: {{max_streams: 50, initial_window: 64k, connection_window: 8m, glitches_threshold: 10}}\n{SITE}"

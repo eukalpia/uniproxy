@@ -19,6 +19,7 @@ use uniproxy_rt::{self as rt, AsyncStream as _};
 use super::acquire::{Choice, Kept, Tries};
 use super::attempt::{LEFT, Interims};
 use super::respond::{Answered, Asked, respond};
+use super::recode::{Onward, Recoded};
 use super::{Caller, Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, send};
@@ -47,7 +48,7 @@ struct Between {
 pub(super) async fn run<I: Intake, O: Outlet>(
     inn: &mut I,
     to: &mut Caller<'_, O>,
-    request: &Request,
+    (request, recoded): (&Request, Option<Box<Recoded>>),
     plan: &mut Plan,
     route: &ProxyRoute,
     from: From<'_>,
@@ -60,7 +61,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let conn = {
         // A dead kept connection would lose the request; see `attempt` for the first one.
         let kept = if from.first { Kept::No } else { Kept::Checked };
-        let mut tries = Tries::new(times.retries, route.redispatch);
+        let mut tries = Tries::new(times.retries, route.redispatch.filter(|_| !plan.persistence.force_persist));
         Choice::of(plan, route, from, pages).connection_for(&mut to.watch, &mut tries, kept, ex).await?
     };
     send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), times.idle.into()).await.map_err(|e| match e {
@@ -79,7 +80,16 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let waits_for_100 = plan.expect_continue && request.sent == 0;
 
     let ended = {
-        let mut upload = pin!(inn.send_body(&conn.server, request.body, request.sent, &limits, arrived));
+        let mut upload = pin!(async {
+            let Some(mut recoded) = recoded else {
+                return inn.send_body(&conn.server, request.body, request.sent, &limits, arrived).await;
+            };
+            let rest = async |to: &Onward<'_, ServerConn>| match request.arrived {
+                true => Ok(()),
+                false => inn.send_body(to, request.body, request.sent, &limits, arrived).await,
+            };
+            Box::pin(recoded.send(&conn.server, limits.idle, rest)).await
+        });
         let mut download = pin!(async {
             let mut buf = Some(w.sizes[plan.route].buf(to.out.takes_pipes() && conn.server.takes_pipes()));
             let mut to = Caller { out: &mut *to.out, watch: to.watch.once(&between.sent) };
@@ -142,9 +152,9 @@ pub(super) async fn run<I: Intake, O: Outlet>(
 }
 
 /// The response to a request body that the client did not deliver.
-fn clients_fault(e: &BodyError, answered: bool) -> Fail {
+pub(super) fn clients_fault(e: &BodyError, answered: bool) -> Fail {
     let (status, term) = match e {
-        BodyError::Framing(_) => (400, "CR"),
+        BodyError::Framing(_) | BodyError::Coding => (400, "CR"),
         BodyError::TooLarge => (413, "PR"),
         BodyError::Timeout => (408, "cD"),
         BodyError::Source | BodyError::Sink | BodyError::SinkTimeout => return Fail::Gone("CD"),

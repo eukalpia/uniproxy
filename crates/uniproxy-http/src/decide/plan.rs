@@ -14,7 +14,7 @@ use super::admission::host_without_port;
 use super::rules::Decided;
 use super::{Deciding, header};
 use crate::io::Idle;
-use crate::exchange::CompressReq;
+use crate::exchange::{CompressReq, Recoded, for_server};
 use crate::fastcgi::Asked;
 use crate::files::{Ask, Quick};
 use crate::head::{self, Outgoing, method_bytes, own_response};
@@ -30,6 +30,8 @@ pub(crate) struct Plan {
     /// The serialized request head.
     pub head: Vec<u8>,
     pub body: BodyKind,
+    /// What becomes of the body, if the server gets it in another coding.
+    pub recoded: Option<Box<Recoded>>,
     /// The client sent HEAD: it gets no body.
     pub client_head: bool,
     /// The server is sent HEAD (a rule may change the method): it sends no body.
@@ -37,6 +39,8 @@ pub(crate) struct Plan {
     /// The method may be sent again when nothing tells whether the server acted on it (RFC
     /// 9110 9.2.2).
     pub idempotent: bool,
+    /// The request is a POST: `postonly` cookies go only on its answer.
+    pub post: bool,
     /// GET, HEAD, OPTIONS or TRACE.
     pub safe: bool,
     /// The client connection ends after the response.
@@ -139,6 +143,8 @@ pub(crate) struct Persistence {
     pub server: Option<u64>,
     /// `option persist` or `force_persist`: the cookie's server is used even when it is down.
     pub forced: bool,
+    /// A `force_persist` condition holds: as in HAProxy, no retry leaves the cookie's server.
+    pub force_persist: bool,
     /// `ignore_persist`: no cookie is read, rewritten or set for this request.
     pub ignored: bool,
     /// The client's valid persistence cookie.
@@ -154,6 +160,8 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         RouteRt::Redirect { to, code } => {
             return Err(d.answer(Some(route), own_response(*code, &[("location", to)], d.close), d.close));
         }
+        // (It has been followed when the route was chosen.)
+        RouteRt::Use(_) => return Err(d.error(Some(route), 500)),
     };
     let received = &d.parts.req;
     if received.method == Method::Connect {
@@ -193,6 +201,9 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         None => d.target.host,
     };
     let pace = edits.map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
+    // The rules have seen the body as the client sends it. What the server gets may be another one.
+    let onward = for_server(&d.w.svc, proxy, &req, d.body).map_err(|()| d.error(Some(route), 415))?;
+    let sent_body = if onward.body.is_some() { BodyKind::Chunked } else { d.body };
     let files = proxy.files.as_deref();
     let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, d.target.origin, received.method == Method::Head, d.body));
     // Nothing is asked of a server: there is none.
@@ -204,11 +215,13 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     Ok(Plan {
         route,
         site: d.site.index(),
-        head: if alone { Vec::new() } else { request_head(d, route, &req, host, upgrade, edits) },
+        head: if alone { Vec::new() } else { request_head(d, route, &Request { headers: onward.headers.as_deref().unwrap_or(req.headers), ..req }, (host, sent_body), upgrade, edits) },
         body: d.body,
+        recoded: onward.body,
         client_head: received.method == Method::Head,
         server_head: req.method == Method::Head,
         idempotent: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace | Method::Put | Method::Delete),
+        post: req.method == Method::Post,
         safe: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace),
         client_close: d.close,
         expect_continue: expects_continue(received.headers),
@@ -303,7 +316,7 @@ fn rules_on_response(d: &Deciding<'_>, route: usize) -> bool {
 }
 
 /// The head for the server: the request, the route's `headers`, and the site's own fields.
-fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u8], upgrade: bool, edits: Option<&Edits>) -> Vec<u8> {
+fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, body): (&[u8], BodyKind), upgrade: bool, edits: Option<&Edits>) -> Vec<u8> {
     let svc = &d.w.svc;
     let rules = &svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
     let ext = &svc.site_ext[d.site.index()];
@@ -327,7 +340,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u
     let how = Outgoing {
         client: d.conn,
         host,
-        body: d.body,
+        body,
         upgrade,
         edits,
         set: &set,

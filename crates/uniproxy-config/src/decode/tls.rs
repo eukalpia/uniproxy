@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
+use super::acme::{decode_acme_keys, decode_crt_store};
 use super::util::{bool_value, fields, get, null_error, path_text, required, string_list, text, typed};
 
 const TLS_GLOBAL_KEYS: &[&str] = &[
@@ -26,9 +27,22 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "default_cert",
     "crt_lists",
     "strict_sni",
+    "key_del_ext",
     "session_lifetime",
     "session_cache",
     "ocsp",
+    "acme_eab",
+    "acme_profile",
+    "acme_key_curve",
+    "acme_account_key",
+    "acme_challenge",
+    "acme_dns_delay",
+    "acme_dns_cli",
+    "acme_dns_timeout",
+    "acme_provider_name",
+    "acme_vars",
+    "acme_scheduler",
+    "crt_store",
 ];
 
 const OCSP_KEYS: &[&str] = &["update", "min_delay", "max_delay", "timeout", "proxy"];
@@ -52,20 +66,12 @@ const TCP_TLS_KEYS: &[&str] = &[
     "strict_sni",
 ];
 
-const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl", "ca_names"];
+const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl", "ca_names", "ca_verify"];
 
 const MANUAL_TLS_KEYS: &[&str] = &["cert", "key"];
 
 pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls> {
     let entries = fields(d, node, TLS_GLOBAL_KEYS)?;
-    let acme_email = match get(entries, "acme_email") {
-        Some(e) => Some(typed(d, &e.value, super::util::validate_email)?),
-        None => None,
-    };
-    let acme_ca = match get(entries, "acme_ca") {
-        Some(e) => Some(typed(d, &e.value, value::parse_acme_ca)?),
-        None => None,
-    };
     let storage = match get(entries, "storage") {
         Some(e) => Some(typed(d, &e.value, value::parse_dir)?),
         None => None,
@@ -93,11 +99,54 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => bool_value(d, &e.value)?,
         None => false,
     };
+    let key_del_ext = match get(entries, "key_del_ext") {
+        Some(e) => bool_value(d, &e.value)?,
+        None => false,
+    };
     let ocsp = match get(entries, "ocsp") {
         Some(e) => decode_ocsp(d, &e.value)?,
         None => OcspUpdate::default(),
     };
-    Some(GlobalTls { acme_email, acme_ca, storage, policy, certs, default_cert, crt_lists, strict_sni, ocsp })
+    let acme = decode_acme_keys(d, entries, "acme_", node.pos)?;
+    let acme_scheduler = match get(entries, "acme_scheduler") {
+        Some(e) => match text(d, &e.value)? {
+            "auto" => AcmeScheduler::Auto,
+            "off" => AcmeScheduler::Off,
+            other => {
+                d.err(e.value.pos, format!("acme_scheduler \"{other}\": нужен auto или off"), None);
+                return None;
+            }
+        },
+        None => AcmeScheduler::default(),
+    };
+    let crt_store = match get(entries, "crt_store") {
+        Some(e) => decode_crt_store(d, &e.value)?,
+        None => Vec::new(),
+    };
+    Some(GlobalTls {
+        key_del_ext,
+        acme_email: acme.email,
+        acme_ca: acme.ca,
+        storage,
+        policy,
+        certs,
+        default_cert,
+        crt_lists,
+        strict_sni,
+        ocsp,
+        acme_eab: acme.eab,
+        acme_profile: acme.profile,
+        acme_key_curve: acme.key_curve,
+        acme_account_key: acme.account_key,
+        acme_challenge: acme.challenge,
+        acme_dns_delay: acme.dns_delay,
+        acme_dns_cli: acme.dns_cli,
+        acme_dns_timeout: acme.dns_timeout,
+        acme_provider_name: acme.provider_name,
+        acme_vars: acme.vars,
+        acme_scheduler,
+        crt_store,
+    })
 }
 
 /// `ocsp: {update, min_delay, max_delay, timeout, proxy}`. A delay that is shorter than the minimum
@@ -277,7 +326,11 @@ pub(super) fn decode_client_auth(d: &mut Diags, node: &Node) -> Option<ClientAut
         Some(e) => bool_value(d, &e.value)?,
         None => true,
     };
-    Some(ClientAuth { ca: ca?, required: required_?, crl, ca_names })
+    let ca_verify = match get(entries, "ca_verify") {
+        Some(e) => Some(path_text(d, &e.value)?),
+        None => None,
+    };
+    Some(ClientAuth { ca: ca?, required: required_?, crl, ca_names, ca_verify })
 }
 
 /// `listen.admin: {tls: {cert, key}, client_auth: {...}}`. Outer `None`: an error, already
@@ -312,9 +365,10 @@ pub(super) fn decode_admin_tls(d: &mut Diags, node: &Node) -> Option<Option<Admi
 }
 
 pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
+    const DEFAULT_SECTION: &str = super::acme::DEFAULT;
     match &node.kind {
         Kind::Scalar { text, .. } => match text.as_str() {
-            "auto" => Some(TlsMode::Auto),
+            "auto" => Some(TlsMode::Auto { section: DEFAULT_SECTION.into() }),
             "off" => Some(TlsMode::Off),
             other => {
                 d.err(
@@ -325,6 +379,17 @@ pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
                 None
             }
         },
+        Kind::Map(entries) if get(entries, "acme").is_some() => {
+            // `tls: {acme: NAME}`: the certificate comes from the section NAME of the `acme` block.
+            let entries = fields(d, node, &["acme"])?;
+            let e = get(entries, "acme")?;
+            let name = text(d, &e.value)?;
+            if !super::acme::valid_name(name) && name != super::acme::DEFAULT {
+                d.err(e.value.pos, format!("tls: acme \"{name}\": неверное имя секции"), None);
+                return None;
+            }
+            Some(TlsMode::Auto { section: name.to_string() })
+        }
         Kind::Map(_) => {
             let entries = fields(d, node, MANUAL_TLS_KEYS)?;
             let cert_node = required(d, entries, node.pos, "cert");

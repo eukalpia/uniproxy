@@ -217,12 +217,12 @@ fn each_server_is_checked_in_its_own_way() {
         );
         let l = uniproxy_config::from_yaml(&src, "t.yaml").unwrap().tcp.remove(0);
         let acls = AclSet::new();
-        let mut checks = ChecksBuilder::new(&l.health, &l.backend_tls, &acls).unwrap();
+        let mut checks = ChecksBuilder::new(&l.pool.health, &l.pool.backend_tls, &acls).unwrap();
         let mut specs = Vec::new();
-        for b in &l.backends {
+        for b in &l.pool.backends {
             let Address::Ip(addr) = b.addr else { panic!("{b:?}") };
             checks.add(b, 1, &mut TlsBuilder::new(None)).unwrap();
-            specs.push(ServerSpec::of(b, &l.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
+            specs.push(ServerSpec::of(b, &l.pool.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
         }
         let pool = Pool::with_limits(specs, Algo::RoundRobin);
         rt::spawn(run_checks(pool.clone(), checks.done()));

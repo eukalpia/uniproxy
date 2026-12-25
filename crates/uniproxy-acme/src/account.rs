@@ -35,14 +35,21 @@ pub(crate) struct Meta {
     pub(crate) thumbprint: String,
 }
 
-/// Loads the account key, or `None` if there is none yet.
-pub(crate) fn load_key(dir: &Path) -> Result<Option<AccountKey>, Error> {
-    let path = dir.join(KEY_FILE);
-    let pem = match fs::read(&path) {
+/// Loads the account key at `path` (PKCS#8 PEM), or `None` if there is no file. A key that
+/// others can read is a note, not an error: the file may be a deliberate choice of the operator.
+pub(crate) fn load_key_at(path: &Path) -> Result<Option<AccountKey>, Error> {
+    let pem = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::Storage(format!("reading {}", path.display()), e)),
     };
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            uniproxy_rt::note!("acme: the account key {} can be read by others; chmod 600 it", path.display());
+        }
+    }
     let key = PrivateKeyDer::from_pem_slice(&pem)
         .map_err(|e| Error::Crypto(format!("{}: {e}", path.display())))?;
     match key {
@@ -51,9 +58,9 @@ pub(crate) fn load_key(dir: &Path) -> Result<Option<AccountKey>, Error> {
     }
 }
 
-/// Stores the account key as PKCS#8 PEM, `0600`.
-pub(crate) fn save_key(dir: &Path, key: &AccountKey) -> Result<(), Error> {
-    write_atomic(&dir.join(KEY_FILE), pkcs8_pem(key.pkcs8_der()).as_bytes(), 0o600)
+/// Stores the account key at `path` as PKCS#8 PEM, `0600`.
+pub(crate) fn save_key_at(path: &Path, key: &AccountKey) -> Result<(), Error> {
+    write_atomic(path, pkcs8_pem(key.pkcs8_der()).as_bytes(), 0o600)
 }
 
 /// Loads the account metadata, or `None` if there is none.
@@ -113,10 +120,10 @@ mod tests {
     #[test]
     fn key_round_trips_through_pem_with_private_permissions() {
         let dir = tmp_dir("key");
-        assert!(load_key(&dir).unwrap().is_none());
+        assert!(load_key_at(&dir.join(KEY_FILE)).unwrap().is_none());
         let key = AccountKey::generate().unwrap();
-        save_key(&dir, &key).unwrap();
-        let loaded = load_key(&dir).unwrap().expect("saved key");
+        save_key_at(&dir.join(KEY_FILE), &key).unwrap();
+        let loaded = load_key_at(&dir.join(KEY_FILE)).unwrap().expect("saved key");
         assert_eq!(loaded.thumbprint(), key.thumbprint());
         #[cfg(unix)]
         assert_eq!(mode(&dir.join(KEY_FILE)), 0o600);
@@ -148,7 +155,22 @@ mod tests {
     fn corrupt_key_is_an_error_not_a_new_key() {
         let dir = tmp_dir("corrupt");
         fs::write(dir.join(KEY_FILE), b"garbage").unwrap();
-        assert!(matches!(load_key(&dir), Err(Error::Crypto(_))));
+        assert!(matches!(load_key_at(&dir.join(KEY_FILE)), Err(Error::Crypto(_))));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_readable_by_others_is_still_loaded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp_dir("readable");
+        let path = dir.join("account.pem");
+        let key = AccountKey::generate().unwrap();
+        save_key_at(&path, &key).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let loaded = load_key_at(&path).unwrap().expect("loaded, with a note");
+        assert_eq!(loaded.thumbprint(), key.thumbprint());
+        assert_eq!(mode(&path), 0o644, "the file is left as the operator has it");
         let _ = fs::remove_dir_all(&dir);
     }
 }

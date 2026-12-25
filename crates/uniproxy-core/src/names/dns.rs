@@ -106,7 +106,7 @@ pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, cou
 }
 
 /// Query ids must not be guessed.
-struct OsRng;
+pub(super) struct OsRng;
 
 impl Rng for OsRng {
     fn next_u32(&mut self) -> u32 {
@@ -292,7 +292,7 @@ fn scaled(w: u16, most: u16) -> u16 {
 }
 
 /// The answer to `query` from the server at `to`, and whether it came over TCP.
-async fn ask(to: SocketAddr, query: &[u8], counts: &Counts) -> io::Result<(Vec<u8>, bool)> {
+pub(super) async fn ask(to: SocketAddr, query: &[u8], counts: &Counts) -> io::Result<(Vec<u8>, bool)> {
     let socket = rt::UdpSocket::connect(to)?;
     socket.send(Buf::from_vec(query.to_vec())).await.0?;
     counts.add(Count::Sent);

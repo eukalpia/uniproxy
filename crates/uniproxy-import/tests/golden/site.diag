@@ -6,4 +6,3 @@
 56	warning	сертификат по умолчанию этого фронтенда не используется: UniProxy берёт его у первого (строка 42); его файлы обслуживаются под своими именами
 57	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
 76	warning	UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
-84	warning	compression offload не переносится: UniProxy сжимает ответы сам

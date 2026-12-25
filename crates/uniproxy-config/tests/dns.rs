@@ -15,7 +15,7 @@ fn dns(block: &str) -> Dns {
 }
 
 fn backend(to: &str) -> Backend {
-    load("", to).unwrap_or_else(|e| panic!("{to}: {e}")).tcp[0].backends[0].clone()
+    load("", to).unwrap_or_else(|e| panic!("{to}: {e}")).tcp[0].pool.backends[0].clone()
 }
 
 fn name(host: &str, port: u16) -> Address {
@@ -42,7 +42,23 @@ fn a_zone_takes_the_rest_from_the_main_block() {
 #[test]
 fn hold_forever_undoes_what_the_main_block_says() {
     let d = dns("{hold: {nx: 1s, obsolete: 3s}, zones: {a: {servers: system, hold: {nx: forever}}}}");
-    assert_eq!(d.zones[0].1.hold, DnsHold { obsolete: Duration::from_secs(3), ..DnsHold::default() });
+    assert_eq!(d.zones[0].1.hold, DnsHold { obsolete: Duration::from_secs(3), valid: Duration::from_secs(10), ..DnsHold::default() });
+}
+
+#[test]
+fn named_resolvers_are_asked_by_do_resolve() {
+    let c = load("resolvers:\n  mydns:\n    servers: [\"10.0.0.9\"]\n    timeout: 2s\n    hold: {valid: 3s}\n", "\"a:1\"").unwrap();
+    let (name, r) = &c.resolvers[0];
+    assert_eq!((name.as_str(), r.timeout, r.hold.valid, r.attempts), ("mydns", Duration::from_secs(2), Duration::from_secs(3), 3));
+    assert_eq!(r.servers.as_deref(), Some(&["10.0.0.9:53".parse().unwrap()][..]));
+}
+
+#[test]
+fn named_resolvers_need_servers() {
+    for block in ["resolvers:\n  mydns:\n    timeout: 1s\n", "resolvers:\n  mydns:\n    servers: system\n"] {
+        let err = load(block, "\"a:1\"").unwrap_err();
+        assert!(err.contains("servers"), "{err}");
+    }
 }
 
 #[test]

@@ -9,24 +9,22 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
-use rustls_pki_types::CertificateDer;
-use rustls_pki_types::pem::PemObject;
+use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, SignatureAlgorithm};
 use serde_json::{Value, json};
 use uniproxy_tls::RootsChoice;
-use x509_parser::extensions::GeneralName;
 
 use crate::account::{self, Meta};
 use crate::challenge::ChallengeStore;
+use crate::dns01::DnsChallenges;
+use crate::eab::{Eab, EabFiles};
 use crate::error::{Error, Problem};
 use crate::http::{HttpClient, Response, parse_url};
+use crate::parse::{backoff, challenge_failure, check_chain, parse_authz, parse_json, parse_order, parse_problem, poll_wait, status_error, str_field, validate_names};
 use crate::jws::{AccountKey, b64, key_authorization};
 use crate::storage::{make_current, pair_paths, stage_pair};
 
 /// Attempts after the first for a throttled or failing response.
 const MAX_RETRIES: u32 = 4;
-/// Longest `Retry-After` we are willing to sleep for.
-const MAX_RETRY_AFTER_SECS: u64 = 300;
 /// Polling interval: starts at `POLL_MIN`, doubles, capped at `POLL_MAX`.
 const POLL_MIN: Duration = Duration::from_secs(1);
 const POLL_MAX: Duration = Duration::from_secs(10);
@@ -50,9 +48,40 @@ pub struct AcmeConfig {
     pub order_deadline: Duration,
     /// Timeout for each HTTP request to the CA.
     pub request_timeout: Duration,
+    /// The curve of the certificate's key. P-256 by default; HAProxy's default is P-384.
+    pub key_curve: KeyCurve,
+    /// Certificate profile to request (draft-ietf-acme-profiles), sent as `profile` in `newOrder`.
+    /// `None`: the CA's default.
+    pub profile: Option<String>,
+    /// Account key file (PKCS#8 PEM, P-256). `None`: `account.key.pem` in `state_dir`. A missing
+    /// file is created with a new key, as in HAProxy.
+    pub account_key: Option<PathBuf>,
+    /// Which challenge to answer. HTTP-01 by default.
+    pub challenge: ChallengeType,
+    /// The TXT records of DNS-01 are published here, for the operator to create.
+    pub dns: DnsChallenges,
+    /// Wait this long after the TXT records are published, before the CA is asked to check them
+    /// (HAProxy `challenge-ready delay` with `dns-delay`). `None`: no wait.
+    pub dns_delay: Option<Duration>,
+    /// Wait until the operator marks each TXT record as created ([`DnsChallenges::set_ready`]),
+    /// before the delay (HAProxy `challenge-ready cli`). Bounded by [`AcmeConfig::dns_timeout`].
+    pub dns_cli: bool,
+    /// The longest wait for the operator (`dns_cli`). Not counted against `order_deadline`. 600 s,
+    /// as HAProxy's `dns-timeout`.
+    pub dns_timeout: Duration,
     /// Must be `true`. The CA's terms of service are accepted on the account's behalf (RFC 8555
     /// section 7.3); the client does not do that silently.
     pub agree_to_terms: bool,
+    /// External account binding for the CA's `newAccount`. Used only when the account is
+    /// created; a stored account is reused without it.
+    pub eab: Option<Eab>,
+    /// The same credential as files, read only when the account is created (see [`EabFiles`]).
+    /// Used when `eab` is `None`.
+    pub eab_files: Option<EabFiles>,
+    /// For the operator's note of a dns-01 record: the provider and the free text of the external
+    /// tool (HAProxy `provider-name` and `acme-vars`). Printed as they are, in quotes.
+    pub provider_name: Option<String>,
+    pub vars: Option<String>,
 }
 
 impl AcmeConfig {
@@ -68,6 +97,49 @@ impl AcmeConfig {
             order_deadline: Duration::from_secs(300),
             request_timeout: Duration::from_secs(30),
             agree_to_terms: false,
+            eab: None,
+            eab_files: None,
+            provider_name: None,
+            vars: None,
+            dns_timeout: Duration::from_secs(600),
+            key_curve: KeyCurve::P256,
+            profile: None,
+            account_key: None,
+            challenge: ChallengeType::Http01,
+            dns: DnsChallenges::new(),
+            dns_delay: None,
+            dns_cli: false,
+        }
+    }
+}
+
+/// The challenge that proves the names (RFC 8555 section 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChallengeType {
+    /// The token is served at `/.well-known/acme-challenge/<token>` on port 80.
+    #[default]
+    Http01,
+    /// A TXT record at `_acme-challenge.<name>`. Needed for wildcard names. The record is
+    /// created outside the client; see [`AcmeConfig::dns`].
+    Dns01,
+    /// A handshake with ALPN `acme-tls/1` on port 443, answered by the listener from
+    /// `uniproxy_tls::open_alpn_challenge` (RFC 8737).
+    TlsAlpn01,
+}
+
+/// The curve of the certificate's key (the account key is always P-256).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyCurve {
+    #[default]
+    P256,
+    P384,
+}
+
+impl KeyCurve {
+    pub(crate) fn algorithm(self) -> &'static SignatureAlgorithm {
+        match self {
+            KeyCurve::P256 => &PKCS_ECDSA_P256_SHA256,
+            KeyCurve::P384 => &PKCS_ECDSA_P384_SHA384,
         }
     }
 }
@@ -96,8 +168,20 @@ pub struct AcmeClient {
     nonce: Option<String>,
     challenges: ChallengeStore,
     state_dir: PathBuf,
+    key_path: PathBuf,
     contact: Vec<String>,
     order_deadline: Duration,
+    eab: Option<Eab>,
+    eab_files: Option<EabFiles>,
+    dns_timeout: Duration,
+    key_curve: KeyCurve,
+    profile: Option<String>,
+    challenge: ChallengeType,
+    dns: DnsChallenges,
+    dns_delay: Option<Duration>,
+    dns_cli: bool,
+    provider_name: Option<String>,
+    vars: Option<String>,
 }
 
 struct Directory {
@@ -140,7 +224,8 @@ impl AcmeClient {
             new_order: str_field(&v, "newOrder")?.to_string(),
         };
 
-        let stored_key = account::load_key(&config.state_dir)?;
+        let key_path = config.account_key.clone().unwrap_or_else(|| config.state_dir.join(account::KEY_FILE));
+        let stored_key = account::load_key_at(&key_path)?;
         let fresh_key = stored_key.is_none();
         let account = match stored_key {
             Some(key) => key,
@@ -155,8 +240,20 @@ impl AcmeClient {
             nonce: None,
             challenges: config.challenges,
             state_dir: config.state_dir,
+            key_path,
             contact: config.contact,
             order_deadline: config.order_deadline,
+            eab: config.eab,
+            eab_files: config.eab_files,
+            dns_timeout: config.dns_timeout,
+            key_curve: config.key_curve,
+            profile: config.profile,
+            challenge: config.challenge,
+            dns: config.dns,
+            dns_delay: config.dns_delay,
+            dns_cli: config.dns_cli,
+            provider_name: config.provider_name,
+            vars: config.vars,
         };
         client
             .ensure_account(&config.directory_url, stored_meta, fresh_key)
@@ -185,15 +282,33 @@ impl AcmeClient {
     /// if the order does not finish in time, [`Error::Problem`] for a CA error document, and the
     /// other variants for transport, protocol, crypto and storage failures.
     pub async fn issue(&mut self, names: &[&str]) -> Result<Issued, Error> {
-        let names = validate_names(names)?;
-        let deadline = Instant::now() + self.order_deadline;
-        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new() };
-        let (chain, key_pem) = self.order_certificate(&names, deadline, &mut published).await?;
+        let names = validate_names(names, self.challenge == ChallengeType::Dns01)?;
+        let cert = names[0].clone();
+        self.issue_as(&cert, names).await
+    }
+
+    /// As [`issue`](Self::issue), but the pair is stored in `state_dir/<cert>/`: the certificate's
+    /// name in the configuration (an alias, which may differ from its first name).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if `cert` is not a plain name, and the errors of [`issue`](Self::issue).
+    pub async fn issue_named(&mut self, cert: &str, names: &[&str]) -> Result<Issued, Error> {
+        let names = validate_names(names, self.challenge == ChallengeType::Dns01)?;
+        if cert.is_empty() || cert.starts_with('.') || cert.contains(['/', '\\']) {
+            return Err(Error::Config(format!("certificate name {cert:?} is not a plain file name")));
+        }
+        self.issue_as(cert, names).await
+    }
+
+    async fn issue_as(&mut self, cert: &str, names: Vec<String>) -> Result<Issued, Error> {
+        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new(), dns: self.dns.clone(), domains: Vec::new(), alpn: Vec::new() };
+        let (chain, key_pem) = self.order_certificate(&names, &mut published).await?;
         drop(published);
 
         // The pair is written as one generation and made current with a single rename: a crash
         // between the two files, or a reader in between, sees the old pair or the new one.
-        let dir = self.state_dir.join(&names[0]);
+        let dir = self.state_dir.join(cert);
         let generation = stage_pair(&dir, &chain, key_pem.as_bytes())?;
         make_current(&dir, &generation)?;
         let (cert_path, key_path) = pair_paths(&dir);
@@ -212,7 +327,7 @@ impl AcmeClient {
             return Ok(());
         }
         if fresh_key {
-            account::save_key(&self.state_dir, &self.account)?;
+            account::save_key_at(&self.key_path, &self.account)?;
         } else if let Some(url) = self.find_existing_account().await? {
             return self.record_account(directory_url, url);
         }
@@ -251,80 +366,19 @@ impl AcmeClient {
         if !self.contact.is_empty() {
             payload["contact"] = json!(self.contact);
         }
+        // The files are read here and nowhere else: once the account exists they are not needed.
+        let eab = match (&self.eab, &self.eab_files) {
+            (Some(eab), _) => Some(eab.clone()),
+            (None, Some(files)) => files.load()?,
+            (None, None) => None,
+        };
+        if let Some(eab) = eab {
+            payload["externalAccountBinding"] = eab.binding(&self.account, &url)?;
+        }
         let resp = self.signed_post(&url, Some(&payload), None).await?;
         resp.header("location")
             .map(str::to_string)
             .ok_or_else(|| Error::Protocol("newAccount response has no Location".into()))
-    }
-
-    async fn order_certificate(
-        &mut self,
-        names: &[String],
-        deadline: Instant,
-        published: &mut Published,
-    ) -> Result<(Vec<u8>, String), Error> {
-        let identifiers: Vec<Value> = names.iter().map(|n| json!({ "type": "dns", "value": n })).collect();
-        let new_order = self.directory.new_order.clone();
-        let resp = self.signed_post(&new_order, Some(&json!({ "identifiers": identifiers })), None).await?;
-        let order_url = resp
-            .header("location")
-            .map(str::to_string)
-            .ok_or_else(|| Error::Protocol("newOrder response has no Location".into()))?;
-        let order = parse_order(&parse_json(&resp.body)?)?;
-
-        // Publish every pending http-01 token first, then tell the CA to validate.
-        let thumbprint = self.account.thumbprint();
-        let mut answers = Vec::new();
-        for authz_url in &order.authorizations {
-            let authz = parse_authz(&self.fetch_json(authz_url).await?)?;
-            match authz.status.as_str() {
-                "valid" => continue,
-                "pending" => {}
-                other => {
-                    return Err(Error::Failed(format!("authorization for {} is {other}", authz.identifier)));
-                }
-            }
-            let Some(ch) = authz.challenges.iter().find(|c| c.kind == "http-01") else {
-                return Err(Error::Failed(format!("no http-01 challenge offered for {}", authz.identifier)));
-            };
-            self.challenges.insert(&ch.token, &key_authorization(&ch.token, &thumbprint))?;
-            published.tokens.push(ch.token.clone());
-            answers.push((authz_url.clone(), ch.url.clone()));
-        }
-        for (_, challenge_url) in &answers {
-            self.signed_post(challenge_url, Some(&json!({})), None).await?;
-        }
-        for (authz_url, _) in &answers {
-            let authz = parse_authz(&self.poll_settled(authz_url, deadline, &["pending"]).await?)?;
-            if authz.status != "valid" {
-                return Err(Error::Failed(challenge_failure(&authz)));
-            }
-        }
-
-        let ready = parse_order(&self.poll_settled(&order_url, deadline, &["pending"]).await?)?;
-        if ready.status != "ready" {
-            return Err(Error::Failed(format!("order is {} before finalization", ready.status)));
-        }
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-            .map_err(|e| Error::Crypto(format!("certificate key: {e}")))?;
-        let csr = CertificateParams::new(names.to_vec())
-            .and_then(|params| params.serialize_request(&key))
-            .map_err(|e| Error::Crypto(format!("CSR: {e}")))?;
-        let csr_b64 = b64(csr.der().as_ref());
-        self.signed_post(&ready.finalize, Some(&json!({ "csr": csr_b64 })), None).await?;
-
-        let done = parse_order(&self.poll_settled(&order_url, deadline, &["pending", "processing"]).await?)?;
-        if done.status != "valid" {
-            return Err(Error::Failed(format!("order ended as {}", done.status)));
-        }
-        let cert_url = done
-            .certificate
-            .ok_or_else(|| Error::Protocol("valid order has no certificate URL".into()))?;
-        let resp = self
-            .signed_post(&cert_url, None, Some("application/pem-certificate-chain"))
-            .await?;
-        check_chain(&resp.body, names, key.public_key_raw())?;
-        Ok((resp.body, key.serialize_pem()))
     }
 
     /// Fetches a resource with POST-as-GET and parses it as JSON.
@@ -427,326 +481,10 @@ impl AcmeClient {
     }
 }
 
-/// Withdraws published tokens when dropped, on every path out of an order.
-struct Published {
-    store: ChallengeStore,
-    tokens: Vec<String>,
-}
-
-impl Drop for Published {
-    fn drop(&mut self) {
-        for token in &self.tokens {
-            self.store.remove(token);
-        }
-    }
-}
-
-struct Order {
-    status: String,
-    authorizations: Vec<String>,
-    finalize: String,
-    certificate: Option<String>,
-}
-
-struct Authz {
-    identifier: String,
-    status: String,
-    challenges: Vec<Challenge>,
-}
-
-struct Challenge {
-    kind: String,
-    url: String,
-    token: String,
-    status: String,
-    error: Option<Problem>,
-}
-
-fn parse_order(v: &Value) -> Result<Order, Error> {
-    let authorizations = v
-        .get("authorizations")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::Protocol("order has no authorizations".into()))?
-        .iter()
-        .map(|a| a.as_str().map(str::to_string).ok_or_else(|| Error::Protocol("authorization is not a URL".into())))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Order {
-        status: str_field(v, "status")?.to_string(),
-        authorizations,
-        finalize: str_field(v, "finalize")?.to_string(),
-        certificate: v.get("certificate").and_then(Value::as_str).map(str::to_string),
-    })
-}
-
-fn parse_authz(v: &Value) -> Result<Authz, Error> {
-    let identifier = v
-        .get("identifier")
-        .and_then(|i| i.get("value"))
-        .and_then(Value::as_str)
-        .unwrap_or("?")
-        .to_string();
-    let challenges = v
-        .get("challenges")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::Protocol("authorization has no challenges".into()))?
-        .iter()
-        .map(|c| {
-            Ok(Challenge {
-                kind: str_field(c, "type")?.to_string(),
-                url: str_field(c, "url")?.to_string(),
-                token: str_field(c, "token").unwrap_or_default().to_string(),
-                status: str_field(c, "status").unwrap_or_default().to_string(),
-                error: c.get("error").and_then(|e| problem_from(e, 0)),
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    Ok(Authz { identifier, status: str_field(v, "status")?.to_string(), challenges })
-}
-
-fn challenge_failure(authz: &Authz) -> String {
-    let detail = authz
-        .challenges
-        .iter()
-        .find_map(|c| c.error.as_ref().map(|e| format!("{} {}: {e}", c.kind, c.status)))
-        .unwrap_or_else(|| "no error detail".into());
-    format!("authorization for {} is {}: {detail}", authz.identifier, authz.status)
-}
-
-/// Checks a DNS name for HTTP-01 issuance and returns the lowercased list.
-pub(crate) fn validate_names(names: &[&str]) -> Result<Vec<String>, Error> {
-    if names.is_empty() {
-        return Err(Error::Config("no names to issue for".into()));
-    }
-    if names.len() > 100 {
-        return Err(Error::Config("more than 100 names in one order".into()));
-    }
-    let mut out: Vec<String> = Vec::with_capacity(names.len());
-    for raw in names {
-        let name = raw.to_ascii_lowercase();
-        check_dns_name(&name)?;
-        if out.contains(&name) {
-            return Err(Error::Config(format!("name {name:?} is listed twice")));
-        }
-        out.push(name);
-    }
-    Ok(out)
-}
-
-fn check_dns_name(name: &str) -> Result<(), Error> {
-    let bad = |why: &str| Error::Config(format!("name {name:?}: {why}"));
-    if name.len() > 253 {
-        return Err(bad("longer than 253 bytes"));
-    }
-    if name.contains('*') {
-        return Err(bad("wildcards need DNS-01, which this client does not do"));
-    }
-    if !name.contains('.') {
-        return Err(bad("needs at least one dot"));
-    }
-    for label in name.split('.') {
-        let ok = !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        if !ok {
-            return Err(bad("not a valid DNS label"));
-        }
-    }
-    if name.rsplit('.').next().is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit())) {
-        return Err(bad("looks like an IP address; IP identifiers are not supported"));
-    }
-    Ok(())
-}
-
-/// Seconds from a `Retry-After` value. HTTP-date values are not parsed and give `None`.
-pub(crate) fn retry_after_secs(value: &str) -> Option<u64> {
-    let v = value.trim();
-    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    v.parse().ok()
-}
-
-/// How long to wait between two polls of an order: the server's `Retry-After` when it gives one,
-/// else `delay`. Never less than a second: a `Retry-After: 0` would make a tight loop of requests.
-pub(crate) fn poll_wait(retry_after: Option<&str>, delay: Duration) -> Duration {
-    retry_after.and_then(retry_after_secs).map_or(delay, |secs| Duration::from_secs(secs.max(1)))
-}
-
-/// How long to wait before retry number `attempt` (from 0). `None` means give up: the server
-/// asked for longer than [`MAX_RETRY_AFTER_SECS`].
-///
-/// A `Retry-After` is honored, but at least one second, so a zero is not a tight loop.
-/// Without one, the wait doubles from 1 second and is capped at 60.
-pub(crate) fn backoff(attempt: u32, retry_after: Option<&str>) -> Option<Duration> {
-    match retry_after.and_then(retry_after_secs) {
-        Some(secs) if secs > MAX_RETRY_AFTER_SECS => None,
-        Some(secs) => Some(Duration::from_secs(secs.max(1))),
-        None => Some(Duration::from_secs((1u64 << attempt.min(6)).min(60))),
-    }
-}
-
-fn parse_json(body: &[u8]) -> Result<Value, Error> {
-    serde_json::from_slice(body).map_err(|e| Error::Protocol(format!("JSON: {e}")))
-}
-
-fn str_field<'a>(v: &'a Value, key: &str) -> Result<&'a str, Error> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Protocol(format!("missing string field {key:?}")))
-}
-
-fn problem_from(v: &Value, status: u16) -> Option<Problem> {
-    let kind = v.get("type")?.as_str()?.to_string();
-    let detail = v.get("detail").and_then(Value::as_str).unwrap_or("").to_string();
-    Some(Problem { kind, detail, status })
-}
-
-/// The RFC 7807 problem in a response body, if there is one.
-pub(crate) fn parse_problem(status: u16, body: &[u8]) -> Option<Problem> {
-    let v: Value = serde_json::from_slice(body).ok()?;
-    problem_from(&v, status)
-}
-
-fn status_error(resp: &Response) -> Error {
-    match parse_problem(resp.status, &resp.body) {
-        Some(p) => Error::Problem(p),
-        None => Error::Status {
-            status: resp.status,
-            body: String::from_utf8_lossy(&resp.body[..resp.body.len().min(512)]).into_owned(),
-        },
-    }
-}
-
-/// Checks that the leaf covers every name and that its key is ours. Without this a CA bug, or
-/// a mix-up between orders, would store a certificate that does not match what we ask for.
-fn check_chain(chain: &[u8], names: &[String], public_point: &[u8]) -> Result<(), Error> {
-    let leaf = CertificateDer::pem_slice_iter(chain)
-        .next()
-        .ok_or_else(|| Error::Crypto("CA returned no certificate".into()))?
-        .map_err(|e| Error::Crypto(format!("CA returned bad PEM: {e}")))?;
-    let (_, cert) = x509_parser::parse_x509_certificate(&leaf)
-        .map_err(|e| Error::Crypto(format!("CA returned a bad certificate: {e}")))?;
-    let sans: Vec<String> = match cert.subject_alternative_name() {
-        Ok(Some(ext)) => ext
-            .value
-            .general_names
-            .iter()
-            .filter_map(|g| match g {
-                GeneralName::DNSName(d) => Some(d.to_ascii_lowercase()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    for name in names {
-        if !sans.contains(name) {
-            return Err(Error::Crypto(format!("issued certificate does not cover {name}")));
-        }
-    }
-    // (Not when it begins: the clock here may be behind.)
-    if cert.validity().not_after < x509_parser::time::ASN1Time::now() {
-        return Err(Error::Crypto("the issued certificate has expired already".into()));
-    }
-    if cert.public_key().subject_public_key.data.as_ref() != public_point {
-        return Err(Error::Crypto("issued certificate does not match the key we generated".into()));
-    }
-    Ok(())
-}
+#[path = "client_order.rs"]
+mod order;
+use order::Published;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_are_lowercased_and_checked() {
-        assert_eq!(
-            validate_names(&["Example.COM", "www.example.com"]).unwrap(),
-            ["example.com", "www.example.com"]
-        );
-        for bad in [
-            vec![],
-            vec!["localhost"],
-            vec!["*.example.com"],
-            vec!["exa*mple.com"],
-            vec!["-bad.example.com"],
-            vec!["bad-.example.com"],
-            vec!["under_score.example.com"],
-            vec!["double..dot.com"],
-            vec!["192.0.2.1"],
-            vec!["example.com", "EXAMPLE.com"],
-            vec![""],
-            vec!["a.b"].into_iter().chain(std::iter::repeat_n("x.com", 100)).collect::<Vec<_>>(),
-        ] {
-            assert!(validate_names(&bad).is_err(), "accepted {bad:?}");
-        }
-        let long = format!("{}.com", "a".repeat(64));
-        assert!(validate_names(&[long.as_str()]).is_err());
-    }
-
-    #[test]
-    fn retry_after_takes_seconds_only() {
-        assert_eq!(retry_after_secs("7"), Some(7));
-        assert_eq!(retry_after_secs(" 120 "), Some(120));
-        assert_eq!(retry_after_secs("Wed, 21 Oct 2015 07:28:00 GMT"), None);
-        assert_eq!(retry_after_secs("-1"), None);
-        assert_eq!(retry_after_secs(""), None);
-    }
-
-    #[test]
-    fn backoff_doubles_and_honors_retry_after() {
-        assert_eq!(backoff(0, None), Some(Duration::from_secs(1)));
-        assert_eq!(backoff(1, None), Some(Duration::from_secs(2)));
-        assert_eq!(backoff(3, None), Some(Duration::from_secs(8)));
-        assert_eq!(backoff(9, None), Some(Duration::from_secs(60)));
-        assert_eq!(backoff(0, Some("17")), Some(Duration::from_secs(17)));
-        assert_eq!(backoff(0, Some("0")), Some(Duration::from_secs(1)));
-        assert_eq!(backoff(0, Some("301")), None);
-        assert_eq!(backoff(0, Some("Wed, 21 Oct 2015 07:28:00 GMT")), Some(Duration::from_secs(1)));
-    }
-
-    #[test]
-    fn poll_wait_is_never_a_tight_loop() {
-        let delay = Duration::from_millis(500);
-        assert_eq!(poll_wait(Some("0"), delay), Duration::from_secs(1));
-        assert_eq!(poll_wait(Some("9"), delay), Duration::from_secs(9));
-        assert_eq!(poll_wait(Some("Wed, 21 Oct 2015 07:28:00 GMT"), delay), delay);
-        assert_eq!(poll_wait(None, delay), delay);
-    }
-
-    #[test]
-    fn problem_documents_are_recognised() {
-        let body = br#"{"type":"urn:ietf:params:acme:error:badNonce","detail":"stale","status":400}"#;
-        let p = parse_problem(400, body).unwrap();
-        assert!(p.is_bad_nonce());
-        assert!(!p.is_rate_limited());
-        assert_eq!(p.detail, "stale");
-        assert!(parse_problem(500, b"<html>").is_none());
-    }
-
-    #[test]
-    fn order_and_authz_objects_parse() {
-        let order = json!({
-            "status": "pending",
-            "authorizations": ["https://ca/authz/1"],
-            "finalize": "https://ca/order/1/finalize"
-        });
-        let o = parse_order(&order).unwrap();
-        assert_eq!(o.status, "pending");
-        assert_eq!(o.authorizations, ["https://ca/authz/1"]);
-        assert!(o.certificate.is_none());
-
-        let authz = json!({
-            "status": "pending",
-            "identifier": { "type": "dns", "value": "example.com" },
-            "challenges": [
-                { "type": "tls-alpn-01", "url": "u1", "token": "t1", "status": "pending" },
-                { "type": "http-01", "url": "u2", "token": "t2", "status": "pending" }
-            ]
-        });
-        let a = parse_authz(&authz).unwrap();
-        let http = a.challenges.iter().find(|c| c.kind == "http-01").unwrap();
-        assert_eq!((http.url.as_str(), http.token.as_str()), ("u2", "t2"));
-    }
-}
+#[path = "client_tests.rs"]
+mod tests;

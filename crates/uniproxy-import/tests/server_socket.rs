@@ -177,7 +177,7 @@ fn both_sides_of_a_tcp_listener() {
     let t = &cfg.tcp[0];
     assert!(t.listen_opts.keepalive.is_some() && t.listen_opts.nolinger);
     let want = ServerSocket { source: source("10.0.0.5:0"), keepalive: Some(TcpKeepAlive::default()), nolinger: true, ..Default::default() };
-    assert_eq!(t.server_socket, want);
+    assert_eq!(t.pool.server_socket, want);
 }
 
 /// All that comes to a port has the options of its one listener.

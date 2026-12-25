@@ -29,17 +29,33 @@
 mod account;
 mod challenge;
 mod client;
+mod control;
+mod dns01;
+mod eab;
 mod error;
 mod http;
 mod jws;
+mod parse;
 mod renewal;
 mod storage;
+mod temp;
+mod tls_alpn;
 #[cfg(test)]
 mod net_tests;
+#[cfg(test)]
+mod net_order_tests;
+#[cfg(test)]
+mod net_dns_tests;
+#[cfg(test)]
+mod net_alpn_tests;
 
 pub use challenge::ChallengeStore;
-pub use client::{AcmeClient, AcmeConfig, Issued};
+pub use eab::{Eab, EabFiles, MacAlg};
+pub use client::{AcmeClient, AcmeConfig, ChallengeType, Issued, KeyCurve};
+pub use control::{CertRow, Control};
+pub use dns01::{DnsChallenges, Entry as DnsEntry};
 pub use error::{Error, Problem};
-pub use renewal::needs_renewal;
+pub use renewal::{expiry_and_renewal, needs_renewal};
 pub use storage::pair_paths;
+pub use temp::temporary;
 pub use uniproxy_tls::RootsChoice;

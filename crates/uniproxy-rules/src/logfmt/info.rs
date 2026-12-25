@@ -184,11 +184,11 @@ pub trait LogInfo {
     // ---- cookies and captures
 
     /// `CC`: captured request cookie.
-    fn request_cookie(&self) -> Option<&[u8]> {
+    fn request_cookie(&self) -> Option<Cow<'_, [u8]>> {
         None
     }
     /// `CS`: captured response cookie.
-    fn response_cookie(&self) -> Option<&[u8]> {
+    fn response_cookie(&self) -> Option<Cow<'_, [u8]>> {
         None
     }
     /// Number of request header captures the frontend configures. Zero prints nothing for

@@ -6,12 +6,12 @@ use std::pin::pin;
 use uniproxy_buf::Buf;
 use uniproxy_h1::{BodyKind, Limits};
 use uniproxy_h2conn::Fields;
+use uniproxy_rt::AsyncStream;
 
 use super::Stream;
 use crate::decide::Plan;
 use crate::exchange::{Inlined, Intake};
 use crate::io::{BodyError, BodyLimits, Idle, last_chunk, send};
-use crate::server_conn::ServerConn;
 
 pub(super) struct MuxIn<S> {
     pub stream: S,
@@ -71,9 +71,9 @@ impl<S: Stream> Intake for MuxIn<S> {
         Inlined { sent: sent as u64, whole: inbox.has_ended() && inbox.waiting() == 0 }
     }
 
-    async fn send_body(
+    async fn send_body<T: AsyncStream>(
         &mut self,
-        server: &ServerConn,
+        server: &T,
         body: BodyKind,
         sent: u64,
         how: &BodyLimits<'_>,

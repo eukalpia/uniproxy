@@ -18,7 +18,8 @@ mod check_more;
 mod check_expect;
 mod check_vars;
 mod checks;
-mod compression;
+pub(crate) mod compression;
+pub(crate) mod decompression;
 pub(crate) mod email_alert;
 mod cookie;
 mod errorpages;
@@ -26,7 +27,7 @@ mod forwardfor;
 mod http_reuse;
 mod hash;
 mod healthcheck_section;
-mod http_rules;
+pub(crate) mod http_rules;
 pub(crate) mod logging;
 mod option;
 mod own_table;
@@ -52,7 +53,7 @@ mod server_tls;
 mod site_opts;
 mod stick_table;
 mod tables;
-mod tcp;
+pub(crate) mod tcp;
 mod timeouts;
 mod use_backend;
 
@@ -86,7 +87,7 @@ pub(crate) use self::bind::Bind;
 use self::bind::bind;
 use self::check_more::{http_check, tcp_check};
 use self::cookie::{cookie, dynamic_cookie_key};
-use self::errorpages::{errorfile, errorloc};
+use self::errorpages::{errorfile, errorloc, http_error};
 use self::logging::{error_log_format, log_format, log_format_sd, log_tag, section_log};
 use self::persist::{fullconn, max_keep_alive_queue, one_more, retry_on, use_server};
 use self::site_opts::{capture, send_name_header, restrict_names, unique_id, after_response};
@@ -99,9 +100,10 @@ use self::server_template::server_template;
 use self::stick_table::{stick_line, stick_table};
 use self::tables::{IGNORED_PROXY, REFUSED_PROXY};
 
-use self::tcp::{TcpRule, tcp_request};
+use self::tcp::{TcpRule, tcp_request, tcp_response};
 use self::timeouts::timeout;
-use self::use_backend::{UseRule, default_backend, use_backend};
+pub(crate) use self::use_backend::UseRule;
+use self::use_backend::{default_backend, use_backend};
 use crate::diag::Diags;
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
@@ -154,6 +156,8 @@ pub struct Proxy {
     pub http_rules: Vec<HttpRule>,
     /// `tcp-request` в порядке объявления (только фронтенды).
     pub tcp_rules: Vec<TcpRule>,
+    /// `tcp-response` (the rules on what the server says first), in the order declared.
+    pub tcp_response: Vec<TcpRule>,
     /// `quic-initial`, likewise.
     pub quic_rules: Vec<TcpRule>,
     /// `cache-use` / `cache-store`: ссылки на секции `cache`.
@@ -168,6 +172,10 @@ pub struct Proxy {
     pub compress_algos: Option<(Vec<String>, usize)>,
     /// `compression type ...` и его строка.
     pub compress_types: Option<(Vec<String>, usize)>,
+    /// `algo-req`, `type-req`, `minsize-*` и `direction` (см. compression.rs).
+    pub compress: compression::CompressOpts,
+    /// `decompression` (см. decompression.rs).
+    pub decompression: decompression::DecompOpts,
     pub balance: Option<(Balance, usize)>,
     /// `hash-type`: метод, функция и модификатор (без ограничения нагрузки), и строка.
     pub hash_type: Option<(uniproxy_config::model::HashConfig, usize)>,
@@ -177,6 +185,8 @@ pub struct Proxy {
     /// Таймауты в миллисекундах: ключ — имя директивы (`connect`, `server`, ...), значение и строка.
     pub timeouts: HashMap<String, (u64, usize)>,
     pub maxconn: Option<(u64, usize)>,
+    /// `backlog`: the listen backlog of every bind of the section that has none of its own.
+    pub backlog: Option<(u32, usize)>,
     /// `rate-limit sessions`
     pub session_rate: Option<(u64, usize)>,
     pub retries: Option<(u64, usize)>,
@@ -222,18 +232,22 @@ impl Proxy {
             acls: Vec::new(),
             http_rules: Vec::new(),
             tcp_rules: Vec::new(),
+            tcp_response: Vec::new(),
             quic_rules: Vec::new(),
             cache_refs: Vec::new(),
             xff: None,
             reuse_never: None,
             compress_algos: None,
             compress_types: None,
+            compress: Default::default(),
+            decompression: Default::default(),
             balance: None,
             hash_type: None,
             hash_factor: None,
             check: None,
             timeouts: HashMap::new(),
             maxconn: None,
+            backlog: None,
             session_rate: None,
             retries: None,
             stick_tables: Vec::new(),
@@ -406,7 +420,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "default_backend" => default_backend(p, d, cx, inherited),
         "use_backend" => {
             if !wrong_section(p, d, cx, inherited, FRONT) {
-                use_backend(p, args, line, cx);
+                use_backend(p, args, line, d.tail(2), cx);
             }
         }
         "use-fcgi-app" => {
@@ -418,12 +432,18 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "http-request" => http_request(p, d, cx, inherited),
         "http-response" => http_response(p, d, cx, inherited),
         "tcp-request" => tcp_request(p, d, cx, inherited),
+        "tcp-response" => tcp_response(p, d, cx, inherited),
         "quic-initial" => {
             if !wrong_section(p, d, cx, inherited, FRONT) {
                 p.quic_rules.push(TcpRule { text: d.tail(1).to_string(), inherited, line });
             }
         }
         "compression" => compression(p, args, line, cx),
+        "decompression" => decompression::directive(p, d, cx, inherited),
+        "filter-sequence" => cx.diags.warn(
+            line,
+            "filter-sequence не переносится: порядок фильтров у UniProxy фиксированный; проверьте, что сжатие и кеш в нём те же",
+        ),
         "filter" | "filter-config" => bandwidth::filter(p, args, line, kw == "filter-config", cx),
         "stick" => {
             if !wrong_section(p, d, cx, inherited, BACK) {
@@ -508,6 +528,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "log-tag" => log_tag(p, args, line, cx),
         "log" => section_log(p, d, cx),
         "errorfile" => errorfile(p, args, line, cx),
+        "http-error" => http_error(p, args, line, cx),
         "errorloc" | "errorloc302" | "errorloc303" => errorloc(p, kw, args, line, cx),
         "errorfiles" => match args {
             [name] => p.errorfiles = Some((name.text.clone(), line)),
@@ -516,6 +537,15 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "maxconn" => {
             if let Some(n) = one_number(args, line, "maxconn", cx) {
                 p.maxconn = Some((n, line));
+            }
+        }
+        "backlog" => {
+            if let Some(n) = one_number(args, line, "backlog", cx) {
+                if (1..=65535).contains(&n) {
+                    p.backlog = Some((n as u32, line));
+                } else {
+                    cx.diags.error(line, format!("backlog {n}: число от 1 до 65535"));
+                }
             }
         }
         "rate-limit" => match args {
@@ -536,6 +566,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         // The last of the two counts, also one that the defaults gave (cfgparse-listen.c).
         "enabled" => p.disabled = None,
         "option" => option(p, args, line, cx, inherited),
+        "persist" => persist::persist_rdp(p, args, line, cx),
         "no" => match args {
             [o, rest @ ..] if o.is("option") => no_option(p, rest, line, cx),
             [o] if o.is("log") => {
@@ -552,6 +583,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "tcp-check" if check_vars::is_var_rule(args.first()) => check_vars::var_rule(p, d, false, cx),
         "http-check" => http_check(p, args, line, cx),
         "tcp-check" => tcp_check(p, args, line, cx),
+        "max-session-srv-conns" => {
+            if one_number(args, line, "max-session-srv-conns", cx).is_some() {
+                cx.diags.warn(line, "max-session-srv-conns не переносится: сессия здесь не держит простаивающие соединения к серверам");
+            }
+        }
         _ if server_socket::directive(p, d, cx, inherited) => {}
         _ => cx
             .diags

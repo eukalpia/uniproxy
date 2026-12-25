@@ -77,7 +77,7 @@ async fn ask<O: Outlet>(
     let w = pages.w;
     let choice = Choice::of(plan, route, from, pages);
     let (retry_on, answers) = (&route.retry_on, plan.times.retry_answers);
-    let mut tries = Tries::new(plan.times.retries, route.redispatch);
+    let mut tries = Tries::new(plan.times.retries, route.redispatch.filter(|_| !plan.persistence.force_persist));
     // What must not be repeated takes a kept connection only when it is certainly open, and
     // never for the first request of a client connection: later ones a client can send again
     // itself (HAProxy `http-reuse safe`).

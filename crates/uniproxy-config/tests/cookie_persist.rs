@@ -36,7 +36,7 @@ fn cookie_block_defaults_are_off_and_retries_is_three() {
     let ck = p.cookie.as_ref().expect("cookie persistence");
     assert_eq!(ck.name, "SRV");
     assert!(!ck.indirect && !ck.nocache && !ck.httponly && !ck.secure);
-    assert_eq!(ck.domain, None);
+    assert!(ck.domains.is_empty() && ck.attrs.is_empty() && !ck.postonly);
     assert_eq!(ck.maxidle, None);
     assert_eq!(ck.maxlife, None);
     assert_eq!(ck.dynamic_cookie_key, None);
@@ -50,9 +50,24 @@ fn cookie_block_with_every_option() {
     );
     let ck = proxy(&c).cookie.clone().unwrap();
     assert!(ck.indirect && ck.nocache && ck.httponly && ck.secure);
-    assert_eq!(ck.domain.as_deref(), Some(".example.com"));
+    assert_eq!(ck.domains, [".example.com"]);
     assert_eq!(ck.maxidle, Some(Duration::from_secs(1800)));
     assert_eq!(ck.maxlife, Some(Duration::from_secs(8 * 3600)));
+}
+
+#[test]
+fn cookie_domains_attrs_and_postonly_are_read() {
+    let c = load("sites:\n  a.test:\n    to: [10.0.0.1:8080]\n    cookie: { name: SRV, postonly: true, domain: [a.test, B.test], attrs: [\"SameSite=Lax\"] }\n");
+    let ck = proxy(&c).cookie.clone().unwrap();
+    assert!(ck.postonly);
+    assert_eq!(ck.domains, ["a.test", "b.test"]);
+    assert_eq!(ck.attrs, ["SameSite=Lax"]);
+}
+
+#[test]
+fn a_cookie_attr_with_a_semicolon_is_an_error() {
+    let r = uniproxy_config::from_yaml("sites:\n  a.test:\n    to: [10.0.0.1:8080]\n    cookie: { name: SRV, attrs: [\"a;b\"] }\n", "t.yaml");
+    assert!(r.is_err(), "a ; in an attribute would end it early");
 }
 
 #[test]
@@ -71,8 +86,8 @@ fn server_cookie_value_is_read_from_the_backend_map() {
         "sites:\n  a.test:\n    to:\n      - addr: 10.0.0.1:8080\n        cookie: s1\n      - 10.0.0.2:8080\n    cookie: { name: SRV }\n",
     );
     let p = proxy(&c);
-    assert_eq!(p.backends[0].cookie.as_deref(), Some("s1"));
-    assert_eq!(p.backends[1].cookie, None);
+    assert_eq!(p.backends[0].cookie, ServerCookie::Named("s1".into()));
+    assert_eq!(p.backends[1].cookie, ServerCookie::Derived);
 }
 
 #[test]

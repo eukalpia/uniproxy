@@ -25,10 +25,17 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
             }
             match httpchk_args(rest) {
                 Ok(Httpchk { method, uri, version, host }) => {
-                    if version.is_some_and(|v| v != "HTTP/1.1") {
-                        cx.diags.warn(line, "option httpchk: версия HTTP не переносится, проверка идёт по HTTP/1.1");
-                    }
-                    let req = Request { method: method.clone(), uri: uri.clone(), host, ..Request::default() };
+                    let version = match version {
+                        Some(v) => match super::check_more::http_version(&v) {
+                            Some(v) => Some(v),
+                            None => {
+                                cx.diags.error(line, format!("option httpchk: версия {v} не переносится, UniProxy шлёт HTTP/1.0 или HTTP/1.1"));
+                                return;
+                            }
+                        },
+                        None => None,
+                    };
+                    let req = Request { method: method.clone(), uri: uri.clone(), host, version, ..Request::default() };
                     p.checks.add_implicit(req, line);
                     p.check = Some(Check::Http { method, uri, line });
                 }
@@ -49,6 +56,10 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
                 "option {}: ослабляет проверку HTTP, UniProxy такого не делает",
                 name.text
             ),
+        ),
+        "disable-h2-upgrade" => cx.diags.warn(
+            line,
+            "option disable-h2-upgrade: UniProxy не переходит на HTTP/2 по Upgrade: h2c ни при какой настройке, опция ничего не меняет",
         ),
         "forceclose"
         | "logasap"

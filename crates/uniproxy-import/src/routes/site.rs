@@ -1,6 +1,7 @@
 //! Сайт: сборка из маршрутов, TLS фронтенда, сжатие и кеш.
 
 use super::rules::select_acls;
+use super::site_compress::{site_compress, site_decompress};
 use super::timeouts::tarpit_of;
 use crate::extras::CacheDef;
 use crate::interp::{AclDef, CacheRef, CertSource, Ctx, Proxy};
@@ -8,7 +9,7 @@ use super::bind_tls;
 use super::listen::SniPolicy;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use uniproxy_config::model::{ByteSize, CertRef, Compress, CompressAlgo, HeaderRules, Route, RuleText, Site, SiteCache, TlsMode};
+use uniproxy_config::model::{ByteSize, CertRef, HeaderRules, Route, RuleText, Site, SiteCache, TlsMode};
 
 /// Общее для всех сайтов фронтенда: TLS, лимит и правила сайта.
 pub(super) struct SiteBase {
@@ -36,6 +37,7 @@ pub(super) fn build_site(
                 .flat_map(|r| r.http_request.iter().chain(&r.http_response).chain(&r.http_after_response)),
         )
         .map(|r| r.text.as_str())
+        .chain(routes.iter().filter_map(|r| r.matcher.cond.as_ref()).map(|c| c.text.as_str()))
         .chain(p.site.after_response.iter().map(|r| r.text.as_str()))
         .chain(used.iter().flat_map(|b| b.site.after_response.iter().map(|r| r.text.as_str())))
         .chain(used.iter().flat_map(|b| persist_conditions(b)))
@@ -45,6 +47,7 @@ pub(super) fn build_site(
     sources.extend(used.iter().map(|b| b.acls.as_slice()));
     let acls = select_acls(&texts, &sources, cx);
     let compress = site_compress(p, used, cx);
+    let decompress = site_decompress(p, used, cx);
     let cache = site_cache(p, used, caches, cx);
     Site {
         log: None,
@@ -66,78 +69,10 @@ pub(super) fn build_site(
         captures: Default::default(),
         options: Default::default(),
         compress,
+        decompress,
         cache,
         client_auth: None,
     }
-}
-
-/// Сжатие сайта из `compression` фронтенда и его бэкендов. Сайт сжимает одинаково.
-fn site_compress(front: &Proxy, backs: &[&Proxy], cx: &mut Ctx<'_>) -> Option<Compress> {
-    let mut found: Vec<(Compress, usize, bool)> = Vec::new();
-    let sources: Vec<(&Proxy, bool)> = std::iter::once((front, true))
-        .chain(backs.iter().map(|b| (*b, false)))
-        .collect();
-    for (p, from_front) in &sources {
-        if p.compress_algos.is_none() && p.compress_types.is_none() {
-            continue;
-        }
-        let line = p
-            .compress_algos
-            .as_ref()
-            .or(p.compress_types.as_ref())
-            .map_or(p.line, |(_, l)| *l);
-        let algorithms: Vec<CompressAlgo> = match &p.compress_algos {
-            Some((names, _)) => names
-                .iter()
-                .filter_map(|n| match n.as_str() {
-                    "gzip" => Some(CompressAlgo::Gzip),
-                    "deflate" => Some(CompressAlgo::Deflate),
-                    "br" => Some(CompressAlgo::Brotli),
-                    _ => None,
-                })
-                .collect(),
-            None => {
-                cx.diags.warn(line, "compression type без algo: сжатие с алгоритмами UniProxy по умолчанию (br, gzip)");
-                vec![CompressAlgo::Brotli, CompressAlgo::Gzip]
-            }
-        };
-        if algorithms.is_empty() {
-            continue;
-        }
-        let types = p
-            .compress_types
-            .as_ref()
-            .map(|(t, _)| t.clone())
-            .unwrap_or_default();
-        found.push((
-            Compress {
-                algorithms,
-                types,
-                min_size: ByteSize(1024),
-                level: None,
-            },
-            line,
-            *from_front,
-        ));
-    }
-    let (first, _, _) = found.first()?.clone();
-    if let Some((_, line, _)) = found.iter().find(|(c, _, _)| *c != first) {
-        cx.diags.error(
-            *line,
-            "сжатие на фронтенде и бэкендах сайта задано по-разному: UniProxy задаёт одно сжатие на сайт",
-        );
-    }
-    if let Some((_, line, _)) = found.iter().find(|(_, _, front)| !front)
-        && backs
-            .iter()
-            .any(|b| b.compress_algos.is_none() && b.compress_types.is_none())
-    {
-        cx.diags.warn(
-            *line,
-            "сжатие бэкенда применяется ко всем маршрутам сайта: UniProxy задаёт сжатие на сайт",
-        );
-    }
-    Some(first)
 }
 
 /// Кеш сайта из `cache-use` / `cache-store` фронтенда и бэкендов. Одна секция на сайт.
@@ -230,11 +165,11 @@ pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
                 }).collect::<Vec<_>>().join(", ")
             ),
         );
-        return Some(TlsMode::Auto);
+        return Some(TlsMode::Auto { section: "default".into() });
     }
     // The lines of a crt-list name their own certificates: the sites take them by name, as `auto`.
     if !crt_lists_of(p).is_empty() {
-        return Some(TlsMode::Auto);
+        return Some(TlsMode::Auto { section: "default".into() });
     }
     if let [CertSource::Pair { cert, key, .. }] = first.certs.as_slice() {
         return Some(TlsMode::Manual { cert: cert.into(), key: key.into() });

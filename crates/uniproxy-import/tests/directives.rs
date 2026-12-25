@@ -107,7 +107,7 @@ fn balance_algorithms_map_to_model() {
 
 #[test]
 fn unsupported_balance_argument_is_error() {
-    for algo in ["url_param user check_post", "static-rr", "rdp-cookie", "uri len", "hdr(a) other"] {
+    for algo in ["url_param user check_post", "rdp-cookie", "hash src", "uri len", "hdr(a) other"] {
         let d = fail(&http_site("", &format!("    balance {algo}\n")));
         assert!(has_error(&d, 8, "balance"), "{algo}: {d:#?}");
     }
@@ -533,7 +533,7 @@ fn or_condition_expands_to_one_route_per_alternative() {
 }
 
 #[test]
-fn negated_condition_is_error() {
+fn a_negated_condition_is_the_unless_of_the_route() {
     let src = "frontend web\n\
                \x20   bind :8080\n\
                \x20   mode http\n\
@@ -542,12 +542,12 @@ fn negated_condition_is_error() {
                backend app\n\
                \x20   mode http\n\
                \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(has_error(&d, 5, "unless"), "{d:#?}");
+    let (cfg, _) = ok(src);
+    assert_eq!(site(&cfg, "*").routes[0].matcher.cond.as_ref().unwrap().text, "unless h");
 }
 
 #[test]
-fn regex_acl_used_in_rule_is_error_but_unused_regex_acl_is_not() {
+fn what_no_matcher_can_say_goes_into_the_condition_of_the_route() {
     let used = "frontend web\n\
                 \x20   bind :8080\n\
                 \x20   mode http\n\
@@ -557,12 +557,14 @@ fn regex_acl_used_in_rule_is_error_but_unused_regex_acl_is_not() {
                 backend app\n\
                 \x20   mode http\n\
                 \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(used);
-    assert!(has_error(&d, 4, "path_reg"), "{d:#?}");
-
-    let unused = used.replace("use_backend app if h r", "use_backend app if h");
-    let (_, diags) = ok(&unused);
-    assert!(!diags.iter().any(|x| x.severity == Severity::Error));
+    let cond = |src: &str| {
+        let (cfg, _) = ok(src);
+        let site = site(&cfg, "a.example.com");
+        (site.routes[0].matcher.cond.as_ref().map(|c| c.text.clone()), site.acls.len())
+    };
+    // The host is that of the site, and only the rest is asked for each request.
+    assert_eq!(cond(used), (Some("if r".into()), 1));
+    assert_eq!(cond(&used.replace("use_backend app if h r", "use_backend app if h")), (None, 0));
 }
 
 /// `default_backend` даёт последний маршрут каждому сайту (и сайт `"*"`: см. routing.rs).
@@ -756,7 +758,7 @@ fn on_marked_down_and_up_are_carried_over() {
     let (cfg, _) = ok(
         "listen db\n    mode tcp\n    bind :5432\n    default-server on-marked-down shutdown-sessions\n    server a 10.0.0.1:5432 on-marked-up shutdown-backup-sessions\n    server b 10.0.0.2:5432 backup\n",
     );
-    let of: Vec<_> = cfg.tcp[0].backends.iter().map(|b| (b.shutdown_when_down, b.shutdown_backups_when_up)).collect();
+    let of: Vec<_> = cfg.tcp[0].pool.backends.iter().map(|b| (b.shutdown_when_down, b.shutdown_backups_when_up)).collect();
     assert_eq!(of, [(true, true), (true, false)]);
     let wrong = fail(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 on-marked-down reboot"));
     assert!(wrong.iter().any(|d| d.message.contains("shutdown-sessions")), "{wrong:#?}");

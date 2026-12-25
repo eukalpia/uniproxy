@@ -28,11 +28,13 @@ use self::vars::{set_var, set_var_fmt, set_vars_from_map, var_name};
 use self::words::{first_word_is, is_tchar, one_line, parse_inspect_delay};
 
 mod bandwidth;
+mod do_log;
 mod client;
 mod flow;
 mod headers;
 mod lists;
 mod normalize;
+mod resolve;
 mod reply;
 mod stick;
 mod timing;
@@ -411,6 +413,8 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
         "disable-l7-retry" => disable_l7_retry(cx),
         "pause" => pause(cx),
         "wait-for-body" => wait_for_body(cx),
+        "do-resolve" => resolve::do_resolve(cx),
+        "do-log" => do_log::do_log(cx),
         // --- TCP ---
         "accept" => {
             cx.no_more(0)?;

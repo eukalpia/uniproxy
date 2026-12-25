@@ -91,9 +91,15 @@ pub(super) async fn takes_websocket(link: &Link<Origin>, limit: Duration) -> Opt
 pub(super) fn left(link: &Link<Origin>) {
     // Idle time counts from the end of the last request, not from the last one's start.
     link.side.last_used.set(rt::now());
-    if link.open_streams() == 0 && link.side.promised.get() == 0 {
+    if nobody_uses(link) {
         link.side.io.rest();
     }
+}
+
+/// No request has a stream on `link`, or will have one. (A stream may have ended long before its request:
+/// the client is still being given what has come on it.)
+fn nobody_uses(link: &Link<Origin>) -> bool {
+    link.served() == 0 && link.side.promised.get() == 0
 }
 
 /// Takes no more requests on `link`; those on their way go on.
@@ -326,7 +332,7 @@ async fn tick(link: Rc<Link<Origin>>) {
         rt::sleep(link.next_tick()).await;
         let failed = !link.tick();
         let side = &link.side;
-        let unused = link.open_streams() == 0 && side.promised.get() == 0;
+        let unused = nobody_uses(&link);
         let idle = rt::now().saturating_duration_since(side.last_used.get()) >= side.max_idle;
         let ends = unused && (idle || side.retired.get() || rt::shutdown_requested());
         if ends {

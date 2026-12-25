@@ -61,9 +61,11 @@ pub(crate) enum Wait {
     /// `pause`: the time.
     Time(Duration),
     /// The body: `enough` bytes of it, or all, for at most `time`.
-    Body { enough: usize, time: Duration },
+    Body { enough: usize, time: Duration, no_fail: bool },
     /// A password is checked, off the event loop: the credentials of `header` in `list`.
     Password { list: String, header: Option<Vec<u8>> },
+    /// `do-resolve`: the name is looked up by the `resolvers` section.
+    Lookup(uniproxy_rules::Lookup),
 }
 
 /// Where a rule evaluation stopped to wait: the list it was in (`in_route`: the route's rules,
@@ -211,7 +213,7 @@ fn apply_after<'s>(
         txn.stick.answered(resp.status);
         txn.capture(true, slots, resp.headers);
     }
-    let rctx = ResCtx { req: *ctx, status: resp.status, headers: resp.headers, backend: None, ex };
+    let rctx = ResCtx { req: *ctx, status: resp.status, headers: resp.headers, body: None, backend: None, ex };
     let mut edits = uniproxy_rules::Edits::default();
     let mut scratch = uniproxy_acl::conv::Scratch::default();
     for set in sets {

@@ -36,10 +36,7 @@ pub(super) fn of_routes(router: &Router) -> Result<Vec<String>, String> {
 
 /// What the rules can name: in `nbsrv(<backend>)`, `srv_conn(<backend>/<server>)` and the like.
 pub(super) fn of_rules(route_names: &[String], routes: &[RouteRt]) -> Names {
-    let servers = |route: &RouteRt| match route {
-        RouteRt::Proxy(p) => p.pool.servers().iter().map(|s| s.name().to_owned()).collect(),
-        RouteRt::Redirect { .. } => Default::default(),
-    };
+    let servers = |route: &RouteRt| route.proxy().map(|p| p.pool.servers().iter().map(|s| s.name().to_owned()).collect()).unwrap_or_default();
     Names {
         frontends: FRONTENDS.iter().map(|&name| name.to_owned()).collect(),
         backends: route_names.iter().cloned().zip(routes.iter().map(servers)).collect(),

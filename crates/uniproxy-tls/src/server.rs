@@ -43,7 +43,7 @@ pub fn server_config_with(
         .with_protocol_versions(versions)?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(Presenter::new(resolver, &[])));
-    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    cfg.alpn_protocols = crate::alpn_challenge::with_protocol(alpn);
     // Stateless tickets with randomly generated keys (rotated by process restart). Without a
     // ticketer rustls would not issue tickets; stateful session IDs are still cached.
     cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
@@ -62,12 +62,12 @@ pub fn server_config_client_auth(
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = client_verifier(provider.clone(), &ClientAuthPem { ca_pem, required, crl_pem: None }, true)?;
+    let verifier = client_verifier(provider.clone(), &ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None }, true)?;
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_client_cert_verifier(verifier)
         .with_cert_resolver(Arc::new(Presenter::new(resolver, &[])));
-    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    cfg.alpn_protocols = crate::alpn_challenge::with_protocol(alpn);
     cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
     Ok(Arc::new(cfg))
 }
@@ -116,6 +116,9 @@ pub struct ClientAuthPem<'a> {
     /// has expired refuses every certificate that needs it (as OpenSSL does with CRL checking).
     /// A certificate whose CA has no list is refused too (`crl-file` in HAProxy works the same).
     pub crl_pem: Option<&'a [u8]>,
+    /// CAs that complete a chain but are not named to the client (HAProxy `ca-verify-file`): the
+    /// request names only the CAs of `ca_pem`. `None`: none.
+    pub verify_pem: Option<&'a [u8]>,
 }
 
 /// The full server configuration: versions, suites, curves and tickets from `params`, ALPN, and
@@ -162,7 +165,7 @@ fn assemble(
         None => builder.with_no_client_auth().with_cert_resolver(resolver),
         Some(verifier) => builder.with_client_cert_verifier(verifier).with_cert_resolver(resolver),
     };
-    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    cfg.alpn_protocols = crate::alpn_challenge::with_protocol(alpn);
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
     let (rules, lifetime) = (Rules::of(client.as_ref()), params.session_lifetime.min(WEEK));
     if params.tickets {
@@ -195,7 +198,17 @@ pub(crate) fn client_verifier(
     if n == 0 {
         return Err(Error::Roots("no CA certificate in the client CA file".into()));
     }
+    // The names of the request are those of `ca_pem` alone; `verify_pem` only adds trust anchors.
+    let named = roots.subjects();
+    if let Some(verify) = c.verify_pem {
+        for der in CertificateDer::pem_slice_iter(verify) {
+            roots.add(der.map_err(|e| Error::Pem(e.to_string()))?)?;
+        }
+    }
     let mut builder = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+    if c.verify_pem.is_some() && ca_names {
+        builder = builder.clear_root_hint_subjects().add_root_hint_subjects(named);
+    }
     if let Some(pem) = c.crl_pem {
         // Expired lists are refused: rustls-webpki ignores nextUpdate unless asked.
         builder = builder.with_crls(crate::params::crls_from_pem(pem)?).enforce_revocation_expiration();
@@ -232,6 +245,7 @@ impl TlsStream {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)));
         with_handshake_timeout(handshake_timeout, Box::pin(eng.handshake())).await?;
+        refuse_validation(&eng)?;
         Ok(TlsStream { eng })
     }
 
@@ -303,6 +317,7 @@ impl TlsStream {
             Ok(eng)
         });
         let eng = with_handshake_timeout(handshake_timeout, fut).await?;
+        refuse_validation(&eng)?;
         Ok(TlsStream { eng })
     }
 
@@ -378,4 +393,13 @@ impl TlsStream {
     pub fn sni(&self) -> Option<&str> {
         self.eng.info().sni.as_deref()
     }
+}
+
+/// A connection that negotiated `acme-tls/1` is a CA's validation, never a client's: it is closed
+/// without a request.
+fn refuse_validation(eng: &Engine) -> io::Result<()> {
+    if eng.info().alpn.as_deref() == Some(crate::alpn_challenge::PROTOCOL) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "TLS-ALPN-01 validation connection"));
+    }
+    Ok(())
 }

@@ -285,7 +285,7 @@ pub(crate) fn values<'a, 'h>(
         .map(|h| h.value)
 }
 
-fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
         .any(|w| w.eq_ignore_ascii_case(needle))

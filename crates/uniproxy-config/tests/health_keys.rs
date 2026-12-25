@@ -18,7 +18,7 @@ fn route_health(health: &str) -> Result<HealthCheck, String> {
 fn listener_health(health: &str) -> Result<HealthCheck, String> {
     let src = format!("tcp:\n  - listen: \":5432\"\n    to: [\"10.0.0.1:5432\"]\n    health: {health}\n");
     let c = from_yaml(&src, "t.yaml").map_err(|e| format!("{e:?}"))?;
-    Ok(c.tcp[0].health.clone())
+    Ok(c.tcp[0].pool.health.clone())
 }
 
 #[test]
@@ -142,6 +142,20 @@ fn tcp_sequence_steps_decode_send_and_expect() {
             TcpStep::Expect(TcpExpect::Binary(vec![0x0a, 0x0b]), None, ExpectOpts::default()),
         ]
     );
+}
+
+#[test]
+fn tcp_expect_forms_rbinary_and_the_log_format_ones_decode() {
+    let h = listener_health("{tcp: [{expect: {rbinary: \"^0001\"}}, {expect: {\"!string-lf\": \"%[str(x)]\"}}, {expect: {binary-lf: \"%[str(0a)]\"}}]}").unwrap();
+    assert_eq!(
+        h.tcp_steps,
+        vec![
+            TcpStep::Expect(TcpExpect::RBinary("^0001".into()), None, ExpectOpts::default()),
+            TcpStep::Expect(TcpExpect::Not(Box::new(TcpExpect::StringLf("%[str(x)]".into()))), None, ExpectOpts::default()),
+            TcpStep::Expect(TcpExpect::BinaryLf("%[str(0a)]".into()), None, ExpectOpts::default()),
+        ]
+    );
+    assert!(listener_health("{tcp: [{expect: {rbinary: \"(\"}}]}").is_err());
 }
 
 #[test]

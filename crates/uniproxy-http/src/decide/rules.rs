@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx as _;
@@ -14,6 +15,7 @@ use uniproxy_core::pace::Pace;
 use uniproxy_h1::{BodyKind, Header, Request};
 use uniproxy_rt::Parting;
 use uniproxy_route::{HeaderLookup, RequestView, RouteId, is_suspicious_path};
+use uniproxy_rules::logfmt::RuleInfo;
 use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
 
 use super::plan::Persistence;
@@ -23,7 +25,7 @@ use crate::ctx::{AuthCtx, ConnInfo, ReqCtx};
 use crate::fastcgi::{App, Asked};
 use crate::head::{method_bytes, method_from, split_target};
 use crate::reply::{self, Halt, Over, OwnReply, Resume, Wait};
-use crate::service::{HttpService, ProxyRoute, RouteRt};
+use crate::service::{HttpService, ProxyRoute, RouteRt, UseRoute};
 use crate::site_opts::Restricted;
 
 /// The request as the rules left it, and its route.
@@ -111,12 +113,19 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         }
     };
     e.rules(&svc.site_rules[d.site.index()].req, None, site_from)?;
+    if svc.site_ext[d.site.index()].asks_for_routes {
+        e.keep();
+    }
     let route = e.route()?;
-    let proxy = match &svc.routes[route] {
-        RouteRt::Proxy(p) => Some(p),
-        RouteRt::Redirect { .. } => None,
-    };
+    let proxy = svc.routes[route].proxy();
     e.ctx.place.route = Some(route);
+    if d.body != BodyKind::None
+        && memo.sought < BODY_SEEN
+        && route_from == 0
+        && let Some(why) = svc.route_body[route].wait(svc.opts.head_timeout)
+    {
+        return Err(e.wait(why, true, 0));
+    }
     e.rules(&svc.route_rules[route].0, Some(route), Some(route_from))?;
     e.keep();
     // The rules of the route may have made a confusing path out of a clear one.
@@ -134,9 +143,9 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         Restricted::Reject => return Err(d.error(Some(route), 403)),
     };
     let all_ran = svc.route_rules[route].0.len();
-    if app.is_some() && d.body == BodyKind::Chunked && memo.body.is_none() {
+    if app.is_some() && d.body == BodyKind::Chunked && memo.sought < BODY_SEEN {
         // The application is told the size of the body, which is known when all of it is here.
-        return Err(e.wait(Wait::Body { enough: BODY_SEEN, time: svc.opts.head_timeout }, true, all_ran));
+        return Err(e.wait(Wait::Body { enough: BODY_SEEN, time: svc.opts.head_timeout, no_fail: false }, true, all_ran));
     }
     let persistence = proxy.map(|p| e.persistence(route, p)).unwrap_or_default();
     let fastcgi = app.map(|app| e.asked(app, kept.as_deref(), memo));
@@ -162,8 +171,9 @@ impl Eval<'_> {
         if let Some(how) = self.edits.as_ref().and_then(Edits::suspended) {
             let why = match how {
                 Suspend::Pause(time) => Wait::Time(time),
-                Suspend::Body { time, enough } => Wait::Body { enough, time },
+                Suspend::Body { time, enough, no_fail } => Wait::Body { enough, time, no_fail },
                 Suspend::Answer => self.password(),
+                Suspend::Lookup => self.lookup(),
             };
             let next = self.edits.as_ref().map_or(0, Edits::resume_at);
             return Err(self.wait(why, route.is_some(), next));
@@ -206,6 +216,15 @@ impl Eval<'_> {
         Wait::Password { list, header: self.auth.header.map(<[u8]>::to_vec) }
     }
 
+    /// The name that `do-resolve` waits for.
+    fn lookup(&self) -> Wait {
+        match self.edits.as_ref().and_then(Edits::wanted_lookup) {
+            Some(key) => Wait::Lookup(key.clone()),
+            // Not reached: the evaluation stops for a lookup only after it has named one.
+            None => Wait::Time(Duration::ZERO),
+        }
+    }
+
     /// Stops here until `why` is over. The rules go on with rule `next` of the list.
     fn wait(&mut self, why: Wait, in_route: bool, next: usize) -> Halt {
         let edits = self.edits.take().unwrap_or_default();
@@ -243,14 +262,31 @@ impl Eval<'_> {
         let seen_req = Request { method: method_from(method), target, version: d.parts.req.version, headers: &headers };
         let ctx = ReqCtx { req: &seen_req, ..self.ctx };
         let scratch = &mut self.scratch;
-        let mut passed_over = false;
-        let usable = |id| {
-            let usable = takes_requests(&d.w.svc, id, &ctx, scratch);
+        let svc = &d.w.svc;
+        let (mut passed_over, mut chosen) = (false, None);
+        let usable = |id: RouteId| {
+            if svc.route_conds[id.index()].as_ref().is_some_and(|c| !c.eval(&ctx, scratch)) {
+                return false;
+            }
+            let named = match &svc.routes[id.index()] {
+                RouteRt::Use(by) => by.route(svc, &ctx, scratch),
+                _ => Some(id.index()),
+            };
+            // A name that no route has ends the search, as in HAProxy: it is for the last route.
+            let Some(route) = named.or(svc.site_ext[d.site.index()].default_route) else { return true };
+            let usable = takes_requests(svc, route, &ctx, scratch);
             passed_over |= !usable;
+            chosen = usable.then_some(route);
             usable
         };
-        match d.w.svc.router.route_usable(d.site, &view, usable) {
-            Some(route) => Ok(route.index()),
+        svc.router.route_usable(d.site, &view, usable);
+        if self.ctx.undecided() {
+            // A condition wants to know who the user is. The rules of the site are done.
+            let all_ran = svc.site_rules[d.site.index()].req.len();
+            return Err(self.wait(self.password(), false, all_ran));
+        }
+        match chosen {
+            Some(route) => Ok(route),
             None => Err(d.error(None, if passed_over { 503 } else { 404 })),
         }
     }
@@ -278,10 +314,11 @@ impl Eval<'_> {
     fn persistence(&mut self, route: usize, proxy: &ProxyRoute) -> Persistence {
         let pins = &self.d.w.svc.route_pins[route];
         if pins.say_nothing() {
-            return Persistence { server: None, forced: proxy.persist, ignored: false, cookie: None };
+            return Persistence { server: None, forced: proxy.persist, force_persist: false, ignored: false, cookie: None };
         }
         self.seen(|ctx, scratch| {
-            let forced = proxy.persist || pins.force_persist.iter().any(|c| c.eval(ctx, scratch));
+            let by_rule = pins.force_persist.iter().any(|c| c.eval(ctx, scratch));
+            let forced = proxy.persist || by_rule;
             let server = pins.use_server.iter().find_map(|(server, cond)| {
                 let on = cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
                 (on && (forced || server.takes_its_own())).then(|| server.number())
@@ -289,6 +326,7 @@ impl Eval<'_> {
             Persistence {
                 server,
                 forced,
+                force_persist: by_rule,
                 ignored: pins.ignore_persist.iter().any(|c| c.eval(ctx, scratch)),
                 cookie: None,
             }
@@ -297,11 +335,21 @@ impl Eval<'_> {
 }
 
 /// Whether the route is published (`unpublish backend`), or one of its `force_be_switch` holds.
-fn takes_requests(svc: &HttpService, id: RouteId, ctx: &ReqCtx<'_>, scratch: &mut Scratch) -> bool {
-    match &svc.routes[id.index()] {
-        RouteRt::Redirect { .. } => true,
-        RouteRt::Proxy(route) => {
-            route.published.load(Ordering::Relaxed) || svc.route_pins[id.index()].force_be_switch.iter().any(|c| c.eval(ctx, scratch))
+fn takes_requests(svc: &HttpService, route: usize, ctx: &ReqCtx<'_>, scratch: &mut Scratch) -> bool {
+    let Some(proxy) = svc.routes[route].proxy() else { return true };
+    proxy.published.load(Ordering::Relaxed) || svc.route_pins[route].force_be_switch.iter().any(|c| c.eval(ctx, scratch))
+}
+
+impl UseRoute {
+    /// The route that this one names for a request.
+    fn route(&self, svc: &HttpService, ctx: &ReqCtx<'_>, scratch: &mut Scratch) -> Option<usize> {
+        match self {
+            UseRoute::Known(route) => Some(*route),
+            UseRoute::Named(format) => {
+                let mut name = Vec::new();
+                format.render_raw(ctx, &RuleInfo(ctx), scratch, &mut name);
+                svc.routes_for_requests.get(std::str::from_utf8(&name).ok()?).copied()
+            }
         }
     }
 }

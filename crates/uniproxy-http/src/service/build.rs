@@ -1,7 +1,7 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Backend, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, Site};
+use uniproxy_config::model::{Backend, ByName, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, ServerCookie, Site};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_core::announce::Introduction;
 use uniproxy_core::front_rules::FrontRules;
@@ -22,7 +22,7 @@ mod names;
 use crate::errors::ErrorStore;
 use crate::files::Files;
 use crate::front::Front;
-use crate::site_opts::{CaptureSlots, SiteExt, UniqueIdRt};
+use crate::site_opts::{BodyWatch, CaptureSlots, SiteExt, UniqueIdRt};
 
 /// The servers that a backend of the configuration stands for.
 type Servers<'a> = &'a dyn Fn(&Backend) -> Result<Vec<Addrs>, String>;
@@ -73,7 +73,7 @@ impl HttpService {
         };
         let acls = acls.with_bandwidth(bandwidth);
         let route_names = names::of_routes(&router)?;
-        let routes = routes(&router, &opts, &acls, servers, &route_names)?;
+        let routes = routes(&router, &opts, &acls, servers, &route_names, &frontends_maxconn(config))?;
         let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
@@ -102,10 +102,23 @@ impl HttpService {
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &routes, &site_rules, &mut errors)).collect();
         let route_sticks = router.route_ids().map(|id| sticks_of_route(&router, id, &routes, &site_rules, &stick_tables, &mut errors)).collect();
         let mut site_ext: Vec<SiteExt> = config.sites.iter().zip(&site_rules).map(|(s, r)| extras_of_site(s, r, &mut errors)).collect();
-        for (id, rules) in router.route_ids().zip(&route_rules) {
-            let wait = &mut site_ext[router.site_of(id).index()].body_wait;
-            *wait = (*wait).max(rules.req.longest_body_wait());
+        // The last route of a site, if it takes whatever comes.
+        for id in router.route_ids() {
+            let (route, ext) = (router.route_config(id), &mut site_ext[router.site_of(id).index()]);
+            if route.by_name == ByName::Only {
+                continue;
+            }
+            let taken_by = match &routes[id.index()] {
+                RouteRt::Use(UseRoute::Known(route)) => Some(*route),
+                RouteRt::Use(UseRoute::Named(_)) => None,
+                RouteRt::Proxy(_) | RouteRt::Redirect { .. } => Some(id.index()),
+            };
+            ext.default_route = taken_by.filter(|_| route.matcher.takes_all());
         }
+        let nameable = router.route_ids().map(|id| router.route_config(id)).zip(0..).filter(|(r, _)| r.by_name != ByName::No);
+        let routes_for_requests = nameable.filter_map(|(r, i)| Some((r.name.as_ref()?.name.clone(), i))).collect();
+        let route_conds = router.route_ids().map(|id| cond_of_route(&router, id, &site_rules, &mut errors)).collect();
+        let route_body = router.route_ids().zip(&route_rules).map(|(id, r)| BodyWatch::of(router.route_config(id).http_request.iter(), &r.req)).collect();
         let site_caches = caches(config, &mut errors);
         let pages = error_pages(config, &opts, &site_rules, &route_rules, &mut errors);
         // `debug` writes to the access log: without one, its lines would go nowhere.
@@ -113,6 +126,18 @@ impl HttpService {
             || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::uses_debug);
         if uses_debug && config.log.access == uniproxy_config::model::AccessLog::Off {
             errors.push("debug writes to the log: set `log.access` to stdout, stderr or a file".to_owned());
+        }
+        // `do-resolve` names a `resolvers` section, which must be there.
+        let named: Vec<&str> = config.resolvers.iter().map(|(name, _)| name.as_str()).collect();
+        let profiles: Vec<&str> = config.log_profiles.iter().map(|(name, _)| name.as_str()).collect();
+        let sets = site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).chain(route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]));
+        for set in sets {
+            for (name, pos) in set.resolvers_used().filter(|(name, _)| !named.contains(name)) {
+                errors.push(format!("{pos}: do-resolve: нет секции resolvers \"{name}\""));
+            }
+            for (name, pos) in set.log_profiles_used().filter(|(name, _)| !profiles.contains(name)) {
+                errors.push(format!("{pos}: do-log: нет секции log_profiles \"{name}\""));
+            }
         }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
@@ -132,6 +157,7 @@ impl HttpService {
         let hosts: Vec<String> = config.sites.iter().map(|s| s.host.clone()).collect();
         let log_routes = config.log_routes()?;
         let log = crate::log_line::LogLayouts::of(&log_routes, &hosts, config.log.separate_errors, &acls)?;
+        let log_profiles = crate::log_line::compile_profiles(&config.log_profiles, &acls)?;
         // Every rule, ACL, health check and log format is compiled now: tell the handshakes.
         uniproxy_core::greeting::keep_what_rules_read();
         let global = Global::of(&config.limits);
@@ -172,8 +198,10 @@ impl HttpService {
             opts,
             log_asks_of_server: log.asks_of_server,
             log,
+            log_profiles,
             epoch,
             acme: None,
+            lookups: Arc::new(uniproxy_core::names::lookup::LookupSet::default()),
             trusted_proxies: config.trusted_proxies.clone(),
             https_sites: Vec::new(),
             crt: None,
@@ -188,6 +216,9 @@ impl HttpService {
             keeps_state,
             warnings,
             route_rules: route_main,
+            route_conds,
+            routes_for_requests,
+            route_body,
             route_pins,
             route_sticks,
             route_fastcgi,
@@ -195,7 +226,17 @@ impl HttpService {
     }
 }
 
-fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>, route_names: &[String]) -> Result<Vec<RouteRt>, String> {
+/// The maxconn of the frontends that reach an HTTP route: each HTTP and HTTPS listener, at its own
+/// `max_connections` or the global one. HAProxy's automatic `fullconn` is 10 % of their sum.
+fn frontends_maxconn(config: &Config) -> u64 {
+    let of = |on: bool, own: Option<u32>| on.then(|| u64::from(own.unwrap_or(config.limits.max_connections)));
+    [of(config.listen.http.is_some(), config.listen.http_opts.max_connections), of(config.listen.https.is_some(), config.listen.https_opts.max_connections)]
+        .into_iter()
+        .flatten()
+        .sum()
+}
+
+fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>, route_names: &[String], frontends: &u64) -> Result<Vec<RouteRt>, String> {
     let mut tls = TlsBuilder::new(opts.config_dir.clone());
     let mut out = Vec::new();
     // Per proxy route: the index of its first server for each backend, for `track`.
@@ -206,10 +247,15 @@ fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'
                 out.push(RouteRt::Redirect { to: r.to.clone(), code: r.code });
                 firsts.push(None);
             }
+            Action::Use(name) => {
+                out.push(RouteRt::Use(use_route(name, route_names, acls)?));
+                firsts.push(None);
+            }
             Action::Proxy(p) => {
-                let compress = router.site_config(router.site_of(id)).compress.as_ref();
+                let site = router.site_config(router.site_of(id));
+                let codings = (site.compress.as_ref(), site.decompress.as_ref());
                 let alert = route_alert(router, id, &route_names[i], p, opts)?;
-                let (mut route, first) = proxy_route(p, compress, &mut tls, acls, servers, alert)?;
+                let (mut route, first) = proxy_route(p, codings, &mut tls, acls, servers, (alert, &route_names[i]), *frontends)?;
                 route.files = p.files.as_ref().map(|f| Files::new(f, &router.route_config(id).matcher.path, p.backends.is_empty(), opts.config_dir.as_deref()));
                 out.push(RouteRt::Proxy(Box::new(route)));
                 firsts.push(Some(first));
@@ -218,6 +264,17 @@ fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'
     }
     link_tracks(router, &out, &firsts)?;
     Ok(out)
+}
+
+/// `use_route`: the index of the route of that name, or the format that gives the name.
+fn use_route(name: &uniproxy_config::model::RuleText, route_names: &[String], acls: &AclSet) -> Result<UseRoute, String> {
+    let at = |e: String| format!("{}:{}:{}: use_route: {e}", name.file, name.line, name.col);
+    if name.text.contains('%') {
+        let format = uniproxy_rules::LogFmt::compile(&name.text, acls, false).map_err(|e| at(e.to_string()))?;
+        return Ok(UseRoute::Named(Box::new(format)));
+    }
+    let known = route_names.iter().position(|n| *n == name.text);
+    known.map(UseRoute::Known).ok_or_else(|| at(format!("нет маршрута с именем \"{}\"", name.text)))
 }
 
 /// The mail alerts of a route, if it has any: its texts name the site and the route.
@@ -237,17 +294,20 @@ fn route_alert(router: &Router, id: uniproxy_route::RouteId, route_name: &str, p
 /// has several).
 fn proxy_route(
     p: &Proxy,
-    compress: Option<&uniproxy_config::model::Compress>,
+    (compress, decompress): (Option<&uniproxy_config::model::Compress>, Option<&uniproxy_config::model::Decompress>),
     tls_builder: &mut TlsBuilder,
     acls: &AclSet,
     servers: Servers<'_>,
-    alert: Option<Alert>,
+    (alert, name): (Option<Alert>, &str),
+    frontends: u64,
 ) -> Result<(ProxyRoute, Vec<usize>), String> {
     let algo = Algo::try_from(&p.balance).map_err(|e| format!("balance {} is not implemented yet for HTTP routes", e.0))?;
     let mut specs = Vec::new();
     let mut first = Vec::new();
     let mut checks = ChecksBuilder::new(&p.health, &p.backend_tls, acls)?;
     checks.alert(alert);
+    // The route's name, as the statistics and `use_route` call it: the state header names servers by it.
+    checks.backend(name);
     for b in &p.backends {
         let tls = tls_builder.server(b, &p.backend_tls)?;
         let introduction = Introduction::compile(b, &p.backend_tls, &p.server_socket, acls)?;
@@ -255,7 +315,7 @@ fn proxy_route(
         first.push(start);
         specs.extend(servers(b)?.into_iter().map(|addrs| {
             let cookie = cookie_of(p, b, &addrs);
-            ServerSpec { cookie, dynamic: b.cookie.is_none(), ..ServerSpec::of(b, &p.server_socket, addrs, tls.clone(), introduction.clone()) }
+            ServerSpec { cookie, dynamic: matches!(b.cookie, ServerCookie::Derived), ..ServerSpec::of(b, &p.server_socket, addrs, tls.clone(), introduction.clone()) }
         }));
         checks.add(b, specs.len() - start, tls_builder)?;
     }
@@ -266,12 +326,17 @@ fn proxy_route(
         pool: Pool::with_cookies(
             specs,
             algo,
-            uniproxy_core::lb::PoolOptions { allbackups: p.allbackups, fullconn: p.fullconn, hash: hash_options(&p.hash) },
+            uniproxy_core::lb::PoolOptions {
+                allbackups: p.allbackups,
+                fullconn: Some(p.fullconn.unwrap_or_else(|| uniproxy_core::lb::auto_fullconn(frontends))),
+                hash: hash_options(&p.hash),
+            },
             cookies,
         ),
         queue: p.timeouts.queue,
         hash_by: HashKey::of(&p.balance, &p.hash),
         compress: compress.map(|c| Arc::new(policy_of(c))),
+        openings: decompress.map(|d| Arc::new(openings_of(d))),
         connect: p.timeouts.connect,
         request: p.timeouts.request,
         idle: p.timeouts.idle,
@@ -295,12 +360,18 @@ fn proxy_route(
     Ok((route, first))
 }
 
-/// The cookie that names the server at `addrs`, if the route has cookies and the server no dynamic one.
-/// Without a `cookie:` of its own it is an id derived from the server's name.
+/// The cookie that names the server at `addrs`, if the route has cookies. A server without a
+/// `cookie:` of its own has none, as in HAProxy: its clients are not sent to it by cookie, and
+/// its answers remove the persistence cookie.
+/// The cookie that names the server at `addrs`, if the route has cookies and the server has one.
+/// Without a `cookie:` of its own it is an id derived from the server's name, as before `off`.
 pub(super) fn cookie_of(p: &Proxy, b: &Backend, addrs: &Addrs) -> Option<String> {
     p.cookie.as_ref()?;
-    let derived = || uniproxy_core::cookie::id_of(&addrs.name, None);
-    Some(b.cookie.clone().unwrap_or_else(derived))
+    match &b.cookie {
+        ServerCookie::Derived => Some(uniproxy_core::cookie::id_of(&addrs.name, None)),
+        ServerCookie::Off => None,
+        ServerCookie::Named(name) => Some(name.clone()),
+    }
 }
 
 fn hash_options(h: &uniproxy_config::model::HashConfig) -> uniproxy_core::lb::HashOptions {
@@ -396,6 +467,18 @@ fn rule_sets(
 }
 
 /// `use_server`, `force_persist`, `ignore_persist` and `force_be_switch` of a route.
+/// The `if` or `unless` of a route.
+fn cond_of_route(router: &Router, id: uniproxy_route::RouteId, site_rules: &[SiteRules], errors: &mut Vec<String>) -> Option<uniproxy_acl::cond::Condition> {
+    let c = router.route_config(id).matcher.cond.as_ref()?;
+    match site_rules[router.site_of(id).index()].acls.condition(&c.text) {
+        Ok(cond) => Some(cond),
+        Err(e) => {
+            errors.push(format!("{}:{}:{}: условие \"{}\": {}", c.file, c.line, c.col, c.text, e.message));
+            None
+        }
+    }
+}
+
 fn pins_of_route(router: &Router, id: uniproxy_route::RouteId, routes: &[RouteRt], site_rules: &[SiteRules], errors: &mut Vec<String>) -> RoutePins {
     let mut pins = RoutePins::default();
     let (Action::Proxy(p), RouteRt::Proxy(route)) = (&router.route_config(id).action, &routes[id.index()]) else { return pins };
@@ -448,10 +531,7 @@ fn sticks_of_route(
 ) -> Option<Box<crate::stick::RouteSticks>> {
     let Action::Proxy(p) = &router.route_config(id).action else { return None };
     let acls = &site_rules[router.site_of(id).index()].acls;
-    let servers = match &routes[id.index()] {
-        RouteRt::Proxy(r) => r.pool.servers().to_vec(),
-        RouteRt::Redirect { .. } => Vec::new(),
-    };
+    let servers = routes[id.index()].proxy().map(|r| r.pool.servers().to_vec()).unwrap_or_default();
     crate::stick::compile_sticks(&p.stick, acls, tables, &servers, errors)
 }
 
@@ -463,13 +543,18 @@ fn extras_of_site(site: &Site, rules: &SiteRules, errors: &mut Vec<String>) -> S
             None
         }
     });
+    // What chooses a route by more than its place in the site.
+    let named = |r: &uniproxy_config::model::Route| if let Action::Use(name) = &r.action { Some(name.clone()) } else { None };
+    let conds: Vec<_> = site.routes.iter().flat_map(|r| [r.matcher.cond.clone(), named(r)]).flatten().collect();
     let slots = |specs: &Vec<_>, lens: &Vec<_>| CaptureSlots { specs: specs.clone(), count: lens.len() };
     SiteExt {
         options: site.options.clone(),
         unique_id,
         captures: [slots(&site.captures.request, &rules.slots[0]), slots(&site.captures.response, &rules.slots[1])],
-        rules_see_body: crate::site_opts::rules_see_body(site),
-        body_wait: rules.req.longest_body_wait(),
+        body: BodyWatch::of(site.acls.iter().map(|a| &a.body).chain(&site.http_request).chain(&conds), &rules.req),
+        default_route: None,
+        asks_for_routes: !conds.is_empty(),
+        rules_see_response: crate::site_opts::rules_see_response(site),
         normalizes_uri: rules.req.normalizes_uri(),
     }
 }
@@ -669,19 +754,31 @@ fn check_userlist_refs(
     }
 }
 
-fn policy_of(c: &uniproxy_config::model::Compress) -> uniproxy_compress::Policy {
+fn algorithm(a: uniproxy_config::model::CompressAlgo) -> uniproxy_compress::Algo {
     use uniproxy_compress::Algo;
     use uniproxy_config::model::CompressAlgo;
+    match a {
+        CompressAlgo::Brotli => Algo::Brotli,
+        CompressAlgo::Gzip => Algo::Gzip,
+        CompressAlgo::Deflate => Algo::Deflate,
+    }
+}
+
+fn openings_of(d: &uniproxy_config::model::Decompress) -> crate::exchange::Openings {
+    use uniproxy_config::model::Opening;
+    let of = |how| {
+        let algorithms = d.algorithms.iter().copied().map(algorithm).collect();
+        (how != Opening::Off).then_some(uniproxy_compress::Opening { algorithms, always: how == Opening::Always, ratio: d.max_ratio })
+    };
+    let offer = d.algorithms.iter().copied().map(|a| algorithm(a).token()).collect::<Vec<_>>().join(", ").into_bytes();
+    crate::exchange::Openings { request: of(d.request), response: of(d.response), offer }
+}
+
+fn policy_of(c: &uniproxy_config::model::Compress) -> uniproxy_compress::Policy {
     uniproxy_compress::Policy {
-        algorithms: c
-            .algorithms
-            .iter()
-            .map(|a| match a {
-                CompressAlgo::Brotli => Algo::Brotli,
-                CompressAlgo::Gzip => Algo::Gzip,
-                CompressAlgo::Deflate => Algo::Deflate,
-            })
-            .collect(),
+        algorithms: c.algorithms.iter().copied().map(algorithm).collect(),
+        requests: c.requests.map(algorithm),
+        offload: c.offload,
         content_types: c.types.clone(),
         min_size: c.min_size.0,
         level: c.level,

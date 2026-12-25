@@ -10,6 +10,9 @@ pub fn config(sites: Vec<Site>) -> Config {
     Config {
         http_errors: Vec::new(),
         fastcgi_apps: Vec::new(),
+        resolvers: Vec::new(),
+        log_profiles: Default::default(),
+        acme: Default::default(),
         listen: Listen {
             http: Some(Address::Any { port: 80 }),
             https: Some(Address::Any { port: 443 }),
@@ -76,6 +79,7 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         captures: Default::default(),
         options: Default::default(),
         compress: None,
+        decompress: None,
         cache: None,
         client_auth: None,
     }
@@ -95,11 +99,13 @@ pub fn route(
 ) -> Route {
     Route {
         name: None,
+        by_name: Default::default(),
         matcher: Matcher {
             path,
             methods,
             headers,
             query,
+            cond: None,
         },
         action,
         headers: HeaderRules::default(),
@@ -130,7 +136,7 @@ pub fn backend_name(action: &Action) -> &str {
             Address::Name { host, .. } => host,
             _ => panic!("ожидали имя бэкенда"),
         },
-        Action::Redirect(_) => panic!("ожидали проксирование"),
+        Action::Redirect(_) | Action::Use(_) => panic!("ожидали проксирование"),
     }
 }
 

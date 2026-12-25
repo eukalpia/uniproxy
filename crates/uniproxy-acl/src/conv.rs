@@ -31,6 +31,8 @@ use crate::var_cond::VarCond;
 mod addr;
 mod capture_write;
 mod crypto;
+mod aes_cbc;
+mod jwe;
 mod curve;
 mod date;
 mod debug;
@@ -121,6 +123,12 @@ pub enum Data {
     Mask(u64),
     /// `aes_gcm_dec`: the AEAD parameters, see [`crypto`].
     Aead(Box<crypto::AeadSpec>),
+    /// `jwt_decrypt_secret` and `jwt_decrypt_jwk`: the key source.
+    Jwe(Box<jwe::Spec>),
+    /// `aes_gcm_enc`: the AEAD parameters, and the variable the tag goes to.
+    AeadSeal { spec: Box<crypto::AeadSpec>, tag: Arc<str> },
+    /// `aes_cbc_enc` and `aes_cbc_dec`: the key size, the IV and the key.
+    AesCbc(Box<aes_cbc::CbcSpec>),
     /// `curve2name`: the naming convention of the output.
     Curve(curve::Format),
     /// `protobuf` and `ungrpc`: the field path and type, see [`proto`].
@@ -494,6 +502,11 @@ pub static TABLE: &[ConvDef] = &[
     ConvDef { name: "fix_tag_value", args: some(1, 1), sig: "s", input: BIN_IN, out: Kind::Bin, prep: Some(fix::prep_fix_tag_value), f: fix::c_fix_tag_value },
     ConvDef { name: "protobuf", args: some(1, 2), sig: "ss", input: BIN_IN, out: Kind::Bin, prep: Some(proto::prep_protobuf), f: proto::c_protobuf },
     ConvDef { name: "ungrpc", args: some(1, 2), sig: "ss", input: BIN_IN, out: Kind::Bin, prep: Some(proto::prep_ungrpc), f: proto::c_ungrpc },
+    ConvDef { name: "aes_cbc_enc", args: some(3, 4), sig: "iSSS", input: BIN_IN, out: Kind::Bin, prep: Some(aes_cbc::prep_aes_cbc_enc), f: aes_cbc::c_aes_cbc },
+    ConvDef { name: "aes_cbc_dec", args: some(3, 4), sig: "iSSS", input: BIN_IN, out: Kind::Bin, prep: Some(aes_cbc::prep_aes_cbc_dec), f: aes_cbc::c_aes_cbc },
+    ConvDef { name: "jwt_decrypt_secret", args: some(1, 1), sig: "S", input: STR_IN, out: Kind::Bin, prep: Some(jwe::prep_secret), f: jwe::c_jwe },
+    ConvDef { name: "jwt_decrypt_jwk", args: some(1, 1), sig: "S", input: STR_IN, out: Kind::Bin, prep: Some(jwe::prep_jwk), f: jwe::c_jwe },
+    ConvDef { name: "aes_gcm_enc", args: some(4, 5), sig: "iSSvS", input: BIN_IN, out: Kind::Bin, prep: Some(crypto::prep_aes_gcm_enc), f: crypto::c_aes_gcm_enc },
     ConvDef {
         name: "aes_gcm_dec",
         args: some(4, 5),

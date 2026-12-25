@@ -6,9 +6,10 @@ use super::default_target;
 use super::headers::{backend_header_rules, frontend_header_rules, headers_from};
 use super::health::health_of;
 use super::host::{host_of, matcher_of};
-use super::rules::{cache_use_order, check_front_native, header_order, rule_dnf, rule_text, silent_dnf, verbatim_texts};
+use super::rules::{cache_use_order, check_front_native, header_order, route_dnf, rule_text, silent_dnf, verbatim_texts};
 use super::listen::client_auth_of;
 use super::site::{build_site, tls_of, SiteBase};
+use super::share;
 use super::site_opts;
 use super::timeouts::http_timeouts;
 use super::validate::validate_site;
@@ -18,7 +19,7 @@ use crate::interp::{Ctx, HttpAction, HttpRule, Mode, Proxy};
 use crate::sections::Kind;
 use std::collections::{HashMap, HashSet};
 use uniproxy_config::model::{
-    Action, Balance, HeaderRules, Proxy as ProxyOut, Redirect, Route, RuleText, Site,
+    Action, Balance, ByName, HeaderRules, Matcher, Proxy as ProxyOut, Redirect, Route, RouteName, RuleText, Site,
 };
 
 /// Один вариант маршрутизации фронтенда до раскрытия по сайтам.
@@ -31,6 +32,8 @@ struct Alt {
 enum AltAction {
     Redirect { to: String, code: u16 },
     Use(String),
+    /// The name of the backend comes out of this format.
+    Named(String),
 }
 
 struct FrontRules {
@@ -46,6 +49,46 @@ struct Parts {
     req: Vec<RuleText>,
     resp: Vec<RuleText>,
     after: Vec<RuleText>,
+}
+
+impl Parts {
+    /// The route of the backend `name`. Whether it keeps its name is seen when all sites are there
+    /// (`share::backends`).
+    fn route(self, name: &str, matcher: Matcher) -> Route {
+        Route {
+            name: Some(RouteName { name: name.to_string(), line: 0, col: 0 }),
+            by_name: ByName::No,
+            matcher,
+            action: Action::Proxy(self.proxy),
+            headers: self.headers,
+            response_headers: HeaderRules::default(),
+            http_request: self.req,
+            http_response: self.resp,
+            http_after_response: self.after,
+        }
+    }
+}
+
+/// The routes of all backends that the formats of `alts` can name. They are never chosen by themselves.
+fn nameable<'a>(p: &Proxy, alts: &[Alt], backends: &HashMap<&str, &'a Proxy>, front_headers: &[(String, Option<String>)], cx: &mut Ctx<'_>) -> Vec<(Route, &'a Proxy)> {
+    let formats: Vec<(&str, &str)> = alts
+        .iter()
+        .filter_map(|a| match &a.action {
+            AltAction::Named(f) => Some((f.split('%').next().unwrap_or(""), f.rsplit(']').next().unwrap_or(""))),
+            _ => None,
+        })
+        .collect();
+    if formats.is_empty() {
+        return Vec::new();
+    }
+    let fits = |name: &str| formats.iter().any(|(begin, end)| name.len() >= begin.len() + end.len() && name.starts_with(begin) && name.ends_with(end));
+    let mut all: Vec<(&str, &Proxy)> = backends.iter().map(|(n, b)| (*n, *b)).filter(|(n, b)| fits(n) && b.mode == Mode::Http && !b.servers.is_empty()).collect();
+    all.sort_by_key(|(_, b)| b.line);
+    let route = |(name, back): (&str, &'a Proxy)| {
+        let parts = proxy_route(p, name, back.line, backends, front_headers, cx)?;
+        Some((Route { by_name: ByName::Only, ..parts.route(name, matcher_of(&[], back.line)) }, back))
+    };
+    all.into_iter().filter_map(route).collect()
 }
 
 fn http_front_checks(p: &Proxy, cx: &mut Ctx<'_>) -> bool {
@@ -96,10 +139,18 @@ pub(super) fn http_frontend(
     let headers_front = frontend_header_rules(p);
     let base = SiteBase { tls, http_request, http_response };
     let mut sites = Vec::new();
+    let mut named = nameable(p, &alts, backends, &headers_front, cx);
     for (host, host_line) in &hosts {
-        let (routes, used) = host_routes(p, &alts, host, backends, &headers_front, cx);
+        let (mut routes, mut used) = host_routes(p, &alts, host, backends, &headers_front, cx);
         if routes.is_empty() {
             continue;
+        }
+        // One site has them for all. The last route stays the last: it is for names that nobody has.
+        for (route, back) in named.drain(..) {
+            routes.insert(routes.len() - 1, route);
+            if !used.iter().any(|u| std::ptr::eq(*u, back)) {
+                used.push(back);
+            }
         }
         check_front_native(&front_rules, &used, cx);
         cache_use_order(p, &used, caches, cx);
@@ -166,10 +217,11 @@ fn front_alternatives(p: &Proxy, front_rules: &[&HttpRule], cx: &mut Ctx<'_>) ->
 fn use_alternatives(p: &Proxy, alts: &mut Vec<Alt>, cx: &mut Ctx<'_>) {
 
     for u in &p.uses {
-        if let Some(dnf) = rule_dnf(&u.cond, p, cx) {
+        if let Some(dnf) = route_dnf(u, p, cx) {
+            let backend = u.backend.clone();
             alts.push(Alt {
                 dnf,
-                action: AltAction::Use(u.backend.clone()),
+                action: if backend.contains('%') { AltAction::Named(backend) } else { AltAction::Use(backend) },
                 line: u.line,
             });
         }
@@ -222,10 +274,12 @@ fn host_routes<'a>(
             if host_of(set).is_some_and(|h| h != host) {
                 continue;
             }
-            let matcher = matcher_of(set);
+            let matcher = matcher_of(set, alt.line);
             let route = match &alt.action {
+                AltAction::Named(format) => Some(share::reference(matcher, format, alt.line)),
                 AltAction::Redirect { to, code } => Some(Route {
                     name: None,
+                    by_name: ByName::No,
                     matcher,
                     action: Action::Redirect(Redirect {
                         to: to.clone(),
@@ -247,16 +301,7 @@ fn host_routes<'a>(
                         } else {
                             parts.proxy.ident = Default::default();
                         }
-                        Route {
-                            name: None,
-                            matcher,
-                            action: Action::Proxy(parts.proxy),
-                            headers: parts.headers,
-                            response_headers: HeaderRules::default(),
-                            http_request: parts.req,
-                            http_response: parts.resp,
-                            http_after_response: parts.after,
-                        }
+                        parts.route(name, matcher)
                     })
                 }
             };
@@ -308,11 +353,11 @@ fn proxy_route(
     let mut backends_out = backend_list(&all, cx)?;
     let health = health_of(back, &all, &mut backends_out, false, cx)?;
     let timeouts = http_timeouts(front, back);
-    let balance = back
-        .balance
-        .as_ref()
-        .map(|(b, _)| b.clone())
-        .unwrap_or(Balance::RoundRobin);
+    let balance = back.balance.as_ref().map(|(b, _)| b.clone()).unwrap_or(Balance::RoundRobin);
+    if let Some((_, line)) = back.balance.as_ref().filter(|(b, _)| matches!(b, Balance::RdpCookie(_) | Balance::Hash(_))) {
+        cx.diags.error(*line, "balance rdp-cookie и hash <выражение> только в tcp: у HTTP-маршрута нет RDP-cookie и выражений TCP");
+        return None;
+    }
     let hash = hash_of(back);
     let headers = headers_from(front_headers, &backend_header_rules(back));
     let back_rules: Vec<&HttpRule> = back.http_rules.iter().filter(|r| !r.frontend).collect();

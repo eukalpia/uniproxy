@@ -25,10 +25,7 @@ fn errs(src: &str) -> Vec<String> {
 const MAILERS: &str = "mailers:\n  ops:\n    servers: [\"10.0.0.5:25\", \"mail.internal:25\"]\n    timeout: 20s\n";
 
 fn route_alerts(c: &Config, site: usize, route: usize) -> Option<EmailAlerts> {
-    match &c.sites[site].routes[route].action {
-        Action::Proxy(p) => p.alerts.clone(),
-        Action::Redirect(_) => None,
-    }
+    c.sites[site].routes[route].action.proxy()?.alerts.clone()
 }
 
 #[test]
@@ -98,7 +95,7 @@ fn a_tcp_listener_takes_alerts_of_its_own() {
         "{MAILERS}tcp:\n  - listen: \":5432\"\n    to: db:5432\n    alerts: {{ mailers: ops, from: p@example.com, to: [dba@example.com], level: info }}\nsites:\n  a.com:\n    to: a:1\n"
     );
     let c = load(&src);
-    let a = c.tcp[0].alerts.as_ref().expect("alerts");
+    let a = c.tcp[0].pool.alerts.as_ref().expect("alerts");
     assert_eq!(a.level, SyslogLevel::Info);
     assert_eq!(a.to, vec!["dba@example.com".to_string()]);
 }

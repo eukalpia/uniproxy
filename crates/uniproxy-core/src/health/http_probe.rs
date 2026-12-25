@@ -112,7 +112,8 @@ pub(super) async fn run_steps<'a, S: AsyncStream>(
             Step::Var(action) => action.run(vars, server, &mut scratch),
             Step::Expect(want, said, opts) => {
                 comment.set(said.as_deref());
-                match expect(conn, &mut window, want, opts.min_recv).await {
+                let rendered = render_want(want, vars, server, &mut scratch).map_err(|e| with_comment(e, said.as_deref()))?;
+                match expect(conn, &mut window, rendered.as_ref().unwrap_or(want), opts.min_recv).await {
                     Ok(()) => {}
                     Err(_) if opts.drain_on_mismatch => return Ok(Outcome::Drain),
                     Err(why) => return Err(with_comment(why, said.as_deref())),
@@ -122,6 +123,19 @@ pub(super) async fn run_steps<'a, S: AsyncStream>(
     }
     let drains = matches!(steps.last(), Some(Step::Expect(_, _, opts)) if opts.drain_on_match);
     Ok(if drains { Outcome::Drain } else { Outcome::Pass })
+}
+
+/// The match of an `expect` with its formats rendered now; `None` when it has none.
+fn render_want(want: &Want, vars: &Vars, server: &str, scratch: &mut Scratch) -> Result<Option<Want>, String> {
+    Ok(match want {
+        Want::Fmt { fmt, hex } => {
+            let text = render_raw(fmt, vars, server, scratch);
+            let bytes = if *hex { uniproxy_config::health_parse::parse_hex(&String::from_utf8_lossy(&text)).map_err(|e| format!("binary-lf: {e}"))? } else { text };
+            Some(Want::Bytes(bytes))
+        }
+        Want::Not(inner) => render_want(inner, vars, server, scratch)?.map(|w| Want::Not(Box::new(w))),
+        _ => None,
+    })
 }
 
 /// Reads until it is clear whether `want` holds; `Err` says why it does not. With `min` the first

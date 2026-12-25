@@ -17,7 +17,7 @@ mod path;
 
 use std::collections::HashMap;
 
-use uniproxy_config::model::{Action, Config, PathMatch, Route, Site};
+use uniproxy_config::model::{Action, ByName, Config, PathMatch, Route, Site};
 
 pub use host::{MAX_HOST_LEN, host_name};
 pub use path::{is_suspicious_path, plain_path};
@@ -207,7 +207,7 @@ impl Router {
         s.routes
             .iter()
             .enumerate()
-            .filter(|(_, r)| matcher::route_matches(&r.matcher, req))
+            .filter(|(_, r)| r.by_name != ByName::Only && matcher::route_matches(&r.matcher, req))
             .map(|(i, _)| RouteId(base + i as u32))
             .find(|&id| usable(id))
     }
@@ -246,6 +246,11 @@ impl Router {
     /// All route ids, in site order then route order.
     pub fn route_ids(&self) -> impl Iterator<Item = RouteId> + '_ {
         (0..self.route_slots.len() as u32).map(RouteId)
+    }
+
+    /// All sites, by [`SiteId::index`].
+    pub fn sites(&self) -> &[Site] {
+        &self.sites
     }
 
     pub fn site_config(&self, site: SiteId) -> &Site {

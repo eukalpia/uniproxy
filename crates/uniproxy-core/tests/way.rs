@@ -28,10 +28,10 @@ fn checked(socket: &str) -> (Arc<Pool>, Checks, TcpListener) {
     let config = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{yaml}\n{e:?}"));
     let t = &config.tcp[0];
     let acls = AclSet::new();
-    let mut checks = ChecksBuilder::new(&t.health, &t.backend_tls, &acls).unwrap();
-    checks.add(&t.backends[0], 1, &mut TlsBuilder::new(None)).unwrap();
-    let introduction = Introduction::compile(&t.backends[0], &t.backend_tls, &t.server_socket, &acls).unwrap();
-    let spec = ServerSpec::of(&t.backends[0], &t.server_socket, Addrs::named("app", vec![addr]), None, introduction);
+    let mut checks = ChecksBuilder::new(&t.pool.health, &t.pool.backend_tls, &acls).unwrap();
+    checks.add(&t.pool.backends[0], 1, &mut TlsBuilder::new(None)).unwrap();
+    let introduction = Introduction::compile(&t.pool.backends[0], &t.pool.backend_tls, &t.pool.server_socket, &acls).unwrap();
+    let spec = ServerSpec::of(&t.pool.backends[0], &t.pool.server_socket, Addrs::named("app", vec![addr]), None, introduction);
     (Pool::with_limits(vec![spec], Algo::RoundRobin), checks.done(), l)
 }
 

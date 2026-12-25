@@ -42,6 +42,7 @@ fn base(every_ms: u64, probe: Probe) -> CheckParams {
         links: Vec::new(),
         comment: None,
         alpn_h2: false,
+        backend: None,
     }
 }
 

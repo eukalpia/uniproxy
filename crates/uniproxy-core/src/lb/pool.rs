@@ -20,6 +20,12 @@ use crate::upstream::ServerTls;
 use crate::way::Way;
 use uniproxy_config::model::{Backend, ServerSocket};
 
+/// HAProxy's automatic `fullconn` (proxy.c): 10 % of the sum of the maxconn of the frontends that
+/// reach the backend, rounded up, and at least 1.
+pub fn auto_fullconn(frontends_maxconn: u64) -> u32 {
+    (frontends_maxconn.div_ceil(10)).clamp(1, u64::from(u32::MAX)) as u32
+}
+
 /// Опции пула (HTTP-маршрута): `allbackups` и `fullconn` (см. [`Pool::with_options`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolOptions {

@@ -171,7 +171,22 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
                 i += 1;
                 bind_name(&mut extra.sock.names, opt, &v.text, line, cx);
             }
-            "process" | "thread" | "nice" | "proto" => {
+            "proto" => {
+                let Some(v) = args.get(i) else {
+                    cx.diags.error(line, "bind: proto требует h1 или h2");
+                    return None;
+                };
+                i += 1;
+                match v.text.as_str() {
+                    "h1" => extra.sock.proto = Some(uniproxy_config::model::HttpProto::H1),
+                    "h2" => extra.sock.proto = Some(uniproxy_config::model::HttpProto::H2),
+                    other => {
+                        cx.diags.error(line, format!("bind: proto \"{other}\" не переносится: есть h1 и h2"));
+                        return None;
+                    }
+                }
+            }
+            "process" | "thread" | "nice" => {
                 i += 1;
                 cx.diags.warn(
                     line,

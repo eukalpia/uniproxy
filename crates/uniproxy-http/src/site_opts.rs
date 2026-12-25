@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_addr::Addr;
-use uniproxy_config::model::{CaptureSpec, ForwardedParam, RestrictHdrNames, SiteOptions};
+use uniproxy_config::model::{CaptureSpec, ForwardedParam, RestrictHdrNames, RuleText, SiteOptions};
 use uniproxy_h1::Header;
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
@@ -17,6 +17,8 @@ use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 
 use crate::client_conn::ClientConn;
+use crate::decide::BODY_SEEN;
+use crate::reply::Wait;
 
 /// The compiled `unique_id`: the format and the header that carries the id to the server.
 pub(crate) struct UniqueIdRt {
@@ -30,22 +32,52 @@ pub(crate) struct SiteExt {
     pub unique_id: Option<UniqueIdRt>,
     /// Of the requests, and of the responses.
     pub captures: [CaptureSlots; 2],
-    /// A request rule or ACL of the site looks at the request body.
-    pub rules_see_body: bool,
-    /// The longest `wait-for-body` of its rules (zero: there is none).
-    pub body_wait: Duration,
+    /// Its request rules and ACLs (those of its routes are in `HttpService::route_body`).
+    pub body: BodyWatch,
+    /// A response rule of the site or of one of its routes looks at the response body or waits for it.
+    pub rules_see_response: bool,
+    /// The last route of the site, if it has no conditions: for names that no route has.
+    pub default_route: Option<usize>,
+    /// A route of the site has a condition of its own (`if`, `unless`), which may read what the rules of
+    /// the site have set.
+    pub asks_for_routes: bool,
     /// A request rule of the site normalizes the target (`normalize-uri`). The dot segments and
     /// encodings that are refused at once elsewhere are given to the rules first. What is left
     /// of them is refused when the route is chosen.
     pub normalizes_uri: bool,
 }
 
-/// Whether any of the site's request rules or ACLs uses a `req.body` fetch. HAProxy has `option
-/// http-buffer-request` for this, and rules that silently never match without it.
-pub(crate) fn rules_see_body(site: &uniproxy_config::model::Site) -> bool {
-    let acls = site.acls.iter().map(|a| &a.body);
-    let routes = site.routes.iter().flat_map(|r| &r.http_request);
-    acls.chain(&site.http_request).chain(routes).any(|t| t.text.contains("req.body"))
+/// Whether the request rules of a list look at the body, which is then waited for before the first of
+/// them. HAProxy has `option http-buffer-request` for this, and rules that silently never match without
+/// it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BodyWatch {
+    sees: bool,
+    /// The longest `wait-for-body` of the list, and whether one of them has `no-fail`.
+    time: Duration,
+    no_fail: bool,
+}
+
+impl BodyWatch {
+    /// `texts`: all that belongs to the list. `set`: its rules.
+    pub fn of<'t>(mut texts: impl Iterator<Item = &'t RuleText>, set: &uniproxy_rules::RuleSet) -> BodyWatch {
+        let (time, no_fail) = set.body_wait();
+        BodyWatch { sees: texts.any(|t| t.text.contains("req.body")), time, no_fail }
+    }
+
+    /// What to wait for before the rules run. `usual`: how long, if they do not say it.
+    pub fn wait(&self, usual: Duration) -> Option<Wait> {
+        // (A list that goes on without the body must not wait longer than it says.)
+        let time = if self.no_fail { self.time } else { self.time.max(usual) };
+        self.sees.then_some(Wait::Body { enough: BODY_SEEN, time, no_fail: self.no_fail })
+    }
+}
+
+/// The same for the body of the response.
+pub(crate) fn rules_see_response(site: &uniproxy_config::model::Site) -> bool {
+    let acls = site.acls.iter().map(|a| &a.body).any(|t| t.text.contains("res.body"));
+    let routes = site.routes.iter().flat_map(|r| &r.http_response);
+    acls || site.http_response.iter().chain(routes).any(|t| t.text.contains("res.body") || t.text.contains("wait-for-body"))
 }
 
 /// `http-restrict-req-hdr-names`: may a request header name be forwarded? Only the characters
@@ -80,10 +112,43 @@ pub fn restrict(policy: RestrictHdrNames, headers: &[Header<'_>]) -> Restricted 
 }
 
 /// The value of a captured header: the first occurrence, cut to `spec.len` bytes.
-pub fn capture_value(headers: &[Header<'_>], spec: &CaptureSpec) -> Option<Vec<u8>> {
+pub fn capture_value(headers: &[Header<'_>], spec: &CaptureSpec, response: bool) -> Option<Vec<u8>> {
+    if let Some(cookie) = spec.cookie.as_deref() {
+        return cookie_value(headers, cookie, response).map(|v| v[..v.len().min(spec.len)].to_vec());
+    }
     let name = spec.header.as_deref()?;
     let h = headers.iter().find(|h| h.name.eq_ignore_ascii_case(name.as_bytes()))?;
     Some(h.value[..h.value.len().min(spec.len)].to_vec())
+}
+
+/// The value of cookie `name`: the last `name=value` of the request's `Cookie` fields, or the value
+/// of the response's `Set-Cookie` field of that name. The last one counts, as HAProxy captures it.
+fn cookie_value<'h>(headers: &[Header<'h>], name: &str, response: bool) -> Option<&'h [u8]> {
+    let mut found = None;
+    for h in headers {
+        if response {
+            if !h.name.eq_ignore_ascii_case(b"set-cookie") {
+                continue;
+            }
+            let pair = h.value.split(|&b| b == b';').next().unwrap_or(b"");
+            if let Some(value) = pair_value(pair, name.as_bytes()) {
+                found = Some(value);
+            }
+        } else if h.name.eq_ignore_ascii_case(b"cookie") {
+            for pair in h.value.split(|&b| b == b';') {
+                if let Some(value) = pair_value(pair.trim_ascii(), name.as_bytes()) {
+                    found = Some(value);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// `value` of `pair` when `pair` is `name=value` for this name.
+fn pair_value<'p>(pair: &'p [u8], name: &[u8]) -> Option<&'p [u8]> {
+    let eq = pair.iter().position(|&b| b == b'=')?;
+    (pair[..eq].trim_ascii() == name).then(|| pair[eq + 1..].trim_ascii())
 }
 
 /// The capture slots of the requests (or responses) of a site: those of `captures`, then those
@@ -96,8 +161,8 @@ pub(crate) struct CaptureSlots {
 
 impl CaptureSlots {
     /// The slots as they are before the rules: with the headers that `captures` names.
-    pub(crate) fn fill(&self, headers: &[Header<'_>]) -> Vec<Option<Vec<u8>>> {
-        let mut slots: Vec<_> = self.specs.iter().map(|s| capture_value(headers, s)).collect();
+    pub(crate) fn fill(&self, headers: &[Header<'_>], response: bool) -> Vec<Option<Vec<u8>>> {
+        let mut slots: Vec<_> = self.specs.iter().map(|s| capture_value(headers, s, response)).collect();
         slots.resize(self.count, None);
         slots
     }

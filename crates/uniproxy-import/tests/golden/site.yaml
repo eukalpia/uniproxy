@@ -1,5 +1,5 @@
 # Сгенерировано uniproxy-import из site.cfg.
-# Предупреждения (9):
+# Предупреждения (8):
 #   строка 8: директива "daemon" не переносится: на поведение маршрутов не влияет
 #   строка 9: директива "pidfile" не переносится: на поведение маршрутов не влияет
 #   строка 16: option forwardfor: UniProxy сам пишет X-Forwarded-For с адресом клиента, а заголовок клиента передаёт только из trusted_proxies. Если перед этим прокси стоит другой прокси, задайте trusted_proxies, иначе его X-Forwarded-For будет отброшен
@@ -8,7 +8,6 @@
 #   строка 56: сертификат по умолчанию этого фронтенда не используется: UniProxy берёт его у первого (строка 42); его файлы обслуживаются под своими именами
 #   строка 57: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
 #   строка 76: UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
-#   строка 84: compression offload не переносится: UniProxy сжимает ответы сам
 listen:
   http: ":80"
   https: ":443"
@@ -38,12 +37,13 @@ sites:
       "staff_only": "http_auth(staff)"
     http_request:
       - "auth realm staff if admin_area !staff_only"
-    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1k}
+    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1b}
     routes:
       - path: "/*"
+        name: "web_pool"
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
         balance: "round-robin"
-        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
+        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3, host: "", version: "HTTP/1.0"}
         timeouts: {connect: "5s", request: "1m", idle: "1m", queue: "5s", tarpit: "5s", client: "30s"}
   "blog.example.com":
     tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
@@ -54,21 +54,19 @@ sites:
       "internal": "path_beg /internal"
     http_request:
       - "auth realm staff if admin_area !staff_only"
-    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1k}
+    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1b}
     cache: {size: 128m, max_object: 2m, max_age: "5m", vary: true}
     routes:
       - path: "/*"
+        name: "blog_pool"
         to: ["10.0.2.11:8080"]
         balance: "uri"
-        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
+        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3, host: "", version: "HTTP/1.0"}
         timeouts: {connect: "5s", request: "1m", idle: "1m", queue: "5s", tarpit: "5s", client: "30s"}
         http_request:
           - "deny if internal"
       - path: "/*"
-        to: ["10.0.1.11:8080", "10.0.1.12:8080"]
-        balance: "round-robin"
-        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "1m", queue: "5s", tarpit: "5s", client: "30s"}
+        use_route: "web_pool"
   "*":
     tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
     http: serve
@@ -77,13 +75,10 @@ sites:
       "staff_only": "http_auth(staff)"
     http_request:
       - "auth realm staff if admin_area !staff_only"
-    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1k}
+    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1b}
     routes:
       - path: "/*"
-        to: ["10.0.1.11:8080", "10.0.1.12:8080"]
-        balance: "round-robin"
-        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "1m", queue: "5s", tarpit: "5s", client: "30s"}
+        use_route: "web_pool"
   "api.example.com":
     tls: {cert: "/etc/haproxy/certs/api.pem", key: "/etc/haproxy/certs/api.pem"}
     http: serve
@@ -92,18 +87,19 @@ sites:
       - "deny if { sc_http_req_rate(0) gt 100 }"
     routes:
       - path: "/*"
+        name: "api_pool"
         to: ["10.0.3.11:8080", {addr: "10.0.3.12:8080", weight: 2, backup: false}]
         balance: "least-conn"
-        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
+        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3, host: "", version: "HTTP/1.0"}
         timeouts: {connect: "5s", request: "30s", idle: "30s", queue: "5s", tarpit: "5s", client: "30s"}
 tcp:
   - listen: ":5432"
+    accept_proxy: false
+    max_connections: 100000
     to: ["10.0.5.1:5432", {addr: "10.0.5.2:5432", weight: 1, backup: true}]
     balance: "first"
     health: {every: "3s", timeout: "3s", rise: 2, fall: 2}
     timeouts: {connect: "5s", idle: "1h", queue: "5s", client: "1h"}
-    accept_proxy: false
-    max_connections: 100000
     retries: 3
     dontlog_null: true
 userlists:

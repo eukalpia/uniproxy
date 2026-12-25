@@ -19,7 +19,7 @@ pub(super) fn compile_links(h: &HealthCheck, acls: &AclSet) -> Result<Vec<CheckP
             let probe = HealthCheck { kind: h.kind.clone(), fcgi: h.fcgi.clone(), ..link.probe.clone() };
             let mut p = CheckParams::compile(&probe, acls)?;
             // `default` is the check's own connection: none of its values is set here.
-            let c = if link.connect.default { LinkConnect::default() } else { link.connect.clone() };
+            let c = if link.connect.default { LinkConnect { comment: link.connect.comment.clone(), ..LinkConnect::default() } } else { link.connect.clone() };
             p.port = c.port;
             p.addr = c.addr;
             p.tls = c.tls;
@@ -67,6 +67,7 @@ pub(super) fn resolve(base: &CheckParams, link: CheckParams) -> CheckParams {
         links: Vec::new(),
         comment: link.comment,
         alpn_h2: link.alpn_h2,
+        backend: None,
     }
 }
 

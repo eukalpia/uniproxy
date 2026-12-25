@@ -32,6 +32,11 @@ fn parse_balance(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<Balance
         ("roundrobin", []) => "round-robin".to_string(),
         ("leastconn", []) => "least-conn".to_string(),
         ("first" | "source" | "random", []) => text.to_string(),
+        ("static-rr", []) => "static-rr".to_string(),
+        ("rdp-cookie", []) => "rdp-cookie".to_string(),
+        (_, []) if text.starts_with("rdp-cookie(") => text.to_string(),
+        // `hash <sample>`: the expression is passed on as it is written.
+        ("hash", [_, ..]) => args.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
         ("uri", _) => args.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
         ("url_param", [name]) => format!("url_param:{name}"),
         (_, []) if text.starts_with("random(") && text.ends_with(')') => match &text["random(".len()..text.len() - 1] {
@@ -43,7 +48,7 @@ fn parse_balance(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<Balance
         _ => {
             cx.diags.error(
                 line,
-                format!("balance {text}: не переносится; поддерживаются roundrobin, leastconn, first, source, random, random(N), uri [len N] [depth N] [whole] [path-only], url_param ИМЯ (без check_post), hdr(ИМЯ) [use_domain_only]"),
+                format!("balance {text}: не переносится; поддерживаются roundrobin, static-rr, leastconn, first, source, random, random(N), uri [len N] [depth N] [whole] [path-only], url_param ИМЯ (без check_post), hdr(ИМЯ) [use_domain_only], hash ВЫРАЖЕНИЕ, rdp-cookie[(ИМЯ)] (два последних только в tcp)"),
             );
             return None;
         }

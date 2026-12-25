@@ -156,7 +156,7 @@ fn native_redirect(rest: &[Word], line: usize, inherited: bool, d: &Directive) -
                 if c.is_empty() {
                     return None;
                 }
-                cond = CondSrc::Words(c.to_vec(), line);
+                cond = CondSrc::Words(c.to_vec(), line, false);
                 break;
             }
             _ => return None,

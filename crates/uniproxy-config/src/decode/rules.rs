@@ -69,6 +69,25 @@ pub(super) fn decode_acls(d: &mut Diags, node: &Node) -> Option<Vec<NamedText>> 
     Some(out)
 }
 
+/// `if` или `unless` маршрута: одно из двух. Слово остаётся в тексте, как у других условий.
+pub(super) fn decode_route_condition(d: &mut Diags, entries: &[Entry]) -> Option<Option<RuleText>> {
+    let (word, e) = match (get(entries, "if"), get(entries, "unless")) {
+        (None, None) => return Some(None),
+        (Some(e), None) => ("if", e),
+        (None, Some(e)) => ("unless", e),
+        (Some(_), Some(e)) => {
+            d.err(e.key_pos, "if и unless нельзя использовать вместе", Some("одно условие: { ... } !{ ... } || { ... }".into()));
+            return None;
+        }
+    };
+    let t = text(d, &e.value)?.trim();
+    if t.is_empty() {
+        d.err(e.value.pos, format!("{word}: условие пустое"), None);
+        return None;
+    }
+    Some(Some(RuleText { text: format!("{word} {t}"), file: d.file().to_string(), line: e.value.pos.line, col: e.value.pos.col }))
+}
+
 /// Условия по заголовкам (`header`) или параметрам (`query`). `*` — наличие, иначе точное значение.
 pub(super) fn decode_matchers(
     d: &mut Diags,

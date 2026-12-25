@@ -124,7 +124,7 @@ fn tcp_steps_of_an_item_in_a_tcp_listener() {
         "tcp:\n  - listen: \":5432\"\n    to: [\"10.0.0.1:5432\"]\n    health: {then: [{tcp: [{expect: {string: PONG}}]}]}\n",
     )
     .unwrap();
-    let link = &c.tcp[0].health.then[0];
+    let link = &c.tcp[0].pool.health.then[0];
     assert_eq!(link.probe.kind, CheckKind::Tcp);
     assert!(matches!(link.probe.tcp_steps.as_slice(), [TcpStep::Expect(TcpExpect::String(s), None, _)] if s == b"PONG"));
 }
@@ -192,7 +192,7 @@ fn then_is_read_in_named_checks_and_on_a_listener() {
         "tcp:\n  - listen: \":5432\"\n    to: [\"10.0.0.1:5432\"]\n    health: {{then: [{{connect: {{addr: {ip}}}}}]}}\n"
     ))
     .unwrap();
-    assert_eq!(c.tcp[0].health.then[0].connect.addr, Some(ip));
+    assert_eq!(c.tcp[0].pool.health.then[0].connect.addr, Some(ip));
 }
 
 #[test]
@@ -204,6 +204,6 @@ fn the_example_of_the_docs_decodes() {
     let Action::Proxy(p) = &c.sites[0].routes[0].action else { panic!("not a proxy") };
     assert_eq!(p.health.then[0].connect.port, Some(8443));
     assert_eq!(p.health.then[0].probe.path.as_deref(), Some("/ready"));
-    assert_eq!(c.tcp[0].health.then[0].connect.port, Some(5433));
-    assert_eq!(c.tcp[0].health.then[0].probe.tcp_steps.len(), 1);
+    assert_eq!(c.tcp[0].pool.health.then[0].connect.port, Some(5433));
+    assert_eq!(c.tcp[0].pool.health.then[0].probe.tcp_steps.len(), 1);
 }

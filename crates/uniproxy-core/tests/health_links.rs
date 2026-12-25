@@ -319,6 +319,15 @@ fn the_comment_of_a_failed_connection_is_in_its_reason() {
 }
 
 #[test]
+fn the_comment_of_a_failed_first_connection_is_in_its_reason() {
+    let (_, lines) = until_down(|| {
+        let a = counting(Arc::new(AtomicUsize::new(0)));
+        (a, check(HealthCheck { port: Some(closed_port()), comment: Some("first port".into()), ..HealthCheck::tcp() }))
+    });
+    assert!(failed_with(&lines, "Layer4 connection problem") && lines.iter().any(|l| l.contains("comment: first port")), "{lines:?}");
+}
+
+#[test]
 fn alpn_h2_on_a_link_is_refused_without_tls_and_http1_with_a_grpc_probe() {
     // `alpn` is judged when the check is compiled; the offer on the wire is tested with TLS settings
     // (see `health_checks` and `health_h2`), not here.
@@ -338,12 +347,12 @@ fn alpn_h2_on_a_link_is_refused_without_tls_and_http1_with_a_grpc_probe() {
 fn route_pool(src: &str) -> Arc<Pool> {
     let l = uniproxy_config::from_yaml(src, "t.yaml").unwrap().tcp.remove(0);
     let acls = AclSet::new();
-    let mut checks = ChecksBuilder::new(&l.health, &l.backend_tls, &acls).unwrap();
+    let mut checks = ChecksBuilder::new(&l.pool.health, &l.pool.backend_tls, &acls).unwrap();
     let mut specs = Vec::new();
-    for backend in &l.backends {
+    for backend in &l.pool.backends {
         checks.add(backend, 1, &mut TlsBuilder::new(None)).unwrap();
         let uniproxy_config::model::Address::Ip(addr) = backend.addr else { panic!("{backend:?}") };
-        specs.push(ServerSpec::of(backend, &l.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
+        specs.push(ServerSpec::of(backend, &l.pool.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
     }
     let pool = Pool::with_limits(specs, Algo::RoundRobin);
     rt::spawn(run_checks(pool.clone(), checks.done()));

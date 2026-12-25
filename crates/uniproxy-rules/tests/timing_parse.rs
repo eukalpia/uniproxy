@@ -112,14 +112,16 @@ fn wait_for_body_needs_a_time_and_takes_at_least() {
     parse_ok(Phase::Request, "wait-for-body time 2s at-least 32k");
     assert_eq!(msg(Phase::Request, "wait-for-body time 2s at-least 33k"), "at most 32768 bytes of a body can be waited for");
     assert_eq!(msg(Phase::Request, "wait-for-body"), "'wait-for-body' needs a time <time> argument");
-    assert_eq!(msg(Phase::Request, "wait-for-body at-least 4"), "expects 'time <time> [ at-least <bytes> ]'");
+    assert_eq!(msg(Phase::Request, "wait-for-body at-least 4"), "expects 'time <time> [ at-least <bytes> ] [ use-large-buffer ] [ no-fail ]'");
     assert_eq!(msg(Phase::Request, "wait-for-body time"), "'wait-for-body' needs a <time> argument");
     assert_eq!(msg(Phase::Request, "wait-for-body time 5x"), "invalid time '5x'");
     assert_eq!(msg(Phase::Request, "wait-for-body time 2s at-least"), "'wait-for-body' needs a <bytes> argument");
     assert_eq!(msg(Phase::Request, "wait-for-body time 2s at-least 4q"), "invalid size '4q'");
     assert_eq!(msg(Phase::Request, "wait-for-body time 2s at-least 4 x"), "unexpected argument 'x'");
-    assert_eq!(msg(Phase::Request, "wait-for-body time 2s no-fail"), "unexpected argument 'no-fail'");
-    assert_eq!(msg(Phase::Response, "wait-for-body time 1s"), "'wait-for-body' is only for http-request rules");
+    assert_eq!(msg(Phase::Request, "wait-for-body time 2s no-fail 4"), "unexpected argument '4'");
+    parse_ok(Phase::Request, "wait-for-body time 2s at-least 4 use-large-buffer no-fail");
+    parse_ok(Phase::Response, "wait-for-body time 1s no-fail");
+    assert_eq!(msg(Phase::AfterResponse, "wait-for-body time 1s"), "'wait-for-body' is not valid in http-after-response rules");
 }
 
 #[test]
@@ -161,7 +163,7 @@ fn pause_and_wait_stop_the_evaluation_and_say_where_it_goes_on() {
 
     let rs = parse_ok(Phase::Request, "wait-for-body time 300ms at-least 8");
     let (_, e) = run(&rs, &TestCtx::get("/a"));
-    assert_eq!(e.suspended(), Some(Suspend::Body { time: Duration::from_millis(300), enough: 8 }));
+    assert_eq!(e.suspended(), Some(Suspend::Body { time: Duration::from_millis(300), enough: 8, no_fail: false }));
 
     // A pause with an expression that gives nothing does not stop anything.
     let rs = parse(Phase::Request, &["pause req.hdr(x),length", "set-header X-Ran yes"]).unwrap();

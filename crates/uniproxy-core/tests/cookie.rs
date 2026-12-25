@@ -92,7 +92,7 @@ fn expired_checks_idle_and_life_limits_like_haproxy() {
 // ---- Set-Cookie output, byte for byte -------------------------------------------------
 
 fn none() -> Attrs<'static> {
-    Attrs { domain: None, httponly: false, secure: false, maxidle: false, maxlife: false }
+    Attrs { domains: &[], extra: &[], httponly: false, secure: false, maxidle: false, maxlife: false }
 }
 
 #[test]
@@ -103,10 +103,21 @@ fn set_cookie_insert_matches_haproxy_example() {
 
 #[test]
 fn set_cookie_attributes_follow_haproxy_order() {
-    let a = Attrs { domain: Some(".example.com"), httponly: true, secure: true, maxidle: false, maxlife: false };
+    let a = Attrs { domains: &[".example.com".to_string()], extra: &[], httponly: true, secure: true, maxidle: false, maxlife: false };
     assert_eq!(
         cookie::set_cookie("SRV", "s1", 1_000_000_000, None, &a),
         "SRV=s1; path=/; domain=.example.com; HttpOnly; Secure"
+    );
+}
+
+#[test]
+fn several_domains_and_attrs_come_after_the_flags() {
+    let domains = [".a.test".to_string(), ".b.test".to_string()];
+    let extra = ["SameSite=Lax".to_string()];
+    let a = Attrs { domains: &domains, extra: &extra, httponly: true, secure: true, maxidle: false, maxlife: false };
+    assert_eq!(
+        cookie::set_cookie("SRV", "s1", 1_000_000_000, None, &a),
+        "SRV=s1; path=/; domain=.a.test; domain=.b.test; HttpOnly; Secure; SameSite=Lax"
     );
 }
 

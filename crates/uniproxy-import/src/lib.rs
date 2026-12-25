@@ -279,6 +279,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
     bases::apply_ca(&mut proxies, &globals);
+    routes::tcp_content::lift(&mut proxies, cx);
     let bandwidth = routes::limits(&mut proxies, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
     built.mailers = mailers::build(sections, cx.diags);
@@ -374,7 +375,10 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
     match kw {
         "ssl-load-extra-files" => return certstore::extra_files(d, cx),
         "ssl-load-extra-del-ext" => {
-            cx.diags.error(d.line, "ssl-load-extra-del-ext не переносится: ключ ищется только как <файл>.key или задан парой {cert, key}");
+            if d.words.len() > 1 {
+                cx.diags.error(d.line, "ssl-load-extra-del-ext: без аргументов");
+            }
+            globals.key_del_ext = true;
             return;
         }
         "issuers-chain-path" => {

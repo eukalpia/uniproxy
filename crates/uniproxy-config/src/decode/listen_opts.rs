@@ -17,6 +17,7 @@ use super::util::{bool_value, fields, get, plain_typed, required, typed};
 pub(crate) const OBJECT_KEYS: &[&str] = &[
     "address",
     "backlog",
+    "proto",
     "defer_accept",
     "tfo",
     "mss",
@@ -150,6 +151,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     let backlog = field(d, entries, "backlog", None, |d, n| {
         plain_typed(d, n, INT_MSG, |s| count_in(s, "backlog", 1, 65535)).map(Some)
     });
+    let proto = field(d, entries, "proto", None, |d, n| plain_typed(d, n, "proto: h1 или h2", parse_proto).map(Some));
     let defer_accept = field(d, entries, "defer_accept", false, bool_value);
     let tfo = field(d, entries, "tfo", false, bool_value);
     let mss = field(d, entries, "mss", None, |d, n| {
@@ -201,6 +203,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         max_connections: max_connections?,
         max_connections_per_second: per_second?,
         idle_ping: idle_ping?,
+        proto: proto?,
         mode: mode?,
         user: user?,
         group: group?,
@@ -236,6 +239,14 @@ pub(super) fn decode_keepalive(d: &mut Diags, node: &Node) -> Option<Option<TcpK
 }
 
 /// A non-negative integer in `min..=max`, without signs, spaces or leading zeros.
+fn parse_proto(s: &str) -> Result<HttpProto, ValueError> {
+    match s {
+        "h1" => Ok(HttpProto::H1),
+        "h2" => Ok(HttpProto::H2),
+        _ => Err(ValueError { message: format!("proto должен быть h1 или h2: \"{s}\""), hint: None }),
+    }
+}
+
 fn count_in(s: &str, name: &str, min: u32, max: u32) -> Result<u32, ValueError> {
     let bad = || ValueError {
         message: format!("{name} должен быть целым числом от {min} до {max}: \"{s}\""),

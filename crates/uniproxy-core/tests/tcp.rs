@@ -199,6 +199,26 @@ fn retries_on_dead_backend() {
     });
 }
 
+/// The only server of the pool is tried again after a wait of the connect timeout (HAProxy), not
+/// given up at once.
+#[test]
+fn a_retry_on_the_only_server_waits_for_the_connect_timeout() {
+    rt::block_on(async {
+        let c = TcpProxyConfig { connect_timeout: Duration::from_millis(300), retries: 2, ..cfg() };
+        let p = start_proxy(vec![dead_addr()], Algo::RoundRobin, c);
+        let (empty, took) = client(move || {
+            let t = Instant::now();
+            let mut c = StdStream::connect(p).unwrap();
+            let v = read_all(&mut c);
+            (v.is_empty(), t.elapsed())
+        })
+        .await;
+        assert!(empty);
+        assert!(took >= Duration::from_millis(550), "two waits of 300ms: {took:?}");
+        assert!(took < Duration::from_secs(3), "{took:?}");
+    });
+}
+
 #[test]
 fn all_backends_dead_closes_client_quickly() {
     rt::block_on(async {

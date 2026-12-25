@@ -19,6 +19,15 @@ pub(super) fn dns(out: &mut String, d: &uniproxy_config::model::Dns) {
     }
 }
 
+/// Block `resolvers`: the sections that `do-resolve` names, each with its servers and hold valid.
+pub(super) fn resolvers(out: &mut String, named: &[(String, Resolver)]) {
+    let _ = writeln!(out, "resolvers:");
+    for (name, r) in named {
+        let _ = writeln!(out, "  {}:", quote(name));
+        resolver(out, "    ", r);
+    }
+}
+
 fn resolver(out: &mut String, indent: &str, r: &Resolver) {
     let servers = match &r.servers {
         None => quote("system"),
@@ -59,6 +68,9 @@ fn hold(h: &DnsHold) -> String {
     );
     if !h.obsolete.is_zero() {
         let _ = write!(s, ", obsolete: {}", ms(h.obsolete));
+    }
+    if h.valid != Duration::from_secs(10) {
+        let _ = write!(s, ", valid: {}", ms(h.valid));
     }
     s.push('}');
     s

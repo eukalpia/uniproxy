@@ -7,7 +7,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
-use super::cookie::server_cookie;
+use super::cookie::{server_cookie, server_cookie_of};
 use super::health::Named;
 use super::proxy_v2::decode_introduction;
 use super::server_check::decode_server_check;
@@ -259,8 +259,8 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                 None => Some(None),
             };
             let cookie = match get(entries, "cookie") {
-                Some(e) => server_cookie(d, &e.value).map(Some),
-                None => Some(None),
+                Some(e) => server_cookie_of(d, &e.value),
+                None => Some(ServerCookie::Derived),
             };
             let minconn = match get(entries, "minconn") {
                 Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),

@@ -70,8 +70,8 @@ fn check_name(name: &str) -> Result<(), String> {
         return Err(format!("переменная \"{name}\": нужна область check. или proc."));
     };
     match scope {
-        "check" | "proc" if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-') => Ok(()),
-        "check" | "proc" => Err(format!("переменная \"{name}\": неверное имя")),
+        "check" | "proc" | "sess" if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-') => Ok(()),
+        "check" | "proc" | "sess" => Err(format!("переменная \"{name}\": неверное имя")),
         other => Err(format!("переменная \"{name}\": область {other} в проверке не переносится")),
     }
 }

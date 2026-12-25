@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::CpuMap;
+use uniproxy_config::model::{CpuMap, SpreadConnections};
 use uniproxy_rt::Runtime;
 
 mod certs;
@@ -22,6 +22,7 @@ mod newcomers;
 mod services;
 mod sockopts;
 mod supervisor;
+mod tcp_listeners;
 mod tcp_log;
 mod http3;
 mod log_forward;
@@ -116,6 +117,11 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let room = open_files::divide(&config)?;
     config.limits.max_connections = room.connections;
     uniproxy_rt::limit_pipes(room.pipes.div_ceil(args.threads.max(1)));
+    uniproxy_rt::spread(match config.limits.spread_connections {
+        SpreadConnections::Load => uniproxy_rt::Spread::Load,
+        SpreadConnections::Even => uniproxy_rt::Spread::Even,
+        SpreadConnections::Off => uniproxy_rt::Spread::Off,
+    });
     let [client, server] = sockopts::buffers(&config);
     uniproxy_io::sockbuf::set(client, server);
     // Without a master this process writes the pid file; a worker never does.

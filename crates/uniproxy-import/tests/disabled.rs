@@ -58,7 +58,7 @@ fn a_disabled_backend_stays_known_to_its_frontend_with_its_servers_in_maintenanc
     let src = format!("{}{back}", front("on", 5002, ""));
     let (cfg, d) = ok(&src);
     assert_eq!(ports(&cfg), [Address::Any { port: 5002 }]);
-    let b = &cfg.tcp[0].backends;
+    let b = &cfg.tcp[0].pool.backends;
     assert!(b.iter().all(|s| s.disabled), "every server of a disabled backend is in maintenance: {b:#?}");
     assert!(has_warning(&d, line_of(&src, "    disabled"), "503"), "{d:#?}");
 }
@@ -68,5 +68,5 @@ fn a_backend_disabled_by_defaults_is_kept_too() {
     let defaults = "defaults\n    mode tcp\n    disabled\n";
     let src = format!("{defaults}{}backend db\n    server d1 10.0.1.1:5432\n", front("on", 5002, "    enabled\n"));
     let (cfg, _) = ok(&src);
-    assert!(cfg.tcp[0].backends.iter().all(|s| s.disabled));
+    assert!(cfg.tcp[0].pool.backends.iter().all(|s| s.disabled));
 }

@@ -224,12 +224,12 @@ fn var_name(d: &mut Diags, node: &Node) -> Option<String> {
         d.err(node.pos, format!("переменная \"{t}\": нужна область check. или proc."), None);
         return None;
     };
-    if scope == "sess" || scope == "txn" || scope == "req" || scope == "res" {
-        d.err(node.pos, format!("переменная \"{t}\": в проверке область {scope} не переносится"), Some("допустимо: check., proc.".into()));
+    if scope == "txn" || scope == "req" || scope == "res" {
+        d.err(node.pos, format!("переменная \"{t}\": в проверке область {scope} не переносится"), Some("допустимо: check., proc., sess.".into()));
         return None;
     }
-    if !matches!(scope, "check" | "proc") || !super::util::valid_ident(name) {
-        d.err(node.pos, format!("переменная \"{t}\": нужны check.имя или proc.имя"), Some(super::track::NAME_HINT.into()));
+    if !matches!(scope, "check" | "proc" | "sess") || !super::util::valid_ident(name) {
+        d.err(node.pos, format!("переменная \"{t}\": нужны check.имя, sess.имя или proc.имя"), Some(super::track::NAME_HINT.into()));
         return None;
     }
     Some(t.to_string())
@@ -336,6 +336,9 @@ fn decode_tcp_expect(d: &mut Diags, node: &Node) -> Option<TcpStep> {
     let expect = match key {
         "string" => TcpExpect::String(text(d, &entry.value)?.as_bytes().to_vec()),
         "rstring" => TcpExpect::RString(regex_text(d, &entry.value)?),
+        "rbinary" => TcpExpect::RBinary(regex_text(d, &entry.value)?),
+        "string-lf" => TcpExpect::StringLf(text(d, &entry.value)?.to_string()),
+        "binary-lf" => TcpExpect::BinaryLf(text(d, &entry.value)?.to_string()),
         "binary" => {
             let t = text(d, &entry.value)?;
             match crate::health_parse::parse_hex(t) {
@@ -347,7 +350,7 @@ fn decode_tcp_expect(d: &mut Diags, node: &Node) -> Option<TcpStep> {
             }
         }
         other => {
-            d.err(entry.key_pos, format!("неизвестный expect \"{other}\""), Some("допустимо: string, rstring, binary; префикс \"!\" инвертирует".into()));
+            d.err(entry.key_pos, format!("неизвестный expect \"{other}\""), Some("допустимо: string, rstring, binary, rbinary, string-lf, binary-lf; префикс \"!\" инвертирует".into()));
             return None;
         }
     };

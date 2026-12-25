@@ -92,6 +92,7 @@ struct Txn {
 struct Listener {
     ca: String,
     crl: Option<String>,
+    verify: Option<Vec<u8>>,
     required: bool,
     ca_names: bool,
     resolver: Arc<dyn Certs>,
@@ -104,6 +105,9 @@ struct Listener {
 pub struct ClientSetup<'a> {
     pub ca: (&'a str, &'a [u8]),
     pub crl: Option<(&'a str, &'a [u8])>,
+    /// `ca-verify-file`: trusted for chains, not named to the client. Read when the listener is
+    /// built; a commit of a CA file keeps it.
+    pub verify: Option<&'a [u8]>,
     pub required: bool,
     pub ca_names: bool,
     pub alpn: &'a [&'a [u8]],
@@ -189,13 +193,14 @@ impl ServedCerts {
             resolver.clone(),
             &alpn,
             setup.params,
-            ClientAuthPem { ca_pem: &ca_pem, required: setup.required, crl_pem: crl_pem.as_ref().map(|(_, p)| &p[..]) },
+            ClientAuthPem { ca_pem: &ca_pem, required: setup.required, crl_pem: crl_pem.as_ref().map(|(_, p)| &p[..]), verify_pem: setup.verify },
             setup.ca_names,
         )?;
         let live = LiveConfig::new(cfg);
         trust.listeners.push(Listener {
             ca: setup.ca.0.to_string(),
             crl: setup.crl.map(|(name, _)| name.to_string()),
+            verify: setup.verify.map(<[u8]>::to_vec),
             required: setup.required,
             ca_names: setup.ca_names,
             resolver,
@@ -316,7 +321,7 @@ impl ServedCerts {
             let ca = if kind == TrustKind::Ca { pem.clone() } else { trust.ca.file(&l.ca) };
             let crl = l.crl.as_ref().map(|c| if kind == TrustKind::Crl { pem.clone() } else { trust.crl.file(c) });
             let alpn: Vec<&[u8]> = l.alpn.iter().map(Vec::as_slice).collect();
-            let client = ClientAuthPem { ca_pem: &ca, required: l.required, crl_pem: crl.as_deref() };
+            let client = ClientAuthPem { ca_pem: &ca, required: l.required, crl_pem: crl.as_deref(), verify_pem: l.verify.as_deref() };
             let cfg = server_config_client(l.resolver.clone(), &alpn, &l.params, client, l.ca_names)
                 .map_err(|e| format!("Can't commit {name}!\n{e}\n"))?;
             built.push((l.live.clone(), cfg));

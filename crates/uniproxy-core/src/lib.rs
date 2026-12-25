@@ -30,6 +30,8 @@ pub mod sessions;
 pub mod stick;
 pub mod stop;
 pub mod tcp;
+pub mod tcp_pins;
+pub mod tcp_response;
 pub mod tcp_rules;
 mod socks4;
 pub mod upstream;

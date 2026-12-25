@@ -2,7 +2,7 @@
 
 use crate::interp::{Ctx, Mode, Proxy};
 use std::time::Duration;
-use uniproxy_config::model::{TcpTimeouts, Timeouts};
+use uniproxy_config::model::{TcpClientTimeouts, TcpTimeouts, Timeouts};
 
 /// `timeout tarpit` of a proxy; HAProxy falls back to `timeout connect`.
 pub(super) fn tarpit_of(p: &Proxy) -> Duration {
@@ -67,17 +67,19 @@ pub(super) fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {
     }
 }
 
-/// All of a TCP connection is a tunnel: `timeout tunnel` replaces the other two.
-pub(super) fn tcp_timeouts(front: &Proxy, back: &Proxy) -> TcpTimeouts {
+/// All of a TCP connection is a tunnel: `timeout tunnel` replaces the other two. The client side
+/// gets its limit written out, as HAProxy counts it: the tunnel, else `client`, else the server's.
+pub(super) fn tcp_timeouts(front: &Proxy, back: &Proxy) -> (TcpTimeouts, TcpClientTimeouts) {
     let connect = ms(back, "connect").unwrap_or(Duration::from_secs(5));
     let tunnel = ms(back, "tunnel").or_else(|| ms(front, "tunnel"));
     let client = ms(front, "client");
-    TcpTimeouts {
+    let pool = TcpTimeouts {
         connect,
         idle: tunnel.or_else(|| ms(back, "server")).or(client).unwrap_or(Duration::from_secs(60)),
-        client: if tunnel.is_some() { None } else { client },
-        client_fin: ms(front, "client-fin"),
         server_fin: ms(back, "server-fin"),
         queue: ms(back, "queue").unwrap_or(connect),
-    }
+    };
+    let client_idle = tunnel.or(client).or_else(|| ms(back, "server")).unwrap_or(Duration::from_secs(60));
+    let listener = TcpClientTimeouts { idle: client_idle, client: Some(client_idle), client_fin: ms(front, "client-fin") };
+    (pool, listener)
 }
