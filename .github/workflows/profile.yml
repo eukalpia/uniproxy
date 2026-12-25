@@ -11,7 +11,7 @@ on:
         description: Only the scenarios with one of these words in their name, separated by commas
         default: ""
       kernel:
-        description: Instead of that, the time of files with the kernel, against nginx (sizes in KB); or "files" or "relay", the commits against the others
+        description: Instead of that, the time of files with the kernel, against nginx (sizes in KB, "proxy 1 16" for those of a server); or "files" or "relay", the commits against the others
         default: ""
 
 permissions:
@@ -39,7 +39,8 @@ jobs:
           sudo apt-get install -qy wrk strace linux-tools-common "linux-tools-$(uname -r)"
           sudo sysctl -w kernel.yama.ptrace_scope=0
       - run: |
-          read -ra sizes <<<"$SIZES"
+          [[ $SIZES != proxy* ]] || export ORIGIN=1
+          read -ra sizes <<<"${SIZES#proxy}"
           bench/perf.sh "${sizes[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
   files:

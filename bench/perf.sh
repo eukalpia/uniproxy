@@ -2,7 +2,8 @@
 # Where the time of a file from the disk goes, the kernel included: UniProxy and nginx, a core each at a
 # time, clients on the others. For .github/workflows/profile.yml (needs root, perf, wrk, docker).
 #
-# Usage: bench/perf.sh [FILE_KB ...]        default: 1 16 64
+# Usage: [ORIGIN=1] bench/perf.sh [FILE_KB ...]        default: 1 16 64
+# ORIGIN: the files are those of a server, and both pass them on.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NGINX=nginx:1.30.9 # as in bench/proxies/nginx
@@ -24,6 +25,23 @@ http { access_log off; keepalive_requests 100000000; default_type text/plain;
   sendfile on; tcp_nopush on; open_file_cache max=10000; open_file_cache_valid 1s;
   server { listen 9081; root $T/www; } }
 Y
+if [ -n "${ORIGIN:-}" ]; then
+  cat >"$T/origin.conf" <<Y
+worker_processes 2; pid /tmp/nginx.pid; error_log stderr crit; user root;
+events { worker_connections 4096; }
+http { access_log off; keepalive_requests 100000000; default_type text/plain;
+  sendfile on; tcp_nopush on; open_file_cache max=100; server { listen 9000 reuseport; root $T/www; } }
+Y
+  sed -i "s|files: .*|health: off\n    to: [\"127.0.0.1:9000\"]|" "$T/uni.yaml"
+  cat >"$T/nginx.conf" <<Y
+worker_processes 1; pid /tmp/nginx.pid; error_log stderr crit;
+events { worker_connections 4096; multi_accept on; }
+http { access_log off; keepalive_requests 100000000; tcp_nodelay on;
+  proxy_http_version 1.1; proxy_set_header Connection ""; proxy_buffer_size 16k; proxy_buffers 8 16k;
+  upstream o { server 127.0.0.1:9000; keepalive 4096; keepalive_requests 100000000; }
+  server { listen 9081; location / { proxy_pass http://o; } } }
+Y
+fi
 CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build -q --release --locked -p uniproxy
 sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
 perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | tail -1 || true)
@@ -31,11 +49,16 @@ perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null |
 own=(docker run -d --rm --network host --cpuset-cpus 1 -v "$T:$T:ro")
 "${own[@]}" --name perf-uni -v "$PWD/target/release:/bin/uni:ro" ubuntu:24.04 /bin/uni/uniproxy -c "$T/uni.yaml" --threads 1 --no-supervisor >/dev/null
 "${own[@]}" --name perf-nginx "$NGINX" nginx -c "$T/nginx.conf" -g 'daemon off;' >/dev/null
-trap 'docker stop -t 1 perf-uni perf-nginx >/dev/null' EXIT
+names=(perf-uni perf-nginx)
+trap 'docker stop -t 1 "${names[@]}" >/dev/null' EXIT
+if [ -n "${ORIGIN:-}" ]; then
+  docker run -d --rm --network host --cpuset-cpus 0,2-3 -v "$T:$T:ro" --name perf-origin "$NGINX" nginx -c "$T/origin.conf" -g 'daemon off;' >/dev/null
+  names+=(perf-origin)
+fi
 sleep 3
 uni=$(pgrep -f '^/bin/uni/uniproxy')
 for port in 9080 9081; do curl -s -o /dev/null -w "$port: %{http_code}, %{size_download} bytes\n" "127.0.0.1:$port/${sizes[0]}"; done
-nginx=$(pgrep -f 'nginx: worker')
+nginx=$(docker top perf-nginx -eo pid,args | awk '/nginx: worker/ {print $1}')
 
 load() { taskset -c 0,2-3 wrk -t 3 -c "${CONNS:-256}" -d "$1" --latency "http://127.0.0.1:$2/$3" >"$T/load"; }
 measure() { # NAME PID PORT FILE
