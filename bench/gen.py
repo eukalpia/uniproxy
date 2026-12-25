@@ -9,6 +9,7 @@
 Режимы: http (по умолчанию) — маршрутизация по Host на 1 или 500 сайтов;
 tcp — L4-листенер :8090, один бэкенд (сценарий tcp_1site);
 tls — один сайт на :8443 с сертификатом /cfg/site.crt и ключом /cfg/site.key (site.pem — оба);
+h3 — то же, и на том же порту UDP HTTP/3 (uniproxy, nginx, haproxy, caddy);
 files и files-tls — тот же сайт отдаёт файлы с диска, из /cfg/www, без бэкенда (uniproxy, nginx, caddy).
 
 Все бэкенды указывают на nginx (сервис backend, порт 8080). Для haproxy рядом с --out пишется
@@ -72,7 +73,8 @@ def gen_haproxy(args, out_dir: str) -> str:
     return (tpl.replace("{{THREADS}}", str(args.threads))
                .replace("{{LOG_GLOBAL}}", log_global)
                .replace("{{LOG_DEFAULTS}}", log_defaults)
-               .replace("{{TLS_BIND}}", "\n    bind :8443 ssl crt /cfg/site.pem alpn h2,http/1.1" if args.mode == "tls" else "")
+               .replace("{{TLS_BIND}}", ("\n    bind :8443 ssl crt /cfg/site.pem alpn h2,http/1.1" if args.mode in ("tls", "h3") else "")
+                        + ("\n    bind quic4@:8443 ssl crt /cfg/site.pem alpn h3" if args.mode == "h3" else ""))
                .replace("{{BACKENDS}}", "\n".join(backends)))
 
 
@@ -83,8 +85,9 @@ def gen_uniproxy(args, out_dir: str) -> str:
                 "tcp:\n"
                 '  - listen: ":8090"\n'
                 f'    to: ["{UPSTREAM}"]\n')
-    if args.mode == "tls":
-        return ('listen: { http: ":8080", https: ":8443" }\n'
+    if args.mode in ("tls", "h3"):
+        h3 = ', http3: ":8443"' if args.mode == "h3" else ""
+        return (f'listen: {{ http: ":8080", https: ":8443"{h3} }}\n'
                 "tls: { default_cert: /cfg/site.pem }\n"
                 "sites:\n  site1.test:\n    tls: { cert: /cfg/site.crt, key: /cfg/site.key }\n"
                 f'    to: ["{UPSTREAM}"]\n')
@@ -112,7 +115,7 @@ def main() -> int:
     ap.add_argument("--proxy-threads", action="store_true", help="напечатать число CPU прокси и выйти")
     ap.add_argument("--client-threads", action="store_true", help="напечатать число CPU клиента и выйти")
     ap.add_argument("--proxy", choices=sorted(GENERATORS))
-    ap.add_argument("--mode", choices=["http", "tcp", "tls", "files", "files-tls"], default="http")
+    ap.add_argument("--mode", choices=["http", "tcp", "tls", "h3", "files", "files-tls"], default="http")
     ap.add_argument("--sites", type=int, choices=[1, 500], default=1)
     ap.add_argument("--log", choices=["on", "off"], default="off")
     ap.add_argument("--out")
@@ -130,6 +133,8 @@ def main() -> int:
         ap.error("нужны --proxy и --out")
     if args.mode.startswith("files") and args.proxy not in ("uniproxy", "nginx", "caddy"):
         ap.error(f"{args.proxy} не отдаёт файлы с диска")
+    if args.mode == "h3" and args.proxy not in ("uniproxy", "nginx", "haproxy", "caddy"):
+        ap.error(f"{args.proxy}: HTTP/3 на стенде не настроен")
     if args.threads is None:
         args.threads = cpuset_count(read_stand_env()["CPUSET_PROXY"])
     if args.mode != "http":

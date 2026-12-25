@@ -2,12 +2,13 @@
 # Стенд: прогон сценариев против прокси или против nginx напрямую.
 #
 #   bench/run.sh <haproxy|uniproxy|nginx|caddy|traefik|envoy|nginx-direct> [--duration 30] [--connections 256] [--repeat 1]
-#                [--ref HEAD] [--label имя] [--only site,many,log,tcp,tls,files]
+#                [--ref HEAD] [--label имя] [--only site,many,log,tcp,tls,h3,files]
 #
 # nginx-direct бьёт в бэкенд мимо прокси: это потолок стенда.
 # --ref REF: коммит UniProxy, который собирается и меряется. --label: имя вместо uniproxy в путях
 # результатов (сравнение двух версий: bench/ab.py). STAND_ENV: другой файл раскладки CPU.
-# --only: части набора через запятую — один сайт, 500 сайтов, журнал, L4, HTTPS, файлы с диска.
+# --only: части набора через запятую — один сайт, 500 сайтов, журнал, L4, HTTPS, HTTP/3 (не по умолчанию:
+#   клиент собирается несколько минут), файлы с диска.
 # --repeat N: весь набор сценариев N раз подряд; в таблице медиана и разброс.
 # Результаты:
 #   bench/results/<дата>-<host>-<proxy>.md      подробный отчёт прокси;
@@ -70,7 +71,7 @@ case "$PROXY" in
   *) echo "неизвестный прокси: $PROXY (есть: haproxy, uniproxy, nginx, caddy, traefik, envoy, nginx-direct)" >&2; exit 2 ;;
 esac
 for part in ${ONLY//,/ }; do
-  case "$part" in site | many | log | tcp | tls | files) ;; *) echo "неизвестная часть: $part (есть: site, many, log, tcp, tls, files)" >&2; exit 2 ;; esac
+  case "$part" in site | many | log | tcp | tls | h3 | files) ;; *) echo "неизвестная часть: $part (есть: site, many, log, tcp, tls, h3, files)" >&2; exit 2 ;; esac
 done
 PROXY_THREADS="$(python3 "$BENCH_DIR/gen.py" --proxy-threads)"
 export PROXY_THREADS
@@ -130,7 +131,7 @@ start_proxy() {
   python3 "$BENCH_DIR/gen.py" --proxy "$PROXY" --sites "$1" --log "$2" --mode "$3" \
     --out "$BENCH_DIR/.gen/$CFG_FILE"
   "${DC[@]}" up -d --no-build --force-recreate proxy >/dev/null
-  case "$3" in tcp) wait_url "$TCP_URL" ;; tls | files-tls) wait_url "https://$TLS_AT/" ;; *) wait_url "$H1_URL" ;; esac
+  case "$3" in tcp) wait_url "$TCP_URL" ;; tls | h3 | files-tls) wait_url "https://$TLS_AT/" ;; *) wait_url "$H1_URL" ;; esac
 }
 
 cpu_sample() { # $1 = файл вывода; снимок docker stats в середине прогона
@@ -273,6 +274,37 @@ part_tls() {
   wrk_run tls_64k "https://$TLS_AT/64k" 1 "/64k"
   tls_oha tls_close --disable-keepalive
   tls_handshakes
+}
+
+# Один сайт по HTTP/3: $1 = ячейка, $2 = путь, дальше свои ключи oha.
+h3_oha() {
+  local cell=$1 path=$2; shift 2
+  log "oha $cell"
+  local common=(oha --no-tui --insecure --http-version 3 --connect-to "site1.test:443:$TLS_AT" "$@" "https://site1.test$path")
+  "${DC[@]}" exec -T client3 "${common[@]}" -z "${WARMUP}s" >/dev/null 2>&1
+  "${DC[@]}" exec -T client3 "${common[@]}" -z "${DURATION}s" >"$CUR/$cell.txt" 2>&1 &
+  local p=$!
+  cpu_sample "$CUR/cpu_$cell.txt" &
+  local s=$!
+  wait "$p"; wait "$s" || true
+  grep -E 'Requests/sec|responses' "$CUR/$cell.txt" >&2 || true
+  grep -h 'proxy' "$CUR/cpu_$cell.txt" >&2 || true
+}
+
+part_h3() {
+  case "$PROXY" in uniproxy | nginx | haproxy | caddy) ;; *)
+    for cell in h3 h3_64k; do na_cell "$cell" "HTTP/3 на стенде не настроен"; done
+    return ;;
+  esac
+  log "HTTP/3, 1 сайт"
+  make_cert
+  "${DC[@]}" --profile h3 up -d --build client3 >/dev/null
+  start_proxy 1 off h3
+  # Ответы на запросы, а не ошибки: иначе скорость ни о чём не говорит.
+  "${DC[@]}" exec -T client3 oha --no-tui --insecure --http-version 3 --connect-to "site1.test:443:$TLS_AT" -n 20 -c 2 https://site1.test/ | tee "$CUR/h3_check.txt" | grep -q '\[200\] 20 responses' ||
+    { cat "$CUR/h3_check.txt" >&2; "${DC[@]}" logs proxy | tail -20 >&2; log "HTTP/3 не отвечает"; exit 1; }
+  h3_oha h3 / -c 64 -p 10
+  h3_oha h3_64k /64k -c 32 -p 4
 }
 
 # Файлы с диска, без бэкенда. HAProxy, Traefik и Envoy этого не умеют.
