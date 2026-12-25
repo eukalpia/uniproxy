@@ -27,5 +27,8 @@
  "version-version-cl-00-http-1-0": "HTTP/1.0 пересылается как HTTP/1.1",
  "pipeline-pl-second-bad-version": "второй запрос с HTTP/1.2 отвергается: таких версий нет",
  "pipeline-pl-second-bare-lf": "второй запрос с голым LF вместо CRLF отвергается",
- "pipeline-pl-second-te-cl": "второй запрос с CL и TE отвергается (RFC 9112 6.1)"
+ "pipeline-pl-second-te-cl": "второй запрос с CL и TE отвергается (RFC 9112 6.1)",
+ "header-value-12-val-long-16000": "Заголовки до 16384 байт (`limits.max_header`, 16k) принимаются все. У HAProxy из буфера в 16384 байта занято ещё 1024 (`tune.maxrewrite`), и предел ниже.",
+ "head-size-head-16383": "Заголовки до 16384 байт (`limits.max_header`, 16k) принимаются все. У HAProxy из буфера в 16384 байта занято ещё 1024 (`tune.maxrewrite`), и предел ниже.",
+ "head-size-head-16384": "Заголовки до 16384 байт (`limits.max_header`, 16k) принимаются все. У HAProxy из буфера в 16384 байта занято ещё 1024 (`tune.maxrewrite`), и предел ниже."
 }

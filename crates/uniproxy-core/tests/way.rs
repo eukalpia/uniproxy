@@ -47,9 +47,13 @@ fn seen(s: &Server, l: &TcpListener, src: &str, known: Option<&dyn Ctx>) -> Resu
     })
 }
 
-/// A port of this machine that nobody has.
+/// A port of this machine that nobody has, and that the system gives to nobody who does not ask for it: the
+/// tests beside this one open connections all the time.
 fn free() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    let first = std::process::id() as u16 % 10_000;
+    let ports = (0..10_000).map(|i| 20_000 + (first + i) % 10_000);
+    let mut addrs = ports.map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
+    addrs.find(|a| TcpListener::bind(a).is_ok()).expect("a free port")
 }
 
 #[test]

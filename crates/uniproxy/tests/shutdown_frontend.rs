@@ -9,7 +9,7 @@ use uniproxy_quic::Settings;
 use uniproxy_rt as rt;
 
 use crate::h3c::Client;
-use crate::support::{api, connect, free_port, start, tls, write_config};
+use crate::support::{api, connect, free_port, start, tls, write_config, try_api};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -81,8 +81,9 @@ fn the_next_worker_opens_what_was_shut() {
     drop(connect(tcp_port));
     for next in [["kill", "-HUP", &master].as_slice(), &["pkill", "-KILL", "-P", &master]] {
         let started = Instant::now();
-        // The worker that a reload has replaced may still answer: there it is shut already.
-        while !api(admin, TOKEN, &format!("shutdown frontend tcp:127.0.0.1:{tcp_port}")).is_empty() {
+        // The worker that a reload has replaced may still answer (there it is shut already), or end before
+        // it does.
+        while try_api(admin, TOKEN, &format!("shutdown frontend tcp:127.0.0.1:{tcp_port}")).is_none_or(|said| !said.is_empty()) {
             assert!(started.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(20));
         }
