@@ -5,7 +5,7 @@
 //! What is here is looked at again once a second: the name is opened anew, and only a file that has
 //! changed is read again.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
@@ -47,8 +47,34 @@ pub(crate) struct Entry {
     pub whole: Answer,
     /// The file that the content in memory was read from, as long as the kernel has it in memory as
     /// well and there is room among the open files. Only [`Known`] changes this, which counts them.
-    open: RefCell<Option<Arc<File>>>,
+    open: RefCell<Option<Rc<Held>>>,
     pub(super) heads: Heads,
+}
+
+/// A file that is held open beside its bytes.
+pub(crate) struct Held {
+    pub file: File,
+    verified: Verified,
+}
+
+/// The turn of the event loop in which something was last seen to be as it was. The system is asked
+/// once in a turn, however many requests are answered in it.
+#[derive(Default)]
+struct Verified(Cell<Option<Instant>>);
+
+impl Verified {
+    fn or(&self, look: impl FnOnce() -> bool) -> bool {
+        let now = Some(rt::now());
+        let same = self.0.get() == now || look();
+        self.0.set(now.filter(|_| same));
+        same
+    }
+}
+
+impl Held {
+    pub fn is_unchanged(&self) -> bool {
+        self.verified.or(|| self.file.is_unchanged().unwrap_or(false))
+    }
 }
 
 #[derive(Clone)]
@@ -113,7 +139,7 @@ impl Shelf {
     pub fn known(&self, route: usize, dir: &[u8], name: &[u8], codings: Codings) -> Option<Rc<Entry>> {
         let mut known = self.known.borrow_mut();
         let slot = known.get(route, dir, name)?;
-        (rt::now() < slot.looked + FRESH && slot.sheaf.is_current()).then(|| slot.sheaf.choose(codings))
+        (rt::now() < slot.looked + FRESH && slot.is_current()).then(|| slot.sheaf.choose(codings))
     }
 
     pub async fn find(&self, route: usize, files: &Arc<Files>, wanted: &Wanted) -> io::Result<Found> {
@@ -161,7 +187,7 @@ impl Shelf {
     async fn get(&self, route: usize, files: &Arc<Files>, name: &[u8]) -> io::Result<Got> {
         let now = rt::now();
         let old = match self.known.borrow_mut().get(route, b"", name) {
-            Some(slot) if now < slot.looked + FRESH && slot.sheaf.is_current() => return Ok(Got::File(slot.sheaf.clone())),
+            Some(slot) if now < slot.looked + FRESH && slot.is_current() => return Ok(Got::File(slot.sheaf.clone())),
             // Whoever comes while this one looks takes what there is.
             Some(slot) => {
                 slot.looked = now;
@@ -187,7 +213,7 @@ impl Shelf {
             entry
         };
         let sheaf = Rc::new(Sheaf { plain: entry(None, plain), packed: packed.into_iter().map(|(coding, raw)| entry(Some(coding), raw)).collect() });
-        known.insert(route, name, Slot { looked: now, sheaf: sheaf.clone() }, files);
+        known.insert(route, name, Slot { looked: now, verified: Verified::default(), sheaf: sheaf.clone() }, files);
         Ok(Got::File(sheaf))
     }
 
@@ -378,7 +404,7 @@ impl Sheaf {
     /// Holds these files open beside the bytes of its entries, one for each of them in their order.
     fn hold(&self, files: impl IntoIterator<Item = Option<File>>) {
         for (entry, file) in self.all().zip(files) {
-            *entry.open.borrow_mut() = file.map(Arc::new);
+            *entry.open.borrow_mut() = file.map(|file| Rc::new(Held { file, verified: Verified::default() }));
         }
     }
 
@@ -420,7 +446,7 @@ impl Entry {
     }
 
     /// The file itself, if there is one beside the bytes.
-    pub fn open(&self) -> Option<Arc<File>> {
+    pub fn open(&self) -> Option<Rc<Held>> {
         self.open.borrow().clone()
     }
 
@@ -440,7 +466,14 @@ impl Entry {
 
 struct Slot {
     looked: Instant,
+    verified: Verified,
     sheaf: Rc<Sheaf>,
+}
+
+impl Slot {
+    fn is_current(&self) -> bool {
+        self.verified.or(|| self.sheaf.is_current())
+    }
 }
 
 /// Two halves: what is asked for goes to the young one, and when that is full it becomes the old
