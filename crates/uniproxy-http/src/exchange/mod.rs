@@ -228,6 +228,8 @@ pub(crate) struct Head<'a> {
     pub upgrade: bool,
     /// The proxy's own `alt-svc`, for a response without one.
     pub alt_svc: Option<&'a [u8]>,
+    /// Whether it is compressed depends on `Accept-Encoding`.
+    pub varies: bool,
 }
 
 impl<'a> Head<'a> {
@@ -235,7 +237,7 @@ impl<'a> Head<'a> {
     /// field.
     pub fn fields(&self, upgrade: bool, mut field: impl FnMut(&'a [u8], &'a [u8])) {
         let mut alt_svc = self.alt_svc;
-        crate::head::end_to_end(&self.resp, &self.rules, upgrade, |name, value| {
+        self.lasting(upgrade, |name, value| {
             if alt_svc.is_some() && name.eq_ignore_ascii_case(b"alt-svc") {
                 alt_svc = None;
             }
@@ -243,6 +245,21 @@ impl<'a> Head<'a> {
         });
         if let Some(value) = alt_svc {
             field(b"alt-svc", value);
+        }
+    }
+
+    /// Those of them that a cache may keep. Whatever the rules make of `Vary`, a compressed body must
+    /// not come to a client that cannot read it.
+    pub fn lasting(&self, upgrade: bool, mut field: impl FnMut(&'a [u8], &'a [u8])) {
+        let mut varies = self.varies;
+        crate::head::end_to_end(&self.resp, &self.rules, upgrade, |name, value| {
+            if varies && name.eq_ignore_ascii_case(b"vary") {
+                varies = !value.split(|b| *b == b',').any(|of| matches!(of.trim_ascii(), b"*") || of.trim_ascii().eq_ignore_ascii_case(b"accept-encoding"));
+            }
+            field(name, value);
+        });
+        if varies {
+            field(b"vary", b"accept-encoding");
         }
     }
 }

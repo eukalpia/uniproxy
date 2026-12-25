@@ -146,6 +146,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         (Some(policy), Some(req)) if kind != BodyKind::None => compress::compression(&w.svc, policy, req, &resp, kind),
         _ => None,
     };
+    let varies = coded.is_some() || route.compress.as_ref().is_some_and(|policy| compress::may_compress(policy, &resp));
     let (mut coding, coded_fields) = coded.map_or((None, None), |(coding, fields)| (Some(coding), Some(fields)));
     ex.coding = coding.as_ref().map(|c| c.token());
     let coded_fields = coded_fields.as_deref().map(borrowed);
@@ -163,6 +164,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         close: close || session.stops(w.svc.opts.close_spread),
         upgrade: false,
         alt_svc: plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten(),
+        varies,
     };
     let open = !shown.close;
     out.start(&shown).map_err(|()| Fail::Answer(500, "ID"))?;

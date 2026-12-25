@@ -22,6 +22,13 @@ fn listed_in_connection(headers: &[Header<'_>], name: &[u8]) -> bool {
         .any(|tok| trim(tok).eq_ignore_ascii_case(name))
 }
 
+/// Whether `Connection` names a field that says what a cache may do with the message: nobody behind
+/// the first proxy would know of it.
+pub(crate) fn hides_from_caches(headers: &[Header<'_>]) -> bool {
+    const FOR_CACHES: [&[u8]; 7] = [b"cache-control", b"pragma", b"expires", b"age", b"date", b"vary", b"set-cookie"];
+    FOR_CACHES.iter().any(|name| listed_in_connection(headers, name))
+}
+
 fn trim(mut s: &[u8]) -> &[u8] {
     while let [b' ' | b'\t', rest @ ..] = s {
         s = rest;

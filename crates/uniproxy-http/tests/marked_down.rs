@@ -23,7 +23,8 @@ fn dying() -> support::Backend {
         Some("/up") => b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n".to_vec(),
         Some("/stream") => {
             well.set(false);
-            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhalf".to_vec()
+            // (Only the end of the connection ends it, and the server does not say when that comes.)
+            b"HTTP/1.1 200 OK\r\n\r\nhalf".to_vec()
         }
         Some("/wait") => {
             well.set(false);

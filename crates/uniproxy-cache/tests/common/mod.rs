@@ -28,6 +28,7 @@ pub struct Req {
     pub scheme: &'static str,
     pub host: &'static str,
     pub target: &'static str,
+    pub scope: &'static str,
     pub http11: bool,
     pub has_body: bool,
     pub headers: Vec<(&'static str, String)>,
@@ -40,6 +41,7 @@ impl Req {
             scheme: "http",
             host,
             target,
+            scope: "",
             http11: true,
             has_body: false,
             headers: Vec::new(),
@@ -53,6 +55,11 @@ impl Req {
 
     pub fn scheme(mut self, s: &'static str) -> Self {
         self.scheme = s;
+        self
+    }
+
+    pub fn scope(mut self, s: &'static str) -> Self {
+        self.scope = s;
         self
     }
 
@@ -85,6 +92,7 @@ impl Req {
             scheme: self.scheme.as_bytes(),
             host: self.host.as_bytes(),
             target: self.target.as_bytes(),
+            scope: self.scope.as_bytes(),
             version_at_least_1_1: self.http11,
             has_body: self.has_body,
             headers: &pairs,
@@ -99,6 +107,7 @@ impl Req {
             scheme: self.scheme.as_bytes(),
             host: self.host.as_bytes(),
             target: self.target.as_bytes(),
+            scope: self.scope.as_bytes(),
             version_at_least_1_1: self.http11,
             has_body: self.has_body,
             headers: &pairs,
@@ -160,10 +169,7 @@ pub fn put_split(
     accept_now: u64,
     finish_now: u64,
 ) -> bool {
-    let ticket = match req.lookup(c, accept_now) {
-        Lookup::Miss(t) => t,
-        other => panic!("expected Miss before storing, got {}", kind(&other)),
-    };
+    let ticket = expect_miss(req.lookup(c, accept_now));
     let Some(mut writer) = resp.accept(ticket, accept_now) else {
         return false;
     };
@@ -181,6 +187,21 @@ pub fn kind(l: &Lookup) -> &'static str {
         Lookup::Miss(_) => "Miss",
         Lookup::Bypass => "Bypass",
     }
+}
+
+pub fn expect_miss(l: Lookup) -> StoreTicket {
+    match l {
+        Lookup::Miss(t) => t,
+        other => panic!("expected Miss, got {}", kind(&other)),
+    }
+}
+
+/// Stores what the server says to a request that has missed. Returns whether it was stored.
+pub fn store(ticket: StoreTicket, resp: &Resp, body: &[u8], now: u64) -> bool {
+    resp.accept(ticket, now).is_some_and(|mut writer| {
+        writer.body(body);
+        writer.finish(now)
+    })
 }
 
 pub fn expect_hit(l: Lookup) -> CachedResponse {

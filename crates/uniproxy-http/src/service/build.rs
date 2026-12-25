@@ -455,7 +455,7 @@ fn extras_of_site(site: &Site, rules: &SiteRules, errors: &mut Vec<String>) -> S
     }
 }
 
-fn caches(config: &Config, errors: &mut Vec<String>) -> Vec<Option<uniproxy_cache::CacheConfig>> {
+fn caches(config: &Config, errors: &mut Vec<String>) -> Vec<Option<(uniproxy_cache::CacheConfig, Arc<uniproxy_cache::Forgotten>)>> {
     let site_caches: Vec<Option<uniproxy_cache::CacheConfig>> = config
         .sites
         .iter()
@@ -476,7 +476,7 @@ fn caches(config: &Config, errors: &mut Vec<String>) -> Vec<Option<uniproxy_cach
             errors.push(format!("site {}: cache: {e}", site.host));
         }
     }
-    site_caches
+    site_caches.into_iter().map(|c| c.map(|c| (c, Arc::default()))).collect()
 }
 
 /// The error pages of the sites, and the files that rules (`deny ... errorfile`) name.

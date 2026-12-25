@@ -4,7 +4,7 @@
 use crate::config::CacheConfig;
 use crate::date::parse_http_date;
 use crate::headers::{CacheControl, is, parse_u64, split_list, trim_ows};
-use crate::key::{Variants, parse_vary, primary_key};
+use crate::key::{Primary, Variants, parse_vary};
 use crate::view::{Header, RequestView, ResponseView};
 
 /// HAProxy caps stored and served ages at 2^31 (CACHE_ENTRY_MAX_AGE).
@@ -32,7 +32,7 @@ pub(crate) struct RequestInfo {
     pub may_lookup: bool,
     pub may_store: bool,
     pub authorization: bool,
-    pub primary: Vec<u8>,
+    pub primary: Primary,
     pub variants: Variants,
     pub if_none_match: Vec<Vec<u8>>,
     pub if_modified_since: Option<u64>,
@@ -63,6 +63,7 @@ impl RequestInfo {
         let mut origin = Vec::new();
         let mut if_none_match = Vec::new();
         let mut if_modified_since = None;
+        let mut for_the_server = false;
 
         for (name, value) in req.headers {
             if is(name, "transfer-encoding") {
@@ -85,6 +86,9 @@ impl RequestInfo {
                 referer.push(*value);
             } else if is(name, "origin") {
                 origin.push(*value);
+            } else if is(name, "if-match") || is(name, "if-unmodified-since") {
+                // Whether the representation is still the one that the client knows.
+                for_the_server = true;
             } else if is(name, "if-none-match") {
                 if_none_match.push(value.to_vec());
             } else if is(name, "if-modified-since") && if_modified_since.is_none() {
@@ -109,10 +113,10 @@ impl RequestInfo {
 
         Some(Self {
             head,
-            may_lookup: !authorization && !skip_lookup,
+            may_lookup: !authorization && !skip_lookup && !for_the_server,
             may_store: !head && !cc.no_store,
             authorization,
-            primary: primary_key(req.scheme, req.host, req.target),
+            primary: Primary::of(req),
             variants,
             if_none_match,
             if_modified_since: if_modified_since.as_deref().and_then(parse_http_date),

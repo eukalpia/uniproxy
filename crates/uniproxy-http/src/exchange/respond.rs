@@ -167,6 +167,7 @@ pub(super) async fn respond<O: Outlet>(
         }
         _ => None,
     };
+    let varies = !upgrade && (coded.is_some() || route.compress.as_ref().is_some_and(|policy| compress::may_compress(policy, &resp)));
     let (mut coding, coded_fields) = match coded {
         Some((c, fields)) => (Some(c), Some(fields)),
         None => (None, None),
@@ -194,10 +195,13 @@ pub(super) async fn respond<O: Outlet>(
         close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()) || session.stops(w.svc.opts.close_spread),
         upgrade,
         alt_svc: if upgrade { None } else { plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten() },
+        varies,
     };
     let close_client = shown.close;
-    // A response with a persistence cookie is never stored: others would get the cookie.
-    let ticket = plan.cache_ticket.take().filter(|_| with_cookie.is_none() && !upgrade && !muted);
+    // A response with a persistence cookie is never stored: others would get the cookie. Nor is one
+    // that nobody can tell from a cut one, or whose head does not say to the end what a cache may do.
+    let is_whole = kind != BodyKind::UntilClose && !head::hides_from_caches(resp.headers);
+    let ticket = plan.cache_ticket.take().filter(|_| with_cookie.is_none() && !upgrade && !muted && is_whole);
     let mut writer = ticket.and_then(|t| {
         let fields = stored_fields(&shown);
         t.accept_head(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now())
@@ -442,7 +446,7 @@ fn keep_length<'a>(resp: &Response<'a, '_>, body: BodyKind, emptied: bool) -> Op
 /// The header list the cache stores: what the client gets, with the length when it is known.
 fn stored_fields<'a>(shown: &'a Head<'_>) -> Vec<(&'a [u8], &'a [u8])> {
     let mut out = Vec::with_capacity(shown.resp.headers.len());
-    head::end_to_end(&shown.resp, &shown.rules, false, |n, v| out.push((n, v)));
+    shown.lasting(false, |n, v| out.push((n, v)));
     if let (BodyKind::Length(_), Some(h)) = (shown.body, shown.resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length"))) {
         out.push((b"content-length", h.value));
     }

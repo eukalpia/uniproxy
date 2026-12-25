@@ -306,7 +306,7 @@ pub struct HttpService {
     /// have one (`verify: required`).
     pub(crate) client_auth: Vec<Option<bool>>,
     /// Per site: response cache settings (each thread builds its own cache from them).
-    pub(crate) site_caches: Vec<Option<uniproxy_cache::CacheConfig>>,
+    pub(crate) site_caches: Vec<Option<(uniproxy_cache::CacheConfig, Arc<uniproxy_cache::Forgotten>)>>,
     /// Stick tables by name, shared by all threads.
     pub(crate) stick_tables: Arc<crate::stick::Tables>,
     /// The rules on clients before their first request.
@@ -505,7 +505,7 @@ impl Worker {
         let caches: Vec<Option<uniproxy_cache::Cache>> = svc
             .site_caches
             .iter()
-            .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
+            .map(|c| c.as_ref().and_then(|(c, forgotten)| uniproxy_cache::Cache::sharing(*c, forgotten.clone()).ok()))
             .collect();
         uniproxy_cache::register(svc.site_hosts.iter().zip(&caches).filter_map(|(host, cache)| Some((host.clone(), cache.clone()?))).collect());
         let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));

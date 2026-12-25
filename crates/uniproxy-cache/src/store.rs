@@ -30,6 +30,8 @@ pub(crate) struct Entry {
     pub body: Rc<[u8]>,
     /// Age at the moment the response was received (Date skew plus origin Age).
     pub initial_age: u64,
+    /// When the server was asked, for `Forgotten`.
+    pub asked: u64,
     /// UNIX seconds when the response was received by the cache.
     pub response_time: u64,
     /// Freshness lifetime in seconds.
@@ -54,6 +56,8 @@ struct Slot {
     entry: Option<Entry>,
     prev: u32,
     next: u32,
+    /// The number of its last use.
+    used: u64,
 }
 
 #[derive(Debug)]
@@ -67,6 +71,7 @@ pub(crate) struct Store {
     index: HashMap<u64, Vec<u32>>,
     bytes: usize,
     len: usize,
+    uses: u64,
 }
 
 impl Store {
@@ -79,6 +84,7 @@ impl Store {
             index: HashMap::new(),
             bytes: 0,
             len: 0,
+            uses: 0,
         }
     }
 
@@ -123,6 +129,7 @@ impl Store {
                     entry: Some(entry),
                     prev: NIL,
                     next: NIL,
+                    used: 0,
                 });
                 id
             }
@@ -152,6 +159,14 @@ impl Store {
         entry
     }
 
+    /// Removes the entries of `bucket` that are `meant`, and says how many.
+    pub(crate) fn remove_all(&mut self, bucket: u64, meant: impl Fn(&Entry) -> bool) -> usize {
+        let Some(ids) = self.index.get(&bucket) else { return 0 };
+        let ids: Vec<u32> = ids.iter().copied().filter(|id| meant(self.get(*id))).collect();
+        ids.iter().for_each(|id| drop(self.remove(*id)));
+        ids.len()
+    }
+
     /// The entries, the most recently used first.
     pub(crate) fn recent(&self) -> impl Iterator<Item = &Entry> + '_ {
         let mut at = self.head;
@@ -177,7 +192,14 @@ impl Store {
         (self.tail != NIL).then(|| self.remove(self.tail))
     }
 
+    /// The one of `ids` that has not been used for the longest time.
+    pub(crate) fn least_used(&self, ids: &[u32]) -> Option<u32> {
+        ids.iter().copied().min_by_key(|id| self.slots[*id as usize].used)
+    }
+
     fn push_front(&mut self, id: u32) {
+        self.uses += 1;
+        self.slots[id as usize].used = self.uses;
         self.slots[id as usize].prev = NIL;
         self.slots[id as usize].next = self.head;
         if self.head != NIL {
@@ -222,6 +244,7 @@ mod tests {
             headers: Vec::new(),
             body: Rc::from(&b""[..]),
             initial_age: 0,
+            asked: 0,
             response_time: 0,
             lifetime: 60,
             etag: None,

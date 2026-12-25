@@ -1,10 +1,12 @@
 //! Cache keys.
 //!
-//! A primary key identifies a resource: method, scheme, host, and target. Every field is
-//! length-prefixed, so no two different tuples can encode to the same bytes. A secondary
-//! key (the "variant") holds the request's values for the headers the response varies on.
+//! A primary key identifies a resource (method, scheme, host, and target) and the scope of the
+//! request. Every field is length-prefixed, so no two different tuples can encode to the same
+//! bytes. A secondary key (the "variant") holds the request's values for the headers the response
+//! varies on.
 
 use crate::headers::{is, normalize_accept_encoding, split_list, trim_ows};
+use crate::view::RequestView;
 
 /// Vary bit for `accept-encoding`.
 pub(crate) const VARY_ACCEPT_ENCODING: u8 = 1 << 0;
@@ -13,9 +15,31 @@ pub(crate) const VARY_REFERER: u8 = 1 << 1;
 /// Vary bit for `origin`.
 pub(crate) const VARY_ORIGIN: u8 = 1 << 2;
 
-/// Builds the primary key. HEAD uses the GET key, so a HEAD request can be served from a
+/// The primary key of a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Primary {
+    /// The resource, then the scope.
+    pub key: Vec<u8>,
+    /// How long the part is that names the resource.
+    resource: usize,
+}
+
+impl Primary {
+    pub(crate) fn of(req: &RequestView<'_>) -> Self {
+        let mut key = resource_key(req.scheme, req.host, req.target);
+        let resource = key.len();
+        push_field(&mut key, req.scope);
+        Self { key, resource }
+    }
+
+    pub(crate) fn resource(&self) -> &[u8] {
+        &self.key[..self.resource]
+    }
+}
+
+/// Names a resource. HEAD uses the GET key, so a HEAD request can be served from a
 /// GET entry. The host is the routed host, lowercased; the target is kept byte for byte.
-pub(crate) fn primary_key(scheme: &[u8], host: &[u8], target: &[u8]) -> Vec<u8> {
+fn resource_key(scheme: &[u8], host: &[u8], target: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(scheme.len() + host.len() + target.len() + 16);
     push_field(&mut key, b"GET");
     push_field(&mut key, &scheme.to_ascii_lowercase());
@@ -106,19 +130,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn primary_keys_differ_when_any_field_differs() {
-        let base = primary_key(b"http", b"a.test", b"/x?y=1");
-        assert_ne!(base, primary_key(b"https", b"a.test", b"/x?y=1"));
-        assert_ne!(base, primary_key(b"http", b"b.test", b"/x?y=1"));
-        assert_ne!(base, primary_key(b"http", b"a.test", b"/x?y=2"));
-        assert_eq!(base, primary_key(b"HTTP", b"A.TEST", b"/x?y=1"));
+    fn keys_differ_when_any_field_differs() {
+        let base = resource_key(b"http", b"a.test", b"/x?y=1");
+        assert_ne!(base, resource_key(b"https", b"a.test", b"/x?y=1"));
+        assert_ne!(base, resource_key(b"http", b"b.test", b"/x?y=1"));
+        assert_ne!(base, resource_key(b"http", b"a.test", b"/x?y=2"));
+        assert_eq!(base, resource_key(b"HTTP", b"A.TEST", b"/x?y=1"));
     }
 
     #[test]
     fn length_prefixes_keep_host_and_target_apart() {
         assert_ne!(
-            primary_key(b"http", b"ab", b"/c"),
-            primary_key(b"http", b"a", b"b/c")
+            resource_key(b"http", b"ab", b"/c"),
+            resource_key(b"http", b"a", b"b/c")
         );
     }
 

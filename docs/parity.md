@@ -927,7 +927,7 @@
 | `early-hints` | 6.2 (стр. 21551) | todo |  |  |
 | `max-age` | 6.2 (стр. 21578) | done | cache.max_age (60s); тест fresh_responses_are_served_from_the_cache |  |
 | `max-object-size` | 6.2 (стр. 21585) | done | cache.max_object (по умолчанию size/256, не больше size/2); тест cache_config_errors_are_reported |  |
-| `max-secondary-entries` | 6.2 (стр. 21590) | partial | фиксированно 10 (crates/uniproxy-cache CacheConfig) | в конфиге не настраивается |
+| `max-secondary-entries` | 6.2 (стр. 21590) | partial | фиксированно 10 (crates/uniproxy-cache CacheConfig); тест secondary_entries_are_limited_per_primary_key | в конфиге не настраивается; лишний вариант вытесняет самый давний, а не отбрасывается |
 | `process-vary` | 6.2 (стр. 21595) | done | cache.vary (по умолчанию true); тест unsafe_requests_invalidate_and_vary_keeps_codings_apart |  |
 | `total-max-size` | 6.2 (стр. 21608) | done | cache.size; тест a_hit_refreshes_recency_so_another_entry_is_evicted | байты, а не мегабайты; объём на поток |
 

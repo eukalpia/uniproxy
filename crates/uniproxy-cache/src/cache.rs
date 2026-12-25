@@ -8,13 +8,14 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
-use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::config::{CacheConfig, ConfigError};
 use crate::dump::{BLOCK, Dump, DumpEntry};
+use crate::forgotten::Forgotten;
 use crate::headers::{etag_weak_eq, split_list};
-use crate::key::primary_key;
+use crate::key::Primary;
 use crate::policy::{self, Decision, RequestInfo};
 use crate::store::{Entry, Store, head_cost};
 use crate::view::{CachedResponse, Header, RequestView, ResponseView};
@@ -93,8 +94,7 @@ struct PendingKey {
 #[derive(Debug)]
 struct Inner {
     cfg: CacheConfig,
-    /// Per-process random keys (SipHash), so clients cannot pick colliding keys.
-    hasher: RandomState,
+    forgotten: Arc<Forgotten>,
     store: Store,
     /// Budget held by in-flight writers.
     reserved: usize,
@@ -107,8 +107,9 @@ impl Inner {
         self.store.bytes() + self.reserved
     }
 
-    fn bucket(&self, primary: &[u8]) -> u64 {
-        self.hasher.hash_one(primary)
+    /// All the scopes and variants of a resource are in one bucket.
+    fn bucket(&self, primary: &Primary) -> u64 {
+        self.forgotten.hash(primary.resource())
     }
 
     /// Makes `n` bytes available by evicting least recently used entries. Never evicts
@@ -126,33 +127,22 @@ impl Inner {
         }
         true
     }
-
-    fn remove_matching(
-        &mut self,
-        bucket: u64,
-        primary: &[u8],
-        pred: impl Fn(&Entry) -> bool,
-    ) -> usize {
-        let ids = self.store.find(bucket, primary);
-        let mut removed = 0;
-        for id in ids {
-            if pred(self.store.get(id)) {
-                self.store.remove(id);
-                removed += 1;
-            }
-        }
-        removed
-    }
 }
 
 impl Cache {
     /// Creates an empty cache after validating `cfg`.
     pub fn new(cfg: CacheConfig) -> Result<Self, ConfigError> {
+        Self::sharing(cfg, Arc::default())
+    }
+
+    /// The cache of one thread. It forgets what the others with the same `forgotten` are told to
+    /// forget.
+    pub fn sharing(cfg: CacheConfig, forgotten: Arc<Forgotten>) -> Result<Self, ConfigError> {
         cfg.validate()?;
         Ok(Self {
             inner: Rc::new(RefCell::new(Inner {
                 cfg,
-                hasher: RandomState::new(),
+                forgotten,
                 store: Store::new(),
                 reserved: 0,
                 pending: HashSet::new(),
@@ -180,21 +170,25 @@ impl Cache {
         if info.head || !info.may_store {
             return Lookup::Bypass;
         }
+        let asked = inner.forgotten.now();
         drop(inner);
         Lookup::Miss(StoreTicket {
             inner: Rc::clone(&self.inner),
             info,
+            asked,
         })
     }
 
-    /// Removes every entry for the request's URI. Call this after a successful (2xx or
-    /// 3xx) response to an unsafe method, as RFC 9111 section 4.4 requires. Returns the
-    /// number of entries removed.
+    /// Forgets the request's URI in every scope, here and in the caches of the other threads, with
+    /// what is still on its way from the server. Call this after a successful (2xx or 3xx)
+    /// response to an unsafe method, before the client gets it, as RFC 9111 section 4.4 requires.
+    /// Returns the number of entries that this cache had.
     pub fn invalidate(&self, req: &RequestView<'_>) -> usize {
-        let primary = primary_key(req.scheme, req.host, req.target);
+        let primary = Primary::of(req);
         let mut inner = self.inner.borrow_mut();
         let bucket = inner.bucket(&primary);
-        inner.remove_matching(bucket, &primary, |_| true)
+        inner.forgotten.forget(bucket);
+        inner.store.remove_all(bucket, |e| e.primary.starts_with(primary.resource()))
     }
 
     /// What is in it. `left`: how many entries may still be looked at.
@@ -204,9 +198,9 @@ impl Cache {
         *left -= most;
         let shown = |entry: &Entry| {
             let age = policy::current_age(entry.initial_age, entry.response_time, now);
-            (age < entry.lifetime).then(|| DumpEntry {
+            (age < entry.lifetime && !inner.forgotten.has_changed(entry.bucket, entry.asked)).then(|| DumpEntry {
                 hash: entry.bucket as u32,
-                vary: if entry.vary == 0 { 0 } else { inner.hasher.hash_one(&entry.variant) },
+                vary: if entry.vary == 0 { 0 } else { inner.forgotten.hash(&entry.variant) },
                 size: entry.body.len(),
                 blocks: entry.cost.div_ceil(BLOCK),
                 refcount: Rc::strong_count(&entry.body) - 1,
@@ -241,12 +235,13 @@ impl Cache {
 fn find_usable(inner: &mut Inner, bucket: u64, info: &RequestInfo, now: u64) -> Option<Lookup> {
     let mut chosen = None;
     let mut stale = Vec::new();
-    for id in inner.store.find(bucket, &info.primary) {
+    for id in inner.store.find(bucket, &info.primary.key) {
         let entry = inner.store.get(id);
         if !variant_matches(info, entry) {
             continue;
         }
-        if policy::current_age(entry.initial_age, entry.response_time, now) < entry.lifetime {
+        let is_fresh = policy::current_age(entry.initial_age, entry.response_time, now) < entry.lifetime;
+        if is_fresh && !inner.forgotten.has_changed(bucket, entry.asked) {
             chosen = Some(id);
             break;
         }
@@ -344,6 +339,7 @@ fn not_modified_response(entry: &Entry, now: u64) -> CachedResponse {
 pub struct StoreTicket {
     inner: Rc<RefCell<Inner>>,
     info: RequestInfo,
+    asked: u64,
 }
 
 impl fmt::Debug for StoreTicket {
@@ -357,7 +353,7 @@ impl StoreTicket {
     /// receive the body, or `None` when the response must not be cached or another writer
     /// already holds this key (the response then passes through uncached).
     pub fn accept_head(self, resp: &ResponseView<'_>, now: u64) -> Option<Writer> {
-        let StoreTicket { inner, info } = self;
+        let StoreTicket { inner, info, asked } = self;
         let cfg = inner.borrow().cfg;
         let decision = policy::evaluate(&cfg, resp, now, info.authorization)?;
         let Decision {
@@ -372,33 +368,20 @@ impl StoreTicket {
         } = decision;
 
         let key = PendingKey {
-            primary: info.primary.clone().into_boxed_slice(),
+            primary: info.primary.key.clone().into_boxed_slice(),
             vary,
             variant: info.variants.encode(vary).into_boxed_slice(),
         };
         let cost = head_cost(key.primary.len(), key.variant.len(), &headers);
 
         let mut guard = inner.borrow_mut();
-        if guard.pending.contains(&key) {
+        let bucket = guard.bucket(&info.primary);
+        if guard.pending.contains(&key) || guard.forgotten.has_changed(bucket, asked) {
             return None;
         }
         if vary != 0 {
-            let bucket = guard.bucket(&key.primary);
-            let stored_others = guard
-                .store
-                .find(bucket, &key.primary)
-                .into_iter()
-                .filter(|id| {
-                    let e = guard.store.get(*id);
-                    !(e.vary == key.vary && e.variant == key.variant)
-                })
-                .count();
-            let pending_others = guard
-                .pending
-                .iter()
-                .filter(|p| p.primary == key.primary && **p != key)
-                .count();
-            if stored_others + pending_others >= cfg.max_secondary_entries {
+            let others = guard.pending.iter().filter(|p| p.primary == key.primary).count();
+            if others >= cfg.max_secondary_entries {
                 return None;
             }
         }
@@ -407,7 +390,6 @@ impl StoreTicket {
         }
         guard.reserved += cost;
         guard.pending.insert(key.clone());
-        let bucket = guard.bucket(&key.primary);
         drop(guard);
 
         Some(Writer {
@@ -418,6 +400,7 @@ impl StoreTicket {
             etag: etag.map(Vec::into_boxed_slice),
             last_modified,
             initial_age,
+            asked,
             response_time: now,
             lifetime,
             content_length,
@@ -447,6 +430,7 @@ pub struct Writer {
     etag: Option<Box<[u8]>>,
     last_modified: Option<u64>,
     initial_age: u64,
+    asked: u64,
     response_time: u64,
     lifetime: u64,
     content_length: Option<u64>,
@@ -510,7 +494,8 @@ impl Writer {
             self.release();
             return false;
         }
-        if policy::current_age(self.initial_age, self.response_time, now) >= self.lifetime {
+        let has_changed = self.inner.borrow().forgotten.has_changed(self.bucket, self.asked);
+        if has_changed || policy::current_age(self.initial_age, self.response_time, now) >= self.lifetime {
             self.release();
             return false;
         }
@@ -527,6 +512,7 @@ impl Writer {
             headers,
             body,
             initial_age: self.initial_age,
+            asked: self.asked,
             response_time: self.response_time,
             lifetime: self.lifetime,
             etag: self.etag.take(),
@@ -538,11 +524,18 @@ impl Writer {
         inner.reserved -= self.reserved;
         self.reserved = 0;
         inner.pending.remove(&self.key);
-        // A fresh response replaces the stored one for the same variant.
-        let (vary, variant) = (self.key.vary, self.key.variant.clone());
-        inner.remove_matching(self.bucket, &self.key.primary, |e| {
-            e.vary == vary && e.variant == variant
-        });
+        // A fresh response replaces the stored one for the same variant, and those that tell what the
+        // resource varies on in another way. The other variants keep their places, except the one
+        // that nobody has asked for longest when there are too many.
+        let PendingKey { primary, vary, variant } = &self.key;
+        inner.store.remove_all(self.bucket, |e| e.primary == *primary && (e.vary != *vary || e.variant == *variant));
+        let others = inner.store.find(self.bucket, primary);
+        if others.len() >= inner.cfg.max_secondary_entries
+            && let Some(id) = inner.store.least_used(&others)
+        {
+            inner.store.remove(id);
+            inner.counters.evictions += 1;
+        }
         inner.store.insert(entry);
         inner.counters.stores += 1;
         drop(inner);

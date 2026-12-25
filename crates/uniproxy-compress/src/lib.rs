@@ -102,5 +102,5 @@ mod policy;
 pub use algo::Algo;
 pub use encoder::{EncodeError, Encoder};
 pub use headers::{HeaderEdit, response_header_edits};
-pub use negotiate::{Header, RequestHead, ResponseHead, negotiate, should_strip_accept_encoding};
+pub use negotiate::{Header, RequestHead, ResponseHead, is_eligible, negotiate, should_strip_accept_encoding};
 pub use policy::Policy;

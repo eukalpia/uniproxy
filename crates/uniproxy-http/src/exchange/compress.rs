@@ -70,6 +70,13 @@ impl CompressReq {
     }
 }
 
+/// Whether a client that takes a coding of `policy` gets this response compressed.
+pub(crate) fn may_compress(policy: &uniproxy_compress::Policy, resp: &Response<'_, '_>) -> bool {
+    use uniproxy_compress::{Header as CHeader, ResponseHead};
+    let headers: Vec<CHeader<'_>> = resp.headers.iter().map(|h| CHeader::new(h.name, h.value)).collect();
+    uniproxy_compress::is_eligible(policy, &ResponseHead { status: resp.status, http11: resp.version == Version::Http11, headers: &headers })
+}
+
 /// Decides whether to compress this response: the encoder and the edited header list, or `None`
 /// to send it as it is. Over a limit of the process the response goes uncompressed rather than
 /// waiting or failing.

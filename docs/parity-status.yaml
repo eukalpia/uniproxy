@@ -3442,8 +3442,8 @@
   ours: "cache.vary (по умолчанию true); тест unsafe_requests_invalidate_and_vary_keeps_codings_apart"
 "cache/max-secondary-entries":
   status: partial
-  ours: "фиксированно 10 (crates/uniproxy-cache CacheConfig)"
-  note: "в конфиге не настраивается"
+  ours: "фиксированно 10 (crates/uniproxy-cache CacheConfig); тест secondary_entries_are_limited_per_primary_key"
+  note: "в конфиге не настраивается; лишний вариант вытесняет самый давний, а не отбрасывается"
 "action/cache-use":
   status: replaced
   ours: "sites.*.cache включает и выдачу из кеша; тест fresh_responses_are_served_from_the_cache"

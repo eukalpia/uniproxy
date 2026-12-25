@@ -11,9 +11,9 @@ pub struct Header {
 
 /// The request as the cache needs it.
 ///
-/// `host` must be the **routed** host, the one the proxy uses to pick the backend,
-/// and not whatever the client sent in `Host` or `X-Forwarded-Host`. The cache keys on
-/// `host`, so a client cannot choose another cache entry by changing a header.
+/// `scheme`, `host` and `target` say which resource it is: a change of it is forgotten in all its
+/// scopes. `host` is the **routed** host, the one the proxy uses to pick the backend. Whatever
+/// else the server is told, or the choice of the server depends on, belongs to `scope`.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestView<'a> {
     pub method: &'a [u8],
@@ -21,6 +21,8 @@ pub struct RequestView<'a> {
     pub host: &'a [u8],
     /// Origin-form request target: path and query, exactly as forwarded.
     pub target: &'a [u8],
+    /// What else may make another answer of it: only a request of the same scope gets it.
+    pub scope: &'a [u8],
     /// `true` for HTTP/1.1 and later. HTTP/1.0 requests are never cached.
     pub version_at_least_1_1: bool,
     /// `true` when the request has a message body. Such requests are never cached.

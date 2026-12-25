@@ -47,7 +47,7 @@ pub struct ResponseHead<'a> {
 /// `Content-Encoding`, no `no-transform`, a valid ETag).
 pub fn negotiate(policy: &Policy, req: &RequestHead<'_>, resp: &ResponseHead<'_>) -> Option<Algo> {
     let algo = accepted_algo(policy, req)?;
-    if req.head || !response_is_eligible(policy, resp) {
+    if req.head || !is_eligible(policy, resp) {
         return None;
     }
     Some(algo)
@@ -186,7 +186,7 @@ fn legacy_browser_refused(headers: &[Header<'_>]) -> bool {
 
 /// Everything about a response that makes it ineligible. Not an HTTP-level validation: it
 /// only says "compressing this is unsafe or pointless".
-fn response_is_eligible(policy: &Policy, resp: &ResponseHead<'_>) -> bool {
+pub fn is_eligible(policy: &Policy, resp: &ResponseHead<'_>) -> bool {
     if !matches!(resp.status, 200..=203) || !resp.http11 {
         return false;
     }

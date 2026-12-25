@@ -112,3 +112,121 @@ fn cache_config_errors_are_reported() {
     );
     assert!(c.is_err(), "max_object above half of size");
 }
+
+fn on(p: std::net::SocketAddr, head: &str) -> Resp {
+    one(p, format!("{head}\r\n\r\n").as_bytes()).unwrap()
+}
+
+/// Whether the second of two requests gets what was stored for the first.
+async fn is_shared(yaml_of: impl Fn(std::net::SocketAddr) -> String, answer: &'static str, opts: HttpOptions, first: &'static str, second: &'static str) -> (Resp, Resp, bool) {
+    let b = backend(move |_| answer.as_bytes().to_vec());
+    let p = proxy(&yaml_of(b.addr), opts);
+    let (a, b) = client(move || (on(p, first), on(p, second))).await;
+    let shared = b.header("age").is_some();
+    (a, b, shared)
+}
+
+const FRESH: &str = "HTTP/1.1 200 OK\r\ncache-control: max-age=60\r\ncontent-length: 2\r\n\r\nok";
+
+/// What the server is told of the address may stand in its answer: nobody else gets that.
+#[test]
+fn an_answer_is_for_the_address_that_the_server_was_told() {
+    rt::block_on(async {
+        let trusted = |b| cached_site(b, "") + "trusted_proxies: [127.0.0.1]\n";
+        for (first, second, shared) in [
+            ("GET /x HTTP/1.1\r\nHost: a.test", "GET /x HTTP/1.1\r\nHost: A.test", true),
+            ("GET /x HTTP/1.1\r\nHost: a.test", "GET http://a.test/x HTTP/1.1\r\nHost: a.test", true),
+            ("GET /x HTTP/1.1\r\nHost: a.test:1337", "GET /x HTTP/1.1\r\nHost: a.test", false),
+            ("GET /x HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-Host: evil.test", "GET /x HTTP/1.1\r\nHost: a.test", false),
+            ("GET /x HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-Proto: https", "GET /x HTTP/1.1\r\nHost: a.test", false),
+            ("GET /x HTTP/1.1\r\nHost: a.test\r\nX-Original-URL: /admin", "GET /x HTTP/1.1\r\nHost: a.test", false),
+            ("GET /x HTTP/1.1\r\nHost: a.test\r\nX-Any: 1", "GET /x HTTP/1.1\r\nHost: a.test", true),
+        ] {
+            assert_eq!(is_shared(trusted, FRESH, HttpOptions::default(), first, second).await.2, shared, "{first} / {second}");
+        }
+    });
+}
+
+/// Two routes of a site have servers of their own: a path does not say which of them has answered.
+#[test]
+fn an_answer_is_for_its_route_and_a_change_is_for_all_of_them() {
+    rt::block_on(async {
+        let (old, new) = (backend(|_| resp("cache-control: max-age=60\r\n", "old")), backend(|_| resp("cache-control: max-age=60\r\n", "new")));
+        let yaml = format!(
+            "sites:\n  a.test:\n    cache: {{ size: 4m }}\n    routes:\n      - header: {{ x-beta: \"1\" }}\n        to: [\"{}\"]\n      - path: /*\n        to: [\"{}\"]\n",
+            new.addr, old.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || {
+            let beta = "x-beta: 1\r\n";
+            for (extra, body, hit) in [(beta, "new", false), ("", "old", false), (beta, "new", true), ("", "old", true)] {
+                let r = get(p, "/x", extra);
+                assert_eq!((r.body.as_slice(), r.header("age").is_some()), (body.as_bytes(), hit), "{extra}");
+            }
+            assert_eq!(on(p, "DELETE /x HTTP/1.1\r\nHost: a.test").status, 200);
+            for extra in [beta, ""] {
+                assert!(get(p, "/x", extra).header("age").is_none(), "{extra}");
+            }
+        })
+        .await;
+    });
+}
+
+/// A server that dies looks like one that is done, when only the end of the connection ends its answer.
+/// And what `Connection` names is gone behind this proxy: a `private` there is not to be overlooked.
+#[test]
+fn what_may_be_cut_or_hides_its_rules_is_not_stored() {
+    const GET: &str = "GET /x HTTP/1.1\r\nHost: a.test";
+    rt::block_on(async {
+        for (answer, shared) in [
+            (FRESH, true),
+            ("HTTP/1.1 200 OK\r\ncache-control: max-age=60\r\nconnection: close\r\n\r\nhalf of", false),
+            ("HTTP/1.1 200 OK\r\ncache-control: private\r\netag: \"e\"\r\nconnection: cache-control\r\ncontent-length: 2\r\n\r\nmy", false),
+            ("HTTP/1.1 200 OK\r\ncache-control: max-age=60\r\nset-cookie: a=b\r\nconnection: set-cookie\r\ncontent-length: 2\r\n\r\nmy", false),
+        ] {
+            assert_eq!(is_shared(|b| cached_site(b, ""), answer, HttpOptions::default(), GET, GET).await.2, shared, "{answer}");
+        }
+    });
+}
+
+/// Whatever is said of `Vary`, nobody gets a coding that he does not take: not from this cache, nor
+/// from one behind it.
+#[test]
+fn a_compressed_answer_varies_whatever_the_rules_say() {
+    rt::block_on(async {
+        for rules in ["", "    response_headers: { set: { Vary: Origin } }\n", "    response_headers: { remove: [Vary] }\n"] {
+            let text = "a line of text\n".repeat(200);
+            let b = backend(move |_| resp("cache-control: max-age=60\r\n", &text));
+            let p = proxy(&cached_site(b.addr, &format!("    compress: on\n{rules}")), HttpOptions::default());
+            client(move || {
+                let zipped = get(p, "/x", "Accept-Encoding: gzip\r\n");
+                assert_eq!(zipped.header("content-encoding").as_deref(), Some("gzip"));
+                let plain = get(p, "/x", "");
+                assert_eq!(plain.header("content-encoding"), None, "{rules}");
+                for r in [zipped, plain] {
+                    let head = r.head.to_ascii_lowercase();
+                    assert!(head.contains("vary: accept-encoding"), "{rules}: {head}");
+                }
+            })
+            .await;
+        }
+    });
+}
+
+/// A rule makes a HEAD of a GET: the client still waits for what `Content-Length` says.
+#[test]
+fn a_method_that_a_rule_has_changed_does_not_mix_up_the_answers() {
+    rt::block_on(async {
+        let b = backend(|s| if s.head.starts_with("HEAD") { b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n".to_vec() } else { FRESH.as_bytes().to_vec() });
+        let rules = "    http_request:\n      - set-method HEAD if { req.hdr(x-m) h }\n      - set-method GET if { req.hdr(x-m) g }\n";
+        let p = proxy(&cached_site(b.addr, rules), HttpOptions::default());
+        client(move || {
+            assert_eq!(get(p, "/x", "").body, b"ok");
+            let as_head = get(p, "/x", "x-m: h\r\n");
+            assert!(as_head.header("age").is_none() && as_head.body.is_empty());
+            let as_get = on(p, "HEAD /x HTTP/1.1\r\nHost: a.test\r\nx-m: g\r\nconnection: close");
+            assert!(as_get.header("age").is_none() && as_get.body.is_empty());
+        })
+        .await;
+    });
+}

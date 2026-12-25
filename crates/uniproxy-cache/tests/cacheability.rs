@@ -4,7 +4,7 @@
 use crate::common;
 
 use common::*;
-use uniproxy_cache::{CacheConfig, Lookup};
+use uniproxy_cache::{Cache, CacheConfig, Lookup};
 
 const TARGET: &str = "/static/app.css";
 
@@ -341,6 +341,38 @@ fn invalidate_removes_entries_after_an_unsafe_success() {
         Req::get("example.test", TARGET).lookup(&c, NOW),
         Lookup::Miss(_)
     ));
+}
+
+/// A change is for all the threads, for all the scopes, and for what the server said before it.
+#[test]
+fn a_change_is_seen_by_the_caches_of_all_threads() {
+    let forgotten = std::sync::Arc::new(uniproxy_cache::Forgotten::new());
+    let of_thread = || Cache::sharing(CacheConfig::new(1 << 20), forgotten.clone()).unwrap();
+    let (a, b) = (of_thread(), of_thread());
+    let get = |scope| Req::get("example.test", TARGET).scope(scope);
+    let other = Req::get("example.test", "/other");
+    put(&a, &get("1"), &fresh(), b"old", NOW);
+    put(&a, &other, &fresh(), b"other", NOW);
+    assert!(matches!(get("2").lookup(&a, NOW), Lookup::Miss(_)), "another scope, another answer");
+    let on_its_way = expect_miss(get("2").lookup(&a, NOW));
+    let half = fresh().accept(expect_miss(get("3").lookup(&a, NOW)), NOW).unwrap();
+    assert_eq!(Req::get("example.test", TARGET).method("POST").invalidate(&b), 0);
+    assert!(matches!(get("1").lookup(&a, NOW), Lookup::Miss(_)));
+    assert!(!store(on_its_way, &fresh(), b"old", NOW) && !half.finish(NOW));
+    assert_eq!(body(&expect_hit(other.lookup(&a, NOW))), b"other");
+    assert!(put(&a, &get("1"), &fresh(), b"new", NOW));
+    assert_eq!(body(&expect_hit(get("1").lookup(&a, NOW))), b"new");
+}
+
+/// Whether the client still knows the right representation is for the server to say.
+#[test]
+fn a_precondition_of_a_change_goes_to_the_server() {
+    let c = cache(1 << 20);
+    let get = Req::get("example.test", TARGET);
+    put(&c, &get, &fresh(), b"x", NOW);
+    for name in ["if-match", "if-unmodified-since"] {
+        assert!(matches!(get.clone().h(name, "\"e\"").lookup(&c, NOW), Lookup::Miss(_)), "{name}");
+    }
 }
 
 // --- request side: Authorization, no-store, no-cache, Pragma, max-age ---------------

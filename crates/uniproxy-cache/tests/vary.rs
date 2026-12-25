@@ -206,12 +206,15 @@ fn secondary_entries_are_limited_per_primary_key() {
         b"2",
         NOW
     ));
+    // Who asks for variants that nobody else needs must not keep out those that are in use.
+    let gzip = Req::get("example.test", TARGET).h("accept-encoding", "gzip");
+    assert_eq!(body(&expect_hit(gzip.lookup(&c, NOW))), b"1");
     let third = Req::get("example.test", TARGET).h("accept-encoding", "zstd");
-    assert!(
-        !put(&c, &third, &resp, b"3", NOW),
-        "third variant must be refused"
-    );
+    assert!(put(&c, &third, &resp, b"3", NOW));
     assert_eq!(c.stats().entries, 2);
+    assert_eq!(body(&expect_hit(gzip.lookup(&c, NOW))), b"1");
+    let br = Req::get("example.test", TARGET).h("accept-encoding", "br");
+    assert!(matches!(br.lookup(&c, NOW), Lookup::Miss(_)));
     // The limit is per primary key: another URI is unaffected.
     assert!(put(
         &c,
@@ -233,4 +236,17 @@ fn replacing_an_existing_variant_does_not_count_against_the_limit() {
     assert!(put(&c, &refresh, &resp, b"second", NOW + 1));
     assert_eq!(body(&expect_hit(req.lookup(&c, NOW + 1))), b"second");
     assert_eq!(c.stats().entries, 1);
+}
+
+/// A resource that begins to vary: what was stored of it before is for nobody now.
+#[test]
+fn an_answer_that_varies_takes_the_place_of_one_that_did_not() {
+    let c = vary_cache(10);
+    let of = |origin: &str| Req::get("example.test", TARGET).h("origin", origin);
+    let before = of("https://a.test");
+    let ticket = expect_miss(before.clone().h("cache-control", "no-cache").lookup(&c, NOW));
+    assert!(put(&c, &before, &Resp::ok().h("cache-control", "max-age=60"), b"for all", NOW));
+    assert!(store(ticket, &Resp::ok().h("cache-control", "max-age=60").h("vary", "origin"), b"for a", NOW));
+    assert_eq!(body(&expect_hit(before.lookup(&c, NOW))), b"for a");
+    assert!(matches!(of("https://b.test").lookup(&c, NOW), Lookup::Miss(_)));
 }

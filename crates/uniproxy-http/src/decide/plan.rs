@@ -192,7 +192,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, d.target.origin, received.method == Method::Head, d.body));
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
-    let (cache_ticket, cache_inval) = match if upgrade || alone { Ok((None, None)) } else { cache(d, &req, host) } {
+    let (cache_ticket, cache_inval) = match if upgrade || alone { Ok((None, None)) } else { cache(d, &req, host, route) } {
         Ok(cached) => cached,
         Err(bytes) => return Err(Halt::Over(Over::Reply(OwnReply { cached: true, pace, ..OwnReply::of(bytes, d.close) }))),
     };
@@ -312,16 +312,22 @@ type CacheOutcome = (Option<Box<uniproxy_cache::StoreTicket>>, Option<Box<CacheK
 
 /// The site's response cache: a hit answers the request (`Err` is the response); a miss gives the
 /// ticket to store the answer; an unsafe method names the entry to forget.
-fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOutcome, Vec<u8>> {
+fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize) -> Result<CacheOutcome, Vec<u8>> {
     use uniproxy_cache::{Lookup, RequestView};
     let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok((None, None)) };
+    // A rule has made a HEAD of a GET or the other way round: what the server says is not what the
+    // client gets.
+    if (d.parts.req.method == Method::Head) != (req.method == Method::Head) {
+        return Ok((None, None));
+    }
     let headers: Vec<(&[u8], &[u8])> = req.headers.iter().map(|h| (h.name, h.value)).collect();
-    let key = CacheKey::of(d.conn.https(), host, req.target);
+    let key = CacheKey::of(d.conn, host, req, route);
     let view = RequestView {
         method: method_bytes(&req.method),
         scheme: &key.scheme,
         host: &key.host,
         target: &key.target,
+        scope: &key.scope,
         version_at_least_1_1: req.version == Version::Http11,
         has_body: !matches!(d.body, BodyKind::None | BodyKind::Length(0)),
         headers: &headers,
@@ -337,19 +343,36 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOu
     }
 }
 
-/// The primary cache key: scheme, lowercased host without port, target.
+/// The primary cache key. A change is of the resource: scheme, lowercased host without port, target.
+/// An answer is for the scope as well: what else the server is told of the address and the method, for
+/// it may make links of it, and the route, which says what server that is.
 pub(crate) struct CacheKey {
     scheme: Vec<u8>,
     host: Vec<u8>,
     target: Vec<u8>,
+    scope: Vec<u8>,
 }
 
 impl CacheKey {
-    fn of(tls: bool, host: &[u8], target: &[u8]) -> CacheKey {
+    fn of(conn: &crate::client_conn::ClientConn, host: &[u8], req: &Request<'_, '_>, route: usize) -> CacheKey {
+        /// Many a framework takes these for the address or for the method, and does not say so in
+        /// `Vary`. A client can send them.
+        const TOLD: [&[u8]; 10] = [
+            b"x-forwarded-port", b"x-forwarded-prefix", b"x-forwarded-scheme", b"x-forwarded-server", b"x-host",
+            b"x-http-method", b"x-http-method-override", b"x-original-host", b"x-original-url", b"x-rewrite-url",
+        ];
+        let forwarded = conn.via.as_ref().and_then(|v| v.host.as_deref()).unwrap_or_default();
+        // (No space is in a host, and no line end in a field.)
+        let mut scope = [&route.to_be_bytes(), host, b" ", forwarded].concat();
+        scope.make_ascii_lowercase();
+        for h in req.headers.iter().filter(|h| TOLD.iter().any(|name| h.name.eq_ignore_ascii_case(name))) {
+            scope.extend_from_slice(&[b"\n", &*h.name.to_ascii_lowercase(), b":", h.value].concat());
+        }
         CacheKey {
-            scheme: if tls { b"https".to_vec() } else { b"http".to_vec() },
+            scheme: if conn.https() { b"https".to_vec() } else { b"http".to_vec() },
             host: host_without_port(host).to_ascii_lowercase(),
-            target: target.to_vec(),
+            target: head::split_target(req.target).1.to_vec(),
+            scope,
         }
     }
 
@@ -359,6 +382,7 @@ impl CacheKey {
             scheme: &self.scheme,
             host: &self.host,
             target: &self.target,
+            scope: &self.scope,
             version_at_least_1_1: true,
             has_body: false,
             headers: &[],

@@ -83,7 +83,8 @@ pub fn backend(respond: impl Fn(&Seen) -> Vec<u8> + 'static) -> Backend {
                     if out.is_empty() {
                         return; // close without answering
                     }
-                    if s.send_all(Buf::from_vec(out)).await.0.is_err() {
+                    let last = String::from_utf8_lossy(&out).to_ascii_lowercase().contains("\r\nconnection: close\r\n");
+                    if s.send_all(Buf::from_vec(out)).await.0.is_err() || last {
                         return;
                     }
                 }
