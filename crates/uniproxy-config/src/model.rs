@@ -5,6 +5,7 @@
 //! умолчание; `Option` означает «отсутствие» (например, нет ограничения частоты).
 
 mod backend;
+mod ident;
 mod bandwidth;
 mod cookie;
 mod dns;
@@ -37,6 +38,7 @@ mod tls;
 mod userlists;
 
 pub use self::backend::*;
+pub use self::ident::*;
 pub use self::bandwidth::*;
 pub use self::cookie::*;
 pub use self::dns::*;

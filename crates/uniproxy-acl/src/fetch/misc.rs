@@ -169,6 +169,16 @@ pub(super) fn uuid<'c>(_ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
         Some(Arg::Int(v)) if *v == 4 || *v == 7 => *v,
         Some(_) => return None,
     };
+    Some(Sample::Str(uuid_text(version as u8)?.into_bytes().into()))
+}
+
+/// A UUID version 7 (time-ordered, RFC 9562) as text, for the identifier of a process. Not
+/// cryptographic, as all of this module.
+pub fn uuid_v7() -> Option<String> {
+    uuid_text(7)
+}
+
+fn uuid_text(version: u8) -> Option<String> {
     let mut b = [0u8; 16];
     b[..8].copy_from_slice(&next_u64().to_be_bytes());
     b[8..].copy_from_slice(&next_u64().to_be_bytes());
@@ -188,7 +198,7 @@ pub(super) fn uuid<'c>(_ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
         }
         let _ = write!(text, "{byte:02x}");
     }
-    Some(Sample::Str(text.into_bytes().into()))
+    Some(text)
 }
 
 pub(super) fn pid<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {

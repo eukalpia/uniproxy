@@ -148,3 +148,72 @@ fn a_runtime_line_reaches_every_tcp_listener_that_uses_the_file() {
     assert_ne!(seen(b, "new.test"), Some(new.der.clone()), "and from the second");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// `new ssl ca-file` and `new ssl crl-file` make files that a line added at run time reads;
+/// `del ssl ...` removes a file that no line has read, and refuses one that a line reads.
+#[test]
+fn a_new_ca_file_and_crl_file_serve_an_added_line_and_a_spare_one_is_deleted() {
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = CertifiedIssuer::self_signed(params, key).unwrap();
+    let client = |serial: u8| {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(vec!["ann.test".to_string()]).unwrap();
+        params.serial_number = Some(rcgen::SerialNumber::from(vec![serial]));
+        let cert = params.signed_by(&key, &ca).unwrap();
+        Pems { cert: cert.pem(), key: key.serialize_pem(), der: cert.der().to_vec() }
+    };
+    let (ann, bob) = (client(7), client(9));
+    let crl = rcgen::CertificateRevocationListParams {
+        this_update: rcgen::date_time_ymd(2020, 1, 1),
+        next_update: rcgen::date_time_ymd(2099, 1, 1),
+        crl_number: rcgen::SerialNumber::from(vec![1]),
+        issuing_distribution_point: None,
+        revoked_certs: vec![rcgen::RevokedCertParams {
+            serial_number: rcgen::SerialNumber::from(vec![9]),
+            revocation_time: rcgen::date_time_ymd(2020, 1, 2),
+            reason_code: None,
+            invalidity_date: None,
+        }],
+        key_identifier_method: rcgen::KeyIdMethod::Sha256,
+    }
+    .signed_by(&ca)
+    .unwrap()
+    .pem()
+    .unwrap();
+
+    let [one, secure] = [leaf(&["one.test"]), leaf(&["secure.test"])];
+    let d = dir("tcp-crt-new-ca", &[("one.pem", &one.both()), ("secure.pem", &secure.both()), ("web.list", "one.pem one.test\n")]);
+    let (port, admin) = (free_port(), free_port());
+    let _running = start(&config(&d, &[port], "{ cert: one.pem, crt_lists: [web.list] }", admin));
+    let run = |command: &str| api(admin, TOKEN, command);
+
+    for (kind, label, file, pem) in [("ca-file", "CA", "new-ca.pem", ca.pem()), ("crl-file", "CRL", "new-crl.pem", crl)] {
+        assert_eq!(run(&format!("new ssl {kind} {file}")), format!("New {label} file created '{file}'!\n"));
+        assert!(run(&format!("show ssl {kind} {file}")).contains("\nStatus: Unused\n"));
+        assert_eq!(run(&format!("set ssl {kind} {file} <<\n{pem}\n")), format!("transaction created for {label} {file}!\n"));
+        assert!(run(&format!("commit ssl {kind} {file}")).ends_with("Success!\n"));
+    }
+    run("new ssl cert secure.pem");
+    run(&format!("set ssl cert secure.pem <<\n{}\n", secure.both()));
+    run("commit ssl cert secure.pem");
+    let said = run("add ssl crt-list web.list <<\nsecure.pem [verify required ca-file new-ca.pem crl-file new-crl.pem] secure.test\n");
+    assert!(said.ends_with("Success!\n"), "{said}");
+
+    assert!(echoed(port, "secure.test", Some(&ann)), "the new CA signed it");
+    assert!(!echoed(port, "secure.test", None), "no certificate");
+    assert!(!echoed(port, "secure.test", Some(&bob)), "revoked by the new list");
+    for (kind, file) in [("ca-file", "new-ca.pem"), ("crl-file", "new-crl.pem")] {
+        assert!(run(&format!("show ssl {kind} {file}")).contains("\nStatus: Used\n"));
+        let refused = run(&format!("del ssl {kind} {file}"));
+        assert!(refused.contains("in use"), "{refused}");
+    }
+
+    // A new file that no line has read is deleted.
+    for (kind, label) in [("ca-file", "CA"), ("crl-file", "CRL")] {
+        run(&format!("new ssl {kind} spare.pem"));
+        assert_eq!(run(&format!("del ssl {kind} spare.pem")), format!("{label} file 'spare.pem' deleted!\n"));
+    }
+    let _ = std::fs::remove_dir_all(d);
+}

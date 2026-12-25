@@ -918,3 +918,11 @@ fn a_variable_that_a_converter_sets_is_seen_at_once() {
     // One that is unset is not there, though it existed.
     assert_eq!(seen(&["set-var(txn.p) path", "set-var(txn.q) var(txn.p) if { path,unset-var(txn.p) -m found }"])[0], ("txn.p".to_owned(), None));
 }
+
+#[test]
+fn wait_for_handshake_changes_nothing_and_the_rules_after_it_run() {
+    let rs = parse(Phase::Request, &["wait-for-handshake", "set-header X-After yes"]).expect("parses");
+    let (v, edits) = run(&rs, &request());
+    assert_eq!(v, Verdict::Continue);
+    assert_eq!(header_values(edits.request_headers()).last(), Some(&("X-After".to_string(), "yes".to_string())));
+}

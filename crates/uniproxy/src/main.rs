@@ -104,6 +104,14 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let h2 = config.limits.http2.enabled;
     let quic = config.listen.http3.is_some();
     uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2, quic });
+    // Without `worker-id` the worker is named by a UUID made at start, as HAProxy does.
+    if let Some(id) = config.run.worker_id.clone().or_else(uniproxy_acl::fetch::uuid_v7) {
+        uniproxy_acl::fetch::set_worker_id(id);
+    }
+    // Only a worker is given its master's identifier; a process with no master has none.
+    if worker && let Ok(id) = std::env::var(supervisor::MASTER_ENV) {
+        uniproxy_acl::fetch::set_master_id(id);
+    }
     let _ = lifecycle::HARD_STOP.set(config.run.hard_stop_after);
     let room = open_files::divide(&config)?;
     config.limits.max_connections = room.connections;

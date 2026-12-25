@@ -18,6 +18,9 @@ pub(super) struct Pair {
     pub(super) key_file: Option<String>,
     pub(super) cert: Vec<u8>,
     pub(super) key: Vec<u8>,
+    /// The OCSP response in `<cert>.ocsp`, DER, when there is one (HAProxy's `ssl-load-extra-files
+    /// ocsp`, which is on by default there).
+    pub(super) ocsp: Option<Vec<u8>>,
 }
 
 /// What clients must show: the CA file and the revocation list, by the names the configuration
@@ -62,6 +65,7 @@ impl<'a> Files<'a> {
     /// `<cert>.key`.
     pub(super) fn pair(&self, cert: &Path, key: Option<&Path>, what: &str) -> Result<Pair, String> {
         let name = cert.display().to_string();
+        let ocsp = self.ocsp_beside(cert, what)?;
         let cert = self.read(cert, what)?;
         let key_file = key.map(|k| k.display().to_string());
         let key = match key {
@@ -72,7 +76,16 @@ impl<'a> Files<'a> {
                 self.read(&beside, what).map_err(|e| format!("{e} (и в {name} ключа нет)"))?
             }
         };
-        Ok(Pair { name, key_file, cert, key })
+        Ok(Pair { name, key_file, cert, key, ocsp })
+    }
+
+    /// `<cert>.ocsp`, if it exists.
+    fn ocsp_beside(&self, cert: &Path, what: &str) -> Result<Option<Vec<u8>>, String> {
+        let beside = PathBuf::from(format!("{}.ocsp", cert.display()));
+        if !self.0.join(&beside).is_file() {
+            return Ok(None);
+        }
+        self.read(&beside, what).map(Some)
     }
 
     /// The certificates of `paths` in order: a file, or the files of a directory in name order.
@@ -136,5 +149,28 @@ impl<'a> Files<'a> {
         };
         let ca = self.read(&c.ca, &format!("{place}: client_auth.ca"))?;
         Ok(ClientPem { ca_name: c.ca.display().to_string(), ca, crl, required: c.required, ca_names: c.ca_names })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ocsp_file_beside_a_certificate_is_read_and_a_certificate_without_one_has_none() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-ocsp-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ck = rcgen::generate_simple_self_signed(vec!["a.test".to_string()]).unwrap();
+        let pem = format!("{}{}", ck.cert.pem(), ck.signing_key.serialize_pem());
+        std::fs::write(dir.join("a.pem"), &pem).unwrap();
+        std::fs::write(dir.join("a.pem.ocsp"), [0x30, 0x03, 0x0a, 0x01, 0x02]).unwrap();
+        std::fs::write(dir.join("b.pem"), &pem).unwrap();
+
+        let files = Files::of(Some(&dir));
+        let with = files.pair(Path::new("a.pem"), None, "tls.certs");
+        let without = files.pair(Path::new("b.pem"), None, "tls.certs");
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(with.unwrap().ocsp.as_deref(), Some(&[0x30, 0x03, 0x0a, 0x01, 0x02][..]));
+        assert!(without.unwrap().ocsp.is_none());
     }
 }

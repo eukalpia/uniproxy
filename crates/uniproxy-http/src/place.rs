@@ -1,6 +1,8 @@
 //! Where a request is: the frontend it came through, the site it is for and, once it is chosen,
 //! its route; and what rules and logs can ask of them.
 
+use std::borrow::Cow;
+
 use uniproxy_acl::fact::{Fact, Of, Stage};
 use uniproxy_acl::sample::Sample;
 use uniproxy_core::gate::Gate;
@@ -128,6 +130,11 @@ impl<'a> Place<'a> {
         let time = match which {
             Fact::FrontendName => return Some(Sample::Str(frontend().0.as_bytes().into())),
             Fact::FrontendId => return Some(Sample::Int(frontend().1 as i64)),
+            Fact::ListenerId => return Some(Sample::Int(i64::from(svc.listeners[usize::from(self.tls)].id))),
+            Fact::ListenerName => {
+                let name = svc.listeners[usize::from(self.tls)].name.as_deref()?;
+                return Some(Sample::Str(Cow::Borrowed(name.as_bytes())));
+            }
             Fact::BackendName => return Some(Sample::Str(backend().0.as_bytes().into())),
             Fact::BackendId => return Some(Sample::Int(backend().1 as i64)),
             Fact::MaxRetries(_) => return Some(Sample::Int(i64::from(route()?.retries))),

@@ -92,7 +92,7 @@ fn a_header_and_the_client_hello_in_one_packet() {
         let w = site(
             addr,
             "{ send: [authority, tls, checksum], fields: { 0xE0: \"%[src]\" } }",
-            r#""set-header X-Asked %[fc_pp_authority]", "set-header X-Zone %[fc_pp_tlv(0xEA)]", "set-header X-Told %[fc_rcvd_proxy]""#,
+            r#""set-header X-Asked %[fc_pp_authority]", "set-header X-Zone %[fc_pp_tlv(0xEA)]", "set-header X-Told %[fc_rcvd_proxy]", "set-header X-Id %[fc_pp_unique_id]""#,
         );
         let mut store = CertStore::new();
         let ck = rcgen::generate_simple_self_signed(vec!["a.test".to_string()]).unwrap();
@@ -103,7 +103,7 @@ fn a_header_and_the_client_hello_in_one_packet() {
         let answer = client(move || {
             let config = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"http/1.1"]).unwrap();
             let mut tls = rustls::ClientConnection::new(config, ServerName::try_from("a.test").unwrap()).unwrap();
-            let mut first = header(&[(kind::AUTHORITY, b"asked.test"), (0xEA, b"eu")]);
+            let mut first = header(&[(kind::AUTHORITY, b"asked.test"), (0xEA, b"eu"), (kind::UNIQUE_ID, b"front-17")]);
             tls.write_tls(&mut first).unwrap();
             let mut s = connect(front);
             s.write_all(&first).unwrap();
@@ -117,7 +117,7 @@ fn a_header_and_the_client_hello_in_one_packet() {
         assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
         let seen = seen.borrow();
         let (tlvs, head) = &seen[0];
-        for line in ["x-asked: asked.test\r\n", "x-zone: eu\r\n", "x-told: 1\r\n", "x-forwarded-for: 203.0.113.7\r\n"] {
+        for line in ["x-asked: asked.test\r\n", "x-zone: eu\r\n", "x-told: 1\r\n", "x-id: front-17\r\n", "x-forwarded-for: 203.0.113.7\r\n"] {
             assert!(head.to_ascii_lowercase().contains(line), "{line:?} in {head}");
         }
         assert_eq!(tlvs.get(kind::AUTHORITY), Some(&b"asked.test"[..]), "the name in the header counts more than the SNI");

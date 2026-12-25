@@ -4,6 +4,7 @@
 mod bandwidth;
 mod bases;
 mod global_vars;
+mod ids;
 mod http_codes;
 mod checkcache;
 mod keep_alive_queue;

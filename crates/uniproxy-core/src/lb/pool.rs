@@ -81,6 +81,11 @@ pub struct ServerSpec {
     pub name: Option<String>,
     /// While the backend has dynamic cookies, such a one names it instead of `cookie`.
     pub dynamic: bool,
+    /// HAProxy `id`: the number of the server in its backend. 0: the position in the list, 1 for the
+    /// first (what a server without a configured number gets).
+    pub number: u32,
+    /// HAProxy `guid`: the name of the server in the whole configuration.
+    pub guid: Option<Box<str>>,
 }
 
 impl ServerSpec {
@@ -108,6 +113,8 @@ impl ServerSpec {
             max_reuse: None,
             name: None,
             dynamic: false,
+            number: 0,
+            guid: None,
         }
     }
 
@@ -137,6 +144,8 @@ impl ServerSpec {
             max_reuse: b.max_reuse,
             dynamic: false,
             name: b.name.clone(),
+            number: b.id,
+            guid: b.guid.as_ref().map(|g| g.value.as_str().into()),
         }
     }
 }
@@ -215,7 +224,10 @@ impl Pool {
         Arc::new_cyclic(|pool: &Weak<Pool>| {
             let shared = Shared::new(pool.clone(), opts.fullconn.unwrap_or(0), cookies);
             let introduces = servers.iter().any(|s| s.send_proxy.asks());
-            let servers = servers.into_iter().zip(names).zip(1..).map(|((spec, name), id)| Arc::new(Server::new(spec, name, id, &shared)));
+            let servers = servers.into_iter().zip(names).enumerate().map(|(at, (spec, name))| {
+                let id = if spec.number == 0 { at as u32 + 1 } else { spec.number };
+                Arc::new(Server::new(spec, name, id, &shared))
+            });
             Pool {
                 list: List::new(servers.collect()),
                 algo: balance,
@@ -251,7 +263,11 @@ impl Pool {
             if now.iter().any(|s| s.name() == name || s.stick_id() == stick_id(&name)) {
                 return Err(NameTaken);
             }
-            let id = (1..).find(|id| now.iter().all(|s| s.id() != *id)).expect("fewer servers than numbers");
+            let id = match spec.number {
+                0 => (1..).find(|id| now.iter().all(|s| s.id() != *id)).expect("fewer servers than numbers"),
+                n if now.iter().all(|s| s.id() != n) => n,
+                _ => return Err(NameTaken),
+            };
             let server = Arc::new(Server::new(ServerSpec { disabled: true, ..spec }, name, id, &self.shared));
             server.set_checks_enabled(false);
             server.set_agent_enabled(false);

@@ -130,5 +130,10 @@ fn a_transaction_changes_what_clients_see_only_when_committed() {
         api(admin, TOKEN, &format!("del ssl cert {a_cert}")),
         format!("Can't remove the certificate: certificate '{a_cert}' in use, can't be deleted!\n")
     );
+    // A name that begins with an asterisk is asked for with a backslash, as in HAProxy (the
+    // command line takes one of the two away).
+    api(admin, TOKEN, "new ssl cert *.c.pem");
+    let starred = api(admin, TOKEN, "show ssl cert \\\\*.c.pem");
+    assert!(starred.ends_with("*.c.pem\nStatus: Empty\n"), "{starred}");
     let _ = std::fs::remove_dir_all(&dir);
 }

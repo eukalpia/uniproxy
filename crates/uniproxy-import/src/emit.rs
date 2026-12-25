@@ -77,7 +77,20 @@ fn balance(b: &Balance) -> String {
         Balance::LeastConn => "least-conn".into(),
         Balance::Random => "random".into(),
         Balance::Source => "source".into(),
-        Balance::Uri(_) => "uri".into(),
+        Balance::Uri(o) => {
+            let mut s = String::from("uri");
+            for (name, n) in [("len", o.len), ("depth", o.depth)] {
+                if let Some(n) = n {
+                    s.push_str(&format!(" {name} {n}"));
+                }
+            }
+            for (name, on) in [("whole", o.whole), ("path-only", o.path_only)] {
+                if on {
+                    s.push_str(&format!(" {name}"));
+                }
+            }
+            s
+        }
         Balance::RandomDraws(n) => format!("random draws {n}"),
         Balance::Header(name) => format!("header:{name}"),
         Balance::HeaderDomain(name) => format!("hdr({name}) use_domain_only"),
@@ -240,8 +253,21 @@ fn cond_suffix(cond: &Option<String>) -> String {
     }
 }
 
+/// `id` and `guid` of a proxy, when they are written: the automatic ones are the loader's.
+fn ident_lines(out: &mut String, indent: &str, i: &uniproxy_config::model::Ident) {
+    if i.id_at.is_some() {
+        let _ = writeln!(out, "{indent}id: {}", i.id);
+    }
+    if let Some(g) = &i.guid {
+        let _ = writeln!(out, "{indent}guid: {}", quote(&g.value));
+    }
+}
+
 fn route(out: &mut String, r: &Route) {
     let _ = writeln!(out, "      - path: {}", quote(&path(&r.matcher.path)));
+    if let Action::Proxy(p) = &r.action {
+        ident_lines(out, "        ", &p.ident);
+    }
     if !r.matcher.methods.is_empty() {
         let items: Vec<String> = r.matcher.methods.iter().map(|m| quote(m)).collect();
         let _ = writeln!(out, "        methods: [{}]", items.join(", "));
@@ -426,6 +452,7 @@ fn site(out: &mut String, s: &Site) {
 
 fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     let _ = writeln!(out, "  - listen: {}", listen::tcp_listen(&l.listen, &l.listen_opts));
+    ident_lines(out, "    ", &l.ident);
     let _ = writeln!(out, "    to: {}", backends(&l.backends));
     let _ = writeln!(out, "    balance: {}", quote(&balance(&l.balance)));
     let _ = writeln!(out, "    health: {}", health::health(&l.health, true));

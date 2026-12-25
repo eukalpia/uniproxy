@@ -110,3 +110,14 @@ fn what_cannot_be_kept_is_an_error_with_its_line() {
     let twice = " filter bwlim-out x default-limit 1m default-period 1s\n";
     assert!(has_error(&fail(&web(&format!("{twice}{twice}"))), 5, "уже есть"));
 }
+
+/// `filter compression|comp-res|cache|fcgi-app` only order filters: the section reads as without.
+#[test]
+fn filters_that_only_name_what_is_done_anyway_change_nothing() {
+    let without = ok(&web(""));
+    for line in ["filter compression", "filter comp-res", "filter cache static", "filter fcgi-app php"] {
+        let with = ok(&web(&format!(" {line}\n")));
+        assert_eq!(with.0, without.0, "{line}");
+        assert_eq!(with.1.len(), without.1.len(), "{line}: {:?}", with.1);
+    }
+}

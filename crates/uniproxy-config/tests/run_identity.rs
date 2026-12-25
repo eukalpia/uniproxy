@@ -34,3 +34,22 @@ fn a_control_character_in_the_description_is_refused() {
     let src = format!("run:\n  description: \"a\\tb\"\n{SITE}");
     assert!(from_yaml(&src, "t.yaml").is_err());
 }
+
+#[test]
+fn worker_id_is_decoded_and_absent_by_default() {
+    let src = format!("run: {{ worker_id: \"pop7-node1.inst3_a:b-1\" }}\n{SITE}");
+    let c = from_yaml(&src, "t.yaml").unwrap();
+    assert_eq!(c.run.worker_id.as_deref(), Some("pop7-node1.inst3_a:b-1"));
+    assert_eq!(from_yaml(SITE, "t.yaml").unwrap().run.worker_id, None);
+}
+
+#[test]
+fn a_worker_id_with_a_space_or_too_long_is_refused_at_its_place() {
+    let long = "x".repeat(128);
+    for bad in ["edge 1", "", long.as_str()] {
+        let src = format!("run:\n  worker_id: \"{bad}\"\n{SITE}");
+        let errs = from_yaml(&src, "t.yaml").unwrap_err();
+        assert_eq!(errs.len(), 1, "{bad:?}: {errs:?}");
+        assert_eq!(errs[0].line, 2, "{bad:?}");
+    }
+}

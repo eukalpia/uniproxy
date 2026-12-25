@@ -119,6 +119,9 @@ pub(crate) enum RouteRt {
 /// A route to servers: its pool and how requests are sent there.
 pub(crate) struct ProxyRoute {
     pub(crate) pool: Arc<Pool>,
+    /// HAProxy `id` of the route's proxy, and its `guid`.
+    pub(crate) number: u32,
+    pub(crate) guid: Option<Box<str>>,
     pub(crate) connect: Duration,
     pub(crate) request: Duration,
     pub(crate) idle: Duration,
@@ -269,6 +272,12 @@ pub(crate) struct StatIds {
     pub backends: Vec<uniproxy_stats::BackendId>,
 }
 
+/// What the `bind` line of a frontend says of itself: its number and its name (`so_id`, `so_name`).
+pub(crate) struct Listener {
+    pub id: u32,
+    pub name: Option<String>,
+}
+
 pub struct HttpService {
     pub(crate) stats: Arc<uniproxy_stats::Registry>,
     /// The routes to servers, for the statistics and the runtime API.
@@ -278,6 +287,8 @@ pub struct HttpService {
     pub(crate) routes: Vec<RouteRt>,
     /// The plain-HTTP and the HTTPS frontend, in that order.
     pub(crate) gates: [Arc<uniproxy_core::gate::Gate>; 2],
+    /// The listener of each frontend, in the order of `gates`.
+    pub(crate) listeners: [Listener; 2],
     pub(crate) opts: HttpOptions,
     pub(crate) limits: Limits,
     /// Per site (by `SiteId::index`).

@@ -257,3 +257,20 @@ fn option_persist_in_tcp_is_warning_because_there_is_no_cookie() {
     let (_, diags) = ok(src);
     assert!(diags.iter().any(|d| d.severity == Severity::Warning && d.line == 7), "{diags:#?}");
 }
+
+#[test]
+fn minconn_without_a_higher_maxconn_is_the_limit_of_the_server() {
+    let src = app("", "    server s1 10.0.0.1:8080 minconn 10\n    server s2 10.0.0.2:8080 maxconn 5 minconn 8\n");
+    let (cfg, d) = ok(&src);
+    assert!(!d.iter().any(|x| x.message.contains("minconn")), "{d:#?}");
+    let p = only_proxy(&cfg, "a.example.com");
+    let limits: Vec<_> = p.backends.iter().map(|b| (b.max_connections, b.minconn)).collect();
+    assert_eq!(limits, [(Some(10), None), (Some(8), None)]);
+}
+
+#[test]
+fn a_second_cookie_domain_is_an_error_not_a_replacement() {
+    let src = app("    cookie SRV insert domain a.example.com domain b.example.com\n", "    server s1 10.0.0.1:8080 cookie s1\n");
+    let d = fail(&src);
+    assert!(d.iter().any(|x| x.message.contains("domain")), "{d:#?}");
+}

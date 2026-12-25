@@ -1,6 +1,7 @@
 //! Process-level facts (7.3.2): `proc`, `tgroup`, `hostname`, `uptime`, `stopping`, and the
 //! build and priority constants.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -45,6 +46,31 @@ pub(super) fn h2_enabled<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<
 /// `quic_enabled`: whether clients may speak HTTP/3 (`listen.http3`).
 pub(super) fn quic_enabled<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     Some(Sample::Bool(PROCESS.get().is_some_and(|p| p.quic)))
+}
+
+/// Identifiers of the processes, as HAProxy keeps them: the worker's (`worker-id` or a UUID made at
+/// boot) and the master's, which only a master-worker run has.
+static WORKER_ID: OnceLock<String> = OnceLock::new();
+static MASTER_ID: OnceLock<String> = OnceLock::new();
+
+/// Sets what `worker_id` gives. The first call counts.
+pub fn set_worker_id(id: String) {
+    let _ = WORKER_ID.set(id);
+}
+
+/// Sets what `master_id` gives. The first call counts.
+pub fn set_master_id(id: String) {
+    let _ = MASTER_ID.set(id);
+}
+
+/// `worker_id`: nothing before it is set.
+pub(super) fn worker_id<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    Some(Sample::Str(Cow::Borrowed(WORKER_ID.get()?.as_bytes())))
+}
+
+/// `master_id`: nothing when the process has no master.
+pub(super) fn master_id<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    Some(Sample::Str(Cow::Borrowed(MASTER_ID.get()?.as_bytes())))
 }
 
 /// `prio_class` / `prio_offset`: the rules cannot set a priority (`set-priority-*` is

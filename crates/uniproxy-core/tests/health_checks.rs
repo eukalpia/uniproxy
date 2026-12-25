@@ -512,6 +512,63 @@ fn agent_reply_sets_weight_maxconn_and_drain() {
     });
 }
 
+/// `agent-send`: the agent hears the string as it is written, and its reply is to that.
+#[test]
+fn agent_send_goes_to_the_agent_as_soon_as_it_is_connected() {
+    rt::block_on(async {
+        let agent = serve(|s| async move {
+            let mut got = Vec::new();
+            while !got.ends_with(b"\n") {
+                let (r, buf) = s.recv(rt::buf_pool().get()).await;
+                if !matches!(r, Ok(n) if n > 0) {
+                    return;
+                }
+                got.extend_from_slice(buf.as_slice());
+            }
+            if got == b"backend app\n" {
+                let _ = s.send_all(Buf::from_vec(b"drain\n".to_vec())).await;
+            }
+        });
+        let live = serve(|s| async move {
+            let _ = s.recv(rt::buf_pool().get()).await;
+        });
+        let mut p = base(10_000, Probe::Connect);
+        p.agent = Some(AgentCheck { addr: None, port: agent.port(), inter: Duration::from_millis(50), send: Some(b"backend app\n".to_vec()) });
+        let pool = Pool::new(vec![(live, 1, false)], Algo::RoundRobin);
+        rt::spawn(check_all(&pool, p));
+        let s = pool.clone();
+        wait_for(Duration::from_secs(2), move || s.servers()[0].admin_state() == AdminState::Drain).await.expect("the agent was not sent its string");
+    });
+}
+
+/// `disable agent` starts no new agent check until `enable agent`.
+#[test]
+fn a_disabled_agent_is_not_asked_until_it_is_enabled() {
+    rt::block_on(async {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let agent = serve(move |s| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let _ = s.send_all(Buf::from_vec(b"ready\n".to_vec())).await;
+            }
+        });
+        let live = serve(|s| async move {
+            let _ = s.recv(rt::buf_pool().get()).await;
+        });
+        let mut p = base(10_000, Probe::Connect);
+        p.agent = Some(AgentCheck { addr: None, port: agent.port(), inter: Duration::from_millis(20), send: None });
+        let pool = Pool::new(vec![(live, 1, false)], Algo::RoundRobin);
+        pool.servers()[0].set_agent_enabled(false);
+        rt::spawn(check_all(&pool, p));
+        rt::sleep(Duration::from_millis(200)).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        pool.servers()[0].set_agent_enabled(true);
+        let asked = asked.clone();
+        wait_for(Duration::from_secs(2), move || asked.load(Ordering::SeqCst) > 0).await.expect("an enabled agent is asked");
+    });
+}
+
 // ---------------------------------------------------------------- passive health
 
 #[test]

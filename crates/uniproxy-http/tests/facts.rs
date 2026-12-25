@@ -127,6 +127,43 @@ fn rules_count_the_servers_of_any_backend_by_its_name() {
     assert_eq!(got, "1 2  1 9 1 1 1 0 0");
 }
 
+/// `nbsrv` as a converter: the name of the backend is a value of the request.
+#[test]
+fn the_nbsrv_converter_counts_the_backend_a_request_names() {
+    let (b, _) = counting_backend(std::time::Duration::ZERO);
+    let rest = format!(
+        "sites:\n  a.test:\n    to: [\"{b}\"]\n    http_response:\n      - 'set-header x-seen \"<%[req.hdr(x-be),nbsrv]>\"'\n  \
+         b.test:\n    to: [\"{b}\", \"127.0.0.1:2\"]\n"
+    );
+    let got = rt::block_on(async move {
+        let p = proxy(&rest, HttpOptions::default());
+        client(move || {
+            ["a.test", "b.test", "c.test"].map(|name| {
+                one(p, format!("GET / HTTP/1.1\r\nHost: a.test\r\nX-Be: {name}\r\n\r\n").as_bytes()).unwrap().header("x-seen").unwrap()
+            })
+        })
+        .await
+    });
+    assert_eq!(got, ["<1>", "<2>", "<>"], "no such backend, no value");
+}
+
+#[test]
+fn dst_conn_counts_the_connections_that_are_open_with_the_one_that_asks() {
+    let (b, _) = counting_backend(std::time::Duration::ZERO);
+    let sites = format!("sites:\n  a.test:\n    to: [\"{b}\"]\n    http_response:\n      - 'set-header x-seen \"%[dst_conn]\"'\n");
+    let got = rt::block_on(async move {
+        let p = proxy(&sites, HttpOptions::default());
+        client(move || {
+            let idle = std::net::TcpStream::connect(p).unwrap();
+            let with_it = one(p, GET).unwrap().header("x-seen").unwrap().to_owned();
+            drop(idle);
+            with_it
+        })
+        .await
+    });
+    assert_eq!(got, "2");
+}
+
 #[test]
 fn a_name_that_nothing_has_is_an_error_when_the_configuration_is_loaded() {
     let with = |cond: &str| refused(&format!("sites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n    http_request:\n      - 'deny if {{ {cond} }}'\n"));

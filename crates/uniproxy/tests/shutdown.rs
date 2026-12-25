@@ -130,8 +130,8 @@ fn a_worker_that_outlives_the_reload_limit_is_killed() {
     });
     wait_for("the request reaches the server", || arrived.load(SeqCst));
     let old = workers(master);
-    // The first reload makes the first worker old, the second one counts a reload, the third is past 1.
-    for _ in 0..3 {
+    // The first reload makes the first worker old (one reload, not past 1), the second is past 1.
+    for _ in 0..2 {
         signal(&master.to_string(), "-HUP");
         let before = workers(master);
         wait_for("a new worker", || workers(master).iter().any(|w| !before.contains(w)));

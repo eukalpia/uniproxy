@@ -36,8 +36,10 @@ pub mod sess;
 pub mod state_file;
 pub mod trust;
 pub mod peers;
+pub mod ocsp;
 
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
+pub use ocsp::{OcspEntry, OcspFiles, OcspFormat};
 pub use crt_lists::{CrtListFiles, SniLine};
 pub use trust::{CrlDetails, FileKind, TrustFiles, TrustInfo, TrustItem, TrustListing};
 pub use backend::{

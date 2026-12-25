@@ -181,9 +181,12 @@ pub(super) fn tcp_frontend(
     p.binds
         .iter()
         .zip(tls)
-        .map(|(b, tls)| TcpListener {
+        .enumerate()
+        .map(|(k, (b, tls))| TcpListener {
             log: None,
             alerts: alerts.clone(),
+            // One proxy with several binds: the id and guid go to its first listener.
+            ident: if k == 0 { p.ident.clone() } else { Default::default() },
             listen: b.addr.clone(),
             tls,
             backends: backends_out.clone(),
@@ -194,7 +197,8 @@ pub(super) fn tcp_frontend(
             acls: tcp_acls.clone(),
             tcp_request: tcp_lines.clone(),
             accept_proxy: b.accept_proxy.into(),
-            max_connections,
+            // The bind's own limit, and never more than the frontend's.
+            max_connections: b.extra.sock.max_connections.map_or(max_connections, |own| own.min(max_connections)),
             max_connections_per_second,
             retries,
             abort_on_close: back.persist.abort_on_close.unwrap_or(false),
@@ -210,7 +214,7 @@ pub(super) fn tcp_frontend(
 }
 
 fn accepted(p: &Proxy, b: &Bind) -> ListenOptions {
-    let mut sock = ListenOptions { idle_ping: None, ..b.extra.sock.clone() };
+    let mut sock = ListenOptions { idle_ping: None, max_connections: None, ..b.extra.sock.clone() };
     p.sockets.accepted(&b.addr, &mut sock);
     sock
 }
@@ -235,12 +239,14 @@ fn tcp_balance(back: &Proxy, cx: &mut Ctx<'_>) -> Option<Balance> {
         Balance::RoundRobin
         | Balance::LeastConn
         | Balance::Random
+        | Balance::RandomDraws(_)
         | Balance::Source
         | Balance::First => Some(b.clone()),
         other => {
             let name = match other {
                 Balance::Uri(_) => "uri".to_string(),
-                Balance::Header(h) => format!("hdr({h})"),
+                Balance::Header(h) | Balance::HeaderDomain(h) => format!("hdr({h})"),
+                Balance::UrlParam(_) => "url_param".to_string(),
                 _ => "?".to_string(),
             };
             cx.diags.error(

@@ -351,6 +351,17 @@ pub fn parse_node_name(s: &str) -> Result<String, ValueError> {
     Ok(s.to_string())
 }
 
+/// Идентификатор рабочего процесса (HAProxy `worker-id`): до 127 символов из букв, цифр, `.`, `:`, `-`, `_`.
+pub fn parse_worker_id(s: &str) -> Result<String, ValueError> {
+    if s.is_empty() || s.len() > 127 || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'-' | b'_')) {
+        return Err(ValueError::with_hint(
+            format!("недопустимый worker_id \"{s}\""),
+            "до 127 символов: буквы, цифры, «.», «:», «-» и «_»",
+        ));
+    }
+    Ok(s.to_string())
+}
+
 /// Описание узла: непустой текст до 256 байт без управляющих символов.
 pub fn parse_description(s: &str) -> Result<String, ValueError> {
     if s.is_empty() || s.len() > 256 || s.chars().any(char::is_control) {

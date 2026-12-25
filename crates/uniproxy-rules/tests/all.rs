@@ -2,8 +2,11 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod bandwidth;
+mod bin_headers;
+mod from_map;
 mod bench;
 mod common;
+mod early_hint;
 mod edited_ctx_forwards;
 mod eval;
 mod logfmt;

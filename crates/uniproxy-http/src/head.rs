@@ -160,6 +160,15 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
     buf.extend_from_slice(b"\r\n");
 }
 
+/// Serializes a 103 Early Hints head for an HTTP/1.1 client: the fields of one rule run, no body.
+pub(crate) fn early_hint_head(fields: &[(Vec<u8>, Vec<u8>)], buf: &mut Vec<u8>) {
+    buf.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n");
+    for (name, value) in fields {
+        header(buf, name, value);
+    }
+    buf.extend_from_slice(b"\r\n");
+}
+
 /// Adds one header line to a serialized request, whose head may be followed by a body.
 pub fn insert_header(request: &mut Vec<u8>, name: &[u8], value: &[u8]) {
     let Some(end) = memchr::memmem::find(request, b"\r\n\r\n") else { return };

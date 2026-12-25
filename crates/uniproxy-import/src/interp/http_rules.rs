@@ -118,6 +118,14 @@ fn push_verbatim(p: &mut Proxy, d: &Directive, response: bool, inherited: bool) 
     });
 }
 
+/// A `redirect ...` line as the `http-request redirect ...` that does the same.
+pub(super) fn as_http_request(d: &Directive) -> Directive {
+    const HEAD: &str = "http-request ";
+    let head = Word { text: HEAD.trim_end().to_string(), start: 0, end: HEAD.len() - 1 };
+    let words = d.words.iter().map(|w| Word { text: w.text.clone(), start: w.start + HEAD.len(), end: w.end + HEAD.len() });
+    Directive { line: d.line, words: std::iter::once(head).chain(words).collect(), src: format!("{HEAD}{}", d.src) }
+}
+
 /// `redirect location URL [code N] [if COND]` с абсолютным адресом. Иные формы — `None`:
 /// они уходят в `http_request` как есть.
 fn native_redirect(rest: &[Word], line: usize, inherited: bool, d: &Directive) -> Option<HttpRule> {

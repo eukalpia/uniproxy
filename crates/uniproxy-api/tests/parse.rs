@@ -695,9 +695,9 @@ fn show_errors_takes_a_proxy_and_a_side_in_either_order() {
 fn show_schema_json_is_one_json_object_that_names_the_info_fields() {
     assert_eq!(one("show schema json"), Command::ShowSchemaJson);
     for key in ["\"$schema\"", "\"processNum\"", "\"anyOf\""] {
-        assert!(uniproxy_api::schema::INFO_SCHEMA.contains(key), "{key}");
+        assert!(uniproxy_api::schema::SCHEMA.contains(key), "{key}");
     }
-    assert!(uniproxy_api::schema::INFO_SCHEMA.trim_start().starts_with('{'));
+    assert!(uniproxy_api::schema::SCHEMA.trim_start().starts_with('{'));
 }
 
 #[test]

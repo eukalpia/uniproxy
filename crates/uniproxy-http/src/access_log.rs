@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering::Relaxed;
 
 use uniproxy_acl::ctx::Timers;
 use uniproxy_acl::fact::Fact;
@@ -83,6 +84,10 @@ pub(crate) fn finished(
         && let Some(level) = level(w, site, spec, ex, txn)
     {
         write_log(w, log, spec, level, conn, reached, line, ex, txn, came);
+        // `%lc` of the next line counts this one (log.c increments after the line is built).
+        if let Some(written) = &w.svc.log.written {
+            written[usize::from(conn.tls.is_some())].fetch_add(1, Relaxed);
+        }
     }
     if let Some(t) = txn {
         t.stick.release();
@@ -332,6 +337,10 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     }
     fn request_counter(&self) -> Option<u64> {
         Some(self.came.number)
+    }
+    fn log_counter(&self) -> Option<u64> {
+        let written = self.place.w.svc.log.written.as_ref()?;
+        Some(written[usize::from(self.place.tls)].load(Relaxed))
     }
     fn beconn(&self) -> Option<u64> {
         let active = |p: &Pool| p.servers().iter().map(|s| u64::from(s.active())).sum::<u64>();

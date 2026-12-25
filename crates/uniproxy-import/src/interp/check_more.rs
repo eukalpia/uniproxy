@@ -113,6 +113,9 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                 }
                 i += 2;
             }
+            // HAProxy keeps the comment of a send and has nothing to say it with: what fails a
+            // check is an expect or a connect.
+            "comment" if args.get(i + 1).is_some() => i += 2,
             "hdr" => {
                 let (Some(n), Some(v)) = (args.get(i + 1), args.get(i + 2)) else {
                     cx.diags.error(line, "http-check send hdr: нужны имя и значение");
@@ -155,6 +158,11 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
         p.checks.comment = None;
     }
     let tcp = |s: TcpStep| RuleKind::Tcp(s);
+    // The comment of a send is dropped, as for `http-check send`.
+    let rest = match rest {
+        [data, word, _] if word.is("comment") && matches!(kw, "send" | "send-binary" | "send-lf" | "send-binary-lf") => std::slice::from_ref(data),
+        all => all,
+    };
     match (kw, rest) {
         ("send-lf", [fmt]) => add(p, Item { line, http: false, kind: tcp(TcpStep::SendFmt(fmt.text.clone())) }, cx),
         ("send-binary-lf", [fmt]) => add(p, Item { line, http: false, kind: tcp(TcpStep::SendBinaryFmt(fmt.text.clone())) }, cx),

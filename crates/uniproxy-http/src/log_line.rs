@@ -3,6 +3,7 @@
 //! its own shares the global one.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_config::log_routes::{LineRoute, LogRoutes};
@@ -56,6 +57,14 @@ impl LineSpec {
     fn asks_of_server(&self) -> bool {
         matches!(&self.line, Line::Format(f) if f.asks_of_server()) || self.sd.as_ref().is_some_and(LogFmt::asks_of_server)
     }
+
+    fn counts_lines(&self) -> bool {
+        let line = match &self.line {
+            Line::Format(f) => Some(f),
+            Line::Default | Line::Json => None,
+        };
+        line.into_iter().chain(&self.sd).any(LogFmt::counts_lines)
+    }
 }
 
 /// The layouts of the process.
@@ -66,6 +75,9 @@ pub(crate) struct LogLayouts {
     pub global: Option<Arc<LineSpec>>,
     /// Some layout asks of the connection to the server, so the request must keep it.
     pub asks_of_server: bool,
+    /// The lines that each frontend has written (plain HTTP, HTTPS), if some layout has `%lc`: all threads
+    /// count them in one place, which nobody else shall pay for.
+    pub written: Option<[AtomicU64; 2]>,
 }
 
 impl LogLayouts {
@@ -91,7 +103,8 @@ impl LogLayouts {
         }
         let global = routes.global.as_ref().map(&mut layout).transpose()?;
         let asks_of_server = made.iter().any(|(_, s)| s.asks_of_server());
-        Ok(LogLayouts { sites, global, asks_of_server })
+        let counted = made.iter().any(|(_, s)| s.counts_lines());
+        Ok(LogLayouts { sites, global, asks_of_server, written: counted.then(Default::default) })
     }
 
     /// The layout of a request of `site`, or of the global one when no site matched it.

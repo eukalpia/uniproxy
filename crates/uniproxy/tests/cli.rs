@@ -937,3 +937,35 @@ fn a_busy_port_is_explained() {
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(err.contains(&format!("cannot listen on {addr}")) && err.contains("already listens there"), "{err}");
 }
+
+#[test]
+fn a_supervised_worker_knows_its_master_and_its_own_identifier() {
+    let b = fixed_backend("ok");
+    let port = free_port();
+    let c = write_config(
+        "sup-ids",
+        &format!("listen: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: stderr, format: \"LINE %[master_id] %[worker_id]\" }}\nsites:\n  a.test:\n    to: [\"{b}\"]\n    tls: off\n    health: off\n"),
+    );
+    let (master, rx) = start_master(&c, port);
+    let mut master = Reap(master);
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    assert_eq!(get_body(addr).as_deref(), Some("ok"));
+    let t = Instant::now();
+    let line = loop {
+        let l = rx.recv_timeout(Duration::from_secs(10)).expect("no access line");
+        if l.starts_with("LINE ") {
+            break l;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10));
+    };
+    // Both are UUIDs (version 7), and they differ: the master is not the worker.
+    let words: Vec<&str> = line.split(' ').collect();
+    let [_, master_id, worker_id] = words[..] else { panic!("{line:?}") };
+    for id in [master_id, worker_id] {
+        assert_eq!(id.len(), 36, "{line:?}");
+        assert_eq!(id.as_bytes()[14], b'7', "{line:?}");
+    }
+    assert_ne!(master_id, worker_id);
+    let _ = Command::new("kill").args(["-TERM", &master.0.id().to_string()]).status();
+    let _ = master.0.wait();
+}

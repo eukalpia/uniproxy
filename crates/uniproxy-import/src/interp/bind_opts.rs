@@ -110,6 +110,12 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
         return true;
     }
     match opt {
+        "maxconn" => {
+            let v = value(args, i, opt, line, cx);
+            if let Some(v) = v.and_then(|v| bounded(v, 1, 10_000_000, opt, line, cx)) {
+                b.sock.max_connections = Some(v);
+            }
+        }
         "backlog" => {
             let v = value(args, i, opt, line, cx);
             if let Some(v) = v.and_then(|v| bounded(v, 1, 65535, opt, line, cx)) {

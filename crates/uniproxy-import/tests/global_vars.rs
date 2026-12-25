@@ -45,3 +45,21 @@ fn an_invalid_size_is_an_error_at_its_line() {
     let d = fail("global\n\x20   tune.vars.sess-max-size lots\n");
     assert!(has_error(&d, 2, "tune.vars.sess-max-size"));
 }
+
+#[test]
+fn tune_vars_from_map_max_comes_across_and_the_rule_is_kept() {
+    let (cfg, _) = ok(&format!("global\n\x20   tune.vars.from-map.max 7\n{BACKEND}"));
+    assert_eq!(cfg.limits.vars.from_map_max, 7);
+    let (cfg, _) = ok(&format!("global\n\x20   tune.vars.from-map.max 0\n{BACKEND}"));
+    assert_eq!(cfg.limits.vars.from_map_max, 0);
+}
+
+#[test]
+fn set_vars_from_map_is_a_rule_of_the_frontend_now() {
+    let src = format!(
+        "frontend web\n\x20   bind :8080\n\x20   default_backend app\n\x20   http-request set-vars-from-map(txn,/nonexistent/uniproxy-import.map)\n{BACKEND}"
+    );
+    let d = fail(&src);
+    // The file is read at once, as a map is: a file that is not there is an error at the line.
+    assert!(d.iter().any(|e| e.line == 4), "{d:?}");
+}

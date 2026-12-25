@@ -107,13 +107,17 @@ fn ssl_load_extra_del_ext_is_an_error_with_its_line() {
 }
 
 #[test]
-fn ssl_load_extra_files_all_and_issuer_convert_silently_and_ocsp_warns() {
+fn ssl_load_extra_files_all_ocsp_and_issuer_convert_silently_and_sctl_warns() {
     let plain = format!("global\n    ssl-load-extra-files all\n{}", https(":443 ssl crt /etc/a.pem"));
     let (_, d) = ok(&plain);
     assert!(!d.iter().any(|x| x.line == 2), "{d:#?}");
+    // `.ocsp` beside a certificate is read and stapled: no warning. `sctl` is not read: a warning.
     let ocsp = format!("global\n    ssl-load-extra-files ocsp issuer\n{}", https(":443 ssl crt /etc/a.pem"));
     let (_, d) = ok(&ocsp);
-    assert!(has_warning(&d, 2, "OCSP и SCT не поддерживаются"), "{d:#?}");
+    assert!(!d.iter().any(|x| x.line == 2), "{d:#?}");
+    let sct = format!("global\n    ssl-load-extra-files sctl\n{}", https(":443 ssl crt /etc/a.pem"));
+    let (_, d) = ok(&sct);
+    assert!(has_warning(&d, 2, "SCT не делается"), "{d:#?}");
     let bad = format!("global\n    ssl-load-extra-files nope\n{}", https(":443 ssl crt /etc/a.pem"));
     assert!(has_error(&fail(&bad), 2, "\"nope\" неизвестен"));
 }

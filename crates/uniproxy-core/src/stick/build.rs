@@ -52,7 +52,7 @@ pub fn build_tables(config: &uniproxy_config::Config, threads: usize, errors: &m
             key_len,
             size: t.size as usize,
             expire: t.expire,
-            nopurge: false,
+            nopurge: t.nopurge,
             peers: t.peers.is_some(),
             data,
             gpc_rate_len,

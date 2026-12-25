@@ -17,6 +17,9 @@ pub struct Listener {
     pub pool: Arc<Pool>,
     /// The frontend the listener is accepted by.
     pub gate: Arc<Gate>,
+    /// HAProxy `id` and `guid` of the listener's proxy.
+    pub number: u32,
+    pub guid: Option<Box<str>>,
 }
 
 /// The counters of all TCP listeners.
@@ -39,7 +42,7 @@ impl Meters {
             let (frontend, backend) = (registry.frontend(&l.name), registry.backend(&l.name));
             ids.push(Arc::new(Ids { frontend, backend }));
             frontends.push(l.gate);
-            backends.push(Backend { id: backend, name: l.name, pool: l.pool, published: None });
+            backends.push(Backend { id: backend, name: l.name, number: l.number, guid: l.guid, pool: l.pool, published: None });
         }
         let failed = |e| format!("stats: {e}");
         let stats = Arc::new(registry.build(threads.max(1)).map_err(failed)?);

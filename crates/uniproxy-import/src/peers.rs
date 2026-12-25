@@ -3,7 +3,7 @@
 //! `localpeer` says which member this machine is. A member without an address is this machine,
 //! and it listens on `bind`. `shards N` and a member's `shard K` divide the entries among members.
 
-use uniproxy_config::model::{Address, PeerDef, PeersDef, PeersTls};
+use uniproxy_config::model::{Address, PeerDef, PeersDef, PeersTls, StickTableDef};
 use uniproxy_config::value;
 
 use crate::diag::Diags;
@@ -35,6 +35,10 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
         };
         if !valid_name(&name) {
             diags.error(s.line, format!("неверное имя секции peers \"{name}\""));
+            continue;
+        }
+        if is_disabled(s) {
+            diags.warn(s.line, format!("peers \"{name}\": секция помечена disabled: пропущена, её таблицы остаются только у этой машины"));
             continue;
         }
         let mut members: Vec<Member> = Vec::new();
@@ -107,6 +111,23 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
     out
 }
 
+/// Whether the section is switched off: the last of its `disabled` and `enabled` lines counts.
+fn is_disabled(s: &Section) -> bool {
+    let last = s.body.iter().rev().filter_map(|d| d.words.first()).find(|w| w.text == "disabled" || w.text == "enabled");
+    last.is_some_and(|w| w.text == "disabled")
+}
+
+/// The stick tables of a section that is switched off are not synchronized with anyone.
+pub fn unsync(sections: &[Section], tables: &mut [StickTableDef]) {
+    let off = |name: &str| sections.iter().any(|s| s.kind == Kind::Peers && s.name.as_deref() == Some(name) && is_disabled(s));
+    for t in tables {
+        if t.peers.as_ref().is_some_and(|r| off(&r.name)) {
+            t.peers = None;
+            t.recv_only = false;
+        }
+    }
+}
+
 /// The name in the global `localpeer` line, if there is one.
 fn localpeer(sections: &[Section]) -> Option<String> {
     sections
@@ -171,11 +192,7 @@ fn directive(d: &Directive, members: &mut Vec<Member>, bind: &mut Option<(Addres
             diags.error(d.line, "table в секции peers не переносится: укажите peers в stick-table, которая синхронизируется");
             false
         }
-        ("disabled", _) => {
-            diags.error(d.line, "disabled в секции peers не переносится: уберите секцию или её ссылки из stick-table");
-            false
-        }
-        ("enabled", _) => true,
+        ("disabled" | "enabled", _) => true,
         ("default-server" | "default-bind" | "log", _) => {
             diags.error(d.line, format!("{kw} в секции peers не переносится"));
             false

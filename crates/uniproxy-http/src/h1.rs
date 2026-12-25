@@ -445,6 +445,15 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         send_bytes(self.io, bytes, self.write_timeout).await.map_err(|_| Gone)
     }
 
+    async fn early_hints(&mut self, groups: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<(), Gone> {
+        for group in groups {
+            let mut bytes = Vec::with_capacity(256);
+            crate::head::early_hint_head(group, &mut bytes);
+            send_bytes(self.io, bytes, self.write_timeout).await.map_err(|_| Gone)?;
+        }
+        Ok(())
+    }
+
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {
         self.head = room();
         crate::head::response_head(head, &mut self.head);

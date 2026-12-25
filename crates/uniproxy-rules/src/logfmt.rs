@@ -207,6 +207,11 @@ impl LogFmt {
         })
     }
 
+    /// Whether it has the number of the lines written so far (`%lc`): somebody must count them then.
+    pub fn counts_lines(&self) -> bool {
+        self.nodes.iter().any(|n| matches!(&n.what, What::Alias(Alias::LogCount)))
+    }
+
     /// A format that is only literal bytes: no `%` items and no back-references.
     pub fn literal(bytes: &[u8]) -> LogFmt {
         let nodes = if bytes.is_empty() {

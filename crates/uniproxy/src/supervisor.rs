@@ -52,6 +52,10 @@ fn program(called: Option<&OsStr>) -> std::io::Result<PathBuf> {
 /// The worker marker.
 pub(crate) const WORKER_ENV: &str = "UNIPROXY_WORKER";
 
+/// The identifier of the master, given to every worker as `master_id` (HAProxy HAPROXY_MASTER_ID).
+/// It is made once, so it stays the same across reloads.
+pub(crate) const MASTER_ENV: &str = "UNIPROXY_MASTER_ID";
+
 /// Set for a worker that replaces a running one: the old worker may teach its tables to it.
 pub(crate) const RELOAD_ENV: &str = "UNIPROXY_RELOAD";
 
@@ -185,6 +189,7 @@ impl Worker {
 struct Workers {
     args: Vec<String>,
     generations: Generations,
+    master_id: String,
 }
 
 impl Workers {
@@ -192,7 +197,7 @@ impl Workers {
     fn start(&mut self, listeners: &Listeners, reload: bool) -> Result<Worker, String> {
         let place = listeners.http3.then(|| self.generations.of_next_worker()).transpose().map_err(|e| format!("http3: {e}"))?;
         let generation = place.as_ref().map(Generation::number);
-        let started = start_worker(&self.args, &listeners.env(), place, reload);
+        let started = start_worker(&self.args, &listeners.env(), place, reload, &self.master_id);
         if started.is_err() {
             self.forget(generation);
         }
@@ -210,10 +215,10 @@ impl Workers {
 }
 
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
-fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: bool) -> Result<(Child, File), String> {
+fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: bool, master_id: &str) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
-    command.args(args).env(WORKER_ENV, "1");
+    command.args(args).env(WORKER_ENV, "1").env(MASTER_ENV, master_id);
     if reload {
         command.env(RELOAD_ENV, "1");
     }
@@ -279,7 +284,8 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     // The worker gets our arguments and reads the configuration itself: the master needs only
     // the addresses from it, and the file of the state.
     let args_of_worker = std::env::args().skip(1).chain(["--no-supervisor".into()]).collect();
-    let mut workers = Workers { args: args_of_worker, generations: Generations::default() };
+    let master_id = uniproxy_acl::fetch::uuid_v7().ok_or("master_id: the clock is before 1970")?;
+    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), master_id };
     let config = args.source.load()?;
     if let Some(p) = &config.run.pidfile {
         crate::lifecycle::write_pidfile(p)?;
@@ -326,11 +332,12 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                                 // Those that outlive too many reloads are killed: `mworker-max-reloads`.
                                 let limit = config.run.mworker_max_reloads;
                                 for w in &mut retiring {
+                                    // The reload that replaced the worker counts, as in HAProxy.
+                                    w.reloads += 1;
                                     if limit > 0 && w.reloads > limit {
                                         note!("worker {} outlived {limit} reloads: killed", w.id());
                                         w.signal(libc::SIGKILL);
                                     }
-                                    w.reloads += 1;
                                 }
                             }
                             Err(e) => note!("reload failed, the running worker keeps serving: {e}"),

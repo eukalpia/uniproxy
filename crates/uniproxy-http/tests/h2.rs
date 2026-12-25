@@ -115,7 +115,7 @@ fn h2c_requests_report_http_version_2() {
     rt::block_on(async {
         let b = backend(|_| ok("ok"));
         let cfg = format!(
-            "sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"set-header X-Ver %[req.ver]\"\n      - \"deny status 403 if HTTP_1.1\"\n",
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"set-header X-Ver %[req.ver]\"\n      - \"set-header X-Captured %[capture.req.ver]\"\n      - \"deny status 403 if HTTP_1.1\"\n",
             b.addr
         );
         let p = proxy(&cfg, HttpOptions::default());
@@ -127,6 +127,7 @@ fn h2c_requests_report_http_version_2() {
         .await;
         assert_eq!(r.status, 200, "an HTTP/2 request is not HTTP_1.1");
         assert_eq!(b.seen.borrow()[0].header("x-ver").as_deref(), Some("2.0"));
+        assert_eq!(b.seen.borrow()[0].header("x-captured").as_deref(), Some("HTTP/2.0"));
     });
 }
 
@@ -301,5 +302,37 @@ fn h2c_after_response_rules_edit_generated_replies() {
         assert_eq!(denied.status, 403);
         assert_eq!(denied.header("x-after"), Some("yes"));
         assert_eq!(ok_resp.header("x-after"), Some("yes"));
+    });
+}
+
+/// Persistence cookies over HTTP/2: inserted, read back, and put into the server's own cookie.
+#[test]
+fn h2c_persistence_cookies_are_set_rewritten_and_followed() {
+    rt::block_on(async {
+        let b0 = backend(|_| b"HTTP/1.1 200 OK\r\nset-cookie: APP=orig; path=/\r\ncontent-length: 2\r\n\r\nb0".to_vec());
+        let b1 = backend(|_| ok("b1"));
+        let cfg = |cookie: &str| {
+            format!(
+                "sites:\n  a.test:\n    to:\n      - addr: \"{}\"\n        cookie: s0\n      - addr: \"{}\"\n        cookie: s1\n    balance: first\n    health: off\n    cookie: {{ {cookie} }}\n",
+                b0.addr, b1.addr
+            )
+        };
+        let insert = proxy(&cfg("name: SRV"), HttpOptions::default());
+        let rewrite = proxy(&cfg("name: APP, mode: rewrite"), HttpOptions::default());
+        let (inserted, followed, rewritten) = client(move || {
+            let mut c = Client::connect(insert);
+            let s = c.send("GET", "a.test", "/", &[], None);
+            let inserted = c.read(s);
+            let s = c.send("GET", "a.test", "/", &[("cookie", "SRV=s1")], None);
+            let followed = c.read(s);
+            let mut c = Client::connect(rewrite);
+            let s = c.send("GET", "a.test", "/", &[], None);
+            (inserted, followed, c.read(s))
+        })
+        .await;
+        let set = |r: &support::h2c::H2Resp| r.headers.iter().filter(|(n, _)| n == "set-cookie").map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        assert!(set(&inserted).contains(&"SRV=s0; path=/".to_string()), "{:?}", inserted.headers);
+        assert_eq!(followed.body, b"b1");
+        assert_eq!(set(&rewritten), ["APP=s0; path=/"]);
     });
 }

@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "name, path, methods, header, query, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, be_unpublished, force_be_switch, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, max_keep_alive_queue, checkcache, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts";
+    "name, id, guid, path, methods, header, query, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, be_unpublished, force_be_switch, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, max_keep_alive_queue, checkcache, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -443,7 +443,7 @@ fn tcp_rejects_redirect_key() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    redirect: x\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: listen, alerts, to, balance, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth",
+        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: id, guid, listen, alerts, to, balance, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth",
     );
 }
 
@@ -606,7 +606,7 @@ fn tcp_listener_key_hint_lists_proxy_and_limit_keys() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    proxy: v2\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: listen, alerts, to, balance, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth",
+        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: id, guid, listen, alerts, to, balance, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth",
     );
 }
 

@@ -44,6 +44,11 @@ pub trait ServerMaker: Send {
     fn make(&self, mode: Mode, backend: &str, server: &str, words: &[String]) -> Result<Made, String>;
 }
 
+/// A GUID names one thing of the configuration, whatever that is.
+pub fn guid_taken(guid: &str) -> String {
+    format!("guid '{guid}' is already used")
+}
+
 /// A server that is ready to join its backend.
 pub struct Made {
     pub newcomer: Newcomer,

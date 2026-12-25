@@ -14,6 +14,8 @@ use super::tls::TcpTls;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpListener {
     pub listen: Address,
+    /// HAProxy `id` и `guid` этого tcp-прокси (листенер с его бэкендами).
+    pub ident: super::Ident,
     pub backends: Vec<Backend>,
     /// Допустимы только `RoundRobin`, `LeastConn`, `Random`, `Source`, `First`.
     pub balance: Balance,

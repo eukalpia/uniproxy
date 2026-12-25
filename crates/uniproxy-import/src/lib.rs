@@ -14,6 +14,7 @@ pub use diag::{Diagnostic, Severity};
 pub use read_file::text as read_config;
 pub use server_line::{Around, SERVER_KEYWORDS, ServerLine, server_line};
 
+mod guids;
 mod acme;
 mod bases;
 mod certstore;
@@ -274,6 +275,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
+    guids::check(&proxies, cx);
     routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
     bases::apply_ca(&mut proxies, &globals);
@@ -281,6 +283,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
     built.mailers = mailers::build(sections, cx.diags);
     built.peers = peers::build(sections, cx.diags);
+    peers::unsync(sections, &mut built.stick_tables);
     mailers::check_refs(&built, cx.diags);
     fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);
     built.fastcgi_apps = fastcgi_apps;

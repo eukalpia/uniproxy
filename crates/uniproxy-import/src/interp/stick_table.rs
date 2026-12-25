@@ -19,6 +19,7 @@ pub struct StickTable {
     pub peers: Option<String>,
     /// `recv-only`: the table only learns from the peers.
     pub recv_only: bool,
+    pub nopurge: bool,
     /// What the declaration says that UniProxy does not do (`write-to`, `key`).
     pub unsupported: Option<String>,
     pub line: usize,
@@ -41,6 +42,7 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
     let mut store = Vec::new();
     let mut peers = None;
     let mut recv_only = false;
+    let mut nopurge = false;
     let mut unsupported: Option<String> = None;
     let (mut size, mut expire, mut len) = (None, None, None);
     let mut i = 0;
@@ -57,7 +59,8 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
                 };
                 i += 1;
                 match opt {
-                    "type" => ttype = Some(v.text.clone()),
+                    // `ipv4` is the name HAProxy 3.2 gives to what `ip` has always been.
+                    "type" => ttype = Some(if v.text == "ipv4" { "ip".to_string() } else { v.text.clone() }),
                     "size" => match count(&v.text) {
                         Some(n) => size = Some(n),
                         None => {
@@ -89,7 +92,7 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
                 i += 1;
                 store.extend(v.text.split(',').map(str::to_string));
             }
-            "nopurge" => {}
+            "nopurge" => nopurge = true,
             "recv-only" => recv_only = true,
             "peers" => match args.get(i) {
                 Some(v) => {
@@ -121,17 +124,14 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
         cx.diags.error(line, "stick-table: нужен type");
         return;
     };
-    p.stick_tables.push(StickTable { ttype, store, size, expire, len, peers, recv_only, unsupported, line });
+    p.stick_tables.push(StickTable { ttype, store, size, expire, len, peers, recv_only, nopurge, unsupported, line });
 }
 
-/// `1000`, `200k`, `1m`: a count of entries (HAProxy's `size`).
+/// `1000`, `200k`, `1m`: a count of entries (HAProxy's `size`: `k`, `m` and `g` are powers of 1024).
 fn count(text: &str) -> Option<u64> {
-    let (digits, mult) = match text.strip_suffix('k') {
-        Some(d) => (d, 1_000),
-        None => match text.strip_suffix('m') {
-            Some(d) => (d, 1_000_000),
-            None => (text, 1),
-        },
+    let (digits, mult) = match text.strip_suffix(['k', 'm', 'g']) {
+        Some(d) => (d, match text.as_bytes()[d.len()] { b'k' => 1 << 10, b'm' => 1 << 20, _ => 1 << 30 }),
+        None => (text, 1),
     };
     digits.parse::<u64>().ok()?.checked_mul(mult).filter(|&n| n > 0)
 }

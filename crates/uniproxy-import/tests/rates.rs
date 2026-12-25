@@ -10,7 +10,7 @@ fn http(global: &str, front: &str) -> String {
 
 #[test]
 fn rates_of_the_process_become_limits() {
-    let global = "maxconnrate 1000\n    maxsessrate 900\n    maxsslrate 200\n    maxsslconn 70\n    maxcomprate 512\n    maxcompcpuusage 80\n    maxzlibmem 3";
+    let global = "maxconnrate 1000\n    maxsessrate 900\n    maxsslrate 200\n    maxsslconn 70\n    maxcomprate 512\n    maxcompcpuusage 80\n    maxzlibmem 3\n    tune.peers.max-updates-at-once 50";
     let (cfg, d) = ok(&http(global, ""));
     let expected = Limits {
         max_connections_per_second: 1000,
@@ -20,6 +20,7 @@ fn rates_of_the_process_become_limits() {
         max_compression_rate: Some(ByteSize(512 << 10)),
         max_compression_cpu: 80,
         max_compressions: 10,
+        peers_max_updates: 50,
         ..Limits::default()
     };
     assert_eq!(cfg.limits, expected);
@@ -58,4 +59,13 @@ fn bad_values_are_errors_at_their_line() {
     let (cfg, d) = ok(&http("maxcompcpuusage 250", ""));
     assert_eq!(cfg.limits.max_compression_cpu, 100);
     assert!(d.iter().any(|d| d.line == 2), "{d:#?}");
+}
+
+#[test]
+fn the_maxconn_of_a_bind_is_the_limit_of_its_listener_within_the_frontends() {
+    let src = "defaults\n    mode http\nfrontend web\n    bind :8080 maxconn 7\n    default_backend app\nbackend app\n    server s1 10.0.0.1:8080\n\
+               listen db\n    mode tcp\n    maxconn 50\n    bind :5432 maxconn 9\n    bind :5433 maxconn 90\n    server d1 10.0.0.2:5432\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(cfg.listen.http_opts.max_connections, Some(7));
+    assert_eq!(cfg.tcp.iter().map(|t| t.max_connections).collect::<Vec<_>>(), [9, 50]);
 }

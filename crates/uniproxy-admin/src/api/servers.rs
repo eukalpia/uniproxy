@@ -31,15 +31,13 @@ pub(super) fn check_of(srv: &Server) -> Option<(&'static str, u32)> {
     })
 }
 
-/// Backends have the numbers they have in `show stat`.
+/// Backends have the numbers they have in `show stat`: the `id` of their proxy.
 pub(crate) fn server_states(proxies: &[Overview]) -> Vec<ServerState> {
-    let (mut out, mut before) = (Vec::new(), 0);
+    let mut out = Vec::new();
     for p in proxies {
-        before += p.frontends.len();
         for b in &p.backends {
-            out.extend(b.pool.servers().iter().map(|srv| state(b, before + b.id.index() + 1, srv)));
+            out.extend(b.pool.servers().iter().map(|srv| state(b, b.number, srv)));
         }
-        before += p.stats.backends();
     }
     out
 }
@@ -47,14 +45,13 @@ pub(crate) fn server_states(proxies: &[Overview]) -> Vec<ServerState> {
 /// Connections in use per server, numbered as `show servers state` numbers them. The caller sets
 /// the thread count.
 pub(super) fn conns(proxies: &[Overview]) -> ServerConns {
-    let (mut rows, mut before) = (Vec::new(), 0);
+    let mut rows = Vec::new();
     for p in proxies {
-        before += p.frontends.len();
         for b in &p.backends {
             for srv in b.pool.servers().iter() {
                 let (addr, port) = place(srv);
                 rows.push(ServerConn {
-                    be_id: (before + b.id.index() + 1) as u32,
+                    be_id: b.number,
                     be_name: b.name.clone(),
                     srv_id: srv.id(),
                     srv_name: srv.name().to_owned(),
@@ -64,7 +61,6 @@ pub(super) fn conns(proxies: &[Overview]) -> ServerConns {
                 });
             }
         }
-        before += p.stats.backends();
     }
     ServerConns { threads: 0, rows }
 }
@@ -106,11 +102,11 @@ fn fqdn(srv: &Server) -> String {
     if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() { String::new() } else { host.to_owned() }
 }
 
-fn state(b: &Backend, id: usize, srv: &Server) -> ServerState {
+fn state(b: &Backend, be_id: u32, srv: &Server) -> ServerState {
     let (srv_addr, srv_port) = place(srv);
     let (check_addr, check_port) = srv.check_place();
     ServerState {
-        be_id: id as u32,
+        be_id,
         be_name: b.name.clone(),
         srv_id: srv.id(),
         srv_name: srv.name().to_owned(),
@@ -137,8 +133,6 @@ fn state(b: &Backend, id: usize, srv: &Server) -> ServerState {
         ..ServerState::default()
     }
 }
-
-const NO_AGENT: &str = "Agent checks are not supported yet.\n";
 
 pub(super) struct ServerCtl(pub Arc<Server>);
 
@@ -228,8 +222,13 @@ impl ServerControl for ServerCtl {
         }
         Ok(())
     }
-    fn set_agent(&mut self, _up: bool) -> Result<(), String> {
-        Err(NO_AGENT.into())
+    /// `set server <b>/<s> agent up|down`: what the agent's next reply says wins again.
+    fn set_agent(&mut self, up: bool) -> Result<(), String> {
+        if !self.0.agent_configured() || !self.0.agent_enabled() {
+            return Err("agent checks are not enabled on this server.".into());
+        }
+        self.0.set_agent_up(up);
+        Ok(())
     }
     fn set_health_check(&mut self, enabled: bool) -> Result<(), String> {
         self.0.set_checks_enabled(enabled);

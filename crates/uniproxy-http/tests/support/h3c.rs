@@ -22,6 +22,8 @@ pub struct Answer {
     pub reset: Option<ErrorCode>,
     /// The server does not want the rest of the request.
     pub stopped: Option<ErrorCode>,
+    /// The status of the first head on the stream, which is an interim one (1xx) if there was one.
+    pub first_status: u16,
 }
 
 impl Answer {
@@ -258,7 +260,8 @@ impl Inner {
                 Event::Response { stream, headers, end_stream } => {
                     let mut headers = text(headers);
                     let status = headers.remove(0).1.parse().unwrap();
-                    *answers.entry(stream).or_default() = Answer { status, headers, ended: end_stream, ..Answer::default() };
+                    let first_status = answers.get(&stream).map(|a| a.first_status).filter(|&s| s != 0).unwrap_or(status);
+                    *answers.entry(stream).or_default() = Answer { status, headers, ended: end_stream, first_status, ..Answer::default() };
                 }
                 Event::Data { stream, data, end_stream } => {
                     let a = answers.entry(stream).or_default();

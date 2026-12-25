@@ -7,6 +7,18 @@ use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConf
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
+    if o.names.id_at.is_some() {
+        f.push(format!("id: {}", o.names.id));
+    }
+    if let Some(n) = &o.names.name {
+        f.push(format!("name: {}", quote(n)));
+    }
+    if let Some(l) = &o.names.label {
+        f.push(format!("label: {}", quote(l)));
+    }
+    if let Some(g) = &o.names.guid_prefix {
+        f.push(format!("guid_prefix: {}", quote(&g.value)));
+    }
     if let Some(n) = o.backlog {
         f.push(format!("backlog: {n}"));
     }

@@ -15,6 +15,7 @@ mod fetch_conn;
 mod fetch_dump;
 mod fetch_cookies;
 mod fetch_headers;
+mod fetch_ids;
 mod fetch_process;
 mod fetch_props;
 mod fetch_table;

@@ -22,5 +22,8 @@ pub(super) fn tables(out: &mut String, defs: &[StickTableDef]) {
         if t.recv_only {
             let _ = writeln!(out, "    recv_only: true");
         }
+        if t.nopurge {
+            let _ = writeln!(out, "    nopurge: true");
+        }
     }
 }

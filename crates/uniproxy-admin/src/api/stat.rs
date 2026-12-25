@@ -15,7 +15,9 @@ const RESPONSES: [&str; 6] = ["hrsp_1xx", "hrsp_2xx", "hrsp_3xx", "hrsp_4xx", "h
 pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
     // The backend of a tracked server is named by its pool.
     let pools = proxies.iter().flat_map(|p| p.backends.iter().map(|b| (b.name.clone(), b.pool.clone()))).collect();
-    let mut out = Out { rows: Vec::new(), mode: Mode::Http, iid: 0, pools };
+    // What has no number of its own comes after those that have.
+    let counted = proxies.iter().flat_map(|p| &p.backends).map(|b| b.number as usize).max().unwrap_or(0);
+    let mut out = Out { rows: Vec::new(), mode: Mode::Http, iid: 0, counted, pools };
     for p in proxies {
         out.mode = p.mode;
         let snap = p.snapshot();
@@ -23,15 +25,24 @@ pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
             if gate.is_shut() {
                 continue;
             }
-            out.iid += 1;
+            out.counted += 1;
+            out.iid = out.counted;
             out.frontend(f, gate);
         }
         let mut with_servers = p.backends.iter().peekable();
         // They come backend by backend.
         let mut servers = snap.servers.iter().peekable();
         for (i, b) in snap.backends.iter().enumerate() {
-            out.iid += 1;
             let live = with_servers.next_if(|l| l.id.index() == i);
+            // A backend's row is numbered with the proxy's `id`, as HAProxy; one without a live
+            // pool is numbered in turn.
+            out.iid = match live {
+                Some(l) => l.number as usize,
+                None => {
+                    out.counted += 1;
+                    out.counted
+                }
+            };
             while let Some(s) = servers.next_if(|s| s.backend == b.name) {
                 out.server(s, live);
             }
@@ -46,6 +57,8 @@ struct Out {
     mode: Mode,
     /// The number of the proxy that is written now.
     iid: usize,
+    /// Rows numbered in turn: frontends, and backends that have no pool.
+    counted: usize,
     /// The backends by name, with their pools.
     pools: Vec<(String, Arc<Pool>)>,
 }

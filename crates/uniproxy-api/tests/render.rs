@@ -237,3 +237,19 @@ fn show_stat_typed_line_has_five_part_object_column() {
         "{out}"
     );
 }
+
+/// `show stat json`, as `stats-json.c` nests it: one list for each object.
+#[test]
+fn show_stat_json_is_a_list_of_objects_that_are_lists_of_fields() {
+    let row = |kind, name: &str| {
+        let mut r = StatRow::new(kind);
+        r.set("pxname", "p");
+        r.set("svname", name);
+        r
+    };
+    let out = render_stat(&[row(ProxyKind::Frontend, "FRONTEND"), row(ProxyKind::Backend, "BACKEND")], Format::Json);
+    assert!(out.starts_with("[[{\"objType\":\"Frontend\""), "{out}");
+    assert!(out.contains("}],[{\"objType\":\"Backend\""), "{out}");
+    assert!(out.ends_with("}]]\n"), "{out}");
+    assert_eq!(render_stat(&[], Format::Json), "[]\n");
+}

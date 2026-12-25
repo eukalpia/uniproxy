@@ -7,29 +7,30 @@ use uniproxy_acl::ctx::Ctx;
 use crate::uri;
 use super::render;
 use crate::logfmt::{LogFmt, RuleInfo};
-use crate::rule::{NameMatch, UriPart};
+use crate::rule::{NameKind, NameMatch, UriPart};
 
 impl NameMatch {
     /// Whether a header name matches. Exact, prefix, suffix and substring tests ignore ASCII
     /// case; `reg` is applied as written.
     pub(super) fn matches(&self, name: &[u8]) -> bool {
         match self {
-            NameMatch::Str(s) => name.eq_ignore_ascii_case(s.as_bytes()),
-            NameMatch::Beg(s) => {
-                name.len() >= s.len() && name[..s.len()].eq_ignore_ascii_case(s.as_bytes())
-            }
-            NameMatch::End(s) => {
-                name.len() >= s.len()
-                    && name[name.len() - s.len()..].eq_ignore_ascii_case(s.as_bytes())
-            }
-            NameMatch::Sub(s) => {
-                s.is_empty()
-                    || name
-                        .windows(s.len())
-                        .any(|w| w.eq_ignore_ascii_case(s.as_bytes()))
-            }
+            NameMatch::Str(s) => pattern_matches(NameKind::Str, s.as_bytes(), name),
+            NameMatch::Beg(s) => pattern_matches(NameKind::Beg, s.as_bytes(), name),
+            NameMatch::End(s) => pattern_matches(NameKind::End, s.as_bytes(), name),
+            NameMatch::Sub(s) => pattern_matches(NameKind::Sub, s.as_bytes(), name),
             NameMatch::Reg(re) => re.is_match(name),
         }
+    }
+}
+
+/// Whether `name` matches `pattern` by `kind`, ignoring ASCII case. An empty substring matches
+/// every name, as HAProxy's `sub` does.
+pub(super) fn pattern_matches(kind: NameKind, pattern: &[u8], name: &[u8]) -> bool {
+    match kind {
+        NameKind::Str => name.eq_ignore_ascii_case(pattern),
+        NameKind::Beg => name.len() >= pattern.len() && name[..pattern.len()].eq_ignore_ascii_case(pattern),
+        NameKind::End => name.len() >= pattern.len() && name[name.len() - pattern.len()..].eq_ignore_ascii_case(pattern),
+        NameKind::Sub => pattern.is_empty() || name.windows(pattern.len()).any(|w| w.eq_ignore_ascii_case(pattern)),
     }
 }
 

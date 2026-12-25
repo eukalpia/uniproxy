@@ -36,6 +36,8 @@ pub const SERVER_KEYWORDS: &[(&str, usize)] = &[
     ("fastinter", 1),
     ("force-tlsv12", 0),
     ("force-tlsv13", 0),
+    ("guid", 1),
+    ("id", 1),
     ("idle-ping", 1),
     ("init-state", 1),
     ("inter", 1),

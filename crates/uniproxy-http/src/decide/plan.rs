@@ -48,6 +48,8 @@ pub(crate) struct Plan {
     pub offers: Vec<u8>,
     /// The client knows of interim responses.
     pub interim: bool,
+    /// The 103 responses of `early-hint` rules, sent before the answer. Empty for most sites.
+    pub early_hints: Vec<Vec<(Vec<u8>, Vec<u8>)>>,
     /// The answer tells the client of HTTP/3.
     pub alt_svc: bool,
     /// The `upgrade` is to WebSocket and nothing else.
@@ -214,6 +216,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         websocket: offers.eq_ignore_ascii_case(b"websocket"),
         offers,
         interim: received.version != Version::Http10,
+        early_hints: hints_for(edits, received.version != Version::Http10),
         ask,
         fastcgi,
         wants_trailers: header(received.headers, b"te").is_some_and(names_trailers),
@@ -230,6 +233,14 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         packets: edits.map(Edits::to_server).unwrap_or_default(),
         pace,
     })
+}
+
+/// The 103 responses that the rules ask for, when the client knows of interim responses.
+fn hints_for(edits: Option<&Edits>, interim: bool) -> Vec<Vec<(Vec<u8>, Vec<u8>)>> {
+    match edits {
+        Some(e) if interim => e.early_hints().to_vec(),
+        _ => Vec::new(),
+    }
 }
 
 /// Whether a `TE` value lists `trailers`.

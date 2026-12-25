@@ -62,6 +62,8 @@ pub(crate) struct Services {
     log_forwards: Vec<Forwarder>,
     /// Follows the addresses of the servers until dropped.
     _names: Arc<Names>,
+    /// The automatic update of OCSP responses (`tls.ocsp.update`), taken by the thread beside.
+    ocsp: Mutex<Option<uniproxy_tls::OcspUpdater>>,
     /// The `mailers` sections, when the configuration has any.
     mail: Option<Arc<Mail>>,
     /// The `peers` sections with stick tables: their tasks start on thread 0.
@@ -99,6 +101,17 @@ struct Http {
     acme: Mutex<Option<certs::Acme>>,
 }
 
+/// The settings of `tls.ocsp`, as the update task takes them: delays in seconds.
+fn ocsp_policy(o: &uniproxy_config::model::OcspUpdate) -> uniproxy_tls::OcspPolicy {
+    uniproxy_tls::OcspPolicy {
+        update: o.update,
+        min_delay: i64::try_from(o.min_delay.as_secs()).unwrap_or(i64::MAX),
+        max_delay: i64::try_from(o.max_delay.as_secs()).unwrap_or(i64::MAX),
+        timeout: o.timeout,
+        proxy: o.proxy.clone(),
+    }
+}
+
 impl Services {
     /// `open_files`: how many files the sites may hold open to send them.
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, open_files: usize, dir: Option<&Path>) -> Result<Services, String> {
@@ -108,6 +121,7 @@ impl Services {
         let acls = acls(config, dir)?;
         // Before anything has a variable.
         uniproxy_rules::vars::set_limits(var_limits(config));
+        uniproxy_rules::vars::set_from_map_max(config.limits.vars.from_map_max);
         uniproxy_core::stick::count::set_codes(config.http_codes);
         let global_vars = uniproxy_core::global_vars::compile(&config.global_vars, &acls)?;
         uniproxy_core::global_vars::set(&global_vars)?;
@@ -169,6 +183,7 @@ impl Services {
         // They write until they are dropped, and then what they hold.
         lifecycle::at_the_end(move || drop(loggers));
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
+        let ocsp = config.tls.ocsp.update.then(|| uniproxy_tls::OcspUpdater::new(certs.clone(), ocsp_policy(&config.tls.ocsp)));
         let admin = match &config.listen.admin {
             Some(address) => {
                 let shared = admin_listener(address, &config.listen.admin_opts)?;
@@ -208,7 +223,7 @@ impl Services {
         }
         // Now, for the threads begin with their clients whenever each of them is ready.
         let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
-        Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), logs, tcp_logs, log_forwards })
+        Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, log_forwards })
     }
 
     /// Tells the workers before this one that it serves now. Nothing may fail after it.
@@ -286,6 +301,7 @@ impl Services {
         let mail: Vec<_> = self.mail.iter().flat_map(|m| m.sections()).cloned().collect();
         let checks = std::mem::take(&mut *self.checks.lock().unwrap());
         let acme = self.http.as_ref().and_then(|h| h.acme.lock().unwrap().take());
+        let ocsp = self.ocsp.lock().unwrap().take();
         let admin = self.admin.lock().unwrap().take();
         let work = move || async move {
             for section in mail {
@@ -294,6 +310,9 @@ impl Services {
             checks.into_iter().for_each(Begun::run);
             if let Some(acme) = acme {
                 rt::spawn(acme.run());
+            }
+            if let Some(ocsp) = ocsp {
+                rt::spawn(ocsp.run());
             }
             if let Some((l, admin, tls)) = admin {
                 let accept = l.local(&ThreadCtx { index: 0, threads: 1 });
@@ -382,7 +401,7 @@ fn with_servers(acls: &AclSet, servers: impl IntoIterator<Item = String>) -> Acl
 
 /// `limits.vars`
 fn var_limits(config: &Config) -> uniproxy_rules::vars::Limits {
-    let uniproxy_config::model::VarLimits { global, proc, sess, txn, reqres, check } = config.limits.vars;
+    let uniproxy_config::model::VarLimits { global, proc, sess, txn, reqres, check, .. } = config.limits.vars;
     let [global, proc, sess, txn, reqres, check] = [global, proc, sess, txn, reqres, check].map(|n| usize::try_from(n).unwrap_or(usize::MAX));
     uniproxy_rules::vars::Limits { global, proc, sess, txn, reqres, check }
 }
@@ -527,6 +546,7 @@ fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<L
 fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, dir: Option<&Path>, tcp: &[Tcp]) -> Maker {
     let shared = config.tcp.iter().zip(tcp).map(|(t, l)| Shared { health: t.health.clone(), socket: t.server_socket.clone(), alert: l.checks.alert().cloned() });
     Maker {
+        guids: crate::newcomers::config_guids(config),
         http: http.map(|h| h.svc.clone()),
         tcp: meters.overview().backends.iter().map(|b| b.name.clone()).zip(shared).collect(),
         acls: acls.clone(),
@@ -596,6 +616,9 @@ pub(crate) struct Tcp {
     checks: Checks,
     cfg: TcpProxyConfig,
     logging: TcpLogging,
+    /// HAProxy `id` and `guid` of the listener's proxy.
+    number: u32,
+    guid: Option<Box<str>>,
 }
 
 impl Tcp {
@@ -609,6 +632,8 @@ impl Tcp {
             name: self.name(),
             pool: self.pool.clone(),
             gate: self.cfg.gate.clone(),
+            number: self.number,
+            guid: self.guid.clone(),
         }
     }
 }
@@ -634,6 +659,8 @@ fn tcp(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, global: &Arc<G
     let gate = Gate::of(format!("tcp:{}", shared.local_addr()), limits, global.clone());
     gate.attach(shared.close_handle());
     Ok(Tcp {
+        number: t.ident.id,
+        guid: t.ident.guid.as_ref().map(|g| g.value.as_str().into()),
         shared,
         pool: Pool::with_limits(specs, algo),
         checks: checks.done(),

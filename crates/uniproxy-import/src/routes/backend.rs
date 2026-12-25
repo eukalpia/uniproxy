@@ -4,7 +4,7 @@ use crate::interp::{Ctx, Proxy, Server};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
-use uniproxy_config::model::{Address, Backend, BackendTls, HealthCheck, ServerSocket, Sni};
+use uniproxy_config::model::{Address, Backend, BackendTls, Guid, HealthCheck, ServerSocket, Sni};
 
 /// The TLS settings of the servers of a route. What they agree on is for the route; where they do
 /// not, each has its own. A server without `ssl` is not affected by them.
@@ -120,6 +120,12 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             cx.diags.error(s.line, format!("weight сервера \"{}\" = {weight} больше 256", s.name));
             return None;
         }
+        if let Some(n) = s.params.id
+            && out.iter().any(|b| b.id_at.is_some() && b.id == n)
+        {
+            cx.diags.error(s.line, format!("id {n} сервера \"{}\" уже занят другим сервером бэкенда", s.name));
+            return None;
+        }
         if out.iter().any(|b| b.addr == addr) {
             cx.diags.error(s.line, format!("адрес сервера \"{}\" повторяет другой сервер бэкенда: UniProxy требует разные адреса", s.name));
             return None;
@@ -151,6 +157,9 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             maxqueue: s.params.maxqueue.unwrap_or(0),
             shutdown_when_down: s.params.more.shutdown_when_down,
             shutdown_backups_when_up: s.params.more.shutdown_backups_when_up,
+            id: s.params.id.unwrap_or(0),
+            id_at: s.params.id.map(|_| (s.line, 0)),
+            guid: s.params.guid.as_ref().map(|g| Guid { value: g.clone(), line: s.line, col: 0 }),
             ..Backend::new(addr)
         });
     }

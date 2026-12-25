@@ -45,6 +45,37 @@ pub struct GlobalTls {
     /// `strict_sni`: a name that no certificate has, and a client without a name, get no
     /// certificate (the handshake fails), instead of the default one (HAProxy `strict-sni`).
     pub strict_sni: bool,
+    /// `ocsp`: the automatic update of the OCSP responses that are stapled (HAProxy `ocsp-update`).
+    pub ocsp: OcspUpdate,
+}
+
+/// `tls.ocsp`: how the stapled OCSP responses are kept up to date. Off by default: no request
+/// goes to a responder unless `update` is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcspUpdate {
+    /// `update: on|off`. Off: responses are stapled only when they are given as files.
+    pub update: bool,
+    /// `min_delay`: the shortest time between two requests for one certificate (HAProxy
+    /// `tune.ssl.ocsp-update.mindelay`). 5 minutes.
+    pub min_delay: std::time::Duration,
+    /// `max_delay`: the longest time between two requests (`tune.ssl.ocsp-update.maxdelay`). 1 hour.
+    pub max_delay: std::time::Duration,
+    /// `timeout`: one deadline for a whole request to a responder (`ocsp-update.timeout`). 10 seconds.
+    pub timeout: std::time::Duration,
+    /// `proxy`: an `http://` proxy that the requests go through (`ocsp-update.httpproxy`).
+    pub proxy: Option<String>,
+}
+
+impl Default for OcspUpdate {
+    fn default() -> Self {
+        OcspUpdate {
+            update: false,
+            min_delay: std::time::Duration::from_secs(300),
+            max_delay: std::time::Duration::from_secs(3600),
+            timeout: std::time::Duration::from_secs(10),
+            proxy: None,
+        }
+    }
 }
 
 /// An entry of `certs`: a file or a directory with the key inside or beside it (`<file>.key`), or

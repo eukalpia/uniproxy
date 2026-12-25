@@ -23,6 +23,10 @@ pub struct NamedRef {
 /// Параметры сервера. Значения из `default-server` перекрываются параметрами строки `server`.
 #[derive(Debug, Clone, Default)]
 pub struct ServerParams {
+    /// `id <n>`: the number of the server in its backend (HAProxy `id`).
+    pub id: Option<u32>,
+    /// `guid <string>`: a name unique in the whole configuration.
+    pub guid: Option<String>,
     /// `proto fcgi`: the server speaks FastCGI with the application of its backend.
     pub fcgi: bool,
     pub check: Option<bool>,
@@ -89,6 +93,13 @@ pub(super) fn default_server(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inh
     ) {
         let mut params = p.default_server.clone();
         server_params(&mut params, args, line, cx);
+        // HAProxy refuses these in default-server (default_ok 0): a name is for one server.
+        for kw in ["id", "guid"] {
+            if args.iter().any(|w| w.text == kw) && (kw == "id" && params.id.is_some() || kw == "guid" && params.guid.is_some()) {
+                cx.diags.error(line, format!("'{kw}' option is not accepted in default-server sections"));
+                return;
+            }
+        }
         p.default_server = params;
     }
 }
@@ -175,7 +186,15 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 Some(Ok(ms)) => params.slowstart = Some(ms),
                 _ => cx.diags.error(line, "server: slowstart: неверное время"),
             },
-            "id" | "guid" | "npn" | "pool-low-conn" => {
+            "id" => match next_value(args, &mut i).map(|w| w.parse::<u64>()) {
+                Some(Ok(n @ 1..=4_294_967_295)) => params.id = Some(n as u32),
+                _ => cx.diags.error(line, "server: id должен быть числом от 1 до 4294967295"),
+            },
+            "guid" => match next_value(args, &mut i) {
+                Some(g) if guid_is_valid(&g) => params.guid = Some(g),
+                _ => cx.diags.error(line, "server: guid: от 1 до 127 символов из букв, цифр, '.', ':', '_' и '-'"),
+            },
+            "npn" | "pool-low-conn" => {
                 let _ = next_value(args, &mut i);
                 cx.diags.error(line, format!("server: параметр \"{opt}\" не переносится: {}", unsupported_reason(opt)));
             }
@@ -253,11 +272,14 @@ fn server_number(params: &mut ServerParams, opt: &str, args: &[Word], i: &mut us
     }
 }
 
+/// The syntax of HAProxy's `guid`: 1 to 127 characters of letters, digits, `.`, `:`, `_` and `-`.
+pub(super) fn guid_is_valid(g: &str) -> bool {
+    (1..=127).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'_' | b'-'))
+}
+
 /// Why a parameter that takes a value is not carried over; shown in the error.
 fn unsupported_reason(opt: &str) -> &'static str {
     match opt {
-        "id" => "серверы UniProxy адресуются именами; хеш по id (hash-key id) не повторяется",
-        "guid" => "глобальных идентификаторов серверов нет",
         "npn" => "NPN устарел и заменён ALPN; UniProxy NPN не реализует",
         _ => "простаивающие соединения не переходят между потоками, порог не нужен",
     }

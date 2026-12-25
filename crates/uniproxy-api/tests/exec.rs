@@ -434,6 +434,16 @@ fn expert_and_experimental_mode_are_recorded() {
     let cmd = parse_line("experimental-mode on").unwrap().remove(0);
     execute(&cmd, &mut session, &mut be);
     assert!(session.experimental());
+    // Without an argument the mode is told and left as it is.
+    for (line, want) in [
+        ("expert-mode", "expert-mode is ON\n"),
+        ("expert-mode", "expert-mode is ON\n"),
+        ("experimental-mode off", ""),
+        ("experimental-mode", "experimental-mode is OFF\n"),
+    ] {
+        let cmd = parse_line(line).unwrap().remove(0);
+        assert_eq!(execute(&cmd, &mut session, &mut be).text, want, "{line}");
+    }
 }
 
 #[test]
@@ -722,6 +732,7 @@ fn severity_output_prefixes_feedback_and_errors_but_not_show_output() {
     assert_eq!(step("set maxconn global 0", &mut session).text, "");
     assert_eq!(step("disable frontend nope", &mut session).text, "[3]: No such frontend.\n");
     assert!(step("show backend", &mut session).text.starts_with("# name\n"));
+    assert!(step("show map nope", &mut session).text.starts_with("[3]: Unknown map identifier."));
     assert_eq!(step("set severity-output string", &mut session).text, "");
     assert_eq!(step("disable frontend nope", &mut session).text, "[ERR]: No such frontend.\n");
     assert_eq!(step("set severity-output none", &mut session).text, "");
@@ -776,11 +787,15 @@ fn show_sess_lists_connections_as_haproxy_does_and_shutdown_session_ends_one() {
 }
 
 #[test]
-fn show_schema_json_is_the_schema_of_show_info_json() {
+fn show_schema_json_describes_show_info_and_show_stat() {
     let mut be = Mock::new();
     let schema = text(&mut be, Level::User, "show schema json");
     assert!(schema.starts_with("{\"$schema\""), "{schema}");
-    assert!(schema.contains("\"processNum\""), "{schema}");
+    for part in ["\"title\":\"Info\"", "\"title\":\"Stat\"", "\"processNum\"", "\"objType\"", "\"proxyId\""] {
+        assert!(schema.contains(part), "{part}: {schema}");
+    }
+    let count = |c: char| schema.chars().filter(|&x| x == c).count();
+    assert_eq!((count('{'), count('[')), (count('}'), count(']')), "{schema}");
 }
 
 #[test]

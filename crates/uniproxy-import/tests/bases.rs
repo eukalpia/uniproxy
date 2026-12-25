@@ -1,4 +1,4 @@
-//! `node`, `description`, `ca-base`, `key-base` and `default-path` of the global section.
+//! `node`, `worker-id`, `description`, `ca-base`, `key-base` and `default-path` of the global section.
 
 use crate::common;
 use common::*;
@@ -23,6 +23,39 @@ fn node_and_description_become_run_settings() {
     let (cfg, _) = ok(src);
     assert_eq!(cfg.run.node.as_deref(), Some("edge-1"));
     assert_eq!(cfg.run.description.as_deref(), Some("Edge for the shop in Rome"));
+}
+
+#[test]
+fn worker_id_becomes_the_worker_identifier() {
+    let src = "global\n\
+               \x20   worker-id pop7-edge.1\n\
+               defaults\n\
+               \x20   mode http\n\
+               frontend web\n\
+               \x20   bind :8080\n\
+               \x20   default_backend app\n\
+               backend app\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(cfg.run.worker_id.as_deref(), Some("pop7-edge.1"));
+}
+
+#[test]
+fn a_variable_in_worker_id_is_empty_and_warned_about() {
+    // HAProxy sets HAPROXY_WORKER_ID before it reads the file; this importer expands variables from
+    // the environment of the process, where it is not set. The value is then empty, and the import says so.
+    let src = "global\n\
+               \x20   worker-id \"pop7-${HAPROXY_WORKER_ID}\"\n\
+               defaults\n\
+               \x20   mode http\n\
+               frontend web\n\
+               \x20   bind :8080\n\
+               \x20   default_backend app\n\
+               backend app\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, d) = ok(src);
+    assert_eq!(cfg.run.worker_id.as_deref(), Some("pop7-"));
+    assert!(has_warning(&d, 2, "HAPROXY_WORKER_ID"));
 }
 
 #[test]

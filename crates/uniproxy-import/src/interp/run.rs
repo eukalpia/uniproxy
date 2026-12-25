@@ -1,6 +1,6 @@
 //! `node` and `description` of the global section (configuration.txt 3.x): the name and the text
 //! of this node, shown by `show info` and the statistics. They become `run.node` and
-//! `run.description`.
+//! `run.description`. `worker-id` becomes `run.worker_id`.
 
 use super::logging::GlobalOpts;
 use super::Ctx;
@@ -26,6 +26,13 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
                 }
             }
         }
+        "worker-id" => match args {
+            [id] => match uniproxy_config::value::parse_worker_id(&id.text) {
+                Ok(v) => g.worker_id = Some((v, line)),
+                Err(e) => cx.diags.error(line, format!("worker-id: {}", e.message)),
+            },
+            _ => cx.diags.error(line, "worker-id принимает ровно один идентификатор"),
+        },
         _ => return false,
     }
     true

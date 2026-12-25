@@ -245,10 +245,23 @@
               "description": "Сервер стартует выключенным (maintenance): трафика нет, пока `enable server` в runtime API не включит его. Перезагрузка читает конфиг заново.",
               "type": "boolean"
             },
+            "guid": {
+              "description": "Глобальное имя сервера (HAProxy guid). Уникально во всей конфигурации.",
+              "maxLength": 127,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string"
+            },
             "http2": {
               "default": false,
               "description": "HTTP/2 к серверу (gRPC); то же, что h2:// (с TLS) или h2c:// (без TLS) в адресе. С TLS сервер может выбрать HTTP/1.1.",
               "type": "boolean"
+            },
+            "id": {
+              "description": "Номер сервера в маршруте (HAProxy id). Уникален в маршруте; без него номер выдаётся по порядку, пропуская записанные.",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
             },
             "idle_ping": {
               "$ref": "#/$defs/duration",
@@ -1113,6 +1126,35 @@
             "1.3"
           ]
         },
+        "ocsp": {
+          "additionalProperties": false,
+          "properties": {
+            "max_delay": {
+              "description": "Самое длинное время между двумя запросами (1h).",
+              "type": "string"
+            },
+            "min_delay": {
+              "description": "Самое короткое время между двумя запросами для одного сертификата (5m).",
+              "type": "string"
+            },
+            "proxy": {
+              "description": "http-прокси для запросов OCSP (ocsp-update.httpproxy).",
+              "pattern": "^http://",
+              "type": "string"
+            },
+            "timeout": {
+              "description": "Время на весь запрос к серверу OCSP (10s).",
+              "type": "string"
+            },
+            "update": {
+              "default": false,
+              "description": "Обновлять ответы OCSP, которые отдаются вместе с сертификатами (ocsp-update в HAProxy). Выключено: ни один запрос не уходит к серверу OCSP.",
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
         "session_cache": {
           "default": 20000,
           "description": "Сколько сеансов помнит кеш идентификаторов сеанса (tune.ssl.cachesize); 0 — кеша нет.",
@@ -1781,6 +1823,13 @@
               ],
               "description": "Байт на переменные одной проверки сервера. 0, как и по умолчанию, — без предела."
             },
+            "from_map_max": {
+              "default": 100,
+              "description": "Записей карты, которые одно правило set-vars-from-map обрабатывает (HAProxy tune.vars.from-map.max).",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "global": {
               "anyOf": [
                 {
@@ -1899,6 +1948,19 @@
                     "integer"
                   ]
                 },
+                "guid_prefix": {
+                  "description": "Префикс глобального имени слушателя: префикс-0 (HAProxy guid-prefix).",
+                  "maxLength": 125,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9._:-]+$",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Номер слушателя в прокси (HAProxy bind id).",
+                  "maximum": 4294967295,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
                   "maxLength": 15,
@@ -1929,6 +1991,11 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "label": {
+                  "description": "Надпись слушателя (HAProxy bind label).",
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "mode": {
                   "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
                   "pattern": "^0?[0-7]{3}$",
@@ -1942,6 +2009,11 @@
                   "maximum": 65535,
                   "minimum": 88,
                   "type": "integer"
+                },
+                "name": {
+                  "description": "Имя слушателя в статистике (HAProxy bind name).",
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "names": {
                   "description": "Имена, по которым эндпоинт отвечает сверх localhost и адресов (Host без порта). Без регистра.",
@@ -2064,6 +2136,19 @@
                     "integer"
                   ]
                 },
+                "guid_prefix": {
+                  "description": "Префикс глобального имени слушателя: префикс-0 (HAProxy guid-prefix).",
+                  "maxLength": 125,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9._:-]+$",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Номер слушателя в прокси (HAProxy bind id).",
+                  "maximum": 4294967295,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "idle_ping": {
                   "$ref": "#/$defs/duration",
                   "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
@@ -2098,6 +2183,11 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "label": {
+                  "description": "Надпись слушателя (HAProxy bind label).",
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "max_connections": {
                   "description": "Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.",
                   "maximum": 10000000,
@@ -2123,6 +2213,11 @@
                   "maximum": 65535,
                   "minimum": 88,
                   "type": "integer"
+                },
+                "name": {
+                  "description": "Имя слушателя в статистике (HAProxy bind name).",
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
@@ -2304,6 +2399,19 @@
                     "integer"
                   ]
                 },
+                "guid_prefix": {
+                  "description": "Префикс глобального имени слушателя: префикс-0 (HAProxy guid-prefix).",
+                  "maxLength": 125,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9._:-]+$",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Номер слушателя в прокси (HAProxy bind id).",
+                  "maximum": 4294967295,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "idle_ping": {
                   "$ref": "#/$defs/duration",
                   "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
@@ -2338,6 +2446,11 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "label": {
+                  "description": "Надпись слушателя (HAProxy bind label).",
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "max_connections": {
                   "description": "Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.",
                   "maximum": 10000000,
@@ -2363,6 +2476,11 @@
                   "maximum": 65535,
                   "minimum": 88,
                   "type": "integer"
+                },
+                "name": {
+                  "description": "Имя слушателя в статистике (HAProxy bind name).",
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
@@ -2972,6 +3090,13 @@
           "minimum": 1,
           "type": "integer"
         },
+        "guid": {
+          "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей.",
+          "maxLength": 127,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]+$",
+          "type": "string"
+        },
         "hash": {
           "$ref": "#/$defs/hash",
           "description": "Для balance source|uri|url_param|hdr."
@@ -3008,6 +3133,12 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "id": {
+          "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные.",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
         },
         "ignore_persist": {
           "items": {
@@ -4012,9 +4143,22 @@
           "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull).",
           "type": "boolean"
         },
+        "guid": {
+          "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей.",
+          "maxLength": 127,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]+$",
+          "type": "string"
+        },
         "health": {
           "$ref": "#/$defs/health",
           "description": "По умолчанию проверка соединением (type: tcp)."
+        },
+        "id": {
+          "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные.",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
         },
         "listen": {
           "anyOf": [
@@ -4051,6 +4195,19 @@
                     "integer"
                   ]
                 },
+                "guid_prefix": {
+                  "description": "Префикс глобального имени слушателя: префикс-0 (HAProxy guid-prefix).",
+                  "maxLength": 125,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9._:-]+$",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Номер слушателя в прокси (HAProxy bind id).",
+                  "maximum": 4294967295,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
                   "maxLength": 15,
@@ -4081,6 +4238,11 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "label": {
+                  "description": "Надпись слушателя (HAProxy bind label).",
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "mode": {
                   "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
                   "pattern": "^0?[0-7]{3}$",
@@ -4094,6 +4256,11 @@
                   "maximum": 65535,
                   "minimum": 88,
                   "type": "integer"
+                },
+                "name": {
+                  "description": "Имя слушателя в статистике (HAProxy bind name).",
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
@@ -5171,6 +5338,13 @@
         "user": {
           "description": "Пользователь после открытия портов (вместо root).",
           "type": "string"
+        },
+        "worker_id": {
+          "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте.",
+          "maxLength": 127,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]+$",
+          "type": "string"
         }
       },
       "required": [],
@@ -5252,6 +5426,10 @@
             "maximum": 1024,
             "minimum": 1,
             "type": "integer"
+          },
+          "nopurge": {
+            "description": "Полная таблица не принимает новые ключи вместо вытеснения старых (HAProxy nopurge).",
+            "type": "boolean"
           },
           "peers": {
             "description": "Имя секции peers, с которой таблица синхронизируется.",

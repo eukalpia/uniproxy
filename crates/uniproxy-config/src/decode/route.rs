@@ -15,7 +15,7 @@ use super::rules::{decode_header_rules, decode_matchers, decode_rule_list};
 use super::util::{LIST_MSG, fields, get, null_error, parse_count, plain_typed, required, text};
 
 const ROUTE_KEYS: &[&str] = &[
-    "name", "path", "methods", "header", "query", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
+    "name", "id", "guid", "path", "methods", "header", "query", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
     "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts",
 ];
 

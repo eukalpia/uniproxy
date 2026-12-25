@@ -5,6 +5,7 @@
 //! "nothing to report" (for listings), so a backend only overrides what it supports.
 
 use crate::certs::CertFiles;
+use crate::ocsp::OcspFiles;
 use crate::crt_lists::CrtListFiles;
 use crate::trust::TrustFiles;
 use crate::command::{AdminState, BackendCmd, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
@@ -31,6 +32,11 @@ pub trait Backend {
 
     /// Names of all backends, in configuration order.
     fn backend_names(&self) -> Vec<String>;
+
+    /// Whether a backend is called `name`. As in HAProxy, `#<id>` names a backend by its number.
+    fn has_backend(&self, name: &str) -> bool {
+        self.backend_names().iter().any(|n| n == name)
+    }
 
     /// A server to control, or `None` when the backend or server does not exist.
     fn server(&mut self, backend: &str, server: &str) -> Option<&mut dyn ServerControl>;
@@ -111,6 +117,12 @@ pub trait Backend {
     /// The certificate files for `show|new|set|commit|abort|del ssl cert`. `None`: the backend
     /// keeps none, and the commands say so.
     fn certs(&mut self) -> Option<&mut dyn CertFiles> {
+        None
+    }
+
+    /// The OCSP responses for `show|set|update ssl ocsp-response` and `show ssl ocsp-updates`. `None`:
+    /// the backend keeps none, and the commands say so.
+    fn ocsp(&mut self) -> Option<&mut dyn OcspFiles> {
         None
     }
 

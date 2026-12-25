@@ -46,6 +46,8 @@ pub struct Listen {
 /// `nolinger`, `tcp_user_timeout`) применяются к каждому принятому соединению.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListenOptions {
+    /// HAProxy `bind` `id`, `name`, `label`, `guid-prefix` (см. `ListenerNames`).
+    pub names: super::ListenerNames,
     /// Очередь `listen(2)`, от 1 до 65535. `None`: 1024.
     pub backlog: Option<u32>,
     /// Linux `TCP_DEFER_ACCEPT`: принимать только когда пришли данные.

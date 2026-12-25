@@ -26,6 +26,7 @@ const RUN_KEYS: &[&str] = &[
     "open_files_hard",
     "strict_limits",
     "mworker_max_reloads",
+    "worker_id",
 ];
 
 const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
@@ -201,6 +202,12 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             None => ok = false,
         }
     }
+    if let Some(e) = get(entries, "worker_id") {
+        match typed(d, &e.value, value::parse_worker_id) {
+            Some(id) => r.worker_id = Some(id),
+            None => ok = false,
+        }
+    }
     if let Some(e) = get(entries, "strict_limits") {
         match bool_value(d, &e.value) {
             Some(b) => r.strict_limits = b,
@@ -326,9 +333,10 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
     })
 }
 
-/// `vars: { global, proc, sess, txn, reqres, check }`: sizes of the variables (`tune.vars.*`), in bytes.
+/// `vars: { global, proc, sess, txn, reqres, check, from_map_max }`: sizes of the variables
+/// (`tune.vars.*`), in bytes, and the entries of `set-vars-from-map` per evaluation.
 fn decode_var_limits(d: &mut Diags, node: &Node) -> Option<VarLimits> {
-    let entries = fields(d, node, &["global", "proc", "sess", "txn", "reqres", "check"])?;
+    let entries = fields(d, node, &["global", "proc", "sess", "txn", "reqres", "check", "from_map_max"])?;
     let mut limits = VarLimits::default();
     for (key, slot) in [
         ("global", &mut limits.global),
@@ -348,6 +356,9 @@ fn decode_var_limits(d: &mut Diags, node: &Node) -> Option<VarLimits> {
                 }
             })?;
         }
+    }
+    if let Some(e) = get(entries, "from_map_max") {
+        limits.from_map_max = typed(d, &e.value, |s| value::parse_count_in(s, "from_map_max", 0, u32::MAX))?;
     }
     Some(limits)
 }

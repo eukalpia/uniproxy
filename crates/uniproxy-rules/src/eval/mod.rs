@@ -9,9 +9,10 @@
 //! so far laid over it ([`EditedCtx`]), as HAProxy applies actions immediately.
 
 use regex::bytes::Captures;
+use uniproxy_acl::cast::cast;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
-use uniproxy_acl::sample::Sample;
+use uniproxy_acl::sample::{Kind, Sample};
 use self::bandwidth::bandwidth_of;
 use self::client::change_client;
 use crate::edits::{EditedCtx, Edits, StickOp, Suspend, TimeoutKind};
@@ -25,7 +26,10 @@ use self::stick::{apply_stick, stick_value};
 use self::timing::{retries_of, suspension_of, time_of};
 
 mod bandwidth;
+mod bin_headers;
+pub(crate) use bin_headers::is_immutable;
 mod client;
+mod from_map;
 mod headers;
 mod lists;
 mod reply;
@@ -137,8 +141,17 @@ impl RuleSet {
         edits: &mut Edits,
     ) -> Flow {
         let response = self.phase.is_response();
+        if !matches!(action, Action::EarlyHint { .. }) {
+            edits.end_early_hints();
+        }
         match action {
             Action::Allow => return Flow::Stop(Verdict::Continue),
+            // 0-RTT is never offered, so the handshake is over when the request is read.
+            Action::WaitForHandshake => {}
+            Action::EarlyHint { name, fmt } => {
+                let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                edits.push_early_hint(name.as_bytes(), value);
+            }
             Action::Reject => return Flow::Stop(Verdict::Reject),
             Action::SilentDrop { rst_ttl } => return Flow::Stop(Verdict::Vanish { hops: *rst_ttl }),
             Action::Reply(spec) => {
@@ -189,6 +202,36 @@ impl RuleSet {
                 edits
                     .headers_mut(response, ctx)
                     .retain(|(n, _)| !matcher.matches(n));
+            }
+            Action::BinHeaders { set, expr, prefix } => {
+                let block = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    expr.eval(&view, scratch).and_then(|s| cast(s, Kind::Bin)).map(|s| match s {
+                        Sample::Bin(b) => b.into_owned(),
+                        _ => Vec::new(),
+                    })
+                };
+                // A sample that is not there changes nothing, as in HAProxy.
+                if let Some(block) = block {
+                    let prefix = prefix.as_deref().map(str::as_bytes);
+                    if bin_headers::set_or_add(edits, response, ctx, &block, prefix, *set).is_err() {
+                        return Flow::Stop(Verdict::Respond(internal_error()));
+                    }
+                }
+            }
+            Action::DelBinHeaders { expr, method } => {
+                let block = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    expr.eval(&view, scratch).and_then(|s| cast(s, Kind::Bin)).map(|s| match s {
+                        Sample::Bin(b) => b.into_owned(),
+                        _ => Vec::new(),
+                    })
+                };
+                if let Some(block) = block
+                    && bin_headers::delete(edits, response, ctx, &block, *method).is_err()
+                {
+                    return Flow::Stop(Verdict::Respond(internal_error()));
+                }
             }
             Action::ReplaceHeader {
                 name,
@@ -258,6 +301,7 @@ impl RuleSet {
                 }
             }
             Action::UnsetVar(name) => edits.set_var(name, None),
+            Action::SetVarsFromMap { scope, list, kind, max } => from_map::set_from_map(edits, scope, list, *kind, *max),
             Action::ChangeList(c) => change_list(c, ctx, &*edits, scratch),
             Action::SetLogLevel(level) => edits.set_log_level(*level),
             Action::SetStatus { code, reason } => edits.set_status(*code, reason.clone()),
@@ -358,6 +402,20 @@ fn bad_request() -> Reply {
     Reply {
         status: 400,
         reason: reason_phrase(400).to_owned(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        delay: None,
+        error_page: Some(crate::rule::ErrorPage::Default),
+        refusal: false,
+    }
+}
+
+/// The answer to a rule whose action cannot be carried out on what the client sent: HAProxy's
+/// `SF_ERR_PRXCOND`, which the client sees as an internal error.
+fn internal_error() -> Reply {
+    Reply {
+        status: 500,
+        reason: reason_phrase(500).to_owned(),
         headers: Vec::new(),
         body: Vec::new(),
         delay: None,

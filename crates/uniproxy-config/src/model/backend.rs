@@ -73,6 +73,22 @@ pub struct Backend {
     pub idle_ping: Option<Duration>,
     /// HAProxy `pool-conn-name`: a format; only requests that give the same share connections.
     pub pool_name: Option<String>,
+    /// HAProxy `id`: the number of this server in its route, unique there. Written or automatic
+    /// (the next free number in order), given by the decoder; 0 only before the check.
+    pub id: u32,
+    /// Line and column of `id:` when it is written; `None` when the number is automatic.
+    pub id_at: Option<(usize, usize)>,
+    /// HAProxy `guid`: a name unique among the servers of the configuration (routes and listeners
+    /// do not take part yet).
+    pub guid: Option<Guid>,
+}
+
+/// `guid: <значение>` сервера: где записано, чтобы сообщить о повторе.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guid {
+    pub value: String,
+    pub line: usize,
+    pub col: usize,
 }
 
 /// `track: [<маршрут>/]<имя сервера>`: whose state this server takes. Without a route, the server is
@@ -137,6 +153,9 @@ impl Backend {
             strict_max_connections: false,
             idle_ping: None,
             pool_name: None,
+            id: 0,
+            id_at: None,
+            guid: None,
         }
     }
 

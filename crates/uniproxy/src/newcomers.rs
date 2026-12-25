@@ -17,6 +17,8 @@ use uniproxy_import::{Around, SERVER_KEYWORDS, server_line};
 use crate::sockopts;
 
 pub(crate) struct Maker {
+    /// Every `guid` of the configuration but those of servers, which may be gone.
+    pub guids: std::collections::HashSet<String>,
     pub http: Option<Arc<HttpService>>,
     /// What the servers of each TCP listener have in common, by its name in the statistics.
     pub tcp: Vec<(String, Shared)>,
@@ -42,31 +44,59 @@ impl ServerMaker for Maker {
         let read = |around| {
             let line = server_line(around, server, words, dir)?;
             let addrs = addrs(&line.backend.addr)?;
+            // The loader numbers a server that writes no id: only a written number is taken.
+            let written = line.backend.id_at.is_some();
             let wanted = Wanted { backend: line.backend, tls: line.tls, socket: line.socket, health: line.health };
-            Ok::<_, String>((wanted, addrs, line.track, line.warnings))
+            Ok::<_, String>((wanted, addrs, line.track, line.warnings, written))
         };
-        let (newcomer, track, warnings) = match (mode, &self.http) {
+        let (mut newcomer, track, warnings, written) = match (mode, &self.http) {
             (Mode::Http, Some(http)) => {
                 let proxy = http.proxy(backend).ok_or("No such backend.")?;
-                let (wanted, addrs, track, warnings) = read(Around {
+                let (wanted, addrs, track, warnings, written) = read(Around {
                     http: true,
                     cookies: proxy.cookie.is_some(),
                     http_checks: matches!(proxy.health.kind, CheckKind::Http),
                     fastcgi: proxy.fastcgi.is_some(),
                     fullconn: proxy.fullconn,
                 })?;
-                (http.newcomer(backend, &wanted, addrs)?, track, warnings)
+                (http.newcomer(backend, &wanted, addrs)?, track, warnings, written)
             }
             _ => {
                 let (_, Shared { health, socket, alert }) = self.tcp.iter().find(|(name, _)| name == backend).ok_or("No such backend.")?;
-                let (wanted, addrs, track, warnings) = read(Around::default())?;
+                let (wanted, addrs, track, warnings, written) = read(Around::default())?;
                 let newcomer = Newcomer { alert: alert.clone(), ..Newcomer::new(&wanted, addrs, (health, socket), &self.acls, self.dir.clone())? };
-                (newcomer, track, warnings)
+                (newcomer, track, warnings, written)
             }
         };
+        if !written {
+            newcomer.spec.number = 0;
+        }
         sockopts::check_newcomer(&newcomer.spec)?;
+        if let Some(g) = newcomer.spec.guid.as_deref().filter(|g| self.guids.contains(*g)) {
+            return Err(uniproxy_admin::guid_taken(g));
+        }
         Ok(Made { newcomer, track, warnings })
     }
+}
+
+/// Every `guid` of the configuration that is not a server's: of its routes, its TCP listeners, and its HTTP
+/// and HTTPS listeners.
+pub(crate) fn config_guids(config: &uniproxy_config::model::Config) -> std::collections::HashSet<String> {
+    use uniproxy_config::model::{Action, Guid};
+    let mut out = std::collections::HashSet::new();
+    let mut add = |g: Option<&Guid>| out.extend(g.map(|g| g.value.clone()));
+    for route in config.sites.iter().flat_map(|s| &s.routes) {
+        if let Action::Proxy(proxy) = &route.action {
+            add(proxy.ident.guid.as_ref());
+        }
+    }
+    for t in &config.tcp {
+        add(t.ident.guid.as_ref());
+        add(t.listen_opts.names.guid.as_ref());
+    }
+    add(config.listen.http_opts.names.guid.as_ref());
+    add(config.listen.https_opts.names.guid.as_ref());
+    out
 }
 
 fn addrs(address: &Address) -> Result<Addrs, String> {

@@ -10,6 +10,7 @@ mod balance;
 mod bandwidth;
 mod bind;
 mod bind_opts;
+mod ident_keys;
 mod cache;
 mod check_connect;
 mod check_list;
@@ -138,6 +139,8 @@ pub struct Proxy {
     pub kind: Kind,
     pub name: Option<String>,
     pub line: usize,
+    /// HAProxy `id` and `guid` of the section (see ident_keys).
+    pub ident: uniproxy_config::model::Ident,
     pub mode: Mode,
     pub binds: Vec<Bind>,
     /// `bind quic4@...` lines: HTTP/3 (see quic.rs).
@@ -208,6 +211,7 @@ impl Proxy {
             kind,
             name,
             line,
+            ident: Default::default(),
             mode: Mode::Tcp,
             binds: Vec::new(),
             quic: Vec::new(),
@@ -296,9 +300,20 @@ pub fn interpret(
 ) -> Proxy {
     let own = name.clone().filter(|_| body.iter().any(|d| d.words[0].is("stick-table")));
     let mut p = Proxy::new(kind, name, line);
+    let mut redirects = Vec::new();
     for (i, d) in body.iter().enumerate() {
         let d = own.as_ref().map_or(Cow::Borrowed(*d), |own| own_table::named(d, own));
+        if kind != Kind::Healthcheck && d.words[0].is("redirect") {
+            redirects.push((d, i < own_from));
+            continue;
+        }
         apply(&mut p, &d, cx, i < own_from);
+    }
+    // HAProxy runs the `redirect` lines after every `http-request` rule of the section.
+    for (d, inherited) in redirects {
+        if !wrong_section(&p, &d, cx, inherited, &[Kind::Frontend, Kind::Backend, Kind::Listen]) {
+            http_request(&mut p, &http_rules::as_http_request(&d), cx, inherited);
+        }
     }
     p
 }
@@ -330,6 +345,7 @@ fn wrong_section(
 }
 
 const FRONT: &[Kind] = &[Kind::Frontend, Kind::Listen];
+const NAMED: &[Kind] = &[Kind::Frontend, Kind::Backend, Kind::Listen];
 const BACK: &[Kind] = &[Kind::Backend, Kind::Listen];
 
 fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
@@ -376,6 +392,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "server-template" => {
             if !wrong_section(p, d, cx, inherited, BACK) {
                 server_template(p, args, line, cx);
+            }
+        }
+        "id" | "guid" => {
+            if !wrong_section(p, d, cx, inherited, NAMED) {
+                ident_keys::proxy_ident(p, kw, args, line, cx);
             }
         }
         "default-server" => default_server(p, d, cx, inherited),

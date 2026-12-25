@@ -22,6 +22,8 @@ pub struct StickTableDef {
     pub peers: Option<PeersRef>,
     /// Only learns from the peers: local changes are not sent (HAProxy `recv-only`).
     pub recv_only: bool,
+    /// A full table refuses new keys instead of dropping old ones (HAProxy `nopurge`).
+    pub nopurge: bool,
     pub file: String,
     pub line: usize,
 }

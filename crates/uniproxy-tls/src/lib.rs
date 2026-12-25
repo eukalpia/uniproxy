@@ -39,6 +39,12 @@ mod crt_resolver;
 mod engine;
 mod error;
 mod info;
+mod ocsp;
+mod ocsp_der;
+mod ocsp_http;
+mod ocsp_update;
+#[cfg(test)]
+mod ocsp_vectors;
 mod live;
 mod keep;
 mod lock;
@@ -59,7 +65,8 @@ pub use info::{Details, key_algorithm};
 pub use keep::{Keep, kept, set_keep};
 pub use live::{ListenerTls, LiveConfig};
 pub use presented::Presented;
-pub use served::{ListenerCerts, ServedCerts};
+pub use served::{ListenerCerts, OcspCandidate, ServedCerts, StapleRow, UpdateState, UpdateStatus};
+pub use ocsp_update::{OcspPolicy, OcspUpdater};
 pub use tickets::TicketKeys;
 pub use sigalgs::{
     Certs,
@@ -115,4 +122,24 @@ impl uniproxy_rt::AsyncStream for TlsClientStream {
     fn leaving(&self) -> uniproxy_rt::Leaving {
         self.tcp().leaving()
     }
+}
+
+/// A store served by one listener, with the leaf of `pki` as its file `a.pem`. For the tests of the
+/// modules, which need the process's certificates.
+#[cfg(test)]
+pub(crate) fn served_for_tests(pki: &ocsp_vectors::Pki) -> std::sync::Arc<ServedCerts> {
+    use rustls::pki_types::PrivateKeyDer;
+    let served = std::sync::Arc::new(ServedCerts::default());
+    let listener = served.listener();
+    let key = ocsp_vectors::pkcs8_leaf(pki);
+    let pem = |label: &str, der: &[u8]| {
+        use base64::Engine;
+        let body = base64::engine::general_purpose::STANDARD.encode(der);
+        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+    };
+    let _ = PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key.clone()));
+    let chain = format!("{}{}", pem("CERTIFICATE", &pki.leaf), pem("CERTIFICATE", &pki.issuer));
+    listener.add("a.pem", chain.as_bytes(), pem("PRIVATE KEY", &key).as_bytes(), &[]).unwrap();
+    listener.publish();
+    served
 }

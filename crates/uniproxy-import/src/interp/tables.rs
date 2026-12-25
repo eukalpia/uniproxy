@@ -4,7 +4,6 @@
 pub(super) const IGNORED_PROXY: &[&str] = &[
     "stats",
     "description",
-    "id",
     "bind-process",
 ];
 
@@ -20,10 +19,6 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
         "monitor-uri не переносится: ответ на проверку задаётся в HAProxy",
     ),
     ("monitor", "monitor не переносится"),
-    (
-        "redirect",
-        "устаревшая форма redirect не переносится: используйте http-request redirect",
-    ),
     ("http-error", "http-error не переносится: подмена ответов"),
     (
         "block",

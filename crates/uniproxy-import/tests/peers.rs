@@ -26,6 +26,29 @@ fn a_peers_section_becomes_peers_with_its_local_member() {
     assert!(matches!(&p.members[1].address, Address::Ip(a) if a.port() == 10000));
 }
 
+/// `enabled` re-enables a section, and a section is enabled anyway.
+#[test]
+fn enabled_in_a_peers_section_changes_nothing() {
+    let plain = ok(&with_table("peers mypeers")).0;
+    let src = with_table("peers mypeers").replacen("peers mypeers\n", "peers mypeers\n    enabled\n", 1);
+    assert!(src.contains("    enabled\n"), "{src}");
+    let (cfg, _) = ok(&src);
+    let names = |c: &uniproxy_config::Config| c.peers[0].members.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&cfg), names(&plain));
+}
+
+#[test]
+fn a_disabled_peers_section_is_left_out_and_its_tables_stay_local() {
+    let src = with_table("peers mypeers recv-only").replacen("peers mypeers\n", "peers mypeers\n    disabled\n", 1);
+    let (cfg, diags) = ok(&src);
+    assert!(cfg.peers.is_empty());
+    assert!(cfg.stick_tables[0].peers.is_none() && !cfg.stick_tables[0].recv_only);
+    assert!(diags.iter().any(|d| d.message.contains("disabled")), "{diags:#?}");
+    // A later `enabled` switches it on again.
+    let src = src.replacen("    disabled\n", "    disabled\n    enabled\n", 1);
+    assert_eq!(ok(&src).0.peers.len(), 1);
+}
+
 #[test]
 fn a_stick_table_with_peers_keeps_its_section() {
     let (cfg, _) = ok(&with_table("peers mypeers"));

@@ -37,6 +37,8 @@ pub(super) static FACTS: &[FetchDef] = facts![
     "http_first_req" Bool Fact::FirstRequest;
     "fs.id" Int Fact::ClientStream;
     "srv_name" Str Fact::ServerName;
+    "so_id" Int Fact::ListenerId;
+    "so_name" Str Fact::ListenerName;
     "txn.status" Int Fact::Status;
     "server_status" Int Fact::ServerStatus;
     "res.ver" Str Fact::ServerVersion;

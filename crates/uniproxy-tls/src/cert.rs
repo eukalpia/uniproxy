@@ -11,6 +11,7 @@ use rustls::sign::CertifiedKey;
 use rustls::{SignatureAlgorithm, SignatureScheme};
 
 use crate::error::Error;
+use crate::ocsp;
 use crate::sigalgs::{self, Certs};
 
 /// Certificates keyed by the DNS names they cover, with an optional default.
@@ -33,6 +34,9 @@ pub struct CertStore {
     /// Keyed by the part after `*.`: `"example.com"` for `*.example.com`.
     wildcard: HashMap<String, Choice>,
     default: Option<Arc<CertifiedKey>>,
+    /// Until when each stapled certificate may be stapled, keyed by the address of its key. A
+    /// certificate whose response has expired is served without it.
+    staples: HashMap<usize, i64>,
     /// The configured name of each certificate that has one, keyed by the address of its key
     /// (an address, so that the map is `Send`; the keys are kept alive by the store).
     names: HashMap<usize, Arc<str>>,
@@ -101,7 +105,22 @@ impl CertStore {
 
     /// The certificate for clients whose name has none.
     pub(crate) fn set_default(&mut self, certified: &Certified) {
+        self.remember_staple(certified);
         self.default = Some(certified.key.clone());
+    }
+
+    fn remember_staple(&mut self, certified: &Certified) {
+        if let Some(good) = certified.staple {
+            self.staples.insert(Arc::as_ptr(&certified.key) as usize, good.expires());
+        }
+    }
+
+    /// A key of this store as a handshake gets it, with the name it has (the name is read from the
+    /// key that was chosen, before any change to it).
+    pub(crate) fn served(&self, key: Arc<CertifiedKey>) -> (Arc<CertifiedKey>, Option<Arc<str>>) {
+        let name = self.name_of(&key);
+        let until = self.staples.get(&(Arc::as_ptr(&key) as usize)).copied();
+        (as_served(key, until), name)
     }
 
     /// Remembers the configured `name` of a certificate that this store serves.
@@ -137,6 +156,7 @@ impl CertStore {
     /// Registers a checked certificate under its names. `sites`: the names of the sites that the
     /// configuration gives it to; it is served for those that it covers, whatever else there is.
     pub(crate) fn insert(&mut self, certified: &Certified, sites: &[String]) {
+        self.remember_staple(certified);
         for site in sites.iter().filter(|s| certified.covers(s)) {
             self.add(site, Reason::ItsOwn, &certified.key);
         }
@@ -186,9 +206,36 @@ impl CertStore {
 pub(crate) struct Certified {
     pub(crate) key: Arc<CertifiedKey>,
     pub(crate) names: Vec<String>,
+    /// The checked response that is stapled, when there is one.
+    pub(crate) staple: Option<ocsp::Good>,
 }
 
 impl Certified {
+    /// The same certificate without its stapled response.
+    pub(crate) fn unstapled(&self) -> Certified {
+        let key = CertifiedKey { cert: self.key.cert.clone(), key: self.key.key.clone(), ocsp: None };
+        Certified { key: Arc::new(key), names: self.names.clone(), staple: None }
+    }
+
+    /// The CertID (SHA-1) of the leaf as its issuer, the second certificate of the chain, names it.
+    pub(crate) fn cert_id(&self) -> Option<crate::ocsp_der::CertId> {
+        let chain = &self.key.cert;
+        let leaf = crate::ocsp_der::cert(chain.first()?.as_ref())?;
+        let issuer = crate::ocsp_der::cert(chain.get(1)?.as_ref())?;
+        Some(crate::ocsp_der::CertId::of(&leaf, &issuer, crate::ocsp_der::Hash::Sha1))
+    }
+
+    /// The same certificate with `response` stapled to it, if the response is good for it at `now`.
+    /// The issuer is the second certificate of the chain: a response is checked against it.
+    pub(crate) fn staple(&self, response: &[u8], now: i64) -> Result<Certified, ocsp::Refusal> {
+        let chain = &self.key.cert;
+        let leaf = chain.first().ok_or(ocsp::Refusal::Malformed)?;
+        let issuer = chain.get(1).ok_or(ocsp::Refusal::NoIssuer)?;
+        let good = ocsp::check(response, leaf, issuer, now)?;
+        let key = CertifiedKey { cert: chain.clone(), key: self.key.key.clone(), ocsp: Some(response.to_vec()) };
+        Ok(Certified { key: Arc::new(key), names: self.names.clone(), staple: Some(good) })
+    }
+
     /// Whether it is good for the site `host`, which may be a wildcard itself.
     pub(crate) fn covers(&self, host: &str) -> bool {
         let parent = |name: &str| name.split_once('.').map(|(_, parent)| parent.to_ascii_lowercase());
@@ -214,7 +261,7 @@ pub(crate) fn certified_from_pem(cert: &[u8], key: &[u8]) -> Result<Certified, E
     let ck = CertifiedKey::new(chain, signing);
     ck.keys_match()?;
     let names = dns_names(&ck.cert[0])?;
-    Ok(Certified { key: Arc::new(ck), names })
+    Ok(Certified { key: Arc::new(ck), names, staple: None })
 }
 
 /// Whether `pem` holds a private key, so that it needs no separate key file.
@@ -241,13 +288,32 @@ impl CertStore {
     }
 }
 
+/// The key as it may be served now. `staple_until` is when its stapled response stops being good
+/// (None: it has none). After that the key goes out without the response. This is the one place
+/// where that is decided: every way of picking a key, the store's and a crt-list line's, goes here.
+pub(crate) fn as_served(key: Arc<CertifiedKey>, staple_until: Option<i64>) -> Arc<CertifiedKey> {
+    match staple_until {
+        Some(until) if now_secs() > until => Arc::new(CertifiedKey { cert: key.cert.clone(), key: key.key.clone(), ocsp: None }),
+        _ => key,
+    }
+}
+
+/// Seconds since the epoch. A clock before it gives `i64::MAX`: every staple is then expired, so
+/// a broken clock staples nothing.
+pub(crate) fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(i64::MAX, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 impl Certs for CertStore {
     fn choose(&self, sni: Option<&str>, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
         let of_name = sni.and_then(|sni| self.pick(sni, schemes));
-        let chosen = of_name.or_else(|| self.default_key());
-        let name = chosen.as_ref().and_then(|k| self.name_of(k));
-        crate::presented::chosen(&chosen, name);
-        chosen
+        let chosen = of_name.or_else(|| self.default_key()).map(|key| self.served(key));
+        let (key, name) = match chosen {
+            Some((key, name)) => (Some(key), name),
+            None => (None, None),
+        };
+        crate::presented::chosen(&key, name);
+        key
     }
 }
 
@@ -331,7 +397,7 @@ mod tests {
 
     fn certified(names: &[&str], alg: SignatureAlgorithm, scheme: SignatureScheme) -> Certified {
         let key = Arc::new(CertifiedKey::new(Vec::new(), Arc::new(Only(alg, scheme))));
-        Certified { key, names: names.iter().map(|n| n.to_string()).collect() }
+        Certified { key, names: names.iter().map(|n| n.to_string()).collect(), staple: None }
     }
 
     fn rsa(names: &[&str]) -> Certified {

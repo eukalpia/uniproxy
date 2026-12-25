@@ -204,8 +204,11 @@ pub fn render_stat(rows: &[StatRow], format: Format) -> String {
             out
         }
         Format::Json => {
-            let mut items = Vec::new();
+            // As `stats-json.c`: a list of objects (frontend, server, backend), each the list
+            // of its fields.
+            let mut objects = Vec::new();
             for row in rows {
+                let mut items = Vec::new();
                 for (pos, name) in STAT_FIELDS.iter().enumerate() {
                     let Some(value) = row.get(name) else { continue };
                     let ty = stat_type(name, value);
@@ -223,8 +226,9 @@ pub fn render_stat(rows: &[StatRow], format: Format) -> String {
                         json_tags("----"),
                     ));
                 }
+                objects.push(format!("[{}]", items.join(",")));
             }
-            format!("[{}]\n", items.join(","))
+            format!("[{}]\n", objects.join(","))
         }
     }
 }

@@ -166,8 +166,9 @@ fn unsupported_load_reason(option: &str) -> &'static str {
 }
 
 /// `ssl-load-extra-files <none|all|bundle|sctl|ocsp|issuer|key>*`. UniProxy always reads a key
-/// beside a certificate (`<file>.key`) and bundles directories by their names. `.issuer` is read
-/// by HAProxy only to answer OCSP, and `.ocsp`/`.sctl` are staples, which UniProxy does not send.
+/// beside a certificate (`<file>.key`) and bundles directories by their names. `<file>.ocsp` is read
+/// beside each certificate and stapled, as `all` does in HAProxy; `.issuer` is read by HAProxy only
+/// to answer OCSP checks, which UniProxy does not make. `.sctl` is not read.
 pub fn extra_files(d: &Directive, cx: &mut Ctx<'_>) {
     if d.words.len() < 2 {
         cx.diags.error(d.line, "ssl-load-extra-files: нужен хотя бы один вариант");
@@ -175,9 +176,9 @@ pub fn extra_files(d: &Directive, cx: &mut Ctx<'_>) {
     }
     for w in &d.words[1..] {
         match w.text.as_str() {
-            "all" | "bundle" | "key" | "issuer" => {}
+            "all" | "bundle" | "key" | "issuer" | "ocsp" => {}
             "none" => cx.diags.warn(d.line, "ssl-load-extra-files none: UniProxy всегда ищет ключ рядом с сертификатом, как all"),
-            "ocsp" | "sctl" => cx.diags.warn(d.line, format!("ssl-load-extra-files {}: OCSP и SCT не поддерживаются, такие файлы не читаются", w.text)),
+            "sctl" => cx.diags.warn(d.line, "ssl-load-extra-files sctl: SCT не делается, такие файлы не читаются"),
             other => cx.diags.error(d.line, format!("ssl-load-extra-files: вариант \"{other}\" неизвестен")),
         }
     }

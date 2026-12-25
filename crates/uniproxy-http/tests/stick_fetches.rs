@@ -3,6 +3,8 @@
 //! the tracked-entry fetches (`sc_tracked`, `sc_key`), what responses and bytes count, and the
 //! actions in rules on the response.
 
+use std::io::Write;
+
 use crate::support;
 
 use support::*;
@@ -240,5 +242,151 @@ fn rules_name_only_tables_that_exist() {
     ] {
         let e = build(tables, bad).expect_err(bad);
         assert!(e.contains(why), "{bad}: {e}");
+    }
+}
+
+/// Every spelling of the request, error, failure, session and byte-rate fetches: `sc<n>_x` and
+/// `sc_x(<n>)`, for each of the three counters, each tracking in a table of its own.
+#[test]
+fn every_spelling_of_the_sc_fetches_reads_its_counter() {
+    const DATA: [&str; 12] = [
+        "conn_cur", "conn_cnt", "conn_rate", "http_req_cnt", "http_req_rate", "http_err_rate", "http_fail_cnt", "http_fail_rate",
+        "sess_cnt", "sess_rate", "bytes_in_rate", "bytes_out_rate",
+    ];
+    rt::block_on(async {
+        let b = backend(|s| match () {
+            _ if s.head.starts_with("GET /404") => b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n".to_vec(),
+            _ if s.head.starts_with("GET /500") => b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n".to_vec(),
+            _ => ok("x"),
+        });
+        let store = "[conn_cur, conn_cnt, \"conn_rate(10s)\", http_req_cnt, \"http_req_rate(10s)\", \"http_err_rate(10s)\", http_fail_cnt, \"http_fail_rate(10s)\", sess_cnt, \"sess_rate(10s)\", \"bytes_in_rate(10s)\", \"bytes_out_rate(10s)\"]";
+        let mut cfg = "stick_tables:\n".to_string();
+        let mut rules = "listen:\n  tcp_request:\n".to_string();
+        for n in 0..3 {
+            cfg += &format!("  t{n}: {{ type: ip, size: 1k, expire: 1m, store: {store} }}\n");
+            rules += &format!("      - \"connection track-sc{n} src table t{n}\"\n");
+        }
+        cfg += &rules;
+        cfg += &format!("sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n", b.addr);
+        for n in 0..3 {
+            for d in DATA {
+                cfg += &format!("      - \"set-header X-{n}-{d} %[sc{n}_{d}]/%[sc_{d}({n})]\"\n");
+            }
+        }
+        let p = proxy(&cfg, HttpOptions::default());
+        let sent = client(move || {
+            let ask = |s: &mut std::net::TcpStream, rest: &mut Vec<u8>, path: &str| {
+                let req = format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n");
+                s.write_all(req.as_bytes()).unwrap();
+                read_resp(s, rest, false).unwrap();
+                req.len()
+            };
+            let (mut first, mut second) = (connect(p), connect(p));
+            let (mut a, mut c) = (Vec::new(), Vec::new());
+            let mut sent = ask(&mut first, &mut a, "/");
+            sent += ask(&mut second, &mut c, "/404");
+            sent += ask(&mut second, &mut c, "/500");
+            ask(&mut second, &mut c, "/read");
+            sent
+        })
+        .await;
+        let seen = b.seen.borrow();
+        let last = seen.last().unwrap();
+        for n in 0..3 {
+            let value = |d: &str| {
+                let both = last.header(&format!("x-{n}-{d}")).unwrap_or_else(|| panic!("no {n} {d}"));
+                let (fixed, by_arg) = both.split_once('/').unwrap();
+                assert_eq!(fixed, by_arg, "sc{n}_{d} and sc_{d}({n})");
+                fixed.parse::<usize>().unwrap_or_else(|_| panic!("sc{n}_{d}: {both}"))
+            };
+            assert_eq!([value("http_req_cnt"), value("http_req_rate")], [4, 4], "counter {n}");
+            assert_eq!([value("http_err_rate"), value("http_fail_cnt"), value("http_fail_rate")], [1, 1, 1], "counter {n}");
+            assert_eq!([value("sess_cnt"), value("sess_rate")], [2, 2], "counter {n}");
+            // Both connections are still open.
+            assert_eq!([value("conn_cur"), value("conn_cnt"), value("conn_rate")], [2, 2, 2], "counter {n}");
+            // The three requests that are over.
+            assert_eq!(value("bytes_in_rate"), sent, "counter {n}");
+            assert!(value("bytes_out_rate") > 100, "counter {n}");
+        }
+    });
+}
+
+/// The general purpose counters and tags, by each of their names.
+#[test]
+fn general_purpose_counters_and_tags_work_on_a_tracked_entry() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let store = "[gpc0, \"gpc0_rate(10s)\", gpc1, \"gpc1_rate(10s)\", gpt0]";
+        let arrays = "[\"gpc(2)\", \"gpc_rate(2,10s)\", \"gpt(2)\"]";
+        let cfg = format!(
+            "stick_tables:\n  old: {{ type: ip, size: 1k, expire: 1m, store: {store} }}\n  new: {{ type: ip, size: 1k, expire: 1m, store: {arrays} }}\n\
+             sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"track-sc0 src table old\"\n      - \"track-sc1 src table new\"\n      \
+             - \"sc-inc-gpc0(0)\"\n      - \"sc-inc-gpc1(0)\"\n      - \"sc-inc-gpc(1,1)\"\n      - \"sc-set-gpt0(0) 7\"\n      - \"sc-set-gpt(1,1) 9\"\n      - \"sc-add-gpc(0,1) int(5)\"\n      \
+             - \"set-header X-Old %[sc0_get_gpc0],%[sc0_gpc0_rate],%[sc0_get_gpc1],%[sc0_gpc1_rate],%[sc0_get_gpt0]\"\n      \
+             - \"set-header X-New %[sc_get_gpc(1,1)],%[sc_gpc_rate(1,1)],%[sc_get_gpt(1,1)],%[sc_get_gpc(0,1)]\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        client(move || {
+            for _ in 0..2 {
+                assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 200);
+            }
+        })
+        .await;
+        let seen = b.seen.borrow();
+        assert_eq!(seen[1].header("x-old").as_deref(), Some("2,2,2,2,7"));
+        assert_eq!(seen[1].header("x-new").as_deref(), Some("2,2,9,10"));
+    });
+}
+
+/// A table of each key type keeps one entry for each value of its key.
+#[test]
+fn ipv6_integer_and_binary_keys_are_tracked() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let cfg = format!(
+            "stick_tables:\n  six: {{ type: ipv6, size: 1k, expire: 1m, store: [http_req_cnt] }}\n  \
+             number: {{ type: integer, size: 1k, expire: 1m, store: [http_req_cnt] }}\n  \
+             bytes: {{ type: binary, len: 8, size: 1k, expire: 1m, store: [http_req_cnt] }}\n\
+             sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"track-sc0 src table six\"\n      \
+             - \"track-sc1 req.hdr(x-n) table number\"\n      - \"track-sc2 req.hdr(x-n) table bytes\"\n      \
+             - \"set-header X-Count %[sc0_http_req_cnt],%[sc1_http_req_cnt],%[sc2_http_req_cnt]\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        client(move || {
+            for n in ["1", "2", "1"] {
+                let req = format!("GET / HTTP/1.1\r\nHost: a.test\r\nX-N: {n}\r\n\r\n");
+                assert_eq!(one(p, req.as_bytes()).unwrap().status, 200);
+            }
+        })
+        .await;
+        let counts: Vec<_> = b.seen.borrow().iter().map(|s| s.header("x-count").unwrap_or_default()).collect();
+        assert_eq!(counts, ["1,1,1", "2,1,1", "3,2,2"]);
+    });
+}
+
+/// A full table drops an old entry for a new key; with `nopurge` it does not take the new one.
+#[test]
+fn nopurge_keeps_what_a_full_table_has() {
+    for (nopurge, again) in [(false, "1"), (true, "2")] {
+        rt::block_on(async {
+            let b = backend(|_| ok("x"));
+            let cfg = format!(
+                "stick_tables:\n  t: {{ type: string, size: 1, expire: 1m, store: [http_req_cnt], nopurge: {nopurge} }}\n\
+                 sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"track-sc0 req.hdr(x-n) table t\"\n      \
+                 - \"set-header X-Count %[sc0_http_req_cnt]\"\n",
+                b.addr
+            );
+            let p = proxy(&cfg, HttpOptions::default());
+            client(move || {
+                for n in ["a", "b", "a"] {
+                    let req = format!("GET / HTTP/1.1\r\nHost: a.test\r\nX-N: {n}\r\n\r\n");
+                    assert_eq!(one(p, req.as_bytes()).unwrap().status, 200);
+                }
+            })
+            .await;
+            assert_eq!(b.seen.borrow()[2].header("x-count").unwrap_or_default(), again, "nopurge: {nopurge}");
+        });
     }
 }

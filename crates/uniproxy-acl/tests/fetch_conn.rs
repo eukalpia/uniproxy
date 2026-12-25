@@ -59,10 +59,8 @@ fn layer4_fetches_fail_without_connection_info() {
 }
 
 #[test]
-fn src_is_local_is_loopback_approximation() {
-    // Documented approximation: HAProxy asks the kernel whether the address is configured
-    // on a local interface. The Ctx has no interface list, so loopback addresses count as
-    // local and every other address counts as remote.
+fn src_is_local_is_an_address_of_this_machine() {
+    // Loopback, and 192.0.2.0/24, which is for documentation and on no machine.
     let mut c = TestCtx::get("/");
     c.src = Some("127.0.0.1:1".parse().unwrap());
     assert_eq!(boolean(run("src_is_local", &c, &[])), Some(true));
@@ -72,6 +70,20 @@ fn src_is_local_is_loopback_approximation() {
     assert_eq!(boolean(run("src_is_local", &c, &[])), Some(true));
     c.src = Some("192.0.2.1:1".parse().unwrap());
     assert_eq!(boolean(run("src_is_local", &c, &[])), Some(false));
+}
+
+#[test]
+fn an_address_of_an_interface_is_local() {
+    // The address this machine would speak from to the outside; nothing is sent. A machine
+    // without a route has none to check.
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    if probe.connect("192.0.2.1:9").is_ok() {
+        let own = probe.local_addr().unwrap();
+        assert!(!own.ip().is_loopback());
+        let c = TestCtx { src: Some(own), dst: Some(own), ..TestCtx::get("/") };
+        assert_eq!(boolean(run("src_is_local", &c, &[])), Some(true), "{own}");
+        assert_eq!(boolean(run("dst_is_local", &c, &[])), Some(true), "{own}");
+    }
 }
 
 #[test]
@@ -580,4 +592,12 @@ fn plain_backend_is_not_ssl_bc() {
     assert_eq!(boolean(run("ssl_bc", &c, &[])), Some(false));
     assert!(run("ssl_bc_protocol", &c, &[]).is_none());
     assert!(run("ssl_bc_alpn", &c, &[]).is_none());
+}
+
+#[test]
+fn fc_is_local_says_so_of_an_address_of_this_machine() {
+    let mut c = TestCtx::get("/");
+    c.accepted = Some(("127.0.0.1:40000".parse().unwrap(), "[::1]:80".parse().unwrap()));
+    assert_eq!(boolean(run("fc_src_is_local", &c, &[])), Some(true));
+    assert_eq!(boolean(run("fc_dst_is_local", &c, &[])), Some(true));
 }

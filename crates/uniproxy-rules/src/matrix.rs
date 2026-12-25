@@ -111,9 +111,14 @@ pub const IMPLEMENTED: &[&str] = &[
     "redirect",
     "tarpit",
     "auth",
+    "early-hint",
+    "wait-for-handshake",
     "set-header",
     "add-header",
     "del-header",
+    "set-headers-bin",
+    "add-headers-bin",
+    "del-headers-bin",
     "replace-header",
     "replace-value",
     "set-path",
@@ -126,6 +131,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "replace-uri",
     "set-var",
     "set-var-fmt",
+    "set-vars-from-map",
     "unset-var",
     "set-log-level",
     "set-status",
@@ -154,35 +160,17 @@ pub const IMPLEMENTED: &[&str] = &[
 /// HTTP actions of `MATRIX` that are not implemented, with the reason. Parsing one of them is
 /// an error "not implemented yet: <action>".
 pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
-    (
-        "add-headers-bin",
-        "the binary header block (req.hdrs_bin) is not in Ctx",
-    ),
     ("cache-store", "a route says what is cached (`cache`)"),
     ("cache-use", "a route says what is cached (`cache`)"),
-    (
-        "del-headers-bin",
-        "the binary header block (req.hdrs_bin) is not in Ctx",
-    ),
     ("do-log", "per-request log destinations are not implemented"),
     ("do-ocsp-request", "OCSP is not implemented"),
     ("do-resolve", "DNS resolution is not implemented"),
-    ("early-hint", "103 Early Hints are not implemented"),
     ("send-spoe-group", "SPOE is not implemented"),
-    (
-        "set-headers-bin",
-        "the binary header block (req.hdrs_bin) is not in Ctx",
-    ),
     ("set-nice", "request priority is not implemented"),
     ("set-priority-class", "request priority is not implemented"),
     ("set-priority-offset", "request priority is not implemented"),
-    ("set-vars-from-map", "maps are not implemented"),
     ("strict-mode", "strict-mode is not implemented"),
     ("use-service", "built-in services are not implemented"),
-    (
-        "wait-for-handshake",
-        "waiting for the TLS handshake is not implemented",
-    ),
 ];
 
 /// The TCP action keywords of configuration.txt 4.3, with the four TCP rule sets they are valid
@@ -265,6 +253,7 @@ pub const TCP_IMPLEMENTED: &[&str] = &[
     "set-tos",
     "set-var",
     "set-var-fmt",
+    "set-vars-from-map",
     "unset-var",
     "set-log-level",
     "capture",
@@ -284,7 +273,6 @@ pub const TCP_NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("set-priority-class", "request priority is not implemented"),
     ("set-priority-offset", "request priority is not implemented"),
     ("set-retries", "L7 retries are not implemented"),
-    ("set-vars-from-map", "maps are not implemented"),
     ("switch-mode", "a TCP listener does not become a site"),
     ("use-service", "the metrics are at the admin address"),
 ];

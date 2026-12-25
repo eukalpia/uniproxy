@@ -441,3 +441,12 @@ fn the_list_fetches_need_the_whole_hello() {
         assert_eq!(bin(run(name, &req(cut), &[])), None, "{name} on a cut hello");
     }
 }
+
+#[test]
+fn res_payload_lv_and_the_old_names_read_their_buffer() {
+    let mut c = req(&[0x02, b'x', b'y', b'z']);
+    c.res_payload = Some(vec![0x01, b'r', b's']);
+    assert_eq!(bin(run("res.payload_lv", &c, &[i(0), i(1)])), Some(b"r".to_vec()));
+    assert_eq!(bin(run("payload", &c, &[i(1), i(2)])), Some(b"xy".to_vec()), "a request: req.payload");
+    assert_eq!(bin(run("payload_lv", &c, &[i(0), i(1)])), Some(b"xy".to_vec()), "a request: req.payload_lv");
+}

@@ -18,13 +18,13 @@ use crate::matrix::{IMPLEMENTED, MATRIX, QUIC_IMPLEMENTED, TCP_IMPLEMENTED, TCP_
 use crate::rule::{Action, Phase, Pos, ReplyKind, Rule, RuleError, RuleSet, StickAction, UriPart};
 use self::bandwidth::set_bandwidth_limit;
 use self::flow::{expect_proxy, optional_no_warn};
-use self::headers::{capture, del_header, replace_uri, uri_fmt};
+use self::headers::{bin_headers, capture, del_bin_headers, del_header, replace_uri, uri_fmt};
 use self::lists::change_list;
 use self::normalize::normalize_uri;
 use self::reply::{auth, redirect, reply, silent_drop, status};
 use self::stick::{stick, stick_id, stick_ids, stick_value, track};
 use self::timing::{disable_l7_retry, pause, set_retries, set_timeout, wait_for_body};
-use self::vars::{set_var, set_var_fmt, var_name};
+use self::vars::{set_var, set_var_fmt, set_vars_from_map, var_name};
 use self::words::{first_word_is, is_tchar, one_line, parse_inspect_delay};
 
 mod bandwidth;
@@ -320,6 +320,21 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
             Some(w) => perr(w.pos, "'allow' takes no arguments"),
             None => Ok(Action::Allow),
         },
+        "early-hint" => {
+            let name_w = cx.arg(0, "<name>")?;
+            let name = cx.token(name_w)?;
+            // Neither a field that frames the message nor one of the connection is advice.
+            if crate::eval::is_immutable(name.as_bytes()) {
+                return perr(name_w.pos, format!("early-hint: '{name}' is not for a 103 response"));
+            }
+            let fmt = cx.fmt(cx.arg(1, "<fmt>")?, false)?;
+            cx.no_more(2)?;
+            Ok(Action::EarlyHint { name, fmt })
+        }
+        "wait-for-handshake" => match cx.args.first() {
+            Some(w) => perr(w.pos, "'wait-for-handshake' takes no arguments"),
+            None => Ok(Action::WaitForHandshake),
+        },
         "add-acl" | "del-acl" | "set-map" | "del-map" => change_list(cx),
         "set-bandwidth-limit" => set_bandwidth_limit(cx),
         "deny" => reply(cx, ReplyKind::Deny),
@@ -338,6 +353,10 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
             })
         }
         "del-header" => del_header(cx),
+        "set-vars-from-map" => set_vars_from_map(cx),
+        "set-headers-bin" => bin_headers(cx, true),
+        "add-headers-bin" => bin_headers(cx, false),
+        "del-headers-bin" => del_bin_headers(cx),
         "replace-header" | "replace-value" => {
             let name = cx.token(cx.arg(0, "<name>")?)?;
             let re_w = cx.arg(1, "<regex>")?;

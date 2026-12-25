@@ -1,5 +1,6 @@
 //! Severity prefixes for feedback (`set severity-output`): HAProxy puts `[ERR]: ` or `[6]: ` in
-//! front of messages of commands and errors, but not in the output of `show`.
+//! front of messages of commands and errors, but not in the output of `show`; an error
+//! of a `show` has one too.
 
 use crate::command::{Command, Severity};
 use crate::exec::{Response, Session};
@@ -14,7 +15,7 @@ fn is_output(cmd: &Command) -> bool {
 
 /// Adds the prefix that the session asks for to the text of a reply.
 pub(super) fn prefix(cmd: &Command, session: &Session, reply: &mut Response) {
-    if session.severity == Severity::None || reply.text.is_empty() || is_output(cmd) {
+    if session.severity == Severity::None || reply.text.is_empty() || (is_output(cmd) && !reply.error) {
         return;
     }
     let level = if reply.error { 3 } else { 6 };

@@ -11,12 +11,13 @@ use super::cookie::server_cookie;
 use super::health::Named;
 use super::proxy_v2::decode_introduction;
 use super::server_check::decode_server_check;
+use super::server_ids;
 use super::server_socket::decode_server_socket;
 use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name", "id", "guid"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -304,6 +305,14 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                 }),
                 None => Some(None),
             };
+            let id = match get(entries, "id") {
+                Some(e) => server_ids::id_of(d, &e.value).map(Some),
+                None => Some(None),
+            };
+            let guid = match get(entries, "guid") {
+                Some(e) => server_ids::guid_of(d, &e.value).map(Some),
+                None => Some(None),
+            };
             let shutdown_when_down = only_action(d, entries, "on_marked_down", "shutdown-sessions");
             let shutdown_backups_when_up = only_action(d, entries, "on_marked_up", "shutdown-backup-sessions");
             let introduction = decode_introduction(d, entries, around.send_proxy);
@@ -370,6 +379,9 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     strict_max_connections: strict?,
                     idle_ping: idle_ping?,
                     pool_name: pool_name?,
+                    id: id?.map_or(0, |(n, _)| n),
+                    id_at: id?.map(|(_, at)| at),
+                    guid: guid?,
                 },
                 addr_text,
             ))
@@ -476,7 +488,7 @@ fn check_replicas(d: &mut Diags, entries: &[Entry], addr: &Address, pos: Pos) ->
         d.err(pos, "replicas имеет смысл только с именем: у IP-адреса один сервер", None);
         return false;
     }
-    for key in ["name", "cookie"] {
+    for key in ["name", "cookie", "id", "guid"] {
         if let Some(e) = get(entries, key) {
             d.err(e.value.pos, format!("{key} называет один сервер, а здесь их может быть несколько"), None);
             return false;

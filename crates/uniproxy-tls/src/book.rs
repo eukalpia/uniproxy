@@ -119,6 +119,48 @@ impl CertBook {
         true
     }
 
+    /// The certificate of `name` with `response` stapled to it, as `staple` makes it. Nothing changes
+    /// here: the caller replaces the file once the lists that use it are built.
+    pub(crate) fn stapled(&self, name: &str, response: &[u8], now: i64) -> Result<Arc<Certified>, crate::ocsp::Refusal> {
+        let cert = self.files.get(name).and_then(Option::as_ref).ok_or(crate::ocsp::Refusal::Malformed)?;
+        cert.staple(response, now).map(Arc::new)
+    }
+
+    /// The file whose certificate `response` is for, with that certificate stapled to it. A file
+    /// whose issuer is not in its chain is not one of them.
+    pub(crate) fn stapled_by_id(&self, response: &[u8], now: i64) -> Result<(String, Arc<Certified>), String> {
+        let mut last = None;
+        for (name, cert) in self.certs() {
+            match cert.staple(response, now) {
+                Ok(stapled) => return Ok((name, Arc::new(stapled))),
+                Err(crate::ocsp::Refusal::NoIssuer | crate::ocsp::Refusal::WrongCertId) => {}
+                // A response that is for another certificate may fail the signature of this one's issuer.
+                Err(crate::ocsp::Refusal::Signature | crate::ocsp::Refusal::Responder) => {}
+                Err(refused) => last = Some(refused),
+            }
+        }
+        Err(match last {
+            Some(refused) => refused.to_string(),
+            None => crate::ocsp::Refusal::WrongCertId.to_string(),
+        })
+    }
+
+    /// The certificate of `name` without its stapled response.
+    pub(crate) fn unstapled(&self, name: &str) -> Result<Arc<Certified>, String> {
+        let cert = self.files.get(name).and_then(Option::as_ref).ok_or_else(|| format!("no certificate in '{name}'"))?;
+        Ok(Arc::new(cert.unstapled()))
+    }
+
+    /// Gives the file `name` the certificate `cert`, as it is now served.
+    pub(crate) fn replace_cert(&mut self, name: &str, cert: Arc<Certified>) {
+        self.files.insert(name.to_string(), Some(cert));
+    }
+
+    /// Every file that has a certificate, in name order.
+    pub(crate) fn certs(&self) -> Vec<(String, Arc<Certified>)> {
+        self.files.iter().filter_map(|(name, cert)| Some((name.clone(), cert.clone()?))).collect()
+    }
+
     /// The certificate that a transaction on `name` holds, which a commit would give the file.
     pub(crate) fn pending(&self, name: &str) -> Option<Arc<Certified>> {
         self.txn.as_ref().filter(|t| t.name == name).map(|t| t.cert.clone())

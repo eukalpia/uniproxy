@@ -1,7 +1,7 @@
 //! Unix-сокеты: адреса, права на файл и то, чего у них нет.
 
 use uniproxy_config::from_yaml;
-use uniproxy_config::model::{Address, Config, ListenOptions};
+use uniproxy_config::model::{Address, Config, ListenOptions, ListenerNames};
 
 fn load(src: &str) -> Config {
     from_yaml(src, "c.yaml").unwrap_or_else(|e| panic!("{e:?}\n{src}"))
@@ -22,7 +22,7 @@ fn a_listener_and_a_server_have_the_address_as_it_is_written() {
     for addr in ["unix:/run/uniproxy.sock", "abns:up", "abnsz:up"] {
         let c = load(&site(&format!("\"{addr}\""), ""));
         assert!(matches!(&c.listen.http, Some(a @ Address::Unix(_)) if a.to_string() == addr), "{:?}", c.listen.http);
-        assert_eq!(c.listen.http_opts, ListenOptions::default());
+        assert_eq!(c.listen.http_opts, ListenOptions { names: ListenerNames { id: 1, ..Default::default() }, ..Default::default() });
     }
 }
 

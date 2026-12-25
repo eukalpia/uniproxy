@@ -41,8 +41,9 @@ impl Connection {
     /// Queues HEADERS (and CONTINUATION if needed) for a response or for
     /// trailers. The fields are validated (RFC 9113 8.2 and 8.3) and encoded
     /// with the peer's HPACK table. The first call on a server's stream is the
-    /// response; later calls, and all calls on the client side, are trailers and
-    /// must set `end_stream`.
+    /// response, unless it is interim (1xx): those come first and do not end
+    /// the stream. Later calls, and all calls on the client side, are trailers
+    /// and must set `end_stream`.
     pub fn send_headers(
         &mut self,
         stream: u32,
@@ -56,6 +57,12 @@ impl Connection {
         if st.state == State::HalfClosedLocal {
             return Err(SendError::StreamNotOpen);
         }
+        // An interim response (1xx) comes before the answer and cannot end the stream. It does
+        // not make the answer's HEADERS into trailers.
+        let interim = fields.first().is_some_and(|(n, v)| *n == b":status" && v.first() == Some(&b'1'));
+        if interim && (end_stream || st.head_sent) {
+            return Err(SendError::InvalidFields);
+        }
         let trailers = st.head_sent;
         if trailers && !end_stream {
             return Err(SendError::TrailersMustEndStream);
@@ -67,7 +74,9 @@ impl Connection {
         };
         self.check_fields(stream, kind, fields)?;
         self.write_block(stream, fields, end_stream);
-        if let Some(st) = self.streams.get_mut(&stream) {
+        if let Some(st) = self.streams.get_mut(&stream)
+            && !interim
+        {
             st.head_sent = true;
         }
         if end_stream {

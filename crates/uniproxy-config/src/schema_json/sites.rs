@@ -154,6 +154,8 @@ pub(super) fn route_schema() -> Value {
         "allOf": files_conditions(true),
         "properties": {
             "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя маршрута: по нему другой сервер ставит track. Уникально в конфиге." },
+            "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
+            "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
             "path": { "type": "string", "pattern": "^/", "description": "Точный путь или префикс /v1/*. По умолчанию /*." },
             "methods": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z]+$" } },
             "header": {
@@ -326,6 +328,8 @@ pub(super) fn backend_item_schema() -> Value {
                 "slowstart": { "$ref": "#/$defs/duration", "description": "После возврата в строй вес растёт от нуля до полного за это время." },
                 "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },
                 "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя для use_server." },
+                "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер сервера в маршруте (HAProxy id). Уникален в маршруте; без него номер выдаётся по порядку, пропуская записанные." },
+                "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя сервера (HAProxy guid). Уникально во всей конфигурации." },
                 "minconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Нижний предел лимита при fullconn." },
                 "check": super::health::server_check_schema(),
                 "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },

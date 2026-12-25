@@ -23,6 +23,8 @@ pub struct Tune {
     pub header_table_size: Option<u32>,
     pub max_header_fields: Option<u32>,
     pub max_tls_connections: Option<u32>,
+    /// `tune.peers.max-updates-at-once`: limits.peers_max_updates.
+    pub peers_max_updates: Option<u32>,
     /// `spread-checks` (percent) and `max-spread-checks` (delay): limits.spread_checks and limits.max_spread_checks.
     pub spread_checks: Option<u32>,
     pub max_spread_checks: Option<std::time::Duration>,
@@ -53,6 +55,8 @@ pub struct VarsTune {
     pub txn: Option<u32>,
     pub reqres: Option<u32>,
     pub check: Option<u32>,
+    /// `tune.vars.from-map.max`: entries per `set-vars-from-map`.
+    pub from_map: Option<u32>,
 }
 
 /// The connections of clients, or those to servers.
@@ -169,7 +173,9 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "tune.vars.txn-max-size" => (&mut t.vars.txn, VARS),
         "tune.vars.reqres-max-size" => (&mut t.vars.reqres, VARS),
         "tune.vars.check-max-size" => (&mut t.vars.check, VARS),
+        "tune.vars.from-map.max" => (&mut t.vars.from_map, count(0, u32::MAX, false)),
         "maxsslconn" => (&mut t.max_tls_connections, CONNECTIONS),
+        "tune.peers.max-updates-at-once" => (&mut t.peers_max_updates, count(1, 100_000, false)),
         "maxconnrate" => (&mut t.connections_per_second, CONNECTIONS),
         "maxsessrate" => (&mut t.sessions_per_second, CONNECTIONS),
         "maxsslrate" => (&mut t.tls_per_second, CONNECTIONS),
@@ -203,7 +209,6 @@ fn not_taken(kw: &str) -> Option<&'static str> {
         "tune.h2.log-errors" => "ошибки HTTP/2 пока не пишутся в журнал",
         "tune.http.cookielen" => "длину захвата задаёт сам захват (captures, len)",
         "tune.http.logurilen" => "адрес запроса в журнале не обрезается, его длину ограничивает limits.max_header",
-        "tune.vars.from-map.max" => "set-vars-from-map в UniProxy нет",
         "tune.maxaccept" => "сколько соединений принять за один проход, решает планировщик UniProxy",
         "tune.maxrewrite" | "tune.bufsize.small" | "tune.bufsize.large" => "размеры буферов UniProxy выбирает сам, резерва под переписывание нет",
         _ => return None,

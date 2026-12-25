@@ -83,6 +83,15 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
         Ok(()) // not passed on: these clients do not wait for 100, and 103 is only advice
     }
 
+    async fn early_hints(&mut self, groups: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<(), Gone> {
+        for group in groups {
+            let fields = group.iter().map(|(n, v)| (n.as_slice(), v.as_slice()));
+            // Interim HEADERS carry no end of stream: the answer follows them.
+            self.send_head(103, fields, false).map_err(|_| Gone)?;
+        }
+        Ok(())
+    }
+
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {
         let status = head.resp.status;
         let opens = match self.extended {

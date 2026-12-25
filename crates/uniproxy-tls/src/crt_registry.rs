@@ -299,10 +299,15 @@ impl ServedCerts {
     /// cannot be built for some listener is refused. Empty: no line uses the file.
     pub(crate) fn crt_preview(state: &State, name: &str) -> Result<Vec<(usize, CrtList)>, String> {
         let Some(cert) = state.book.pending(name) else { return Ok(Vec::new()) };
+        Self::crt_lists_with(state, name, &cert)
+    }
+
+    /// The lists of the lines that use `name`, as they would be with `cert` for the file.
+    pub(crate) fn crt_lists_with(state: &State, name: &str, cert: &Arc<Certified>) -> Result<Vec<(usize, CrtList)>, String> {
         let mut out = Vec::new();
         for (l, lis) in state.crt.lists.iter().enumerate() {
             if lis.rows.iter().any(|r| r.cert_name == name) {
-                out.push((l, build(&state.book, &lis.store, lis.strict, &lis.rows, Some((name, &cert)))?));
+                out.push((l, build(&state.book, &lis.store, lis.strict, &lis.rows, Some((name, cert)))?));
             }
         }
         Ok(out)

@@ -24,7 +24,7 @@ fn stick_on_without_table_uses_the_backends_own_table() {
     let (cfg, _) = ok(&src);
     let t = cfg.stick_tables.iter().find(|t| t.name == "app").expect("the backend's table");
     assert_eq!(t.key_type, "ip");
-    assert_eq!(t.size, 200_000);
+    assert_eq!(t.size, 200 * 1024);
     assert_eq!(t.expire.as_secs(), 1800);
     assert!(t.store.iter().any(|s| s == "server_id"), "the server is kept: {:?}", t.store);
     let p = only_proxy(&cfg, "a.example.com");
@@ -77,6 +77,14 @@ fn a_declared_table_is_carried_even_when_no_stick_line_uses_it() {
 }
 
 #[test]
+fn nopurge_goes_over() {
+    let (cfg, _) = ok(&app("    stick-table type ip size 1k store conn_cur nopurge\n", TWO));
+    assert!(cfg.stick_tables[0].nopurge);
+    let (cfg, _) = ok(&app("    stick-table type ip size 1k store conn_cur\n", TWO));
+    assert!(!cfg.stick_tables[0].nopurge);
+}
+
+#[test]
 fn the_acls_of_a_condition_come_along_as_they_are_written() {
     let src = app(
         "    acl app path_beg \"/my app\"\n    stick-table type ip size 1k\n    stick on src if app { hdr(x-a) \"b c\" }\n",
@@ -95,4 +103,11 @@ fn a_line_that_uniproxy_would_refuse_is_an_error_here() {
         let errors: Vec<_> = diags.iter().filter(|d| d.severity == Severity::Error).collect();
         assert_eq!(errors.len(), 1, "{line}: {errors:#?}");
     }
+}
+
+#[test]
+fn a_table_of_type_ipv4_is_one_of_type_ip_and_sizes_count_in_1024() {
+    let (cfg, _) = ok(&app("    stick-table type ipv4 size 1m\n    stick on src\n", TWO));
+    let t = &cfg.stick_tables[0];
+    assert_eq!((t.key_type.as_str(), t.size), ("ip", 1 << 20));
 }

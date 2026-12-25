@@ -14,5 +14,4 @@ pub static NOT_IMPLEMENTED: &[&str] = &[
     "jwt_decrypt_secret:jwe",
     "map_match:no-c-source",
     "map_match_output:no-c-source",
-    "ocsp_check_err_str:openssl",
 ];

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use regex::bytes::Regex;
-use uniproxy_acl::lists::Wanted;
+use uniproxy_acl::lists::{List, Wanted};
 use uniproxy_acl::cond::{Condition, Expr};
 use uniproxy_pace::Limit;
 
@@ -271,6 +271,13 @@ pub(crate) struct Rule {
 pub(crate) enum Action {
     /// `allow`: final, no reply.
     Allow,
+    /// `wait-for-handshake`: nothing to wait for, as no early data is accepted.
+    WaitForHandshake,
+    /// `early-hint <name> <fmt>`: a field of the 103 response sent before the answer.
+    EarlyHint {
+        name: String,
+        fmt: LogFmt,
+    },
     /// `deny`, `return`, `tarpit`: final, a reply.
     Reply(ReplySpec),
     /// `redirect`: final, a reply (unless `ignore-empty` skips it).
@@ -288,6 +295,18 @@ pub(crate) enum Action {
         fmt: LogFmt,
     },
     DelHeader(NameMatch),
+    /// `set-headers-bin` (`set`) and `add-headers-bin`: a varint block of fields, optionally only
+    /// those whose name starts with `prefix`.
+    BinHeaders {
+        set: bool,
+        expr: Expr,
+        prefix: Option<String>,
+    },
+    /// `del-headers-bin`: a varint block of names, matched with `method`.
+    DelBinHeaders {
+        expr: Expr,
+        method: NameKind,
+    },
     /// `replace-header` (whole value) or `replace-value` (each comma-separated value).
     ReplaceHeader {
         name: String,
@@ -316,6 +335,14 @@ pub(crate) enum Action {
         name: String,
         conds: Vec<VarCond>,
         fmt: LogFmt,
+    },
+    /// `set-vars-from-map(<scope>,<map>[,<type>])`: a variable `<scope>.<key>` per entry of the
+    /// two-column list, at most `max` entries (`tune.vars.from-map.max`, read when it is parsed).
+    SetVarsFromMap {
+        scope: &'static str,
+        list: Arc<List>,
+        kind: MapValue,
+        max: usize,
     },
     UnsetVar(String),
     /// `add-acl`, `del-acl`, `set-map`, `del-map`.
@@ -443,6 +470,14 @@ pub(crate) enum UriPart {
     Uri,
 }
 
+/// How the values of `set-vars-from-map` are read (its `<type>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MapValue {
+    Str,
+    Int,
+    Bool,
+}
+
 /// The name test of `del-header -m`.
 pub(crate) enum NameMatch {
     Str(String),
@@ -450,6 +485,15 @@ pub(crate) enum NameMatch {
     End(String),
     Sub(String),
     Reg(Regex),
+}
+
+/// The matching method of `del-header -m` and `del-headers-bin -m`, without the pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameKind {
+    Str,
+    Beg,
+    End,
+    Sub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

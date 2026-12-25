@@ -19,6 +19,18 @@ fn enable_agent_needs_an_agent_check_and_disable_agent_always_works() {
 }
 
 #[test]
+fn set_anon_global_key_is_the_key_of_set_anon_on_without_one() {
+    let out = with_rig(|r| {
+        vec![
+            api(r.admin, "set anon global-key 77; set anon on; show anon", Some(TOKEN)),
+            api(r.admin, "set anon global-key 0", Some(TOKEN)),
+        ]
+    });
+    assert_eq!(out[0], "Anonymized mode enabled\nKey : 77\n");
+    assert_eq!(out[1], "");
+}
+
+#[test]
 fn process_variables_are_set_in_experimental_mode_and_read_back() {
     let out = with_rig(|r| {
         vec![

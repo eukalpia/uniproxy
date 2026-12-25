@@ -238,11 +238,14 @@ fn host_routes<'a>(
                     http_after_response: Vec::new(),
                 }),
                 AltAction::Use(name) => {
-                    proxy_route(p, name, alt.line, backends, front_headers, cx).map(|parts| {
+                    proxy_route(p, name, alt.line, backends, front_headers, cx).map(|mut parts| {
+                        // One backend is one proxy: only its first route carries the id and guid.
                         if let Some(b) = backends.get(name.as_str())
                             && !used.iter().any(|u| std::ptr::eq(*u, *b))
                         {
                             used.push(*b);
+                        } else {
+                            parts.proxy.ident = Default::default();
                         }
                         Route {
                             name: None,
@@ -320,6 +323,7 @@ fn proxy_route(
     let resp = verbatim_texts(&back_rules, true);
     let after = site_opts::after_response_of(front, back, cx)?;
     let mut proxy = ProxyOut::new(Vec::new());
+    proxy.ident = back.ident.clone();
     proxy.alerts = super::alerts::of(back, cx.diags);
     apply_http(&mut proxy, back, &all, &mut backends_out, cx)?;
     // `http-reuse never`: no idle connection is kept, so no connection is shared by two clients.

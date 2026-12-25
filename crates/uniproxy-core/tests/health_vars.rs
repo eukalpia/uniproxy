@@ -174,6 +174,12 @@ fn a_send_binary_format_sends_its_bytes() {
 }
 
 #[test]
+fn send_binary_sends_the_bytes_of_its_hex() {
+    let got = run_tcp("        - send_binary: \"000141ff0d0a\"\n        - expect: {string: \"OK\"}\n", b"OK\r\n", b"\r\n", true);
+    assert_eq!(got, b"\x00\x01A\xff\r\n");
+}
+
+#[test]
 fn a_set_var_fmt_stores_a_format_for_the_next_send() {
     let steps = "        - set_var: {name: check.id, fmt: \"abc\"}\n        - send_fmt: \"%[var(check.id)]\\\\r\\\\n\"\n        - expect: {string: \"OK\"}\n";
     assert_eq!(run_tcp(steps, b"OK\r\n", b"\r\n", true), b"abc\r\n");
@@ -193,4 +199,19 @@ fn a_condition_decides_whether_the_variable_is_set() {
     // ifset: nothing is set yet, so this does nothing.
     let not_set = "        - set_var: {name: check.id, expr: \"str(abc)\", cond: ifset}\n        - send_fmt: \"[%[var(check.id)]]\\\\r\\\\n\"\n        - expect: {string: \"OK\"}\n";
     assert_eq!(run_tcp(not_set, b"OK\r\n", b"\r\n", true), b"[]\r\n");
+}
+
+#[test]
+fn an_http_check_takes_a_format_variable_and_an_unset_before_the_request() {
+    rt::block_on(async {
+        let (addr, rx) = listener(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", b"\r\n\r\n");
+        let src = format!(
+            "tcp:\n  - listen: \":5432\"\n    health:\n      every: 1h\n      timeout: 1s\n      rise: 1\n      fall: 1\n      method: GET\n      path_fmt: \"/a%[var(check.kept)]b%[var(check.gone)]c\"\n      vars:\n        - set_var: {{name: check.kept, fmt: \"%[str(xy)]\"}}\n        - set_var: {{name: check.gone, expr: \"str(zz)\"}}\n        - unset_var: check.gone\n      expect:\n        - status: \"200\"\n    to:\n      - addr: \"{addr}\"\n"
+        );
+        let pool = pool_of(&src);
+        let head = String::from_utf8(received(&rx).await).unwrap();
+        assert!(head.starts_with("GET /axybc HTTP/1.1\r\n"), "{head}");
+        let s = pool.servers()[0].clone();
+        until(Duration::from_secs(5), "the 200 did not leave the server up", || s.is_up()).await;
+    });
 }

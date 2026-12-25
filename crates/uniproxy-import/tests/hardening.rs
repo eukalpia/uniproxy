@@ -170,3 +170,13 @@ fn chroot_auto_and_a_relative_directory_are_said_about() {
     assert!(d.is_empty(), "{d:#?}");
     assert!(cfg.run.chroot.is_none());
 }
+
+#[test]
+fn mworker_max_reloads_is_carried_over_and_zero_is_an_error() {
+    let (cfg, d) = ok(&global("    mworker-max-reloads 3"));
+    assert!(d.is_empty(), "{d:#?}");
+    assert_eq!(cfg.run.mworker_max_reloads, 3);
+    // HAProxy drops the old process at once with 0; here 0 means no limit, so it is not taken.
+    let d = fail(&global("    mworker-max-reloads 0"));
+    assert!(has_error(&d, 2, "mworker-max-reloads"), "{d:#?}");
+}

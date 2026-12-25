@@ -424,6 +424,21 @@ pub enum Command {
     },
     /// `show ssl sni`: every name that the crt-list lines give.
     ShowSslSni,
+    /// `show ssl ocsp-response [text|base64] [<id|path>]`.
+    ShowSslOcspResponse {
+        format: crate::ocsp::OcspFormat,
+        target: Option<String>,
+    },
+    /// `show ssl ocsp-updates`.
+    ShowSslOcspUpdates,
+    /// `set ssl ocsp-response <base64 | payload>`: a DER OCSP response, in base64.
+    SetSslOcspResponse {
+        response: String,
+    },
+    /// `update ssl ocsp-response <certfile>`: asks the responder of the certificate for a new response.
+    UpdateSslOcspResponse {
+        file: String,
+    },
     /// `new ssl cert <file>`: an empty store entry, not served until it has a certificate.
     NewSslCert {
         file: String,
@@ -556,6 +571,10 @@ impl Command {
             Command::AddSslCrtList { .. } => "add ssl crt-list",
             Command::DelSslCrtList { .. } => "del ssl crt-list",
             Command::ShowSslSni => "show ssl sni",
+            Command::ShowSslOcspResponse { .. } => "show ssl ocsp-response",
+            Command::ShowSslOcspUpdates => "show ssl ocsp-updates",
+            Command::SetSslOcspResponse { .. } => "set ssl ocsp-response",
+            Command::UpdateSslOcspResponse { .. } => "update ssl ocsp-response",
             Command::NewSslCert { .. } => "new ssl cert",
             Command::SetSslCert { .. } => "set ssl cert",
             Command::CommitSslCert { .. } => "commit ssl cert",

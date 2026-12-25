@@ -222,3 +222,24 @@ fn a_purged_server_goes_with_its_last_connection() {
     drop(open);
     assert_eq!(said(format!("wait 5s srv-unknown {be}/b")), "Done.\n");
 }
+
+/// `add server ... id N guid G`: a number that is taken and a guid that is taken are refused, a
+/// new one is kept, and the state shows the number it was given.
+#[test]
+fn a_server_added_with_an_id_and_a_guid_keeps_them() {
+    let a = says("a");
+    let site = Site::new("add-server-numbers", a, "");
+    let taken = site.api(&format!("add server app/b 127.0.0.1:{a} id 1"));
+    assert!(taken.contains("custom id 1 already used by server"), "{taken}");
+    assert_eq!(site.api(&format!("add server app/c 127.0.0.1:{a} id 7 guid srv-c")), "New server registered.\n");
+    let state = site.api("show servers state app");
+    assert!(state.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() > 3 && f[1] == "app" && f[2] == "7" && f[3] == "c"
+    }), "{state}");
+    let again = site.api(&format!("add server app/d 127.0.0.1:{a} guid srv-c"));
+    assert!(again.contains("guid 'srv-c' is already used"), "{again}");
+    // A guid is free again with the server that had it.
+    assert_eq!(site.api("del server app/c"), "Server deleted.\n");
+    assert_eq!(site.api(&format!("add server app/d 127.0.0.1:{a} guid srv-c")), "New server registered.\n");
+}

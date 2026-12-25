@@ -31,6 +31,10 @@ pub enum Fact {
     ClientStream,
     /// `srv_name`: of the server that was asked last.
     ServerName,
+    /// `so_id`: the number of the listener the connection came in on.
+    ListenerId,
+    /// `so_name`: the `name` of that listener, when it has one.
+    ListenerName,
     /// `txn.status`: as in the log.
     Status,
     /// `server_status`: what the server said, whatever the rules made of it.

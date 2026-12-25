@@ -1,12 +1,14 @@
 //! Runtime API over HTTP: `clear counters` (all, one server), `set server ... addr` (what it
 //! reports and what it moves), `set server ... health` on a server that tracks another one, the
 //! frontends (`disable|enable frontend`, `set maxconn frontend|global`, `set rate-limit`), and
-//! `show cli sockets`.
+//! `show cli sockets`, and `disable|enable health`, `set server ... agent`.
 
 use crate::support;
 
 use std::io::{Read, Write};
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use support::*;
@@ -134,6 +136,25 @@ fn clear_counters_all_needs_admin_and_resets_the_totals() {
 }
 
 #[test]
+fn clear_counters_resets_the_maxima_and_keeps_the_totals() {
+    let (before, cleared, after) = with_rig(|r| {
+        hit(r.front, 2);
+        let front = |name: &str| frontend_cell(&api(r.admin, "show stat", None), "http", name);
+        let from = Instant::now();
+        while front("scur").as_deref() != Some("0") {
+            assert!(from.elapsed() < Duration::from_secs(10), "the clients have left");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let before = (front("smax"), front("stot"));
+        let cleared = api(r.admin, "clear counters", Some(TOKEN));
+        (before, cleared, (front("smax"), front("stot")))
+    });
+    assert_eq!(cleared, "");
+    assert_ne!(before.0.as_deref(), Some("0"), "{before:?}");
+    assert_eq!(after, (Some("0".into()), before.1), "nothing is open, and the totals stay");
+}
+
+#[test]
 fn clear_counters_server_resets_one_server_and_names_it_or_refuses() {
     let (stat_before, denied, cleared, stat_after, unknown, unknown_backend) = with_rig(|r| {
         hit(r.front, 2);
@@ -218,6 +239,103 @@ fn set_server_health_is_refused_on_a_tracking_server_and_state_is_not() {
         assert_eq!(health, "cannot change health on a tracking server.\n");
         assert_eq!(state, "", "HAProxy accepts a state change on a tracking server");
         assert!(health_ok.lines().any(|l| l.contains(" ra ")), "{health_ok}");
+    });
+}
+
+/// An agent that only ever says `up`, and only when the connection opens.
+fn agent_that_says_up() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let _ = s.write_all(b"up\n");
+        }
+    });
+    port
+}
+
+/// The operational state of server `s1` in `show servers state`: 0 is down, 2 is up.
+fn op_state(admin: SocketAddr) -> String {
+    let all = api(admin, "show servers state", None);
+    let line = all.lines().find(|l| l.split(' ').nth(3) == Some("s1")).unwrap_or_else(|| panic!("{all}"));
+    line.split(' ').nth(5).unwrap().to_owned()
+}
+
+fn wait_until(what: &str, cond: impl Fn() -> bool) {
+    let from = Instant::now();
+    while !cond() {
+        assert!(from.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn disable_health_stops_the_probes_and_enable_health_resumes_them() {
+    rt::block_on(async move {
+        let sick = Arc::new(AtomicBool::new(false));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let (s, p) = (sick.clone(), probes.clone());
+        let b = backend(move |_| {
+            p.fetch_add(1, SeqCst);
+            if s.load(SeqCst) { b"HTTP/1.1 500 No\r\ncontent-length: 0\r\n\r\n".to_vec() } else { ok("A") }
+        });
+        let yaml = format!(
+            "api: {{ token: \"{TOKEN}\" }}\nsites:\n  a.test:\n    to: [{{ addr: \"{}\", name: s1 }}]\n    \
+             health: {{ path: /up, every: 20ms, rise: 1, fall: 1, init_state: fully-up }}\n",
+            b.addr
+        );
+        let svc = service(&yaml, HttpOptions::default());
+        check_servers(&svc);
+        let admin = admin_of(&svc, Some(TOKEN));
+        client(move || {
+            wait_until("no probe", || probes.load(SeqCst) > 0);
+            assert_eq!(api(admin, "disable health a.test/s1", Some(TOKEN)), "");
+            // A probe that was already on its way may still arrive.
+            std::thread::sleep(Duration::from_millis(100));
+            sick.store(true, SeqCst);
+            let before = probes.load(SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!((probes.load(SeqCst), op_state(admin)), (before, "2".into()));
+            assert_eq!(api(admin, "enable health a.test/s1", Some(TOKEN)), "");
+            wait_until("still up", || op_state(admin) == "0");
+        })
+        .await;
+    });
+}
+
+#[test]
+fn set_server_agent_forces_the_state_the_agent_gives() {
+    rt::block_on(async move {
+        let b = backend(|_| ok("A"));
+        let yaml = format!(
+            "api: {{ token: \"{TOKEN}\" }}\nsites:\n  a.test:\n    to: [{{ addr: \"{}\", name: s1 }}]\n    \
+             health: {{ path: /up, every: 20ms, agent: {{ port: {}, inter: 1h }} }}\n  b.test:\n    \
+             to: [{{ addr: \"{}\", name: s2 }}]\n    health: off\n",
+            b.addr,
+            agent_that_says_up(),
+            b.addr
+        );
+        let svc = service(&yaml, HttpOptions::default());
+        check_servers(&svc);
+        let admin = admin_of(&svc, Some(TOKEN));
+        client(move || {
+            let status = || {
+                let stat = api(admin, "show stat", None);
+                let header: Vec<&str> = stat.lines().next().unwrap().trim_start_matches("# ").split(',').collect();
+                let col = header.iter().position(|h| *h == "status").unwrap();
+                let row = stat.lines().find(|l| l.split(',').nth(1) == Some("s1")).unwrap_or_else(|| panic!("{stat}"));
+                row.split(',').nth(col).unwrap().to_owned()
+            };
+            // The first round of the agent is over before the state is forced.
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(api(admin, "set server a.test/s1 agent down", Some(TOKEN)), "");
+            assert_eq!(status(), "DOWN");
+            assert_eq!(api(admin, "set server a.test/s1 agent up", Some(TOKEN)), "");
+            assert!(status().starts_with("UP"), "{}", status());
+            let none = api(admin, "set server b.test/s2 agent down", Some(TOKEN));
+            assert_eq!(none, "agent checks are not enabled on this server.\n");
+        })
+        .await;
     });
 }
 

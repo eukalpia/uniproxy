@@ -20,6 +20,8 @@ use super::tls::decode_tcp_tls;
 use super::util::{LIST_MSG, bool_value, fields, get, null_error, plain_typed, report, required, text, typed};
 
 const TCP_KEYS: &[&str] = &[
+    "id",
+    "guid",
     "listen",
     "alerts",
     "to",
@@ -72,6 +74,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     let to_node = required(d, entries, node.pos, "to");
 
     let listen = listen_node.and_then(|n| decode_listener(d, n, Role::Tcp).map(|(a, o)| (a, o, n.pos)));
+    let ident = super::server_ids::ident_of(d, entries);
     let send_proxy = match get(entries, "send_proxy") {
         Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
         None => Some(ProxyProtocol::Off),
@@ -174,6 +177,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     Some((
         TcpListener {
             alerts: alerts?,
+            ident: ident?,
             listen: addr,
             listen_opts,
             server_socket: server_socket?,

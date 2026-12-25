@@ -259,7 +259,17 @@ fn add(certs: &ListenerCerts, pair: &files::Pair, sites: &[String], what: &str) 
         Some(key) => format!("{}, ключ {key}", pair.name),
         None => pair.name.clone(),
     };
-    certs.add(&pair.name, &pair.cert, &pair.key, sites).map_err(|e| format!("{what}: {named}: {e}"))
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let add = |ocsp| certs.add_stapled(&pair.name, &pair.cert, &pair.key, sites, ocsp, now);
+    // A response gets old by itself: that must not keep the proxy from starting.
+    let added = match add(pair.ocsp.as_deref()) {
+        Err(e @ uniproxy_tls::Error::Ocsp(_)) => {
+            note!("{}.ocsp: {e}: the certificate is served without it", pair.name);
+            add(None)
+        }
+        added => added,
+    };
+    added.map_err(|e| format!("{what}: {named}: {e}"))
 }
 
 /// The TLS of a TCP listener: its certificates, its crt-list lines (`crt_lists`, with the router of

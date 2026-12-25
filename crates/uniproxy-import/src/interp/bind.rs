@@ -34,6 +34,30 @@ pub struct Bind {
     pub extra: BindExtra,
 }
 
+/// `bind`'s `id`, `name`, `label` and `guid-prefix` (HAProxy listener names; see ListenerNames).
+fn bind_name(n: &mut uniproxy_config::model::ListenerNames, kw: &str, v: &str, line: usize, cx: &mut Ctx<'_>) {
+    match kw {
+        "id" => match v.parse::<u64>() {
+            Ok(x @ 1..=4_294_967_295) if n.id_at.is_none() => {
+                n.id = x as u32;
+                n.id_at = Some((line, 0));
+            }
+            _ => cx.diags.error(line, "bind: id должен быть числом от 1 до 4294967295, один на линию"),
+        },
+        "name" | "label" if v.is_empty() => cx.diags.error(line, format!("bind: {kw} не может быть пустым")),
+        "name" => n.name = Some(v.to_string()),
+        "label" => n.label = Some(v.to_string()),
+        _ => {
+            // The guid of the listener is the prefix and `-0`, which must follow the same rule.
+            if !super::server::guid_is_valid(&format!("{v}-0")) {
+                cx.diags.error(line, "bind: guid-prefix: от 1 до 125 символов из букв, цифр, '.', ':', '_' и '-'");
+            } else {
+                n.guid_prefix = Some(uniproxy_config::model::Guid { value: v.to_string(), line, col: 0 });
+            }
+        }
+    }
+}
+
 /// `bind ADDR[,ADDR...] [параметры]`.
 pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     let Some(first) = args.first() else {
@@ -139,7 +163,15 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
                 );
                 return None;
             }
-            "name" | "process" | "thread" | "nice" | "proto" | "id" => {
+            "id" | "name" | "label" | "guid-prefix" => {
+                let Some(v) = args.get(i) else {
+                    cx.diags.error(line, format!("bind: {opt} требует значение"));
+                    return None;
+                };
+                i += 1;
+                bind_name(&mut extra.sock.names, opt, &v.text, line, cx);
+            }
+            "process" | "thread" | "nice" | "proto" => {
                 i += 1;
                 cx.diags.warn(
                     line,

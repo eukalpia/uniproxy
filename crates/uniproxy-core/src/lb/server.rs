@@ -54,6 +54,8 @@ impl Shared {
 pub struct Server {
     /// No other server of the pool has it.
     pub(super) name: Box<str>,
+    /// HAProxy `guid`, as the configuration gives it.
+    pub(super) guid: Option<Box<str>>,
     /// What its address is looked up by, and its addresses.
     pub(super) place: Place,
     /// When the operator was last told why the server cannot be reached; [`NEVER`] at first.
@@ -174,6 +176,7 @@ impl Server {
     pub(super) fn new(spec: ServerSpec, name: String, id: u32, shared: &Shared) -> Server {
         let server = Server {
             stick_id: stick_id(&name),
+            guid: spec.guid.clone(),
             name: name.into_boxed_str(),
             key: name_key(&spec.addrs.name),
             place: Place::new(spec.addrs),
@@ -252,6 +255,11 @@ impl Server {
     /// first that is free.
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    /// HAProxy `guid` of the server, if it has one.
+    pub fn guid(&self) -> Option<&str> {
+        self.guid.as_deref()
     }
 
     /// Its counters.

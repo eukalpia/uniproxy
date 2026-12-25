@@ -200,6 +200,33 @@ fn trailers_must_end_the_stream() {
 }
 
 #[test]
+fn interim_responses_come_before_the_answer_and_do_not_end_the_stream() {
+    let (mut conn, mut client) = server();
+    open_request(&mut conn, &mut client, 1);
+    conn.send_headers(1, &[(b":status", b"103"), (b"link", b"</a.css>")], false).unwrap();
+    conn.send_headers(1, &[(b":status", b"103"), (b"link", b"</b.js>")], false).unwrap();
+    conn.send_headers(1, RESPONSE_200, false).unwrap();
+    // The answer is not trailers: no end of stream is asked of it, and an interim one cannot
+    // end the stream or come after the answer.
+    assert_eq!(conn.send_headers(1, &[(b":status", b"103")], true), Err(SendError::InvalidFields));
+    assert_eq!(conn.send_headers(1, &[(b":status", b"103")], false), Err(SendError::InvalidFields));
+    let out = take_output(&mut conn);
+    type Head = (bool, Vec<(Vec<u8>, Vec<u8>)>);
+    let heads: Vec<Head> = out
+        .iter()
+        .map(|o| {
+            let Out::Headers { end_stream, block, .. } = o else { panic!("HEADERS expected, got {o:?}") };
+            (*end_stream, client.decode(block))
+        })
+        .collect();
+    assert_eq!(heads.len(), 3, "the two interim heads and the answer");
+    assert_eq!(heads[0], (false, vec![(b":status".to_vec(), b"103".to_vec()), (b"link".to_vec(), b"</a.css>".to_vec())]));
+    assert_eq!(heads[1].1[0], (b":status".to_vec(), b"103".to_vec()));
+    assert!(!heads[2].0, "the answer does not end the stream here");
+    assert_eq!(heads[2].1[0], (b":status".to_vec(), b"200".to_vec()));
+}
+
+#[test]
 fn unknown_stream_cannot_be_sent_on() {
     let (mut conn, _client) = server();
     assert_eq!(

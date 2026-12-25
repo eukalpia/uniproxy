@@ -113,3 +113,21 @@ fn pool_max_conn_zero_opens_a_new_server_connection_every_time() {
         assert_eq!(b.connections.get(), 3, "no idle connection is kept");
     });
 }
+
+/// `timeouts.connect` of a route: an address that answers nothing (TEST-NET-1) is given up long
+/// before the 5s that a route has by default.
+#[test]
+fn the_connect_timeout_of_a_route_ends_a_connect_that_gets_no_answer() {
+    rt::block_on(async {
+        let cfg = "sites:\n  a.test:\n    to: [\"192.0.2.1:9\"]\n    health: off\n    retries: 0\n    timeouts: {connect: 300ms}\n";
+        let p = proxy(cfg, opts());
+        let (status, took) = client(move || {
+            let from = std::time::Instant::now();
+            let resp = one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            (resp.status, from.elapsed())
+        })
+        .await;
+        assert_eq!(status, 503);
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    });
+}

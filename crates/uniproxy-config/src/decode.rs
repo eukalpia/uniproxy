@@ -27,6 +27,7 @@ mod http3;
 mod health;
 mod health_links;
 mod server_check;
+mod server_ids;
 mod server_socket;
 mod sockets;
 mod listen;
@@ -83,7 +84,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
 
     let listen_entry = get(entries, "listen");
     let listen_pos = listen_entry.map_or(root.pos, |e| e.value.pos);
-    let listen = listen_entry.map_or_else(ListenBlock::default, |e| decode_listen(d, &e.value));
+    let mut listen = listen_entry.map_or_else(ListenBlock::default, |e| decode_listen(d, &e.value));
     let (tls, log, limits) = decode_global_blocks(d, entries);
 
     let trusted_proxies = match get(entries, "trusted_proxies") {
@@ -133,7 +134,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Some(Vec::new()),
     };
     let tcp_entry = get(entries, "tcp");
-    let tcp = match tcp_entry {
+    let mut tcp = match tcp_entry {
         Some(e) => decode_tcp_list(d, &e.value, &named, &tls.as_ref().map(|t| t.policy.clone()).unwrap_or_default()),
         None => Vec::new(),
     };
@@ -146,6 +147,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
 
     let has_certs = tls.as_ref().is_some_and(|t| !t.certs.is_empty() || !t.crt_lists.is_empty() || t.default_cert.is_some());
     match_sites(d, &listen, sites_entry, &mut sites, has_certs);
+    let web = [listen.http.listener().is_some(), listen.https.listener().is_some()];
+    server_ids::check_names(d, &mut sites, &mut tcp, &mut listen.sockets, web);
     check_listeners(d, listen_pos, &listen, &sites, &tcp, forward_listeners);
     if forwards_entry.is_none() {
         check_not_empty(d, root, sites_entry, tcp_entry);

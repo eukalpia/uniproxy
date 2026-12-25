@@ -16,7 +16,7 @@ use rustls::sign::CertifiedKey;
 use rustls::SignatureAlgorithm;
 use rustls::SignatureScheme;
 
-use crate::cert::{Certified, ReloadableCerts, certified_from_pem};
+use crate::cert::{Certified, ReloadableCerts, as_served, certified_from_pem};
 use crate::crt_line::Filter;
 use crate::error::Error;
 
@@ -262,10 +262,7 @@ impl CrtList {
     /// given the name to another one: never a certificate of other options.
     pub(crate) fn key(&self, group: usize, sni: Option<&str>, schemes: &[SignatureScheme]) -> Option<Shown> {
         let store = self.store.get();
-        let own = |key: Arc<CertifiedKey>| {
-            let name = store.name_of(&key);
-            (key, name)
-        };
+        let own = |key: Arc<CertifiedKey>| store.served(key);
         if let Some(sni) = sni {
             if let Some(shown) = self.pick(self.exact(sni), group, schemes) {
                 return Some(shown);
@@ -310,7 +307,10 @@ impl CrtList {
                 break;
             }
         }
-        best.map(|(_, i)| (self.entries[i].certified.key.clone(), Some(self.entries[i].file.clone())))
+        best.map(|(_, i)| {
+            let entry = &self.entries[i];
+            (as_served(entry.certified.key.clone(), entry.certified.staple.map(|g| g.expires())), Some(entry.file.clone()))
+        })
     }
 }
 

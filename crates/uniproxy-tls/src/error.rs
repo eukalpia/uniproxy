@@ -21,6 +21,8 @@ pub enum Error {
     Param(String),
     /// A revocation list that is empty or does not parse.
     Crl(String),
+    /// An OCSP response that may not be stapled to its certificate, and why.
+    Ocsp(String),
 }
 
 impl fmt::Display for Error {
@@ -34,6 +36,7 @@ impl fmt::Display for Error {
             Error::Roots(e) => write!(f, "trust roots: {e}"),
             Error::Param(e) => write!(f, "TLS parameters: {e}"),
             Error::Crl(e) => write!(f, "revocation list: {e}"),
+            Error::Ocsp(e) => write!(f, "OCSP response: {e}"),
         }
     }
 }

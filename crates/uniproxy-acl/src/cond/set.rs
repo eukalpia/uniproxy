@@ -15,7 +15,7 @@ use super::registry::Registry;
 use uniproxy_pace::Limits;
 
 use crate::conv::{Effect, PrepEnv};
-use crate::lists::Lists;
+use crate::lists::{Columns, Lists, List};
 use crate::names::Names;
 
 // ---------------------------------------------------------------------------------------------
@@ -116,6 +116,12 @@ impl AclSet {
 
     pub fn bandwidth(&self) -> &Arc<Limits> {
         &self.bandwidth
+    }
+
+    /// A file or a map, opened at configuration time with the columns it must have (see
+    /// [`Lists::open`]): the error says what is wrong with it.
+    pub fn open_list(&self, name: &str, columns: Columns) -> Result<Arc<List>, String> {
+        self.env().list(name, columns)
     }
 
     fn env(&self) -> PrepEnv<'_> {

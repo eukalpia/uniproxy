@@ -364,3 +364,12 @@ fn debug_is_for_http_rules_and_not_for_log_formats() {
     let e = uniproxy_rules::LogFmt::compile_log("%[str(a),debug(p)]", &acls).err().map(|e| e.message);
     assert!(e.is_some_and(|m| m.starts_with("debug: ")));
 }
+
+#[test]
+fn wait_for_handshake_is_an_http_request_action_without_arguments() {
+    parse_ok(Phase::Request, "wait-for-handshake");
+    let e = parse_err(Phase::Request, "wait-for-handshake now");
+    assert_eq!(e.message, "'wait-for-handshake' takes no arguments");
+    let e = parse_err(Phase::Response, "wait-for-handshake");
+    assert!(e.message.contains("not valid"), "{}", e.message);
+}

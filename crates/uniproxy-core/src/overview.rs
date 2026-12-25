@@ -40,6 +40,10 @@ pub struct Overview {
 pub struct Backend {
     pub id: BackendId,
     pub name: String,
+    /// HAProxy `id` of the proxy: the `iid` of its row in `show stat`.
+    pub number: u32,
+    /// HAProxy `guid` of the proxy, if it has one.
+    pub guid: Option<Box<str>>,
     pub pool: Arc<Pool>,
     /// Whether requests are routed to it (HAProxy `publish` / `unpublish backend`). `None` for a
     /// listener that has no routes to take them.

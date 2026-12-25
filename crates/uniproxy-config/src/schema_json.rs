@@ -36,6 +36,10 @@ fn listen_object(web: bool) -> Value {
     let mut props = json!({
         "address": address("Адрес слушателя: :порт, IP:порт или unix:/путь."),
         "backlog": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Очередь listen(2). По умолчанию 1024." },
+        "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер слушателя в прокси (HAProxy bind id)." },
+        "name": { "type": "string", "minLength": 1, "description": "Имя слушателя в статистике (HAProxy bind name)." },
+        "label": { "type": "string", "minLength": 1, "description": "Надпись слушателя (HAProxy bind label)." },
+        "guid_prefix": { "type": "string", "minLength": 1, "maxLength": 125, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Префикс глобального имени слушателя: префикс-0 (HAProxy guid-prefix)." },
         "defer_accept": { "type": "boolean", "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные." },
         "tfo": { "type": "boolean", "description": "TCP Fast Open на слушающем сокете." },
         "mss": { "type": "integer", "minimum": 88, "maximum": 65535, "description": "TCP_MAXSEG слушающего сокета (Linux)." },
@@ -325,7 +329,8 @@ fn stick_tables_schema() -> Value {
             "expire": { "$ref": "#/$defs/duration" },
             "store": { "type": "array", "items": { "type": "string" }, "description": "conn_cur, http_req_rate(10s), gpc0, ..." },
             "peers": { "type": "string", "minLength": 1, "description": "Имя секции peers, с которой таблица синхронизируется." },
-            "recv_only": { "type": "boolean", "description": "Таблица только получает данные от peers: локальные изменения не отправляются (HAProxy recv-only). Нужен peers." }
+            "recv_only": { "type": "boolean", "description": "Таблица только получает данные от peers: локальные изменения не отправляются (HAProxy recv-only). Нужен peers." },
+            "nopurge": { "type": "boolean", "description": "Полная таблица не принимает новые ключи вместо вытеснения старых (HAProxy nopurge)." }
         }), &["type", "size"])
     })
 }
@@ -362,6 +367,7 @@ fn run_schema() -> Value {
         "max_open_files": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Мягкий лимит открытых файлов (RLIMIT_NOFILE). По умолчанию — лимит системы." },
         "open_files_hard": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Жёсткий лимит открытых файлов." },
         "strict_limits": { "type": "boolean", "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false." },
+        "worker_id": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте." },
         "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])
 }
@@ -436,7 +442,14 @@ fn global_tls_schema() -> Value {
         "certs": { "type": "array", "items": { "$ref": "#/$defs/certRef" }, "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key), каталоги с ними и пары {cert, key}." },
         "default_cert": { "$ref": "#/$defs/certRef", "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}." },
         "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке." },
-        "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." }
+        "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." },
+        "ocsp": object(json!({
+            "update": { "type": "boolean", "default": false, "description": "Обновлять ответы OCSP, которые отдаются вместе с сертификатами (ocsp-update в HAProxy). Выключено: ни один запрос не уходит к серверу OCSP." },
+            "min_delay": { "type": "string", "description": "Самое короткое время между двумя запросами для одного сертификата (5m)." },
+            "max_delay": { "type": "string", "description": "Самое длинное время между двумя запросами (1h)." },
+            "timeout": { "type": "string", "description": "Время на весь запрос к серверу OCSP (10s)." },
+            "proxy": { "type": "string", "pattern": "^http://", "description": "http-прокси для запросов OCSP (ocsp-update.httpproxy)." }
+        }), &[])
     })), &[])
 }
 
@@ -512,7 +525,8 @@ fn var_limits_schema() -> Value {
         "sess": size("переменные одного соединения и его запросов"),
         "txn": size("переменные одного запроса"),
         "reqres": size("переменные req. и res. одного запроса"),
-        "check": size("переменные одной проверки сервера")
+        "check": size("переменные одной проверки сервера"),
+        "from_map_max": json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX, "default": 100, "description": "Записей карты, которые одно правило set-vars-from-map обрабатывает (HAProxy tune.vars.from-map.max)." })
     }), &[])
 }
 
@@ -643,6 +657,8 @@ fn tcp_listener_schema() -> Value {
         "acls": { "$ref": "#/$defs/acls" },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
         "accept_proxy": { "anyOf": [{ "type": "boolean" }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
+        "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
+        "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
         "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
         "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off." },
         "max_connections": count_schema("Максимум одновременных соединений. По умолчанию 100000."),

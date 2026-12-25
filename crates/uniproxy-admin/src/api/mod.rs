@@ -10,6 +10,7 @@ mod errors;
 mod events;
 mod frontends;
 mod libs;
+mod ocsp;
 mod lists;
 mod roster;
 mod servers;
@@ -43,9 +44,25 @@ use tables::TableCtl;
 /// `set anon global-key`: the key of the anonymized mode when a session turns it on without one.
 static GLOBAL_ANON_KEY: AtomicU32 = AtomicU32::new(0);
 
-/// The server of `pool` that `name` names, also by its address.
-fn find(pool: &Pool, name: &str) -> Option<Arc<Server>> {
+/// The server of `pool` that `name` names: by its name, by `#<id>` as HAProxy, or by its address.
+pub(crate) fn find(pool: &Pool, name: &str) -> Option<Arc<Server>> {
+    if let Some(id) = numbered(name) {
+        return pool.servers().iter().find(|s| s.id() == id).cloned();
+    }
     pool.server_named(name).or_else(|| pool.servers().iter().find(|s| s.addr().to_string() == name).cloned())
+}
+
+/// `#<id>`: the number that a name written with `#` stands for.
+pub(crate) fn numbered(name: &str) -> Option<u32> {
+    name.strip_prefix('#')?.parse().ok()
+}
+
+/// Whether `name` names this backend: by its name, or by `#<id>` (its proxy's `id`).
+pub(crate) fn names(b: &overview::Backend, name: &str) -> bool {
+    match numbered(name) {
+        Some(n) => n == b.number,
+        None => b.name == name,
+    }
 }
 
 /// Commands in one request: enough to change every server of a large backend at once.
@@ -126,7 +143,7 @@ impl<'a> Api<'a> {
     }
 
     fn found(&self, backend: &str, server: &str) -> Option<Arc<Server>> {
-        find(&self.backends().find(|b| b.name == backend)?.pool, server)
+        find(&self.backends().find(|b| names(b, backend))?.pool, server)
     }
 }
 
@@ -275,6 +292,10 @@ impl Backend for Api<'_> {
         self.backends().map(|b| b.name.clone()).collect()
     }
 
+    fn has_backend(&self, name: &str) -> bool {
+        self.backends().any(|b| names(b, name))
+    }
+
     fn control_backend(&mut self, cmd: &BackendCmd) -> Result<(), String> {
         let name = match cmd {
             BackendCmd::Publish(n) | BackendCmd::Unpublish(n) | BackendCmd::EnableDynamicCookie(n) | BackendCmd::DisableDynamicCookie(n) => n,
@@ -353,6 +374,10 @@ impl Backend for Api<'_> {
     }
 
     fn certs(&mut self) -> Option<&mut dyn uniproxy_api::CertFiles> {
+        Some(self)
+    }
+
+    fn ocsp(&mut self) -> Option<&mut dyn uniproxy_api::OcspFiles> {
         Some(self)
     }
 

@@ -4,6 +4,7 @@
 //! the store it started with. The book is behind a `Mutex` that only the admin endpoint and the
 //! ACME task take; handshakes never touch it.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::book::{CertBook, Listing, Status};
@@ -12,10 +13,96 @@ use crate::error::Error;
 use crate::info::Details;
 use crate::trust::Trust;
 
+/// One stapled response, as `show ssl ocsp-response` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StapleRow {
+    /// The file of the certificate.
+    pub path: String,
+    /// The CertID as DER, the key that `show ssl ocsp-response <id>` takes.
+    pub cert_id_der: Vec<u8>,
+    /// The issuer name hash, the issuer key hash and the serial number of the CertID.
+    pub name_hash: Vec<u8>,
+    pub key_hash: Vec<u8>,
+    pub serial: Vec<u8>,
+    /// The response as DER, and as base64 of that.
+    pub response: Vec<u8>,
+    pub response_base64: String,
+    /// thisUpdate and nextUpdate, seconds since the epoch.
+    pub this_update: i64,
+    pub next_update: i64,
+}
+
+fn base64_of(der: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(der)
+}
+
+/// What the automatic update of a certificate's response last did. `show ssl ocsp-updates` prints it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    #[default]
+    Unknown,
+    Successful,
+    HttpError,
+    CheckFailure,
+    Insertion,
+}
+
+impl UpdateStatus {
+    /// The number HAProxy prints for the status.
+    pub fn code(self) -> u8 {
+        match self {
+            UpdateStatus::Unknown => 0,
+            UpdateStatus::Successful => 1,
+            UpdateStatus::HttpError => 2,
+            UpdateStatus::CheckFailure => 4,
+            UpdateStatus::Insertion => 5,
+        }
+    }
+
+    /// The text HAProxy prints for the status.
+    pub fn text(self) -> &'static str {
+        match self {
+            UpdateStatus::Unknown => "Unknown",
+            UpdateStatus::Successful => "Update successful",
+            UpdateStatus::HttpError => "HTTP error",
+            UpdateStatus::CheckFailure => "OCSP response check failure",
+            UpdateStatus::Insertion => "Error during insertion",
+        }
+    }
+}
+
+/// The counts and the last result of the automatic update of one certificate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpdateState {
+    pub status: UpdateStatus,
+    pub successes: u32,
+    pub failures: u32,
+    /// When the last successful update was, seconds since the epoch.
+    pub last_update: Option<i64>,
+}
+
+/// A certificate whose responder the automatic update may ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcspCandidate {
+    pub name: String,
+    /// The leaf and its issuer, as DER.
+    pub leaf: Vec<u8>,
+    pub issuer: Vec<u8>,
+    /// The first OCSP URI of the leaf.
+    pub url: String,
+    /// When the stapled response stops being good (after its margin), if there is one.
+    pub expires: Option<i64>,
+}
+
 /// The certificate files of the process. The admin endpoint shows and changes them.
 #[derive(Default)]
 pub struct ServedCerts {
     state: Mutex<State>,
+    /// The automatic update of each certificate, by file name.
+    updates: Mutex<BTreeMap<String, UpdateState>>,
+    /// The files that `update ssl ocsp-response` asked to update now.
+    asked: Mutex<std::collections::BTreeSet<String>>,
     /// Taken before `state` by every change of the crt-list lines and by a commit, so that they do
     /// not interleave. A change may take `state` again while it holds this (see `crt_add`).
     pub(crate) changes: Mutex<()>,
@@ -67,7 +154,17 @@ impl ListenerCerts {
     /// configuration gives it to; returned are the ones it does not cover, for which it will not
     /// be served. It is served after [`publish`](Self::publish).
     pub fn add(&self, name: &str, cert: &[u8], key: &[u8], sites: &[String]) -> Result<Vec<String>, Error> {
-        let certified = crate::cert::certified_from_pem(cert, key)?;
+        self.add_stapled(name, cert, key, sites, None, 0)
+    }
+
+    /// As [`add`](Self::add), with an OCSP response to staple: `response` is DER, checked against the
+    /// issuer in the chain at `now` (seconds since the epoch). A response that is not good for the
+    /// certificate is an error, and the certificate is not added.
+    pub fn add_stapled(&self, name: &str, cert: &[u8], key: &[u8], sites: &[String], response: Option<&[u8]>, now: i64) -> Result<Vec<String>, Error> {
+        let mut certified = crate::cert::certified_from_pem(cert, key)?;
+        if let Some(response) = response {
+            certified = certified.staple(response, now).map_err(|r| Error::Ocsp(r.to_string()))?;
+        }
         let others = sites.iter().filter(|s| !certified.covers(s)).cloned().collect();
         self.all.state().book.put(self.shelf, name, certified, sites);
         Ok(others)
@@ -136,6 +233,139 @@ impl ServedCerts {
             other => format!("Can't load the payload: {other}\n"),
         })?;
         self.state().book.set(name, certified)
+    }
+
+    /// `set ssl ocsp-response`: `text` is the base64 of a DER response. Its line breaks are not
+    /// part of it; a text that is not base64 is refused and changes nothing.
+    pub fn set_staple_base64(&self, text: &str, now: i64) -> Result<String, String> {
+        use base64::Engine;
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(compact)
+            .map_err(|_| "'set ssl ocsp-response' received invalid base64 encoded response.\n".to_string())?;
+        self.set_staple_by_id(&der, now)
+    }
+
+    /// `set ssl ocsp-response`: `response` (DER) is stapled to the certificate it is for, found by
+    /// its CertID. The new store is published as a renewed certificate is.
+    pub fn set_staple_by_id(&self, response: &[u8], now: i64) -> Result<String, String> {
+        let _changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.state();
+        let (name, cert) = state.book.stapled_by_id(response, now)?;
+        Self::replace_staple(&mut state, &name, cert)?;
+        Ok("OCSP Response updated!\n".to_string())
+    }
+
+    /// Staples `response` to the certificate of the file `name` (the update of a response that the
+    /// file already has). Published as [`set_staple_by_id`](Self::set_staple_by_id).
+    pub fn set_staple(&self, name: &str, response: &[u8], now: i64) -> Result<String, String> {
+        let _changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.state();
+        let cert = state.book.stapled(name, response, now).map_err(|r| r.to_string())?;
+        Self::replace_staple(&mut state, name, cert)?;
+        Ok("OCSP Response updated!\n".to_string())
+    }
+
+    /// Gives the file `name` its new certificate, with the lines that use the file rebuilt first: a
+    /// change that cannot be built for some listener changes nothing.
+    fn replace_staple(state: &mut State, name: &str, cert: Arc<crate::cert::Certified>) -> Result<(), String> {
+        let rebuilt = ServedCerts::crt_lists_with(state, name, &cert)?;
+        state.book.replace_cert(name, cert);
+        state.publish();
+        ServedCerts::crt_publish(state, rebuilt);
+        Ok(())
+    }
+
+    /// The certificates that have an OCSP responder, for the automatic update.
+    pub fn ocsp_candidates(&self) -> Vec<OcspCandidate> {
+        let state = self.state();
+        state
+            .book
+            .certs()
+            .into_iter()
+            .filter_map(|(name, cert)| {
+                let chain = &cert.key.cert;
+                let leaf = chain.first()?.as_ref().to_vec();
+                let issuer = chain.get(1)?.as_ref().to_vec();
+                let url = crate::ocsp_der::aia_ocsp_uri(&crate::ocsp_der::cert(&leaf)?)?;
+                Some(OcspCandidate { name, leaf, issuer, url, expires: cert.staple.map(|g| g.expires()) })
+            })
+            .collect()
+    }
+
+    /// Takes the stapled response off the certificate of `name`; it is served without one from then on.
+    pub fn clear_staple(&self, name: &str) -> Result<(), String> {
+        let _changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.state();
+        let cert = state.book.unstapled(name)?;
+        Self::replace_staple(&mut state, name, cert)
+    }
+
+    /// `update ssl ocsp-response <file>`: the file's response is asked for again at once. The
+    /// update task makes the request; the answer comes in the listing, not in the reply.
+    pub fn ask_update(&self, name: &str) -> Result<(), String> {
+        let stapled = self.state().book.file_status(name);
+        match stapled {
+            None => Err("Unknown certificate! 'update ssl ocsp-response' expects an already known certificate file name.\n".to_string()),
+            Some(_) if self.staples().iter().all(|r| r.path != name) => Err(
+                "'update ssl ocsp-response' only works on certificates that already have a known OCSP response.\n".to_string(),
+            ),
+            Some(_) => {
+                self.asked.lock().unwrap_or_else(|p| p.into_inner()).insert(name.to_string());
+                Ok(())
+            }
+        }
+    }
+
+    /// The files asked for by [`ask_update`](Self::ask_update), which are taken: each is asked once.
+    pub(crate) fn take_asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock().unwrap_or_else(|p| p.into_inner())).into_iter().collect()
+    }
+
+    pub(crate) fn is_asked(&self) -> bool {
+        !self.asked.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    /// Records what the automatic update did for `name`.
+    pub fn record_update(&self, name: &str, state: UpdateState) {
+        self.updates.lock().unwrap_or_else(|p| p.into_inner()).insert(name.to_string(), state);
+    }
+
+    /// What the automatic update last did for `name`.
+    pub fn update_state(&self, name: &str) -> Option<UpdateState> {
+        self.updates.lock().unwrap_or_else(|p| p.into_inner()).get(name).copied()
+    }
+
+    /// Every certificate's automatic update, by name.
+    pub fn update_states(&self) -> Vec<(String, UpdateState)> {
+        self.updates.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(n, s)| (n.clone(), *s)).collect()
+    }
+
+    /// Every file whose certificate has a stapled response, in name order: what `show ssl ocsp-response`
+    /// lists.
+    pub fn staples(&self) -> Vec<StapleRow> {
+        let state = self.state();
+        state
+            .book
+            .certs()
+            .into_iter()
+            .filter_map(|(path, cert)| {
+                let good = cert.staple?;
+                let response = cert.key.ocsp.clone()?;
+                let id = cert.cert_id()?;
+                Some(StapleRow {
+                    path,
+                    cert_id_der: id.encode(),
+                    name_hash: id.name_hash,
+                    key_hash: id.key_hash,
+                    serial: id.serial,
+                    response_base64: base64_of(&response),
+                    response,
+                    this_update: good.this_update,
+                    next_update: good.next_update,
+                })
+            })
+            .collect()
     }
 
     /// `commit ssl cert`. Two things change: the stores of the listeners, and the lists of the crt-list

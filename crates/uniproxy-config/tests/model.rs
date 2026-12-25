@@ -107,8 +107,8 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
     assert_eq!(
         p.backends,
         vec![
-            Backend::new(Address::Ip("10.0.0.1:8080".parse::<SocketAddr>().unwrap())),
-            Backend::new(name("db", 8080)),
+            Backend { id: 1, ..Backend::new(Address::Ip("10.0.0.1:8080".parse::<SocketAddr>().unwrap())) },
+            Backend { id: 2, ..Backend::new(name("db", 8080)) },
         ]
     );
     let b = &p.backends[0];
@@ -125,8 +125,8 @@ fn minimal_config_has_visible_global_defaults() {
             https: Some(Address::Any { port: 443 }),
             http3: None,
             admin: None,
-            http_opts: Default::default(),
-            https_opts: Default::default(),
+            http_opts: ListenOptions { names: ListenerNames { id: 1, ..Default::default() }, ..Default::default() },
+            https_opts: ListenOptions { names: ListenerNames { id: 2, ..Default::default() }, ..Default::default() },
             admin_opts: Default::default(),
             acls: Vec::new(),
             tcp_request: Vec::new(),
@@ -167,6 +167,7 @@ fn single_backend_scalar_and_object_forms() {
         vec![Backend {
             weight: 4,
             backup: true,
+            id: 1,
             ..Backend::new(name("a", 1))
         }]
     );
@@ -182,10 +183,12 @@ fn backend_object_form_with_defaults() {
         vec![
             Backend {
                 weight: 3,
+                id: 1,
                 ..Backend::new(name("api2", 8080))
             },
             Backend {
                 backup: true,
+                id: 2,
                 ..Backend::new(name("api3", 8080))
             },
         ]

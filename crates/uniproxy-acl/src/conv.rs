@@ -47,6 +47,7 @@ mod map;
 mod mqtt;
 mod net;
 mod not_impl;
+mod ocsp_err;
 mod proto;
 mod rfc7239;
 mod rfc7239_parse;
@@ -77,6 +78,7 @@ use capture_write::{c_capture, prep_capture_req, prep_capture_res};
 use debug::{c_debug, prep_debug};
 use var_write::{c_set_var, c_unset_var, prep_set_var, prep_unset_var};
 use when::{c_when, prep_when};
+use ocsp_err::c_ocsp_check_err_str;
 use x509_err::c_x509_v_err_str;
 
 #[cfg(test)]
@@ -527,6 +529,15 @@ pub static TABLE: &[ConvDef] = &[
         out: Kind::Str,
         prep: None,
         f: c_x509_v_err_str,
+    },
+    ConvDef {
+        name: "ocsp_check_err_str",
+        args: ArgSpec::None,
+        sig: "",
+        input: INT_IN,
+        out: Kind::Str,
+        prep: None,
+        f: c_ocsp_check_err_str,
     },
 ];
 

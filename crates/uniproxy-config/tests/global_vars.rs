@@ -42,7 +42,7 @@ fn the_sizes_of_the_variables_are_in_bytes_and_zero_is_none() {
     let c = from_yaml(&src, "t.yaml").unwrap();
     assert_eq!(
         c.limits.vars,
-        VarLimits { global: 1 << 20, proc: 0, sess: 4096, txn: 100, reqres: 16 << 10, check: 200 }
+        VarLimits { global: 1 << 20, proc: 0, sess: 4096, txn: 100, reqres: 16 << 10, check: 200, from_map_max: 100 }
     );
 }
 
@@ -59,4 +59,16 @@ fn a_size_that_is_not_a_size_is_refused_at_its_place() {
     let errs = from_yaml(&src, "t.yaml").unwrap_err();
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(errs[0].line, 3);
+}
+
+#[test]
+fn the_entries_of_set_vars_from_map_per_rule_are_at_most_100_unless_told_and_zero_is_none() {
+    let c = from_yaml(&format!("limits:\n  vars: {{ from_map_max: 7 }}\n{SITE}"), "t.yaml").unwrap();
+    assert_eq!(c.limits.vars.from_map_max, 7);
+    assert_eq!(VarLimits::default().from_map_max, 100);
+    assert_eq!(from_yaml(&format!("limits:\n  vars: {{ from_map_max: 0 }}\n{SITE}"), "t.yaml").unwrap().limits.vars.from_map_max, 0);
+    for bad in ["4294967296", "-1"] {
+        let src = format!("limits:\n  vars: {{ from_map_max: {bad} }}\n{SITE}");
+        assert!(from_yaml(&src, "t.yaml").is_err(), "{bad} must be refused");
+    }
 }

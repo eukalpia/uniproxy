@@ -41,6 +41,12 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if let Some(n) = &b.name {
                     let _ = write!(s, ", name: {}", quote(n));
                 }
+                if b.id_at.is_some() {
+                    let _ = write!(s, ", id: {}", b.id);
+                }
+                if let Some(g) = &b.guid {
+                    let _ = write!(s, ", guid: {}", quote(&g.value));
+                }
                 if let Some(m) = b.minconn {
                     let _ = write!(s, ", minconn: {m}");
                 }

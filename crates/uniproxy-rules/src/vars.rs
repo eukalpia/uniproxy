@@ -34,6 +34,18 @@ pub struct Limits {
 
 static LIMITS: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
 
+/// `tune.vars.from-map.max`: the entries one `set-vars-from-map` processes.
+static FROM_MAP_MAX: AtomicUsize = AtomicUsize::new(100);
+
+/// Sets the entries that `set-vars-from-map` processes. Rules read it when they are parsed.
+pub fn set_from_map_max(n: u32) {
+    FROM_MAP_MAX.store(n as usize, Relaxed);
+}
+
+pub fn from_map_max() -> usize {
+    FROM_MAP_MAX.load(Relaxed)
+}
+
 /// What the variables of all owners take, if there is a limit for that: threads would get into each
 /// other's way here with every request.
 static ALL: AtomicUsize = AtomicUsize::new(0);

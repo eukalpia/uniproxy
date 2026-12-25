@@ -4,24 +4,19 @@
 //! is passed as the counter's argument: a frontend, backend or `backend/server` name. An
 //! integer argument makes the fetch fail, because it cannot be a name.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 
 use crate::ctx::Ctx;
 use crate::fact::Fact;
 use crate::sample::{Arg, Sample};
 
-/// `true` for loopback addresses, including IPv4-mapped IPv6 loopback.
-///
-/// HAProxy's `src_is_local` / `dst_is_local` ask the kernel whether the address belongs to
-/// a local interface. `Ctx` exposes no interface list, so this is an approximation: only
-/// loopback counts as local. Every other address is treated as remote.
+/// HAProxy's `src_is_local` / `dst_is_local`: whether the address is one of this machine. The
+/// kernel is asked as HAProxy asks it (`addr_is_local`): a UDP socket binds only to an address of
+/// its own. Nothing is sent. A link-local IPv6 address comes without its interface here and is
+/// taken for a remote one.
 fn is_local(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-    }
+    let ip = ip.to_canonical();
+    ip.is_loopback() || UdpSocket::bind((ip, 0)).is_ok_and(|s| s.local_addr().is_ok_and(|own| s.connect(own).is_ok()))
 }
 
 pub(super) fn src<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {

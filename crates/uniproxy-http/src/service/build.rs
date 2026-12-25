@@ -144,8 +144,11 @@ impl HttpService {
             Gate::of(names::FRONTENDS[usize::from(tls)], limits, global.clone())
         };
         let gates = [gate(false, &config.listen.http_opts), gate(true, &config.listen.https_opts)];
+        let listener = |o: &ListenOptions| Listener { id: o.names.id, name: o.names.name.clone() };
+        let listeners = [listener(&config.listen.http_opts), listener(&config.listen.https_opts)];
         Ok(HttpService {
             gates,
+            listeners,
             route_after,
             errors: pages,
             site_ext,
@@ -258,6 +261,8 @@ fn proxy_route(
     }
     let cookies = p.cookie.as_ref().map(|ck| Arc::new(uniproxy_core::lb::DynamicCookies::new(ck.dynamic_cookie_key.as_deref())));
     let route = ProxyRoute {
+        number: p.ident.id,
+        guid: p.ident.guid.as_ref().map(|g| g.value.as_str().into()),
         pool: Pool::with_cookies(
             specs,
             algo,
@@ -325,7 +330,14 @@ fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<St
     for (route, name) in routes.iter().zip(names) {
         let id = registry.backend(name);
         if let RouteRt::Proxy(p) = route {
-            backends.push(overview::Backend { id, name: name.clone(), pool: p.pool.clone(), published: Some(p.published.clone()) });
+            backends.push(overview::Backend {
+                id,
+                name: name.clone(),
+                number: p.number,
+                guid: p.guid.clone(),
+                pool: p.pool.clone(),
+                published: Some(p.published.clone()),
+            });
         }
         ids.backends.push(id);
     }

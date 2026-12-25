@@ -118,3 +118,16 @@ fn a_healthcheck_section_takes_variables_too() {
 fn line_of(src: &str, start: &str) -> usize {
     src.lines().position(|l| l.starts_with(start)).unwrap() + 1
 }
+
+#[test]
+fn http_check_set_var_fmt_and_unset_var_map_to_vars() {
+    let backend = "    option httpchk GET /up\n    http-check set-var-fmt(check.name) \"%H\"\n    http-check unset-var(check.name)\n    http-check send uri /up\n";
+    let h = health(&app(backend, SERVERS));
+    assert_eq!(
+        h.vars,
+        vec![
+            VarAction::Set { name: "check.name".into(), conds: vec![], value: VarValue::Fmt("%H".into()) },
+            VarAction::Unset { name: "check.name".into() },
+        ]
+    );
+}

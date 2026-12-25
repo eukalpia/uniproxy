@@ -268,7 +268,7 @@ fn check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks() {
         let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let state = api(r.admin, "show servers state", None);
-            let unknown = state.lines().any(|l| l.starts_with("3 a.test ") && l.split(' ').nth(10) == Some("0"));
+            let unknown = state.lines().any(|l| l.starts_with("2 a.test ") && l.split(' ').nth(10) == Some("0"));
             if !unknown || std::time::Instant::now() > by {
                 return (api(r.admin, "show stat", None), state);
             }
@@ -280,9 +280,9 @@ fn check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks() {
     assert_eq!(cell(srv, "check_status"), "L7OK", "HTTP check, server up: {stat}");
     // `show servers state`: srv_check_status is HAProxy's code (L7OK = 15), srv_check_result
     // is CHK_RES_PASSED (3); columns 10 and 11 counting from 0 (be_id is column 0, the same
-    // number as in `show stat`: after the frontends http and https).
-    assert_eq!(cell(srv, "iid"), "3", "{stat}");
-    let line = state.lines().find(|l| l.starts_with("3 a.test ")).unwrap_or_else(|| panic!("{state}"));
+    // number as in `show stat`: the proxy's `id`, which is 2 when nothing is written).
+    assert_eq!(cell(srv, "iid"), "2", "{stat}");
+    let line = state.lines().find(|l| l.starts_with("2 a.test ")).unwrap_or_else(|| panic!("{state}"));
     let f: Vec<&str> = line.split(' ').collect();
     assert_eq!(f[10], "15", "srv_check_status: {line}");
     assert_eq!(f[11], "3", "srv_check_result: {line}");
@@ -301,7 +301,7 @@ fn show_stat_backend_row_has_queue_length_and_no_check_without_health() {
     let srv = rows.iter().find(|r| cell(r, "type") == "2").unwrap_or_else(|| panic!("{stat}"));
     assert_eq!(cell(srv, "check_status"), "", "health off: no check status: {stat}");
     // No check configured: srv_check_state (column 13) is 0, not CHK_ST_CONFIGURED|ENABLED.
-    let line = state.lines().find(|l| l.starts_with("3 a.test ")).unwrap_or_else(|| panic!("{state}"));
+    let line = state.lines().find(|l| l.starts_with("2 a.test ")).unwrap_or_else(|| panic!("{state}"));
     assert_eq!(line.split(' ').nth(13), Some("0"), "{line}");
 }
 
@@ -335,4 +335,70 @@ fn shutdown_sessions_server_ends_what_is_open() {
     });
     assert_eq!(said.trim(), "");
     assert!(unknown.contains("No such server"), "{unknown}");
+}
+
+/// A site with one route of the given proxy `id`, whose one server has the given `id`. The
+/// numbers are written in the configuration, so the runtime must show them.
+fn start_numbered(route_id: u32, server_id: u32) -> Rig {
+    let b = backend(|_| ok("A"));
+    let yaml = format!(
+        "api: {{ token: \"{TOKEN}\" }}\n\
+         sites:\n\
+         \x20 a.test:\n\
+         \x20   routes:\n\
+         \x20     - path: /*\n\
+         \x20       id: {route_id}\n\
+         \x20       to:\n\
+         \x20         - addr: \"{}\"\n\
+         \x20           id: {server_id}\n",
+        b.addr
+    );
+    let svc = service(&yaml, HttpOptions::default());
+    check_servers(&svc);
+    let front = support::front(&svc, None);
+    let admin = admin_of(&svc, Some(TOKEN));
+    Rig { front, admin, server: format!("a.test/{}", b.addr) }
+}
+
+#[test]
+fn show_stat_and_servers_state_show_the_written_proxy_and_server_ids() {
+    let (stat, state) = with_numbered(9, 5, |r| (api(r.admin, "show stat", None), api(r.admin, "show servers state", None)));
+    let rows = stat_rows(&stat);
+    let be = rows.iter().find(|r| cell(r, "type") == "1").unwrap_or_else(|| panic!("{stat}"));
+    assert_eq!(cell(be, "iid"), "9", "{stat}");
+    let srv = rows.iter().find(|r| cell(r, "type") == "2").unwrap_or_else(|| panic!("{stat}"));
+    assert_eq!((cell(srv, "iid"), cell(srv, "sid")), ("9".to_string(), "5".to_string()), "{stat}");
+    assert!(state.lines().any(|l| l.starts_with("9 a.test 5 ")), "{state}");
+}
+
+#[test]
+fn a_server_and_a_backend_are_named_by_their_numbers_in_commands() {
+    let (by_number, by_name) = with_numbered(9, 5, |r| {
+        let by_number = api(r.admin, "disable server #9/#5", Some(TOKEN));
+        let by_name = api(r.admin, "enable server #9/#4", Some(TOKEN));
+        (by_number, by_name)
+    });
+    assert_eq!(by_number.trim(), "", "a backend and a server by number");
+    assert!(by_name.contains("No such server"), "{by_name}");
+}
+
+/// Runs `f` against a site with the given route and server numbers.
+fn with_numbered<T: Send + 'static>(route_id: u32, server_id: u32, f: impl FnOnce(Rig) -> T + Send + 'static) -> T {
+    rt::block_on(async move {
+        let rig = start_numbered(route_id, server_id);
+        client(move || f(rig)).await
+    })
+}
+
+#[test]
+fn show_stat_selects_by_the_proxy_id_and_the_server_number() {
+    let (only_server, only_backend) = with_numbered(9, 5, |r| {
+        (api(r.admin, "show stat 9 4 5", None), api(r.admin, "show stat 9 2 -1", None))
+    });
+    let rows = stat_rows(&only_server);
+    assert_eq!(rows.len(), 1, "{only_server}");
+    assert_eq!((cell(&rows[0], "type"), cell(&rows[0], "sid")), ("2".to_string(), "5".to_string()), "{only_server}");
+    let rows = stat_rows(&only_backend);
+    assert_eq!(rows.len(), 1, "{only_backend}");
+    assert_eq!(cell(&rows[0], "type"), "1", "{only_backend}");
 }

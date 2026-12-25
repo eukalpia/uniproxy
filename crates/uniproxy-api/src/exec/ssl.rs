@@ -16,7 +16,8 @@ pub(super) fn show(file: Option<&str>, backend: &mut dyn Backend) -> Response {
     };
     let (name, transaction) = match file.strip_prefix('*') {
         Some(name) => (name, true),
-        None => (file, false),
+        // `\\*.example.com.pem` on the command line is a file whose name begins with the asterisk.
+        None => (file.strip_prefix('\\').filter(|rest| rest.starts_with('*')).unwrap_or(file), false),
     };
     match certs.show(name, transaction) {
         Some(info) => Response::ok(render_info(file, &info)),

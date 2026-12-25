@@ -167,3 +167,20 @@ fn the_name_of_the_client_goes_on_to_the_server() {
     assert_eq!(talk(handshake(port, "lost.test", &[], None).unwrap(), "x"), "");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// `verify: optional`: a client without a certificate is served, one with a certificate that the
+/// CA has not signed is not.
+#[test]
+fn an_optional_client_certificate_may_be_left_out_but_not_be_a_wrong_one() {
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    let stranger = leaf(&["ann.test"]);
+    let d = dir("tcp-mtls-optional", &[("own.pem", &leaf(&["db.test"]).both()), ("ca.pem", &ca.pem())]);
+    let port = free_port();
+    let _running = start(&config(&d, port, "{ cert: own.pem, client_auth: { ca: ca.pem, verify: optional } }", ""));
+    let ask = |own: Option<&Pems>| handshake(port, "db.test", &[], own).map(|tls| talk(tls, "hi")).unwrap_or_default();
+    assert_eq!(ask(None), "[hi]");
+    assert_eq!(ask(Some(&stranger)), "", "signed by someone else");
+    let _ = std::fs::remove_dir_all(d);
+}

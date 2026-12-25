@@ -28,7 +28,10 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "strict_sni",
     "session_lifetime",
     "session_cache",
+    "ocsp",
 ];
+
+const OCSP_KEYS: &[&str] = &["update", "min_delay", "max_delay", "timeout", "proxy"];
 
 const TCP_TLS_KEYS: &[&str] = &[
     "cert",
@@ -90,7 +93,47 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => bool_value(d, &e.value)?,
         None => false,
     };
-    Some(GlobalTls { acme_email, acme_ca, storage, policy, certs, default_cert, crt_lists, strict_sni })
+    let ocsp = match get(entries, "ocsp") {
+        Some(e) => decode_ocsp(d, &e.value)?,
+        None => OcspUpdate::default(),
+    };
+    Some(GlobalTls { acme_email, acme_ca, storage, policy, certs, default_cert, crt_lists, strict_sni, ocsp })
+}
+
+/// `ocsp: {update, min_delay, max_delay, timeout, proxy}`. A delay that is shorter than the minimum
+/// or longer than the maximum is an error, as HAProxy refuses it.
+fn decode_ocsp(d: &mut Diags, node: &Node) -> Option<OcspUpdate> {
+    let entries = fields(d, node, OCSP_KEYS)?;
+    let mut o = OcspUpdate::default();
+    if let Some(e) = get(entries, "update") {
+        o.update = bool_value(d, &e.value)?;
+    }
+    if let Some(e) = get(entries, "min_delay") {
+        o.min_delay = typed(d, &e.value, value::parse_duration)?;
+    }
+    if let Some(e) = get(entries, "max_delay") {
+        o.max_delay = typed(d, &e.value, value::parse_duration)?;
+    }
+    if let Some(e) = get(entries, "timeout") {
+        o.timeout = typed(d, &e.value, value::parse_duration)?;
+    }
+    if let Some(e) = get(entries, "proxy") {
+        let text = text(d, &e.value)?;
+        if !text.starts_with("http://") {
+            d.err(e.value.pos, format!("недопустимый адрес прокси \"{text}\""), Some("прокси: http://<узел>[:<порт>]".into()));
+            return None;
+        }
+        o.proxy = Some(text.to_string());
+    }
+    if o.min_delay > o.max_delay {
+        d.err(node.pos, "ocsp.min_delay больше ocsp.max_delay".to_string(), Some("minimum не больше maximum".into()));
+        return None;
+    }
+    if o.timeout.is_zero() {
+        d.err(node.pos, "ocsp.timeout должен быть больше нуля".to_string(), None);
+        return None;
+    }
+    Some(o)
 }
 
 /// The versions, suites, curves and tickets that the block `entries` allows; what it does not say

@@ -58,6 +58,45 @@ fn request_edits_reach_the_backend_and_steer_routing() {
 }
 
 #[test]
+fn a_block_of_the_request_headers_is_restored_by_set_headers_bin() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let cfg = with_rules(
+            b.addr,
+            "    http_request:\n      - \"set-var(txn.saved) req.hdrs_bin\"\n      - \"set-header X-Keep changed\"\n      - \"del-header X-Secret\"\n      - \"set-headers-bin var(txn.saved) prefix X-Keep\"\n",
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\nX-Keep: 1\r\nX-Secret: s\r\n\r\n").unwrap()).await;
+        assert_eq!(r.status, 200);
+        let seen = b.seen.borrow();
+        assert_eq!(seen[0].header("x-keep").as_deref(), Some("1"), "{}", seen[0].head);
+        assert_eq!(seen[0].header("x-secret"), None);
+    });
+}
+
+#[test]
+fn a_map_file_sets_the_variables_a_request_header_is_built_from() {
+    rt::block_on(async {
+        let path = std::env::temp_dir().join(format!("uniproxy-http-from-map-{}.map", std::process::id()));
+        std::fs::write(&path, "plan free plus\ncount 3\n").expect("write the map");
+        let b = backend(|_| ok("x"));
+        let cfg = with_rules(
+            b.addr,
+            &format!(
+                "    http_request:\n      - \"set-vars-from-map(txn,{},int)\"\n      - \"set-header X-Count %[var(txn.count)]\"\n",
+                path.display()
+            ),
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(r.status, 200);
+        let seen = b.seen.borrow();
+        assert_eq!(seen[0].header("x-count").as_deref(), Some("3"));
+    });
+}
+
+#[test]
 fn rewritten_path_is_checked_for_traversal() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));

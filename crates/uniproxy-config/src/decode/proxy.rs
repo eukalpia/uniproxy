@@ -31,6 +31,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         named,
     };
     let backends = decode_backends(d, &to.value, &around);
+    let ident = super::server_ids::ident_of(d, entries);
     let own = match get(entries, "alerts") {
         Some(e) => decode_alerts(d, &e.value),
         None => Some(AlertsPatch::default()),
@@ -156,6 +157,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
     }
     let alerts = alerts?;
     Some(Action::Proxy(Proxy {
+        ident: ident?,
         alerts,
         fastcgi,
         files,

@@ -1,8 +1,8 @@
-//! URI and header actions (`replace-path`, `replace-uri`, `del-header`) and the `capture`
-//! action.
+//! URI and header actions (`replace-path`, `replace-uri`, `del-header`, the `-headers-bin`
+//! actions) and the `capture` action.
 
 use uniproxy_acl::cond::ParseError;
-use crate::rule::{Action, NameMatch, UriPart};
+use crate::rule::{Action, NameKind, NameMatch, UriPart};
 use super::{Cx, PResult, perr};
 
 pub(super) fn uri_fmt(cx: &Cx, part: UriPart) -> PResult<Action> {
@@ -19,6 +19,47 @@ pub(super) fn replace_uri(cx: &Cx, part: UriPart) -> PResult<Action> {
     cx.check_backrefs(&fmt, &re, fmt_w)?;
     cx.no_more(2)?;
     Ok(Action::ReplaceUri { part, re, fmt })
+}
+
+/// `set-headers-bin <expr> [prefix <str>]` and `add-headers-bin`, the same with `set`.
+pub(super) fn bin_headers(cx: &Cx, set: bool) -> PResult<Action> {
+    let expr = cx.expr(cx.arg(0, "<expr>")?)?;
+    let prefix = match cx.args.get(1) {
+        None => None,
+        Some(w) if w.text == "prefix" => {
+            let p = cx.arg(2, "<str>")?;
+            cx.no_more(3)?;
+            Some(p.text.clone())
+        }
+        Some(w) => return perr(w.pos, format!("unexpected argument '{}'", w.text)),
+    };
+    if prefix.is_none() {
+        cx.no_more(1)?;
+    }
+    Ok(Action::BinHeaders { set, expr, prefix })
+}
+
+/// `del-headers-bin <expr> [-m <meth>]`. `reg` is not offered: its cost is not predictable.
+pub(super) fn del_bin_headers(cx: &Cx) -> PResult<Action> {
+    let expr = cx.expr(cx.arg(0, "<expr>")?)?;
+    let mut method = NameKind::Str;
+    match cx.args.get(1) {
+        None => {}
+        Some(w) if w.text == "-m" => {
+            let m = cx.arg(2, "matching method")?;
+            method = match m.text.as_str() {
+                "str" => NameKind::Str,
+                "beg" => NameKind::Beg,
+                "end" => NameKind::End,
+                "sub" => NameKind::Sub,
+                "reg" => return perr(m.pos, "-m reg is unsupported with del-headers-bin due to performance reasons"),
+                other => return perr(m.pos, format!("-m with unsupported matching method '{other}'")),
+            };
+            cx.no_more(3)?;
+        }
+        Some(w) => return perr(w.pos, format!("unexpected argument '{}'", w.text)),
+    }
+    Ok(Action::DelBinHeaders { expr, method })
 }
 
 pub(super) fn del_header(cx: &Cx) -> PResult<Action> {

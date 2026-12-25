@@ -117,16 +117,13 @@ fn server_fields(backends: &mut [Backend], enabled: &[&Server], back: &Proxy, cx
                 cx.diags.warn(s.line, format!("cookie сервера \"{}\" не действует: в бэкенде нет cookie", s.name));
             }
         }
-        if let Some(m) = s.params.more.minconn {
-            let fullconn = back.persist.fullconn.is_some();
-            match (fullconn, b.max_connections) {
-                (false, _) => cx.diags.warn(s.line, "minconn не действует без fullconn в бэкенде"),
-                (true, None) => cx.diags.warn(s.line, "minconn не действует без maxconn у сервера"),
-                (true, Some(max)) if m > max => {
-                    cx.diags.error(s.line, format!("minconn {m} больше maxconn {max} сервера"));
-                    return None;
-                }
-                (true, Some(_)) => b.minconn = Some(m),
+        if let Some(m) = s.params.more.minconn.filter(|&m| m > 0) {
+            match b.max_connections {
+                // Without a `maxconn` above it `minconn` is the limit itself, as in HAProxy.
+                None => b.max_connections = Some(m),
+                Some(max) if m >= max => b.max_connections = Some(m),
+                Some(_) if back.persist.fullconn.is_none() => cx.diags.warn(s.line, "minconn не действует без fullconn в бэкенде"),
+                Some(_) => b.minconn = Some(m),
             }
         }
     }

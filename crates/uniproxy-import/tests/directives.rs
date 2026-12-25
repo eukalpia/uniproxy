@@ -88,6 +88,11 @@ fn balance_algorithms_map_to_model() {
         ("random", Balance::Random),
         ("uri", Balance::Uri(UriOpts::default())),
         ("hdr(X-Tenant)", Balance::Header("x-tenant".into())),
+        ("hdr(Host) use_domain_only", Balance::HeaderDomain("host".into())),
+        ("uri len 8 depth 2 whole path-only", Balance::Uri(UriOpts { len: Some(8), depth: Some(2), whole: true, path_only: true })),
+        ("url_param user", Balance::UrlParam("user".into())),
+        ("random(1)", Balance::Random),
+        ("random(3)", Balance::RandomDraws(3)),
     ];
     for (algo, want) in cases {
         let src = http_site("", &format!("    balance {algo}\n"));
@@ -102,9 +107,10 @@ fn balance_algorithms_map_to_model() {
 
 #[test]
 fn unsupported_balance_argument_is_error() {
-    let src = http_site("", "    balance url_param user\n");
-    let d = fail(&src);
-    assert!(has_error(&d, 8, "balance"), "{d:#?}");
+    for algo in ["url_param user check_post", "static-rr", "rdp-cookie", "uri len", "hdr(a) other"] {
+        let d = fail(&http_site("", &format!("    balance {algo}\n")));
+        assert!(has_error(&d, 8, "balance"), "{algo}: {d:#?}");
+    }
 }
 
 #[test]
@@ -340,6 +346,25 @@ fn redirect_scheme_is_verbatim_rule() {
         r,
         ["redirect scheme https if { hdr(host) -i old.example.com }"]
     );
+}
+
+#[test]
+fn a_redirect_line_is_an_http_request_redirect_that_runs_after_the_other_rules() {
+    let src = http_site(
+        "    redirect scheme https code 301 if { hdr(host) -i old.example.com }\n\
+         \x20   http-request set-header X-A %[src]\n",
+        "",
+    );
+    let (cfg, _) = ok(&src);
+    let r: Vec<&str> = site(&cfg, "a.example.com").http_request.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(r, ["set-header X-A %[src]", "redirect scheme https code 301 if { hdr(host) -i old.example.com }"]);
+    let src = "frontend plain\n\
+               \x20   bind :80\n\
+               \x20   mode http\n\
+               \x20   redirect location https://new.example.com/ if { hdr(host) -i old.example.com }\n";
+    let (cfg, _) = ok(src);
+    let to = Redirect { to: "https://new.example.com/".into(), code: 302 };
+    assert_eq!(site(&cfg, "old.example.com").routes[0].action, Action::Redirect(to));
 }
 
 #[test]
@@ -892,10 +917,24 @@ fn a_check_over_tls_needs_a_name() {
 
 #[test]
 fn keys_that_cannot_act_here_are_errors_not_silence() {
-    for word in ["id 7", "guid abc", "npn h2", "pool-low-conn 4", "ws h3"] {
+    for word in ["npn h2", "pool-low-conn 4", "ws h3", "id 0", "guid a/b"] {
         let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {word}")));
         assert!(!e.is_empty(), "{word} must be an error");
     }
+}
+
+#[test]
+fn server_id_and_guid_are_carried_over() {
+    let b = server_with("id 7 guid srv-7.a", "");
+    assert_eq!(b.id, 7);
+    assert_eq!(b.guid.as_ref().map(|g| g.value.as_str()), Some("srv-7.a"));
+}
+
+#[test]
+fn a_server_id_written_twice_in_a_backend_is_an_error() {
+    let src = http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 id 3\n         server s2 10.0.0.2:8080 id 3");
+    let e = errors_of(&src);
+    assert!(e.iter().any(|m| m.contains("уже занят")), "{e:?}");
 }
 
 #[test]
@@ -945,4 +984,14 @@ fn servers_that_differ_in_tls_keep_their_own_settings() {
     let p = only_proxy(&config, "a.example.com");
     assert_eq!(p.backend_tls, named);
     assert!(p.backends.iter().all(|b| b.own_tls.is_none()));
+}
+
+#[test]
+fn no_ssl_on_a_server_undoes_ssl_of_default_server() {
+    let of = |params: &str| {
+        let src = http_site("", "    default-server ssl verify none\n").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {params}"));
+        only_proxy(&ok(&src).0, "a.example.com").backends[0].tls
+    };
+    assert!(of(""), "the default applies");
+    assert!(!of("no-ssl"), "the server's own word wins");
 }

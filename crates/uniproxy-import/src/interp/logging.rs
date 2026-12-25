@@ -55,6 +55,8 @@ pub struct GlobalOpts {
     /// `node` and `description` of the global section and their lines.
     pub node: Option<(String, usize)>,
     pub description: Option<(String, usize)>,
+    /// `worker-id` of the global section.
+    pub worker_id: Option<(String, usize)>,
     pub stop: super::stop::Stop,
 }
 

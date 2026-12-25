@@ -955,3 +955,28 @@ fn runtime_api_shows_state_and_changes_servers_only_with_the_token() {
         assert!(weight.starts_with("0 (initial 1)") || weight.starts_with("1 (initial 1)") , "50% of 1: {weight}");
     });
 }
+
+/// `listen.http.max_connections`: the limit of one listener, below that of the process.
+#[test]
+fn a_listener_with_a_limit_of_its_own_makes_the_next_client_wait() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let cfg_yaml = format!("listen:\n  http: {{ address: \":80\", max_connections: 1 }}\nsites:\n{}", site("a.test", b.addr));
+        let p = proxy(&cfg_yaml, opts());
+        let (waited, served_after) = client(move || {
+            let mut a = connect(p);
+            a.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            assert_eq!(read_resp(&mut a, &mut Vec::new(), false).unwrap().status, 200);
+            let mut c = connect(p);
+            c.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            c.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let waited = c.read(&mut [0u8; 16]).is_err();
+            drop(a);
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            (waited, read_resp(&mut c, &mut Vec::new(), false).map(|r| r.status))
+        })
+        .await;
+        assert!(waited, "over the limit of the listener the client waits");
+        assert_eq!(served_after, Some(200));
+    });
+}

@@ -219,5 +219,6 @@ fn connections_that_nobody_takes_are_not_collected() {
     let clients: Vec<_> = (0..100).map(|_| std::os::unix::net::UnixStream::connect(&file).unwrap()).collect();
     std::thread::sleep(std::time::Duration::from_millis(300));
     let accepted = files() - before - clients.len();
-    assert!((1..=40).contains(&accepted), "{accepted}");
+    // As many as wait for the thread at most (32), and what was accepted in one go with the last of them.
+    assert!((1..=64).contains(&accepted), "{accepted}");
 }

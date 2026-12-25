@@ -9,7 +9,7 @@ use crate::value;
 
 use super::util::{block, bool_value, fields, get, parse_count, plain_typed, required, string_list, text, typed, valid_ident};
 
-const STICK_KEYS: &[&str] = &["type", "len", "size", "expire", "store", "peers", "recv_only"];
+const STICK_KEYS: &[&str] = &["type", "len", "size", "expire", "store", "peers", "recv_only", "nopurge"];
 
 /// `stick_tables: { <имя>: { type, len, size, expire, store } }`. Значения проверяются при
 /// сборке сервиса (там известны типы данных).
@@ -73,8 +73,12 @@ pub(super) fn decode_stick_tables(d: &mut Diags, node: &Node) -> Vec<StickTableD
         if recv_only == Some(true) && matches!(peers, Some(None)) {
             d.err(t.value.pos, "recv_only нужен вместе с peers", None);
         }
-        let (Some(key_type), Some(len), Some(size), Some(expire), Some(store), Some(peers), Some(recv_only)) = (key_type, len, size, expire, store, peers, recv_only) else { continue };
-        out.push(StickTableDef { name: t.key.clone(), key_type, len, size, expire, store, peers, recv_only, file: d.file().to_string(), line: t.key_pos.line });
+        let nopurge = match get(f, "nopurge") {
+            Some(e) => bool_value(d, &e.value),
+            None => Some(false),
+        };
+        let (Some(key_type), Some(len), Some(size), Some(expire), Some(store), Some(peers), Some(recv_only), Some(nopurge)) = (key_type, len, size, expire, store, peers, recv_only, nopurge) else { continue };
+        out.push(StickTableDef { name: t.key.clone(), key_type, len, size, expire, store, peers, recv_only, nopurge, file: d.file().to_string(), line: t.key_pos.line });
     }
     out
 }

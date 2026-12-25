@@ -194,8 +194,8 @@ fn errors_are_sorted_by_line() {
 }
 
 #[test]
-fn balance_uri_in_http_backend_with_modifier_is_error() {
-    let src = BASE.replace("    server s1", "    balance uri whole\n    server s1");
+fn balance_uri_in_http_backend_with_an_unknown_modifier_is_error() {
+    let src = BASE.replace("    server s1", "    balance uri half\n    server s1");
     let d = fail(&src);
     assert!(has_error(&d, 8, "uri"), "{d:#?}");
 }

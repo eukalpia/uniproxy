@@ -309,3 +309,13 @@ fn a_connect_key_that_the_server_sets_too_is_an_error_at_the_connect() {
     let d = fail(src);
     assert!(has_error(&d, line_of(src, "    http-check connect"), "заданы оба"), "{d:#?}");
 }
+
+#[test]
+fn a_comment_of_a_send_is_taken_and_changes_nothing() {
+    let with = tcp_health("    option tcp-check\n    tcp-check send PING comment hello\n    tcp-check send-binary 0d0a comment bye\n    tcp-check expect string +PONG\n");
+    let without = tcp_health("    option tcp-check\n    tcp-check send PING\n    tcp-check send-binary 0d0a\n    tcp-check expect string +PONG\n");
+    assert_eq!(with.tcp_steps, without.tcp_steps);
+    let with = http_health("    option httpchk\n    http-check send meth GET uri /up comment hello\n");
+    let without = http_health("    option httpchk\n    http-check send meth GET uri /up\n");
+    assert_eq!(with, without);
+}

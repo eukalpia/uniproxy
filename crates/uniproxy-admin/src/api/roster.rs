@@ -18,13 +18,17 @@ const POLL: Duration = Duration::from_millis(50);
 impl<'a> Api<'a> {
     fn owned(&self, name: &str) -> Result<(&'a Overview, &'a Backend), String> {
         let all = self.admin.proxies.iter().flat_map(|p| p.backends.iter().map(move |b| (p, b)));
-        all.into_iter().find(|(_, b)| b.name == name).ok_or_else(|| "No such backend.".into())
+        all.into_iter().find(|(_, b)| super::names(b, name)).ok_or_else(|| "No such backend.".into())
     }
 }
 
 /// `add server` gave it this name, or the configuration: an address is no name here.
 fn named(pool: &Pool, name: &str) -> Result<Arc<Server>, String> {
-    pool.server_named(name).ok_or_else(|| "No such server.".into())
+    let found = match super::numbered(name) {
+        Some(id) => pool.servers().iter().find(|s| s.id() == id).cloned(),
+        None => pool.server_named(name),
+    };
+    found.ok_or_else(|| "No such server.".into())
 }
 
 impl Roster for Api<'_> {
@@ -39,6 +43,14 @@ impl Roster for Api<'_> {
         }
         let maker = self.admin.maker.as_ref().ok_or("Servers cannot be added here.")?;
         let made = maker.make(owner.mode, &to.backend, &to.server, words)?;
+        let spec = &made.newcomer.spec;
+        if let Some(other) = backend.pool.servers().iter().find(|s| spec.number != 0 && s.id() == spec.number) {
+            return Err(format!("custom id {} already used by server '{}'", spec.number, other.name()));
+        }
+        let has = |guid: &str| self.backends().any(|b| b.pool.servers().iter().any(|s| s.guid() == Some(guid)));
+        if let Some(guid) = spec.guid.as_deref().filter(|g| has(g)) {
+            return Err(crate::guid_taken(guid));
+        }
         let tracked = match &made.track {
             Some((of, server)) => Some(named(&self.owned(of.as_ref().unwrap_or(&to.backend))?.1.pool, server)?),
             None => None,

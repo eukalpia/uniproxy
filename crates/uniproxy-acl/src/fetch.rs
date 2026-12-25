@@ -25,7 +25,7 @@
 //! - `path`, `pathq`, `query`, `url_ip`, `url_port` work on absolute-form targets as well.
 //!   `path` and `pathq` fail for `*` and authority-form. `base` uses the `Host` header only.
 //! - `base32` / `url32` use SDBM plus an avalanche step (see `fetch/hash.rs`).
-//! - `src_is_local` / `dst_is_local` are loopback-only approximations (see `fetch/conn.rs`).
+//! - `src_is_local` / `dst_is_local` ask the kernel whether the address is one of this machine.
 //! - `ssl_c_*` read the verified client certificate (`Ctx::ssl_client_cert`, DER). They
 //!   follow HAProxy's text rules (see `fetch/cert.rs`): `ssl_c_s_dn` / `ssl_c_i_dn` print
 //!   `/sn=value` raw in the default form, RFC 2253 escaped for `rfc2253`. `ssl_c_err`,
@@ -69,7 +69,8 @@ mod wants;
 pub(crate) use args::takes_table;
 pub use args::{ArgError, check_args};
 pub use before_request::before_any_request;
-pub use process::{Process, set_process};
+pub use misc::uuid_v7;
+pub use process::{Process, set_master_id, set_process, set_worker_id};
 pub(crate) use args::check_names;
 pub use not_impl::NOT_IMPLEMENTED;
 pub use wants::{Wanted, wanted};
@@ -278,6 +279,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("prio_class", NONE, Int, process::prio_class),
     fetch!("prio_offset", NONE, Int, process::prio_offset),
     fetch!("hostname", NONE, Str, process::hostname),
+    fetch!("worker_id", NONE, Str, process::worker_id),
+    fetch!("master_id", NONE, Str, process::master_id),
     fetch!("uptime", NONE, Int, process::uptime),
     fetch!("stopping", NONE, Bool, process::stopping),
     // Layer 4 (7.3.3).

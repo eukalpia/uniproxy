@@ -1345,6 +1345,19 @@ fn x509_v_err_str_names_the_openssl_code() {
     check("int(9999),x509_v_err_str", st("9999"));
 }
 
+#[test]
+fn ocsp_check_err_str_gives_the_message_of_the_do_ocsp_request_code() {
+    // The codes of do-ocsp-request's reason-var (configuration.txt, do-ocsp-request); 0 and any
+    // other number give the empty string.
+    check("int(0),ocsp_check_err_str", st(""));
+    check("int(2),ocsp_check_err_str", st("OCSP unknown cert"));
+    check("int(6),ocsp_check_err_str", st("OCSP response has expired"));
+    check("int(9),ocsp_check_err_str", st("CID mismatch"));
+    check("int(11),ocsp_check_err_str", st("Timeout"));
+    check("int(12),ocsp_check_err_str", st(""));
+    check("int(-1),ocsp_check_err_str", st(""));
+}
+
 // --- srv_is_up, srv_queue, fe_exists (the names of the input) --------------------------------
 
 /// The counters of the proxy at the time of the request, as `Ctx::counter` gives them.

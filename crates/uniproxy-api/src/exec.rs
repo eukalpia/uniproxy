@@ -9,6 +9,7 @@ mod env;
 mod feedback;
 mod maps;
 mod session;
+mod ocsp;
 mod ssl;
 mod trust;
 
@@ -121,14 +122,8 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             session.prompt = *mode;
             Response::ok("")
         }
-        Command::ExpertMode(v) => {
-            session.expert = v.unwrap_or(!session.expert);
-            Response::ok("")
-        }
-        Command::ExperimentalMode(v) => {
-            session.experimental = v.unwrap_or(!session.experimental);
-            Response::ok("")
-        }
+        Command::ExpertMode(v) => mode("expert-mode", *v, &mut session.expert),
+        Command::ExperimentalMode(v) => mode("experimental-mode", *v, &mut session.experimental),
         Command::SetLevel(target) => {
             // Lowering is always allowed; raising is refused by the permission check above.
             session.level = *target;
@@ -195,7 +190,7 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::ShowStartupLogs => Response::ok(backend.startup_logs()),
         Command::WaitHelp => Response::ok(WAIT_USAGE),
         Command::Wait { .. } => Response::err("'wait' is run by the runtime API's driver, which waits between checks.\n"),
-        Command::ShowSchemaJson => Response::ok(crate::schema::INFO_SCHEMA),
+        Command::ShowSchemaJson => Response::ok(crate::schema::SCHEMA),
         Command::ShowErrors { proxy, side } => {
             let shown: Vec<_> = backend
                 .errors()
@@ -337,6 +332,10 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             ssl::crt_list_change(backend, "del ssl crt-list", |c| c.del(file, spec))
         }
         Command::ShowSslSni => ssl::show_sni(backend),
+        Command::ShowSslOcspResponse { format, target } => ocsp::show(backend, *format, target.as_deref()),
+        Command::ShowSslOcspUpdates => ocsp::updates(backend),
+        Command::SetSslOcspResponse { response } => ocsp::set(backend, response),
+        Command::UpdateSslOcspResponse { file } => ocsp::update(backend, file),
         Command::TrustFile { kind, op } => trust::run(backend, *kind, op),
 
         Command::Unsupported { name } => Response::err(not_implemented(name)),
@@ -357,12 +356,21 @@ fn lookup_server<'a>(
     backend: &'a mut dyn Backend,
     target: &ServerRef,
 ) -> Result<&'a mut dyn crate::backend::ServerControl, String> {
-    if !backend.backend_names().contains(&target.backend) {
+    if !backend.has_backend(&target.backend) {
         return Err("No such backend.\n".to_string());
     }
     backend
         .server(&target.backend, &target.server)
         .ok_or_else(|| "No such server.\n".to_string())
+}
+
+/// `expert-mode [on|off]`: without an argument it tells whether the mode is on.
+fn mode(name: &str, set: Option<bool>, on: &mut bool) -> Response {
+    let Some(set) = set else {
+        return Response::ok(format!("{name} is {}\n", if *on { "ON" } else { "OFF" }));
+    };
+    *on = set;
+    Response::ok("")
 }
 
 fn server_command(cmd: &ServerCmd, backend: &mut dyn Backend) -> Response {

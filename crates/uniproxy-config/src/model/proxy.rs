@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use super::backend::{Backend, BackendTls};
+use super::ident::Ident;
 use super::cookie::CookiePersist;
 use super::fastcgi::FastcgiUse;
 use super::files::Files;
@@ -14,6 +15,8 @@ use super::timeouts::Timeouts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proxy {
+    /// HAProxy `id` и `guid` маршрута.
+    pub ident: super::Ident,
     /// Список бэкендов. Пустой только у маршрута с `files`: он отдаёт одни файлы.
     pub backends: Vec<Backend>,
     /// По умолчанию `RoundRobin`.
@@ -86,6 +89,7 @@ impl Proxy {
     /// Прокси на `backends` со значениями по умолчанию.
     pub fn new(backends: Vec<Backend>) -> Self {
         Proxy {
+            ident: Ident::default(),
             backends,
             balance: Balance::RoundRobin,
             hash: HashConfig::default(),

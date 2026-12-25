@@ -75,6 +75,9 @@ pub struct RunAs {
     pub strict_limits: bool,
     /// HAProxy `mworker-max-reloads`: a worker that outlives this many reloads is killed (0 is none).
     pub mworker_max_reloads: u32,
+    /// HAProxy `worker-id`: the identifier of the worker process, as `worker_id` gives it. `None`:
+    /// a UUID made at start.
+    pub worker_id: Option<String>,
 }
 
 impl Default for RunAs {
@@ -93,6 +96,7 @@ impl Default for RunAs {
             open_files_hard: None,
             strict_limits: false,
             mworker_max_reloads: 50,
+            worker_id: None,
         }
     }
 }
@@ -165,8 +169,9 @@ pub struct Limits {
 }
 
 /// `tune.vars.*-max-size`: how many bytes the variables of each scope, and of those below it, may take.
-/// 0: any number.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// 0: any number. `from_map_max` (`tune.vars.from-map.max`): the entries that one `set-vars-from-map`
+/// processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VarLimits {
     pub global: u64,
     pub proc: u64,
@@ -174,6 +179,13 @@ pub struct VarLimits {
     pub txn: u64,
     pub reqres: u64,
     pub check: u64,
+    pub from_map_max: u32,
+}
+
+impl Default for VarLimits {
+    fn default() -> VarLimits {
+        VarLimits { global: 0, proc: 0, sess: 0, txn: 0, reqres: 0, check: 0, from_map_max: 100 }
+    }
 }
 
 /// A `set-var` or `set-var-fmt` of the global section: a `proc.` variable with its value before

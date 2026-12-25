@@ -102,6 +102,10 @@ pub struct Edits {
     res_headers: Option<Vec<Header>>,
     /// The fields of the request that rules have written.
     wrote: Vec<Vec<u8>>,
+    /// `early-hint`: the 103 responses, one per run of consecutive early-hint rules.
+    early_hints: Vec<Vec<Header>>,
+    /// Whether the last rule that ran was an `early-hint`, so the next one adds to its response.
+    hint_open: bool,
     uri: Option<Vec<u8>>,
     method: Option<Vec<u8>>,
     status: Option<u16>,
@@ -182,6 +186,27 @@ impl Edits {
         if !self.wrote(name) {
             self.wrote.push(name.to_vec());
         }
+    }
+
+    /// The `early-hint` fields, one list per 103 response, in order.
+    pub fn early_hints(&self) -> &[Vec<Header>] {
+        &self.early_hints
+    }
+
+    /// Adds a field to the 103 response that the rules are building, or starts one.
+    pub(crate) fn push_early_hint(&mut self, name: &[u8], value: Vec<u8>) {
+        if !self.hint_open {
+            self.early_hints.push(Vec::new());
+            self.hint_open = true;
+        }
+        if let Some(group) = self.early_hints.last_mut() {
+            group.push((name.to_vec(), value));
+        }
+    }
+
+    /// A rule that is not an `early-hint` ends the 103 response that is being built.
+    pub(crate) fn end_early_hints(&mut self) {
+        self.hint_open = false;
     }
 
     /// The response header list after the edits, or `None` when unchanged.

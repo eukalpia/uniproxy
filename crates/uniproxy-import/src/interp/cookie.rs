@@ -90,7 +90,10 @@ fn cookie_value(c: &mut CookiePersist, opt: &str, value: &str, line: usize, cx: 
                 cx.diags.error(line, format!("cookie domain \"{value}\" недопустим"));
                 return false;
             }
-            c.domain = Some(value.to_string());
+            if c.domain.replace(value.to_string()).is_some() {
+                cx.diags.error(line, "cookie: второй domain не переносится: UniProxy ставит один Domain");
+                return false;
+            }
         }
         _ => match time::parse_ms(value) {
             Ok(ms) => {

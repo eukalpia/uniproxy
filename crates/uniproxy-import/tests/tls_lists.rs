@@ -155,12 +155,13 @@ fn a_sigalg_name_rustls_cannot_use_is_an_error_with_its_line() {
 
 #[test]
 fn sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own() {
-    let global = "ssl-default-bind-sigalgs ECDSA+SHA256\n    ssl-default-bind-client-sigalgs RSA+SHA256\n    ssl-default-server-sigalgs ED25519";
+    let global = "ssl-default-bind-sigalgs ECDSA+SHA256\n    ssl-default-bind-client-sigalgs RSA+SHA256\n    ssl-default-server-sigalgs ED25519\n    ssl-default-server-client-sigalgs ECDSA+SHA384";
     let (cfg, _) = ok(&conf(global, "", ""));
     assert_eq!(cfg.tls.policy.sigalgs, ["ECDSA+SHA256"]);
     assert_eq!(cfg.tls.policy.client_sigalgs, ["RSA+SHA256"]);
     let s = server(global, "");
     assert_eq!(s.sigalgs, ["ED25519"]);
+    assert_eq!(s.client_sigalgs, ["ECDSA+SHA384"]);
     let (cfg, _) = ok(&conf(global, "sigalgs ED25519", ""));
     assert_eq!(cfg.tls.policy.sigalgs, ["ED25519"], "a bind line says its own");
 }

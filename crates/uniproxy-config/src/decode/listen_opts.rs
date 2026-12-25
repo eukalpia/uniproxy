@@ -9,6 +9,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
 use super::listen::decode_listen_addr;
+use super::server_ids::{LISTENER_NAME_KEYS, listener_names};
 use super::proxy_from::decode_accept_proxy;
 use super::util::{bool_value, fields, get, plain_typed, required, typed};
 
@@ -88,10 +89,16 @@ pub(crate) fn decode_listener(d: &mut Diags, node: &Node, role: Role) -> Option<
     let mut keys = OBJECT_KEYS.to_vec();
     if role == Role::Admin {
         keys.extend_from_slice(ADMIN_EXTRA_KEYS);
+    } else {
+        keys.extend_from_slice(LISTENER_NAME_KEYS);
     }
     let entries = fields(d, node, &keys)?;
     let addr = required(d, entries, node.pos, "address").and_then(|n| decode_listen_addr(d, n));
     let opts = decode_listen_options(d, entries, role);
+    // The admin endpoint is no bind of a proxy: it takes no names.
+    let names = if role == Role::Admin { Some(ListenerNames::default()) } else { listener_names(d, entries) };
+    let (opts, names) = (opts?, names?);
+    let opts = ListenOptions { names, ..opts };
     let addr = addr?;
     let foreign = match &addr {
         Address::Unix(a) if a.path().is_some() => IP_KEYS.to_vec(),
@@ -102,7 +109,7 @@ pub(crate) fn decode_listener(d: &mut Diags, node: &Node, role: Role) -> Option<
         d.err(e.key_pos, format!("у сокета {addr} нет параметра {}", e.key), None);
         return None;
     }
-    Some((addr, opts?))
+    Some((addr, opts))
 }
 
 /// Значение ключа, если он есть; иначе `default`.
@@ -175,6 +182,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         return None;
     }
     Some(ListenOptions {
+        names: ListenerNames::default(),
         backlog: backlog?,
         defer_accept: defer_accept?,
         tfo: tfo?,

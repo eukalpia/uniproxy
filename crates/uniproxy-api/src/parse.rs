@@ -11,6 +11,7 @@
 //! Double quotes are not special, as in HAProxy.
 
 mod maps;
+mod ocsp;
 mod server;
 mod session;
 mod ssl;
@@ -343,6 +344,10 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         }
         ["show", "ssl", "crt-list", rest @ ..] => parse_crt_list(rest),
         ["show", "ssl", "sni"] => Command::ShowSslSni,
+        ["show", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_show(rest),
+        ["show", "ssl", "ocsp-updates"] => Command::ShowSslOcspUpdates,
+        ["set", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_set(rest, payload),
+        ["update", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_update(rest),
         ["show", "ssl", "sni", ..] => invalid("'show ssl sni': -f, -A and -t are not supported yet\n"),
         ["add", "ssl", "crt-list", rest @ ..] => parse_crt_list_add(rest, payload),
         ["del", "ssl", "crt-list", rest @ ..] => parse_crt_list_del(rest),

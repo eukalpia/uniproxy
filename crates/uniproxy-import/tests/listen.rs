@@ -313,7 +313,7 @@ fn a_unix_bind_has_the_rights_of_its_line() {
 #[test]
 fn options_of_other_sockets_are_left_out_with_a_warning() {
     let (cfg, d) = ok(&web("/run/up.sock tfo mss 1400"));
-    assert_eq!(cfg.listen.http_opts, ListenOptions::default());
+    assert_eq!(cfg.listen.http_opts, ListenOptions { names: ListenerNames { id: 1, ..Default::default() }, ..Default::default() });
     assert!(d.iter().any(|d| d.severity == Severity::Warning && d.message.contains("опущены")), "{d:#?}");
     let (cfg, _) = ok(&web(":8080 mode 600"));
     assert_eq!(cfg.listen.http_opts.mode, None);
@@ -327,7 +327,7 @@ fn unix_bind_completes_the_unix_sockets_only() {
     assert_eq!(cfg.listen.http.as_ref().unwrap().to_string(), "unix:/srv/jail/run/up.sock");
     assert_eq!((o.mode, o.user.as_deref(), o.group.as_deref()), (Some(0o600), Some("www"), Some("33")));
     let (cfg, d) = ok(&(global.to_string() + &web(":8080")));
-    assert_eq!(cfg.listen.http_opts, ListenOptions::default());
+    assert_eq!(cfg.listen.http_opts, ListenOptions { names: ListenerNames { id: 1, ..Default::default() }, ..Default::default() });
     assert!(!d.iter().any(|d| d.message.contains("опущены")), "{d:#?}");
     for (line, why) in [("mode 9", "mode"), ("prefix", "без значения"), ("colour red", "неизвестный параметр")] {
         let d = fail(&(format!("global\n    unix-bind {line}\n") + &web(":8080")));

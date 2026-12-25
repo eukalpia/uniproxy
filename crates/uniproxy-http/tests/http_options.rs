@@ -231,6 +231,23 @@ fn httpslog_format_is_selected_by_name() {
     assert!(text.ends_with("\"GET /slog HTTP/1.1\" 0/-/-/-/0 -/-/-"), "{text}");
 }
 
+/// `option httpslog` of one site: its lines have that layout, those of the others do not.
+#[test]
+fn httpslog_is_the_format_of_the_site_that_asks_for_it() {
+    let (text, _b) = with_access_log(
+        |_| ok("x"),
+        |be| format!("log:\n  format: \"plain %HU\"\nsites:\n  a.test:\n    to: [\"{be}\"]\n    log: {{ format: httpslog }}\n  b.test:\n    to: [\"{be}\"]\n"),
+        |p| {
+            one(p, b"GET /a HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            one(p, b"GET /b HTTP/1.1\r\nHost: b.test\r\n\r\n").unwrap();
+        },
+        2,
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].ends_with("\"GET /a HTTP/1.1\" 0/-/-/-/0 -/-/-"), "{text}");
+    assert_eq!(lines[1], "plain /b");
+}
+
 /// The lines about `GET /<path>` for each of `paths`, by a site with these rules and options.
 fn told(options: &str, rules: &str, paths: &'static [&'static str], lines: usize) -> Vec<String> {
     let (text, _b) = with_access_log(

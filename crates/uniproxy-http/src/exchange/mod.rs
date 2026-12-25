@@ -322,6 +322,13 @@ pub(crate) trait Outlet {
     /// Passes on an interim (1xx) response head.
     async fn interim(&mut self, head: &Response<'_, '_>) -> Result<(), Gone>;
 
+    /// Sends one 103 Early Hints response for each list of fields, before the answer. A client
+    /// that cannot take them gets nothing.
+    async fn early_hints(&mut self, groups: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<(), Gone> {
+        _ = groups;
+        Ok(())
+    }
+
     /// Queues a response head; it is written with the first body bytes. `Err` when the
     /// protocol cannot carry it.
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()>;
@@ -419,6 +426,9 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
     let outcome = match inn.check(&plan, &w.svc.limits) {
         Err(status) => Err(Fail::Answer(status, "CR")),
         Ok(()) => 'done: {
+            if !plan.early_hints.is_empty() && out.early_hints(&plan.early_hints).await.is_err() {
+                break 'done Err(Fail::Gone("CD"));
+            }
             if let (Some(files), Some(ask)) = (&route.files, plan.ask.take()) {
                 // No server is asked yet. Boxed, for the same reason as below.
                 ex.times = None;
