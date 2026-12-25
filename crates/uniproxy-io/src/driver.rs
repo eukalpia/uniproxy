@@ -241,6 +241,23 @@ impl Driver {
         attempt(&mut st.readable, s, read)
     }
 
+    /// Receives from a stream into `buf.spare_mut()` at once. `None`: nothing is there;
+    /// [`Driver::readable`] waits until something may be.
+    pub fn recv_now(&mut self, s: &Sock, buf: Buf) -> (Option<io::Result<usize>>, Buf) {
+        let fd = s.as_raw_fd();
+        let st = self.registered(fd);
+        debug_assert!(st.read.is_none(), "second read-side op on fd {fd}");
+        if st.ended {
+            return (Some(Err(ended())), buf);
+        }
+        if !st.readable {
+            return (None, buf);
+        }
+        let (got, buf, ready) = receive(fd, buf, true);
+        st.readable = ready || (got.is_some() && st.more);
+        (got, buf)
+    }
+
     /// Whether something may have come on `s` since it was read to its end, as far as the events tell
     /// that have been seen. This asks nobody.
     pub fn may_read(&mut self, s: &Sock) -> bool {
@@ -485,10 +502,7 @@ impl Driver {
             && let Some(op) = st.read.take()
         {
             let step = match op {
-                ReadOp::Recv { token, buf, .. } if st.ended => {
-                    let ended = io::Error::new(io::ErrorKind::ConnectionAborted, "ended here");
-                    Step::Done(Completion { token, op: Op::Recv(Err(ended), buf) }, true)
-                }
+                ReadOp::Recv { token, buf, .. } if st.ended => Step::Done(Completion { token, op: Op::Recv(Err(ended()), buf) }, true),
                 op => do_read(fd, op),
             };
             match step {
@@ -576,21 +590,10 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
             Step::Done(Completion { token, op: Op::Accept(Ok(taken)) }, true)
         }
         ReadOp::Ready(token) => Step::Done(Completion { token, op: Op::Ready }, true),
-        ReadOp::Recv { token, mut buf, stream } => {
-            let spare = buf.spare_mut();
-            let room = spare.len();
-            // SAFETY: `spare` is a valid writable region of `room` bytes.
-            let r = uninterrupted(|| unsafe { libc::recv(fd, spare.as_mut_ptr().cast(), room, 0) });
-            match r {
-                Ok(n) => {
-                    buf.commit(n);
-                    let drained = stream && 0 < n && n < room;
-                    Step::Done(Completion { token, op: Op::Recv(Ok(n), buf) }, !drained)
-                }
-                Err(e) if would_block(&e) => Step::Again(ReadOp::Recv { token, buf, stream }),
-                Err(e) => Step::Done(Completion { token, op: Op::Recv(Err(e), buf) }, true),
-            }
-        }
+        ReadOp::Recv { token, buf, stream } => match receive(fd, buf, stream) {
+            (Some(got), buf, ready) => Step::Done(Completion { token, op: Op::Recv(got, buf) }, ready),
+            (None, buf, _) => Step::Again(ReadOp::Recv { token, buf, stream }),
+        },
         ReadOp::Datagrams { token, mut buf, longest } => {
             let mut taken = Vec::new();
             let mut ready = true;
@@ -620,6 +623,28 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
             };
             Step::Done(Completion { token, op: Op::Datagrams(result, buf) }, ready)
         }
+    }
+}
+
+fn ended() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "ended here")
+}
+
+/// Receives into the room of `buf`: how much, `None` if nothing is there; and whether there may be
+/// more.
+fn receive(fd: RawFd, mut buf: Buf, stream: bool) -> (Option<io::Result<usize>>, Buf, bool) {
+    let spare = buf.spare_mut();
+    let room = spare.len();
+    // SAFETY: `spare` is a valid writable region of `room` bytes.
+    let r = uninterrupted(|| unsafe { libc::recv(fd, spare.as_mut_ptr().cast(), room, 0) });
+    match r {
+        Ok(n) => {
+            buf.commit(n);
+            let drained = stream && 0 < n && n < room;
+            (Some(Ok(n)), buf, !drained)
+        }
+        Err(e) if would_block(&e) => (None, buf, false),
+        Err(e) => (Some(Err(e)), buf, true),
     }
 }
 

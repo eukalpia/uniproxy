@@ -225,6 +225,17 @@ impl TcpStream {
         }
     }
 
+    /// See [`AsyncStream::recv_first`].
+    pub async fn recv_first(&self, buf: fn() -> Buf) -> (io::Result<usize>, Buf) {
+        loop {
+            let may = with(|rt| rt.driver.borrow_mut().may_read(self.sock.get()) && rt.has_turns());
+            if may && let (Some(got), buf) = with(|rt| rt.driver.borrow_mut().recv_now(self.sock.get(), buf())) {
+                return (got, buf);
+            }
+            OpFuture::new(self.sock.get(), Submit::Readable).await;
+        }
+    }
+
     /// Sends `buf.as_slice()`, possibly partially. The buffer is returned unchanged.
     pub async fn send(&self, buf: Buf) -> (io::Result<usize>, Buf) {
         match OpFuture::new(self.sock.get(), Submit::Send(buf)).await {
@@ -566,6 +577,11 @@ impl UdpSocket {
 pub trait AsyncStream {
     /// Appends received bytes to `buf`'s spare space; `Ok(0)` is a clean end of stream.
     async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf);
+    /// Receives like [`recv`](Self::recv) into a buffer that `buf` makes when something is there: who
+    /// waits long has none. What comes is read when it is this task's turn, not before.
+    async fn recv_first(&self, buf: fn() -> Buf) -> (io::Result<usize>, Buf) {
+        self.recv(buf()).await
+    }
     /// Sends all of `buf.as_slice()`.
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf);
     /// Ends the sending direction; receiving keeps working.
@@ -584,6 +600,16 @@ pub trait AsyncStream {
     async fn send_file(&self, _head: &[u8], _file: &File, _at: u64, _most: usize) -> io::Result<usize> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// Like [`send_parts`](Self::send_parts), but at once. `None`: not now, or this stream cannot do
+    /// that.
+    fn send_parts_now(&self, _parts: [&[u8]; 2]) -> Option<io::Result<usize>> {
+        None
+    }
+    /// Like [`send_file`](Self::send_file), but at once. `None` as with
+    /// [`send_parts_now`](Self::send_parts_now).
+    fn send_file_now(&self, _head: &[u8], _file: &File, _at: u64, _most: usize) -> Option<io::Result<usize>> {
+        None
+    }
     /// Completes when the peer has left: see [`TcpStream::leaving`]. Never, if this stream cannot
     /// tell.
     fn leaving(&self) -> Leaving {
@@ -594,6 +620,9 @@ pub trait AsyncStream {
 impl AsyncStream for TcpStream {
     async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
         TcpStream::recv(self, buf).await
+    }
+    async fn recv_first(&self, buf: fn() -> Buf) -> (io::Result<usize>, Buf) {
+        TcpStream::recv_first(self, buf).await
     }
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
         TcpStream::send_all(self, buf).await
@@ -606,6 +635,12 @@ impl AsyncStream for TcpStream {
     }
     async fn send_file(&self, head: &[u8], file: &File, at: u64, most: usize) -> io::Result<usize> {
         TcpStream::send_file(self, head, file, at, most).await
+    }
+    fn send_parts_now(&self, parts: [&[u8]; 2]) -> Option<io::Result<usize>> {
+        if with(|rt| rt.has_turns()) { self.send_ready(&parts.map(IoSlice::new)) } else { None }
+    }
+    fn send_file_now(&self, head: &[u8], file: &File, at: u64, most: usize) -> Option<io::Result<usize>> {
+        with(|rt| if rt.has_turns() { rt.driver.borrow_mut().write_now(self.sock.get(), |to| file.send_to(to, head, at, most)) } else { None })
     }
     fn leaving(&self) -> Leaving {
         TcpStream::leaving(self)

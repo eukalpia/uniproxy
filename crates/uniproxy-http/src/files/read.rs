@@ -212,6 +212,25 @@ pub(crate) async fn send_file<T: AsyncStream>(to: &T, head: &mut &[u8], body: &R
     Ok(head.is_empty() && body.first().is_none())
 }
 
+/// Sends what the client takes at once of `head` and of `body`, which is in memory, after it. True:
+/// that was all. Without an answer from the system for some reason it is false as well.
+pub(crate) fn send_now<T: AsyncStream>(to: &T, head: &mut &[u8], body: &Reader) -> io::Result<bool> {
+    let Some((at, left)) = body.only() else { return Ok(false) };
+    let sent = match &body.open {
+        Some(held) if held.is_unchanged() => to.send_file_now(head, &held.file, at, left as usize),
+        _ => to.send_parts_now([head, body.in_memory().unwrap_or_default()]),
+    };
+    let n = match sent {
+        None => return Ok(false),
+        Some(Err(e)) if e.kind() == io::ErrorKind::Unsupported => return Ok(false),
+        Some(sent) => some(sent?)?,
+    };
+    let of_head = n.min(head.len());
+    *head = &head[of_head..];
+    body.first().iter_mut().for_each(|first| first.forward(n - of_head));
+    Ok(head.is_empty() && body.first().is_none())
+}
+
 /// A file that ends before the length that was told is broken, not over.
 fn some(n: usize) -> io::Result<usize> {
     if n == 0 { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(n) }

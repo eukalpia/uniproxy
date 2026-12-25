@@ -169,11 +169,25 @@ async fn head_from<S: AsyncStream>(conn: &S, buf: &mut Option<Buf>, max_head: us
     if buf.as_ref().is_some_and(|b| !b.is_empty()) {
         began.set(Some(rt::now()));
     }
-    if let Some(n) = find_head_end(buf.as_ref().expect("buffer").as_slice(), &mut scanned) {
+    if let Some(n) = buf.as_ref().and_then(|b| find_head_end(b.as_slice(), &mut scanned)) {
         return Ok(n);
     }
     loop {
-        let mut b = buf.take().expect("buffer");
+        // Nothing of it is here: a connection that rests has no buffer.
+        let Some(mut b) = buf.take() else {
+            let (r, b) = conn.recv_first(|| rt::small_buf_pool().get()).await;
+            *buf = Some(b);
+            match r {
+                Ok(0) => return Err(HeadError::Closed),
+                Ok(_) => began.set(Some(rt::now())),
+                Err(e) if is_disconnect(&e) => return Err(HeadError::Closed),
+                Err(e) => return Err(HeadError::Io(e)),
+            }
+            if let Some(n) = find_head_end(buf.as_ref().expect("buffer").as_slice(), &mut scanned) {
+                return Ok(n);
+            }
+            continue;
+        };
         if b.spare_mut().is_empty() {
             b.compact();
         }

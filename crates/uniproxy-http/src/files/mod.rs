@@ -21,7 +21,7 @@ use uniproxy_h1::{BodyKind, Method, Request};
 use uniproxy_rt::file::Links;
 
 pub(crate) use quick::Quick;
-pub(crate) use read::{Reader, send_file, send_parts};
+pub(crate) use read::{Reader, send_file, send_now, send_parts};
 pub(crate) use shelf::{Content, Entry, Found, Shelf};
 
 /// `files` of a route.
