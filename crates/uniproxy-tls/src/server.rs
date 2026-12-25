@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::params::{CipherOrder, TlsParams};
 use crate::presented::Presented;
 use crate::session_cache::SessionCache;
-use crate::sigalgs::{LimitedCerts, LimitedClients};
+use crate::sigalgs::{Certs, LimitedClients, Presenter};
 use crate::tickets::{OfFile, Random, Rules};
 
 /// Builds the server configuration: TLS 1.2 and 1.3 only (rustls has no older versions and no
@@ -34,16 +34,15 @@ pub const TLS_1_3_ONLY: &[&rustls::SupportedProtocolVersion] = &[&rustls::versio
 /// Like [`server_config`] with any certificate resolver, e.g. [`crate::ReloadableCerts`], and
 /// the protocol versions to accept ([`TLS_1_2_AND_UP`] or [`TLS_1_3_ONLY`]).
 pub fn server_config_with(
-    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    resolver: Arc<dyn Certs>,
     alpn: &[&[u8]],
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
-    let store = resolver;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_no_client_auth()
-        .with_cert_resolver(store);
+        .with_cert_resolver(Arc::new(Presenter::new(resolver, &[])));
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     // Stateless tickets with randomly generated keys (rotated by process restart). Without a
     // ticketer rustls would not issue tickets; stateful session IDs are still cached.
@@ -56,7 +55,7 @@ pub fn server_config_with(
 /// handshake; otherwise it may connect without one (and then has none). `versions`: as in
 /// [`server_config_with`].
 pub fn server_config_client_auth(
-    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    resolver: Arc<dyn Certs>,
     alpn: &[&[u8]],
     ca_pem: &[u8],
     required: bool,
@@ -67,7 +66,7 @@ pub fn server_config_client_auth(
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_client_cert_verifier(verifier)
-        .with_cert_resolver(resolver);
+        .with_cert_resolver(Arc::new(Presenter::new(resolver, &[])));
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
     Ok(Arc::new(cfg))
@@ -123,7 +122,7 @@ pub struct ClientAuthPem<'a> {
 /// optionally client certificates with revocation. Errors on any bad setting, before a socket is
 /// opened.
 pub fn server_config_params(
-    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    resolver: Arc<dyn Certs>,
     alpn: &[&[u8]],
     params: &TlsParams,
     client: Option<ClientAuthPem<'_>>,
@@ -134,7 +133,7 @@ pub fn server_config_params(
 /// The configuration of a listener whose client certificates are checked against `client`. With
 /// `ca_names` the request names the CAs of the file, as HAProxy does.
 pub fn server_config_client(
-    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    resolver: Arc<dyn Certs>,
     alpn: &[&[u8]],
     params: &TlsParams,
     client: ClientAuthPem<'_>,
@@ -144,7 +143,7 @@ pub fn server_config_client(
 }
 
 fn assemble(
-    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    resolver: Arc<dyn Certs>,
     alpn: &[&[u8]],
     params: &TlsParams,
     client: Option<ClientAuthPem<'_>>,
@@ -153,11 +152,7 @@ fn assemble(
     let versions = params.versions()?;
     let provider = Arc::new(params.provider()?);
     let verifier = client.map(|c| client_verifier(provider.clone(), &c, ca_names)).transpose()?;
-    let resolver: Arc<dyn rustls::server::ResolvesServerCert> = if params.sigalgs.is_empty() {
-        resolver
-    } else {
-        Arc::new(LimitedCerts::new(resolver, &params.sigalgs))
-    };
+    let resolver = Arc::new(Presenter::new(resolver, &params.sigalgs));
     let verifier = match verifier {
         Some(v) if !params.client_sigalgs.is_empty() => Some(Arc::new(LimitedClients::new(v, &params.client_sigalgs)) as _),
         v => v,

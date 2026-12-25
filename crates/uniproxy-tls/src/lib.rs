@@ -62,6 +62,7 @@ pub use presented::Presented;
 pub use served::{ListenerCerts, ServedCerts};
 pub use tickets::TicketKeys;
 pub use sigalgs::{
+    Certs,
     check_keys as check_sigalgs, is_name as is_sigalg, names as sigalg_names, read as read_sigalgs, schemes as sigalg_schemes,
 };
 pub use trust::ClientSetup;
@@ -76,7 +77,6 @@ pub use crt_resolver::{CrtResolver, CrtRouter, CrtShared};
 pub use engine::Negotiated;
 pub use error::Error;
 pub use rustls::pki_types::ServerName;
-pub use rustls::server::ResolvesServerCert;
 pub use rustls::{ClientConfig, ServerConfig, SignatureScheme};
 pub use params::{
     CipherOrder, TlsParams, TlsVersion, crls_from_pem, curve_canonical_name, curve_names, is_cipher_suite, is_curve, suite_iana_name,

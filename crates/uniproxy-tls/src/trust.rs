@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustls::pki_types::{CertificateDer, pem::PemObject};
-use rustls::server::ResolvesServerCert;
 
 use crate::book::Status;
 use crate::error::Error;
@@ -16,6 +15,7 @@ use crate::live::LiveConfig;
 use crate::params::{TlsParams, crls_from_pem};
 use crate::served::ServedCerts;
 use crate::server::{ClientAuthPem, server_config_client};
+use crate::sigalgs::Certs;
 
 /// Which files: the CA certificates that sign client certificates, or the revocation lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +94,7 @@ struct Listener {
     crl: Option<String>,
     required: bool,
     ca_names: bool,
-    resolver: Arc<dyn ResolvesServerCert>,
+    resolver: Arc<dyn Certs>,
     alpn: Vec<Vec<u8>>,
     params: TlsParams,
     live: LiveConfig,
@@ -179,7 +179,7 @@ impl ServedCerts {
     /// The configuration of a listener with client certificates, checked against the CA file and
     /// the revocation lists that `setup` names. A name that the book has keeps the content it has.
     /// The listener is registered, so that a commit of one of its files replaces its configuration.
-    pub fn client_config(&self, resolver: Arc<dyn ResolvesServerCert>, setup: ClientSetup<'_>) -> Result<LiveConfig, Error> {
+    pub fn client_config(&self, resolver: Arc<dyn Certs>, setup: ClientSetup<'_>) -> Result<LiveConfig, Error> {
         let mut st = self.state();
         let trust = &mut st.trust;
         let ca_pem = trust.ca.keep(setup.ca.0, setup.ca.1);

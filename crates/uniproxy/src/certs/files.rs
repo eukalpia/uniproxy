@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use uniproxy_config::model::{CertRef, ClientAuth};
-use uniproxy_tls::{ClientSetup, LiveConfig, ResolvesServerCert, ServedCerts, TlsParams};
+use uniproxy_tls::{ClientSetup, LiveConfig, Certs, ServedCerts, TlsParams};
 
 /// Reads files. A relative path starts from the directory of the configuration.
 #[derive(Clone, Copy)]
@@ -33,7 +33,7 @@ pub(super) struct ClientPem {
 impl ClientPem {
     /// The configuration of a listener that asks for these clients, registered so that a commit
     /// of the files replaces it.
-    pub(super) fn live(&self, all: &ServedCerts, resolver: Arc<dyn ResolvesServerCert>, alpn: &[&[u8]], params: &TlsParams) -> Result<LiveConfig, uniproxy_tls::Error> {
+    pub(super) fn live(&self, all: &ServedCerts, resolver: Arc<dyn Certs>, alpn: &[&[u8]], params: &TlsParams) -> Result<LiveConfig, uniproxy_tls::Error> {
         let crl = self.crl.as_ref().map(|(name, pem)| (name.as_str(), pem.as_slice()));
         let setup = ClientSetup {
             ca: (&self.ca_name, &self.ca),

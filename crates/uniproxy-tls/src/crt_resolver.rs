@@ -5,12 +5,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-use rustls::ServerConfig;
-use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use rustls::{ServerConfig, SignatureScheme};
 
 use crate::crt_list::{Choice, CrtList};
 use crate::live::ListenerTls;
+use crate::sigalgs::Certs;
 
 /// The lines of a listener as the handshakes read them. A change builds a new [`CrtList`] and
 /// replaces this one; a handshake that started before keeps the list it read.
@@ -75,9 +75,9 @@ impl std::fmt::Debug for CrtResolver {
     }
 }
 
-impl ResolvesServerCert for CrtResolver {
-    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let found = self.shared.current().key(self.group, client_hello.server_name(), client_hello.signature_schemes());
+impl Certs for CrtResolver {
+    fn choose(&self, sni: Option<&str>, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        let found = self.shared.current().key(self.group, sni, schemes);
         let (key, name) = found.unzip();
         crate::presented::chosen(&key, name.flatten());
         key

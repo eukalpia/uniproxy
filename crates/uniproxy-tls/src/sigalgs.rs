@@ -60,14 +60,22 @@ pub fn schemes(names: &[String]) -> Result<Vec<SignatureScheme>, Error> {
     Ok(all)
 }
 
+/// The one algorithm that every key with its algorithm and curve signs with.
+pub(crate) fn kind(key: &dyn SigningKey) -> Option<SignatureScheme> {
+    NAMES.iter().map(|(.., scheme)| *scheme).find(|s| key.choose_scheme(&[*s]).is_some())
+}
+
 /// An error, if there is a key among `keys` that cannot sign with any of `schemes`: every handshake with
 /// it would fail.
 pub fn check_keys<'k>(keys: impl IntoIterator<Item = &'k CertifiedKey>, schemes: &[SignatureScheme]) -> Result<(), Error> {
-    let fits = |key: &CertifiedKey| schemes.is_empty() || key.key.choose_scheme(schemes).is_some();
-    match keys.into_iter().find(|key| !fits(key)) {
+    match keys.into_iter().find(|key| !fits(key, schemes)) {
         Some(key) => Err(Error::Param(format!("ни один алгоритм подписи списка не подходит ключу {:?} сертификата", key.key.algorithm()))),
         None => Ok(()),
     }
+}
+
+pub(crate) fn fits(key: &CertifiedKey, schemes: &[SignatureScheme]) -> bool {
+    schemes.is_empty() || key.key.choose_scheme(schemes).is_some()
 }
 
 /// An empty list limits nothing, here and below.
@@ -102,31 +110,39 @@ impl SigningKey for Limited {
     }
 }
 
-/// The certificates of a server.
+/// The certificates of a listener.
+pub trait Certs: std::fmt::Debug + Send + Sync {
+    /// The certificate for a client that asks for `sni`. `schemes`: the signatures that the client
+    /// verifies and the listener makes.
+    fn choose(&self, sni: Option<&str>, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>>;
+}
+
+/// The certificates of a listener, which signs with `schemes` only.
 #[derive(Debug)]
-pub(crate) struct LimitedCerts {
-    inner: Arc<dyn ResolvesServerCert>,
+pub(crate) struct Presenter {
+    certs: Arc<dyn Certs>,
     schemes: Arc<[SignatureScheme]>,
 }
 
-impl LimitedCerts {
-    pub fn new(inner: Arc<dyn ResolvesServerCert>, schemes: &[SignatureScheme]) -> LimitedCerts {
-        LimitedCerts { inner, schemes: schemes.into() }
+impl Presenter {
+    pub fn new(certs: Arc<dyn Certs>, schemes: &[SignatureScheme]) -> Presenter {
+        Presenter { certs, schemes: schemes.into() }
     }
 }
 
-impl ResolvesServerCert for LimitedCerts {
+impl ResolvesServerCert for Presenter {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let key = self.inner.resolve(hello)?;
+        if self.schemes.is_empty() {
+            return self.certs.choose(hello.server_name(), hello.signature_schemes());
+        }
+        // (With none in common any will do: its key says that it cannot sign.)
+        let common: Vec<SignatureScheme> = hello.signature_schemes().iter().copied().filter(|s| self.schemes.contains(s)).collect();
+        let key = self.certs.choose(hello.server_name(), &common)?;
         Some(Arc::new(CertifiedKey {
             cert: key.cert.clone(),
             key: Arc::new(Limited { key: key.key.clone(), schemes: self.schemes.clone() }),
             ocsp: key.ocsp.clone(),
         }))
-    }
-
-    fn only_raw_public_keys(&self) -> bool {
-        self.inner.only_raw_public_keys()
     }
 }
 

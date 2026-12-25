@@ -81,7 +81,7 @@ pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -
     }
     // A site's own configuration resolves its certificates as the listener's: its lines and the store,
     // and under strict-sni no default certificate.
-    let site_resolver: Arc<dyn uniproxy_tls::ResolvesServerCert> = match &crt {
+    let site_resolver: Arc<dyn uniproxy_tls::Certs> = match &crt {
         Some(l) => crt_lists::own_resolver(&l.shared),
         None => certs.resolver(),
     };
@@ -105,7 +105,7 @@ pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -
         Some(_) => {
             // HTTP/3 asks no one for a certificate and has no configuration per name: a line with
             // options is refused by `crt_lists::load`, so the lines here are the listener's own.
-            let resolver: Arc<dyn uniproxy_tls::ResolvesServerCert> = match &crt {
+            let resolver: Arc<dyn uniproxy_tls::Certs> = match &crt {
                 Some(l) => crt_lists::own_resolver(&l.shared),
                 None => certs.resolver(),
             };
@@ -304,7 +304,7 @@ pub(crate) fn tcp(
             client_sites: &[],
         },
     )?;
-    let resolver: Arc<dyn uniproxy_tls::ResolvesServerCert> = match &crt {
+    let resolver: Arc<dyn uniproxy_tls::Certs> = match &crt {
         Some(l) => crt_lists::own_resolver(&l.shared),
         None => certs.resolver(),
     };

@@ -214,7 +214,6 @@ fn a_client_signs_its_certificate_only_with_its_client_list() {
 }
 
 #[test]
-#[ignore = "the listener limit does not reach the certificate choice: needs a change outside uniproxy-tls"]
 fn a_listener_limit_takes_the_certificate_that_fits_it_whatever_the_order() {
     run(async {
         let ca = ca();
@@ -236,6 +235,8 @@ fn a_listener_limit_takes_the_certificate_that_fits_it_whatever_the_order() {
                 let cfg = server_config_params(listener.resolver(), &[], &p, None).expect("server config");
                 ok_both(handshake(cfg, client_config_with(trusting(&ca, versions(min, max))).unwrap()).await);
             }
+            assert!(listener.resolver().check_sigalgs(&[P256]).is_ok(), "one of the two is enough for the name");
+            assert!(listener.resolver().check_sigalgs(&[SignatureScheme::ED25519]).is_err());
         }
     });
 }

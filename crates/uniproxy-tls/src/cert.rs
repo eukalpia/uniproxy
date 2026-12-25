@@ -7,11 +7,11 @@ use std::sync::Arc;
 use rustls::crypto::ring::sign::any_supported_type;
 use rustls::pki_types::pem::{Error as PemError, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::{SignatureAlgorithm, SignatureScheme};
 
 use crate::error::Error;
+use crate::sigalgs::{self, Certs};
 
 /// Certificates keyed by the DNS names they cover, with an optional default.
 ///
@@ -24,9 +24,9 @@ use crate::error::Error;
 ///
 /// A client that sends no SNI gets the default certificate, or fails the same way.
 ///
-/// A name may have a certificate for each kind of key. The client gets the first it can verify,
-/// RSA last: its signatures cost many times more. Of two with the same kind of key the first
-/// added is served, as in HAProxy.
+/// A name may have a certificate for each kind of key: RSA, and every curve. The client gets the
+/// first it can verify, RSA last: its signatures cost many times more. Of two with the same kind of
+/// key the first added is served, as in HAProxy.
 #[derive(Default)]
 pub struct CertStore {
     exact: HashMap<String, Choice>,
@@ -60,8 +60,8 @@ impl Choice {
         if reason < self.reason {
             *self = Choice { reason, keys: Vec::new() };
         }
-        let kind = key.key.algorithm();
-        if reason == self.reason && self.keys.iter().all(|k| k.key.algorithm() != kind) {
+        let kind = sigalgs::kind(&*key.key);
+        if reason == self.reason && self.keys.iter().all(|k| sigalgs::kind(&*k.key) != kind) {
             self.keys.push(key.clone());
             self.keys.sort_by_key(|k| k.key.algorithm() == SignatureAlgorithm::RSA);
         }
@@ -241,9 +241,9 @@ impl CertStore {
     }
 }
 
-impl ResolvesServerCert for CertStore {
-    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let of_name = client_hello.server_name().and_then(|sni| self.pick(sni, client_hello.signature_schemes()));
+impl Certs for CertStore {
+    fn choose(&self, sni: Option<&str>, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        let of_name = sni.and_then(|sni| self.pick(sni, schemes));
         let chosen = of_name.or_else(|| self.default_key());
         let name = chosen.as_ref().and_then(|k| self.name_of(k));
         crate::presented::chosen(&chosen, name);
@@ -279,9 +279,13 @@ impl ReloadableCerts {
         *self.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(store);
     }
 
-    /// Whether all of its keys can sign with one of `schemes`.
-    pub fn check_sigalgs(&self, schemes: &[rustls::SignatureScheme]) -> Result<(), Error> {
-        crate::sigalgs::check_keys(self.get().keys(), schemes)
+    /// Whether every name has a certificate whose key can sign with one of `schemes`, as the default
+    /// one can.
+    pub fn check_sigalgs(&self, schemes: &[SignatureScheme]) -> Result<(), Error> {
+        let store = self.get();
+        let of_names = store.exact.values().chain(store.wildcard.values());
+        let without = of_names.filter(|c| !c.keys.iter().any(|k| sigalgs::fits(k, schemes)));
+        sigalgs::check_keys(without.flat_map(|c| &c.keys).chain(&store.default).map(Arc::as_ref), schemes)
     }
 
     pub(crate) fn get(&self) -> Arc<CertStore> {
@@ -289,9 +293,9 @@ impl ReloadableCerts {
     }
 }
 
-impl ResolvesServerCert for ReloadableCerts {
-    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.get().resolve(client_hello)
+impl Certs for ReloadableCerts {
+    fn choose(&self, sni: Option<&str>, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        self.get().choose(sni, schemes)
     }
 }
 
