@@ -73,6 +73,8 @@ mod proxy_from;
 mod visitor_id;
 mod vrrp;
 
+pub(crate) use cache::CACHEABLE;
+
 use std::collections::HashMap;
 
 use crate::error::{Diags, Pos, first_at};

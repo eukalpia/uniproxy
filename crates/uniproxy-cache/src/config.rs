@@ -28,6 +28,61 @@ pub struct CacheConfig {
     pub process_vary: bool,
     /// Maximum number of variants (secondary entries) under one primary key.
     pub max_secondary_entries: usize,
+    /// What an answer is of use for when it is not fresh any more.
+    pub stale: Stale,
+    /// So many seconds after its freshness an answer is kept, if the server can be asked whether it is
+    /// still good.
+    pub keep: u64,
+    /// Which answers are stored, and for how long, if they do not say it themselves.
+    pub valid: Valid,
+    /// One request for an answer that is on its way already, instead of one from everybody who wants it.
+    pub coalesce: bool,
+    /// The files that have to be fetched in part are fetched and stored in pieces of this size.
+    pub slice: Option<u64>,
+}
+
+/// How long an answer may be given after its freshness, in seconds (RFC 5861).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stale {
+    /// Without this nothing of it counts, not even what the server says.
+    pub on: bool,
+    /// Instead of an error, when the server has no answer.
+    pub if_error: u64,
+    /// At once, while it is renewed.
+    pub while_revalidate: u64,
+    /// The most that the server can ask for, in the place of these two.
+    pub most: u64,
+}
+
+/// The statuses of answers that are for everybody who asks the same. (401, 407 and 429 are for the one who
+/// has asked, 412 and 416 are about fields of the request, and 206 is a part of an answer.)
+pub const STATUSES: [u16; 24] = [
+    200, 203, 204, 300, 301, 302, 303, 307, 308, 400, 403, 404, 405, 410, 414, 451, 500, 501, 502, 503, 504, 505, 508, 511,
+];
+
+/// Which answers are stored besides those with the status 200, and how long those are fresh that do not say
+/// it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Valid([Option<u32>; STATUSES.len()]);
+
+impl Valid {
+    fn place(status: u16) -> Option<usize> {
+        STATUSES.iter().position(|s| *s == status)
+    }
+
+    /// Answers with this status are stored: for so many seconds, or, with 0, only if they say themselves for how
+    /// long. False: they never are.
+    pub fn set(&mut self, status: u16, seconds: u64) -> bool {
+        Self::place(status).map(|at| self.0[at] = Some(u32::try_from(seconds).unwrap_or(u32::MAX))).is_some()
+    }
+
+    pub(crate) fn takes(&self, status: u16) -> bool {
+        status == 200 || Self::place(status).is_some_and(|at| self.0[at].is_some())
+    }
+
+    pub(crate) fn time(&self, status: u16) -> Option<u64> {
+        self.0[Self::place(status)?].map(u64::from).filter(|seconds| *seconds > 0)
+    }
 }
 
 impl CacheConfig {
@@ -39,7 +94,17 @@ impl CacheConfig {
             max_age: DEFAULT_MAX_AGE,
             process_vary: false,
             max_secondary_entries: DEFAULT_MAX_SECONDARY_ENTRIES,
+            stale: Stale::default(),
+            keep: 0,
+            valid: Valid::default(),
+            coalesce: false,
+            slice: None,
         }
+    }
+
+    /// Whether any request may wait for what another one fetches.
+    pub(crate) fn shares(&self) -> bool {
+        self.coalesce || self.stale.on || self.keep > 0 || self.slice.is_some()
     }
 
     /// Checks the constraints HAProxy enforces at configuration time.

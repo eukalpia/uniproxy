@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -95,7 +95,7 @@ pub fn until(disk: &Disk, is: impl Fn(&DiskStats) -> bool) -> DiskStats {
 }
 
 /// Waits until `is` holds.
-pub fn wait_for(what: &str, is: impl Fn() -> bool) {
+pub fn wait_for(what: &str, mut is: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !is() {
         assert!(Instant::now() < end, "in vain: {what}");
@@ -122,7 +122,7 @@ pub fn put_on(disk: &Disk, req: &Req, resp: &Resp, body: &[u8]) {
 /// The same without waiting. Whether it was taken.
 pub fn give(c: &Cache, req: &Req, resp: &Resp, body: &[u8]) -> bool {
     let ticket = match req.lookup(c, now()) {
-        Lookup::Miss(ticket) => ticket,
+        Lookup::Miss(ticket) => *ticket,
         other => panic!("{}: expected Miss, got {}", req.target, kind(&other)),
     };
     let Some(mut writer) = resp.accept(ticket, now()) else { return false };
@@ -194,6 +194,24 @@ pub struct Faults {
     pub flushed: AtomicUsize,
     pub no_read: AtomicBool,
     pub created: AtomicUsize,
+    /// Happens once, when a file has been opened and nobody has read it yet.
+    pub after_open: Hook,
+    /// Happens once, when the system has told of the files of a directory and nobody has heard it yet.
+    pub after_listing: Hook,
+}
+
+pub type Hook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+pub fn set(hook: &Hook, what: impl FnOnce() + Send + 'static) {
+    *hook.lock().unwrap() = Some(Box::new(what));
+}
+
+fn happens(hook: &Hook) {
+    // (It is let go of before: what happens may open files itself.)
+    let what = hook.lock().unwrap().take();
+    if let Some(what) = what {
+        what();
+    }
 }
 
 pub struct Faulty(pub OwnDir, pub Arc<Faults>);
@@ -209,6 +227,10 @@ impl Faults {
 }
 
 impl Target for FaultyFile {
+    fn stat(&self) -> io::Result<Stat> {
+        self.0.stat()
+    }
+
     fn write(&mut self, bytes: &[u8], at: u64) -> io::Result<()> {
         self.1.wait();
         if self.1.is_full.load(SeqCst) {
@@ -240,8 +262,17 @@ impl Volume for Faulty {
         Volume::create(&self.0, name).map(|file| Box::new(FaultyFile(file, self.1.clone())) as Box<dyn Target>)
     }
 
+    fn change(&self, name: &str) -> io::Result<Box<dyn Target>> {
+        Volume::change(&self.0, name).map(|file| Box::new(FaultyFile(file, self.1.clone())) as Box<dyn Target>)
+    }
+
     fn read(&self, name: &str, wait: Wait) -> io::Result<File> {
-        if self.1.no_read.load(SeqCst) { Err(io::Error::other("bad sector")) } else { self.0.read(name, wait) }
+        if self.1.no_read.load(SeqCst) {
+            return Err(io::Error::other("bad sector"));
+        }
+        let file = self.0.read(name, wait)?;
+        happens(&self.1.after_open);
+        Ok(file)
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
@@ -261,7 +292,16 @@ impl Volume for Faulty {
     }
 
     fn each(&self, name: &str, each: &mut dyn FnMut(&[u8], &Stat) -> bool) -> io::Result<()> {
-        self.0.each(name, each)
+        let mut all = Vec::new();
+        self.0.each(name, &mut |name, stat| {
+            all.push((name.to_vec(), *stat));
+            true
+        })?;
+        if all.iter().any(|(_, stat)| stat.kind == uniproxy_io::file::Kind::File) {
+            happens(&self.1.after_listing);
+        }
+        let _ = all.iter().all(|(name, stat)| each(name, stat));
+        Ok(())
     }
 
     fn free(&self) -> io::Result<u64> {

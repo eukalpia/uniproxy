@@ -32,6 +32,24 @@ impl Primary {
         Self { key, resource }
     }
 
+    /// The key of a part of the answer: that of another scope of the same resource. (No scope of a whole answer ends
+    /// like that.)
+    pub(crate) fn part(&self, which: &str) -> Self {
+        let mut key = self.resource().to_vec();
+        push_field(&mut key, &[&self.key[self.resource + 4..], b"\npart ", which.as_bytes()].concat());
+        Self { key, resource: self.resource }
+    }
+
+    /// The key of the whole answer, of which this is one of a part.
+    pub(crate) fn whole(&self) -> Self {
+        const PART: &[u8] = b"\npart ";
+        let scope = &self.key[self.resource + 4..];
+        let end = scope.windows(PART.len()).rposition(|w| w == PART).unwrap_or(scope.len());
+        let mut key = self.resource().to_vec();
+        push_field(&mut key, &scope[..end]);
+        Self { key, resource: self.resource }
+    }
+
     /// The key in `bytes`, if they are nothing but one.
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
         let mut at = 0;
@@ -124,8 +142,7 @@ impl Variants {
     }
 
     /// Encodes the values selected by `mask`, in a fixed order. Absent headers and empty
-    /// headers encode differently for referer and origin, but accept-encoding is always
-    /// present (an absent header normalizes to the empty list).
+    /// headers encode differently.
     pub(crate) fn encode(&self, mask: u8) -> Vec<u8> {
         let mut out = Vec::new();
         if mask & VARY_ACCEPT_ENCODING != 0 {
@@ -178,6 +195,10 @@ mod tests {
         let primary = Primary::of(&view);
         assert_eq!(Primary::read(&primary.key), Some(primary.clone()));
         assert_eq!([primary.resource(), primary.scope()].concat(), primary.key);
+        let part = primary.part("4194304 7");
+        assert_eq!(Primary::read(&part.key), Some(part.clone()));
+        assert!(part.resource() == primary.resource() && part.scope() != primary.scope() && part != primary.part("4194304 8"));
+        assert_eq!((part.whole(), primary.whole()), (primary.clone(), primary.clone()));
         for bad in [&primary.key[1..], &primary.key[..primary.key.len() - 1], &[&primary.key[..], b"x"].concat(), b"", &[0xff; 40]] {
             assert_eq!(Primary::read(bad), None);
         }

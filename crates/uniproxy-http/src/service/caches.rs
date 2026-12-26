@@ -4,9 +4,10 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use uniproxy_cache::disk::{Disk, DiskConfig, Host, Volume};
-use uniproxy_cache::{Cache, CacheConfig, Forgotten, fingerprint};
+use uniproxy_cache::{Cache, CacheConfig, Flights, Forgotten, Stale, Valid, fingerprint};
 use uniproxy_config::Config;
 use uniproxy_config::model::{ReplaceUse, Route, RuleText, Site, SiteCache};
 use uniproxy_route::{RouteId, Router};
@@ -14,13 +15,22 @@ use uniproxy_rt::file::OwnDir;
 use uniproxy_rt::{self as rt, note};
 
 use super::HttpService;
-use crate::decide::unix_now;
+use crate::decide::{host_without_port, unix_now};
 
 /// `cache` of a site.
 pub(crate) struct SiteCaches {
     memory: CacheConfig,
     forgotten: Arc<Forgotten>,
+    flights: Arc<Flights>,
     disk: Option<OnDisk>,
+    /// The hosts that routes of the site have their servers asked for, without a port.
+    pub hosts: Vec<Vec<u8>>,
+    /// How long a request waits for what another one fetches (`coalesce.wait`).
+    pub wait: Duration,
+    /// The same if there is an old answer (`stale.after`).
+    pub after: Duration,
+    /// Answers of a server in the place of which an old one is given (`stale.statuses`).
+    pub errors: Vec<u16>,
 }
 
 struct OnDisk {
@@ -30,13 +40,28 @@ struct OnDisk {
     cache: OnceLock<Disk>,
 }
 
+/// How long a request waits for another one, if the configuration does not say it: only those that can do something
+/// with an old answer do then.
+const WAIT: Duration = Duration::from_secs(5);
+
 impl SiteCaches {
-    fn of(cache: &SiteCache, config_dir: Option<&Path>) -> Result<SiteCaches, String> {
+    fn of(cache: &SiteCache, routes: &[Route], config_dir: Option<&Path>) -> Result<SiteCaches, String> {
+        let mut valid = Valid::default();
+        if let Some((status, _)) = cache.valid.iter().find(|(status, time)| !valid.set(*status, time.as_secs().max(u64::from(!time.is_zero())))) {
+            return Err(format!("cache.valid: an answer with the status {status} is never stored"));
+        }
+        let secs = |time: Duration| time.as_secs();
+        let stale = cache.stale.as_ref();
         let memory = CacheConfig {
             total_max_size: cache.size.0 as usize,
             max_object_size: cache.max_object.0 as usize,
             max_age: cache.max_age.as_secs().max(1),
             process_vary: cache.vary,
+            stale: stale.map(|s| Stale { on: true, if_error: secs(s.if_error), while_revalidate: secs(s.while_revalidate), most: secs(s.max) }).unwrap_or_default(),
+            keep: secs(cache.keep),
+            valid,
+            coalesce: cache.coalesce.is_some(),
+            slice: cache.slice.map(|size| size.0),
             ..CacheConfig::new(cache.size.0 as usize)
         };
         memory.validate().map_err(|e| format!("cache: {e}"))?;
@@ -46,20 +71,34 @@ impl SiteCaches {
             let path = config_dir.map_or_else(|| disk.path.clone(), |dir| dir.join(&disk.path));
             Ok::<_, String>(OnDisk { path, config, cache: OnceLock::new() })
         };
-        Ok(SiteCaches { memory, forgotten: Arc::default(), disk: cache.disk.as_ref().map(on_disk).transpose()? })
+        let wait = cache.coalesce.unwrap_or(WAIT);
+        let set = routes.iter().flat_map(|route| &route.headers.set).filter(|(name, _)| name.eq_ignore_ascii_case("host"));
+        let mut hosts: Vec<Vec<u8>> = set.map(|(_, host)| host_without_port(host.as_bytes()).to_ascii_lowercase()).collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        Ok(SiteCaches {
+            memory,
+            forgotten: Arc::default(),
+            flights: Arc::default(),
+            disk: cache.disk.as_ref().map(on_disk).transpose()?,
+            hosts,
+            wait,
+            after: stale.map_or(wait, |s| s.after),
+            errors: stale.map(|s| s.statuses.clone()).unwrap_or_default(),
+        })
     }
 
     /// The cache of one thread.
     pub(crate) fn of_thread(&self) -> Option<Cache> {
         let disk = self.disk.as_ref().and_then(|disk| disk.cache.get()).cloned();
-        Cache::on_disk(self.memory, self.forgotten.clone(), disk).ok()
+        Cache::with(self.memory, self.forgotten.clone(), disk, self.flights.clone()).ok()
     }
 }
 
 /// Per site.
 pub(super) fn of_sites(config: &Config, config_dir: Option<&Path>, errors: &mut Vec<String>) -> Vec<Option<SiteCaches>> {
     let of = |site: &Site| {
-        let made = SiteCaches::of(site.cache.as_ref()?, config_dir);
+        let made = SiteCaches::of(site.cache.as_ref()?, &site.routes, config_dir);
         made.map_err(|e| errors.push(format!("site {}: {e}", site.key()))).ok()
     };
     config.sites.iter().map(of).collect()

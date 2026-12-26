@@ -3,16 +3,22 @@
 //! All numbers are little endian. The checksum tells of a file that is damaged, and as the head is
 //! written last, of one that was never finished. It does not keep out who may write to the files:
 //! the rights of the directory do.
+//!
+//! When the server says that an answer is still good, its file keeps its body and gets a new head, which goes
+//! behind the body, in the place of the one that has come there before.
 
 use super::name::VERSION;
+use crate::shown::{Life, Shown, Validators};
 use crate::view::Header;
 
 const MAGIC: &[u8; 8] = b"UPcache\n";
 /// The part in front of the key: it always has this length.
-const FIXED: usize = 80;
+const FIXED: usize = 112;
 const CHECKSUM: usize = 32;
 /// So much tells how long a head is.
 pub(super) const TELLS_LENGTH: usize = 16;
+/// Seconds. A file has the end of its use for its time, and not every file system knows far times.
+const LONGEST_LIFE: u64 = 365 * 24 * 3600;
 /// No head is longer: an answer that would have such a one is not stored.
 const MOST: usize = 256 * 1024;
 
@@ -24,12 +30,15 @@ pub struct Head {
     /// What the answer varies on, and the values that it is for (see `key`).
     pub vary: u8,
     pub variant: Vec<u8>,
+    pub status: u16,
     /// Without the length.
     pub headers: Vec<Header>,
+    /// How the server names this version.
+    pub origin: Validators,
     /// As in an entry in memory: when the answer came, how old it was then, and how old it may become.
     pub response_time: u64,
     pub initial_age: u64,
-    pub lifetime: u64,
+    pub life: Life,
     /// The length of the body, and its checksum.
     pub len: u64,
     pub sum: [u8; 16],
@@ -76,15 +85,44 @@ impl<'a> Reading<'a> {
 }
 
 impl Head {
-    /// The second at which the answer is not fresh any more.
-    pub fn fresh_until(&self) -> u64 {
-        self.response_time.saturating_add(self.lifetime.saturating_sub(self.initial_age))
+    /// The second at which the answer is of no use any more.
+    pub fn kept_until(&self) -> u64 {
+        self.at_age(self.life.kept)
+    }
+
+    fn at_age(&self, age: u64) -> u64 {
+        self.response_time.saturating_add(age.saturating_sub(self.initial_age))
+    }
+
+    /// The same answer with what `shown` says of it.
+    pub(crate) fn saying(&self, shown: &Shown) -> Head {
+        let Shown { status, headers, origin, life, initial_age, response_time, .. } = shown;
+        Head {
+            status: *status,
+            headers: headers.clone(),
+            origin: origin.clone(),
+            response_time: *response_time,
+            initial_age: *initial_age,
+            life: life.within(initial_age.saturating_add(LONGEST_LIFE)),
+            ..self.clone()
+        }
+    }
+
+    /// Whether `later` is about the same body, for the same requests.
+    pub(super) fn is_same(&self, later: &Head) -> bool {
+        self.primary == later.primary && self.vary == later.vary && self.variant == later.variant && self.len == later.len && self.sum == later.sum
+    }
+
+    /// The room for a head behind the body of a file that begins with this one: some more than it takes itself.
+    pub(super) fn place(&self) -> u64 {
+        (self.size() as u64 + 512).next_multiple_of(512)
     }
 
     /// How long the head is. It does not depend on the body.
     pub fn size(&self) -> usize {
         let fields: usize = self.headers.iter().map(|h| 8 + h.name.len() + h.value.len()).sum();
-        FIXED + 8 + self.primary.len() + self.variant.len() + fields + CHECKSUM
+        let Validators { etag, last_modified } = &self.origin;
+        FIXED + 16 + self.primary.len() + self.variant.len() + etag.len() + last_modified.len() + fields + CHECKSUM
     }
 
     /// `None`: it is too long.
@@ -98,15 +136,17 @@ impl Head {
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&number(size)?);
-        for n in [self.len, self.response_time, self.initial_age, self.lifetime] {
+        let Life { fresh, updating, error, kept } = self.life;
+        for n in [self.len, self.response_time, self.initial_age, fresh, updating, error, kept] {
             out.extend_from_slice(&n.to_le_bytes());
         }
         out.extend_from_slice(&self.sum);
         out.extend_from_slice(&u64::from(self.vary).to_le_bytes());
+        out.extend_from_slice(&u64::from(self.status).to_le_bytes());
         out.extend_from_slice(&u64::try_from(self.headers.len()).ok()?.to_le_bytes());
         debug_assert_eq!(out.len(), FIXED);
         let fields = self.headers.iter().flat_map(|h| [&h.name, &h.value]);
-        for bytes in [&self.primary, &self.variant].into_iter().chain(fields) {
+        for bytes in [&self.primary, &self.variant, &self.origin.etag, &self.origin.last_modified].into_iter().chain(fields) {
             out.extend_from_slice(&number(bytes.len())?);
             out.extend_from_slice(bytes);
         }
@@ -130,10 +170,12 @@ impl Head {
             return None;
         }
         let mut rest = Reading(told.get(TELLS_LENGTH..)?);
-        let [len, response_time, initial_age, lifetime] = [rest.u64()?, rest.u64()?, rest.u64()?, rest.u64()?];
+        let [len, response_time, initial_age] = [rest.u64()?, rest.u64()?, rest.u64()?];
+        let life = Life { fresh: rest.u64()?, updating: rest.u64()?, error: rest.u64()?, kept: rest.u64()? };
         let sum = rest.array()?;
-        let (vary, count) = (u8::try_from(rest.u64()?).ok()?, rest.u64()?);
+        let (vary, status, count) = (u8::try_from(rest.u64()?).ok()?, u16::try_from(rest.u64()?).ok()?, rest.u64()?);
         let (primary, variant) = (rest.sized()?.to_vec(), rest.sized()?.to_vec());
+        let origin = Validators { etag: rest.sized()?.to_vec(), last_modified: rest.sized()?.to_vec() };
         let mut headers = Vec::new();
         for _ in 0..count {
             let (name, value) = (rest.sized()?, rest.sized()?);
@@ -142,8 +184,10 @@ impl Head {
             }
             headers.push(Header { name: name.to_vec(), value: value.to_vec() });
         }
-        let is_whole = rest.0.is_empty() && initial_age < lifetime;
-        is_whole.then_some(Head { primary, vary, variant, headers, response_time, initial_age, lifetime, len, sum })
+        let is_told = [&origin.etag, &origin.last_modified].iter().all(|value| is_value(value));
+        let is_sound = initial_age < life.fresh && life.is_sound() && (200..=599).contains(&status);
+        let is_whole = rest.0.is_empty() && is_told && is_sound;
+        is_whole.then_some(Head { primary, vary, variant, status, headers, origin, response_time, initial_age, life, len, sum })
     }
 }
 
@@ -157,10 +201,12 @@ mod tests {
             primary: b"key".to_vec(),
             vary: 1,
             variant: b"\0\0\0\x04gzip".to_vec(),
+            status: 404,
             headers: vec![header("content-type", "text/plain"), header("etag", "\"a\""), header("x-empty", "")],
+            origin: Validators { etag: b"\"o\"".to_vec(), last_modified: Vec::new() },
             response_time: 1_700_000_000,
             initial_age: 5,
-            lifetime: 60,
+            life: Life { fresh: 60, updating: 90, error: 80, kept: 100 },
             len: 11,
             sum: [7; 16],
         }
@@ -171,7 +217,7 @@ mod tests {
         let bytes = head().encode().unwrap();
         assert_eq!((bytes.len(), Head::length(&bytes[..TELLS_LENGTH])), (head().size(), Some(bytes.len())));
         assert_eq!(Head::decode(&[&bytes[..], b"hello world"].concat()), Some(head()));
-        assert_eq!(head().fresh_until(), 1_700_000_055);
+        assert_eq!(head().kept_until(), 1_700_000_095);
     }
 
     #[test]
@@ -198,9 +244,19 @@ mod tests {
         for (name, value) in [(&b""[..], &b"v"[..]), (b"X-A", b"v"), (b"a b", b"v"), (b"a:", b"v"), (b"a", b"v\r\nb: c"), (b"a", b"\0")] {
             assert_eq!(with(name, value), None, "{name:?} {value:?}");
         }
-        let mut old = head();
-        old.initial_age = old.lifetime;
-        assert_eq!(Head::decode(&old.encode().unwrap()), None, "it was never fresh");
+        type Change = fn(&mut Head);
+        let cases: [(&str, Change); 5] = [
+            ("it was never fresh", |h| h.initial_age = h.life.fresh),
+            ("of use for less than it is fresh", |h| h.life.error = 59),
+            ("of use for longer than it is kept", |h| h.life.updating = 101),
+            ("no status of an answer", |h| h.status = 101),
+            ("a tag with a line in it", |h| h.origin.etag = b"\"a\r\nb: c\"".to_vec()),
+        ];
+        for (what, change) in cases {
+            let mut bad = head();
+            change(&mut bad);
+            assert_eq!(Head::decode(&bad.encode().unwrap()), None, "{what}");
+        }
     }
 
     #[test]

@@ -504,6 +504,26 @@ fn the_operator_sees_the_cache_and_clears_it() {
     });
 }
 
+/// Alone, a client gets its answer whether the disk keeps up or not. Fetched for all, it comes at the pace of the disk,
+/// and gets there.
+#[test]
+fn what_is_fetched_for_all_waits_for_the_disk() {
+    const HUGE: usize = 45_000_000;
+    let place = Arc::new(Place::new("pace"));
+    rt::block_on(async {
+        let b = backend(|_| answer("", &letters(HUGE)));
+        let yaml = place.yaml(b.addr, "").replace("cache: { size: 4m,", "cache: { coalesce: true, size: 4m,").replace("size: 100m,", "size: 100m, max_object: 50m,");
+        let (p, at) = (front(&place.start(&yaml, HttpOptions::default()).await, None), place.clone());
+        client(move || {
+            let all: Vec<_> = (0..4).map(|_| at.clone()).map(|at| std::thread::spawn(move || at.get(p, "/huge", ""))).collect();
+            assert!(all.into_iter().all(|one| one.join().unwrap().body == letters(HUGE)));
+        })
+        .await;
+        let stats = place.until(|now| now.stored + now.given_up == 1).await;
+        assert_eq!((stats.stored, asked(&b)), (1, 1), "{stats:?}");
+    });
+}
+
 /// A disk that does nothing while it is stuck.
 struct Slow(OwnDir, Arc<AtomicBool>);
 
@@ -516,6 +536,9 @@ fn wait(stuck: &AtomicBool) {
 }
 
 impl Target for SlowFile {
+    fn stat(&self) -> std::io::Result<Stat> {
+        self.0.stat()
+    }
     fn write(&mut self, bytes: &[u8], at: u64) -> std::io::Result<()> {
         wait(&self.1);
         self.0.write(bytes, at)
@@ -531,6 +554,9 @@ impl Target for SlowFile {
 impl Volume for Slow {
     fn create(&self, name: &str) -> std::io::Result<Box<dyn Target>> {
         Volume::create(&self.0, name).map(|file| Box::new(SlowFile(file, self.1.clone())) as Box<dyn Target>)
+    }
+    fn change(&self, name: &str) -> std::io::Result<Box<dyn Target>> {
+        Volume::change(&self.0, name).map(|file| Box::new(SlowFile(file, self.1.clone())) as Box<dyn Target>)
     }
     fn read(&self, name: &str, how: Wait) -> std::io::Result<File> {
         if how == Wait::Never {

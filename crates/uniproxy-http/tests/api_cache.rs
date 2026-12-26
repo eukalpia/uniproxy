@@ -63,8 +63,9 @@ fn an_empty_cache_is_a_line_and_no_entries() {
             api(admin, "show cache")
         })
         .await;
-        assert_eq!(out.lines().count(), 1, "{out}");
+        assert_eq!(out.lines().filter(|l| !l.starts_with('#')).count(), 1, "{out}");
         assert!(out.contains(": a.test (shctx:"), "{out}");
+        assert!(out.ends_with("# a.test requests hit:0, miss:1, expired:0, stale:0, updating:0, revalidated:0, bypass:0\n"), "{out}");
     });
 }
 
@@ -87,6 +88,6 @@ fn one_answer_holds_at_most_a_thousand_entries() {
         .await;
         let entries = out.lines().filter(|l| l.contains(" hash:")).count();
         assert_eq!(entries, 1000, "the answer stops at a thousand entries");
-        assert!(out.lines().last().unwrap().starts_with("# not every entry is shown"), "{out}");
+        assert!(out.lines().any(|l| l.starts_with("# not every entry is shown")), "{out}");
     });
 }

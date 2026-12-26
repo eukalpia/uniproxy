@@ -64,6 +64,8 @@ pub enum Opened {
 pub struct File {
     file: std::fs::File,
     facts: Facts,
+    /// See [`File::that_stays`].
+    stays: bool,
 }
 
 /// What was known of a file when it was opened. Two that are equal have the same content, as far as
@@ -109,7 +111,7 @@ impl Dir {
             return Ok(Opened::Other);
         }
         let facts = Facts::of(&meta);
-        Ok(Opened::File(File { file, facts }))
+        Ok(Opened::File(File { file, facts, stays: false }))
     }
 
     /// The entries of the directory `name`, at most `most` of them, in no order. Links are among them
@@ -195,10 +197,16 @@ impl File {
         there(last) && (0..len - 1).step_by(APART).all(|n| at.checked_add(n).is_some_and(there))
     }
 
+    /// The caller sees to it that the bytes which are read of it stay what they are, whatever its length and its time
+    /// tell: those behind them may change.
+    pub fn that_stays(self) -> File {
+        File { stays: true, ..self }
+    }
+
     /// Whether the file has the bytes that it had when it was opened, as far as its length and its
     /// time tell. (Another file may have taken its name: that changes nothing here.)
     pub fn has_same_bytes(&self) -> bool {
-        self.file.metadata().is_ok_and(|now| {
+        self.stays || self.file.metadata().is_ok_and(|now| {
             let now = Facts::of(&now);
             (now.len, now.modified) == (self.facts.len, self.facts.modified)
         })

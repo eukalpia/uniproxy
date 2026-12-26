@@ -264,7 +264,7 @@ impl Request {
                 {
                     done.ex.bytes_out.set(done.ex.bytes_out.get() + b.len() as u64);
                 }
-                (done.ex.cached, done.ex.denied) = (cached, denied);
+                (done.ex.cached, done.ex.cache, done.ex.denied) = (cached, cached.then_some(uniproxy_cache::Status::Hit), denied);
                 let _ = out.answer_shared(bytes, shared, head_only, &pace).await;
             }
         }

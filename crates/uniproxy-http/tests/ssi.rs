@@ -285,3 +285,39 @@ fn files_from_the_disk_are_pages_too() {
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// With one fetch for many, old answers and renewal behind the back of the client.
+#[test]
+fn each_visitor_gets_a_page_of_their_own_whatever_the_cache_shares() {
+    rt::block_on(async {
+        let fields = "cache-control: max-age=1, stale-while-revalidate=60, stale-if-error=60\r\n";
+        // The page has no command at first, and so it is stored.
+        let asked = std::cell::Cell::new(0);
+        let b = backend(move |s| match path_of(s) {
+            "/page" => {
+                asked.set(asked.get() + 1);
+                if asked.get() == 1 { answer("200 OK", fields, "plain") } else { answer("200 OK", fields, "for <!--# echo var=\"cookie_who\" -->") }
+            }
+            _ => answer("404 Not Found", "", ""),
+        });
+        let p = start(&b, "    ssi: on\n    cache: { size: 8m, max_object: 2m, coalesce: true, slice: 1m, stale: { while_revalidate: 60s, if_error: 60s, max: 1h } }\n");
+        client(move || {
+            assert_eq!(text(&ask(p, "/page", "")), "plain");
+            assert_eq!(text(&ask(p, "/page", "")), "plain");
+            std::thread::sleep(Duration::from_millis(2_100));
+            // It is old now, and the server has another one that says who reads it.
+            let visitors: Vec<_> = (0..8)
+                .map(|n| {
+                    std::thread::spawn(move || {
+                        for _ in 0..3 {
+                            let got = ask(p, "/page", &format!("cookie: who=v{n}\r\n"));
+                            assert_eq!((got.status, text(&got)), (200, &format!("for v{n}")[..]));
+                        }
+                    })
+                })
+                .collect();
+            visitors.into_iter().for_each(|v| v.join().unwrap());
+        })
+        .await;
+    });
+}

@@ -109,6 +109,16 @@ fn files_come_and_go_below_it() {
 
     dir.create("ab/other").unwrap();
     assert!(dir.remove_dir("ab").is_err(), "it is not empty");
+    // What is there can be changed, and nothing else is opened for that.
+    let before = dir.read("ab/other", Disk::Wait).unwrap();
+    let stays = dir.read("ab/other", Disk::Wait).unwrap().that_stays();
+    dir.change("ab/other").unwrap().write_all(b"more").unwrap();
+    assert_eq!((before.has_same_bytes(), stays.has_same_bytes()), (false, true));
+    symlink("other", t.0.join("cache/ab/link")).unwrap();
+    for name in ["ab/none", "ab/link", "ab/cd"] {
+        assert!(dir.change(name).is_err(), "{name}");
+    }
+    dir.remove("ab/link").unwrap();
     dir.rename("ab", "moved").unwrap();
     dir.remove("moved/other").unwrap();
     dir.remove_dir("moved/cd").unwrap();

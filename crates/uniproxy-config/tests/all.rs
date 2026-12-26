@@ -52,6 +52,7 @@ mod review;
 mod schema;
 mod schema_drift;
 mod cache_disk;
+mod cache_stale;
 mod charset;
 mod compress;
 mod compress_schema;

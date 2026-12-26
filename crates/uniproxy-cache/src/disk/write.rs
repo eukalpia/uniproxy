@@ -10,16 +10,20 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use uniproxy_io::file::File;
 
 use super::head::Head;
 use super::index::{Gone, Known};
 use super::name::{self, DirKind, Kind, Name, Place, kind};
+use super::read::{self, Bad, Opened};
 use super::volume::Target;
 use super::{Disk, MOST_FILES, Shared};
+use crate::flight::{Flight, Lead};
 use crate::found::SMALL;
+use crate::policy;
+use crate::shown::Shown;
 
 /// A piece of a body goes to the thread when it is so long.
 const PIECE: usize = 128 * 1024;
@@ -45,13 +49,33 @@ pub(super) struct Draft {
     failed: AtomicBool,
     /// Bytes that are to be written.
     waiting: AtomicU64,
+    /// Those who read it while it is being stored.
+    flight: Option<Arc<Flight>>,
+}
+
+impl Draft {
+    fn fails(&self) {
+        self.failed.store(true, Relaxed);
+        self.flight.iter().for_each(|flight| flight.is_lost());
+    }
+}
+
+/// A new head for a file that is there.
+pub(super) struct Renewal {
+    pub name: Name,
+    pub shown: Arc<Shown>,
+    pub asked: u64,
+    /// Until the file says it, the others hear it from this.
+    pub lead: Option<Lead>,
 }
 
 pub(super) enum Job {
     /// The next bytes of a body.
     Piece(Arc<Draft>, Vec<u8>),
-    /// The last ones.
-    Last(Arc<Draft>, Vec<u8>),
+    /// The last ones. Whoever comes until they are there joins those who read it already, as long as there is
+    /// the lead.
+    Last(Arc<Draft>, Vec<u8>, Option<Lead>),
+    Renew(Box<Renewal>),
     /// The answer was cut, or is not to be stored.
     Drop(Arc<Draft>),
     Remove(Vec<Gone>),
@@ -72,8 +96,8 @@ pub(crate) struct Saving {
 }
 
 impl Saving {
-    pub(super) fn new(disk: Disk, n: u64, name: Name, head: Head, asked: u64) -> Saving {
-        let draft = Draft { n, name, head, asked, failed: AtomicBool::new(false), waiting: AtomicU64::new(0) };
+    pub(super) fn new(disk: Disk, n: u64, name: Name, head: Head, asked: u64, flight: Option<Arc<Flight>>) -> Saving {
+        let draft = Draft { n, name, head, asked, failed: AtomicBool::new(false), waiting: AtomicU64::new(0), flight };
         Saving { disk, draft: Arc::new(draft), piece: Vec::new(), done: false }
     }
 
@@ -104,10 +128,12 @@ impl Saving {
     }
 
     /// The answer is whole. False: it is not stored, for one of the reasons above, or because it is
-    /// not fresh any more.
-    pub fn finish(mut self, now: u64) -> bool {
-        let is_good = now < self.draft.head.fresh_until() && !self.draft.failed.load(Relaxed);
-        let handed = is_good && self.hand_over(Job::Last);
+    /// of no use any more. `lead`: see [`Job::Last`].
+    pub fn finish(mut self, now: u64, lead: Option<Lead>) -> bool {
+        let Head { response_time, initial_age, life, .. } = &self.draft.head;
+        let is_of_use = policy::current_age(*initial_age, *response_time, now) < life.kept;
+        let is_good = is_of_use && !self.draft.failed.load(Relaxed);
+        let handed = is_good && self.hand_over(|draft, piece| Job::Last(draft, piece, lead));
         self.done |= handed;
         handed
     }
@@ -130,7 +156,7 @@ impl Saving {
     fn leave(&mut self) {
         if !std::mem::replace(&mut self.done, true) {
             self.piece = Vec::new();
-            self.draft.failed.store(true, Relaxed);
+            self.draft.fails();
             if !self.disk.send(Job::Drop(self.draft.clone())) {
                 self.disk.shared().written(self.draft.name);
             }
@@ -198,13 +224,20 @@ impl Writer {
         for job in jobs {
             match job {
                 Job::Piece(draft, bytes) => self.take(&draft, &bytes, false),
-                Job::Last(draft, bytes) => {
+                Job::Last(draft, bytes, lead) => {
                     self.take(&draft, &bytes, true);
                     self.shared.written(draft.name);
+                    drop(lead);
+                }
+                Job::Renew(renewal) => {
+                    if let Err(why) = self.renew(&renewal) {
+                        self.shared.gave_up(&why);
+                    }
+                    drop(renewal.lead);
                 }
                 Job::Drop(draft) => {
-                    self.discard(draft.n);
                     self.shared.written(draft.name);
+                    self.discard(draft.n);
                 }
                 Job::Remove(gone) => self.shared.unlink(&gone),
                 Job::Clear => self.shared.clear(),
@@ -221,7 +254,7 @@ impl Writer {
         if !draft.failed.load(Relaxed) {
             let taken = self.write(draft, bytes, is_last).and_then(|()| if is_last { self.finish(draft) } else { Ok(()) });
             if let Err(why) = taken {
-                draft.failed.store(true, Relaxed);
+                draft.fails();
                 self.discard(draft.n);
                 self.shared.gave_up(&why);
             }
@@ -262,8 +295,46 @@ impl Writer {
         } else {
             Err(Why::Full)
         };
+        if let (Ok(()), Some(flight)) = (&written, &draft.flight) {
+            let open = || Some((Arc::new(self.shared.volume.read(&unfinished.name, uniproxy_io::file::Disk::Wait).ok()?.that_stays()), head));
+            flight.written(unfinished.len, open);
+        }
         self.open.insert(draft.n, unfinished);
         written
+    }
+
+    /// The server has said that the answer in the file is still good.
+    fn renew(&self, renewal: &Renewal) -> Result<(), Why> {
+        let Renewal { name, shown, asked, .. } = renewal;
+        let shared = &self.shared;
+        if (shared.host.stopping)() || shared.has_changed(name.place.resource, *asked) {
+            return Err(Why::NotWanted);
+        }
+        let opened = read::open(&*shared.volume, name, uniproxy_io::file::Disk::Wait, &mut |_| {});
+        let Opened { file, at, first, head, .. } = match opened {
+            Ok(opened) => opened,
+            Err(Bad::Io(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            // Whoever asks for it sees that as well, and removes it.
+            Err(_) => return Err(Why::NotWanted),
+        };
+        // Another answer may have its name by now.
+        if head.origin != shown.origin || head.response_time > shown.response_time {
+            return Err(Why::NotWanted);
+        }
+        let next = head.saying(shown);
+        let bytes = next.encode().filter(|bytes| bytes.len() as u64 <= first.place());
+        let mut target = shared.volume.change(&name.path())?;
+        let Some(bytes) = bytes.filter(|_| target.stat().is_ok_and(|now| now.inode == file.facts().inode)) else { return Err(Why::NotWanted) };
+        // (All of the place, so that nothing is left of the one before.)
+        target.write(&[bytes, vec![0; first.place() as usize]].concat()[..first.place() as usize], at + first.len)?;
+        let stat = target.finish(time(&next)?)?;
+        let fresh_until = next.response_time.saturating_add(next.life.fresh.saturating_sub(next.initial_age));
+        let known = Known { name: *name, inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until, keeps: keeps(&next), asked: *asked, checked: false };
+        shared.index.renewed(known);
+        if shared.has_changed(name.place.resource, *asked) {
+            shared.unlink(&shared.index.remove_all(name.place.resource, |asked| shared.has_changed(name.place.resource, asked)));
+        }
+        Ok(())
     }
 
     /// The body is written: the head and the name make an answer of it.
@@ -281,8 +352,7 @@ impl Writer {
             if unfinished.len > SMALL {
                 unfinished.file.flush()?;
             }
-            let time = UNIX_EPOCH.checked_add(Duration::from_secs(draft.head.fresh_until())).ok_or(Why::NotWanted)?;
-            let stat = unfinished.file.finish(time)?;
+            let stat = unfinished.file.finish(time(&draft.head)?)?;
             self.see_that_it_is_wanted(draft)?;
             shared.volume.rename(&name, &draft.name.path())?;
             Ok(stat)
@@ -300,7 +370,8 @@ impl Writer {
             name: draft.name,
             inode: stat.inode,
             takes: stat.takes.max(blocks(stat.len)),
-            fresh_until: draft.head.fresh_until(),
+            fresh_until: draft.head.response_time.saturating_add(draft.head.life.fresh.saturating_sub(draft.head.initial_age)),
+            keeps: keeps(&draft.head),
             asked: draft.asked,
             checked: true,
         };
@@ -360,6 +431,15 @@ impl Writer {
             self.shared.unlink(&found);
         }
     }
+}
+
+/// The time that a file with this head has: the end of its use.
+fn time(head: &Head) -> Result<SystemTime, Why> {
+    UNIX_EPOCH.checked_add(Duration::from_secs(head.kept_until())).ok_or(Why::NotWanted)
+}
+
+fn keeps(head: &Head) -> u32 {
+    u32::try_from(head.life.kept - head.life.fresh).unwrap_or(u32::MAX)
 }
 
 /// What a file of `len` bytes takes, before the file system has said it.

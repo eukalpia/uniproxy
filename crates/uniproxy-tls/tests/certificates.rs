@@ -40,7 +40,8 @@ impl CertDecompressor for Opens {
 /// the length of the certificate if it came compressed.
 fn handshake(params: &TlsParams, opens: &[&'static Opens]) -> (Vec<(u8, usize)>, Option<usize>) {
     let root = ca();
-    let own = leaf(&root, &["localhost"]);
+    // (With names that are much alike: there is something to compress, however long the signatures are.)
+    let own = leaf(&root, &["localhost", "one.of-many.example.test", "two.of-many.example.test", "three.of-many.example.test"]);
     let store = CertStore::from_pem(own.cert_pem.as_bytes(), own.key_pem.as_bytes()).unwrap();
     let mut server = rustls::ServerConnection::new(server_config_params(Arc::new(store), &[], params, None).unwrap()).unwrap();
     let mut roots = rustls::RootCertStore::empty();

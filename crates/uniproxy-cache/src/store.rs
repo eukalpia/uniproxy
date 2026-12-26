@@ -7,7 +7,9 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use crate::shown::Shown;
 use crate::view::Header;
 
 const NIL: u32 = u32::MAX;
@@ -26,20 +28,20 @@ pub(crate) struct Entry {
     pub vary: u8,
     /// Encoded request values for the varied headers.
     pub variant: Box<[u8]>,
-    pub headers: Vec<Header>,
+    /// Its head. (Who waits on another thread may hold it as well.)
+    pub shown: Arc<Shown>,
     pub body: Rc<[u8]>,
-    /// Age at the moment the response was received (Date skew plus origin Age).
-    pub initial_age: u64,
     /// When the server was asked, for `Forgotten`.
     pub asked: u64,
-    /// UNIX seconds when the response was received by the cache.
-    pub response_time: u64,
-    /// Freshness lifetime in seconds.
-    pub lifetime: u64,
-    pub etag: Option<Box<[u8]>>,
-    pub last_modified: Option<u64>,
     /// Bytes charged against the budget.
     pub cost: usize,
+}
+
+impl Entry {
+    /// Whether it is of any use for the request with this key.
+    pub(crate) fn is_for(&self, primary: &[u8], vary: u8, variant: &[u8]) -> bool {
+        *self.primary == *primary && self.vary == vary && *self.variant == *variant
+    }
 }
 
 /// Accounted size of the head part of an entry (everything but the body).
@@ -112,6 +114,13 @@ impl Store {
             .entry
             .as_ref()
             .expect("store id refers to a live entry")
+    }
+
+    /// Gives the entry another head, with which it costs `cost`.
+    pub(crate) fn renew(&mut self, id: u32, shown: Arc<Shown>, asked: u64, cost: usize) {
+        let entry = self.slots[id as usize].entry.as_mut().expect("store id refers to a live entry");
+        self.bytes = self.bytes - entry.cost + cost;
+        (entry.shown, entry.asked, entry.cost) = (shown, asked, cost);
     }
 
     pub(crate) fn insert(&mut self, entry: Entry) -> u32 {
@@ -241,14 +250,18 @@ mod tests {
             primary: primary.into(),
             vary: 0,
             variant: Box::new([]),
-            headers: Vec::new(),
+            shown: Arc::new(Shown {
+                status: 200,
+                headers: Vec::new(),
+                etag: None,
+                last_modified: None,
+                origin: Default::default(),
+                life: crate::shown::Life::of(60),
+                initial_age: 0,
+                response_time: 0,
+            }),
             body: Rc::from(&b""[..]),
-            initial_age: 0,
             asked: 0,
-            response_time: 0,
-            lifetime: 60,
-            etag: None,
-            last_modified: None,
             cost,
         }
     }

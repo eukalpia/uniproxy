@@ -11,6 +11,8 @@ use uniproxy_io::file::{Disk as Wait, File, OwnDir, Stat};
 pub trait Volume: Send + Sync {
     /// A new file. The directories on the way are made.
     fn create(&self, name: &str) -> io::Result<Box<dyn Target>>;
+    /// A file that is there, to be changed.
+    fn change(&self, name: &str) -> io::Result<Box<dyn Target>>;
     /// `WouldBlock`: this would have to wait, and `wait` says that it must not.
     fn read(&self, name: &str, wait: Wait) -> io::Result<File>;
     /// Of a file or a directory.
@@ -27,6 +29,7 @@ pub trait Volume: Send + Sync {
 
 /// A file that is being written.
 pub trait Target: Send {
+    fn stat(&self) -> io::Result<Stat>;
     fn write(&mut self, bytes: &[u8], at: u64) -> io::Result<()>;
     /// Waits until the disk has all that was written: the system may keep it for itself for half a minute.
     fn flush(&mut self) -> io::Result<()>;
@@ -37,6 +40,10 @@ pub trait Target: Send {
 impl Volume for OwnDir {
     fn create(&self, name: &str) -> io::Result<Box<dyn Target>> {
         OwnDir::create(self, name).map(|file| Box::new(file) as Box<dyn Target>)
+    }
+
+    fn change(&self, name: &str) -> io::Result<Box<dyn Target>> {
+        OwnDir::change(self, name).map(|file| Box::new(file) as Box<dyn Target>)
     }
 
     fn read(&self, name: &str, wait: Wait) -> io::Result<File> {
@@ -69,6 +76,10 @@ impl Volume for OwnDir {
 }
 
 impl Target for std::fs::File {
+    fn stat(&self) -> io::Result<Stat> {
+        Stat::of(self)
+    }
+
     fn write(&mut self, bytes: &[u8], at: u64) -> io::Result<()> {
         self.write_all_at(bytes, at)
     }

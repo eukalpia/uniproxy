@@ -9,6 +9,7 @@
 mod admission;
 mod crt_identity;
 mod plan;
+mod purge;
 mod rules;
 mod settle;
 mod statistics;

@@ -61,6 +61,7 @@ pub(super) static FACTS: &[FetchDef] = facts![
     "res.bytes_out" Int Fact::ToClient;
     "res.cache_hit" Bool Fact::CacheHit;
     "res.cache_name" Str Fact::CacheName;
+    "res.cache_status" Str Fact::CacheStatus;
     "res.comp_algo" Str Fact::Compression;
     "cpu_calls" Int Fact::Cost(Cost::Calls);
     "cpu_ns_tot" Int Fact::Cost(Cost::Ran);

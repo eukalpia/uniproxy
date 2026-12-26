@@ -21,8 +21,11 @@ mod compress;
 mod disk;
 mod duplex;
 mod facts;
+mod fetch;
+mod flow;
 mod moved;
 mod opened;
+mod pieces;
 mod recode;
 mod respond;
 mod sizes;
@@ -37,6 +40,7 @@ use std::rc::Rc;
 use uniproxy_acl::ctx::BackConn;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
+use uniproxy_cache::Status;
 use uniproxy_config::model::HeaderRules;
 use uniproxy_core::cut::Fate;
 use uniproxy_core::pace::{Pace, Way};
@@ -94,6 +98,8 @@ pub(crate) struct Exchange {
     pub coding: Option<&'static str>,
     /// The response came from the cache.
     pub cached: bool,
+    /// What the cache has done for the request. `None`: there is none.
+    pub cache: Option<uniproxy_cache::Status>,
     /// A rule has refused the request.
     pub denied: bool,
     /// HAProxy's two-letter termination state: who ended the exchange, and when.
@@ -182,6 +188,7 @@ impl Exchange {
             answer: None,
             coding: None,
             cached: false,
+            cache: None,
             denied: false,
             term: "--",
             fate: None,
@@ -189,6 +196,12 @@ impl Exchange {
             cookies: *b"--",
             request_read: false,
         }
+    }
+
+    /// Goes on with what was seen by somebody who has asked the server for this one.
+    fn adopt(&mut self, other: Exchange) {
+        let bytes_out = std::mem::take(&mut self.bytes_out);
+        *self = Exchange { bytes_in: self.bytes_in, bytes_out, cache: self.cache, cookies: self.cookies, request_read: self.request_read, ..other };
     }
 
     /// See [`Fate::end`].
@@ -502,7 +515,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
     if plan.persistence.cookie_letter != 0 {
         ex.cookies = [cookie_letter(&plan, w), b'N'];
     }
-    let snapshot = plan.snapshot.take();
+    let snapshot = plan.snapshot.clone();
     let pages = Pages { w, site: plan.site, route: plan.route, snap: snapshot.as_deref() };
 
     let outcome = match inn.check(&plan, &w.svc.limits) {
@@ -514,9 +527,14 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             if let Some(found) = plan.stored.take() {
                 // No server is asked yet. Boxed, for the same reason as below.
                 ex.times = None;
-                if let Some(served) = Box::pin(stored::serve(out, found, &mut plan, from.session, pages, ex)).await {
-                    ex.request_read = !stored::has_body(&plan);
-                    break 'done served;
+                match Box::pin(stored::look(found)).await {
+                    stored::Looked::Fresh(served) => {
+                        ex.request_read = !stored::has_body(&plan);
+                        stored::tell(ex, &plan, pages, Status::Hit);
+                        let ready = stored::Ready::of(served, Status::Hit);
+                        break 'done Box::pin(stored::send(out, &ready, &mut plan, from.session, pages, ex)).await;
+                    }
+                    stored::Looked::Miss(ticket) => plan.cache_ticket = ticket,
                 }
                 ex.times = Some(plan.times);
             }
@@ -528,6 +546,25 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                     break 'done served;
                 }
                 ex.times = Some(plan.times);
+            }
+            if let Some((ticket, how)) = plan.cache_ticket.take().map(|ticket| fetch::how(ticket, &plan, route)) {
+                let to = &mut Caller { out: &mut *out, watch: Watch::new(&mut *leaving, route.abort_on_close) };
+                let served = match how {
+                    fetch::How::Alone => fetch::Served::Alone(ticket),
+                    // Boxed, for the same reason as below.
+                    fetch::How::Shared => Box::pin(fetch::serve(to, ticket, &mut plan, from, w, pages, ex)).await,
+                    fetch::How::InPieces(first) => Box::pin(pieces::serve(to, (ticket, first), &mut plan, from, w, pages, ex)).await,
+                };
+                match served {
+                    fetch::Served::Done(served) => {
+                        ex.request_read = !stored::has_body(&plan);
+                        break 'done served;
+                    }
+                    fetch::Served::Alone(ticket) => plan.cache_ticket = Some(ticket),
+                }
+            }
+            if let Some(status) = plan.cache_ticket.as_ref().map(|ticket| ticket.status()).or(plan.cache) {
+                stored::tell(ex, &plan, pages, status);
             }
             let mut request = match Request::of(&mut plan, inn) {
                 Ok(request) => request,

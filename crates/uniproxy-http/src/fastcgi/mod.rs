@@ -170,6 +170,25 @@ impl Asked {
         matches!(tried, Err(uniproxy_fcgi::FcgiError::TooLarge))
     }
 
+    /// Writes down, for the key of the cache, what the application is told of the address and of the script beside the
+    /// request itself: the port, and those of `set_param` that are about them.
+    pub(crate) fn tell_address(&self, to: &mut Vec<u8>) {
+        const ABOUT: [&str; 14] = [
+            "SERVER_NAME", "SERVER_PORT", "HTTPS", "REQUEST_SCHEME", "HTTP_HOST", "REQUEST_URI", "REQUEST_METHOD", "QUERY_STRING", "DOCUMENT_ROOT",
+            "DOCUMENT_URI", "SCRIPT_NAME", "SCRIPT_FILENAME", "PATH_INFO", "PATH_TRANSLATED",
+        ];
+        if let Some(server) = self.server {
+            to.extend_from_slice(format!("\nport {}", server.port()).as_bytes());
+        }
+        for (i, value) in &self.set {
+            let name = self.app.set_param[*i].0.as_str();
+            if ABOUT.iter().any(|about| name.eq_ignore_ascii_case(about)) {
+                to.extend_from_slice(format!("\n{i} ").as_bytes());
+                to.extend_from_slice(value);
+            }
+        }
+    }
+
     /// Appends all that comes before the body of a request with this method, target, fields and size of body.
     fn write(&self, out: &mut Vec<u8>, method: &[u8], target: &[u8], headers: &[Header<'_>], length: u64) -> Result<(), uniproxy_fcgi::FcgiError> {
         let app = &self.app;

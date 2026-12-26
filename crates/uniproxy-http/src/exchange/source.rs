@@ -7,7 +7,9 @@ use uniproxy_buf::Buf;
 use uniproxy_h1::{BodyKind, Limits};
 use uniproxy_rt::{self as rt, AsyncStream};
 
+use super::flow::Flow;
 use super::opened::Opened;
+use super::pieces::Sliced;
 use crate::files::Reader;
 use crate::io::{BodyError, BodyLimits, Idle, is_full, widen};
 use crate::server_conn::ServerConn;
@@ -17,6 +19,10 @@ pub(crate) enum Source<'a> {
     Server(&'a ServerConn),
     Files(&'a Reader),
     Opened(&'a Opened<'a>),
+    /// Of an answer that somebody else fetches.
+    Flow(&'a Flow),
+    /// Of a file in pieces.
+    Sliced(&'a Sliced),
 }
 
 /// Only to be read.
@@ -27,6 +33,8 @@ impl AsyncStream for Source<'_> {
             Source::Files(body) => body.recv(buf).await,
             // Boxed: few bodies are opened.
             Source::Opened(body) => Box::pin(body.recv(buf)).await,
+            Source::Flow(body) => Box::pin(body.recv(buf)).await,
+            Source::Sliced(body) => Box::pin(body.recv(buf)).await,
         }
     }
 
@@ -37,7 +45,7 @@ impl AsyncStream for Source<'_> {
     async fn fill(&self, pipe: &mut uniproxy_rt::Pipe, most: usize) -> io::Result<usize> {
         match self {
             Source::Server(server) => server.fill(pipe, most).await,
-            Source::Files(_) | Source::Opened(_) => Err(io::ErrorKind::Unsupported.into()),
+            Source::Files(_) | Source::Opened(_) | Source::Flow(_) | Source::Sliced(_) => Err(io::ErrorKind::Unsupported.into()),
         }
     }
 
@@ -75,7 +83,7 @@ pub(crate) async fn fill(source: Source<'_>, buf: &mut Option<Buf>, idle: Idle<'
 }
 
 /// Reads a body to its end and gives what is in it to `to`, piece by piece.
-pub(crate) async fn read_body(source: Source<'_>, buf: &mut Option<Buf>, kind: BodyKind, limits: &Limits, idle: Idle<'_>, to: &mut dyn FnMut(&[u8]) -> Result<(), BodyError>) -> Result<(), BodyError> {
+pub(crate) async fn read_body(source: Source<'_>, buf: &mut Option<Buf>, kind: BodyKind, limits: &Limits, idle: Idle<'_>, to: &mut impl AsyncFnMut(&[u8]) -> Result<(), BodyError>) -> Result<(), BodyError> {
     match kind {
         BodyKind::None => {}
         BodyKind::Length(mut left) => {
@@ -84,7 +92,7 @@ pub(crate) async fn read_body(source: Source<'_>, buf: &mut Option<Buf>, kind: B
                 let b = buf.as_mut().expect("buffer");
                 let n = (b.len() as u64).min(left) as usize;
                 left -= n as u64;
-                to(&b.as_slice()[..n])?;
+                to(&b.as_slice()[..n]).await?;
                 b.advance(n);
             }
         }
@@ -97,7 +105,7 @@ pub(crate) async fn read_body(source: Source<'_>, buf: &mut Option<Buf>, kind: B
                 while !b.is_empty() && !done {
                     let d = dec.decode(b.as_slice()).map_err(BodyError::Framing)?;
                     if let Some(r) = d.data.clone().filter(|r| !r.is_empty()) {
-                        to(&b.as_slice()[r])?;
+                        to(&b.as_slice()[r]).await?;
                     }
                     b.advance(d.consumed);
                     done = d.done;
@@ -110,7 +118,7 @@ pub(crate) async fn read_body(source: Source<'_>, buf: &mut Option<Buf>, kind: B
         BodyKind::UntilClose => {
             while fill(source, buf, idle).await? {
                 let b = buf.as_mut().expect("buffer");
-                to(b.as_slice())?;
+                to(b.as_slice()).await?;
                 b.advance(b.len());
             }
         }

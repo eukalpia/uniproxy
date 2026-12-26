@@ -13,7 +13,7 @@ fuzz_target!(|data: &[u8]| {
     check(data);
     // The fuzzer finds no checksum: a head around the same bytes, with the right length and checksum, gets
     // it past that.
-    let mut sealed = b"UPcache\n\x01\0\0\0".to_vec();
+    let mut sealed = b"UPcache\n\x02\0\0\0".to_vec();
     let Ok(len) = u32::try_from(16 + data.len() + 32) else { return };
     sealed.extend_from_slice(&len.to_le_bytes());
     sealed.extend_from_slice(data);
@@ -32,5 +32,5 @@ fn check(bytes: &[u8]) {
         assert!(!field.name.is_empty() && !field.name.contains(&b':'));
         assert!(![&field.name, &field.value].iter().any(|part| part.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))));
     }
-    assert!(head.fresh_until() >= head.response_time);
+    assert!(head.kept_until() >= head.response_time && head.life.fresh <= head.life.kept);
 }

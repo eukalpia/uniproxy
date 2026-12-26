@@ -139,18 +139,32 @@ impl Shared {
         }
     }
 
+    /// The directory had another file as `then.name` than the one that is known, which has this inode. That may be a newer
+    /// one of this process, or an older one than another process has put there: what is there now says it.
+    fn see_again(&self, then: Known, inode: u64) {
+        if let Ok(stat) = self.volume.stat(&then.name.path())
+            && stat.kind == FileKind::File
+            && stat.inode != inode
+        {
+            self.index.replaced(inode, Known { inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until: u64::try_from(stat.modified.secs).unwrap_or(0), ..then });
+        }
+    }
+
     fn found(&self, name: Name, stat: &Stat, now: u64) {
         // Whatever this process has been told to forget since it began is not taken from before.
         const BEFORE: u64 = 0;
         let resource = name.place.resource;
-        // (The time of a file is the end of its freshness.)
-        let fresh_until = u64::try_from(stat.modified.secs).unwrap_or(0);
-        let known = Known { name, inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until, asked: BEFORE, checked: false };
-        if self.index.seen(known) {
+        // (The time of a file is the end of its use.)
+        let kept_until = u64::try_from(stat.modified.secs).unwrap_or(0);
+        let known = Known { name, inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until: kept_until, keeps: 0, asked: BEFORE, checked: false };
+        if let Some(inode) = self.index.inode(name) {
+            if inode != stat.inode {
+                self.see_again(known, inode);
+            }
             return;
         }
-        let is_good = fresh_until > now && !self.has_changed(resource, BEFORE);
-        if !is_good || !self.index.found(known) {
+        let is_good = kept_until > now && !self.has_changed(resource, BEFORE);
+        if !is_good || !self.index.found(known, &self.rules(now)) {
             // (It may be known by now: it has just been written.)
             if !self.index.has(name) {
                 self.unlink(&[Gone { name, inode: Some(stat.inode) }]);

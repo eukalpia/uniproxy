@@ -17,9 +17,9 @@ use uniproxy_rules::{Bandwidth, LogFmt, Suspend, TimeoutKind, Verdict};
 use super::acquire::Acquired;
 use super::ahead::Ahead;
 use super::checkcache;
-use super::opened::{Opened, Raw};
+use super::opened::{Opened, Raw, State};
 use super::recode::{Bounds, Change, Recoder};
-use super::{Answer, Body, Caller, Exchange, Fail, From, Head, Outlet, Owned, Source, compress};
+use super::{Answer, Body, Caller, Coding, Exchange, Fail, From, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
 use crate::bad_message;
@@ -68,6 +68,45 @@ pub(super) struct Passed {
     pub server_clean: bool,
     /// What the client still sends belongs to no one.
     pub cut_request: bool,
+    /// The client has got nothing yet: the answer is for the cache first.
+    pub kept: Option<Kept>,
+}
+
+/// An answer that the client gets from the cache, like everybody else who waits for it.
+pub(super) enum Kept {
+    /// It is to be stored, and its body still to be read.
+    Stores(Box<Storing>),
+    /// These fields say that the old one is still good.
+    Renews(Owned, Box<uniproxy_cache::StoreTicket>, Option<uniproxy_cache::Lead>),
+    /// It is a piece that cannot be stored, and not what the client has asked for.
+    Useless,
+}
+
+/// The body of an answer for the cache.
+pub(super) struct Storing {
+    pub writer: uniproxy_cache::Writer,
+    pub watch: uniproxy_cache::Watch,
+    /// How it is framed when it comes out of `opened` or `recoder`, if there are those.
+    pub kind: BodyKind,
+    pub opened: Option<State>,
+    pub recoder: Option<Recoder>,
+    pub coding: Option<Coding>,
+    /// What of it is here.
+    pub buf: Option<Buf>,
+    pub limits: Limits,
+    /// The longest silence of the server.
+    pub silence: Duration,
+    /// What the rules allow the client.
+    pub client: Option<Duration>,
+    /// The connection can take another request after this one.
+    pub reusable: bool,
+}
+
+impl Passed {
+    /// The client has got its answer. `server_clean` and `cut_request` as below.
+    fn on(client_open: bool, server_clean: bool, cut_request: bool) -> Passed {
+        Passed { client_open, server_clean, cut_request, kept: None }
+    }
 }
 
 /// Passes `answered` on to the client.
@@ -95,6 +134,10 @@ pub(super) async fn respond<O: Outlet>(
         Ok(Status::Partial) => return Err(BAD),
         Err(e) => return Err(refused(e)),
     };
+    let (renews, is_piece) = (plan.renews && resp.status == 304, plan.in_pieces && resp.status == 206);
+    if let Some(ticket) = &mut plan.cache_ticket {
+        ticket.comes_as(resp.headers.iter().map(|h| (h.name, h.value)));
+    }
     let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(refused)?;
     // Whether the server may mean another place by the end of its response than we do: any
     // Content-Length alongside chunked encoding is ambiguous (RFC 9112 6.3), and a non-zero
@@ -228,12 +271,12 @@ pub(super) async fn respond<O: Outlet>(
             // The server's response is discarded together with its connection.
             let cut_request = asked != Asked::Whole;
             let open = out.answer(bytes, plan.client_head, pace).await.is_ok() && !plan.client_close && !cut_request;
-            return Ok(Passed { client_open: open, server_clean: false, cut_request });
+            return Ok(Passed::on(open, false, cut_request));
         }
         Some(Edited::Part(how)) => {
             session.part(how);
             ex.parted();
-            return Ok(Passed { client_open: false, server_clean: false, cut_request });
+            return Ok(Passed::on(false, false, cut_request));
         }
         Some(Edited::Head { status, reason, headers }) => Some((status, reason, headers)),
         Some(Edited::Fail(fail)) => return Err(fail),
@@ -303,26 +346,58 @@ pub(super) async fn respond<O: Outlet>(
     // A response with a persistence cookie is never stored: others would get the cookie. Nor is one
     // that nobody can tell from a cut one, or whose head does not say to the end what a cache may do.
     let is_whole = kind != BodyKind::UntilClose && !hides_cache;
-    let ticket = plan.cache_ticket.take().filter(|_| with_cookie.is_none() && !upgrade && !muted && is_whole);
+    // (The key says which server a rule has chosen. After a failure it may have been another one.)
+    let is_from_there = plan.persistence.server.is_none_or(|n| n == lease.server().number());
+    let ticket = plan.cache_ticket.take().filter(|_| renews || (with_cookie.is_none() && !upgrade && !muted && is_whole && is_from_there));
     // What the cache keeps is the response before `http-after-response`, as HAProxy's cache-store
     // (which runs among the http-response rules) keeps it.
-    let mut writer = ticket.and_then(|t| {
-        let fields = stored_fields(&shown);
-        t.accept_head(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now())
-    });
-    if let Some(key) = plan.cache_inval.take()
-        && (200..400).contains(&ex.status)
-        && let Some(cache) = w.caches[plan.site].as_ref()
-    {
-        cache.invalidate(&key.view());
-        // RFC 9111 4.4: invalidate same-origin Location and Content-Location targets too.
-        for h in shown.resp.headers.iter().filter(|h| {
-            h.name.eq_ignore_ascii_case(b"location") || h.name.eq_ignore_ascii_case(b"content-location")
-        }) {
-            if let Some(target) = key.same_origin_target(h.value) {
-                cache.invalidate(&key.view_for(&target));
+    let mut writer = None;
+    match (ticket, plan.lead.take()) {
+        (Some(ticket), lead) if renews => {
+            let mut fields = stored_fields(&shown);
+            if hides_cache || !is_from_there {
+                fields.push((b"cache-control", b"no-store"));
+            }
+            let fields = fields.into_iter().map(|(n, v)| (n.to_vec(), v.to_vec())).collect();
+            let clean = !server_close && !doubtful && buf.as_ref().is_some_and(|b| b.len() == head_len) && !server.has_posted();
+            return Ok(Passed { kept: Some(Kept::Renews(fields, ticket, lead)), ..Passed::on(true, clean, false) });
+        }
+        (Some(ticket), None) => {
+            let fields = stored_fields(&shown);
+            writer = ticket.accept_head(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now());
+        }
+        (Some(ticket), Some(lead)) => {
+            let fields = stored_fields(&shown);
+            let watch = lead.watch();
+            match ticket.accept_for_all(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now(), lead) {
+                Ok(writer) => {
+                    let reusable = !server_close && !doubtful && w.svc.site_ext[plan.site].options.connection == uniproxy_config::model::ConnMode::KeepAlive;
+                    buf.as_mut().expect("buffer").advance(head_len);
+                    let opened = ahead.map(|ahead| {
+                        buf = ahead.buf;
+                        ahead.opened.map(|opened| opened.into_state())
+                    });
+                    let silence = ruled.server.unwrap_or(plan.times.idle);
+                    let storing = Storing { writer, watch, kind: shown_kind, opened: opened.flatten(), recoder, coding, buf, limits, silence, client: ruled.client, reusable };
+                    return Ok(Passed { kept: Some(Kept::Stores(Box::new(storing))), ..Passed::on(true, false, false) });
+                }
+                Err(refused) => {
+                    refused.lead.unshared(refused.lasts, unix_now());
+                    writer = refused.whole.map(|writer| *writer);
+                }
             }
         }
+        (None, Some(lead)) => lead.unshared(shown.resp.status < 500, unix_now()),
+        (None, None) => {}
+    }
+    if is_piece {
+        return Ok(Passed { kept: Some(Kept::Useless), ..Passed::on(true, false, false) });
+    }
+    if let Some(purge) = plan.cache_inval.take()
+        && (200..400).contains(&ex.status)
+        && let (Some(cache), Some(caches)) = (&w.caches[plan.site], &w.svc.site_caches[plan.site])
+    {
+        purge.forget(cache, &caches.hosts, shown.resp.headers);
     }
     // `http-after-response` over the head that goes out. (Boxed: only a site with such rules has their
     // future, but every connection has the state of this one.)
@@ -340,12 +415,12 @@ pub(super) async fn respond<O: Outlet>(
         Some(Edited::Reply(bytes)) => {
             drop(writer);
             let open = out.answer(bytes, plan.client_head, pace).await.is_ok() && !plan.client_close && !cut_request;
-            return Ok(Passed { client_open: open, server_clean: false, cut_request });
+            return Ok(Passed::on(open, false, cut_request));
         }
         Some(Edited::Part(how)) => {
             session.part(how);
             ex.parted();
-            return Ok(Passed { client_open: false, server_clean: false, cut_request });
+            return Ok(Passed::on(false, false, cut_request));
         }
         Some(Edited::Fail(fail)) => return Err(fail),
         Some(Edited::Head { status, reason, headers }) => {
@@ -383,7 +458,7 @@ pub(super) async fn respond<O: Outlet>(
             sum.set(sum.get() + n);
         };
         Box::pin(out.tunnel(server, &early, plan.times.tunnel, pace, &count)).await;
-        return Ok(Passed { client_open: false, server_clean: false, cut_request });
+        return Ok(Passed::on(false, false, cut_request));
     }
     let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {
         wr.body(d);
@@ -433,7 +508,7 @@ pub(super) async fn respond<O: Outlet>(
         && !server.has_posted()
         && buf.as_ref().is_some_and(|b| b.is_empty())
         && opened.is_none_or(|o| o.is_clean());
-    Ok(Passed { client_open: !close_client, server_clean, cut_request })
+    Ok(Passed::on(!close_client, server_clean, cut_request))
 }
 
 /// Whether it asks for NTLM or Negotiate, which prove who a connection is, and not a request. If so: whether the

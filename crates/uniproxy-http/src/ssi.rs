@@ -339,7 +339,7 @@ impl Outlet for Text {
         }
         let Body { source, buf, kind, limits, idle, tap, .. } = body;
         let (text, most, mut tap) = (&mut self.text, self.most, tap);
-        let read = exchange::read_body(source, buf, kind, limits, idle, &mut |bytes| {
+        let read = exchange::read_body(source, buf, kind, limits, idle, &mut async |bytes: &[u8]| {
             if text.len() + bytes.len() > most {
                 return Err(BodyError::TooLarge);
             }
