@@ -717,7 +717,7 @@ fn loggers(config: &Config, routes: &LogRoutes, around: &Around) -> Result<Vec<L
                 (AccessLog::File(p), true) => Sink::File(p.clone()),
                 _ => Sink::Discard,
             };
-            Logger::try_start_with_syslog(sink, LogOptions::default(), syslog).map_err(|e| format!("access log {e}"))
+            Logger::try_start_with_syslog(sink, LogOptions { follow: config.run.chroot.is_none(), ..LogOptions::default() }, syslog).map_err(|e| format!("access log {e}"))
         })
         .collect()
 }
