@@ -13,11 +13,19 @@ use super::servers::check_of;
 const RESPONSES: [&str; 6] = ["hrsp_1xx", "hrsp_2xx", "hrsp_3xx", "hrsp_4xx", "hrsp_5xx", "hrsp_other"];
 
 pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
+    let mut rows = Vec::new();
+    each(proxies, &mut |row| rows.push(row));
+    rows
+}
+
+/// Calls `put` with each row. There may be tens of thousands: who only writes them down needs no
+/// room for all.
+pub(crate) fn each(proxies: &[Overview], put: &mut dyn FnMut(StatRow)) {
     // The backend of a tracked server is named by its pool.
     let pools = proxies.iter().flat_map(|p| p.backends.iter().map(|b| (b.name.clone(), b.pool.clone()))).collect();
     // What has no number of its own comes after those that have.
     let counted = proxies.iter().flat_map(|p| &p.backends).map(|b| b.number as usize).max().unwrap_or(0);
-    let mut out = Out { rows: Vec::new(), mode: Mode::Http, iid: 0, counted, pools };
+    let mut out = Out { put, mode: Mode::Http, iid: 0, counted, pools };
     for p in proxies {
         out.mode = p.mode;
         let snap = p.snapshot();
@@ -49,11 +57,10 @@ pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
             out.backend(b, live);
         }
     }
-    out.rows
 }
 
-struct Out {
-    rows: Vec<StatRow>,
+struct Out<'p> {
+    put: &'p mut dyn FnMut(StatRow),
     mode: Mode,
     /// The number of the proxy that is written now.
     iid: usize,
@@ -63,7 +70,7 @@ struct Out {
     pools: Vec<(String, Arc<Pool>)>,
 }
 
-impl Out {
+impl Out<'_> {
     fn row(&self, kind: ProxyKind, proxy: &str, name: &str, id: usize) -> StatRow {
         let number = match kind {
             ProxyKind::Frontend => "0",
@@ -99,7 +106,7 @@ impl Out {
             r.set("req_tot", f.requests_total.to_string());
             responses(&mut r, &f.responses);
         }
-        self.rows.push(r);
+        (self.put)(r);
     }
 
     fn server(&mut self, s: &ServerStats, live: Option<&Backend>) {
@@ -121,7 +128,7 @@ impl Out {
         if let Some((status, _)) = live.and_then(|server| check_of(&server)) {
             r.set("check_status", status);
         }
-        self.rows.push(r);
+        (self.put)(r);
     }
 
     /// `proxy/server` of the server that `server` tracks, for `MAINT (via ...)`.
@@ -146,7 +153,7 @@ impl Out {
             r.set("qcur", l.pool.queued().to_string());
             r.set("qmax", l.pool.queued_most().to_string());
         }
-        self.rows.push(r);
+        (self.put)(r);
     }
 
     fn traffic(&self, r: &mut StatRow, t: &Traffic) {

@@ -69,6 +69,7 @@ mod server_line;
 mod server_socket;
 mod server_state;
 mod stats_file;
+mod stats_page;
 mod sni;
 mod spoe;
 mod spread_checks;

@@ -3394,6 +3394,35 @@
           "required": [
             "files"
           ]
+        },
+        {
+          "required": [
+            "use_route"
+          ]
+        },
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "to"
+                ]
+              },
+              {
+                "required": [
+                  "files"
+                ]
+              },
+              {
+                "required": [
+                  "redirect"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "stats"
+          ]
         }
       ],
       "properties": {
@@ -3606,6 +3635,9 @@
         },
         "spoe": {
           "$ref": "#/$defs/spoeNames"
+        },
+        "stats": {
+          "$ref": "#/$defs/statsPage"
         },
         "stick": {
           "description": "Строки stick match|on|store-request|store-response без слова stick.",
@@ -4783,6 +4815,91 @@
         }
       ],
       "description": "Имена SPOE-движков из верхнего блока spoe (HAProxy filter spoe)."
+    },
+    "statsPage": {
+      "additionalProperties": false,
+      "description": "Страница статистики (HAProxy stats enable). Вместо to, files и redirect.",
+      "properties": {
+        "admin": {
+          "description": "Кто может менять состояние серверов: подошло одно из условий. По умолчанию никто. Нужен вход или условие по адресу.",
+          "items": {
+            "pattern": "^(if|unless) ",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "description": "Описание под заголовком: true — run.description, или свой текст. По умолчанию не показывается."
+        },
+        "legends": {
+          "default": false,
+          "description": "Показывать режим и номера прокси и серверов.",
+          "type": "boolean"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "description": "Имя узла: true — run.node или имя машины, или своё. По умолчанию не показывается."
+        },
+        "public": {
+          "default": false,
+          "description": "Страница нарочно открыта всем. Без этого страница без входа и без условия по адресу — ошибка.",
+          "type": "boolean"
+        },
+        "refresh": {
+          "$ref": "#/$defs/duration",
+          "description": "Как часто браузер обновляет страницу, от 1s. По умолчанию не обновляет."
+        },
+        "scope": {
+          "description": "Какие фронтенды, маршруты и TCP-слушатели видны, по именам. По умолчанию все.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "title": {
+          "description": "Заголовок страницы.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "uri": {
+          "description": "Адрес страницы: на неё идут запросы, у которых путь вместе со строкой запроса начинается так. За ним: ;csv, ;json, ;typed, ;up, ;no-maint, ;norefresh.",
+          "maxLength": 256,
+          "pattern": "^/[!$-;=?-\\[\\]-~]*$",
+          "type": "string"
+        },
+        "version": {
+          "default": false,
+          "description": "Показывать версию UniProxy.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "type": "object"
     },
     "tcpBalance": {
       "pattern": "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|first|hash .+|rdp-cookie(\\([^)]+\\))?)$",

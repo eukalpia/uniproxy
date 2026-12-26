@@ -6467,13 +6467,13 @@
   ours: "crates/uniproxy-import/src/interp/tables.rs (IGNORED_PROXY): предупреждение при импорте"
   note: "текст для страницы статистики HAProxy; у UniProxy прокси называются своим name, описаний нет, маршруты от него не меняются"
 "proxy/stats enable":
-  status: replaced
-  ours: "listen.admin -> crates/uniproxy-admin/src/pages.rs (/ui); тест crates/uniproxy-http/tests/ui.rs (ui_page_is_served_with_its_security_headers)"
-  note: "страница не строится на фронтенде: она на админ-порту listen.admin, и импорт его не создаёт, директива stats пропускается с предупреждением"
+  status: done
+  ours: "маршрут stats -> crates/uniproxy-http/src/stats_page, crates/uniproxy-admin/src/stats_page; импорт: crates/uniproxy-import/src/interp/stats.rs, routes/stats_page.rs; тесты the_page_and_its_other_forms_show_the_numbers_of_show_stat (uniproxy-http/tests/stats_page.rs), an_imported_listen_stats_is_a_page_that_works (uniproxy/tests/stats_page.rs)"
+  note: "frontend, listen, backend и defaults; страница без входа переносится с public: true и предупреждением; listen stats со своим адресом рядом с другим фронтендом HTTP не переносится (один адрес HTTP на процесс), об этом предупреждение; кроме того, есть listen.admin с панелью /ui"
 "proxy/stats uri":
-  status: replaced
-  ours: "listen.admin -> crates/uniproxy-admin/src/pages.rs (/ui); тест crates/uniproxy-http/tests/ui.rs (ui_page_is_served_with_its_security_headers)"
-  note: "путь фиксирован: /ui на админ-порту, а не uri из haproxy.cfg; импорт не переносит"
+  status: done
+  ours: "stats.uri -> crates/uniproxy-http/src/stats_page/mod.rs (takes); тесты the_page_wants_its_login_and_everything_else_does_not, the_defaults_are_those_of_haproxy_and_an_open_page_is_told_of"
+  note: "начало пути вместе со строкой запроса, как в HAProxy; за ним ;csv ;json ;typed ;json-schema ;up ;no-maint ;norefresh ;scope= ;st="
 "server/inter":
   status: done
   ours: "crates/uniproxy-import/tests/server_line.rs (a_line_says_all_of_one_server: check inter 3s rise 4 fall 5); crates/uniproxy-core/tests/health_checks.rs (interval_follows_stability_and_state)"
@@ -7083,25 +7083,48 @@
   ours: "нет"
   note: "внутренние буферы HAProxy; размеры буферов UniProxy выбирает сам"
 "proxy/stats refresh":
-  status: replaced
-  ours: "страница /ui обновляется сама раз в 2 с, есть Pause (crates/uniproxy-admin/src/ui/app.js)"
-  note: "период не настраивается"
+  status: done
+  ours: "stats.refresh -> заголовок Refresh; тест the_page_and_its_other_forms_show_the_numbers_of_show_stat"
 "proxy/stats show-node":
-  status: replaced
-  ours: "имя узла всегда в заголовке /ui и в show info (crates/uniproxy-admin/src/ui/app.js); тест show_info_names_the_node_and_describes_it"
-  note: "задаётся run.node"
+  status: done
+  ours: "stats.node; тесты whatever_the_texts_say_they_are_only_text, a_section_for_statistics_is_a_site_with_the_page, an_imported_listen_stats_is_a_page_that_works"
+  note: "с именем узла показываются master-id и worker-id, как в HAProxy"
 "proxy/stats show-desc":
-  status: replaced
-  ours: "описание в /ui и show info (crates/uniproxy-admin/src/ui/app.js); тест show_info_names_the_node_and_describes_it"
-  note: "задаётся run.description, одно на процесс, а не на прокси"
+  status: done
+  ours: "stats.description; тесты the_page_and_its_other_forms_show_the_numbers_of_show_stat, a_section_for_statistics_is_a_site_with_the_page"
 "proxy/stats show-version":
-  status: replaced
-  ours: "версия всегда в заголовке /ui (crates/uniproxy-admin/src/ui/app.js)"
-  note: "страница на админ-порту; hide-version нет"
+  status: done
+  ours: "stats.version; тесты the_page_and_its_other_forms_show_the_numbers_of_show_stat, a_section_for_statistics_is_a_site_with_the_page"
+  note: "по умолчанию версия не показывается, как в HAProxy"
+"proxy/stats auth":
+  status: done
+  ours: "userlists и правило auth маршрута; импорт: crates/uniproxy-import/src/interp/stats.rs (logins); тесты a_section_for_statistics_is_a_site_with_the_page, an_imported_listen_stats_is_a_page_that_works"
+  note: "пароли остаются открытыми (insecure_password), с предупреждением; пустой пароль и пароль с пробелом, # или обратной косой чертой не переносится: ошибка"
+"proxy/stats hide-version":
+  status: done
+  ours: "stats.version: false, так и по умолчанию; тест the_defaults_are_those_of_haproxy_and_an_open_page_is_told_of"
+"proxy/stats http-request":
+  status: done
+  ours: "http_request маршрута со stats; тесты a_backend_has_its_page_where_its_requests_go, the_groups_of_the_manual_come_across"
+"proxy/stats realm":
+  status: done
+  ours: "правило auth realm маршрута; тесты a_section_for_statistics_is_a_site_with_the_page, the_page_wants_its_login_and_everything_else_does_not"
+"proxy/stats scope":
+  status: done
+  ours: "stats.scope -> crates/uniproxy-core/src/stats_page.rs (covers); тесты a_scope_hides_the_rest_and_keeps_hands_off_it, a_scope_names_what_the_sections_are_called_here"
+  note: "имена здесь: http и https вместо имени фронтенда, tcp:<адрес> вместо секции TCP; импорт их подставляет"
+"proxy/stats show-legends":
+  status: partial
+  ours: "stats.legends; тесты a_section_for_statistics_is_a_site_with_the_page, a_name_is_only_text_in_every_form"
+  note: "режим и номера показываются; адреса серверов, cookie и cap не показываются нарочно"
+"proxy/stats show-modules":
+  status: n/a
+  ours: "импорт: предупреждение (crates/uniproxy-import/src/interp/stats.rs)"
+  note: "счётчиков отдельных модулей HAProxy у UniProxy нет"
 "proxy/stats admin":
-  status: replaced
-  ours: "кнопки ready/drain/maint в /ui, права по api.token; тест dashboard_reads_the_fields_it_needs_and_its_commands_work_with_the_names_stats_report"
-  note: "вместо ACL-условия — токен"
+  status: done
+  ours: "stats.admin -> crates/uniproxy-http/src/decide/statistics.rs, crates/uniproxy-admin/src/stats_page/act.rs; тесты an_admin_changes_servers_and_sees_what_has_become_of_it, a_form_that_is_not_from_the_page_changes_nothing, a_page_without_admin_takes_no_form"
+  note: "форма и коды ;st= те же; сверх HAProxy нужен токен со страницы (скрипту тоже), а admin без входа и без условия по адресу не принимается"
 
 # ---------------------------------------------------------------- fetch-dev
 "fetch-dev/internal.htx.data":

@@ -153,9 +153,9 @@ pub fn render_info(info: &Info, format: Format) -> String {
     }
 }
 
-/// CSV cell: quoted when it holds a comma, a quote or a newline, with quotes doubled.
+/// CSV cell: quoted when it holds a comma, a quote or a line break, with quotes doubled.
 fn csv_cell(s: &str) -> String {
-    if s.contains([',', '"', '\n']) {
+    if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
@@ -175,60 +175,77 @@ pub fn stat_csv_header() -> String {
 
 /// Renders `show stat` rows.
 pub fn render_stat(rows: &[StatRow], format: Format) -> String {
+    let mut out = stat_begin(format);
+    for (i, row) in rows.iter().enumerate() {
+        stat_row(&mut out, row, i == 0, format);
+    }
+    out.push_str(stat_end(format));
+    out
+}
+
+/// What comes before the rows of `show stat`.
+pub fn stat_begin(format: Format) -> String {
+    match format {
+        Format::Default => stat_csv_header(),
+        Format::Typed => String::new(),
+        Format::Json => "[".into(),
+    }
+}
+
+/// What comes after them.
+pub fn stat_end(format: Format) -> &'static str {
+    if format == Format::Json { "]\n" } else { "" }
+}
+
+/// One row of `show stat`.
+pub fn stat_row(out: &mut String, row: &StatRow, first: bool, format: Format) {
     match format {
         Format::Default => {
-            let mut out = stat_csv_header();
-            for row in rows {
-                for f in STAT_FIELDS {
-                    out.push_str(&csv_cell(row.cell(f)));
-                    out.push(',');
-                }
-                out.push('\n');
+            for f in STAT_FIELDS {
+                out.push_str(&csv_cell(row.cell(f)));
+                out.push(',');
             }
-            out
+            out.push('\n');
         }
         Format::Typed => {
-            let mut out = String::new();
-            for row in rows {
-                for (pos, name) in STAT_FIELDS.iter().enumerate() {
-                    let Some(value) = row.get(name) else { continue };
-                    out.push_str(&format!(
-                        "{}.{}.{}.{pos}.1:----:{}:{value}\n",
-                        row.kind.letter(),
-                        row.iid(),
-                        row.sid(),
-                        stat_type(name, value),
-                    ));
-                }
+            for (pos, name) in STAT_FIELDS.iter().enumerate() {
+                let Some(value) = row.get(name) else { continue };
+                // (A line is a field: a name must not begin another one.)
+                let value = &value.replace(['\n', '\r'], " ");
+                out.push_str(&format!(
+                    "{}.{}.{}.{pos}.1:----:{}:{value}\n",
+                    row.kind.letter(),
+                    row.iid(),
+                    row.sid(),
+                    stat_type(name, value),
+                ));
             }
-            out
         }
         Format::Json => {
             // As `stats-json.c`: a list of objects (frontend, server, backend), each the list
             // of its fields.
-            let mut objects = Vec::new();
-            for row in rows {
-                let mut items = Vec::new();
-                for (pos, name) in STAT_FIELDS.iter().enumerate() {
-                    let Some(value) = row.get(name) else { continue };
-                    let ty = stat_type(name, value);
-                    let v = if ty == "u32" {
-                        value.to_string()
-                    } else {
-                        json_str(value)
-                    };
-                    items.push(format!(
-                        "{{\"objType\":\"{}\",\"proxyId\":{},\"id\":{},\"field\":{{\"pos\":{pos},\"name\":{}}},\"processNum\":1,\"tags\":{},\"value\":{{\"type\":\"{ty}\",\"value\":{v}}}}}",
-                        row.kind.json_name(),
-                        row.iid(),
-                        row.sid(),
-                        json_str(name),
-                        json_tags("----"),
-                    ));
-                }
-                objects.push(format!("[{}]", items.join(",")));
+            let mut items = Vec::new();
+            for (pos, name) in STAT_FIELDS.iter().enumerate() {
+                let Some(value) = row.get(name) else { continue };
+                let ty = stat_type(name, value);
+                let v = if ty == "u32" {
+                    value.to_string()
+                } else {
+                    json_str(value)
+                };
+                items.push(format!(
+                    "{{\"objType\":\"{}\",\"proxyId\":{},\"id\":{},\"field\":{{\"pos\":{pos},\"name\":{}}},\"processNum\":1,\"tags\":{},\"value\":{{\"type\":\"{ty}\",\"value\":{v}}}}}",
+                    row.kind.json_name(),
+                    row.iid(),
+                    row.sid(),
+                    json_str(name),
+                    json_tags("----"),
+                ));
             }
-            format!("[{}]\n", objects.join(","))
+            if !first {
+                out.push(',');
+            }
+            out.push_str(&format!("[{}]", items.join(",")));
         }
     }
 }

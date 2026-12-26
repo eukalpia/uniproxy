@@ -1,10 +1,11 @@
 //! Бэкенд: список серверов и TLS к серверам.
 
+use crate::extras::valid_ident;
 use crate::interp::{Ctx, Proxy, Server};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
-use uniproxy_config::model::{Address, Backend, BackendTls, Guid, HealthCheck, ServerSocket, Sni};
+use uniproxy_config::model::{Address, Backend, BackendTls, Guid, HealthCheck, Replicas, ServerSocket, Sni};
 
 /// Whether `s`'s health checks open a TLS connection even when its data traffic is plain TCP.
 fn uses_check_tls(s: &Server, health: &HealthCheck) -> bool {
@@ -192,6 +193,7 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             shutdown_backups_when_up: s.params.more.shutdown_backups_when_up,
             id: s.params.id.unwrap_or(0),
             id_at: s.params.id.map(|_| (s.line, 0)),
+            name: (more.keeps_name && s.replicas == Replicas::One && valid_ident(&s.name)).then(|| s.name.clone()),
             guid: s.params.guid.as_ref().map(|g| Guid { value: g.clone(), line: s.line, col: 0 }),
             ..Backend::new(addr)
         });

@@ -17,6 +17,7 @@ pub(super) fn check(d: &mut Diags, sites: &[Site]) {
         let at = Pos { line: name.line, col: name.col };
         match named.get(name.text.as_str()) {
             Some(Action::Use(_)) => d.err(at, format!("use_route: маршрут \"{}\" сам берёт другой маршрут", name.text), Some("назовите сразу тот, у которого есть to, files или redirect".into())),
+            Some(Action::Stats(_)) => d.err(at, format!("use_route: маршрут \"{}\" — страница статистики, её находят только по её uri", name.text), None),
             Some(_) => {}
             None => d.err(at, format!("use_route: нет маршрута с именем \"{}\"", name.text), Some("имя маршрута — его ключ name".into())),
         }

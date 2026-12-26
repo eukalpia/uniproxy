@@ -22,7 +22,7 @@ simpler configuration, memory safety, and more speed.
 - Compression (Brotli, gzip), response cache in memory and on disk, error pages, rate and bandwidth limits
 - Distributed tracing with OpenTelemetry: W3C trace context, spans over OTLP/HTTP
 - Runtime API (HAProxy's commands; servers added and removed while running), Prometheus metrics,
-  web UI
+  web UI; HAProxy's statistics page on a site, behind its login
 - Access log in any format, syslog, log rings; receives syslog over UDP and TCP and passes it on
 - Master/worker process: reload without dropping connections, restart after a crash
 - One address for several machines (VRRP version 3, as keepalived): when one dies or is stopped, another

@@ -2,6 +2,7 @@
 
 use super::forward_auth::AuthUse;
 use super::proxy::Proxy;
+use super::stats_page::StatsPage;
 
 /// Строка правила в синтаксисе HAProxy и её место в файле (для сообщений об ошибках).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +130,8 @@ pub enum Action {
     /// `use_route`: запрос берёт другой маршрут, по имени. Имя — текст или формат журнала (`%[...]`), и
     /// тогда годятся только маршруты с `by_name`.
     Use(RuleText),
+    /// `stats`: страница статистики, которую отдаёт сам прокси.
+    Stats(StatsPage),
 }
 
 impl Action {
@@ -136,14 +139,14 @@ impl Action {
     pub fn proxy(&self) -> Option<&Proxy> {
         match self {
             Action::Proxy(p) => Some(p),
-            Action::Redirect(_) | Action::Use(_) => None,
+            Action::Redirect(_) | Action::Use(_) | Action::Stats(_) => None,
         }
     }
 
     pub fn proxy_mut(&mut self) -> Option<&mut Proxy> {
         match self {
             Action::Proxy(p) => Some(p),
-            Action::Redirect(_) | Action::Use(_) => None,
+            Action::Redirect(_) | Action::Use(_) | Action::Stats(_) => None,
         }
     }
 }

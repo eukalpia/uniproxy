@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "name, id, guid, path, methods, header, query, if, unless, by_name, use_route, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, be_unpublished, force_be_switch, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, max_keep_alive_queue, server_state, checkcache, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts, spoe, forward_auth, tracing";
+    "name, id, guid, path, methods, header, query, if, unless, by_name, use_route, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, be_unpublished, force_be_switch, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, max_keep_alive_queue, server_state, checkcache, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts, spoe, forward_auth, tracing, stats";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -173,7 +173,7 @@ fn route_with_neither_to_nor_redirect_is_rejected() {
     let src = "sites:\n  example.com:\n    routes:\n      - path: /old/*\n";
     one(
         src,
-        "config.yaml:4:9: маршрут должен содержать to, files, redirect или use_route",
+        "config.yaml:4:9: маршрут должен содержать to, files, redirect, use_route или stats",
     );
 }
 

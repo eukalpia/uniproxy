@@ -76,6 +76,7 @@ mod tcp_tls_facts;
 mod tracing;
 mod server_state;
 mod stats_file;
+mod stats_page;
 mod shutdown;
 mod shutdown_frontend;
 mod spoe;

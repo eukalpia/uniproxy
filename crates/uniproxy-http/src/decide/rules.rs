@@ -75,12 +75,12 @@ fn split_origin(origin: &[u8]) -> (&[u8], &[u8]) {
 }
 
 /// One evaluation of the request rules.
-struct Eval<'a> {
-    d: &'a Deciding<'a>,
-    memo: &'a Memo,
-    ctx: ReqCtx<'a>,
+pub(super) struct Eval<'a> {
+    pub(super) d: &'a Deciding<'a>,
+    pub(super) memo: &'a Memo,
+    pub(super) ctx: ReqCtx<'a>,
     auth: &'a AuthCtx<'a>,
-    edits: Option<Edits>,
+    pub(super) edits: Option<Edits>,
     scratch: Scratch,
 }
 
@@ -151,6 +151,11 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     // The rules of the route may have made a confusing path out of a clear one.
     if e.edits.as_ref().and_then(Edits::uri).is_some_and(|u| is_suspicious_path(split_origin(&split_target(u).1).0)) {
         return Err(d.error(Some(route), 400));
+    }
+    if proxy.is_none()
+        && let RouteRt::Stats(page) = &svc.routes[route]
+    {
+        return Err(e.statistics(page, route));
     }
     // After the rules, as HAProxy evaluates it.
     let app = svc.route_fastcgi[route].as_ref();
@@ -235,7 +240,7 @@ impl Eval<'_> {
     }
 
     /// The password check that the rules have asked for.
-    fn password(&self) -> Wait {
+    pub(super) fn password(&self) -> Wait {
         let list = self.auth.pending.borrow_mut().take().unwrap_or_default();
         Wait::Password { list, header: self.auth.header.map(<[u8]>::to_vec) }
     }
@@ -287,7 +292,7 @@ impl Eval<'_> {
     }
 
     /// Stops here until `why` is over. The rules go on with rule `next` of `stage`.
-    fn wait(&mut self, why: Wait, stage: ResumeStage, next: usize) -> Halt {
+    pub(super) fn wait(&mut self, why: Wait, stage: ResumeStage, next: usize) -> Halt {
         let edits = self.edits.take().unwrap_or_default();
         Halt::Wait { why, resume: Some(Box::new(Resume { stage, next, edits })) }
     }
@@ -295,7 +300,7 @@ impl Eval<'_> {
     /// Calls `f` with the request as the rules have left it, and the scratch space of the rules. The
     /// conditions that are evaluated after the rules (`use_server`, `stick`, ...) must see what goes
     /// to the server, not what the client sent.
-    fn seen<R>(&mut self, f: impl FnOnce(&ReqCtx<'_>, &mut Scratch) -> R) -> R {
+    pub(super) fn seen<R>(&mut self, f: impl FnOnce(&ReqCtx<'_>, &mut Scratch) -> R) -> R {
         let received = self.d.parts.req;
         let edits = self.edits.as_ref();
         let headers = edited_headers(edits, &received);
@@ -335,6 +340,12 @@ impl Eval<'_> {
         let svc = &d.w.svc;
         let (mut passed_over, mut chosen) = (false, None);
         let usable = |id: RouteId| {
+            // Before its condition, which may want a password that is only for the page.
+            if let RouteRt::Stats(page) = &svc.routes[id.index()]
+                && !page.takes(method, &origin)
+            {
+                return false;
+            }
             if svc.route_conds[id.index()].as_ref().is_some_and(|c| !c.eval(ctx, scratch)) {
                 return false;
             }

@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::pin::pin;
-use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_core::pace::{Pace, Way};
@@ -16,6 +15,7 @@ use crate::exchange::{Body, Coding, Gone, Head, Outlet, fill};
 use crate::fields::Room;
 use crate::head::Digits;
 use crate::io::{BodyError, BodyLimits, Idle, Tap, widen};
+use crate::reply::Shared;
 use crate::server_conn::ServerConn;
 
 pub(super) struct MuxOut<'a, S> {
@@ -44,12 +44,12 @@ impl<'a, S: Stream> MuxOut<'a, S> {
         }
     }
 
-    /// Sends a proxy-generated response whose body may live in a shared `Rc<[u8]>` (e.g. a
+    /// Sends a proxy-generated response whose body may be one that others have too (e.g. a
     /// cached object) rather than appended to `response`.
     pub(super) async fn answer_shared(
         &mut self,
         response: Vec<u8>,
-        shared_body: Option<Rc<[u8]>>,
+        shared_body: Option<Shared>,
         head_only: bool,
         pace: &Pace,
     ) -> Result<(), Gone> {

@@ -1,8 +1,8 @@
 //! What a configuration says that has no effect. It is no error: the proxy serves. But somebody has meant
 //! something by it, and mostly it is a protection that is not there.
 
-use uniproxy_config::Config;
-use uniproxy_config::model::{Backend, BackendTls, ByName, HealthCheck, PathMatch, Route};
+use uniproxy_config::model::{Action, Backend, BackendTls, ByName, HealthCheck, PathMatch, Route};
+use uniproxy_config::{Config, stats_guard};
 
 /// One line for each such thing, for the log at the start and for `--check`.
 pub(crate) fn of(config: &Config) -> Vec<String> {
@@ -14,6 +14,11 @@ pub(crate) fn of(config: &Config) -> Vec<String> {
                 && unused_tls(&p.backend_tls, &p.backends, &p.health)
             {
                 found.push(format!("сайт {}, {name}: backend_tls задан, но ни у одного сервера нет TLS: соединения идут открытым текстом. Нужно https:// в адресе или tls: true", site.host));
+            }
+            if let Action::Stats(page) = &route.action
+                && !stats_guard::is_guarded(site, route, &config.listen.tcp_request, &config.listen.acls)
+            {
+                found.push(format!("сайт {}: страница статистики {} открыта всем (public: true): имена серверов и нагрузку видит любой, кто дойдёт до сайта. Поставьте вход или условие по адресу", site.host, page.uri));
             }
             if let Some(j) = site.routes[..i].iter().position(|before| takes_all_of(before, route)) {
                 found.push(format!("сайт {}, {name}: запросы сюда не попадут, их раньше берёт {}: порядок маршрутов решает", site.host, called(&site.routes[j], j)));
@@ -53,7 +58,9 @@ fn takes_all_of(before: &Route, route: &Route) -> bool {
     let bare = m.methods.is_empty() && m.headers.is_empty() && m.query.is_empty() && m.cond.is_none();
     // One that is not published is passed over.
     let open = before.action.proxy().is_none_or(|p| !p.be_unpublished);
-    bare && open && by_itself(before) && by_itself(route) && route.name.as_ref().is_none_or(|_| route.by_name == ByName::No) && covers(&m.path, &route.matcher.path)
+    // A statistics page takes only what begins with its own address.
+    let any_path = !matches!(before.action, Action::Stats(_));
+    bare && open && any_path && by_itself(before) && by_itself(route) && route.name.as_ref().is_none_or(|_| route.by_name == ByName::No) && covers(&m.path, &route.matcher.path)
 }
 
 fn covers(before: &PathMatch, path: &PathMatch) -> bool {
@@ -95,6 +102,18 @@ mod tests {
             let found = advice(&site(&format!("      - {{ {before}, to: 127.0.0.1:1 }}\n      - {{ {after}, to: 127.0.0.1:2 }}\n")));
             assert_eq!(found.len(), usize::from(told), "{before} | {after}: {found:?}");
         }
+    }
+
+    #[test]
+    fn a_page_of_statistics_for_everybody_is_told_of() {
+        let site = |page: &str| advice(&format!("sites:\n  a.test:\n    tls: off\n    routes:\n      - {{ {page} }}\n      - {{ to: 127.0.0.1:1 }}\n"));
+        let open = site("stats: { uri: /s, public: true }");
+        // (And nothing is said of the route behind it: the page takes only its own address.)
+        assert!(open.len() == 1 && open[0].contains("/s открыта всем"), "{open:?}");
+        assert_eq!(site("stats: { uri: /s, public: true }, if: \"{ src 10.0.0.0/8 }\""), [""; 0]);
+        assert_eq!(site("stats: { uri: /s }, http_request: [\"auth unless { http_auth(x) }\"]"), [""; 0]);
+        let behind = "sites:\n  a.test:\n    tls: off\n    routes:\n      - { to: 127.0.0.1:1 }\n      - { if: \"{ src 10.0.0.0/8 }\", stats: { uri: /s } }\n";
+        assert!(advice(behind)[0].contains("не попадут"));
     }
 
     #[test]

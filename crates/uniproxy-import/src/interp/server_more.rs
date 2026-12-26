@@ -13,6 +13,8 @@ use uniproxy_rules::LogFmt;
 
 #[derive(Debug, Clone, Default)]
 pub struct ServerMore {
+    /// A statistics page shows the server: it is called there as here, and not as its address.
+    pub keeps_name: bool,
     pub cookie: Option<String>,
     pub minconn: Option<u32>,
     pub fastinter: Option<u64>,

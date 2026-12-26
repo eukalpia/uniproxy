@@ -31,7 +31,7 @@ const PER_CLIENT_IN_FLIGHT: usize = 32;
 /// Compact bucket key for per-client in-flight DNS lookup fairness: exact IPv4 address
 /// (canonicalizing IPv4-mapped IPv6), or the /64 prefix for IPv6, with a family tag bit so IPv4
 /// and IPv6 keys never collide.
-fn owner_key(ip: IpAddr) -> u128 {
+pub fn owner_key(ip: IpAddr) -> u128 {
     match ip.to_canonical() {
         IpAddr::V4(v4) => u128::from(u32::from(v4)),
         IpAddr::V6(v6) => {

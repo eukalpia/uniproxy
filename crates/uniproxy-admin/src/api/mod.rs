@@ -15,10 +15,10 @@ mod lists;
 mod roster;
 mod servers;
 
-pub(crate) use servers::server_states;
+pub(crate) use servers::{ServerCtl, server_states};
 mod quic;
 mod sess;
-mod stat;
+pub(crate) mod stat;
 mod tables;
 mod trust;
 mod wait;
@@ -39,7 +39,6 @@ use uniproxy_rt::overload;
 use crate::Admin;
 use crate::budget::{BytesGuard, MAX_ADMIN_REPLY, MAX_UNAUTH_API_REPLY};
 use frontends::FrontendCtl;
-use servers::ServerCtl;
 use tables::TableCtl;
 
 /// `set anon global-key`: the key of the anonymized mode when a session turns it on without one.

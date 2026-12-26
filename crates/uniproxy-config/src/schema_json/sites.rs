@@ -195,7 +195,9 @@ pub(super) fn route_schema() -> Value {
         "anyOf": [
             { "required": ["redirect"], "not": { "anyOf": [{ "required": ["to"] }, { "required": ["files"] }] } },
             { "required": ["to"], "not": { "required": ["redirect"] } },
-            { "required": ["files"], "not": { "required": ["redirect"] } }
+            { "required": ["files"], "not": { "required": ["redirect"] } },
+            { "required": ["use_route"] },
+            { "required": ["stats"], "not": { "anyOf": [{ "required": ["to"] }, { "required": ["files"] }, { "required": ["redirect"] }] } }
         ],
         "allOf": files_conditions(true),
         "properties": {
@@ -221,6 +223,7 @@ pub(super) fn route_schema() -> Value {
             "to": { "$ref": "#/$defs/backends" },
             "files": { "$ref": "#/$defs/files", "description": "Файлы с диска: что там есть, отдаётся без серверов. Без to то, что не найдено, — 404." },
             "redirect": { "$ref": "#/$defs/redirect" },
+            "stats": { "$ref": "#/$defs/statsPage" },
             "balance": { "$ref": "#/$defs/balance", "description": "По умолчанию round-robin." },
             "hash": { "$ref": "#/$defs/hash", "description": "Для balance source|uri|url_param|hdr." },
             "health": { "$ref": "#/$defs/health" },
@@ -260,6 +263,28 @@ pub(super) fn route_schema() -> Value {
             "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." }
         }
     })
+}
+
+/// `stats`: the statistics page of a route.
+pub(super) fn stats_page_schema() -> Value {
+    let shown = |what: &str| json!({ "description": what, "anyOf": [{ "type": "boolean" }, { "type": "string", "minLength": 1, "maxLength": 256 }] });
+    let mut block = object(
+        json!({
+            "uri": { "type": "string", "pattern": "^/[!$-;=?-\\[\\]-~]*$", "maxLength": 256, "description": "Адрес страницы: на неё идут запросы, у которых путь вместе со строкой запроса начинается так. За ним: ;csv, ;json, ;typed, ;up, ;no-maint, ;norefresh." },
+            "title": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Заголовок страницы." },
+            "description": shown("Описание под заголовком: true — run.description, или свой текст. По умолчанию не показывается."),
+            "node": shown("Имя узла: true — run.node или имя машины, или своё. По умолчанию не показывается."),
+            "version": { "type": "boolean", "default": false, "description": "Показывать версию UniProxy." },
+            "refresh": { "$ref": "#/$defs/duration", "description": "Как часто браузер обновляет страницу, от 1s. По умолчанию не обновляет." },
+            "scope": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1, "maxLength": 256 }, "description": "Какие фронтенды, маршруты и TCP-слушатели видны, по именам. По умолчанию все." },
+            "legends": { "type": "boolean", "default": false, "description": "Показывать режим и номера прокси и серверов." },
+            "admin": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " }, "description": "Кто может менять состояние серверов: подошло одно из условий. По умолчанию никто. Нужен вход или условие по адресу." },
+            "public": { "type": "boolean", "default": false, "description": "Страница нарочно открыта всем. Без этого страница без входа и без условия по адресу — ошибка." }
+        }),
+        &["uri"],
+    );
+    block["description"] = json!("Страница статистики (HAProxy stats enable). Вместо to, files и redirect.");
+    block
 }
 
 /// `files`: a path to the root with every default, or a block. Names are checked here only as far

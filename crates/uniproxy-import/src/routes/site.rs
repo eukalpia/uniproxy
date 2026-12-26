@@ -9,18 +9,20 @@ use super::bind_tls;
 use super::listen::SniPolicy;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use uniproxy_config::model::{ByteSize, CertRef, HeaderRules, Route, RuleText, Site, SiteCache, TlsMode};
+use uniproxy_config::model::{Action, ByteSize, CertRef, HeaderRules, Route, RuleText, Site, SiteCache, TlsMode};
 
 /// Общее для всех сайтов фронтенда: TLS, лимит и правила сайта.
-pub(super) struct SiteBase {
+pub(super) struct SiteBase<'a> {
     pub(super) tls: TlsMode,
     pub(super) http_request: Vec<RuleText>,
     pub(super) http_response: Vec<RuleText>,
+    /// The ACLs of the backends that have nothing but a statistics page.
+    pub(super) page_acls: Vec<&'a [AclDef]>,
 }
 
 pub(super) fn build_site(
     p: &Proxy,
-    base: &SiteBase,
+    base: &SiteBase<'_>,
     host: &str,
     routes: Vec<Route>,
     used: &[&Proxy],
@@ -38,6 +40,7 @@ pub(super) fn build_site(
         )
         .map(|r| r.text.as_str())
         .chain(routes.iter().filter_map(|r| r.matcher.cond.as_ref()).map(|c| c.text.as_str()))
+        .chain(routes.iter().filter_map(|r| if let Action::Stats(p) = &r.action { Some(&p.admin) } else { None }).flatten().map(|c| c.text.as_str()))
         .chain(p.site.after_response.iter().map(|r| r.text.as_str()))
         .chain(used.iter().flat_map(|b| b.site.after_response.iter().map(|r| r.text.as_str())))
         .chain(used.iter().flat_map(|b| persist_conditions(b)))
@@ -45,6 +48,7 @@ pub(super) fn build_site(
         .collect();
     let mut sources: Vec<&[AclDef]> = vec![&p.acls];
     sources.extend(used.iter().map(|b| b.acls.as_slice()));
+    sources.extend(&base.page_acls);
     let acls = select_acls(&texts, &sources, cx);
     let compress = site_compress(p, used, cx);
     let decompress = site_decompress(p, used, cx);

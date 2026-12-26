@@ -204,6 +204,14 @@ impl Services {
         // They write until they are dropped, and then what they hold.
         lifecycle::at_the_end(move || drop(loggers));
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
+        if let Some(h) = http.as_ref().filter(|h| h.svc.has_statistics()) {
+            let mut proxies = vec![h.svc.overview()];
+            if !config.tcp.is_empty() {
+                proxies.push(meters.overview().clone());
+            }
+            let said = h.svc.show_statistics(Arc::new(uniproxy_admin::StatsKeeper::new(proxies, threads)))?;
+            said.iter().for_each(|s| note!("warning: {s}"));
+        }
         let ocsp = (config.tls.ocsp.update || certs.wants_ocsp_update()).then(|| uniproxy_tls::OcspUpdater::new(certs.clone(), ocsp_policy(&config.tls.ocsp)));
         let admin = match &config.listen.admin {
             Some(address) => {

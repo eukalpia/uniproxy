@@ -232,6 +232,7 @@ fn schema() -> Value {
             "serverSocket": server_socket::server_socket_schema(),
             "backendItem": sites::backend_item_schema(),
             "redirect": redirect_schema(),
+            "statsPage": sites::stats_page_schema(),
             "health": health::health_schema(),
             "checkLink": health::check_link_schema(),
             "agent": health::agent_schema(),

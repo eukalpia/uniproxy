@@ -11,7 +11,7 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 98 | 22 | 30 | 131 | 38 | 73.9% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 110 | 43 | 22 | 5 | 21 | 78.3% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 122 | 44 | 15 | 6 | 14 | 81.5% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
 | Опции server и default-server (5.2) | 129 | 94 | 16 | 2 | 5 | 12 | 83.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1382** | **219** | **77** | **228** | **129** | **86.8%** |
+| **Итого** | **2035** | **1394** | **220** | **70** | **229** | **122** | **87.2%** |
 
 ## Обозначения статусов
 
@@ -529,19 +529,19 @@
 | `srvtcpka-cnt` | 4.1 (стр. 6693) | done | server_socket.keepalive.count; тесты keepalive_values_are_read_back, keep_alive_is_for_the_side_that_the_option_names | до 100 |
 | `srvtcpka-idle` | 4.1 (стр. 6694) | done | server_socket.keepalive.idle; тесты keepalive_values_are_read_back, keep_alive_is_for_the_side_that_the_option_names |  |
 | `srvtcpka-intvl` | 4.1 (стр. 6695) | done | server_socket.keepalive.interval; тесты keepalive_values_are_read_back, keep_alive_is_for_the_side_that_the_option_names |  |
-| `stats admin` | 4.1 (стр. 6696) | replaced | кнопки ready/drain/maint в /ui, права по api.token; тест dashboard_reads_the_fields_it_needs_and_its_commands_work_with_the_names_stats_report | вместо ACL-условия — токен |
-| `stats auth` | 4.1 (стр. 6697) | todo |  |  |
-| `stats enable` | 4.1 (стр. 6698) | replaced | listen.admin -> crates/uniproxy-admin/src/pages.rs (/ui); тест crates/uniproxy-http/tests/ui.rs (ui_page_is_served_with_its_security_headers) | страница не строится на фронтенде: она на админ-порту listen.admin, и импорт его не создаёт, директива stats пропускается с предупреждением |
-| `stats hide-version` | 4.1 (стр. 6699) | todo |  |  |
-| `stats http-request` | 4.1 (стр. 6700) | todo |  |  |
-| `stats realm` | 4.1 (стр. 6701) | todo |  |  |
-| `stats refresh` | 4.1 (стр. 6702) | replaced | страница /ui обновляется сама раз в 2 с, есть Pause (crates/uniproxy-admin/src/ui/app.js) | период не настраивается |
-| `stats scope` | 4.1 (стр. 6703) | todo |  |  |
-| `stats show-desc` | 4.1 (стр. 6704) | replaced | описание в /ui и show info (crates/uniproxy-admin/src/ui/app.js); тест show_info_names_the_node_and_describes_it | задаётся run.description, одно на процесс, а не на прокси |
-| `stats show-legends` | 4.1 (стр. 6705) | todo |  |  |
-| `stats show-node` | 4.1 (стр. 6706) | replaced | имя узла всегда в заголовке /ui и в show info (crates/uniproxy-admin/src/ui/app.js); тест show_info_names_the_node_and_describes_it | задаётся run.node |
-| `stats show-version` | 4.1 (стр. 6707) | replaced | версия всегда в заголовке /ui (crates/uniproxy-admin/src/ui/app.js) | страница на админ-порту; hide-version нет |
-| `stats uri` | 4.1 (стр. 6708) | replaced | listen.admin -> crates/uniproxy-admin/src/pages.rs (/ui); тест crates/uniproxy-http/tests/ui.rs (ui_page_is_served_with_its_security_headers) | путь фиксирован: /ui на админ-порту, а не uri из haproxy.cfg; импорт не переносит |
+| `stats admin` | 4.1 (стр. 6696) | done | stats.admin -> crates/uniproxy-http/src/decide/statistics.rs, crates/uniproxy-admin/src/stats_page/act.rs; тесты an_admin_changes_servers_and_sees_what_has_become_of_it, a_form_that_is_not_from_the_page_changes_nothing, a_page_without_admin_takes_no_form | форма и коды ;st= те же; сверх HAProxy нужен токен со страницы (скрипту тоже), а admin без входа и без условия по адресу не принимается |
+| `stats auth` | 4.1 (стр. 6697) | done | userlists и правило auth маршрута; импорт: crates/uniproxy-import/src/interp/stats.rs (logins); тесты a_section_for_statistics_is_a_site_with_the_page, an_imported_listen_stats_is_a_page_that_works | пароли остаются открытыми (insecure_password), с предупреждением; пустой пароль и пароль с пробелом, # или обратной косой чертой не переносится: ошибка |
+| `stats enable` | 4.1 (стр. 6698) | done | маршрут stats -> crates/uniproxy-http/src/stats_page, crates/uniproxy-admin/src/stats_page; импорт: crates/uniproxy-import/src/interp/stats.rs, routes/stats_page.rs; тесты the_page_and_its_other_forms_show_the_numbers_of_show_stat (uniproxy-http/tests/stats_page.rs), an_imported_listen_stats_is_a_page_that_works (uniproxy/tests/stats_page.rs) | frontend, listen, backend и defaults; страница без входа переносится с public: true и предупреждением; listen stats со своим адресом рядом с другим фронтендом HTTP не переносится (один адрес HTTP на процесс), об этом предупреждение; кроме того, есть listen.admin с панелью /ui |
+| `stats hide-version` | 4.1 (стр. 6699) | done | stats.version: false, так и по умолчанию; тест the_defaults_are_those_of_haproxy_and_an_open_page_is_told_of |  |
+| `stats http-request` | 4.1 (стр. 6700) | done | http_request маршрута со stats; тесты a_backend_has_its_page_where_its_requests_go, the_groups_of_the_manual_come_across |  |
+| `stats realm` | 4.1 (стр. 6701) | done | правило auth realm маршрута; тесты a_section_for_statistics_is_a_site_with_the_page, the_page_wants_its_login_and_everything_else_does_not |  |
+| `stats refresh` | 4.1 (стр. 6702) | done | stats.refresh -> заголовок Refresh; тест the_page_and_its_other_forms_show_the_numbers_of_show_stat |  |
+| `stats scope` | 4.1 (стр. 6703) | done | stats.scope -> crates/uniproxy-core/src/stats_page.rs (covers); тесты a_scope_hides_the_rest_and_keeps_hands_off_it, a_scope_names_what_the_sections_are_called_here | имена здесь: http и https вместо имени фронтенда, tcp:<адрес> вместо секции TCP; импорт их подставляет |
+| `stats show-desc` | 4.1 (стр. 6704) | done | stats.description; тесты the_page_and_its_other_forms_show_the_numbers_of_show_stat, a_section_for_statistics_is_a_site_with_the_page |  |
+| `stats show-legends` | 4.1 (стр. 6705) | partial | stats.legends; тесты a_section_for_statistics_is_a_site_with_the_page, a_name_is_only_text_in_every_form | режим и номера показываются; адреса серверов, cookie и cap не показываются нарочно |
+| `stats show-node` | 4.1 (стр. 6706) | done | stats.node; тесты whatever_the_texts_say_they_are_only_text, a_section_for_statistics_is_a_site_with_the_page, an_imported_listen_stats_is_a_page_that_works | с именем узла показываются master-id и worker-id, как в HAProxy |
+| `stats show-version` | 4.1 (стр. 6707) | done | stats.version; тесты the_page_and_its_other_forms_show_the_numbers_of_show_stat, a_section_for_statistics_is_a_site_with_the_page | по умолчанию версия не показывается, как в HAProxy |
+| `stats uri` | 4.1 (стр. 6708) | done | stats.uri -> crates/uniproxy-http/src/stats_page/mod.rs (takes); тесты the_page_wants_its_login_and_everything_else_does_not, the_defaults_are_those_of_haproxy_and_an_open_page_is_told_of | начало пути вместе со строкой запроса, как в HAProxy; за ним ;csv ;json ;typed ;json-schema ;up ;no-maint ;norefresh ;scope= ;st= |
 | `stick match` | 4.1 (стр. 6710) | partial | stick: -> crates/uniproxy-rules/src/sticking.rs (parse_sticks), crates/uniproxy-http/src/stick/{route,sticking}.rs, decide/rules.rs, exchange/acquire.rs; тесты stick_on_src_keeps_a_client_on_the_server_that_first_answered, a_cookie_has_precedence_over_a_stick_match, a_stick_rule_with_a_condition_only_applies_when_it_holds; TCP: tcp[].stick -> crates/uniproxy-core/src/stick/rules.rs (compile, Sticking), tcp.rs (persistence, connect_with_retries); тесты crates/uniproxy-core/tests/tcp_stick_server.rs (an_entry_that_names_a_server_takes_the_client_there, an_entry_for_a_down_server_gives_the_client_to_the_balancer, a_stick_line_that_cannot_work_is_an_error_at_the_start), crates/uniproxy/tests/tcp_stick_match.rs (a_client_that_comes_again_goes_to_the_server_of_its_entry) | HTTP и TCP-слушатель (tcp[].stick: ключ src, dst, TLS-имена и первые байты, прочитанные правилами content; req.payload без inspect-delay пуст, как в HAProxy); в TCP запись ищется до выбора сервера, при первом повторе не используется; server_id — хеш имени сервера (id сохраняется при перестановке), два сервера маршрута с одним хешем — ошибка загрузки; ignore_persist на stick не действует, как в HAProxy |
 | `stick on` | 4.1 (стр. 6711) | partial | stick: on -> crates/uniproxy-rules/src/sticking.rs (две строки: match и store-request); тест stick_on_src_keeps_a_client_on_the_server_that_first_answered; импорт: crates/uniproxy-import/src/routes/stick.rs, тест stick_on_without_table_uses_the_backends_own_table | как match + store-request; без table берётся единственная таблица конфига, в импорте — таблица бэкенда; в TCP (tcp[].stick) тот же разбор, тест tcp_stick_server.rs stick_on_src_keeps_a_client_on_the_server_that_first_answered |
 | `stick store-request` | 4.1 (стр. 6712) | partial | stick: store-request -> crates/uniproxy-core/src/stick/rules.rs (RouteSticks::on_request, Sticking::commit); HTTP: uniproxy-http/src/stick/mod.rs; тест the_entry_holds_the_server_that_answered_after_a_retry | запись пишется, когда ответил сервер (как в HAProxy, где process_store_rules идёт на ответ); до 8 записей на запрос; ключ вычисляется на запросе, а не после соединения |
@@ -586,7 +586,7 @@
 | `option accept-unsafe-violations-in-http-request` | 4.2 (стр. 10724) | replaced | crates/uniproxy-h1: строгий парсер | небезопасные нарушения не принимаются |
 | `option accept-unsafe-violations-in-http-response` | 4.2 (стр. 10802) | replaced | crates/uniproxy-h1: строгий парсер ответов | небезопасные нарушения не принимаются |
 | `ssl-f-use` | 4.2 (стр. 13780) | todo |  |  |
-| `stats show-modules` | 4.2 (стр. 14192) | todo |  |  |
+| `stats show-modules` | 4.2 (стр. 14192) | n/a | импорт: предупреждение (crates/uniproxy-import/src/interp/stats.rs) | счётчиков отдельных модулей HAProxy у UniProxy нет |
 | `tcp-check set-var-fmt` | 4.2 (стр. 14979) | done | health.tcp (set_var с fmt) -> crates/uniproxy-core/src/health/vars.rs; импорт: crates/uniproxy-import/src/interp/check_vars.rs; тест a_set_var_fmt_stores_a_format_for_the_next_send (crates/uniproxy-core/tests/health_vars.rs) | как set-var, значение — формат; область sess есть (живёт один прогон проверки) |
 
 ## Действия правил (4.3 / 4.4)

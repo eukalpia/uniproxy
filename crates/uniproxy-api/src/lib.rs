@@ -71,5 +71,5 @@ pub use parse::{
 };
 pub use render::{
     render_activity, render_backends, render_cli_sockets, render_help, render_info,
-    render_libs, render_servers_conn, render_servers_state, render_stat, render_threads,
+    render_libs, render_servers_conn, render_servers_state, render_stat, render_threads, stat_begin, stat_end, stat_row,
 };

@@ -11,6 +11,7 @@ mod crt_identity;
 mod plan;
 mod rules;
 mod settle;
+mod statistics;
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
@@ -28,6 +29,7 @@ use crate::head::split_target;
 use crate::place::Place;
 use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume};
 use crate::service::Worker;
+use crate::stats_page::Answer;
 use crate::timeline::Arrival;
 use crate::trace::Traced;
 use crate::txn::Txn;
@@ -80,6 +82,8 @@ pub(crate) struct Memo {
     pub(crate) refused: Option<u16>,
     /// What the service of `forward_auth` has said.
     pub(crate) vouched: Vouched,
+    /// The statistics page that was asked for, or what has become of an action.
+    pub(crate) statistics: Option<Answer>,
 }
 
 /// Whether a request may go on, as far as `forward_auth` goes.
@@ -111,6 +115,7 @@ impl Memo {
             sent_continue: false,
             refused: None,
             vouched: Vouched::NotAsked,
+            statistics: None,
         }
     }
 
