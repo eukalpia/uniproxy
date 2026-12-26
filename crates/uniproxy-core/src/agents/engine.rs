@@ -25,6 +25,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_CONNECTING_PER_SERVER: usize = 2;
 /// After so many questions without an answer in time, one after the other, a connection is given up.
 const SILENT_THRESHOLD: u32 = 3;
+/// What is still to be written to a connection that is given up has so much time.
+const FAREWELL: Duration = Duration::from_secs(1);
 
 pub(crate) struct PendingCall {
     pub(crate) call: CallKind,
@@ -630,10 +632,19 @@ impl Engine {
         // Dropping `write_tx` lets the writer flush any queued HAPROXY-DISCONNECT before closing.
         // `force_close` aborts stalled sockets immediately (e.g. hello timeout or silent peer).
         drop(conn.write_tx);
-        if force_close
-            && let Some(handle) = self.handles.borrow_mut().remove(&conn_id)
-        {
-            handle.end();
+        if force_close {
+            if let Some(handle) = self.handles.borrow_mut().remove(&conn_id) {
+                handle.end();
+            }
+        } else {
+            // An agent that does not read would keep the socket for ever.
+            let handles = Rc::clone(&self.handles);
+            rt::spawn(async move {
+                rt::sleep(FAREWELL).await;
+                if let Some(handle) = handles.borrow_mut().remove(&conn_id) {
+                    handle.end();
+                }
+            });
         }
         for ((stream_id, _), call) in conn.in_flight {
             self.finish_call(call, Err(fail_code), stream_id);

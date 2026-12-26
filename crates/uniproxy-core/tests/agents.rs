@@ -949,3 +949,53 @@ fn an_agent_may_set_a_variable_that_any_field_of_the_configuration_names() {
     let known = uniproxy_core::agents::compile::collect_known_vars(&config, "waf");
     assert!(known.contains("txn.waf.score"), "{known:?}");
 }
+
+/// It says goodbye, or something that is no answer, and reads nothing: the socket to it is closed all
+/// the same.
+#[test]
+fn a_connection_that_is_given_up_ends_also_when_the_agent_does_not_read() {
+    const LARGE: usize = 1 << 20;
+    for goodbye in [agent_disconnect_frame(StatusCode::NORMAL, "bye").unwrap(), vec![0, 0, 0, 2, 103, 0]] {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let agent = thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut decoder = FrameDecoder::new(16 * LARGE as u32);
+            let mut buf = [0u8; 1024];
+            let hello = loop {
+                let n = s.read(&mut buf).unwrap();
+                decoder.push(&buf[..n]);
+                if let Some(frame) = decoder.next_frame().unwrap() {
+                    break decode_haproxy_hello(&frame.payload).unwrap();
+                }
+            };
+            let own = AgentHello { version: Version { major: 2, minor: 0 }, max_frame_size: hello.max_frame_size, capabilities: vec!["pipelining".into()] };
+            s.write_all(&agent_hello_frame(&own).unwrap()).unwrap();
+            // The questions have begun to come, and there are more of them than the system takes.
+            s.read_exact(&mut buf).unwrap();
+            s.write_all(&goodbye).unwrap();
+            let since = Instant::now();
+            while s.write_all(&[0]).is_ok() && since.elapsed() < Duration::from_secs(8) {
+                thread::sleep(Duration::from_millis(50));
+            }
+            since.elapsed()
+        });
+        let mut cfg = base_config("deaf", vec![Address::Ip(addr)]);
+        cfg.max_frame_size = 2 * LARGE as u32;
+        cfg.processing_timeout = Duration::from_secs(20);
+        let engine = Arc::new(EngineHandle::start(cfg).unwrap());
+        rt::block_on(async {
+            let (tx, rx) = rt::channel();
+            for _ in 0..16 {
+                let (engine, tx) = (Arc::clone(&engine), tx.clone());
+                rt::spawn(async move { tx.send(engine.ask(CallKind::Event("e".into()), sample_msg(&"x".repeat(LARGE))).await.outcome.is_err()) });
+            }
+            for _ in 0..16 {
+                assert_eq!(rx.recv().await, Some(true), "nobody waits for an agent that has left");
+            }
+        });
+        let took = agent.join().unwrap();
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        engine.stop();
+    }
+}

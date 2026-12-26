@@ -155,7 +155,10 @@ pub(crate) fn spawn_connection(
                 }
             }
         }
-        handles.borrow_mut().remove(&conn_id);
+        // Nothing will be answered any more: whatever is still being written goes with it.
+        if let Some(handle) = handles.borrow_mut().remove(&conn_id) {
+            handle.end();
+        }
         engine_tx.send(EngineMsg::Eof { conn_id });
     });
 }
