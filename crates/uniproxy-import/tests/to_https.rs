@@ -73,7 +73,7 @@ fn who_is_turned_away_without_tls_is_turned_away_and_not_redirected() {
     let acls: Vec<&str> = site(&cfg, "a.example.com").acls.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(acls, ["h", "bad", "slow"].into_iter().filter(|a| acls.contains(a)).collect::<Vec<_>>());
     assert!(acls.contains(&"bad") && acls.contains(&"slow"), "{acls:?}");
-    assert!(d.iter().any(|x| x.message.contains("после его правил")), "{d:#?}");
+    assert!(d.iter().any(|x| x.message.contains("его правила перенесены")), "{d:#?}");
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn a_redirect_with_a_condition_keeps_the_refusals_behind_it() {
             "redirect scheme https unless { ssl_fc }",
         ]
     );
-    assert!(d.iter().any(|x| x.message.contains("без условия этого redirect")), "{d:#?}");
+    assert!(d.iter().any(|x| x.message.contains("вне условия этого redirect")), "{d:#?}");
 }
 
 #[test]

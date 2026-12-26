@@ -102,12 +102,12 @@ pub(super) fn keep_apart(sites: &mut [Site], transport: &[(bool, bool, usize)], 
         let (rule, note) = match (plain, tls, to_https) {
             (false, true, Some(redirect)) => {
                 let but = match (redirect.limited, redirect.before.is_empty()) {
-                    (true, true) => "без условия этого redirect и без остальных его правил",
-                    (true, false) => "после его правил, но без условия этого redirect",
-                    (false, true) => "без остальных его условий и правил",
-                    (false, false) => "после его правил, но без его бэкендов",
+                    (true, true) => ", но без условия этого redirect и без остальных его правил",
+                    (true, false) => ": его правила перенесены, а запросы вне условия этого redirect перенаправляются тоже",
+                    (false, true) => ", но без остальных его условий и правил",
+                    (false, false) => ": его правила перенесены",
                 };
-                let note = format!("сайт {host} описан только на HTTPS-фронтенде: запросы по HTTP перенаправляются на HTTPS, как на фронтенде без TLS, но {but}");
+                let note = format!("сайт {host} описан только на HTTPS-фронтенде: запросы по HTTP перенаправляются на HTTPS, как на фронтенде без TLS{but}");
                 (format!("{} unless {{ ssl_fc }}", redirect.rule), (!redirect.always).then_some(note))
             }
             (false, true, None) => {
