@@ -72,6 +72,10 @@ fn listen_object(web: bool) -> Value {
         props["proxy_protocol"] = json!({ "anyOf": [{ "enum": ["accept"] }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента." });
         props["max_connections"] = count_schema("Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.");
         props["max_connections_per_second"] = count_schema("Новых соединений через этот listener за секунду. По умолчанию без предела.");
+        props["alpn"] = json!({
+            "description": "У HTTPS: протоколы ALPN в порядке предпочтения (HAProxy bind alpn). off — без ALPN (no-alpn). По умолчанию [h2, http/1.1].",
+            "anyOf": [{ "const": "off" }, { "type": "array", "minItems": 1, "items": { "enum": ["h2", "http/1.1", "http/1.0"] } }]
+        });
         props["idle_ping"] = json!({ "$ref": "#/$defs/duration", "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)." });
     }
     object(props, &["address"])

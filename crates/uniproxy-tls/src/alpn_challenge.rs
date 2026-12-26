@@ -89,8 +89,14 @@ pub(crate) fn certificate_for(hello: &ClientHello<'_>) -> Option<Arc<CertifiedKe
 
 /// The ALPN list of a listener with `alpn`: `acme-tls/1` is added last, so that a client that
 /// offers it with others gets one of the others. A listener without ALPN has none.
+///
+/// Whoever speaks HTTP/1.1 understands a client that names only HTTP/1.0, as `curl -0` does. It would be refused, for
+/// it has no name in common with the listener (RFC 7301, section 3.2).
 pub(crate) fn with_protocol(alpn: &[&[u8]]) -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = alpn.iter().map(|p| p.to_vec()).collect();
+    if alpn.contains(&&b"http/1.1"[..]) && !alpn.contains(&&b"http/1.0"[..]) {
+        out.push(b"http/1.0".to_vec());
+    }
     if !out.is_empty() && !alpn.contains(&PROTOCOL) {
         out.push(PROTOCOL.to_vec());
     }
@@ -103,7 +109,10 @@ mod tests {
 
     #[test]
     fn the_protocol_is_added_last_and_only_where_alpn_is_on() {
-        assert_eq!(with_protocol(&[b"h2", b"http/1.1"]), vec![b"h2".to_vec(), b"http/1.1".to_vec(), PROTOCOL.to_vec()]);
+        let all: Vec<Vec<u8>> = [&b"h2"[..], b"http/1.1", b"http/1.0", PROTOCOL].map(<[u8]>::to_vec).to_vec();
+        assert_eq!(with_protocol(&[b"h2", b"http/1.1"]), all);
+        assert_eq!(with_protocol(&[b"h2", b"http/1.1", b"http/1.0"]), all);
+        assert_eq!(with_protocol(&[b"h2"]), vec![b"h2".to_vec(), PROTOCOL.to_vec()], "only what is named");
         assert!(with_protocol(&[]).is_empty());
         assert_eq!(with_protocol(&[PROTOCOL]), vec![PROTOCOL.to_vec()]);
     }

@@ -166,9 +166,9 @@ fn read_options(line: &mut Line, words: &[&str], notes: &mut Vec<(usize, String)
             "alpn" => {
                 let mut protocols = Vec::new();
                 for p in value(&mut i)?.split(',').filter(|p| !p.is_empty()) {
-                    // What the listener speaks; other protocols are not offered here.
-                    if !matches!(p, "h2" | "http/1.1") {
-                        return Err(format!("alpn: \"{p}\" — UniProxy знает только h2 и http/1.1"));
+                    // (Whether the listener speaks it is asked where the listener is known.)
+                    if p.len() > 255 {
+                        return Err("alpn: имя протокола длиннее 255 байт".into());
                     }
                     protocols.push(p.to_owned());
                 }
@@ -202,7 +202,11 @@ fn read_options(line: &mut Line, words: &[&str], notes: &mut Vec<(usize, String)
                 line.tls.curves = Some(names);
             }
             "sigalgs" | "client-sigalgs" => {
-                let list = read_sigalgs(value(&mut i)?).and_then(|names| schemes(&names)).map_err(|e| format!("{kw}: {e}"))?;
+                let (names, skipped) = read_sigalgs(value(&mut i)?).map_err(|e| format!("{kw}: {e}"))?;
+                if !skipped.is_empty() {
+                    notes.push((line.number, format!("{kw}: UniProxy не поддерживает и пропускает {}", skipped.join(", "))));
+                }
+                let list = schemes(&names).map_err(|e| format!("{kw}: {e}"))?;
                 *(if kw == "sigalgs" { &mut line.tls.sigalgs } else { &mut line.tls.client_sigalgs }) = Some(list);
             }
             "allow-0rtt" | "ca-verify-file" | "ecdhe" | "ktls" | "npn" | "crt" | "ocsp" | "issuer" | "sctl" | "ocsp-update" | "jwt" => {
@@ -376,12 +380,21 @@ mod tests {
         assert_eq!(l.filters.len(), 1);
     }
 
-    /// `alpn` takes only what the listener speaks; the versions are checked with each other.
+    /// `alpn` takes any name, for a TCP listener has any; the versions are checked with each other.
     #[test]
-    fn alpn_names_are_checked_and_the_versions_must_be_in_order() {
-        assert!(errors("a.pem [alpn imap]\n").iter().any(|(_, m)| m.contains("imap")));
+    fn alpn_names_are_kept_and_the_versions_must_be_in_order() {
+        assert_eq!(one("a.pem [alpn imap,pop3]").tls.alpn, Some(vec!["imap".to_string(), "pop3".to_string()]));
+        assert!(errors(&format!("a.pem [alpn {}]\n", "x".repeat(256))).iter().any(|(_, m)| m.contains("255")));
         assert_eq!(one("a.pem [alpn http/1.1]").tls.alpn, Some(vec!["http/1.1".to_string()]));
         assert!(errors("a.pem [ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.2]\n").iter().any(|(_, m)| m.contains("больше")));
+    }
+
+    #[test]
+    fn a_signature_algorithm_that_rustls_has_not_is_a_note_while_others_are_left() {
+        let p = parse("a.pem [sigalgs ECDSA+SHA512:ECDSA+SHA256]\n").unwrap();
+        assert_eq!(p.lines[0].tls.sigalgs.as_deref(), Some(&[SignatureScheme::ECDSA_NISTP256_SHA256][..]));
+        assert!(p.notes.iter().any(|(n, m)| *n == 1 && m.contains("ECDSA+SHA512")), "{:?}", p.notes);
+        assert!(!errors("a.pem [sigalgs ECDSA+SHA512]\n").is_empty() && !errors("a.pem [sigalgs ECDSA+SHA256:NOPE]\n").is_empty());
     }
 
     #[test]

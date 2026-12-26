@@ -1424,9 +1424,9 @@
   ours: "uniproxy-import/src/interp/bind.rs (CertSource::CrtList; crt_list_file.rs: разбор файла при импорте, относительные имена при crt-base); uniproxy-tls/src/crt_line.rs (разбор строк), crt_list.rs (правила, client_conflict), crt_resolver.rs (резолвер, маршрутизатор), crt_registry.rs (строки листенеров в книге сертификатов); uniproxy/src/certs/crt_lists.rs (загрузка), crt_lists/control.rs (add: только то, что в памяти); uniproxy-http/src/decide/crt_identity.rs (421); тесты: uniproxy-tls crt_list::tests::a_line_of_another_group_may_not_take_a_site_with_client_certificates, crt_registry::tests::*; uniproxy-http/tests/crt_lists.rs (a_certificate_of_another_ca_does_not_open_a_site_with_client_certificates, every_spelling_of_the_host_is_the_name_the_line_asks_for); uniproxy/tests/crt_lists_https.rs, uniproxy/tests/tcp_crt_lists.rs"
   note: "строки читает процесс (tls.crt_lists для HTTPS, tcp[].tls.crt_lists для TCP): имя, подстановка, !исключение, * по умолчанию, параметры alpn, no-alpn, verify, ca-file, crl-file, no-ca-names, ssl-min-ver, ssl-max-ver, ciphers, ciphersuites, curves, sigalgs, client-sigalgs, key. Не сделано, ошибка с файлом и строкой: ocsp, ocsp-update, issuer, sctl, jwt, crt, ca-verify-file, ecdhe, npn, ktls, allow-0rtt. Нет с listen.http3, если строка задаёт параметры TLS (ошибка старта и add). Отличия: параметры задаёт первая строка, которая называет имя (HAProxy — та, чей сертификат выбран по виду ключа, ECDSA раньше RSA); строки с одним именем и разными параметрами — выигрывает первая; строка другой группы не может взять имя сайта с client_auth"
 "bind/alpn":
-  status: partial
-  ours: "tcp[].tls.alpn; HTTPS: h2 и http/1.1, без h2 — limits.http2.enabled: false; тесты without_a_certificate_for_all_an_unknown_name_is_refused, ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener"
-  note: "если общего протокола нет, рукопожатие отклоняется (RFC 7301), HAProxy продолжает без ALPN"
+  status: replaced
+  ours: "listen.https.alpn, listen.more.*.alpn, tcp[].tls.alpn, строки crt-list -> crates/uniproxy/src/certs.rs (alpn); тесты the_order_of_alpn_is_that_of_the_listener, alpn_of_a_bind_for_sites_is_that_of_its_listener, alpn_of_a_listener_for_sites_is_a_list_or_off, a_line_with_a_protocol_that_the_sites_do_not_speak_is_refused, ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener"
+  note: "список и порядок — как в HAProxy. Осознанно иначе: клиенту без общего протокола — отказ (RFC 7301, 3.2; так же nginx), а HAProxy продолжает без ALPN; клиент только с http/1.0 (curl -0) обслуживается. У двух адресов одного фронтенда alpn один"
 "bind/strict-sni":
   status: done
   ours: "tls.strict_sni, tcp[].tls.strict_sni -> crates/uniproxy-tls/src/crt_list.rs, crt_resolver.rs, cert.rs; тесты strict_sni_refuses_an_unknown_name_and_a_nameless_client, strict_sni_refuses_an_unknown_name_for_a_site_with_client_certificates (HTTPS), strict_sni_on_a_tcp_listener_refuses_an_unknown_name_and_a_nameless_client; импорт: strict_sni_on_a_bind_line_is_the_listener_setting"
@@ -6220,8 +6220,8 @@
   note: "первое поле UNIQUE_ID заголовка PROXY v2"
 "bind/no-alpn":
   status: done
-  ours: "crates/uniproxy-import/src/interp/bind_opts.rs"
-  note: "в TCP отменяет alpn; у HTTPS протоколы не выбираются на bind"
+  ours: "alpn: off у слушателя; crates/uniproxy-import/src/routes/listen.rs (alpn_of_sites); тесты a_listener_without_alpn_speaks_http_1_with_everybody, alpn_of_a_bind_for_sites_is_that_of_its_listener"
+  note: "в TCP отменяет alpn"
 "bind/no-strict-sni":
   status: done
   ours: "tls.default_cert; тест no_strict_sni_keeps_the_default"
@@ -6361,37 +6361,37 @@
   ours: "ssl_min и ssl_max -> crates/uniproxy-import/src/interp/tls_versions.rs (Versions::range); тесты uniproxy-import tests/listen.rs no_tlsv13_and_no_tlsv12_narrow_the_listener_and_both_is_an_error (HTTPS), no_tlsv12_and_no_tlsv13_narrow_a_tcp_listener_too (TCP)"
   note: "как no-tlsv12: остаётся 1.2"
 "bind/sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_lists.rs, routes/bind_tls.rs; uniproxy-tls/src/sigalgs.rs (LimitedCerts); тесты uniproxy-tls tests/sigalgs.rs (a_server_signs_with_the_algorithms_of_its_list_in_both_versions, a_client_that_accepts_fewer_algorithms_refuses_the_server_in_both_versions, a_server_list_without_a_fitting_algorithm_is_an_error_at_load, the_list_names_are_read_as_openssl_reads_them, a_name_rustls_cannot_use_is_an_error_that_lists_the_possible_ones), uniproxy-import tests/tls_keywords.rs signature_algorithm_lists_are_taken_on_binds_and_servers_and_a_bad_name_is_an_error, uniproxy src/certs/crt_lists.rs a_line_overrides_what_it_names_and_inherits_the_rest"
-  note: "ключ подписывает только алгоритмом из списка, в порядке списка. Ключ, которому не подходит ни один, — ошибка при загрузке (кроме строк crt-list: там рукопожатие не состоится, как в HAProxy). Если у имени два сертификата, rustls выбирает по списку клиента. Имена, которых нет в rustls с ring (ECDSA+SHA512, ed448, SHA-1, DSA), — ошибка"
+  status: done
+  ours: "tls.sigalgs, tcp[].tls.sigalgs, crt-list -> crates/uniproxy-tls/src/sigalgs.rs; тесты a_server_signs_with_the_algorithms_of_its_list_in_both_versions, a_listener_limit_takes_the_certificate_that_fits_it_whatever_the_order, names_that_only_openssl_has_are_left_out_while_something_is_left, a_sigalg_that_only_openssl_has_is_left_out_with_a_warning, a_server_list_without_a_fitting_algorithm_is_an_error_at_load"
+  note: "порядок списка решает; из нескольких сертификатов имени берётся тот, чей ключ подходит. Ключ, которому не подходит ни один алгоритм, — ошибка при загрузке (в строках crt-list — отказ в рукопожатии); имена, которые есть только в OpenSSL (ECDSA+SHA512, ed448, SHA-1, DSA), импорт и crt-list пропускают с предупреждением, не осталось ни одного — ошибка; неизвестное имя — ошибка"
 "bind/client-sigalgs":
-  status: partial
-  ours: "uniproxy-tls/src/sigalgs.rs (LimitedClients), server.rs (assemble); тест uniproxy-tls tests/sigalgs.rs a_server_refuses_a_client_certificate_outside_its_client_list_in_both_versions"
-  note: "список в CertificateRequest и для проверки подписи клиента в TLS 1.2 и 1.3; подпись вне списка отвергается. Те же ограничения, что у sigalgs"
+  status: done
+  ours: "tls.client_sigalgs -> crates/uniproxy-tls/src/sigalgs.rs (LimitedClients); тесты a_server_refuses_a_client_certificate_outside_its_client_list_in_both_versions, a_ticket_does_not_open_under_stricter_client_sigalgs, a_sigalg_that_only_openssl_has_is_left_out_with_a_warning"
+  note: "список в CertificateRequest и для проверки подписи клиента в TLS 1.2 и 1.3; подпись вне списка отвергается; имена, которые есть только в OpenSSL (ECDSA+SHA512, ed448, SHA-1, DSA), импорт и crt-list пропускают с предупреждением, не осталось ни одного — ошибка; неизвестное имя — ошибка"
 "server/sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_lists.rs, routes/backend.rs (tls_of); uniproxy-core/src/upstream.rs; uniproxy-tls/src/sigalgs.rs (LimitedServer); тесты uniproxy-tls tests/sigalgs.rs a_client_refuses_a_backend_that_signs_outside_its_list_in_both_versions; uniproxy-import tests/tls_keywords.rs"
-  note: "на маршрут (как и остальные TLS-настройки серверов маршрута); список — и что принимаем от сервера, и что предлагаем в ClientHello"
+  status: done
+  ours: "backend_tls.sigalgs -> crates/uniproxy-tls/src/sigalgs.rs (LimitedServer); тесты a_client_refuses_a_backend_that_signs_outside_its_list_in_both_versions, sigalgs_of_a_bind_and_of_a_server_are_their_lists"
+  note: "и на сервер (to[].tls); список — и что принимаем от сервера, и что предлагаем в ClientHello; имена, которые есть только в OpenSSL (ECDSA+SHA512, ed448, SHA-1, DSA), импорт и crt-list пропускают с предупреждением, не осталось ни одного — ошибка; неизвестное имя — ошибка"
 "server/client-sigalgs":
-  status: partial
-  ours: "uniproxy-tls/src/client.rs (identity, Limited key); тесты uniproxy-tls tests/sigalgs.rs a_client_signs_its_certificate_only_with_its_client_list, a_client_identity_without_a_fitting_algorithm_is_an_error_at_load"
-  note: "наш клиентский сертификат подписывается только алгоритмом списка; ключ без подходящего — ошибка при загрузке маршрута"
+  status: done
+  ours: "backend_tls.client_sigalgs -> crates/uniproxy-tls/src/client.rs (limit_key); тесты a_client_signs_its_certificate_only_with_its_client_list, a_client_identity_without_a_fitting_algorithm_is_an_error_at_load"
+  note: "наш клиентский сертификат подписывается только алгоритмом списка; ключ без подходящего — ошибка при загрузке маршрута; имена, которые есть только в OpenSSL (ECDSA+SHA512, ed448, SHA-1, DSA), импорт и crt-list пропускают с предупреждением, не осталось ни одного — ошибка; неизвестное имя — ошибка"
 "global/ssl-default-bind-sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_defaults.rs (lists); тест uniproxy-import tests/tls_defaults.rs a_bad_sigalg_in_the_defaults_is_an_error_with_its_line, tests/tls_lists.rs sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own"
-  note: "как bind/sigalgs для bind без своего списка"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (lists); тесты sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own, a_bad_sigalg_in_the_defaults_is_an_error_with_its_line"
+  note: "как bind/sigalgs, для строк без своего списка"
 "global/ssl-default-bind-client-sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_defaults.rs (lists); тест uniproxy-import tests/tls_lists.rs sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own"
-  note: "как bind/client-sigalgs"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (lists); тесты sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own, a_bad_sigalg_in_the_defaults_is_an_error_with_its_line"
+  note: "как bind/client-sigalgs, для строк без своего списка"
 "global/ssl-default-server-sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_defaults.rs (lists); тест uniproxy-import tests/tls_lists.rs sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own"
-  note: "как server/sigalgs"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (lists); тесты sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own, a_bad_sigalg_in_the_defaults_is_an_error_with_its_line"
+  note: "как server/sigalgs, для строк без своего списка"
 "global/ssl-default-server-client-sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_defaults.rs (lists); тест uniproxy-import tests/tls_defaults.rs a_bad_sigalg_in_the_defaults_is_an_error_with_its_line; tests/tls_lists.rs sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own"
-  note: "как server/client-sigalgs"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (lists); тесты sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own, a_bad_sigalg_in_the_defaults_is_an_error_with_its_line"
+  note: "как server/client-sigalgs, для строк без своего списка"
 "bind/force-sslv3":
   status: n/a
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_of_an_old_version_is_an_error_with_its_line"

@@ -85,7 +85,7 @@ const BOTH: [(TlsVersion, TlsVersion); 2] = [(TlsVersion::Tls12, TlsVersion::Tls
 
 #[test]
 fn the_list_names_are_read_as_openssl_reads_them() {
-    let read = |list| sigalg_schemes(&read_sigalgs(list).unwrap()).unwrap();
+    let read = |list| sigalg_schemes(&read_sigalgs(list).unwrap().0).unwrap();
     assert_eq!(read("ECDSA+SHA256"), [P256]);
     assert_eq!(read("ecdsa+sha256:ecdsa_secp384r1_sha384"), [P256, P384]);
     assert_eq!(read("RSA-PSS+SHA256:rsa_pss_rsae_sha256"), [SignatureScheme::RSA_PSS_SHA256]);
@@ -102,7 +102,19 @@ fn a_name_rustls_cannot_use_is_an_error_that_lists_the_possible_ones() {
     for empty in ["", "ECDSA+SHA256:"] {
         assert!(read_sigalgs(empty).is_err(), "{empty:?} is not a list");
     }
-    assert!(read_sigalgs(&sigalg_names().join(":")).is_ok());
+    assert_eq!(read_sigalgs(&sigalg_names().join(":")).unwrap(), (sigalg_names(), vec![]));
+}
+
+/// A list only takes away: without a name that rustls has nothing for, it lets nobody in whom it kept out.
+#[test]
+fn names_that_only_openssl_has_are_left_out_while_something_is_left() {
+    let read = |list| read_sigalgs(list).map(|(names, skipped)| (names.join(" "), skipped.join(" ")));
+    let of = |names: &str, skipped: &str| (names.to_owned(), skipped.to_owned());
+    assert_eq!(read("RSA+SHA1:ECDSA+SHA256:ed448:PSS+SHA256").unwrap(), of("ECDSA+SHA256 RSA-PSS+SHA256", "RSA+SHA1 ed448"));
+    assert_eq!(read("?mldsa99:ed25519").unwrap(), of("ed25519", "mldsa99"));
+    for wrong in ["ECDSA+SHA256:NOPE", "ECDSA+SHA256:ECDSA+SHA3", "?NOPE", "RSA+SHA1:DSA+SHA1"] {
+        assert!(read(wrong).is_err(), "{wrong}");
+    }
 }
 
 #[test]

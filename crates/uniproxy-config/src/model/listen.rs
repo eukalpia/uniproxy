@@ -122,6 +122,9 @@ pub struct ListenOptions {
     pub idle_ping: Option<Duration>,
     /// `proto`: the only HTTP protocol the listener speaks (HAProxy `bind ... proto`). `None`: both.
     pub proto: Option<HttpProto>,
+    /// `alpn`: what an HTTPS listener offers, in its order of preference (HAProxy `bind ... alpn`): `h2`, `http/1.1`,
+    /// `http/1.0`. Empty (`off`): nothing is agreed on (`no-alpn`). `None`: `h2` and `http/1.1`.
+    pub alpn: Option<Vec<String>>,
     /// Права на файл unix-сокета. `None`: 0660.
     pub mode: Option<u32>,
     /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.

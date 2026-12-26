@@ -16,7 +16,28 @@ fn sock_of(p: &Proxy, b: &Bind, cx: &mut Ctx<'_>) -> ListenOptions {
     // The bind's own limit, and never more than the frontend's.
     sock.max_connections = [sock.max_connections, limit(p.maxconn, "maxconn", cx)].into_iter().flatten().min();
     sock.max_connections_per_second = limit(p.session_rate, "rate-limit sessions", cx);
+    sock.alpn = alpn_of_sites(b, cx);
     sock
+}
+
+/// What an HTTPS bind agrees on. `None`: what it does by itself, or what `proto` says.
+fn alpn_of_sites(b: &Bind, cx: &mut Ctx<'_>) -> Option<Vec<String>> {
+    if !b.ssl || b.extra.sock.proto.is_some() {
+        return None;
+    }
+    if b.extra.no_alpn {
+        return Some(Vec::new());
+    }
+    let (ours, others): (Vec<String>, Vec<String>) = b.extra.alpn.iter().cloned().partition(|n| matches!(n.as_str(), "h2" | "http/1.1" | "http/1.0"));
+    if !others.is_empty() {
+        cx.diags.warn(b.line, format!("bind: alpn {} опущен: сайты говорят на h2 и http/1.1", others.join(",")));
+        if ours.is_empty() {
+            return Some(Vec::new());
+        }
+    }
+    // (HTTP/1.0 goes with HTTP/1.1 by itself.)
+    let is_default = |names: &[String]| names == ["h2", "http/1.1"] || names == ["h2", "http/1.1", "http/1.0"];
+    Some(ours).filter(|ours| !ours.is_empty() && !is_default(ours))
 }
 
 /// Zero is "no limit of its own", as in HAProxy.
@@ -46,6 +67,12 @@ pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, bo
         sock.names = first.names.clone();
     }
     if let Some((first, first_line)) = slot
+        && first.alpn != sock.alpn
+    {
+        cx.diags.warn(b.line, format!("alpn этого bind не такой, как в строке {first_line}, а слушатель у них один: действует alpn той строки"));
+        sock.alpn = first.alpn.clone();
+    }
+    if let Some((first, first_line)) = slot
         && (&first.keepalive, first.nolinger) != (&sock.keepalive, sock.nolinger)
     {
         cx.diags.warn(
@@ -71,22 +98,6 @@ pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, bo
 /// The TLS settings of the HTTPS binds: all of them agree, as the listener has one set. A bind
 /// without TLS settings has the defaults, so it does not agree with one that narrows them.
 pub(super) fn merge_tls(slot: &mut Slot<TlsPolicy>, b: &Bind, cx: &mut Ctx<'_>) {
-    if b.extra.no_alpn {
-        cx.diags.warn(b.line, "bind: no-alpn не переносится: HTTPS предлагает h2 и http/1.1 (без HTTP/2 — limits.http2.enabled: false)");
-    } else if !b.extra.alpn.is_empty() {
-        let is_default_pair = b.extra.alpn.iter().all(|n| n == "h2" || n == "http/1.1")
-            && b.extra.alpn.iter().any(|n| n == "h2")
-            && b.extra.alpn.iter().any(|n| n == "http/1.1");
-        if !is_default_pair {
-            cx.diags.warn(
-                b.line,
-                format!(
-                    "bind: alpn {} не переносится: HTTPS предлагает h2 и http/1.1 (без HTTP/2 — limits.http2.enabled: false)",
-                    b.extra.alpn.join(",")
-                ),
-            );
-        }
-    }
     let Some(tls) = b.extra.tls_policy(b.line, cx) else { return };
     match slot {
         None => *slot = Some((tls, b.line)),

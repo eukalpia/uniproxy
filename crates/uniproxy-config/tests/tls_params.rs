@@ -113,6 +113,24 @@ fn errors_of_client_certificates_are_ignored_only_when_they_are_named() {
 }
 
 #[test]
+fn alpn_of_a_listener_for_sites_is_a_list_or_off() {
+    let of = |listen: &str| format!("listen: {{ {listen} }}\nsites: {{ a.com: {{ to: a:1 }} }}\n");
+    let https = |keys: &str| of(&format!("https: {{ address: \":443\"{keys} }}"));
+    let alpn = |keys: &str| load(&https(keys)).listen.https_opts.alpn;
+    assert_eq!(alpn(""), None);
+    assert_eq!(alpn(", alpn: off"), Some(vec![]));
+    assert_eq!(alpn(", alpn: [http/1.1, h2]"), Some(vec!["http/1.1".to_owned(), "h2".to_owned()]));
+    assert_error(&https(", alpn: [h2, imap]"), "сайты не говорят на \"imap\"");
+    assert_error(&https(", alpn: []"), "список alpn пуст");
+    assert_error(&https(", alpn: [h2], proto: h1"), "alpn вместе с proto");
+    assert_error(&of("http: { address: \":80\", alpn: [http/1.1] }"), "alpn есть только у TLS");
+    let more = |tls: &str| format!("listen: {{ more: {{ in: {{ address: \":8443\", alpn: [http/1.1]{tls} }} }} }}\nsites: {{ \"a.com@in\": {{ to: a:1{site} }} }}\n", site = if tls.is_empty() { "" } else { ", tls: { cert: /a.pem, key: /a.key }" });
+    assert_error(&more(""), "alpn есть только у TLS");
+    assert_eq!(load(&more(", tls: true")).listen.more[0].opts.alpn, Some(vec!["http/1.1".to_owned()]));
+    assert_error("sites: { a.com: { to: a:1 } }\ntcp: [{ listen: { address: \":25\", alpn: [imap] }, to: a:25 }]\n", "tls: {alpn: [imap]}");
+}
+
+#[test]
 fn tls_1_0_and_1_1_are_named_as_unsupported() {
     for v in ["1.0", "1.1"] {
         assert_error(&format!("tls: {{ min_version: \"{v}\" }}\n{SITE}"), "не поддерживается");

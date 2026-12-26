@@ -106,3 +106,29 @@ fn tls_ticket_keys_is_the_file_of_the_listener_and_is_not_used_without_tickets()
     let d = fail(&https(&format!(":443 ssl {CERT} tls-ticket-keys")));
     assert!(has_error(&d, 2, "без значения"), "{d:#?}");
 }
+
+/// The order counts: the first that the client has as well is taken.
+#[test]
+fn alpn_of_a_bind_for_sites_is_that_of_its_listener() {
+    let of = |words: &str| {
+        let (cfg, notes) = ok(&https(&format!(":443 ssl {CERT} {words}")));
+        (cfg.listen.https_opts.alpn, notes)
+    };
+    let list = |names: &[&str]| Some(names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>());
+    for by_itself in ["", "alpn h2,http/1.1", "alpn h2,http/1.1,http/1.0", "proto h1 alpn http/1.1"] {
+        assert_eq!(of(by_itself).0, None, "{by_itself}");
+    }
+    assert_eq!(of("alpn http/1.1").0, list(&["http/1.1"]));
+    assert_eq!(of("alpn http/1.1,h2").0, list(&["http/1.1", "h2"]));
+    assert_eq!(of("no-alpn").0, list(&[]));
+    assert_eq!(of("alpn h2 alpn http/1.1").0, list(&["http/1.1"]), "each one replaces the one before it");
+    let (alpn, notes) = of("alpn h2,spdy/3");
+    assert_eq!(alpn, list(&["h2"]));
+    assert!(notes.iter().any(|d| d.line == 2 && d.message.contains("spdy/3")), "{notes:#?}");
+    assert_eq!(of("alpn spdy/3").0, list(&[]), "HAProxy agrees on it with nobody who speaks HTTP");
+    // Two addresses of one frontend are one listener here.
+    let src = https(&format!(":443 ssl {CERT} alpn http/1.1")).replacen("    mode http\n", &format!("    bind :8443 ssl {CERT}\n    mode http\n"), 1);
+    let (cfg, notes) = ok(&src);
+    assert_eq!(cfg.listen.https_opts.alpn, list(&["http/1.1"]));
+    assert!(notes.iter().any(|d| d.line == 3 && d.message.contains("alpn")), "{notes:#?}");
+}

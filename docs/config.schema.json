@@ -2782,6 +2782,25 @@
                   ],
                   "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
                 },
+                "alpn": {
+                  "anyOf": [
+                    {
+                      "const": "off"
+                    },
+                    {
+                      "items": {
+                        "enum": [
+                          "h2",
+                          "http/1.1",
+                          "http/1.0"
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ],
+                  "description": "У HTTPS: протоколы ALPN в порядке предпочтения (HAProxy bind alpn). off — без ALPN (no-alpn). По умолчанию [h2, http/1.1]."
+                },
                 "backlog": {
                   "description": "Очередь listen(2). По умолчанию 1024.",
                   "maximum": 65535,
@@ -3082,6 +3101,25 @@
                   ],
                   "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
                 },
+                "alpn": {
+                  "anyOf": [
+                    {
+                      "const": "off"
+                    },
+                    {
+                      "items": {
+                        "enum": [
+                          "h2",
+                          "http/1.1",
+                          "http/1.0"
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ],
+                  "description": "У HTTPS: протоколы ALPN в порядке предпочтения (HAProxy bind alpn). off — без ALPN (no-alpn). По умолчанию [h2, http/1.1]."
+                },
                 "backlog": {
                   "description": "Очередь listen(2). По умолчанию 1024.",
                   "maximum": 65535,
@@ -3321,6 +3359,25 @@
                       }
                     ],
                     "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
+                  },
+                  "alpn": {
+                    "anyOf": [
+                      {
+                        "const": "off"
+                      },
+                      {
+                        "items": {
+                          "enum": [
+                            "h2",
+                            "http/1.1",
+                            "http/1.0"
+                          ]
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    ],
+                    "description": "У HTTPS: протоколы ALPN в порядке предпочтения (HAProxy bind alpn). off — без ALPN (no-alpn). По умолчанию [h2, http/1.1]."
                   },
                   "backlog": {
                     "description": "Очередь listen(2). По умолчанию 1024.",

@@ -31,6 +31,11 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
         };
         f.push(format!("proto: {name}"));
     }
+    match o.alpn.as_deref() {
+        None => {}
+        Some([]) => f.push("alpn: off".into()),
+        Some(names) => f.push(format!("alpn: [{}]", names.join(", "))),
+    }
     if o.defer_accept {
         f.push("defer_accept: true".into());
     }

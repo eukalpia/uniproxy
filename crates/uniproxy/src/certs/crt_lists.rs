@@ -27,6 +27,16 @@ pub(crate) struct Inherit {
     pub client: Option<ClientAuth>,
     /// Names the listener in the errors.
     pub place: String,
+    /// It is for sites, which speak HTTP and nothing else.
+    pub is_http: bool,
+}
+
+impl Inherit {
+    /// The first protocol of a line that the listener does not speak.
+    pub(super) fn foreign<'a>(&self, tls: &'a uniproxy_tls::LineTls) -> Option<&'a str> {
+        let is_http = |name: &str| matches!(name, "h2" | "http/1.1" | "http/1.0");
+        tls.alpn.iter().flatten().map(String::as_str).find(|name| self.is_http && !is_http(name))
+    }
 }
 
 /// The effective options of a line. Two lines with equal options share a configuration.
@@ -123,6 +133,9 @@ pub(crate) fn load(all: &Arc<ServedCerts>, l: &Listener<'_>) -> Result<Option<Lo
         names.push(file.clone());
         for line in parsed.lines {
             let at = format!("{what}, строка {}", line.number);
+            if let Some(name) = l.inherit.foreign(&line.tls) {
+                return Err(format!("{at}: alpn: \"{name}\": сайты говорят только на h2 и http/1.1"));
+            }
             let effective = effective(&line.tls, &own).map_err(|f| format!("{at}: {}", f.russian()))?;
             if l.http3 && effective != own {
                 return Err(format!("{at}: {HTTP3_OPTIONS}"));
@@ -393,7 +406,7 @@ mod tests {
     }
 
     fn inherit(alpn: &[String]) -> Inherit {
-        Inherit { alpn: alpn.to_vec(), params: TlsParams::default(), client: None, place: "listen.https".into() }
+        Inherit { alpn: alpn.to_vec(), params: TlsParams::default(), client: None, place: "listen.https".into(), is_http: true }
     }
 
     fn alpn_of_listener() -> Vec<String> {
@@ -474,7 +487,7 @@ mod tests {
         assert!(![0, group("h.test"), group("m.test")].contains(&group("sig.test")));
         assert_eq!(loaded.router.groups(), 3);
         let (_, cfg) = loaded.router.claim(Some("h.test")).expect("a group of its own");
-        assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec(), b"acme-tls/1".to_vec()], "the line's alpn, and that of a challenge");
+        assert_eq!(cfg.alpn_protocols, [&b"http/1.1"[..], b"http/1.0", b"acme-tls/1"], "the line's alpn, what goes with it, and that of a challenge");
     }
 
     /// A mistake in a line names the file and the line.
@@ -599,6 +612,20 @@ mod tests {
         let _ = run(&all, &dir, "a.pem a.test\n", &[], false, false).unwrap().unwrap();
         assert!(all.crt_has_cert("a.pem"));
         assert_eq!(all.crt_users("a.pem"), vec!["list.txt:1".to_string()]);
+    }
+
+    /// A line of a listener for sites names what they speak; that of a TCP listener names anything.
+    #[test]
+    fn a_line_with_a_protocol_that_the_sites_do_not_speak_is_refused() {
+        let dir = Dir::new("alpn");
+        dir.cert("a", "a.test");
+        let all = Arc::new(ServedCerts::default());
+        let e = run(&all, &dir, "a.pem [alpn imap] a.test\n", &[], false, false).err().expect("a site speaks no IMAP");
+        assert!(e.contains("строка 1") && e.contains("imap"), "{e}");
+        let tcp = Inherit { is_http: false, ..inherit(&["imap".to_string()]) };
+        let line = |list: &str| uniproxy_tls::parse_crt_list(list).unwrap().lines.remove(0).tls;
+        assert_eq!(tcp.foreign(&line("a.pem [alpn pop3]\n")), None);
+        assert_eq!(inherit(&[]).foreign(&line("a.pem [alpn h2,http/1.0]\n")), None);
     }
 
     /// With `listen.http3`, a line with TLS options is refused at start and at run time with the same

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::{AcmeScheduler, AdminTls, GlobalTls, HttpProto, Site, TcpTls, TlsMode, TlsPolicy};
+use uniproxy_config::model::{AcmeScheduler, AdminTls, GlobalTls, HttpProto, ListenOptions, Site, TcpTls, TlsMode, TlsPolicy};
 use uniproxy_http::TlsConfigs;
 use uniproxy_rt::note;
 use uniproxy_tls::{CertStore, ListenerCerts, ListenerTls, ServedCerts, ServerConfig, TicketKeys, TlsParams, server_config_params, sigalg_schemes};
@@ -83,14 +83,23 @@ fn params(p: &TlsPolicy, files: Files<'_>, place: &str) -> Result<TlsParams, Str
     })
 }
 
-/// The ALPN protocols of a listener with this `proto`: `h1` leaves out `h2`, `h2` leaves out
-/// `http/1.1`, and `limits.http2.enabled: false` leaves out `h2` (as HAProxy's tune.h2.fe.enabled).
-fn alpn(config: &Config, proto: Option<HttpProto>) -> &'static [&'static str] {
-    match (config.limits.http2.enabled, proto) {
-        (false, _) | (true, Some(HttpProto::H1)) => &["http/1.1"],
-        (true, Some(HttpProto::H2)) => &["h2"],
-        (true, None) => &["h2", "http/1.1"],
+/// The ALPN protocols of a listener with these options: those of `alpn`, `h1` as `proto` leaves out `h2`, `h2`
+/// leaves out `http/1.1`, and `limits.http2.enabled: false` leaves out `h2` (as HAProxy's tune.h2.fe.enabled).
+fn alpn(config: &Config, opts: &ListenOptions) -> Vec<String> {
+    let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let mut all: Vec<String> = match (opts.proto, &opts.alpn) {
+        (Some(HttpProto::H1), _) => named(&["http/1.1"]),
+        (Some(HttpProto::H2), _) => named(&["h2"]),
+        (None, Some(names)) => names.clone(),
+        (None, None) => named(&["h2", "http/1.1"]),
+    };
+    if !config.limits.http2.enabled && all.iter().any(|name| name == "h2") {
+        all.retain(|name| name != "h2");
+        if all.is_empty() {
+            all = named(&["http/1.1"]);
+        }
     }
+    all
 }
 
 /// The sites on the main addresses.
@@ -129,7 +138,7 @@ fn main_tls(config: &Config, m: OfSites, params: &TlsParams, all: &Arc<ServedCer
             None => certs.resolver(),
         }
     };
-    let mut tls = configs(main_sites(config), &certs, resolver(), alpn(config, config.listen.https_opts.proto), params, all, files)?;
+    let mut tls = configs(main_sites(config), &certs, resolver(), &alpn(config, &config.listen.https_opts), params, all, files)?;
     if let Some(l) = &crt {
         tls = tls.with_crt(l.router.clone());
     }
@@ -152,7 +161,7 @@ fn configs<'a>(
     sites: impl Iterator<Item = &'a Site> + Clone,
     certs: &ListenerCerts,
     resolver: Arc<dyn uniproxy_tls::Certs>,
-    alpn: &[&str],
+    alpn: &[String],
     params: &TlsParams,
     all: &Arc<ServedCerts>,
     files: Files<'_>,
@@ -218,8 +227,8 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
 
 /// The lines of `tls.crt_lists`, for the main addresses. `certs`: what they fall back to.
 fn crt_lines(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>, certs: &ListenerCerts) -> Result<Option<crt_lists::Loaded>, String> {
-    let alpn = alpn(config, config.listen.https_opts.proto).iter().map(|p| (*p).to_owned()).collect();
-    let inherit = crt_lists::Inherit { alpn, params: params.clone(), client: None, place: "tls".into() };
+    let alpn = alpn(config, &config.listen.https_opts);
+    let inherit = crt_lists::Inherit { alpn, params: params.clone(), client: None, place: "tls".into(), is_http: true };
     let client_sites: Vec<String> = main_sites(config).filter(|s| s.client_auth.is_some()).map(|s| s.host.clone()).collect();
     crt_lists::load(
         all,
@@ -403,7 +412,7 @@ pub(crate) fn tcp(
     certs.resolver().check_sigalgs(&p.sigalgs).map_err(|e| format!("{what}.sigalgs: {e}"))?;
     let alpn: Vec<&[u8]> = t.alpn.iter().map(String::as_bytes).collect();
     let client = t.client_auth.as_ref().map(|c| files.client_auth(c, place)).transpose()?;
-    let inherit = crt_lists::Inherit { alpn: t.alpn.clone(), params: p.clone(), client: t.client_auth.clone(), place: place.into() };
+    let inherit = crt_lists::Inherit { alpn: t.alpn.clone(), params: p.clone(), client: t.client_auth.clone(), place: place.into(), is_http: false };
     let crt = crt_lists::load(
         all,
         &crt_lists::Listener {

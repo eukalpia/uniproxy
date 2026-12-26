@@ -63,6 +63,9 @@ impl CrtControl for Control {
                 return Err(format!("{} file '{name}' does not exist!", kind.label()));
             }
         }
+        if let Some(name) = self.inherit.foreign(&parsed.tls) {
+            return Err(format!("alpn '{name}': the sites speak only h2 and http/1.1"));
+        }
         let eff = effective(&parsed.tls, &self.own).map_err(|f| f.english().to_string())?;
         if self.http3 && eff != self.own {
             return Err(HTTP3_OPTIONS.to_string());

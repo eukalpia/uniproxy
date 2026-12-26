@@ -43,19 +43,53 @@ pub fn names() -> Vec<String> {
     NAMES.iter().map(|(openssl, ..)| (*openssl).to_owned()).collect()
 }
 
-/// The names of a list `ECDSA+SHA256:RSA-PSS+SHA256`, all of which there must be: who writes such a list
-/// wants just these.
-pub fn read(list: &str) -> Result<Vec<String>, Error> {
-    let read: Vec<String> = list.split(':').map(|name| name.trim().to_owned()).collect();
-    schemes(&read).map(|_| read)
+/// Whether OpenSSL has a signature algorithm of this name, by what the names are made of.
+fn is_of_openssl(name: &str) -> bool {
+    const KEYS: &[&str] = &["RSA", "RSA-PSS", "PSS", "DSA", "ECDSA"];
+    const HASHES: &[&str] = &["MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512"];
+    const SCHEMES: &[&str] = &[
+        "ed448", "ecdsa_secp521r1_sha512", "ecdsa_sha224", "ecdsa_sha1", "rsa_pss_pss_sha256", "rsa_pss_pss_sha384", "rsa_pss_pss_sha512",
+        "rsa_pkcs1_sha224", "rsa_pkcs1_sha1", "dsa_sha256", "dsa_sha384", "dsa_sha512", "dsa_sha224", "dsa_sha1", "sm2sig_sm3",
+        "ecdsa_brainpoolP256r1tls13_sha256", "ecdsa_brainpoolP384r1tls13_sha384", "ecdsa_brainpoolP512r1tls13_sha512",
+        "mldsa44", "mldsa65", "mldsa87",
+    ];
+    let has = |all: &[&str], word: &str| all.iter().any(|one| one.eq_ignore_ascii_case(word));
+    has(SCHEMES, name) || name.split_once('+').is_some_and(|(key, hash)| has(KEYS, key) && has(HASHES, hash))
+}
+
+/// The algorithms of a list `ECDSA+SHA256:RSA-PSS+SHA256` as OpenSSL reads it, and the names of it that rustls has nothing
+/// for. A list only takes away, so without these it lets nobody in whom it kept out. Nothing left is an error,
+/// and so is a name that OpenSSL has not, unless there is a `?` before it.
+pub fn read(list: &str) -> Result<(Vec<String>, Vec<String>), Error> {
+    let (mut read, mut skipped) = (Vec::new(), Vec::new());
+    for word in list.split(':').map(str::trim) {
+        let name = word.strip_prefix('?').unwrap_or(word);
+        // (OpenSSL has two words for one.)
+        let known = name.get(..4).filter(|start| start.eq_ignore_ascii_case("PSS+")).map(|_| format!("RSA-{name}"));
+        let known = known.as_deref().unwrap_or(name);
+        if is_name(known) {
+            read.push(known.to_owned());
+        } else if is_of_openssl(name) || word.starts_with('?') {
+            skipped.push(name.to_owned());
+        } else {
+            return Err(unknown(name));
+        }
+    }
+    match skipped.first().filter(|_| read.is_empty()) {
+        Some(name) => Err(unknown(name)),
+        None => Ok((read, skipped)),
+    }
+}
+
+fn unknown(name: &str) -> Error {
+    Error::Param(format!("алгоритма подписи \"{name}\" в rustls нет, есть {}", names().join(", ")))
 }
 
 /// In the order of `names`, each one once.
 pub fn schemes(names: &[String]) -> Result<Vec<SignatureScheme>, Error> {
     let mut all = Vec::new();
     for name in names {
-        let unknown = || Error::Param(format!("алгоритма подписи \"{name}\" в rustls нет, есть {}", self::names().join(", ")));
-        let scheme = scheme(name).ok_or_else(unknown)?;
+        let scheme = scheme(name).ok_or_else(|| unknown(name))?;
         if !all.contains(&scheme) {
             all.push(scheme);
         }
