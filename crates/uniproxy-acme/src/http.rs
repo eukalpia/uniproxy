@@ -163,12 +163,17 @@ pub(crate) fn build_request(
 /// delimited by close is complete then, but only if `clean`: the TLS connection ended with its
 /// close_notify. Without it the peer may have cut the body short. `method` is the request method,
 /// which decides whether the response can have a body at all (`HEAD` cannot).
-pub(crate) fn parse_message(acc: &[u8], method: &str, eof: bool, clean: bool) -> Result<Option<Response>, Error> {
+pub(crate) fn parse_message(mut acc: &[u8], method: &str, eof: bool, clean: bool) -> Result<Option<Response>, Error> {
     let limits = Limits::default();
-    let mut fields = vec![Header::default(); limits.max_headers];
-    let (head, head_len) = match parse_response(acc, &limits, &mut fields).map_err(h1_error)? {
-        Status::Partial => return Ok(None),
-        Status::Complete { value, head_len } => (value, head_len),
+    let mut fields;
+    let (head, head_len) = loop {
+        fields = vec![Header::default(); limits.max_headers];
+        match parse_response(acc, &limits, &mut fields).map_err(h1_error)? {
+            Status::Partial => return Ok(None),
+            // Interim responses come before the answer (RFC 9110 15.2). The one that ends HTTP is an answer.
+            Status::Complete { value, head_len } if matches!(value.status, 100 | 102..=199) => acc = &acc[head_len..],
+            Status::Complete { value, head_len } => break (value, head_len),
+        }
     };
     let status = head.status;
     let headers: Vec<(String, String)> = head
@@ -466,6 +471,16 @@ mod tests {
             }
             assert_eq!(parse(partial, "POST", false).unwrap(), None, "cut at {cut}");
         }
+    }
+
+    /// RFC 9110 section 15.2: interim responses may come before the answer, asked for or not.
+    #[test]
+    fn interim_responses_are_passed_over() {
+        let hints = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+        assert_eq!(parse(hints, "GET", false).unwrap(), None);
+        let r = parse(&format!("{hints}HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"), "GET", false).unwrap().unwrap();
+        assert_eq!((r.status, &r.body[..]), (200, &b"ok"[..]));
+        assert_eq!(parse("HTTP/1.1 101 Switching Protocols\r\n\r\n", "GET", false).unwrap().unwrap().status, 101);
     }
 
     #[test]

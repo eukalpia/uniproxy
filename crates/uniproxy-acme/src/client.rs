@@ -458,7 +458,8 @@ impl AcmeClient {
             if let Some(n) = resp.header("replay-nonce") {
                 self.nonce = Some(n.to_string());
             }
-            if resp.status < 400 {
+            // (A redirect is none: nobody signs a request for where it leads.)
+            if (200..300).contains(&resp.status) {
                 return Ok(resp);
             }
             let problem = parse_problem(resp.status, &resp.body);
@@ -486,7 +487,7 @@ impl AcmeClient {
     async fn new_nonce(&mut self) -> Result<String, Error> {
         let url = parse_url(&self.directory.new_nonce)?;
         let resp = self.http.request("HEAD", &url, &[], None).await?;
-        if resp.status >= 400 {
+        if !(200..300).contains(&resp.status) {
             return Err(status_error(&resp));
         }
         resp.header("replay-nonce")

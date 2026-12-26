@@ -324,6 +324,20 @@ fn bad_nonce_is_retried_once_with_the_nonce_from_the_error() {
     });
 }
 
+/// Only a success is one: where a redirect leads is no account.
+#[test]
+fn a_redirect_is_not_followed_and_is_no_answer() {
+    block_on(async {
+        let (addr, ca, _) = acme_ca(vec![raw("302 Found", &[("Location", "https://elsewhere.test/login"), ("Replay-Nonce", "n")], b"")]);
+        let dir = state_dir("redirect");
+        let err = new_client(addr, &ca, &dir).await.err().expect("no account");
+        assert!(matches!(&err, Error::Status { status: 302, .. }), "{err:?}");
+        let again = crate::account::load_meta(&dir).unwrap();
+        assert!(again.is_none(), "nothing of it is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
 #[test]
 fn second_bad_nonce_is_an_error() {
     block_on(async {
