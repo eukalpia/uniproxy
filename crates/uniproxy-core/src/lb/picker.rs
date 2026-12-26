@@ -233,8 +233,7 @@ impl Picker {
 
     /// Waits until the line has a place for this request, or none any more (`None`).
     async fn wait(&self, waiting: Waiting<'_>, limit: Duration) -> Result<Option<Lease>, PickError> {
-        let answer = std::future::poll_fn(|cx| waiting.poll(cx));
-        let given = uniproxy_rt::timeout(limit, answer).await.map_err(|_| PickError::QueueTimeout)?;
+        let given = uniproxy_rt::timeout(limit, waiting.place()).await.map_err(|_| PickError::QueueTimeout)?;
         Ok(given.map(|(server, held)| {
             let servers = self.servers();
             let seat = match servers.iter().position(|s| Arc::ptr_eq(s, &server)) {

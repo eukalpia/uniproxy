@@ -15,16 +15,19 @@
 use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 use std::future::{Future, poll_fn};
-use std::pin::pin;
-use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Waker, ready};
+use std::time::Duration;
+
+use uniproxy_rt::{self as rt, Sleep};
 
 use super::lease::{Held, Lease};
 use super::list::Seat;
 use super::picker::Attempt;
 use super::pool::Pool;
-use super::server::Server;
+use super::server::{Server, monotonic_ms};
 
 /// Runs `pick`. If it has to wait, `ahead` becomes the number of those that wait already: the
 /// length of the `line`, in which it is by then, without it.
@@ -71,6 +74,8 @@ pub(super) struct Line {
     pub(super) any: Length,
     /// All of them.
     all: AtomicUsize,
+    /// When somebody last looked for what a slowstart has added.
+    looked_ms: AtomicU64,
     waiters: Mutex<Waiters>,
 }
 
@@ -150,7 +155,30 @@ pub(super) struct Waiting<'a> {
 
 impl Waiting<'_> {
     /// Its place, once it has one; `None`: there is no server for it any more.
-    pub(super) fn poll(&self, cx: &Context<'_>) -> Poll<Option<(Arc<Server>, Held)>> {
+    pub(super) async fn place(&self) -> Option<(Arc<Server>, Held)> {
+        let mut nap: Option<Pin<Box<Sleep>>> = None;
+        poll_fn(|cx| {
+            loop {
+                if let Poll::Ready(answer) = self.poll(cx) {
+                    return Poll::Ready(answer);
+                }
+                // The others say when a place is free, but nobody says when a limit has risen by itself.
+                let Some(step) = self.pool.warms_up() else {
+                    if nap.take().is_some() {
+                        self.pool.offer_more();
+                        continue;
+                    }
+                    return Poll::Pending;
+                };
+                ready!(nap.get_or_insert_with(|| Box::pin(rt::sleep(step))).as_mut().poll(cx));
+                nap = None;
+                self.pool.offer_as_it_warms(step);
+            }
+        })
+        .await
+    }
+
+    fn poll(&self, cx: &Context<'_>) -> Poll<Option<(Arc<Server>, Held)>> {
         let mut fate = self.ticket.lock();
         if let Fate::Waits(waker) = &mut *fate {
             waker.clone_from(cx.waker());
@@ -240,6 +268,19 @@ impl Pool {
             let mut turn = Turn::of(self);
             turn.send_away();
             turn.fill_all();
+            if self.warms_up().is_some() {
+                turn.rouse();
+            }
+        }
+    }
+
+    /// The limits of servers in their slowstart may have risen. All who wait look at this after `step`; the
+    /// first of them does it for the others.
+    fn offer_as_it_warms(&self, step: Duration) {
+        let (now, last) = (monotonic_ms(), self.line().looked_ms.load(Ordering::Relaxed));
+        let is_due = now.saturating_sub(last) >= step.as_millis() as u64 / 2;
+        if is_due && self.line().looked_ms.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            self.offer_more();
         }
     }
 
@@ -410,6 +451,17 @@ impl<'a> Turn<'a> {
             wanted.iter().for_each(|server| self.fill(server));
         } else {
             self.servers().clone().iter().for_each(|server| self.fill(server));
+        }
+    }
+
+    /// Wakes all, to see that they have to [look](Pool::offer_as_it_warms) from now on.
+    fn rouse(&mut self) {
+        let waiters = &self.waiters;
+        let any = waiters.plain.iter().chain(waiters.picky.iter().flat_map(|(_, queue)| queue));
+        for waiter in any.chain(waiters.own.values().flat_map(|(_, queue)| queue)) {
+            if let Fate::Waits(waker) = &*waiter.ticket.lock() {
+                self.wakes.0.push(waker.clone());
+            }
         }
     }
 

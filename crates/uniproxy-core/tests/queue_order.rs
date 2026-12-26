@@ -626,3 +626,86 @@ fn nobody_waits_for_ever_on_any_thread() {
     assert_eq!(answers.load(SeqCst), 1600);
     assert_eq!((p.queued(), p.servers().iter().map(|s| s.active()).sum::<u32>()), (0, 0));
 }
+
+fn warms(max: u32, slowstart: Duration) -> (Arc<Pool>, Arc<Server>) {
+    let p = Pool::with_limits(vec![ServerSpec { max_connections: Some(max), slowstart: Some(slowstart), ..ServerSpec::new(addr(0)) }], Algo::LeastConn);
+    let s = p.servers()[0].clone();
+    (p, s)
+}
+
+/// A cold server is not filled at once: its limit grows with its weight, from one.
+#[test]
+fn the_limit_of_a_server_grows_with_its_slowstart() {
+    let hold = |p: &Arc<Pool>| {
+        let picker = p.picker(0);
+        (0..50).map_while(|_| picker.pick(ip(), &[])).collect::<Vec<_>>().len()
+    };
+    let (p, s) = warms(10, Duration::from_secs(3600));
+    assert_eq!(hold(&p), 10, "a server that starts up is not cold");
+    s.set_up(false);
+    s.set_up(true);
+    assert_eq!(hold(&p), 1);
+    s.set_max_connections(0);
+    assert_eq!(hold(&p), 50, "no limit is no limit");
+
+    let (p, s) = warms(10, Duration::from_millis(100));
+    s.set_up(false);
+    s.set_up(true);
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(hold(&p), 10, "it is over");
+}
+
+/// Nobody gives a place back meanwhile, and those who wait get theirs as the limit rises.
+#[test]
+fn those_in_line_get_the_places_that_a_slowstart_adds() {
+    rt::block_on(async {
+        let (p, s) = warms(8, Duration::from_millis(200));
+        s.set_up(false);
+        s.set_up(true);
+        let held = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let picker = Rc::new(p.picker(0));
+        for _ in 0..8 {
+            let (picker, held) = (picker.clone(), held.clone());
+            rt::spawn(async move {
+                let lease = picker.pick_wait(ip(), &[], LONG).await.unwrap();
+                held.borrow_mut().push((Instant::now(), lease));
+            });
+        }
+        let started = Instant::now();
+        while held.borrow().len() < 8 {
+            assert!(started.elapsed() < Duration::from_secs(5), "{} of 8", held.borrow().len());
+            rt::sleep(Duration::from_millis(1)).await;
+        }
+        let first = held.borrow()[0].0;
+        assert!(held.borrow()[7].0 - first >= Duration::from_millis(100), "one after the other");
+    });
+}
+
+/// Also those who were in line before the server came back.
+#[test]
+fn a_server_that_comes_back_slowly_takes_the_line_step_by_step() {
+    rt::block_on(async {
+        let primary = ServerSpec { max_connections: Some(6), slowstart: Some(Duration::from_millis(200)), ..ServerSpec::new(addr(0)) };
+        let p = Pool::with_limits(vec![primary, ServerSpec { max_connections: Some(1), backup: true, ..ServerSpec::new(addr(1)) }], Algo::RoundRobin);
+        p.servers()[0].set_up(false);
+        let picker = Rc::new(p.picker(0));
+        let served = Rc::new(Cell::new(0));
+        for _ in 0..7 {
+            let (picker, served) = (picker.clone(), served.clone());
+            rt::spawn(async move {
+                std::mem::forget(picker.pick_wait(ip(), &[], LONG).await.unwrap());
+                served.set(served.get() + 1);
+            });
+        }
+        rt::sleep(Duration::from_millis(5)).await;
+        assert_eq!(served.get(), 1, "the backup is full");
+        p.servers()[0].set_up(true);
+        rt::sleep(Duration::from_millis(5)).await;
+        assert!((2..=3).contains(&served.get()), "{}", served.get());
+        let started = Instant::now();
+        while served.get() < 7 {
+            assert!(started.elapsed() < Duration::from_secs(5), "{} of 7", served.get());
+            rt::sleep(Duration::from_millis(1)).await;
+        }
+    });
+}

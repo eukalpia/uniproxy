@@ -353,6 +353,17 @@ impl Pool {
         self.shared.follows_load()
     }
 
+    /// While some server is in its slowstart its limit rises by itself: how long until it is worth a look
+    /// (HAProxy: a twentieth of the slowstart).
+    pub(super) fn warms_up(&self) -> Option<Duration> {
+        if !self.shared.warms_up.load(Relaxed) {
+            return None;
+        }
+        let servers = self.servers();
+        let steps = servers.iter().filter(|s| s.max_connections() > 0).filter_map(|s| s.warm_up()).map(|(_, ms)| ms / 20);
+        steps.min().map(|ms| Duration::from_millis(ms.clamp(10, 1000)))
+    }
+
     /// The servers as they are now, for whoever is not in a hurry: a [`Picker`] has a list of its
     /// own.
     pub fn servers(&self) -> Arc<[Arc<Server>]> {

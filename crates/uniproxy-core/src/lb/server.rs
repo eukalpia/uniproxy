@@ -39,6 +39,8 @@ pub(super) struct Shared {
     held: Arc<AtomicU32>,
     /// Some server has a `minconn`. As long as none has, no request pays for `held`.
     follows_load: Arc<AtomicBool>,
+    /// Some server has a `slowstart`.
+    pub warms_up: Arc<AtomicBool>,
     /// `None`: the backend has no cookies at all.
     pub(super) cookies: Option<Arc<DynamicCookies>>,
     /// `fullconn` (0: none). The dynamic limit of a server ramps from `minconn` to
@@ -50,7 +52,7 @@ pub(super) struct Shared {
 
 impl Shared {
     pub fn new(pool: Weak<Pool>, fullconn: u32, cookies: Option<Arc<DynamicCookies>>) -> Shared {
-        Shared { line: Arc::default(), held: Arc::default(), follows_load: Arc::default(), fullconn, pool, cookies }
+        Shared { line: Arc::default(), held: Arc::default(), follows_load: Arc::default(), warms_up: Arc::default(), fullconn, pool, cookies }
     }
 
     /// A server is made as `spec` says. (Places that are held by then are not counted: in a pool that
@@ -58,6 +60,9 @@ impl Shared {
     pub fn expect(&self, spec: &ServerSpec) {
         if spec.minconn.is_some() && self.fullconn > 0 {
             self.follows_load.store(true, Relaxed);
+        }
+        if spec.slowstart.is_some() {
+            self.warms_up.store(true, Relaxed);
         }
     }
 
@@ -95,7 +100,8 @@ pub struct Server {
     pub(super) inherited_admin: AtomicU8,
     /// Активные проверки включены (runtime API `disable health`).
     pub(super) checks: AtomicBool,
-    /// HAProxy `slowstart`, мс; 0 — нет. После возврата в строй вес растёт от ~0 до полного.
+    /// HAProxy `slowstart`, мс; 0 — нет. После возврата в строй вес и лимит соединений растут от ~0 до
+    /// полного.
     pub(super) slowstart_ms: u32,
     /// Когда сервер последний раз стал UP (мс от `slow_epoch`); `u64::MAX` — не в разгоне.
     pub(super) up_at_ms: AtomicU64,
@@ -505,9 +511,9 @@ impl Server {
         self.is_up() && self.admin_state() == AdminState::Ready && self.weight() > 0 && !self.is_stopping()
     }
 
-    /// HAProxy's `throttle` of a server in its slowstart: the percentage of it that has passed, at
-    /// least 1. `None` once it is over or when the server has none.
-    pub fn slowstart_percent(&self) -> Option<u32> {
+    /// How far it is in its `slowstart`: the milliseconds since it came back, and those that it takes.
+    /// `None`: it is as warm as it gets.
+    pub(super) fn warm_up(&self) -> Option<(u64, u64)> {
         if self.slowstart_ms == 0 {
             return None;
         }
@@ -515,9 +521,19 @@ impl Server {
         if since == NEVER {
             return None;
         }
-        let elapsed = monotonic_ms().saturating_sub(since);
-        let ms = u64::from(self.slowstart_ms);
-        (elapsed < ms).then(|| ((100 * elapsed / ms) as u32).max(1))
+        let (elapsed, ms) = (monotonic_ms().saturating_sub(since), u64::from(self.slowstart_ms));
+        if elapsed >= ms {
+            // Unless it has come back once more in just this moment.
+            let _ = self.up_at_ms.compare_exchange(since, NEVER, Relaxed, Relaxed);
+            return None;
+        }
+        Some((elapsed, ms))
+    }
+
+    /// HAProxy's `throttle` of a server in its slowstart: the percentage of it that has passed, at
+    /// least 1. `None` once it is over or when the server has none.
+    pub fn slowstart_percent(&self) -> Option<u32> {
+        self.warm_up().map(|(elapsed, ms)| ((100 * elapsed / ms) as u32).max(1))
     }
 
     /// `set server <b>/<s> health stopping`: it is up, takes no new clients and keeps those that
@@ -660,24 +676,27 @@ impl Server {
     /// HAProxy, где вес растёт линейно от момента возврата в строй.
     pub fn effective_weight(&self) -> u16 {
         let w = self.weight();
-        if self.slowstart_ms == 0 || w == 0 {
-            return w;
+        match self.warm_up() {
+            Some((elapsed, ms)) if w > 0 => ((u64::from(w) * elapsed / ms) as u16).max(1),
+            _ => w,
         }
-        let since = self.up_at_ms.load(Relaxed);
-        if since == NEVER {
-            return w;
-        }
-        let elapsed = monotonic_ms().saturating_sub(since);
-        if elapsed >= u64::from(self.slowstart_ms) {
-            self.up_at_ms.store(NEVER, Relaxed);
-            return w;
-        }
-        ((u64::from(w) * elapsed / u64::from(self.slowstart_ms)) as u16).max(1)
     }
 
-    /// The connection limit now: `max_connections`, or with `minconn` and `fullconn` a limit
-    /// that follows the pool's load (HAProxy `srv_dynamic_maxconn`).
+    /// The connection limit now (0: none), as HAProxy's `srv_dynamic_maxconn`: during `slowstart` a part of
+    /// it, and at least one, so that a cold server is not filled at once.
     fn limit(&self) -> u32 {
+        let limit = self.limit_when_warm();
+        if limit == 0 {
+            return 0;
+        }
+        match self.warm_up() {
+            Some((elapsed, ms)) => ((u64::from(limit) * elapsed / ms) as u32).max(1),
+            None => limit,
+        }
+    }
+
+    /// `max_connections`, or with `minconn` and `fullconn` a limit that follows the pool's load.
+    fn limit_when_warm(&self) -> u32 {
         let (max, fullconn) = (self.max_connections(), self.shared.fullconn);
         if self.minconn == 0 || fullconn == 0 || max == 0 || self.minconn >= max {
             return max;
