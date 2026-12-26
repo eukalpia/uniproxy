@@ -237,3 +237,20 @@ fn whoever_reads_meanwhile_gets_it_whole() {
     });
     assert_eq!((dir.files().len(), other.stats().files), (1, 1));
 }
+
+/// It gets a new head while the index forgets it: then it goes with that, and is not left where nobody knows it.
+#[test]
+fn an_answer_that_is_renewed_when_it_has_to_go_goes() {
+    let dir = Temp::new("stale-forgotten");
+    let faults = Arc::new(Faults::default());
+    let disk = Disk::start("a.test", Box::new(Faulty(dir.dir(), faults.clone())), config(20 * MB), &rules(), HOST).unwrap();
+    until(&disk, |now| !now.loading);
+    store_on(&disk, &tagged(), &letters(50_000));
+    let mut ticket = ask_at(&disk, 700).unwrap().unwrap_err();
+    let d = disk.clone();
+    set(&faults.after_open, move || assert!(ask_at(&d, 600 + 200_000 + 10).is_none(), "it is of no use to whoever asks then"));
+    assert!(renew(&mut ticket, &[("cache-control", "max-age=600")], now() + 700));
+    drop(ticket);
+    wait_for("it goes", || dir.files().is_empty());
+    assert_eq!((disk.stats().files, disk.stats().bytes), (0, 0));
+}

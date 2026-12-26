@@ -36,7 +36,7 @@ use crate::key::Primary;
 use crate::old::Old;
 use crate::policy::RequestInfo;
 use crate::shown::{Life, Shown, Validators};
-use index::{Gone, Index, Known, Rules, change_of};
+use index::{Gone, Index, Known, Meant, Rules, change_of};
 use name::{Name, Place, variant_hash};
 use write::{Job, Renewal, Writer};
 
@@ -142,6 +142,8 @@ struct Shared {
     counts: Counts,
     /// Answers that are being written: as in memory, one at a time for each.
     writing: Mutex<HashMap<Place, Vec<Name>>>,
+    /// Held while a file gets its name and the index hears of it, and while one is removed: never by who has clients.
+    naming: Mutex<()>,
     /// Bytes that wait to be written.
     waiting: AtomicU64,
     /// Resources that have changed while there may be files of them that the index does not know.
@@ -217,6 +219,7 @@ impl Disk {
             changes: Forgotten::new(),
             counts: Counts::default(),
             writing: Mutex::default(),
+            naming: Mutex::default(),
             waiting: AtomicU64::new(0),
             sought: Mutex::default(),
             clearing: AtomicBool::new(false),
@@ -262,6 +265,12 @@ impl Disk {
         }
     }
 
+    /// Removes a file that is open. It stays open until that is done.
+    fn remove_open(&self, name: Name, file: Arc<File>) {
+        self.shared().index.remove(name, |known| known.inode == file.facts().inode);
+        self.remove_all(vec![Gone { name, meant: Meant::Open(file) }]);
+    }
+
     pub(crate) fn asked(&self, primary: &Primary) -> Asked {
         Asked { disk: self.clone(), place: Place::of(primary), asked: self.shared().changes.now() }
     }
@@ -272,7 +281,7 @@ impl Disk {
         let (shared, resource) = (self.shared(), Place::of(primary).resource);
         shared.changes.forget(change_of(resource, &shared.changes));
         // (Whichever file has the name by now: it was stored before the change.)
-        self.remove_all(shared.index.remove_all(resource, |_| true).into_iter().map(|gone| Gone { inode: None, ..gone }).collect());
+        self.remove_all(shared.index.remove_all(resource, |_| true).into_iter().map(|gone| Gone { meant: Meant::Any, ..gone }).collect());
         // Another process may have stored it, or an earlier one, and it is not known here.
         if !shared.settled.load(Relaxed) || (shared.host.stopping)() {
             let mut sought = lock(&shared.sought);
@@ -423,9 +432,7 @@ impl Asked {
 
     /// The answer in this file is of no use any more.
     pub fn remove(&self, stored: &Stored) {
-        let inode = stored.file.facts().inode;
-        self.disk.shared().index.remove(stored.name, inode);
-        self.disk.remove_all(vec![Gone { name: stored.name, inode: Some(inode) }]);
+        self.disk.remove_open(stored.name, stored.file.clone());
     }
 }
 

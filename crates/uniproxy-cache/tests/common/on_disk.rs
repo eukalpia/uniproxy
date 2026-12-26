@@ -198,6 +198,9 @@ pub struct Faults {
     pub after_open: Hook,
     /// Happens once, when the system has told of the files of a directory and nobody has heard it yet.
     pub after_listing: Hook,
+    /// Happen once, before and after the system tells of a file by its name.
+    pub before_stat: Hook,
+    pub after_stat: Hook,
 }
 
 pub type Hook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
@@ -288,7 +291,10 @@ impl Volume for Faulty {
     }
 
     fn stat(&self, name: &str) -> io::Result<Stat> {
-        self.0.stat(name)
+        happens(&self.1.before_stat);
+        let stat = self.0.stat(name);
+        happens(&self.1.after_stat);
+        stat
     }
 
     fn each(&self, name: &str, each: &mut dyn FnMut(&[u8], &Stat) -> bool) -> io::Result<()> {
