@@ -197,6 +197,20 @@ pub(crate) fn server_headers(opts: &SiteOptions, conn: &ClientConn, host: &[u8])
     out
 }
 
+/// Writes down, for the key of the cache, what [`server_headers`] tell the server of the address: the host that was asked
+/// for, and where the client has connected to. It may make links of them.
+pub(crate) fn tell_address(opts: &SiteOptions, conn: &ClientConn, host: &[u8], to: &mut Vec<u8>) {
+    if opts.forwarded.contains(&ForwardedParam::Host) {
+        to.extend_from_slice(b"\nhost ");
+        to.extend_from_slice(host);
+    }
+    if (opts.originalto || opts.forwarded.contains(&ForwardedParam::By))
+        && let Some(addr) = conn.local.and_then(Addr::inet)
+    {
+        to.extend_from_slice(format!("\nto {addr}").as_bytes());
+    }
+}
+
 /// The value of a `Forwarded` field (RFC 7239), in HAProxy's order and quoting.
 fn forwarded(params: &[ForwardedParam], conn: &ClientConn, host: &[u8]) -> String {
     let has = |p| params.contains(&p);

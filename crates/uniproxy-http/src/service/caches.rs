@@ -15,7 +15,7 @@ use uniproxy_rt::file::OwnDir;
 use uniproxy_rt::{self as rt, note};
 
 use super::HttpService;
-use crate::decide::unix_now;
+use crate::decide::{host_without_port, unix_now};
 
 /// `cache` of a site.
 pub(crate) struct SiteCaches {
@@ -23,6 +23,8 @@ pub(crate) struct SiteCaches {
     forgotten: Arc<Forgotten>,
     flights: Arc<Flights>,
     disk: Option<OnDisk>,
+    /// The hosts that routes of the site have their servers asked for, without a port.
+    pub hosts: Vec<Vec<u8>>,
     /// How long a request waits for what another one fetches (`coalesce.wait`).
     pub wait: Duration,
     /// The same if there is an old answer (`stale.after`).
@@ -43,7 +45,7 @@ struct OnDisk {
 const WAIT: Duration = Duration::from_secs(5);
 
 impl SiteCaches {
-    fn of(cache: &SiteCache, config_dir: Option<&Path>) -> Result<SiteCaches, String> {
+    fn of(cache: &SiteCache, routes: &[Route], config_dir: Option<&Path>) -> Result<SiteCaches, String> {
         let mut valid = Valid::default();
         if let Some((status, _)) = cache.valid.iter().find(|(status, time)| !valid.set(*status, time.as_secs().max(u64::from(!time.is_zero())))) {
             return Err(format!("cache.valid: an answer with the status {status} is never stored"));
@@ -70,11 +72,16 @@ impl SiteCaches {
             Ok::<_, String>(OnDisk { path, config, cache: OnceLock::new() })
         };
         let wait = cache.coalesce.unwrap_or(WAIT);
+        let set = routes.iter().flat_map(|route| &route.headers.set).filter(|(name, _)| name.eq_ignore_ascii_case("host"));
+        let mut hosts: Vec<Vec<u8>> = set.map(|(_, host)| host_without_port(host.as_bytes()).to_ascii_lowercase()).collect();
+        hosts.sort_unstable();
+        hosts.dedup();
         Ok(SiteCaches {
             memory,
             forgotten: Arc::default(),
             flights: Arc::default(),
             disk: cache.disk.as_ref().map(on_disk).transpose()?,
+            hosts,
             wait,
             after: stale.map_or(wait, |s| s.after),
             errors: stale.map(|s| s.statuses.clone()).unwrap_or_default(),
@@ -91,7 +98,7 @@ impl SiteCaches {
 /// Per site.
 pub(super) fn of_sites(config: &Config, config_dir: Option<&Path>, errors: &mut Vec<String>) -> Vec<Option<SiteCaches>> {
     let of = |site: &Site| {
-        let made = SiteCaches::of(site.cache.as_ref()?, config_dir);
+        let made = SiteCaches::of(site.cache.as_ref()?, &site.routes, config_dir);
         made.map_err(|e| errors.push(format!("site {}: {e}", site.key()))).ok()
     };
     config.sites.iter().map(of).collect()

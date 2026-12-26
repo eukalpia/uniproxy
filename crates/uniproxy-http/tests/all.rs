@@ -18,6 +18,7 @@ mod backend_verify_host;
 mod balance_keys;
 mod bandwidth;
 mod cache;
+mod cache_address;
 mod cache_bodies;
 mod cache_disk;
 mod cache_far;

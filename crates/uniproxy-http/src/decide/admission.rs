@@ -189,7 +189,7 @@ fn tls_identity(d: &Deciding<'_>) -> Result<(), Halt> {
 }
 
 /// `example.com:8080` → `example.com`; `[::1]:80` → `[::1]`.
-pub(super) fn host_without_port(host: &[u8]) -> &[u8] {
+pub(crate) fn host_without_port(host: &[u8]) -> &[u8] {
     if host.first() == Some(&b'[') {
         return host.iter().position(|&b| b == b']').map_or(host, |i| &host[..=i]);
     }

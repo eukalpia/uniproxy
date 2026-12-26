@@ -11,6 +11,7 @@ use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens,
 use uniproxy_rules::{Edits, Packets, TimeoutKind};
 
 use super::admission::host_without_port;
+use super::purge::Purge;
 use super::rules::Decided;
 use super::{Deciding, header};
 use crate::io::Idle;
@@ -93,7 +94,7 @@ pub(crate) struct Plan {
     /// It is asked for a piece of the answer: so is a 206.
     pub in_pieces: bool,
     /// An unsafe request to a cached site: forget this URL after a 2xx/3xx answer.
-    pub cache_inval: Option<Box<CacheKey>>,
+    pub cache_inval: Option<Box<Purge>>,
     /// Accept-Encoding and friends, kept only when the route compresses.
     pub compress: Option<Rc<CompressReq>>,
     /// The request as forwarded, kept only when rules run on the response.
@@ -255,7 +256,8 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &asked, &d.target.origin, received.method == Method::Head, d.body));
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
-    let cached = match if upgrade || alone { Ok(Cached::default()) } else { cache(d, &req, host, route, edits) } {
+    let choice = Choice { route, server: persistence.server, fastcgi: fastcgi.as_deref() };
+    let cached = match if upgrade || alone { Ok(Cached::default()) } else { cache(d, &req, host, choice, edits) } {
         Ok(cached) => cached,
         Err((head, shared)) => return Err(Halt::Over(Over::Reply(OwnReply { shared: shared.map(Shared::Cached), cached: true, pace, ..OwnReply::of(head, d.close) }))),
     };
@@ -530,13 +532,40 @@ type FromCache = (Vec<u8>, Option<Rc<[u8]>>);
 struct Cached {
     ticket: Option<Box<uniproxy_cache::StoreTicket>>,
     stored: Option<Box<uniproxy_cache::Found>>,
-    inval: Option<Box<CacheKey>>,
+    inval: Option<Box<Purge>>,
     status: Option<uniproxy_cache::Status>,
+}
+
+/// Who is asked.
+#[derive(Clone, Copy)]
+struct Choice<'a> {
+    route: usize,
+    /// The number of the server that `use_server` has chosen.
+    server: Option<u64>,
+    fastcgi: Option<&'a Asked>,
+}
+
+impl Choice<'_> {
+    /// Writes down which server it is, where a rule has chosen one, and what it is told of the address beside the fields
+    /// of the request.
+    fn tell(&self, d: &Deciding<'_>, asked: &[u8], to: &mut Vec<u8>) {
+        let servers = || d.w.svc.routes[self.route].proxy().map(|p| p.pool.servers());
+        if let Some(number) = self.server
+            && let Some(server) = servers().and_then(|all| all.iter().find(|s| s.number() == number).cloned())
+        {
+            to.extend_from_slice(b"\nserver ");
+            to.extend_from_slice(server.name().as_bytes());
+        }
+        if let Some(asked) = self.fastcgi {
+            asked.tell_address(to);
+        }
+        crate::site_opts::tell_address(&d.w.svc.site_ext[d.site.index()].options, d.conn, asked, to);
+    }
 }
 
 /// The site's response cache: a hit answers the request (`Err` is the response), unless it is on the
 /// disk; a miss gives the ticket to store the answer; an unsafe method names the entry to forget.
-fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edits: Option<&Edits>) -> Result<Cached, FromCache> {
+fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, asked: &[u8], choice: Choice<'_>, edits: Option<&Edits>) -> Result<Cached, FromCache> {
     use uniproxy_cache::{Lookup, RequestView, Status};
     let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok(Cached::default()) };
     let bypass = Cached { status: Some(Status::Bypass), ..Cached::default() };
@@ -545,13 +574,14 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
     if (d.parts.req.method == Method::Head) != (req.method == Method::Head) {
         return Ok(bypass);
     }
+    let route = choice.route;
     let route_rules = &d.w.svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
     let host = route_rules
         .set
         .iter()
         .rev()
         .find(|(n, _)| n.eq_ignore_ascii_case("host"))
-        .map_or(host, |(_, v)| v.as_bytes());
+        .map_or(asked, |(_, v)| v.as_bytes());
     let mut nominated: Vec<&[u8]> = req
         .headers
         .iter()
@@ -586,7 +616,8 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
     if d.w.svc.forward_auth.of(d.site.index(), route).is_some() {
         headers.push((b"authorization", b""));
     }
-    let key = CacheKey::of(d.conn, host, req.target, &headers, d.w.svc.route_marks[route].bytes());
+    let address = Address { host, forwarded: forwarded_host(d, asked, ruled(b"x-forwarded-host")), is_ruled: &ruled };
+    let key = CacheKey::of(d.conn, &address, req.target, &headers, d.w.svc.route_marks[route].bytes(), |to| choice.tell(d, asked, to));
     let view = RequestView {
         method: method_bytes(&req.method),
         scheme: &key.scheme,
@@ -616,7 +647,8 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
         Lookup::OnDisk(found) => Ok(Cached { stored: Some(found), status: Some(Status::Miss), ..Cached::default() }),
         Lookup::Bypass => {
             let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);
-            Ok(Cached { inval: (!safe).then(|| Box::new(key)), ..bypass })
+            let before = d.conn.via.as_ref().and_then(|v| v.host.as_deref()).unwrap_or(asked);
+            Ok(Cached { inval: (!safe).then(|| Box::new(Purge::of(key, [host, asked, d.target.host, before]))), ..bypass })
         }
     }
 }
@@ -625,35 +657,24 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
 /// An answer is for the scope as well: what else the server is told of the address and the method, for
 /// it may make links of it, and the route, which says what server that is.
 pub(crate) struct CacheKey {
-    scheme: Vec<u8>,
-    host: Vec<u8>,
-    authority: Vec<u8>,
-    target: Vec<u8>,
-    scope: Vec<u8>,
+    pub scheme: Vec<u8>,
+    /// The one that the server is asked for.
+    pub host: Vec<u8>,
+    pub target: Vec<u8>,
+    pub scope: Vec<u8>,
 }
 
-fn norm_authority(host: &[u8], https: bool) -> Vec<u8> {
-    let mut out = host.to_ascii_lowercase();
-    let default_port: &[u8] = if https { b":443" } else { b":80" };
-    if let Some(stripped) = out.strip_suffix(default_port)
-        && host_without_port(&out) == stripped
-    {
-        out.truncate(stripped.len());
-    }
-    out
+/// The names of the address as the server is told them.
+struct Address<'a> {
+    host: &'a [u8],
+    /// `X-Forwarded-Host`. `None`: a rule has written it, or has taken it away.
+    forwarded: Option<&'a [u8]>,
+    is_ruled: &'a dyn Fn(&[u8]) -> bool,
 }
 
-fn origin_of(path: &[u8]) -> Cow<'_, [u8]> {
-    if path.is_empty() {
-        Cow::Borrowed(&b"/"[..])
-    } else if path[0] == b'?' {
-        let mut owned = Vec::with_capacity(1 + path.len());
-        owned.push(b'/');
-        owned.extend_from_slice(path);
-        Cow::Owned(owned)
-    } else {
-        Cow::Borrowed(path)
-    }
+/// `X-Forwarded-Host` as `head::request_head` writes it.
+fn forwarded_host<'a>(d: &'a Deciding<'_>, asked: &'a [u8], is_ruled: bool) -> Option<&'a [u8]> {
+    (!is_ruled).then(|| d.conn.via.as_ref().and_then(|v| v.host.as_deref()).unwrap_or(asked))
 }
 
 fn cmp_ascii_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
@@ -661,7 +682,7 @@ fn cmp_ascii_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
 }
 
 impl CacheKey {
-    fn of(conn: &crate::client_conn::ClientConn, host: &[u8], target: &[u8], headers: &[(&[u8], &[u8])], route: &[u8]) -> CacheKey {
+    fn of(conn: &crate::client_conn::ClientConn, address: &Address<'_>, target: &[u8], headers: &[(&[u8], &[u8])], route: &[u8], tell: impl FnOnce(&mut Vec<u8>)) -> CacheKey {
         /// Many a framework takes these for the address or for the method, and does not say so in
         /// `Vary`. A client can send them.
         const TOLD: [&[u8]; 15] = [
@@ -670,61 +691,33 @@ impl CacheKey {
             b"x-host", b"x-http-method", b"x-http-method-override", b"x-original-host",
             b"x-original-url", b"x-rewrite-url", b"x-url-scheme",
         ];
-        let https = conn.https();
-        let forwarded = conn.via.as_ref().and_then(|v| v.host.as_deref()).unwrap_or_default();
+        /// What a client says there goes no further, but what a rule has written does.
+        const OURS: [&[u8]; 2] = [b"x-forwarded-host", b"x-forwarded-proto"];
+        let &Address { host, forwarded, is_ruled } = address;
         // (No space is in a host, and no line end in a field.)
-        let mut told = [host, b" ", forwarded].concat();
-        told.make_ascii_lowercase();
-        let mut scope = [route, &told].concat();
-        for &(name, value) in headers.iter().filter(|(name, _)| TOLD.iter().any(|t| name.eq_ignore_ascii_case(t))) {
+        let forwarded = match forwarded {
+            Some(name) if name.eq_ignore_ascii_case(host) => b"",
+            Some(name) => name,
+            None => b" ",
+        };
+        let mut scope = Vec::with_capacity(route.len() + host.len() + forwarded.len() + 64);
+        scope.extend_from_slice(route);
+        let names = scope.len();
+        scope.extend_from_slice(host);
+        scope.push(b' ');
+        scope.extend_from_slice(forwarded);
+        scope[names..].make_ascii_lowercase();
+        tell(&mut scope);
+        let is_told = |name: &[u8]| TOLD.iter().any(|t| name.eq_ignore_ascii_case(t)) || (OURS.iter().any(|t| name.eq_ignore_ascii_case(t)) && is_ruled(name));
+        for &(name, value) in headers.iter().filter(|(name, _)| is_told(name)) {
             scope.extend_from_slice(&[b"\n", &*name.to_ascii_lowercase(), b":", value].concat());
         }
         CacheKey {
-            scheme: if https { b"https".to_vec() } else { b"http".to_vec() },
+            scheme: if conn.https() { b"https".to_vec() } else { b"http".to_vec() },
             host: host_without_port(host).to_ascii_lowercase(),
-            authority: norm_authority(host, https),
             target: head::split_target(target).1.into_owned(),
             scope,
         }
-    }
-
-    pub(crate) fn view(&self) -> uniproxy_cache::RequestView<'_> {
-        self.view_for(&self.target)
-    }
-
-    pub(crate) fn view_for<'a>(&'a self, target: &'a [u8]) -> uniproxy_cache::RequestView<'a> {
-        uniproxy_cache::RequestView {
-            method: b"GET",
-            scheme: &self.scheme,
-            host: &self.host,
-            target,
-            scope: &self.scope,
-            version_at_least_1_1: true,
-            has_body: false,
-            headers: &[],
-        }
-    }
-
-    /// The origin-form target of a `Location` or `Content-Location` value when it shares this
-    /// request's origin (RFC 9111 4.4); `None` for another origin or an unresolvable reference.
-    pub(crate) fn same_origin_target<'a>(&self, raw: &'a [u8]) -> Option<Cow<'a, [u8]>> {
-        let clean = raw.trim_ascii().split(|&b| b == b'#').next().unwrap_or(b"");
-        if clean.is_empty() {
-            return None;
-        }
-        let https = self.scheme == b"https";
-        if let Some(rest) = clean.strip_prefix(b"//") {
-            let end = rest.iter().position(|&b| b == b'/' || b == b'?').unwrap_or(rest.len());
-            return (norm_authority(&rest[..end], https) == self.authority).then(|| origin_of(&rest[end..]));
-        }
-        if clean.starts_with(b"/") {
-            return Some(Cow::Borrowed(clean));
-        }
-        if let (Some(auth), origin) = head::split_target(clean) {
-            let scheme = clean.split(|&b| b == b':').next()?;
-            return (scheme.eq_ignore_ascii_case(&self.scheme) && norm_authority(auth, https) == self.authority).then_some(origin);
-        }
-        None
     }
 }
 

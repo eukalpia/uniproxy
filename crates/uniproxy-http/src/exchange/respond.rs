@@ -325,14 +325,16 @@ pub(super) async fn respond<O: Outlet>(
     // A response with a persistence cookie is never stored: others would get the cookie. Nor is one
     // that nobody can tell from a cut one, or whose head does not say to the end what a cache may do.
     let is_whole = kind != BodyKind::UntilClose && !hides_cache;
-    let ticket = plan.cache_ticket.take().filter(|_| renews || (with_cookie.is_none() && !upgrade && !muted && is_whole));
+    // (The key says which server a rule has chosen. After a failure it may have been another one.)
+    let is_from_there = plan.persistence.server.is_none_or(|n| n == lease.server().number());
+    let ticket = plan.cache_ticket.take().filter(|_| renews || (with_cookie.is_none() && !upgrade && !muted && is_whole && is_from_there));
     // What the cache keeps is the response before `http-after-response`, as HAProxy's cache-store
     // (which runs among the http-response rules) keeps it.
     let mut writer = None;
     match (ticket, plan.lead.take()) {
         (Some(ticket), lead) if renews => {
             let mut fields = stored_fields(&shown);
-            if hides_cache {
+            if hides_cache || !is_from_there {
                 fields.push((b"cache-control", b"no-store"));
             }
             let fields = fields.into_iter().map(|(n, v)| (n.to_vec(), v.to_vec())).collect();
@@ -370,19 +372,11 @@ pub(super) async fn respond<O: Outlet>(
     if is_piece {
         return Ok(Passed { kept: Some(Kept::Useless), ..Passed::on(true, false, false) });
     }
-    if let Some(key) = plan.cache_inval.take()
+    if let Some(purge) = plan.cache_inval.take()
         && (200..400).contains(&ex.status)
-        && let Some(cache) = w.caches[plan.site].as_ref()
+        && let (Some(cache), Some(caches)) = (&w.caches[plan.site], &w.svc.site_caches[plan.site])
     {
-        cache.invalidate(&key.view());
-        // RFC 9111 4.4: invalidate same-origin Location and Content-Location targets too.
-        for h in shown.resp.headers.iter().filter(|h| {
-            h.name.eq_ignore_ascii_case(b"location") || h.name.eq_ignore_ascii_case(b"content-location")
-        }) {
-            if let Some(target) = key.same_origin_target(h.value) {
-                cache.invalidate(&key.view_for(&target));
-            }
-        }
+        purge.forget(cache, &caches.hosts, shown.resp.headers);
     }
     // `http-after-response` over the head that goes out. (Boxed: only a site with such rules has their
     // future, but every connection has the state of this one.)

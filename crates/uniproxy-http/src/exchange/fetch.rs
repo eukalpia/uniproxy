@@ -36,7 +36,7 @@ use super::stored::{Bytes, Ready, send, tell};
 use super::watch::{Caller, Watch};
 use super::{Body, CompressReq, Exchange, Fail, From, Gone, Head, Outlet, Request, Source, read_body};
 use crate::access_log;
-use crate::decide::{Plan, Times, unix_now};
+use crate::decide::{Persistence, Plan, Times, unix_now};
 use crate::head::insert_header;
 use crate::io::BodyError;
 use crate::reply::{Pages, ReqSnapshot, status_of};
@@ -235,6 +235,7 @@ impl<O: Outlet> Asker<'_, '_, O> {
             txn: plan.txn.clone(),
             compress: plan.compress.clone(),
             snapshot: plan.snapshot.clone(),
+            pinned: Pinned { server: plan.persistence.server, forced: plan.persistence.forced },
             times: plan.times,
             packets: plan.packets,
             peer: self.from.peer,
@@ -365,6 +366,13 @@ fn head_for_all(head: &[u8], conditions: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
+/// The server that a rule has chosen: whoever the answer is fetched for, it is the one of that server.
+#[derive(Clone, Copy)]
+struct Pinned {
+    server: Option<u64>,
+    forced: bool,
+}
+
 /// What it takes to ask the server for all, whatever becomes of the client.
 pub(super) struct Template {
     pub w: Rc<Worker>,
@@ -377,6 +385,7 @@ pub(super) struct Template {
     txn: Option<Rc<crate::txn::Txn>>,
     compress: Option<Rc<CompressReq>>,
     snapshot: Option<Rc<ReqSnapshot>>,
+    pinned: Pinned,
     times: Times,
     packets: Packets,
     pub peer: Addr,
@@ -395,6 +404,8 @@ impl Template {
             txn: self.txn.clone(),
             compress: self.compress.clone(),
             snapshot: self.snapshot.clone(),
+            // (The cookie of the client is not for the others.)
+            persistence: Persistence { server: self.pinned.server, forced: self.pinned.forced, ignored: true, ..Persistence::default() },
             times: self.times,
             packets: self.packets,
             ..Plan::of_question(&self.w.svc, (self.site, self.route), head, false)?
