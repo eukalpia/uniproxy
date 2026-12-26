@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use super::int::bool_out;
-use super::{Data, PrepEnv, Prepared, Scratch, arg_literal, bytes_of, int_operand, int_out, literal_arg, str_out};
+use super::{Data, MAX_RESULT, PrepEnv, Prepared, Scratch, arg_literal, bytes_of, int_operand, int_out, literal_arg, str_out};
 
 use crate::ctx::Ctx;
 use crate::sample::{Arg, Sample};
@@ -318,12 +318,21 @@ pub(super) fn prep_regsub(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
 pub(super) fn c_regsub<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
     let Data::Subst { re, repl, global } = &p.data else { return None };
     let text = bytes_of(s)?;
-    let out = if *global {
-        re.replace_all(&text, repl.as_bytes())
-    } else {
-        re.replace(&text, repl.as_bytes())
-    };
-    str_out(out.into_owned())
+    // A text that does not grow is never too long.
+    let most = text.len().max(MAX_RESULT);
+    let mut out = Vec::with_capacity(text.len());
+    let mut done = 0;
+    for groups in re.captures_iter(&text).take(if *global { usize::MAX } else { 1 }) {
+        let found = groups.get_match();
+        out.extend_from_slice(&text[done..found.start()]);
+        groups.expand(repl.as_bytes(), &mut out);
+        done = found.end();
+        if out.len() > most {
+            return None;
+        }
+    }
+    out.extend_from_slice(&text[done..]);
+    (out.len() <= most).then(|| str_out(out))?
 }
 
 pub(super) fn prep_language(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {

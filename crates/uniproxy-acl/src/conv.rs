@@ -322,6 +322,10 @@ fn arg_literal(args: &[Arg], idx: usize) -> Option<String> {
 
 /// The bytes of a sample, casting to string when needed (binary casts truncate at NUL).
 fn bytes_of(s: Sample<'_>) -> Option<Cow<'_, [u8]>> {
+/// The most bytes that `regsub` and `map_regm` make of a text, if that was not longer itself. The
+/// replacement may take the text of the client any number of times.
+const MAX_RESULT: usize = 256 * 1024;
+
     match s {
         Sample::Str(c) | Sample::Bin(c) => Some(c),
         other => match cast(other, Kind::Str) {

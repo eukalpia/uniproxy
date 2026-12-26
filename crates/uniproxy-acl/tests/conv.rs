@@ -701,6 +701,24 @@ fn map_regm_without_match_takes_the_default_or_fails() {
     assert_eq!(run_ctx("str(),map_regm(regm2.map,dflt)", &ctx), st("dflt"), "empty input");
 }
 
+/// What a client sends is put into the result as often as the replacement says: that has an end.
+#[test]
+fn a_result_that_grows_without_measure_is_no_result() {
+    let mut ctx = TestCtx::default();
+    ctx.vars.push(("txn.r".to_owned(), Sample::Str(Cow::Owned(vec![b'a'; 16 * 1024]))));
+    let refs = |n: usize| "\\0".repeat(n);
+    write_map("regm-large.map", &format!("^a+$ {}\n", refs(8192)));
+    write_map("regm-fits.map", &format!("^a+$ {}\n", refs(8)));
+    let grows = |expr: &str| assert!(run_ctx(expr, &ctx).is_none(), "{}", &expr[..30]);
+    grows("var(txn.r),map_regm(regm-large.map)");
+    assert_eq!(run_ctx("var(txn.r),map_regm(regm-fits.map),length", &ctx), int(8 * 16 * 1024));
+    grows(&format!("var(txn.r),regsub('^a+$','{}')", refs(4096)));
+    grows(&format!("var(txn.r),regsub(a,{},g)", "b".repeat(100)));
+    // A page whose every byte becomes an entity is honest.
+    assert_eq!(run_ctx("var(txn.r),regsub(a,'&quot;',g),length", &ctx), int(6 * 16 * 1024));
+    assert_eq!(run_ctx("var(txn.r),regsub(a,'b'),length", &ctx), int(16 * 1024));
+}
+
 #[test]
 fn map_int_and_ip_outputs() {
     write_map("ints.map", "200 ok\n404 missing\n");
