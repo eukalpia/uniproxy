@@ -394,6 +394,7 @@ fn proxy_route(
     }
     let mut backends_out = backend_list(&all, cx)?;
     let health = health_of(back, &all, &mut backends_out, false, cx)?;
+    super::track::of_route(back, &all, &mut backends_out, cx)?;
     let timeouts = http_timeouts(front, back);
     let balance = back.balance.as_ref().map(|(b, _)| b.clone()).unwrap_or(Balance::RoundRobin);
     if let Some((_, line)) = back.balance.as_ref().filter(|(b, _)| matches!(b, Balance::RdpCookie(_) | Balance::Hash(_))) {

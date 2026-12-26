@@ -78,6 +78,10 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if b.non_stick {
                     s.push_str(", non_stick: true");
                 }
+                if let Some(t) = &b.track {
+                    let of = t.route.as_ref().map(|r| format!("{r}/")).unwrap_or_default();
+                    let _ = write!(s, ", track: {}", quote(&format!("{of}{}", t.server)));
+                }
                 if let Some(place) = &b.redirect {
                     let _ = write!(s, ", redirect: {}", quote(place));
                 }

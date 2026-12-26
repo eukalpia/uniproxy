@@ -34,6 +34,7 @@ mod stick;
 mod site_opts;
 mod tcp;
 mod timeouts;
+mod track;
 mod validate;
 
 pub(crate) use self::bandwidth::limits;
@@ -160,6 +161,7 @@ pub fn build(
         .filter_map(|p| p.name.as_deref().map(|n| (n, p)))
         .collect();
 
+    cx.tracked = track::tracked(proxies);
     let stick_tables = stick::tables(proxies, cx);
     // From now on a rule for a table that is not there is an error.
     cx.acls = cx.acls.clone().with_tables(stick_tables.iter().map(|t| t.name.clone()));
@@ -322,6 +324,7 @@ pub fn build(
         }
     }
     share::backends(&mut sites);
+    track::check(&sites, cx);
     for compress in sites.iter_mut().filter_map(|s| s.compress.as_mut()) {
         compress.level = globals.tune.compress_level;
     }

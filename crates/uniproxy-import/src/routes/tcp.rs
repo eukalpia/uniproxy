@@ -364,6 +364,10 @@ fn tcp_backend<'a>(backends: &HashMap<&str, &'a Proxy>, name: &str, line: usize,
 /// The pool of one backend: its servers, checks, pins, stick rules and timeouts to servers.
 fn pool_of(p: &Proxy, name: &str, line: usize, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -> Option<(TcpPool, TcpClientTimeouts)> {
     let (back, servers) = tcp_backend(backends, name, line, cx)?;
+    if let Some(s) = servers.iter().find(|s| s.params.track.is_some()) {
+        cx.diags.error(s.line, "track: в mode tcp не переносится, только у серверов HTTP");
+        return None;
+    }
     let mut backends_out = backend_list(&servers, cx)?;
     super::persist::minconns(&mut backends_out, &servers);
     let ListenerPins { use_server, force_persist, persist, redispatch } = tcp_pins(back, &servers, &mut backends_out, cx)?;

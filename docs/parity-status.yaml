@@ -3568,8 +3568,8 @@
   note: "заголовок проверки LOCAL; v1, если у сервера нет своего send-proxy"
 "server/track":
   status: partial
-  ours: "to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors"
-  note: "только HTTP-маршруты; импортёр track пока не переносит"
+  ours: "to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors; импорт: crates/uniproxy-import/src/routes/track.rs; тесты a_server_takes_the_state_of_one_in_its_backend_or_in_another, what_cannot_be_tracked_is_an_error_with_its_line"
+  note: "только HTTP-маршруты: у серверов TCP — ошибка. Бэкенд, за сервером которого следят, должен получать запросы хотя бы одного сайта: иначе у него нет маршрута"
 "server/id":
   status: done
   ours: "to[].id -> crates/uniproxy-config/src/decode/server_ids.rs, crates/uniproxy/src/newcomers.rs (add server); тест a_server_added_with_an_id_and_a_guid_keeps_them (crates/uniproxy/tests/add_server.rs); тесты automatic_numbers_go_in_order_and_skip_the_written_ones, the_same_id_in_one_route_is_an_error_with_both_places, id_must_be_from_1_to_the_u32_maximum (crates/uniproxy-config/tests/server_ids.rs), server_id_and_guid_are_carried_over (crates/uniproxy-import/tests/directives.rs), show_stat_and_servers_state_show_the_written_proxy_and_server_ids, a_server_and_a_backend_are_named_by_their_numbers_in_commands (crates/uniproxy-http/tests/api_more.rs)"
@@ -5495,21 +5495,21 @@
   ours: "crates/uniproxy-import/src/certstore.rs (load, apply) -> crates/uniproxy/src/certs/files.rs (pair); тесты tests/cert_files.rs a_crt_store_key_elsewhere_becomes_a_site_certificate_with_its_key, the_convention_key_next_to_the_file_is_not_a_pair; uniproxy/tests/cert_pairs.rs"
   note: "key FILE: отдельный ключ — пара {cert, key}; key, равный FILE.key, — обычный файл"
 "acme/acme":
-  status: partial
-  ours: "crates/uniproxy-config/src/decode/acme.rs (decode_sections, check_acme_names), crates/uniproxy/src/certs/acme.rs (plans, Runner); тесты crates/uniproxy-config/tests/acme_sections.rs (a_name_in_two_store_entries_is_an_error_with_both_places, a_site_and_a_store_entry_of_another_section_may_not_share_a_name); crates/uniproxy/tests/acme.rs named_sections_have_their_own_authority_and_a_slow_one_holds_back_only_its_own"
-  note: "в конфиге UniProxy секции acme: NAME, у каждой свой аккаунт и каталог <storage>/<имя>; сайт выбирает tls: {acme: NAME}. Импорт пока переносит одну секцию как tls.acme_* (несколько — ошибка импорта). Ключи приставки acme_ без имени — секция default"
+  status: done
+  ours: "crates/uniproxy-config/src/decode/acme.rs (decode_sections, check_acme_names), crates/uniproxy/src/certs/acme.rs (plans, Runner); тесты crates/uniproxy-config/tests/acme_sections.rs (a_name_in_two_store_entries_is_an_error_with_both_places, a_site_and_a_store_entry_of_another_section_may_not_share_a_name); crates/uniproxy/tests/acme.rs named_sections_have_their_own_authority_and_a_slow_one_holds_back_only_its_own; two_acme_sections_become_named_sections_and_tls_keeps_none_of_them (импорт)"
+  note: "в конфиге UniProxy секции acme: NAME, у каждой свой аккаунт и каталог <storage>/<имя>; сайт выбирает tls: {acme: NAME}. Ключи приставки acme_ без имени — секция default"
 "acme/provider-name":
-  status: partial
-  ours: "crates/uniproxy-config/src/decode/acme.rs (free_text); crates/uniproxy-acme/src/client_order.rs (note о TXT-записи); тест the_scheduler_and_the_text_for_the_dns_tool_are_read (crates/uniproxy-config/tests/acme_sections.rs)"
-  note: "в конфиге provider_name (acme_provider_name в tls) печатается с TXT-записью. HAProxy шлёт строку в sink dpapi, которого здесь нет: выводится в журнал оператора. Импорт пока ошибка с номером строки"
+  status: done
+  ours: "crates/uniproxy-config/src/decode/acme.rs (free_text); crates/uniproxy-acme/src/client_order.rs (note о TXT-записи); тест the_scheduler_and_the_text_for_the_dns_tool_are_read (crates/uniproxy-config/tests/acme_sections.rs); provider_name_and_acme_vars_are_carried (импорт)"
+  note: "provider_name (acme_provider_name в tls) печатается с TXT-записью в сообщениях прокси; HAProxy шлёт эту строку в sink dpapi, которого здесь нет"
 "acme/acme-vars":
-  status: partial
-  ours: "crates/uniproxy-config/src/decode/acme.rs (free_text); crates/uniproxy-acme/src/client_order.rs; тест the_scheduler_and_the_text_for_the_dns_tool_are_read, a_quote_in_the_text_for_the_dns_tool_is_an_error (crates/uniproxy-config/tests/acme_sections.rs)"
-  note: "vars (acme_vars в tls) — текст до 256 знаков без кавычек и управляющих знаков; печатается с TXT-записью, как provider-name. Нет sink dpapi. Импорт пока ошибка"
+  status: done
+  ours: "crates/uniproxy-config/src/decode/acme.rs (free_text); crates/uniproxy-acme/src/client_order.rs; тест the_scheduler_and_the_text_for_the_dns_tool_are_read, a_quote_in_the_text_for_the_dns_tool_is_an_error (crates/uniproxy-config/tests/acme_sections.rs); provider_name_and_acme_vars_are_carried (импорт)"
+  note: "vars (acme_vars в tls) — текст до 256 знаков без кавычек и управляющих знаков; печатается с TXT-записью, как provider-name"
 "global/acme.scheduler":
-  status: partial
-  ours: "crates/uniproxy-config/src/model/tls.rs (AcmeScheduler), crates/uniproxy/src/certs/acme.rs (Acme::new, Runner::run); тест the_scheduler_and_the_text_for_the_dns_tool_are_read (crates/uniproxy-config/tests/acme_sections.rs)"
-  note: "tls.acme_scheduler: auto|off. off: ни один срок не наступает сам, acme renew работает, статус Stopped. Тест рантайма с off не написан"
+  status: done
+  ours: "crates/uniproxy-config/src/model/tls.rs (AcmeScheduler), crates/uniproxy/src/certs/acme.rs (Acme::new, Runner::run); тест the_scheduler_and_the_text_for_the_dns_tool_are_read (crates/uniproxy-config/tests/acme_sections.rs); without_the_scheduler_only_a_command_orders_a_certificate (crates/uniproxy/tests/acme.rs)"
+  note: "tls.acme_scheduler: auto или off. off: ни один срок не наступает сам, acme renew работает, статус Stopped"
 "acme/directory":
   status: done
   ours: "crates/uniproxy-import/src/acme.rs (keyword); тест acme_directory_and_contact_become_the_tls_block"

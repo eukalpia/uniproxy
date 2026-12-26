@@ -128,6 +128,7 @@ pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &mut Ctx<'_>) -> Option<
     let mut tcx = Ctx {
         h1_case: Default::default(),
         origins: Default::default(),
+        tracked: Default::default(),
         diags: &mut tmp,
         base_dir: cx.base_dir,
         acls: cx.acls.clone(),

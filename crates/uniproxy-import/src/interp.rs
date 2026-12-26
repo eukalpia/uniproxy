@@ -140,6 +140,8 @@ pub struct Ctx<'a> {
     pub lift: crate::lift::Lift,
     /// The sections that have been read, for `from` of a server line.
     pub origins: server_from::Origins,
+    /// The servers that others `track`, as (backend, server).
+    pub tracked: std::collections::HashSet<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
