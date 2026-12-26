@@ -40,15 +40,15 @@ impl Ends {
         }
     }
 
-    /// Where rules have moved them (`set-src`, `set-dst`).
+    /// Where rules have moved them (`set-src`, `set-dst`), which give an IPv4 address as one.
     pub fn moved(&mut self, by: &ClientEdits) {
         if by.src.is_moved()
             && let Some(client) = by.src.over(self.client.inet())
         {
-            self.client = canonical(client);
+            self.client = client.into();
         }
         if by.dst.is_moved() {
-            self.local = by.dst.over(self.local.and_then(Addr::inet)).map(canonical);
+            self.local = by.dst.over(self.local.and_then(Addr::inet)).map(Addr::from);
         }
     }
 }

@@ -121,7 +121,7 @@ fn a_version_comes_into_force_at_one_stroke() {
 /// Expressions may begin to use a list while it is changed.
 #[test]
 fn a_way_that_comes_later_finds_every_entry() {
-    let l = Arc::new(list("10.0.0.1 first\n"));
+    let l = list("10.0.0.1 first\n");
     let version = l.prepare().unwrap();
     l.add(Some(version), [(&b"10.0.0.2"[..], &b"next"[..])]).unwrap();
     let networks = Way { method: Method::Ip, ..TEXT };
@@ -133,30 +133,18 @@ fn a_way_that_comes_later_finds_every_entry() {
     // A version that has something else in it, which is no pattern for the way: nothing has changed then.
     let version = l.prepare().unwrap();
     assert!(l.add(Some(version), [(&b"x"[..], &b""[..])]).is_err());
-    l.clear(None).unwrap();
-    let texts = [TEXT, Way { method: Method::Beg, ..TEXT }, Way { method: Method::End, ..TEXT }, Way { method: Method::Sub, ..TEXT }];
-    let adds = {
-        let l = l.clone();
-        std::thread::spawn(move || {
-            for i in 0..2000u32 {
-                let key = IpAddr::from(i.to_be_bytes()).to_string();
-                l.add(None, [(key.as_bytes(), &b"v"[..])]).unwrap();
-            }
-        })
-    };
-    let ways: Vec<usize> = texts
-        .into_iter()
-        .map(|way| {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            l.way(way).unwrap()
-        })
-        .collect();
-    adds.join().unwrap();
-    for i in 0..2000u32 {
-        let key = IpAddr::from(i.to_be_bytes()).to_string();
-        for way in &ways {
-            assert!(l.contains(*way, Probe::Text(key.as_bytes())), "{key}, way {way}");
+    // Here the new way comes when the entries are at hand and nobody has put them into the list yet.
+    let texts = Way { method: Method::Beg, ..TEXT };
+    let l = list("");
+    let entries = ["a", "b", "c"].map(str::as_bytes).into_iter().inspect(|key| {
+        if *key == b"b" {
+            l.way(texts).unwrap();
         }
+    });
+    l.add(None, entries.map(|key| (key, &b"v"[..]))).unwrap();
+    let w = l.way(texts).unwrap();
+    for key in ["a", "b", "c"] {
+        assert_eq!(value(&l, w, Probe::Text(key.as_bytes())).as_deref(), Some("v"), "{key}");
     }
 }
 
