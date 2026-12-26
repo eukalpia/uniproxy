@@ -489,6 +489,9 @@ fn site(out: &mut String, s: &Site) {
         TlsMode::Off => {
             let _ = writeln!(out, "    tls: off");
         }
+        TlsMode::Internal => {
+            let _ = writeln!(out, "    tls: internal");
+        }
         TlsMode::Auto { section } if section == "default" => {
             let _ = writeln!(out, "    tls: auto");
         }

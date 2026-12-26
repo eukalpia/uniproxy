@@ -375,6 +375,8 @@ pub struct ClientAuth {
 pub enum TlsMode {
     /// The certificate is issued by ACME, in the section `section` (`default` for `tls: auto`).
     Auto { section: String },
+    /// The certificate is of an authority of this server's own, for names that no public one knows.
+    Internal,
     /// Только HTTP для этого сайта.
     Off,
     /// Сертификат и ключ из файлов.

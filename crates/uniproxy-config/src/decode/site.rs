@@ -223,6 +223,15 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
     if let (Some(e), Some(TlsMode::Off)) = (get(entries, "client_auth"), &tls) {
         d.err(e.key_pos, "client_auth вместе с tls: off: без TLS сертификат клиента не показать", None);
     }
+    if let (Some(e), Some(TlsMode::Internal)) = (get(entries, "tls"), &tls)
+    {
+        // (A client that asks for an address names nothing in its handshake.)
+        if host == "*" || host.parse::<std::net::IpAddr>().is_ok() {
+            d.err(e.value.pos, format!("tls: internal: сертификат выдаётся на имя, а у сайта \"{host}\" его нет"), Some("дайте сайту имя, например app.internal, или tls: { cert, key }".into()));
+        } else if host.strip_prefix("*.").is_some_and(|rest| !rest.contains('.')) {
+            d.err(e.value.pos, format!("tls: internal: сертификат на \"{host}\" клиенты не примут: за звёздочкой нужно хотя бы два имени"), Some("например \"*.apps.internal\", или отдельный сайт на каждое имя".into()));
+        }
+    }
     Some(Site {
         log: log?,
         spoe: spoe?,

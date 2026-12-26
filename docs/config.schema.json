@@ -4908,6 +4908,7 @@
             {
               "enum": [
                 "auto",
+                "internal",
                 "off"
               ]
             },
@@ -4944,7 +4945,7 @@
               "type": "object"
             }
           ],
-          "description": "auto (по умолчанию), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
+          "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
         },
         "to": {
           "$ref": "#/$defs/backends",

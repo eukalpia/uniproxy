@@ -108,6 +108,8 @@ struct Http {
     http3: Option<uniproxy_quic::Listener>,
     /// Gets and renews certificates; runs on one thread.
     acme: Mutex<Option<certs::Acme>>,
+    /// Makes and renews the certificates of `tls: internal`; on the same thread.
+    internal: Mutex<Option<certs::Internal>>,
 }
 
 /// The settings of `tls.ocsp`, as the update task takes them: delays in seconds.
@@ -276,9 +278,11 @@ impl Services {
         if uniproxy_io::effective_uid() == 0
             && run.chroot.is_none()
             && let (Some(user), group) = lifecycle::identity(run)?
-            && let Some(acme) = self.http.as_ref().map(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner())).as_ref().and_then(|acme| acme.as_ref())
+            && let Some(http) = &self.http
         {
-            acme.make_storage(Some(user.uid), group.or(Some(user.gid)));
+            let (uid, gid) = (Some(user.uid), group.or(Some(user.gid)));
+            http.acme.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|acme| acme.make_storage(uid, gid));
+            http.internal.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|internal| internal.make_storage(uid, gid));
         }
         Ok(())
     }
@@ -289,6 +293,9 @@ impl Services {
         rings::forward(&self.around, &config.rings)?;
         if let Some(http) = &self.http {
             lifecycle::unless_after_crash(http.svc.start_disk_caches())?;
+            if let Some(internal) = http.internal.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                lifecycle::unless_after_crash(internal.begin(std::time::SystemTime::now()))?;
+            }
         }
         let acme = self.http.as_ref().map(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()));
         if let Some(acme) = acme.as_ref().and_then(|acme| acme.as_ref()) {
@@ -411,12 +418,16 @@ impl Services {
         }
 
         let acme = self.http.as_ref().and_then(|h| h.acme.lock().unwrap().take());
+        let internal = self.http.as_ref().and_then(|h| h.internal.lock().unwrap().take());
         let ocsp = self.ocsp.lock().unwrap().take();
         let admin = self.admin.lock().unwrap().take();
-        if acme.is_some() || ocsp.is_some() || admin.is_some() {
+        if acme.is_some() || internal.is_some() || ocsp.is_some() || admin.is_some() {
             let work = move || async move {
                 if let Some(acme) = acme {
                     rt::spawn(acme.run());
+                }
+                if let Some(internal) = internal {
+                    rt::spawn(internal.run());
                 }
                 if let Some(ocsp) = ocsp {
                     rt::spawn(ocsp.run());
@@ -583,7 +594,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     let opts = HttpOptions { threads, open_files, stick: Some(all.stick.clone()), ..http_options(all.acls, dir, all.mail.cloned()) };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?.with_lookups(all.lookups.clone());
     svc.warnings.iter().for_each(|w| note!("warning: {w}"));
-    let (mut https, mut http3, mut acme) = (None, None, None);
+    let (mut https, mut http3, mut acme, mut internal) = (None, None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
     if let Some((h, address)) = certs::https(config, certs, Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options))?.zip(config.listen.https.as_ref()) {
         if let Some(a) = &h.acme {
@@ -604,7 +615,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
             svc.attach_listener(true, listener.close_handle());
             http3 = Some(listener);
         }
-        acme = h.acme;
+        (acme, internal) = (h.acme, h.internal);
         https = Some((shared, Arc::new(h.tls)));
     }
     let shared = config.listen.http.as_ref().map(|a| listen(runtime, a, &config.listen.http_opts)).transpose()?;
@@ -623,7 +634,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         let traced = svc.clone();
         lifecycle::at_the_end(move || _ = traced.flush_traces(Duration::from_millis(1500)));
     }
-    Ok(Http { svc, shared, own, https, http3, acme: Mutex::new(acme) })
+    Ok(Http { svc, shared, own, https, http3, acme: Mutex::new(acme), internal: Mutex::new(internal) })
 }
 
 /// The hostname of the syslog headers: `log-send-hostname`.
@@ -764,6 +775,7 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
             let svc = h.svc.clone();
             Box::new(move || svc.mirrors()) as _
         }),
+        internal_ca: http.and_then(|h| h.internal.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(certs::Internal::root)),
         vrrp: crate::vrrp::reader().map(|read| Box::new(read) as _),
     }
 }

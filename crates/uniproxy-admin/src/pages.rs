@@ -115,6 +115,12 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
         b"/stats.json" => Reply::ok("application/json", admin.snapshot().to_json()),
         b"/peers.json" => Reply::ok("application/json", uniproxy_api::peers::json(&peers_state(admin))),
         b"/stats.csv" => Reply::ok("text/csv; charset=utf-8", admin.snapshot().csv()),
+        // Nothing secret: clients get it to trust the sites.
+        b"/ca.pem" => match admin.internal_ca.as_ref().map(|root| root.get()) {
+            Some(Some(root)) => Reply::ok("application/x-pem-file", root.clone()),
+            Some(None) => Reply::text("503 Service Unavailable", "there is no root certificate yet\n"),
+            None => Reply::text("404 Not Found", "no site has tls: internal\n"),
+        },
         b"/healthz" => Reply::text("200 OK", "ok\n"),
         _ => Reply::text("404 Not Found", "not found\n"),
     }

@@ -170,9 +170,9 @@ pub(super) fn site_schema() -> Value {
             }), &["size"]),
             "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
             "tls": {
-                "description": "auto (по умолчанию), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
+                "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
                 "anyOf": [
-                    { "enum": ["auto", "off"] },
+                    { "enum": ["auto", "internal", "off"] },
                     object(json!({
                         "cert": { "type": "string", "minLength": 1 },
                         "key": { "type": "string", "minLength": 1 }

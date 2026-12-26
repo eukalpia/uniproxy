@@ -106,6 +106,8 @@ pub struct Admin {
     pub traces: Option<Box<dyn Fn() -> (u64, u64) + Send>>,
     /// How the copies of the routes with a `mirror` have ended; `None`: there is no such route.
     pub mirrors: Option<Box<dyn Fn() -> Copies + Send>>,
+    /// The root certificate of `tls: internal` in PEM, once there is one; `None`: no site needs it.
+    pub internal_ca: Option<Arc<std::sync::OnceLock<String>>>,
     /// Reads the state of the addresses that are shared with other machines (`vrrp`); `None` without them.
     pub vrrp: Option<Box<dyn Fn() -> uniproxy_api::vrrp::VrrpState + Send>>,
     /// The ACME certificates for `acme status`, `acme renew` and `acme challenge_ready`; `None`
@@ -329,6 +331,7 @@ mod tests {
             peers: None,
             traces: None,
             mirrors: None,
+            internal_ca: None,
             vrrp: None,
             acme: None,
         }

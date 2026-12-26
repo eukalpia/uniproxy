@@ -515,6 +515,7 @@ mod tests {
             peers: None,
             traces: None,
             mirrors: None,
+            internal_ca: None,
             vrrp: None,
             acme: None,
         }

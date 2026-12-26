@@ -18,10 +18,12 @@ mod crt_lists;
 mod dns_txt;
 mod eab;
 mod files;
+mod internal;
 
 pub(crate) use acme::{Acme, AcmeRuntime};
 use acme::publicly_certifiable;
 pub(crate) use files::Files;
+pub(crate) use internal::{Internal, root_of};
 
 /// The HTTPS side of the sites.
 pub(crate) struct Https {
@@ -30,7 +32,9 @@ pub(crate) struct Https {
     pub(crate) http3: Option<Arc<ServerConfig>>,
     /// `None`: no site is `auto`.
     pub(crate) acme: Option<Acme>,
-    /// Sites served over HTTPS (certificate files, or ACME-eligible names).
+    /// `None`: no site is `internal`.
+    pub(crate) internal: Option<Internal>,
+    /// Sites served over HTTPS (certificate files, our own certificates, or ACME-eligible names).
     pub(crate) hosts: Vec<String>,
     /// The crt-list lines of the listener, for the checks of the requests.
     pub(crate) crt: Option<Arc<uniproxy_tls::CrtShared>>,
@@ -79,7 +83,7 @@ fn https_alpn(config: &Config) -> &'static [&'static str] {
 /// Reads what the sites serve over HTTPS. `None` when no site wants it.
 pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<Option<Https>, String> {
     let params = params(&config.tls.policy, files, "tls")?;
-    let Some((certs, acme, hosts, crt)) = of_sites(config, &params, all, files)? else { return Ok(None) };
+    let Some((certs, acme, internal, hosts, crt)) = of_sites(config, &params, all, files)? else { return Ok(None) };
     // `limits.http2.enabled: false` takes `h2` out of ALPN, as HAProxy's tune.h2.fe.enabled does.
     let alpn: Vec<&[u8]> = https_alpn(config).iter().map(|p| p.as_bytes()).collect();
     let alpn = alpn.as_slice();
@@ -129,10 +133,10 @@ pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -
             Some(tls)
         }
     };
-    Ok(Some(Https { tls, http3, acme, hosts, crt: crt.map(|l| l.shared) }))
+    Ok(Some(Https { tls, http3, acme, internal, hosts, crt: crt.map(|l| l.shared) }))
 }
 
-type OfSites = (ListenerCerts, Option<Acme>, Vec<String>, Option<crt_lists::Loaded>);
+type OfSites = (ListenerCerts, Option<Acme>, Option<Internal>, Vec<String>, Option<crt_lists::Loaded>);
 
 /// The certificates of the sites, the ACME work, and who is served over HTTPS.
 fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<Option<OfSites>, String> {
@@ -160,6 +164,7 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
     let mut manual: Vec<(&Path, &Path, Vec<String>)> = Vec::new();
     let mut seen: HashMap<(&Path, &Path), usize> = HashMap::new();
     let mut auto: Vec<(String, String)> = Vec::new();
+    let mut own = Vec::new();
     let mut hosts = Vec::new();
     for site in &config.sites {
         match &site.tls {
@@ -200,6 +205,10 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
                 hosts.push(site.host.clone());
                 auto.push((section.clone(), site.host.clone()));
             }
+            TlsMode::Internal => {
+                hosts.push(site.host.clone());
+                own.push(site.host.clone());
+            }
             TlsMode::Off => {}
         }
     }
@@ -217,8 +226,9 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
     let scheduler = config.tls.acme_scheduler == AcmeScheduler::Auto;
     let dns = config.dns.main.servers.clone().unwrap_or_default();
     let acme = (!plans.is_empty()).then(|| Acme::new(plans, certs.clone(), scheduler, dns));
+    let internal = (!own.is_empty()).then(|| Internal::new(config, own, certs.clone(), files));
     certs.publish();
-    Ok(Some((certs, acme, hosts, crt)))
+    Ok(Some((certs, acme, internal, hosts, crt)))
 }
 
 /// Whether the config serves HTTPS (some site has a certificate file or a public ACME name):
@@ -235,7 +245,7 @@ pub(crate) fn wants_https(config: &Config, files: Files<'_>) -> bool {
     }
     certs.publish();
     config.sites.iter().any(|s| match &s.tls {
-        TlsMode::Manual { .. } => true,
+        TlsMode::Manual { .. } | TlsMode::Internal => true,
         TlsMode::Auto { section } => {
             set_covers(&certs, &s.host)
                 || (publicly_certifiable(&s.host) && (!s.host.starts_with('*') || acme::proves_wildcards(config, section)))

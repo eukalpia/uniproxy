@@ -76,6 +76,7 @@ mod crt_lists_https;
 mod tcp_crt_lists;
 mod tcp_tls;
 mod tcp_tls_facts;
+mod tls_internal;
 mod tracing;
 mod reload_listeners;
 mod server_state;

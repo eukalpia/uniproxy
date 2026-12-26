@@ -13,7 +13,8 @@ simpler configuration, memory safety, and more speed.
 - HTTP/1.1, HTTP/2 and HTTP/3 to clients, HTTP/1.1 and HTTP/2 to servers (gRPC with trailers and
   streaming both ways), FastCGI servers, WebSocket, raw TCP, unix sockets
 - Files from the disk as a web server: ranges, conditions, precompressed files, listings
-- TLS with SNI, automatic certificates (ACME), client certificates (mTLS), TLS to servers
+- TLS with SNI, automatic certificates (ACME), certificates of its own for internal names, client
+  certificates (mTLS), TLS to servers
 - Routing by host, path, method, header and query
 - HAProxy ACLs, sample fetches and converters; `http-request`, `http-response`,
   `http-after-response` and `tcp-request` rules; stick tables

@@ -23,6 +23,8 @@ base64 = "0.23.1"
 # x509-parser is already in the tree through rcgen. `default-features = false` keeps the
 # verification code (and its extra crypto backend) out.
 x509-parser = { version = "0.18.1", default-features = false }
+# What rcgen takes for the validity of a certificate, in the version that it brings along.
+time = { version = "0.3.55", default-features = false }
 uniproxy-buf = { workspace = true }
 uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-rt = { workspace = true }
@@ -30,5 +32,5 @@ uniproxy-tls = { path = "../uniproxy-tls" }
 
 [dev-dependencies]
 proptest = { workspace = true }
-# Same `time` as rcgen's, so test certificates can take `OffsetDateTime` validity bounds.
-time = "0.3.55"
+# A client that checks what the internal authority signs, as uniproxy-tls has it.
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging", "ring"] }

@@ -143,7 +143,7 @@ fn curve(c: AcmeKeyCurve) -> KeyCurve {
     }
 }
 
-fn default_storage() -> PathBuf {
+pub(super) fn default_storage() -> PathBuf {
     match std::env::var_os("HOME") {
         Some(h) => Path::new(&h).join(".local/share/uniproxy"),
         None => PathBuf::from("/var/lib/uniproxy"),
