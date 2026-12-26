@@ -25,7 +25,7 @@ const KEPT_OF_EACH: usize = 32 * 1024;
 /// When all that wait have so much together on a thread, each of them may only have [`KEPT_WHEN_MANY`].
 const KEPT_OF_ALL: usize = 8 << 20;
 const KEPT_WHEN_MANY: usize = 4 * 1024;
-/// The library keeps an event for a frame that takes three bytes on the wire, and a piece of a buffer.
+/// What the library keeps for a frame, however short it is: an event, and a piece of a buffer.
 const PER_FRAME: usize = 96;
 
 /// Whether more is kept for a client that has so much already, while all that wait have `together`.
