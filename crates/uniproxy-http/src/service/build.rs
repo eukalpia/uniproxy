@@ -75,6 +75,7 @@ impl HttpService {
         };
         let acls = acls.with_bandwidth(bandwidth);
         let route_names = names::of_routes(&router)?;
+        names::check_paths(config)?;
         let state_files: Vec<(String, std::path::PathBuf)> = router
             .route_ids()
             .enumerate()

@@ -60,6 +60,8 @@ mod mail;
 mod peers;
 mod proxy_from;
 
+use std::collections::HashMap;
+
 use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
@@ -365,9 +367,11 @@ fn check_acme_names(d: &mut Diags, sites_node: Option<&Node>, sites: &[Site], tl
     }
     let mut claims = Vec::new();
     if let Some(Node { kind: Kind::Map(entries), .. }) = sites_node {
+        let by_host: HashMap<&str, &TlsMode> = sites.iter().map(|s| (s.host.as_str(), &s.tls)).collect();
         for e in entries {
-            if let Some(TlsMode::Auto { section }) = sites.iter().find(|s| s.host == e.key).map(|s| &s.tls) {
-                claims.push(Claim { name: e.key.clone(), section: section.clone(), pos: e.key_pos, what: format!("сайт {}", e.key), store: false });
+            let host = e.key.to_ascii_lowercase();
+            if let Some(TlsMode::Auto { section }) = by_host.get(host.as_str()) {
+                claims.push(Claim { section: section.clone(), pos: e.key_pos, what: format!("сайт {host}"), name: host, store: false });
             }
         }
     }
@@ -382,10 +386,13 @@ fn check_acme_names(d: &mut Diags, sites_node: Option<&Node>, sites: &[Site], tl
             }
         }
     }
-    for i in 0..claims.len() {
-        let earlier = (0..i).find(|&j| claims[j].name == claims[i].name && ((claims[i].store && claims[j].store) || claims[i].section != claims[j].section));
-        if let Some(j) = earlier {
-            let (a, b) = (&claims[i], &claims[j]);
+    // (There may be tens of thousands of sites.)
+    let mut by_name: HashMap<&str, Vec<&Claim>> = HashMap::new();
+    for a in &claims {
+        let before = by_name.entry(&a.name).or_default();
+        let earlier = before.iter().find(|b| (a.store && b.store) || a.section != b.section).copied();
+        before.push(a);
+        if let Some(b) = earlier {
             d.err(a.pos, format!("имя {} уже выдаётся: {} ({})", a.name, b.what, first_at(b.pos)), Some("одно имя — одна секция и одна запись crt_store".into()));
         }
     }

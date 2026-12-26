@@ -36,6 +36,7 @@ mod log_targets;
 mod mail;
 mod peers;
 mod publish;
+mod manual;
 mod model;
 mod rates;
 mod retry_on;

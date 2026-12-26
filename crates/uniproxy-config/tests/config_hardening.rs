@@ -137,3 +137,23 @@ fn reserved_framing_and_host_headers_are_refused_for_send_name_and_unique_id() {
         assert!(!errors(&unique_id).is_empty(), "unique_id.header accepted {hdr}");
     }
 }
+
+/// What cannot be meant is an error with its place, and not taken in silence.
+#[test]
+fn contradictions_and_missing_halves_are_errors() {
+    let of = |yaml: &str| uniproxy_config::from_yaml(yaml, "t.yaml").err().map(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    let server = |more: &str| of(&format!("sites:\n  a.test:\n    to:\n      - {{ {more} }}\n"));
+    assert!(server("addr: \"https://app\", tls: false").contains("противоречит"));
+    assert!(server("addr: \"h2://app\", http2: false").contains("противоречит"));
+    assert_eq!(server("addr: \"https://app\", tls: true, http2: false"), "");
+    let app = |more: &str| of(&format!("fastcgi_apps:\n  php:\n    docroot: /srv\n    {more}\nsites:\n  a.test:\n    to: 127.0.0.1:9000\n    fastcgi: php\n"));
+    assert!(app("set_param: [{ name: PHP_ADMIN_VALUE }]").contains("value"));
+    assert!(app("set_param: [{ value: x }]").contains("name"));
+    assert!(app("pass_header: [{ if: \"{ src 10.0.0.0/8 }\" }]").contains("name"));
+    assert_eq!(app("set_param: [{ name: A, value: b }]"), "");
+    let cookie = of("sites:\n  a.test:\n    to: 127.0.0.1:1\n    cookie: { name: S, dynamic: true, dynamic_cookie_key: \"\" }\n");
+    assert!(cookie.contains("пуст"), "{cookie}");
+    let files = of("sites:\n  a.test:\n    routes:\n      - { files: /srv, server_state: off }\n");
+    assert!(files.contains("server_state"), "{files}");
+}
+

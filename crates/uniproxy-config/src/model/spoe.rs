@@ -51,8 +51,8 @@ impl SpoeEngine {
     pub const DEFAULT_MAX_FRAME_SIZE: u32 = 16_380;
     /// Minimum allowed SPOP frame size (SPOE.txt 3.2).
     pub const MIN_FRAME_SIZE: u32 = 256;
-    /// Maximum allowed SPOP frame size (`16 MiB`, matching `uniproxy-spoe`).
-    pub const MAX_FRAME_SIZE: u32 = 16 * 1024 * 1024;
+    /// The largest SPOP frame: many questions may wait at a time, each as large as this.
+    pub const MAX_FRAME_SIZE: u32 = 65_536;
     /// Default maximum frames waiting for ACK per connection.
     pub const DEFAULT_MAX_WAITING_FRAMES: u32 = 20;
     /// Upper bound on `max_waiting_frames`.
@@ -62,20 +62,21 @@ impl SpoeEngine {
 /// Timeouts of a SPOE engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpoeTimeouts {
-    /// Time allowed for connect + `AGENT-HELLO`. Default `5s`.
+    /// Time allowed for connect + `AGENT-HELLO`. Default `1s`.
     pub hello: Duration,
     /// Time an idle agent connection stays open before closing. Default `30s`.
     pub idle: Duration,
-    /// Time allowed for one question end-to-end, including waiting for a connection. Default `5s`.
+    /// Time allowed for one question end-to-end, including waiting for a connection. Default `100ms`:
+    /// an agent that hangs must not hold up every request for longer than somebody notices.
     pub processing: Duration,
 }
 
 impl Default for SpoeTimeouts {
     fn default() -> Self {
         Self {
-            hello: Duration::from_secs(5),
+            hello: Duration::from_secs(1),
             idle: Duration::from_secs(30),
-            processing: Duration::from_secs(5),
+            processing: Duration::from_millis(100),
         }
     }
 }
