@@ -560,7 +560,7 @@ Caddyfile узнаётся по имени: `Caddyfile`, `Caddyfile.*`, `*.caddy
 
 Файлы из `import` и страницы из `handle_errors` читаются рядом с Caddyfile, `{$ИМЯ}` берётся из окружения импорта. Значение
 попадает в YAML как есть, об этом сказано в предупреждении; переменная без значения и без умолчания — ошибка: Caddy
-поставил бы пустую строку. Ошибка во вставленном файле называет строку `import`, а в тексте — сам файл и его строку.
+поставил бы пустую строку. С секретами иначе, см. [«Секреты»](#секреты-caddyfile). Ошибка во вставленном файле называет строку `import`, а в тексте — сам файл и его строку.
 
 ## Порядок директив
 
@@ -590,7 +590,12 @@ Caddy выполняет директивы не в порядке файла, �
 |---|---|---|
 | адрес сайта: имя, `*.имя`, `:порт`, `http://`, `https://`, несколько через запятую | `sites`, `listen`, `listen.more` | блок с несколькими адресами пишется один раз, в `snippets`; порты кроме главных — `listen.more.port_N`. Один хост с разным содержимым для HTTP и HTTPS — один сайт с `http: serve` и условием `{ ssl_fc }` |
 | `bind`, `default_bind` | адреса в `listen` | IP и `unix//путь`; имя интерфейса — ошибка |
-| `tls` без слов, `tls почта`, `ca`, `issuer acme` | `tls: auto`, секции `acme` | |
+| `tls` без слов, `tls почта`, `ca`, `issuer acme [адрес]` с `dir`, `email`, `profile`, `disable_http_challenge` | `tls: auto`, секции `acme` | сайт, который говорит своё, получает секцию `acme_N`. Несколько `issuer` — берётся первый, с предупреждением |
+| `acme_dns`, `dns`, `tls { dns … }`, `propagation_delay`, `propagation_timeout` | `acme_dns_provider`, `dns_provider`, `dns_delay`, `dns_timeout` | см. [«Сертификаты»](#сертификаты-caddyfile) |
+| `on_demand_tls { ask … }`, `permission http`, `tls { on_demand }` | `tls.on_demand.ask`, `tls: on_demand` | без `ask` — ошибка |
+| `eab`, `acme_eab` | `eab: {key_id_file, mac_key_file}` | значения кладёте в файлы вы |
+| `key_type p256`, `p384`, `reuse_private_keys` | `key_curve`, `reuse_key` | ключи RSA и ed25519 — предупреждение, берётся P-256 |
+| сайт — IP-адрес | `tls.crt_store` с `ips` | см. [«Сертификаты»](#сертификаты-caddyfile) |
 | `tls файл ключ`, `load` | `tls: {cert, key}`, `tls.certs` | |
 | `tls internal`, `local_certs`, имена `localhost`, `*.internal`, `*.local`, `*.home.arpa` | `tls: internal` | корень у UniProxy свой: клиентам его нужно установить заново |
 | `protocols`, `ciphers`, `curves` | `tls.min_version`, `max_version`, `cipher_suites`, `curves` | в UniProxy одни на все сайты: разные у разных сайтов — ошибка |
@@ -641,13 +646,54 @@ Caddy выполняет директивы не в порядке файла, �
 поправить. Файл журнала в UniProxy один на все сайты: строки сайта со своим файлом идут в общий, с предупреждением. Делить
 файл — дело `logrotate`. Что скрывает фильтр (`ip_mask`, `delete`, `query`), того нет и в новом журнале: импорт пишет для этого свой `format`.
 
+## Сертификаты Caddyfile
+
+**Запись в DNS** (`dns-01`), без которой нет сертификата на `*.example.com`. Провайдер из `acme_dns` — для всех сайтов, из `tls { dns … }` — для
+одного; `dns` без имени берёт провайдера из глобальной настройки `dns`.
+
+| Caddy | UniProxy | Примечание |
+|---|---|---|
+| `dns cloudflare ТОКЕН`, `api_token` | `cloudflare: {token}` | `zone_token` не переносится: токен один, дайте ему *Zone / Zone / Read* или допишите `zone_id` |
+| `dns rfc2136 { server, key_name, key_alg, key }` | `rfc2136: {server, key, algorithm, secret}` | `server` — IP-адрес; `key_alg` — `hmac-sha256`, `-sha384`, `-sha512`. Другое — ошибка |
+| `dns acmedns файл.json` | `acme_dns: {url, accounts: file:файл.json}` | файл тот же, адрес сервера берётся из его `server_url`: при импорте файл должен читаться |
+| `dns acmedns { username, password, subdomain, server_url }` | `acme_dns: {url, accounts: file:acme-dns.json}` | файл с учётной записью составляете вы, вид показан в предупреждении |
+| `dns acmeproxy { endpoint, username, password }` | `webhook: {url, user, password}` | протокол тот же |
+| другой провайдер | ошибка | `webhook` со своим сервисом, CNAME `_acme-challenge` на acme-dns или свой сертификат |
+
+`dns_challenge_override_domain` писать некуда и незачем: UniProxy сам идёт по CNAME `_acme-challenge.<имя>`. `resolvers`,
+`dns_ttl` и `propagation_timeout -1` — предупреждение: запись проверяется у серверов зоны.
+
+**По первому обращению.** `on_demand` без `ask` — ошибка. «Да» — только ответ `200`, а в Caddy любой `2xx`: проверьте свой сервис. `interval` и `burst` заменяет `tls.on_demand.per_hour`. `permission` кроме `http` — ошибка.
+
+**IP-адрес вместо имени.** Caddy выпускает такому сайту сертификат своего центра, а UniProxy своим центром адресам не выдаёт. Импорт просит
+сертификат у публичного (`tls.crt_store`, у Let's Encrypt — профиль `shortlived`) и пишет правило с переходом на HTTPS. Порт HTTPS открывается,
+только если рядом есть сайт с именем. Поэтому ошибка: сайт на адресе в одиночку, на другом порту, с `client_auth`, на частном адресе
+(`10.…`, `192.168.…`, `127.…`). Во всех этих случаях нужен `tls <файл> <ключ>`.
+
+**Свой центр ACME.** Его корень (`ca_root`, `acme_ca_root`, `trusted_roots`) в YAML не задаётся: UniProxy берёт его из файла PEM, который назван в переменной
+`UNIPROXY_ACME_CA_ROOT`, один на все центры.
+
+## Секреты Caddyfile
+
+Токенов и паролей в своей конфигурации UniProxy не держит, поэтому импорт их туда не пишет, а в предупреждении называет строку и говорит, что куда
+положить. Самого секрета нет ни в YAML, ни в сообщениях.
+
+| В Caddyfile | В YAML | Что сделать |
+|---|---|---|
+| `{env.CF_API_TOKEN}`, `{$CF_API_TOKEN}` | `env:CF_API_TOKEN` | задать переменную процессу UniProxy. При импорте она не нужна |
+| `{file./run/secrets/cf}` | `file:/run/secrets/cf` | ничего |
+| сам токен | `file:cloudflare.token` | положить его в этот файл рядом с `uniproxy.yaml`, с правами `0600` |
+
+Файлы зовутся `cloudflare.token`, `tsig.secret`, `acme-dns.json`, `webhook.password`, `eab.key_id`, `eab.mac_key`; второй секрет того же вида —
+`cloudflare-2.token`. Без переменной или файла провайдера UniProxy не запустится. Значение из частей (`abc{env.X}`) — ошибка.
+
 ## Чем UniProxy отличается от Caddy
 
 О большинстве этих мест импорт говорит предупреждением, об остальных — нет: они есть у каждого сайта.
 
 | Что | Caddy | После импорта |
 |---|---|---|
-| HTTPS и перенаправление с HTTP | сами, `308` | так же; для сайта на другом порту перенаправление пишется правилом |
+| HTTPS и перенаправление с HTTP | сами, `308` | так же, и для `https://` без имени; для сайта на другом порту и на IP-адресе перенаправление пишется правилом |
 | HTTP/2, HTTP/3 | включены | так же (`listen.http3: on`); откройте UDP |
 | `X-Forwarded-For`, `-Proto`, `-Host` | пишет сам, чужим не верит | так же. За своим прокси клиент — первый справа адрес, который не в `trusted_proxies` (в Caddy так с `trusted_proxies_strict`) |
 | `Server: Caddy`, `Via` | добавляет | не добавляет; `Server` сервера проходит |
@@ -669,10 +715,10 @@ Caddy выполняет директивы не в порядке файла, �
 
 | Директива | Причина |
 |---|---|
-| `tls { dns … }`, `acme_dns`, сайт `*.имя` без своего сертификата | провайдеров DNS в UniProxy нет |
-| `on_demand`, `get_certificate`, сайт `https://` без имени и сертификата | сертификатов во время рукопожатия UniProxy не выпускает |
-| `acme_eab` | ключи привязки читаются из файлов: `tls.acme_eab` |
-| HTTPS на IP-адресе без своего сертификата | свои сертификаты UniProxy выпускает только на имена |
+| `dns` с другим провайдером, сайт `*.имя` без `dns` и без своего сертификата | см. [«Сертификаты»](#сертификаты-caddyfile) |
+| `on_demand` без `ask`, сайт `https://` без `on_demand` и без своего сертификата | сертификат получал бы любой; а без имени его не на что выпускать |
+| `get_certificate`, `issuer zerossl` без другого `issuer acme` | у ZeroSSL есть и ACME: `issuer acme https://acme.zerossl.com/v2/DV90` с `eab` |
+| `tls internal` у IP-адреса и у `https://` | свои сертификаты UniProxy выпускает только на имена |
 | матчер `file` как условие, `try_files`, где первым не `{path}` или есть `?` | условия на файлы нет |
 | `try_files` перед `reverse_proxy` или условием по пути | Caddy сначала перепишет путь, и условие увидит уже `/index.html`. Обычно это ошибка в самом Caddyfile: поместите то и другое в свои `handle` |
 | `templates`, `intercept`, `metrics`, `acme_server`, `fs`, плагины | в UniProxy этого нет |
