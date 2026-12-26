@@ -173,10 +173,10 @@ impl Request {
     }
 
     /// Logs and counts a stream head that [`Request::of`] refused before it could be served. `told`:
-    /// the log wants to hear of it.
+    /// the log wants to hear of it. (The connection has not had a request by that.)
     pub fn rejected(client: &Client, id: u64, fields: &Fields, told: bool) {
         let now = rt::now();
-        let came = Arrival::new(&client.w, &client.conn, id, client.last_request.replace(Some(now)), now, Some(now));
+        let came = Arrival::new(&client.w, &client.conn, id, client.last_request.get(), now, Some(now));
         client.conn.session.count_request();
         Request::bad(client, &came, fields.size(), told);
     }
@@ -184,7 +184,7 @@ impl Request {
     /// Logs what has ended a connection: bytes that are no protocol, or too much against it.
     pub fn unread(client: &Client) {
         let now = rt::now();
-        let came = Arrival::new(&client.w, &client.conn, 0, client.last_request.replace(Some(now)), now, None);
+        let came = Arrival::new(&client.w, &client.conn, 0, client.last_request.get(), now, None);
         Request::bad(client, &came, 0, true);
     }
 
