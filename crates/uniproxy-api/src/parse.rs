@@ -303,7 +303,7 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "libs"] => Command::ShowLibs,
         ["show", "filter", rest @ ..] if !rest.is_empty() => match crate::filters::parse(rest) {
             Ok(query) => Command::ShowFilter(query),
-            Err(message) => Command::Invalid { message },
+            Err(message) => invalid(message),
         },
         ["show", "version"] => Command::ShowVersion,
         ["show", "startup-logs"] => Command::ShowStartupLogs,

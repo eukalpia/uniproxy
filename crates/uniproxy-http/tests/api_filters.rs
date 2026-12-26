@@ -69,3 +69,25 @@ fn the_classes_are_listed_and_wrong_questions_are_answered() {
         assert!(answer.contains(why), "{answer}");
     }
 }
+
+/// Whoever sends several commands sees where each answer ends.
+#[test]
+fn an_error_ends_its_line() {
+    let commands = ["show filter classes sideways", "show filter sideways", "show filter instances nowhere", "show filter instance a.test what"];
+    rt::block_on(async move {
+        let admin = admin_of(&service("sites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n    health: off\n", HttpOptions::default()), Some(TOKEN));
+        let said = client(move || commands.map(|c| api(admin, c, Some(TOKEN)))).await;
+        assert!(said.iter().all(|s| s.ends_with("expected\n") || s.ends_with("proxy\n") || s.ends_with("class\n")), "{said:?}");
+    });
+}
+
+/// As many as the documentation says: a line for every server of a large backend.
+#[test]
+fn a_request_may_have_a_thousand_commands() {
+    rt::block_on(async move {
+        let admin = admin_of(&service("sites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n    health: off\n", HttpOptions::default()), Some(TOKEN));
+        let said = client(move || [1024, 1025].map(|n| api(admin, &"show version\n".repeat(n), Some(TOKEN)))).await;
+        assert!(said[0].lines().filter(|l| !l.is_empty()).count() == 1024, "{}", said[0].len());
+        assert!(said[1].contains("at most 1024"), "{}", said[1]);
+    });
+}

@@ -176,7 +176,7 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::ShowCliSockets => Response::ok(render::render_cli_sockets(&backend.cli_sockets())),
         Command::ShowFilter(query) => match crate::filters::answer(query, |proxy| backend.filters(proxy)) {
             Ok(text) => Response::ok(text),
-            Err(why) => Response::err(why),
+            Err(why) => Response::err(with_newline(why)),
         },
         Command::ShowLibs => Response::ok(render::render_libs(&backend.libs())),
         Command::ShowVersion => {
