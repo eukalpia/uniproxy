@@ -76,8 +76,6 @@ fn a_repeated_number_names_the_earlier_line() {
     let src = web(":8080").replace("    mode http\n", "    mode http\n    id 7\n");
     let d = fail(&src);
     assert!(has_error(&d, 9, "строка 4"), "{d:#?}");
-    let d = fail(&web(":8080").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 id 2\n    server s2 10.0.0.2:8080 id 2"));
-    assert!(has_error(&d, 9, "строка 8"), "{d:#?}");
     // The numbers of binds are those of their frontend, which here is one for both main addresses.
     let (_, d) = ok("frontend a\n    bind :80 id 1\n    mode http\n    default_backend app\nfrontend b\n    bind :443 ssl crt /a.pem id 1\n    mode http\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:80\n");
     assert!(has_warning(&d, 6, "bind id 1"), "{d:#?}");

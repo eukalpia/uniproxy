@@ -285,7 +285,11 @@ fn load_engine(
         } else if srv.params.disabled != Some(true)
             && let Some(addr) = &srv.addr
         {
-            to.push(addr.clone());
+            if to.contains(addr) {
+                cx.diags.warn(srv.line, format!("бэкенд SPOE \"{be_name}\": адрес сервера \"{}\" уже есть, агент спрашивается один раз", srv.name));
+            } else {
+                to.push(addr.clone());
+            }
         }
     }
     if to.is_empty() {

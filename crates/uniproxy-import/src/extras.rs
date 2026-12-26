@@ -50,12 +50,13 @@ pub fn caches(sections: &[Section], diags: &mut Diags) -> HashMap<String, CacheD
                 },
                 "max-object-size" => {
                     if let Some(n) = single_number(d, args, diags) {
-                        max_object = Some(n);
+                        // (Zero is the default of HAProxy.)
+                        max_object = Some(n).filter(|n| *n > 0);
                     }
                 }
                 "max-age" => match single_number(d, args, diags) {
-                    Some(n) if n >= 1 => max_age = Some(n),
-                    Some(_) => diags.error(d.line, "max-age: нужно не меньше 1 секунды"),
+                    Some(n) if (1..=crate::time::MAX_SECONDS).contains(&n) => max_age = Some(n),
+                    Some(_) => diags.error(d.line, "max-age: нужно от 1 секунды до 100 лет"),
                     None => {}
                 },
                 "process-vary" => match args {

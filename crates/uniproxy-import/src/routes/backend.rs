@@ -159,6 +159,10 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             cx.diags.error(s.line, format!("id {n} сервера \"{}\" уже занят другим сервером бэкенда", s.name));
             return None;
         }
+        if s.params.socket.socks4.is_some() && matches!(&addr, Address::Ip(a) if a.ip().to_canonical().is_ipv6()) {
+            cx.diags.error(s.line, format!("сервер \"{}\": через SOCKS4 нельзя подключиться к адресу IPv6", s.name));
+            return None;
+        }
         if out.iter().any(|b| b.addr == addr) {
             cx.diags.error(s.line, format!("адрес сервера \"{}\" повторяет другой сервер бэкенда: UniProxy требует разные адреса", s.name));
             return None;

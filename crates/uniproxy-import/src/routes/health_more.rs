@@ -4,14 +4,26 @@
 use super::health_chain::{self, Link};
 use crate::interp::{Check, CheckExtra, Ctx, Proxy, RuleKind, Server};
 use uniproxy_config::model::LinkConnect;
-use uniproxy_config::model::{CheckKind, CheckLink, HealthCheck};
+use uniproxy_config::model::{Address, CheckKind, CheckLink, HealthCheck};
 
 pub(super) fn apply(mut base: HealthCheck, back: &Proxy, servers: &[&Server], cx: &mut Ctx<'_>) -> Option<HealthCheck> {
     if !base.enabled {
         return off_or_error(base, servers, cx);
     }
     rules(&mut base, back, servers, cx);
+    unix_servers(&base, servers, cx);
     Some(base)
+}
+
+/// Nothing is "next to" a unix socket: a check that goes elsewhere has to know both the address and the port.
+fn unix_servers(route: &HealthCheck, servers: &[&Server], cx: &mut Ctx<'_>) {
+    for s in servers.iter().filter(|s| super::health_server::is_checked(s) && matches!(s.addr, Some(Address::Unix(_)))) {
+        let (p, m) = (&s.params, &s.params.more);
+        let base = p.named_check.as_ref().and_then(|n| n.resolved.as_ref()).map_or(route, |(_, check)| check);
+        if m.check_port.or(base.port).is_some() != m.check_addr.or(base.addr).is_some() {
+            cx.diags.error(s.line, format!("проверка сервера \"{}\", который слушает unix-сокет, в другом месте: нужны и addr, и port", s.name));
+        }
+    }
 }
 
 /// The rules of the check of a proxy (its `http-check` and `tcp-check` lines), for the kind of
@@ -32,6 +44,11 @@ pub(super) fn rules(base: &mut HealthCheck, back: &Proxy, servers: &[&Server], c
         set_links(base, links, servers, cx);
     } else if let Some(line) = first_tcp_step(checks) {
         cx.diags.warn(line, "правила tcp-check без option tcp-check не переносятся: проверка только соединением");
+    }
+    if let Some(Check::Http { line, .. }) = &back.check
+        && std::iter::once(&*base).chain(base.then.iter().map(|l| &l.probe)).any(|p| p.path.as_deref() == Some("*") && p.method != "OPTIONS")
+    {
+        cx.diags.error(*line, "проверка с URI * бывает только методом OPTIONS");
     }
 }
 

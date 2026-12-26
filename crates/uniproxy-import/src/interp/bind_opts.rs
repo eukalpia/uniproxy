@@ -214,6 +214,9 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
             if let Some(names) = value(args, i, opt, line, cx) {
                 b.alpn = names.text.split(',').map(str::to_string).collect();
                 b.no_alpn = false;
+                if b.alpn.iter().any(|name| !(1..=255).contains(&name.len())) {
+                    cx.diags.error(line, format!("bind alpn \"{}\": имя протокола — от 1 до 255 байт", names.text));
+                }
             }
         }
         "no-alpn" => {

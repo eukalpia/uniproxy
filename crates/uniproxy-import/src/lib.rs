@@ -178,14 +178,24 @@ fn check_listeners(built: &routes::Built, diags: &mut Diags) {
     for l in &built.tcp {
         all.push((format!("TCP {}", emit::addr(&l.listen)), l.listen.clone()));
     }
-    for (i, (la, a)) in all.iter().enumerate() {
-        for (lb, b) in &all[i + 1..] {
-            if a.overlaps(b) {
-                diags.error(
-                    0,
-                    format!("слушатели {la} и {lb} конфликтуют: один порт и пересекающиеся адреса"),
-                );
-            }
+    let of_logs = |binds: fn(&log_forwards::ForwardOut) -> &Vec<String>| {
+        let addrs = built.log_forwards.iter().flat_map(move |f| binds(f).iter().map(move |text| (format!("log-forward {} ({text})", f.name), text)));
+        addrs.filter_map(|(name, text)| Some((name, uniproxy_config::value::parse_address(text).ok()?))).collect::<Vec<_>>()
+    };
+    all.extend(of_logs(|f| &f.bind));
+    apart(&all, diags);
+    let mut datagrams = of_logs(|f| &f.dgram_bind);
+    datagrams.extend(built.http3.iter().flat_map(|(first, opts)| opts.all(first).map(|a| ("HTTP/3".to_owned(), a.clone()))));
+    apart(&datagrams, diags);
+}
+
+/// (There may be thousands of them: those of one port are compared.)
+fn apart(all: &[(String, uniproxy_config::model::Address)], diags: &mut Diags) {
+    let mut by_port: HashMap<Option<u16>, Vec<usize>> = HashMap::new();
+    for (i, (name, addr)) in all.iter().enumerate() {
+        let same = by_port.entry(addr.port()).or_default();
+        for (other, _) in same.iter().map(|&i| &all[i]).filter(|(_, b)| b.overlaps(addr)) {
+            diags.error(0, format!("слушатели {other} и {name} конфликтуют: один порт и пересекающиеся адреса"));
         }
     }
 }
@@ -331,7 +341,7 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
     built.crt_store = crt_store;
     built.cert_options = certstore::cert_options(&stores, &globals);
     built.acme_scheduler = globals.acme_scheduler.as_ref().map(|(v, _)| v.clone());
-    acme::check_names(&built, cx.diags);
+    acme::check(&built, cx.diags);
     guids::once(&mut built, cx);
     Some(built)
 }

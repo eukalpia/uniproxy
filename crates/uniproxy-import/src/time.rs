@@ -3,6 +3,9 @@
 
 use std::borrow::Cow;
 
+/// The longest time that UniProxy takes: a hundred years.
+pub const MAX_SECONDS: u64 = 100 * 365 * 86_400;
+
 pub fn parse_ms(text: &str) -> Result<u64, String> {
     parse_ms_or_none(text)?.ok_or_else(|| format!("\"{text}\": нулевая длительность не переносится"))
 }
@@ -40,6 +43,9 @@ pub fn parse_ms_or_none(text: &str) -> Result<Option<u64>, String> {
         _ => return Err(bad()),
     }
     .ok_or_else(bad)?;
+    if ms > MAX_SECONDS * 1000 {
+        return Err(format!("\"{text}\": длиннее 100 лет"));
+    }
     Ok((ms > 0).then_some(ms))
 }
 

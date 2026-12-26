@@ -49,10 +49,10 @@ pub(super) fn run(out: &mut String, built: &Built) {
         lines.push("  strict_limits: true".to_string());
     }
     if let Some(ms) = built.stop.hard() {
-        lines.push(format!("  hard_stop_after: {}", format_ms(ms)));
+        lines.push(format!("  hard_stop_after: {}", quote(&format_ms(ms))));
     }
     match built.stop.spread {
-        Some(Spread::Over(ms)) => lines.push(format!("  close_spread: {}", format_ms(ms))),
+        Some(Spread::Over(ms)) => lines.push(format!("  close_spread: {}", quote(&format_ms(ms)))),
         Some(Spread::Never) => lines.push("  close_spread: never".to_string()),
         None => {}
     }

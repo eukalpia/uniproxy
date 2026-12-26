@@ -21,7 +21,7 @@ pub(super) fn page(p: &StatsPage) -> String {
         }
     }
     if let Some(refresh) = p.refresh {
-        let _ = write!(out, ", refresh: {}", format_ms(refresh.as_millis() as u64));
+        let _ = write!(out, ", refresh: {}", quote(&format_ms(refresh.as_millis() as u64)));
     }
     for (key, texts) in [("scope", p.scope.iter().map(String::as_str).collect::<Vec<_>>()), ("admin", p.admin.iter().map(|c| c.text.as_str()).collect())] {
         if !texts.is_empty() {

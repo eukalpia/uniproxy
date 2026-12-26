@@ -1,6 +1,5 @@
 //! `guid` and `id` of the haproxy.cfg. A guid is unique among proxies, servers and listeners, a number
-//! among proxies, and among the servers of a backend. A repeat is an error at the later line, and it names
-//! the earlier one, as in HAProxy.
+//! among proxies. A repeat is an error at the later line, and it names the earlier one, as in HAProxy.
 
 use std::collections::{HashMap, HashSet};
 
@@ -37,17 +36,10 @@ pub(crate) fn check(proxies: &[Proxy], cx: &mut Ctx<'_>) {
             seen.insert(value, line);
         }
     }
-    unique(proxies.iter().filter_map(|p| p.ident.id_at.map(|(line, _)| (p.ident.id, line))), "прокси", cx);
-    for p in proxies {
-        unique(p.servers.iter().filter_map(|s| Some((s.params.id?, s.line))), "сервера", cx);
-    }
-}
-
-fn unique(ids: impl Iterator<Item = (u32, usize)>, whose: &str, cx: &mut Ctx<'_>) {
-    let mut seen: HashMap<u32, usize> = HashMap::new();
-    for (id, line) in ids {
-        if let Some(first) = seen.insert(id, line) {
-            cx.diags.error(line, format!("id {id} уже занят: строка {first}, а номер {whose} один"));
+    let mut ids: HashMap<u32, usize> = HashMap::new();
+    for (id, line) in proxies.iter().filter_map(|p| Some((p.ident.id, p.ident.id_at?.0))) {
+        if let Some(first) = ids.insert(id, line) {
+            cx.diags.error(line, format!("id {id} уже занят: строка {first}"));
         }
     }
 }
