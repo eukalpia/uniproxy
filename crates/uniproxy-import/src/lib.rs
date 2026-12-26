@@ -35,6 +35,7 @@ mod loggers_section;
 mod mailers;
 mod peers;
 mod read_file;
+mod refused;
 mod resolvers;
 mod rings;
 mod routes;
@@ -157,8 +158,13 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
                 Severity::Error => diags.error(d.line, d.message),
             }
         }
-        let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
-        diags.error(0, format!("{OWN_BUG}: {}", text.join("; ")));
+        match refused::by_lines(&errors, &yaml, &sections) {
+            Some(told) => told.into_iter().for_each(|(line, message)| diags.error(line, message)),
+            None => {
+                let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
+                diags.error(0, format!("{OWN_BUG}: {}", text.join("; ")));
+            }
+        }
         return failed(diags);
     }
     Conversion {
@@ -197,6 +203,7 @@ fn apart(all: &[(String, uniproxy_config::model::Address)], diags: &mut Diags) {
         for (other, _) in same.iter().map(|&i| &all[i]).filter(|(_, b)| b.overlaps(addr)) {
             diags.error(0, format!("слушатели {other} и {name} конфликтуют: один порт и пересекающиеся адреса"));
         }
+        same.push(i);
     }
 }
 
