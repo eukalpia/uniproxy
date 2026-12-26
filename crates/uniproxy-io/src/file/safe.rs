@@ -191,13 +191,18 @@ fn open_append_as(path: &Path, mode: u32, allow_last_link: bool, trusted_uid: Op
 /// `mode`) in the verified parent directory, then `renameat`. A link at `path` is replaced rather
 /// than followed; parent links owned by another user are refused when running as root.
 pub fn write_atomic_no_follow(path: &Path, bytes: &[u8], mode: u32, sync: bool) -> io::Result<()> {
-    write_atomic_as(path, bytes, mode, sync, trusted_link_owner())
+    write_atomic_as(path, bytes, mode, sync, trusted_link_owner()).map(drop)
 }
 
-fn write_atomic_as(path: &Path, bytes: &[u8], mode: u32, sync: bool, trusted_uid: Option<u32>) -> io::Result<()> {
+/// The same, and gives the new file, open for reading and writing: this process may lose its way to it.
+pub fn write_atomic_and_hold(path: &Path, bytes: &[u8], mode: u32) -> io::Result<File> {
+    write_atomic_as(path, bytes, mode, false, trusted_link_owner())
+}
+
+fn write_atomic_as(path: &Path, bytes: &[u8], mode: u32, sync: bool, trusted_uid: Option<u32>) -> io::Result<File> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let (dir, name) = open_parent(path, trusted_uid)?;
-    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let mut tries = 0usize;
     let (tmp_name, mut file) = loop {
         let seq = COUNT.fetch_add(1, Relaxed);
@@ -217,14 +222,13 @@ fn write_atomic_as(path: &Path, bytes: &[u8], mode: u32, sync: bool, trusted_uid
     let written = file
         .write_all(bytes)
         .and_then(|()| if sync { file.sync_all() } else { Ok(()) });
-    drop(file);
     let replaced = written.and_then(|()| rename_at(dir.as_raw_fd(), &tmp_name, &name));
     if replaced.is_err() {
         let _ = unlink_at(dir.as_raw_fd(), &tmp_name);
     } else if sync {
         sync_dir_best_effort(dir.as_raw_fd());
     }
-    replaced
+    replaced.map(|()| file)
 }
 
 /// Creates `path` and any missing parent directories without following symbolic links owned by
