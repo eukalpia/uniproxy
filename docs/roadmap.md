@@ -26,7 +26,7 @@
 | 9 | Журнал: log-format с псевдонимами `%`, профили, уровни, захват заголовков | 8.x (65) | |
 | 10 | Кеш, сжатие (gzip/brotli), http-errors / errorfile, userlist + basic auth | 6.x, прочее | |
 | 11 | Peers (синхронизация stick tables), resolvers (DNS), mailers, rings | 11.x, 5.3 | |
-| 12 | Фильтры: SPOE-аналог, bandwidth limit, trace; WASM вместо Lua | 9.x | |
+| 12 | Фильтры: SPOE, bandwidth limit, trace; WASM вместо Lua | 9.x | частично (SPOE и bandwidth готовы) |
 | 13 | HTTP/3 к клиентам готов (`listen.http3`). Не сделано: правила `quic-initial` с действиями `dgram-drop`, `send-retry`; `show quic`; QUIC к серверам (`tune.quic.be.*`). Также io_uring, IOCP, splice/sendfile | quic/http3 | частично |
 | 14 | Docker/K8s discovery (как Traefik), FastCGI | 10.x | |
 | 15 | Производительность: балансировка accept между потоками, выключаемые серверные гистограммы, паритет памяти | bench | |
@@ -47,4 +47,4 @@ HTTP/1.1 и TCP-прокси, TLS + ACME, балансировка (5 алгор
 PROXY protocol, rate limit, журнал, метрики Prometheus, импорт `haproxy.cfg`,
 HTTP→HTTPS редирект, заголовки ответа, HTTP/2, HTTP/3 к клиентам, правила, сжатие, кеш, mTLS, runtime API,
 stick-таблицы, мастер-процесс с перезапуском и перезагрузкой без потерь, менеджер перегрузки,
-watchdog.
+watchdog, SPOE (внешние агенты по протоколу SPOP).

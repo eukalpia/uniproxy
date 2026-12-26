@@ -164,6 +164,21 @@ pub trait Ctx {
         None
     }
 
+    // --- SPOE stream state ---
+    /// Whether SPOE engine `engine` has been disabled for the rest of this stream after an error
+    /// (when `continue_on_error` is false).
+    fn spoe_disabled(&self, _engine: &str) -> bool {
+        false
+    }
+    /// Cumulative SPOE processing time in milliseconds recorded so far for `engine`.
+    fn spoe_total_ms(&self, _engine: &str) -> u64 {
+        0
+    }
+    /// Whether an HTTP `on-client-session` event for `engine` has already run on this connection.
+    fn spoe_session_done(&self, _engine: &str) -> bool {
+        false
+    }
+
     // --- Stick tables (11.1) ---
     /// The stick tables of the request. `None` when the context has none, so that every
     /// stick fetch and converter fails.

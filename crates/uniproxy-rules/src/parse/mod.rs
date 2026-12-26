@@ -431,6 +431,7 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
         "wait-for-body" => wait_for_body(cx),
         "do-resolve" => resolve::do_resolve(cx),
         "do-ocsp-request" => resolve::do_ocsp_request(cx),
+        "send-spoe-group" => resolve::send_spoe_group(cx),
         "do-log" => do_log::do_log(cx),
         // --- TCP ---
         "accept" => {

@@ -10,7 +10,7 @@ use crate::lexer::Word;
 use crate::sections::Directive;
 
 /// The kinds of `type` that tcpcheck.c accepts and that we can run.
-const TYPES: &[&str] = &["tcp-check", "httpchk", "ssl-hello-chk", "smtpchk", "pgsql-check", "redis-check", "mysql-check", "ldap-check"];
+const TYPES: &[&str] = &["tcp-check", "httpchk", "ssl-hello-chk", "smtpchk", "pgsql-check", "redis-check", "mysql-check", "ldap-check", "spop-check"];
 
 /// One directive of the section.
 pub(super) fn directive(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
@@ -46,7 +46,6 @@ fn type_of(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
         return;
     };
     match kind.text.as_str() {
-        "spop-check" => cx.diags.error(line, "healthcheck: type spop-check не переносится"),
         name if TYPES.contains(&name) => {
             if name == "tcp-check" && args.len() > 1 {
                 cx.diags.error(line, "type tcp-check: лишние аргументы не переносятся");

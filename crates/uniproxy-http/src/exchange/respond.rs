@@ -430,6 +430,39 @@ pub(super) struct Ruled {
     pub bandwidth: Vec<Bandwidth>,
 }
 
+/// Runs implicit SPOE `on-server-session` rules once a backend connection is established.
+/// Zero cost when no `on-server-session` event is attached to the route.
+pub(super) async fn on_server_session(pages: &Pages<'_>, plan: &Plan, conn: &Acquired, ex: &Exchange) {
+    let w = pages.w;
+    let set = &w.svc.route_on_server[plan.route];
+    if set.is_empty() {
+        return;
+    }
+    let Some(snap) = pages.snap else { return };
+    let mut edits = uniproxy_rules::Edits::default();
+    let mut rule = 0;
+    loop {
+        snap.with_ctx(w, plan.site, plan.route, |req| {
+            let backend = Some(backend_view(&conn.server, &conn.lease, conn.reused));
+            let ctx = ResCtx { req, status: 0, headers: &[], body: None, backend, ex };
+            let mut scratch = uniproxy_acl::conv::Scratch::default();
+            let _ = set.eval_from(&ctx, &mut scratch, &mut edits, rule);
+        });
+        if edits.suspended() == Some(Suspend::Lookup)
+            && let Some(question) = edits.wanted().cloned()
+        {
+            rule = edits.resume_at();
+            let answer = w.svc.lookups.answer_for(&question, snap.client_ip()).await;
+            edits.learn(question, answer);
+            continue;
+        }
+        break;
+    }
+    if let Some(txn) = &plan.txn {
+        txn.keep(&edits);
+    }
+}
+
 /// Runs the rules on a response: `http-response` of the route then of the site (HAProxy: backend,
 /// then frontend). A `pause` holds the response, and the rules after it run then. `server` has
 /// answered, on a connection that was used before or not; `None`: the response is from the disk.
@@ -513,10 +546,16 @@ async fn run_rules(
                     }
                 }
             }
-            // The other waits are for requests only.
             (Verdict::Continue, Some(Suspend::Pause(time))) => {
                 rule = edits.resume_at();
                 rt::sleep(time).await;
+            }
+            (Verdict::Continue, Some(Suspend::Lookup)) => {
+                rule = edits.resume_at();
+                if let Some(question) = edits.wanted().cloned() {
+                    let answer = w.svc.lookups.answer_for(&question, snap.client_ip()).await;
+                    edits.learn(question, answer);
+                }
             }
             (Verdict::Continue, _) => break None,
         }

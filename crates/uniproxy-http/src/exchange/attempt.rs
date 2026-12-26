@@ -8,7 +8,7 @@ use uniproxy_h1::{Status, parse_response};
 use uniproxy_rt::{self as rt, AsyncStream as _};
 
 use super::acquire::{Acquired, Choice, Kept, Tries};
-use super::respond::{Answered, Asked, respond};
+use super::respond::{Answered, Asked, on_server_session, respond};
 use super::{Caller, Exchange, Fail, From, Outlet, Request};
 use crate::decide::Plan;
 use crate::fields::Room;
@@ -89,6 +89,7 @@ async fn ask<O: Outlet>(
     let mut refusals = 0;
     loop {
         let conn = choice.connection_for(&mut to.watch, &mut tries, kept, ex).await?;
+        on_server_session(&pages, plan, &conn, ex).await;
         let got = {
             let attempt = pin!(attempt(to.out, request, &conn, plan, w));
             to.watch.during(attempt).await.unwrap_or(Err(Miss::Final(LEFT)))

@@ -22,12 +22,13 @@ pub mod logfmt;
 pub mod matrix;
 pub mod parse;
 pub mod rule;
+pub mod spoe;
 pub mod sticking;
 mod uri;
 pub mod vars;
 
 pub use edits::DoLog;
-pub use edits::{Answer, Bandwidth, ClientEdits, EditedCtx, Edits, Header, LogLevel, Lookup, MOST_BODY, Moved, Packets, Question, StickOp, Suspend, TimeoutKind};
+pub use edits::{AgentCall, AgentOutcome, Answer, Bandwidth, ClientEdits, EditedCtx, Edits, Header, LogLevel, Lookup, MOST_BODY, Moved, Packets, Question, SpoeEdits, StickOp, Suspend, TimeoutKind};
 pub use eval::{Reply, TcpVerdict, Verdict};
 pub use logfmt::{LogFmt, LogFmtError};
 pub use matrix::NOT_IMPLEMENTED;

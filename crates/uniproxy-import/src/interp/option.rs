@@ -44,7 +44,7 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         }
         "tcp-check" => p.check = Some(Check::Tcp { line }),
         "forwardfor" => super::forwardfor::option(p, rest, line, cx, inherited),
-        "mysql-check" | "pgsql-check" | "ldap-check" | "ssl-hello-chk" => {
+        "mysql-check" | "pgsql-check" | "ldap-check" | "ssl-hello-chk" | "spop-check" => {
             wire_check(p, &name.text, rest, line, cx, inherited)
         }
         "ssl-hello" => {
@@ -109,7 +109,8 @@ fn wire_kind(name: &str, rest: &[Word]) -> Result<CheckKind, String> {
     let kind = match (name, words.as_slice()) {
         ("ldap-check", []) => CheckKind::Ldap,
         ("ssl-hello-chk", []) => CheckKind::SslHello,
-        ("ldap-check" | "ssl-hello-chk", _) => return Err(format!("option {name}: лишние аргументы не переносятся")),
+        ("spop-check", []) => CheckKind::Spop,
+        ("ldap-check" | "ssl-hello-chk" | "spop-check", _) => return Err(format!("option {name}: лишние аргументы не переносятся")),
         ("pgsql-check", ["user", user]) => CheckKind::Pgsql { user: (*user).to_string() },
         ("pgsql-check", _) => return Err("option pgsql-check: ожидалось user <имя>".into()),
         ("mysql-check", []) => CheckKind::Mysql { user: None, mode: MysqlMode::Post41 },
@@ -177,7 +178,7 @@ pub(super) fn no_option(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<
         }
     }
     match rest.first().map(|w| w.text.as_str()) {
-        Some("httpchk") | Some("tcp-check") => p.check = None,
+        Some("httpchk") | Some("tcp-check") | Some("spop-check") => p.check = None,
         Some(other) => cx.diags.warn(
             line,
             format!("no option {other} не переносится: на поведение маршрутов не влияет"),

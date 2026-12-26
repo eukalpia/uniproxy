@@ -123,6 +123,7 @@ impl CheckParams {
             CheckKind::Pgsql { user } => Probe::Protocol(Arc::new(Protocol::Pgsql { user: user.clone() })),
             CheckKind::Ldap => Probe::Protocol(Arc::new(Protocol::Ldap)),
             CheckKind::SslHello => Probe::Protocol(Arc::new(Protocol::SslHello)),
+            CheckKind::Spop => Probe::Protocol(Arc::new(Protocol::Spop)),
         };
         Ok(CheckParams {
             every: h.every,

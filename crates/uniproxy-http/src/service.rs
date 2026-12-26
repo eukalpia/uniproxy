@@ -210,6 +210,9 @@ impl RoutePins {
 pub(crate) struct SiteRules {
     pub acls: uniproxy_acl::cond::AclSet,
     pub req: uniproxy_rules::RuleSet,
+    /// Implicit SPOE `on-switching-rules` event rules, evaluated after `req` and before routing.
+    /// Empty when unused.
+    pub switching: uniproxy_rules::RuleSet,
     pub resp: uniproxy_rules::RuleSet,
     /// `http-after-response`: after `resp`, on every response (the proxy's own too).
     pub after: uniproxy_rules::RuleSet,
@@ -364,6 +367,8 @@ pub struct HttpService {
     pub warnings: Vec<String>,
     /// Per route: (`http_request`, `http_response`) rules.
     pub(crate) route_rules: Vec<(uniproxy_rules::RuleSet, uniproxy_rules::RuleSet)>,
+    /// Per route: implicit SPOE `on-server-session` rules (run once a backend connection opens).
+    pub(crate) route_on_server: Vec<uniproxy_rules::RuleSet>,
     /// The routes with `by_name`: those that a request may name.
     pub(crate) routes_for_requests: std::collections::HashMap<String, usize>,
     /// Per route: its `if` or `unless`.

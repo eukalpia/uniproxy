@@ -42,6 +42,7 @@ mod server_state;
 mod stats_file;
 mod sections;
 mod server_line;
+mod spoe;
 mod time;
 
 use diag::Diags;
@@ -294,8 +295,11 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     certstore::apply(&mut proxies, &stores, &globals, cx);
     bases::apply_ca(&mut proxies, &globals);
     routes::tcp_content::lift(&mut proxies, cx);
+    let spoe = spoe::resolve(&mut proxies, cx);
     let bandwidth = routes::limits(&mut proxies, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
+    built.spoe = spoe;
+    spoe::check_built(&built, cx);
     built.mailers = mailers::build(sections, cx.diags);
     built.peers = peers::build(sections, &stores, &globals, cx);
     peers::unsync(sections, &mut built.stick_tables);

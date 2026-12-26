@@ -72,6 +72,7 @@ pub(super) fn build_site(
         decompress,
         cache,
         client_auth: None,
+        spoe: p.spoe_engines.clone(),
     }
 }
 

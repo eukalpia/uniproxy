@@ -53,6 +53,7 @@ pub(super) fn health(h: &HealthCheck, tcp: bool) -> String {
         CheckKind::SslHello => out.push_str("type: ssl_hello, "),
         CheckKind::Redis => out.push_str("type: redis, "),
         CheckKind::Smtp => out.push_str("type: smtp, "),
+        CheckKind::Spop => out.push_str("type: spop, "),
         // The default of a TCP listener; the importer makes no others.
         CheckKind::Tcp => {}
     }

@@ -24,5 +24,6 @@ mod tcp_parse;
 mod tcp_set_var;
 mod response_headers;
 mod resolve_parse;
+mod spoe;
 mod timing_parse;
 mod vars;

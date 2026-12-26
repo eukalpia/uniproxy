@@ -16,6 +16,10 @@ pub struct Introduction {
 }
 
 impl Introduction {
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.v1 || self.v2
+    }
+
     /// The version, and what it says besides the addresses. v2 wins when both are set.
     pub(crate) fn of_server(&self, name: &str, line: usize, cx: &mut Ctx<'_>) -> (ProxyProtocol, Option<ProxyV2>) {
         let more = Some(&self.more).filter(|m| **m != ProxyV2::default()).cloned();

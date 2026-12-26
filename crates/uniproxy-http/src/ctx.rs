@@ -262,6 +262,15 @@ impl Ctx for ReqCtx<'_> {
             None => uniproxy_rules::vars::process_value(name),
         }
     }
+    fn spoe_disabled(&self, engine: &str) -> bool {
+        self.txn.is_some_and(|t| t.spoe_disabled(engine))
+    }
+    fn spoe_total_ms(&self, engine: &str) -> u64 {
+        self.txn.map_or(0, |t| t.spoe_total_ms(engine))
+    }
+    fn spoe_session_done(&self, engine: &str) -> bool {
+        self.txn.is_some_and(|t| t.spoe_session_done(engine))
+    }
     fn http_auth_groups(&self, userlist: &str, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         let Some(a) = self.auth else { return false };
         let Some(user) = a.user(userlist) else { return false };
@@ -310,6 +319,15 @@ impl Ctx for ResCtx<'_> {
     }
     fn var(&self, name: &str) -> Option<Sample<'_>> {
         self.req.var(name)
+    }
+    fn spoe_disabled(&self, engine: &str) -> bool {
+        self.req.spoe_disabled(engine)
+    }
+    fn spoe_total_ms(&self, engine: &str) -> u64 {
+        self.req.spoe_total_ms(engine)
+    }
+    fn spoe_session_done(&self, engine: &str) -> bool {
+        self.req.spoe_session_done(engine)
     }
     fn unique_id(&self) -> Option<&[u8]> {
         self.req.unique_id()

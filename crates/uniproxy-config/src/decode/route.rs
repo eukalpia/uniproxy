@@ -12,11 +12,12 @@ use super::health::Named;
 use super::mail::AlertsPatch;
 use super::proxy::decode_proxy;
 use super::rules::{decode_header_rules, decode_matchers, decode_route_condition, decode_rule_list};
+use super::spoe::decode_spoe_refs;
 use super::util::{LIST_MSG, bool_value, fields, get, null_error, parse_count, plain_typed, required, text};
 
 const ROUTE_KEYS: &[&str] = &[
     "name", "id", "guid", "path", "methods", "header", "query", "if", "unless", "by_name", "use_route", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "server_state", "checkcache",
-    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts",
+    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts", "spoe",
 ];
 
 /// What goes with `use_route`.
@@ -177,6 +178,10 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
+    let spoe = match get(entries, "spoe") {
+        Some(e) => decode_spoe_refs(d, &e.value),
+        None => Some(Vec::new()),
+    };
 
     if !files_ok {
         return None;
@@ -198,6 +203,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
             http_request: route_req?,
             http_response: route_resp?,
             http_after_response: route_after?,
+            spoe: spoe?,
         },
         pos,
     ))

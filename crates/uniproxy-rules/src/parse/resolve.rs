@@ -53,3 +53,17 @@ pub(super) fn do_ocsp_request(cx: &Cx) -> PResult<Action> {
     uniproxy_acl::fetch::want_chains();
     Ok(Action::CheckCert { status, reason })
 }
+
+pub(super) fn send_spoe_group(cx: &Cx) -> PResult<Action> {
+    if cx.inner.is_some() {
+        return perr(cx.kw_pos, "'send-spoe-group' takes no parenthesised arguments");
+    }
+    let engine = cx.arg(0, "<engine>")?.text.clone();
+    let group = cx.arg(1, "<group>")?.text.clone();
+    cx.no_more(2)?;
+    Ok(Action::SpoeGroup {
+        engine,
+        group,
+        bound: None,
+    })
+}

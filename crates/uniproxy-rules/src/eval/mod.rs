@@ -96,7 +96,7 @@ impl RuleSet {
                     continue;
                 }
             }
-            match resolve::ask(&rule.action, index, ctx, scratch, edits) {
+            match resolve::ask(&rule.action, index, ctx, scratch, edits, crate::spoe::SpoeMode::Http) {
                 Some(true) => return Verdict::Continue,
                 Some(false) => continue,
                 None => {}
@@ -383,7 +383,12 @@ impl RuleSet {
                 let _ = change_client(action, ctx, ctx.payload_may_change(), scratch, edits);
             }
             // Stopped in `eval_from`, before `run` sees them.
-            Action::Pause(_) | Action::WaitForBody { .. } | Action::Resolve(_) | Action::CheckCert { .. } => {}
+            Action::Pause(_)
+            | Action::WaitForBody { .. }
+            | Action::Resolve(_)
+            | Action::CheckCert { .. }
+            | Action::SpoeEvent { .. }
+            | Action::SpoeGroup { .. } => {}
             Action::DoLog(profile, to) => edits.push_do_log(profile.clone(), self.phase, to.clone()),
             // TCP-only actions: the parser never puts them in an HTTP rule set.
             Action::TcpAccept | Action::SendRetry | Action::Close | Action::ExpectProxy => {}

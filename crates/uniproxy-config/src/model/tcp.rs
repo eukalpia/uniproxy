@@ -44,6 +44,8 @@ pub struct TcpListener {
     /// Маршруты (HAProxy `use_backend ... if ...`): проверяются по порядку, первый подошедший побеждает.
     /// Имена уникальны в листенере.
     pub routes: Vec<TcpRoute>,
+    /// SPOE engines attached to this TCP listener (`spoe: [engine]`, HAProxy `filter spoe`).
+    pub spoe: Vec<RuleText>,
 }
 
 impl TcpListener {

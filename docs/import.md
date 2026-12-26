@@ -65,7 +65,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `mailers NAME`, `mailer NAME ip:port`, `timeout mail` | `mailers` (верхний уровень) | без `mailer` секция пропускается с предупреждением; неизвестная секция в `email-alert` — ошибка |
 | `email-alert` в `backend`, `listen` (и в `defaults`) | `alerts` маршрута или TCP-листенера | без `mailers`, `from` или `to` — предупреждение и без писем, как в HAProxy; `email-alert` во `frontend` — предупреждение; имя хоста `mailer` в имени не сохраняется |
 | `listen` | фронтенд и бэкенд в одной секции | если правил по хосту нет, маршрут ведёт на сам `listen` |
-| `mode http` / `mode tcp` | режим фронтенда; без `mode` — `tcp` (как в HAProxy) | режимы фронтенда и бэкенда должны совпадать |
+| `mode http` / `mode tcp` / `mode spop` | режим секции; без `mode` — `tcp` (как в HAProxy); `mode spop` — только в `backend` для агентов SPOE | режимы фронтенда и бэкенда должны совпадать; `mode spop` во фронтенде — ошибка |
 | `bind :80`, `bind IP:PORT` | `listen.http` (единственный адрес) | несколько разных HTTP-адресов — ошибка |
 | `bind :443 ssl crt FILE` | `listen.https` и `tls: {cert: FILE, key: FILE}` у сайтов | предупреждение: PEM с ключом должен приниматься UniProxy |
 | `bind :993 ssl crt ...` во фронтенде `mode tcp` | `tls` TCP-листенера: `cert`, `certs`, `alpn`, `client_auth`, версии | у каждого `bind` свой набор |
@@ -172,6 +172,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `option httpchk [МЕТОД] /p` / `http-check send meth GET uri /p` | `health.path`, `health.method` | без метода — `OPTIONS`, как в HAProxy |
 | `check` без `option httpchk`, `option tcp-check` | `health.type: tcp` | проверка — само соединение |
 | `option mysql-check`, `pgsql-check`, `ldap-check`, `ssl-hello-chk` | `health.type`, `user`, `mysql` | |
+| `option spop-check`, `healthcheck` с `type spop-check` | `health.type: spop` (для SPOE — `spoe.<имя>.health`) | SPOP `HELLO` с флагом `healthcheck` |
 | `hash-type`, `hash-balance-factor` | `hash` | без `hash-type` остаётся наш `rendezvous`: ключи попадут не на те же серверы, что у HAProxy, но при отказе сервера переедут только его ключи |
 | `stick-table` любой секции | `stick_tables`, имя — имя секции | таблица, которую UniProxy не умеет (`write-to`, `key`, без `size` или `store`), — предупреждение, а правило, которое её называет, — ошибка |
 | `track-sc0..2`, `sc-inc-gpc*`, `sc-add-gpc`, `sc-set-gpt*`, `sc*_*`, `src_*`, `table_*`, `in_table` в `http-request`, `http-response`, `tcp-request` | те же строки правил | как есть; где правило не называет таблицу (`track-sc0 src`, `src_conn_rate gt 10`), дописывается таблица секции: в HAProxy имеется в виду она |
@@ -183,6 +184,8 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `tcp-request content` в backend `mode http` | первые правила `http_request` маршрута этого бэкенда | как во фронтенде |
 | `tcp-response content` в backend `mode http` | первые правила `http_response` маршрута | `reject` в ответе закрывает соединение без ответа клиенту (расширение UniProxy: HAProxy такого не знает) |
 | `tcp-request content` в backend `mode tcp` | правила `tcp_request` слушателя, в конце его списка | только у пула по умолчанию без маршрутов; при маршрутах — ошибка с подсказкой |
+| `filter spoe [engine NAME] config FILE`, `filter-config spoe id ID enabled ...` | блок `spoe` и `spoe: [NAME]` у сайта, маршрута или TCP-листенера | см. «Внешние агенты (SPOE)» |
+| `send-spoe-group ENGINE GROUP [if\|unless]` | та же строка правила в `http_request`/`http_response`/`tcp_request`/`tcp_response` | неизвестный движок или группа — ошибка с номером строки |
 | `userlist NAME` с `user` и `group` | `userlists` | см. «Списки пользователей» |
 | `compression algo`, `compression type` | `compress` сайта | см. «Сжатие» |
 | `cache NAME` и `http-request cache-use NAME` / `http-response cache-store NAME` | `cache` сайта | см. «Кеш» |
@@ -331,6 +334,22 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 - Места `server-template` безымянные: `use-server` по именам `ПРЕФИКСN` не работает (предупреждение).
 - Секция `resolvers`, на которую никто не ссылается, не переносится (предупреждение).
 
+## Внешние агенты (`filter spoe` → `spoe`)
+
+- `filter spoe [engine NAME] config FILE` (и `filter-config spoe id ID enabled ...`) читает файл
+  конфигурации SPOE относительно каталога `haproxy.cfg`: области `[NAME]`, секции `spoe-agent`,
+  `spoe-message` (`args`, `event ... [if|unless]`, `acl`) и `spoe-group` (`messages`).
+  `filter-config spoe` без `enabled` пропускается с предупреждением.
+- `use-backend` агента должен указывать на `backend` в режиме `spop` или `tcp`; его серверы
+  переносятся в `spoe.<имя>.to`, а `option spop-check` / `server ... check` — в `spoe.<имя>.health`.
+- Переносятся таймауты (`hello`, `idle`, `processing`), `max-frame-size`, `max-waiting-frames`,
+  `register-var-names`, `log`, `option pipelining`, `continue-on-error`, `force-set-var`,
+  `dontlog-normal`, `set-on-error`, `set-process-time`, `set-total-time`, `var-prefix` (и `no option ...`).
+- Устаревшие директивы HAProxy (`maxconnrate`, `maxerrrate`, `option async`,
+  `option send-frag-payload`) пропускаются с предупреждением.
+- Неизвестные движки/группы, отсутствующие области `[NAME]`, неверные события для HTTP/TCP и
+  неизвестные директивы в файле SPOE дают ошибку с номером строки.
+
 ## Ограничения формата, найденные при импорте
 
 Эти пункты требуют изменения формата (`docs/config.md`), а не импортёра:
@@ -391,7 +410,7 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 | `http-error` | подмена тела ответа не поддержана (`errorfile` переносится) |
 | `cookie ... postonly`, `cookie ... attr` | в UniProxy нет таких атрибутов |
 | `appsession` | привязка сессий по заголовкам не поддержана |
-| `lua-load`, `spoe`, `filter`, `external-check` | выполнение кода и внешние фильтры |
+| `lua-load`, `filter trace`, `filter-sequence`, `external-check` | выполнение кода, отладочный фильтр и порядок фильтров (`bwlim-in/out`, `spoe`, сжатие и кеш переносятся) |
 | `default-path`, `crt-base`, `setenv` | меняют пути или окружение, результат нельзя проверить здесь |
 | `.if`, `.endif`, `.notice` | препроцессор: результат зависит от окружения |
 | `peers`, `ring` и др. секции | не поддержаны |
@@ -428,6 +447,8 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 - `roundtrip.rs` — враждебные строки правил (кавычки, обратный слеш, `#`, `{}`, `%[...]`, юникод)
   переживают YAML и совпадают побайтно;
 - `errors.rs` — ошибки и предупреждения с номерами строк;
+- `spoe.rs` — `filter spoe`, `filter-config spoe`, файл SPOE с областями `[NAME]`, `mode spop`,
+  `option spop-check`, `healthcheck type spop-check`, пример из `SPOE.txt` 2.5, ошибки и предупреждения;
 - `golden.rs` — реалистичный конфиг (`tests/golden/site.cfg`) и его ожидаемый YAML и диагностики;
 - `invariants.rs` — детерминизм, примеры из поставки HAProxy не падают, свойства
   (случайный текст и структурный фаззинг по словарю директив), выданный YAML всегда загружается;

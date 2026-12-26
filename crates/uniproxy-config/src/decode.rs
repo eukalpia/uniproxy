@@ -42,6 +42,7 @@ pub(crate) mod proxy_v2;
 mod route;
 mod rules;
 mod site;
+mod spoe;
 mod stick;
 mod track;
 mod use_route;
@@ -84,7 +85,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes"];
+    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes", "spoe"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -172,6 +173,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_fastcgi_apps(d, &e.value),
         None => Some(Vec::new()),
     };
+    let spoe = match get(entries, "spoe") {
+        Some(e) => spoe::decode_spoe(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let tcp_entry = get(entries, "tcp");
     let mut tcp = match tcp_entry {
         Some(e) => decode_tcp_list(d, &e.value, &named, &tls.as_ref().map(|t| t.policy.clone()).unwrap_or_default()),
@@ -211,13 +216,32 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             .iter()
             .chain(sites.iter().filter_map(|s| s.log.as_ref()).flat_map(|l| &l.targets))
             .chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.targets))
+            .chain(spoe.as_deref().unwrap_or(&[]).iter().flat_map(|e| &e.log.targets))
             .chain(log_forwards.iter().flat_map(|f| &f.targets)),
     );
     check_logger_names(
         d,
         loggers.as_deref().unwrap_or(&[]),
-        log.as_ref().map(|l| l.to.as_slice()).unwrap_or(&[]).iter().chain(sites.iter().filter_map(|s| s.log.as_ref()).flat_map(|l| &l.to)).chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.to)),
+        log.as_ref()
+            .map(|l| l.to.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .chain(sites.iter().filter_map(|s| s.log.as_ref()).flat_map(|l| &l.to))
+            .chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.to))
+            .chain(spoe.as_deref().unwrap_or(&[]).iter().flat_map(|e| &e.log.to)),
     );
+    let mut active_listeners: Vec<&Address> = Vec::new();
+    if let Some(l) = listen.http.listener().filter(|l| !sites.is_empty() || l.pos.is_some()) {
+        active_listeners.push(&l.addr);
+    }
+    if let Some(l) = listen.https.listener().filter(|l| sites.iter().any(|s| s.tls != TlsMode::Off) || l.pos.is_some()) {
+        active_listeners.push(&l.addr);
+    }
+    if let Some(l) = &listen.admin {
+        active_listeners.push(&l.addr);
+    }
+    active_listeners.extend(tcp.iter().map(|(t, _)| &t.listen));
+    spoe::check_refs(d, spoe.as_deref().unwrap_or(&[]), &sites, &tcp, &active_listeners);
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
     track::check_tracks(d, &sites);
@@ -258,6 +282,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         acme,
         global_vars,
         http_codes,
+        spoe: spoe?,
         http_errors,
         listen: Listen {
             http: listen.http.listener().map(|l| l.addr.clone()),

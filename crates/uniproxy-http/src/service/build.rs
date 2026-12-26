@@ -101,15 +101,28 @@ impl HttpService {
             .map(|(id, name)| fastcgi_of_route(&router.route_config(id).action, name, &config.fastcgi_apps, &acls, &mut errors))
             .collect();
         let stick = (!stick_tables.is_empty()).then(|| uniproxy_core::stick::Shared { tables: Arc::clone(&stick_tables), epoch });
-        let front = FrontRules::compile(&config.listen.acls, &config.listen.tcp_request, &config.listen.quic_initial, acls.clone())
+        let spoe_registry = match uniproxy_core::agents::compile_registry(config, &acls) {
+            Ok(reg) => reg,
+            Err(e) => {
+                errors.push(e);
+                uniproxy_rules::spoe::SpoeRegistry::new()
+            }
+        };
+        let mut front = FrontRules::compile(&config.listen.acls, &config.listen.tcp_request, &config.listen.quic_initial, acls.clone())
             .unwrap_or_else(|e| {
                 errors.push(e);
                 None
             })
             .map(|rules| Front { rules, stick });
+        if let Some(f) = front.as_mut()
+            && let Err(e) = f.rules.bind_spoe(&spoe_registry)
+        {
+            errors.push(e);
+        }
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
-        let route_rules: Vec<RouteRules> =
+        let mut route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
+        let route_on_server = attach_spoe(config, &router, &spoe_registry, &mut site_rules, &mut route_rules, &mut errors);
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &routes, &site_rules, &mut errors)).collect();
         let route_sticks = router.route_ids().map(|id| sticks_of_route(&router, id, &routes, &site_rules, &stick_tables, &mut errors)).collect();
         let mut site_ext: Vec<SiteExt> = config.sites.iter().zip(&site_rules).map(|(s, r)| extras_of_site(s, r, &mut errors)).collect();
@@ -161,8 +174,9 @@ impl HttpService {
             || front.as_ref().is_some_and(|f| f.rules.leaves_state())
             || names::reads_last_rule(config)
             || site_ext.iter().any(|s| s.unique_id.is_some() || s.captures.iter().any(|c| c.count > 0))
-            || site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::leaves_state)
-            || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::leaves_state);
+            || site_rules.iter().flat_map(|s| [&s.req, &s.switching, &s.resp, &s.after]).any(RuleSet::leaves_state)
+            || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::leaves_state)
+            || route_on_server.iter().any(RuleSet::leaves_state);
         let mut route_after = Vec::with_capacity(route_rules.len());
         let mut route_main = Vec::with_capacity(route_rules.len());
         for r in route_rules {
@@ -232,6 +246,7 @@ impl HttpService {
             keeps_state,
             warnings,
             route_rules: route_main,
+            route_on_server,
             route_conds,
             routes_for_requests,
             route_body,
@@ -452,7 +467,125 @@ fn rules_of_site(site: &Site, mut acls: uniproxy_acl::cond::AclSet, errors: &mut
     let sets = [&site.http_request, &site.http_response, &site.http_after_response];
     let mut slots = [&site.captures.request, &site.captures.response].map(|specs| specs.iter().map(|s| s.len).collect());
     let RouteRules { req, resp, after } = rule_sets(sets, &acls, site.tarpit, site, &mut slots, errors);
-    SiteRules { acls, req, resp, after, slots }
+    SiteRules { acls, req, switching: RuleSet::empty(Phase::Request), resp, after, slots }
+}
+
+/// Binds `send-spoe-group` rules and prepends implicit SPOE event rules for every site and route
+/// in HAProxy evaluation order (`flt_spoe.c`). Returns per-route `on-server-session` rule sets.
+fn attach_spoe(
+    config: &Config,
+    router: &Router,
+    registry: &uniproxy_rules::spoe::SpoeRegistry,
+    site_rules: &mut [SiteRules],
+    route_rules: &mut [RouteRules],
+    errors: &mut Vec<String>,
+) -> Vec<RuleSet> {
+    let mut bind = |set: &mut RuleSet| {
+        if let Err(es) = set.bind_spoe(registry) {
+            errors.extend(es.iter().map(|e| format!("{}: {}", e.pos, e.message)));
+        }
+    };
+    for sr in site_rules.iter_mut() {
+        bind(&mut sr.req);
+        bind(&mut sr.resp);
+        bind(&mut sr.after);
+    }
+    for rr in route_rules.iter_mut() {
+        bind(&mut rr.req);
+        bind(&mut rr.resp);
+        bind(&mut rr.after);
+    }
+
+    let mut route_on_server: Vec<RuleSet> = (0..route_rules.len()).map(|_| RuleSet::empty(Phase::Request)).collect();
+    if registry.is_empty() {
+        return route_on_server;
+    }
+
+    // Track which sites use shorthand single-route form (no explicit routes or route rules)
+    // so `on-backend-http-request` attached at site level runs before `site.http_request`.
+    let mut site_shorthand = vec![false; config.sites.len()];
+    for (s_idx, site) in config.sites.iter().enumerate() {
+        let shorthand = site.routes.len() == 1
+            && site.routes[0].name.is_none()
+            && site.routes[0].http_request.is_empty()
+            && site.routes[0].spoe.is_empty();
+        site_shorthand[s_idx] = shorthand;
+        let engines: Vec<_> = site
+            .spoe
+            .iter()
+            .filter_map(|e| registry.get(&e.text).cloned())
+            .collect();
+        if engines.is_empty() {
+            continue;
+        }
+        let mut req_events = Vec::new();
+        for eng in &engines {
+            req_events.push((Arc::clone(eng), "on-client-session", true));
+        }
+        for eng in &engines {
+            req_events.push((Arc::clone(eng), "on-frontend-http-request", false));
+        }
+        if shorthand {
+            for eng in &engines {
+                req_events.push((Arc::clone(eng), "on-backend-http-request", false));
+            }
+        }
+        site_rules[s_idx].req.prepend_spoe_events(req_events);
+
+        let switching_events: Vec<_> = engines
+            .iter()
+            .map(|eng| (Arc::clone(eng), "on-switching-rules", false))
+            .collect();
+        site_rules[s_idx].switching.prepend_spoe_events(switching_events);
+    }
+
+    for id in router.route_ids() {
+        let r_idx = id.index();
+        let s_idx = router.site_of(id).index();
+        let site = &config.sites[s_idx];
+        let route = router.route_config(id);
+
+        let site_engines: Vec<_> = site
+            .spoe
+            .iter()
+            .filter_map(|e| registry.get(&e.text).cloned())
+            .collect();
+        let route_engines: Vec<_> = route
+            .spoe
+            .iter()
+            .filter_map(|e| registry.get(&e.text).cloned())
+            .collect();
+
+        // `on-backend-http-request`: site-level (when not shorthand) then route-level.
+        let mut be_req_events = Vec::new();
+        if !site_shorthand[s_idx] {
+            for eng in &site_engines {
+                be_req_events.push((Arc::clone(eng), "on-backend-http-request", false));
+            }
+        }
+        for eng in &route_engines {
+            be_req_events.push((Arc::clone(eng), "on-backend-http-request", false));
+        }
+        route_rules[r_idx].req.prepend_spoe_events(be_req_events);
+
+        // `on-server-session`: site-level then route-level.
+        let srv_events: Vec<_> = site_engines
+            .iter()
+            .chain(&route_engines)
+            .map(|eng| (Arc::clone(eng), "on-server-session", false))
+            .collect();
+        route_on_server[r_idx].prepend_spoe_events(srv_events);
+
+        // `on-http-response`: site-level then route-level, prepended to route response rules
+        // so both route and site `http_response` rules observe its variables.
+        let resp_events: Vec<_> = site_engines
+            .iter()
+            .chain(&route_engines)
+            .map(|eng| (Arc::clone(eng), "on-http-response", false))
+            .collect();
+        route_rules[r_idx].resp.prepend_spoe_events(resp_events);
+    }
+    route_on_server
 }
 
 fn rules_of_route(router: &Router, id: uniproxy_route::RouteId, site_rules: &mut [SiteRules], errors: &mut Vec<String>) -> RouteRules {
@@ -572,7 +705,7 @@ fn extras_of_site(site: &Site, rules: &SiteRules, errors: &mut Vec<String>) -> S
         captures: [slots(&site.captures.request, &rules.slots[0]), slots(&site.captures.response, &rules.slots[1])],
         body: BodyWatch::of(site.acls.iter().map(|a| &a.body).chain(&site.http_request).chain(&conds), &rules.req),
         default_route: None,
-        asks_for_routes: !conds.is_empty(),
+        asks_for_routes: !conds.is_empty() || !rules.switching.is_empty(),
         rules_see_response: crate::site_opts::rules_see_response(site),
         normalizes_uri: rules.req.normalizes_uri(),
     }

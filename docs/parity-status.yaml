@@ -955,8 +955,8 @@
   note: "отличия: имя из запроса ведёт только к маршруту с by_name (в HAProxy — к любому бэкенду); два TCP-фронтенда с одним бэкендом получают каждый свой пул, и импорт об этом предупреждает"
 "proxy/mode":
   status: partial
-  ours: "две секции: sites (HTTP) и tcp (TCP)"
-  note: "режим задаётся секцией (sites или tcp); mode spop заменяют настройки SPOE; mode log (бэкенд журнала, backend@) нет"
+  ours: "две секции: sites (HTTP) и tcp (TCP); mode spop -> бэкенд SPOE в crates/uniproxy-import/src/spoe.rs (тест spop_check_groups_options_and_healthcheck_section_import)"
+  note: "режим задаётся секцией (sites, tcp или spoe); mode spop переносится для бэкендов SPOE; mode log (бэкенд журнала, backend@) нет"
 "proxy/http-request":
   status: done
   ours: "sites.*.http_request и routes[].http_request -> crates/uniproxy-http/src/decide/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
@@ -1563,13 +1563,13 @@
   note: "взвешенный round-robin"
 "server/healthcheck":
   status: partial
-  ours: "server ... healthcheck NAME -> crates/uniproxy-import/src/interp/server.rs (NamedRef), crates/uniproxy-import/src/routes/health_named.rs (resolve), crates/uniproxy-import/src/routes/health_server.rs (of_server); вывод: crates/uniproxy-import/src/emit/health.rs (use:, checks); в UniProxy: crates/uniproxy-config/src/decode/server_check.rs (use); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_server_takes_the_section_as_its_check, the_server_keeps_its_own_intervals_over_the_section, a_server_that_names_no_section_is_an_error_at_its_line, healthcheck_at_a_server_without_check_is_a_warning_and_no_check)"
-  note: "без check строка healthcheck не включает проверку (как в HAProxy, с предупреждением). Свои параметры сервера (inter, rise, port и др.) остаются у сервера. Не переносится: type spop-check (SPOP-проверки нет совсем); httpchk с Host из выражения (%[srv_name])"
+  ours: "server ... healthcheck NAME -> crates/uniproxy-import/src/interp/server.rs (NamedRef), crates/uniproxy-import/src/routes/health_named.rs (resolve), crates/uniproxy-import/src/routes/health_server.rs (of_server); вывод: crates/uniproxy-import/src/emit/health.rs (use:, checks); в UniProxy: crates/uniproxy-config/src/decode/server_check.rs (use); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_server_takes_the_section_as_its_check, the_server_keeps_its_own_intervals_over_the_section, a_server_that_names_no_section_is_an_error_at_its_line, healthcheck_at_a_server_without_check_is_a_warning_and_no_check), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import)"
+  note: "без check строка healthcheck не включает проверку (как в HAProxy, с предупреждением). Свои параметры сервера (inter, rise, port и др.) остаются у сервера. Не переносится: httpchk с Host из выражения (%[srv_name])"
 
 "healthcheck/healthcheck":
   status: partial
-  ours: "раздел healthcheck NAME -> crates/uniproxy-import/src/routes/health_named.rs (build), crates/uniproxy-import/src/interp/healthcheck_section.rs (type, http-check, tcp-check); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_redis_section_is_a_redis_check, tcp_check_rules_of_a_section_are_steps_of_a_connection_check, a_section_without_type_is_an_error_at_its_line, a_rule_of_another_kind_than_the_type_is_an_error, a_name_the_configuration_does_not_take_is_renamed_with_a_warning); в UniProxy: checks верхнего уровня (decode_named_checks)"
-  note: "имя с символами вне букв, цифр, _ - . заменяется на _ (с предупреждением); директивы кроме type, http-check и tcp-check — ошибка. Не переносится: type spop-check; httpchk с Host из выражения (%[srv_name])"
+  ours: "раздел healthcheck NAME -> crates/uniproxy-import/src/routes/health_named.rs (build), crates/uniproxy-import/src/interp/healthcheck_section.rs (type, http-check, tcp-check); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_redis_section_is_a_redis_check, tcp_check_rules_of_a_section_are_steps_of_a_connection_check, a_section_without_type_is_an_error_at_its_line, a_rule_of_another_kind_than_the_type_is_an_error, a_name_the_configuration_does_not_take_is_renamed_with_a_warning), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import); в UniProxy: checks верхнего уровня (decode_named_checks)"
+  note: "имя с символами вне букв, цифр, _ - . заменяется на _ (с предупреждением); директивы кроме type, http-check и tcp-check — ошибка. Не переносится: httpchk с Host из выражения (%[srv_name])"
 
 "server/check":
   status: done
@@ -3438,8 +3438,8 @@
   note: "у TCP-листенера — tcp_response; в backend mode http — первые правила http_response маршрута, reject закрывает соединение без ответа (расширение: HAProxy в http-response reject не знает). wait_end в правилах ответа не проверен. res.len, res.payload_lv, res.ssl_hello_type проверены (crates/uniproxy/tests/tcp_response_fetch.rs). Правила ответа видят первые байты сервера, которые уходят клиенту первыми. Без inspect-delay решают по первому пришедшему куску. set-bandwidth-limit в них действует на весь ответ, байты, прочитанные правилами, тоже ограничены"
 "proxy/tcp-request content":
   status: partial
-  ours: "tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content; во фронтенде и в бэкенде mode http -> http_request сайта и маршрута (crates/uniproxy-import/src/routes/tcp_content.rs; тесты crates/uniproxy-import/tests/tcp_content_http.rs)"
-  note: "у TCP-листенера — tcp_request; в mode http — http_request (accept -> unless, WAIT_END опущен, req.payload/req.len/req.ssl_hello_type — ошибка). В backend mode tcp — tcp_request слушателя, только без маршрутов. Не реализованы (ошибка в конфиге): switch-mode, use-service, send-spoe-group, set-nice, set-priority-*, set-retries"
+  ours: "tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content, crates/uniproxy-core/tests/tcp_spoe.rs: tcp_send_spoe_group_in_session_content_response_and_continue_on_error; во фронтенде и в бэкенде mode http -> http_request сайта и маршрута (crates/uniproxy-import/src/routes/tcp_content.rs; тесты crates/uniproxy-import/tests/tcp_content_http.rs)"
+  note: "у TCP-листенера — tcp_request; в mode http — http_request (accept -> unless, WAIT_END опущен, req.payload/req.len/req.ssl_hello_type — ошибка). В backend mode tcp — tcp_request слушателя, только без маршрутов. Не реализованы (ошибка в конфиге): switch-mode, use-service, set-nice, set-priority-*, set-retries"
 "proxy/tcp-request inspect-delay":
   status: done
   ours: "tcp[].tcp_request (inspect-delay) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, wait_end_holds_a_client_until_the_delay_is_over, inspect_delay_units"
@@ -3453,8 +3453,8 @@
   note: "HTTP-маршруты; в TCP-листенерах закреплённых клиентов нет, там это ошибка загрузки"
 "server/proto":
   status: done
-  ours: "to: h2:// или h2c://, либо http2: true; fastcgi: -> crates/uniproxy-http/src/h2/origin.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты an_http1_request_goes_out_as_http2_and_its_answer_comes_back, a_request_becomes_parameters_and_the_answer_http, a_line_says_how_connections_are_kept"
-  note: "h1, h2, fcgi; none — это tcp-слушатель. quic к серверу нет (отдельно от этой строки: HTTP/3 к серверам), spop — вместе с SPOE"
+  ours: "to: h2:// или h2c://, либо http2: true; fastcgi: -> crates/uniproxy-http/src/h2/origin.rs; SPOP -> crates/uniproxy-core/src/agents/; импорт: crates/uniproxy-import/src/interp/server.rs; тесты an_http1_request_goes_out_as_http2_and_its_answer_comes_back, a_request_becomes_parameters_and_the_answer_http, a_line_says_how_connections_are_kept"
+  note: "h1, h2, fcgi, spop (через spoe); none — это tcp-слушатель. quic к серверу нет (отдельно от этой строки: HTTP/3 к серверам)"
 "server/ws":
   status: done
   ours: "to[].websocket: auto | h1 (crates/uniproxy-config/src/decode/backend.rs) -> crates/uniproxy-http/src/h2/origin.rs (connect_websocket), h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты: uniproxy-http tests/websocket.rs a_server_of_http2_gets_a_stream, a_server_of_http2_that_does_not_take_it_gets_http1, the_configuration_can_keep_it_to_http1; uniproxy-import tests/directives.rs ws_chooses_the_protocol_of_a_websocket"
@@ -5541,9 +5541,9 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/timer.rs; тест the_dates_come_in_three_units"
 "healthcheck/type":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/healthcheck_section.rs (type_of); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_redis_section_is_a_redis_check, a_section_without_type_is_an_error_at_its_line); виды проверки в рантайме: crates/uniproxy-core/tests/health_protocols.rs (mysql, pgsql, ldap, ssl-hello)"
-  note: "type spop-check не переносится: ошибка при импорте с номером строки"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/healthcheck_section.rs (type_of); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_redis_section_is_a_redis_check, a_section_without_type_is_an_error_at_its_line), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import); виды проверки в рантайме: crates/uniproxy-core/tests/health_protocols.rs (mysql, pgsql, ldap, ssl-hello), crates/uniproxy-core/tests/agents.rs (spop_healthcheck_protocol_and_engine_health)"
+  note: "все виды проверок HAProxy, включая spop-check (SPOP HELLO с флагом healthcheck)"
 "healthcheck/http-check comment":
   status: done
   ours: "crates/uniproxy-import/src/interp/check_more.rs (http_check); тесты crates/uniproxy-import/tests/health_more.rs (http_check_comment_goes_to_the_next_expect_rule), crates/uniproxy-core/tests/health_comments.rs (the_comment_of_a_failed_expect_is_in_the_reason)"
@@ -6167,6 +6167,22 @@
 "filter/filter fcgi-app":
   status: done
   ours: "use-fcgi-app (crates/uniproxy-import/src/fcgi.rs); строка filter принимается: interp/bandwidth.rs; тест filters_that_only_name_what_is_done_anyway_change_nothing"
+"filter/filter spoe":
+  status: done
+  ours: "блок spoe + sites/routes/tcp .spoe -> crates/uniproxy-core/src/agents/, crates/uniproxy-rules/src/spoe.rs, crates/uniproxy-http/src/service/build.rs, crates/uniproxy-core/src/tcp_rules.rs; импорт crates/uniproxy-import/src/spoe.rs, interp/spoe.rs; тесты: crates/uniproxy-core/tests/agents.rs (normal_agent_reuses_connection_and_returns_actions, five_hundred_concurrent_requests_over_few_connections), crates/uniproxy-http/tests/spoe.rs (http1_and_http2_deny_and_allow_by_agent_variable_and_session_once, all_http_events_and_send_spoe_group_run_in_order), crates/uniproxy-core/tests/tcp_spoe.rs (all_tcp_events_and_switching_and_response_reject_work), crates/uniproxy-import/tests/spoe.rs (spoe_txt_section_2_5_example_imports_and_roundtrips), crates/uniproxy/tests/spoe.rs (imported_haproxy_spoe_config_runs_in_live_uniproxy_binary)"
+  note: "все 9 событий SPOE, send-spoe-group, пул соединений с конвейеризацией, таймауты hello/idle/processing, переменные txn/sess/req/res/proc, continue-on-error, force-set-var, register-var-names, SPOP-проверка здоровья; устаревшие опции async/send-frag-payload/maxconnrate/maxerrrate пропускаются с предупреждением"
+"filter/filter-config spoe":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/spoe.rs (filter); тест filter_config_spoe_requires_enabled (crates/uniproxy-import/tests/spoe.rs)"
+  note: "без enabled не переносится, с предупреждением; filter-enable и filter-sequence не поддержаны"
+"action/send-spoe-group":
+  status: done
+  ours: "crates/uniproxy-rules/src/parse/resolve.rs, eval/resolve.rs, spoe.rs; HTTP: crates/uniproxy-http/tests/spoe.rs (all_http_events_and_send_spoe_group_run_in_order, listen_tcp_request_session_send_spoe_group_works_on_http); TCP: crates/uniproxy-core/tests/tcp_spoe.rs (tcp_send_spoe_group_in_session_content_response_and_continue_on_error); правила: crates/uniproxy-rules/tests/spoe.rs (send_spoe_group_parses_in_allowed_phases_and_rejects_others)"
+  note: "работает в http_request, http_response, tcp_request session/content, tcp_response; использует тот же механизм ожидания Suspend::Lookup, что do-resolve"
+"proxy/option spop-check":
+  status: done
+  ours: "health.type: spop и spoe.<имя>.health -> crates/uniproxy-core/src/agents/health.rs, crates/uniproxy-core/src/health/protocols.rs (Protocol::Spop); импорт crates/uniproxy-import/src/interp/option.rs, spoe.rs; тесты crates/uniproxy-core/tests/agents.rs (spop_healthcheck_protocol_and_engine_health), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import)"
+  note: "отправляет SPOP HELLO с флагом healthcheck и проверяет AGENT-HELLO без ошибки"
 "filter/filter trace":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/bandwidth.rs: ошибка импорта"
@@ -6912,9 +6928,9 @@
   ours: "checkcache -> crates/uniproxy-http/src/exchange/checkcache.rs; тесты: uniproxy/tests/checkcache.rs a_cookie_on_a_cacheable_response_is_not_sent_with_the_option, what_counts_is_the_response_as_the_rules_left_it; uniproxy-import tests/checkcache.rs"
   note: "Проверка идёт и после http-after-response (HAProxy — перед ним): важно то, что увидит клиент"
 "proxy/filter":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/bandwidth.rs; тесты filters_that_only_name_what_is_done_anyway_change_nothing, what_cannot_be_kept_is_an_error_with_its_line"
-  note: "есть bwlim-in/out, compression, comp-res, cache, fcgi-app; нет spoe (крейт uniproxy-spoe не подключён), comp-req, decomp-req, decomp-res"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/bandwidth.rs, interp/spoe.rs; тесты filters_that_only_name_what_is_done_anyway_change_nothing, what_cannot_be_kept_is_an_error_with_its_line, spoe_txt_section_2_5_example_imports_and_roundtrips"
+  note: "есть bwlim-in/out, spoe, compression, comp-res, comp-req, decomp-req, decomp-res, cache, fcgi-app; отладочный filter trace — n/a"
 "proxy/backlog":
   status: partial
   ours: "listen.*.backlog, bind ... backlog (crates/uniproxy-config/src/decode/listen_opts.rs), crates/uniproxy-import/src/interp.rs (backlog секции), crates/uniproxy-import/src/routes/listen.rs (sock_of); тесты bad_backlog_is_error, frontend_backlog_applies_to_the_binds_without_their_own (crates/uniproxy-import/tests/listen.rs)"

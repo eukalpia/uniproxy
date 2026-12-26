@@ -372,6 +372,7 @@ fn rules_on_response(d: &Deciding<'_>, route: usize) -> bool {
     let svc = &d.w.svc;
     let site = &svc.site_rules[d.site.index()];
     !svc.route_rules[route].1.is_empty()
+        || !svc.route_on_server[route].is_empty()
         || !site.resp.is_empty()
         || !svc.route_after[route].is_empty()
         || !site.after.is_empty()

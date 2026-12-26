@@ -284,7 +284,7 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
     let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, sent_continue: memo.sent_continue, seen, parts };
     if let Some(status) = memo.refused {
-        return Err(d.error(memo.resume.as_ref().and_then(|r| r.route), status));
+        return Err(d.error(memo.resume.as_ref().and_then(|r| r.route()), status));
     }
     admission::admit(&d, memo.first_round())?;
     if body != BodyKind::None

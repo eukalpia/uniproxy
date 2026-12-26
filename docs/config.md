@@ -65,6 +65,7 @@ tcp:
 | `log` | блок | журнал доступа |
 | `limits` | блок | ограничения размеров |
 | `bandwidth` | блок | ограничения скорости, которые называют сайты, маршруты и слушатели |
+| `spoe` | блок | внешние агенты SPOE (WAF, репутация IP и др.), которые называют сайты, маршруты и TCP-слушатели |
 | `rings` | блок | кольцевые буферы журнала, в которые пишет `log ring@имя`, и серверы, которым они пересылаются |
 | `log_forwards` | блок | приём syslog по UDP и TCP и запись принятого в свои цели журнала |
 | `mailers` | блок | SMTP-серверы, куда уходят письма о смене состояния серверов (`alerts` сайтов, маршрутов и TCP-листенеров) |
@@ -874,6 +875,7 @@ IP-адресу и вовсе без `Host`. Без него такие запр
 | `captures` | нет | блок `{request: [...], response: [...]}`: HAProxy `capture request|response header` или `capture cookie`, см. «Идентификатор запроса» |
 | `options` | по умолчанию | блок с опциями HAProxy `option`, см. «Опции сайта» |
 | `bandwidth` | нет | имена лимитов скорости, см. «Ограничение скорости» |
+| `spoe` | нет | имя или список имён движков SPOE, см. «Внешние агенты» |
 | `log` | общий `log` | `off` (`no log`), `global` (`log global`) или блок `{global, targets, tag, format, error_format, format_sd}`, см. «Журнал по сайтам и слушателям» |
 
 Сайт содержит либо `routes`, либо `to` и/или `files`. Пустой сайт — ошибка.
@@ -982,6 +984,7 @@ HAProxy: для них ставьте `normalize-uri` первым правил�
 | `redispatch` | `false` | уйти при повторе с сервера, который называет cookie (HAProxy `option redispatch`), см. «Повторы» |
 | `persist` | `false` | слать запрос с cookie на её сервер, даже если тот недоступен (HAProxy `option persist`) |
 | `files` | нет | файлы с диска: блок или строка с каталогом, см. «Файлы с диска» |
+| `spoe` | нет | имя или список имён движков SPOE маршрута, см. «Внешние агенты» |
 
 ### Таймауты маршрута
 
@@ -1360,7 +1363,7 @@ sites:
 - С `to` то, что не найдено на диске, уходит серверам. Маршрут только с `files` отвечает 404.
 - Методы кроме GET и HEAD уходят серверам, а без них получают 405 с `Allow`.
 - Без `to` допустимы: `name`, `path`, `methods`, `header`, `query`, `timeouts` (только `client`
-  и `tarpit`), `response_headers`, `http_request`, `http_response`, `http_after_response`, `bandwidth`.
+  и `tarpit`), `response_headers`, `http_request`, `http_response`, `http_after_response`, `bandwidth`, `spoe`.
   Остальные ключи, которые нужны серверам (`balance`, `health`, `retries`, `fastcgi`, `alerts` …),
   — ошибка.
 - `strip: true` требует маршрута с префиксом (`path: /assets/*`): иначе отрезать нечего, и это ошибка.
@@ -1995,7 +1998,7 @@ sites:
 | `init_state` | `fully-up` | `up`, `down`, `fully-up`, `fully-down`: состояние до первой проверки |
 | `version` | `HTTP/1.1` (импорт HAProxy: `HTTP/1.0`) | версия в строке запроса проверки (`ver`, `option httpchk ... <версия>`) |
 | `log_checks` | `false` | писать сбои и восстановления в лог (`option log-health-checks`) |
-| `type` | `http` у маршрута, `tcp` у listener | `tcp`, `http`, `redis`, `smtp`, `mysql`, `pgsql`, `ldap`, `ssl_hello`. Можно не писать, если есть ключи одного вида: `path`, `method`, `host`, `headers`, `expect`, `disable_on_404` — это `http`, `tcp` — это `tcp` |
+| `type` | `http` у маршрута, `tcp` у listener | `tcp`, `http`, `redis`, `smtp`, `mysql`, `pgsql`, `ldap`, `ssl_hello`, `spop`, `grpc`. Можно не писать, если есть ключи одного вида: `path`, `method`, `host`, `headers`, `expect`, `disable_on_404` — это `http`, `tcp` — это `tcp` |
 | `path` | `/` | путь HTTP-проверки |
 | `method` | `GET` | метод HTTP-проверки (`http-check send meth`) |
 | `host` | адрес или TLS-имя | заголовок `Host`, log-format (`http-check send hdr host`, четвёртое слово `option httpchk`); пустая строка — запрос без Host, как HAProxy по умолчанию |
@@ -2214,7 +2217,7 @@ sites:
 здесь, заменяются на `_`), а `server ... healthcheck NAME` — в `use`.
 
 **Не сделано**: `connect` в `tcp` (порт и TLS берутся у сервера или из `health`), `sess.`-переменные,
-`expect !` в tcp, `spop-check`.
+`expect !` в tcp.
 Всё, чего нет, перечислено в docs/parity-status.yaml.
 
 ### Следующие соединения: `then`
@@ -2335,7 +2338,8 @@ sites:
   правило), затем сервер из `stick`, затем балансировщик. `persist: true` и `force_persist`
   берут закреплённый сервер, даже если он недоступен; `redispatch` действует на `stick`-сервер.
   `ignore_persist` в TCP ничего не делает: он касается только cookie. Если закреплённый сервер
-  занят, клиент ждёт его в его очереди до `timeouts.queue`, потом идёт балансировщик.
+  занят, клиент ждёт его в его очереди до `timeouts.queue`. Не дождался — соединение закрывается
+  (`sQ` в журнале), на другой сервер клиент не уходит, как в HAProxy и как в HTTP.
 
 Импорт: `stick` в бэкенде переносится в `stick:`; `stick-table` без `table` даёт таблицу с именем
 бэкенда, и `server_id` в неё добавляется.
@@ -2649,6 +2653,100 @@ tcp:
 Импорт: `filter bwlim-in` — это `upload`, `bwlim-out` — `download`; период общего лимита берётся из
 `bytes_in_rate(...)` или `bytes_out_rate(...)` его stick-таблицы. Если в двух секциях под одним
 именем разные лимиты, второй получает имя `СЕКЦИЯ-ИМЯ`. `filter-config` без `enabled` не переносится.
+
+## Внешние агенты: `spoe`
+
+Вызов внешних агентов по протоколу SPOP (HAProxy SPOE — WAF, проверка ботов, оценка репутации IP).
+Каждый движок работает в собственном потоке с пулом переиспользуемых соединений, конвейеризацией
+(pipelining) и балансировкой по кругу между серверами агента. Когда `spoe:` в конфиге нет,
+обработка запросов не несёт никаких накладных расходов.
+
+```yaml
+spoe:
+  iprep:
+    to: ["127.0.0.1:12345", "unix:/run/spoe-iprep.sock"]
+    timeouts: { hello: 2s, idle: 30s, processing: 50ms }
+    max_frame_size: 16384
+    max_waiting_frames: 20
+    pipelining: true
+    continue_on_error: false
+    force_set_var: false
+    set_on_error: err
+    set_process_time: ptime
+    set_total_time: ttime
+    register_var_names: [ip_score]
+    var_prefix: iprep
+    health: { every: 5s, timeout: 1s, rise: 2, fall: 3 }
+    log: { enabled: true, global: true, dontlog_normal: true }
+    messages:
+      get-ip-reputation:
+        event: on-client-session
+        args: ["ip=src"]
+      check-req:
+        if: "{ path_beg /api }"
+        args: ["ip=src", "hdr(host)", "path"]
+    groups:
+      api-check: [check-req]
+
+sites:
+  example.com:
+    to: 10.0.0.1:8080
+    spoe: [iprep]
+    http_request:
+      - "deny if { var(sess.iprep.ip_score) -m int lt 20 }"
+      - "send-spoe-group iprep api-check if { method POST }"
+```
+
+Поля движка `spoe.<имя>`:
+
+| Ключ | По умолчанию | Смысл |
+|---|---|---|
+| `to` | обязателен | адрес или список адресов агентов (`host:port`, `[v6]:port` или `unix:/путь`) |
+| `timeouts` | `hello: 1s`, `idle: 30s`, `processing: 100ms` | `hello` — рукопожатие SPOP; `idle` — закрытие простаивающего соединения с `HAPROXY-DISCONNECT`; `processing` — полный срок вопроса включая ожидание соединения (опоздавший ACK отбрасывается) |
+| `max_frame_size` | `16384` | предельный размер кадра SPOP в байтах (`256..=65536`, согласуется с агентом) |
+| `max_waiting_frames` | `20` | максимум одновременных кадров без ответа на одно соединение (`1..=1024`) |
+| `pipelining` | `true` | конвейеризация кадров на одном соединении, если агент тоже поддерживает `pipelining` |
+| `continue_on_error` | `false` | при `false` первая ошибка отключает движок до конца транзакции/сессии; при `true` следующие события и группы продолжают вызываться |
+| `force_set_var` | `false` | при `false` агент может задавать только переменные из `register_var_names` и переменные, упомянутые в конфиге; при `true` — любые допустимые имена |
+| `set_on_error` | нет | имя переменной (`txn.<prefix>.<имя>`), куда записывается код ошибки SPOP (0 — без ошибки, 1 — таймаут, 2 — нехватка ресурсов, 3 — кадр слишком велик, ≥256 — сетевые и протокольные сбои) |
+| `set_process_time` | нет | имя переменной (`txn.<prefix>.<имя>`), куда записывается время последнего вызова агента в миллисекундах |
+| `set_total_time` | нет | имя переменной (`txn.<prefix>.<имя>`), куда записывается суммарное время всех вызовов этого движка в миллисекундах |
+| `register_var_names` | `[]` | список коротких имён переменных (без области и префикса), которые агенту разрешено устанавливать при `force_set_var: false` |
+| `var_prefix` | имя движка | префикс имён переменных: `<область>.<var_prefix>.<имя>` |
+| `messages` | обязателен | карта сообщений `{имя: {event, if, unless, acls, args}}`; `args` — выражения `["имя=выражение", "выражение"]` |
+| `groups` | `{}` | карта групп `{имя: [имена сообщений]}` для правила `send-spoe-group` |
+| `health` | нет | активная SPOP-проверка здоровья агентов (`HELLO` с флагом `healthcheck`): `{every, timeout, rise, fall}` |
+| `log` | выключен | `true`/`false`/`global` или `{enabled, global, targets, dontlog_normal}`: журнал событий SPOE |
+
+**События (`event`).** Сообщение с ключом `event` автоматически отправляется, когда движок подключён
+через `spoe: [имя]` (или `spoe: имя`) у сайта, маршрута или TCP-слушателя. Событие выполняется как
+неявное правило перед соответствующим списком правил, чтобы следующие правила видели переменные
+от агента:
+
+- **На сайте (`sites.<хост>.spoe`):** `on-client-session` (один раз на соединение, перед правилами
+  запроса), `on-frontend-http-request` (перед `site.http_request`), `on-switching-rules` (после
+  `site.http_request`, перед выбором маршрута), `on-backend-http-request` (перед `route.http_request`,
+  либо в короткой форме `to:` — перед `site.http_request`), `on-server-session` (после подключения к
+  серверу, требует бэкендов), `on-http-response` (перед `http_response`).
+- **На маршруте (`routes[].spoe`):** `on-backend-http-request`, `on-server-session` (требует `to:`),
+  `on-http-response`.
+- **На TCP-слушателе (`tcp[].spoe`):** `on-client-session`, `on-frontend-tcp-request`,
+  `on-switching-rules`, `on-backend-tcp-request`, `on-server-session`, `on-tcp-response`.
+
+Событие, которое не имеет смысла в данном месте (например, TCP-событие на сайте, HTTP-событие на
+TCP-слушателе или `on-server-session` на маршруте без бэкендов), — ошибка загрузки конфига.
+
+**Правило `send-spoe-group`.** `send-spoe-group <движок> <группа> [if|unless <условие>]` работает в
+`http_request`, `http_response`, `tcp_request` (`session` и `content`) и `tcp_response`. Неизвестное
+имя движка или группы — ошибка загрузки.
+
+**Переменные.** Действия `set-var` и `unset-var` от агента поддерживают области `txn`, `sess`,
+`req`, `res` и `proc`. Полное имя формируется как `<область>.<var_prefix>.<имя>` (до 63 байт,
+символы `A-Za-z0-9_.`). Значение `NULL` в `set-var` снимает переменную. Действуют те же лимиты на
+размер значения и число переменных, что у обычных переменных `set-var`.
+
+**Проверка `health.type: spop`.** В `checks` и `health` поддерживается вид `spop`: проверка шлёт
+кадр SPOP `HELLO` с флагом `healthcheck` и принимает ответ `AGENT-HELLO` без ошибок.
 
 ## Списки: файлы ACL и map
 
@@ -3079,6 +3177,7 @@ tcp:
 | `server_socket` | нет | откуда и с какими параметрами сокета подключаться к серверам; см. «Соединения с серверами» |
 | `log` | `true` | писать соединения в журнал доступа: `true`, `false` (`no log`), `global`, или блок `{global, targets, tag, format, error_format, format_sd}`, как у сайта (см. «Журнал по сайтам и слушателям») |
 | `bandwidth` | нет | имена лимитов скорости, см. «Ограничение скорости» |
+| `spoe` | нет | имя или список имён движков SPOE, см. «Внешние агенты» |
 | `dontlog_normal` | `false` | `option dontlog-normal`: не писать соединения, которые закончились хорошо и без повторов |
 | `dontlog_null` | `false` | `option dontlognull`: не писать соединения, по которым клиент не прислал ни байта |
 

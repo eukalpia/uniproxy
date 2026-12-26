@@ -98,7 +98,7 @@ impl RuleSet {
                 edits.settle(true);
                 continue;
             }
-            match resolve::ask(&rule.action, i, ctx, scratch, edits) {
+            match resolve::ask(&rule.action, i, ctx, scratch, edits, crate::spoe::SpoeMode::Tcp { may_change }) {
                 Some(true) => return TcpVerdict::NeedMoreData,
                 Some(false) => continue,
                 None => {}

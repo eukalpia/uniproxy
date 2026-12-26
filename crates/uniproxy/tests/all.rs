@@ -76,6 +76,7 @@ mod server_state;
 mod stats_file;
 mod shutdown;
 mod shutdown_frontend;
+mod spoe;
 mod spread;
 mod unix;
 

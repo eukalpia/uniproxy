@@ -17,7 +17,7 @@ use crate::edits::Edits;
 const ENTRY: usize = 80;
 
 /// The most bytes of a text that a variable keeps, as much as HAProxy has in a buffer.
-const LONGEST: usize = 16 * 1024;
+pub(crate) const LONGEST: usize = 16 * 1024;
 
 /// How many bytes the variables may take: all of them (`global` and `proc` are the same), those of a
 /// session with its transactions, those of a transaction, of these `req.` and `res.`, and those of a

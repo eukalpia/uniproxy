@@ -207,6 +207,17 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         return;
     }
 
+    // 2a. Implicit SPOE `on-switching-rules`, before choosing the pool.
+    if let Some(r) = &cfg.rules
+        && !r.switching.is_empty()
+        && let Err(how) = tcp_rules::on_switching(r, &at, &client, &mut visit, &data).await
+    {
+        visit.session.part(how);
+        visit.end = "PR";
+        meter.denied();
+        return;
+    }
+
     // 2b. The pool: the first route whose condition holds, else the default one. Without routes
     //     this is one check and no evaluation.
     let idx = match &cfg.rules {
@@ -245,6 +256,11 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         stores.commit(lease.server().stick_id(), now);
     }
     visit.to_server = Some(server.tcp().handle());
+    if let Some(r) = &cfg.rules
+        && !r.on_server.is_empty()
+    {
+        tcp_rules::on_server_session(r, &at, &client, &mut visit, &data).await;
+    }
     let session = meter.session(lease.seat(), took);
 
     // 4. The bytes already read from the client.
@@ -335,8 +351,9 @@ async fn connect_with_retries(
         let mut ahead = 0;
         let kept = persist.lease(picker, attempt, tuning.retries, &avoid, tuning.queue_timeout).await;
         let picked = match kept {
-            Some(lease) => Ok(lease),
-            None => {
+            Ok(Some(lease)) => Ok(lease),
+            Err(e) => Err(e),
+            Ok(None) => {
                 let pick = picker.pick_wait_keyed(visit.ends.client.ip(), persist.key(), &avoid, tuning.queue_timeout);
                 in_line(pick, || picker.pool().queued_for_any(), &mut ahead).await
             }

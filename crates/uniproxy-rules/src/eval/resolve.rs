@@ -1,17 +1,58 @@
-//! The actions that ask somebody else: `do-resolve` and `do-ocsp-request`. The rules wait for the
-//! answer when it is not known yet (see [`Edits::wanted`]).
+//! The actions that ask somebody else: `do-resolve`, `do-ocsp-request`, and SPOE calls.
+//! The rules wait for the answer when it is not known yet (see [`Edits::wanted`]).
 
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 
-use crate::edits::{Answer, EditedCtx, Edits, Lookup, Question, Suspend};
+use crate::edits::{AgentCall, Answer, EditedCtx, Edits, Lookup, Question, Suspend};
 use crate::rule::{Action, ResolveArg};
+use crate::spoe;
 
 /// Runs `action`, rule `index`, if it is one of these: whether the evaluation stops at it until the
 /// answer is there. `None`: it is another action.
-pub(super) fn ask(action: &Action, index: usize, ctx: &dyn Ctx, scratch: &mut Scratch, edits: &mut Edits) -> Option<bool> {
+pub(super) fn ask(
+    action: &Action,
+    index: usize,
+    ctx: &dyn Ctx,
+    scratch: &mut Scratch,
+    edits: &mut Edits,
+    mode: spoe::SpoeMode,
+) -> Option<bool> {
+    match action {
+        Action::SpoeEvent { engine, event, messages, once_per_session } => {
+            return Some(spoe::eval_call(
+                engine,
+                AgentCall::Event((*event).to_owned()),
+                messages,
+                *once_per_session,
+                index,
+                ctx,
+                scratch,
+                edits,
+                mode,
+            ));
+        }
+        Action::SpoeGroup { group, bound, .. } => {
+            let Some((engine, group_idx)) = bound else {
+                return Some(false);
+            };
+            let messages = &engine.groups[*group_idx].messages;
+            return Some(spoe::eval_call(
+                engine,
+                AgentCall::Group(group.clone()),
+                messages,
+                false,
+                index,
+                ctx,
+                scratch,
+                edits,
+                mode,
+            ));
+        }
+        _ => {}
+    }
     let question = match action {
         Action::Resolve(arg) => lookup_of(arg, ctx, scratch, edits).map(Question::Address),
         Action::CheckCert { .. } => ctx.ssl_client_cert().map(|cert| Question::Revocation { cert: cert.to_vec(), chain: chain(ctx) }),

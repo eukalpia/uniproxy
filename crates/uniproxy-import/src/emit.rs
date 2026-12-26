@@ -11,6 +11,7 @@ mod persist;
 mod run;
 mod server_socket;
 mod site_opts;
+mod spoe;
 mod stick;
 
 use self::backend::{backend_tls, backends};
@@ -369,6 +370,7 @@ fn route(out: &mut String, r: &Route) {
     rule_list(out, "        ", "http_request", &r.http_request);
     rule_list(out, "        ", "http_response", &r.http_response);
     rule_list(out, "        ", "http_after_response", &r.http_after_response);
+    spoe::attach_list(out, "        ", &r.spoe);
 }
 
 /// The `peers` sections: their members, and the local one when the global section names it.
@@ -498,6 +500,7 @@ fn site(out: &mut String, s: &Site) {
     rule_list(out, "    ", "http_request", &s.http_request);
     rule_list(out, "    ", "http_response", &s.http_response);
     rule_list(out, "    ", "http_after_response", &s.http_after_response);
+    spoe::attach_list(out, "    ", &s.spoe);
     if let Some(c) = &s.compress {
         let _ = writeln!(out, "    compress: {}", compress(c));
     }
@@ -530,6 +533,7 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     acl_block(out, "    ", &l.acls);
     rule_list(out, "    ", "tcp_request", &l.tcp_request);
     rule_list(out, "    ", "tcp_response", &l.tcp_response);
+    spoe::attach_list(out, "    ", &l.spoe);
     let _ = writeln!(out, "    accept_proxy: {}", l.accept_proxy.is_on());
     let _ = writeln!(out, "    max_connections: {}", l.max_connections);
     if let Some(n) = l.max_connections_per_second {
@@ -702,6 +706,9 @@ pub fn render(built: &Built) -> String {
     }
     if !built.bandwidth.is_empty() {
         limits::bandwidth(&mut out, &built.bandwidth);
+    }
+    if !built.spoe.is_empty() {
+        spoe::engines(&mut out, &built.spoe);
     }
     if !built.fastcgi_apps.is_empty() {
         fastcgi_apps(&mut out, &built.fastcgi_apps);

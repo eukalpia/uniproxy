@@ -221,7 +221,16 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
             }
         })
         .collect();
-    let rules = TcpRules::compile_pools(&t.acls, &t.tcp_request, &t.tcp_response, with_servers(acls, wanted), inputs, entries_of(t))?;
+    let attached: Vec<&str> = t.spoe.iter().map(|e| e.text.as_str()).collect();
+    let rules = TcpRules::compile_pools_with_spoe(
+        &t.acls,
+        &t.tcp_request,
+        &t.tcp_response,
+        with_servers(acls, wanted),
+        inputs,
+        entries_of(t),
+        Some((all.spoe, &attached)),
+    )?;
     if let Some(rules) = &rules {
         check_resolvers(all.config, rules.resolvers_used())?;
     }
@@ -294,7 +303,13 @@ pub(crate) fn warn_about_routes(t: &TcpListener) {
 
 /// `--check`: the rules of a listener compile as they do at start, with the names of its servers
 /// and without the servers themselves.
-pub(crate) fn check_rules(names: &uniproxy_core::names::Names, acls: &AclSet, t: &TcpListener, tables: &uniproxy_core::stick::Tables) -> Result<(), String> {
+pub(crate) fn check_rules(
+    names: &uniproxy_core::names::Names,
+    acls: &AclSet,
+    spoe: &uniproxy_rules::spoe::SpoeRegistry,
+    t: &TcpListener,
+    tables: &uniproxy_core::stick::Tables,
+) -> Result<(), String> {
     let mut wanted = Vec::new();
     for p in std::iter::once(&t.pool).chain(own_pools(t).map(|r| &r.pool)) {
         for b in &p.backends {
@@ -313,6 +328,15 @@ pub(crate) fn check_rules(names: &uniproxy_core::names::Names, acls: &AclSet, t:
             pins: None,
         });
     }
-    TcpRules::compile_pools(&t.acls, &t.tcp_request, &t.tcp_response, with_servers(acls, wanted), inputs, entries_of(t))?;
+    let attached: Vec<&str> = t.spoe.iter().map(|e| e.text.as_str()).collect();
+    TcpRules::compile_pools_with_spoe(
+        &t.acls,
+        &t.tcp_request,
+        &t.tcp_response,
+        with_servers(acls, wanted),
+        inputs,
+        entries_of(t),
+        Some((spoe, &attached)),
+    )?;
     Ok(())
 }

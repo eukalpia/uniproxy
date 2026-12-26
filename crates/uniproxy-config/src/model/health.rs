@@ -279,6 +279,8 @@ pub enum CheckKind {
     /// gRPC health (`grpc.health.v1.Health/Check`) over HTTP/2 for `service` (empty: the server as a
     /// whole). Passes when the reply says SERVING. Not an HAProxy kind.
     Grpc { service: String },
+    /// SPOP health (`option spop-check`): HAPROXY-HELLO with `healthcheck: true`, expects AGENT-HELLO.
+    Spop,
 }
 
 /// `health.mysql`: форма пакета входа MySQL (HAProxy `post-41` / `pre-41`).

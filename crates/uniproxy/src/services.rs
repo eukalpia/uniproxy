@@ -135,8 +135,9 @@ impl Services {
         let global_vars = uniproxy_core::global_vars::compile(&config.global_vars, &acls)?;
         uniproxy_core::global_vars::set(&global_vars)?;
         let stick = stick_tables(config, threads)?;
+        let spoe = uniproxy_core::agents::compile_registry(config, &acls)?;
         let lookups = Arc::new(servers::lookups(config)?);
-        let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups };
+        let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups, spoe: &spoe };
         let files = Files::of(dir).with_del_ext(config.tls.key_del_ext);
         let mut certs = Arc::new(ServedCerts::default());
         let http = if config.sites.is_empty() { None } else { Some(http(&all, &certs)?) };
@@ -172,6 +173,10 @@ impl Services {
         let routes = config.log_routes()?;
         let rings = Arc::new(rings::create(&config.rings)?);
         let loggers = loggers(config, &routes, &rings)?;
+        if !config.spoe.is_empty() {
+            let agents = start_spoe_agents(config, &rings)?;
+            lookups.ask_agents(agents);
+        }
         let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &rings, runtime)?;
         log_forwards.iter().for_each(|f| lifecycle::at_the_end(f.last_words()));
         // Each thread gets its own handle per handle spec: its ring, and the tag of the spec.
@@ -411,11 +416,12 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     let names = Arc::new(servers::names(config)?);
     let mail = Mail::build(config, names.clone(), &mail_host());
     let acls = acls(config, dir)?;
+    let spoe = uniproxy_core::agents::compile_registry(config, &acls)?;
     uniproxy_core::global_vars::compile(&config.global_vars, &acls)?;
     for t in &config.tcp {
         // The servers are not built here, so their stick ids are checked when the listener starts.
         let tables = stick_tables(config, 1)?;
-        tcpl::check_rules(&names, &acls, t, &tables.tables)?;
+        tcpl::check_rules(&names, &acls, &spoe, t, &tables.tables)?;
         tcpl::warn_about_routes(t);
     }
     rings::create(&config.rings)?;
@@ -522,6 +528,8 @@ pub(crate) struct Common<'a> {
     pub(crate) stick: &'a stick::Shared,
     /// The `resolvers` sections, which `do-resolve` asks.
     pub(crate) lookups: &'a Arc<LookupSet>,
+    /// Compiled SPOE engines for TCP listeners and rules.
+    pub(crate) spoe: &'a uniproxy_rules::spoe::SpoeRegistry,
 }
 
 /// The stick tables of the process, and the instant they count from: the sites, the TCP listeners
@@ -603,6 +611,57 @@ fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<L
             Logger::try_start_with_syslog(sink, LogOptions::default(), syslog).map_err(|e| format!("access log {e}"))
         })
         .collect()
+}
+
+/// Starts one background thread per configured SPOE engine and wires its activity logging
+/// (`SPOE.txt` section 4) to syslog targets or stderr when enabled.
+fn start_spoe_agents(config: &Config, rings: &Arc<RingSet>) -> Result<Arc<uniproxy_core::agents::AgentSet>, String> {
+    let hostname = log_hostname(config);
+    let mut spoe_loggers = Vec::new();
+    let mut spoe_configs = Vec::with_capacity(config.spoe.len());
+    for engine in &config.spoe {
+        let callback: Option<uniproxy_core::agents::LogCallback> = if engine.log.enabled {
+            let mut targets: Vec<&str> = engine.log.targets.iter().map(|t| t.text.as_str()).collect();
+            if engine.log.global {
+                targets.extend(config.log.targets.iter().map(|t| t.text.as_str()));
+            }
+            for name in &engine.log.to {
+                if let Some((_, list)) = config.loggers.iter().find(|(n, _)| n == &name.text) {
+                    targets.extend(list.iter().map(|t| t.text.as_str()));
+                }
+            }
+            let tag = engine.log.tag.as_deref().unwrap_or(&config.log.tag);
+            if !targets.is_empty() {
+                let syslog = uniproxy_log::syslog_targets_in(tag, hostname.clone(), rings, targets)
+                    .map_err(|e| format!("spoe.{}.log: {e}", engine.name))?;
+                let logger = Logger::try_start_with_syslog(Sink::Discard, LogOptions::default(), syslog)
+                    .map_err(|e| format!("spoe.{}.log: {e}", engine.name))?;
+                let handle = Mutex::new(logger.handle_tagged(tag));
+                spoe_loggers.push(logger);
+                Some(Arc::new(move |is_error, line: &str| {
+                    let level = if is_error {
+                        uniproxy_log::Level::Warning
+                    } else {
+                        uniproxy_log::Level::Notice
+                    };
+                    if let Ok(h) = handle.lock() {
+                        h.log_at(level, |lb| lb.push_str(line));
+                    }
+                }))
+            } else {
+                Some(Arc::new(|_is_error, line: &str| {
+                    note!("{line}");
+                }))
+            }
+        } else {
+            None
+        };
+        spoe_configs.push(uniproxy_core::agents::EngineConfig::from_model(engine, callback));
+    }
+    if !spoe_loggers.is_empty() {
+        lifecycle::at_the_end(move || drop(spoe_loggers));
+    }
+    Ok(Arc::new(uniproxy_core::agents::AgentSet::start(spoe_configs)?))
 }
 
 /// Makes the servers that the runtime API adds.

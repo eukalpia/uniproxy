@@ -8,15 +8,18 @@
 //! and without `quic-initial`: `"send-retry if { src_conn_rate(per_src) gt 10 }"`.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_config::model::{NamedText, RuleText};
 use uniproxy_rt::Parting;
-use uniproxy_rules::{Edits, Phase, Pos, RuleSet, TcpVerdict, Vars};
+use uniproxy_rules::spoe::{CompiledSpoeEngine, SpoeRegistry};
+use uniproxy_rules::{Edits, Phase, Pos, RuleSet, Suspend, TcpVerdict, Vars};
 
 use crate::client_ctx::{Around, ClientCtx, Wire};
 use crate::greeting::Ends;
+use crate::names::lookup::LookupSet;
 use crate::stick::{Shared, StickState};
 
 /// The compiled rules of one listener.
@@ -58,6 +61,7 @@ impl Guest {
             payload: None,
             response: None,
             may_change: false,
+            spoe: None,
         }
     }
 }
@@ -93,6 +97,18 @@ impl FrontRules {
         self.connection.leaves_state() || self.session.leaves_state()
     }
 
+    /// Binds `send-spoe-group` rules in `tcp-request session` against `registry`.
+    pub fn bind_spoe(&mut self, registry: &SpoeRegistry) -> Result<(), String> {
+        self.session
+            .bind_spoe(registry)
+            .map_err(|es| es.iter().map(|e| format!("{}: {}", e.pos, e.message)).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// Prepends implicit SPOE `on-client-session` event rules in front of `tcp-request session`.
+    pub fn prepend_session_spoe(&mut self, events: Vec<(Arc<CompiledSpoeEngine>, &'static str, bool)>) {
+        self.session.prepend_spoe_events(events);
+    }
+
     /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`), which takes a right that few processes have.
     pub fn marks_packets(&self) -> bool {
         self.connection.marks_packets() || self.session.marks_packets()
@@ -125,6 +141,35 @@ impl FrontRules {
     pub fn on_session(&self, ctx: &ClientCtx<'_>) -> (Result<(), Parting>, Edits) {
         let (verdict, edits) = run(&self.session, ctx);
         // As in HAProxy, a session counts for the entries that are tracked by now.
+        if let (Ok(()), Some(stick)) = (&verdict, ctx.stick) {
+            stick.session_started();
+        }
+        (verdict, edits)
+    }
+
+    /// Runs one step of `session` rules with `edits`, returning `Err(parting)` when a rule
+    /// refuses the client. When `edits.suspended() == Some(Suspend::Lookup)`, the caller answers
+    /// `edits.wanted()`, calls `edits.learn(...)`, and calls `step_session` again.
+    pub fn step_session(&self, ctx: &ClientCtx<'_>, edits: &mut Edits) -> Result<(), Parting> {
+        let verdict = self.session.eval_tcp(ctx, &mut Scratch::default(), edits, true);
+        parting(&verdict).map_or(Ok(()), Err)
+    }
+
+    /// Runs `session` rules to completion, answering any SPOE lookups asynchronously.
+    pub async fn on_session_async(&self, ctx: &ClientCtx<'_>, lookups: &LookupSet) -> (Result<(), Parting>, Edits) {
+        let mut edits = Edits::default();
+        let mut scratch = Scratch::default();
+        let verdict = loop {
+            let v = self.session.eval_tcp(ctx, &mut scratch, &mut edits, true);
+            if edits.suspended() == Some(Suspend::Lookup)
+                && let Some(q) = edits.wanted().cloned()
+            {
+                let answer = lookups.answer_for(&q, ctx.ends.client.ip()).await;
+                edits.learn(q, answer);
+                continue;
+            }
+            break parting(&v).map_or(Ok(()), Err);
+        };
         if let (Ok(()), Some(stick)) = (&verdict, ctx.stick) {
             stick.session_started();
         }

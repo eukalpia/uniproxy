@@ -52,13 +52,13 @@ fn phase_restrictions_follow_the_matrix() {
 
 #[test]
 fn unimplemented_http_action_is_a_precise_error_and_is_listed() {
-    let e = parse_err(Phase::Request, "send-spoe-group engine group");
+    let e = parse_err(Phase::Request, "set-nice 10");
     assert_eq!(e.offset, 0);
-    assert_eq!(e.message, "not implemented yet: send-spoe-group");
+    assert_eq!(e.message, "not implemented yet: set-nice");
     assert!(
         NOT_IMPLEMENTED
             .iter()
-            .any(|(a, r)| *a == "send-spoe-group" && !r.is_empty())
+            .any(|(a, r)| *a == "set-nice" && !r.is_empty())
     );
 }
 

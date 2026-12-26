@@ -10,6 +10,7 @@ use uniproxy_acl::sample::Sample;
 use uniproxy_rt::TcpStream;
 use uniproxy_rules::{ClientEdits, Vars};
 
+use crate::agents::SpoeStreamState;
 use crate::greeting::{ClientTls, Ends};
 use crate::proxy_protocol::Tlvs;
 use crate::sessions::{Session, Way};
@@ -86,6 +87,8 @@ pub struct ClientCtx<'a> {
     /// The first bytes of the server, for `tcp-response` rules (`res.payload`).
     pub response: Option<&'a [u8]>,
     pub may_change: bool,
+    /// Per-stream SPOE state (disabled engines, cumulative processing ms), when SPOE ran.
+    pub spoe: Option<&'a SpoeStreamState>,
 }
 
 impl Ctx for ClientCtx<'_> {
@@ -141,6 +144,12 @@ impl Ctx for ClientCtx<'_> {
     }
     fn payload_may_change(&self) -> bool {
         self.may_change
+    }
+    fn spoe_disabled(&self, engine: &str) -> bool {
+        self.spoe.is_some_and(|s| s.is_disabled(engine))
+    }
+    fn spoe_total_ms(&self, engine: &str) -> u64 {
+        self.spoe.map_or(0, |s| s.total_ms(engine))
     }
 }
 

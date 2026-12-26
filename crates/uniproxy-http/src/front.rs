@@ -70,26 +70,46 @@ impl Worker {
     }
 
     /// The `session` rules, on a client that has introduced itself. False: they have broken off its
-    /// connection.
-    pub(crate) fn welcomes(&self, client: &mut ClientConn) -> bool {
+    /// connection. Supports async SPOE lookups without holding any `RefCell` borrow across `.await`.
+    pub(crate) async fn welcomes(&self, client: &mut ClientConn) -> bool {
         let Some(front) = &self.svc.front else { return true };
         let tls = client.tls.is_some();
         let mut ends = Ends { client: client.peer, local: client.local };
-        let mut vars = client.vars.borrow_mut();
-        let (verdict, edits) = front.rules.on_session(&ClientCtx {
-            around: &self.outside(tls),
-            ends,
-            wire: Wire::Session(&client.session),
-            tls: client.tls.as_deref(),
-            announced: client.announced.as_ref(),
-            vars: &vars,
-            stick: client.stick.as_deref(),
-            payload: None,
-            response: None,
-            may_change: false,
-        });
-        carry_out(&edits, Wire::Session(&client.session), &mut ends, &mut vars);
-        drop(vars);
+        let mut edits = uniproxy_rules::Edits::default();
+        let verdict = loop {
+            let verdict = {
+                let sess = client.vars.borrow();
+                let ctx = ClientCtx {
+                    around: &self.outside(tls),
+                    ends,
+                    wire: Wire::Session(&client.session),
+                    tls: client.tls.as_deref(),
+                    announced: client.announced.as_ref(),
+                    vars: &sess.vars,
+                    stick: client.stick.as_deref(),
+                    payload: None,
+                    response: None,
+                    may_change: false,
+                    spoe: None,
+                };
+                front.rules.step_session(&ctx, &mut edits)
+            };
+            if edits.suspended() == Some(uniproxy_rules::Suspend::Lookup)
+                && let Some(q) = edits.wanted().cloned()
+            {
+                let answer = self.svc.lookups.answer_for(&q, ends.client.ip()).await;
+                edits.learn(q, answer);
+                continue;
+            }
+            break verdict;
+        };
+        if let (Ok(()), Some(stick)) = (&verdict, client.stick.as_deref()) {
+            stick.session_started();
+        }
+        {
+            let mut sess = client.vars.borrow_mut();
+            carry_out(&edits, Wire::Session(&client.session), &mut ends, &mut sess.vars);
+        }
         let ends = canonical_ends(ends);
         (client.peer, client.local) = (ends.client, ends.local);
         if let Err(how) = verdict {

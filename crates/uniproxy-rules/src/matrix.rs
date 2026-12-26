@@ -148,6 +148,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "do-resolve",
     "do-ocsp-request",
     "do-log",
+    "send-spoe-group",
     "reject",
     "silent-drop",
     "set-src",
@@ -167,7 +168,6 @@ pub const IMPLEMENTED: &[&str] = &[
 pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("cache-store", "a route says what is cached (`cache`)"),
     ("cache-use", "a route says what is cached (`cache`)"),
-    ("send-spoe-group", "SPOE is not implemented"),
     ("set-nice", "request priority is not implemented"),
     ("set-priority-class", "request priority is not implemented"),
     ("set-priority-offset", "request priority is not implemented"),
@@ -195,7 +195,7 @@ pub const TCP_MATRIX: &[(&str, [bool; 4])] = &[
     ("sc-inc-gpc1", [true, true, true, true]),
     ("sc-set-gpt", [true, true, true, true]),
     ("sc-set-gpt0", [true, true, true, true]),
-    ("send-spoe-group", [false, false, true, true]),
+    ("send-spoe-group", [false, true, true, true]),
     ("set-bandwidth-limit", [false, false, true, true]),
     ("set-bc-mark", [false, false, true, false]),
     ("set-bc-tos", [false, false, true, false]),
@@ -263,6 +263,7 @@ pub const TCP_IMPLEMENTED: &[&str] = &[
     "do-resolve",
     "do-ocsp-request",
     "do-log",
+    "send-spoe-group",
 ];
 
 /// TCP actions of `TCP_MATRIX` that are not implemented, with the reason. Parsing one of them in
@@ -270,7 +271,6 @@ pub const TCP_IMPLEMENTED: &[&str] = &[
 pub const TCP_NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("attach-srv", "server attachment is not implemented"),
     ("expect-netscaler-cip", "the NetScaler Client IP protocol is not implemented"),
-    ("send-spoe-group", "SPOE is not implemented"),
     ("set-nice", "request priority is not implemented"),
     ("set-priority-class", "request priority is not implemented"),
     ("set-priority-offset", "request priority is not implemented"),

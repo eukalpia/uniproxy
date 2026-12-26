@@ -12,6 +12,7 @@ use uniproxy_pace::Limit;
 use crate::edits::{End, LogLevel, Peer, TimeoutKind};
 use crate::logfmt::LogFmt;
 use crate::parse::Effects;
+use crate::spoe::{CompiledSpoeEngine, SpoeRegistry};
 use crate::uri::normalize::Normalizer;
 use crate::vars::VarCond;
 
@@ -136,6 +137,16 @@ pub struct RuleSet {
 }
 
 impl RuleSet {
+    /// An empty rule set for `phase`.
+    pub fn empty(phase: Phase) -> Self {
+        Self {
+            phase,
+            rules: Vec::new(),
+            tarpit_delay: Duration::from_secs(5),
+            inspect_delay: None,
+        }
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }
@@ -185,8 +196,79 @@ impl RuleSet {
                         | Action::SetLogLevel(_)
                         | Action::Resolve(_)
                         | Action::CheckCert { .. }
+                        | Action::SpoeEvent { .. }
+                        | Action::SpoeGroup { .. }
                         | Action::DoLog(..)
                 )
+        })
+    }
+
+    /// Binds every `send-spoe-group` rule in this set to its compiled engine and group.
+    /// Returns positioned errors for unknown engines or groups.
+    pub fn bind_spoe(&mut self, registry: &SpoeRegistry) -> Result<(), Vec<RuleError>> {
+        let mut errors = Vec::new();
+        for rule in &mut self.rules {
+            if let Action::SpoeGroup { engine, group, bound } = &mut rule.action {
+                let Some(compiled) = registry.get(engine) else {
+                    errors.push(RuleError {
+                        pos: (*rule.pos).clone(),
+                        offset: 0,
+                        message: format!("send-spoe-group: unknown SPOE engine '{engine}'"),
+                    });
+                    continue;
+                };
+                let Some(group_idx) = compiled.group_index(group) else {
+                    errors.push(RuleError {
+                        pos: (*rule.pos).clone(),
+                        offset: 0,
+                        message: format!(
+                            "send-spoe-group: unknown SPOE group '{group}' in engine '{engine}'"
+                        ),
+                    });
+                    continue;
+                };
+                *bound = Some((Arc::clone(compiled), group_idx));
+            }
+        }
+        if errors.is_empty() { Ok(()) } else { Err(errors) }
+    }
+
+    /// Prepends implicit SPOE event rules in front of this rule set, preserving the order of
+    /// `events`. Engines with no messages attached to an event are skipped.
+    pub fn prepend_spoe_events(&mut self, events: Vec<(Arc<CompiledSpoeEngine>, &'static str, bool)>) {
+        let mut implicit = Vec::new();
+        for (engine, event, once_per_session) in events {
+            let messages = engine.event_messages(event);
+            if messages.is_empty() {
+                continue;
+            }
+            let pos = Arc::new(Pos {
+                file: format!("spoe:{}:{event}", engine.name),
+                line: 0,
+            });
+            implicit.push(Rule {
+                condition: None,
+                action: Action::SpoeEvent {
+                    engine,
+                    event,
+                    messages,
+                    once_per_session,
+                },
+                pos,
+                asks: false,
+                effects: Effects::default(),
+            });
+        }
+        if !implicit.is_empty() {
+            self.rules.splice(0..0, implicit);
+        }
+    }
+
+    /// The `(engine, group, pos)` pairs named by `send-spoe-group` rules in this set.
+    pub fn spoe_groups_used(&self) -> impl Iterator<Item = (&str, &str, &Pos)> {
+        self.rules.iter().filter_map(|r| match &r.action {
+            Action::SpoeGroup { engine, group, .. } => Some((engine.as_str(), group.as_str(), &*r.pos)),
+            _ => None,
         })
     }
 
@@ -449,6 +531,19 @@ pub(crate) enum Action {
     Resolve(Box<ResolveArg>),
     /// `do-ocsp-request status-var <var> [reason-var <var>]`: the standing of the client's certificate.
     CheckCert { status: String, reason: Option<String> },
+    /// Implicit SPOE event rule inserted at the front of the phase's rule list.
+    SpoeEvent {
+        engine: Arc<CompiledSpoeEngine>,
+        event: &'static str,
+        messages: Vec<usize>,
+        once_per_session: bool,
+    },
+    /// `send-spoe-group <engine> <group> [if|unless ...]`: bound via [`RuleSet::bind_spoe`].
+    SpoeGroup {
+        engine: String,
+        group: String,
+        bound: Option<(Arc<CompiledSpoeEngine>, usize)>,
+    },
     /// `do-log [profile <name>]`: a line of the log, written when the request ends.
     /// `do-log`: the profile, and the `loggers` lists it goes to (none: the line of the log).
     DoLog(Option<String>, Vec<String>),

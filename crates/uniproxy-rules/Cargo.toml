@@ -12,6 +12,7 @@ uniproxy-addr = { workspace = true }
 uniproxy-pace = { workspace = true }
 uniproxy-time = { workspace = true }
 uniproxy-acl = { path = "../uniproxy-acl" }
+uniproxy-spoe = { path = "../uniproxy-spoe" }
 uniproxy-syslog = { path = "../uniproxy-syslog" }
 # Header and URI rewriting (`replace-*`, `redirect`). Same crate and version as uniproxy-acl.
 regex = "1.13"

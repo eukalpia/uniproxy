@@ -76,7 +76,7 @@ async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, fu
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
-            if !w.welcomes(&mut conn) {
+            if !w.welcomes(&mut conn).await {
                 return;
             }
             let _counted = Counted::open(&w, &conn);

@@ -51,6 +51,7 @@ mod server_ids;
 mod server_cookie;
 mod server_options;
 mod server_socket;
+mod spoe;
 mod syntax;
 mod ocsp_update;
 mod tcp_routes;

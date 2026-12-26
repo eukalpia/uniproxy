@@ -16,7 +16,7 @@ use uniproxy_h1::{BodyKind, Header, Request};
 use uniproxy_rt::Parting;
 use uniproxy_route::{HeaderLookup, RequestView, RouteId, is_suspicious_path};
 use uniproxy_rules::logfmt::RuleInfo;
-use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
+use uniproxy_rules::{EditedCtx, Edits, RuleSet, Suspend, Verdict};
 
 use super::plan::Persistence;
 use crate::stick::Sticking;
@@ -24,7 +24,7 @@ use super::{BODY_SEEN, Deciding, Memo, header};
 use crate::ctx::{AuthCtx, ConnInfo, ReqCtx};
 use crate::fastcgi::{App, Asked};
 use crate::head::{method_bytes, method_from, split_target};
-use crate::reply::{self, Halt, Over, OwnReply, Resume, Wait};
+use crate::reply::{self, Halt, Over, OwnReply, Resume, ResumeStage, Wait};
 use crate::service::{HttpService, ProxyRoute, RouteRt, UseRoute};
 use crate::site_opts::Restricted;
 
@@ -104,14 +104,19 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     };
     let mut e = Eval { d, memo, ctx, auth: &auth, edits: None, scratch: Scratch::default() };
     // A request that waited in a rule goes on from that rule, with the edits made so far.
-    let (site_from, route, route_from) = match &memo.resume {
-        None => (Some(0), None, 0),
+    let (site_from, switching_from, route, route_from) = match &memo.resume {
+        None => (Some(0), Some(0), None, 0),
         Some(r) => {
             e.edits = Some(r.edits.clone());
-            if r.route.is_some() { (None, r.route, r.next) } else { (Some(r.next), None, 0) }
+            match r.stage {
+                ResumeStage::SiteReq => (Some(r.next), Some(0), None, 0),
+                ResumeStage::Switching => (None, Some(r.next), None, 0),
+                ResumeStage::RouteReq(route) => (None, None, Some(route), r.next),
+            }
         }
     };
-    e.rules(&svc.site_rules[d.site.index()].req, None, site_from)?;
+    e.rules(&svc.site_rules[d.site.index()].req, ResumeStage::SiteReq, site_from)?;
+    e.rules(&svc.site_rules[d.site.index()].switching, ResumeStage::Switching, switching_from)?;
     if svc.site_ext[d.site.index()].asks_for_routes {
         e.keep();
     }
@@ -126,9 +131,9 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         && route_from == 0
         && let Some(why) = svc.route_body[route].wait(svc.opts.head_timeout)
     {
-        return Err(e.wait(why, Some(route), 0));
+        return Err(e.wait(why, ResumeStage::RouteReq(route), 0));
     }
-    e.rules(&svc.route_rules[route].0, Some(route), Some(route_from))?;
+    e.rules(&svc.route_rules[route].0, ResumeStage::RouteReq(route), Some(route_from))?;
     e.keep();
     // The rules of the route may have made a confusing path out of a clear one.
     if e.edits.as_ref().and_then(Edits::uri).is_some_and(|u| is_suspicious_path(split_origin(&split_target(u).1).0)) {
@@ -147,12 +152,12 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     let all_ran = svc.route_rules[route].0.len();
     if app.is_some() && d.body == BodyKind::Chunked && memo.sought < BODY_SEEN {
         // The application is told the size of the body, which is known when all of it is here.
-        return Err(e.wait(Wait::Body { enough: BODY_SEEN, time: svc.opts.head_timeout, no_fail: false }, Some(route), all_ran));
+        return Err(e.wait(Wait::Body { enough: BODY_SEEN, time: svc.opts.head_timeout, no_fail: false }, ResumeStage::RouteReq(route), all_ran));
     }
     let persistence = proxy.map(|p| e.persistence(route, p)).unwrap_or_default();
     let fastcgi = app.map(|app| e.asked(app, kept.as_deref(), memo));
     if e.ctx.undecided() {
-        return Err(e.wait(e.password(), Some(route), all_ran));
+        return Err(e.wait(e.password(), ResumeStage::RouteReq(route), all_ran));
     }
     let fastcgi = match fastcgi {
         Some(None) => return Err(d.error(Some(route), 400)),
@@ -165,7 +170,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
 
 impl Eval<'_> {
     /// Runs one rule list from rule `from` (`None`: the list is done already).
-    fn rules(&mut self, set: &RuleSet, route: Option<usize>, from: Option<usize>) -> Result<(), Halt> {
+    fn rules(&mut self, set: &RuleSet, stage: ResumeStage, from: Option<usize>) -> Result<(), Halt> {
         let Some(from) = from.filter(|_| !set.is_empty()) else {
             return Ok(());
         };
@@ -178,7 +183,7 @@ impl Eval<'_> {
                 Suspend::Lookup => self.lookup(),
             };
             let next = self.edits.as_ref().map_or(0, Edits::resume_at);
-            return Err(self.wait(why, route, next));
+            return Err(self.wait(why, stage, next));
         }
         self.edits.iter().for_each(|e| self.memo.moved.set(*e.client()));
         let r = match verdict {
@@ -191,6 +196,10 @@ impl Eval<'_> {
         if let (true, Some(t)) = (r.refusal, self.ctx.txn) {
             t.stick.refused();
         }
+        let route = match stage {
+            ResumeStage::RouteReq(r) => Some(r),
+            ResumeStage::SiteReq | ResumeStage::Switching => None,
+        };
         let pace = self.edits.as_ref().map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
         let bytes = reply::rule_reply(self.d.w, self.d.site.index(), &r, self.d.close);
         Err(match self.d.answer(route, bytes, self.d.close) {
@@ -227,10 +236,10 @@ impl Eval<'_> {
         }
     }
 
-    /// Stops here until `why` is over. The rules go on with rule `next` of the list.
-    fn wait(&mut self, why: Wait, route: Option<usize>, next: usize) -> Halt {
+    /// Stops here until `why` is over. The rules go on with rule `next` of `stage`.
+    fn wait(&mut self, why: Wait, stage: ResumeStage, next: usize) -> Halt {
         let edits = self.edits.take().unwrap_or_default();
-        Halt::Wait { why, resume: Some(Box::new(Resume { route, next, edits })) }
+        Halt::Wait { why, resume: Some(Box::new(Resume { stage, next, edits })) }
     }
 
     /// Calls `f` with the request as the rules have left it, and the scratch space of the rules. The
@@ -263,30 +272,38 @@ impl Eval<'_> {
         let headers = edited_headers(edits, &d.parts.req);
         let view = RequestView { method, path, query, headers: &Fields(&headers) };
         let seen_req = Request { method: method_from(method), target, version: d.parts.req.version, headers: &headers };
-        let ctx = ReqCtx { req: &seen_req, ..self.ctx };
+        let base_ctx = ReqCtx { req: &seen_req, ..self.ctx };
+        let edited_ctx;
+        let ctx: &dyn uniproxy_acl::ctx::Ctx = match edits {
+            Some(ed) => {
+                edited_ctx = EditedCtx::new(&base_ctx, ed);
+                &edited_ctx
+            }
+            None => &base_ctx,
+        };
         let scratch = &mut self.scratch;
         let svc = &d.w.svc;
         let (mut passed_over, mut chosen) = (false, None);
         let usable = |id: RouteId| {
-            if svc.route_conds[id.index()].as_ref().is_some_and(|c| !c.eval(&ctx, scratch)) {
+            if svc.route_conds[id.index()].as_ref().is_some_and(|c| !c.eval(ctx, scratch)) {
                 return false;
             }
             let named = match &svc.routes[id.index()] {
-                RouteRt::Use(by) => by.route(svc, &ctx, scratch),
+                RouteRt::Use(by) => by.route(svc, ctx, scratch),
                 _ => Some(id.index()),
             };
             // A name that no route has ends the search, as in HAProxy: it is for the last route.
             let Some(route) = named.or(svc.site_ext[d.site.index()].default_route) else { return true };
-            let usable = takes_requests(svc, route, &ctx, scratch);
+            let usable = takes_requests(svc, route, ctx, scratch);
             passed_over |= !usable;
             chosen = usable.then_some(route);
             usable
         };
         svc.router.route_usable(d.site, &view, usable);
         if self.ctx.undecided() {
-            // A condition wants to know who the user is. The rules of the site are done.
-            let all_ran = svc.site_rules[d.site.index()].req.len();
-            return Err(self.wait(self.password(), None, all_ran));
+            // A condition wants to know who the user is. Site request and switching rules are done.
+            let all_ran = svc.site_rules[d.site.index()].switching.len();
+            return Err(self.wait(self.password(), ResumeStage::Switching, all_ran));
         }
         match chosen {
             Some(route) => Ok(route),
@@ -339,14 +356,14 @@ impl Eval<'_> {
 }
 
 /// Whether the route is published (`unpublish backend`), or one of its `force_be_switch` holds.
-fn takes_requests(svc: &HttpService, route: usize, ctx: &ReqCtx<'_>, scratch: &mut Scratch) -> bool {
+fn takes_requests(svc: &HttpService, route: usize, ctx: &dyn uniproxy_acl::ctx::Ctx, scratch: &mut Scratch) -> bool {
     let Some(proxy) = svc.routes[route].proxy() else { return true };
     proxy.published.load(Ordering::Relaxed) || svc.route_pins[route].force_be_switch.iter().any(|c| c.eval(ctx, scratch))
 }
 
 impl UseRoute {
     /// The route that this one names for a request.
-    fn route(&self, svc: &HttpService, ctx: &ReqCtx<'_>, scratch: &mut Scratch) -> Option<usize> {
+    fn route(&self, svc: &HttpService, ctx: &dyn uniproxy_acl::ctx::Ctx, scratch: &mut Scratch) -> Option<usize> {
         match self {
             UseRoute::Known(route) => Some(*route),
             UseRoute::Named(format) => {

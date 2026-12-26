@@ -49,6 +49,7 @@ struct Parts {
     req: Vec<RuleText>,
     resp: Vec<RuleText>,
     after: Vec<RuleText>,
+    spoe: Vec<RuleText>,
 }
 
 impl Parts {
@@ -65,6 +66,7 @@ impl Parts {
             http_request: self.req,
             http_response: self.resp,
             http_after_response: self.after,
+            spoe: self.spoe,
         }
     }
 }
@@ -324,6 +326,7 @@ fn host_routes<'a>(
                     http_request: Vec::new(),
                     http_response: Vec::new(),
                     http_after_response: Vec::new(),
+                    spoe: Vec::new(),
                 }),
                 AltAction::Use(name) => {
                     proxy_route(p, name, alt.line, backends, front_headers, cx).map(|mut parts| {
@@ -364,9 +367,10 @@ fn proxy_route(
         return None;
     };
     if back.mode != Mode::Http {
+        let mode_name = if back.mode == Mode::Spop { "spop" } else { "tcp" };
         cx.diags.error(
             line,
-            format!("бэкенд \"{name}\" в режиме tcp, фронтенд в режиме http: режимы не совпадают"),
+            format!("бэкенд \"{name}\" в режиме {mode_name}, фронтенд в режиме http: режимы не совпадают"),
         );
         return None;
     }
@@ -430,12 +434,20 @@ fn proxy_route(
     proxy.timeouts = timeouts;
     proxy.backend_tls = backend_tls;
     proxy.fastcgi = crate::fcgi::use_of(back, &all, cx.diags)?;
+    // Attach backend-only SPOE filters on the route (excluding engines already on the site).
+    let spoe = back
+        .spoe_engines
+        .iter()
+        .filter(|e| !front.spoe_engines.iter().any(|fe| fe.text == e.text))
+        .cloned()
+        .collect();
     Some(Parts {
         proxy,
         headers,
         req,
         resp,
         after,
+        spoe,
     })
 }
 

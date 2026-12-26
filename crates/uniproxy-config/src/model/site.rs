@@ -55,6 +55,8 @@ pub struct Site {
     pub options: SiteOptions,
     /// The log settings of the site, when its section has any (see `SiteLog`).
     pub log: Option<SiteLog>,
+    /// SPOE engines attached to this site (`spoe: [engine]`, HAProxy `filter spoe`).
+    pub spoe: Vec<RuleText>,
 }
 
 /// Сжатие ответов (`compress: on` или блок).

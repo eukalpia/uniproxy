@@ -31,6 +31,7 @@ mod route;
 mod secret;
 mod server_socket;
 mod site;
+mod spoe;
 mod stick;
 mod tcp;
 mod timeouts;
@@ -64,6 +65,7 @@ pub use self::route::*;
 pub use self::secret::*;
 pub use self::server_socket::*;
 pub use self::site::*;
+pub use self::spoe::*;
 pub use self::stick::*;
 pub use self::tcp::*;
 pub use self::timeouts::*;
@@ -127,4 +129,6 @@ pub struct Config {
     pub global_vars: Vec<GlobalVar>,
     /// `http_err_codes` and `http_fail_codes`: which responses count as errors and failures.
     pub http_codes: HttpCodes,
+    /// Top-level `spoe` engines (external agents spoken to over SPOP), in declaration order.
+    pub spoe: Vec<SpoeEngine>,
 }

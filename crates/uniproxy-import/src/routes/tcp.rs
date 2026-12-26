@@ -508,6 +508,7 @@ pub(super) fn tcp_frontend(
             },
             pool: default_pool.clone(),
             routes: routes.clone(),
+            spoe: p.spoe_engines.clone(),
         })
         .collect()
 }

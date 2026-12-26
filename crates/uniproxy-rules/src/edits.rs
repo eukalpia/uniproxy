@@ -25,13 +25,15 @@ mod client;
 mod do_log;
 pub use do_log::DoLog;
 mod lookup;
+mod spoe;
 mod timing;
 
 pub use bandwidth::Bandwidth;
 pub(crate) use client::{End, Peer};
 pub use client::{ClientEdits, Moved, Packets};
-pub use lookup::{Answer, Lookup, Question};
+pub use lookup::{AgentCall, AgentOutcome, Answer, Lookup, Question};
 use lookup::Lookups;
+pub use spoe::SpoeEdits;
 pub use timing::{MOST_BODY, Suspend, TimeoutKind};
 
 /// The `do-log` calls of an evaluation: the profile, and the rule set.
@@ -143,8 +145,10 @@ pub struct Edits {
     bandwidth: Vec<Bandwidth>,
     /// The wait that stopped the evaluation, if one did.
     suspend: Option<Suspend>,
-    /// `do-resolve`: the lookups of the rules. Boxed: most evaluations have none.
+    /// `do-resolve` / SPOE: the lookups of the rules. Boxed: most evaluations have none.
     lookups: Option<Box<Lookups>>,
+    /// SPOE per-stream state changes. Boxed: `None` when no SPOE rule runs.
+    spoe: Option<Box<SpoeEdits>>,
     /// `do-log` calls, in rule order. Boxed: most evaluations make none.
     do_logs: Option<Box<DoLogs>>,
     /// The rules of a TCP set whose `do-log` is already in `do_logs`: a set that is evaluated again
@@ -602,6 +606,15 @@ impl Ctx for EditedCtx<'_> {
             Some((_, None)) => None,
             None => self.base.var(name),
         }
+    }
+    fn spoe_disabled(&self, engine: &str) -> bool {
+        self.edits.is_spoe_disabled(engine) || self.base.spoe_disabled(engine)
+    }
+    fn spoe_total_ms(&self, engine: &str) -> u64 {
+        self.edits.spoe_total_ms(engine).unwrap_or_else(|| self.base.spoe_total_ms(engine))
+    }
+    fn spoe_session_done(&self, engine: &str) -> bool {
+        self.edits.is_spoe_session_done(engine) || self.base.spoe_session_done(engine)
     }
     fn req_payload(&self) -> Option<&[u8]> {
         self.base.req_payload()

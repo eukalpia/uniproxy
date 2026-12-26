@@ -1409,6 +1409,7 @@ dependencies = [
  "uniproxy-quic",
  "uniproxy-rt",
  "uniproxy-rules",
+ "uniproxy-spoe",
  "uniproxy-stick",
  "uniproxy-tls",
 ]
@@ -1554,6 +1555,7 @@ dependencies = [
  "uniproxy-pace",
  "uniproxy-rt",
  "uniproxy-rules",
+ "uniproxy-spoe",
  "uniproxy-stats",
  "uniproxy-stick",
  "uniproxy-tls",
@@ -1651,6 +1653,7 @@ dependencies = [
  "uniproxy-route",
  "uniproxy-rt",
  "uniproxy-rules",
+ "uniproxy-spoe",
  "uniproxy-stats",
  "uniproxy-stick",
  "uniproxy-time",
@@ -1748,6 +1751,7 @@ dependencies = [
  "uniproxy-acl",
  "uniproxy-addr",
  "uniproxy-pace",
+ "uniproxy-spoe",
  "uniproxy-syslog",
  "uniproxy-time",
 ]

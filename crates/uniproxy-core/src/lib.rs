@@ -4,6 +4,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod agent;
+pub mod agents;
 pub mod announce;
 pub mod client_ctx;
 pub mod cookie;

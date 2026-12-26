@@ -13,6 +13,7 @@ use uniproxy_buf::Buf;
 use uniproxy_config::model::{NamedText, RuleText};
 use uniproxy_rt::{self as rt, AsyncStream, Parting};
 use uniproxy_rules::logfmt::LogInfo;
+use uniproxy_rules::spoe::SpoeRegistry;
 use uniproxy_rules::{Edits, LogFmt, Phase, Pos, RuleSet, Suspend, TcpVerdict};
 
 use crate::client_ctx::{Around, ClientCtx, Wire};
@@ -34,6 +35,10 @@ use crate::visit::Visit;
 pub struct TcpRules {
     pub(crate) front: FrontRules,
     content: RuleSet,
+    /// Implicit SPOE `on-switching-rules` event rules, evaluated after `content` and before pool selection.
+    pub(crate) switching: RuleSet,
+    /// Implicit SPOE `on-server-session` event rules, evaluated after connecting to a server.
+    pub(crate) on_server: RuleSet,
     /// How many of them are `capture`.
     captures: usize,
     /// The pools of the listener: the default one first, then the routes that have one.
@@ -41,8 +46,8 @@ pub struct TcpRules {
     /// The routes in their order: a condition, and the pool it gives (directly, or by the name that
     /// a format gives). Empty: every client takes the default pool.
     pub(crate) entries: Vec<Entry>,
-    /// Where `do-resolve` finds the addresses of its names.
-    lookups: Arc<LookupSet>,
+    /// Where `do-resolve` / SPOE find their answers.
+    pub(crate) lookups: Arc<LookupSet>,
     /// `tcp-response content` rules, and their `inspect-delay`.
     pub(crate) response: RuleSet,
 }
@@ -240,6 +245,20 @@ impl TcpRules {
     /// The listener's rules with its pools: the first is the default one, the others are routes
     /// in their order, each with its condition. Every error with its place.
     pub fn compile_pools(acls: &[NamedText], lines: &[RuleText], response: &[RuleText], set: AclSet, pools: Vec<PoolInput<'_>>, entries: Vec<EntryInput<'_>>) -> Result<Option<TcpRules>, String> {
+        Self::compile_pools_with_spoe(acls, lines, response, set, pools, entries, None)
+    }
+
+    /// As [`TcpRules::compile_pools`], also binding `send-spoe-group` and attaching implicit SPOE
+    /// events from `attached` engines in `registry`.
+    pub fn compile_pools_with_spoe(
+        acls: &[NamedText],
+        lines: &[RuleText],
+        response: &[RuleText],
+        set: AclSet,
+        pools: Vec<PoolInput<'_>>,
+        entries: Vec<EntryInput<'_>>,
+        spoe: Option<(&SpoeRegistry, &[&str])>,
+    ) -> Result<Option<TcpRules>, String> {
         let mut errors = Vec::new();
         let mut compiled = Vec::with_capacity(pools.len());
         // The lines of the pools may name the ACLs of the listener as well.
@@ -284,20 +303,63 @@ impl TcpRules {
             };
             routes.push(Entry { cond, target });
         }
-        if lines.is_empty() && response.is_empty() && routes.is_empty() && compiled[0].sticks.is_none() && compiled[0].pins.is_none() {
+        let has_spoe = spoe.is_some_and(|(_, attached)| !attached.is_empty());
+        if !has_spoe && lines.is_empty() && response.is_empty() && routes.is_empty() && compiled[0].sticks.is_none() && compiled[0].pins.is_none() {
             return finish(c.done(None), errors);
         }
         let lines = c.sort(lines);
         let response = response_lines(&mut c, response);
         let mut slots = Vec::new();
+        let mut front = FrontRules::of(&lines, &mut c);
+        let mut content = c.rules(&lines.content, Phase::TcpRequestContent).bind_captures(&mut slots);
+        let mut switching = RuleSet::empty(Phase::TcpRequestContent);
+        let mut on_server = RuleSet::empty(Phase::TcpRequestContent);
+        let mut response_set = c.rules(&response, Phase::TcpResponseContent);
+
+        let empty_reg = SpoeRegistry::new();
+        let (registry, attached) = spoe.unwrap_or((&empty_reg, &[]));
+        if let Err(e) = front.bind_spoe(registry) {
+            errors.push(e);
+        }
+        for set in [&mut content, &mut response_set] {
+            if let Err(es) = set.bind_spoe(registry) {
+                errors.extend(es.iter().map(|e| format!("{}: {}", e.pos, e.message)));
+            }
+        }
+        if !attached.is_empty() {
+            let engines: Vec<_> = attached.iter().filter_map(|name| registry.get(name).cloned()).collect();
+            front.prepend_session_spoe(
+                engines.iter().map(|e| (Arc::clone(e), "on-client-session", false)).collect(),
+            );
+            let mut req_events = Vec::new();
+            for e in &engines {
+                req_events.push((Arc::clone(e), "on-frontend-tcp-request", false));
+            }
+            for e in &engines {
+                req_events.push((Arc::clone(e), "on-backend-tcp-request", false));
+            }
+            content.prepend_spoe_events(req_events);
+            switching.prepend_spoe_events(
+                engines.iter().map(|e| (Arc::clone(e), "on-switching-rules", false)).collect(),
+            );
+            on_server.prepend_spoe_events(
+                engines.iter().map(|e| (Arc::clone(e), "on-server-session", false)).collect(),
+            );
+            response_set.prepend_spoe_events(
+                engines.iter().map(|e| (Arc::clone(e), "on-tcp-response", false)).collect(),
+            );
+        }
+
         let rules = TcpRules {
-            front: FrontRules::of(&lines, &mut c),
-            content: c.rules(&lines.content, Phase::TcpRequestContent).bind_captures(&mut slots),
+            front,
+            content,
+            switching,
+            on_server,
             captures: slots.len(),
             pools: compiled,
             entries: routes,
             lookups: Arc::default(),
-            response: c.rules(&response, Phase::TcpResponseContent),
+            response: response_set,
         };
         finish(c.done(Some(rules)), errors)
     }
@@ -367,6 +429,7 @@ pub(crate) fn seen<'a>(at: &'a Place<'a>, visit: &'a Visit) -> ClientCtx<'a> {
         payload: None,
         response: None,
         may_change: false,
+        spoe: visit.spoe.as_deref(),
     }
 }
 
@@ -380,7 +443,14 @@ pub(crate) async fn on_session_and_content(
     pace: &Pace,
     head: &mut Vec<u8>,
 ) -> Result<(), Parting> {
-    let (verdict, edits) = r.front.on_session(&seen(at, visit));
+    let session_res = {
+        let ctx = seen(at, visit);
+        let mut work = std::pin::pin!(r.front.on_session_async(&ctx, &r.lookups));
+        client.leaving().unless(work.as_mut()).await
+    };
+    let Some((verdict, edits)) = session_res else {
+        return Err(Parting::Reset);
+    };
     visit.follow(&edits);
     verdict?;
     if r.content.is_empty() {
@@ -430,12 +500,74 @@ pub(crate) async fn on_session_and_content(
     }
 }
 
+/// Implicit SPOE `on-switching-rules` event, evaluated after `tcp-request content` and before
+/// selecting the pool.
+pub(crate) async fn on_switching(
+    r: &TcpRules,
+    at: &Place<'_>,
+    client: &impl AsyncStream,
+    visit: &mut Visit,
+    head: &[u8],
+) -> Result<(), Parting> {
+    run_spoe_stage(&r.switching, &r.lookups, at, client, visit, head).await
+}
+
+/// Implicit SPOE `on-server-session` event, evaluated once a backend connection is open.
+pub(crate) async fn on_server_session(
+    r: &TcpRules,
+    at: &Place<'_>,
+    client: &impl AsyncStream,
+    visit: &mut Visit,
+    head: &[u8],
+) {
+    let _ = run_spoe_stage(&r.on_server, &r.lookups, at, client, visit, head).await;
+}
+
+async fn run_spoe_stage(
+    set: &RuleSet,
+    lookups: &LookupSet,
+    at: &Place<'_>,
+    client: &impl AsyncStream,
+    visit: &mut Visit,
+    head: &[u8],
+) -> Result<(), Parting> {
+    if set.is_empty() {
+        return Ok(());
+    }
+    let mut edits = Edits::default();
+    let mut scratch = Scratch::default();
+    loop {
+        let ctx = ClientCtx { payload: Some(head), may_change: false, ..seen(at, visit) };
+        let verdict = set.eval_tcp(&ctx, &mut scratch, &mut edits, true);
+        if let (TcpVerdict::NeedMoreData, Some(Suspend::Lookup), Some(question)) =
+            (&verdict, edits.suspended(), edits.wanted().cloned())
+        {
+            let answer = {
+                let mut work = std::pin::pin!(lookups.answer_for(&question, visit.ends.client.ip()));
+                client.leaving().unless(work.as_mut()).await
+            };
+            let Some(answer) = answer else {
+                return Err(Parting::Reset);
+            };
+            edits.learn(question, answer);
+            continue;
+        }
+        visit.follow(&edits);
+        return parting(&verdict).map_or(Ok(()), Err);
+    }
+}
+
 impl Visit {
     /// Does what rules want done to the client.
     pub(crate) fn follow(&mut self, edits: &Edits) {
         carry_out(edits, Wire::Session(&self.session), &mut self.ends, &mut self.vars);
         if !edits.do_logs().is_empty() {
             self.asked.extend(edits.do_logs().iter().cloned());
+        }
+        if let Some(spoe) = edits.spoe()
+            && (!spoe.disabled.is_empty() || !spoe.total_ms.is_empty())
+        {
+            self.spoe.get_or_insert_with(Default::default).merge(spoe);
         }
     }
 }

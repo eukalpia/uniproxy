@@ -69,6 +69,7 @@ mod server_socket;
 mod server_state;
 mod stats_file;
 mod sni;
+mod spoe;
 mod spread_checks;
 mod stick;
 mod store_acme;

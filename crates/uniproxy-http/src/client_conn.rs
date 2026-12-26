@@ -18,7 +18,7 @@ use uniproxy_rules::ClientEdits;
 
 use crate::ctx::ConnInfo;
 use crate::stick::StickState;
-use crate::txn::SessionVars;
+use crate::txn::{SessionBox, SessionVars};
 
 /// The HTTP that a connection speaks. (A request of HTTP/1 says itself whether it is 1.0 or 1.1.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +100,11 @@ impl ClientConn {
     pub(crate) fn of(guest: Guest, accepted: Instant, session: Session) -> ClientConn {
         // The `do-log` calls of connection rules of a site are not written (TCP listeners only).
         let Guest { ends, vars, stick, expects_proxy: _, asked: _ } = guest;
-        ClientConn { vars: Rc::new(vars.into()), stick, ..ClientConn::plain(ends, accepted, session) }
+        ClientConn {
+            vars: Rc::new(SessionBox { vars, spoe_done: None }.into()),
+            stick,
+            ..ClientConn::plain(ends, accepted, session)
+        }
     }
 
     /// A plain HTTP/1 connection.

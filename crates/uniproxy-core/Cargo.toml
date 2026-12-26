@@ -20,6 +20,7 @@ uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-dns = { path = "../uniproxy-dns" }
 uniproxy-acl = { path = "../uniproxy-acl" }
 uniproxy-rules = { path = "../uniproxy-rules" }
+uniproxy-spoe = { path = "../uniproxy-spoe" }
 uniproxy-stats = { path = "../uniproxy-stats" }
 uniproxy-stick = { path = "../uniproxy-stick" }
 regex = "1.13"

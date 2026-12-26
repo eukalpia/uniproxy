@@ -91,7 +91,7 @@ fn what_cannot_be_kept_is_an_error_with_its_line() {
         let diags = fail(&web(&format!(" {line}\n")));
         assert!(has_error(&diags, 4, needle), "{line}: {diags:#?}");
     };
-    wrong("filter trace", "только bwlim-in и bwlim-out");
+    wrong("filter trace", "только bwlim-in, bwlim-out и spoe");
     wrong("filter bwlim-out", "нужно имя");
     wrong("filter-config bwlim-out x default-limit 1m default-period 1s", "нужно имя");
     wrong("filter bwlim-out x default-limit 1m", "default-limit и default-period");

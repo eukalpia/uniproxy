@@ -189,7 +189,8 @@ fn a_full_pinned_server_is_queued_for_and_the_client_is_not_sent_elsewhere() {
     full_b.max_connections = Some(1);
     let specs = vec![ServerSpec::new(Addrs::named("A".to_string(), vec![a])), full_b];
     let pool = Pool::with_limits(specs, Algo::RoundRobin);
-    let cfg = config(&pool, &[("B", None)], &[], false, None).unwrap();
+    let mut cfg = config(&pool, &[("B", None)], &[], false, None).unwrap();
+    cfg.queue_timeout = Duration::from_secs(30);
     serving(pool, cfg, |addr| {
         let mut held = TcpStream::connect(addr).unwrap();
         held.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -204,6 +205,29 @@ fn a_full_pinned_server_is_queued_for_and_the_client_is_not_sent_elsewhere() {
         }
         drop(held);
         assert_eq!(waiter.join().unwrap(), b'B', "and then it is B, not A");
+    });
+}
+
+/// Nor does it get another server when it has waited for too long: the connection ends, as in HAProxy.
+#[test]
+fn who_waits_too_long_for_a_full_pinned_server_gets_no_other_one() {
+    let (a, b) = (named_server(b'A'), named_server(b'B'));
+    let mut full_b = ServerSpec::new(Addrs::named("B".to_string(), vec![b]));
+    full_b.max_connections = Some(1);
+    let specs = vec![ServerSpec::new(Addrs::named("A".to_string(), vec![a])), full_b];
+    let pool = Pool::with_limits(specs, Algo::RoundRobin);
+    let cfg = config(&pool, &[("B", None)], &[], false, None).unwrap();
+    serving(pool, cfg, |addr| {
+        let mut tag = [0u8; 1];
+        let mut held = TcpStream::connect(addr).unwrap();
+        held.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        held.read_exact(&mut tag).unwrap();
+        assert_eq!(tag[0], b'B');
+        let mut second = TcpStream::connect(addr).unwrap();
+        second.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // An end or a reset, but not a time limit of this test.
+        let got = second.read(&mut tag).map_err(|e| e.kind());
+        assert!(matches!(got, Ok(0) | Err(std::io::ErrorKind::ConnectionReset)), "{got:?} {tag:?}");
     });
 }
 

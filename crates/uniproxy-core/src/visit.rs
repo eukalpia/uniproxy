@@ -8,6 +8,7 @@ use uniproxy_acl::conn_error::ConnError;
 use uniproxy_rt::Handle;
 use uniproxy_rules::{DoLog, Edits, LogLevel, Packets, Vars};
 
+use crate::agents::SpoeStreamState;
 use crate::front_rules::Guest;
 use crate::greeting::{ClientTls, Ends};
 use crate::lb::Seat;
@@ -61,6 +62,8 @@ pub struct Visit {
     /// The variables that the rules have set, of any scope: a client is one session, and one
     /// transaction.
     pub vars: Vars,
+    /// Per-session SPOE state (disabled engines, cumulative ms). `None` when no SPOE ran.
+    pub spoe: Option<Box<SpoeStreamState>>,
     /// What the rules on the answer of the server have set. It is kept with the rest when the client goes.
     pub(crate) later: RefCell<Option<Box<Edits>>>,
     /// Why it got no further than its PROXY header or its TLS handshake.
@@ -121,6 +124,7 @@ impl Reported {
             said: Said::default(),
             packets: Packets::default(),
             vars,
+            spoe: None,
             later: RefCell::default(),
             lost: None,
             pool: 0,

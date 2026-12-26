@@ -54,6 +54,8 @@ pub struct Route {
     pub http_response: Vec<RuleText>,
     /// Правила `http-after-response` маршрута: после `http-response`, на каждом ответе.
     pub http_after_response: Vec<RuleText>,
+    /// SPOE engines attached to this route (`spoe: [engine]`, HAProxy `filter spoe`).
+    pub spoe: Vec<RuleText>,
 }
 
 /// `by_name`: может ли формат `use_route` другого маршрута назвать этот.

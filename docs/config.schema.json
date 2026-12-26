@@ -1656,7 +1656,7 @@
               "type": "boolean"
             },
             "type": {
-              "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql; grpc — проверка grpc.health.v1 по HTTP/2 с service.",
+              "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql; grpc — проверка grpc.health.v1 по HTTP/2 с service; spop — проверка агента SPOE (HELLO с healthcheck).",
               "enum": [
                 "tcp",
                 "http",
@@ -1666,7 +1666,8 @@
                 "pgsql",
                 "ldap",
                 "ssl_hello",
-                "grpc"
+                "grpc",
+                "spop"
               ]
             },
             "user": {
@@ -3505,6 +3506,9 @@
           "description": "Откуда читается состояние серверов при старте: global (файл server-state-file), off или путь к файлу состояния (load-server-state-from-file local).",
           "type": "string"
         },
+        "spoe": {
+          "$ref": "#/$defs/spoeNames"
+        },
         "stick": {
           "description": "Строки stick match|on|store-request|store-response без слова stick.",
           "items": {
@@ -4507,6 +4511,9 @@
           "description": "Откуда читается состояние серверов при старте: global (файл server-state-file), off или путь к файлу состояния (load-server-state-from-file local).",
           "type": "string"
         },
+        "spoe": {
+          "$ref": "#/$defs/spoeNames"
+        },
         "stick": {
           "description": "Только вместе с to. Строки stick match|on|store-request|store-response без слова stick.",
           "items": {
@@ -4601,6 +4608,24 @@
     "speed": {
       "pattern": "^[1-9][0-9]*(b|k|m|g)/(s|m|h|[1-9][0-9]*(ms|s|m|h))$",
       "type": "string"
+    },
+    "spoeNames": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
+        {
+          "items": {
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      ],
+      "description": "Имена SPOE-движков из верхнего блока spoe (HAProxy filter spoe)."
     },
     "tcpBalance": {
       "pattern": "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|first|hash .+|rdp-cookie(\\([^)]+\\))?)$",
@@ -5003,6 +5028,9 @@
         "server_state": {
           "description": "Откуда читается состояние серверов пула при старте: global, off или путь к файлу состояния.",
           "type": "string"
+        },
+        "spoe": {
+          "$ref": "#/$defs/spoeNames"
         },
         "stick": {
           "description": "Строки stick без слова: match, on, store-request (ключ из клиента: src, dst, req.payload, req.ssl_sni ...). store-response в TCP не поддержан.",
@@ -6805,6 +6833,271 @@
         "$ref": "#/$defs/site"
       },
       "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон \"*.example.com\" берите в кавычки; \"*\" — все остальные хосты.",
+      "type": "object"
+    },
+    "spoe": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "continue_on_error": {
+            "default": false,
+            "description": "Не отключать движок для остальной транзакции/сессии после ошибки (option continue-on-error).",
+            "type": "boolean"
+          },
+          "force_set_var": {
+            "default": false,
+            "description": "Разрешить агенту создавать любые переменные, включая proc. (option force-set-var).",
+            "type": "boolean"
+          },
+          "groups": {
+            "additionalProperties": {
+              "items": {
+                "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "description": "Группы сообщений для правила send-spoe-group.",
+            "minProperties": 1,
+            "propertyNames": {
+              "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+            },
+            "type": "object"
+          },
+          "health": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "enum": [
+                  "off"
+                ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "every": {
+                    "$ref": "#/$defs/duration",
+                    "description": "Интервал проверок. По умолчанию 5s."
+                  },
+                  "fall": {
+                    "default": 3,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "rise": {
+                    "default": 2,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "timeout": {
+                    "$ref": "#/$defs/duration",
+                    "description": "Таймаут одной проверки. По умолчанию 2s."
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            ],
+            "description": "Активные SPOP-проверки серверов агента (HELLO с флагом healthcheck). По умолчанию выключены."
+          },
+          "log": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "enum": [
+                  "off",
+                  "global"
+                ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "dontlog_normal": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "global": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "tag": {
+                    "pattern": "^[A-Za-z0-9_.-]{1,32}$",
+                    "type": "string"
+                  },
+                  "targets": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "to": {
+                    "items": {
+                      "pattern": "^[A-Za-z0-9_.-]+$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            ],
+            "description": "Журнал событий SPOE: off, global, true, false или блок."
+          },
+          "max_frame_size": {
+            "default": 16380,
+            "description": "Наибольший размер кадра SPOP в байтах (256..16 MiB). По умолчанию 16380.",
+            "maximum": 16777216,
+            "minimum": 256,
+            "type": "integer"
+          },
+          "max_waiting_frames": {
+            "default": 20,
+            "description": "Сколько кадров может ждать ACK одновременно на одном соединении при pipelining. По умолчанию 20.",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "messages": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "acls": {
+                  "$ref": "#/$defs/acls",
+                  "description": "Именованные ACL этого сообщения."
+                },
+                "args": {
+                  "description": "Аргументы сообщения: \"имя=выражение\" или \"выражение\".",
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 255,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "event": {
+                  "description": "Событие потока, на котором отправляется сообщение.",
+                  "enum": [
+                    "on-client-session",
+                    "on-server-session",
+                    "on-frontend-tcp-request",
+                    "on-switching-rules",
+                    "on-backend-tcp-request",
+                    "on-tcp-response",
+                    "on-frontend-http-request",
+                    "on-backend-http-request",
+                    "on-http-response"
+                  ]
+                },
+                "if": {
+                  "description": "Условие отправки сообщения (ACL или { выражение }).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "unless": {
+                  "description": "Обратное условие отправки сообщения. Вместе с if нельзя.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            "description": "Сообщения SPOE, отправляемые на событиях или из групп.",
+            "minProperties": 1,
+            "propertyNames": {
+              "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+            },
+            "type": "object"
+          },
+          "pipelining": {
+            "default": true,
+            "description": "Конвейерная отправка кадров NOTIFY без ожидания предыдущего ACK (если агент тоже поддерживает).",
+            "type": "boolean"
+          },
+          "register_var_names": {
+            "description": "Имена переменных без области и префикса, которые агент вправе выставлять без force_set_var.",
+            "items": {
+              "pattern": "^[A-Za-z0-9_.]+$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "set_on_error": {
+            "description": "Имя переменной txn.<var_prefix>.<имя>, куда пишется код ошибки при сбое (option set-on-error).",
+            "pattern": "^[A-Za-z0-9_.]+$",
+            "type": "string"
+          },
+          "set_process_time": {
+            "description": "Имя переменной txn.<var_prefix>.<имя> для времени последнего вызова в мс (option set-process-time).",
+            "pattern": "^[A-Za-z0-9_.]+$",
+            "type": "string"
+          },
+          "set_total_time": {
+            "description": "Имя переменной txn.<var_prefix>.<имя> для суммарного времени SPOE в мс (option set-total-time).",
+            "pattern": "^[A-Za-z0-9_.]+$",
+            "type": "string"
+          },
+          "timeouts": {
+            "additionalProperties": false,
+            "properties": {
+              "hello": {
+                "$ref": "#/$defs/duration",
+                "description": "Таймаут подключения и рукопожатия AGENT-HELLO. По умолчанию 5s."
+              },
+              "idle": {
+                "$ref": "#/$defs/duration",
+                "description": "Сколько держится простаивающее соединение с агентом. По умолчанию 30s."
+              },
+              "processing": {
+                "$ref": "#/$defs/duration",
+                "description": "Таймаут обработки события целиком, включая ожидание соединения. По умолчанию 5s."
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/address"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/address"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            ],
+            "description": "Адреса серверов агента (TCP host:port, [v6]:port или unix:/путь)."
+          },
+          "var_prefix": {
+            "description": "Префикс переменных между областью и именем. По умолчанию имя движка.",
+            "pattern": "^[A-Za-z0-9_.]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to"
+        ],
+        "type": "object"
+      },
+      "description": "Движки SPOE (внешние агенты по протоколу SPOP: WAF, репутация IP, бот-детекция).",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+      },
       "type": "object"
     },
     "stats_file": {

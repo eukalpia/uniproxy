@@ -30,7 +30,7 @@ pub(crate) fn lift(proxies: &mut [Proxy], cx: &mut Ctx<'_>) {
                     cx.diags.error(r.line, "tcp-response в backend TCP не переносится: правила ответа задаются у слушателя");
                 }
             }
-            Mode::Tcp => {}
+            Mode::Tcp | Mode::Spop => {}
         }
     }
 }

@@ -11,6 +11,7 @@ use super::listen_opts::{Role, decode_listener};
 use super::log::decode_site_log;
 use super::proxy_from::decode_accept_proxy;
 use super::rules::{decode_acls, decode_rule_list};
+use super::spoe::decode_spoe_refs;
 use super::tcp_pool::{decode_pool, decode_send_proxy};
 use super::tcp_routes::decode_routes;
 use super::timeouts::{decode_tcp_timeouts, default_client_timeouts, default_tcp_timeouts};
@@ -54,6 +55,7 @@ const TCP_KEYS: &[&str] = &[
     "dontlog_null",
     "bandwidth",
     "routes",
+    "spoe",
 ];
 
 pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPolicy) -> Vec<(TcpListener, Pos)> {
@@ -103,6 +105,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     let tcp_request = limits_first(d, entries, "content ", tcp_request);
     let tcp_response = match get(entries, "tcp_response") {
         Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let spoe = match get(entries, "spoe") {
+        Some(e) => decode_spoe_refs(d, &e.value),
         None => Some(Vec::new()),
     };
     let tls = match get(entries, "tls") {
@@ -167,6 +173,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
             max_connections_per_second: per_second?,
             pool,
             routes,
+            spoe: spoe?,
         },
         listen_pos,
     ))

@@ -1,6 +1,7 @@
 //! What rules have to ask somebody else for: the address of a name (`do-resolve`), the standing of
-//! the client's certificate (`do-ocsp-request`). The rules stop until the answer is there, then go on
-//! with it; it is kept here for the rest of the evaluation.
+//! the client's certificate (`do-ocsp-request`), or a SPOE agent (`send-spoe-group` and events).
+//! The rules stop until the answer is there, then go on with it; it is kept here for the rest of
+//! the evaluation.
 
 use std::net::IpAddr;
 
@@ -15,6 +16,20 @@ pub struct Lookup {
     pub ipv4_first: bool,
 }
 
+/// Whether a SPOE call was triggered by an implicit event or an explicit `send-spoe-group`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AgentCall {
+    Event(String),
+    Group(String),
+}
+
+/// Result of one SPOE exchange: either the actions returned in ACK or a HAProxy SPOE error code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentOutcome {
+    Actions(Vec<uniproxy_spoe::Action>),
+    Error(u32),
+}
+
 /// What the rules want to know.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Question {
@@ -22,6 +37,12 @@ pub enum Question {
     /// `do-ocsp-request`: whether the certificate that the client has shown is revoked. `chain`: all
     /// that the client has sent, one after the other. All of it is DER.
     Revocation { cert: Vec<u8>, chain: Option<Vec<u8>> },
+    /// SPOE event or `send-spoe-group`: already-encoded messages for `engine`.
+    Agent {
+        engine: String,
+        call: AgentCall,
+        messages: Vec<uniproxy_spoe::Message>,
+    },
 }
 
 /// The answer to a [`Question`].
@@ -31,6 +52,8 @@ pub enum Answer {
     Address(Option<IpAddr>),
     /// `good`, `revoked`, `unknown` or `inapplicable`, and the code of what went wrong (0: nothing).
     Revocation { standing: &'static str, reason: u8 },
+    /// Reply from a SPOE agent, with the elapsed processing time in milliseconds.
+    Agent { outcome: AgentOutcome, process_ms: u64 },
 }
 
 /// The questions of one evaluation: the one that stopped it, and the answers that came.

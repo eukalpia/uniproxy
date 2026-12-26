@@ -8,6 +8,7 @@ use uniproxy_config::model::{
 
 pub fn config(sites: Vec<Site>) -> Config {
     Config {
+        spoe: Vec::new(),
         http_errors: Vec::new(),
         fastcgi_apps: Vec::new(),
         resolvers: Vec::new(),
@@ -64,6 +65,7 @@ pub fn config(sites: Vec<Site>) -> Config {
 
 pub fn site(host: &str, routes: Vec<Route>) -> Site {
     Site {
+        spoe: Vec::new(),
         log: None,
         host: host.to_string(),
         tls: TlsMode::Off,
@@ -101,6 +103,7 @@ pub fn route(
     action: Action,
 ) -> Route {
     Route {
+        spoe: Vec::new(),
         name: None,
         by_name: Default::default(),
         matcher: Matcher {

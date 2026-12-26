@@ -18,7 +18,7 @@ use uniproxy_rt::{self as rt, AsyncStream as _};
 
 use super::acquire::{Choice, Kept, Tries};
 use super::attempt::{LEFT, Interims};
-use super::respond::{Answered, Asked, respond};
+use super::respond::{Answered, Asked, on_server_session, respond};
 use super::recode::{Onward, Recoded};
 use super::{Caller, Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
@@ -64,6 +64,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         let mut tries = Tries::new(times.retries, route.redispatch.filter(|_| !plan.persistence.force_persist));
         Choice::of(plan, route, from, pages).connection_for(&mut to.watch, &mut tries, kept, ex).await?
     };
+    on_server_session(&pages, plan, &conn, ex).await;
     send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), times.idle.into()).await.map_err(|e| match e {
         BodyError::SinkTimeout => Fail::Answer(504, "sH"),
         _ => Fail::Answer(502, "SH"),

@@ -70,15 +70,32 @@ pub(crate) enum Wait {
     Lookup(uniproxy_rules::Question),
 }
 
+/// Which request-phase rule list [`Resume`] stopped inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResumeStage {
+    SiteReq,
+    Switching,
+    RouteReq(usize),
+}
+
 /// Where a rule evaluation stopped to wait: the list it was in, the rule of it that goes on next, and
 /// what the rules have changed so far.
 pub(crate) struct Resume {
-    /// The route whose rules were running; `None`: those of the site. The request keeps this route:
+    /// Which request-phase rule list was running. When `RouteReq(r)`, the request keeps route `r`:
     /// what its rules have rewritten, or a condition that has changed meanwhile, must not take it to
     /// another one, whose rules would then begin at `next`.
-    pub route: Option<usize>,
+    pub stage: ResumeStage,
     pub next: usize,
     pub edits: uniproxy_rules::Edits,
+}
+
+impl Resume {
+    pub(crate) fn route(&self) -> Option<usize> {
+        match self.stage {
+            ResumeStage::RouteReq(r) => Some(r),
+            ResumeStage::SiteReq | ResumeStage::Switching => None,
+        }
+    }
 }
 
 impl Halt {
@@ -140,6 +157,11 @@ impl ReqSnapshot {
             headers: req.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec())).collect(),
             txn: parts.txn.clone(),
         }
+    }
+
+    /// Client IP address of the snapshotted connection, for lookup attribution.
+    pub(crate) fn client_ip(&self) -> Option<std::net::IpAddr> {
+        self.conn.peer.ip()
     }
 
     /// Runs `f` with the request as the response rules of `route` see it.

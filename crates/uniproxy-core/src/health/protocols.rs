@@ -20,6 +20,7 @@ pub enum Protocol {
     Pgsql { user: String },
     Ldap,
     SslHello,
+    Spop,
 }
 
 /// A reply judged so far: `Ok(None)` waits for more bytes, `Err` fails the check.
@@ -54,6 +55,45 @@ pub async fn run<S: AsyncStream>(conn: &S, proto: &Protocol) -> Result<(), Strin
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             send(conn, ssl_hello_request(u32::try_from(now).unwrap_or(u32::MAX))).await?;
             read_until(conn, &mut acc, ssl_hello_reply).await
+        }
+        Protocol::Spop => run_spop_check(conn).await,
+    }
+}
+
+/// SPOP health check (`option spop-check`, SPOE.txt 3.2.3 & 3.2.5): sends HAPROXY-HELLO with
+/// `healthcheck: true`, expects a valid AGENT-HELLO (SPOP 2.0, valid max-frame-size), then closes.
+async fn run_spop_check<S: AsyncStream>(conn: &S) -> Result<(), String> {
+    let cfg = uniproxy_spoe::ClientConfig {
+        healthcheck: true,
+        pipelining: false,
+        ..uniproxy_spoe::ClientConfig::default()
+    };
+    let mut session = uniproxy_spoe::ClientSession::new(cfg)
+        .map_err(|e| format!("Layer7 SPOP check init error: {e}"))?;
+    send(conn, session.take_outbound()).await?;
+    let mut acc = Vec::new();
+    loop {
+        if acc.len() >= READ_LIMIT {
+            return Err("Layer7 SPOP check: AGENT-HELLO larger than 16 KiB".into());
+        }
+        let n = recv_into(conn, &mut acc, READ_LIMIT).await?;
+        if n == 0 {
+            return Err("Layer4 closed before AGENT-HELLO".into());
+        }
+        let chunk_start = acc.len() - n;
+        if let Some(event) = session.feed(&acc[chunk_start..]).into_iter().next() {
+            match event {
+                uniproxy_spoe::Event::Ready(_) => return Ok(()),
+                uniproxy_spoe::Event::Disconnect { status, message } => {
+                    return Err(format!("Layer7 SPOP agent disconnect ({}): {}", status.0, clean(message.as_bytes())));
+                }
+                uniproxy_spoe::Event::Error { status, reason } => {
+                    return Err(format!("Layer7 SPOP protocol error ({}): {reason}", status.0));
+                }
+                uniproxy_spoe::Event::Ack { .. } => {
+                    return Err("Layer7 SPOP check: unexpected ACK before AGENT-HELLO".into());
+                }
+            }
         }
     }
 }

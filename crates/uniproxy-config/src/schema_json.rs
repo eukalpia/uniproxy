@@ -15,6 +15,7 @@ mod rings;
 mod server_socket;
 mod peers;
 mod sites;
+mod spoe;
 
 const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
 const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
@@ -166,6 +167,7 @@ fn schema() -> Value {
             "set_vars": set_vars_schema(),
             "http_err_codes": codes_schema("Какие ответы — ошибки клиента для счётчиков: \"400-499 -404 +503\" (HAProxy http-err-codes)."),
             "http_fail_codes": codes_schema("Какие ответы — сбои сервера для счётчиков: \"+501\" (HAProxy http-fail-codes)."),
+            "spoe": spoe::spoe_schema(),
             "sites": sites::sites_schema(),
             "tcp": tcp_schema(),
         },
@@ -194,6 +196,7 @@ fn schema() -> Value {
                     { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" } }
                 ]
             },
+            "spoeNames": spoe::spoe_names_schema(),
             "balance": { "type": "string", "pattern": BALANCE },
             "tcpBalance": { "type": "string", "pattern": TCP_BALANCE },
             "address": address("Адрес: :порт, host:порт, [v6]:порт или unix:/путь."),
@@ -768,6 +771,7 @@ fn tcp_listener_schema() -> Value {
         "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
         "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
         "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
+        "spoe": { "$ref": "#/$defs/spoeNames" },
         "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off." },
         "max_connections": count_schema("Максимум одновременных соединений. По умолчанию 100000."),
         "max_connections_per_second": count_schema("Новых соединений за секунду, которые пропустили правила connection. По умолчанию без предела."),

@@ -525,11 +525,12 @@ fn decode_check_kind(d: &mut Diags, node: &Node) -> Option<CheckKind> {
         "ldap" => Some(CheckKind::Ldap),
         "ssl_hello" => Some(CheckKind::SslHello),
         "grpc" => Some(CheckKind::Grpc { service: String::new() }),
+        "spop" => Some(CheckKind::Spop),
         _ => {
             d.err(
                 node.pos,
                 format!("неизвестный вид проверки \"{t}\""),
-                Some("допустимо: tcp, http, redis, smtp, mysql, pgsql, ldap, ssl_hello, grpc".into()),
+                Some("допустимо: tcp, http, redis, smtp, mysql, pgsql, ldap, ssl_hello, grpc, spop".into()),
             );
             None
         }

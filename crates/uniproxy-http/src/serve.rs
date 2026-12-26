@@ -56,7 +56,7 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, own: Entra
             let Some(Met { guest, announced, early }) = meet(&client, guest, has_header, false, &w).await else { return };
             session.is_of(guest.ends.client);
             let mut conn = ClientConn { announced, ready: rt::now(), idle_ping, proto, ..ClientConn::of(guest, since, session) };
-            if w.welcomes(&mut conn) {
+            if w.welcomes(&mut conn).await {
                 serve_connection(client, early, conn, &w).await
             }
         });
@@ -119,7 +119,7 @@ pub async fn serve_https_with(
                 proto,
                 ..ClientConn::of(guest, since, session)
             };
-            if !w.welcomes(&mut conn) {
+            if !w.welcomes(&mut conn).await {
                 return;
             }
             if h2 && w.svc.opts.h2_enabled {

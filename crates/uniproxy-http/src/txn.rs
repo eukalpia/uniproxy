@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use uniproxy_acl::sample::Sample;
+use uniproxy_core::agents::SpoeStreamState;
 use uniproxy_h1::Header;
 use uniproxy_rules::{DoLog, Edits, LogLevel, Pos, Vars};
 
@@ -16,8 +17,17 @@ use crate::service::HttpService;
 use crate::site_opts::CaptureSlots;
 use crate::stick::StickState;
 
-/// The variables of a client connection (`sess.`), which its requests share.
-pub(crate) type SessionVars = Rc<RefCell<Vars>>;
+/// Per-connection session state shared across requests on the same client connection:
+/// `sess.` variables and the list of SPOE engines whose once-per-connection HTTP
+/// `on-client-session` event has already run.
+#[derive(Debug, Default)]
+pub(crate) struct SessionBox {
+    pub vars: Vars,
+    pub spoe_done: Option<Vec<String>>,
+}
+
+/// The state of a client connection (`sess.`), which its requests share.
+pub(crate) type SessionVars = Rc<RefCell<SessionBox>>;
 
 /// The state of one request.
 pub(crate) struct Txn {
@@ -36,6 +46,8 @@ pub(crate) struct Txn {
     session: SessionVars,
     /// The `do-log` calls of the rules, by the rule set that made them.
     do_logs: RefCell<Vec<DoLog>>,
+    /// Per-transaction SPOE state (disabled engines, cumulative ms). `None` when no SPOE ran.
+    spoe: RefCell<Option<SpoeStreamState>>,
 }
 
 impl Txn {
@@ -51,14 +63,31 @@ impl Txn {
             captured_len: Default::default(),
             session: Rc::clone(&conn.vars),
             do_logs: RefCell::default(),
+            spoe: RefCell::new(None),
         }
     }
 
     pub(crate) fn var(&self, name: &str) -> Option<Sample<'static>> {
         match scope(name) {
-            "sess" => self.session.borrow().get(name),
+            "sess" => self.session.borrow().vars.get(name),
             _ => self.own.borrow().get(name),
         }
+    }
+
+    pub(crate) fn spoe_disabled(&self, engine: &str) -> bool {
+        self.spoe.borrow().as_ref().is_some_and(|s| s.is_disabled(engine))
+    }
+
+    pub(crate) fn spoe_total_ms(&self, engine: &str) -> u64 {
+        self.spoe.borrow().as_ref().map_or(0, |s| s.total_ms(engine))
+    }
+
+    pub(crate) fn spoe_session_done(&self, engine: &str) -> bool {
+        self.session
+            .borrow()
+            .spoe_done
+            .as_ref()
+            .is_some_and(|done| done.iter().any(|e| e == engine))
     }
 
     /// Gives the request its id, unless it has one.
@@ -128,10 +157,24 @@ impl Txn {
         for (name, value) in edits.vars() {
             match scope(name) {
                 "req" => {}
-                "sess" => self.session.borrow_mut().put(name, value.cloned()),
+                "sess" => self.session.borrow_mut().vars.put(name, value.cloned()),
                 _ => {
                     let mut session = self.session.borrow_mut();
-                    self.own.borrow_mut().put_in(Some(&mut *session), name, value.cloned());
+                    self.own.borrow_mut().put_in(Some(&mut session.vars), name, value.cloned());
+                }
+            }
+        }
+        if let Some(spoe) = edits.spoe() {
+            if !spoe.disabled.is_empty() || !spoe.total_ms.is_empty() {
+                self.spoe.borrow_mut().get_or_insert_with(Default::default).merge(spoe);
+            }
+            if !spoe.session_done.is_empty() {
+                let mut session = self.session.borrow_mut();
+                let list = session.spoe_done.get_or_insert_with(Vec::new);
+                for eng in &spoe.session_done {
+                    if !list.iter().any(|e| e == eng) {
+                        list.push(eng.clone());
+                    }
                 }
             }
         }
@@ -140,7 +183,7 @@ impl Txn {
 
 impl Drop for Txn {
     fn drop(&mut self) {
-        self.session.borrow_mut().forget(self.own.get_mut());
+        self.session.borrow_mut().vars.forget(self.own.get_mut());
     }
 }
 

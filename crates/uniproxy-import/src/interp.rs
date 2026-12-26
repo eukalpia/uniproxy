@@ -52,6 +52,7 @@ mod tls_versions;
 mod server_template;
 mod server_tls;
 mod site_opts;
+mod spoe;
 mod stick_table;
 mod tables;
 pub(crate) mod tcp;
@@ -78,6 +79,7 @@ pub(crate) use self::place::{UnixBind, global as global_place};
 pub(crate) use self::server::{NamedRef, Server};
 pub(crate) use self::server_socket::SocketOpts;
 pub(crate) use self::site_opts::SiteOpts;
+pub(crate) use self::spoe::SpoeFilterRef;
 pub(crate) use self::stick_table::{StickLine, StickTable};
 pub(crate) use self::use_backend::CondSrc;
 
@@ -135,6 +137,7 @@ pub struct Ctx<'a> {
 pub enum Mode {
     Tcp,
     Http,
+    Spop,
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +199,10 @@ pub struct Proxy {
     pub stick: Vec<StickLine>,
     /// `filter bwlim-in|bwlim-out` (see routes/bandwidth.rs).
     pub bandwidth: Vec<BandwidthFilter>,
+    /// `filter spoe [engine NAME] config FILE`, resolved into `spoe_engines` after all sections load.
+    pub spoe_filters: Vec<SpoeFilterRef>,
+    /// Resolved SPOE engine names attached to this proxy.
+    pub spoe_engines: Vec<uniproxy_config::model::RuleText>,
     /// Секция помечена `disabled`: её не переносим.
     pub disabled: Option<usize>,
     /// Cookie persistence, retries, use-server and fullconn (see persist).
@@ -254,6 +261,8 @@ impl Proxy {
             stick_tables: Vec::new(),
             stick: Vec::new(),
             bandwidth: Vec::new(),
+            spoe_filters: Vec::new(),
+            spoe_engines: Vec::new(),
             disabled: None,
             persist: PersistOpts::default(),
             checks: CheckExtra::default(),
@@ -605,9 +614,16 @@ fn set_mode(p: &mut Proxy, args: &[Word], d: &Directive, cx: &mut Ctx<'_>) {
     match args {
         [m] if m.is("tcp") => p.mode = Mode::Tcp,
         [m] if m.is("http") => p.mode = Mode::Http,
+        [m] if m.is("spop") => {
+            if matches!(p.kind, Kind::Frontend | Kind::Listen) {
+                cx.diags.error(d.line, "mode spop допускается только в секции backend");
+            } else {
+                p.mode = Mode::Spop;
+            }
+        }
         [m] => cx.diags.error(
             d.line,
-            format!("режим \"{}\" не поддерживается: нужен tcp или http", m.text),
+            format!("режим \"{}\" не поддерживается: нужен tcp, http или spop", m.text),
         ),
         _ => cx.diags.error(d.line, "mode принимает ровно один аргумент"),
     }

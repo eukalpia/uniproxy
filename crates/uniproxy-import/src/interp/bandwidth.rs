@@ -35,12 +35,13 @@ pub(super) fn filter(p: &mut Proxy, args: &[Word], line: usize, is_config: bool,
     let way = match kind {
         "bwlim-in" => BandwidthWay::Upload,
         "bwlim-out" => BandwidthWay::Download,
+        "spoe" => return super::spoe::filter(p, &args[1..], line, is_config, cx),
         // These only say where a filter stands among the others: `compression`, `decompression`,
         // the cache rules and `use-fcgi-app` do the work with or without the line.
         "compression" | "comp-req" | "comp-res" | "decomp-req" | "decomp-res" if !is_config && args.len() == 1 => return,
         "http-comp-req" | "http-comp-res" | "decomp-req" | "decomp-res" if is_config && (args.len() == 1 || (args.len() == 2 && args[1].is("enabled"))) => return,
         "cache" | "fcgi-app" if !is_config && args.len() == 2 => return,
-        _ => return cx.diags.error(line, format!("{kw} {kind}: из фильтров переносятся только bwlim-in и bwlim-out")),
+        _ => return cx.diags.error(line, format!("{kw} {kind}: из фильтров переносятся только bwlim-in, bwlim-out и spoe")),
     };
     let (name, enabled, options) = match &args[1..] {
         [id, name, on, rest @ ..] if is_config && id.is("id") && on.is("enabled") => (name, true, rest),

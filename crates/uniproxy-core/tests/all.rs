@@ -2,6 +2,7 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod keep_alive_queue;
+mod agents;
 mod global_vars;
 mod announce;
 mod cookie;
@@ -47,6 +48,7 @@ mod socks4;
 mod strict;
 mod support;
 mod tcp;
+mod tcp_spoe;
 mod tcp_stick;
 mod tcp_stick_more;
 mod tcp_stick_server;

@@ -59,6 +59,15 @@ impl Ctx for Base {
     fn ssl_front_cert(&self) -> Option<&[u8]> {
         Some(b"ours")
     }
+    fn spoe_disabled(&self, engine: &str) -> bool {
+        engine == "waf"
+    }
+    fn spoe_total_ms(&self, engine: &str) -> u64 {
+        if engine == "waf" { 42 } else { 0 }
+    }
+    fn spoe_session_done(&self, engine: &str) -> bool {
+        engine == "iprep"
+    }
 }
 
 #[test]
@@ -86,4 +95,9 @@ fn edited_ctx_forwards_frontend_backend_and_tls_session_facts() {
     assert_eq!(be.tls.map(|t| t.protocol), Some("TLSv1.2"));
     assert_eq!(e.backend_alpn(), Some(&b"http/1.1"[..]));
     assert_eq!((e.ssl_client_cert(), e.ssl_front_cert()), (Some(&b"the client's"[..]), Some(&b"ours"[..])));
+    assert!(e.spoe_disabled("waf"));
+    assert!(!e.spoe_disabled("iprep"));
+    assert_eq!(e.spoe_total_ms("waf"), 42);
+    assert!(e.spoe_session_done("iprep"));
+    assert!(!e.spoe_session_done("waf"));
 }

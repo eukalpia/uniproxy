@@ -7,7 +7,7 @@ use std::time::Duration;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, AsyncStream, Flow, Parting, Stage};
-use uniproxy_rules::{Edits, TcpVerdict};
+use uniproxy_rules::{Edits, Suspend, TcpVerdict};
 
 use crate::client_ctx::{ClientCtx, Wire};
 use crate::front_rules::parting;
@@ -62,6 +62,13 @@ async fn judge(r: &TcpRules, at: &Place<'_>, server: &impl AsyncStream, visit: &
             let ctx = ClientCtx { response: Some(head.as_slice()), may_change: !final_call, ..seen(at, visit) };
             r.response.eval_tcp(&ctx, &mut scratch, &mut edits, final_call)
         };
+        if let (TcpVerdict::NeedMoreData, Some(Suspend::Lookup), Some(question)) =
+            (&verdict, edits.suspended(), edits.wanted().cloned())
+        {
+            let answer = r.lookups.answer_for(&question, visit.ends.client.ip()).await;
+            edits.learn(question, answer);
+            continue;
+        }
         match verdict {
             // Nothing is decided yet: a rule that did not match on the bytes there are may match on more.
             TcpVerdict::NeedMoreData | TcpVerdict::Continue if !final_call => {}

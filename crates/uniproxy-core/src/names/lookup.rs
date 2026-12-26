@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 
 use uniproxy_dns::{Config, Family, Resolvers, Status};
 use uniproxy_rt as rt;
-use uniproxy_rules::{Answer, Lookup, Question};
+use uniproxy_rules::{AgentCall, AgentOutcome, Answer, Lookup, Question};
 use uniproxy_tls::{Checked, Revocations};
 
+use crate::agents::{AgentSet, CallKind, ERR_UNKNOWN};
 use super::dns::{OsRng, ask};
 use super::stats::Counts;
 
@@ -52,6 +53,7 @@ pub struct Section {
 pub struct LookupSet {
     sections: HashMap<String, rt::Desk<Key, Option<IpAddr>>>,
     revocations: OnceLock<Revocations>,
+    agents: OnceLock<Arc<AgentSet>>,
 }
 
 /// The name, and whether IPv4 goes first.
@@ -88,13 +90,18 @@ impl LookupSet {
             );
             out.insert(name.clone(), desk.map_err(|e| format!("cannot start a thread for resolvers {name}: {e}"))?);
         }
-        Ok(LookupSet { sections: out, revocations: OnceLock::new() })
+        Ok(LookupSet { sections: out, revocations: OnceLock::new(), agents: OnceLock::new() })
     }
 
     /// Who is asked about the certificates of clients (`do-ocsp-request`). To be told before the first
     /// client comes.
     pub fn ask_about_certs(&self, revocations: Revocations) {
         let _ = self.revocations.set(revocations);
+    }
+
+    /// Who is asked for SPOE events and `send-spoe-group` rules. Set once before traffic arrives.
+    pub fn ask_agents(&self, agents: Arc<AgentSet>) {
+        let _ = self.agents.set(agents);
     }
 
     /// The answer to a question of the rules.
@@ -115,6 +122,26 @@ impl LookupSet {
                     None => Checked::UNASKED,
                 };
                 Answer::Revocation { standing: checked.standing.name(), reason: checked.reason }
+            }
+            Question::Agent { engine, call, messages } => {
+                let call = match call {
+                    AgentCall::Event(name) => CallKind::Event(name.clone()),
+                    AgentCall::Group(name) => CallKind::Group(name.clone()),
+                };
+                match self.agents.get() {
+                    Some(agents) => {
+                        let ans = agents.ask(engine, call, messages.clone()).await;
+                        let outcome = match ans.outcome {
+                            Ok(actions) => AgentOutcome::Actions(actions),
+                            Err(code) => AgentOutcome::Error(code),
+                        };
+                        Answer::Agent { outcome, process_ms: ans.process_ms }
+                    }
+                    None => Answer::Agent {
+                        outcome: AgentOutcome::Error(ERR_UNKNOWN),
+                        process_ms: 0,
+                    },
+                }
             }
         }
     }

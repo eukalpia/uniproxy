@@ -47,7 +47,7 @@ use crate::resolvers::ResolversDef;
 use crate::interp::quic::{Http3Limits, QuicBind};
 use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, MailersDef, PeersDef, Site, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
+use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, MailersDef, PeersDef, Site, SpoeEngine, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +130,8 @@ pub struct Built {
     pub front: FrontRules,
     /// `bandwidth`: the limits of the `bwlim` filters.
     pub bandwidth: Vec<BandwidthDef>,
+    /// `spoe`: SPOE external agent engines resolved from `filter spoe`.
+    pub spoe: Vec<SpoeEngine>,
 }
 
 pub fn build(
@@ -278,6 +280,7 @@ pub fn build(
                     l
                 }));
             }
+            Mode::Spop => {}
         }
     }
     tcp::share_note(&tcp_users, cx);
@@ -360,6 +363,7 @@ pub fn build(
         rings: Vec::new(),
         log_forwards: Vec::new(),
         bandwidth: Vec::new(),
+        spoe: Vec::new(),
     }
 }
 
