@@ -77,6 +77,8 @@ pub(crate) enum Wait {
 pub(crate) enum ResumeStage {
     SiteReq,
     Switching,
+    /// What the engines of the site are asked before the rules of this route.
+    Backend(usize),
     RouteReq(usize),
 }
 
@@ -94,7 +96,7 @@ pub(crate) struct Resume {
 impl Resume {
     pub(crate) fn route(&self) -> Option<usize> {
         match self.stage {
-            ResumeStage::RouteReq(r) => Some(r),
+            ResumeStage::Backend(r) | ResumeStage::RouteReq(r) => Some(r),
             ResumeStage::SiteReq | ResumeStage::Switching => None,
         }
     }

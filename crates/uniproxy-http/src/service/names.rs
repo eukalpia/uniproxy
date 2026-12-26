@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use uniproxy_acl::names::Names;
 use uniproxy_config::Config;
-use uniproxy_config::model::{LogFormat, RuleText};
+use uniproxy_config::model::{LogFormat, PathMatch, RuleText};
 use uniproxy_route::Router;
 
 use crate::service::RouteRt;
@@ -32,6 +32,19 @@ pub(super) fn of_routes(router: &Router) -> Result<Vec<String>, String> {
         Some(name) => Err(format!("two routes go by the name {name:?}: the first one without a `name` is called as its host")),
         None => Ok(names),
     }
+}
+
+/// A path that is refused in every request cannot be that of a route: nothing would ever go there.
+pub(super) fn check_paths(config: &Config) -> Result<(), String> {
+    for site in &config.sites {
+        for route in &site.routes {
+            let (PathMatch::Exact(path) | PathMatch::Prefix(path)) = &route.matcher.path;
+            if uniproxy_route::plain_path(path.as_bytes()).is_none() {
+                return Err(format!("сайт {}: путь маршрута \"{path}\" не встретится ни в одном запросе: такие получают 400", site.host));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What the rules can name: in `nbsrv(<backend>)`, `srv_conn(<backend>/<server>)` and the like.

@@ -269,7 +269,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
 impl Plan {
     /// The plan for a question of the proxy itself to the servers of `route`, about a request that came to
     /// `site`: a GET with this `head`. `None`: the route has no servers.
-    pub(crate) fn of_question(svc: &HttpService, (site, route): (usize, usize), head: Vec<u8>) -> Option<Plan> {
+    pub(crate) fn of_question(svc: &HttpService, (site, route): (usize, usize), head: Vec<u8>, proves_connection: bool) -> Option<Plan> {
         let proxy = svc.routes[route].proxy()?;
         Some(Plan {
             route,
@@ -282,7 +282,7 @@ impl Plan {
             idempotent: true,
             post: false,
             safe: true,
-            proves_connection: false,
+            proves_connection,
             client_close: false,
             expect_continue: false,
             upgrade: false,
@@ -418,6 +418,8 @@ fn rules_on_response(d: &Deciding<'_>, route: usize) -> bool {
     !svc.route_rules[route].1.is_empty()
         || !svc.route_on_server[route].is_empty()
         || !site.resp.is_empty()
+        || !site.on_response.is_empty()
+        || !site.on_server.is_empty()
         || !svc.route_after[route].is_empty()
         || !site.after.is_empty()
         || svc.route_sticks[route].as_deref().is_some_and(|s| s.stores_response)

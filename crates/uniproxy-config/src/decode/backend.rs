@@ -196,6 +196,16 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, around: &Around<'_>) -
 }
 
 /// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
+/// `tls: false` beside `https://`, or `http2: false` beside `h2://`: one of the two is a mistake, and nobody
+/// but the operator knows which.
+fn agrees(d: &mut Diags, key: &Entry, value: bool, scheme: bool) -> Option<bool> {
+    if scheme && !value {
+        d.err(key.value.pos, format!("{}: false противоречит схеме адреса", key.key), Some("уберите ключ или схему".into()));
+        return None;
+    }
+    Some(value || scheme)
+}
+
 fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
@@ -221,11 +231,11 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
             });
             let tls = match get(entries, "tls") {
                 Some(e) if matches!(e.value.kind, Kind::Map(_)) => decode_backend_tls(d, &e.value, around.tls.clone()).map(|own| (true, Some(Box::new(own)))),
-                Some(e) => bool_value(d, &e.value).map(|v| (v || scheme_tls, None)),
+                Some(e) => bool_value(d, &e.value).and_then(|v| agrees(d, e, v, scheme_tls)).map(|v| (v, None)),
                 None => Some((scheme_tls, None)),
             };
             let http2 = match get(entries, "http2") {
-                Some(e) => bool_value(d, &e.value).map(|v| v || scheme_http2),
+                Some(e) => bool_value(d, &e.value).and_then(|v| agrees(d, e, v, scheme_http2)),
                 None => Some(scheme_http2),
             };
             let websocket_h1 = match get(entries, "websocket") {

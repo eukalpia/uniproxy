@@ -3235,6 +3235,11 @@
                   "required": [
                     "alerts"
                   ]
+                },
+                {
+                  "required": [
+                    "server_state"
+                  ]
                 }
               ]
             }
@@ -3815,6 +3820,11 @@
                 {
                   "required": [
                     "alerts"
+                  ]
+                },
+                {
+                  "required": [
+                    "server_state"
                   ]
                 }
               ]

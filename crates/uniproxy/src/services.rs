@@ -411,7 +411,7 @@ impl Services {
 }
 
 /// Compiles the sites without opening anything: `--check` reports errors in ACLs and rules too.
-pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
+pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, String> {
     // Tells about names that are not found: a typo, or a server that is not there yet.
     let names = Arc::new(servers::names(config)?);
     let mail = Mail::build(config, names.clone(), &mail_host());
@@ -439,13 +439,14 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     if let Some(t) = &config.listen.admin_tls {
         certs::admin(t, &certs, &config.tls.policy, files)?;
     }
-    if config.sites.is_empty() {
-        return unread_lists(&acls);
+    let mut said = Vec::new();
+    if !config.sites.is_empty() {
+        let opts = http_options(&acls, dir, mail);
+        said = HttpService::build_with(config, opts, &|b| servers::of_backend(&names, b))?.warnings;
+        certs::https(config, &certs, files)?;
     }
-    let opts = http_options(&acls, dir, mail);
-    HttpService::build_with(config, opts, &|b| servers::of_backend(&names, b))?;
-    certs::https(config, &certs, files)?;
-    unread_lists(&acls)
+    unread_lists(&acls)?;
+    Ok(said)
 }
 
 /// The TLS side of a TCP listener, if it has one.
@@ -545,6 +546,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     let &Common { config, runtime, threads, open_files, dir, names, .. } = all;
     let opts = HttpOptions { threads, open_files, stick: Some(all.stick.clone()), ..http_options(all.acls, dir, all.mail.cloned()) };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?.with_lookups(all.lookups.clone());
+    svc.warnings.iter().for_each(|w| note!("warning: {w}"));
     let (mut https, mut http3, mut acme) = (None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
     if let Some((h, address)) = certs::https(config, certs, Files::of(dir).with_del_ext(config.tls.key_del_ext))?.zip(config.listen.https.as_ref()) {

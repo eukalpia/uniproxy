@@ -214,6 +214,21 @@ pub(crate) fn eval_call(
         return false;
     }
 
+    // It has waited for this answer, whatever its arguments have become meanwhile.
+    let waited = edits.take_answered(|q| matches!(q, Question::Agent { engine: of, call: what, .. } if *of == engine.name && *what == call));
+    if let Some(answer) = waited {
+        let prev_total_ms = EditedCtx::new(ctx, &*edits).spoe_total_ms(&engine.name);
+        if is_tcp {
+            edits.mark_spoe_rule_applied(index);
+        }
+        let (outcome, process_ms) = match answer {
+            Answer::Agent { outcome, process_ms } => (outcome, process_ms),
+            _ => (AgentOutcome::Error(ERR_UNKNOWN), 0),
+        };
+        apply_outcome(engine, outcome, process_ms, prev_total_ms, once_per_session, ctx, edits);
+        return false;
+    }
+
     enum BuildOutcome {
         Ready { built: Vec<Message>, prev_total_ms: u64 },
         Skip,

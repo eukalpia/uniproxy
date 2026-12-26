@@ -157,6 +157,11 @@ fn decode_cookie_duration(d: &mut Diags, entries: &[Entry], key: &str, ok: &mut 
 fn decode_dynamic_cookie_key(d: &mut Diags, node: &Node, entries: &[Entry], dynamic: bool, ok: &mut bool) -> Option<String> {
     match (dynamic, get(entries, "dynamic_cookie_key")) {
         (true, Some(e)) => match text(d, &e.value) {
+            Some("") => {
+                d.err(e.value.pos, "dynamic_cookie_key пуст: имена серверов в cookie можно было бы вычислить", None);
+                *ok = false;
+                None
+            }
             Some(k) => Some(k.to_string()),
             None => {
                 *ok = false;

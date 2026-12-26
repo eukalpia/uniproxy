@@ -130,8 +130,19 @@ fn engine(out: &mut String, e: &SpoeEngine) {
             }
             if !m.acls.is_empty() {
                 let _ = writeln!(out, "        acls:");
+                // Lines of one name are alternatives, and one key here.
+                let mut names: Vec<&str> = Vec::new();
                 for a in &m.acls {
-                    let _ = writeln!(out, "          {}: {}", quote(&a.name), quote(&a.body.text));
+                    if !names.contains(&a.name.as_str()) {
+                        names.push(&a.name);
+                    }
+                }
+                for name in names {
+                    let lines: Vec<String> = m.acls.iter().filter(|a| a.name == name).map(|a| quote(&a.body.text)).collect();
+                    let _ = match &lines[..] {
+                        [one] => writeln!(out, "          {}: {one}", quote(name)),
+                        all => writeln!(out, "          {}: [{}]", quote(name), all.join(", ")),
+                    };
                 }
             }
             if !m.args.is_empty() {

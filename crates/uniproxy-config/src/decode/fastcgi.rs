@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 
 use super::rules::decode_acls;
-use super::util::{block, bool_value, fields, get, null_error, text, valid_header_name, valid_ident};
+use super::util::{block, bool_value, fields, get, null_error, required, text, valid_header_name, valid_ident};
 
 const APP_KEYS: &[&str] = &["docroot", "index", "path_info", "log_stderr", "pass_header", "set_param", "acls", "keep_conn"];
 const SET_PARAM_KEYS: &[&str] = &["name", "value", "if", "unless"];
@@ -151,7 +151,7 @@ fn decode_pass_headers(d: &mut Diags, node: &Node) -> Option<Vec<PassHeader>> {
         let (name, cond) = match &item.kind {
             Kind::Map(_) => {
                 let Some(entries) = fields(d, item, PASS_HEADER_KEYS) else { continue };
-                let name = get(entries, "name").and_then(|e| text(d, &e.value).map(str::to_string));
+                let name = required(d, entries, item.pos, "name").and_then(|v| text(d, v).map(str::to_string));
                 (name, decode_condition(d, entries))
             }
             _ => (text(d, item).map(str::to_string), Some(None)),
@@ -179,8 +179,8 @@ fn decode_set_params(d: &mut Diags, node: &Node) -> Option<Vec<SetParam>> {
     let mut out = Vec::new();
     for item in list_items(d, node, "set_param")? {
         let Some(entries) = fields(d, item, SET_PARAM_KEYS) else { continue };
-        let name = get(entries, "name").and_then(|e| text(d, &e.value).map(str::to_string));
-        let value = get(entries, "value").and_then(|e| text(d, &e.value).map(str::to_string));
+        let name = required(d, entries, item.pos, "name").and_then(|v| text(d, v).map(str::to_string));
+        let value = required(d, entries, item.pos, "value").and_then(|v| text(d, v).map(str::to_string));
         let cond = decode_condition(d, entries);
         let (Some(name), Some(value), Some(cond)) = (name, value, cond) else { continue };
         if !valid_header_name(&name) {

@@ -53,6 +53,16 @@ pub(super) fn ask(
         }
         _ => {}
     }
+    let waited = match action {
+        Action::Resolve(arg) => edits.take_answered(|q| matches!(q, Question::Address(l) if l.resolvers == arg.resolvers && l.ipv4_first == arg.ipv4_first)),
+        _ => None,
+    };
+    if let (Action::Resolve(arg), Some(answer)) = (action, waited) {
+        if let Answer::Address(Some(ip)) = answer {
+            edits.set_var(&arg.var, Some(Sample::Ip(ip)));
+        }
+        return Some(false);
+    }
     let question = match action {
         Action::Resolve(arg) => lookup_of(arg, ctx, scratch, edits).map(Question::Address),
         Action::CheckCert { .. } => ctx.ssl_client_cert().map(|cert| Question::Revocation { cert: cert.to_vec(), chain: chain(ctx) }),

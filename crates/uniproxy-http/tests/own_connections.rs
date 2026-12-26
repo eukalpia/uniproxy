@@ -128,7 +128,7 @@ fn a_strict_limit_is_for_all_threads_together() {
 
 /// A server that signs a user in for the connection, as with NTLM: it knows him without credentials
 /// from then on.
-fn signs_connections_in() -> SocketAddr {
+pub fn signs_connections_in() -> SocketAddr {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     std::thread::spawn(move || {

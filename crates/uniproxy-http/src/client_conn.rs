@@ -147,6 +147,11 @@ impl ClientConn {
     /// the request is to see it (`set-src`, `set-dst`), if that is another now.
     pub(crate) fn after(&self, by: &ClientEdits) -> Option<Rc<ClientConn>> {
         Wire::Session(&self.session).follow(by);
+        self.moved(by)
+    }
+
+    /// The client that the rules have made of this one, if it is another.
+    pub(crate) fn moved(&self, by: &ClientEdits) -> Option<Rc<ClientConn>> {
         if !by.src.is_moved() && !by.dst.is_moved() {
             return None;
         }

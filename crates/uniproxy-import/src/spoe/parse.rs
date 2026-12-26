@@ -37,6 +37,9 @@ impl RawAgent {
         Self {
             name,
             line,
+            // Without them HAProxy waits as long as the agent likes. This is long enough for one that
+            // works, and it is written down, so that it can be seen and changed.
+            timeouts: SpoeTimeouts { hello: Duration::from_secs(5), processing: Duration::from_secs(5), ..SpoeTimeouts::default() },
             max_frame_size: SpoeEngine::DEFAULT_MAX_FRAME_SIZE,
             max_waiting_frames: SpoeEngine::DEFAULT_MAX_WAITING_FRAMES,
             pipelining: true,

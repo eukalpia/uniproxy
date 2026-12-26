@@ -2,13 +2,14 @@
 //! `retry-on`).
 
 use std::pin::pin;
+use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::{Status, parse_response};
 use uniproxy_rt::{self as rt, AsyncStream as _};
 
 use super::acquire::{Acquired, Choice, Kept, Tries};
-use super::respond::{Answered, Asked, on_server_session, respond};
+use super::respond::{Answered, Asked, asks_on_connect, on_server_session, respond};
 use super::{Caller, Exchange, Fail, From, Outlet, Request};
 use crate::decide::Plan;
 use crate::fields::Room;
@@ -83,10 +84,11 @@ async fn ask<O: Outlet>(
     // itself (HAProxy `http-reuse safe`).
     let mut kept = match (plan.idempotent, from.first) {
         (true, _) => Kept::Any,
-        (false, false) => Kept::Checked,
-        (false, true) => Kept::No,
+        (false, false) if !asks_on_connect(&pages, plan) => Kept::Checked,
+        (false, _) => Kept::No,
     };
     let mut refusals = 0;
+    let mut repeated = false;
     loop {
         let conn = choice.connection_for(&mut to.watch, &mut tries, kept, ex).await?;
         on_server_session(&pages, plan, &conn, ex).await;
@@ -140,7 +142,11 @@ async fn ask<O: Outlet>(
             }
             Miss::NotSent => (retry_on.conn_failure, Fail::Answer(502, "SH")),
             Miss::Refused => (retry_on.conn_failure, Fail::Answer(503, "SC")),
-            Miss::Empty => (answers && (retry_on.empty_response || (retry_on.safe_empty_response && plan.safe)), Fail::Answer(502, "SH")),
+            Miss::Empty => {
+                // Of ourselves only once: a request that ends its server must not go round all of them.
+                let once = retry_on.safe_empty_response && plan.safe && !std::mem::replace(&mut repeated, true);
+                (answers && (retry_on.empty_response || once), Fail::Answer(502, "SH"))
+            }
             Miss::Timeout => (answers && retry_on.response_timeout, Fail::Answer(504, "sH")),
             Miss::Final(f) => (false, f),
         };
@@ -149,7 +155,12 @@ async fn ask<O: Outlet>(
         if !(retry && tries.left()) {
             return failed;
         }
-        choice.missed(&mut tries, &conn.lease);
+        if choice.missed(&mut tries, &conn.lease) {
+            // The same one again, which may be starting at the moment. Nobody waits for its place meanwhile.
+            drop(conn);
+            let pause = pin!(rt::sleep(plan.times.connect.min(Duration::from_secs(1))));
+            to.watch.during(pause).await.ok_or(LEFT)?;
+        }
     }
 }
 

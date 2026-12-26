@@ -165,12 +165,40 @@ fn a_get_survives_the_death_of_its_server_and_a_post_is_not_done_twice() {
     });
 }
 
+/// A request may be what ends its server: without being told to, it is sent to one more and not to all.
+#[test]
+fn a_request_that_ends_servers_is_repeated_once() {
+    let dying = || {
+        let l = StdListener::bind("127.0.0.1:0").unwrap();
+        let (addr, asked) = (l.local_addr().unwrap(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                if std::io::Read::read(&mut s, &mut [0; 1024]).is_ok_and(|n| n > 0) {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+        (addr, asked)
+    };
+    rt::block_on(async {
+        for (servers, extra, times) in [(3, "", 2), (1, "", 2), (3, "    retry_on: [empty-response]\n", 4)] {
+            let all: Vec<_> = (0..servers).map(|_| dying()).collect();
+            let list: Vec<String> = all.iter().map(|(addr, _)| format!("\"{addr}\"")).collect();
+            let p = proxy(&format!("sites:\n  a.test:\n    to: [{}]\n    health: off\n    timeouts: {{ connect: 50ms }}\n{extra}", list.join(", ")), opts());
+            assert_eq!(client(move || one(p, &get()).unwrap()).await.status, 502);
+            let asked: usize = all.iter().map(|(_, n)| n.load(std::sync::atomic::Ordering::SeqCst)).sum();
+            assert_eq!(asked, times, "{servers} servers, {extra:?}");
+        }
+    });
+}
+
 /// All servers of a site are started again at the same time, or its only one.
 #[test]
 fn a_request_waits_for_servers_that_are_all_starting() {
     rt::block_on(async {
         let addr = || StdListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        for servers in [vec![addr()], vec![addr(), addr()], vec![closing_backend(), addr()]] {
+        for servers in [vec![addr()], vec![addr(), addr()]] {
             let back = *servers.last().unwrap();
             let list: Vec<String> = servers.iter().map(|s| format!("\"{s}\"")).collect();
             let p = proxy(&format!("sites:\n  a.test:\n    to: [{}]\n    balance: first\n    health: off\n    timeouts: {{ connect: 400ms }}\n", list.join(", ")), opts());

@@ -12,6 +12,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{CpuMap, SpreadConnections};
 use uniproxy_rt::Runtime;
 
+mod advice;
 mod certs;
 mod cli;
 mod lifecycle;
@@ -91,7 +92,8 @@ fn check(args: &Args) -> Result<(), String> {
     if let Some(g) = &config.run.group {
         uniproxy_io::privs::lookup_group(g).map_err(|e| format!("run.group: {e}"))?;
     }
-    services::check(&config, args.source.dir())?;
+    let said = services::check(&config, args.source.dir())?;
+    said.iter().chain(&advice::of(&config)).for_each(|w| note!("warning: {w}"));
     say("Configuration is valid\n");
     Ok(())
 }
@@ -107,6 +109,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
         Some(text) => args.source.parse(&text)?,
         None => args.source.load()?,
     };
+    advice::of(&config).iter().for_each(|w| note!("warning: {w}"));
     let h2 = config.limits.http2.enabled;
     let quic = config.listen.http3.is_some();
     uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2, quic });
