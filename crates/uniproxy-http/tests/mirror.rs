@@ -161,6 +161,41 @@ fn a_mirror_that_is_dead_silent_slow_or_wrong_changes_nothing() {
     });
 }
 
+/// A body that is opened on its way, and an application that is told of the request in parameters: the mirror
+/// gets the same request over HTTP.
+#[test]
+fn a_body_that_is_opened_is_copied_as_the_server_gets_it() {
+    rt::block_on(async {
+        let (app, mirror) = (backend(|_| ok("app")), backend(|_| ok("")));
+        let (svc, p) = start(&format!("{}    decompress: {{ request: auto }}\n", yaml(&app, &to(&mirror, ", max_body: 1m"))));
+        let php = crate::support::fcgi::app(|_| crate::support::fcgi::answer("Content-Type: text/plain\r\n\r\napp"));
+        let (php_svc, php_p) = start(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    fastcgi: {{ docroot: /srv }}\n    mirror: {{ {} }}\n", php.addr, to(&mirror, ", max_body: 1m")));
+        client(move || {
+            for n in [100, 400_000] {
+                let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+                e.write_all(&text(n)).unwrap();
+                let packed = e.finish().unwrap();
+                let head = format!("POST /{n} HTTP/1.1\r\nhost: a.test\r\ncontent-encoding: gzip\r\ncontent-length: {}\r\n\r\n", packed.len());
+                assert_eq!(one(p, &[head.as_bytes(), &packed].concat()).unwrap().status, 200);
+                assert_eq!(one(php_p, &post(&format!("/php/{n}"), &text(n))).unwrap().body, b"app");
+            }
+        })
+        .await;
+        for svc in [svc, php_svc] {
+            all_ended(&svc, 2).await;
+            assert_eq!(ended(&svc), [2, 0, 0]);
+        }
+        let copies = mirror.seen.borrow();
+        assert_eq!(copies.len(), 4);
+        for n in [100, 400_000] {
+            for path in [format!("/{n} "), format!("/php/{n} ")] {
+                let copy = copies.iter().find(|c| c.head.starts_with(&format!("POST {path}"))).unwrap();
+                assert!(copy.body == text(n) && copy.header("content-encoding").is_none(), "{path}: {}", copy.head);
+            }
+        }
+    });
+}
+
 /// What the mirror says is read to its end, however long, and goes nowhere.
 #[test]
 fn a_large_answer_of_the_mirror_is_thrown_away() {
