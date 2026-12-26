@@ -98,6 +98,7 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
             if let Some(read) = &admin.vrrp {
                 uniproxy_api::vrrp::prometheus(&read(), &mut out);
             }
+            crate::api::caches::prometheus(&mut out);
             Reply::ok("text/plain; version=0.0.4; charset=utf-8", out)
         }
         b"/stats.json" => Reply::ok("application/json", admin.snapshot().to_json()),

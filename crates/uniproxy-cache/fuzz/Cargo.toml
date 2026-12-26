@@ -9,6 +9,7 @@ license = "GPL-2.0-or-later"
 cargo-fuzz = true
 
 [dependencies]
+blake3 = "1"
 libfuzzer-sys = "0.4"
 
 [dependencies.uniproxy-cache]
@@ -17,6 +18,13 @@ path = ".."
 [[bin]]
 name = "cache"
 path = "fuzz_targets/cache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "disk_head"
+path = "fuzz_targets/disk_head.rs"
 test = false
 doc = false
 bench = false

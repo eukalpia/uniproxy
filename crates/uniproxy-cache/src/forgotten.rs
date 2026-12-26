@@ -18,11 +18,13 @@ pub struct Forgotten {
     now: AtomicU64,
     /// Which of them was the last one of each resource.
     last: Box<[AtomicU64]>,
+    /// The last one that was of all resources.
+    all: AtomicU64,
 }
 
 impl Forgotten {
     pub fn new() -> Self {
-        Self { hasher: RandomState::new(), now: AtomicU64::new(0), last: (0..PLACES).map(|_| AtomicU64::new(0)).collect() }
+        Self { hasher: RandomState::new(), now: AtomicU64::new(0), last: (0..PLACES).map(|_| AtomicU64::new(0)).collect(), all: AtomicU64::new(0) }
     }
 
     pub(crate) fn hash(&self, bytes: &[u8]) -> u64 {
@@ -40,9 +42,15 @@ impl Forgotten {
         self.place(hash).fetch_max(change, SeqCst);
     }
 
+    /// Everything is taken for changed.
+    pub(crate) fn forget_all(&self) {
+        let change = self.now.fetch_add(1, SeqCst) + 1;
+        self.all.fetch_max(change, SeqCst);
+    }
+
     /// Whether the resource with this hash has changed since a server was `asked` for it.
     pub(crate) fn has_changed(&self, hash: u64, asked: u64) -> bool {
-        self.place(hash).load(SeqCst) > asked
+        self.place(hash).load(SeqCst) > asked || self.all.load(SeqCst) > asked
     }
 
     fn place(&self, hash: u64) -> &AtomicU64 {

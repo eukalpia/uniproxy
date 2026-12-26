@@ -41,6 +41,15 @@ pub fn register(caches: Vec<(String, Cache)>) {
     MINE.set(caches);
 }
 
+/// Empties the caches of this thread, or the one of that name, and says how many entries they had.
+/// `None`: there is none.
+pub fn clear_mine(name: Option<&str>) -> Option<usize> {
+    MINE.with_borrow(|mine| {
+        let meant = mine.iter().filter(|(own, _)| name.is_none_or(|name| name == own));
+        meant.map(|(_, cache)| cache.clear()).reduce(|a, b| a + b)
+    })
+}
+
 /// The caches of this thread. At most `most` entries are looked at in all.
 pub fn dump_mine(now: u64, most: usize) -> Vec<(String, Dump)> {
     let mut left = most;

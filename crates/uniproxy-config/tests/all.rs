@@ -45,6 +45,7 @@ mod run_identity;
 mod review;
 mod schema;
 mod schema_drift;
+mod cache_disk;
 mod compress;
 mod compress_schema;
 mod config_hardening;

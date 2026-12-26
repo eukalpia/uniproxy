@@ -119,7 +119,13 @@ pub(super) fn site_schema() -> Value {
                 "size": { "$ref": "#/$defs/size", "description": "Объём кеша на поток." },
                 "max_object": { "$ref": "#/$defs/size", "description": "По умолчанию size/256, не больше size/2." },
                 "max_age": { "$ref": "#/$defs/duration", "description": "По умолчанию 60s." },
-                "vary": { "type": "boolean", "default": true }
+                "vary": { "type": "boolean", "default": true },
+                "disk": object(json!({
+                    "path": { "type": "string", "minLength": 1, "description": "Каталог только для кеша этого сайта. Создаётся с правами 0700 для пользователя run.user." },
+                    "size": { "$ref": "#/$defs/size", "description": "Сколько места могут занять все файлы." },
+                    "max_object": { "$ref": "#/$defs/size", "description": "По умолчанию size/10, но не больше 1g; не больше size/2." },
+                    "min_free": { "$ref": "#/$defs/size", "description": "Пока на диске свободно меньше, новое не сохраняется. По умолчанию 1g." }
+                }), &["path", "size"])
             }), &["size"]),
             "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
             "tls": {

@@ -19,7 +19,7 @@ simpler configuration, memory safety, and more speed.
   `http-after-response` and `tcp-request` rules; stick tables
 - Load balancing with queues, weights, slow start, backup servers, cookie persistence, retries
 - Health checks: TCP, HTTP/1.1, HTTP/2, gRPC, FastCGI, scripted sequences, agent, live traffic
-- Compression (Brotli, gzip), response cache, error pages, rate and bandwidth limits
+- Compression (Brotli, gzip), response cache in memory and on disk, error pages, rate and bandwidth limits
 - Distributed tracing with OpenTelemetry: W3C trace context, spans over OTLP/HTTP
 - Runtime API (HAProxy's commands; servers added and removed while running), Prometheus metrics,
   web UI

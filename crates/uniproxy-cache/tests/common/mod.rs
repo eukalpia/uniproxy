@@ -2,6 +2,8 @@
 //! that create the borrowed views on each call.
 #![allow(dead_code)]
 
+pub mod on_disk;
+
 use uniproxy_cache::{
     Cache, CacheConfig, CachedResponse, Lookup, RequestView, ResponseView, StoreTicket, Writer,
     format_http_date,
@@ -185,6 +187,7 @@ pub fn kind(l: &Lookup) -> &'static str {
         Lookup::Hit(_) => "Hit",
         Lookup::NotModified(_) => "NotModified",
         Lookup::Miss(_) => "Miss",
+        Lookup::OnDisk(_) => "OnDisk",
         Lookup::Bypass => "Bypass",
     }
 }

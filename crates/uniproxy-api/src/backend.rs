@@ -149,6 +149,12 @@ pub trait Backend {
         String::new()
     }
 
+    /// `clear cache [<site>]`: empties the response caches, or that of the site, and says what was in
+    /// them.
+    fn clear_cache(&mut self, _site: Option<&str>) -> Result<String, String> {
+        Err("No such cache.".to_owned())
+    }
+
     /// Stick tables for `show table`, `set table`, `clear table`.
     fn tables(&self) -> Vec<TableSummary> {
         Vec::new()

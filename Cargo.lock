@@ -1512,7 +1512,10 @@ dependencies = [
 name = "uniproxy-cache"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "proptest",
+ "uniproxy-files",
+ "uniproxy-io",
  "uniproxy-time",
 ]
 

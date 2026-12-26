@@ -8,6 +8,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The names and the checksums of the files on the disk. In the tree already (uniproxy-auth).
+blake3 = "1"
+uniproxy-files = { path = "../uniproxy-files" }
+uniproxy-io = { workspace = true }
 uniproxy-time = { workspace = true }
 
 [dev-dependencies]

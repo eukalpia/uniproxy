@@ -7,6 +7,7 @@
 
 mod list;
 mod open;
+mod own;
 pub(crate) mod safe;
 mod send;
 
@@ -18,6 +19,7 @@ use std::path::Path;
 use crate::sys::uninterrupted_io;
 
 pub use list::{Entry, Listed};
+pub use own::{Kind, OwnDir, Stat};
 pub use safe::{
     check_dir_writable, create_dir_all_no_follow, open_append_no_follow, open_regular_read,
     remove_subdir_files_no_follow, replace_symlink_no_follow, write_atomic_no_follow,
@@ -162,6 +164,12 @@ impl File {
     /// kernel keeps what it knows of an open file.)
     pub fn is_unchanged(&self) -> io::Result<bool> {
         Ok(Facts::of(&self.file.metadata()?) == self.facts)
+    }
+
+    /// Whether no name leads to it any more. Then whoever closes it last waits until the disk has freed
+    /// what it took.
+    pub fn is_removed(&self) -> bool {
+        self.file.metadata().is_ok_and(|now| now.nlink() == 0)
     }
 
     /// Reads from the position `at` on into `room`. It may be less than there is room for; 0 is the

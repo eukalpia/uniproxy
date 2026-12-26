@@ -72,3 +72,26 @@ fn the_values_of_the_headers_it_varies_on_are_not_shown() {
     assert!(vary[1] != 0 && vary[2] != 0 && vary[1] != vary[2], "{vary:x?}");
     assert!(!format!("{d:?}").contains("secret"));
 }
+
+#[test]
+fn a_cache_that_is_cleared_has_nothing_and_takes_nothing_that_was_asked_for_before() {
+    let forgotten = std::sync::Arc::default();
+    let cache = || uniproxy_cache::Cache::sharing(uniproxy_cache::CacheConfig::new(1 << 20), std::sync::Arc::clone(&forgotten)).unwrap();
+    let (mine, other, elsewhere) = (cache(), cache(), crate::common::cache(1 << 20));
+    let page = |target| Req::get("a.test", target);
+    let resp = Resp::ok().h("cache-control", "max-age=60");
+    for c in [&mine, &other, &elsewhere] {
+        assert!(put(c, &page("/a"), &resp, b"x", NOW));
+    }
+    let on_its_way = expect_miss(page("/b").lookup(&mine, NOW));
+    uniproxy_cache::register(vec![("a.test".into(), mine.clone()), ("b.test".into(), elsewhere.clone())]);
+    assert_eq!((uniproxy_cache::clear_mine(Some("c.test")), uniproxy_cache::clear_mine(Some("a.test"))), (None, Some(1)));
+    assert!(!store(on_its_way, &resp, b"old", NOW));
+    for c in [&mine, &other] {
+        expect_miss(page("/a").lookup(c, NOW));
+    }
+    expect_hit(page("/a").lookup(&elsewhere, NOW));
+    assert_eq!((mine.stats().entries, mine.stats().bytes), (0, 0));
+    assert!(put(&mine, &page("/a"), &resp, b"new", NOW));
+    assert_eq!(uniproxy_cache::clear_mine(None), Some(2));
+}

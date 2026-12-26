@@ -366,6 +366,11 @@ pub enum Command {
     ShowThreads,
     /// `show cache`.
     ShowCache,
+    /// `clear cache [<site>]`: forgets what is in the response caches, or in that of one site. HAProxy
+    /// has no such command.
+    ClearCache {
+        site: Option<String>,
+    },
     /// `show env [<name>]`.
     ShowEnv {
         name: Option<String>,
@@ -531,6 +536,7 @@ impl Command {
             Command::ShowResolvers { .. } => "show resolvers",
             Command::ShowThreads => "show threads",
             Command::ShowCache => "show cache",
+            Command::ClearCache { .. } => "clear cache",
             Command::ShowEnv { .. } => "show env",
             Command::ShowTable(_) => "show table",
             Command::ShowPeers { .. } => "show peers",

@@ -20,6 +20,14 @@ fn server(be: &str, srv: &str) -> ServerRef {
     }
 }
 
+#[test]
+fn caches_are_cleared_all_or_one() {
+    assert_eq!(one("clear cache"), Command::ClearCache { site: None });
+    assert_eq!(one("clear cache a.test"), Command::ClearCache { site: Some("a.test".into()) });
+    assert_eq!(one("clear cache").required_level(), Level::Admin);
+    assert!(matches!(one("clear cache a b"), Command::Invalid { .. }));
+}
+
 // --- session commands -----------------------------------------------------------------------
 
 #[test]

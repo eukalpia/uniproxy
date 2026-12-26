@@ -138,7 +138,8 @@ pub(crate) struct Decision {
     pub header_bytes: usize,
 }
 
-/// Decides whether a 200 response to a GET may be stored, and how long it lives.
+/// Decides whether a 200 response to a GET may be stored, and how long it lives. `most` is the
+/// largest object, headers and body, for which there is a place in memory or on the disk.
 ///
 /// `now` is the time the head was received, which stands in for the request time (no
 /// response delay is measured, so the corrected age uses only Date and Age).
@@ -147,6 +148,7 @@ pub(crate) fn evaluate(
     resp: &ResponseView<'_>,
     now: u64,
     authorization: bool,
+    most: u64,
 ) -> Option<Decision> {
     if resp.status != 200 {
         return None;
@@ -275,10 +277,7 @@ pub(crate) fn evaluate(
     }
 
     let header_bytes: usize = headers.iter().map(|h| h.name.len() + h.value.len()).sum();
-    if header_bytes > cfg.max_object_size
-        || content_length
-            .is_some_and(|n| (header_bytes as u64).saturating_add(n) > cfg.max_object_size as u64)
-    {
+    if (header_bytes as u64).saturating_add(content_length.unwrap_or(0)) > most {
         return None;
     }
 
@@ -292,6 +291,12 @@ pub(crate) fn evaluate(
         content_length,
         header_bytes,
     })
+}
+
+/// The entity tag and the time of the last change among stored `headers`, as [`evaluate`] reads them.
+pub(crate) fn validators(headers: &[Header]) -> (Option<Vec<u8>>, Option<u64>) {
+    let of = |name: &str| headers.iter().filter(|h| is(&h.name, name)).map(|h| trim_ows(&h.value)).collect::<Vec<_>>();
+    (of("etag").first().map(|tag| tag.to_vec()), of("last-modified").into_iter().find_map(parse_http_date))
 }
 
 /// Current age (RFC 9111 section 4.2.3) of an entry received at `response_time`.
@@ -334,6 +339,7 @@ mod tests {
             },
             1000,
             false,
+            1 << 20,
         )
         .unwrap();
         assert_eq!(d.lifetime, 10);

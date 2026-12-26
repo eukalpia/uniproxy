@@ -1,5 +1,6 @@
 //! Сайт: хост, TLS, сжатие, кэш.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::errors::ErrorEntry;
@@ -124,4 +125,19 @@ pub struct SiteCache {
     pub max_age: Duration,
     /// Учитывать `Vary` (Accept-Encoding, Referer, Origin). По умолчанию `true`.
     pub vary: bool,
+    /// Второй уровень, на диске. `None` — только память.
+    pub disk: Option<CacheDisk>,
+}
+
+/// `cache.disk`: ответы в файлах, одни на все потоки. Переживают перезапуск.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheDisk {
+    /// Каталог только для этого кеша. Относительный — от каталога конфигурации.
+    pub path: PathBuf,
+    /// Сколько места могут занять все файлы. Обязателен.
+    pub size: ByteSize,
+    /// Наибольший ответ. По умолчанию `size / 10`, но не больше 1g; не больше `size / 2`.
+    pub max_object: ByteSize,
+    /// Пока на диске свободно меньше, новое не сохраняется. По умолчанию 1g.
+    pub min_free: ByteSize,
 }

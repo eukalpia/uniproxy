@@ -121,6 +121,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     if let Some(e) = sites_entry {
         check_site_sections(d, &e.value, &sites, &acme);
     }
+    self::cache::check_disks(d, sites_entry.map(|e| &e.value));
     if let (Some(t), Some(e)) = (&tls, get(entries, "tls")) {
         for entry in &t.crt_store {
             if entry.section != self::acme::DEFAULT && !acme.iter().any(|a| a.name == entry.section) {

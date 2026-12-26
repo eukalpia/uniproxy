@@ -12,7 +12,7 @@ const U: Level = Level::User;
 const O: Level = Level::Operator;
 const A: Level = Level::Admin;
 
-/// Every command of the 9.3 manual, with its required level.
+/// Every command of the 9.3 manual, with its required level, and one of our own: `clear cache`.
 pub const DOCUMENTED: &[(&str, Level)] = &[
     ("abort ssl ca-file", A),
     ("abort ssl cert", A),
@@ -29,6 +29,7 @@ pub const DOCUMENTED: &[(&str, Level)] = &[
     ("add ssl ech", A),
     ("add ssl jwt", A),
     ("clear acl", A),
+    ("clear cache", A),
     ("clear counters", O),
     ("clear counters all", A),
     ("clear counters server", A),

@@ -21,6 +21,7 @@ use uniproxy_stick::{RateLimiter, StickKey};
 use crate::pool::IdlePool;
 
 mod build;
+mod caches;
 
 /// Global HTTP timeouts and limits.
 #[derive(Debug, Clone)]
@@ -358,8 +359,10 @@ pub struct HttpService {
     /// Per site: whether clients are asked for a certificate (`client_auth`), and whether they must
     /// have one (`verify: required`).
     pub(crate) client_auth: Vec<Option<bool>>,
-    /// Per site: response cache settings (each thread builds its own cache from them).
-    pub(crate) site_caches: Vec<Option<(uniproxy_cache::CacheConfig, Arc<uniproxy_cache::Forgotten>)>>,
+    /// Per site: the response cache (each thread has one of its own, in front of the one on the disk).
+    pub(crate) site_caches: Vec<Option<caches::SiteCaches>>,
+    /// Per route: what stands for it in the keys of the caches.
+    pub(crate) route_marks: Vec<caches::Mark>,
     /// Stick tables by name, shared by all threads.
     pub(crate) stick_tables: Arc<crate::stick::Tables>,
     /// The rules on clients before their first request.
@@ -584,11 +587,7 @@ impl Worker {
             .collect();
         let idle = IdlePool::new(svc.opts.max_idle_per_server);
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
-        let caches: Vec<Option<uniproxy_cache::Cache>> = svc
-            .site_caches
-            .iter()
-            .map(|c| c.as_ref().and_then(|(c, forgotten)| uniproxy_cache::Cache::sharing(*c, forgotten.clone()).ok()))
-            .collect();
+        let caches: Vec<Option<uniproxy_cache::Cache>> = svc.site_caches.iter().map(|c| c.as_ref()?.of_thread()).collect();
         uniproxy_cache::register(svc.site_hosts.iter().zip(&caches).filter_map(|(host, cache)| Some((host.clone(), cache.clone()?))).collect());
         let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));
         let shelf = crate::files::Shelf::new(svc.opts.threads, svc.opts.open_files);

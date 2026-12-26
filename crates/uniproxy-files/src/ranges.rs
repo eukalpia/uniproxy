@@ -9,7 +9,7 @@ const MAX_SPECS: usize = 16;
 
 /// What the `Range` field asks for, given the length of the file.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Wanted {
+pub enum Wanted {
     /// Nothing usable: the whole file with 200.
     Whole,
     /// Ranges were asked for and none is inside the file: 416.
@@ -28,7 +28,7 @@ enum Spec {
 }
 
 /// `values` are the `Range` fields. Anything but a single well-formed `bytes` field is `Whole`.
-pub(crate) fn wanted<'v>(values: impl Iterator<Item = &'v [u8]>, len: u64) -> Wanted {
+pub fn wanted<'v>(values: impl Iterator<Item = &'v [u8]>, len: u64) -> Wanted {
     let mut values = values;
     let (Some(value), None) = (values.next(), values.next()) else {
         return Wanted::Whole;
