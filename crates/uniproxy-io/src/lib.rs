@@ -11,6 +11,7 @@
 #![cfg(unix)]
 
 mod sys;
+pub mod board;
 mod sockopt;
 pub mod connect;
 pub mod file;
@@ -32,6 +33,7 @@ pub mod flow;
 mod send;
 pub mod unix;
 mod readers;
+pub mod vrrp;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod kqueue;

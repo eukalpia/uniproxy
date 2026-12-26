@@ -76,6 +76,8 @@ pub struct ListenOpts {
     pub interface: Option<String>,
     /// `IP_TRANSPARENT` / `IPV6_TRANSPARENT` (Linux, needs CAP_NET_ADMIN).
     pub transparent: bool,
+    /// The address need not be one of this machine yet (`IP_FREEBIND`, Linux).
+    pub freebind: bool,
     /// Saves the headers of the first packet of each connection (Linux `TCP_SAVE_SYN`), for
     /// [`crate::Driver::saved_syn`].
     pub save_syn: Option<SynFrom>,
@@ -98,6 +100,7 @@ impl Default for ListenOpts {
             mss: None,
             interface: None,
             transparent: false,
+            freebind: false,
             save_syn: None,
             congestion: None,
             md5: None,
@@ -281,6 +284,9 @@ fn prepare_bind(fd: RawFd, addr: &SocketAddr, opts: &ListenOpts) -> io::Result<(
     }
     if opts.transparent {
         crate::sockopt::set_transparent(fd, addr.is_ipv6())?;
+    }
+    if opts.freebind {
+        crate::sockopt::set_freebind(fd, addr.is_ipv6())?;
     }
     Ok(())
 }

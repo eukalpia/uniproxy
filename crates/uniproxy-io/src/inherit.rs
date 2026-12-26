@@ -211,6 +211,17 @@ pub fn parent_pid() -> u32 {
     unsafe { libc::getppid() as u32 }
 }
 
+/// Whether the child `pid` has ended, or is none of this process. Whoever waits for it still gets its
+/// status.
+pub fn has_ended(pid: u32) -> bool {
+    // SAFETY: a structure of numbers and pointers that nobody follows, for which zero is valid.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is writable; the flags say to leave the child as it is, and not to wait.
+    let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    // SAFETY: the system has filled `info`, with zero if the child is still there.
+    r != 0 || unsafe { info.si_pid() } != 0
+}
+
 /// Sends `sig` to process `pid`.
 pub fn kill(pid: u32, sig: i32) -> io::Result<()> {
     // SAFETY: plain syscall.
