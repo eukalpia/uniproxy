@@ -18,6 +18,10 @@ impl Notify {
         }
     }
 
+    pub fn is_set(&self) -> bool {
+        self.set.get()
+    }
+
     pub fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
         if self.set.replace(false) {
             return Poll::Ready(());

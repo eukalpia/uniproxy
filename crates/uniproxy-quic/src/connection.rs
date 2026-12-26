@@ -115,6 +115,12 @@ impl Connection {
         self.link.wait(None).await;
     }
 
+    /// Whether something has happened since [`Connection::changed`] or was written, that is: whether it
+    /// would not wait.
+    pub fn has_news(&self) -> bool {
+        self.link.woken.is_set()
+    }
+
     /// Lets the task in [`Connection::changed`] go on, which sends what others have written.
     pub fn wake(&self) {
         self.link.woken.notify();

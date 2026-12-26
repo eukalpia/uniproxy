@@ -144,6 +144,21 @@ pub async fn yield_now() {
     .await
 }
 
+/// Waits until the loop has looked for events once more and the tasks that these have woken have had
+/// their turn: whoever sends what others write can put more of it into one packet. The loop does not
+/// sleep meanwhile, so that nothing is held back when nothing else is to be done.
+pub async fn after_events() {
+    let mut waited = false;
+    std::future::poll_fn(|cx| {
+        if std::mem::replace(&mut waited, true) {
+            return Poll::Ready(());
+        }
+        with(|rt| rt.after_events.borrow_mut().push(cx.waker().clone()));
+        Poll::Pending
+    })
+    .await
+}
+
 /// Error of [`timeout`]: the deadline passed first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elapsed;

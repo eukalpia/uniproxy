@@ -138,3 +138,36 @@ fn a_timer_that_stands_takes_a_shorter_limit_after_a_longer_one() {
         assert_eq!(timer.timeout(Duration::from_millis(20), async { 7 }).await, Ok(7));
     });
 }
+
+#[test]
+fn after_events_comes_behind_the_tasks_that_the_next_events_wake() {
+    rt::block_on(async {
+        let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().await.unwrap();
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let seen = order.clone();
+        rt::spawn(async move {
+            s.readable().await;
+            seen.borrow_mut().push("read");
+        });
+        rt::yield_now().await; // the reader waits
+        std::io::Write::write_all(&mut c, b"x").unwrap();
+        // (The byte may need a moment, also on the way through this machine.)
+        std::thread::sleep(Duration::from_millis(20));
+        rt::after_events().await;
+        order.borrow_mut().push("after");
+        assert_eq!(*order.borrow(), ["read", "after"]);
+    });
+}
+
+#[test]
+fn after_events_does_not_wait_when_nothing_happens() {
+    rt::block_on(async {
+        let begin = Instant::now();
+        for _ in 0..100 {
+            rt::after_events().await;
+        }
+        assert!(begin.elapsed() < Duration::from_millis(200), "{:?}", begin.elapsed());
+    });
+}

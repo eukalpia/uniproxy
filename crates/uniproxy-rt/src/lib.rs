@@ -40,4 +40,4 @@ pub use pipes::{Lent, give_up_pipes, lacks_pipes, limit_pipes, pipe};
 pub use uniproxy_io::flow::{Flow, Over, Stage};
 pub use uniproxy_io::splice::{PIPE_MOST, Pipe};
 pub use runtime::{AcceptLoop, LocalAccept, Runtime, SharedListener, ThreadCtx, accept_loops, beside};
-pub use time::{Elapsed, Sleep, Timer, sleep, sleep_until, timeout, yield_now};
+pub use time::{Elapsed, Sleep, Timer, sleep, sleep_until, timeout, after_events, yield_now};

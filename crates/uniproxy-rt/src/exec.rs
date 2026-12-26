@@ -153,6 +153,8 @@ pub(crate) struct Inner {
     /// The task that runs, and what its waker points to.
     running: Cell<(TaskId, *const ())>,
     main_woken: Cell<bool>,
+    /// Those who go on after the next look at the events ([`after_events`](crate::after_events)).
+    pub(crate) after_events: RefCell<Vec<Waker>>,
     remote: Arc<Remote>,
 }
 
@@ -484,6 +486,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         run_queue: RefCell::new(VecDeque::new()),
         running: Cell::new((MAIN, std::ptr::null())),
         main_woken: Cell::new(true),
+        after_events: RefCell::default(),
         remote: remote.clone(),
     });
     CURRENT.with(|c| *c.borrow_mut() = Some(inner.clone()));
@@ -521,6 +524,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 
         let busy = inner.main_woken.get()
             || !inner.run_queue.borrow().is_empty()
+            || !inner.after_events.borrow().is_empty()
             || remote.has_work.load(Ordering::Acquire);
         let sleeps = (!busy).then(Instant::now);
         let timeout = match sleeps {
@@ -528,7 +532,10 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
             Some(from) => inner.timers.borrow_mut().next_deadline().map(|d| d.saturating_duration_since(from)),
         };
         inner.driver.borrow_mut().poll(timeout, &mut completions).expect("I/O driver poll");
+        let waited = inner.after_events.take();
         dispatch(&inner, &mut completions);
+        // (Behind the tasks that these events have woken.)
+        waited.into_iter().for_each(Waker::wake);
 
         let now = Instant::now();
         inner.now.set(now);

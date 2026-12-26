@@ -27,6 +27,8 @@ const ROOM: usize = 64 * 1024;
 const _: () = assert!(uniproxy_rules::MOST_BODY <= ROOM / 2);
 /// Bytes read at once from the streams that are not requests.
 const CONTROL: usize = 4 * 1024;
+/// How often the loop looks for events before what is written goes out, at most (see [`Link::gather`]).
+const GATHER_TURNS: usize = 4;
 /// Resumed streams handled per turn before giving other connections on the thread a chance.
 const RESUME_BURST: usize = 16;
 
@@ -97,7 +99,7 @@ impl Link {
     /// Serves the connection until it is over.
     pub async fn run(self: &Rc<Self>) {
         self.carry_out(); // our SETTINGS
-        while self.take_events() {
+        while self.take_events() && self.gather().await {
             for _ in 0..RESUME_BURST {
                 let Some(id) = self.resumed.borrow_mut().pop_front() else { break };
                 self.read(id);
@@ -114,6 +116,26 @@ impl Link {
         for (_, served) in left {
             served.stop();
         }
+    }
+
+    /// Answers to requests that came together are ready at nearly the same time, and to send a datagram costs
+    /// more than anything else that is done for a small one. So what is ready already is taken first, if other
+    /// requests of the client are being served: that makes one datagram of several answers. False: the
+    /// connection is over.
+    async fn gather(self: &Rc<Self>) -> bool {
+        for _ in 0..GATHER_TURNS {
+            if self.streams.borrow().len() < 2 {
+                break;
+            }
+            rt::after_events().await;
+            if !self.quic.has_news() {
+                break;
+            }
+            if !self.take_events() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Does what the events of QUIC ask for. False: the connection is over.
