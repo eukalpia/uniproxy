@@ -130,6 +130,7 @@ fuzz_target!(|data: &[u8]| {
                         assert_eq!(body.as_ref(), a.body.as_slice(), "answer {id} served with other bytes");
                     }
                     Lookup::NotModified(_) => panic!("304 for a request without validators"),
+                    Lookup::OnDisk(_) => panic!("neither of the two has a disk"),
                     Lookup::Miss(ticket) => tickets.push(Ticket { resource, scope, enc, ask: model.invalidations.len(), ticket }),
                     Lookup::Bypass => {}
                 }

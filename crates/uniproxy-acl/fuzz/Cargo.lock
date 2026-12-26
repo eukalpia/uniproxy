@@ -589,6 +589,7 @@ dependencies = [
  "regex",
  "ring",
  "serde_json",
+ "uniproxy-h1",
  "uniproxy-io",
  "uniproxy-pace",
  "uniproxy-time",
@@ -611,6 +612,13 @@ version = "0.0.0"
 [[package]]
 name = "uniproxy-buf"
 version = "0.0.0"
+
+[[package]]
+name = "uniproxy-h1"
+version = "0.0.0"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "uniproxy-io"
