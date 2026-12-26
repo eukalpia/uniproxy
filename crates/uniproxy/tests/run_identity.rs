@@ -69,6 +69,35 @@ fn numeric_user_and_group_pass_the_check() {
     assert!(out.status.success(), "{out:?}");
 }
 
+/// The agent of `spoe` is behind a socket that only root may open. The worker is somebody else by the time
+/// that it looks for agents.
+#[test]
+fn as_root_agents_are_spoken_with_as_the_user_of_the_worker() {
+    use std::os::unix::fs::PermissionsExt;
+    let id = std::process::Command::new("id").arg("-u").output().unwrap();
+    if id.stdout != b"0\n" {
+        eprintln!("not root: skipped");
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("uniproxy-agent-{}.sock", std::process::id()));
+    let agent = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    agent.set_nonblocking(true).unwrap();
+    let http = free_port();
+    let text = format!(
+        "run: {{ user: nobody }}\nlisten: {{http: \"127.0.0.1:{http}\", https: off}}\n\
+         spoe:\n  one:\n    to: \"unix:{}\"\n    health: {{ every: 100ms, timeout: 1s }}\n    messages:\n      m: {{ event: on-client-session }}\n\
+         sites:\n  \"*\":\n    tls: off\n    spoe: [one]\n    to: 127.0.0.1:1\n",
+        path.display()
+    );
+    let _running = start(&write_config("run-identity-agent", &text));
+    drop(crate::support::connect(http));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let came = agent.accept();
+    std::fs::remove_file(&path).unwrap();
+    assert!(came.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock), "root has asked the agent");
+}
+
 /// The system lets the process open 512 files, limit and all: it takes as many clients as it can
 /// serve with them, and says so. With `strict_limits` it does not start.
 #[test]
