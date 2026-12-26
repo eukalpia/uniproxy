@@ -66,7 +66,8 @@ fn state_of(server: &Server, now_ms: u64) -> ServerState {
     ServerState {
         id: server.id(),
         up: server.is_up(),
-        weight: u32::from(server.weight()),
+        stopping: server.is_stopping(),
+        weight: u32::from(server.effective_weight()),
         check_failures: past.failed_checks,
         down_transitions: past.went_down,
         last_change_ms: now_ms.saturating_sub(past.unchanged_for.as_millis() as u64),

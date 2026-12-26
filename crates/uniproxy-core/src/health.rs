@@ -514,7 +514,7 @@ fn announce(server: &Server, alert: Option<&Alert>, up: bool, was_leaving: bool,
     }
     let Some(alert) = alert else { return };
     let level = if up || was_leaving { SyslogLevel::Notice } else { SyslogLevel::Alert };
-    let live: Vec<bool> = server.pool().map(|pool| pool.servers().iter().filter(|s| s.is_up()).map(|s| s.backup).collect()).unwrap_or_default();
+    let live: Vec<bool> = server.pool().map(|pool| pool.servers().iter().filter(|s| s.usable()).map(|s| s.backup).collect()).unwrap_or_default();
     let active = live.iter().filter(|backup| !**backup).count();
     let backup = live.len() - active;
     let state = if up { "UP" } else { "DOWN" };

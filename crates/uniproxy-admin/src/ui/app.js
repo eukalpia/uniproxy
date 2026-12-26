@@ -508,6 +508,9 @@
       if (admin === 'maint') {
         label = 'MAINT';
         kind = 'maint';
+      } else if (s.status === 'NOLB') {
+        label = 'NOLB';
+        kind = 'drain';
       } else if (admin === 'drain') {
         label = 'DRAIN';
         kind = 'drain';

@@ -108,7 +108,7 @@ impl Out {
         self.traffic(&mut r, &s.traffic);
         let admin = live.as_ref().map(|server| server.admin_state());
         let via = live.as_ref().filter(|server| server.inherits_maint()).and_then(|server| self.via(server));
-        r.set("status", server_status(admin, s.up, via));
+        r.set("status", server_status(admin, s.up, s.stopping, via));
         if let Some(server) = &live {
             r.set("qmax", server.queued_most().to_string());
         }
@@ -183,15 +183,16 @@ fn responses(r: &mut StatRow, counts: &[u64; 6]) {
 }
 
 /// The `status` of a server in `show stat`, as `stats_fill_sv_line` (stats-proxy.c) words it. MAINT
-/// wins over the health check. DRAIN is shown only while the server is up: a drained server that is
-/// down is DOWN there. `via`: the `proxy/server` that a maintenance is inherited from, if it is.
+/// wins over the health check. DRAIN and NOLB (stopping) are shown only while the server is up: a
+/// drained server that is down is DOWN there. `via`: the `proxy/server` that a maintenance is inherited from, if it is.
 /// Not modelled here: `MAINT (resolution)` for a name that does not resolve.
-fn server_status(admin: Option<AdminState>, up: bool, via: Option<String>) -> String {
+fn server_status(admin: Option<AdminState>, up: bool, stopping: bool, via: Option<String>) -> String {
     match admin {
         Some(AdminState::Maint) => match via {
             Some(via) => format!("MAINT (via {via})"),
             None => "MAINT".to_owned(),
         },
+        _ if up && stopping => "NOLB".to_owned(),
         Some(AdminState::Drain) if up => "DRAIN".to_owned(),
         _ if up => "UP".to_owned(),
         _ => "DOWN".to_owned(),
@@ -204,18 +205,23 @@ mod tests {
 
     #[test]
     fn maint_and_drain_are_words_of_show_stat() {
-        assert_eq!(server_status(Some(AdminState::Maint), true, None), "MAINT");
-        assert_eq!(server_status(Some(AdminState::Maint), false, None), "MAINT");
-        assert_eq!(server_status(Some(AdminState::Drain), true, None), "DRAIN");
-        assert_eq!(server_status(Some(AdminState::Drain), false, None), "DOWN");
-        assert_eq!(server_status(Some(AdminState::Ready), true, None), "UP");
-        assert_eq!(server_status(Some(AdminState::Ready), false, None), "DOWN");
-        assert_eq!(server_status(None, true, None), "UP");
+        assert_eq!(server_status(Some(AdminState::Maint), true, false, None), "MAINT");
+        assert_eq!(server_status(Some(AdminState::Maint), false, false, None), "MAINT");
+        assert_eq!(server_status(Some(AdminState::Drain), true, false, None), "DRAIN");
+        assert_eq!(server_status(Some(AdminState::Drain), false, false, None), "DOWN");
+        assert_eq!(server_status(Some(AdminState::Ready), true, false, None), "UP");
+        assert_eq!(server_status(Some(AdminState::Ready), false, false, None), "DOWN");
+        assert_eq!(server_status(None, true, false, None), "UP");
+        // One that is stopping, as HAProxy puts them: after MAINT, before DRAIN.
+        assert_eq!(server_status(Some(AdminState::Ready), true, true, None), "NOLB");
+        assert_eq!(server_status(Some(AdminState::Drain), true, true, None), "NOLB");
+        assert_eq!(server_status(Some(AdminState::Maint), true, true, None), "MAINT");
+        assert_eq!(server_status(Some(AdminState::Ready), false, true, None), "DOWN");
     }
 
     /// A maintenance inherited from the tracked server names it, as HAProxy does.
     #[test]
     fn an_inherited_maintenance_names_the_server_it_comes_from() {
-        assert_eq!(server_status(Some(AdminState::Maint), true, Some("be/b".into())), "MAINT (via be/b)");
+        assert_eq!(server_status(Some(AdminState::Maint), true, false, Some("be/b".into())), "MAINT (via be/b)");
     }
 }

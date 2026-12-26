@@ -91,14 +91,14 @@ pub struct BackendStats {
     pub name: String,
     /// Number of servers in the backend.
     pub servers: u32,
-    /// Number of servers that are up.
+    /// Number of servers that are up and not in maintenance.
     pub servers_up: u32,
-    /// Up, non-backup servers with a non-zero weight (HAProxy's `act`).
+    /// Non-backup servers that the balancer may choose (HAProxy's `act`).
     pub servers_active: u32,
-    /// Up backup servers with a non-zero weight (HAProxy's `bck`).
+    /// Backup servers that it may choose (HAProxy's `bck`).
     pub servers_backup: u32,
-    /// Total effective weight (HAProxy's `weight`): the weights of the active servers
-    /// that are up, or of the backup servers when no active server is usable.
+    /// Total effective weight (HAProxy's `weight`) of the active servers, or of the backup servers
+    /// when there is no active one.
     pub weight: u64,
     /// Traffic counters.
     pub traffic: Traffic,
@@ -124,6 +124,8 @@ pub struct ServerStats {
     pub up: bool,
     /// The administrative state: MAINT and DRAIN show as the status.
     pub admin: Admin,
+    /// Up, but for no new clients.
+    pub stopping: bool,
     /// Effective weight.
     pub weight: u32,
     /// Declared as a backup server.
@@ -139,11 +141,17 @@ pub struct ServerStats {
 }
 
 impl ServerStats {
-    /// Status word as HAProxy reports it (`MAINT`, `DRAIN`, `UP`, or `DOWN`).
-    /// `MAINT` takes precedence over health checks; `DRAIN` applies while the server is up.
+    /// Whether the balancer may choose it (HAProxy `srv_currently_usable`).
+    pub fn is_usable(&self) -> bool {
+        self.up && self.admin == Admin::Ready && !self.stopping && self.weight > 0
+    }
+
+    /// Status word as HAProxy reports it (`MAINT`, `NOLB`, `DRAIN`, `UP`, or `DOWN`).
+    /// `MAINT` takes precedence over health checks; `NOLB` and `DRAIN` apply while the server is up.
     pub fn status(&self) -> &'static str {
         match self.admin {
             Admin::Maint => "MAINT",
+            _ if self.up && self.stopping => "NOLB",
             Admin::Drain if self.up => "DRAIN",
             _ if self.up => "UP",
             _ => "DOWN",
@@ -325,13 +333,14 @@ impl Registry {
         let servers: Vec<ServerStats> = tallies
             .iter()
             .map(|tally| {
-                let ServerState { id, up, weight, check_failures, down_transitions, last_change_ms, admin } = tally.state();
+                let ServerState { id, up, stopping, weight, check_failures, down_transitions, last_change_ms, admin } = tally.state();
                 ServerStats {
                     backend: self.backend_names[tally.backend.index()].clone(),
                     id,
                     name: tally.name.clone(),
                     up,
                     admin,
+                    stopping,
                     weight,
                     backup: tally.backup,
                     check_failures,
@@ -356,8 +365,8 @@ impl Registry {
         for (s, tally) in servers.iter().zip(&tallies) {
             let a = &mut agg[tally.backend.index()];
             a.count += 1;
-            a.up += u32::from(s.up);
-            if s.up && s.weight > 0 {
+            a.up += u32::from(s.up && s.admin != Admin::Maint);
+            if s.is_usable() {
                 let w = u64::from(s.weight);
                 if s.backup {
                     a.backup += 1;
