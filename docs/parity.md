@@ -14,7 +14,7 @@
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 111 | 42 | 22 | 5 | 21 | 78.6% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
-| Опции server и default-server (5.2) | 129 | 95 | 16 | 2 | 5 | 11 | 84.7% |
+| Опции server и default-server (5.2) | 129 | 96 | 16 | 2 | 5 | 10 | 85.5% |
 | Секция resolvers (5.3.2) | 7 | 4 | 2 | 1 | 0 | 0 | 85.7% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1397** | **218** | **77** | **228** | **115** | **87.6%** |
+| **Итого** | **2035** | **1398** | **218** | **77** | **228** | **114** | **87.7%** |
 
 ## Обозначения статусов
 
@@ -867,7 +867,7 @@
 | `port` | 5.2 (стр. 20627) | done | to[].check.port и health.port (crates/uniproxy-core/src/health/target.rs plan); тест a_check_port_is_dialled_and_the_server_port_is_not (core); тест импортёра port_and_addr_of_a_server_are_its_check_address | порт проверки, как у HAProxy check.port; адрес сервера следит за DNS |
 | `proto` | 5.2 (стр. 20637) | done | to: h2:// или h2c://, либо http2: true; fastcgi: -> crates/uniproxy-http/src/h2/origin.rs; SPOP -> crates/uniproxy-core/src/agents/; импорт: crates/uniproxy-import/src/interp/server.rs; тесты an_http1_request_goes_out_as_http2_and_its_answer_comes_back, a_request_becomes_parameters_and_the_answer_http, a_line_says_how_connections_are_kept | h1, h2, fcgi, spop (через spoe); none — это tcp-слушатель. quic к серверу нет (отдельно от этой строки: HTTP/3 к серверам) |
 | `quic-cc-algo` | 5.2 (стр. 20674) | todo |  |  |
-| `redir` | 5.2 (стр. 20684) | todo |  |  |
+| `redir` | 5.2 (стр. 20684) | done | sites[].routes[].to[].redirect -> crates/uniproxy-http/src/exchange/moved.rs; тесты a_server_with_a_redirect_sends_readers_elsewhere, only_the_server_with_the_redirect_sends_away, a_redirect_of_a_server_is_a_whole_address, redir_is_carried_to_an_http_route | адрес только полный (http:// или https://): относительный и одно / — ошибка, клиент ходил бы по кругу; HAProxy не ставит перенаправляемый запрос в очередь занятого сервера, здесь он ждёт места, как все |
 | `renegotiate` | 5.2 (стр. 20704) | todo |  |  |
 | `rise` | 5.2 (стр. 20719) | done | crates/uniproxy-import/tests/server_line.rs (a_line_says_all_of_one_server); crates/uniproxy-core/tests/health_checks.rs (state_machine_matches_haproxy_counter) |  |
 | `resolve-opts` | 5.2 (стр. 20726) | partial | импорт: crates/uniproxy-import/src/interp/server_dns.rs, тест server_resolution_params_are_checked_with_their_line | allow-dup-ip — поведение по умолчанию; prevent-dup-ip и ignore-weight — предупреждение, UniProxy их не делает |
