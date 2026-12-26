@@ -66,6 +66,11 @@ pub struct Backend {
     /// HAProxy `max-reuse`: a connection to it carries at most this many requests after the first
     /// one, then it is closed. `None`: no limit. 0: no keep-alive.
     pub max_reuse: Option<u32>,
+    /// HAProxy `pool-max-conn`: how many idle connections to it all threads keep together. `None`: as
+    /// the route has it; `Some(None)`: no limit.
+    pub pool_max_conn: Option<Option<u32>>,
+    /// HAProxy `pool-purge-delay`: how long one may be idle. `None`: as the route has it.
+    pub pool_purge_delay: Option<Duration>,
     /// `non_stick` (HAProxy `non-stick`): no stick entry is written for a request that it served.
     pub non_stick: bool,
     /// `redirect` (HAProxy `redir`): GET and HEAD are not passed to the server. The client is sent to
@@ -157,6 +162,8 @@ impl Backend {
             shutdown_when_down: false,
             shutdown_backups_when_up: false,
             max_reuse: None,
+            pool_max_conn: None,
+            pool_purge_delay: None,
             strict_max_connections: false,
             non_stick: false,
             redirect: None,

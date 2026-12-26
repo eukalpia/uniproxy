@@ -22,7 +22,8 @@ pub(super) fn rings_schema() -> Value {
                 "description": "Серверы журнала, которым пересылаются строки буфера.",
                 "additionalProperties": object(json!({
                     "address": { "type": "string", "minLength": 1, "description": "Адрес host:port по TCP, например 127.0.0.1:6514." },
-                    "log_proto": { "enum": ["legacy", "octet-count"], "default": "legacy", "description": "Кадры: строка на LF или RFC 6587 с длиной." }
+                    "log_proto": { "enum": ["legacy", "octet-count"], "default": "legacy", "description": "Кадры: строка на LF или RFC 6587 с длиной." },
+                    "max_reuse": { "type": "integer", "minimum": -1, "default": -1, "description": "После скольких строк сверх первой открывается новое соединение (max-reuse); -1 — без лимита." }
                 }), &["address"])
             }
         }), &[])

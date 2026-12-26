@@ -324,10 +324,19 @@
                 "shutdown-backup-sessions"
               ]
             },
+            "pool_max_conn": {
+              "description": "Сколько простаивающих соединений к этому серверу держать на весь процесс; -1 — без лимита. Без ключа — как у маршрута (HAProxy pool-max-conn).",
+              "minimum": -1,
+              "type": "integer"
+            },
             "pool_name": {
               "description": "Формат, например %[req.hdr(x-user)]: общие соединения только у запросов, для которых он даёт одно и то же (HAProxy pool-conn-name). Только HTTP-маршруты.",
               "minLength": 1,
               "type": "string"
+            },
+            "pool_purge_delay": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько простаивающее соединение ждёт нового запроса. Без ключа — как у маршрута (HAProxy pool-purge-delay)."
             },
             "proxy_v2": {
               "additionalProperties": false,
@@ -8714,6 +8723,12 @@
                     "legacy",
                     "octet-count"
                   ]
+                },
+                "max_reuse": {
+                  "default": -1,
+                  "description": "После скольких строк сверх первой открывается новое соединение (max-reuse); -1 — без лимита.",
+                  "minimum": -1,
+                  "type": "integer"
                 }
               },
               "required": [

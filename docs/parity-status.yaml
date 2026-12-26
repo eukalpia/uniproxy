@@ -984,9 +984,9 @@
   ours: "to[].minconn -> crates/uniproxy-core/src/lb/server.rs (Server::limit); тесты minconn_is_a_backend_option_below_maxconn, minconn_ramps_the_limit_with_the_pool_load, minconn_without_a_higher_maxconn_is_the_limit_of_the_server"
   note: "только HTTP (в TCP нет); ramp только при заданном fullconn; minconn без maxconn или не меньше него импорт переносит как max_connections, как HAProxy"
 "server/pool-max-conn":
-  status: partial
-  ours: "pool_max_conn -> crates/uniproxy-http/src/pool.rs (IdlePool::put), тесты pool_max_conn_zero_opens_a_new_server_connection_every_time, pool_max_conn_minus_one_is_unlimited_and_zero_is_none, pool_max_conn_above_zero_keeps_that_many_idle_connections"
-  note: "одно значение на маршрут, а не на сервер; предел считается на поток, а не на процесс"
+  status: done
+  ours: "pool_max_conn маршрута и to[].pool_max_conn -> crates/uniproxy-core/src/lb/idle.rs (Idle::place), crates/uniproxy-http/src/pool.rs (IdlePool::put); тесты pool_max_conn_zero_opens_a_new_server_connection_every_time, pool_max_conn_minus_one_is_unlimited_and_zero_is_none, pool_max_conn_above_zero_keeps_that_many_idle_connections, the_limit_of_idle_connections_is_of_all_threads, a_server_has_its_own_limit_of_idle_connections, pool_settings_that_differ_stay_with_their_servers"
+  note: "предел общий для потоков процесса; считаются соединения HTTP/1.1: общее соединение HTTP/2 потока одно и живёт по pool-purge-delay"
 "proxy/bind":
   status: partial
   ours: "listen.http, listen.https, tcp[].listen; тест proxies_tcp_end_to_end"
@@ -1176,9 +1176,9 @@
   ours: "health.timeout -> crates/uniproxy-core/src/health.rs; тест unreachable_server_times_out_and_goes_down"
   note: "таймаут проверки задаётся health.timeout"
 "proxy/retries":
-  status: partial
+  status: done
   ours: "tcp[].retries, routes[].retries -> crates/uniproxy-http/src/exchange/acquire.rs (Tries, пауза в connection), crates/uniproxy-core/src/tcp.rs (connect_with_retries, пауза); тесты retries_on_dead_backend, retries_is_read_and_bounded, retries_zero_gives_up_on_a_refused_connect_and_the_default_does_not, a_retry_on_the_only_server_waits_for_the_connect_timeout (HTTP и TCP), a_client_that_leaves_during_the_retry_wait_ends_the_wait (HTTP)"
-  note: "повтор идёт на другой сервер; на единственный (или привязанный cookie/stick) — на тот же, после паузы min(1s, timeout connect); пауза прерывается уходом клиента в HTTP; в TCP прерывается, только если abort_on_close (как HAProxy, где уход клиента без abortonclose не отменяет connect)"
+  note: "от 0 до 10. Повтор идёт на другой сервер, как в HAProxy с option redispatch (без неё HAProxy повторяет на том же); на единственный (или привязанный cookie/stick) — на тот же, после паузы min(1s, timeout connect), как в HAProxy; пауза прерывается уходом клиента в HTTP; в TCP прерывается, только если abort_on_close (как HAProxy, где уход клиента без abortonclose не отменяет connect)"
 "proxy/retry-on":
   status: done
   ours: "retry_on -> crates/uniproxy-config decode.rs (RetryOn), crates/uniproxy-http/src/exchange/acquire.rs (Tries); тесты retry_on_503_moves_the_request_to_the_next_server, empty_response_is_retried_only_when_asked, a_small_post_body_is_replayed_as_haproxy_does_for_a_buffered_request, a_chunked_body_is_replayed_only_when_all_of_it_is_here, retry_on_none_turns_off_connection_failure_retries_too, retry_on_reads_keywords_and_status_codes_as_a_list_or_a_string; retried_status_and_junk_responses_report_to_passive_health"
@@ -1785,13 +1785,13 @@
   ours: "to[].strict_max_connections -> crates/uniproxy-core/src/lb/rooms.rs; тесты a_strict_limit_counts_connections_that_rest, a_strict_limit_is_for_all_threads_together, threads_make_room_for_one_another"
   note: "когда места нет, запрос ждёт его до таймаута соединения; HAProxy после нескольких попыток отвечает ошибкой"
 "server/max-reuse":
-  status: partial
-  ours: "to[].max_reuse -> crates/uniproxy-http/src/pool.rs (IdlePool::put), crates/uniproxy-core/src/upstream.rs (count_ended_request); тесты max_reuse_closes_a_connection_after_that_many_requests (pool), max_reuse_closes_a_connection_after_that_many_requests и max_reuse_zero_means_no_keep_alive (server_reuse)"
-  note: "только HTTP/1; с proto h2 — ошибка, общее соединение HTTP/2 по счётчику не закрывается (HAProxy это умеет). В ring (server в разделе ring) max-reuse тоже нет"
+  status: done
+  ours: "to[].max_reuse -> crates/uniproxy-http/src/pool.rs (IdlePool::put), crates/uniproxy-http/src/h2/origin.rs (promise, may_carry); rings.<имя>.servers.<имя>.max_reuse -> crates/uniproxy-syslog/src/forward.rs (serve); тесты max_reuse_closes_a_connection_after_that_many_requests, max_reuse_zero_means_no_keep_alive, max_reuse_ends_a_shared_connection_after_that_many_requests, a_burst_spreads_over_connections_that_are_of_little_use_each, a_connection_gives_way_to_the_next_after_so_many_lines"
+  note: "в ring строки уходят пачками, поэтому на соединении их может быть больше (как и в HAProxy: \"at least\")"
 "server/pool-purge-delay":
-  status: partial
-  ours: "pool_purge_delay маршрута (одно значение на все серверы) -> crates/uniproxy-http/src/exchange/acquire.rs; тест pool_purge_delay_ends_an_idle_connection_in_time"
-  note: "задаётся на маршрут, не на сервер (импорт: одно значение у всех серверов); это предельный возраст простаивающего соединения, а не закрытие половины простаивающих каждые delay; по умолчанию 30s, в HAProxy 5s"
+  status: done
+  ours: "pool_purge_delay маршрута и to[].pool_purge_delay -> crates/uniproxy-http/src/exchange/acquire.rs (idle_age); тесты pool_purge_delay_ends_an_idle_connection_in_time, a_server_has_its_own_limit_of_idle_connections, pool_settings_that_differ_stay_with_their_servers"
+  note: "это предельный возраст простаивающего соединения, а не закрытие половины простаивающих каждые delay; без ключа 30s, в HAProxy 5s"
 "server/pool-low-conn":
   status: n/a
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs"

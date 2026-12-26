@@ -88,6 +88,12 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if let Some(m) = b.max_reuse {
                     let _ = write!(s, ", max_reuse: {m}");
                 }
+                if let Some(most) = b.pool_max_conn {
+                    let _ = write!(s, ", pool_max_conn: {}", most.map_or(-1, i64::from));
+                }
+                if let Some(d) = b.pool_purge_delay {
+                    let _ = write!(s, ", pool_purge_delay: {}", quote(&format_ms(d.as_millis() as u64)));
+                }
                 if b.strict_max_connections {
                     s.push_str(", strict_max_connections: true");
                 }

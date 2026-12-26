@@ -269,9 +269,9 @@ fn session_reuse_is_a_backend_tls_switch_on_by_default() {
 }
 
 #[test]
-fn max_reuse_with_http2_is_refused_because_it_would_do_nothing() {
-    let e = errors("sites:\n  a.test:\n    to:\n      - addr: h2c://10.0.0.1:8080\n        max_reuse: 2\n");
-    assert!(e.iter().any(|m| m.contains("max_reuse") && m.contains("HTTP/2")), "{e:?}");
+fn max_reuse_is_for_http2_as_well() {
+    let p = proxy_of("sites:\n  a.test:\n    to:\n      - addr: h2c://10.0.0.1:8080\n        max_reuse: 2\n");
+    assert_eq!((p.backends[0].max_reuse, p.backends[0].http2), (Some(2), true));
 }
 
 #[test]

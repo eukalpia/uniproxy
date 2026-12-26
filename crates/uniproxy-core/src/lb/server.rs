@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, O
 use super::checked::Hurry;
 use super::dyncookie::{Cookie, Dynamic, DynamicCookies};
 use super::history::{History, Past};
+use super::idle::Idle;
 use super::kept::Kept;
 use super::lease::Held;
 use super::keys::name_key;
@@ -121,6 +122,8 @@ pub struct Server {
     pub(super) send_proxy: Introduction,
     /// HAProxy `max-reuse`; `None` — no limit.
     pub(super) max_reuse: Option<u32>,
+    /// Connections to it that wait for a request.
+    pub idle: Idle,
     non_stick: bool,
     /// HAProxy `redir`: GET and HEAD are answered with a redirect to this place, followed by the path.
     pub redirect: Option<Arc<str>>,
@@ -231,6 +234,7 @@ impl Server {
             rooms: spec.strict.then(|| Arc::new(Rooms::new(spec.max_connections.unwrap_or(0)))),
             send_proxy: spec.send_proxy,
             max_reuse: spec.max_reuse,
+            idle: Idle::new(spec.idle),
             non_stick: spec.non_stick,
             redirect: spec.redirect,
             active: AtomicU32::new(0),

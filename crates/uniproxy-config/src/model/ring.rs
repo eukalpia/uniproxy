@@ -25,13 +25,15 @@ pub struct RingDef {
     pub line: usize,
 }
 
-/// `servers: { <имя>: { address, log_proto } }`: a syslog server that gets the lines of the ring.
+/// `servers: { <имя>: { address, log_proto, max_reuse } }`: a syslog server that gets the lines of the ring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingServer {
     pub name: String,
     /// `address`: a name is looked up when the process starts.
     pub server: Server,
     pub proto: LogProto,
+    /// После стольких строк сверх первой соединение закрывается и открывается новое. `None`: без лимита.
+    pub max_reuse: Option<u32>,
     pub file: String,
     pub line: usize,
 }

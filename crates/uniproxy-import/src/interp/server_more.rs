@@ -207,7 +207,8 @@ fn set_value(m: &mut ServerMore, opt: &str, v: &str) -> Result<(), String> {
                 _ => return Err(format!("pool-max-conn \"{v}\": ожидалось -1 или число от 0")),
             });
         }
-        "pool-purge-delay" => m.pool_purge_delay = Some(parse_ms(v, opt)?),
+        // (0 keeps no idle connection.)
+        "pool-purge-delay" => m.pool_purge_delay = Some(time::parse_ms_or_none(v).map_err(|e| format!("{opt}: {e}"))?.unwrap_or(0)),
         "idle-ping" => m.idle_ping = time::parse_ms_or_none(v).map_err(|e| format!("{opt}: {e}"))?,
         _ => {}
     }

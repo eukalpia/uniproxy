@@ -11,6 +11,7 @@ use uniproxy_addr::Addr;
 use super::Algo;
 use super::dyncookie::DynamicCookies;
 use super::hashed::HashOptions;
+use super::idle::IdleSpec;
 use super::list::List;
 use super::picker::Picker;
 use super::place::Addrs;
@@ -86,6 +87,8 @@ pub struct ServerSpec {
     pub cut_backups_when_back: bool,
     /// HAProxy `max-reuse`: requests after the first one that a connection to it may carry.
     pub max_reuse: Option<u32>,
+    /// HAProxy `pool-max-conn` and `pool-purge-delay`, as far as the server says them itself.
+    pub idle: IdleSpec,
     /// `non-stick`: no stick entry is written for what this server answers.
     pub non_stick: bool,
     /// HAProxy `redir` (see [`Server::redirect`]).
@@ -124,6 +127,7 @@ impl ServerSpec {
             cut_when_down: false,
             cut_backups_when_back: false,
             max_reuse: None,
+            idle: IdleSpec::default(),
             non_stick: false,
             redirect: None,
             name: None,
@@ -157,6 +161,7 @@ impl ServerSpec {
             cut_when_down: b.shutdown_when_down,
             cut_backups_when_back: b.shutdown_backups_when_up,
             max_reuse: b.max_reuse,
+            idle: IdleSpec { most: b.pool_max_conn, age: b.pool_purge_delay },
             non_stick: b.non_stick,
             redirect: b.redirect.as_deref().map(Into::into),
             dynamic: false,

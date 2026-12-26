@@ -39,6 +39,7 @@ pub(crate) fn forward(around: &Around, defs: &[RingDef]) -> Result<(), String> {
                 },
                 connect_timeout: d.connect,
                 write_timeout: d.server,
+                max_reuse: s.max_reuse,
             };
             let forwarding = uniproxy_log::forward(Arc::clone(&ring), spec).map_err(|e| format!("ring {} server {}: {e}", d.name, s.name))?;
             lifecycle::after_the_logs(move || forwarding.finish(LAST_LINES));
