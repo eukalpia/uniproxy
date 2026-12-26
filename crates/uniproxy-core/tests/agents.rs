@@ -950,8 +950,7 @@ fn an_agent_may_set_a_variable_that_any_field_of_the_configuration_names() {
     assert!(known.contains("txn.waf.score"), "{known:?}");
 }
 
-/// It says goodbye, or something that is no answer, and reads nothing: the socket to it is closed all
-/// the same.
+/// It says goodbye, or something that is no answer, and reads nothing.
 #[test]
 fn a_connection_that_is_given_up_ends_also_when_the_agent_does_not_read() {
     const LARGE: usize = 1 << 20;
@@ -978,7 +977,7 @@ fn a_connection_that_is_given_up_ends_also_when_the_agent_does_not_read() {
             while s.write_all(&[0]).is_ok() && since.elapsed() < Duration::from_secs(8) {
                 thread::sleep(Duration::from_millis(50));
             }
-            since.elapsed()
+            since.elapsed() // our side is closed by then
         });
         let mut cfg = base_config("deaf", vec![Address::Ip(addr)]);
         cfg.max_frame_size = 2 * LARGE as u32;
@@ -994,8 +993,7 @@ fn a_connection_that_is_given_up_ends_also_when_the_agent_does_not_read() {
                 assert_eq!(rx.recv().await, Some(true), "nobody waits for an agent that has left");
             }
         });
-        let took = agent.join().unwrap();
-        assert!(took < Duration::from_secs(4), "{took:?}");
+        assert!(agent.join().unwrap() < Duration::from_secs(4), "the socket is still open");
         engine.stop();
     }
 }
