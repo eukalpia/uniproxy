@@ -393,6 +393,11 @@ impl Edits {
         }
     }
 
+    /// Forgets the variables of a stream: these edits are of a session that has none.
+    pub fn drop_stream_vars(&mut self) {
+        self.vars.retain(|(name, _)| matches!(name.split('.').next(), Some("proc" | "sess")));
+    }
+
     /// Keeps what converters have written since the last call, or drops it when their rule is to
     /// run again (`keep` is false).
     pub(crate) fn settle(&mut self, keep: bool) {

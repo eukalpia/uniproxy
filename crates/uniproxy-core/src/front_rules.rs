@@ -150,8 +150,14 @@ impl FrontRules {
     /// Runs one step of `session` rules with `edits`, returning `Err(parting)` when a rule
     /// refuses the client. When `edits.suspended() == Some(Suspend::Lookup)`, the caller answers
     /// `edits.wanted()`, calls `edits.learn(...)`, and calls `step_session` again.
+    ///
+    /// For clients whose requests are streams of their own: what an agent has said of a transaction
+    /// is for the rules after it here, and for nobody later.
     pub fn step_session(&self, ctx: &ClientCtx<'_>, edits: &mut Edits) -> Result<(), Parting> {
         let verdict = self.session.eval_tcp(ctx, &mut Scratch::default(), edits, true);
+        if edits.suspended() != Some(Suspend::Lookup) {
+            edits.drop_stream_vars();
+        }
         parting(&verdict).map_or(Ok(()), Err)
     }
 

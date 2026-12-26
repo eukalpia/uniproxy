@@ -143,3 +143,25 @@ fn enabling_a_global_limit_after_variables_exist_does_not_underflow_accounting()
     after.put("txn.new", text(10));
     assert_eq!(after.get("txn.new"), text(10));
 }
+
+/// A connection of TCP keeps the variables of all scopes in one place.
+#[test]
+fn all_that_a_session_keeps_counts_for_it() {
+    let _limited = limited(Limits { sess: 2 * ENTRY, ..Limits::default() });
+    for scope in ["txn", "req", "res", "sess"] {
+        let mut session = Vars::default();
+        session.put(&format!("{scope}.a"), Some(Sample::Int(1)));
+        session.put(&format!("{scope}.b"), text(1));
+        session.put(&format!("{scope}.c"), Some(Sample::Int(1)));
+        let kept = ["a", "b", "c"].map(|name| session.get(&format!("{scope}.{name}")));
+        assert_eq!(kept, [Some(Sample::Int(1)), FALSE, None], "{scope}");
+    }
+}
+
+#[test]
+fn the_variables_of_a_check_do_not_count_for_a_session() {
+    let _limited = limited(Limits { sess: 1, ..Limits::default() });
+    let mut check = Vars::default();
+    check.put("check.a", text(100));
+    assert_eq!(check.get("check.a"), text(100));
+}
