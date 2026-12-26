@@ -41,6 +41,12 @@ pub(super) fn filter(p: &mut Proxy, args: &[Word], line: usize, is_config: bool,
         "compression" | "comp-req" | "comp-res" | "decomp-req" | "decomp-res" if !is_config && args.len() == 1 => return,
         "http-comp-req" | "http-comp-res" | "decomp-req" | "decomp-res" if is_config && (args.len() == 1 || (args.len() == 2 && args[1].is("enabled"))) => return,
         "cache" | "fcgi-app" if !is_config && args.len() == 2 => return,
+        "cache-store" | "fcgi" if is_config && args.len() >= 3 && args[1].is("id") => {
+            if kind == "fcgi" && args.len() == 3 {
+                cx.diags.error(line, format!("filter-config fcgi {}: без enabled не переносится: приложение не узнало бы своих параметров", args[2].text));
+            }
+            return;
+        }
         _ => return cx.diags.error(line, format!("{kw} {kind}: из фильтров переносятся только bwlim-in, bwlim-out и spoe")),
     };
     let (name, enabled, options) = match &args[1..] {

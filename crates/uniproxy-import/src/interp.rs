@@ -23,6 +23,7 @@ pub(crate) mod decompression;
 pub(crate) mod email_alert;
 mod cookie;
 mod errorpages;
+mod filters;
 mod forwardfor;
 mod http_reuse;
 mod hash;
@@ -235,6 +236,8 @@ pub struct Proxy {
     pub sockets: SocketOpts,
     /// `monitor-uri`, `monitor fail` (see monitor.rs).
     pub monitor: monitor::Monitor,
+    /// `filter-config` and those who switch it (see filters.rs).
+    pub filters: filters::Switches,
 }
 
 impl Proxy {
@@ -277,6 +280,7 @@ impl Proxy {
             stick_tables: Vec::new(),
             stick: Vec::new(),
             monitor: Default::default(),
+            filters: Default::default(),
             bandwidth: Vec::new(),
             spoe_filters: Vec::new(),
             spoe_engines: Vec::new(),
@@ -343,8 +347,12 @@ pub fn interpret(
     let own = name.clone().filter(|_| body.iter().any(|d| d.words[0].is("stick-table")));
     let mut p = Proxy::new(kind, name, line);
     let mut redirects = Vec::new();
+    // (An inherited line may be left out, and then fewer of them are inherited.)
+    let left_out = body.len();
+    let body = filters::settle(&mut p, body, own_from, cx);
+    let own_from = own_from - (left_out - body.len());
     for (i, d) in body.iter().enumerate() {
-        let d = own.as_ref().map_or(Cow::Borrowed(*d), |own| own_table::named(d, own));
+        let d = own.as_ref().map_or(Cow::Borrowed(&**d), |own| own_table::named(d, own));
         if kind != Kind::Healthcheck && d.words[0].is("redirect") {
             redirects.push((d, i < own_from));
             continue;
@@ -358,6 +366,7 @@ pub fn interpret(
         }
     }
     monitor::rules(&mut p, cx);
+    filters::apply(&mut p);
     cx.origins.keep(&p);
     p
 }
@@ -473,10 +482,9 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         }
         "compression" => compression(p, args, line, cx),
         "decompression" => decompression::directive(p, d, cx, inherited),
-        "filter-sequence" => cx.diags.warn(
-            line,
-            "filter-sequence не переносится: порядок фильтров у UniProxy фиксированный; проверьте, что сжатие и кеш в нём те же",
-        ),
+        "filter-sequence" => filters::sequence(args, line, cx),
+        // See `filters::settle`.
+        "filter-enable" | "filter-disable" => {}
         "filter" | "filter-config" => bandwidth::filter(p, args, line, kw == "filter-config", cx),
         "stick" => {
             if !wrong_section(p, d, cx, inherited, BACK) {

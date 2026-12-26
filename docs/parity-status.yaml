@@ -6274,7 +6274,7 @@
 "filter/filter-config bwlim-in":
   status: done
   ours: "crates/uniproxy-import/src/interp/bandwidth.rs; тест the_new_syntax_is_off_until_it_is_enabled"
-  note: "без enabled не переносится, с предупреждением; filter-enable и filter-sequence не поддержаны"
+  note: "без enabled и без filter-enable не переносится, с предупреждением"
 "filter/filter-config bwlim-out":
   status: done
   ours: "то же, что filter-config bwlim-in"
@@ -6302,7 +6302,7 @@
 "filter/filter-config http-comp-req":
   status: done
   ours: "crates/uniproxy-import/src/interp/bandwidth.rs; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs)"
-  note: "без id и без enabled; так же как filter comp-req"
+  note: "без enabled выключен; направление запроса, как в HAProxy, задаёт и сама строка"
 "filter/filter-config http-comp-res":
   status: done
   ours: "как filter-config http-comp-req; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs)"
@@ -6329,7 +6329,7 @@
 "filter/filter-config spoe":
   status: done
   ours: "crates/uniproxy-import/src/interp/spoe.rs (filter); тест filter_config_spoe_requires_enabled (crates/uniproxy-import/tests/spoe.rs)"
-  note: "без enabled не переносится, с предупреждением; filter-enable и filter-sequence не поддержаны"
+  note: "без enabled и без filter-enable не переносится, с предупреждением"
 "action/send-spoe-group":
   status: done
   ours: "crates/uniproxy-rules/src/parse/resolve.rs, eval/resolve.rs, spoe.rs; HTTP: crates/uniproxy-http/tests/spoe.rs (all_http_events_and_send_spoe_group_run_in_order, listen_tcp_request_session_send_spoe_group_works_on_http); TCP: crates/uniproxy-core/tests/tcp_spoe.rs (tcp_send_spoe_group_in_session_content_response_and_continue_on_error); правила: crates/uniproxy-rules/tests/spoe.rs (send_spoe_group_parses_in_allowed_phases_and_rejects_others)"
@@ -6346,6 +6346,14 @@
   status: n/a
   ours: "crates/uniproxy-import/src/interp/bandwidth.rs: ошибка импорта"
   note: "отладочный фильтр внутренних вызовов HAProxy"
+"filter/filter-config cache-store":
+  status: done
+  ours: "импорт: crates/uniproxy-import/src/interp/filters.rs; тест compression_and_the_cache_are_switched_too"
+  note: "кеш включают cache-use и cache-store; выключенный фильтр (без enabled или filter-disable) снимает его с сайта"
+"filter/filter-config fcgi":
+  status: done
+  ours: "импорт: crates/uniproxy-import/src/interp/bandwidth.rs; тест the_filter_of_a_fastcgi_application_cannot_be_off"
+  note: "приложение задаёт use-fcgi-app; без enabled — ошибка: приложение не узнало бы параметров запроса"
 
 # --- TLS: что осталось у bind и server (этот проход); без строки ключ todo: ca-verify-file, crt-ignore-err, ca-ignore-err (ошибки конфигурации)
 "bind/force-tlsv12":
@@ -7162,6 +7170,20 @@
   status: done
   ours: "hash: { affinity: maxconn, always, maxqueue } -> crates/uniproxy-core/src/lb/picker.rs (wait_for_own); тесты a_key_waits_for_its_own_server_or_goes_on_as_affinity_says, who_waits_for_a_server_that_goes_away_gets_another, affinity_is_one_of_three_words, hash_preserve_affinity_is_carried_with_its_default"
   note: "действует с любым hash-type (в HAProxy только с consistent). По умолчанию у нас maxconn; импорт пишет always, как по умолчанию в HAProxy, если у сервера есть maxconn. Когда заняты все, maxconn ждёт в общей очереди, а не у последнего сервера кольца"
+"proxy/filter-config":
+  status: done
+  ours: "импорт: crates/uniproxy-import/src/interp/filters.rs (settle, apply), bandwidth.rs, spoe.rs; тесты a_filter_is_on_as_the_last_word_about_it_says, an_inherited_filter_is_replaced_by_one_of_the_same_name, compression_and_the_cache_are_switched_too, a_filter_that_is_declared_and_not_enabled_does_nothing"
+  note: "в нашем конфиге фильтр есть, если есть его блок (bandwidth, spoe, compress, cache); trace не переносится"
+"proxy/filter-enable":
+  status: done
+  ours: "импорт: crates/uniproxy-import/src/interp/filters.rs; тесты a_filter_is_on_as_the_last_word_about_it_says, a_filter_that_is_not_there_is_an_error"
+"proxy/filter-disable":
+  status: done
+  ours: "импорт: crates/uniproxy-import/src/interp/filters.rs; тесты a_filter_is_on_as_the_last_word_about_it_says, compression_and_the_cache_are_switched_too, a_filter_that_is_not_there_is_an_error"
+"proxy/filter-sequence":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/interp/filters.rs (sequence); тест a_sequence_that_is_ours_anyway_is_silent"
+  note: "порядок фильтров постоянный: правила и SPOE, распаковка, сжатие и кеш, ограничение скорости. Строка, которая просит этот же порядок, принимается молча, другая — предупреждение"
 
 # ---------------------------------------------------------------- fetch-dev
 "fetch-dev/internal.htx.data":

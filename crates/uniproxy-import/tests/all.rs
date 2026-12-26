@@ -29,6 +29,7 @@ mod errors;
 mod fcgi;
 mod cache_use;
 mod forwardfor;
+mod filters;
 mod front_rules;
 mod hardening;
 mod golden;

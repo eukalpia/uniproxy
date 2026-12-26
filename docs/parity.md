@@ -11,7 +11,7 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 98 | 22 | 30 | 131 | 38 | 73.9% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 112 | 42 | 22 | 5 | 20 | 79.1% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 115 | 43 | 22 | 5 | 16 | 80.9% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
 | Опции server и default-server (5.2) | 129 | 96 | 16 | 2 | 5 | 10 | 85.5% |
@@ -28,7 +28,7 @@
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 14 | 0 | — |
 | Предопределённые ACL (7.4) | 23 | 23 | 0 | 0 | 0 | 0 | 100.0% |
 | Псевдонимы log-format, % (8.2.6) | 65 | 57 | 8 | 0 | 0 | 0 | 93.8% |
-| Фильтры (9.x) | 21 | 17 | 0 | 0 | 2 | 2 | 89.5% |
+| Фильтры (9.x) | 21 | 19 | 0 | 0 | 2 | 0 | 100.0% |
 | FastCGI-приложения (10.x) | 13 | 9 | 1 | 3 | 0 | 0 | 96.2% |
 | Параметры FastCGI по умолчанию (10.2) | 19 | 19 | 0 | 0 | 0 | 0 | 100.0% |
 | Stick-таблицы (11.1) | 44 | 39 | 4 | 1 | 0 | 0 | 95.5% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1399** | **218** | **77** | **228** | **113** | **87.7%** |
+| **Итого** | **2035** | **1404** | **219** | **77** | **228** | **107** | **88.0%** |
 
 ## Обозначения статусов
 
@@ -424,10 +424,10 @@
 | `force-persist` | 4.1 (стр. 6585) | partial | force_persist -> crates/uniproxy-http/src/exchange/respond.rs (plan.force_persist), exchange/attempt.rs и duplex.rs (redispatch выключен); TCP: tcp[].force_persist -> crates/uniproxy-core/src/tcp_pins.rs; тесты force_persist_takes_the_down_cookie_server_only_when_the_condition_holds, force_persist_keeps_every_retry_on_the_cookie_server_even_with_redispatch; TCP: force_persist_takes_a_down_server_while_its_condition_holds (crates/uniproxy-core/tests/tcp_pins.rs) | HTTP и TCP (TCP: сервер из use_server и stick); действует на cookie, use-server и stick; при выполненном условии повторы не уходят на другой сервер, даже с option redispatch (как SF_FORCE_PRST в HAProxy); в TCP повторы и так не возвращаются к упавшему серверу |
 | `force-be-switch` | 4.1 (стр. 6586) | done | crates/uniproxy-config/src/decode/proxy.rs (force_be_switch), crates/uniproxy-http/src/decide/rules.rs (takes_requests), crates/uniproxy-import/src/routes/http.rs; тесты uniproxy-http/tests/api_publish.rs force_be_switch_lets_an_unpublished_route_take_the_matching_requests; uniproxy-config/tests/publish.rs force_be_switch_needs_if_or_unless; uniproxy-import/tests/publish.rs force_be_switch_of_a_frontend_goes_to_the_routes_it_makes | условие стоит у маршрута; импорт ставит правило фронтенда каждому его маршруту |
 | `filter` | 4.1 (стр. 6587) | done | crates/uniproxy-import/src/interp/bandwidth.rs, interp/spoe.rs; тесты filters_that_only_name_what_is_done_anyway_change_nothing, what_cannot_be_kept_is_an_error_with_its_line, spoe_txt_section_2_5_example_imports_and_roundtrips | есть bwlim-in/out, spoe, compression, comp-res, comp-req, decomp-req, decomp-res, cache, fcgi-app; отладочный filter trace — n/a |
-| `filter-config` | 4.1 (стр. 6588) | todo |  |  |
-| `filter-disable` | 4.1 (стр. 6589) | todo |  |  |
-| `filter-enable` | 4.1 (стр. 6590) | todo |  |  |
-| `filter-sequence` | 4.1 (стр. 6591) | todo |  |  |
+| `filter-config` | 4.1 (стр. 6588) | done | импорт: crates/uniproxy-import/src/interp/filters.rs (settle, apply), bandwidth.rs, spoe.rs; тесты a_filter_is_on_as_the_last_word_about_it_says, an_inherited_filter_is_replaced_by_one_of_the_same_name, compression_and_the_cache_are_switched_too, a_filter_that_is_declared_and_not_enabled_does_nothing | в нашем конфиге фильтр есть, если есть его блок (bandwidth, spoe, compress, cache); trace не переносится |
+| `filter-disable` | 4.1 (стр. 6589) | done | импорт: crates/uniproxy-import/src/interp/filters.rs; тесты a_filter_is_on_as_the_last_word_about_it_says, compression_and_the_cache_are_switched_too, a_filter_that_is_not_there_is_an_error |  |
+| `filter-enable` | 4.1 (стр. 6590) | done | импорт: crates/uniproxy-import/src/interp/filters.rs; тесты a_filter_is_on_as_the_last_word_about_it_says, a_filter_that_is_not_there_is_an_error |  |
+| `filter-sequence` | 4.1 (стр. 6591) | partial | импорт: crates/uniproxy-import/src/interp/filters.rs (sequence); тест a_sequence_that_is_ours_anyway_is_silent | порядок фильтров постоянный: правила и SPOE, распаковка, сжатие и кеш, ограничение скорости. Строка, которая просит этот же порядок, принимается молча, другая — предупреждение |
 | `fullconn` | 4.1 (стр. 6592) | partial | fullconn -> crates/uniproxy-core/src/lb/pool.rs (Server::limit); тест minconn_ramps_the_limit_with_the_pool_load; конфиг options_are_read | HTTP и TCP; без fullconn берётся автоматическое значение: 10 % от maxconn слушателя (HAProxy: суммы maxconn всех фронтендов, которые ведут на бэкенд; импорт переносит только один фронтенд, поэтому при общем бэкенде значение меньше) |
 | `guid` | 4.1 (стр. 6593) | partial | routes[].guid и tcp[].guid -> crates/uniproxy-config/src/decode/server_ids.rs; тесты a_route_guid_and_a_server_guid_share_one_namespace, a_bad_guid_on_a_route_is_an_error (crates/uniproxy-config/tests/names.rs), guid_is_unique_in_the_whole_configuration (crates/uniproxy-config/tests/server_ids.rs), a_guid_repeated_in_haproxy_cfg_names_the_earlier_line (crates/uniproxy-import/tests/ids.rs) | одно пространство имён со всеми объектами; HAProxy не показывает guid в show stat и не принимает его в командах, поэтому здесь тоже нет; HTTP-фронтенды guid не имеют |
 | `hash-balance-factor` | 4.1 (стр. 6594) | done | hash.balance_factor -> crates/uniproxy-core/src/lb/hashed.rs (bound); импорт: crates/uniproxy-import/src/interp/hash.rs; тесты a_popular_key_spills_over_when_its_server_has_more_than_its_share, balance_factor_is_never_exceeded_while_leases_are_held | для consistent и rendezvous; map-based не учитывает, как HAProxy; для random и TCP нет |
@@ -1866,21 +1866,21 @@
 | `filter comp-req` | 9.x (стр. 32518) | done | crates/uniproxy-import/src/interp/bandwidth.rs; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs) | строка только называет то, что делает compression algo-req; без неё сжатие запросов включает та же директива. HAProxy выставляет направление запроса, здесь направление берётся из директив |
 | `filter comp-res` | 9.x (стр. 32522) | done | как filter compression; тест filters_that_only_name_what_is_done_anyway_change_nothing | сжатие ответов включается директивами compression |
 | `filter compression` | 9.x (стр. 32526) | done | sites.*.compress (crates/uniproxy-compress); импорт принимает строку filter: crates/uniproxy-import/src/interp/bandwidth.rs; тест filters_that_only_name_what_is_done_anyway_change_nothing | строка только задаёт место фильтра: сжатие делают директивы compression |
-| `filter-config http-comp-req` | 9.x (стр. 32531) | done | crates/uniproxy-import/src/interp/bandwidth.rs; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs) | без id и без enabled; так же как filter comp-req |
+| `filter-config http-comp-req` | 9.x (стр. 32531) | done | crates/uniproxy-import/src/interp/bandwidth.rs; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs) | без enabled выключен; направление запроса, как в HAProxy, задаёт и сама строка |
 | `filter-config http-comp-res` | 9.x (стр. 32532) | done | как filter-config http-comp-req; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs) | так же как filter comp-res; enabled принимается |
 | `filter decomp-req` | 9.x (стр. 32563) | done | crates/uniproxy-import/src/interp/bandwidth.rs; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs) | строка только называет то, что делает decompression; без algo-req HAProxy её отвергает, здесь без decompression ничего не распаковывается |
 | `filter decomp-res` | 9.x (стр. 32571) | done | как filter decomp-req; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs) | строка только называет то, что делает decompression; без algo-res HAProxy её отвергает |
 | `filter-config decomp-req` | 9.x (стр. 32579) | done | как filter decomp-req; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs) | без id; так же как filter decomp-req |
 | `filter-config decomp-res` | 9.x (стр. 32584) | done | как filter decomp-res; тест filters_that_only_name_compression_and_decompression_change_nothing (crates/uniproxy-import/tests/decompression.rs) | без id; так же как filter decomp-res |
 | `filter spoe` | 9.x (стр. 32593) | done | блок spoe + sites/routes/tcp .spoe -> crates/uniproxy-core/src/agents/, crates/uniproxy-rules/src/spoe.rs, crates/uniproxy-http/src/service/build.rs, crates/uniproxy-core/src/tcp_rules.rs; импорт crates/uniproxy-import/src/spoe.rs, interp/spoe.rs; тесты: crates/uniproxy-core/tests/agents.rs (normal_agent_reuses_connection_and_returns_actions, five_hundred_concurrent_requests_over_few_connections), crates/uniproxy-http/tests/spoe.rs (http1_and_http2_deny_and_allow_by_agent_variable_and_session_once, all_http_events_and_send_spoe_group_run_in_order), crates/uniproxy-core/tests/tcp_spoe.rs (all_tcp_events_and_switching_and_response_reject_work), crates/uniproxy-import/tests/spoe.rs (spoe_txt_section_2_5_example_imports_and_roundtrips), crates/uniproxy/tests/spoe.rs (imported_haproxy_spoe_config_runs_in_live_uniproxy_binary) | все 9 событий SPOE, send-spoe-group, пул соединений с конвейеризацией, таймауты hello/idle/processing, переменные txn/sess/req/res/proc, continue-on-error, force-set-var, register-var-names, SPOP-проверка здоровья; устаревшие опции async/send-frag-payload/maxconnrate/maxerrrate пропускаются с предупреждением |
-| `filter-config spoe` | 9.x (стр. 32606) | done | crates/uniproxy-import/src/interp/spoe.rs (filter); тест filter_config_spoe_requires_enabled (crates/uniproxy-import/tests/spoe.rs) | без enabled не переносится, с предупреждением; filter-enable и filter-sequence не поддержаны |
+| `filter-config spoe` | 9.x (стр. 32606) | done | crates/uniproxy-import/src/interp/spoe.rs (filter); тест filter_config_spoe_requires_enabled (crates/uniproxy-import/tests/spoe.rs) | без enabled и без filter-enable не переносится, с предупреждением |
 | `filter cache` | 9.x (стр. 32635) | done | crates/uniproxy-cache; импорт: crates/uniproxy-import/src/interp/bandwidth.rs; тест filters_that_only_name_what_is_done_anyway_change_nothing | кеш включают cache-use/cache-store; порядок фильтров относительно сжатия не настраивается |
-| `filter-config cache-store` | 9.x (стр. 32652) | todo |  |  |
+| `filter-config cache-store` | 9.x (стр. 32652) | done | импорт: crates/uniproxy-import/src/interp/filters.rs; тест compression_and_the_cache_are_switched_too | кеш включают cache-use и cache-store; выключенный фильтр (без enabled или filter-disable) снимает его с сайта |
 | `filter fcgi-app` | 9.x (стр. 32667) | done | use-fcgi-app (crates/uniproxy-import/src/fcgi.rs); строка filter принимается: interp/bandwidth.rs; тест filters_that_only_name_what_is_done_anyway_change_nothing |  |
-| `filter-config fcgi` | 9.x (стр. 32683) | todo |  |  |
+| `filter-config fcgi` | 9.x (стр. 32683) | done | импорт: crates/uniproxy-import/src/interp/bandwidth.rs; тест the_filter_of_a_fastcgi_application_cannot_be_off | приложение задаёт use-fcgi-app; без enabled — ошибка: приложение не узнало бы параметров запроса |
 | `filter bwlim-in` | 9.x (стр. 32708) | done | блок bandwidth (upload): crates/uniproxy-config/src/decode/bandwidth.rs; импорт crates/uniproxy-import/src/interp/bandwidth.rs, routes/bandwidth.rs; тесты: uniproxy-import/tests/bandwidth.rs, an_upload_takes_its_time_and_so_do_many_small_ones | table задаёт только период; счётчик лимита свой, в stick-таблице он не виден. Порядок фильтров не важен: сжатый ответ считается сжатым |
 | `filter bwlim-out` | 9.x (стр. 32709) | done | блок bandwidth (download): те же файлы; тесты: a_download_takes_its_time_and_its_head_does_not, clients_with_one_key_share_what_there_is, the_cache_is_not_a_way_around | как у filter bwlim-in |
-| `filter-config bwlim-in` | 9.x (стр. 32712) | done | crates/uniproxy-import/src/interp/bandwidth.rs; тест the_new_syntax_is_off_until_it_is_enabled | без enabled не переносится, с предупреждением; filter-enable и filter-sequence не поддержаны |
+| `filter-config bwlim-in` | 9.x (стр. 32712) | done | crates/uniproxy-import/src/interp/bandwidth.rs; тест the_new_syntax_is_off_until_it_is_enabled | без enabled и без filter-enable не переносится, с предупреждением |
 | `filter-config bwlim-out` | 9.x (стр. 32713) | done | то же, что filter-config bwlim-in | как purge server, для всех серверов бэкенда |
 
 ## FastCGI-приложения (10.x)
