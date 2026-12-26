@@ -228,7 +228,10 @@ impl Sessions {
     pub async fn connect(self: &Rc<Self>, server: &Server, proxy: Option<Announce>, alone: bool, limit: Duration, timing: Timing) -> Opened {
         let key = (Key::of(server, server.addr()), proxy);
         let by = rt::now() + limit;
-        while !alone {
+        loop {
+            if alone {
+                break;
+            }
             if let Some(call) = self.join_key(server, &key) {
                 return Opened::Http2 { call, reused: true };
             }

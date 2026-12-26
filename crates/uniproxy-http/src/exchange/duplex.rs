@@ -123,7 +123,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
                 false => Asked::Partly,
             };
             let idle = times.towards_client().sharing(&between.moved);
-            respond(&mut to, plan, route, Answered { conn: &conn, from, buf, head_len, asked, idle, pace: &request.pace }, pages, ex).await
+            respond(&mut to, plan, route, Answered { conn: &conn, from: &from, buf, head_len, asked, idle, pace: &request.pace }, pages, ex).await
         });
         let mut sent: Option<Result<(), BodyError>> = None;
         let passed = poll_fn(|cx| {

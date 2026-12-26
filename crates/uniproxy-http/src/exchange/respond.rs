@@ -41,7 +41,7 @@ const BAD: Fail = Fail::Answer(502, "SH");
 /// A server's response, up to its head.
 pub(super) struct Answered<'a> {
     pub conn: &'a Acquired,
-    pub from: From<'a>,
+    pub from: &'a From<'a>,
     /// Holds the head and whatever followed it.
     pub buf: Option<Buf>,
     pub head_len: usize,
