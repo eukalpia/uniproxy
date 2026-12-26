@@ -319,7 +319,8 @@ pub(super) async fn ask(to: SocketAddr, query: &[u8], counts: &Counts) -> io::Re
     }
 }
 
-async fn ask_over_tcp(to: SocketAddr, query: &[u8]) -> io::Result<Vec<u8>> {
+/// The answer to `query` over TCP, for one that no datagram holds. The caller limits the time.
+pub async fn ask_over_tcp(to: SocketAddr, query: &[u8]) -> io::Result<Vec<u8>> {
     let stream = rt::TcpStream::connect(to).await?;
     let mut framed = (query.len() as u16).to_be_bytes().to_vec();
     framed.extend_from_slice(query);

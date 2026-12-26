@@ -1,5 +1,6 @@
 //! The TXT lookup of `challenge-ready dns`: the servers of the `dns` section are asked in turn, and
-//! the first that answers decides. A reply that is not ours is skipped until the time is up.
+//! the first that answers decides. A reply that is not ours is skipped until the time is up, and one that no
+//! datagram holds is asked for again over TCP.
 
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -57,6 +58,10 @@ async fn lookup(servers: &[SocketAddr], name: &str) -> Result<Vec<Vec<u8>>, Stri
                 r?;
                 match query.answer(buf.as_slice()) {
                     Err(TxtError::Mismatch | TxtError::Malformed) => continue,
+                    Err(TxtError::Truncated) => {
+                        let whole = uniproxy_core::names::ask_over_tcp(server, &datagram).await?;
+                        return Ok(query.answer(&whole));
+                    }
                     other => return Ok::<_, std::io::Error>(other),
                 }
             }
@@ -93,6 +98,16 @@ mod tests {
         assert_eq!(got, Ok(vec![b"abcdef".to_vec(), b"other".to_vec()]));
         let missing = rt::block_on(async { source(servers).0.lookup("_acme-challenge.nope.example.com").await });
         assert!(missing.is_err(), "{missing:?}");
+    }
+
+    /// Many values, as when the certificates of many names are ordered by way of one alias.
+    #[test]
+    fn an_answer_that_no_datagram_holds_comes_over_tcp() {
+        let values: Vec<Vec<u8>> = (0..40).map(|n| format!("{n:043}").into_bytes()).collect();
+        let records = values.iter().map(|v| txt(&[v])).collect();
+        let ns = NameServer::start(HashMap::from([("_acme-challenge.shop.example.com", records)]));
+        let got = rt::block_on(async { source(vec![ns.addr]).0.lookup("_acme-challenge.shop.example.com").await });
+        assert_eq!(got, Ok(values));
     }
 
     #[test]

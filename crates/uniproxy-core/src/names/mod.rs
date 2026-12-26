@@ -24,7 +24,7 @@ mod stats;
 mod system;
 mod table;
 
-pub use dns::{DnsConfig, random_u16};
+pub use dns::{DnsConfig, ask_over_tcp, random_u16};
 pub use family::{accept_only, accepted};
 pub use stats::{Counts, Resolver};
 pub use system::{Lookup, Pace};

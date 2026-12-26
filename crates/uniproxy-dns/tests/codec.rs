@@ -280,7 +280,15 @@ fn a_reply_has_the_id_and_the_question_of_the_query() {
     assert!(wire::is_reply(&query, &good) && !wire::is_truncated(&good));
     assert!(wire::is_reply(&query, &reply(0x1234, "APP.test", wire::TYPE_A)), "some servers change the case");
     assert!(wire::is_truncated(&common::response(1, 0, true, "app.test", wire::TYPE_A, &[], &[])));
+    let with = |at: usize, byte| {
+        let mut changed = good.clone();
+        changed[at] = byte;
+        changed
+    };
     for (bad, why) in [
+        (with(2, 0xa8), "not the answer to a query"),
+        (with(5, 0), "no question"),
+        (with(5, 2), "two questions"),
         (reply(0x1235, "app.test", wire::TYPE_A), "id"),
         (reply(0x1234, "apq.test", wire::TYPE_A), "name"),
         (reply(0x1234, "app.test", wire::TYPE_AAAA), "type"),
