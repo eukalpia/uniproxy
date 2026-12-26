@@ -150,3 +150,12 @@ fn the_level_of_compression_goes_to_the_sites() {
     assert_eq!((of(""), of("    tune.comp.maxlevel 3\n")), (None, Some(3)));
     assert!(has_error(&fail(&format!("global\n    tune.comp.maxlevel 10\n{}", web(""))), 2, "от 1 до 9"));
 }
+
+/// Each alternative is one for the probe only: `||` binds less than what joins it to the path.
+#[test]
+fn monitor_fail_unless_with_alternatives_answers_nobody_but_the_probe() {
+    let (cfg, _) = ok(&web("    acl a nbsrv(app) ge 1\n    acl b nbsrv(app) ge 2\n    monitor-uri /health\n    monitor fail unless a || b OR { path /a or /b }\n"));
+    let conditions: Vec<&str> = site(&cfg, "*").http_request.iter().filter_map(|r| Some(r.text.split_once("</html>\" ")?.1)).collect();
+    let probe = "if { pathq -m str /health }";
+    assert_eq!(conditions, [format!("{probe} a"), format!("{probe} b"), format!("{probe} {{ path /a or /b }}"), probe.to_string()]);
+}

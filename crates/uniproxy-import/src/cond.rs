@@ -5,8 +5,9 @@
 //! отбрасывается: такой набор не совпадает ни с одним запросом.
 
 use crate::diag::Diags;
+use crate::env::Env;
 use crate::interp::{AclDef, Ctx};
-use crate::lexer::Word;
+use crate::lexer::{self, Word};
 use uniproxy_config::model::{PathMatch, ValueMatch};
 
 /// Один примитив матчинга.
@@ -30,6 +31,34 @@ fn is_or(w: &Word) -> bool {
     w.is("||") || w.text.eq_ignore_ascii_case("or")
 }
 
+/// The text of a rule before its condition, and the condition: its `if` or `unless`, and what stands behind.
+/// Read as rules are read: a string in quotes may have an `if` in it.
+pub(crate) fn of_rule(text: &str) -> (&str, Option<(&str, &str)>) {
+    // (A line that cannot be read again is refused as a rule, whatever is said of its condition.)
+    let words = lexer::split(text, &Env::default()).map(|s| s.words).unwrap_or_default();
+    let found = words.iter().zip(words.iter().skip(1)).find_map(|(w, next)| {
+        let kw = text.get(w.start..w.end).filter(|kw| matches!(*kw, "if" | "unless"))?;
+        Some((text.get(..w.start)?.trim_end(), kw, text.get(next.start..words.last()?.end)?))
+    });
+    match found {
+        Some((head, kw, expr)) => (head, Some((kw, expr))),
+        None => (text.trim(), None),
+    }
+}
+
+/// The alternatives of a condition. In braces `||` and `or` are patterns, as acl.c reads them.
+pub(crate) fn alternatives(words: &[Word]) -> impl Iterator<Item = &[Word]> {
+    let mut braces = false;
+    words.split(move |w| {
+        match w.text.trim_start_matches('!') {
+            "{" => braces = true,
+            "}" => braces = false,
+            _ => {}
+        }
+        !braces && is_or(w)
+    })
+}
+
 /// Слово так, как его пишут в условии: в кавычках, если без них оно распалось бы.
 pub(crate) fn written(w: &str) -> String {
     let plain = !w.is_empty() && !w.contains([' ', '\t', '#', '"', '\'', '\\', '$']);
@@ -46,7 +75,7 @@ pub(crate) fn written(w: &str) -> String {
 /// остальное идёт в его `if` как есть. `try_native` говорит, что переносится матчерами.
 pub fn resolve_route(words: &[Word], acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Option<Dnf> {
     let mut out: Dnf = Vec::new();
-    for group in words.split(is_or) {
+    for group in alternatives(words) {
         if group.is_empty() {
             cx.diags.error(line, "пустой операнд у «||»");
             return None;
@@ -161,7 +190,7 @@ const MAX_ALTERNATIVES: usize = 256;
 /// Разбирает условие правила (слова после `if`). `None` — ошибка уже выдана.
 pub fn resolve(words: &[Word], acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Option<Dnf> {
     let mut out: Dnf = Vec::new();
-    for group in words.split(is_or) {
+    for group in alternatives(words) {
         if group.is_empty() {
             cx.diags.error(line, "пустой операнд у «||»");
             return None;

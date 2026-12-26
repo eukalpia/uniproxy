@@ -103,7 +103,7 @@ fn parse_groups(expr: &str, cx: &mut Ctx<'_>, line: usize) -> Option<Groups> {
         }
     };
     let mut out = Groups::new();
-    for group in split.words.split(|w| w.is("||") || w.text.eq_ignore_ascii_case("or")) {
+    for group in cond::alternatives(&split.words) {
         let terms = cond::terms(group, cx, line)?;
         // (The first word has the `!` of the term in it.)
         let body = |t: &cond::Term<'_>| std::iter::once(cond::written(t.first)).chain(t.words[1..].iter().map(|w| cond::written(&w.text))).collect::<Vec<_>>().join(" ");
@@ -146,7 +146,7 @@ fn convert(rules: &[TcpRule], cx: &mut Ctx<'_>) -> Vec<Converted> {
     for r in rules {
         let Some(body) = strip_content(&r.text).map(str::trim) else { continue };
         let (action, rest) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
-        let (head, cond) = split_cond(rest.trim());
+        let (head, cond) = cond::of_rule(rest);
         // The head of a request is here already: a condition that waits for the end of the content
         // means nothing, and one that reads the payload sees nothing.
         let cond = match cond {
@@ -199,21 +199,6 @@ fn behind(accepts: &[Accept], cond: Option<(&str, &str)>, cx: &mut Ctx<'_>, line
         return None;
     };
     Some(format!("if {}", groups_text(&run)))
-}
-
-/// Splits `if COND` or `unless COND` off the words of a rule: the words before it, and the keyword
-/// with its condition.
-fn split_cond(rest: &str) -> (&str, Option<(&str, &str)>) {
-    let starts = std::iter::once(0).chain(rest.match_indices(char::is_whitespace).map(|(i, _)| i + 1));
-    for s in starts {
-        let tail = &rest[s..];
-        for kw in ["if", "unless"] {
-            if let Some(expr) = tail.strip_prefix(kw).filter(|e| e.starts_with(char::is_whitespace)) {
-                return (rest[..s].trim_end(), Some((kw, expr.trim())));
-            }
-        }
-    }
-    (rest.trim(), None)
 }
 
 fn reads_payload(expr: &str) -> bool {

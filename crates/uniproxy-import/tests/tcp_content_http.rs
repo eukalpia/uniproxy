@@ -156,3 +156,21 @@ fn a_dynamic_use_backend_in_tcp_is_a_route_that_takes_a_named_pool() {
     let named = routes.iter().find(|r| r.name.as_deref() == Some("be_a.example.com")).expect("the nameable backend is a route");
     assert_eq!(named.by_name, uniproxy_config::model::ByName::Only);
 }
+
+/// Only blanks and tabs part the words of haproxy.cfg.
+#[test]
+fn letters_that_look_like_blanks_are_letters() {
+    for odd in ["\u{a0}", "\u{3000}", "\u{2003}if\u{2003}", "é\u{85}"] {
+        let src = format!("frontend web\n    bind :80\n    mode http\n    tcp-request content reject {odd}if x{odd} if {{ src 10.0.0.1 }}\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:80\n");
+        // (HAProxy knows no such word, and neither does UniProxy.)
+        assert!(has_error(&fail(&src), 4, ""), "{odd:?}");
+    }
+}
+
+/// An `if` in quotes is no condition.
+#[test]
+fn a_string_with_an_if_in_it_stays_whole() {
+    let src = "frontend web\n    bind :80\n    mode http\n    tcp-request content accept if { src 10.0.0.1 }\n    tcp-request content set-var-fmt(txn.a) \"if  this\"\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:80\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(site(&cfg, "*").http_request[0].text, "set-var-fmt(txn.a) \"if  this\" unless { src 10.0.0.1 }");
+}
