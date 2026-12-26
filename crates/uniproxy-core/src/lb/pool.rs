@@ -278,8 +278,9 @@ impl Pool {
                 _ => return Err(NameTaken),
             };
             let server = Arc::new(Server::new(ServerSpec { disabled: true, ..spec }, name, id, &self.shared));
-            server.set_checks_enabled(false);
-            server.set_agent_enabled(false);
+            // Set as they are: nobody knows the server yet, and the list is locked.
+            server.checks.store(false, Relaxed);
+            server.agent_enabled.store(false, Relaxed);
             let mut servers = now.to_vec();
             servers.insert(now.partition_point(|s| s.id() < id), server.clone());
             Ok((servers, server))

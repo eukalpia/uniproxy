@@ -93,18 +93,26 @@ fn a_server_gets_traffic_only_when_checks_and_agent_both_allow_it() {
     assert!(!s.is_up(), "the agent does not overrule a failing check");
 }
 
+/// `disable agent`: a reply that is on its way then changes nothing, and what the agent has said of the
+/// server's health holds no longer: nobody else could take it back.
 #[test]
-fn a_disabled_agent_changes_neither_weight_nor_drain_but_its_maxconn_and_state_apply() {
+fn a_disabled_agent_has_no_say() {
     let pool = Pool::new(vec![(([127, 0, 0, 1], 9).into(), 200, false)], Algo::RoundRobin);
     let s = &pool.servers()[0];
     s.set_agent_configured();
+    let say = |w: &str| apply(s, &parse_reply(w.as_bytes()).unwrap());
+    say("down 50%");
+    assert!(!s.is_up());
     s.set_agent_enabled(false);
-    apply(s, &parse_reply(b"50% maxconn:7 drain").unwrap());
-    assert_eq!(s.weight(), 200, "`disable agent`: the weight of the agent is ignored");
-    assert_eq!(s.admin_state(), AdminState::Ready, "and so is its drain");
-    assert_eq!(s.max_connections(), 7);
+    assert!(s.is_up(), "its checks pass, and the agent is not asked");
+    assert_eq!(s.weight(), 100, "what it has set stays, as in HAProxy");
+    say("down 10% maxconn:7 drain");
+    assert_eq!((s.is_up(), s.weight(), s.max_connections(), s.admin_state()), (true, 100, 0, AdminState::Ready));
+    s.set_up(false);
     s.set_agent_enabled(true);
-    apply(s, &parse_reply(b"50% drain").unwrap());
-    assert_eq!(s.weight(), 100);
-    assert_eq!(s.admin_state(), AdminState::Drain);
+    say("up");
+    assert!(!s.is_up(), "a check has failed meanwhile");
+    s.set_up(true);
+    say("50% drain maxconn:7");
+    assert_eq!((s.is_up(), s.weight(), s.max_connections(), s.admin_state()), (true, 100, 7, AdminState::Drain));
 }

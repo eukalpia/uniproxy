@@ -72,14 +72,15 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AgentReply, AgentError> {
 
 /// Applies a reply to `server`: up or down (the server gets traffic only when its checks and
 /// its agent both allow it), weight (percent of the configured weight), admin state and
-/// `maxconn`.
+/// `maxconn`. Nothing once the agent has been disabled: the reply was on its way then.
 pub fn apply(server: &Server, reply: &AgentReply) {
+    if !server.agent_enabled() {
+        return;
+    }
     if let Some(state) = reply.state {
         server.set_agent_up(state == AgentState::Up);
     }
-    // `disable agent`: a weight or a drain from the agent is ignored, so that set weight stays.
-    let heeded = server.agent_enabled();
-    if let (true, Some(p)) = (heeded, reply.weight_percent) {
+    if let Some(p) = reply.weight_percent {
         // Rounded up: only 0% takes a server out of rotation. (HAProxy rounds down, so 50% of
         // the default weight 1 would stop all traffic to it.)
         let w = (u32::from(server.initial_weight) * u32::from(p)).div_ceil(100);
@@ -88,7 +89,7 @@ pub fn apply(server: &Server, reply: &AgentReply) {
     if let Some(n) = reply.maxconn {
         server.set_max_connections(n);
     }
-    if let (true, Some(admin)) = (heeded, reply.admin) {
+    if let Some(admin) = reply.admin {
         server.set_admin_state(admin);
     }
 }

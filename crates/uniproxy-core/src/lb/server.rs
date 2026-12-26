@@ -125,8 +125,8 @@ pub struct Server {
     pub(super) agent_down: AtomicBool,
     /// The server has an agent check in its configuration.
     pub(super) agent_configured: AtomicBool,
-    /// `enable agent` and `disable agent`: whether the agent may change the weight and the admin
-    /// state. Its checks run while this is set; a check that is running ends its work unheeded.
+    /// `enable agent` and `disable agent`: whether the agent has a say. Its checks run while this is set; a
+    /// check that is running ends its work unheeded.
     pub(super) agent_enabled: AtomicBool,
     /// What it has of its pool.
     shared: Shared,
@@ -580,13 +580,24 @@ impl Server {
         self.agent_enabled.load(Relaxed)
     }
 
+    /// An agent that is disabled is not asked, so what it has said of the server's health holds no longer:
+    /// otherwise a server that it has taken down would stay down.
     pub fn set_agent_enabled(&self, on: bool) {
-        self.agent_enabled.store(on, Relaxed);
+        self.change(|| {
+            self.agent_enabled.store(on, Relaxed);
+            if !on {
+                self.agent_down.store(false, Relaxed);
+            }
+        });
     }
 
-    /// Ответ агента: `up` или `down`.
+    /// Ответ агента: `up` или `down`. Nothing if it is disabled.
     pub fn set_agent_up(&self, up: bool) {
-        self.change(|| self.agent_down.store(!up, Relaxed));
+        self.change(|| {
+            if self.agent_enabled() {
+                self.agent_down.store(!up, Relaxed);
+            }
+        });
     }
 
     /// Changes the state with `how`, and does all that follows from it. One change at a time: the state
