@@ -3685,7 +3685,9 @@ sites:
 
 Переменные — те, что задала страница, и о запросе: `uri`, `request_uri`, `args`, `arg_ИМЯ`, `cookie_ИМЯ`, `http_ИМЯ`, `host`,
 `scheme`, `remote_addr`, `request_method`, `date_gmt` (и `DOCUMENT_URI`, `REQUEST_URI`, `QUERY_STRING`, `HTTP_HOST`,
-`REMOTE_ADDR`, `REQUEST_METHOD`, `DATE_GMT`).
+`REMOTE_ADDR`, `REQUEST_METHOD`, `DATE_GMT`). Они говорят о запросе, каким его оставили правила, `forward_auth` и `signed`:
+страница видит то же, что её сервер, и заголовок, который правило убрало, для неё не существует. Так же и `request_uri`; в
+nginx это адрес до `rewrite`, и если он нужен странице, сохраните его правилом: `set-header X-Original-URI %[url]`.
 
 - **Вставка — это запрос к своему же сайту** (GET) от того же посетителя, с его cookie и заголовками. Он проходит правила
   сайта, выбор маршрута, вход и кеш, как любой другой: страница не вставит того, чего посетитель не открыл бы сам.

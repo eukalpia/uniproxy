@@ -321,3 +321,26 @@ fn each_visitor_gets_a_page_of_their_own_whatever_the_cache_shares() {
         .await;
     });
 }
+
+/// What a page is told of the request is what its server was told. An include is a request of the visitor, and goes
+/// through the rules by itself.
+#[test]
+fn a_page_sees_the_request_as_the_rules_have_left_it() {
+    rt::block_on(async {
+        let names = ["http_x_role", "http_x_real", "cookie_role", "cookie_who", "uri", "request_uri", "args", "arg_role", "host", "request_method", "http_x_y"];
+        let page: String = names.iter().map(|name| format!("<!--# echo var=\"{name}\" default=\"-\" -->|")).collect::<String>() + "<!--# if expr=\"$http_x_role = staff\" -->staff<!--# endif -->" + &include("part");
+        let b = app(vec![("/new/page?q=1", html(&page)), ("/new/part", html("part"))]);
+        let p = start(
+            &b,
+            "    ssi: on\n    http_request:\n      - del-header x-role\n      - add-header x-real yes\n      - \"replace-header cookie (.*)role=[a-z]*(.*) \\\\1\\\\2\"\n      - \"replace-uri ^/old/([a-z]*)([?]role=staff&q=1)?$ /new/\\\\1?q=1 if { url_param(role) -m found }\"\n      - \"replace-path ^/old/(.*) /new/\\\\1\"\n      - set-header host b.test\n",
+        );
+        client(move || {
+            let r = ask(p, "/old/page?role=staff&q=1", "x-role: staff\r\nx_role: staff\r\nx_y: 1\r\ncookie: who=anna; role=staff\r\n");
+            assert_eq!((r.status, text(&r)), (200, "-|yes|-|anna|/new/page|/new/page?q=1|q=1|-|b.test|GET|-|part"));
+        })
+        .await;
+        let seen = b.seen.borrow();
+        assert_eq!(seen.iter().map(path_of).collect::<Vec<_>>(), ["/new/page?q=1", "/new/part"]);
+        assert_eq!(seen[1].head.matches("x-real").count(), 1, "the rules have run once: {}", seen[1].head);
+    });
+}

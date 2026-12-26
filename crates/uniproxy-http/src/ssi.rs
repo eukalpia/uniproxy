@@ -32,7 +32,7 @@ use crate::decide::{self, Broken, Memo, Plan, Waiting, host_without_port, unix_n
 use crate::exchange::{self, Body, Exchange, Gone, Head, Outlet};
 use crate::fields::Room;
 use crate::forward_auth::Nothing;
-use crate::head::method_bytes;
+use crate::head::{method_bytes, split_target};
 use crate::io::BodyError;
 use crate::replace::{is_coded, is_one_of, retold};
 use crate::reply::{Halt, Over, OwnReply};
@@ -117,15 +117,25 @@ pub(crate) struct Inner {
     allowance: Rc<Allowance>,
 }
 
-/// What an include has of the request for its page.
+/// What is known of the request for a page.
 pub(crate) struct Host {
     conn: Rc<ClientConn>,
+    /// Path and query, and the fields, as they were received: an include is another request of the same
+    /// client, and the rules run on it again.
+    came: Vec<u8>,
+    headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// What the page is told: the same as its server.
+    seen: Seen,
+    of: Inner,
+}
+
+/// A request as the rules have left it.
+struct Seen {
     method: Vec<u8>,
     /// Path and query.
     origin: Vec<u8>,
     host: Vec<u8>,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
-    of: Inner,
 }
 
 /// Fields that are about the request for the page alone: its body, its connection, and what the client has
@@ -137,18 +147,24 @@ fn stays_behind(name: &[u8]) -> bool {
 }
 
 impl Ssi {
-    /// `req` as it was received, for `host`; `inner`: it is for an include itself.
-    pub(crate) fn host(&self, conn: &Rc<ClientConn>, req: &Request<'_, '_>, origin: &[u8], host: &[u8], inner: Option<&Inner>) -> Rc<Host> {
+    /// `received`: the request as it came, with its path and query; `req`: as the rules have left it, for `host`;
+    /// `inner`: it is for an include itself.
+    pub(crate) fn host(&self, conn: &Rc<ClientConn>, (received, came): (&Request<'_, '_>, &[u8]), (req, host): (&Request<'_, '_>, &[u8]), inner: Option<&Inner>) -> Rc<Host> {
         let of = inner.cloned().unwrap_or_else(|| {
             let allowance = Allowance { left: Cell::new(self.max_includes), size: self.max_size, time: self.timeout, told: self.told.clone(), until: Cell::new(None) };
             Inner { depth: 0, allowance: Rc::new(allowance) }
         });
+        let owned = |h: &Header<'_>| (h.name.to_vec(), h.value.to_vec());
         Rc::new(Host {
             conn: conn.clone(),
-            method: method_bytes(&req.method).to_vec(),
-            origin: origin.to_vec(),
-            host: host.to_vec(),
-            headers: req.headers.iter().filter(|h| !stays_behind(h.name)).map(|h| (h.name.to_vec(), h.value.to_vec())).collect(),
+            came: came.to_vec(),
+            headers: received.headers.iter().filter(|h| !stays_behind(h.name)).map(owned).collect(),
+            seen: Seen {
+                method: method_bytes(&req.method).to_vec(),
+                origin: split_target(req.target).1.into_owned(),
+                host: host.to_vec(),
+                headers: req.headers.iter().map(owned).collect(),
+            },
             of,
         })
     }
@@ -171,7 +187,8 @@ impl Ssi {
         // Nobody can say whether it has changed: the includes are not asked.
         let headers = retold(resp.headers, has_body).into_iter().filter(|(name, _)| !name.eq_ignore_ascii_case(b"etag")).collect();
         let composer = has_body.then(|| {
-            let path = host.origin.split(|b| *b == b'?').next().unwrap_or_default();
+            // (An address in the page begins where the visitor is, and not where a rule has taken the request.)
+            let path = host.came.split(|b| *b == b'?').next().unwrap_or_default();
             Box::new(Composer { page: Page::new(&String::from_utf8_lossy(path), self.silent), host: host.clone(), w: w.clone() })
         });
         Ok(Some(Composed { headers, composer }))
@@ -221,7 +238,7 @@ pub(crate) type Include = Pin<Box<dyn Future<Output = Option<Vec<u8>>>>>;
 fn include(w: Rc<Worker>, host: Rc<Host>, address: String) -> Include {
     Box::pin(async move {
         let allowance = &host.of.allowance;
-        let what = |why: &str| allowance.told.tell(|| format!("{address}, in {}: {why}", String::from_utf8_lossy(&host.origin).escape_debug()));
+        let what = |why: &str| allowance.told.tell(|| format!("{address}, in {}: {why}", String::from_utf8_lossy(&host.seen.origin).escape_debug()));
         if host.of.depth >= DEEPEST {
             what("too many pages in each other");
             return None;
@@ -372,20 +389,22 @@ impl Outlet for Text {
 impl Variables for Host {
     /// The variables of nginx for a request, and the names that CGI has for them.
     fn get(&self, name: &str) -> Option<Vec<u8>> {
-        let (path, query) = self.origin.split_at(self.origin.iter().position(|b| *b == b'?').unwrap_or(self.origin.len()));
+        let Seen { method, origin, host, headers } = &self.seen;
+        let (path, query) = origin.split_at(origin.iter().position(|b| *b == b'?').unwrap_or(origin.len()));
         let query = query.get(1..).unwrap_or_default();
         let field = |wanted: &str| {
-            let is_it = |name: &[u8]| name.len() == wanted.len() && name.iter().zip(wanted.bytes()).all(|(a, b)| if *a == b'-' { b == b'_' } else { a.eq_ignore_ascii_case(&b) });
-            self.headers.iter().find(|(name, _)| is_it(name)).map(|(_, value)| value.clone())
+            // (`X_Foo` is not `X-Foo`, of which the rules speak, and it is nothing here, as in nginx.)
+            let is_it = |name: &[u8]| name.len() == wanted.len() && name.iter().zip(wanted.bytes()).all(|(a, b)| if b == b'_' { *a == b'-' } else { a.eq_ignore_ascii_case(&b) });
+            headers.iter().find(|(name, _)| is_it(name)).map(|(_, value)| value.clone())
         };
         let value = match name {
             "uri" | "document_uri" | "DOCUMENT_URI" => crate::signed::as_nginx_reads(path),
-            "request_uri" | "REQUEST_URI" => self.origin.clone(),
+            "request_uri" | "REQUEST_URI" => origin.clone(),
             "args" | "query_string" | "QUERY_STRING" => query.to_vec(),
-            "host" | "HTTP_HOST" => host_without_port(&self.host).to_ascii_lowercase(),
+            "host" | "HTTP_HOST" => host_without_port(host).to_ascii_lowercase(),
             "scheme" | "REQUEST_SCHEME" => (if self.conn.https() { b"https".as_slice() } else { b"http" }).to_vec(),
             "remote_addr" | "REMOTE_ADDR" => self.conn.peer.ip()?.to_canonical().to_string().into_bytes(),
-            "request_method" | "REQUEST_METHOD" => self.method.clone(),
+            "request_method" | "REQUEST_METHOD" => method.clone(),
             "date_gmt" | "DATE_GMT" => {
                 let mut text = String::new();
                 uniproxy_time::Format::new("%A, %d-%b-%Y %H:%M:%S GMT").ok()?.render(unix_now() as i64, 0, uniproxy_time::Zone::UTC, &mut text);
@@ -396,7 +415,7 @@ impl Variables for Host {
                     let mut all = query.split(|b| *b == b'&').map(|one| one.split_at(one.iter().position(|b| *b == b'=').unwrap_or(one.len())));
                     all.find(|(name, _)| name.eq_ignore_ascii_case(parameter.as_bytes()))?.1.strip_prefix(b"=")?.to_vec()
                 } else if let Some(cookie) = name.strip_prefix("cookie_") {
-                    let headers: Vec<Header<'_>> = self.headers.iter().map(|(name, value)| Header { name, value }).collect();
+                    let headers: Vec<Header<'_>> = headers.iter().map(|(name, value)| Header { name, value }).collect();
                     crate::signed::cookies(&headers, cookie).next()?.to_vec()
                 } else {
                     return field(name.strip_prefix("http_")?);

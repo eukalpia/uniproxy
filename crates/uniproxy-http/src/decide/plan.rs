@@ -302,7 +302,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         renews: false,
         in_pieces: false,
         cache_inval: cached.inval,
-        ssi: proxy.ssi.as_deref().map(|ssi| ssi.host(d.conn, received, &d.target.origin, d.target.host, d.inner)),
+        ssi: proxy.ssi.as_deref().map(|ssi| ssi.host(d.conn, (received, &d.target.origin), (&req, host), d.inner)),
         compress: proxy.compress.is_some().then(|| Rc::new(CompressReq::of(&req))),
         snapshot: (rules_on_response(d, route) || proxy.pool.introduces() || proxy.replace.as_deref().is_some_and(Replace::asks)).then(|| Rc::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
