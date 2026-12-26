@@ -554,7 +554,8 @@ impl Acme {
         if let Some(engine) = self.on_demand {
             rt::spawn(engine.run(runner.clone()));
         }
-        loop {
+        // (The next process has rounds of its own.)
+        while !rt::shutdown_requested() {
             let asked = runner.control.take_renew_requests();
             runner.waiting.borrow_mut().extend(asked);
             let now = now_secs();
@@ -623,6 +624,23 @@ impl Runner {
     pub(super) async fn order(&self, plan: &Plan, mut request: Request, provider: Option<&str>, certs_dir: Option<PathBuf>) -> Result<(), uniproxy_acme::Error> {
         request.provider = provider.and_then(|label| self.providers.get(label));
         self.client(plan, certs_dir).await?.order(request).await.map(drop)
+    }
+
+    /// One without sections, for the tests of what uses it.
+    #[cfg(test)]
+    pub(super) fn idle() -> Rc<Runner> {
+        Rc::new(Runner {
+            sections: Vec::new(),
+            challenges: ChallengeStore::new(),
+            control: Control::new(Vec::new()),
+            certs: Arc::default(),
+            waiting: RefCell::default(),
+            scheduler: true,
+            dns: Vec::new(),
+            providers: Providers::new(BTreeMap::new(), Vec::new()),
+            renewals: RefCell::default(),
+            accounts: RefCell::default(),
+        })
     }
 
     /// Refreshes the rows of `acme status` of `plan` from the files on disk.
@@ -711,16 +729,22 @@ impl Runner {
             provider: order.provider.as_deref().and_then(|label| self.providers.get(label)),
             replaces: old.and_then(|pem| self.renewals(plan).replaced(pem)),
         };
-        match client.order(request).await {
-            Ok(_) => {
+        let is_asked_here = request.provider.is_none() && plan.settings.challenge != AcmeChallengeType::Dns01;
+        let ordered = client.order(request);
+        // The authority looks for its answer at our ports. When this process has been told to end they belong to the next
+        // one, which orders for itself: a validation that fails counts for the authority.
+        let ordered = if is_asked_here { rt::until_shutdown(std::pin::pin!(ordered)).await } else { Some(ordered.await) };
+        match ordered {
+            Some(Ok(_)) => {
                 note!("acme: certificate for {name} issued");
                 note!("acme newcert {}", cert_files(&plan.storage, name).0.display());
                 work.changed = true;
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 note!("acme: {name}: {e}");
                 work.all_ok = false;
             }
+            None => return Err(()),
         }
         self.refresh_rows(plan);
         Ok(())

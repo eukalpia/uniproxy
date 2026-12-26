@@ -319,6 +319,38 @@ fn no_certificate_is_ordered_that_could_not_be_kept() {
     wait_for(60, "no new certificate was served", || served_by_ca(s.https, ca, SITE).is_some_and(|der| der != first));
 }
 
+/// RFC 9773: an authority that has to take a certificate back says so before.
+#[test]
+fn a_certificate_is_renewed_when_its_authority_asks_for_that() {
+    let (config, renewal) = (one_ca(site(SITE), String::new()), Some(("2020-01-02T04:00:00Z", "2020-01-03T04:00:00Z")));
+    let s = setup("renewal", 1, config);
+    let ca = s.ca();
+    // (Before the first order: the proxy looks into the directory of the authority after that.)
+    ca.state.lock().unwrap().renewal = renewal;
+    wait_for(60, "the certificate is not renewed", || ca.state.lock().unwrap().orders.iter().filter(|o| o.cert.is_some()).count() == 2);
+    wait_for(10, "the new one is not served", || served_by_ca(s.https, ca, SITE) == ca.state.lock().unwrap().issued.last().cloned());
+    std::thread::sleep(Duration::from_millis(500));
+    let st = ca.state.lock().unwrap();
+    assert_eq!(st.orders.len(), 2, "and not again and again");
+    assert_eq!((&st.orders[0].replaces, st.orders[1].replaces.as_ref()), (&None, st.renewals_asked.first()));
+    assert!(st.renewals_asked[0].contains('.'));
+    drop(st);
+    assert_eq!(s.said("wants it to be renewed now, because of https://ca.test/why"), 1);
+}
+
+/// RFC 8738. Whoever goes to an address names nothing in the handshake.
+#[test]
+fn an_address_gets_a_certificate_and_shows_it_to_clients_without_a_name() {
+    let s = setup("address", 1, one_ca(site(SITE), ", crt_store: [{ acme: default, ips: [127.0.0.1] }]".into()));
+    let ca = s.ca();
+    wait_for(60, "no certificate for the address", || served_by_ca(s.https, ca, "127.0.0.1").is_some());
+    let st = ca.state.lock().unwrap();
+    assert!(st.orders.iter().any(|o| o.names == ["127.0.0.1"]));
+    drop(st);
+    assert!(seen(s.https, "other.uniproxy-e2e.com").is_none(), "it is for no name");
+    assert_eq!(status_row(s.admin, "127.0.0.1").unwrap()[2], "Scheduled");
+}
+
 /// Whoever starts it hears so at once, and not when the first certificate runs out.
 #[test]
 fn a_place_for_certificates_that_cannot_be_written_is_told_at_the_start() {

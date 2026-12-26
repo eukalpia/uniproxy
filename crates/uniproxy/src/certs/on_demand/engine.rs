@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use uniproxy_config::model::AcmeChallengeType;
 use uniproxy_acme::{Answer, Ask, Request, expiry_and_renewal, pair_paths};
 use uniproxy_io::file;
 use uniproxy_rt::{self as rt, note};
@@ -314,8 +315,13 @@ impl Work {
         let provider = self.shared.sources[source].provider.clone();
         let replaces = old.and_then(|k| self.runner.renewals(plan).replaced(&k.chain));
         let request = Request { cert: name.to_owned(), names: vec![name.to_owned()], provider: None, replaces };
-        let ordered = self.runner.order(plan, request, provider.as_deref(), Some(self.dir(source))).await;
+        let is_asked_here = provider.is_none() && plan.settings.challenge != AcmeChallengeType::Dns01;
+        let order = self.runner.order(plan, request, provider.as_deref(), Some(self.dir(source)));
+        // The authority looks for its answer at our ports, and those belong to the next process when this one has been
+        // told to end: that one may order at once.
+        let ordered = if is_asked_here { rt::until_shutdown(std::pin::pin!(order)).await } else { Some(order.await) };
         drop(lock);
+        let Some(ordered) = ordered else { return self.wait_for_successor(name, source, used).await };
         match ordered {
             Ok(()) => {
                 note!("acme: certificate for {name} issued on demand");
@@ -339,6 +345,14 @@ impl Work {
                     }
                 }
             }
+        }
+    }
+
+    /// Clients of this process may still wait: they get what the process after it orders, if somebody asks there.
+    async fn wait_for_successor(&self, name: &str, source: usize, used: i64) {
+        let until = Instant::now() + self.shared.settings.wait;
+        while Instant::now() < until && !self.load(name, source, used).await.unwrap_or(false) {
+            rt::sleep(Duration::from_millis(300)).await;
         }
     }
 
@@ -388,6 +402,10 @@ impl Work {
 
     /// Renews what is due and used; what has ended is not served any more.
     async fn look_through(self: &Rc<Self>, now: i64) {
+        // (What is due then is the business of the next process.)
+        if rt::shutdown_requested() {
+            return;
+        }
         let unused = i64::try_from(self.shared.settings.unused.as_secs()).unwrap_or(i64::MAX);
         let mut questions = QUESTIONS;
         for (i, (name, kept)) in self.shared.all().into_iter().enumerate() {
@@ -434,3 +452,175 @@ impl Work {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::Mutex;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let d = std::env::temp_dir().canonicalize().unwrap().join(format!("uniproxy-on-demand-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Dir(d)
+        }
+
+        /// Puts a certificate for `name` there, that ends in the year `ends`.
+        fn put(&self, name: &str, ends: i32) {
+            let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap();
+            params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+            params.not_after = rcgen::date_time_ymd(ends, 1, 1);
+            let key = rcgen::KeyPair::generate().unwrap();
+            let own = self.0.join(DIR).join(name);
+            let pair = own.join("1-1-1");
+            std::fs::create_dir_all(&pair).unwrap();
+            std::fs::write(pair.join("cert.pem"), params.self_signed(&key).unwrap().pem()).unwrap();
+            std::fs::write(pair.join("key.pem"), key.serialize_pem()).unwrap();
+            std::os::unix::fs::symlink("1-1-1", own.join("current")).unwrap();
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.0.join(DIR).join(name).exists()
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A service that says no to everybody, and the names that it was asked about.
+    fn panel() -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let names = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut head = [0; 2048];
+                let n = s.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..n]).into_owned();
+                names.lock().unwrap().push(head.split(['=', ' ']).nth(2).unwrap_or_default().to_owned());
+                let _ = s.write_all(b"HTTP/1.1 403 No\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        (url, asked)
+    }
+
+    fn work(dir: &Dir, ask: &str) -> Rc<Work> {
+        let text = format!("tls: {{ on_demand: {{ ask: \"{ask}\", unused: 48h, names: 3 }} }}\nsites:\n  \"*\": {{ to: x:1, tls: on_demand }}\n");
+        let config = uniproxy_config::from_yaml(&text, "t.yaml").unwrap();
+        let (shared, _) = super::super::shared(&config).unwrap();
+        let plan = Plan { name: "default".into(), orders: Vec::new(), storage: dir.0.clone(), settings: Default::default() };
+        let ask = Ask::new(ask, uniproxy_acme::RootsChoice::WebPki).unwrap();
+        Rc::new(Work { shared, plans: vec![plan], ask, runner: Runner::idle(), asking: Cell::new(0), orders: Cell::new(0), count: Cell::new(0), budget: Budget::new(90), told: RefCell::default() })
+    }
+
+    #[test]
+    fn the_orders_of_an_hour_fill_up_evenly() {
+        let b = Budget::new(60);
+        let now = Instant::now();
+        let taken = |at: u64, tries: usize| (0..tries).filter(|_| b.take(now + Duration::from_secs(at))).count();
+        assert_eq!(taken(1, 100), 60);
+        assert_eq!(taken(59, 100), 0);
+        assert_eq!(taken(62, 100), 1);
+        assert_eq!(taken(62 + 600, 100), 10);
+        assert_eq!(taken(1_000_000, 100), 60, "no more than one hour's share");
+        b.give_back(1);
+        assert_eq!(taken(1_000_000, 100), 1);
+        b.give_back(500);
+        b.is_spent(58);
+        assert_eq!(taken(1_000_000, 100), 2);
+        b.is_spent(500);
+        assert_eq!(taken(1_000_000 + 61, 100), 1);
+    }
+
+    #[test]
+    fn one_process_at_a_time_orders_and_nobody_removes_what_another_one_orders() {
+        let dir = Dir::new("lock");
+        dir.put("a.example.org", 3000);
+        let own = dir.0.join(DIR).join("a.example.org");
+        let held = lock(&own).unwrap().expect("nobody has it");
+        // (Locks are of open files: this is as another process sees it.)
+        assert!(lock(&own).unwrap().is_none());
+        assert!(!remove(&dir.0.join(DIR), "a.example.org") && dir.has("a.example.org"));
+        drop(held);
+        assert!(remove(&dir.0.join(DIR), "a.example.org") && !dir.has("a.example.org"));
+    }
+
+    #[test]
+    fn what_is_on_the_disk_is_served_if_it_is_good() {
+        let dir = Dir::new("load");
+        let w = work(&dir, "http://127.0.0.1:1/");
+        dir.put("a.example.org", 3000);
+        dir.put("ended.example.org", 2001);
+        dir.put("broken.example.org", 3000);
+        std::fs::write(dir.0.join(DIR).join("broken.example.org/current/key.pem"), "no key").unwrap();
+        rt::block_on(async {
+            for (name, good) in [("a.example.org", true), ("ended.example.org", false), ("broken.example.org", false), ("none.example.org", false)] {
+                assert_eq!(w.load(name, 0, 7).await, Ok(good), "{name}");
+                assert_eq!(w.shared.kept(name).is_some(), good);
+            }
+            assert_eq!(w.shared.kept("a.example.org").unwrap().last_used(), 7);
+            w.look_around().await;
+        });
+        assert_eq!(w.count.get(), 3);
+        assert_eq!(w.budget.left.get().round(), 87.0, "they were made in this hour");
+    }
+
+    #[test]
+    fn what_nobody_uses_is_not_renewed_and_goes_when_it_has_ended() {
+        let dir = Dir::new("unused");
+        let (url, asked) = panel();
+        let w = work(&dir, &url);
+        for name in ["used.example.org", "unused.example.org", "later.example.org", "ended.example.org", "running.example.org"] {
+            dir.put(name, if name.starts_with("ended") { 2001 } else { 3000 });
+        }
+        rt::block_on(async {
+            let now = now_secs();
+            let used = |name: &str| if name.starts_with("unused") { now - 49 * 3600 } else { now - 47 * 3600 };
+            for name in ["used.example.org", "unused.example.org", "later.example.org", "running.example.org"] {
+                assert_eq!(w.load(name, 0, used(name)).await, Ok(true));
+                let kept = w.shared.kept(name).unwrap();
+                kept.ask_again.store(i64::MAX, Ordering::Relaxed);
+                kept.due.store(if name.starts_with("later") { now + 10 } else { now }, Ordering::Relaxed);
+            }
+            assert!(w.shared.begin("running.example.org"), "an order for it runs");
+            w.look_through(now).await;
+            rt::sleep(Duration::from_millis(300)).await;
+            assert_eq!(*asked.lock().unwrap(), ["used.example.org"]);
+            // The name may not have one any more: that is final for this certificate, which is served to its end.
+            assert_eq!(w.shared.kept("used.example.org").unwrap().due.load(Ordering::Relaxed), i64::MAX);
+            w.look_through(now + 5).await;
+            rt::sleep(Duration::from_millis(100)).await;
+            assert_eq!(asked.lock().unwrap().len(), 1);
+
+            w.count.set(5);
+            w.clean().await;
+            assert!(!dir.has("ended.example.org") && dir.has("unused.example.org") && dir.has("used.example.org"));
+            assert_eq!(w.count.get(), 4);
+
+            // In the year 3138.
+            w.look_through(36_860_000_000).await;
+            assert!(w.shared.all().is_empty());
+        });
+    }
+
+    #[test]
+    fn there_are_no_more_certificates_than_allowed() {
+        let dir = Dir::new("names");
+        let w = work(&dir, "http://127.0.0.1:1/");
+        w.count.set(3);
+        rt::block_on(async {
+            w.order("a.example.org", 0, None).await;
+        });
+        assert!(!dir.has("a.example.org"), "nothing was begun");
+        assert_eq!(w.budget.left.get(), 90.0);
+        assert!(w.told.borrow().iter().any(|(kind, _)| *kind == "names"));
+    }
+}
