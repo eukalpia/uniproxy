@@ -243,7 +243,7 @@ impl Outlet for Heard {
         let good = matches!(answer.status, 200..=299);
         let (mut seen, most) = (0, if good { UNREAD } else { REFUSAL });
         let Body { source, buf, kind, limits, idle, .. } = body;
-        exchange::read_body(source, buf, kind, limits, idle, &mut |bytes| {
+        exchange::read_body(source, buf, kind, limits, idle, &mut async |bytes: &[u8]| {
             seen += bytes.len();
             if seen > most {
                 return Err(BodyError::TooLarge);

@@ -249,7 +249,7 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
                 {
                     ex.bytes_out.set(ex.bytes_out.get() + b.len() as u64);
                 }
-                (ex.cached, ex.denied) = (cached, denied);
+                (ex.cached, ex.cache, ex.denied) = (cached, cached.then_some(uniproxy_cache::Status::Hit), denied);
                 // The body nobody asked for must not be taken for the next request.
                 out.answer_shared(bytes, shared, head_only, &pace).await.is_ok()
                     && !close

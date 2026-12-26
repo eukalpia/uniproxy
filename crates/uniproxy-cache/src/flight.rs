@@ -160,6 +160,13 @@ pub struct Coming {
     pub(crate) len: Option<u64>,
 }
 
+impl Coming {
+    /// How long its body is, if that is known.
+    pub fn length(&self) -> Option<u64> {
+        self.len
+    }
+}
+
 /// The server has said that an old answer is still good.
 #[derive(Debug)]
 pub struct Renewed {

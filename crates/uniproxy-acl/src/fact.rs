@@ -79,6 +79,9 @@ pub enum Fact {
     CacheHit,
     /// `res.cache_name`
     CacheName,
+    /// `res.cache_status`: what the cache has done for the request (`$upstream_cache_status` of nginx). Nothing without a
+    /// cache.
+    CacheStatus,
     /// `res.comp_algo`; without one the response is not compressed (`res.comp`).
     Compression,
     /// `last_rule_file`

@@ -23,7 +23,8 @@ pub(crate) struct Opened<'a> {
     state: RefCell<State>,
 }
 
-struct State {
+/// What has come of the body so far, without where it comes from.
+pub(crate) struct State {
     recoder: Recoder,
     /// What has come and is not used yet. Not here while more is being read.
     input: Option<Buf>,
@@ -38,6 +39,15 @@ impl<'a> Opened<'a> {
     /// `input`: what has come behind the head.
     pub fn new(raw: Raw<'a>, recoder: Recoder, input: Option<Buf>) -> Opened<'a> {
         Opened { raw, state: RefCell::new(State { recoder, input, out: Vec::new(), gone: 0, fault: None }) }
+    }
+
+    /// To go on somewhere else.
+    pub fn into_state(self) -> State {
+        self.state.into_inner()
+    }
+
+    pub fn go_on(raw: Raw<'a>, state: State) -> Opened<'a> {
+        Opened { raw, state: RefCell::new(state) }
     }
 
     /// Puts into `buf` what can be had without reading, as far as there is room.

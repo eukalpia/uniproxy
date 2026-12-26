@@ -39,7 +39,7 @@ pub use flight::{Alone, Coming, Flights, Got, Heard, Lead, Renewed, Seat, Watch}
 pub use forgotten::Forgotten;
 pub use found::Found;
 pub use key::fingerprint;
-pub use old::{Follows, Served, Use};
+pub use old::{Follows, Served, Unfit, Use};
 pub use shown::{Life, Validators};
 pub use view::{CachedResponse, Header, RequestView, ResponseView};
 pub use writer::{Refused, StoreTicket, Writer};

@@ -183,6 +183,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A request that has asked the disk in vain, or has not asked it: where its answer would be, and when
 /// the server was asked for it.
+#[derive(Clone)]
 pub(crate) struct Asked {
     pub disk: Disk,
     place: Place,

@@ -18,7 +18,7 @@ use crate::store::head_cost;
 use crate::view::{CachedResponse, ResponseView};
 use crate::writer::StoreTicket;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum Body {
     Memory(Rc<[u8]>),
     File(Arc<Stored>),
@@ -34,7 +34,7 @@ impl Body {
 }
 
 /// An answer that was good once.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Old {
     pub shown: Arc<Shown>,
     pub vary: u8,
@@ -68,6 +68,15 @@ pub struct Follows {
     pub head: CachedResponse,
     /// Which part of the body comes with it: from there on, and how much, if that is known. `None`: nothing of it.
     pub part: Option<(u64, Option<u64>)>,
+}
+
+/// Why an answer that is on its way does not help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfit {
+    /// It is for others: those who ask as this request does [`join`](StoreTicket::join) after what was heard.
+    OtherVariant,
+    /// The part that is asked for will be long in coming.
+    Far,
 }
 
 /// So much of an answer that is on its way may still have to come before the part that a client wants.
@@ -241,22 +250,31 @@ impl StoreTicket {
         self.inner.borrow().flights.as_ref().is_some_and(|flights| flights.has_failed(&self.key(0), now))
     }
 
-    /// The client's answer, made of the one that comes. `None`: that is another variant, or the part that the client
-    /// wants will be long in coming.
-    pub fn follow(&self, coming: &Coming, seat: &Seat, now: u64) -> Option<Follows> {
+    /// The client's answer, made of the one that comes.
+    pub fn follow(&self, coming: &Coming, seat: &Seat, now: u64) -> Result<Follows, Unfit> {
         if coming.vary != 0 && *self.info.variants.encode(coming.vary) != *coming.variant {
-            return None;
+            return Err(Unfit::OtherVariant);
         }
         let shown = &coming.shown;
         let Some(len) = coming.len else {
             if shown.is_current(&self.info) {
-                return Some(Follows { head: shown.not_modified(now), part: None });
+                return Ok(Follows { head: shown.not_modified(now), part: None });
             }
-            return Some(Follows { head: shown.whole(None, now), part: (!self.info.head).then_some((0, None)) });
+            return Ok(Follows { head: shown.whole(None, now), part: (!self.info.head).then_some((0, None)) });
         };
         let (head, part) = shown.cut(&self.info, len, now);
         let is_near = part.is_none_or(|(from, _)| from <= seat.has_come().saturating_add(NEAR));
-        is_near.then(|| Follows { head, part: part.map(|(from, len)| (from, Some(len))) })
+        if is_near { Ok(Follows { head, part: part.map(|(from, len)| (from, Some(len))) }) } else { Err(Unfit::Far) }
+    }
+
+    /// Whether a part of the answer is asked for.
+    pub fn wants_part(&self) -> bool {
+        !self.info.range.is_empty()
+    }
+
+    /// Whether the client gets no body: it has sent a HEAD.
+    pub fn is_for_head(&self) -> bool {
+        self.info.head
     }
 
     /// All of the answer has been read: this thread keeps it as well, if it is small enough and is not here yet.

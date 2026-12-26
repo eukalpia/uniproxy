@@ -325,6 +325,15 @@ impl Cache {
 }
 
 impl StoreTicket {
+    /// What the cache has to do with the request so far.
+    pub fn status(&self) -> Status {
+        match &self.old {
+            _ if !self.info.may_lookup => Status::Bypass,
+            Some(_) => Status::Expired,
+            None => Status::Miss,
+        }
+    }
+
     /// Whether the answer of the server may be stored for this request, or there is an old one.
     pub(crate) fn is_of_use(&self) -> bool {
         self.info.may_store && (!self.info.head || self.old.is_some())

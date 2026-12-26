@@ -84,12 +84,18 @@ pub(crate) struct Plan {
     pub cache_ticket: Option<Box<uniproxy_cache::StoreTicket>>,
     /// The answer may be in the cache on the disk: it is looked for before any server is asked.
     pub stored: Option<Box<uniproxy_cache::Found>>,
+    /// What the cache has to do with the request, as far as that is known. `None`: the site has none.
+    pub cache: Option<uniproxy_cache::Status>,
+    /// Others wait for the answer, if it may be stored.
+    pub lead: Option<uniproxy_cache::Lead>,
+    /// The server is asked whether an old answer is still good: a 304 is for us.
+    pub renews: bool,
     /// An unsafe request to a cached site: forget this URL after a 2xx/3xx answer.
     pub cache_inval: Option<Box<CacheKey>>,
     /// Accept-Encoding and friends, kept only when the route compresses.
-    pub compress: Option<Box<CompressReq>>,
+    pub compress: Option<Rc<CompressReq>>,
     /// The request as forwarded, kept only when rules run on the response.
-    pub snapshot: Option<Box<ReqSnapshot>>,
+    pub snapshot: Option<Rc<ReqSnapshot>>,
     pub times: Times,
     /// What the rules want of the packets to the server.
     pub packets: Packets,
@@ -283,9 +289,12 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         alt_svc: d.w.svc.alternative(d.conn, d.site.index()).is_some(),
         cache_ticket: cached.ticket,
         stored: cached.stored,
+        cache: cached.status,
+        lead: None,
+        renews: false,
         cache_inval: cached.inval,
-        compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req))),
-        snapshot: (rules_on_response(d, route) || proxy.pool.introduces() || proxy.replace.as_deref().is_some_and(Replace::asks)).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
+        compress: proxy.compress.is_some().then(|| Rc::new(CompressReq::of(&req))),
+        snapshot: (rules_on_response(d, route) || proxy.pool.introduces() || proxy.replace.as_deref().is_some_and(Replace::asks)).then(|| Rc::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
         packets: edits.map(Edits::to_server).unwrap_or_default(),
         pace,
@@ -331,6 +340,9 @@ impl Plan {
             sticking: None,
             cache_ticket: None,
             stored: None,
+            cache: None,
+            lead: None,
+            renews: false,
             cache_inval: None,
             compress: None,
             snapshot: None,
@@ -515,17 +527,19 @@ struct Cached {
     ticket: Option<Box<uniproxy_cache::StoreTicket>>,
     stored: Option<Box<uniproxy_cache::Found>>,
     inval: Option<Box<CacheKey>>,
+    status: Option<uniproxy_cache::Status>,
 }
 
 /// The site's response cache: a hit answers the request (`Err` is the response), unless it is on the
 /// disk; a miss gives the ticket to store the answer; an unsafe method names the entry to forget.
 fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edits: Option<&Edits>) -> Result<Cached, FromCache> {
-    use uniproxy_cache::{Lookup, RequestView};
+    use uniproxy_cache::{Lookup, RequestView, Status};
     let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok(Cached::default()) };
+    let bypass = Cached { status: Some(Status::Bypass), ..Cached::default() };
     // A rule has made a HEAD of a GET or the other way round: what the server says is not what the
     // client gets.
     if (d.parts.req.method == Method::Head) != (req.method == Method::Head) {
-        return Ok(Cached::default());
+        return Ok(bypass);
     }
     let route_rules = &d.w.svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
     let host = route_rules
@@ -588,16 +602,17 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
             ctx.place.route = Some(route);
             let mut ex = crate::exchange::Exchange::new(0);
             ex.answered(&head);
+            (ex.cached, ex.cache) = (true, Some(Status::Hit));
             if let Some(b) = &body {
                 ex.bytes_out.set(ex.bytes_out.get() + b.len() as u64);
             }
             Err(reply::after_response_with_body(&ctx, &ex, head, body, d.close))
         }
-        Lookup::Miss(t) => Ok(Cached { ticket: Some(t), ..Cached::default() }),
-        Lookup::OnDisk(found) => Ok(Cached { stored: Some(found), ..Cached::default() }),
+        Lookup::Miss(t) => Ok(Cached { status: Some(t.status()), ticket: Some(t), ..Cached::default() }),
+        Lookup::OnDisk(found) => Ok(Cached { stored: Some(found), status: Some(Status::Miss), ..Cached::default() }),
         Lookup::Bypass => {
             let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);
-            Ok(Cached { inval: (!safe).then(|| Box::new(key)), ..Cached::default() })
+            Ok(Cached { inval: (!safe).then(|| Box::new(key)), ..bypass })
         }
     }
 }

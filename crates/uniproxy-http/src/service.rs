@@ -25,6 +25,8 @@ use crate::stats_page::{Office, StatsRoute};
 mod build;
 mod caches;
 
+pub(crate) use caches::SiteCaches;
+
 /// Global HTTP timeouts and limits.
 #[derive(Debug, Clone)]
 pub struct HttpOptions {

@@ -31,6 +31,7 @@ impl Exchange {
             Fact::Aborted(peer) => Sample::Bool(reset(peer).is_some()),
             Fact::ResetCode(peer) => bytes(reset(peer)?),
             Fact::CacheHit => Sample::Bool(self.cached),
+            Fact::CacheStatus => text(self.cache?.as_str()),
             Fact::MaxRetries(Of::Request) => Sample::Int(i64::from(self.times?.retries)),
             Fact::Timeout(stage, Of::Request) => {
                 let times = self.times?;

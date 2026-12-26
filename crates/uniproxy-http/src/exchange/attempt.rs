@@ -39,9 +39,9 @@ const REFUSALS: u32 = 3;
 pub(super) const LEFT: Fail = Fail::Answer(400, "CH");
 
 /// The response head of one attempt.
-struct GotHead {
-    buf: Option<Buf>,
-    len: usize,
+pub(super) struct GotHead {
+    pub buf: Option<Buf>,
+    pub len: usize,
 }
 
 /// Runs the exchange. Returns whether the client connection stays usable.
@@ -66,7 +66,8 @@ pub(super) async fn run<O: Outlet>(
     Ok(passed.client_open)
 }
 
-async fn ask<O: Outlet>(
+/// Asks servers until one answers: the connection, with the head of the answer.
+pub(super) async fn ask<O: Outlet>(
     to: &mut Caller<'_, O>,
     request: &Request,
     plan: &Plan,

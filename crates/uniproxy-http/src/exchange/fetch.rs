@@ -1,0 +1,695 @@
+//! An answer that the cache may keep, fetched for all who want it.
+//!
+//! The server is asked by a task of its own, so that the answer comes at the pace of the server and of the disk, and not
+//! at that of the client who was the first to ask; and so that it comes also if that client leaves. The head of the
+//! answer goes back to the client's own task: an answer that is not for others takes the usual way from there on. One that
+//! may be stored is read by a second task (`keep`), and all clients read what has come of it, the first one like the
+//! others.
+//!
+//! Everything here has an end: a wait for others by `coalesce.wait`, a wait for the server when there is an old answer by
+//! `stale.after`, the fetch itself by the timeouts of the route, and one that nobody waits for any more by [`ALONE`].
+
+use std::cell::RefCell;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
+
+use uniproxy_addr::Addr;
+use uniproxy_cache::{Coming, Follows, Heard, Lead, ResponseView, Seat, Status, StoreTicket, Unfit, Use, Watch as Seats};
+use uniproxy_core::announce::Client;
+use uniproxy_core::pace::{Pace, Way};
+use uniproxy_core::pipe::Patience;
+use uniproxy_core::sessions::Session;
+use uniproxy_h1::{BodyKind, Response};
+use uniproxy_rt::{self as rt, AsyncStream as _, Leaving};
+
+use super::acquire::Acquired;
+use super::attempt::{self, GotHead, LEFT};
+use super::flow::Flow;
+use super::opened::{Opened, Raw};
+use super::respond::{Answered, Asked, Kept, Storing, respond};
+use super::stored::{Bytes, Ready, send, tell};
+use super::watch::{Caller, Watch};
+use super::{Body, Exchange, Fail, From, Gone, Head, Outlet, Request, Source, read_body};
+use crate::access_log;
+use crate::decide::{Plan, unix_now};
+use crate::head::insert_header;
+use crate::io::BodyError;
+use crate::reply::{Pages, status_of};
+use crate::server_conn::ServerConn;
+use crate::service::{ProxyRoute, RouteRt, SiteCaches, Worker};
+
+/// So long a fetch goes on when nobody waits for it any more: enough for a picture, and not for a film.
+const ALONE: Duration = Duration::from_secs(10);
+/// So long it waits for a client that reads too slowly an answer which cannot be stored.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// So often a request that has waited in vain begins again.
+const ROUNDS: u32 = 4;
+
+/// What the client gets, or that it has to ask the server by itself.
+pub(super) enum Served {
+    Done(Result<bool, Fail>),
+    /// The answer to the request may be stored with this ticket.
+    Alone(Box<StoreTicket>),
+}
+
+/// The client of a fetch, with what it takes to answer it.
+struct Asker<'a, 'c, O> {
+    to: &'a mut Caller<'c, O>,
+    plan: &'a mut Plan,
+    from: From<'a>,
+    pages: Pages<'a>,
+    w: &'a Rc<Worker>,
+    caches: &'a SiteCaches,
+    ex: &'a mut Exchange,
+    /// How long the client may be silent, if the rules on the answer have changed it.
+    silence: Option<Duration>,
+}
+
+/// Whether the request is one that others can ask in the same way: not for a certain server, and all of the answer. With
+/// an old answer that does not matter: the server is only asked whether that is still good.
+pub(super) fn is_shared(plan: &Plan, ticket: &StoreTicket) -> bool {
+    let p = &plan.persistence;
+    let is_bound = plan.sticking.is_some() || p.server.is_some() || p.cookie.is_some();
+    ticket.may_share(unix_now()) && (ticket.has_old() || !(is_bound || ticket.wants_part()))
+}
+
+/// Answers the request with what is in the cache, or what comes there.
+pub(super) async fn serve<O: Outlet>(to: &mut Caller<'_, O>, ticket: Box<StoreTicket>, plan: &mut Plan, from: From<'_>, w: &Rc<Worker>, pages: Pages<'_>, ex: &mut Exchange) -> Served {
+    let Some(caches) = w.svc.site_caches[plan.site].as_ref() else { return Served::Alone(ticket) };
+    Asker { to, plan, from, pages, w, caches, ex, silence: None }.serve(ticket).await
+}
+
+impl<O: Outlet> Asker<'_, '_, O> {
+    async fn serve(mut self, mut ticket: Box<StoreTicket>) -> Served {
+        let now = unix_now();
+        if ticket.old_is_good(Use::Updating, now) {
+            self.renew_behind(&ticket);
+            return self.old(&ticket, Status::Updating).await;
+        }
+        let has_spare = |ticket: &StoreTicket| ticket.old_is_good(Use::Error, unix_now());
+        if ticket.has_just_failed(now) && has_spare(&ticket) {
+            return self.old(&ticket, Status::Stale).await;
+        }
+        let limit = if has_spare(&ticket) { self.caches.after } else { self.caches.wait };
+        let end = rt::now() + limit;
+        let mut after = None;
+        for _ in 0..ROUNDS {
+            let Some((lead, seat)) = ticket.join(after.as_ref()) else { break };
+            let is_mine = lead.is_some();
+            let mut handed = None;
+            if let Some(lead) = lead {
+                let (give, take) = hand_over();
+                // (The answer to a HEAD is not for the others: a GET is sent, and nothing of it is for this client alone.)
+                let give = (!ticket.is_for_head()).then_some(give);
+                handed = give.is_some().then_some(take);
+                self.order(&ticket, lead, false).go(give);
+            }
+            if let Some(take) = handed {
+                match self.first(&mut ticket, take, end).await {
+                    First::Served(served) => return served,
+                    First::Hears => {}
+                    First::Asks => break,
+                }
+            }
+            // (The first one waits as long as the server may take, unless there is something else to give.)
+            let left = end.saturating_duration_since(rt::now());
+            let left = if is_mine && !has_spare(&ticket) { None } else { Some(left) };
+            let heard = {
+                let wait = pin!(until(left, poll_fn(|cx| seat.poll_head(cx.waker()))));
+                self.to.watch.during(wait).await
+            };
+            let heard = match heard {
+                None => return Served::Done(Err(LEFT)),
+                Some(None) if has_spare(&ticket) => return self.old(&ticket, Status::Stale).await,
+                Some(None) => break,
+                Some(Some(heard)) => heard,
+            };
+            match heard {
+                Heard::Comes(coming) => match ticket.follow(&coming, &seat, unix_now()) {
+                    Ok(follows) => {
+                        let status = if is_mine { ticket.status() } else { Status::Hit };
+                        return self.follow(ticket, coming, seat, follows, status).await;
+                    }
+                    Err(Unfit::OtherVariant) => after = Some(Heard::Comes(coming)),
+                    Err(Unfit::Far) => break,
+                },
+                Heard::Renewed(news) if ticket.renew_as(&news) => {
+                    let status = if is_mine { Status::Revalidated } else { Status::Hit };
+                    return self.old(&ticket, status).await;
+                }
+                Heard::Failed(_) if has_spare(&ticket) => return self.old(&ticket, Status::Stale).await,
+                Heard::Failed(status) => {
+                    tell(self.ex, self.plan, self.pages, ticket.status());
+                    // (Of those who have only waited nobody has seen the server.)
+                    let term = if self.ex.tried.is_some() { self.ex.term } else { "SC" };
+                    return Served::Done(Err(Fail::Answer(status, term)));
+                }
+                Heard::Unshared => break,
+                Heard::Renewed(_) | Heard::Gone => {}
+            }
+        }
+        Served::Alone(ticket)
+    }
+
+    /// The old answer for the client.
+    async fn old(&mut self, ticket: &StoreTicket, status: Status) -> Served {
+        let Some(served) = ticket.serve_old(unix_now()) else { return Served::Done(Err(Fail::Answer(502, "SC"))) };
+        tell(self.ex, self.plan, self.pages, status);
+        let ready = Ready::of(served, status);
+        Served::Done(send(self.to.out, &ready, self.plan, self.from.session, self.pages, self.ex).await)
+    }
+
+    /// Has the old answer renewed, unless that is being done, or has just failed.
+    fn renew_behind(&self, ticket: &StoreTicket) {
+        if ticket.has_just_failed(unix_now()) {
+            return;
+        }
+        if let Some((Some(lead), seat)) = ticket.join(None)
+            && let Some(alone) = lead.watch().go_on()
+        {
+            drop(seat);
+            let order = self.order(ticket, lead, true);
+            rt::spawn(async move {
+                let _alone = alone;
+                order.run(None).await;
+            });
+        }
+    }
+
+    /// What it takes to ask the server for all.
+    fn order(&self, ticket: &StoreTicket, lead: Lead, is_behind: bool) -> Order {
+        let plan = &*self.plan;
+        let conditions = ticket.conditions();
+        let head = head_for_all(&plan.head, &conditions);
+        if let RouteRt::Proxy(route) = &self.w.svc.routes[plan.route]
+            && let Some(mirror) = route.mirror.as_ref().filter(|_| !is_behind)
+        {
+            // (All of the request is here: nothing of the copy waits.)
+            let _ = mirror.begin(&head, (BodyKind::None, true), plan, &self.from, self.w);
+        }
+        let renews = !conditions.is_empty();
+        let question = Plan::of_question(&self.w.svc, (plan.site, plan.route), Vec::new(), false);
+        let for_all = question.map(|question| Plan {
+            reads: true,
+            hash_key: plan.hash_key,
+            fastcgi: plan.fastcgi.clone(),
+            txn: plan.txn.clone(),
+            compress: plan.compress.clone(),
+            snapshot: plan.snapshot.clone(),
+            times: plan.times,
+            packets: plan.packets,
+            ..question
+        });
+        Order {
+            w: self.w.clone(),
+            plan: for_all,
+            head,
+            renews,
+            ticket: Box::new(ticket.clone()),
+            lead,
+            is_behind,
+            peer: self.from.peer,
+            client: self.from.client.map(|c| (c.src, c.dst, c.alpn.map(<[u8]>::to_vec))),
+            last_server: self.from.last_server,
+        }
+    }
+
+    /// The server has answered to the request of this client, or it has not.
+    async fn first(&mut self, ticket: &mut Box<StoreTicket>, take: Taker<Result<Fetched, Box<Exchange>>>, end: Instant) -> First {
+        let has_spare = |ticket: &StoreTicket| ticket.old_is_good(Use::Error, unix_now());
+        let left = has_spare(ticket).then(|| end.saturating_duration_since(rt::now()));
+        let got = {
+            let wait = pin!(until(left, take.take()));
+            self.to.watch.during(wait).await
+        };
+        let fetched = match got {
+            None => return First::Served(Served::Done(Err(LEFT))),
+            // The fetch goes on, and renews the old answer for the next one.
+            Some(None) => return First::Served(self.old(ticket, Status::Stale).await),
+            // It has told everybody what has come of it.
+            Some(Some(None)) => return First::Hears,
+            Some(Some(Some(Err(ex)))) => {
+                self.ex.adopt(*ex);
+                return First::Hears;
+            }
+            Some(Some(Some(Ok(fetched)))) => fetched,
+        };
+        let mut fetched = fetched;
+        self.ex.adopt(*std::mem::replace(&mut fetched.ex, Box::new(Exchange::new(0))));
+        let RouteRt::Proxy(route) = &self.w.svc.routes[self.plan.route] else { return First::Asks };
+        // (The rules on what goes out may ask for it.)
+        self.ex.cache = Some(ticket.status());
+        match settle(self.to, self.plan, route, fetched, (self.from.peer, self.from.session), self.pages, self.w, self.ex).await {
+            Settled::Failed(status) => {
+                if has_spare(ticket) {
+                    return First::Served(self.old(ticket, Status::Stale).await);
+                }
+                tell(self.ex, self.plan, self.pages, ticket.status());
+                First::Served(Served::Done(Err(Fail::Answer(status, "SH"))))
+            }
+            Settled::Passed(done) => {
+                if matches!(done, Err(Fail::Answer(..))) && has_spare(ticket) {
+                    return First::Served(self.old(ticket, Status::Stale).await);
+                }
+                tell(self.ex, self.plan, self.pages, ticket.status());
+                First::Served(Served::Done(done))
+            }
+            Settled::Stores(silence) => {
+                self.silence = silence;
+                First::Hears
+            }
+            Settled::Renewed => First::Hears,
+            Settled::Again => {
+                ticket.forget_old();
+                First::Asks
+            }
+        }
+    }
+
+    /// Gives the client what comes, as it comes.
+    async fn follow(&mut self, ticket: Box<StoreTicket>, coming: Arc<Coming>, seat: Seat, follows: Follows, status: Status) -> Served {
+        tell(self.ex, self.plan, self.pages, status);
+        let Follows { mut head, part } = follows;
+        if status != Status::Hit {
+            // It comes from the server, for this client as for the others.
+            head.headers.retain(|h| h.name != b"age" || h.value != b"0");
+        }
+        let is_whole = part.is_some_and(|(from, len)| from == 0 && len == coming.length());
+        let flow = Flow::new(seat, part.unwrap_or((0, Some(0))), self.plan.chunks);
+        let ready = Ready { head, body: Bytes::Flow(Box::new(flow)), status, client: self.silence };
+        let sent = {
+            let sending = pin!(send(self.to.out, &ready, self.plan, self.from.session, self.pages, self.ex));
+            self.to.watch.during(sending).await.unwrap_or(Err(Fail::Gone("CD")))
+        };
+        if let (Bytes::Flow(flow), true, true) = (ready.body, is_whole, sent.is_ok()) {
+            ticket.keep_copy(&coming, &flow.into_seat(), unix_now());
+        }
+        Served::Done(sent)
+    }
+}
+
+/// What has come of the request of the first client.
+enum First {
+    Served(Served),
+    /// What has come of it is for all, and is heard like the others hear it.
+    Hears,
+    /// The client asks by itself.
+    Asks,
+}
+
+/// Waits for `work`, for `limit` at most if there is one.
+async fn until<T>(limit: Option<Duration>, work: impl Future<Output = T>) -> Option<T> {
+    match limit {
+        Some(limit) => rt::timeout(limit, pin!(work)).await.ok(),
+        None => Some(work.await),
+    }
+}
+
+/// The request as it goes to the server for all: a GET for the whole answer, without the conditions of the one client,
+/// and with ours. (`head` is one of ours: a line for each field.)
+fn head_for_all(head: &[u8], conditions: &[(&str, &[u8])]) -> Vec<u8> {
+    const OWN: [&[u8]; 4] = [b"if-none-match", b"if-modified-since", b"if-range", b"range"];
+    let mut out = Vec::with_capacity(head.len() + 128);
+    for (i, line) in head.split_inclusive(|&b| b == b'\n').enumerate() {
+        let name = line.split(|&b| b == b':').next().unwrap_or_default();
+        match line.strip_prefix(b"HEAD ") {
+            Some(rest) if i == 0 => out.extend_from_slice(&[b"GET ", rest].concat()),
+            _ if i == 0 || !OWN.iter().any(|own| name.eq_ignore_ascii_case(own)) => out.extend_from_slice(line),
+            _ => {}
+        }
+    }
+    for (name, value) in conditions {
+        insert_header(&mut out, name.as_bytes(), value);
+    }
+    out
+}
+
+/// A question to the server for all who want its answer.
+struct Order {
+    w: Rc<Worker>,
+    /// `None`: there is no server to ask.
+    plan: Option<Plan>,
+    head: Vec<u8>,
+    renews: bool,
+    ticket: Box<StoreTicket>,
+    lead: Lead,
+    /// Nobody waits for it from the beginning: an old answer is being renewed.
+    is_behind: bool,
+    peer: Addr,
+    /// For a server that wants the PROXY header: the addresses of the client connection, and its protocol.
+    client: Option<(Addr, Addr, Option<Vec<u8>>)>,
+    last_server: Option<u64>,
+}
+
+/// The answer of a server, up to its head.
+struct Fetched {
+    conn: Acquired,
+    got: GotHead,
+    ex: Box<Exchange>,
+    ticket: Box<StoreTicket>,
+    lead: Lead,
+    renews: bool,
+    is_behind: bool,
+}
+
+impl Order {
+    fn go(self, give: Option<Giver<Result<Fetched, Box<Exchange>>>>) {
+        rt::spawn(self.run(give));
+    }
+
+    async fn run(self, give: Option<Giver<Result<Fetched, Box<Exchange>>>>) {
+        let Order { w, plan, head, renews, ticket, lead, is_behind, peer, client, last_server } = self;
+        let Some(mut plan) = plan else { return };
+        let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { return };
+        let snapshot = plan.snapshot.clone();
+        let pages = Pages { w: &w, site: plan.site, route: plan.route, snap: snapshot.as_deref() };
+        // Not the session of the client: it may have left, and nothing here is about who it is.
+        let session = Session::unlisted(peer);
+        let client = client.as_ref().map(|(src, dst, alpn)| Client { src: *src, dst: *dst, alpn: alpn.as_deref() });
+        let from = From { peer, client, session: &session, first: false, last_server };
+        let began = rt::now();
+        let mut ex = Box::new(Exchange::new(head.len()));
+        ex.times = Some(plan.times);
+        let request = Request { head, sent: 0, body: BodyKind::None, recoded: None, arrived: true, whole: true, pace: Pace::default(), copy: RefCell::new(None) };
+        let (mut never, mut no_client) = (Leaving::NEVER, NoClient);
+        let seats = lead.watch();
+        let to = &mut Caller { out: &mut no_client, watch: Watch::new(&mut never, false) };
+        let asked = {
+            let ask = pin!(attempt::ask(to, &request, &plan, route, from, pages, &mut ex));
+            wanted(&seats, is_behind, ask).await
+        };
+        let count = |ex: &Exchange| access_log::count_question(&w, plan.route, ex, rt::now() - began);
+        match asked {
+            // Nobody wants it any more.
+            None => {
+                ex.term = "CH";
+                count(&ex);
+            }
+            Some(Err(fail)) => {
+                match fail {
+                    // The client is to go to the server itself.
+                    Fail::Moved(_) => lead.unshared(true, unix_now()),
+                    Fail::Answer(status, term) => {
+                        (ex.status, ex.term) = (status, term);
+                        lead.failed(status, unix_now());
+                    }
+                    Fail::Refused | Fail::Gone(_) => {
+                        (ex.status, ex.term) = (503, "SC");
+                        lead.failed(503, unix_now());
+                    }
+                }
+                // (With the first client, it is counted as his.)
+                let left = match give {
+                    Some(give) => give.give(Err(ex)).await,
+                    None => Some(Err(ex)),
+                };
+                if let Some(Err(ex)) = left {
+                    count(&ex);
+                }
+            }
+            Some(Ok((conn, got))) => {
+                let fetched = Ok(Fetched { conn, got, ex, ticket, lead, renews, is_behind });
+                let left = match give {
+                    Some(give) => give.give(fetched).await,
+                    None => Some(fetched),
+                };
+                // The client has left, or there was none: what may be stored is stored all the same.
+                if let Some(Ok(mut fetched)) = left {
+                    let mut ex = std::mem::replace(&mut fetched.ex, Box::new(Exchange::new(0)));
+                    settle(to, &mut plan, route, fetched, (peer, &session), pages, &w, &mut ex).await;
+                    access_log::count_question(&w, plan.route, &ex, rt::now() - began);
+                }
+            }
+        }
+    }
+}
+
+/// Does `work` as long as somebody waits for it, and a little longer. `None`: it was given up. `is_behind`: nobody has to
+/// wait.
+async fn wanted<T>(seats: &Seats, is_behind: bool, mut work: Pin<&mut impl Future<Output = T>>) -> Option<T> {
+    let mut alone = None;
+    poll_fn(|cx| {
+        if let Poll::Ready(done) = work.as_mut().poll(cx) {
+            return Poll::Ready(Some(done));
+        }
+        if is_behind {
+            return Poll::Pending;
+        }
+        loop {
+            match &mut alone {
+                None if seats.poll_alone(cx.waker()).is_pending() => return Poll::Pending,
+                // (Too many go on for nobody already.)
+                None => alone = Some((Box::pin(rt::sleep(ALONE)), seats.go_on())),
+                Some((_, None)) => return Poll::Ready(None),
+                Some((sleep, Some(_))) => {
+                    std::task::ready!(sleep.as_mut().poll(cx));
+                    // (Somebody may have come meanwhile.)
+                    if seats.is_alone() {
+                        return Poll::Ready(None);
+                    }
+                    alone = None;
+                }
+            }
+        }
+    })
+    .await
+}
+
+/// What has come of an answer.
+enum Settled {
+    /// It is an error, in the place of which others may give an old answer.
+    Failed(u16),
+    /// It was for the one client alone, who has it.
+    Passed(Result<bool, Fail>),
+    /// It is on its way to the cache, for all who wait for it. With how long the client may be silent, if a rule says it.
+    Stores(Option<Duration>),
+    /// The old one is still good.
+    Renewed,
+    /// It has to be asked for once more, without conditions.
+    Again,
+}
+
+/// From the head of an answer on: `to` gets it if it is not for others.
+#[allow(clippy::too_many_arguments)]
+async fn settle<O: Outlet>(to: &mut Caller<'_, O>, plan: &mut Plan, route: &ProxyRoute, fetched: Fetched, (peer, session): (Addr, &Session), pages: Pages<'_>, w: &Rc<Worker>, ex: &mut Exchange) -> Settled {
+    let Fetched { conn, got: GotHead { buf, len }, ticket, lead, renews, is_behind, .. } = fetched;
+    let status = status_of(&buf.as_ref().expect("buffer").as_slice()[..len]);
+    let is_error = w.svc.site_caches[plan.site].as_ref().is_some_and(|caches| caches.errors.contains(&status));
+    if is_error && ticket.has_old() {
+        conn.lease.server().passive().report_response(Some(status));
+        ex.status = status;
+        lead.failed(status, unix_now());
+        return Settled::Failed(status);
+    }
+    (plan.cache_ticket, plan.lead, plan.renews) = (Some(ticket), Some(lead), renews);
+    let pace = std::mem::take(&mut plan.pace);
+    let answered = Answered { conn: &conn, client: peer, session, buf, head_len: len, asked: Asked::Whole, idle: plan.times.towards_client(), pace: &pace };
+    let passed = respond(to, plan, route, answered, pages, ex).await;
+    ex.moved(&conn.server);
+    conn.observe(&passed);
+    match (plan.lead.take(), &passed) {
+        // It was no answer after all.
+        (Some(lead), Err(Fail::Answer(status @ 500.., _))) => lead.failed(*status, unix_now()),
+        // Whatever a rule has made of it, it was not for the others.
+        (Some(lead), _) => lead.unshared(false, unix_now()),
+        (None, _) => {}
+    }
+    (plan.cache_ticket, plan.renews) = (None, false);
+    let passed = match passed {
+        Ok(passed) => passed,
+        Err(fail) => return Settled::Passed(Err(fail)),
+    };
+    match passed.kept {
+        None => {
+            if passed.server_clean {
+                conn.keep(route, w);
+            }
+            Settled::Passed(Ok(passed.client_open))
+        }
+        Some(Kept::Stores(storing)) => {
+            plan.pace = pace;
+            let client = storing.client;
+            rt::spawn(keep(w.clone(), plan.route, conn, *storing, is_behind));
+            Settled::Stores(client)
+        }
+        Some(Kept::Renews(fields, mut ticket, lead)) => {
+            plan.pace = pace;
+            if passed.server_clean {
+                conn.keep(route, w);
+            }
+            let fields: Vec<(&[u8], &[u8])> = fields.iter().map(|(n, v)| (&n[..], &v[..])).collect();
+            match ticket.renew(&ResponseView { status: 304, headers: &fields }, unix_now(), lead) {
+                Ok(()) => Settled::Renewed,
+                Err(lead) => {
+                    ticket.forget_old();
+                    if let Some(lead) = lead {
+                        lead.unshared(false, unix_now());
+                    }
+                    Settled::Again
+                }
+            }
+        }
+    }
+}
+
+/// Reads the body of an answer into the cache.
+async fn keep(w: Rc<Worker>, route: usize, conn: Acquired, storing: Storing, is_behind: bool) {
+    let RouteRt::Proxy(proxy) = &w.svc.routes[route] else { return };
+    let Storing { mut writer, watch: seats, kind, opened, recoder, mut coding, mut buf, limits, silence, reusable, .. } = storing;
+    let opened = match (opened, recoder) {
+        (Some(state), _) => Some(Opened::go_on(Raw::Server(&conn.server), state)),
+        (None, Some(recoder)) => Some(Opened::new(Raw::Server(&conn.server), recoder, buf.replace(rt::buf_pool().get()))),
+        (None, None) => None,
+    };
+    let source = opened.as_ref().map_or(Source::Server(&conn.server), Source::Opened);
+    // What comes bit by bit goes on bit by bit, also through a coding.
+    let flushes = !matches!(kind, BodyKind::Length(_));
+    let read = {
+        let mut take = async |bytes: &[u8]| {
+            let coded = match &mut coding {
+                None => None,
+                Some(coding) => {
+                    let mut out = Vec::new();
+                    coding.encode(bytes, &mut out).map_err(|_| BodyError::Coding)?;
+                    if flushes {
+                        coding.flush(&mut out).map_err(|_| BodyError::Coding)?;
+                    }
+                    Some(out)
+                }
+            };
+            if !writer.body(coded.as_deref().unwrap_or(bytes)) {
+                return Err(BodyError::TooLarge);
+            }
+            // Who is much slower than the others does not hold them up for ever.
+            if rt::timeout(PATIENCE, poll_fn(|cx| seats.poll_room(cx.waker()))).await.is_err() {
+                seats.outrun();
+            }
+            Ok(())
+        };
+        let reading = pin!(read_body(source, &mut buf, kind, &limits, silence.into(), &mut take));
+        wanted(&seats, is_behind, reading).await
+    };
+    let ended: Result<(), Fail> = match read {
+        Some(Ok(())) => Ok(()),
+        Some(Err(BodyError::Timeout)) => Err(Fail::Gone("sD")),
+        Some(Err(BodyError::TooLarge)) | None => Err(Fail::Gone("CD")),
+        Some(Err(_)) => Err(Fail::Gone("SD")),
+    };
+    conn.observe(&ended);
+    if ended.is_err() {
+        return;
+    }
+    if let Some(coding) = &mut coding {
+        let mut rest = Vec::new();
+        if coding.finish(&mut rest).is_err() || !writer.body(&rest) {
+            return;
+        }
+    }
+    writer.finish(unix_now());
+    let is_clean = reusable && buf.as_ref().is_some_and(|b| b.is_empty()) && opened.as_ref().is_none_or(Opened::is_clean) && !conn.server.has_posted();
+    drop(opened);
+    if is_clean {
+        conn.keep(proxy, &w);
+    }
+}
+
+/// Nobody: what is not for others is thrown away.
+struct NoClient;
+
+impl Outlet for NoClient {
+    async fn interim(&mut self, _: &Response<'_, '_>) -> Result<(), Gone> {
+        Ok(())
+    }
+
+    fn start(&mut self, _: &Head<'_>) -> Result<(), ()> {
+        Err(())
+    }
+
+    async fn relay(&mut self, _: Body<'_>) -> Result<(), BodyError> {
+        Err(BodyError::Sink)
+    }
+
+    async fn tunnel(&mut self, _: &ServerConn, _: &[u8], _: Patience, _: &Pace, _: &dyn Fn(Way, u64)) {}
+
+    async fn answer(&mut self, _: Vec<u8>, _: bool, _: &Pace) -> Result<(), Gone> {
+        Err(Gone)
+    }
+}
+
+/// One thing from one task to another of the same thread, or back to the first one if the other has gone.
+struct Hand<T> {
+    thing: Option<T>,
+    /// Of whoever waits: first the one that takes it, then the other, until it is taken.
+    waker: Option<Waker>,
+    /// One of the two has gone.
+    is_over: bool,
+}
+
+struct Giver<T>(Rc<RefCell<Hand<T>>>);
+struct Taker<T>(Rc<RefCell<Hand<T>>>);
+
+fn hand_over<T>() -> (Giver<T>, Taker<T>) {
+    let hand = Rc::new(RefCell::new(Hand { thing: None, waker: None, is_over: false }));
+    (Giver(hand.clone()), Taker(hand))
+}
+
+fn wake<T>(hand: &RefCell<Hand<T>>, change: impl FnOnce(&mut Hand<T>)) {
+    let waker = {
+        let mut hand = hand.borrow_mut();
+        change(&mut hand);
+        hand.waker.take()
+    };
+    waker.into_iter().for_each(Waker::wake);
+}
+
+impl<T> Giver<T> {
+    /// Waits until it is taken. It comes back if nobody takes it.
+    async fn give(self, thing: T) -> Option<T> {
+        if self.0.borrow().is_over {
+            return Some(thing);
+        }
+        wake(&self.0, |hand| hand.thing = Some(thing));
+        poll_fn(|cx| {
+            let mut hand = self.0.borrow_mut();
+            if hand.is_over || hand.thing.is_none() {
+                return Poll::Ready(hand.thing.take());
+            }
+            hand.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+impl<T> Drop for Giver<T> {
+    fn drop(&mut self) {
+        wake(&self.0, |hand| hand.is_over = true);
+    }
+}
+
+impl<T> Taker<T> {
+    /// `None`: nothing comes.
+    async fn take(&self) -> Option<T> {
+        poll_fn(|cx| {
+            let mut taken = None;
+            wake(&self.0, |hand| taken = hand.thing.take());
+            let mut hand = self.0.borrow_mut();
+            if taken.is_some() || hand.is_over {
+                return Poll::Ready(taken);
+            }
+            hand.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+impl<T> Drop for Taker<T> {
+    fn drop(&mut self) {
+        wake(&self.0, |hand| hand.is_over = true);
+    }
+}

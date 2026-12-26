@@ -346,7 +346,7 @@ impl Outlet for Nobody {
 
     async fn relay(&mut self, body: Body<'_>) -> Result<(), BodyError> {
         let Body { source, buf, kind, limits, idle, .. } = body;
-        exchange::read_body(source, buf, kind, limits, idle, &mut |_| Ok(())).await?;
+        exchange::read_body(source, buf, kind, limits, idle, &mut async |_: &[u8]| Ok(())).await?;
         self.whole = true;
         Ok(())
     }

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::task::{Poll, Wake, Waker};
 use std::time::Duration;
 
-use uniproxy_cache::{Cache, CacheConfig, Flights, Forgotten, Got, Heard, Lead, Lookup, ResponseView, Seat, Stale, StoreTicket, Writer};
+use uniproxy_cache::{Cache, CacheConfig, Flights, Forgotten, Got, Heard, Lead, Lookup, ResponseView, Seat, Stale, StoreTicket, Unfit, Writer};
 use uniproxy_io::file::Disk as Wait;
 
 use crate::common::on_disk::{self, Temp, config, fresh, letters, now, until, wait_for};
@@ -193,7 +193,8 @@ fn an_answer_for_another_coding_is_not_for_all() {
     let (same_seat, other_seat) = (waits(&same), waits(&other));
     let _writer = accept(ticket, &fresh().h("vary", "accept-encoding"), lead, NOW).unwrap();
     let Some(Heard::Comes(coming)) = heard(&other_seat) else { panic!() };
-    assert!(same.follow(&coming, &same_seat, NOW).is_some() && other.follow(&coming, &other_seat, NOW).is_none());
+    assert!(same.follow(&coming, &same_seat, NOW).is_ok());
+    assert_eq!(other.follow(&coming, &other_seat, NOW).unwrap_err(), Unfit::OtherVariant);
     let after = Heard::Comes(coming);
     assert!(other.join(Some(&after)).unwrap().0.is_some());
     let (lead, _seat) = other.join(Some(&after)).unwrap();
@@ -271,6 +272,11 @@ fn a_large_answer_is_read_from_the_disk_while_it_comes() {
     let ticket = expect_miss(page().lookup(&a, now()));
     let (lead, mut mine) = leads(&ticket);
     let mut writer = accept(ticket, &fresh().h("content-length", large.len().to_string()), lead, now()).unwrap();
+    let far = expect_miss(page().h("range", "bytes=9900000-").lookup(&b, now()));
+    let seat = waits(&far);
+    let Some(Heard::Comes(coming)) = heard(&seat) else { panic!() };
+    assert_eq!(far.follow(&coming, &seat, now()).unwrap_err(), Unfit::Far);
+    drop(seat);
     let mut got = Vec::new();
     for (n, piece) in large.chunks(50_000).enumerate() {
         assert!(writer.body(piece));
@@ -280,6 +286,11 @@ fn a_large_answer_is_read_from_the_disk_while_it_comes() {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+    let far = expect_miss(page().h("range", "bytes=9900000-").lookup(&b, now()));
+    let seat = waits(&far);
+    let Some(Heard::Comes(coming)) = heard(&seat) else { panic!() };
+    assert!(far.wants_part() && far.follow(&coming, &seat, now()).is_ok(), "all of it is here");
+    drop(seat);
     // Who comes now begins at the beginning.
     let late = expect_miss(page().lookup(&b, now()));
     let mut last = waits(&late);

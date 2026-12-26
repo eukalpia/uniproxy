@@ -16,7 +16,8 @@ use crate::slice::Slice;
 use crate::store::{Entry, head_cost};
 use crate::view::ResponseView;
 
-/// Permission to store the response to one missed request.
+/// Permission to store the response to one missed request. (Of two copies one can store it.)
+#[derive(Clone)]
 pub struct StoreTicket {
     pub(crate) inner: Rc<RefCell<Inner>>,
     pub(crate) info: RequestInfo,
@@ -67,11 +68,16 @@ impl StoreTicket {
     }
 
     /// The same for an answer that others wait for: they are told what has come of it.
-    pub fn accept_for_all(self, resp: &ResponseView<'_>, now: u64, lead: Lead) -> Result<Writer, Refused> {
-        match self.decide(resp, now) {
-            Some(decision) => self.begin(decision, now, Some(lead)).map_err(|lead| Refused { lead: lead.expect("it was given"), lasts: false }),
-            None => Err(Refused { lead, lasts: true }),
+    pub fn accept_for_all(mut self, resp: &ResponseView<'_>, now: u64, lead: Lead) -> Result<Writer, Refused> {
+        if let Some(decision) = self.decide(resp, now) {
+            return self.begin(decision, now, Some(lead)).map_err(|lead| Refused { lead: lead.expect("it was given"), lasts: false });
         }
+        // (An error says nothing about the next answer, nor about the one before.)
+        let lasts = resp.status < 500;
+        if lasts {
+            self.forget_old();
+        }
+        Err(Refused { lead, lasts })
     }
 
     fn decide(&self, resp: &ResponseView<'_>, now: u64) -> Option<Decision> {
