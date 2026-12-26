@@ -288,7 +288,7 @@ async fn ask(w: &Rc<Worker>, host: &Host, address: &str) -> Result<Vec<u8>, Stri
         Err(Over::Part(_) | Over::File(_)) => return Err("a rule has refused it".into()),
     };
     let (began, route, who) = (rt::now(), plan.route, memo.client(conn));
-    let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first: false, last_server: None };
+    let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, via: who.via.is_some(), first: false, last_server: None };
     let mut ex = Exchange::new(plan.head.len());
     let mut heard = Text { most, text: Vec::new(), got: Err("no answer".into()) };
     let mut never = Leaving::NEVER;

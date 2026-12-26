@@ -163,7 +163,7 @@ impl ForwardAuth {
         for (name, value) in TOLD.into_iter().zip([method, &uri, method, &[scheme, host, &uri].concat()]) {
             insert_header(&mut head, name.as_bytes(), value);
         }
-        let signs_in = headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"authorization") && head::proves_connection(h.value));
+        let signs_in = head::signs_in(&headers);
         Question { route: self.route, site, head, copy: self.copy.clone(), conn: conn.clone(), signs_in }
     }
 }
@@ -175,7 +175,7 @@ pub(crate) async fn ask(w: &Rc<Worker>, question: Question) -> Result<Said, u16>
     let mut ex = Exchange::new(head.len());
     let mut heard = Heard::default();
     let Some(plan) = Plan::of_question(&w.svc, (site, route), head, signs_in) else { return Err(502) };
-    let from = exchange::From { peer: conn.peer, client: conn.as_client(), session: &conn.session, first: false, last_server: None };
+    let from = exchange::From { peer: conn.peer, client: conn.as_client(), session: &conn.session, via: conn.via.is_some(), first: false, last_server: None };
     let mut never = Leaving::NEVER;
     exchange::run(&mut Nothing, &mut heard, plan, from, &mut never, w, &mut ex).await;
     ex.term = ex.fate.as_ref().map_or(ex.term, |fate| fate.end(ex.term));

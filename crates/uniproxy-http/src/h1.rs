@@ -202,7 +202,7 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
         let keep = match decided {
             Ok(plan) => {
                 let mut inn = Http1In { io: client, buf: &mut *buf };
-                let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first, last_server: *last_server };
+                let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, via: who.via.is_some(), first, last_server: *last_server };
                 // Boxed: its state is large, and a connection that rests would carry it.
                 let run = rt::boxed(|| exchange::run(&mut inn, &mut out, plan, from, &mut *leaving, w, &mut ex));
                 let kept = conn.session.unless_killed(pin!(run)).await;

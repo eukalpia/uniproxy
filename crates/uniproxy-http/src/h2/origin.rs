@@ -31,6 +31,8 @@ pub(super) struct Origin {
     promised: Cell<usize>,
     /// It takes no more requests.
     retired: Cell<bool>,
+    /// It is for one request, and ends with it.
+    alone: bool,
     /// How long it stays without a request.
     max_idle: Duration,
     last_used: Cell<Instant>,
@@ -93,6 +95,10 @@ pub(super) fn left(link: &Link<Origin>) {
     link.side.last_used.set(rt::now());
     if nobody_uses(link) {
         link.side.io.rest();
+        if link.side.alone {
+            retire(link);
+            link.stop();
+        }
     }
 }
 
@@ -217,11 +223,12 @@ impl Sessions {
     }
 
     /// Reaches `server` within `limit`, and announces `proxy` to it. At most one connection to it is being made at a time: a
-    /// burst of requests shares the first one, and opens more only as they fill up.
-    pub async fn connect(self: &Rc<Self>, server: &Server, proxy: Option<Announce>, limit: Duration, timing: Timing) -> Opened {
+    /// burst of requests shares the first one, and opens more only as they fill up. `alone`: the request shares none with
+    /// others, before or after it.
+    pub async fn connect(self: &Rc<Self>, server: &Server, proxy: Option<Announce>, alone: bool, limit: Duration, timing: Timing) -> Opened {
         let key = (Key::of(server, server.addr()), proxy);
         let by = rt::now() + limit;
-        loop {
+        while !alone {
             if let Some(call) = self.join_key(server, &key) {
                 return Opened::Http2 { call, reused: true };
             }
@@ -232,13 +239,17 @@ impl Sessions {
                 return Opened::Failed(None);
             }
         }
-        let gate = Rc::new(Gate::default());
-        self.opening.borrow_mut().insert(key.clone(), gate.clone());
-        let opening = Opening { of: self, key: &key, gate };
+        let opening = (!alone).then(|| {
+            let gate = Rc::new(Gate::default());
+            self.opening.borrow_mut().insert(key.clone(), gate.clone());
+            Opening { of: self, key: &key, gate }
+        });
         let io = match upstream::connect_for(server, key.1.clone(), limit).await {
             Ok(io) => io,
             Err(e) => {
-                opening.gate.failed.set(true);
+                if let Some(opening) = &opening {
+                    opening.gate.failed.set(true);
+                }
                 return Opened::Failed(Some(e));
             }
         };
@@ -249,21 +260,22 @@ impl Sessions {
             return Opened::Http1(io);
         }
         self.http1.borrow_mut().remove(&key.0);
-        let link = self.start((Key::of(server, io.addr), key.1.clone()), io, timing);
+        let link = self.start((Key::of(server, io.addr), key.1.clone()), io, alone, timing);
         link.side.promised.set(1);
         Opened::Http2 { call: Box::new(Call::new(link)), reused: false }
     }
 
     /// Reaches `server` for a WebSocket: a stream of a shared connection if the server takes that
-    /// (RFC 8441), or else a connection of HTTP/1.1.
-    pub async fn connect_websocket(self: &Rc<Self>, server: &Server, proxy: Option<Announce>, limit: Duration, timing: Timing) -> Opened {
+    /// (RFC 8441), or else a connection of HTTP/1.1. `alone`: as for [`connect`](Self::connect).
+    pub async fn connect_websocket(self: &Rc<Self>, server: &Server, proxy: Option<Announce>, alone: bool, limit: Duration, timing: Timing) -> Opened {
         let key = (Key::of(server, server.addr()), proxy);
         let refused = self.no_websocket.borrow().get(&key.0).is_some_and(|&at| rt::now() < at + ASK_AGAIN);
-        let opened = match self.join_key(server, &key) {
+        let shared = if alone { None } else { self.join_key(server, &key) };
+        let opened = match shared {
             Some(call) => Some(Opened::Http2 { call, reused: true }),
             // A connection only to ask is not worth it each time.
             None if refused => None,
-            None => Some(self.connect(server, key.1.clone(), limit, timing).await),
+            None => Some(self.connect(server, key.1.clone(), alone, limit, timing).await),
         };
         match opened {
             Some(Opened::Http2 { mut call, reused }) => match call.takes_websocket(limit).await {
@@ -282,20 +294,23 @@ impl Sessions {
         upstream::connect_http1(server, key.1, limit).await.into()
     }
 
-    fn start(self: &Rc<Self>, key: Shared, io: Upstream, timing: Timing) -> Rc<Link<Origin>> {
+    fn start(self: &Rc<Self>, key: Shared, io: Upstream, alone: bool, timing: Timing) -> Rc<Link<Origin>> {
         let io = Rc::new(io);
         let stays = key.1.is_none() || self.open.borrow().len() < MOST_ANNOUNCED;
         let side = Origin {
             io: io.clone(),
             promised: Cell::new(0),
-            retired: Cell::new(false),
+            retired: Cell::new(alone),
+            alone,
             max_idle: if stays { timing.max_idle } else { Duration::ZERO },
             last_used: Cell::new(rt::now()),
             max_fields: self.client.max_header_fields,
             settled: Gate::default(),
         };
         let link = Link::new(Connection::client(self.client.clone()), side, timing.epoch, timing.ping_every);
-        self.open.borrow_mut().entry(key.clone()).or_default().push(link.clone());
+        if !alone {
+            self.open.borrow_mut().entry(key.clone()).or_default().push(link.clone());
+        }
         let (all, running) = (self.clone(), link.clone());
         rt::spawn(async move {
             let ticker = rt::spawn(tick(running.clone()));

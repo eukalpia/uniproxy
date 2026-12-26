@@ -267,7 +267,8 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         post: req.method == Method::Post,
         safe: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace),
         reads: matches!(req.method, Method::Get | Method::Head),
-        proves_connection: d.seen.proves_connection,
+        // (A rule may have written them.)
+        proves_connection: d.seen.proves_connection || edits.is_some_and(|e| head::CREDENTIALS.iter().any(|name| e.wrote(name)) && head::signs_in(&headers)),
         client_close: d.close,
         expect_continue: d.seen.has_expect && !d.sent_continue && received.version == Version::Http11 && expects_continue(received.headers),
         upgrade,

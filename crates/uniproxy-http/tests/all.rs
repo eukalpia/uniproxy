@@ -103,6 +103,7 @@ mod show_quic;
 mod show_sess;
 mod signed;
 mod ssi;
+mod signed_in;
 mod spoe;
 mod stats_page;
 mod stick_counters;

@@ -187,7 +187,7 @@ struct Glance {
     connection: ConnFlags,
     /// How many `Authorization` fields there are.
     credentials: usize,
-    /// They prove who the connection is ([`crate::head::proves_connection`]).
+    /// They, or those for a proxy, prove who the connection is ([`crate::head::proves_connection`]).
     proves_connection: bool,
     has_expect: bool,
     has_te: bool,
@@ -206,6 +206,7 @@ impl Glance {
                     seen.credentials += 1;
                     seen.proves_connection |= crate::head::proves_connection(h.value);
                 }
+                19 if h.name.eq_ignore_ascii_case(b"proxy-authorization") => seen.proves_connection |= crate::head::proves_connection(h.value),
                 _ => {}
             }
         }

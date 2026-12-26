@@ -55,11 +55,29 @@ impl<'a> Listed<'a> {
     }
 }
 
-/// Whether an authentication scheme (the start of `value`) proves who a connection is, and not who a
-/// request is from: NTLM and Negotiate.
+/// Whether an authentication scheme in `value` proves who a connection is, and not who a request is
+/// from: NTLM and Negotiate. (There may be several in it, in any order.)
 pub(crate) fn proves_connection(value: &[u8]) -> bool {
-    value.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(b"nego") || s.eq_ignore_ascii_case(b"ntlm"))
+    is_of_connection(value) || (memchr::memchr(b',', value).is_some() && schemes_of_connection(value).next().is_some())
 }
+
+/// The schemes of a list that prove who a connection is, each with what follows it. (HAProxy knows them by
+/// the same four letters.)
+pub(crate) fn schemes_of_connection(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    value.split(|&b| b == b',').map(trim).filter(|one| is_of_connection(one))
+}
+
+fn is_of_connection(scheme: &[u8]) -> bool {
+    scheme.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(b"nego") || s.eq_ignore_ascii_case(b"ntlm"))
+}
+
+/// Whether a request with these fields signs in the connection to its server.
+pub(crate) fn signs_in(headers: &[Header<'_>]) -> bool {
+    headers.iter().any(|h| CREDENTIALS.iter().any(|name| h.name.eq_ignore_ascii_case(name)) && proves_connection(h.value))
+}
+
+/// The fields with which a client says who it is.
+pub(crate) const CREDENTIALS: [&[u8]; 2] = [b"authorization", b"proxy-authorization"];
 
 /// Whether `Connection` names a field that says what a cache may do with the message: nobody behind
 /// the first proxy would know of it.

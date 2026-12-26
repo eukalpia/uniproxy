@@ -39,6 +39,10 @@ pub(super) struct Choice<'a> {
     /// The client's addresses, for a server that wants the PROXY header.
     pub client: Option<Client<'a>>,
     pub session: &'a Session,
+    /// Whose kept connections it may have, besides those that are for everybody.
+    pub owner: Option<u64>,
+    /// It proves who the connection is that carries it: it does not share one.
+    pub signs_in: bool,
     pub hash_key: Option<u64>,
     pub persistence: &'a Persistence,
     /// The stick rules' server, when the route has stick rules.
@@ -184,6 +188,8 @@ impl<'a> Choice<'a> {
             client_ip: from.peer.ip(),
             client: from.client,
             session: from.session,
+            owner: from.owner(plan.proves_connection),
+            signs_in: plan.proves_connection,
             hash_key: plan.hash_key,
             persistence: &plan.persistence,
             sticking: plan.sticking.as_deref(),
@@ -291,20 +297,23 @@ impl<'a> Choice<'a> {
             let proxy = self.announce(server);
             // A shared connection is safe for every request: when the server closes it, it says
             // which requests it has not looked at.
-            if http2 && let Some(call) = self.w.sessions.join(server, proxy.clone()) {
+            if http2
+                && !self.signs_in
+                && let Some(call) = self.w.sessions.join(server, proxy.clone())
+            {
                 return Ok(Acquired::new(self.w, ServerConn::http2(call), lease, true, ex).traced(attempt));
             }
             if kept != Kept::No
-                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, self.session, proxy.as_ref())
+                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, (self.owner, self.session.prefers_last_server()), proxy.as_ref())
             {
                 return Ok(Acquired::new(self.w, self.alone(c), lease, true, ex).traced(attempt));
             }
             // Boxed: most requests find a connection that is open.
             let limit = self.times.connect;
             let opened = if http2 {
-                Box::pin(self.w.sessions.connect(server, proxy, limit, self.timing(server))).await
+                Box::pin(self.w.sessions.connect(server, proxy, self.signs_in, limit, self.timing(server))).await
             } else if self.websocket && server.http2 && !server.websocket_h1 {
-                Box::pin(self.w.sessions.connect_websocket(server, proxy, limit, self.timing(server))).await
+                Box::pin(self.w.sessions.connect_websocket(server, proxy, self.signs_in, limit, self.timing(server))).await
             } else {
                 Box::pin(upstream::connect_http1(server, proxy, limit)).await.into()
             };

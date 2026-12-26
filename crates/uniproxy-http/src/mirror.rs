@@ -271,7 +271,7 @@ impl Duplicate {
             // Not the session of the client: a server that signs a connection in must not bind the client's.
             let session = Session::unlisted(peer);
             let client = client.as_ref().map(|(src, dst, alpn)| Client { src: *src, dst: *dst, alpn: alpn.as_deref() });
-            let from = From { peer, client, session: &session, first: false, last_server: None };
+            let from = From { peer, client, session: &session, via: false, first: false, last_server: None };
             let (began, mut nobody, mut never) = (rt::now(), Nobody::default(), Leaving::NEVER);
             let ran = rt::timeout(mirror.timeout, pin!(exchange::run(&mut Whole(body), &mut nobody, plan, from, &mut never, &w, &mut ex))).await;
             if ran.is_err() {
