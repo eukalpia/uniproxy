@@ -1,6 +1,6 @@
 //! One connection as its endpoint sees it: the library's state, and the way to the socket.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::rc::Rc;
@@ -18,6 +18,29 @@ const MOST_SEGMENTS: usize = 16;
 /// Calls until the other connections get their turn.
 const MOST_SENDS: usize = 8;
 
+/// What a client may make us keep while it waits to be let in: about as much as the connection itself takes.
+/// It is enough for the requests that a browser begins with. What comes above it is as if it were lost on
+/// the way: the client sends it again, and loses nothing but time.
+const KEPT_OF_EACH: usize = 32 * 1024;
+/// When all that wait have so much together on a thread, each of them may only have [`KEPT_WHEN_MANY`].
+const KEPT_OF_ALL: usize = 8 << 20;
+const KEPT_WHEN_MANY: usize = 4 * 1024;
+/// The library keeps an event for a frame that takes three bytes on the wire, and a piece of a buffer.
+const PER_FRAME: usize = 96;
+
+/// Whether more is kept for a client that has so much already, while all that wait have `together`.
+fn has_room(kept: usize, together: usize) -> bool {
+    kept < if together < KEPT_OF_ALL { KEPT_OF_EACH } else { KEPT_WHEN_MANY }
+}
+
+/// Whatever a client sends, besides acknowledgements.
+fn frames(quic: &quinn_proto::Connection) -> u64 {
+    let f = quic.stats().frame_rx;
+    let of_streams = f.stream + f.reset_stream + f.stop_sending + f.max_stream_data + f.stream_data_blocked;
+    let of_limits = f.max_data + f.max_streams_bidi + f.max_streams_uni + f.data_blocked + f.streams_blocked_bidi + f.streams_blocked_uni;
+    of_streams + of_limits + f.crypto + f.new_connection_id + f.retire_connection_id + f.path_challenge + f.path_response
+}
+
 pub(crate) struct Link {
     pub quic: RefCell<quinn_proto::Connection>,
     pub endpoint: Rc<Inner>,
@@ -27,16 +50,45 @@ pub(crate) struct Link {
     pub woken: Rc<Notify>,
     /// What the socket did not take.
     unsent: RefCell<Option<(Transmit, Vec<u8>)>>,
+    /// While nobody has let the client in, and so nobody takes what it sends: what is kept for it.
+    waits: Cell<Option<usize>>,
 }
 
 impl Link {
     pub fn new(quic: quinn_proto::Connection, handle: ConnectionHandle, endpoint: Rc<Inner>) -> Link {
-        Link { quic: RefCell::new(quic), endpoint, handle, since: rt::now(), woken: Rc::default(), unsent: RefCell::default() }
+        Link { quic: RefCell::new(quic), endpoint, handle, since: rt::now(), woken: Rc::default(), unsent: RefCell::default(), waits: Cell::default() }
     }
 
-    pub fn arrived(&self, event: ConnectionEvent) {
-        self.quic.borrow_mut().handle_event(event);
+    /// A datagram of `size` bytes.
+    pub fn arrived(&self, event: ConnectionEvent, size: usize) {
+        if let Some((kept, accepting)) = self.waits.get().zip(self.endpoint.accepting.as_ref()) {
+            if !has_room(kept, accepting.kept.get()) {
+                return;
+            }
+            let mut quic = self.quic.borrow_mut();
+            let before = frames(&quic);
+            quic.handle_event(event);
+            let more = size + PER_FRAME * (frames(&quic) - before) as usize;
+            self.waits.set(Some(kept + more));
+            accepting.kept.set(accepting.kept.get() + more);
+        } else {
+            self.quic.borrow_mut().handle_event(event);
+        }
         self.woken.notify();
+    }
+
+    /// The handshake is complete, and nobody has decided about the client.
+    pub fn begins_to_wait(&self) {
+        self.waits.set(Some(0));
+    }
+
+    /// Somebody takes from now on what the client sends.
+    pub fn is_let_in(&self) {
+        if let Some(kept) = self.waits.take()
+            && let Some(accepting) = &self.endpoint.accepting
+        {
+            accepting.kept.set(accepting.kept.get() - kept);
+        }
     }
 
     /// Sends what may be sent now. True: there may be more, but others should have their turn.
@@ -103,5 +155,31 @@ impl Link {
             }
             self.wait(None).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The most that a thread keeps for the clients that wait, a thousand of them as it is by default.
+    #[test]
+    fn many_that_wait_have_little_together() {
+        let (mut kept, mut together) = (vec![0; 1000], 0);
+        loop {
+            let before = together;
+            for kept in &mut kept {
+                if has_room(*kept, together) {
+                    *kept += 1000;
+                    together += 1000;
+                }
+            }
+            if together == before {
+                break;
+            }
+        }
+        assert!(kept.iter().all(|kept| *kept >= KEPT_WHEN_MANY), "everybody has room for a request");
+        assert!(together < KEPT_OF_ALL + 1000 * (KEPT_WHEN_MANY + 1000), "{together}");
+        assert!(has_room(20_000, 0), "a few may have more");
     }
 }

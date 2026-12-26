@@ -64,10 +64,12 @@ async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, fu
         let way = OverQuic(Rc::downgrade(&quic));
         let ends = Ends { client: quic.accepted_from().into(), local: Some(quic.accepted_to().into()) };
         full.set(true);
-        let admitted = worker.admit(true, Wire::NewOver(&way), ends, &uniproxy_config::model::AcceptProxy::No).await;
+        // Nobody can wait here as long as with HTTPS, where the system keeps the queue. A client that is let go
+        // knows that none of its requests was served, and goes on with HTTPS.
+        let admitted = rt::timeout(quic.patience(), worker.admit(true, Wire::NewOver(&way), ends, &uniproxy_config::model::AcceptProxy::No)).await;
         full.set(false);
         // (There is only one way to end a connection of QUIC, whatever the rule asks for.)
-        let Ok((place, guest)) = admitted else {
+        let Ok(Ok((place, guest))) = admitted else {
             way.end();
             continue;
         };

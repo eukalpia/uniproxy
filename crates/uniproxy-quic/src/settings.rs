@@ -28,6 +28,8 @@ pub struct Settings {
     pub idle_timeout: Duration,
     /// How long a client may take for its handshake.
     pub handshake_timeout: Duration,
+    /// How long a client may wait after its handshake until it is let in ([`crate::Connection::patience`]).
+    pub admission_timeout: Duration,
     /// Streams that go both ways (requests) a client may have open at once.
     pub streams: u32,
     /// Streams that go one way a client may have open at once. HTTP/3 needs three.
@@ -56,6 +58,7 @@ impl Default for Settings {
         Settings {
             idle_timeout: Duration::from_secs(30),
             handshake_timeout: Duration::from_secs(10),
+            admission_timeout: Duration::from_secs(10),
             streams: 100,
             one_way_streams: 8,
             stream_window: 512 * 1024,
