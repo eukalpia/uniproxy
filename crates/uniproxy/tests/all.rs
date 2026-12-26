@@ -79,6 +79,7 @@ mod shutdown_frontend;
 mod spoe;
 mod spread;
 mod unix;
+mod vrrp;
 
 /// The client for HTTP/3 that the tests of uniproxy-http have.
 #[allow(dead_code)]

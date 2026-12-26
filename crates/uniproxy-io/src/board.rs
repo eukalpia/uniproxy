@@ -28,6 +28,11 @@ impl Board {
         self.0.as_raw_fd()
     }
 
+    /// Reads it in this process, as a worker does in its own.
+    pub fn reader(&self) -> io::Result<Reader> {
+        self.0.try_clone().map(Reader)
+    }
+
     /// The text from now on; cut off after [`MOST`] bytes.
     pub fn write(&self, text: &str) -> io::Result<()> {
         let text = &text.as_bytes()[..text.floor_char_boundary(MOST)];
@@ -107,15 +112,10 @@ fn nameless() -> io::Result<File> {
 mod tests {
     use super::*;
 
-    /// A reader as another process would have it.
-    fn reader(of: &Board) -> Reader {
-        Reader(of.0.try_clone().unwrap())
-    }
-
     #[test]
     fn the_text_is_the_last_one_that_was_written() {
         let board = Board::new().unwrap();
-        let reader = reader(&board);
+        let reader = board.reader().unwrap();
         assert_eq!(reader.read(), None);
         for text in ["master since 12\n", "", "a longer text than before\nof two lines\n", "short"] {
             board.write(text).unwrap();
@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn a_text_is_never_read_in_halves() {
         let board = Board::new().unwrap();
-        let reader = reader(&board);
+        let reader = board.reader().unwrap();
         board.write("0").unwrap();
         std::thread::scope(|s| {
             s.spawn(|| (0..3000u32).for_each(|n| board.write(&(n % 10).to_string().repeat(1 + n as usize % 5000)).unwrap()));

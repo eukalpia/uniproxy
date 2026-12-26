@@ -30,6 +30,7 @@ mod http3;
 mod log_forward;
 mod peers;
 mod rings;
+mod vrrp;
 
 use cli::{Args, Command};
 use uniproxy_rt::note;
@@ -91,6 +92,7 @@ fn check(args: &Args) -> Result<(), String> {
     if let Some(g) = &config.run.group {
         uniproxy_io::privs::lookup_group(g).map_err(|e| format!("run.group: {e}"))?;
     }
+    vrrp::check(&config)?;
     services::check(&config, args.source.dir())?;
     say("Configuration is valid\n");
     Ok(())
@@ -107,6 +109,9 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
         Some(text) => args.source.parse(&text)?,
         None => args.source.load()?,
     };
+    if !worker && !config.vrrp.is_empty() {
+        return Err("vrrp: the addresses are kept by the master process: start without --no-supervisor".into());
+    }
     let h2 = config.limits.http2.enabled;
     let quic = config.listen.http3.is_some();
     uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2, quic });

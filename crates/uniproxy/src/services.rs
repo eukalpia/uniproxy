@@ -711,6 +711,7 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
         events: Arc::new(uniproxy_admin::NoEvents),
         acme: http.and_then(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|a| Box::new(certs::AcmeRuntime(a.control())) as _)),
         peers: None,
+        vrrp: crate::vrrp::reader().map(|read| Box::new(read) as _),
     }
 }
 

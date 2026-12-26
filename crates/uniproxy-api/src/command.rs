@@ -380,6 +380,10 @@ pub enum Command {
         dict: bool,
         section: Option<String>,
     },
+    /// `show vrrp [<section>]`: the addresses that are shared with other machines. (HAProxy has none.)
+    ShowVrrp {
+        section: Option<String>,
+    },
     ClearTable {
         name: String,
         filters: Vec<DataFilter>,
@@ -530,6 +534,7 @@ impl Command {
             Command::ShowEnv { .. } => "show env",
             Command::ShowTable(_) => "show table",
             Command::ShowPeers { .. } => "show peers",
+            Command::ShowVrrp { .. } => "show vrrp",
             Command::ClearTable { .. } => "clear table",
             Command::SetTable { .. } => "set table",
             Command::ClearCounters(CounterScope::Default) => "clear counters",

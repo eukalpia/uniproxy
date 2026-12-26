@@ -1412,6 +1412,7 @@ dependencies = [
  "uniproxy-spoe",
  "uniproxy-stick",
  "uniproxy-tls",
+ "uniproxy-vrrp",
 ]
 
 [[package]]

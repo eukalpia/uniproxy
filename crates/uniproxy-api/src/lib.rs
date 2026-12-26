@@ -38,6 +38,7 @@ pub mod sess;
 pub mod state_file;
 pub mod trust;
 pub mod peers;
+pub mod vrrp;
 pub mod ocsp;
 
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};

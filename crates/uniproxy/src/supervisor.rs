@@ -13,6 +13,7 @@
 //!   worker is told to finish gracefully. A new worker that fails to start leaves the old
 //!   one serving.
 //! - SIGTERM / SIGINT: forwarded to the worker (graceful shutdown); the master exits with it.
+//! - Addresses that are shared with other machines (`vrrp`) are the master's as well, see [`Vrrp`].
 
 use std::ffi::OsStr;
 use std::io::{Read, Write as _};
@@ -35,6 +36,7 @@ use uniproxy_quic::generation::{self, Generation, Generations};
 use crate::certs::{Files, wants_https};
 use crate::cli::Args;
 use crate::notify::{self, Systemd};
+use crate::vrrp::{self, Vrrp};
 use crate::{http3, log_forward, sockopts};
 use uniproxy_rt::note;
 
@@ -92,6 +94,7 @@ fn live_remove(pid: u32) {
 
 /// A second signal to the master: every worker is killed, and the master ends at once.
 fn kill_all_and_exit() -> ! {
+    vrrp::let_go();
     for pid in LIVE.lock().map(|l| l.clone()).unwrap_or_default() {
         let _ = inherit::kill(pid, libc::SIGKILL);
     }
@@ -127,7 +130,17 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     let streams = wanted.into_iter().map(|(a, n, o)| sockopts::listener(a, o).map(|(addr, opts)| (Place::Stream(addr), n, opts)));
     let datagrams = config.log_forwards.iter().flat_map(|f| &f.dgram_bind).map(|a| log_forward::datagram_place(a).map(|(addr, opts)| (Place::Udp(addr), 1, opts)));
     let http3 = l.http3.iter().filter(|_| https).map(|h| http3::place(h).map(|(addr, opts)| (Place::Udp(addr), threads, opts)));
-    streams.chain(datagrams).chain(http3).collect()
+    let shared = |want: Result<Want, String>| {
+        want.map(|(place, n, mut opts)| {
+            let addr = match place {
+                Place::Stream(addr) => addr.inet(),
+                Place::Udp(addr) => Some(addr),
+            };
+            opts.freebind = addr.is_some_and(|a| vrrp::is_shared(config, a.ip()));
+            (place, n, opts)
+        })
+    };
+    streams.chain(datagrams).chain(http3).map(shared).collect()
 }
 
 /// The sockets of one address. The file of a unix socket goes before them: nobody finds a file that
@@ -163,7 +176,8 @@ impl Listeners {
     /// left as it is, for the case that the worker they are meant for does not start.
     fn with(&self, config: &uniproxy_config::Config, args: &Args) -> Result<Listeners, String> {
         let open = |want: Want| match self.open.iter().find(|o| o.place == want.0) {
-            Some(o) if o.opts == want.2 => Ok(o.clone()),
+            // (Once it is open, it does not matter whether the address was here at that time.)
+            Some(o) if o.opts == ListenOpts { freebind: o.opts.freebind, ..want.2.clone() } => Ok(o.clone()),
             Some(o) => Err(format!("the listener options of {} changed: restart uniproxy to apply them", o.place)),
             None => Open::new(want).map(Rc::new),
         };
@@ -207,15 +221,19 @@ struct Workers {
     args: Vec<String>,
     generations: Generations,
     master_id: String,
+    /// Where a worker reads the state of the shared addresses.
+    vrrp: Option<(&'static str, String)>,
 }
 
 impl Workers {
     /// Starts one with the configuration `text`; waits (up to 30 s) until it reports ready. `Err` if it
     /// exits first.
     fn start(&mut self, listeners: &Listeners, text: &Arc<str>, reload: bool) -> Result<Worker, String> {
+        let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
+        command.args(&self.args).env(MASTER_ENV, &self.master_id).envs(self.vrrp.clone());
         let place = listeners.http3.then(|| self.generations.of_next_worker()).transpose().map_err(|e| format!("http3: {e}"))?;
         let generation = place.as_ref().map(Generation::number);
-        let started = start_worker(&self.args, &listeners.env(), text, place, reload, &self.master_id);
+        let started = start_worker(command, &listeners.env(), text, place, reload);
         if started.is_err() {
             self.forget(generation);
         }
@@ -242,11 +260,10 @@ impl Drop for InheritableFd {
 }
 
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
-fn start_worker(args: &[String], env: &str, text: &Arc<str>, place: Option<Generation>, reload: bool, master_id: &str) -> Result<(Child, File), String> {
+fn start_worker(mut command: Command, env: &str, text: &Arc<str>, place: Option<Generation>, reload: bool) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let wfd = InheritableFd(wfd);
-    let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
-    command.args(args).env(WORKER_ENV, "1").env(MASTER_ENV, master_id);
+    command.env(WORKER_ENV, "1");
     notify::ENV.iter().for_each(|name| _ = command.env_remove(name));
     if reload {
         command.env(RELOAD_ENV, "1");
@@ -331,7 +348,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     // addresses from it, and the file of the state.
     let args_of_worker = std::env::args().skip(1).chain(["--no-supervisor".into()]).collect();
     let master_id = uniproxy_acl::fetch::uuid_v7().ok_or("master_id: the clock is before 1970")?;
-    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), master_id };
+    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), master_id, vrrp: None };
     // The text that the worker runs with.
     let mut text: Arc<str> = args.source.read()?.into();
     let config = args.source.parse(&text)?;
@@ -341,9 +358,15 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     sockopts::note_backlog(&config);
     let mut keeper = Keeper::of(&config, args);
     keeper.check()?;
+    let mut vrrp = Vrrp::default();
+    let plan = vrrp.prepare(&config)?;
     let mut listeners = Listeners::default().with(&config, args)?;
     drop(config);
+    workers.vrrp = vrrp.env(&plan);
+    // What a process before this one has left on the interfaces goes at once.
+    vrrp.apply(plan);
     let mut worker = workers.start(&listeners, &text, false)?;
+    vrrp.serves(worker.id());
     note!("master {} running worker {}", std::process::id(), worker.id());
     let mut systemd = Systemd::from_env();
     systemd.tell("READY=1");
@@ -355,6 +378,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     loop {
         std::thread::sleep(Duration::from_millis(50));
         systemd.alive();
+        vrrp.tend();
         for i in (0..retiring.len()).rev() {
             if !matches!(retiring[i].process.try_wait(), Ok(None)) {
                 let old = retiring.swap_remove(i);
@@ -369,15 +393,19 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                 note!("SIGHUP: reloading {}", args.source.name());
                 let read = args.source.read().and_then(|t| {
                     let config = args.source.parse(&t)?;
-                    listeners.with(&config, args).map(|open| (Arc::<str>::from(t), config, open))
+                    let plan = vrrp.prepare(&config)?;
+                    listeners.with(&config, args).map(|open| (Arc::<str>::from(t), config, open, plan))
                 });
                 match read {
                     Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
-                    Ok((new_text, config, open)) => {
+                    Ok((new_text, config, open, plan)) => {
                         // The old worker's state is written before the new one starts: it reads it.
                         keeper.save(worker.id(), &mut worker.link);
+                        let before = std::mem::replace(&mut workers.vrrp, vrrp.env(&plan));
                         match workers.start(&open, &new_text, true) {
                             Ok(new) => {
+                                vrrp.apply(plan);
+                                vrrp.serves(new.id());
                                 (text, failed) = (new_text, false);
                                 listeners = open; // addresses no longer wanted close with the old worker
                                 keeper = Keeper::of(&config, args);
@@ -398,7 +426,10 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                                     }
                                 }
                             }
-                            Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
+                            Err(e) => {
+                                workers.vrrp = before;
+                                note!("reload failed, the running worker keeps serving: {e}");
+                            }
                         }
                     }
                 }
@@ -406,6 +437,8 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             sig => {
                 note!("signal {sig}: stopping the worker");
                 systemd.tell("STOPPING=1");
+                // While this one still takes connections, for nobody else does yet.
+                vrrp.leave();
                 worker.signal(libc::SIGTERM);
                 keeper.save_last(&mut worker.link);
                 let status = worker.process.wait().map_err(|e| format!("waiting for the worker: {e}"))?;
@@ -430,9 +463,16 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             if let Ok(open) = config.as_ref().map_err(String::clone).and_then(|c| listeners.with(c, args)) {
                 listeners = open;
             }
+            let changed = config.as_ref().ok().filter(|_| !Arc::ptr_eq(&next, &text));
+            let plan = changed.and_then(|c| vrrp.prepare(c).map_err(|e| note!("{e}")).ok());
+            if let Some(plan) = &plan {
+                workers.vrrp = vrrp.env(plan);
+            }
             match workers.start(&listeners, &next, false) {
                 Ok(w) => {
                     note!("worker {} started", w.id());
+                    plan.into_iter().for_each(|plan| vrrp.apply(plan));
+                    vrrp.serves(w.id());
                     if let Ok(config) = &config
                         && !Arc::ptr_eq(&next, &text)
                     {
