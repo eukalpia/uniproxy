@@ -2,7 +2,7 @@
 
 use std::io;
 use std::mem::{self, MaybeUninit};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::RawFd;
 
 use uniproxy_addr::{Addr, Kind, UnixAddr};
@@ -179,8 +179,18 @@ pub(crate) fn unix_to(storage: &libc::sockaddr_storage, len: libc::socklen_t) ->
     }
 }
 
-/// Decodes a kernel-filled `sockaddr_storage`.
+/// Decodes a kernel-filled `sockaddr_storage`. An IPv4 client of a dual-stack socket has the same address as
+/// on an IPv4 socket.
 pub(crate) fn sockaddr_to(storage: &libc::sockaddr_storage) -> io::Result<SocketAddr> {
+    let addr = inet_to(storage)?;
+    Ok(match addr.ip() {
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(addr, |ip| (ip, addr.port()).into()),
+        IpAddr::V4(_) => addr,
+    })
+}
+
+/// The address as [`inet_from`] has encoded it.
+pub(crate) fn inet_to(storage: &libc::sockaddr_storage) -> io::Result<SocketAddr> {
     match storage.ss_family as libc::c_int {
         libc::AF_INET => {
             // SAFETY: the family says the storage holds a sockaddr_in.
@@ -192,10 +202,6 @@ pub(crate) fn sockaddr_to(storage: &libc::sockaddr_storage) -> io::Result<Socket
             // SAFETY: the family says the storage holds a sockaddr_in6.
             let sin6 = unsafe { &*(storage as *const _ as *const libc::sockaddr_in6) };
             let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
-            // An IPv4 client of a dual-stack socket: the same address as on an IPv4 socket.
-            if let Some(v4) = ip.to_ipv4_mapped() {
-                return Ok(SocketAddr::V4(SocketAddrV4::new(v4, u16::from_be(sin6.sin6_port))));
-            }
             Ok(SocketAddr::V6(SocketAddrV6::new(
                 ip,
                 u16::from_be(sin6.sin6_port),

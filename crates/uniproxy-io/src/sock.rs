@@ -226,7 +226,7 @@ pub fn open(addr: Addr, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>
     let mut socks = vec![listen(addr, opts.clone())?];
     if opts.reuse_port {
         // Port 0 has become a port, which must be the same for all.
-        let addr = local_addr(&socks[0])?;
+        let addr = sys::inet_to(&name_of(&socks[0])?.0)?;
         for _ in 1..count {
             socks.push(listen(addr, opts.clone())?);
         }
@@ -326,7 +326,7 @@ pub fn udp_open(addr: SocketAddr, count: usize, opts: &ListenOpts) -> io::Result
     let mut socks = vec![udp_with(&addr, &opts)?];
     if opts.reuse_port {
         // Port 0 has become a port, which must be the same for all.
-        let addr = local_addr(&socks[0])?;
+        let addr = sys::inet_to(&name_of(&socks[0])?.0)?;
         for _ in 1..count {
             socks.push(udp_with(&addr, &opts)?);
         }
@@ -403,6 +403,13 @@ pub fn local_addr(s: &Sock) -> io::Result<SocketAddr> {
 pub fn bound_to(s: &Sock) -> Option<Addr> {
     let (storage, len) = name_of(s).ok()?;
     sys::unix_to(&storage, len).map(Addr::Unix).or_else(|| sys::sockaddr_to(&storage).ok().map(Addr::Ip))
+}
+
+/// The address with which [`open`] and [`udp_open`] would bind such a socket. (`bound_to` gives an IPv4 address
+/// for one that is written as an IPv6 address.)
+pub(crate) fn bound_as(s: &Sock) -> Option<Addr> {
+    let (storage, len) = name_of(s).ok()?;
+    sys::unix_to(&storage, len).map(Addr::Unix).or_else(|| sys::inet_to(&storage).ok().map(Addr::Ip))
 }
 
 fn name_of(s: &Sock) -> io::Result<(libc::sockaddr_storage, libc::socklen_t)> {
