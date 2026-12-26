@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 
+pub use uniproxy_import_base::text::format_ms;
+
 /// The longest time that UniProxy takes: a hundred years.
 pub const MAX_SECONDS: u64 = 100 * 365 * 86_400;
 
@@ -47,17 +49,4 @@ pub fn parse_ms_or_none(text: &str) -> Result<Option<u64>, String> {
         return Err(format!("\"{text}\": длиннее 100 лет"));
     }
     Ok((ms > 0).then_some(ms))
-}
-
-/// Запись для YAML: наибольшая единица, которая делит значение точно.
-pub fn format_ms(ms: u64) -> String {
-    if ms.is_multiple_of(3_600_000) {
-        format!("{}h", ms / 3_600_000)
-    } else if ms.is_multiple_of(60_000) {
-        format!("{}m", ms / 60_000)
-    } else if ms.is_multiple_of(1_000) {
-        format!("{}s", ms / 1_000)
-    } else {
-        format!("{ms}ms")
-    }
 }

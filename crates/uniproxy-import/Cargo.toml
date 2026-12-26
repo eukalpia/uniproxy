@@ -15,6 +15,7 @@ name = "uniproxy-import"
 path = "src/main.rs"
 
 [dependencies]
+uniproxy-import-base = { path = "../uniproxy-import-base" }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-acl = { path = "../uniproxy-acl" }
 uniproxy-rules = { path = "../uniproxy-rules" }
