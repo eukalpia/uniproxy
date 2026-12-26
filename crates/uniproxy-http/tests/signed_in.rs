@@ -274,8 +274,12 @@ fn a_connection_that_has_been_signed_in_over_http2_ends_with_its_request() {
         let p = proxy(&over_h2(between, ""), HttpOptions::default());
         let answer = client(move || ask(&mut self::open(p), "Authorization: Negotiate user=ann\r\n")).await;
         assert_eq!(answer, "200 ann");
-        rt::sleep(Duration::from_millis(300)).await;
-        assert_eq!(*open.borrow(), [false]);
+        // (One that waits for others would stay for half a minute.)
+        let since = std::time::Instant::now();
+        while *open.borrow() != [false] {
+            assert!(since.elapsed() < Duration::from_secs(5), "{open:?}");
+            rt::sleep(Duration::from_millis(5)).await;
+        }
     });
 }
 
