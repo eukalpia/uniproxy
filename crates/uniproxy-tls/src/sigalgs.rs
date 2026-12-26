@@ -11,6 +11,7 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
 use rustls::{DigitallySignedStruct, DistinguishedName, PeerMisbehaved, SignatureAlgorithm, SignatureScheme};
 
+use crate::crl_info::Terms;
 use crate::error::Error;
 
 /// All that rustls has with `ring`: the name of OpenSSL and that of TLS.
@@ -167,16 +168,17 @@ fn allowed(schemes: &[SignatureScheme], dss: &DigitallySignedStruct) -> Result<(
     }
 }
 
-/// Wraps a client certificate verifier so that every verified chain's earliest `notAfter` is
-/// recorded for the handshake's session ticket or cache entry.
+/// Wraps a client certificate verifier so that the end of every verified chain, and of the revocation
+/// lists that it needs, is recorded for the handshake's session ticket or cache entry.
 #[derive(Debug)]
 pub(crate) struct NotingExpiry {
     inner: Arc<dyn ClientCertVerifier>,
+    lists: Terms,
 }
 
 impl NotingExpiry {
-    pub fn new(inner: Arc<dyn ClientCertVerifier>) -> NotingExpiry {
-        NotingExpiry { inner }
+    pub fn new(inner: Arc<dyn ClientCertVerifier>, lists: Terms) -> NotingExpiry {
+        NotingExpiry { inner, lists }
     }
 }
 
@@ -200,7 +202,7 @@ impl ClientCertVerifier for NotingExpiry {
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
         let verified = self.inner.verify_client_cert(end_entity, intermediates, now)?;
-        crate::tickets::note_cert_expiry(crate::tickets::chain_not_after(end_entity, intermediates));
+        crate::tickets::note_cert_expiry(crate::tickets::chain_until(end_entity, intermediates, &self.lists));
         Ok(verified)
     }
 

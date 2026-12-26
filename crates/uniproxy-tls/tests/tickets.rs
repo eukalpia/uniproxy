@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use common::{Ca, Leaf, both, ca, crl, leaf, leaf_serial, leaf_validity, recv_exact, run, send_bytes};
+use common::{Ca, Leaf, both, ca, ca_named, crl, leaf, leaf_serial, leaf_validity, recv_exact, run, send_bytes};
 use rustls::SignatureScheme;
 use rustls::pki_types::ServerName;
 use uniproxy_rt::{TcpListener, TcpStream};
@@ -327,6 +327,49 @@ fn committing_a_new_crl_invalidates_tickets_for_revoked_clients() {
             served.commit_trust(TrustKind::Crl, "crl.pem").unwrap();
             let (s, _) = handshake(live.get(), client).await;
             assert!(s.is_err(), "revoked client resumed after CRL commit: {min:?}");
+        }
+    });
+}
+
+/// A list of revoked certificates that is too old refuses every certificate that needs it (`crl-file`), also the one
+/// that has been shown already: a session is resumed only as long as the list is current. That of another CA in
+/// the same file does not matter.
+#[test]
+fn a_session_with_a_certificate_is_resumed_only_while_the_revocation_list_is_current() {
+    run(async {
+        let (ca, other) = (ca(), ca_named("another CA"));
+        let srv = leaf(&ca, &["localhost"]);
+        let cli = leaf(&ca, &["client.test"]);
+        let now = time::OffsetDateTime::now_utc();
+        let end = now + time::Duration::seconds(3);
+        let week = time::Duration::days(7);
+        let ends = crl(&ca, &[], end);
+        let stays = [crl(&other, &[], now + time::Duration::seconds(1)), crl(&ca, &[], now + week)].concat();
+        let text = file(&[&key(80), &key(80), &key(80)]);
+        let mut cases = Vec::new();
+        for (min, max) in BOTH {
+            for tickets in [true, false] {
+                let p = TlsParams { tickets, session_cache: if tickets { 0 } else { 100 }, session_lifetime: Duration::from_secs(3600), ..params(Some(keys_of(&text)), min, max) };
+                let make = |crl: &str| {
+                    let store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());
+                    let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: Some(crl.as_bytes()), verify_pem: None };
+                    server_config_params(store, &[], &p, Some(auth)).unwrap()
+                };
+                let of = |crl: &str| (make(crl), client_with_cert(&ca, &cli, min, max));
+                cases.push((format!("{min:?} tickets: {tickets}"), of(&ends), of(&stays)));
+            }
+        }
+        for (what, (server, client), (other_server, other_client)) in &cases {
+            assert!(resumes(server.clone(), server.clone(), client.clone()).await, "{what}: the list is current");
+            assert!(resumes(other_server.clone(), other_server.clone(), other_client.clone()).await, "{what}");
+        }
+        assert!(time::OffsetDateTime::now_utc() < end, "the machine is too slow for this test");
+        let left = end + time::Duration::seconds(1) - time::OffsetDateTime::now_utc();
+        uniproxy_rt::sleep(left.try_into().unwrap()).await;
+        for (what, (server, client), (other_server, other_client)) in &cases {
+            assert!(handshake(server.clone(), client.clone()).await.0.is_err(), "{what}: the list is too old");
+            let (s, _) = handshake(other_server.clone(), other_client.clone()).await;
+            assert!(s.expect("the list of its own CA is current").negotiated().unwrap().resumed, "{what}");
         }
     });
 }

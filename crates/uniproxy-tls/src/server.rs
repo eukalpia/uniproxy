@@ -11,6 +11,7 @@ use uniproxy_buf::Buf;
 use uniproxy_rt::TcpStream;
 
 use crate::cert::CertStore;
+use crate::crl_info::Terms;
 use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
 use crate::params::{CipherOrder, TlsParams};
@@ -218,9 +219,12 @@ pub(crate) fn client_verifier(
     if c.verify_pem.is_some() && ca_names {
         builder = builder.clear_root_hint_subjects().add_root_hint_subjects(named);
     }
+    let mut terms = Terms::default();
     if let Some(pem) = c.crl_pem {
+        let lists = crate::params::crls_from_pem(pem)?;
+        terms = Terms::of(&lists);
         // Expired lists are refused: rustls-webpki ignores nextUpdate unless asked.
-        builder = builder.with_crls(crate::params::crls_from_pem(pem)?).enforce_revocation_expiration();
+        builder = builder.with_crls(lists).enforce_revocation_expiration();
     }
     if !c.required {
         builder = builder.allow_unauthenticated();
@@ -229,7 +233,7 @@ pub(crate) fn client_verifier(
         builder = builder.clear_root_hint_subjects();
     }
     let verifier = builder.build().map_err(|e| Error::Roots(e.to_string()))?;
-    Ok(Arc::new(crate::sigalgs::NotingExpiry::new(verifier)))
+    Ok(Arc::new(crate::sigalgs::NotingExpiry::new(verifier, terms)))
 }
 
 /// A server-side TLS connection on top of an accepted [`TcpStream`].
