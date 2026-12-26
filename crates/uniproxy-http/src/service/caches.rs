@@ -1,6 +1,8 @@
 //! The response caches of the sites: what the configuration says of them, and those on the disk, which
 //! all threads share and which begin with the process.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -188,7 +190,15 @@ impl HttpService {
     /// Begins with the caches on the disk. The process runs as the user that it stays by now, and no
     /// thread serves yet.
     pub fn start_disk_caches(&self) -> Result<(), String> {
-        self.start_disk_caches_in(|path| Ok(Box::new(OwnDir::open(path)?)))
+        // (The configuration has looked at the paths. A link of the system or a mount may still lead to one place.)
+        let taken = RefCell::new(HashMap::new());
+        self.start_disk_caches_in(|path| {
+            let dir = OwnDir::open(path)?;
+            match taken.borrow_mut().insert(dir.id()?, path.to_owned()) {
+                None => Ok(Box::new(dir)),
+                Some(other) => Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("it is the same directory as {}, which another site has", other.display()))),
+            }
+        })
     }
 
     /// The same with directories that `open` opens. (The tests have some on a disk that is slow.)

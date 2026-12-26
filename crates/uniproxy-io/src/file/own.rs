@@ -135,6 +135,17 @@ impl OwnDir {
         &self.0.0
     }
 
+    /// The device and the inode: two paths may lead to one directory.
+    pub fn id(&self) -> io::Result<(u64, u64)> {
+        // SAFETY: `stat` is numbers, for which zeroes are valid.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is open, and `st` is writable.
+        cvt(unsafe { libc::fstat(self.fd().as_raw_fd(), &raw mut st) })?;
+        // (The types of these numbers differ from system to system.)
+        #[allow(clippy::unnecessary_cast)]
+        Ok((st.st_dev as u64, st.st_ino as u64))
+    }
+
     /// Creates the file `name` (parts with single slashes between them) for writing. The directories
     /// on the way are made if they are missing. Fails if there is a file of this name.
     pub fn create(&self, name: &str) -> io::Result<std::fs::File> {
