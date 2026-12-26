@@ -70,13 +70,6 @@ impl Listen {
     pub fn rules_before(&self, site: &Site) -> (&[RuleText], &[NamedText]) {
         self.of_site(site).map_or((&self.tcp_request, &self.acls), |l| (&l.tcp_request, &l.acls))
     }
-
-    /// Все адреса, на которых принимают HTTP и HTTPS, с параметрами. HTTP/3 и админ-эндпоинт — нет.
-    pub fn web(&self) -> impl Iterator<Item = (&Address, &ListenOptions)> {
-        let main = [(self.http.as_ref(), &self.http_opts), (self.https.as_ref(), &self.https_opts)];
-        let main = main.into_iter().filter_map(|(address, opts)| Some((address?, opts)));
-        main.chain(self.more.iter().map(|l| (&l.address, &l.opts))).flat_map(|(first, opts)| opts.all(first).map(move |a| (a, opts)))
-    }
 }
 
 /// Параметры сокета слушателя: объектная форма `listen: {http: {address: ..., backlog: ...}}`.

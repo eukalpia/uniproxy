@@ -14,7 +14,7 @@ simpler configuration, memory safety, and more speed.
   streaming both ways), FastCGI servers, WebSocket, raw TCP, unix sockets
 - Files from the disk as a web server: ranges, conditions, precompressed files, listings
 - TLS with SNI, automatic certificates (ACME), client certificates (mTLS), TLS to servers
-- Routing by host, path, method, header and query
+- Routing by host, path, method, header and query; several ports, each with sites, limits and rules of its own
 - HAProxy ACLs, sample fetches and converters; `http-request`, `http-response`,
   `http-after-response` and `tcp-request` rules; stick tables
 - Load balancing with queues, weights, slow start, backup servers, cookie persistence, retries

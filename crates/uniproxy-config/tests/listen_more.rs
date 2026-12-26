@@ -133,7 +133,7 @@ fn a_listener_of_sites_may_have_several_addresses() {
     let l = &c.listen;
     assert_eq!(text(l.http_opts.all(l.http.as_ref().unwrap()).collect()), ":80 127.0.0.1:8080");
     assert_eq!((text(l.https_opts.all(l.https.as_ref().unwrap()).collect()), l.https_opts.backlog), ("10.0.0.1:443 [::1]:443".into(), Some(99)));
-    assert_eq!(text(l.web().map(|(a, _)| a).collect()), ":80 127.0.0.1:8080 10.0.0.1:443 [::1]:443 :81 unix:/run/x.sock");
+    assert_eq!(text(l.more[0].opts.all(&l.more[0].address).collect()), ":81 unix:/run/x.sock");
 
     let http = |list: &str| with(&format!("  http: {list}\n"), &["a.test"]);
     refused(&http("[]"), &["от 1 до 64"]);

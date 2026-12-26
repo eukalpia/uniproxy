@@ -990,7 +990,7 @@
 "proxy/bind":
   status: partial
   ours: "listen.http, listen.https, tcp[].listen; тест proxies_tcp_end_to_end"
-  note: "HTTP: по одному адресу для открытого и для TLS (несколько bind с разными портами — ошибка импорта), в TCP — слушатель на каждый bind; диапазоны портов на bind не поддержаны; опции см. раздел bind"
+  note: "HTTP: список адресов у слушателя, фронтенды на других адресах — listen.more со своими сайтами (crates/uniproxy-http/src/frontend.rs, crates/uniproxy-import/src/routes/listeners.rs; тесты listen_more.rs и listeners.rs), в TCP — слушатель на каждый bind; диапазоны портов на bind не поддержаны; опции см. раздел bind"
 "proxy/server":
   status: partial
   ours: "sites[].routes[].to, tcp[].to; тест single_backend_scalar_and_object_forms"
@@ -6469,7 +6469,7 @@
 "proxy/stats enable":
   status: done
   ours: "маршрут stats -> crates/uniproxy-http/src/stats_page, crates/uniproxy-admin/src/stats_page; импорт: crates/uniproxy-import/src/interp/stats.rs, routes/stats_page.rs; тесты the_page_and_its_other_forms_show_the_numbers_of_show_stat (uniproxy-http/tests/stats_page.rs), an_imported_listen_stats_is_a_page_that_works (uniproxy/tests/stats_page.rs)"
-  note: "frontend, listen, backend и defaults; страница без входа переносится с public: true и предупреждением; listen stats со своим адресом рядом с другим фронтендом HTTP не переносится (один адрес HTTP на процесс), об этом предупреждение; кроме того, есть listen.admin с панелью /ui"
+  note: "frontend, listen, backend и defaults; страница без входа переносится с public: true и предупреждением; listen stats со своим адресом остаётся на нём (listen.more); кроме того, есть listen.admin с панелью /ui"
 "proxy/stats uri":
   status: done
   ours: "stats.uri -> crates/uniproxy-http/src/stats_page/mod.rs (takes); тесты the_page_wants_its_login_and_everything_else_does_not, the_defaults_are_those_of_haproxy_and_an_open_page_is_told_of"

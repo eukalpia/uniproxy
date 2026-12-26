@@ -263,6 +263,10 @@ fn the_check_tells_what_is_wrong_with_an_address() {
     }
     let (good, said) = check("more-check", &format!("{tls}{}", site("a.example.org@x", "x", "")));
     assert!(good, "{said}");
+    // Behind a default certificate it can be reached.
+    let pem = write_config("more-check-pem", &leaf(&["b.test"]).both());
+    let (good, said) = check("more-check", &format!("tls: {{ default_cert: {pem:?} }}\n{tls}{}", site("a.test@x", "x", "")));
+    assert!(good && said.contains("сертификат по умолчанию"), "{said}");
     // The page of statistics that everybody may see is told of here as well.
     let page = "  \"*@x\":\n    routes: [{ stats: { uri: /, public: true } }]\n";
     let (good, said) = check("more-check", &of("\":8099\"", page));

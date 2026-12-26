@@ -8,6 +8,7 @@ use std::sync::Arc;
 use uniproxy_config::Config;
 use uniproxy_config::model::{MoreListen, Site, TlsMode};
 use uniproxy_http::TlsConfigs;
+use uniproxy_rt::note;
 use uniproxy_tls::{ListenerCerts, ServedCerts, TlsParams};
 
 use super::acme::{Auto, proves_wildcards, publicly_certifiable};
@@ -19,8 +20,8 @@ fn sites_of<'a>(config: &'a Config, l: &'a MoreListen) -> impl Iterator<Item = &
 }
 
 /// The certificates of `l`, the address with the number `on` (see [`Auto`]). Its sites have one each, or
-/// will get it from an authority: those go to `auto`. One that cannot get any is an error, for nobody
-/// would ever reach it.
+/// will get it from an authority: those go to `auto`. One that cannot get any is shown behind the default
+/// certificate, and without that it is an error, for nobody would ever reach it.
 pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<ServedCerts>, files: Files<'_>, auto: &mut Vec<Auto>) -> Result<ListenerCerts, String> {
     let certs = all.listener();
     let strict = config.tls.strict_sni;
@@ -42,6 +43,7 @@ pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<Served
         }
     }
     let found = set.found;
+    let has_default = !strict && (config.tls.default_cert.is_some() || sites_of(config, l).any(|s| s.host == "*" && matches!(s.tls, TlsMode::Manual { .. })));
     // Whatever name a client asks for is the business of `*`, and so is one that asks for none.
     add_own(&certs, sites_of(config, l), files, |pair, hosts| {
         if !strict && hosts.iter().any(|h| h == "*") {
@@ -62,6 +64,10 @@ pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<Served
             auto.push(Auto { section: section.clone(), host: site.host.clone(), on });
             continue;
         };
+        if has_default {
+            note!("warning: сайт {}: нет сертификата на это имя, а {why}: клиенты увидят сертификат по умолчанию", site.key());
+            continue;
+        }
         return Err(format!("сайт {}: нет сертификата: в tls.certs его нет, а {why}. Задайте сайту tls: {{cert, key}}", site.key()));
     }
     Ok(certs)
