@@ -30,6 +30,7 @@ use uniproxy_rt::{self as rt, Handle, Parting, PathState, TcpStream};
 use crate::errand;
 use crate::gate::{Full, Gate};
 use crate::lb::Server;
+use crate::live::{self, Event, Seen};
 
 pub use quic::{OpenRequest, QuicState, QuicView, QuicWhich};
 mod quic;
@@ -218,6 +219,7 @@ impl Session {
             }
             Session(listed)
         });
+        session.0.happens(Event::New, None);
         errand::take_part();
         session
     }
@@ -303,6 +305,7 @@ impl Session {
     pub fn count_request(&self) {
         self.0.requests.set(self.0.requests.get().saturating_add(1));
         self.works();
+        self.0.happens(Event::Request, None);
     }
 
     /// Something is being done for the client from now on.
@@ -324,6 +327,7 @@ impl Session {
     /// `server` is being asked for it.
     pub fn asks(&self, server: &Server) {
         self.0.server.set(server.number());
+        self.0.happens(Event::Server, Some(server));
     }
 
     /// A 401 or 407 asked for NTLM or Negotiate: the connection is private to its server, as in
@@ -380,6 +384,20 @@ impl Session {
 }
 
 impl Listed {
+    /// For `trace` of the runtime API; mostly nobody wants to know.
+    fn happens(&self, event: Event, server: Option<&Server>) {
+        if let Some(came) = &self.came {
+            live::happens(event, || Seen {
+                id: self.id,
+                client: self.client.get(),
+                frontend: came.through.0.name(),
+                server: server.map(Server::name),
+                requests: self.requests.get(),
+                age: self.since.elapsed(),
+            });
+        }
+    }
+
     /// Whether its place is one of those that are all taken at `gate`.
     fn helps(&self, gate: &Arc<Gate>, full: Full) -> bool {
         let Some(Came { through, .. }) = &self.came else { return false };
@@ -406,6 +424,7 @@ impl Listed {
 
 impl Drop for Listed {
     fn drop(&mut self) {
+        self.happens(Event::End, None);
         if self.came.is_some() {
             // Without a list there is nothing to leave: the thread is ending.
             let _ = OPEN.try_with(|open| {
@@ -548,6 +567,7 @@ pub async fn kill(id: u64) -> bool {
         });
         found.is_some_and(|s| {
             s.killed.set(true);
+            s.happens(Event::Kill, None);
             let was_open = s.came.as_ref().is_some_and(|came| came.line.part(Parting::Close));
             let task = s.task.take();
             task.into_iter().for_each(Waker::wake);

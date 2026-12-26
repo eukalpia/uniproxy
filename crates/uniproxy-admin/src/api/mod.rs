@@ -7,7 +7,7 @@ pub(crate) mod caches;
 mod certs;
 mod crt_lists;
 mod errors;
-mod events;
+pub(crate) mod events;
 mod frontends;
 mod info;
 mod libs;
@@ -22,6 +22,7 @@ mod quic;
 mod sess;
 pub(crate) mod stat;
 mod tables;
+pub(crate) mod trace;
 mod trust;
 mod wait;
 
@@ -29,7 +30,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, Response, ServerConns, ServerControl, ServerRef, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
+use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, Response, ServerConns, ServerControl, ServerRef, ServerState, Session, StatRow, TableSummary, TraceSettings, TraceSource, WaitCondition, SessQuery, SessionRows};
 use uniproxy_acl::sample::Sample;
 use uniproxy_core::lb::{Pool, Server};
 use uniproxy_core::overview;
@@ -198,6 +199,14 @@ impl Backend for Api<'_> {
         stat::rows(&self.admin.proxies)
     }
 
+    fn trace(&self) -> Option<TraceSource> {
+        Some(trace::source())
+    }
+
+    fn set_trace(&mut self, settings: TraceSettings) {
+        trace::set(settings);
+    }
+
     fn wait_check(&self, condition: &WaitCondition) -> Result<bool, String> {
         wait::check(self, condition)
     }
@@ -278,7 +287,7 @@ impl Backend for Api<'_> {
     }
 
     fn event_lines(&self, ring: &str) -> Option<Vec<Vec<u8>>> {
-        self.admin.events.lines(ring)
+        events::lines(&*self.admin.events, ring)
     }
 
     fn startup_logs(&self) -> String {

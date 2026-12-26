@@ -41,15 +41,18 @@ pub(super) async fn agent_loop(server: &Server, a: &AgentCheck, timeout: Duratio
 
 pub(super) async fn agent_once(server: &Server, a: &AgentCheck, timeout: Duration, way: &Way) -> Result<AgentReply, String> {
     // `agent-addr` names the agent's address; without it the agent is on the server's.
-    let ip = match a.addr {
+    // What the operator has said since then counts.
+    let said = server.checks_elsewhere();
+    let ip = match said.agent_addr.or(a.addr) {
         Some(ip) => ip,
         None => server.addr().ip().ok_or("the server is a unix socket: there is no port next to it")?,
     };
-    let addr = SocketAddr::new(ip, a.port);
+    let addr = SocketAddr::new(ip, said.agent_port.unwrap_or(a.port));
+    let send = said.agent_send.as_deref().or(a.send.as_deref()).filter(|text| !text.is_empty());
     let exchange = async {
         let stream = way.open(addr.into()).await.map_err(|e| format!("connect: {e}"))?;
-        if let Some(send) = &a.send {
-            let (r, _) = stream.send_all(Buf::from_vec(send.clone())).await;
+        if let Some(send) = send {
+            let (r, _) = stream.send_all(Buf::from_vec(send.to_vec())).await;
             r.map_err(|e| format!("write: {e}"))?;
         }
         let mut acc = Vec::new();

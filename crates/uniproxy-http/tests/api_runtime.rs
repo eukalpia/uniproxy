@@ -303,6 +303,55 @@ fn disable_health_stops_the_probes_and_enable_health_resumes_them() {
     });
 }
 
+/// The checks go where the operator says from the next one on, and so do the questions to the agent.
+#[test]
+fn set_server_sends_the_checks_and_the_agent_elsewhere() {
+    rt::block_on(async move {
+        let (sick, well) = (backend(|_| b"HTTP/1.1 500 no\r\ncontent-length: 0\r\n\r\n".to_vec()), backend(|_| ok("A")));
+        // An agent that wants to hear a word.
+        let asked = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (agent, well) = (asked.local_addr().unwrap().port(), well.addr.port());
+        std::thread::spawn(move || {
+            for mut s in asked.incoming().flatten() {
+                let mut word = [0; 5];
+                let is_right = s.read_exact(&mut word).is_ok() && &word == b"hello";
+                let _ = s.write_all(if is_right { b"down\n" } else { b"up\n" });
+            }
+        });
+        let yaml = format!(
+            "api: {{ token: \"{TOKEN}\" }}\nsites:\n  a.test:\n    to: [{{ addr: \"{}\", name: s1 }}]\n    \
+             health: {{ path: /up, every: 20ms, rise: 1, fall: 1, agent: {{ port: 1, inter: 20ms }} }}\n  b.test:\n    \
+             to: [{{ addr: \"{}\", name: s2 }}]\n    health: off\n",
+            sick.addr, sick.addr
+        );
+        let svc = service(&yaml, HttpOptions::default());
+        check_servers(&svc);
+        let admin = admin_of(&svc, Some(TOKEN));
+        client(move || {
+            let set = |words: &str| api(admin, &format!("set server a.test/s1 {words}"), Some(TOKEN));
+            let state = |at: usize| {
+                let said = api(admin, "show servers state a.test", None);
+                said.lines().nth(2).unwrap().split(' ').nth(at).unwrap().to_owned()
+            };
+            wait_until("the server is down", || state(5) == "0");
+            assert_eq!(set(&format!("check-port {well}")), "");
+            wait_until("it is up where the checks go now", || state(5) == "2");
+            assert_eq!([state(21), state(22)], [well.to_string(), "-".into()]);
+            assert_eq!(set("check-addr 127.0.0.1"), "");
+            assert_eq!(state(22), "127.0.0.1");
+
+            // Nobody listens where the agent was looked for.
+            assert_eq!(state(24), "1");
+            assert_eq!(set("agent-send hello") + &set(&format!("agent-addr 127.0.0.1 port {agent}")), "");
+            wait_until("its agent has taken it down", || state(5) == "0");
+            assert_eq!([state(23), state(24)], ["127.0.0.1".into(), agent.to_string()]);
+            assert_eq!(api(admin, "set server b.test/s2 check-port 80", Some(TOKEN)), "health checks are not enabled on this server\n");
+            assert_eq!(api(admin, "set server b.test/s2 agent-send x", Some(TOKEN)), "agent checks are not enabled on this server.\n");
+        })
+        .await;
+    });
+}
+
 #[test]
 fn set_server_agent_forces_the_state_the_agent_gives() {
     rt::block_on(async move {

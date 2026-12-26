@@ -4,9 +4,12 @@
 //! Methods with a default body are optional: the default is "not implemented" (for commands) or
 //! "nothing to report" (for listings), so a backend only overrides what it supports.
 
+use std::net::IpAddr;
+
 use crate::certs::CertFiles;
 use crate::ocsp::OcspFiles;
 use crate::crt_lists::CrtListFiles;
+use crate::trace::{TraceSettings, TraceSource};
 use crate::trust::TrustFiles;
 use crate::command::{AdminState, BackendCmd, CounterScope, HealthState, MapEntry, MapKind, RateLimit, ServerRef, Weight};
 use crate::level::Level;
@@ -193,6 +196,13 @@ pub trait Backend {
         None
     }
 
+    /// The source of `trace`, as it is set now. `None`: there is none.
+    fn trace(&self) -> Option<TraceSource> {
+        None
+    }
+
+    fn set_trace(&mut self, _settings: TraceSettings) {}
+
     /// Whether a `wait` condition holds: `Ok(true)` when it does, `Ok(false)` while it does not,
     /// `Err` with the reason when it never will. Checked again while the driver waits.
     fn wait_check(&self, _condition: &crate::command::WaitCondition) -> Result<bool, String> {
@@ -279,6 +289,11 @@ pub trait ServerControl {
     fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<String, String>;
     fn set_health(&mut self, state: HealthState) -> Result<(), String>;
     fn set_agent(&mut self, up: bool) -> Result<(), String>;
+    /// Where the health checks go from now on; `None`: that stays.
+    fn set_check_place(&mut self, addr: Option<IpAddr>, port: Option<u16>) -> Result<(), String>;
+    fn set_agent_place(&mut self, addr: Option<IpAddr>, port: Option<u16>) -> Result<(), String>;
+    /// What the agent is sent.
+    fn set_agent_send(&mut self, text: &str) -> Result<(), String>;
     fn set_health_check(&mut self, enabled: bool) -> Result<(), String>;
     fn set_agent_check(&mut self, enabled: bool) -> Result<(), String>;
     fn set_maxconn(&mut self, value: u32) -> Result<(), String>;

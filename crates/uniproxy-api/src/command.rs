@@ -2,6 +2,7 @@
 //! applies a `Command` to a `Backend`.
 
 use std::fmt;
+use std::net::IpAddr;
 
 use crate::keywords;
 use crate::level::Level;
@@ -156,6 +157,12 @@ pub enum ServerCmd {
     },
     /// `set server <b>/<s> agent up|down`.
     Agent { target: ServerRef, up: bool },
+    /// `set server <b>/<s> check-addr <ip> [port <p>]` and `check-port <p>`.
+    CheckPlace { target: ServerRef, addr: Option<IpAddr>, port: Option<u16> },
+    /// `set server <b>/<s> agent-addr <ip> [port <p>]` and `agent-port <p>`.
+    AgentPlace { target: ServerRef, addr: Option<IpAddr>, port: Option<u16> },
+    /// `set server <b>/<s> agent-send <text>`.
+    AgentSend { target: ServerRef, text: String },
     /// `enable health` / `disable health`.
     HealthCheck { target: ServerRef, enabled: bool },
     /// `enable agent` / `disable agent`.
@@ -377,6 +384,10 @@ pub enum Command {
         thread: Option<i64>,
     },
     ShowThreads,
+    /// `trace [<source> [<statement>]*]`: the words after it.
+    Trace(Vec<String>),
+    /// `show trace [<source>]`.
+    ShowTrace(Option<String>),
     /// `show cache`.
     ShowCache,
     /// `clear cache [<site>]`: forgets what is in the response caches, or in that of one site. HAProxy
@@ -551,6 +562,8 @@ impl Command {
             Command::ShowActivity { .. } => "show activity",
             Command::ShowResolvers { .. } => "show resolvers",
             Command::ShowThreads => "show threads",
+            Command::Trace(_) => "trace",
+            Command::ShowTrace(_) => "show trace",
             Command::ShowCache => "show cache",
             Command::ClearCache { .. } => "clear cache",
             Command::ShowEnv { .. } => "show env",
@@ -584,6 +597,9 @@ impl Command {
                 | ServerCmd::Weight { .. }
                 | ServerCmd::Addr { .. }
                 | ServerCmd::Health { .. }
+                | ServerCmd::CheckPlace { .. }
+                | ServerCmd::AgentPlace { .. }
+                | ServerCmd::AgentSend { .. }
                 | ServerCmd::Agent { .. } => "set server",
                 ServerCmd::HealthCheck { .. } => "disable health",
                 ServerCmd::AgentCheck { .. } => "disable agent",

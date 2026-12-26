@@ -39,6 +39,7 @@ pub mod roster;
 pub mod sess;
 pub mod state_file;
 pub mod talk;
+pub mod trace;
 pub mod trust;
 pub mod peers;
 pub mod vrrp;
@@ -47,6 +48,7 @@ pub mod ocsp;
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
 pub use ocsp::{OcspEntry, OcspFiles, OcspFormat};
 pub use crt_lists::{CrtListFiles, SniLine};
+pub use trace::{TRACE_RING, TraceSettings, TraceSource, TraceState};
 pub use trust::{CrlDetails, FileKind, TrustFiles, TrustInfo, TrustItem, TrustListing};
 pub use backend::{
     Backend, CliSocket, EventRing, FrontendControl, MapMatch, MapRow, MapTable, ServerControl, StickTable,
@@ -62,6 +64,7 @@ pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, OF_OPERATORS, Response, Sessi
 pub use level::Level;
 pub use roster::{Purged, Roster, RosterCmd};
 pub use errors::render_errors;
+pub use events::MAX_EVENT_LINES;
 pub use quic::{QuicFilter, QuicFormat, QuicQuery, QuicRequest, QuicRow};
 pub use sess::{SessOf, SessQuery, SessionRow, SessionRows};
 pub use model::{

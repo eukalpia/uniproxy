@@ -204,7 +204,7 @@ impl Connection {
         if let Command::ShowEvents(options @ EventsOptions { ring: Some(ring), wait: true, help: false, .. }) = &command
             && self.session.level() >= Level::Operator
         {
-            return match endpoint.admin.events.follow(ring, options.seek_new) {
+            return match api::events::follow(&*endpoint.admin.events, ring, options.seek_new) {
                 Some(next) => self.follow(options, next).await,
                 None => self.answer(refused("No such event sink\n")).await,
             };

@@ -128,6 +128,15 @@ impl ServerControl for MockServer {
     fn set_agent(&mut self, _up: bool) -> Result<(), String> {
         Ok(())
     }
+    fn set_check_place(&mut self, addr: Option<std::net::IpAddr>, port: Option<u16>) -> Result<(), String> {
+        Err(format!("check {addr:?} {port:?}"))
+    }
+    fn set_agent_place(&mut self, addr: Option<std::net::IpAddr>, port: Option<u16>) -> Result<(), String> {
+        Err(format!("agent {addr:?} {port:?}"))
+    }
+    fn set_agent_send(&mut self, text: &str) -> Result<(), String> {
+        Err(format!("send {text:?}"))
+    }
     fn set_health_check(&mut self, enabled: bool) -> Result<(), String> {
         self.health_check = enabled;
         Ok(())
@@ -497,6 +506,31 @@ fn unknown_commands_use_haproxy_help_text() {
     // HAProxy only says it, with the level of what is no error.
     let mut session = Session::new(Level::User).with_severity(uniproxy_api::Severity::Number);
     assert!(execute(&parse_line("shw").unwrap()[0], &mut session, &mut be).text.starts_with("[6]: Unknown command: 'shw'"));
+}
+
+/// The mock says what it was asked for.
+#[test]
+fn set_server_moves_the_checks_and_the_agent() {
+    let mut be = Mock::new();
+    let mut say = |words: &str| text(&mut be, Level::Admin, &format!("set server be1/srv1 {words}"));
+    for (words, says) in [
+        ("check-addr 10.0.0.9", "check Some(10.0.0.9) None"),
+        ("check-addr ::1 port 81", "check Some(::1) Some(81)"),
+        ("check-port 0", "check None Some(0)"),
+        ("agent-addr 10.0.0.9 port 5555", "agent Some(10.0.0.9) Some(5555)"),
+        ("agent-port 5556", "agent None Some(5556)"),
+        ("agent-send hello\\ you", "send \"hello you\""),
+        // In HAProxy's words.
+        ("check-addr", "set server <b>/<s> check-addr requires an address and optionally a port."),
+        ("agent-port", "set server <b>/<s> agent-port requires a port."),
+        ("check-addr nowhere", "invalid addr 'nowhere'"),
+        ("check-port x", "provided port is not an integer"),
+        ("agent-addr 10.0.0.9 port 65536", "provided port is invalid"),
+    ] {
+        assert_eq!(say(words), format!("{says}\n"), "{words}");
+    }
+    assert!(say("colour red").starts_with("usage: set server <backend>/<server> addr | "));
+    assert_eq!(say("fqdn a.test"), "'set server fqdn' is not implemented.\n");
 }
 
 #[test]

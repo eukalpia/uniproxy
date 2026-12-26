@@ -149,6 +149,54 @@ fn a_session_that_waits_does_not_keep_the_process() {
     assert!(!socket.exists(), "its file goes with it");
 }
 
+/// `trace`: nothing is written down until somebody asks for it, and then what happens to each connection.
+#[test]
+fn a_trace_tells_what_happens_to_a_connection() {
+    let (socket, port) = (at("cs-trace"), free_port());
+    let server = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let _ = s.read(&mut [0; 4096]);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            }
+        });
+        addr
+    };
+    let text = format!(
+        "log: {{ access: off }}\nlisten:\n  http: \"127.0.0.1:{port}\"\n  https: off\n  command_sockets: [{{ address: \"unix:{}\", level: operator }}]\n\
+         sites:\n  app:\n    to: [{{ addr: \"{server}\", name: s1 }}]\n    health: off\n",
+        socket.display()
+    );
+    let _p = start(&write_config("cs-trace", &text));
+    let ask = || {
+        let mut s = connect(port);
+        s.write_all(b"GET / HTTP/1.1\r\nhost: app\r\nconnection: close\r\n\r\n").unwrap();
+        s.read_to_end(&mut Vec::new()).unwrap();
+    };
+    let say = |commands: &str| socat(&socket, commands).unwrap();
+    ask();
+    assert_eq!(say("show events buf0\n"), "\n");
+    assert!(say("show trace\n").contains(" [.] session    -> none "));
+    assert_eq!(say("trace session sink buf0 lock session start sess_new pause sess_end\n"), "\n");
+    ask();
+    let mut lines = String::new();
+    wait_for("the end of the connection is told", PATIENCE, || {
+        lines = say("show events buf0\n");
+        lines.contains("|sess_end]")
+    });
+    let events: Vec<&str> = lines.trim_end().lines().map(|l| l.split_once("|1|").unwrap().1).collect();
+    let ids: Vec<&str> = events.iter().map(|e| e.split(' ').nth(1).unwrap()).collect();
+    let names: Vec<&str> = events.iter().map(|e| e.split(']').next().unwrap()).collect();
+    assert_eq!(names, ["sess_new", "sess_request", "sess_server", "sess_end"], "{lines}");
+    assert!(ids.iter().all(|id| *id == ids[0]) && events[2].contains(" fe=http srv=s1 requests=1 age="), "{lines}");
+    assert!(say("trace 0;show trace session\n").starts_with("All traces now stopped\n\nTrace status for session:\n"));
+    ask();
+    assert_eq!(say("show events buf0\n"), lines);
+    assert_eq!(say("user;trace session start now\n"), "\nPermission denied\n\n");
+}
+
 #[test]
 fn a_port_for_everybody_is_not_opened() {
     let file = config("cs-open", "    - \"0.0.0.0:9\"\n");

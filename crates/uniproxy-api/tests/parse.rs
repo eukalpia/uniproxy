@@ -536,9 +536,9 @@ fn other_documented_commands_parse_to_unsupported() {
     assert_eq!(one("set anon on"), Command::SetAnon { on: true, key: None });
     assert_eq!(one("acme status"), Command::AcmeStatus);
     assert_eq!(
-        one("set server be/srv agent-addr 1.2.3.4"),
+        one("set server be/srv ssl on"),
         Command::Unsupported {
-            name: "set server agent-addr".into()
+            name: "set server ssl".into()
         }
     );
 }
@@ -682,7 +682,7 @@ fn show_errors_takes_a_proxy_and_a_side_in_either_order() {
 #[test]
 fn show_schema_json_is_one_json_object_that_names_the_info_fields() {
     assert_eq!(one("show schema json"), Command::ShowSchemaJson);
-    for key in ["\"$schema\"", "\"processNum\"", "\"anyOf\""] {
+    for key in ["\"$schema\"", "\"processNum\"", "\"flt\""] {
         assert!(uniproxy_api::schema::SCHEMA.contains(key), "{key}");
     }
     assert!(uniproxy_api::schema::SCHEMA.trim_start().starts_with('{'));

@@ -87,7 +87,9 @@ fn fqdn(srv: &Server) -> String {
 
 fn state(b: &Backend, be_id: u32, srv: &Server) -> ServerState {
     let (srv_addr, srv_port) = place(srv);
-    let (check_addr, check_port) = srv.check_place();
+    let (addr, port) = srv.check_place();
+    let elsewhere = srv.checks_elsewhere();
+    let (check_addr, check_port) = (elsewhere.check_addr.or(addr), elsewhere.check_port.unwrap_or(port));
     ServerState {
         be_id,
         be_name: b.name.clone(),
@@ -113,6 +115,8 @@ fn state(b: &Backend, be_id: u32, srv: &Server) -> ServerState {
         srv_check_port: check_port,
         srv_check_addr: check_addr.map(|a| a.to_string()).unwrap_or_default(),
         srv_use_ssl: u32::from(srv.tls.is_some()),
+        srv_agent_addr: elsewhere.agent_addr.map(|a| a.to_string()).unwrap_or_default(),
+        srv_agent_port: elsewhere.agent_port.unwrap_or(0),
         ..ServerState::default()
     }
 }
@@ -123,6 +127,13 @@ pub(crate) struct ServerCtl(pub Arc<Server>);
 /// clamped, so the caller's check against the largest weight refuses it.
 fn weight_percent(initial: u32, percent: u32) -> u32 {
     (u64::from(initial) * u64::from(percent) / 100).min(u64::from(u32::MAX)) as u32
+}
+
+impl ServerCtl {
+    fn agent_is_asked(&self) -> Result<(), String> {
+        let is_asked = self.0.agent_configured() && self.0.agent_enabled();
+        if is_asked { Ok(()) } else { Err("agent checks are not enabled on this server.".into()) }
+    }
 }
 
 impl ServerControl for ServerCtl {
@@ -194,10 +205,35 @@ impl ServerControl for ServerCtl {
     }
     /// `set server <b>/<s> agent up|down`: what the agent's next reply says wins again.
     fn set_agent(&mut self, up: bool) -> Result<(), String> {
-        if !self.0.agent_configured() || !self.0.agent_enabled() {
-            return Err("agent checks are not enabled on this server.".into());
-        }
+        self.agent_is_asked()?;
         self.0.set_agent_up(up);
+        Ok(())
+    }
+    fn set_check_place(&mut self, addr: Option<IpAddr>, port: Option<u16>) -> Result<(), String> {
+        if self.0.check_layer().is_none() || !self.0.health_switched_on() {
+            return Err("health checks are not enabled on this server".into());
+        }
+        self.0.send_checks(|to| {
+            to.check_addr = addr.or(to.check_addr);
+            to.check_port = port.or(to.check_port);
+        });
+        Ok(())
+    }
+    fn set_agent_place(&mut self, addr: Option<IpAddr>, port: Option<u16>) -> Result<(), String> {
+        self.agent_is_asked()?;
+        // (Without a port there is no agent.)
+        if port == Some(0) {
+            return Err("provided port is invalid".into());
+        }
+        self.0.send_checks(|to| {
+            to.agent_addr = addr.or(to.agent_addr);
+            to.agent_port = port.or(to.agent_port);
+        });
+        Ok(())
+    }
+    fn set_agent_send(&mut self, text: &str) -> Result<(), String> {
+        self.agent_is_asked()?;
+        self.0.send_checks(|to| to.agent_send = Some(text.as_bytes().into()));
         Ok(())
     }
     fn set_health_check(&mut self, enabled: bool) -> Result<(), String> {

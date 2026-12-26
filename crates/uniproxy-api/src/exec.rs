@@ -268,6 +268,17 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             None => Response::err(not_implemented("show threads")),
             Some(a) => Response::ok(render::render_threads(&a)),
         },
+        Command::Trace(words) => {
+            let Some(mut source) = backend.trace() else { return Response::err(not_implemented("trace")) };
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let said = crate::trace::statement(&words, &mut source);
+            backend.set_trace(source.settings);
+            said.map_or_else(Response::err, Response::ok)
+        }
+        Command::ShowTrace(name) => match backend.trace() {
+            Some(source) => crate::trace::show(name.as_deref(), &source).map_or_else(Response::err, Response::ok),
+            None => Response::err(not_implemented("show trace")),
+        },
         Command::ShowResolvers { id } => {
             let mut all = backend.resolvers();
             if let Some(id) = id {
@@ -423,6 +434,9 @@ fn server_command(cmd: &ServerCmd, backend: &mut dyn Backend) -> Response {
         | ServerCmd::Addr { target, .. }
         | ServerCmd::Health { target, .. }
         | ServerCmd::Agent { target, .. }
+        | ServerCmd::CheckPlace { target, .. }
+        | ServerCmd::AgentPlace { target, .. }
+        | ServerCmd::AgentSend { target, .. }
         | ServerCmd::HealthCheck { target, .. }
         | ServerCmd::AgentCheck { target, .. }
         | ServerCmd::Maxconn { target, .. }
@@ -439,6 +453,9 @@ fn server_command(cmd: &ServerCmd, backend: &mut dyn Backend) -> Response {
         ServerCmd::Addr { addr, port, .. } => srv.set_addr(addr, *port).map(|report| format!("{report}\n")),
         ServerCmd::Health { state, .. } => srv.set_health(*state).map(|()| String::new()),
         ServerCmd::Agent { up, .. } => srv.set_agent(*up).map(|()| String::new()),
+        ServerCmd::CheckPlace { addr, port, .. } => srv.set_check_place(*addr, *port).map(|()| String::new()),
+        ServerCmd::AgentPlace { addr, port, .. } => srv.set_agent_place(*addr, *port).map(|()| String::new()),
+        ServerCmd::AgentSend { text, .. } => srv.set_agent_send(text).map(|()| String::new()),
         ServerCmd::HealthCheck { enabled, .. } => {
             srv.set_health_check(*enabled).map(|()| String::new())
         }

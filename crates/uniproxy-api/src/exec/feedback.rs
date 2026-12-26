@@ -8,10 +8,10 @@ use crate::exec::{Response, Session};
 /// Syslog names, as HAProxy prints them for `set severity-output string`.
 const LOG_LEVELS: [&str; 8] = ["EMERG", "ALERT", "CRIT", "ERR", "WARNING", "NOTICE", "INFO", "DEBUG"];
 
-/// Commands whose text is data for a tool to read, not feedback. (A few that show one line are feedback for HAProxy.)
+/// Commands whose text is data for a tool to read, not feedback. (A few are feedback for HAProxy.)
 fn is_output(cmd: &Command) -> bool {
-    const ONE_LINE: [&str; 3] = ["show version", "show cli level", "show anon"];
-    cmd.keyword().is_some_and(|k| k.starts_with("show ") && !ONE_LINE.contains(&k.as_str()) || matches!(k.as_str(), "get map" | "get acl" | "dump stats-file"))
+    const SPOKEN: [&str; 4] = ["show version", "show cli level", "show anon", "show trace"];
+    cmd.keyword().is_some_and(|k| k.starts_with("show ") && !SPOKEN.contains(&k.as_str()) || matches!(k.as_str(), "get map" | "get acl" | "dump stats-file"))
 }
 
 /// The level of an answer: 3 of an error, and 6 of what is only said.

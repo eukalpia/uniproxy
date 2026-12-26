@@ -130,6 +130,8 @@ pub struct Server {
     pub(super) history: History,
     /// What the state file keeps of it, see [`super::kept`].
     pub(super) kept: Kept,
+    /// Where its checks go instead, see [`super::elsewhere`].
+    pub(super) elsewhere: Mutex<super::elsewhere::Elsewhere>,
     /// Агент сервера ответил `down`, `fail` или `stopped` (HAProxy `agent-check`).
     pub(super) agent_down: AtomicBool,
     /// The server has an agent check in its configuration.
@@ -237,6 +239,7 @@ impl Server {
             up: AtomicBool::new(true),
             history: History::from(monotonic_ms()),
             kept: Kept::new(spec.disabled),
+            elsewhere: Mutex::default(),
             agent_down: AtomicBool::new(false),
             agent_configured: AtomicBool::new(false),
             agent_enabled: AtomicBool::new(true),
