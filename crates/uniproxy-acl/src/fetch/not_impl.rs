@@ -5,7 +5,6 @@
 /// (fetch name, reason). Names are the spec keywords without arguments.
 #[rustfmt::skip]
 pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
-    ("acl", "needs the condition engine: acl() evaluates named ACLs (cond module)"),
     ("cpu_calls", "needs ctx: scheduler statistics (not in Ctx)"),
     ("cpu_ns_avg", "needs ctx: scheduler statistics (not in Ctx)"),
     ("cpu_ns_tot", "needs ctx: scheduler statistics (not in Ctx)"),
@@ -58,8 +57,6 @@ pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("ssl_fc_unique_id", "rustls does not expose the TLS unique channel binding"),
     ("distcc_body", "needs ctx: raw buffer and payload inspection (Layer 6)"),
     ("distcc_param", "needs ctx: raw buffer and payload inspection (Layer 6)"),
-    ("req.proto_http", "needs ctx: raw buffer and payload inspection (Layer 6)"),
-    ("req_proto_http", "needs ctx: raw buffer and payload inspection (Layer 6)"),
     ("internal.htx.data", "internal HTX representation, not applicable"),
     ("internal.htx.free", "internal HTX representation, not applicable"),
     ("internal.htx.free_data", "internal HTX representation, not applicable"),

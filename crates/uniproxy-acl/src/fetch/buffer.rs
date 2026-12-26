@@ -5,6 +5,8 @@
 
 use std::borrow::Cow;
 
+use uniproxy_h1::{Header, Limits, Status, parse_request};
+
 use crate::ctx::Ctx;
 use crate::fetch::Volatility;
 use crate::rdp;
@@ -54,6 +56,21 @@ pub(super) fn req_len<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>>
 /// `res.len`: the number of response bytes buffered so far.
 pub(super) fn res_len<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     Some(Sample::Int(ctx.res_payload()?.len() as i64))
+}
+
+/// `req.proto_http`: a parsed request, or bytes that the request parser takes as a whole head.
+/// Without a value while a head may still be on its way.
+pub(super) fn req_proto_http<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    if ctx.http_version().is_some() {
+        return Some(Sample::Bool(true));
+    }
+    let buf = ctx.req_payload()?;
+    let mut headers = [Header::default(); 101];
+    match parse_request(buf, &Limits::default(), &mut headers) {
+        Ok(Status::Complete { .. }) => Some(Sample::Bool(true)),
+        Ok(Status::Partial) => None,
+        Err(_) => Some(Sample::Bool(false)),
+    }
 }
 
 /// `req.payload(<offset>,<length>)`.

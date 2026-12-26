@@ -1,7 +1,9 @@
 //! Compiled sample expressions: a fetch followed by converters, with the cast rules.
 
 use std::fmt;
+use std::sync::Arc;
 
+use super::acl::{Acl, Tri};
 use super::parse::{Call, ParseError, err};
 use super::registry::Registry;
 
@@ -16,6 +18,9 @@ use crate::sample::{Arg, Kind, Sample};
 // Compiled sample expressions.
 // ---------------------------------------------------------------------------------------------
 
+/// The ACLs of one `acl()`, each with its `!`.
+type NamedAcls = Arc<[(bool, Arc<Acl>)]>;
+
 #[derive(Clone)]
 struct Step {
     def: &'static ConvDef,
@@ -29,6 +34,8 @@ pub struct Expr {
     fetch_args: Vec<Arg>,
     steps: Vec<Step>,
     out: Kind,
+    /// The ACLs that `acl()` asks, each with its `!`; `None` for every other fetch.
+    named: Option<NamedAcls>,
 }
 
 impl fmt::Debug for Expr {
@@ -58,6 +65,7 @@ impl Expr {
 
     /// Tells `f` what the converters of this expression do besides their results.
     pub fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
+        self.named.iter().flat_map(|named| named.iter()).for_each(|(_, acl)| acl.effects(f));
         self.steps.iter().for_each(|step| step.prep.data.effects(f));
     }
 
@@ -109,13 +117,19 @@ impl Expr {
 
     /// Evaluates the expression. `None` means the sample is missing.
     pub fn eval<'c>(&self, ctx: &'c dyn Ctx, scratch: &mut Scratch) -> Option<Sample<'c>> {
-        let s = (self.fetch.f)(ctx, &self.fetch_args)?;
+        let s = match &self.named {
+            Some(named) => Sample::Bool(all_of(named, ctx, scratch) == Tri::Pass),
+            None => (self.fetch.f)(ctx, &self.fetch_args)?,
+        };
         self.convert(s, ctx, scratch)
     }
 
     /// How the fetch's answer depends on buffered bytes (7.3.5). See [`Volatility`].
     pub fn volatility(&self) -> Volatility {
-        crate::fetch::volatility(self.fetch, &self.fetch_args)
+        match &self.named {
+            Some(named) if named.iter().any(|(_, acl)| acl.reads_the_buffer()) => Volatility::Growing,
+            _ => crate::fetch::volatility(self.fetch, &self.fetch_args),
+        }
     }
 
     /// Evaluates the expression and reports whether its answer may still change because the
@@ -127,6 +141,12 @@ impl Expr {
         scratch: &mut Scratch,
     ) -> (Option<Sample<'c>>, bool) {
         let may = ctx.payload_may_change();
+        if let Some(named) = &self.named {
+            return match all_of(named, ctx, scratch) {
+                Tri::Miss => (None, may),
+                answer => (self.convert(Sample::Bool(answer == Tri::Pass), ctx, scratch), false),
+            };
+        }
         let sample = self.eval(ctx, scratch);
         let changing = may
             && match self.volatility() {
@@ -188,6 +208,37 @@ fn check_arity(name: &str, spec: ArgSpec, got: usize) -> Result<(), String> {
     }
 }
 
+/// The ACLs that the arguments of `acl()` name; they must be declared before it.
+fn named_acls(env: &PrepEnv, args: &[Arg], pos: usize) -> Result<NamedAcls, ParseError> {
+    args.iter()
+        .map(|arg| {
+            let Arg::Str(word) = arg else { return err(pos, "acl() takes the names of ACLs") };
+            let (negate, name) = match word.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, word.as_str()),
+            };
+            match env.acls.and_then(|acls| acls.get(name)) {
+                Some(acl) => Ok((negate, Arc::clone(acl))),
+                None => err(pos, format!("there is no acl '{name}'")),
+            }
+        })
+        .collect()
+}
+
+/// Whether every one of `named` holds. Undecided while one that could still fail may change.
+fn all_of(named: &[(bool, Arc<Acl>)], ctx: &dyn Ctx, scratch: &mut Scratch) -> Tri {
+    let mut answer = Tri::Pass;
+    for (negate, acl) in named {
+        let one = acl.eval_tri(ctx, scratch);
+        match if *negate { !one } else { one } {
+            Tri::Fail => return Tri::Fail,
+            Tri::Miss => answer = Tri::Miss,
+            Tri::Pass => {}
+        }
+    }
+    answer
+}
+
 /// Compiles a sample expression from its calls. `pos` is for error messages.
 pub(super) fn compile_expr(
     reg: &Registry,
@@ -209,6 +260,7 @@ pub(super) fn compile_expr(
     crate::fetch::note(fdef.name);
     // A suffix method only applies when nothing is converted afterwards (7.1).
     let implied = if calls.len() > 1 { None } else { implied };
+    let named = if fdef.name == "acl" && reg.is_builtin(fdef) { Some(named_acls(env, &first.args, pos)?) } else { None };
     let mut out = fdef.out;
     let mut steps = Vec::new();
     for call in &calls[1..] {
@@ -230,7 +282,7 @@ pub(super) fn compile_expr(
         steps.push(Step { def, prep });
     }
     Ok((
-        Expr { fetch: fdef, fetch_args: first.args.clone(), steps, out },
+        Expr { fetch: fdef, fetch_args: first.args.clone(), steps, out, named },
         implied,
     ))
 }

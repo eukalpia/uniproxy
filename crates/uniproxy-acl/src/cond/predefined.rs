@@ -5,8 +5,7 @@
 pub(super) const PREDEFINED: &[(&str, &str)] = &[
     ("FALSE", "always_false"),
     ("TRUE", "always_true"),
-    // Every parsed request has a version; a TCP session has none (7.4: req.proto_http).
-    ("HTTP", "req.ver -m found"),
+    ("HTTP", "req.proto_http"),
     ("HTTP_1.0", "req.ver -m str 1.0"),
     ("HTTP_1.1", "req.ver -m str 1.1"),
     ("HTTP_2.0", "req.ver -m str 2.0"),

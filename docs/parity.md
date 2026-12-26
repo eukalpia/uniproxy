@@ -20,13 +20,13 @@
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 172 | 4 | 0 | 5 | 0 | 98.9% |
-| Выборки: внутреннее состояние (7.3.2) | 62 | 51 | 2 | 0 | 1 | 8 | 85.2% |
+| Выборки: внутреннее состояние (7.3.2) | 62 | 52 | 2 | 0 | 1 | 7 | 86.9% |
 | Выборки: уровень 4 (7.3.3) | 239 | 224 | 14 | 0 | 1 | 0 | 97.1% |
 | Выборки: уровень 5 (7.3.4) | 116 | 74 | 4 | 0 | 29 | 9 | 87.4% |
-| Выборки: буфер, уровень 6 (7.3.5) | 32 | 26 | 2 | 0 | 0 | 4 | 84.4% |
+| Выборки: буфер, уровень 6 (7.3.5) | 32 | 28 | 2 | 0 | 0 | 2 | 90.6% |
 | Выборки: HTTP, уровень 7 (7.3.6) | 97 | 96 | 1 | 0 | 0 | 0 | 99.5% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 14 | 0 | — |
-| Предопределённые ACL (7.4) | 23 | 22 | 0 | 0 | 0 | 1 | 95.7% |
+| Предопределённые ACL (7.4) | 23 | 23 | 0 | 0 | 0 | 0 | 100.0% |
 | Псевдонимы log-format, % (8.2.6) | 65 | 57 | 8 | 0 | 0 | 0 | 93.8% |
 | Фильтры (9.x) | 21 | 17 | 0 | 0 | 2 | 2 | 89.5% |
 | FastCGI-приложения (10.x) | 13 | 9 | 1 | 3 | 0 | 0 | 96.2% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 70 | 47 | 1 | 15 | 21 | 68.0% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1359** | **220** | **78** | **228** | **150** | **85.6%** |
+| **Итого** | **2035** | **1363** | **220** | **78** | **228** | **146** | **85.8%** |
 
 ## Обозначения статусов
 
@@ -1157,7 +1157,7 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `acl` | 7.3.2 (стр. 25169) | todo |  |  |
+| `acl` | 7.3.2 (стр. 25169) | done | acl() -> crates/uniproxy-acl/src/cond/expr.rs (named_acls); тест the_acl_fetch_is_true_when_every_named_acl_holds | ACL объявляется до выражения; до 12 имён, ! отрицает |
 | `act_conn` | 7.3.2 (стр. 25170) | done | crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs) |  |
 | `always_false` | 7.3.2 (стр. 25171) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `always_true` | 7.3.2 (стр. 25172) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
@@ -1605,7 +1605,7 @@
 | `req.len` | 7.3.5 (стр. 28629) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_len); тест req_len_is_the_buffered_byte_count |  |
 | `req.payload` | 7.3.5 (стр. 28630) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_payload); тест payload_reads_a_window_at_an_offset |  |
 | `req.payload_lv` | 7.3.5 (стр. 28631) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_payload_lv); тест payload_lv_reads_a_length_prefixed_block |  |
-| `req.proto_http` | 7.3.5 (стр. 28632) | todo |  |  |
+| `req.proto_http` | 7.3.5 (стр. 28632) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_proto_http); тест req_proto_http_reads_the_bytes_of_a_tcp_client | разобранный запрос или целая голова HTTP/1 в буфере; предопределённый ACL HTTP спрашивает его же |
 | `req.rdp_cookie` | 7.3.5 (стр. 28633) | done | crates/uniproxy-acl/src/rdp.rs, fetch/buffer.rs (req_rdp_cookie); тест mstshash_cookie_is_read_from_the_connection_request |  |
 | `req.rdp_cookie_cnt` | 7.3.5 (стр. 28634) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_rdp_cookie_cnt); тесты cookie_count_is_one_when_the_cookie_is_there_and_zero_otherwise, cookie_count_waits_while_the_cookie_may_still_arrive (crates/uniproxy-acl/tests/rdp_cookie.rs) | 0 или 1, как в HAProxy (читается только первая кука). Пока кука может прийти, значения нет |
 | `req.ssl_alpn` | 7.3.5 (стр. 28635) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_alpn), crates/uniproxy-acl/src/tls.rs (alpn_names); тесты req_ssl_alpn_is_the_first_name_and_each_name_in_order, req_ssl_alpn_skips_names_with_a_zero_byte, req_ssl_alpn_is_absent_without_the_extension_or_with_a_bad_list | в ACL перебираются все имена; неполный или битый hello дает отсутствие значения (HAProxy разбирает частично) |
@@ -1619,7 +1619,7 @@
 | `req.ssl_supported_groups` | 7.3.5 (стр. 28643) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_supported_groups), crates/uniproxy-acl/src/tls.rs (list16); тест supported_groups_and_sigalgs_are_the_extension_lists_without_their_length, a_list_that_runs_past_its_extension_is_absent_and_the_rest_of_the_hello_still_reads | содержимое расширения 10 без длины; список, не помещающийся в расширение, — отсутствие значения, как у HAProxy |
 | `req.ssl_ver` | 7.3.5 (стр. 28644) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_ver); тест ssl_ver_is_the_hello_version_as_major_times_256_plus_minor |  |
 | `req_len` | 7.3.5 (стр. 28645) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_len); тест req_len_is_the_buffered_byte_count |  |
-| `req_proto_http` | 7.3.5 (стр. 28646) | todo |  |  |
+| `req_proto_http` | 7.3.5 (стр. 28646) | done | то же, что req.proto_http; тест req_proto_http_reads_the_bytes_of_a_tcp_client | устаревшее имя |
 | `req_ssl_hello_type` | 7.3.5 (стр. 28647) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_hello_type); тест deprecated_ssl_aliases_are_the_same_fetches |  |
 | `req_ssl_sni` | 7.3.5 (стр. 28648) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_sni); тест deprecated_ssl_aliases_are_the_same_fetches |  |
 | `req_ssl_ver` | 7.3.5 (стр. 28649) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_ver); тест req_ssl_ver_is_the_same_fetch_as_req_ssl_ver_dotted | псевдоним req.ssl_ver |
@@ -1760,7 +1760,7 @@
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
 | `FALSE` | 7.4 (стр. 30068) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls |  |
-| `HTTP` | 7.4 (стр. 30069) | done | crates/uniproxy-acl/src/cond/predefined.rs (req.ver -m reg .); тест predefined_http_is_true_for_a_request_with_a_version_only (crates/uniproxy-acl/tests/cond.rs) | HTTP/1.x и HTTP/2 разобранный запрос; в режиме TCP ложь. req.proto_http не реализован: разбор буфера не нужен |
+| `HTTP` | 7.4 (стр. 30069) | done | crates/uniproxy-acl/src/cond/predefined.rs (req.proto_http); тесты predefined_http_is_true_for_a_request_with_a_version_only, req_proto_http_reads_the_bytes_of_a_tcp_client | и в mode http, и в tcp (разбор буфера), как в HAProxy |
 | `HTTP_1.0` | 7.4 (стр. 30070) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
 | `HTTP_1.1` | 7.4 (стр. 30071) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
 | `HTTP_2.0` | 7.4 (стр. 30072) | done | crates/uniproxy-acl/src/cond/predefined.rs, crates/uniproxy-http/src/ctx.rs (http_version); тест h2c_requests_report_http_version_2 |  |
@@ -1778,7 +1778,7 @@
 | `METH_POST` | 7.4 (стр. 30084) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест doc_example_block_request_rules | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
 | `METH_PUT` | 7.4 (стр. 30085) | done | crates/uniproxy-acl/src/cond/predefined.rs (PREDEFINED); тест predefined_method_acls_match_only_their_method (crates/uniproxy-acl/tests/cond.rs) |  |
 | `METH_TRACE` | 7.4 (стр. 30086) | done | crates/uniproxy-acl/src/cond/predefined.rs (PREDEFINED); тест predefined_method_acls_match_only_their_method (crates/uniproxy-acl/tests/cond.rs) |  |
-| `RDP_COOKIE` | 7.4 (стр. 30087) | todo |  |  |
+| `RDP_COOKIE` | 7.4 (стр. 30087) | done | crates/uniproxy-acl/src/cond/predefined.rs; тест predefined_rdp_cookie_matches_a_request_with_a_cookie | req.rdp_cookie_cnt -m int gt 0 |
 | `REQ_CONTENT` | 7.4 (стр. 30088) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls |  |
 | `TRUE` | 7.4 (стр. 30089) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls |  |
 | `WAIT_END` | 7.4 (стр. 30090) | done | crates/uniproxy-acl/src/cond/predefined.rs; тест wait_end_holds_a_client_until_the_delay_is_over (crates/uniproxy-core/tests/tcp.rs) |  |

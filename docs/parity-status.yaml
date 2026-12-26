@@ -2040,6 +2040,10 @@
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест urlp_val_converts_integer_value"
 
 # ---------------------------------------------------------------- predef-acl (7.4)
+"predef-acl/RDP_COOKIE":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond/predefined.rs; тест predefined_rdp_cookie_matches_a_request_with_a_cookie"
+  note: "req.rdp_cookie_cnt -m int gt 0"
 "predef-acl/METH_GET":
   status: done
   ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
@@ -2075,8 +2079,8 @@
   ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
 "predef-acl/HTTP":
   status: done
-  ours: "crates/uniproxy-acl/src/cond/predefined.rs (req.ver -m reg .); тест predefined_http_is_true_for_a_request_with_a_version_only (crates/uniproxy-acl/tests/cond.rs)"
-  note: "HTTP/1.x и HTTP/2 разобранный запрос; в режиме TCP ложь. req.proto_http не реализован: разбор буфера не нужен"
+  ours: "crates/uniproxy-acl/src/cond/predefined.rs (req.proto_http); тесты predefined_http_is_true_for_a_request_with_a_version_only, req_proto_http_reads_the_bytes_of_a_tcp_client"
+  note: "и в mode http, и в tcp (разбор буфера), как в HAProxy"
 "predef-acl/HTTP_1.0":
   status: done
   ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails"
@@ -3226,6 +3230,10 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors; тест xxh_seed_is_truncated_like_haproxy"
 
 # ---------------------------------------------------------------- fetch-internal (новые ключи)
+"fetch-internal/acl":
+  status: done
+  ours: "acl() -> crates/uniproxy-acl/src/cond/expr.rs (named_acls); тест the_acl_fetch_is_true_when_every_named_acl_holds"
+  note: "ACL объявляется до выражения; до 12 имён, ! отрицает"
 "fetch-internal/act_conn":
   status: done
   ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
@@ -4131,6 +4139,14 @@
 
 
 # ---------------------------------------------------------------- fetch-l6 (7.3.5, буфер)
+"fetch-l6/req_proto_http":
+  status: done
+  ours: "то же, что req.proto_http; тест req_proto_http_reads_the_bytes_of_a_tcp_client"
+  note: "устаревшее имя"
+"fetch-l6/req.proto_http":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_proto_http); тест req_proto_http_reads_the_bytes_of_a_tcp_client"
+  note: "разобранный запрос или целая голова HTTP/1 в буфере; предопределённый ACL HTTP спрашивает его же"
 "fetch-l6/req.len":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_len); тест req_len_is_the_buffered_byte_count"

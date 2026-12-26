@@ -27,6 +27,8 @@ aes-kw = "0.3"
 serde_json = "1"
 # Dates (utime, ltime, http_date, date), and the system's time zone for ltime.
 uniproxy-time = { workspace = true }
+# The request parser, for req.proto_http.
+uniproxy-h1 = { workspace = true }
 # The bandwidth limits that rules name.
 uniproxy-pace = { workspace = true }
 uniproxy-io = { workspace = true }

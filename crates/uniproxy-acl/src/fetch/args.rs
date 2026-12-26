@@ -111,6 +111,7 @@ fn slots(name: &str) -> &'static [Slot] {
     use Slot::*;
     match name {
         "int" => &[Int],
+        "acl" => &[Str; 12],
         "str" | "bool" | "ipv4" | "ipv6" | "bin" | "meth" => &[Str],
         "var" => &[Name, Str],
         "date" => &[Int, Choice(&["s", "ms", "us"])],

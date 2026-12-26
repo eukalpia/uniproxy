@@ -17,6 +17,7 @@ uniproxy-io = { path = "crates/uniproxy-io" }
 uniproxy-pace = { path = "crates/uniproxy-pace" }
 uniproxy-rt = { path = "crates/uniproxy-rt" }
 uniproxy-time = { path = "crates/uniproxy-time" }
+uniproxy-h1 = { path = "crates/uniproxy-h1" }
 
 [profile.release]
 lto = "fat"
