@@ -123,3 +123,34 @@ fn a_patient_log_begins_when_its_directory_is_there() {
     };
     assert!(text.contains("could not be written for") && !text.contains("early"), "{text}");
 }
+
+/// `logrotate` has moved the file away, and a process that has given its rights up may not make a new one.
+#[test]
+fn without_the_right_to_make_a_new_file_the_log_goes_on_in_the_old_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("no-right");
+    let (path, moved) = (d.join("access.log"), d.join("access.log.1"));
+    let allow = |mode| fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
+    let logger = try_open(&path).unwrap();
+    let handle = logger.handle();
+    fs::rename(&path, &moved).unwrap();
+    allow(0o555);
+    let may = fs::File::create(d.join("may-i")).is_ok();
+    let until = |file: &Path, text: &str| {
+        let since = Instant::now();
+        while !fs::read_to_string(file).is_ok_and(|all| all.contains(text)) {
+            assert!(since.elapsed() < Duration::from_secs(10), "{text}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    if !may {
+        // (It looks for another file once in a second.)
+        std::thread::sleep(Duration::from_millis(1100));
+        handle.log(|line| line.push_str("still here"));
+        until(&moved, "still here\n");
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    allow(0o755);
+    handle.log(|line| line.push_str("now there"));
+    until(&path, "now there\n");
+}
