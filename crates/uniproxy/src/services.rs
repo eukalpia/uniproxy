@@ -10,7 +10,7 @@ use uniproxy_addr::Addr;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::{Admin, HostNames};
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, SendHostname, TcpListener};
+use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, RunAs, SendHostname, TcpListener};
 use uniproxy_core::gate::Global;
 use uniproxy_core::health::Begun;
 use uniproxy_core::mail::{Alert, Mail};
@@ -262,13 +262,28 @@ impl Services {
         Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, stick, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_forwards })
     }
 
+    /// Before root becomes another user: makes the place where that one will write certificates. (Within a
+    /// chroot it is the operator who makes it.)
+    pub(crate) fn make_storage(&self, run: &RunAs) -> Result<(), String> {
+        if uniproxy_io::effective_uid() == 0
+            && run.chroot.is_none()
+            && let (Some(user), group) = lifecycle::identity(run)?
+            && let Some(acme) = self.http.as_ref().map(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner())).as_ref().and_then(|acme| acme.as_ref())
+        {
+            acme.make_storage(Some(user.uid), group.or(Some(user.gid)));
+        }
+        Ok(())
+    }
+
     /// Starts background network tasks that must run under the final unprivileged credentials
     /// (after [`lifecycle::drop_privileges`]).
     pub(crate) fn start_after_drop(&self, config: &Config) -> Result<(), String> {
         rings::forward(&self.around, &config.rings)?;
-        if config.run.chroot.is_some()
-            && self.http.as_ref().is_some_and(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).is_some())
-        {
+        let acme = self.http.as_ref().map(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()));
+        if let Some(acme) = acme.as_ref().and_then(|acme| acme.as_ref()) {
+            acme.check_storage(config.run.user.as_deref());
+        }
+        if config.run.chroot.is_some() && acme.is_some_and(|acme| acme.is_some()) {
             note!(
                 "warning: run.chroot is set while ACME is enabled; ensure the ACME state directory, \
                  CA trust store, and resolver configuration exist inside the chroot"

@@ -13,8 +13,14 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=notify
+# For what the program keeps (certificates, the state of the servers), its logs and its unix sockets. Not with
+# StateDirectory= and the like: at every start and reload systemd gives such a directory back to the user of this
+# unit, which is root, and then the user of `run: { user: ... }` cannot write there any more. The program gives an
+# empty directory for its certificates to that user by itself.
+ExecStartPre=-+/bin/mkdir -p /var/lib/uniproxy /var/log/uniproxy /run/uniproxy
 ExecStart=/usr/local/bin/uniproxy -c /etc/uniproxy/uniproxy.yaml
-# A file with an error is refused here, with the error as the answer of the command.
+# A file with an error is refused here, with the error as the answer of the command. What is seen only when the new
+# worker starts (a port that is taken, changed options of a listener) is in the journal: "reload failed".
 ExecReload=/usr/local/bin/uniproxy -c /etc/uniproxy/uniproxy.yaml --check
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
@@ -30,8 +36,13 @@ OOMScoreAdjust=-500
 
 # It needs root to open ports and files, and gives it up afterwards (`run: { user: ... }`).
 NoNewPrivileges=yes
+# /etc is only read. Relative paths of the configuration begin in /etc/uniproxy, so give what is written an
+# absolute one, as /var/lib/uniproxy/servers.state.
 ProtectSystem=full
+# (Needed when a drop-in says ProtectSystem=strict.)
+ReadWritePaths=-/var/lib/uniproxy -/var/log/uniproxy -/run
 ProtectHome=read-only
+# A unix socket in /tmp is seen by nobody else: put it into /run/uniproxy.
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

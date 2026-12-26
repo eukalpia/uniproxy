@@ -21,7 +21,9 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(tag: &str) -> Dir {
-        let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("acme-{tag}-{}", std::process::id()));
+        // (Another user must be able to come here, and root's own directories are closed.)
+        let base = if uniproxy_io::effective_uid() == 0 { std::env::temp_dir() } else { PathBuf::from(env!("CARGO_TARGET_TMPDIR")) };
+        let d = base.join(format!("acme-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)
@@ -278,4 +280,90 @@ fn crt_store_entry_is_served_at_once_by_a_temporary_certificate_then_by_its_sect
     wait_for(60, "the entry's certificate was not issued", || served_by_ca(https, ca, NAME).is_some());
     let row = status_row(admin, "shop").expect("acme status lists the entry by its alias");
     assert_eq!(row[1], "internal", "{row:?}");
+}
+
+fn allow(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+impl Setup {
+    fn said(&self, what: &str) -> usize {
+        std::fs::read_to_string(&self.stderr).unwrap_or_default().matches(what).count()
+    }
+}
+
+/// An authority issues only so many certificates for the same names in a week. One that cannot be kept must not
+/// be asked for, again and again.
+#[test]
+fn no_certificate_is_ordered_that_could_not_be_kept() {
+    if uniproxy_io::effective_uid() == 0 {
+        return; // may write everywhere
+    }
+    let s = setup("no-room", 1, one_ca(site(SITE), String::new()));
+    let ca = s.ca();
+    let of_site = s._dir.0.join("storage").join(SITE);
+    wait_for(60, "no certificate was served", || served_by_ca(s.https, ca, SITE).is_some());
+    let first = served_by_ca(s.https, ca, SITE).unwrap();
+    assert_eq!(s.said("cannot be written"), 0);
+    wait_for(10, "the round ends", || status_row(s.admin, SITE).is_some_and(|row| row[2] == "Scheduled"));
+
+    allow(&of_site, 0o555);
+    assert!(api(s.admin, TOKEN, &format!("acme renew {SITE}")).contains("Task started"));
+    wait_for(10, "it is said that the directory cannot be written", || s.said(&format!("{} cannot be written", of_site.display())) > 0);
+    assert_eq!(ca.state.lock().unwrap().orders.len(), 1);
+
+    allow(&of_site, 0o755);
+    wait_for(10, "the round ends", || status_row(s.admin, SITE).is_some_and(|row| row[2] == "Scheduled"));
+    api(s.admin, TOKEN, &format!("acme renew {SITE}"));
+    wait_for(60, "no new certificate was served", || served_by_ca(s.https, ca, SITE).is_some_and(|der| der != first));
+}
+
+/// Whoever starts it hears so at once, and not when the first certificate runs out.
+#[test]
+fn a_place_for_certificates_that_cannot_be_written_is_told_at_the_start() {
+    if uniproxy_io::effective_uid() == 0 {
+        return;
+    }
+    let config = one_ca(site(SITE), String::new());
+    let s = setup("no-storage", 1, |urls, storage, ports| {
+        std::fs::create_dir(storage).unwrap();
+        allow(storage, 0o555);
+        config(urls, storage, ports)
+    });
+    let storage = s._dir.0.join("storage");
+    wait_for(20, "it is said that the storage cannot be written", || s.said(&format!("tls.storage: {} cannot be written", storage.display())) > 0);
+    // The sites are served all the same.
+    wait_for(10, "it does not serve", || status_row(s.admin, SITE).is_some());
+    assert!(s.ca().state.lock().unwrap().orders.is_empty());
+    allow(&storage, 0o755);
+}
+
+/// Started by root, which gives its rights up: the directory that it finds empty, or makes, is for the user
+/// that writes there. What is in one already is not given away.
+#[test]
+fn the_storage_belongs_to_the_user_that_writes_there_as_root() {
+    use std::os::unix::fs::MetadataExt;
+    if uniproxy_io::effective_uid() != 0 || !cfg!(target_os = "linux") {
+        return;
+    }
+    let nobody = uniproxy_io::privs::lookup_user("nobody").unwrap().uid;
+    for full in [false, true] {
+        let config = one_ca(site(SITE), String::new());
+        let s = setup("as-root", 1, |urls, storage, ports| {
+            if full {
+                std::fs::create_dir(storage).unwrap();
+                std::fs::write(storage.join("something"), "").unwrap();
+            }
+            format!("run: {{ user: nobody }}\n{}", config(urls, storage, ports))
+        });
+        let storage = s._dir.0.join("storage");
+        if full {
+            wait_for(20, "it is said how to put it right", || s.said(&format!("chown -R nobody {}", storage.display())) > 0);
+            assert_eq!(std::fs::metadata(&storage).unwrap().uid(), 0);
+        } else {
+            wait_for(60, "no certificate was served", || served_by_ca(s.https, s.ca(), SITE).is_some());
+            assert_eq!(std::fs::metadata(&storage).unwrap().uid(), nobody);
+        }
+    }
 }

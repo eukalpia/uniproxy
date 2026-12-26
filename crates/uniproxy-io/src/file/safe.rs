@@ -361,6 +361,19 @@ fn check_dir_writable_as(path: &Path, trusted_uid: Option<u32>) -> io::Result<()
     unlink_at(dir.as_raw_fd(), &probe)
 }
 
+/// Makes the directory `path` if there is none, and gives it to `uid` and `gid` if nothing is in it: a process
+/// that is about to become another user makes the place that it will write to. What is in a directory
+/// already is not given away. Links are followed as in [`create_dir_all_no_follow`].
+pub fn make_dir_for(path: &Path, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+    create_dir_all_no_follow(path)?;
+    let (dir, _) = open_parent(&path.join("any"), trusted_link_owner())?;
+    let open = || openat(dir.as_raw_fd(), c".", libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC);
+    if super::list::is_empty(open()?)? {
+        std::os::unix::fs::fchown(open()?, uid, gid)?;
+    }
+    Ok(())
+}
+
 /// Verifies that the parent path of `path` does not traverse a symbolic link owned by another
 /// user when running as root.
 pub(crate) fn verify_parent_for_bind(path: &Path) -> io::Result<()> {
@@ -581,6 +594,25 @@ mod tests {
         let fifo_link = dir.0.join("pipe-link");
         symlink(&fifo, &fifo_link).unwrap();
         assert!(read_whole_safe(&fifo_link, 100).is_err());
+    }
+
+    #[test]
+    fn a_directory_is_made_and_only_an_empty_one_is_given_away() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = Dir::new("make-for");
+        let place = dir.0.join("a/b");
+        let (uid, gid) = (crate::effective_uid(), fs::metadata(&dir.0).unwrap().gid());
+        make_dir_for(&place, Some(uid), Some(gid)).unwrap();
+        assert!(place.is_dir());
+        make_dir_for(&place, Some(uid), None).unwrap();
+        // Only root may give something to somebody else, so an attempt is seen by its failure.
+        let other = uid + 1;
+        if uid != 0 {
+            assert!(make_dir_for(&place, Some(other), None).is_err());
+        }
+        fs::write(place.join("mine"), b"").unwrap();
+        make_dir_for(&place, Some(other), None).unwrap();
+        assert_eq!(fs::metadata(&place).unwrap().uid(), uid);
     }
 
     #[test]

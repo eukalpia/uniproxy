@@ -42,6 +42,14 @@ pub(crate) fn remove_pidfile() {
     }
 }
 
+/// `run: { user, group }`: who this process will be.
+pub(crate) fn identity(run: &uniproxy_config::model::RunAs) -> Result<(Option<uniproxy_io::privs::Account>, Option<u32>), String> {
+    use uniproxy_io::privs;
+    let user = run.user.as_deref().map(privs::lookup_user).transpose().map_err(|e| format!("run.user: {e}"))?;
+    let group = run.group.as_deref().map(privs::lookup_group).transpose().map_err(|e| format!("run.group: {e}"))?;
+    Ok((user, group))
+}
+
 /// `run: { user, group, chroot }`: resolves the names (before any chroot) and drops all but `keep`.
 /// Warns when the process stays root.
 pub(crate) fn drop_privileges(run: &uniproxy_config::model::RunAs, keep: uniproxy_io::privs::Rights) -> Result<(), String> {
@@ -55,18 +63,7 @@ pub(crate) fn drop_privileges(run: &uniproxy_config::model::RunAs, keep: uniprox
         }
         return Ok(());
     }
-    let user = run
-        .user
-        .as_deref()
-        .map(privs::lookup_user)
-        .transpose()
-        .map_err(|e| format!("run.user: {e}"))?;
-    let group = run
-        .group
-        .as_deref()
-        .map(privs::lookup_group)
-        .transpose()
-        .map_err(|e| format!("run.group: {e}"))?;
+    let (user, group) = identity(run)?;
     let shown = user.as_ref().map_or_else(
         || "the current user".to_string(),
         |u| format!("{} ({})", u.name, u.uid),
