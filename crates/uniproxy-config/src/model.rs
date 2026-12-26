@@ -7,6 +7,7 @@
 mod backend;
 mod ident;
 mod bandwidth;
+mod command_socket;
 mod cookie;
 mod dns;
 mod errors;
@@ -50,6 +51,7 @@ mod vrrp;
 pub use self::backend::*;
 pub use self::ident::*;
 pub use self::bandwidth::*;
+pub use self::command_socket::*;
 pub use self::cookie::*;
 pub use self::dns::*;
 pub use self::errors::*;

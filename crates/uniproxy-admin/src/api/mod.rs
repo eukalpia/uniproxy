@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, ServerConns, ServerControl, ServerRef, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
+use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, Response, ServerConns, ServerControl, ServerRef, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
 use uniproxy_acl::sample::Sample;
 use uniproxy_core::gate::Fast;
 use uniproxy_core::lb::{Pool, Server};
@@ -75,7 +75,7 @@ const MAX_COMMANDS: usize = 1024;
 
 /// Appends `piece` to `out` without exceeding `max_reply` or the shared in-flight byte budget.
 /// Returns `false` when either bound is reached and the rest of the batch must stop.
-fn append_bounded(out: &mut String, piece: &str, max_reply: usize, bytes: &mut BytesGuard) -> bool {
+pub(crate) fn append_bounded(out: &mut String, piece: &str, max_reply: usize, bytes: &mut BytesGuard) -> bool {
     let per_reply = max_reply.saturating_sub(out.len());
     let shared = bytes.available();
     let room = per_reply.min(shared);
@@ -119,28 +119,34 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level, bytes: &mut Byt
         if idx > 0 {
             uniproxy_rt::yield_now().await;
         }
-        let allowed = session.level() >= command.required_level();
-        match command {
-            Command::Wait { delay, condition, .. } if allowed => {
-                api.waited = Some(wait::run(&api, *delay, condition.as_ref()).await);
-            }
-            Command::ShowSess(query) if allowed => {
-                api.threads.sessions = Some(sess::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
-            }
-            Command::ShowQuic(query) if allowed => {
-                api.threads.quic = Some(quic::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
-            }
-            Command::ShutdownSession { id } if allowed => api.threads.killed = sessions::kill(*id).await,
-            Command::ShowCache if allowed => api.threads.caches = caches::show().await,
-            Command::ClearCache { site } if allowed => api.threads.cleared = Some(caches::clear(site.clone()).await),
-            _ => {}
-        }
-        let reply = uniproxy_api::execute(command, &mut session, &mut api);
+        let reply = run_one(&mut api, command, &mut session).await;
         if !append_bounded(&mut out, &reply.text, max_reply, bytes) || reply.close {
             break;
         }
     }
     out
+}
+
+/// Runs one command. What has to be waited for is asked before the command is executed: an answer of the threads of
+/// the proxy, or the time.
+pub(crate) async fn run_one(api: &mut Api<'_>, command: &Command, session: &mut Session) -> Response {
+    let allowed = session.level() >= command.required_level();
+    match command {
+        Command::Wait { delay, condition, .. } if allowed => {
+            api.waited = Some(wait::run(api, *delay, condition.as_ref()).await);
+        }
+        Command::ShowSess(query) if allowed => {
+            api.threads.sessions = Some(sess::list(api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
+        }
+        Command::ShowQuic(query) if allowed => {
+            api.threads.quic = Some(quic::list(api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
+        }
+        Command::ShutdownSession { id } if allowed => api.threads.killed = sessions::kill(*id).await,
+        Command::ShowCache if allowed => api.threads.caches = caches::show().await,
+        Command::ClearCache { site } if allowed => api.threads.cleared = Some(caches::clear(site.clone()).await),
+        _ => {}
+    }
+    uniproxy_api::execute(command, session, api)
 }
 
 /// One request's view of the proxy. Cheap to make.
@@ -437,9 +443,7 @@ impl Backend for Api<'_> {
     }
 
     fn cli_sockets(&self) -> Vec<CliSocket> {
-        // The endpoint takes requests at user level, and at admin level with the token.
-        let level = if self.admin.token.is_some() { Level::Admin } else { Level::User };
-        vec![CliSocket { address: self.admin.listen.clone(), level }]
+        self.admin.sockets.clone()
     }
 
     fn roster(&mut self) -> Option<&mut dyn uniproxy_api::Roster> {
@@ -535,7 +539,7 @@ mod tests {
             global: uniproxy_core::gate::Global::new(1024),
             hard_maxconn: 1024,
             open_files: None,
-            listen: "127.0.0.1:0".into(),
+            sockets: Vec::new(),
             started: Instant::now(),
             node: "test".into(),
             description: None,

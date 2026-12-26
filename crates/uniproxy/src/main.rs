@@ -12,6 +12,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{CpuMap, SpreadConnections};
 use uniproxy_rt::Runtime;
 
+mod admin;
 mod advice;
 mod certs;
 mod doors;

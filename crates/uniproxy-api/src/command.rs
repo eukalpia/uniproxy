@@ -665,7 +665,7 @@ pub struct EventsOptions {
     pub nul: bool,
     /// `-n`: only what is new.
     pub seek_new: bool,
-    /// `-w` or `-u`: wait for new lines. Not supported here.
+    /// `-w` or `-u`: wait for new lines, on a command socket.
     pub wait: bool,
     /// `-s`: sanitize the output.
     pub sanitize: bool,

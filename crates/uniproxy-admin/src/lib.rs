@@ -5,6 +5,7 @@
 //! Reads are unauthenticated (like HAProxy's stats socket on localhost): bind it to a loopback
 //! or internal address. Commands that change state need `api.token` in the config and
 //! `Authorization: Bearer <token>`; without them the API runs at level `user` (show only).
+//! The same commands are given on command sockets, in the language of HAProxy's stats socket ([`commands`]).
 //! Runs on one thread; a snapshot sums every thread's counters, off the request hot path.
 
 #![forbid(unsafe_code)]
@@ -12,6 +13,7 @@
 
 mod api;
 mod budget;
+mod commands;
 mod guard;
 mod pages;
 mod request;
@@ -30,7 +32,6 @@ use budget::{Budget, SMALL_REPLY_EXEMPT};
 use pages::Reply;
 use request::Request;
 use uniproxy_acl::lists::Lists;
-use uniproxy_api::Level;
 use uniproxy_buf::Buf;
 use uniproxy_core::names::Resolver;
 use uniproxy_core::newcomer::Newcomer;
@@ -97,8 +98,8 @@ pub struct Admin {
     pub hard_maxconn: u32,
     /// `Ulimit-n` of `show info`: the soft limit on open files when the process started.
     pub open_files: Option<u64>,
-    /// Where the endpoint listens, for `show cli sockets`.
-    pub listen: String,
+    /// Where commands are taken, for `show cli sockets`.
+    pub sockets: Vec<CliSocket>,
     pub started: Instant,
     /// `run.node`: the name of this node in `show info` and the statistics.
     pub node: String,
@@ -129,7 +130,13 @@ pub trait Events: Send + Sync {
     fn rings(&self) -> Vec<(String, String, u64)>;
     /// The newest lines of a ring, at most [`MAX_EVENT_LINES`], oldest first. `None`: no such ring.
     fn lines(&self, ring: &str) -> Option<Vec<Vec<u8>>>;
+    /// Reads a ring from its oldest line on, or with `is_new` only what is written from now on. `None`: no such
+    /// ring.
+    fn follow(&self, ring: &str, is_new: bool) -> Option<Follower>;
 }
+
+/// Gives the next lines each time, some at once and not all; none: there are no new ones yet.
+pub type Follower = Box<dyn FnMut() -> Vec<Vec<u8>>>;
 
 /// `show events` with no rings.
 pub struct NoEvents;
@@ -139,6 +146,9 @@ impl Events for NoEvents {
         Vec::new()
     }
     fn lines(&self, _ring: &str) -> Option<Vec<Vec<u8>>> {
+        None
+    }
+    fn follow(&self, _ring: &str, _is_new: bool) -> Option<Follower> {
         None
     }
 }
@@ -167,7 +177,8 @@ pub fn server_state_text(proxies: &[Overview]) -> String {
     uniproxy_api::render_servers_state(&server_states(proxies))
 }
 
-pub use uniproxy_api::{ServerState, state_file};
+pub use commands::CommandSocket;
+pub use uniproxy_api::{CliSocket, Level, ServerState, Severity, state_file};
 
 impl Admin {
     /// The statistics of everything as one.
@@ -191,28 +202,58 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// most, and a request may chain several.
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Serves `admin` until the process is told to stop: a worker that a reload has replaced has the same socket as
-/// the new one, and a command that it took would change nothing for new clients. `handshake` turns each accepted TCP connection into the
-/// stream that is read and answered: the identity, for TLS, or the connection itself. It runs in
-/// the connection's own task, so a slow one holds up no other. `None` closes the connection.
+/// What the HTTP endpoint and the command sockets share: what they show and control, and the memory for their
+/// answers.
+#[derive(Clone)]
+pub struct Endpoint {
+    admin: Rc<Admin>,
+    budget: Budget,
+}
+
+impl Endpoint {
+    pub fn new(admin: Admin) -> Endpoint {
+        Endpoint { admin: Rc::new(admin), budget: Budget::default() }
+    }
+
+    /// Serves these command sockets on this thread until the process is told to stop. `silence`: how long a
+    /// connection may say nothing, or not read its answer.
+    pub fn take_commands(&self, sockets: Vec<CommandSocket>, silence: Duration) {
+        commands::serve(self.clone(), sockets, silence);
+    }
+
+    /// Serves HTTP until the process is told to stop: a worker that a reload has replaced has the same socket as
+    /// the new one, and a command that it took would change nothing for new clients. `handshake` turns each accepted
+    /// TCP connection into the stream that is read and answered: the identity, for TLS, or the connection itself. It
+    /// runs in the connection's own task, so a slow one holds up no other. `None` closes the connection.
+    pub async fn serve<S, F, Fut>(&self, accept: impl Into<LocalAccept>, handshake: F)
+    where
+        S: AsyncStream + 'static,
+        F: Fn(TcpStream) -> Fut + 'static,
+        Fut: Future<Output = Option<S>> + 'static,
+    {
+        serve_at_most(waiting::MAX_WAITING, accept.into(), self.clone(), handshake).await;
+    }
+}
+
+/// [`Endpoint::serve`] for an endpoint that has nothing else.
 pub async fn serve<S, F, Fut>(accept: impl Into<LocalAccept>, admin: Admin, handshake: F)
 where
     S: AsyncStream + 'static,
     F: Fn(TcpStream) -> Fut + 'static,
     Fut: Future<Output = Option<S>> + 'static,
 {
-    serve_at_most(waiting::MAX_WAITING, accept.into(), admin, handshake).await;
+    Endpoint::new(admin).serve(accept, handshake).await;
 }
 
 /// [`serve`], with room for `waiting` connections that have not sent their request.
-async fn serve_at_most<S, F, Fut>(waiting: usize, accept: LocalAccept, admin: Admin, handshake: F)
+async fn serve_at_most<S, F, Fut>(waiting: usize, accept: LocalAccept, endpoint: Endpoint, handshake: F)
 where
     S: AsyncStream + 'static,
     F: Fn(TcpStream) -> Fut + 'static,
     Fut: Future<Output = Option<S>> + 'static,
 {
-    let (admin, clients, waiting) = (Rc::new(admin), Rc::new(Cell::new(0)), Waiting::new(waiting));
-    let budget = Budget::default();
+    let (clients, waiting) = (Rc::new(Cell::new(0)), Waiting::new(waiting));
+    let Endpoint { admin, budget } = endpoint;
     let handshake = Rc::new(handshake);
     while let Some((tcp, peer)) = accept.accept_until_shutdown().await {
         let (place, is_full) = waiting.enter(peer.ip());
@@ -227,7 +268,7 @@ where
             let read = place.hold(request).await;
             drop(place);
             if let Some(Some((s, request))) = read {
-                match Place::take(&clients) {
+                match Place::take(&clients, MAX_CLIENTS) {
                     Some(_place) => answer(&s, request, &admin, &budget).await,
                     None => send_reply(&s, Reply::busy("too many requests at once\n").into_bytes()).await,
                 }
@@ -267,12 +308,12 @@ impl Drop for Unanswered {
     }
 }
 
-/// One of the [`MAX_CLIENTS`] places.
+/// One of a number of places, until it is dropped.
 struct Place(Rc<Cell<usize>>);
 
 impl Place {
-    fn take(clients: &Rc<Cell<usize>>) -> Option<Place> {
-        let free = clients.get() < MAX_CLIENTS;
+    fn take(clients: &Rc<Cell<usize>>, most: usize) -> Option<Place> {
+        let free = clients.get() < most;
         free.then(|| {
             clients.set(clients.get() + 1);
             Place(clients.clone())
@@ -354,11 +395,11 @@ async fn send_reply<S: AsyncStream>(s: &S, wire: Vec<u8>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    fn test_admin(token: Option<&str>) -> Admin {
+    pub(crate) fn test_admin(token: Option<&str>) -> Admin {
         Admin {
             proxies: Vec::new(),
             maker: None,
@@ -373,7 +414,7 @@ mod tests {
             global: uniproxy_core::gate::Global::new(1024),
             hard_maxconn: 1024,
             open_files: None,
-            listen: "127.0.0.1:0".into(),
+            sockets: Vec::new(),
             started: Instant::now(),
             node: "test".into(),
             description: None,
@@ -532,7 +573,7 @@ mod tests {
     fn endpoint(waiting: usize) -> std::net::SocketAddr {
         let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = listener.local_addr().unwrap();
-        rt::spawn(serve_at_most(waiting, listener.into(), test_admin(Some("secret-token")), |tcp| async move { Some(tcp) }));
+        rt::spawn(serve_at_most(waiting, listener.into(), Endpoint::new(test_admin(Some("secret-token"))), |tcp| async move { Some(tcp) }));
         addr
     }
 

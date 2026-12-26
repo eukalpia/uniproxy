@@ -140,10 +140,8 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     let main = main.into_iter().filter_map(|(first, opts, open)| Some((first.filter(|_| open)?, opts)));
     let more = l.more.iter().map(|m| (&m.address, &m.opts));
     wanted.extend(main.chain(more).flat_map(|(first, opts)| opts.all(first).map(move |a| (a, threads, opts))));
-    let admin_opts = l.admin.as_ref().map(|a| crate::services::admin_unix_opts(a, &l.admin_opts).0);
-    if let (Some(a), Some(opts)) = (&l.admin, &admin_opts) {
-        wanted.push((a, 1, opts));
-    }
+    let admin: Vec<_> = crate::admin::addresses(config).collect();
+    wanted.extend(admin.iter().map(|(a, opts)| (*a, 1, opts)));
     wanted.extend(config.tcp.iter().map(|t| (&t.listen, threads, &t.listen_opts)));
     let plain = ListenOptions::default();
     wanted.extend(config.log_forwards.iter().flat_map(|f| &f.bind).map(|a| (a, threads, &plain)));

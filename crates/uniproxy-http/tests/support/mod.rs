@@ -219,7 +219,7 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         global: svc.global(),
         hard_maxconn: svc.global().max_connections(),
         open_files: None,
-        listen: addr.to_string(),
+        sockets: vec![uniproxy_admin::CliSocket { address: addr.to_string(), level: if token.is_some() { uniproxy_admin::Level::Admin } else { uniproxy_admin::Level::User } }],
         started: std::time::Instant::now(),
         node: "uniproxy".to_string(),
         description: None,

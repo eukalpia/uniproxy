@@ -14,6 +14,7 @@ mod cert_pairs;
 mod certs;
 mod cli;
 mod client_ca;
+mod command_sockets;
 mod client_ocsp;
 mod close_spread;
 mod default_cert;

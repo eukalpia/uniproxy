@@ -13,7 +13,7 @@ use super::http2::{decode_http2, decode_http2_upstream};
 use super::http3::decode_http3;
 use super::util::{LIST_MSG, bool_value, fields, get, path_text, plain_typed, string_list, text, typed};
 
-const API_KEYS: &[&str] = &["token", "max_payload"];
+const API_KEYS: &[&str] = &["token", "max_payload", "session_timeout"];
 const RUN_KEYS: &[&str] = &[
     "user",
     "group",
@@ -117,23 +117,35 @@ pub(super) fn decode_api(d: &mut Diags, node: &Node) -> Option<ApiConfig> {
         },
         None => ApiConfig::default().max_payload,
     };
-    let Some(e) = get(entries, "token") else { return Some(ApiConfig { token: None, max_payload }) };
-    let raw = text(d, &e.value)?;
+    let session_timeout = match get(entries, "session_timeout") {
+        Some(e) => typed(d, &e.value, value::parse_duration)?,
+        None => ApiConfig::default().session_timeout,
+    };
+    let token = match get(entries, "token") {
+        Some(e) => Some(decode_token(d, &e.value)?),
+        None => None,
+    };
+    Some(ApiConfig { token, max_payload, session_timeout })
+}
+
+/// Токен для команд: сам или `env:ИМЯ`.
+pub(super) fn decode_token(d: &mut Diags, node: &Node) -> Option<String> {
+    let raw = text(d, node)?;
     let token = match raw.strip_prefix("env:") {
         Some(var) => match std::env::var(var) {
             Ok(v) => v,
             Err(_) => {
-                d.err(e.value.pos, format!("переменная окружения {var} не задана"), None);
+                d.err(node.pos, format!("переменная окружения {var} не задана"), None);
                 return None;
             }
         },
         None => raw.to_string(),
     };
     if token.len() < 24 || token.bytes().any(|b| !b.is_ascii_graphic()) {
-        d.err(e.value.pos, "токен API: не короче 24 печатных символов без пробелов", Some("например: openssl rand -hex 24".into()));
+        d.err(node.pos, "токен API: не короче 24 печатных символов без пробелов", Some("например: openssl rand -hex 24".into()));
         return None;
     }
-    Some(ApiConfig { token: Some(token), max_payload })
+    Some(token)
 }
 
 /// `server_state: { file, save }`.
