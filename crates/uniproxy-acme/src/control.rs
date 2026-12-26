@@ -81,7 +81,7 @@ impl Control {
     }
 
     /// `acme challenge_ready <name> domain <domain>`: the TXT record of `domain` (`example.com`, or
-    /// `*.example.com` for the wildcard) is there. Returns how many acknowledgements still wait.
+    /// `*.example.com` for the wildcard) is there. Returns how many of this certificate still wait.
     pub fn challenge_ready(&self, name: &str, domain: &str) -> Result<usize, String> {
         let s = self.read();
         let Some(row) = s.rows.iter().find(|r| r.name == name) else {
@@ -90,10 +90,10 @@ impl Control {
         if !row.dns01 {
             return Err(format!("{name} is not configured with challenge dns-01."));
         }
-        if !s.dns.set_ready_identifier(domain) {
+        if !s.dns.set_ready_identifier(name, domain) {
             return Err(format!("No TXT record is waiting for {domain}."));
         }
-        Ok(s.dns.waiting())
+        Ok(s.dns.waiting(name))
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, State> {
@@ -124,8 +124,8 @@ mod tests {
     #[test]
     fn challenge_ready_marks_the_identifier_and_counts_what_waits() {
         let c = Control::new(vec![row("a.pem", true), row("h.pem", false)]);
-        c.dns().insert("a.example.com", "k1").unwrap();
-        c.dns().insert("*.a.example.com", "k2").unwrap();
+        c.dns().insert("a.pem", "a.example.com", "k1").unwrap();
+        c.dns().insert("a.pem", "*.a.example.com", "k2").unwrap();
         assert_eq!(c.challenge_ready("a.pem", "*.a.example.com"), Ok(1));
         assert_eq!(c.challenge_ready("a.pem", "a.example.com"), Ok(0));
         assert!(c.challenge_ready("a.pem", "other.example").is_err());

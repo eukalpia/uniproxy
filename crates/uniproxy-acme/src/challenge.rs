@@ -16,7 +16,9 @@ use crate::error::Error;
 /// URL path, so a `/` or `..` must never get in.
 #[derive(Clone, Debug, Default)]
 pub struct ChallengeStore {
-    inner: Arc<RwLock<HashMap<String, String>>>,
+    /// By token: the key authorization, and how many orders have published it. (Two that run at the same time
+    /// for one account may get the same challenge.)
+    inner: Arc<RwLock<HashMap<String, (String, usize)>>>,
 }
 
 /// Most pending HTTP-01 tokens held at once.
@@ -30,7 +32,7 @@ impl ChallengeStore {
 
     /// The key authorization to serve for `token`, if a challenge for it is pending.
     pub fn get(&self, token: &str) -> Option<String> {
-        self.read().get(token).cloned()
+        self.read().get(token).map(|(key_authorization, _)| key_authorization.clone())
     }
 
     /// Publishes `key_authorization` for `token`, replacing any earlier value.
@@ -48,16 +50,27 @@ impl ChallengeStore {
         if map.len() >= MAX_CHALLENGES && !map.contains_key(token) {
             return Err(Error::Failed("too many HTTP-01 challenges waiting".into()));
         }
-        map.insert(token.to_string(), key_authorization.to_string());
+        let (value, orders) = map.entry(token.to_string()).or_default();
+        if value != key_authorization {
+            (*value, *orders) = (key_authorization.to_string(), 0);
+        }
+        *orders += 1;
         Ok(())
     }
 
-    /// Withdraws the challenge for `token`. Missing tokens are ignored.
+    /// Withdraws the challenge for `token`, which stays while another order has it, too. Missing
+    /// tokens are ignored.
     pub fn remove(&self, token: &str) {
-        self.inner.write().unwrap_or_else(|e| e.into_inner()).remove(token);
+        let mut map = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, orders)) = map.get_mut(token) {
+            *orders -= 1;
+            if *orders == 0 {
+                map.remove(token);
+            }
+        }
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, HashMap<String, String>> {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, HashMap<String, (String, usize)>> {
         self.inner.read().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -77,6 +90,17 @@ mod tests {
         store.remove("tok-1");
         assert_eq!(store.get("tok-1"), None);
         store.remove("never-existed");
+    }
+
+    #[test]
+    fn a_challenge_of_two_orders_ends_with_the_second() {
+        let store = ChallengeStore::new();
+        store.insert("tok", "tok.thumb").unwrap();
+        store.insert("tok", "tok.thumb").unwrap();
+        store.remove("tok");
+        assert_eq!(store.get("tok").as_deref(), Some("tok.thumb"));
+        store.remove("tok");
+        assert_eq!(store.get("tok"), None);
     }
 
     #[test]

@@ -159,9 +159,12 @@ fn authorization_wildcard_flag_must_match_requested_names() {
     let wild_only = vec!["*.example.com".to_string()];
     let both = vec!["example.com".to_string(), "*.example.com".to_string()];
 
-    assert!(authorization_was_requested(&exact_only, &exact_authz));
-    assert!(!authorization_was_requested(&exact_only, &wild_authz));
-    assert!(authorization_was_requested(&wild_only, &wild_authz));
-    assert!(authorization_was_requested(&both, &exact_authz));
-    assert!(authorization_was_requested(&both, &wild_authz));
+    let asked = |names: &[String], authz| requested_name(names, authz);
+    assert_eq!(asked(&exact_only, &exact_authz).as_deref(), Some("example.com"));
+    assert_eq!(asked(&exact_only, &wild_authz), None);
+    assert_eq!(asked(&wild_only, &wild_authz).as_deref(), Some("*.example.com"));
+    assert_eq!(asked(&wild_only, &exact_authz).as_deref(), Some("*.example.com"), "a CA that does not say it");
+    assert_eq!(asked(&both, &exact_authz).as_deref(), Some("example.com"));
+    assert_eq!(asked(&both, &wild_authz).as_deref(), Some("*.example.com"));
+    assert_eq!(asked(&["other.com".to_string()], &exact_authz), None);
 }

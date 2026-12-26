@@ -97,14 +97,15 @@ pub(crate) fn parse_authz(v: &Value) -> Result<Authz, Error> {
     Ok(Authz { identifier, wildcard, status: str_field(v, "status")?.to_string(), challenges })
 }
 
-/// True only when the CA's authorization matches one of the names we actually asked for.
-/// A wildcard authorization (`wildcard: true`) is accepted only when `*.<identifier>` was asked.
-pub(crate) fn authorization_was_requested(names: &[String], authz: &Authz) -> bool {
-    if authz.wildcard {
-        names.iter().any(|n| n.strip_prefix("*.") == Some(authz.identifier.as_str()))
-    } else {
-        names.iter().any(|n| n.strip_prefix("*.").unwrap_or(n) == authz.identifier)
+/// The name we asked for that the CA's authorization is about, if there is one. That of a wildcard says so
+/// (RFC 8555 section 7.1.4) and is for `*.<identifier>` alone. Some CAs do not say it: when only the wildcard was
+/// asked for, it can be nothing else.
+pub(crate) fn requested_name(names: &[String], authz: &Authz) -> Option<String> {
+    let (name, wildcard) = (&authz.identifier, format!("*.{}", authz.identifier));
+    if !authz.wildcard && names.contains(name) {
+        return Some(name.clone());
     }
+    names.contains(&wildcard).then_some(wildcard)
 }
 
 pub(crate) fn challenge_failure(authz: &Authz) -> String {

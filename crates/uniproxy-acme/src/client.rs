@@ -316,7 +316,7 @@ impl AcmeClient {
     }
 
     async fn issue_as(&mut self, cert: &str, names: Vec<String>) -> Result<Issued, Error> {
-        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new(), dns: self.dns.clone(), domains: Vec::new(), records: Vec::new(), alpn: Vec::new() };
+        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new(), cert: cert.to_string(), dns: self.dns.clone(), dns_ids: Vec::new(), records: Vec::new(), alpn: Vec::new() };
         let (chain, key_pem) = self.order_certificate(&names, &mut published).await?;
         drop(published);
 
