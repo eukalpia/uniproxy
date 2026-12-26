@@ -462,7 +462,9 @@ impl Here {
     }
 
     pub(super) fn end_all(&self) {
-        while let Some(live) = self.table.borrow().most_silent().map(|(live, _)| live.clone()) {
+        loop {
+            // (Not in the head of the loop: the table would be borrowed to its end.)
+            let Some(live) = self.table.borrow().most_silent().map(|(live, _)| live.clone()) else { return };
             self.end(&live, "KD");
         }
     }
@@ -551,6 +553,42 @@ mod tests {
                 let desk = new.desk((c, thread), |desk| desk.from.take()).unwrap();
                 assert!(matches!(desk.recv().await, Some(Arrival::All)));
             }
+        });
+    }
+
+    /// Where there are fewer places than there were, those who talk have them, and of those the last ones.
+    #[test]
+    fn who_was_answered_last_has_the_first_claim_on_a_place() {
+        use crate::gate::{Gate, Global};
+        use crate::lb::{Algo, Pool, ServerSpec};
+        use crate::meter::Meter;
+        use crate::udp::{Listener, Settings};
+
+        let server: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let pool = Pool::with_limits(vec![ServerSpec::new(server)], Algo::RoundRobin);
+        let name = pool.servers()[0].name().to_owned();
+        rt::block_on(async {
+            let gate = Gate::new("udp:test", 3, Global::new(3));
+            let settings = Settings { gate: gate.clone(), rules: None, stick: None, timeout: WAIT, responses: None, per_client: 100, threads: 1, kin: None };
+            let sock = sock::udp_open("127.0.0.1:0".parse().unwrap(), 1, &sock::ListenOpts::default()).unwrap().remove(0);
+            let here = Here::new(sock, Listener::new(settings), 0, pool.picker(0), Meter::default(), None).unwrap();
+            let comes = |port: u16, answers: u64| {
+                let session = Moved { answers, server: name.clone(), ..moved(&format!("1.2.3.4:{port}"), None) };
+                let sock = uniproxy_io::connect::datagrams_to(&server, &Default::default()).unwrap();
+                here.adopt(session, sock).is_some()
+            };
+            let there = || (1..=20u16).filter(|port| here.table.borrow().get(&Key::of(SocketAddr::from(([1, 2, 3, 4], *port)), None)).is_some()).collect::<Vec<_>>();
+            assert!((1..=5).all(|port| comes(port, 1)));
+            assert_eq!((there(), gate.open()), (vec![3, 4, 5], 3));
+            assert!(!comes(6, 0), "nobody makes room for one who was never answered");
+            assert_eq!((there(), gate.open()), (vec![3, 4, 5], 3));
+            here.end_all();
+            assert!((7..=11).all(|port| comes(port, 0)));
+            assert_eq!(there(), [9, 10, 11]);
+            assert!(comes(12, 2) && comes(13, 1));
+            assert_eq!((there(), gate.open()), (vec![11, 12, 13], 3));
+            here.end_all();
+            assert_eq!(gate.open(), 0);
         });
     }
 
