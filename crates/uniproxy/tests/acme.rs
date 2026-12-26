@@ -66,6 +66,18 @@ impl Setup {
     fn ca(&self) -> &Ca {
         &self.cas[0]
     }
+
+    /// Stops the proxy and starts it again as `setup` has done.
+    fn restart(&mut self) {
+        let pid = self._proxy.0.id().to_string();
+        assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+        self._proxy.0.wait().unwrap();
+        let said = File::options().append(true).open(&self.stderr).unwrap();
+        let mut again = Command::new(BIN);
+        again.arg("-c").arg(self._dir.0.join("uniproxy.yaml")).args(["--threads", "2"]);
+        again.env("UNIPROXY_ACME_CA_ROOT", self._dir.0.join("ca-roots.pem"));
+        self._proxy = Proc(again.stdout(Stdio::null()).stderr(said).spawn().unwrap());
+    }
 }
 
 impl Drop for Setup {
@@ -317,6 +329,46 @@ fn no_certificate_is_ordered_that_could_not_be_kept() {
     wait_for(10, "the round ends", || status_row(s.admin, SITE).is_some_and(|row| row[2] == "Scheduled"));
     api(s.admin, TOKEN, &format!("acme renew {SITE}"));
     wait_for(60, "no new certificate was served", || served_by_ca(s.https, ca, SITE).is_some_and(|der| der != first));
+}
+
+/// RFC 9773: an authority that has to take a certificate back says so before.
+#[test]
+fn a_certificate_is_renewed_when_its_authority_asks_for_that() {
+    let mut s = setup("renewal", 1, one_ca(site(SITE), String::new()));
+    s.ca().state.lock().unwrap().renewal = Some(("2020-01-02T04:00:00Z", "2020-01-03T04:00:00Z"));
+    wait_for(60, "no certificate was served", || served_by_ca(s.https, s.ca(), SITE).is_some());
+    // One that is new is left in peace, or an authority that is wrong would get an order every minute.
+    s.restart();
+    wait_for(10, "it is served again", || served_by_ca(s.https, s.ca(), SITE).is_some());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(s.ca().state.lock().unwrap().renewals_asked.len(), 0);
+
+    let cert = s._dir.0.join("storage").join(SITE).join("current/cert.pem");
+    File::options().write(true).open(cert).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(7 * 3600)).unwrap();
+    s.restart();
+    let ca = s.ca();
+    wait_for(60, "the certificate is not renewed", || ca.state.lock().unwrap().orders.iter().filter(|o| o.cert.is_some()).count() == 2);
+    wait_for(10, "the new one is not served", || served_by_ca(s.https, ca, SITE) == ca.state.lock().unwrap().issued.last().cloned());
+    std::thread::sleep(Duration::from_millis(500));
+    let st = ca.state.lock().unwrap();
+    assert_eq!(st.orders.len(), 2, "and not again and again");
+    assert_eq!((&st.orders[0].replaces, st.orders[1].replaces.as_ref()), (&None, st.renewals_asked.first()));
+    assert!(st.renewals_asked[0].contains('.'));
+    drop(st);
+    assert_eq!(s.said("wants it to be renewed now, because of https://ca.test/why"), 1);
+}
+
+/// RFC 8738. Whoever goes to an address names nothing in the handshake.
+#[test]
+fn an_address_gets_a_certificate_and_shows_it_to_clients_without_a_name() {
+    let s = setup("address", 1, one_ca(site(SITE), ", crt_store: [{ acme: default, ips: [127.0.0.1] }]".into()));
+    let ca = s.ca();
+    wait_for(60, "no certificate for the address", || served_by_ca(s.https, ca, "127.0.0.1").is_some());
+    let st = ca.state.lock().unwrap();
+    assert!(st.orders.iter().any(|o| o.names == ["127.0.0.1"]));
+    drop(st);
+    assert!(seen(s.https, "other.uniproxy-e2e.com").is_none(), "it is for no name");
+    assert_eq!(status_row(s.admin, "127.0.0.1").unwrap()[2], "Scheduled");
 }
 
 /// Whoever starts it hears so at once, and not when the first certificate runs out.

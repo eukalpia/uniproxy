@@ -230,14 +230,22 @@ pub(super) struct CertSources<'a> {
 }
 
 impl CertSources<'_> {
-    /// Нужен ли сайту с таким `tls` открытый `listen.http`. (О секции, которой нет, сказано раньше.)
-    pub(super) fn need_http(&self, tls: &TlsMode) -> bool {
-        let TlsMode::Auto { section } = tls else { return false };
+    /// Нужен ли сайту открытый `listen.http`. (О секции, которой нет, сказано раньше.)
+    pub(super) fn need_http(&self, site: &Site) -> bool {
+        // (Общие сертификаты не заменят того, что выдаётся по требованию.)
+        let (section, shared) = match &site.tls {
+            TlsMode::Auto { section } => (section, self.shared),
+            TlsMode::OnDemand { section } => (section, false),
+            _ => return false,
+        };
+        if site.dns_provider.is_some() {
+            return false;
+        }
         let challenge = match self.acme.iter().find(|a| a.name == *section) {
             Some(a) => Some(a.section.challenge),
             None => self.tls.filter(|_| section == super::acme::DEFAULT).map(|t| t.acme_challenge),
         };
-        !self.shared && challenge == Some(AcmeChallengeType::Http01)
+        !shared && challenge == Some(AcmeChallengeType::Http01)
     }
 }
 
@@ -251,7 +259,7 @@ pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Opti
         }
     }
     let Some(Entry { value: Node { kind: Kind::Map(entries), .. }, .. }) = sites_entry else { return };
-    let need_http: HashSet<&str> = sites.iter().filter(|s| s.listener.is_none() && certs.need_http(&s.tls)).map(|s| s.host.as_str()).collect();
+    let need_http: HashSet<&str> = sites.iter().filter(|s| s.listener.is_none() && certs.need_http(s)).map(|s| s.host.as_str()).collect();
     for site in entries.iter().filter(|site| split_key(&site.key).1.is_none()) {
         let Kind::Map(keys) = &site.value.kind else { continue };
         let tls = get(keys, "tls").map(|e| &e.value);

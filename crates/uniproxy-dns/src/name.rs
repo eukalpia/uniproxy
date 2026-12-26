@@ -67,6 +67,26 @@ impl Name {
         Name(bytes)
     }
 
+    /// The name without its first label. `None` for the root.
+    pub fn parent(&self) -> Option<Name> {
+        match self.0[0] {
+            0 => None,
+            len => Some(Name(self.0[1 + usize::from(len)..].to_vec())),
+        }
+    }
+
+    /// Whether this name is `zone` or below it.
+    pub fn is_in(&self, zone: &Name) -> bool {
+        let mut at = Some(self.clone());
+        while let Some(name) = at {
+            if name == *zone {
+                return true;
+            }
+            at = name.parent();
+        }
+        false
+    }
+
     /// The labels without the root label.
     pub fn labels(&self) -> Vec<&[u8]> {
         let mut out = Vec::new();

@@ -34,12 +34,19 @@ pub struct State {
     pub challenge_posts: Vec<String>,
     /// Every certificate issued, leaf DER, in order.
     pub issued: Vec<Vec<u8>>,
+    /// The time in which it wants its certificates to be renewed (RFC 9773), as (start, end). `None`: it knows
+    /// nothing of that.
+    pub renewal: Option<(&'static str, &'static str)>,
+    /// The certificates that it was asked about, by their ids.
+    pub renewals_asked: Vec<String>,
     authz: Vec<Authz>,
 }
 
 #[derive(Clone)]
 pub struct Order {
     pub names: Vec<String>,
+    /// The id of the certificate whose place this one takes.
+    pub replaces: Option<String>,
     pub authz: Vec<usize>,
     pub cert: Option<Vec<u8>>,
 }
@@ -160,13 +167,26 @@ fn route(method: &str, target: &str, body: &[u8], issuer: &CertifiedIssuer<'stat
         h
     };
     match (method, target) {
-        ("GET", "/dir") => Reply {
-            status: "200 OK",
-            headers: vec![],
-            body: format!(
-                "{{\"newNonce\":\"{base}/nonce\",\"newAccount\":\"{base}/acct\",\"newOrder\":\"{base}/order\"}}"
-            ),
-        },
+        ("GET", "/dir") => {
+            let renewal = state.lock().unwrap().renewal.map(|_| format!(",\"renewalInfo\":\"{base}/renewal\"")).unwrap_or_default();
+            Reply {
+                status: "200 OK",
+                headers: vec![],
+                body: format!(
+                    "{{\"newNonce\":\"{base}/nonce\",\"newAccount\":\"{base}/acct\",\"newOrder\":\"{base}/order\"{renewal}}}"
+                ),
+            }
+        }
+        ("GET", path) if path.starts_with("/renewal/") => {
+            let mut st = state.lock().unwrap();
+            st.renewals_asked.push(path["/renewal/".len()..].to_owned());
+            let Some((start, end)) = st.renewal else { return not_found() };
+            Reply {
+                status: "200 OK",
+                headers: vec![("Retry-After", "21600".into())],
+                body: format!("{{\"suggestedWindow\":{{\"start\":\"{start}\",\"end\":\"{end}\"}},\"explanationURL\":\"https://ca.test/why\"}}"),
+            }
+        }
         ("HEAD", "/nonce") => Reply { status: "200 OK", headers: nonce(vec![]), body: String::new() },
         ("POST", "/acct") => Reply {
             status: "201 Created",
@@ -187,8 +207,8 @@ fn route(method: &str, target: &str, body: &[u8], issuer: &CertifiedIssuer<'stat
                 authz.push(a);
             }
             let urls: Vec<String> = authz.iter().map(|a| format!("\"{base}/authz/{a}\"")).collect();
-            let ids: Vec<String> = names.iter().map(|n| format!("{{\"type\":\"dns\",\"value\":\"{n}\"}}")).collect();
-            st.orders.push(Order { names: names.clone(), authz, cert: None });
+            let ids: Vec<String> = names.iter().map(|n| format!("{{\"type\":\"{}\",\"value\":\"{n}\"}}", kind_of(n))).collect();
+            st.orders.push(Order { names: names.clone(), replaces: string_field(&payload, "replaces"), authz, cert: None });
             Reply {
                 status: "201 Created",
                 headers: nonce(vec![("Location", format!("{base}/order/{id}"))]),
@@ -219,10 +239,10 @@ fn route(method: &str, target: &str, body: &[u8], issuer: &CertifiedIssuer<'stat
                 status: "200 OK",
                 headers: nonce(vec![]),
                 body: format!(
-                    "{{\"identifier\":{{\"type\":\"dns\",\"value\":\"{}\"}},\"wildcard\":{wildcard},\"status\":\"{status}\",\"challenges\":[\
+                    "{{\"identifier\":{{\"type\":\"{}\",\"value\":\"{}\"}},\"wildcard\":{wildcard},\"status\":\"{status}\",\"challenges\":[\
                      {{\"type\":\"http-01\",\"status\":\"pending\",\"token\":\"{}\",\"url\":\"{base}/chall/{a}/http\"}},\
                      {{\"type\":\"dns-01\",\"status\":\"pending\",\"token\":\"{}\",\"url\":\"{base}/chall/{a}/dns\"}}]}}",
-                    name, authz.token, authz.token
+                    kind_of(name), name, authz.token, authz.token
                 ),
             }
         }
@@ -272,10 +292,12 @@ fn route(method: &str, target: &str, body: &[u8], issuer: &CertifiedIssuer<'stat
                 None => return forbidden("no CSR"),
             };
             let Some(point) = public_point(&csr) else { return forbidden("the CSR has no EC public key") };
-            let params = match CertificateParams::new(order.names.clone()) {
+            let mut params = match CertificateParams::new(order.names.clone()) {
                 Ok(p) => p,
                 Err(e) => return forbidden(&format!("names: {e}")),
             };
+            // (By which it is asked about the certificate later: RFC 9773.)
+            params.use_authority_key_identifier_extension = true;
             let key = SpkiPoint(point);
             let leaf = match params.signed_by(&key, issuer) {
                 Ok(c) => c,
@@ -304,6 +326,10 @@ fn route(method: &str, target: &str, body: &[u8], issuer: &CertifiedIssuer<'stat
         }
         _ => not_found(),
     }
+}
+
+fn kind_of(name: &str) -> &'static str {
+    if name.parse::<std::net::IpAddr>().is_ok() { "ip" } else { "dns" }
 }
 
 fn not_found() -> Reply {

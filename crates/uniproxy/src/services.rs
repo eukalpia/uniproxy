@@ -823,7 +823,7 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
         node: config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()),
         description: config.run.description.clone(),
         events: Arc::new(uniproxy_admin::NoEvents),
-        acme: http.and_then(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|a| Box::new(certs::AcmeRuntime(a.control())) as _)),
+        acme: http.and_then(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|a| Box::new(a.runtime()) as _)),
         peers: None,
         traces: http.filter(|_| config.tracing.is_some()).map(|h| {
             let svc = h.svc.clone();

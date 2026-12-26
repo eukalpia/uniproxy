@@ -6,8 +6,9 @@
 //! ambiguous forms that enable request smuggling (both `Content-Length` and
 //! `Transfer-Encoding`, for example).
 //!
-//! Limits: `https` only, DNS host names only (no IP literals, no user info), bodies capped at
-//! 1 MiB, and one overall deadline per request.
+//! Limits: for a CA `https` only and DNS host names only (no IP literals, no user info); an address that the
+//! operator gives for a helper of his own may be `http` or an IP address ([`parse_own_url`]). Bodies are capped at
+//! 1 MiB, and there is one overall deadline per request. Redirects are never followed.
 
 use std::cell::Cell;
 use std::io;
@@ -20,7 +21,7 @@ use uniproxy_buf::Buf;
 use uniproxy_h1::{
     BodyKind, ChunkedDecoder, H1Error, Header, Limits, Method, Status, parse_response, response_body,
 };
-use uniproxy_rt::TcpStream;
+use uniproxy_rt::{AsyncStream, TcpStream};
 use uniproxy_tls::{ClientConfig, RootsChoice, TlsClientStream, client_config};
 
 use crate::error::Error;
@@ -28,14 +29,35 @@ use crate::error::Error;
 /// Largest response body accepted from a CA. Certificate chains are a few kilobytes.
 const MAX_BODY: usize = 1 << 20;
 
-/// A parsed `https://` URL, reduced to what the client needs.
+/// A parsed URL, reduced to what the client needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Url {
-    /// DNS name, used for SNI, certificate checks and the `Host` header.
+    /// `https`.
+    pub(crate) secure: bool,
+    /// DNS name (or IP address, without brackets), used for SNI, certificate checks and the `Host` header.
     pub(crate) host: String,
     pub(crate) port: u16,
     /// Path and query, starting with `/`.
     pub(crate) target: String,
+}
+
+impl Url {
+    /// Another place of the same server: `path` is added to that of this URL, whose query is dropped.
+    pub(crate) fn below(&self, path: &str) -> Url {
+        let base = self.target.split('?').next().unwrap_or_default().trim_end_matches('/');
+        Url { target: format!("{base}{path}"), ..self.clone() }
+    }
+
+    /// The same URL with one more parameter. `value` needs no escaping.
+    pub(crate) fn with_parameter(&self, name: &str, value: &str) -> Url {
+        let sign = if self.target.contains('?') { '&' } else { '?' };
+        Url { target: format!("{}{sign}{name}={value}", self.target), ..self.clone() }
+    }
+
+    /// Whether what is sent there stays on this machine.
+    pub(crate) fn is_local(&self) -> bool {
+        self.host == "localhost" || self.host.parse::<IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
+    }
 }
 
 /// A response with lowercase header names and the whole body in memory.
@@ -61,6 +83,25 @@ impl Response {
 pub(crate) fn parse_url(s: &str) -> Result<Url, Error> {
     let bad = |why: &str| Error::Config(format!("{why}: {s:?}"));
     let rest = s.strip_prefix("https://").ok_or_else(|| bad("not an https URL"))?;
+    let url = parse_rest(s, rest, true)?;
+    if !url.host.bytes().any(|b| b.is_ascii_alphabetic()) || url.host.contains(':') {
+        return Err(bad("host is not a DNS name"));
+    }
+    Ok(url)
+}
+
+/// Parses an address that the operator has written: `http` too, and an IP address too.
+pub(crate) fn parse_own_url(s: &str) -> Result<Url, Error> {
+    match (s.strip_prefix("https://"), s.strip_prefix("http://")) {
+        (Some(rest), _) => parse_rest(s, rest, true),
+        (None, Some(rest)) => parse_rest(s, rest, false),
+        _ => Err(Error::Config(format!("not an http or https URL: {s:?}"))),
+    }
+}
+
+/// `rest`: of the URL `s`, what comes after `scheme://`.
+fn parse_rest(s: &str, rest: &str, secure: bool) -> Result<Url, Error> {
+    let bad = |why: &str| Error::Config(format!("{why}: {s:?}"));
     // It becomes the target of a request as it is, which has nothing but visible ASCII (RFC 9112 3.2).
     if s.bytes().any(|b| !b.is_ascii_graphic() || b == b'#') {
         return Err(bad("control character, space, letter outside of ASCII or fragment in URL"));
@@ -70,21 +111,27 @@ pub(crate) fn parse_url(s: &str) -> Result<Url, Error> {
         Some(i) => (&rest[..i], format!("/{}", &rest[i..])),
         None => (rest, "/".to_string()),
     };
-    if authority.is_empty() || authority.contains('@') || authority.starts_with('[') {
-        return Err(bad("empty host, user info or IPv6 literal"));
+    if authority.is_empty() || authority.contains('@') {
+        return Err(bad("empty host or user info"));
     }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => {
-            let port: u16 = p.parse().map_err(|_| bad("invalid port"))?;
-            if port == 0 {
-                return Err(bad("invalid port"));
-            }
-            (h, port)
+    // (The colons of an IPv6 address are within brackets.)
+    let end = if authority.starts_with('[') { authority.find(']').ok_or_else(|| bad("no ] after an IPv6 address"))? + 1 } else { authority.find(':').unwrap_or(authority.len()) };
+    let (host, port) = match (&authority[..end], &authority[end..]) {
+        (host, "") => (host, if secure { 443 } else { 80 }),
+        (host, port) => {
+            let port = port.strip_prefix(':').filter(|p| p.bytes().all(|b| b.is_ascii_digit())).and_then(|p| p.parse().ok());
+            (host, port.filter(|p| *p != 0).ok_or_else(|| bad("invalid port"))?)
         }
-        None => (authority, 443),
     };
-    // A DNS name: valid labels of letters, digits and '-', with at least one letter (so IPv4
-    // literals are refused) and total length within 253 bytes.
+    if let Some(address) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        let ip: std::net::Ipv6Addr = address.parse().map_err(|_| bad("not an IPv6 address"))?;
+        return Ok(Url { secure, host: ip.to_string(), port, target });
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return Ok(Url { secure, host: ip.to_string(), port, target });
+    }
+    // A DNS name: valid labels of letters, digits and '-', with at least one letter (so that a
+    // broken IPv4 address is none) and total length within 253 bytes.
     let valid_label = |label: &str| {
         !label.is_empty()
             && label.len() <= 63
@@ -99,7 +146,7 @@ pub(crate) fn parse_url(s: &str) -> Result<Url, Error> {
     {
         return Err(bad("host is not a DNS name"));
     }
-    Ok(Url { host: host.to_ascii_lowercase(), port, target })
+    Ok(Url { secure, host: host.to_ascii_lowercase(), port, target })
 }
 
 /// RFC 9110 `tchar`: the characters a header field name may use.
@@ -111,7 +158,7 @@ fn h1_error(e: H1Error) -> Error {
     Error::Protocol(format!("HTTP framing: {e:?}"))
 }
 
-/// Serializes a request head and body. `method` is `GET`, `HEAD` or `POST`.
+/// Serializes a request head and body. `method` is `GET`, `HEAD`, `POST` or `DELETE`.
 ///
 /// # Errors
 ///
@@ -123,17 +170,14 @@ pub(crate) fn build_request(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
-    if !matches!(method, "GET" | "HEAD" | "POST") {
+    if !matches!(method, "GET" | "HEAD" | "POST" | "DELETE") {
         return Err(Error::Protocol(format!("unsupported method {method}")));
     }
     if url.target.bytes().any(|b| b.is_ascii_control() || b == b' ') {
         return Err(Error::Protocol("request target contains a control character or space".into()));
     }
-    let host = if url.port == 443 {
-        url.host.clone()
-    } else {
-        format!("{}:{}", url.host, url.port)
-    };
+    let name = if url.host.contains(':') { format!("[{}]", url.host) } else { url.host.clone() };
+    let host = if url.port == if url.secure { 443 } else { 80 } { name } else { format!("{name}:{}", url.port) };
     let mut head = format!(
         "{method} {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: uniproxy-acme\r\nConnection: close\r\n",
         url.target
@@ -306,6 +350,10 @@ impl HttpClient {
 
     async fn exchange(&self, method: &str, url: &Url, request: Vec<u8>) -> Result<Response, Error> {
         let tcp = connect(&url.host, self.allowed(&url.host, look_up(&url.host, url.port).await?)?).await?;
+        if !url.secure {
+            tcp.send_all(Buf::from_vec(request)).await.0?;
+            return read_response(&tcp, method).await;
+        }
         let server = ServerName::try_from(url.host.clone())
             .map_err(|e| Error::Config(format!("host name {:?}: {e}", url.host)))?;
         let tls = TlsClientStream::connect(tcp, server, self.tls.clone()).await?;
@@ -348,7 +396,7 @@ async fn connect(host: &str, addrs: Vec<SocketAddr>) -> Result<TcpStream, Error>
 }
 
 /// Reads until [`parse_message`] yields a response or the peer closes the connection.
-async fn read_response(tls: &TlsClientStream, method: &str) -> Result<Response, Error> {
+async fn read_response(stream: &impl AsyncStream, method: &str) -> Result<Response, Error> {
     const READ_CHUNK: usize = 16 * 1024;
     // Head plus body: anything beyond this is not a response we will accept.
     const MAX_RAW: usize = MAX_BODY + 64 * 1024;
@@ -364,7 +412,7 @@ async fn read_response(tls: &TlsClientStream, method: &str) -> Result<Response, 
         }
         let mut buf = Buf::from_vec(vec![0u8; READ_CHUNK]);
         buf.clear();
-        let (received, buf) = tls.recv(buf).await;
+        let (received, buf) = stream.recv(buf).await;
         match received {
             Ok(0) => {
                 eof = true;
@@ -396,7 +444,7 @@ mod tests {
     fn parse_url_defaults_port_and_path() {
         assert_eq!(
             url("https://acme-v02.api.letsencrypt.org/directory"),
-            Url { host: "acme-v02.api.letsencrypt.org".into(), port: 443, target: "/directory".into() }
+            Url { secure: true, host: "acme-v02.api.letsencrypt.org".into(), port: 443, target: "/directory".into() }
         );
         assert_eq!(url("https://example.com").target, "/");
     }
@@ -405,7 +453,7 @@ mod tests {
     fn parse_url_takes_port_and_query() {
         assert_eq!(
             url("https://localhost:14000/dir?x=1"),
-            Url { host: "localhost".into(), port: 14000, target: "/dir?x=1".into() }
+            Url { secure: true, host: "localhost".into(), port: 14000, target: "/dir?x=1".into() }
         );
     }
 
@@ -435,6 +483,34 @@ mod tests {
         }
         let long_label = format!("https://{}.com/", "a".repeat(64));
         assert!(parse_url(&long_label).is_err(), "accepted >63-byte DNS label");
+    }
+
+    #[test]
+    fn an_address_of_the_operator_may_be_plain_or_an_ip_address() {
+        let own = |s: &str| parse_own_url(s).unwrap();
+        let is = |s: &str, secure, host: &str, port, target: &str| assert_eq!(own(s), Url { secure, host: host.into(), port, target: target.into() }, "{s}");
+        is("http://ask:5555/check", false, "ask", 5555, "/check");
+        is("http://127.0.0.1", false, "127.0.0.1", 80, "/");
+        is("https://[2001:DB8::1]/a?b=c", true, "2001:db8::1", 443, "/a?b=c");
+        is("http://[::1]:81", false, "::1", 81, "/");
+        for bad in ["ftp://a/", "a/b", "http://", "http://a@b/", "http://[::1", "http://[::1]x/", "http://[::g]/", "http://1.2.3/", "http://a:+80/", "http://a:/", "http://::1/", "http://a/#b", "http://a/ b"] {
+            assert!(parse_own_url(bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(own("http://localhost:1/").is_local() && own("http://127.8.0.1/").is_local() && own("https://[::1]/").is_local());
+        assert!(!own("http://10.0.0.1/").is_local() && !own("http://localhost.example.com/").is_local());
+        let head = |s: &str| String::from_utf8(build_request("DELETE", &own(s), &[], None).unwrap()).unwrap();
+        assert!(head("http://[::1]:81/x").starts_with("DELETE /x HTTP/1.1\r\nHost: [::1]:81\r\n"));
+        assert!(head("http://a.test/x").contains("\r\nHost: a.test\r\n") && head("https://a.test:80/").contains("Host: a.test:80\r\n"));
+    }
+
+    #[test]
+    fn a_place_below_an_address_and_a_parameter_more() {
+        let own = |s: &str| parse_own_url(s).unwrap();
+        for (base, want) in [("https://a.test", "/update"), ("https://a.test/", "/update"), ("https://a.test/v1/?x=1", "/v1/update")] {
+            assert_eq!(own(base).below("/update").target, want);
+        }
+        assert_eq!(own("http://a/check").with_parameter("domain", "b.test").target, "/check?domain=b.test");
+        assert_eq!(own("http://a/check?k=v").with_parameter("domain", "b.test").target, "/check?k=v&domain=b.test");
     }
 
     #[test]

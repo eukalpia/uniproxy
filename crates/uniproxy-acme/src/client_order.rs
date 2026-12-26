@@ -1,21 +1,44 @@
 //! The order of a certificate: the challenges of its authorizations, the wait for the records of
 //! dns-01, the finalization and the download. Runs on the client of `client.rs`.
 
+use std::path::Path;
+
+use rcgen::DistinguishedName;
+
 use super::*;
+use crate::dns_net::Record;
+use crate::leftovers;
+use crate::provider::Turn;
 
 impl AcmeClient {
     pub(super) async fn order_certificate(
         &mut self,
         names: &[String],
+        how: &How,
+        dir: &Path,
         published: &mut Published,
     ) -> Result<(Vec<u8>, String), Error> {
-        let identifiers: Vec<Value> = names.iter().map(|n| json!({ "type": "dns", "value": n })).collect();
+        let kind = |n: &String| if ip_of(n).is_some() { "ip" } else { "dns" };
+        let identifiers: Vec<Value> = names.iter().map(|n| json!({ "type": kind(n), "value": n })).collect();
         let new_order = self.directory.new_order.clone();
         let mut payload = json!({ "identifiers": identifiers });
         if let Some(profile) = &self.profile {
             payload["profile"] = json!(profile);
         }
-        let resp = self.signed_post(&new_order, Some(&payload), None).await?;
+        if let Some(replaced) = &how.replaces {
+            payload["replaces"] = json!(replaced);
+        }
+        let resp = match self.signed_post(&new_order, Some(&payload), None).await {
+            // The CA may know nothing of the last certificate, or has seen another take its place. That is no
+            // reason to have none.
+            Err(Error::Problem(p)) if how.replaces.is_some() && !p.is_rate_limited() => {
+                if let Some(fields) = payload.as_object_mut() {
+                    fields.remove("replaces");
+                }
+                self.signed_post(&new_order, Some(&payload), None).await?
+            }
+            resp => resp?,
+        };
         let order_url = resp
             .header("location")
             .map(str::to_string)
@@ -24,7 +47,7 @@ impl AcmeClient {
 
         // Publish every pending token first, then tell the CA to validate.
         let thumbprint = self.account.thumbprint();
-        let wanted = match self.challenge {
+        let wanted = match how.challenge {
             ChallengeType::Http01 => "http-01",
             ChallengeType::Dns01 => "dns-01",
             ChallengeType::TlsAlpn01 => "tls-alpn-01",
@@ -48,16 +71,19 @@ impl AcmeClient {
                 return Err(Error::Failed(format!("no {wanted} challenge offered for {}", authz.identifier)));
             };
             let key_auth = key_authorization(&ch.token, &thumbprint);
-            match self.challenge {
+            match how.challenge {
                 ChallengeType::Http01 => {
                     self.challenges.insert(&ch.token, &key_auth)?;
                     published.tokens.push(ch.token.clone());
                 }
                 ChallengeType::TlsAlpn01 => {
                     let (cert, key) = crate::tls_alpn::challenge_pair(&authz.identifier, &key_auth)?;
-                    let guard = uniproxy_tls::open_alpn_challenge(&authz.identifier, &cert, &key)
+                    let guard = uniproxy_tls::open_alpn_challenge(&crate::tls_alpn::server_name(&authz.identifier), &cert, &key)
                         .map_err(|e| Error::Crypto(format!("challenge certificate: {e}")))?;
                     published.alpn.push(guard);
+                }
+                ChallengeType::Dns01 if how.provider.is_some() => {
+                    published.values.push((authz.identifier.clone(), crate::dns01::txt_value(&key_auth)));
                 }
                 ChallengeType::Dns01 => {
                     published.dns_ids.push(self.dns.insert(&published.cert, &asked, &key_auth)?);
@@ -75,6 +101,12 @@ impl AcmeClient {
         }
         // The wait for the operator and the delay have their own limits. The order's deadline
         // starts again after them, so a long wait does not use up the time the CA needs.
+        if let Some(provider) = &how.provider
+            && !published.values.is_empty()
+        {
+            published.place(provider, &self.state_dir, self.dns_timeout).await?;
+            published.records = published.placed.iter().map(|n| (n.record.name.clone(), n.record.value.clone())).collect();
+        }
         self.wait_for_records(published).await?;
         let deadline = deadline_after(self.order_deadline)?;
         for (_, challenge_url) in &answers {
@@ -91,10 +123,16 @@ impl AcmeClient {
         if ready.status != "ready" {
             return Err(Error::Failed(format!("order is {} before finalization", ready.status)));
         }
-        let key = KeyPair::generate_for(self.key_curve.algorithm())
-            .map_err(|e| Error::Crypto(format!("certificate key: {e}")))?;
+        let key = match self.reuse_key.then(|| last_key(dir)).flatten() {
+            Some(key) => key,
+            None => KeyPair::generate_for(self.key_curve.algorithm()).map_err(|e| Error::Crypto(format!("certificate key: {e}")))?,
+        };
         let csr = CertificateParams::new(names.to_vec())
-            .and_then(|params| params.serialize_request(&key))
+            .and_then(|mut params| {
+                // A CA takes a common name for one more name of the order (RFC 8555, 7.4), so there is none.
+                params.distinguished_name = DistinguishedName::new();
+                params.serialize_request(&key)
+            })
             .map_err(|e| Error::Crypto(format!("CSR: {e}")))?;
         let csr_b64 = b64(csr.der().as_ref());
         self.signed_post(&ready.finalize, Some(&json!({ "csr": csr_b64 })), None).await?;
@@ -115,7 +153,7 @@ impl AcmeClient {
 
     /// The wait before a DNS-01 challenge is answered: the operator's signal, then the delay.
     async fn wait_for_records(&mut self, published: &Published) -> Result<(), Error> {
-        if published.dns_ids.is_empty() {
+        if published.records.is_empty() {
             return Ok(());
         }
         if self.dns_cli {
@@ -171,7 +209,25 @@ fn deadline_after(duration: Duration) -> Result<Instant, Error> {
         .ok_or_else(|| Error::Config("ACME deadline exceeds the representable clock range".into()))
 }
 
-/// Withdraws published tokens when dropped, on every path out of an order.
+/// The key of the certificate that is in use in `dir`, if it can be used again: one that the operator has put
+/// there may be of RSA. (This program makes none.)
+fn last_key(dir: &Path) -> Option<KeyPair> {
+    const MOST: u64 = 64 * 1024;
+    let pem = uniproxy_rt::file::read_whole(&pair_paths(dir).1, MOST).ok()?;
+    KeyPair::from_pem(std::str::from_utf8(&pem).ok()?).ok()
+}
+
+/// How the names of an order are proved, and what it is for.
+pub(super) struct How {
+    pub(super) challenge: ChallengeType,
+    /// Who writes the records of DNS-01.
+    pub(super) provider: Option<Rc<Provider>>,
+    pub(super) replaces: Option<String>,
+}
+
+/// Withdraws published tokens when dropped, on every path out of an order. The records that a provider has
+/// written take a request each: [`clear`](Self::clear) removes them. What it does not come to is removed by the
+/// next [`leftovers::sweep`].
 pub(super) struct Published {
     pub(super) store: ChallengeStore,
     pub(super) tokens: Vec<String>,
@@ -184,6 +240,59 @@ pub(super) struct Published {
     pub(super) records: Vec<(String, String)>,
     /// Open TLS-ALPN-01 challenges; they end when this is dropped.
     pub(super) alpn: Vec<uniproxy_tls::AlpnChallenge>,
+    /// What a provider is to write: the domain and the value.
+    pub(super) values: Vec<(String, String)>,
+    pub(super) provider: Option<Rc<Provider>>,
+    /// What it has written, or has begun to.
+    pub(super) placed: Vec<leftovers::Noted>,
+    pub(super) turn: Option<Turn>,
+}
+
+impl Published {
+    /// Nothing yet, for the certificate `cert`.
+    pub(super) fn of(client: &AcmeClient, cert: &str) -> Published {
+        Published {
+            store: client.challenges.clone(),
+            tokens: Vec::new(),
+            cert: cert.to_string(),
+            dns: client.dns.clone(),
+            dns_ids: Vec::new(),
+            records: Vec::new(),
+            alpn: Vec::new(),
+            values: Vec::new(),
+            provider: None,
+            placed: Vec::new(),
+            turn: None,
+        }
+    }
+
+    /// Has `provider` write the records, and waits until the servers of the zone show them.
+    async fn place(&mut self, provider: &Rc<Provider>, state_dir: &Path, patience: Duration) -> Result<(), Error> {
+        self.provider = Some(provider.clone());
+        let limit = deadline_after(patience)?;
+        let mut domains: Vec<String> = Vec::new();
+        for (domain, _) in &self.values {
+            domains.push(domain.clone());
+        }
+        self.turn = Some(provider.turn(&domains, limit).await?);
+        for (domain, value) in std::mem::take(&mut self.values) {
+            let name = provider.place(&domain).await?.to_string();
+            // Before it is written: what comes to nothing in between is found again.
+            let noted = leftovers::note(state_dir, provider.label(), Record { name, value })?;
+            self.placed.push(noted);
+            let Some(noted) = self.placed.last() else { continue };
+            provider.add(&domain, &noted.record, limit).await?;
+        }
+        let records: Vec<Record> = self.placed.iter().map(|n| n.record.clone()).collect();
+        provider.net().wait_until_seen(&records, provider.server(), limit).await
+    }
+
+    /// Removes what a provider has written.
+    pub(super) async fn clear(&mut self) {
+        if let Some(provider) = &self.provider {
+            leftovers::remove(provider, std::mem::take(&mut self.placed)).await;
+        }
+    }
 }
 
 impl Drop for Published {

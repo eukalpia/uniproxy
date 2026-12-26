@@ -20,8 +20,11 @@ mod eab;
 mod files;
 mod internal;
 mod more;
+mod on_demand;
+mod providers;
+mod renewals;
 
-pub(crate) use acme::{Acme, AcmeRuntime};
+pub(crate) use acme::Acme;
 use acme::{Auto, publicly_certifiable};
 pub(crate) use files::Files;
 pub(crate) use internal::{Internal, root_of};
@@ -45,6 +48,17 @@ struct Wanted {
     auto: Vec<Auto>,
     /// Those of `tls: internal`: the host, and where its site is (as [`Auto::on`]).
     own: Vec<(String, usize)>,
+}
+
+/// The certificates that a listener gets while its clients wait. `None`: none.
+type Gate = Option<Arc<on_demand::Gate>>;
+
+/// What a listener shows: its certificates, those on demand first.
+fn with_gate(gate: &Gate, base: Arc<dyn uniproxy_tls::Certs>) -> Arc<dyn uniproxy_tls::Certs> {
+    match gate {
+        Some(gate) => on_demand::Resolver::over(gate.clone(), base),
+        None => base,
+    }
 }
 
 /// The TLS of the main addresses.
@@ -109,29 +123,38 @@ pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -
     }
     let shelves: Vec<Option<&ListenerCerts>> = std::iter::once(main.as_ref().map(|m| &m.certs)).chain(more.iter().map(Option::as_ref)).collect();
     let plans = acme::plans(config, &wanted.auto, &shelves, files);
+    let (shared, heard) = on_demand::shared(config).unzip();
     let scheduler = config.tls.acme_scheduler == AcmeScheduler::Auto;
     let dns = config.dns.main.servers.clone().unwrap_or_default();
-    let acme = (!plans.is_empty()).then(|| Acme::new(plans, all.clone(), scheduler, dns));
+    let engine = shared.as_ref().zip(heard).map(|(shared, heard)| on_demand::engine::Engine { shared: shared.clone(), heard, plans: acme::plans_on_demand(config, shared, files) });
+    let providers = providers::all(config, files)?;
+    let acme = (!plans.is_empty() || engine.is_some()).then(|| Acme::new(plans, all.clone(), scheduler, dns, providers, engine));
+    let shared = shared.as_ref();
     let internal = (!wanted.own.is_empty()).then(|| Internal::new(config, &wanted.own, &shelves, all.clone(), files));
     all.publish();
-    let of_more = config.listen.more.iter().zip(&more).map(|(l, certs)| certs.as_ref().map(|certs| more::tls(config, l, certs, &params, all, files)).transpose());
-    Ok(Https { more: of_more.collect::<Result<_, _>>()?, main: main.map(|m| main_tls(config, m, &params, all, files)).transpose()?, acme, internal })
+    let of_more = config.listen.more.iter().zip(&more).map(|(l, certs)| certs.as_ref().map(|certs| more::tls(config, l, certs, shared, &params, all, files)).transpose());
+    Ok(Https { more: of_more.collect::<Result<_, _>>()?, main: main.map(|m| main_tls(config, m, shared, &params, all, files)).transpose()?, acme, internal })
 }
 
 /// The configurations of `listen.https` and `listen.http3`.
-fn main_tls(config: &Config, m: OfSites, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<Main, String> {
+fn main_tls(config: &Config, m: OfSites, shared: Option<&Arc<on_demand::Shared>>, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<Main, String> {
     let OfSites { certs, hosts, crt } = m;
+    let gate = shared.and_then(|s| on_demand::Gate::of(s, main_sites(config), &certs, crt.as_ref().map(|l| l.shared.clone())));
     // With crt-list lines, the listener's own configuration resolves its lines first, then the store. So do
     // those of the sites, and under strict-sni there is no default certificate.
     let resolver = || -> Arc<dyn uniproxy_tls::Certs> {
-        match &crt {
+        let named: Arc<dyn uniproxy_tls::Certs> = match &crt {
             Some(l) => crt_lists::own_resolver(&l.shared),
             None => certs.resolver(),
-        }
+        };
+        with_gate(&gate, named)
     };
     let mut tls = configs(main_sites(config), &certs, resolver(), alpn(config, config.listen.https_opts.proto), params, all, files)?;
     if let Some(l) = &crt {
         tls = tls.with_crt(l.router.clone());
+    }
+    if let Some(gate) = &gate {
+        tls = tls.with_gate(gate.clone());
     }
     let http3 = match config.listen.http3 {
         None => None,
@@ -200,8 +223,9 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
             Answer::Https => hosts.push(host()),
             Answer::Ordered(section) => {
                 hosts.push(host());
-                wanted.auto.push(Auto { section: section.to_owned(), host: host(), on: 0 });
+                wanted.auto.push(Auto::of(site, section, 0));
             }
+            Answer::OnDemand => hosts.push(host()),
             Answer::Internal => {
                 hosts.push(host());
                 wanted.own.push((host(), 0));
@@ -244,6 +268,8 @@ enum Answer<'a> {
     Ordered(&'a str),
     /// With one of our own authority.
     Internal,
+    /// With one for each name that clients ask for.
+    OnDemand,
     /// Over HTTP only, and why, if the operator may wonder.
     Http(Option<String>),
 }
@@ -254,20 +280,21 @@ fn answer<'a>(config: &Config, site: &'a Site, covers: impl Fn(&str) -> bool) ->
     let section = match &site.tls {
         TlsMode::Off => return Ok(Answer::Http(None)),
         TlsMode::Internal => return Ok(Answer::Internal),
+        TlsMode::OnDemand { .. } => return Ok(Answer::OnDemand),
         TlsMode::Manual { .. } => return Ok(Answer::Https),
         TlsMode::Auto { .. } if covers(host) => return Ok(Answer::Https),
         TlsMode::Auto { section } => section,
     };
     let why = if host == "*" {
         "note: site \"*\": there is no name to get a certificate for; serving HTTP only (set tls: { cert, key } for HTTPS)".to_owned()
-    } else if host.starts_with("*.") && !acme::proves_wildcards(config, section) {
+    } else if host.starts_with("*.") && site.dns_provider.is_none() && !acme::proves_wildcards(config, section) {
         format!(
             "warning: site {host}: only acme_challenge: dns-01 gets a certificate for a wildcard; \
              set it, or give the site tls: {{ cert, key }} or tls: off"
         )
     } else if !publicly_certifiable(host) {
         format!("note: site {host}: no public certificate possible for this name; serving HTTP only (set tls: {{ cert, key }} for HTTPS)")
-    } else if config.listen.http.is_some() || !acme::asks_over_http(config, section) {
+    } else if config.listen.http.is_some() || !acme::needs_http(config, site, section) {
         return Ok(Answer::Ordered(section));
     } else {
         String::new()
@@ -310,7 +337,7 @@ fn add_own<'a>(certs: &ListenerCerts, sites: impl Iterator<Item = &'a Site>, fil
 /// Whether the worker will open the HTTPS listener: some site of the main addresses has a certificate or will
 /// get one. What cannot be read is told by the worker, and until then the listener is wanted.
 pub(crate) fn wants_https(config: &Config, files: Files<'_>) -> bool {
-    let any = |covers: &dyn Fn(&str) -> bool| main_sites(config).any(|s| matches!(answer(config, s, covers), Ok(Answer::Https | Answer::Ordered(_) | Answer::Internal)));
+    let any = |covers: &dyn Fn(&str) -> bool| main_sites(config).any(|s| matches!(answer(config, s, covers), Ok(Answer::Https | Answer::Ordered(_) | Answer::Internal | Answer::OnDemand)));
     if any(&|_| false) {
         return true;
     }

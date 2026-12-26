@@ -495,6 +495,9 @@ fn site(out: &mut String, s: &Site) {
         TlsMode::Auto { section } if section == "default" => {
             let _ = writeln!(out, "    tls: auto");
         }
+        TlsMode::OnDemand { section } => {
+            let _ = writeln!(out, "    tls: {{ acme: {}, on_demand: true }}", quote(section));
+        }
         TlsMode::Auto { section } => {
             let _ = writeln!(out, "    tls: {{ acme: {} }}", quote(section));
         }

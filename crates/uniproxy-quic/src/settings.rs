@@ -11,6 +11,7 @@ use ring::{digest, hkdf, hmac};
 
 use crate::cid::{Cids, Keeper};
 use crate::generation::{Generation, Secret};
+use crate::session::{Patient, TakeLate};
 
 /// Decides how fast a connection sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -56,6 +57,9 @@ pub struct Settings {
     pub resets_per_second: Option<u32>,
     /// What several machines behind one address have in common.
     pub cluster: Option<ClusterSecret>,
+    /// The resolver of the TLS configuration may say that a certificate is on its way: the handshake waits for it.
+    /// `None`: every certificate is there or is not.
+    pub late: Option<TakeLate>,
 }
 
 /// The secret of a cluster (HAProxy `cluster-secret`): any of its machines takes the token that another
@@ -93,6 +97,7 @@ impl Default for Settings {
             handshakes: 1000,
             resets_per_second: None,
             cluster: None,
+            late: None,
         }
     }
 }
@@ -141,7 +146,11 @@ impl Settings {
     pub(crate) fn server(&self, tls: Arc<rustls::ServerConfig>, keys: &Keys) -> io::Result<Arc<ServerConfig>> {
         let tls = QuicServerConfig::try_from(tls).map_err(|_| invalid(NO_INITIAL))?;
         let tokens = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&self.derive(keys, "tokens"));
-        let mut config = ServerConfig::new(Arc::new(tls), Arc::new(tokens));
+        let tls: Arc<dyn quinn_proto::crypto::ServerConfig> = match self.late {
+            Some(late) => Arc::new(Patient { inner: Arc::new(tls), late }),
+            None => Arc::new(tls),
+        };
+        let mut config = ServerConfig::new(tls, Arc::new(tokens));
         config.transport_config(Arc::new(self.transport()?)).migration(self.migration);
         // Every attempt is decided as it comes, so nothing waits for a decision.
         config.max_incoming(1).incoming_buffer_size(0).incoming_buffer_size_total(0);

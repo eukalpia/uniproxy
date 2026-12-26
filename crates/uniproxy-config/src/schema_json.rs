@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+mod acme_dns;
 mod dns;
 mod fastcgi;
 mod log_profile;
@@ -191,6 +192,7 @@ fn schema() -> Value {
             "rate": { "type": "string", "pattern": RATE },
             "speed": { "type": "string", "pattern": SPEED },
             "crtStore": crt_store_schema(),
+            "dnsProvider": self::acme_dns::provider(),
             "certRef": {
                 "anyOf": [
                     { "type": "string", "minLength": 1, "description": "Файл PEM или каталог с ними. Ключ в том же файле или в <файл>.key." },
@@ -467,6 +469,8 @@ fn acme_section_props(prefix: &str) -> Value {
     props.insert(k("profile"), json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Профиль сертификата, который просит CA." }));
     props.insert(k("provider_name"), json!({ "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name в HAProxy); печатается с TXT-записью." }));
     props.insert(k("vars"), json!({ "type": "string", "maxLength": 256, "description": "Произвольный текст для внешней программы (acme-vars в HAProxy); печатается с TXT-записью." }));
+    props.insert(k("dns_provider"), json!({ "$ref": "#/$defs/dnsProvider", "description": "С dns-01: кто пишет и убирает TXT-запись." }));
+    props.insert(k("reuse_key"), json!({ "type": "boolean", "default": false, "description": "Новый сертификат с ключом прежнего (reuse-key в HAProxy)." }));
     props.insert(k("account_key"), json!({ "type": "string", "minLength": 1, "description": "Файл ключа аккаунта; создаётся, если его нет." }));
     props.insert(
         k("eab"),
@@ -499,7 +503,7 @@ fn crt_store_schema() -> Value {
             "alias": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Имя сертификата (acme status, acme renew). По умолчанию первое имя." },
             "acme": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Секция acme, которая выдаёт сертификат." },
             "domains": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "DNS-имена в сертификате; первое — CN." },
-            "ips": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 2 }, "description": "IP-адреса как IP SAN (RFC 8738)." },
+            "ips": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 2 }, "description": "IP-адреса как IP SAN (RFC 8738); у Let's Encrypt — только с профилем shortlived." },
             "keytype": { "type": "string", "enum": ["ECDSA"], "description": "Тип ключа временного сертификата (с generate_dummy)." },
             "curves": { "type": "string", "enum": ["P-256", "P-384"], "description": "Кривая временного ключа (с generate_dummy)." },
             "generate_dummy": { "type": "boolean", "default": false, "description": "Временный сертификат делается с ключом из keytype и curves." }
@@ -527,6 +531,9 @@ fn global_tls_schema() -> Value {
         }), &["cert"]), "description": "OCSP отдельных сертификатов (load ... ocsp, issuer, ocsp-update в crt-store HAProxy)." },
         "acme_dns_check": { "type": "boolean", "default": false, "description": "С dns-01: проверять TXT-запись через резолверы из dns (challenge-ready dns)." },
         "acme_scheduler": { "type": "string", "enum": ["auto", "off"], "default": "auto", "description": "auto: сертификаты продлеваются сами; off: только по команде acme renew (acme.scheduler в HAProxy)." },
+        "acme_dns_provider": { "$ref": "#/$defs/dnsProvider", "description": "С acme_challenge: dns-01: кто пишет и убирает TXT-запись." },
+        "acme_reuse_key": { "type": "boolean", "default": false, "description": "Новый сертификат с ключом прежнего (reuse-key в HAProxy)." },
+        "on_demand": self::acme_dns::on_demand(),
         "acme_provider_name": { "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name)." },
         "acme_vars": { "type": "string", "maxLength": 256, "description": "Текст для внешней программы (acme-vars)." },
         "crt_store": { "type": "array", "items": { "$ref": "#/$defs/crtStore" }, "description": "Сертификаты, которые секция acme выдаёт на имена записи (crt-store с load ... acme в HAProxy). Пока не выдан, отдаётся временный самоподписанный." },
@@ -535,7 +542,7 @@ fn global_tls_schema() -> Value {
         "acme_challenge": { "type": "string", "enum": ["http-01", "dns-01", "tls-alpn-01"], "default": "http-01", "description": "Проверка домена: http-01 (по умолчанию), dns-01 (нужен для имён с подстановкой *) или tls-alpn-01 (ответ даёт сам TLS-слушатель на 443, RFC 8737)." },
         "acme_dns_cli": { "type": "boolean", "default": false, "description": "С dns-01: ждать сигнала оператора (команда acme challenge_ready) о том, что TXT-запись создана (challenge-ready cli в HAProxy)." },
         "acme_dns_timeout": { "type": "string", "description": "Сколько ждать сигнала или записи, прежде чем отказаться (dns-timeout, 10m). Не входит в срок заказа." },
-        "acme_dns_delay": { "type": "string", "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). Обязательна с dns-01, больше нуля." },
+        "acme_dns_delay": { "type": "string", "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). С dns-01 нужна она, acme_dns_cli, acme_dns_check или acme_dns_provider." },
         "acme_account_key": { "type": "string", "minLength": 1, "description": "Файл ключа аккаунта ACME, PKCS#8 PEM, P-256; создаётся, если его нет. Не задан — account.key.pem в storage." },
         "acme_eab": object(json!({
             "key_id_file": { "type": "string", "minLength": 1, "description": "Файл с ключом EAB (key id), одна строка ASCII (eab-key-id в HAProxy)." },

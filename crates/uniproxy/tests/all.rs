@@ -1,6 +1,8 @@
 //! The integration tests of the crate, in one program: every program of its own would take
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
+mod on_demand;
+mod acme_providers;
 mod acme;
 mod route_server_state;
 mod listener_proto;

@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use super::acme_dns::DnsProvider;
 use super::errors::ErrorEntry;
 use super::global::ByteSize;
 use super::log::SiteLog;
@@ -20,6 +21,8 @@ pub struct Site {
     pub listener: Option<String>,
     /// По умолчанию `Auto`.
     pub tls: TlsMode,
+    /// `tls: {dns_provider: ...}`: its certificate is proved by dns-01 with this provider, whatever its section says.
+    pub dns_provider: Option<DnsProvider>,
     /// Ограничение частоты запросов. `None` значит без ограничения.
     pub rate_limit: Option<RateLimit>,
     /// Маршруты в порядке объявления. Короткая форма `to:` даёт один маршрут `/*`.

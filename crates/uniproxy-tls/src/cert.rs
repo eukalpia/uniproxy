@@ -23,7 +23,8 @@ use crate::sigalgs::{self, Certs};
 /// 3. else the default certificate, if one is set;
 /// 4. else the handshake fails: no certificate is ever sent for a name it does not cover.
 ///
-/// A client that sends no SNI gets the default certificate, or fails the same way.
+/// A client that sends no SNI gets the default certificate, or one for an IP address (a client that connects
+/// to an address names nothing), or fails the same way.
 ///
 /// A name may have a certificate for each kind of key: RSA, and every curve. The client gets the
 /// first it can verify, RSA last: its signatures cost many times more. Of two with the same kind of
@@ -34,6 +35,8 @@ pub struct CertStore {
     /// Keyed by the part after `*.`: `"example.com"` for `*.example.com`.
     wildcard: HashMap<String, Choice>,
     default: Option<Arc<CertifiedKey>>,
+    /// The first one that the configuration gives to an IP address.
+    of_address: Option<Arc<CertifiedKey>>,
     /// Until when each stapled certificate may be stapled, keyed by the address of its key. A
     /// certificate whose response has expired is served without it.
     staples: HashMap<usize, i64>,
@@ -150,7 +153,7 @@ impl CertStore {
 
     /// Whether no certificate is registered.
     pub(crate) fn is_empty(&self) -> bool {
-        self.exact.is_empty() && self.wildcard.is_empty()
+        self.exact.is_empty() && self.wildcard.is_empty() && self.of_address.is_none()
     }
 
     /// Registers a checked certificate under its names. `sites`: the names of the sites that the
@@ -159,6 +162,9 @@ impl CertStore {
         self.remember_staple(certified);
         for site in sites.iter().filter(|s| certified.covers(s)) {
             self.add(site, Reason::ItsOwn, &certified.key);
+        }
+        if self.of_address.is_none() && certified.is_for_address(sites) {
+            self.of_address = Some(certified.key.clone());
         }
         let reason = if sites.is_empty() { Reason::Common } else { Reason::AnotherSites };
         for name in &certified.names {
@@ -244,8 +250,21 @@ impl Certified {
         Ok(Certified { key: Arc::new(key), names: self.names.clone(), staple: Some(good), issuer: self.issuer.clone(), ocsp_update: self.ocsp_update })
     }
 
-    /// Whether it is good for the site `host`, which may be a wildcard itself.
+    /// Whether it is good for one of `sites` that is an IP address.
+    pub(crate) fn is_for_address(&self, sites: &[String]) -> bool {
+        sites.iter().filter_map(|s| s.parse::<std::net::IpAddr>().ok()).any(|ip| self.is_for(ip))
+    }
+
+    fn is_for(&self, ip: std::net::IpAddr) -> bool {
+        let Some(leaf) = self.key.cert.first().and_then(|c| webpki::EndEntityCert::try_from(c).ok()) else { return false };
+        leaf.verify_is_valid_for_subject_name(&rustls::pki_types::ServerName::IpAddress(ip.into())).is_ok()
+    }
+
+    /// Whether it is good for the site `host`, which may be a wildcard itself, or an IP address.
     pub(crate) fn covers(&self, host: &str) -> bool {
+        if let Ok(ip) = host.parse() {
+            return self.is_for(ip);
+        }
         let parent = |name: &str| name.split_once('.').map(|(_, parent)| parent.to_ascii_lowercase());
         self.names.iter().any(|n| n.eq_ignore_ascii_case(host) || n.starts_with("*.") && parent(n) == parent(host))
     }
@@ -255,6 +274,11 @@ impl Certified {
 /// that the leaf has a DNS name. `cert` and `key` may be the same text: each reads its own
 /// blocks.
 pub(crate) fn certified_from_pem(cert: &[u8], key: &[u8]) -> Result<Certified, Error> {
+    certified_for(cert, key, &[])
+}
+
+/// As [`certified_from_pem`], for `sites`: a certificate for one of them that is an IP address needs no DNS name.
+pub(crate) fn certified_for(cert: &[u8], key: &[u8], sites: &[String]) -> Result<Certified, Error> {
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert)
         .collect::<Result<_, _>>()
         .map_err(|e| Error::Pem(e.to_string()))?;
@@ -269,7 +293,11 @@ pub(crate) fn certified_from_pem(cert: &[u8], key: &[u8]) -> Result<Certified, E
     let ck = CertifiedKey::new(chain, signing);
     ck.keys_match()?;
     let names = dns_names(&ck.cert[0])?;
-    Ok(Certified { key: Arc::new(ck), names, staple: None, issuer: None, ocsp_update: false })
+    let certified = Certified { key: Arc::new(ck), names, staple: None, issuer: None, ocsp_update: false };
+    if certified.names.is_empty() && !certified.is_for_address(sites) {
+        return Err(Error::NoDnsName);
+    }
+    Ok(certified)
 }
 
 /// Whether `pem` holds a private key, so that it needs no separate key file.
@@ -281,18 +309,14 @@ pub fn pem_has_key(pem: &[u8]) -> bool {
 fn dns_names(leaf: &CertificateDer<'_>) -> Result<Vec<String>, Error> {
     let ee = webpki::EndEntityCert::try_from(leaf)
         .map_err(|e| Error::Pem(format!("certificate does not parse: {e:?}")))?;
-    let names: Vec<String> = ee.valid_dns_names().map(str::to_ascii_lowercase).collect();
-    if names.is_empty() {
-        return Err(Error::NoDnsName);
-    }
-    Ok(names)
+    Ok(ee.valid_dns_names().map(str::to_ascii_lowercase).collect())
 }
 
 impl CertStore {
     /// All that it holds. Some come more than once.
     pub fn keys(&self) -> impl Iterator<Item = &CertifiedKey> {
         let of_names = self.exact.values().chain(self.wildcard.values()).flat_map(|c| &c.keys);
-        of_names.chain(&self.default).map(Arc::as_ref)
+        of_names.chain(&self.default).chain(&self.of_address).map(Arc::as_ref)
     }
 }
 
@@ -315,7 +339,8 @@ pub(crate) fn now_secs() -> i64 {
 impl Certs for CertStore {
     fn choose(&self, sni: Option<&str>, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
         let of_name = sni.and_then(|sni| self.pick(sni, schemes));
-        let chosen = of_name.or_else(|| self.default_key()).map(|key| self.served(key));
+        let of_address = || self.of_address.clone().filter(|_| sni.is_none());
+        let chosen = of_name.or_else(|| self.default_key()).or_else(of_address).map(|key| self.served(key));
         let (key, name) = match chosen {
             Some((key, name)) => (Some(key), name),
             None => (None, None),
@@ -444,6 +469,29 @@ mod tests {
             assert!(is(&store, "a.test", &[PSS, EC], &own), "{order:?}");
             assert!(is(&store, "b.test", &[PSS, EC], &neighbour), "{order:?}");
             assert!(!store.covers("x.test"), "no certificate goes out for a name that it does not have");
+        }
+    }
+
+    /// RFC 8738: the browser asks for no name when it goes to an address.
+    #[test]
+    fn a_certificate_for_an_address_is_for_clients_without_a_name() {
+        let of = |names: &[&str]| {
+            let signed = rcgen::generate_simple_self_signed(names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).unwrap();
+            (signed.cert.pem(), signed.signing_key.serialize_pem())
+        };
+        let sites = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (cert, key) = of(&["192.0.2.1", "2001:db8::1"]);
+        assert!(matches!(certified_from_pem(cert.as_bytes(), key.as_bytes()), Err(Error::NoDnsName)));
+        assert!(matches!(certified_for(cert.as_bytes(), key.as_bytes(), &sites(&["192.0.2.2", "a.test"])), Err(Error::NoDnsName)));
+        for given in ["192.0.2.1", "2001:db8::1"] {
+            let c = certified_for(cert.as_bytes(), key.as_bytes(), &sites(&[given])).unwrap();
+            assert!(c.covers(given) && !c.covers("192.0.2.2") && !c.covers("a.test"));
+            let mut store = CertStore::new();
+            store.insert(&ecdsa(&["a.test"]), &[]);
+            assert!(store.choose(None, &[EC]).is_none());
+            store.insert(&c, &sites(&[given]));
+            assert!(Arc::ptr_eq(&store.choose(None, &[EC]).unwrap(), &c.key));
+            assert!(store.choose(Some("b.test"), &[EC]).is_none(), "a name that nobody has gets none");
         }
     }
 

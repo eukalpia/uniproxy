@@ -16,8 +16,9 @@ simpler configuration, memory safety, and more speed.
   addresses cannot push out, and that go on over a reload
 - Files from the disk as a web server: ranges, conditions, precompressed files, listings, several names to try
 - Server-side includes, signed links that expire, a cookie that tells visitors apart
-- TLS with SNI, automatic certificates (ACME), certificates of its own for internal names, client
-  certificates (mTLS), TLS to servers
+- TLS with SNI, automatic certificates (ACME) with wildcards over DNS (Cloudflare, RFC 2136, acme-dns, webhook) and
+  for IP addresses, certificates on demand for the domains of customers, certificates of its own for internal
+  names, client certificates (mTLS), TLS to servers
 - Routing by host, path, method, header and query; several ports, each with sites, limits and rules of its own
 - HAProxy ACLs, sample fetches and converters; `http-request`, `http-response`,
   `http-after-response` and `tcp-request` rules; stick tables

@@ -5433,7 +5433,7 @@
 "crt-store/crt-store":
   status: partial
   ours: "crates/uniproxy-import/src/certstore.rs (build, apply); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
-  note: "записи переносятся в tls.certs, в сертификат сайта, в tls.cert_options и tls.crt_store. Нет: sctl, ips, bits и keytype RSA, generate-dummy без acme; bind на запись ACME получает сайт через tls: {acme: NAME}"
+  note: "записи переносятся в tls.certs, в сертификат сайта, в tls.cert_options и tls.crt_store. Нет: sctl, bits и keytype RSA, generate-dummy без acme; bind на запись ACME получает сайт через tls: {acme: NAME}"
 "crt-store/key-base":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (store_line, load); тесты uniproxy-import tests/store_acme.rs a_store_key_base_is_the_directory_of_a_relative_key, tests/cert_files.rs"
@@ -5445,7 +5445,7 @@
 "crt-store/load":
   status: partial
   ours: "certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate"
-  note: "crt, key, alias, ocsp, issuer, ocsp-update, jwt, acme, domains, generate-dummy, keytype ECDSA, curves; нет ips, sctl, bits, keytype RSA"
+  note: "crt, key, alias, ocsp, issuer, ocsp-update, jwt, acme, domains, ips, generate-dummy, keytype ECDSA, curves; нет sctl, bits, keytype RSA"
 "crt-store/crt":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load), crates/uniproxy/src/certs/files.rs (pair); тесты crt_store_entries_are_referenced_by_alias_and_start_from_their_base, a_store_key_that_is_not_the_file_key_is_a_pair_of_the_site, a_key_in_another_file_is_served_with_its_certificate"
@@ -5462,14 +5462,18 @@
   status: done
   ours: "certstore.rs (load) -> tls.crt_store[].domains; тест a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section"
   note: "первое имя — CN, как в HAProxy"
+"crt-store/ips":
+  status: done
+  ours: "certstore.rs (load) -> tls.crt_store[].ips -> crates/uniproxy-acme/src/client_order.rs, crates/uniproxy-tls/src/cert.rs (is_for_address); тесты ips_of_a_crt_store_acme_entry_are_carried, an_address_gets_a_certificate_and_shows_it_to_clients_without_a_name (crates/uniproxy/tests/acme.rs)"
+  note: "RFC 8738; у Let's Encrypt нужен profile shortlived, без него — ошибка; сертификат получают клиенты без SNI"
 "crt-store/generate-dummy":
   status: partial
   ours: "tls.crt_store[].generate_dummy; тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section, jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
   note: "только вместе с acme (временный сертификат с заданным ключом); без acme — ошибка"
 "crt-store/keytype":
   status: partial
-  ours: "certstore.rs (load); тест ips_and_rsa_in_a_crt_store_acme_entry_are_errors_with_their_line"
-  note: "ECDSA с acme; RSA — ошибка: UniProxy не создаёт ключи RSA"
+  ours: "certstore.rs (load); тест rsa_in_a_crt_store_acme_entry_is_an_error_with_its_line"
+  note: "ECDSA с acme; RSA — ошибка: ring ключей RSA не создаёт"
 "crt-store/curves":
   status: partial
   ours: "certstore.rs (load) -> tls.crt_store[].curves; тест a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section"
@@ -5520,12 +5524,12 @@
   note: "почта (mailto: снимается) становится tls.acme_email; вторая почта — ошибка"
 "acme/challenge":
   status: partial
-  ours: "crates/uniproxy-acme/src/client.rs, crates/uniproxy-acme/src/dns01.rs, crates/uniproxy-acme/src/tls_alpn.rs, crates/uniproxy-acme/src/net_alpn_tests.rs, crates/uniproxy-tls/src/alpn_challenge.rs; тесты net_dns_tests::the_challenge_waits_for_the_operator_and_the_record_is_removed_afterwards, net_dns_tests::a_name_and_its_wildcard_publish_two_records_and_both_must_be_ready, net_dns_tests::a_wildcard_needs_dns01_and_is_accepted_with_it, net_alpn_tests::an_order_completes_when_a_probe_is_answered_with_the_challenge_and_not_after, uniproxy-tls tests/alpn_challenge.rs (the_validation_handshake_gets_the_challenge_certificate_and_is_not_served, a_validation_handshake_without_an_open_challenge_is_refused)"
-  note: "http-01, dns-01 и tls-alpn-01 (RFC 8737; SNI и ALPN как в RFC; сертификат валидации с критическим acmeIdentifier); dns-persist-01 — ошибка; ips — нет; в сайтах tls: auto только точные имена"
+  ours: "crates/uniproxy-acme/src/client.rs, crates/uniproxy-acme/src/dns01.rs, crates/uniproxy-acme/src/tls_alpn.rs, crates/uniproxy-acme/src/net_alpn_tests.rs, crates/uniproxy-tls/src/alpn_challenge.rs; тесты net_dns_tests::the_challenge_waits_for_the_operator_and_the_record_is_removed_afterwards, net_dns_tests::a_name_and_its_wildcard_publish_two_records_and_both_must_be_ready, net_dns_tests::a_wildcard_needs_dns01_and_is_accepted_with_it, net_alpn_tests::an_order_completes_when_a_probe_is_answered_with_the_challenge_and_not_after, uniproxy-tls tests/alpn_challenge.rs (the_validation_handshake_gets_the_challenge_certificate_and_is_not_served, a_validation_handshake_without_an_open_challenge_is_refused), net_request_tests::an_address_is_ordered_as_one_and_proved_over_http"
+  note: "http-01, dns-01 и tls-alpn-01 (RFC 8737; SNI и ALPN как в RFC; сертификат валидации с критическим acmeIdentifier), IP-адреса (RFC 8738); dns-persist-01 — ошибка"
 "acme/keytype":
   status: partial
   ours: "crates/uniproxy-import/src/acme.rs (keyword); тесты an_acme_section_without_a_key_type_is_p384_as_in_haproxy, acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line; crates/uniproxy-acme/src/client.rs (KeyCurve); net_order_tests::the_certificate_key_is_p384_when_asked"
-  note: "только ECDSA: P-256 (по умолчанию в UniProxy) и P-384 (по умолчанию в HAProxy, здесь берётся при импорте); RSA и bits — ошибка; ключ аккаунта всегда P-256"
+  note: "только ECDSA: P-256 (по умолчанию в UniProxy) и P-384 (по умолчанию в HAProxy, здесь берётся при импорте); RSA и bits — ошибка: ring ключей RSA не создаёт; свой ключ RSA берётся с reuse-key; ключ аккаунта всегда P-256"
 "acme/curves":
   status: done
   ours: "crates/uniproxy-import/src/acme.rs (keyword); тесты profile_curve_account_key_and_map_are_carried_or_said_to_be_unneeded, acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line"
@@ -5557,7 +5561,7 @@
 "acme/challenge-ready":
   status: partial
   ours: "crates/uniproxy-acme/src/client_order.rs (wait_for_records, wait_for_txt), crates/uniproxy-acme/src/txt.rs, crates/uniproxy/src/certs/dns_txt.rs, crates/uniproxy-dns/src/txt.rs (TxtQuery); тесты net_dns_tests::dns_check_waits_until_the_resolvers_have_the_record_and_then_the_challenge_is_answered, net_dns_tests::dns_check_gives_up_at_the_timeout_and_the_order_fails, uniproxy-dns tests/txt.rs (hostile replies), uniproxy-config tests/acme_sections.rs dns_check_is_read_and_needs_dns_01, uniproxy-import tests/store_acme.rs challenge_ready_dns_with_a_timeout_is_carried_as_the_dns_check"
-  note: "cli, delay и dns; порядок HAProxy: cli, затем delay, затем проверка TXT. TXT ищется у серверов из dns (main); зон (zones) нет; без серверов в dns проверка падает с ошибкой. Опроса с паузой dns-delay нет: пауза между опросами — 1 с. Срок ожидания — dns-timeout; срок заказа начинается заново после ожидания. Внешний DNS-провайдер не вызывается"
+  note: "cli, delay и dns; порядок HAProxy: cli, затем delay, затем проверка TXT. TXT ищется у серверов из dns (main); зон (zones) нет; без серверов в dns проверка падает с ошибкой. Опроса с паузой dns-delay нет: пауза между опросами — 1 с. Срок ожидания — dns-timeout; срок заказа начинается заново после ожидания. Сверх HAProxy: запись может писать сам UniProxy (dns_provider: Cloudflare, RFC 2136, acme-dns, webhook), тогда ждут серверы самой зоны"
 "acme/dns-timeout":
   status: partial
   ours: "crates/uniproxy-config/src/decode/tls.rs (acme_dns_timeout); crates/uniproxy-acme/src/client.rs (dns_timeout); тест net_dns_tests::a_record_that_never_becomes_ready_is_refused_after_dns_timeout; uniproxy-import tests/store_acme.rs dns01_with_the_operators_signal_and_a_timeout_is_carried"
@@ -5567,9 +5571,9 @@
   ours: "crates/uniproxy-import/src/acme.rs (keyword); тест dns01_with_a_delay_is_carried_and_the_other_readiness_is_not; crates/uniproxy-acme/src/client.rs (wait_for_records)"
   note: "переносится как пауза после записи; по умолчанию 30s; не считается в срок заказа; для проверки через DNS не действует"
 "acme/reuse-key":
-  status: partial
-  ours: "crates/uniproxy-import/src/acme.rs (keyword); тест acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line"
-  note: "off (новый ключ при каждом выпуске) принимается; on — ошибка"
+  status: done
+  ours: "tls.acme_reuse_key, acme.<имя>.reuse_key -> crates/uniproxy-acme/src/client_order.rs (last_key); импорт crates/uniproxy-import/src/acme.rs (keyword); тесты net_request_tests::the_key_of_the_last_certificate_is_used_again_when_that_is_asked_for, reuse_key_is_carried"
+  note: "ключ берётся из хранилища секции; первый сертификат получает новый ключ (или положенный туда оператором, в том числе RSA)"
 "log-alias/%bq":
   status: done
   ours: "crates/uniproxy-core/src/lb/queue.rs (in_line); тесты a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many, the_times_of_a_connection"

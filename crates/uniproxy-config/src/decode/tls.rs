@@ -8,6 +8,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
 use super::acme::{decode_acme_keys, decode_crt_store};
+use super::acme_dns::{decode_on_demand, decode_provider};
 use super::util::{bool_value, fields, get, null_error, path_text, required, string_list, text, typed};
 
 const TLS_GLOBAL_KEYS: &[&str] = &[
@@ -46,7 +47,10 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "acme_dns_check",
     "acme_provider_name",
     "acme_vars",
+    "acme_dns_provider",
+    "acme_reuse_key",
     "acme_scheduler",
+    "on_demand",
     "crt_store",
 ];
 
@@ -74,6 +78,8 @@ const TCP_TLS_KEYS: &[&str] = &[
 const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl", "ca_names", "ca_verify"];
 
 const MANUAL_TLS_KEYS: &[&str] = &["cert", "key"];
+
+const ACME_TLS_KEYS: &[&str] = &["acme", "on_demand", "dns_provider"];
 
 pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls> {
     let entries = fields(d, node, TLS_GLOBAL_KEYS)?;
@@ -138,6 +144,10 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         },
         None => AcmeScheduler::default(),
     };
+    let on_demand = match get(entries, "on_demand") {
+        Some(e) => Some(decode_on_demand(d, &e.value)?),
+        None => None,
+    };
     let crt_store = match get(entries, "crt_store") {
         Some(e) => decode_crt_store(d, &e.value)?,
         None => Vec::new(),
@@ -166,6 +176,9 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         acme_dns_check: acme.dns_check,
         acme_provider_name: acme.provider_name,
         acme_vars: acme.vars,
+        acme_dns_provider: acme.dns_provider,
+        acme_reuse_key: acme.reuse_key,
+        on_demand,
         acme_scheduler,
         crt_store,
     })
@@ -420,6 +433,38 @@ pub(super) fn decode_admin_tls(d: &mut Diags, node: &Node) -> Option<Option<Admi
     Some(Some(AdminTls { cert, key, client_auth }))
 }
 
+/// `tls` of a site: as [`decode_tls`], and with `dns_provider`.
+pub(super) fn decode_site_tls(d: &mut Diags, node: &Node) -> Option<(TlsMode, Option<DnsProvider>)> {
+    if let Kind::Map(entries) = &node.kind
+        && let Some(provider) = get(entries, "dns_provider")
+    {
+        let provider = decode_provider(d, &provider.value, "dns_provider");
+        let entries = fields(d, node, ACME_TLS_KEYS)?;
+        return Some((decode_acme_tls(d, entries)?, Some(provider?)));
+    }
+    decode_tls(d, node).map(|tls| (tls, None))
+}
+
+/// `tls: {acme: NAME, on_demand: true}`: the certificate comes from the section NAME of the `acme` block.
+fn decode_acme_tls(d: &mut Diags, entries: &[Entry]) -> Option<TlsMode> {
+    let section = match get(entries, "acme") {
+        Some(e) => {
+            let name = text(d, &e.value)?;
+            if !super::acme::valid_name(name) && name != super::acme::DEFAULT {
+                d.err(e.value.pos, format!("tls: acme \"{name}\": неверное имя секции"), None);
+                return None;
+            }
+            name.to_owned()
+        }
+        None => super::acme::DEFAULT.to_owned(),
+    };
+    let on_demand = match get(entries, "on_demand") {
+        Some(e) => bool_value(d, &e.value)?,
+        None => false,
+    };
+    Some(if on_demand { TlsMode::OnDemand { section } } else { TlsMode::Auto { section } })
+}
+
 pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
     const DEFAULT_SECTION: &str = super::acme::DEFAULT;
     match &node.kind {
@@ -427,25 +472,19 @@ pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
             "auto" => Some(TlsMode::Auto { section: DEFAULT_SECTION.into() }),
             "off" => Some(TlsMode::Off),
             "internal" => Some(TlsMode::Internal),
+            "on_demand" => Some(TlsMode::OnDemand { section: DEFAULT_SECTION.into() }),
             other => {
                 d.err(
                     node.pos,
                     format!("недопустимое значение \"{other}\""),
-                    Some("допустимо: auto, internal, off или блок с полями cert и key".into()),
+                    Some("допустимо: auto, internal, on_demand, off или блок с полями cert и key".into()),
                 );
                 None
             }
         },
-        Kind::Map(entries) if get(entries, "acme").is_some() => {
-            // `tls: {acme: NAME}`: the certificate comes from the section NAME of the `acme` block.
-            let entries = fields(d, node, &["acme"])?;
-            let e = get(entries, "acme")?;
-            let name = text(d, &e.value)?;
-            if !super::acme::valid_name(name) && name != super::acme::DEFAULT {
-                d.err(e.value.pos, format!("tls: acme \"{name}\": неверное имя секции"), None);
-                return None;
-            }
-            Some(TlsMode::Auto { section: name.to_string() })
+        Kind::Map(entries) if ["acme", "on_demand"].iter().any(|k| get(entries, k).is_some()) => {
+            let entries = fields(d, node, ACME_TLS_KEYS)?;
+            decode_acme_tls(d, entries)
         }
         Kind::Map(_) => {
             let entries = fields(d, node, MANUAL_TLS_KEYS)?;
@@ -467,7 +506,7 @@ pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
             d.err(
                 node.pos,
                 "недопустимое значение",
-                Some("допустимо: auto, internal, off или блок с полями cert и key".into()),
+                Some("допустимо: auto, internal, on_demand, off или блок с полями cert и key".into()),
             );
             None
         }

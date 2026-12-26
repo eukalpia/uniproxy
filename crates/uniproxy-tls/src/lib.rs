@@ -44,6 +44,7 @@ mod error;
 mod info;
 mod issuers;
 mod ocsp;
+pub mod on_demand;
 mod ocsp_der;
 mod ocsp_http;
 #[cfg(test)]
@@ -96,6 +97,7 @@ pub use crt_resolver::{CrtResolver, CrtRouter, CrtShared};
 pub use engine::Negotiated;
 pub use error::Error;
 pub use rustls::pki_types::ServerName;
+pub use rustls::sign::CertifiedKey;
 pub use rustls::{ClientConfig, ServerConfig, SignatureScheme};
 pub use params::{
     CipherOrder, TlsParams, TlsVersion, crls_from_pem, curve_canonical_name, curve_names, is_cipher_suite, is_curve, suite_iana_name,

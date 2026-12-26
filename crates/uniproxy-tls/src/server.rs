@@ -277,71 +277,40 @@ impl TlsStream {
     ) -> io::Result<TlsStream> {
         // Boxed: every connection would carry the state of it to its end.
         let fut = Box::pin(async {
-            let mut acceptor = rustls::server::Acceptor::default();
-            let mut buf = early.unwrap_or_else(|| uniproxy_rt::buf_pool().get());
-            // The bytes of the ClientHello, copied only when a rule reads them (see `keep`).
-            let keep_hello = crate::keep::kept().client_hello;
-            let mut hello = Vec::new();
-            let accepted = loop {
-                if buf.is_empty() {
-                    let (r, b) = tcp.recv(buf).await;
-                    buf = b;
-                    if r? == 0 {
-                        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-                    }
-                }
-                if keep_hello {
-                    keep_hello_bytes(&mut hello, buf.as_slice());
-                }
-                let mut data = buf.as_slice();
-                while !data.is_empty() {
-                    if acceptor.read_tls(&mut data)? == 0 {
-                        // rustls would buffer no more: a ClientHello this large is refused.
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "ClientHello too large"));
-                    }
-                }
-                buf.clear();
-                match acceptor.accept() {
-                    Ok(Some(a)) => break a,
-                    Ok(None) => {} // the ClientHello is not complete yet
-                    Err((e, mut alert)) => {
-                        let mut out = Vec::new();
-                        let _ = alert.write_all(&mut out);
-                        let _ = tcp.send_all(uniproxy_buf::Buf::from_vec(out)).await;
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, e));
-                    }
-                }
-            };
-            // Who has gone by now will not finish the handshake: under load many clients give up
-            // while they wait, and the signatures for them are most of the work.
-            if tcp.has_left() {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-            }
-            let cfg = choose(accepted.client_hello().server_name());
-            let cert_expiry = Cell::new(None);
-            let (conn, cert) = crate::tickets::with_cert_expiry(&cert_expiry, || {
-                Presented::by(|| accepted.into_connection(cfg))
-            });
-            let conn = match conn {
-                Ok(c) => c,
-                Err((e, mut alert)) => {
-                    let mut out = Vec::new();
-                    let _ = alert.write_all(&mut out);
-                    let _ = tcp.send_all(uniproxy_buf::Buf::from_vec(out)).await;
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, e));
-                }
-            };
-            let hello = keep_hello.then(|| exact_hello(hello));
-            let eng = Box::new(
-                Engine::new(tcp, rustls::Connection::from(conn))
-                    .presenting(cert)
-                    .with_cert_expiry(cert_expiry.get())
-                    .with_hello(hello),
-            );
-            eng.handshake().await?;
-            Ok(eng)
+            let greeted = Greeted::read(&tcp, early).await?;
+            let cfg = choose(greeted.accepted.client_hello().server_name());
+            greeted.go_on(tcp, cfg).await
         });
         let eng = with_handshake_timeout(handshake_timeout, fut).await?;
+        refuse_validation(&eng)?;
+        Ok(TlsStream { eng })
+    }
+
+    /// Like [`TlsStream::accept_with`], for a listener that gets certificates while its clients wait: `ready` hears the
+    /// name that the client asks for, and the handshake goes on when it is done. That time is not counted against
+    /// `handshake_timeout`, so `ready` has to have a limit of its own. A CA that validates (`acme-tls/1`) never waits:
+    /// it is what the others wait for.
+    pub async fn accept_after(
+        tcp: TcpStream,
+        early: Option<Buf>,
+        ready: impl AsyncFnOnce(&str),
+        choose: impl FnOnce(Option<&str>) -> Arc<ServerConfig>,
+        handshake_timeout: Duration,
+    ) -> io::Result<TlsStream> {
+        let fut = Box::pin(async {
+            let greeted = with_handshake_timeout(handshake_timeout, Greeted::read(&tcp, early)).await?;
+            let hello = greeted.accepted.client_hello();
+            let name = hello.server_name().filter(|_| !crate::alpn_challenge::only_acme(&hello)).map(str::to_owned);
+            if let Some(name) = name {
+                ready(&name).await;
+                if tcp.has_left() {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                }
+            }
+            let cfg = choose(greeted.accepted.client_hello().server_name());
+            with_handshake_timeout(handshake_timeout, greeted.go_on(tcp, cfg)).await
+        });
+        let eng = fut.await?;
         refuse_validation(&eng)?;
         Ok(TlsStream { eng })
     }
@@ -417,6 +386,85 @@ impl TlsStream {
     /// The SNI host name the client sent, if any.
     pub fn sni(&self) -> Option<&str> {
         self.eng.info().sni.as_deref()
+    }
+}
+
+/// A client that has said what it wants, and has no answer yet.
+struct Greeted {
+    accepted: rustls::server::Accepted,
+    /// The ClientHello as it came, when a rule reads it (see `keep`).
+    hello: Option<Vec<u8>>,
+}
+
+impl Greeted {
+    /// Reads the ClientHello. `early`: what has been read from the client already.
+    async fn read(tcp: &TcpStream, early: Option<Buf>) -> io::Result<Greeted> {
+        let mut acceptor = rustls::server::Acceptor::default();
+        let mut buf = early.unwrap_or_else(|| uniproxy_rt::buf_pool().get());
+        // The bytes of the ClientHello, copied only when a rule reads them (see `keep`).
+        let keep_hello = crate::keep::kept().client_hello;
+        let mut hello = Vec::new();
+        let accepted = loop {
+            if buf.is_empty() {
+                let (r, b) = tcp.recv(buf).await;
+                buf = b;
+                if r? == 0 {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                }
+            }
+            if keep_hello {
+                keep_hello_bytes(&mut hello, buf.as_slice());
+            }
+            let mut data = buf.as_slice();
+            while !data.is_empty() {
+                if acceptor.read_tls(&mut data)? == 0 {
+                    // rustls would buffer no more: a ClientHello this large is refused.
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "ClientHello too large"));
+                }
+            }
+            buf.clear();
+            match acceptor.accept() {
+                Ok(Some(a)) => break a,
+                Ok(None) => {} // the ClientHello is not complete yet
+                Err((e, mut alert)) => {
+                    let mut out = Vec::new();
+                    let _ = alert.write_all(&mut out);
+                    let _ = tcp.send_all(uniproxy_buf::Buf::from_vec(out)).await;
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, e));
+                }
+            }
+        };
+        // Who has gone by now will not finish the handshake: under load many clients give up
+        // while they wait, and the signatures for them are most of the work.
+        if tcp.has_left() {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        Ok(Greeted { accepted, hello: keep_hello.then(|| exact_hello(hello)) })
+    }
+
+    /// The rest of the handshake, with `cfg`.
+    async fn go_on(self, tcp: TcpStream, cfg: Arc<ServerConfig>) -> io::Result<Box<Engine>> {
+        let cert_expiry = Cell::new(None);
+        let (conn, cert) = crate::tickets::with_cert_expiry(&cert_expiry, || {
+            Presented::by(|| self.accepted.into_connection(cfg))
+        });
+        let conn = match conn {
+            Ok(c) => c,
+            Err((e, mut alert)) => {
+                let mut out = Vec::new();
+                let _ = alert.write_all(&mut out);
+                let _ = tcp.send_all(uniproxy_buf::Buf::from_vec(out)).await;
+                return Err(io::Error::new(io::ErrorKind::InvalidData, e));
+            }
+        };
+        let eng = Box::new(
+            Engine::new(tcp, rustls::Connection::from(conn))
+                .presenting(cert)
+                .with_cert_expiry(cert_expiry.get())
+                .with_hello(self.hello),
+        );
+        eng.handshake().await?;
+        Ok(eng)
     }
 }
 

@@ -29,7 +29,7 @@ async fn new_client_with_eab(addr: SocketAddr, ca: &str, dir: &std::path::Path, 
 }
 
 /// Decodes one part of a JWS (`protected` or `payload`) into JSON.
-fn part(jws: &Value, name: &str) -> Value {
+pub(crate) fn part(jws: &Value, name: &str) -> Value {
     let bytes = URL_SAFE_NO_PAD.decode(jws[name].as_str().expect("JWS part")).expect("base64url");
     serde_json::from_slice(&bytes).expect("JSON part")
 }
@@ -119,7 +119,7 @@ fn a_ca_that_refuses_the_binding_fails_the_account() {
 }
 
 /// Creates the account with `adjust` applied to the configuration.
-async fn new_client_cfg(addr: SocketAddr, ca: &str, dir: &std::path::Path, adjust: impl FnOnce(&mut AcmeConfig)) -> Result<AcmeClient, Error> {
+pub(crate) async fn new_client_cfg(addr: SocketAddr, ca: &str, dir: &std::path::Path, adjust: impl FnOnce(&mut AcmeConfig)) -> Result<AcmeClient, Error> {
     let mut cfg = AcmeConfig::new(format!("https://localhost:{}/dir", addr.port()), dir, ChallengeStore::new());
     cfg.roots = RootsChoice::CustomCaPem(ca.as_bytes().to_vec());
     cfg.agree_to_terms = true;
@@ -130,7 +130,7 @@ async fn new_client_cfg(addr: SocketAddr, ca: &str, dir: &std::path::Path, adjus
 
 /// The POSTs of a successful order for one name, with `status` as the first authorization's
 /// state. The authorization is already valid, so no challenge is answered.
-fn order_script(certificate_request_fails_after_finalize: bool) -> Vec<Vec<u8>> {
+pub(crate) fn order_script(certificate_request_fails_after_finalize: bool) -> Vec<Vec<u8>> {
     let order_new = json!({
         "status": "pending",
         "authorizations": ["BASE/authz/1"],

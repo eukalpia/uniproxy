@@ -1,5 +1,7 @@
 //! TLS-ALPN-01 (RFC 8737): the self-signed certificate that answers the CA's validation handshake.
 
+use std::net::IpAddr;
+
 use rcgen::{CertificateParams, CustomExtension, KeyPair};
 use ring::digest::{SHA256, digest};
 
@@ -16,9 +18,32 @@ pub(crate) fn challenge_pair(name: &str, key_authorization: &str) -> Result<(Vec
     Ok((cert.pem().into_bytes(), key.serialize_pem().into_bytes()))
 }
 
+/// What the CA calls the listener in the handshake for `name`: an IP address goes by its name in the reverse
+/// zone, for a server name is never an address (RFC 8738, 6).
+pub(crate) fn server_name(name: &str) -> String {
+    match name.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, c, d] = ip.octets();
+            format!("{d}.{c}.{b}.{a}.in-addr.arpa")
+        }
+        Ok(IpAddr::V6(ip)) => {
+            let digits = ip.octets().into_iter().rev().map(|b| format!("{:x}.{:x}.", b & 15, b >> 4));
+            format!("{}ip6.arpa", digits.collect::<String>())
+        }
+        Err(_) => name.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_has_the_name_of_the_reverse_zone() {
+        assert_eq!(server_name("192.0.2.1"), "1.2.0.192.in-addr.arpa");
+        assert_eq!(server_name("2001:db8::1"), "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa");
+        assert_eq!(server_name("a.test"), "a.test");
+    }
 
     #[test]
     fn the_pair_carries_the_digest_as_a_critical_extension() {

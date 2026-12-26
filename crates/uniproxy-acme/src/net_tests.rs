@@ -25,22 +25,22 @@ use crate::http::{HttpClient, parse_url};
 type Handler = Rc<dyn Fn(&Req) -> Vec<u8>>;
 
 /// A request as the mock server saw it. Header names are lowercased.
-struct Req {
-    method: String,
-    target: String,
+pub(crate) struct Req {
+    pub(crate) method: String,
+    pub(crate) target: String,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Req {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
 }
 
 /// Starts an HTTPS server on 127.0.0.1 for `names`, on the current runtime thread. Returns its
 /// address and the CA certificate (PEM) a client must trust.
-fn serve(names: &[&str], handler: impl Fn(&Req) -> Vec<u8> + 'static) -> (SocketAddr, String) {
+pub(crate) fn serve(names: &[&str], handler: impl Fn(&Req) -> Vec<u8> + 'static) -> (SocketAddr, String) {
     let ca_key = KeyPair::generate().expect("CA key");
     let mut ca_params = CertificateParams::new(vec!["uniproxy test CA".to_string()]).expect("CA params");
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);

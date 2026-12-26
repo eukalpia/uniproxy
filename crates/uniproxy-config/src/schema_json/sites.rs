@@ -220,16 +220,18 @@ pub(super) fn site_schema() -> Value {
             }), &["size"]),
             "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
             "tls": {
-                "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
+                "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), on_demand (сертификат на каждое имя при первом обращении, см. tls.on_demand), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
                 "anyOf": [
-                    { "enum": ["auto", "internal", "off"] },
+                    { "enum": ["auto", "internal", "on_demand", "off"] },
                     object(json!({
                         "cert": { "type": "string", "minLength": 1 },
                         "key": { "type": "string", "minLength": 1 }
                     }), &["cert", "key"]),
                     object(json!({
-                        "acme": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Имя секции блока acme (default — tls.acme_*)." }
-                    }), &["acme"])
+                        "acme": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Имя секции блока acme (default — tls.acme_*)." },
+                        "on_demand": { "type": "boolean", "default": false, "description": "Сертификат на каждое имя при первом обращении (см. tls.on_demand)." },
+                        "dns_provider": { "$ref": "#/$defs/dnsProvider", "description": "Имя этого сайта доказывается через dns-01 этим провайдером, какой бы ни была проверка секции." }
+                    }), &[])
                 ]
             },
             "rate_limit": { "$ref": "#/$defs/rate" },

@@ -132,8 +132,9 @@ fn decodes_captured_nxdomain_with_soa_in_authority() {
         "SOA owner is the root"
     );
     assert!(
-        matches!(msg.authority[0].data, RData::Other(_)),
-        "SOA is kept raw"
+        matches!(&msg.authority[0].data, RData::Soa(primary) if primary.to_string() == "a.root-servers.net"),
+        "the primary server of the zone: {:?}",
+        msg.authority[0].data
     );
 }
 

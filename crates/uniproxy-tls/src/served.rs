@@ -182,7 +182,7 @@ impl ListenerCerts {
 
     /// As [`add_stapled`](Self::add_stapled), with what the configuration says of this file's OCSP.
     pub fn add_with(&self, name: &str, cert: &[u8], key: &[u8], sites: &[String], staple: Staple<'_>, now: i64) -> Result<Vec<String>, Error> {
-        let mut certified = crate::cert::certified_from_pem(cert, key)?;
+        let mut certified = crate::cert::certified_for(cert, key, sites)?;
         certified.ocsp_update = staple.update;
         if let Some(issuer) = staple.issuer {
             let issuer = CertificateDer::from_pem_slice(issuer).map_err(|e| Error::Pem(format!("issuer: {e}")))?;

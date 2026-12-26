@@ -51,6 +51,7 @@ mod run_identity;
 mod review;
 mod schema;
 mod schema_drift;
+mod acme_dns;
 mod cache_disk;
 mod cache_stale;
 mod charset;

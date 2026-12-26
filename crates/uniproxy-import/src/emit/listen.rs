@@ -241,6 +241,9 @@ fn acme_pairs(acme: &crate::acme::AcmeOut, prefix: &str) -> Vec<String> {
     if let Some(timeout) = &acme.dns_timeout {
         parts.push(format!("{}: {}", key("dns_timeout"), quote(timeout)));
     }
+    if acme.reuse_key {
+        parts.push(format!("{}: true", key("reuse_key")));
+    }
     if let Some(text) = &acme.provider_name {
         parts.push(format!("{}: {}", key("provider_name"), quote(text)));
     }
@@ -319,7 +322,12 @@ fn crt_store_item(e: &crate::certstore::CrtStoreOut) -> String {
     }
     parts.push(format!("acme: {}", quote(&e.section)));
     let domains: Vec<String> = e.domains.iter().map(|d| quote(d)).collect();
-    parts.push(format!("domains: [{}]", domains.join(", ")));
+    if !domains.is_empty() {
+        parts.push(format!("domains: [{}]", domains.join(", ")));
+    }
+    if !e.ips.is_empty() {
+        parts.push(format!("ips: [{}]", e.ips.iter().map(|ip| quote(&ip.to_string())).collect::<Vec<_>>().join(", ")));
+    }
     if e.generate_dummy {
         parts.push("generate_dummy: true".to_string());
         parts.push("keytype: ECDSA".to_string());
