@@ -126,7 +126,12 @@ fn rfc2136(cx: &mut Cx<'_>, stmt: &Stmt, args: &[Word]) -> Option<String> {
 
 fn acme_dns(cx: &mut Cx<'_>, stmt: &Stmt, args: &[Word]) -> Option<String> {
     let spot = &stmt.spot;
-    if let [file] = args {
+    // `acmedns <file>`, or the same in the block.
+    let in_block = match stmt.body() {
+        [only] if only.name() == "config_file_path" && only.block.is_none() => only.words.get(1..).unwrap_or_default(),
+        _ => &[],
+    };
+    if let ([file], []) | ([], [file]) = (args, in_block) {
         // The file is the one that UniProxy reads too, but it wants to hear where the server is.
         let path = plain(cx, file, "dns acmedns: файл", spot)?;
         let Ok(text) = cx.place.read(Path::new(&path)) else {
@@ -159,8 +164,13 @@ fn acme_dns(cx: &mut Cx<'_>, stmt: &Stmt, args: &[Word]) -> Option<String> {
 
 /// acmeproxy speaks what `webhook` does: `httpreq` of lego.
 fn webhook(cx: &mut Cx<'_>, stmt: &Stmt, args: &[Word]) -> Option<String> {
-    let set = Settings::of(cx, stmt, args, "acmeproxy", &["endpoint", "username", "password"])?;
-    let mut keys = vec![format!("url: {}", quote(set.plain(cx, "endpoint")?.trim_end_matches('/')))];
+    let (inline, args) = args.split_first().unzip();
+    let set = Settings::of(cx, stmt, args.unwrap_or_default(), "acmeproxy", &["endpoint", "username", "password"])?;
+    let endpoint = match inline {
+        Some(url) => plain(cx, url, "dns acmeproxy: адрес", &stmt.spot)?,
+        None => set.plain(cx, "endpoint")?,
+    };
+    let mut keys = vec![format!("url: {}", quote(endpoint.trim_end_matches('/')))];
     if set.get("username").is_some() || set.get("password").is_some() {
         keys.push(format!("user: {}", quote(&set.plain(cx, "username")?)));
         let (password, spot) = set.need(cx, "password")?;

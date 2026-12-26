@@ -655,9 +655,9 @@ Caddy выполняет директивы не в порядке файла, �
 |---|---|---|
 | `dns cloudflare ТОКЕН`, `api_token` | `cloudflare: {token}` | `zone_token` не переносится: токен один, дайте ему *Zone / Zone / Read* или допишите `zone_id` |
 | `dns rfc2136 { server, key_name, key_alg, key }` | `rfc2136: {server, key, algorithm, secret}` | `server` — IP-адрес; `key_alg` — `hmac-sha256`, `-sha384`, `-sha512`. Другое — ошибка |
-| `dns acmedns файл.json` | `acme_dns: {url, accounts: file:файл.json}` | файл тот же, адрес сервера берётся из его `server_url`: при импорте файл должен читаться |
+| `dns acmedns файл.json`, `dns acmedns { config_file_path файл.json }` | `acme_dns: {url, accounts: file:файл.json}` | файл тот же, адрес сервера берётся из его `server_url`: при импорте файл должен читаться |
 | `dns acmedns { username, password, subdomain, server_url }` | `acme_dns: {url, accounts: file:acme-dns.json}` | файл с учётной записью составляете вы, вид показан в предупреждении |
-| `dns acmeproxy { endpoint, username, password }` | `webhook: {url, user, password}` | протокол тот же |
+| `dns acmeproxy адрес { username, password }` | `webhook: {url, user, password}` | протокол тот же |
 | другой провайдер | ошибка | `webhook` со своим сервисом, CNAME `_acme-challenge` на acme-dns или свой сертификат |
 
 `dns_challenge_override_domain` писать некуда и незачем: UniProxy сам идёт по CNAME `_acme-challenge.<имя>`. `resolvers`,

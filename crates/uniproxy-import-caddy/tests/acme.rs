@@ -183,7 +183,9 @@ fn other_providers() {
     assert_eq!((url.as_str(), file(&accounts).as_str()), ("https://dns.test", "acme-dns.json"));
     warned(&src, 3, "\"username\"");
 
+    let in_block = convert(&asks("\t\tdns acmedns {\n\t\t\tconfig_file_path /etc/caddy/acmedns.json\n\t\t}"), "Caddyfile", &set());
     let c = convert(&asks("\t\tdns acmedns /etc/caddy/acmedns.json"), "Caddyfile", &set());
+    assert_eq!(in_block.yaml, c.yaml);
     let all = seen(&c);
     assert!(all.contains("{acme_dns: {url: \"https://dns.test\", accounts: \"file:/etc/caddy/acmedns.json\"}}") && !all.contains(SECRET), "{all}");
     for path in ["/two.json", "/none.json"] {
@@ -191,9 +193,12 @@ fn other_providers() {
         assert!(c.yaml.is_none() && c.diagnostics.iter().any(|d| d.line == 3 && d.message.contains(path)), "{:#?}", c.diagnostics);
     }
 
-    let src = asks(&format!("\t\tdns acmeproxy {{\n\t\t\tendpoint https://proxy.test/\n\t\t\tusername bob\n\t\t\tpassword {SECRET}\n\t\t}}"));
-    let DnsProvider::Webhook { url, auth: WebhookAuth::Password { user, password }, .. } = provider(&src) else { panic!() };
-    assert_eq!((url.as_str(), user.as_str(), file(&password).as_str()), ("https://proxy.test", "bob", "webhook.password"));
+    // The address stands in the line, as the manual of the module has it, or in the block.
+    for (line, first) in [("https://proxy.test/ ", ""), ("", "endpoint https://proxy.test/\n\t\t\t")] {
+        let src = asks(&format!("\t\tdns acmeproxy {line}{{\n\t\t\t{first}username bob\n\t\t\tpassword {SECRET}\n\t\t}}"));
+        let DnsProvider::Webhook { url, auth: WebhookAuth::Password { user, password }, .. } = provider(&src) else { panic!() };
+        assert_eq!((url.as_str(), user.as_str(), file(&password).as_str()), ("https://proxy.test", "bob", "webhook.password"));
+    }
 
     refused(&asks("\t\tdns route53 {\n\t\t\tregion x\n\t\t}"), 3, "httpreq");
 }
