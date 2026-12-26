@@ -7108,6 +7108,25 @@
   status: replaced
   ours: "--threads и набор разрешённых CPU (crates/uniproxy/src/cli.rs)"
   note: "групп потоков нет, поток на CPU"
+"global/quiet":
+  status: partial
+  ours: "run.quiet -> crates/uniproxy-rt/src/note.rs (quiet), crates/uniproxy/src/main.rs; тесты a_quiet_start_says_nothing_but_why_it_fails (crates/uniproxy/tests/start_options.rs), how_the_process_starts_is_carried"
+  note: "молчит рабочий процесс; одну строку мастера (master N running worker M) опция не убирает. Причина, по которой процесс не стартовал, печатается всегда (HAProxy молчит и о ней)"
+"global/zero-warning":
+  status: done
+  ours: "run.zero_warning -> crates/uniproxy/src/main.rs (no_warnings); тесты with_zero_warning_a_warning_ends_the_start_and_the_check, how_the_process_starts_is_carried"
+  note: "и при перезагрузке: новый рабочий процесс не принимает работу, прежний остаётся"
+"global/warn-blocked-traffic-after":
+  status: done
+  ours: "run.warn_blocked_after -> crates/uniproxy-rt/src/overload.rs (warn_when_blocked); тесты a_thread_that_was_blocked_is_told_of_now_and_then, how_the_process_starts_is_carried"
+  note: "сообщение после того, как поток вернулся, без дампа задачи и не чаще раза в 10 с на поток; по умолчанию выключено (в HAProxy 100 мс). Поток, который не вернулся за 10 с, завершает процесс (watchdog)"
+"global/tune.renice.runtime":
+  status: done
+  ours: "run.nice -> crates/uniproxy-io/src/nice.rs, crates/uniproxy/src/main.rs (renice); тесты the_process_has_the_priority_of_run_nice, how_the_process_starts_is_carried"
+"global/tune.renice.startup":
+  status: done
+  ours: "run.nice_at_start -> crates/uniproxy/src/main.rs (renice); тесты the_process_has_the_priority_of_run_nice, how_the_process_starts_is_carried"
+  note: "действует с момента, когда конфиг прочитан: пока читаются сертификаты, списки и открываются порты"
 
 # ---------------------------------------------------------------- proxy: keep-alive and checks (4.1)
 "proxy/max-keep-alive-queue":

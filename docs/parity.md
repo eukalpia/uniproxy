@@ -10,8 +10,8 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 98 | 22 | 30 | 131 | 38 | 73.9% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 115 | 43 | 22 | 5 | 16 | 80.9% |
+| Глобальная секция (3.x) | 319 | 102 | 23 | 30 | 131 | 33 | 76.3% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 116 | 43 | 22 | 5 | 15 | 81.4% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
 | Опции server и default-server (5.2) | 129 | 96 | 16 | 2 | 5 | 10 | 85.5% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1407** | **219** | **77** | **228** | **104** | **88.2%** |
+| **Итого** | **2035** | **1412** | **220** | **77** | **228** | **98** | **88.5%** |
 
 ## Обозначения статусов
 
@@ -298,8 +298,8 @@
 | `tune.quic.mem.tx-max` | 3.x (стр. 2038) | todo |  |  |
 | `tune.quic.sec.stateless-reset-rate` | 3.x (стр. 2039) | todo |  |  |
 | `tune.quic.zero-copy-fwd-send` | 3.x (стр. 2040) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | копирование при передаче UniProxy выбирает сам; при импорте предупреждение с именем |
-| `tune.renice.runtime` | 3.x (стр. 2041) | todo |  |  |
-| `tune.renice.startup` | 3.x (стр. 2042) | todo |  |  |
+| `tune.renice.runtime` | 3.x (стр. 2041) | done | run.nice -> crates/uniproxy-io/src/nice.rs, crates/uniproxy/src/main.rs (renice); тесты the_process_has_the_priority_of_run_nice, how_the_process_starts_is_carried |  |
+| `tune.renice.startup` | 3.x (стр. 2042) | done | run.nice_at_start -> crates/uniproxy/src/main.rs (renice); тесты the_process_has_the_priority_of_run_nice, how_the_process_starts_is_carried | действует с момента, когда конфиг прочитан: пока читаются сертификаты, списки и открываются порты |
 | `tune.rcvbuf.backend` | 3.x (стр. 2043) | done | limits.sockets.server.rcvbuf -> crates/uniproxy-io/src/sockbuf.rs (apply_server, в tcp_for_with); тест: uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides | соединения к серверам |
 | `tune.rcvbuf.client` | 3.x (стр. 2044) | done | limits.sockets.client.rcvbuf (см. tune.rcvbuf.frontend); тест: uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides | синоним frontend |
 | `tune.rcvbuf.frontend` | 3.x (стр. 2045) | done | limits.sockets.client.rcvbuf -> crates/uniproxy-io/src/sockbuf.rs (apply_client, в uniproxy-rt net.rs accept); тест: uniproxy-io sockbuf::tests::a_requested_receive_buffer_is_at_least_what_was_asked; uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides | принятые соединения |
@@ -341,9 +341,9 @@
 | `anonkey` | 3.x (стр. 2083) | done | run.anon_key (crates/uniproxy-admin: set_anon_key); тест anonkey_and_the_refusal_of_privileged_ports_are_carried |  |
 | `debug.counters` | 3.x (стр. 2084) | n/a | нет | отладочные счётчики в коде HAProxy |
 | `force-cfg-parser-pause` | 3.x (стр. 2085) | n/a | нет | отладка разбора конфига |
-| `quiet` | 3.x (стр. 2086) | todo |  |  |
-| `warn-blocked-traffic-after` | 3.x (стр. 2087) | todo |  |  |
-| `zero-warning` | 3.x (стр. 2088) | todo |  |  |
+| `quiet` | 3.x (стр. 2086) | partial | run.quiet -> crates/uniproxy-rt/src/note.rs (quiet), crates/uniproxy/src/main.rs; тесты a_quiet_start_says_nothing_but_why_it_fails (crates/uniproxy/tests/start_options.rs), how_the_process_starts_is_carried | молчит рабочий процесс; одну строку мастера (master N running worker M) опция не убирает. Причина, по которой процесс не стартовал, печатается всегда (HAProxy молчит и о ней) |
+| `warn-blocked-traffic-after` | 3.x (стр. 2087) | done | run.warn_blocked_after -> crates/uniproxy-rt/src/overload.rs (warn_when_blocked); тесты a_thread_that_was_blocked_is_told_of_now_and_then, how_the_process_starts_is_carried | сообщение после того, как поток вернулся, без дампа задачи и не чаще раза в 10 с на поток; по умолчанию выключено (в HAProxy 100 мс). Поток, который не вернулся за 10 с, завершает процесс (watchdog) |
+| `zero-warning` | 3.x (стр. 2088) | done | run.zero_warning -> crates/uniproxy/src/main.rs (no_warnings); тесты with_zero_warning_a_warning_ends_the_start_and_the_check, how_the_process_starts_is_carried | и при перезагрузке: новый рабочий процесс не принимает работу, прежний остаётся |
 | `httpclient.resolvers.disabled` | 3.x (стр. 2091) | n/a | нет | HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM) |
 | `httpclient.resolvers.id` | 3.x (стр. 2092) | n/a | нет | HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM) |
 | `httpclient.resolvers.prefer` | 3.x (стр. 2093) | n/a | нет | HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM) |
@@ -483,7 +483,7 @@
 | `option http-pretend-keepalive` | 4.1 (стр. 6645) | replaced | соединения к серверу держатся открытыми независимо от Connection клиента (crates/uniproxy-http); тесты hop_by_hop_and_spoofed_forwarding_headers_are_dropped, get_with_keepalive_reuses_one_backend_connection | так всегда, кроме options.connection: close и server-close |
 | `option http-restrict-req-hdr-names` | 4.1 (стр. 6646) | done | crates/uniproxy-http/src/site_opts.rs (restrict); тесты restrict_req_hdr_names_reject_delete_and_preserve, restricted_names_are_exactly_the_alnum_hyphen_set, h2c_unique_id_reaches_the_backend_and_restricted_names_are_rejected | проверка после http-request; reject отвечает 403 (как HAProxy) |
 | `option http-server-close` | 4.1 (стр. 6647) | done | crates/uniproxy-http/src/exchange/respond.rs (clean); тест server_close_keeps_the_client_connection_and_closes_the_server_side | серверное соединение не возвращается в пул (как HAProxy, по смыслу); клиентское живёт |
-| `option http-use-proxy-header` | 4.1 (стр. 6648) | todo |  |  |
+| `option http-use-proxy-header` | 4.1 (стр. 6648) | done | options.proxy_headers -> crates/uniproxy-http/src/place.rs (speaks_to_proxy), crates/uniproxy-rules/src/eval/mod.rs (407); тесты a_client_of_a_proxy_shows_its_password_in_the_headers_of_proxies, http_use_proxy_header_becomes_an_option_of_the_site | как в HAProxy, только для запросов, чья цель — адрес, а не путь |
 | `option httpchk` | 4.1 (стр. 6649) | partial | health.path, health.method, health.host, health.headers, health.expect -> crates/uniproxy-core/src/health.rs; у TCP-listener тоже (тест clients_go_with_the_primary); тест http_check_500_goes_down_and_200_stays_up; тест http_check_sends_its_method_host_and_headers; импорт без версии и host: HTTP/1.0 без Host (тест option_httpchk_alone_sends_http_1_0_and_no_host, crates/uniproxy-import/tests/check_defaults.rs; пустой host — an_empty_host_sends_http_1_0_without_a_host_header в crates/uniproxy-core/tests/health_no_host.rs); у маршрута с FastCGI: health.fcgi -> crates/uniproxy-core/src/health/fcgi_exchange.rs, crates/uniproxy-config/src/decode/fastcgi.rs (attach_checks); тесты a_fastcgi_ping_that_answers_200_passes_and_sends_the_script_name, a_fastcgi_ping_that_answers_503_takes_the_server_down (crates/uniproxy-core/tests/health_fcgi.rs) | version HTTP/1.0 или HTTP/1.1 (тесты version_1_0_puts_http_1_0_on_the_request_line, check_version.rs); импорт пишет HTTP/1.0 и без host Host не шлёт, как HAProxy; свой конфиг без version — HTTP/1.1 с Host адреса (сознательно: удобнее для рукописных конфигов); другая версия — ошибка; host — log-format; у FastCGI-маршрута тело проверки и именованная HTTP-проверка сервера — ошибка |
 | `option httpclose` | 4.1 (стр. 6650) | done | crates/uniproxy-http/src/decide/plan.rs (client_close, server_headers); тест httpclose_closes_both_sides_after_one_answer |  |
 | `option httplog` | 4.1 (стр. 6651) | partial | log.format: httplog -> crates/uniproxy-rules/src/logfmt/builtin.rs; тест option_httplog_matches_the_example_of_8_2_3 | формат примера 8.2.3 совпадает байт в байт, у каждого фронтенда свой; %CC и %CS берутся из захвата cookie; флаги cookie в %tsc по-прежнему пустые |

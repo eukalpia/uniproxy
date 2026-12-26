@@ -71,6 +71,8 @@ pub struct GlobalOpts {
     pub worker_id: Option<(String, usize)>,
     /// `anonkey`
     pub anon_key: Option<u32>,
+    /// Lines of `run` that say the same as a keyword (`quiet`, `tune.renice.*`): key and value.
+    pub run_lines: Vec<(&'static str, String)>,
     /// `harden.reject-privileged-ports.tcp|quic`: what the line said.
     pub reject_privileged_tcp: Option<bool>,
     pub reject_privileged_quic: Option<bool>,

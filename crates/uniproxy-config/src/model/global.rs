@@ -91,6 +91,17 @@ pub struct RunAs {
     pub worker_id: Option<String>,
     /// HAProxy `anonkey`: the key of `set anon on` when a session gives none. 0: no key.
     pub anon_key: u32,
+    /// HAProxy `quiet`: the worker says nothing while it starts, but why it cannot.
+    pub quiet: bool,
+    /// HAProxy `zero-warning`: a warning ends the start, and `--check`.
+    pub zero_warning: bool,
+    /// HAProxy `warn-blocked-traffic-after`: a thread that has not looked at its connections for so long
+    /// is told of. `None`: it is not.
+    pub warn_blocked_after: Option<Duration>,
+    /// HAProxy `tune.renice.runtime`: the scheduling priority from the moment it serves.
+    pub nice: Option<i32>,
+    /// HAProxy `tune.renice.startup`: that of the start.
+    pub nice_at_start: Option<i32>,
 }
 
 impl Default for RunAs {
@@ -111,6 +122,11 @@ impl Default for RunAs {
             mworker_max_reloads: 50,
             worker_id: None,
             anon_key: 0,
+            quiet: false,
+            zero_warning: false,
+            warn_blocked_after: None,
+            nice: None,
+            nice_at_start: None,
         }
     }
 }

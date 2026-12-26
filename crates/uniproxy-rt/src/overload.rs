@@ -195,6 +195,40 @@ fn recompute() {
     LEVEL.store(worst, Relaxed);
 }
 
+/// [`warn_when_blocked`], in microseconds. 0: nobody is told.
+static WARN_AFTER_US: AtomicU32 = AtomicU32::new(0);
+/// A thread tells of it again after this time at the earliest.
+const WARN_AGAIN: Duration = Duration::from_secs(10);
+
+/// Tells the operator when a thread has not come back to its connections for `after`.
+pub fn warn_when_blocked(after: Option<Duration>) {
+    WARN_AFTER_US.store(after.map_or(0, |t| t.as_micros().clamp(1, u32::MAX as u128) as u32), Relaxed);
+}
+
+/// What a thread has said about its being late.
+#[derive(Default)]
+struct Blocked {
+    told: Option<Instant>,
+    /// How often it was late since then.
+    more: u32,
+}
+
+impl Blocked {
+    fn see(&mut self, index: usize, lag: Duration) {
+        let after = Duration::from_micros(WARN_AFTER_US.load(Relaxed).into());
+        if after.is_zero() || lag < after {
+            return;
+        }
+        if self.told.is_some_and(|told| told.elapsed() < WARN_AGAIN) {
+            self.more += 1;
+            return;
+        }
+        let before = if self.more > 0 { format!(", and {} times more since the last such line", self.more) } else { String::new() };
+        crate::note!("warning: thread {index} did not come back to its connections for {lag:?}{before}");
+        *self = Blocked { told: Some(Instant::now()), more: 0 };
+    }
+}
+
 fn classify(lag: Duration) -> u8 {
     if lag >= OVERLOAD {
         2
@@ -213,12 +247,14 @@ pub(crate) async fn monitor(index: usize, threads: usize) {
     THREADS.fetch_max(threads as u32, Relaxed);
     let mut calm_since: Option<Instant> = None;
     let mut half = (Instant::now(), crate::exec::slept());
+    let mut blocked = Blocked::default();
     loop {
         THREAD_BEAT_MS[index].store(epoch_ms(), Relaxed);
         let before = Instant::now();
         crate::sleep(TICK).await;
         let lag = Instant::now().saturating_duration_since(before).saturating_sub(TICK);
         THREAD_LAG_MS[index].store(lag.as_millis().min(u32::MAX as u128) as u32, Relaxed);
+        blocked.see(index, lag);
         let passed = half.0.elapsed();
         if passed >= Duration::from_millis(500) {
             let slept = crate::exec::slept();
@@ -246,5 +282,30 @@ pub(crate) async fn monitor(index: usize, threads: usize) {
             THREAD_LEVEL[index].store(next, Relaxed);
             recompute();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first time is told at once, the others only in the next line.
+    #[test]
+    fn a_thread_that_was_blocked_is_told_of_now_and_then() {
+        warn_when_blocked(Some(Duration::from_millis(20)));
+        let mut blocked = Blocked::default();
+        let ((), said) = crate::note::capture(|| {
+            for ms in [5, 30, 40, 50] {
+                blocked.see(3, Duration::from_millis(ms));
+            }
+            blocked.told = blocked.told.and_then(|t| t.checked_sub(WARN_AGAIN));
+            blocked.see(3, Duration::from_millis(60));
+        });
+        warn_when_blocked(None);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].contains("thread 3") && said[0].contains("30ms"), "{said:?}");
+        assert!(said[1].contains("60ms, and 2 times more"), "{said:?}");
+        let ((), said) = crate::note::capture(|| Blocked::default().see(0, Duration::from_secs(5)));
+        assert_eq!(said, [""; 0], "not asked for");
     }
 }

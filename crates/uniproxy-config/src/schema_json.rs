@@ -390,6 +390,11 @@ fn run_schema() -> Value {
         "open_files_hard": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Жёсткий лимит открытых файлов." },
         "strict_limits": { "type": "boolean", "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false." },
         "anon_key": { "type": "integer", "minimum": 0, "maximum": 4294967295u64, "default": 0, "description": "Ключ set anon on без своего ключа (anonkey в HAProxy). 0 — нет." },
+        "quiet": { "type": "boolean", "default": false, "description": "Рабочий процесс при старте молчит, кроме причины, по которой не стартовал (quiet в HAProxy). Предупреждения остаются в show startup-logs." },
+        "zero_warning": { "type": "boolean", "default": false, "description": "Предупреждение при старте — ошибка: процесс не стартует, --check не проходит (zero-warning в HAProxy)." },
+        "warn_blocked_after": { "$ref": "#/$defs/duration", "description": "Сообщать, если поток столько не возвращался к своим соединениям, от 1ms до 1s (warn-blocked-traffic-after в HAProxy). По умолчанию не сообщается." },
+        "nice": { "type": "integer", "minimum": -20, "maximum": 19, "description": "Приоритет рабочего процесса с начала обслуживания, см. setpriority(2) (tune.renice.runtime в HAProxy)." },
+        "nice_at_start": { "type": "integer", "minimum": -20, "maximum": 19, "description": "Приоритет на время старта: чтения файлов, сертификатов, списков (tune.renice.startup в HAProxy)." },
         "worker_id": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте." },
         "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])

@@ -20,6 +20,7 @@ pub(super) fn run(out: &mut String, built: &Built) {
     if let Some(key) = built.anon_key {
         lines.push(format!("  anon_key: {key}"));
     }
+    lines.extend(built.run_lines.iter().map(|(key, value)| format!("  {key}: {value}")));
     if let Some(id) = &built.worker_id {
         lines.push(format!("  worker_id: {}", quote(id)));
     }

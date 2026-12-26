@@ -106,6 +106,8 @@ pub struct Built {
     pub description: Option<String>,
     /// run.anon_key, from `anonkey`.
     pub anon_key: Option<u32>,
+    /// More lines of `run`, key and value.
+    pub run_lines: Vec<(&'static str, String)>,
     /// run.worker_id, from `worker-id` of global.
     pub worker_id: Option<String>,
     /// `server_state.file` of the output, from `server-state-file` joined with `server-state-base`.
@@ -355,6 +357,7 @@ pub fn build(
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
         anon_key: globals.anon_key,
+        run_lines: globals.run_lines.clone(),
         worker_id: globals.worker_id.as_ref().map(|(id, _)| id.clone()),
         server_state: crate::server_state::file_of(globals),
         stats_file: globals.stats_file.as_ref().map(|(f, _)| f.clone()),

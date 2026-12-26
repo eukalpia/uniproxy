@@ -74,6 +74,7 @@ fn main() -> ExitCode {
     let code = match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            note::quiet(false);
             note!("{e}");
             ExitCode::FAILURE
         }
@@ -94,8 +95,17 @@ fn check(args: &Args) -> Result<(), String> {
     }
     let said = services::check(&config, args.source.dir())?;
     said.iter().chain(&advice::of(&config)).for_each(|w| note!("warning: {w}"));
+    no_warnings(&config)?;
     say("Configuration is valid\n");
     Ok(())
+}
+
+/// `run.zero_warning`: a warning so far is a reason not to start.
+fn no_warnings(config: &Config) -> Result<(), String> {
+    match uniproxy_rt::note::startup_warnings() {
+        n @ 1.. if config.run.zero_warning => Err(format!("run.zero_warning: {n} warning(s), see above or in the same configuration without `quiet`")),
+        _ => Ok(()),
+    }
 }
 
 /// Prints an answer to the command line. (Nobody has to read it to the end.)
@@ -109,6 +119,10 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
         Some(text) => args.source.parse(&text)?,
         None => args.source.load()?,
     };
+    note::quiet(config.run.quiet);
+    // (It counts for the threads that are started from here on.)
+    let usual_nice = uniproxy_io::nice::get();
+    renice(config.run.nice_at_start);
     advice::of(&config).iter().for_each(|w| note!("warning: {w}"));
     let h2 = config.limits.http2.enabled;
     let quic = config.listen.http3.is_some();
@@ -143,6 +157,8 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let runtime = Runtime::new(args.threads);
     let services = services::Services::build(&config, &runtime, args.threads, room.files, args.source.dir())?;
     let _ = lifecycle::CONNECTIONS.set(services.global.clone());
+    renice(config.run.nice.or(config.run.nice_at_start.map(|_| usual_nice)));
+    uniproxy_rt::overload::warn_when_blocked(config.run.warn_blocked_after);
     // Every port is open and every key file read: drop root now, before serving.
     let rights = services.rights(&config);
     lifecycle::drop_privileges(&config.run, rights)?;
@@ -156,6 +172,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     }
     services::Services::check_rights(rights, &config)?;
     let cpus = pinned_cpus(&config)?;
+    no_warnings(&config)?;
     // The config's parse tree and build temporaries are freed: give their pages back.
     drop(config);
     uniproxy_io::mem::release_free_memory();
@@ -184,6 +201,16 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
             }
         })
         .map_err(|e| format!("runtime: {e}"))
+}
+
+/// Sets the priority of the process, if one is asked for. Without the right to it the process goes on
+/// with the one it has.
+fn renice(priority: Option<i32>) {
+    if let Some(n) = priority
+        && let Err(e) = uniproxy_io::nice::set(n)
+    {
+        note!("warning: run.nice: cannot set the priority to {n}: {e}");
+    }
 }
 
 /// `run.cpu_map: auto`: thread i goes to the i-th CPU this process may use (Linux only).

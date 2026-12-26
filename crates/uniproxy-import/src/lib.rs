@@ -471,7 +471,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "nbthread"
         | "nbproc"
         | "stats"
-        | "zero-warning"
         | "prealloc-fd"
         | "no-memory-trimming"
         | "master-worker"

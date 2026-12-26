@@ -1,5 +1,7 @@
 //! Глобальные блоки `api`, `run` и `limits`.
 
+use std::time::Duration;
+
 use std::path::PathBuf;
 
 use crate::error::Diags;
@@ -28,6 +30,11 @@ const RUN_KEYS: &[&str] = &[
     "mworker_max_reloads",
     "worker_id",
     "anon_key",
+    "quiet",
+    "zero_warning",
+    "warn_blocked_after",
+    "nice",
+    "nice_at_start",
 ];
 
 const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
@@ -239,10 +246,30 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             None => ok = false,
         }
     }
-    if let Some(e) = get(entries, "strict_limits") {
-        match bool_value(d, &e.value) {
-            Some(b) => r.strict_limits = b,
+    for (key, slot) in [("strict_limits", &mut r.strict_limits), ("quiet", &mut r.quiet), ("zero_warning", &mut r.zero_warning)] {
+        if let Some(e) = get(entries, key) {
+            match bool_value(d, &e.value) {
+                Some(b) => *slot = b,
+                None => ok = false,
+            }
+        }
+    }
+    if let Some(e) = get(entries, "warn_blocked_after") {
+        match typed(d, &e.value, value::parse_duration) {
+            Some(t) if (Duration::from_millis(1)..=Duration::from_secs(1)).contains(&t) => r.warn_blocked_after = Some(t),
+            Some(_) => {
+                d.err(e.value.pos, "warn_blocked_after: от 1ms до 1s", None);
+                ok = false;
+            }
             None => ok = false,
+        }
+    }
+    for (key, slot) in [("nice", &mut r.nice), ("nice_at_start", &mut r.nice_at_start)] {
+        if let Some(e) = get(entries, key) {
+            match plain_typed(d, &e.value, "ожидалось целое число от -20 до 19", parse_nice) {
+                Some(n) => *slot = Some(n),
+                None => ok = false,
+            }
         }
     }
     ok.then_some(r)
@@ -411,6 +438,12 @@ fn decode_var_limits(d: &mut Diags, node: &Node) -> Option<VarLimits> {
         limits.from_map_max = typed(d, &e.value, |s| value::parse_count_in(s, "from_map_max", 0, u32::MAX))?;
     }
     Some(limits)
+}
+
+/// `run.nice`: a priority of setpriority(2).
+fn parse_nice(s: &str) -> Result<i32, value::ValueError> {
+    let n = s.parse().ok().filter(|n| (-20..=19).contains(n));
+    n.ok_or_else(|| value::ValueError { message: format!("ожидалось целое число от -20 до 19, а не \"{s}\""), hint: None })
 }
 
 /// `run.anon_key`: a number of 32 bits.

@@ -5,6 +5,13 @@
 use super::logging::GlobalOpts;
 use super::Ctx;
 use crate::lexer::Word;
+use crate::time;
+
+/// The last line of a keyword counts.
+fn set(g: &mut GlobalOpts, key: &'static str, value: String) {
+    g.run_lines.retain(|(k, _)| *k != key);
+    g.run_lines.push((key, value));
+}
 
 pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
     match kw {
@@ -36,6 +43,23 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "anonkey" => match args {
             [key] if key.text.parse::<u32>().is_ok() => g.anon_key = key.text.parse().ok(),
             _ => cx.diags.error(line, "anonkey: нужно число от 0 до 4294967295"),
+        },
+        "quiet" | "zero-warning" => match args {
+            [] => set(g, if kw == "quiet" { "quiet" } else { "zero_warning" }, "true".into()),
+            _ => cx.diags.error(line, format!("{kw}: без аргументов")),
+        },
+        "warn-blocked-traffic-after" => match args {
+            [t] => match time::parse_ms(&t.text) {
+                Ok(ms @ 1..=1000) => set(g, "warn_blocked_after", format!("{ms}ms")),
+                _ => cx.diags.error(line, "warn-blocked-traffic-after: нужно время от 1 до 1000 мс"),
+            },
+            _ => cx.diags.error(line, "warn-blocked-traffic-after: нужно время от 1 до 1000 мс"),
+        },
+        "tune.renice.runtime" | "tune.renice.startup" => match args {
+            [n] if n.text.parse().is_ok_and(|n: i32| (-20..=19).contains(&n)) => {
+                set(g, if kw.ends_with("runtime") { "nice" } else { "nice_at_start" }, n.text.clone());
+            }
+            _ => cx.diags.error(line, format!("{kw}: нужно число от -20 до 19")),
         },
         "harden.reject-privileged-ports.tcp" | "harden.reject-privileged-ports.quic" => match args {
             [v] if v.is("on") || v.is("off") => {

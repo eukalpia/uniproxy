@@ -101,3 +101,15 @@ fn h1_case_adjust_is_turned_on_by_its_options() {
     let d = fail(&format!("global\n    h1-case-adjust a-b A-C\n{}", web("")));
     assert!(has_error(&d, 2, "только регистром"), "{d:#?}");
 }
+
+#[test]
+fn how_the_process_starts_is_carried() {
+    use std::time::Duration;
+    let src = format!("global\n    quiet\n    zero-warning\n    warn-blocked-traffic-after 50\n    tune.renice.runtime 5\n    tune.renice.startup 10\n    tune.renice.startup 12\n{}", web(""));
+    let run = ok(&src).0.run;
+    assert!(run.quiet && run.zero_warning);
+    assert_eq!((run.warn_blocked_after, run.nice, run.nice_at_start), (Some(Duration::from_millis(50)), Some(5), Some(12)));
+    for (line, needle) in [("warn-blocked-traffic-after 2s", "от 1 до 1000"), ("tune.renice.runtime 20", "от -20 до 19"), ("quiet yes", "без аргументов")] {
+        assert!(has_error(&fail(&format!("global\n    {line}\n{}", web(""))), 2, needle), "{line}");
+    }
+}

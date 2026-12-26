@@ -6926,6 +6926,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "nice": {
+          "description": "Приоритет рабочего процесса с начала обслуживания, см. setpriority(2) (tune.renice.runtime в HAProxy).",
+          "maximum": 19,
+          "minimum": -20,
+          "type": "integer"
+        },
+        "nice_at_start": {
+          "description": "Приоритет на время старта: чтения файлов, сертификатов, списков (tune.renice.startup в HAProxy).",
+          "maximum": 19,
+          "minimum": -20,
+          "type": "integer"
+        },
         "node": {
           "description": "Имя узла в show info, статистике и журнале. По умолчанию — имя машины.",
           "maxLength": 63,
@@ -6943,6 +6955,11 @@
           "pattern": "^/",
           "type": "string"
         },
+        "quiet": {
+          "default": false,
+          "description": "Рабочий процесс при старте молчит, кроме причины, по которой не стартовал (quiet в HAProxy). Предупреждения остаются в show startup-logs.",
+          "type": "boolean"
+        },
         "strict_limits": {
           "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false.",
           "type": "boolean"
@@ -6951,12 +6968,21 @@
           "description": "Пользователь после открытия портов (вместо root).",
           "type": "string"
         },
+        "warn_blocked_after": {
+          "$ref": "#/$defs/duration",
+          "description": "Сообщать, если поток столько не возвращался к своим соединениям, от 1ms до 1s (warn-blocked-traffic-after в HAProxy). По умолчанию не сообщается."
+        },
         "worker_id": {
           "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте.",
           "maxLength": 127,
           "minLength": 1,
           "pattern": "^[A-Za-z0-9._:-]+$",
           "type": "string"
+        },
+        "zero_warning": {
+          "default": false,
+          "description": "Предупреждение при старте — ошибка: процесс не стартует, --check не проходит (zero-warning в HAProxy).",
+          "type": "boolean"
         }
       },
       "required": [],
