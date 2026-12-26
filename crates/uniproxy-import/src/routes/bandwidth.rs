@@ -124,6 +124,7 @@ fn name_in_rules(p: &mut Proxy, known: &[Known], cx: &mut Ctx<'_>) {
         _ => true,
     });
     p.tcp_rules.retain_mut(|r| named(&mut r.text, r.line));
+    p.tcp_response.retain_mut(|r| named(&mut r.text, r.line));
 }
 
 /// Where the text of a rule has the name of the limit, if it is a `set-bandwidth-limit`.

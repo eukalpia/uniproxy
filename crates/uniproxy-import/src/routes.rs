@@ -25,6 +25,7 @@ mod listen;
 pub use self::listen::SniPolicy;
 mod logs;
 mod persist;
+mod plain;
 mod rules;
 mod share;
 mod site;
@@ -164,6 +165,8 @@ pub fn build(
     let mut tls_crt_lists: Option<(Vec<std::path::PathBuf>, usize)> = None;
     let mut sni: listen::Slot<listen::SniPolicy> = None;
     let mut sites: Vec<Site> = Vec::new();
+    let mut site_transport: Vec<(bool, bool, usize)> = Vec::new();
+    let mut to_https = None;
     let mut site_line: HashMap<String, usize> = HashMap::new();
     let mut tcp: Vec<TcpListener> = Vec::new();
     // The TCP frontends that name each backend, with their lines: a backend used by more than one
@@ -202,10 +205,9 @@ pub fn build(
                     listen::merge_sni(&mut sni, policy, p.line, cx);
                 }
                 let crt_lists = site::crt_lists_of(p);
-                if globals.crt_base.is_some() {
-                    for file in &crt_lists {
-                        crate::crt_list_file::refuse_relative_names(&file.display().to_string(), p.line, cx.base_dir, cx);
-                    }
+                let path_bases = crate::bases::of(globals);
+                for file in &crt_lists {
+                    crate::crt_list_file::refuse_relative_names(&file.display().to_string(), p.line, cx.base_dir, &path_bases, cx);
                 }
                 if !crt_lists.is_empty() {
                     match &tls_crt_lists {
@@ -228,17 +230,22 @@ pub fn build(
                     }
                 }
                 let logs = site_log(p, globals, cx);
+                to_https = to_https.or_else(|| plain::to_https(p));
+                let front_plain = p.binds.iter().any(|b| !b.ssl);
+                let front_tls = p.binds.iter().any(|b| b.ssl);
                 for (mut site, line) in http_frontend(p, &backends, caches, &lists, &page_names, cx) {
                     site.log = logs.clone();
                     if let Some(first) = site_line.get(&site.host) {
                         // Пара фронтендов HTTP и HTTPS с одинаковыми правилами — один сайт.
-                        let twin = sites.iter_mut().find(|s| s.host == site.host);
-                        if let Some(twin) = twin
-                            && same_but_tls(twin, &site)
+                        let twin_idx = sites.iter().position(|s| s.host == site.host);
+                        if let Some(idx) = twin_idx
+                            && same_but_tls(&sites[idx], &site)
                         {
-                            if twin.tls == TlsMode::Off {
-                                twin.tls = site.tls;
+                            if sites[idx].tls == TlsMode::Off {
+                                sites[idx].tls = site.tls;
                             }
+                            site_transport[idx].0 |= front_plain;
+                            site_transport[idx].1 |= front_tls;
                             continue;
                         }
                         let msg = format!(
@@ -249,6 +256,7 @@ pub fn build(
                         continue;
                     }
                     site_line.insert(site.host.clone(), line);
+                    site_transport.push((front_plain, front_tls, line));
                     sites.push(site);
                 }
             }
@@ -258,6 +266,12 @@ pub fn build(
                 }
                 site_compress::tcp_frontend_check(p, cx);
                 http3::tcp_frontend(p, cx);
+                let path_bases = crate::bases::of(globals);
+                for b in &p.binds {
+                    for file in bind_tls::crt_list_files(b) {
+                        crate::crt_list_file::refuse_relative_names(&file.display().to_string(), b.line, cx.base_dir, &path_bases, cx);
+                    }
+                }
                 let logs = site_log(p, globals, cx);
                 tcp.extend(tcp_frontend(p, &backends, &lists, &mut tcp_idents, cx).into_iter().map(|mut l| {
                     l.log = logs.clone();
@@ -268,7 +282,33 @@ pub fn build(
     }
     tcp::share_note(&tcp_users, cx);
 
+    if http.is_some() && https.is_some() {
+        plain::keep_apart(&mut sites, &site_transport, to_https.as_ref(), cx);
+    } else if to_https.as_ref().is_some_and(|r| r.always) && sites.is_empty() {
+        cx.diags.warn(0, "фронтенд только перенаправляет на HTTPS, а фронтенда с TLS нет: переносить нечего");
+    }
+
     let (h3_listen, h3_limits) = http3::finish(&quic, &globals.tune.quic, cx);
+    let tls_policy = tls.map_or_else(|| cx.tls_defaults.all.clone(), |(t, _)| t);
+    // `tcp[].tls` inherits top-level `tls.ticket_keys` when decoding YAML unless tickets are off.
+    if tls_policy.ticket_keys.is_some() {
+        for (l, src_line) in tcp.iter().zip(
+            proxies
+                .iter()
+                .filter(|p| p.is_frontend() && p.mode == Mode::Tcp)
+                .flat_map(|p| p.binds.iter().map(|b| b.line)),
+        ) {
+            if let Some(tt) = &l.tls
+                && tt.policy.tickets
+                && tt.policy.ticket_keys.is_none()
+            {
+                cx.diags.error(
+                    src_line,
+                    "TCP-слушатель без tls-ticket-keys унаследовал бы tls.ticket_keys HTTPS-слушателя: задайте tls-ticket-keys явно или отключите билеты (no-tls-tickets)",
+                );
+            }
+        }
+    }
     share::backends(&mut sites);
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
@@ -283,7 +323,7 @@ pub fn build(
         http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
         https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
         ocsp: cx.tls_defaults.ocsp.written(),
-        tls: tls.map_or_else(|| cx.tls_defaults.all.clone(), |(t, _)| t),
+        tls: tls_policy,
         tls_certs: tls_certs.map(|(paths, _)| paths).unwrap_or_default(),
         tls_crt_lists: tls_crt_lists.map(|(paths, _)| paths).unwrap_or_default(),
         sni: sni.map(|(policy, _)| policy).unwrap_or_default(),

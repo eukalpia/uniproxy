@@ -8,7 +8,7 @@ use crate::env::{self, Env};
 use crate::lexer::{self, LexError, Word};
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Global,
     Defaults,
@@ -77,7 +77,7 @@ const UNSUPPORTED_SECTIONS: &[&str] = &[
 
 pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
-    let mut names: HashSet<String> = HashSet::new();
+    let mut names: HashSet<(Kind, String)> = HashSet::new();
     let mut skipping = false;
     // HAProxy expands `${VAR}` while it reads the file, so global `setenv` and friends apply to
     // the lines after them.
@@ -142,14 +142,15 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
         if let Some(kind) = header {
             skipping = false;
             let (name, from) = header_args(kind, &words[1..], line, diags);
-            // A store, an ACME section and a healthcheck have names of their own.
-            let key = match kind {
-                Kind::CrtStore | Kind::Acme | Kind::Healthcheck | Kind::FcgiApp | Kind::Ring | Kind::LogForward | Kind::LogProfile | Kind::Loggers | Kind::Mailers | Kind::Peers => name.as_ref().map(|n| format!("{}:{n}", kind_word(kind))),
-                _ => name.clone(),
+            // Sections of different kinds may share a name; a frontend and its backend often do. A
+            // `listen` is both of these.
+            let spaces = match kind {
+                Kind::Global => &[][..],
+                Kind::Listen => &[Kind::Frontend, Kind::Backend],
+                _ => std::slice::from_ref(&kind),
             };
-            if let Some(n) = &key
-                && kind != Kind::Global
-                && !names.insert(n.clone())
+            if let Some(n) = &name
+                && spaces.iter().filter(|k| !names.insert((**k, n.clone()))).count() > 0
             {
                 let what = if kind == Kind::Defaults {
                     "defaults"
@@ -283,22 +284,6 @@ fn header_args(
         );
     }
     (name, from)
-}
-
-fn kind_word(kind: Kind) -> &'static str {
-    match kind {
-        Kind::CrtStore => "crt-store",
-        Kind::Acme => "acme",
-        Kind::Healthcheck => "healthcheck",
-        Kind::FcgiApp => "fcgi-app",
-        Kind::Ring => "ring",
-        Kind::LogForward => "log-forward",
-        Kind::LogProfile => "log-profile",
-        Kind::Loggers => "loggers",
-        Kind::Mailers => "mailers",
-        Kind::Peers => "peers",
-        _ => "",
-    }
 }
 
 fn valid_proxy_name(name: &str) -> bool {

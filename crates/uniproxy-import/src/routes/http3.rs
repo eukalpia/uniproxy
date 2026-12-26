@@ -15,7 +15,17 @@ pub(super) fn frontend(p: &Proxy, out: &mut Vec<QuicBind>, cx: &mut Ctx<'_>) {
         cx.diags.error(first.line, "HTTP/3 работает рядом с HTTPS: у этого фронтенда нет bind с ssl; добавьте, например, bind :443 ssl crt ... в тот же фронтенд");
         return;
     };
+    let tls_strict = super::bind_tls::is_strict(tls);
     for q in &p.quic {
+        if let Some(strict) = q.strict_sni
+            && strict != tls_strict
+        {
+            cx.diags.error(
+                q.line,
+                format!("bind quic: strict-sni отличается от HTTPS-привязки (строка {}): UniProxy задаёт strict-sni один раз на слушатель", tls.line),
+            );
+            continue;
+        }
         if q.certs != tls.certs {
             cx.diags.warn(
                 q.line,

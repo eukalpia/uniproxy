@@ -466,12 +466,12 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "timeout" => timeout(p, args, line, cx),
         "email-alert" => email_alert(p, d, cx, inherited),
         "cookie" => {
-            if !wrong_section(p, d, cx, inherited, BACK) {
+            if !wrong_section(p, d, cx, inherited, &[Kind::Defaults, Kind::Backend, Kind::Listen]) {
                 cookie(p, args, line, cx);
             }
         }
         "dynamic-cookie-key" => {
-            if !wrong_section(p, d, cx, inherited, BACK) {
+            if !wrong_section(p, d, cx, inherited, &[Kind::Defaults, Kind::Backend, Kind::Listen]) {
                 dynamic_cookie_key(p, args, line, cx);
             }
         }
@@ -521,7 +521,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
                 unique_id(p, kw, args, line, cx);
             }
         }
-        "http-send-name-header" => send_name_header(p, args, line),
+        "http-send-name-header" => send_name_header(p, args, line, cx),
         "http-restrict-req-hdr-names" => restrict_names(p, args, line, cx),
         "http-after-response" => after_response(p, d, inherited),
         "log-format" => log_format(p, args, line, cx),
@@ -568,7 +568,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         // The last of the two counts, also one that the defaults gave (cfgparse-listen.c).
         "enabled" => p.disabled = None,
         "option" => option(p, args, line, cx, inherited),
-        "persist" => persist::persist_rdp(p, args, line, cx),
+        "persist" => {
+            if !wrong_section(p, d, cx, inherited, &[Kind::Defaults, Kind::Backend, Kind::Listen]) {
+                persist::persist_rdp(p, args, line, cx);
+            }
+        }
         "no" => match args {
             [o, rest @ ..] if o.is("option") => no_option(p, rest, line, cx),
             [o] if o.is("log") => {

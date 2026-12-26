@@ -277,10 +277,16 @@ fn cond_map(name: &str, cond: &Option<String>) -> String {
 }
 
 fn cond_suffix(cond: &Option<String>) -> String {
-    match cond.as_deref().and_then(|c| c.split_once(' ')) {
+    match cond.as_deref().and_then(split_cond) {
         None => String::new(),
         Some((how, what)) => format!(", {how}: {}", quote(what)),
     }
+}
+
+fn split_cond(text: &str) -> Option<(&str, &str)> {
+    let (how, rest) = text.split_once(char::is_whitespace)?;
+    let what = rest.trim_start();
+    (!what.is_empty()).then_some((how, what))
 }
 
 /// `id` and `guid` of a proxy, when they are written: the automatic ones are the loader's.
@@ -303,7 +309,7 @@ fn route(out: &mut String, r: &Route) {
         ByName::Yes => _ = writeln!(out, "        by_name: true"),
         ByName::Only => _ = writeln!(out, "        by_name: only"),
     }
-    if let Some((word, cond)) = r.matcher.cond.as_ref().and_then(|c| c.text.split_once(' ')) {
+    if let Some((word, cond)) = r.matcher.cond.as_ref().and_then(|c| split_cond(&c.text)) {
         let _ = writeln!(out, "        {word}: {}", quote(cond));
     }
     if let Action::Proxy(p) = &r.action {

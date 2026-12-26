@@ -6,21 +6,53 @@ use std::path::PathBuf;
 use std::time::Duration;
 use uniproxy_config::model::{Address, Backend, BackendTls, Guid, HealthCheck, ServerSocket, Sni};
 
+/// Whether `s`'s health checks open a TLS connection even when its data traffic is plain TCP.
+fn uses_check_tls(s: &Server, health: &HealthCheck) -> bool {
+    if !super::health_server::is_checked(s) {
+        return false;
+    }
+    if s.params.more.check_ssl == Some(true) {
+        return true;
+    }
+    if s.params.more.check_ssl == Some(false) {
+        return false;
+    }
+    let hc = s
+        .params
+        .named_check
+        .as_ref()
+        .and_then(|n| n.resolved.as_ref().map(|(_, c)| c))
+        .unwrap_or(health);
+    hc.tls == Some(true) || hc.then.iter().any(|l| l.connect.tls == Some(true))
+}
+
 /// The TLS settings of the servers of a route. What they agree on is for the route; where they do
-/// not, each has its own. A server without `ssl` is not affected by them.
+/// not, each has its own. Servers that use TLS only for `check-ssl` / `connect ssl` also keep
+/// their TLS settings so a sibling `verify none` server can never downgrade their checks.
 pub(super) fn share_tls(servers: &[&Server], out: &mut [Backend], http: bool, health: &HealthCheck, cx: &mut Ctx<'_>) -> Option<BackendTls> {
     let mut each = Vec::new();
+    let mut data_tls = Vec::new();
     for (i, s) in servers.iter().enumerate() {
-        if s.params.ssl == Some(true) {
-            each.push((i, *s, tls_of(s, http, cx)?));
-        } else if s.params.tls != Default::default() {
+        let has_ssl = s.params.ssl == Some(true);
+        let check_tls = !has_ssl && uses_check_tls(s, health);
+        if has_ssl || check_tls {
+            let tls = tls_of(s, http && has_ssl, cx)?;
+            if has_ssl {
+                data_tls.push((i, *s, tls.clone()));
+            }
+            each.push((i, *s, tls));
+        } else if s.params.tls != Default::default()
+            || s.params.verify.is_some()
+            || s.params.ca_file.is_some()
+            || s.params.sni.is_some()
+        {
             cx.diags.warn(s.line, format!("TLS-параметры сервера \"{}\" без ssl не действуют", s.name));
         }
     }
     if let Some((_, s, _)) = each.iter().find(|(.., tls)| !tls.verify) {
         cx.diags.warn(s.line, "verify none: сертификаты бэкендов не проверяются — только для тестовых стендов");
     }
-    names_of_requests(&each, health, cx);
+    names_of_requests(&data_tls, health, cx);
     let Some((_, _, first)) = each.first().cloned() else { return Some(BackendTls::default()) };
     if each.iter().all(|(.., tls)| *tls == first) {
         return Some(first);

@@ -49,7 +49,9 @@ fn crt_store_entries_are_referenced_by_alias_and_start_from_their_base() {
 
 #[test]
 fn the_store_crt_base_replaces_the_global_one_for_its_entries() {
-    let src = format!(
+    // Matches HAProxy `cfg_parse_crtstore`: a crt-store without its own `crt-base` inherits the
+    // global `crt-base`, and one with its own `crt-base` replaces it.
+    let inherited = format!(
         "global\n    crt-base /etc/global\n\
          crt-store\n\
          \x20   load crt \"/abs/a.pem\" alias \"a\"\n\
@@ -57,8 +59,20 @@ fn the_store_crt_base_replaces_the_global_one_for_its_entries() {
          {}",
         https(":443 ssl crt \"@/a\" crt \"@/b\"")
     );
-    let (cfg, _) = ok(&src);
-    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/abs/a.pem")), CertRef::Path(PathBuf::from("rel.pem"))]);
+    let (cfg, _) = ok(&inherited);
+    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/abs/a.pem")), CertRef::Path(PathBuf::from("/etc/global/rel.pem"))]);
+
+    let overridden = format!(
+        "global\n    crt-base /etc/global\n\
+         crt-store local\n\
+         \x20   crt-base /etc/store\n\
+         \x20   load crt \"/abs/a.pem\" alias \"a\"\n\
+         \x20   load crt \"rel.pem\" alias \"b\"\n\
+         {}",
+        https(":443 ssl crt \"@local/a\" crt \"@local/b\"")
+    );
+    let (cfg, _) = ok(&overridden);
+    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/abs/a.pem")), CertRef::Path(PathBuf::from("/etc/store/rel.pem"))]);
 }
 
 #[test]

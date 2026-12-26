@@ -56,6 +56,8 @@ pub struct QuicBind {
     pub addr: Address,
     pub line: usize,
     pub certs: Vec<CertSource>,
+    /// Explicit `strict-sni` / `no-strict-sni` on the QUIC bind, checked against the HTTPS bind.
+    pub strict_sni: Option<bool>,
     /// The network options only: interface, v4v6, v6only and transparent.
     pub net: ListenOptions,
     pub keys: QuicKeys,
@@ -140,11 +142,33 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
         cx.diags.error(line, "bind quic: accept-proxy не переносится: PROXY-заголовок приходит по TCP, а HTTP/3 идёт по UDP");
         return;
     }
+    if extra.verify.is_some()
+        || extra.ca_file.is_some()
+        || extra.crl_file.is_some()
+        || extra.ca_verify.is_some()
+        || extra.no_ca_names.is_some()
+    {
+        cx.diags.error(
+            line,
+            "bind quic: проверка клиентских сертификатов (verify, ca-file, crl-file, ca-verify-file, no-ca-names) на HTTP/3 не переносится: UniProxy не запрашивает клиентские сертификаты по QUIC и отвечает 421 на сайтах с client_auth",
+        );
+        return;
+    }
+    if extra.no_alpn {
+        cx.diags.error(line, "bind quic: no-alpn не переносится: на QUIC UniProxy говорит только h3");
+        return;
+    }
     if let Some(name) = extra.alpn.iter().find(|name| name.as_str() != "h3") {
         cx.diags.error(line, format!("bind quic: alpn \"{name}\" не переносится: на QUIC UniProxy говорит только h3"));
         return;
     }
-    if extra.has_tls_settings() {
+    let strict_sni = extra.strict_sni.map(|(on, _)| on);
+    if extra.versions.is_set()
+        || extra.lists.is_set()
+        || extra.client_ciphers
+        || extra.tickets.is_some()
+        || extra.ticket_keys.is_some()
+    {
         cx.diags.warn(line, "bind quic: параметры TLS (версии, шифры, кривые, tickets) не переносятся: HTTP/3 берёт настройки tls");
     }
     let tcp_only = ListenOptions { interface: None, v4v6: false, v6only: false, transparent: false, ..extra.sock.clone() };
@@ -152,7 +176,7 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
         cx.diags.warn(line, "bind quic: параметры TCP-сокета (backlog, tfo, user, mode и другие) на UDP не действуют и опущены");
     }
     let net = network(&extra.sock);
-    p.quic.push(QuicBind { addr, line, certs, net, keys });
+    p.quic.push(QuicBind { addr, line, certs, strict_sni, net, keys });
 }
 
 /// The QUIC keywords of a bind line. `false`: the line is an error, and that is said.

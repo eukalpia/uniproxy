@@ -121,8 +121,9 @@ fn cache_effect(r: &HttpRule, vary: bool) -> Option<&'static str> {
     }
 }
 
-/// Условие правила, разобранное без вывода диагностик: `None`, если нативно не переводится.
-pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &Ctx<'_>) -> Option<Dnf> {
+/// Условие правила, разобранное нативно: `None`, если есть ошибка и правило должно остаться в
+/// `http_request`. Предупреждения успешного разбора переносятся в `cx.diags`.
+pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &mut Ctx<'_>) -> Option<Dnf> {
     let mut tmp = Diags::new();
     let mut tcx = Ctx {
         diags: &mut tmp,
@@ -134,7 +135,12 @@ pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &Ctx<'_>) -> Option<Dnf>
         lift: cx.lift.clone(),
     };
     let dnf = rule_dnf(cond, p, &mut tcx)?;
-    if tmp.has_errors() { None } else { Some(dnf) }
+    if tmp.has_errors() {
+        None
+    } else {
+        cx.diags.extend(tmp);
+        Some(dnf)
+    }
 }
 
 /// ACL, которые нужны правилам сайта: строки `acl` фронтенда и бэкендов маршрутов, на которые

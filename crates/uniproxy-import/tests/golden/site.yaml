@@ -1,12 +1,17 @@
 # Сгенерировано uniproxy-import из site.cfg.
-# Предупреждения (8):
+# Предупреждения (13):
 #   строка 8: директива "daemon" не переносится: на поведение маршрутов не влияет
 #   строка 9: директива "pidfile" не переносится: на поведение маршрутов не влияет
 #   строка 16: option forwardfor: UniProxy сам пишет X-Forwarded-For с адресом клиента, а заголовок клиента передаёт только из trusted_proxies. Если перед этим прокси стоит другой прокси, задайте trusted_proxies, иначе его X-Forwarded-For будет отброшен
 #   строка 26: пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
+#   строка 39: сайт old.example.com описан только на HTTP-фронтенде, но конфиг открывает и HTTPS: добавлено правило deny if { ssl_fc }, чтобы сайт не был доступен по HTTPS
 #   строка 43: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
+#   строка 51: сайт www.example.com описан только на HTTPS-фронтенде, но конфиг открывает и HTTP: добавлено правило deny unless { ssl_fc }, чтобы сайт не был доступен без TLS
+#   строка 52: сайт blog.example.com описан только на HTTPS-фронтенде, но конфиг открывает и HTTP: добавлено правило deny unless { ssl_fc }, чтобы сайт не был доступен без TLS
+#   строка 53: сайт * описан только на HTTPS-фронтенде, но конфиг открывает и HTTP: добавлено правило deny unless { ssl_fc }, чтобы сайт не был доступен без TLS
 #   строка 56: сертификат по умолчанию этого фронтенда не используется: UniProxy берёт его у первого (строка 42); его файлы обслуживаются под своими именами
 #   строка 57: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
+#   строка 62: сайт api.example.com описан только на HTTPS-фронтенде, но конфиг открывает и HTTP: добавлено правило deny unless { ssl_fc }, чтобы сайт не был доступен без TLS
 #   строка 76: UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
 listen:
   http: ":80"
@@ -26,6 +31,8 @@ stick_tables:
 sites:
   "old.example.com":
     tls: off
+    http_request:
+      - "deny if { ssl_fc }"
     routes:
       - path: "/*"
         redirect: {to: "https://www.example.com/", code: 301}
@@ -36,6 +43,7 @@ sites:
       "admin_area": "path_beg /admin"
       "staff_only": "http_auth(staff)"
     http_request:
+      - "deny unless { ssl_fc }"
       - "auth realm staff if admin_area !staff_only"
     compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1b}
     routes:
@@ -53,6 +61,7 @@ sites:
       "staff_only": "http_auth(staff)"
       "internal": "path_beg /internal"
     http_request:
+      - "deny unless { ssl_fc }"
       - "auth realm staff if admin_area !staff_only"
     compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1b}
     cache: {size: 128m, max_object: 2m, max_age: "5m", vary: true}
@@ -74,6 +83,7 @@ sites:
       "admin_area": "path_beg /admin"
       "staff_only": "http_auth(staff)"
     http_request:
+      - "deny unless { ssl_fc }"
       - "auth realm staff if admin_area !staff_only"
     compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1b}
     routes:
@@ -83,6 +93,7 @@ sites:
     tls: {cert: "/etc/haproxy/certs/api.pem", key: "/etc/haproxy/certs/api.pem"}
     http: serve
     http_request:
+      - "deny unless { ssl_fc }"
       - "track-sc0 src table api_in"
       - "deny if { sc_http_req_rate(0) gt 100 }"
     routes:

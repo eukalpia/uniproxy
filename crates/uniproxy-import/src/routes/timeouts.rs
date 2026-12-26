@@ -26,17 +26,41 @@ pub struct ClientTimeouts {
 
 pub(super) fn of_clients(proxies: &[Proxy], cx: &mut Ctx<'_>) -> ClientTimeouts {
     ClientTimeouts {
-        header: common(proxies, &["http-request"], cx),
-        keepalive: common(proxies, &["http-keep-alive", "http-request", "client"], cx),
-        handshake: common(proxies, &["client-hs"], cx),
+        header: common(proxies, &["http-request"], true, false, cx),
+        keepalive: common(proxies, &["http-keep-alive", "http-request", "client"], true, false, cx),
+        handshake: common(proxies, &["client-hs"], false, true, cx),
     }
 }
 
-/// The timeout that each HTTP frontend has by the first of `names` that it sets. Where they
-/// differ, the shortest one.
-fn common(proxies: &[Proxy], names: &[&str], cx: &mut Ctx<'_>) -> Option<Duration> {
-    let http = proxies.iter().filter(|p| p.mode == Mode::Http && !p.binds.is_empty());
-    let mut all: Vec<(u64, usize)> = http.filter_map(|p| names.iter().find_map(|n| p.timeouts.get(*n)).copied()).collect();
+/// The timeout that each section has by the first of `names` that it sets. Where they differ, the
+/// shortest one is chosen. `include_http_backends` also checks HTTP backends (`timeout http-request`
+/// and `http-keep-alive`), and `include_tcp` includes TCP frontends (`timeout client-hs`).
+fn common(
+    proxies: &[Proxy],
+    names: &[&str],
+    include_http_backends: bool,
+    include_tcp: bool,
+    cx: &mut Ctx<'_>,
+) -> Option<Duration> {
+    let relevant = proxies.iter().filter(|p| {
+        if p.mode == Mode::Http {
+            !p.binds.is_empty() || (include_http_backends && p.is_backend())
+        } else {
+            include_tcp && !p.binds.is_empty()
+        }
+    });
+    let mut all: Vec<(u64, usize)> = relevant
+        .filter_map(|p| {
+            // For HTTP backends, only consider explicitly set `http-request` / `http-keep-alive`
+            // (skip the `client` fallback on pure backends).
+            let keys = if p.mode == Mode::Http && p.binds.is_empty() {
+                &names[..names.len().min(2)]
+            } else {
+                names
+            };
+            keys.iter().find_map(|n| p.timeouts.get(*n)).copied()
+        })
+        .collect();
     all.sort_unstable();
     let (least, _) = *all.first()?;
     if let Some((_, line)) = all.iter().find(|(ms, _)| *ms != least) {

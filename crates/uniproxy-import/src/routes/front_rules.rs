@@ -75,7 +75,6 @@ fn front<'a>(proxy: &'a Proxy, cx: &mut Ctx<'_>) -> Front<'a> {
     for r in &proxy.tcp_rules {
         match r.text.split_whitespace().next() {
             Some("connection" | "session") => rules.push(rule_text(&r.text, r.line)),
-            _ if r.inherited => {}
             _ => cx.diags.error(r.line, "tcp-request content и inspect-delay в HTTP-фронтенде не переносятся: то же делают правила http-request"),
         }
     }
@@ -123,7 +122,9 @@ fn with_condition(text: &str, test: &str) -> String {
     for word in text.split_whitespace() {
         match word {
             "if" | "unless" if kind.is_empty() => kind = word,
-            "||" | "or" if kind == "if" && !braces => out += &format!("{{ {test} }} "),
+            w if kind == "if" && !braces && (w == "||" || w.eq_ignore_ascii_case("or")) => {
+                out += &format!("{{ {test} }} ");
+            }
             "}" => braces = false,
             _ if !kind.is_empty() && word.ends_with('{') => braces = true,
             _ => {}

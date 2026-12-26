@@ -76,6 +76,21 @@ pub(super) fn http_error(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
         i += 2;
     }
     if reset {
+        if file.is_some()
+            || body.is_some()
+            || payload_file.is_some()
+            || content_type.is_some()
+            || !headers.is_empty()
+        {
+            cx.diags.error(line, "http-error default-errorfiles не сочетается с string, file, errorfile, content-type и hdr");
+            return;
+        }
+        if p.errorfiles.is_some() {
+            cx.diags.warn(
+                line,
+                format!("http-error status {code} default-errorfiles не переопределяет именованную секцию errorfiles в UniProxy"),
+            );
+        }
         // HAProxy: the default message of the proxy for this status again.
         p.errors.retain(|(e, _)| e.code != code);
         return;

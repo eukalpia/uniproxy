@@ -7,7 +7,7 @@ use crate::cond;
 use crate::interp::http_rules::{HttpAction, HttpRule};
 use crate::env::Env;
 use crate::lexer;
-use crate::interp::tcp::TcpRule;
+use crate::interp::tcp::{TcpRule, is_content_or_delay, strip_content};
 use crate::interp::{CondSrc, Ctx, Mode, Proxy};
 
 /// What a `tcp-request content` rule became: its text as `http-request` takes it, and its line.
@@ -23,7 +23,7 @@ pub(crate) fn lift(proxies: &mut [Proxy], cx: &mut Ctx<'_>) {
         match p.mode {
             Mode::Http => lift_http(p, cx),
             Mode::Tcp if !p.is_frontend() => {
-                if let Some(r) = p.tcp_rules.iter().find(|r| !r.inherited && !r.text.starts_with("content ")) {
+                if let Some(r) = p.tcp_rules.iter().find(|r| !r.inherited && !is_content_or_delay(&r.text)) {
                     cx.diags.error(r.line, "tcp-request connection и session в backend не переносятся: их принимает фронтенд");
                 }
                 if let Some(r) = p.tcp_response.iter().find(|r| !r.inherited) {
@@ -37,8 +37,10 @@ pub(crate) fn lift(proxies: &mut [Proxy], cx: &mut Ctx<'_>) {
 
 fn lift_http(p: &mut Proxy, cx: &mut Ctx<'_>) {
     let front = p.is_frontend();
+    let is_listen = p.kind == crate::sections::Kind::Listen;
     // `inspect-delay` goes with them: the head is here already, so it is left out.
-    let (content, rest): (Vec<TcpRule>, Vec<TcpRule>) = std::mem::take(&mut p.tcp_rules).into_iter().partition(|r| r.text.starts_with("content ") || r.text.starts_with("inspect-delay"));
+    let (content, rest): (Vec<TcpRule>, Vec<TcpRule>) =
+        std::mem::take(&mut p.tcp_rules).into_iter().partition(|r| is_content_or_delay(&r.text));
     if !front
         && let Some(r) = rest.iter().find(|r| !r.inherited)
     {
@@ -49,7 +51,7 @@ fn lift_http(p: &mut Proxy, cx: &mut Ctx<'_>) {
     p.http_rules.splice(0..0, requests.into_iter().map(|c| rule(front, c, false)));
 
     let responses: Vec<TcpRule> = std::mem::take(&mut p.tcp_response).into_iter().collect();
-    if front {
+    if front && !is_listen {
         if let Some(r) = responses.iter().find(|r| !r.inherited) {
             cx.diags.error(r.line, "tcp-response в HTTP-фронтенде не переносится: ответ смотрят правила http-response");
         }
@@ -142,7 +144,7 @@ fn convert(rules: &[TcpRule], cx: &mut Ctx<'_>) -> Vec<Converted> {
     // Those before the rule that is written now.
     let mut accepts: Vec<Accept> = Vec::new();
     for r in rules {
-        let Some(body) = r.text.strip_prefix("content ").map(str::trim) else { continue };
+        let Some(body) = strip_content(&r.text).map(str::trim) else { continue };
         let (action, rest) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
         let (head, cond) = split_cond(rest.trim());
         // The head of a request is here already: a condition that waits for the end of the content

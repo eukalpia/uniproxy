@@ -32,34 +32,33 @@ fn algo_of(name: &str) -> Option<CompressAlgo> {
     }
 }
 
-/// Whether a section says anything about compression.
-fn declares(p: &Proxy) -> bool {
-    p.compress_algos.is_some()
-        || p.compress_types.is_some()
-        || p.compress.algo_req.is_some()
-        || p.compress.types_req.is_some()
-        || p.compress.minsize_req.is_some()
-        || p.compress.minsize_res.is_some()
-        || p.compress.direction.is_some()
-}
-
-/// What `p` compresses. `None`: nothing (a warning says why, when the section says something).
-fn plan(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Plan> {
-    if !declares(p) {
-        return None;
-    }
-    let names = p.compress_algos.as_ref();
+/// The first line of `compression` in the section, if it declares any compression option.
+fn compression_line(p: &Proxy) -> Option<usize> {
     let c = &p.compress;
-    let lines = [
-        names.map(|x| x.1),
+    [
+        p.compress_algos.as_ref().map(|x| x.1),
         p.compress_types.as_ref().map(|x| x.1),
         c.algo_req.as_ref().map(|x| x.1),
         c.types_req.as_ref().map(|x| x.1),
         c.minsize_req.map(|x| x.1),
         c.minsize_res.map(|x| x.1),
         c.direction.map(|x| x.1),
-    ];
-    let line = lines.into_iter().flatten().min().unwrap_or(p.line);
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
+
+/// Whether a section says anything about compression.
+fn declares(p: &Proxy) -> bool {
+    compression_line(p).is_some()
+}
+
+/// What `p` compresses. `None`: nothing (a warning says why, when the section says something).
+fn plan(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Plan> {
+    let line = compression_line(p)?;
+    let names = p.compress_algos.as_ref();
+    let c = &p.compress;
     let direction = c.direction.map_or(Direction::Both, |(d, _)| d);
     let res_algos: Vec<CompressAlgo> = names.map_or_else(Vec::new, |(list, _)| list.iter().filter_map(|n| algo_of(n)).collect());
     let req_algo = c.algo_req.as_ref().and_then(|(n, _)| algo_of(n));
@@ -90,15 +89,25 @@ fn plan(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Plan> {
 pub(super) fn site_compress(front: &Proxy, backs: &[&Proxy], cx: &mut Ctx<'_>) -> Option<Compress> {
     let sources = std::iter::once((front, true)).chain(backs.iter().map(|b| (*b, false)));
     let mut found: Vec<(Plan, bool)> = Vec::new();
+    let mut disabled_backs: Vec<usize> = Vec::new();
     for (p, from_front) in sources {
         if let Some(plan) = plan(p, cx) {
             found.push((plan, from_front));
+        } else if !from_front
+            && let Some(line) = compression_line(p)
+        {
+            disabled_backs.push(line);
         }
     }
     let first = found.first()?.0.clone();
     if let Some((other, _)) = found.iter().find(|(pl, _)| *pl != first) {
         cx.diags.error(
             other.line,
+            "сжатие на фронтенде и бэкендах сайта задано по-разному: UniProxy задаёт одно сжатие на сайт",
+        );
+    } else if let Some(&line) = disabled_backs.first() {
+        cx.diags.error(
+            line,
             "сжатие на фронтенде и бэкендах сайта задано по-разному: UniProxy задаёт одно сжатие на сайт",
         );
     }
@@ -187,6 +196,14 @@ pub(super) fn site_decompress(front: &Proxy, backs: &[&Proxy], cx: &mut Ctx<'_>)
     {
         cx.diags.error(r.line, "decompression algo-req и algo-res разные: UniProxy распаковывает одним списком алгоритмов на сайт");
     }
+    if let Some(r) = &res
+        && backs.iter().any(|b| b.decompression.mode_res.is_none())
+    {
+        cx.diags.warn(
+            r.line,
+            "распаковка ответов бэкенда применяется ко всем маршрутам сайта: UniProxy задаёт распаковку на сайт",
+        );
+    }
     let first = req.clone().or(res.clone())?;
     cx.diags.warn(
         first.line,
@@ -209,9 +226,12 @@ fn decompression_line(p: &Proxy) -> Option<usize> {
         .min()
 }
 
-/// A frontend in `mode tcp` must not carry `decompression`: its bodies are not HTTP.
+/// A frontend in `mode tcp` must not carry `decompression` (or `compression`): its bodies are not HTTP.
 pub(crate) fn tcp_frontend_check(p: &Proxy, cx: &mut Ctx<'_>) {
     if let Some(line) = decompression_line(p) {
         cx.diags.error(line, "decompression не переносится для mode tcp: UniProxy распаковывает только тела HTTP");
+    }
+    if let Some(line) = compression_line(p) {
+        cx.diags.warn(line, "compression не переносится для mode tcp: UniProxy сжимает только тела HTTP");
     }
 }

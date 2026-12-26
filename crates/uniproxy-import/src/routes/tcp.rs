@@ -10,6 +10,7 @@ use super::rules::{rule_text, select_acls};
 use super::timeouts::tcp_timeouts;
 use super::validate::check_auth;
 use crate::extras::SRC_FILE;
+use crate::interp::tcp::is_content_or_delay;
 use crate::interp::{Bind, CondSrc, Ctx, Mode, Proxy, Server};
 use std::collections::{HashMap, HashSet};
 use uniproxy_config::model::{Balance, ByName, HashConfig, ListenOptions, NamedText, RuleText, TcpClientTimeouts, TcpListener, TcpLogging, TcpPool, TcpRoute, Transparent};
@@ -57,12 +58,38 @@ pub(super) fn share_note(users: &HashMap<String, Vec<usize>>, cx: &mut Ctx<'_>) 
     }
 }
 
+fn check_http_in_tcp(p: &Proxy, cx: &mut Ctx<'_>) {
+    for r in &p.http_rules {
+        if r.inherited {
+            cx.diags.warn(r.line, "унаследованные правила http-request/http-response в TCP-режиме не действуют");
+        } else {
+            cx.diags.error(r.line, "правила http-request и http-response в TCP-режиме не переносятся");
+        }
+    }
+    for r in &p.site.after_response {
+        if r.inherited {
+            cx.diags.warn(r.line, "унаследованное правило http-after-response в TCP-режиме не действует");
+        } else {
+            cx.diags.error(r.line, "правило http-after-response в TCP-режиме не переносится");
+        }
+    }
+    if let Some((_, line)) = p.site.restrict {
+        cx.diags.error(line, "http-restrict-req-hdr-names в TCP-режиме не переносится");
+    }
+    for c in &p.cache_refs {
+        cx.diags.error(c.line, "cache-use и cache-store в TCP-режиме не переносятся");
+    }
+}
+
 fn tcp_front_checks(p: &Proxy, cx: &mut Ctx<'_>) -> bool {
-    for r in p.http_rules.iter().filter(|r| !r.inherited) {
-        cx.diags.error(
-            r.line,
-            "правила http-request и http-response в TCP-режиме не переносятся",
-        );
+    check_http_in_tcp(p, cx);
+    for r in &p.quic_rules {
+        if !r.inherited {
+            cx.diags.error(r.line, "quic-initial в TCP-режиме не переносится");
+        }
+    }
+    for c in &p.persist.force_be_switch {
+        cx.diags.error(c.line, "force-be-switch в TCP-режиме не переносится");
     }
     if p.binds.is_empty() {
         cx.diags
@@ -167,7 +194,10 @@ fn add_nameable(routes: &mut Vec<RouteSpec>, backends: &HashMap<&str, &Proxy>) {
     let formats: Vec<(&str, &str)> = routes
         .iter()
         .filter_map(|r| match &r.give {
-            Give::Use(t) if t.text.contains("%[") => Some((t.text.split('%').next().unwrap_or(""), t.text.rsplit(']').next().unwrap_or(""))),
+            Give::Use(t) if t.text.contains("%[") => {
+                let end = if t.text.contains(']') { t.text.rsplit(']').next().unwrap_or("") } else { "" };
+                Some((t.text.split('%').next().unwrap_or(""), end))
+            }
             _ => None,
         })
         .collect();
@@ -189,20 +219,39 @@ fn add_nameable(routes: &mut Vec<RouteSpec>, backends: &HashMap<&str, &Proxy>) {
     }
 }
 
-/// The condition texts and ACL names that the routes of a frontend use, and the rules they name.
 /// The `tcp-request content` rules of a `mode tcp` backend, as the listener takes them. A backend's
 /// rules run after its pool is chosen; without routes that is the listener's own pool, and its rules
-/// are the listener's (at the end of `tcp_request`).
-fn backend_rules(name: &str, backends: &HashMap<&str, &Proxy>) -> Vec<RuleText> {
-    let Some(back) = backends.get(name).filter(|b| b.mode == Mode::Tcp) else { return Vec::new() };
+/// are the listener's (at the end of `tcp_request`). For `listen` (`front == back`) the rules are
+/// already on `front`, so they are not duplicated.
+fn backend_rules(front: &Proxy, name: &str, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -> Vec<RuleText> {
+    let Some(back) = backends.get(name).copied().filter(|b| b.mode == Mode::Tcp) else { return Vec::new() };
+    if std::ptr::eq(front, back) {
+        return Vec::new();
+    }
+    for r in &back.tcp_response {
+        let already_on_front = r.inherited && front.tcp_response.iter().any(|fr| fr.inherited && fr.line == r.line);
+        if !already_on_front {
+            cx.diags.error(r.line, "tcp-response в backend TCP не переносится: правила ответа задаются у слушателя");
+        }
+    }
     back.tcp_rules
         .iter()
-        .filter(|r| !r.inherited && (r.text.starts_with("content ") || r.text.starts_with("inspect-delay")))
+        .filter(|r| {
+            let already_on_front = r.inherited && front.tcp_rules.iter().any(|fr| fr.inherited && fr.line == r.line);
+            !already_on_front && is_content_or_delay(&r.text)
+        })
         .map(|r| rule_text(&r.text, r.line))
         .collect()
 }
 
-fn tcp_rules_checked(p: &Proxy, routes: &[RouteSpec], backend: &[RuleText], lists: &HashSet<String>, cx: &mut Ctx<'_>) -> Option<(Vec<NamedText>, Vec<RuleText>, Vec<RuleText>)> {
+fn tcp_rules_checked(
+    p: &Proxy,
+    routes: &[RouteSpec],
+    backend: &[RuleText],
+    used_backends: &[&Proxy],
+    lists: &HashSet<String>,
+    cx: &mut Ctx<'_>,
+) -> Option<(Vec<NamedText>, Vec<RuleText>, Vec<RuleText>)> {
     // tcp-request → `tcp.tcp_request`, ACL, которые на них ссылаются → `tcp.acls`. Проверка тем же
     // путём, что сервис: `TcpRules::compile_pools`. Ошибки приходят строками `haproxy.cfg:N: ...`.
     let tcp_lines: Vec<RuleText> = p
@@ -211,20 +260,48 @@ fn tcp_rules_checked(p: &Proxy, routes: &[RouteSpec], backend: &[RuleText], list
         .map(|r| rule_text(&r.text, r.line))
         .chain(backend.iter().cloned())
         .collect();
-    let mut tcp_texts: Vec<&str> = tcp_lines.iter().map(|r| r.text.as_str()).collect();
+    // tcp-response: `content ...` and `inspect-delay`, as the listener takes them.
+    let response_lines: Vec<RuleText> = p.tcp_response.iter().map(|r| rule_text(&r.text, r.line)).collect();
+    let mut tcp_texts: Vec<&str> = tcp_lines
+        .iter()
+        .chain(&response_lines)
+        .map(|r| r.text.as_str())
+        .collect();
     tcp_texts.extend(routes.iter().filter_map(|r| r.cond.as_ref()).map(|c| c.text.as_str()));
-    let tcp_acls = select_acls(&tcp_texts, &[&p.acls], cx);
+    for b in used_backends {
+        tcp_texts.extend(b.persist.conditions().map(|c| c.text.as_str()));
+        tcp_texts.extend(b.stick.iter().filter_map(|s| s.cond.as_ref()).map(|c| c.text.as_str()));
+    }
+    let mut acl_sources: Vec<&[crate::interp::AclDef]> = vec![&p.acls];
+    for b in used_backends {
+        if !std::ptr::eq(p, *b) {
+            acl_sources.push(&b.acls);
+        }
+    }
+    let tcp_acls = select_acls(&tcp_texts, &acl_sources, cx);
     for a in &tcp_acls {
         check_auth(&a.body.text, a.body.line, lists, cx);
     }
-    for r in &tcp_lines {
+    for r in tcp_lines.iter().chain(&response_lines) {
         check_auth(&r.text, r.line, lists, cx);
     }
     for c in routes.iter().filter_map(|r| r.cond.as_ref()) {
         check_auth(&c.text, c.line, lists, cx);
     }
-    // tcp-response: `content ...` and `inspect-delay`, as the listener takes them.
-    let response_lines: Vec<RuleText> = p.tcp_response.iter().map(|r| rule_text(&r.text, r.line)).collect();
+    let mut acls = cx.acls.clone();
+    for a in &tcp_acls {
+        if let Err(e) = acls.add_line(&format!("acl {} {}", a.name, a.body.text)) {
+            cx.diags.error(a.body.line, format!("acl {}: {}", a.name, e.message));
+        }
+    }
+    for b in used_backends {
+        for c in b.persist.conditions().chain(b.stick.iter().filter_map(|s| s.cond.as_ref())) {
+            if let Err(e) = acls.condition(&c.text) {
+                cx.diags.error(c.line, format!("условие «{}» не принимает UniProxy: {}", c.text, e.message));
+            }
+            check_auth(&c.text, c.line, lists, cx);
+        }
+    }
     let (pools, entries) = pools_and_entries(routes);
     if let Err(msg) = TcpRules::compile_pools(&tcp_acls, &tcp_lines, &response_lines, cx.acls.clone(), pools, entries) {
         for m in msg.lines() {
@@ -268,6 +345,7 @@ fn tcp_backend<'a>(backends: &HashMap<&str, &'a Proxy>, name: &str, line: usize,
         );
         return None;
     }
+    check_http_in_tcp(back, cx);
     // Disabled servers stay, as in HTTP: they start in maintenance.
     let servers: Vec<&Server> = back.servers.iter().collect();
     if servers.is_empty() {
@@ -344,12 +422,16 @@ pub(super) fn tcp_frontend(
     add_nameable(&mut targets.routes, backends);
     // The `tcp-request content` of the backends: the default one's go to the listener; a route's
     // would need its condition in the rules of its pool, which is not built: an error.
-    let default_rules = targets.default.as_ref().map(|(n, _)| backend_rules(n, backends)).unwrap_or_default();
-    let route_backends = targets.routes.iter().filter_map(|r| match &r.give {
-        Give::Pool { backend, .. } => Some(backend.as_str()),
-        Give::Use(_) => None,
-    });
-    let route_rules: Vec<RuleText> = route_backends.flat_map(|b| backend_rules(b, backends)).collect();
+    let default_rules = targets.default.as_ref().map(|(n, _)| backend_rules(p, n, backends, cx)).unwrap_or_default();
+    let route_backends: Vec<&str> = targets
+        .routes
+        .iter()
+        .filter_map(|r| match &r.give {
+            Give::Pool { backend, .. } => Some(backend.as_str()),
+            Give::Use(_) => None,
+        })
+        .collect();
+    let route_rules: Vec<RuleText> = route_backends.iter().flat_map(|b| backend_rules(p, b, backends, cx)).collect();
     if let Some(r) = default_rules.first().filter(|_| !targets.routes.is_empty()).or(route_rules.first()) {
         cx.diags.error(
             r.line,
@@ -357,7 +439,15 @@ pub(super) fn tcp_frontend(
         );
         return Vec::new();
     }
-    let Some((tcp_acls, tcp_lines, response_lines)) = tcp_rules_checked(p, &targets.routes, &default_rules, lists, cx) else {
+    let mut used_backends: Vec<&Proxy> = Vec::new();
+    for name in targets.default.iter().map(|(n, _)| n.as_str()).chain(route_backends) {
+        if let Some(&b) = backends.get(name)
+            && !used_backends.iter().any(|u| std::ptr::eq(*u, b))
+        {
+            used_backends.push(b);
+        }
+    }
+    let Some((tcp_acls, tcp_lines, response_lines)) = tcp_rules_checked(p, &targets.routes, &default_rules, &used_backends, lists, cx) else {
         return Vec::new();
     };
     // The listener's client timeouts come from its default backend; without one, from the frontend.

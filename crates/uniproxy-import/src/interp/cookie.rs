@@ -88,9 +88,7 @@ pub(super) fn cookie(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         cx.diags.error(line, "cookie preserve имеет смысл только с insert");
         return;
     }
-    if dynamic {
-        p.persist.cookie_dynamic = Some(line);
-    }
+    p.persist.cookie_dynamic = dynamic.then_some(line);
     p.persist.cookie = Some((c, line));
 }
 
@@ -103,20 +101,28 @@ fn cookie_value(c: &mut CookiePersist, opt: &str, value: &str, line: usize, cx: 
             }
             c.domains.push(value.to_string());
         }
-        _ => match time::parse_ms(value) {
-            Ok(ms) => {
-                let d = Duration::from_millis(ms);
-                if opt == "maxidle" {
-                    c.maxidle = Some(d);
-                } else {
-                    c.maxlife = Some(d);
+        _ => {
+            // HAProxy parses bare numbers for `maxidle` and `maxlife` as seconds (TIME_UNIT_S).
+            let parsed = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+                time::parse_ms(&format!("{value}s"))
+            } else {
+                time::parse_ms(value)
+            };
+            match parsed {
+                Ok(ms) => {
+                    let d = Duration::from_millis(ms);
+                    if opt == "maxidle" {
+                        c.maxidle = Some(d);
+                    } else {
+                        c.maxlife = Some(d);
+                    }
+                }
+                Err(e) => {
+                    cx.diags.error(line, format!("cookie {opt}: {e}"));
+                    return false;
                 }
             }
-            Err(e) => {
-                cx.diags.error(line, format!("cookie {opt}: {e}"));
-                return false;
-            }
-        },
+        }
     }
     true
 }

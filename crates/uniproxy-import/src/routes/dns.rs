@@ -61,7 +61,7 @@ fn with_acme_check(mut dns: Dns, defs: &HashMap<String, ResolversDef>, line: usi
 fn of_servers(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, acme_check: bool, cx: &mut Ctx<'_>) -> Dns {
     let mut hosts: Vec<Host> = Vec::new();
     for p in proxies.iter().filter(|p| p.is_backend()) {
-        for s in p.servers.iter().filter(|s| s.params.disabled != Some(true)) {
+        for s in &p.servers {
             match &s.addr {
                 Some(Address::Name { host, .. }) => {
                     let section = s.params.dns.resolvers.as_ref().map(|(n, _)| n.clone());
@@ -99,9 +99,12 @@ fn of_servers(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, acme_chec
         }
     }
     if hosts.iter().all(|h| h.section.is_none()) || !known {
-        // The main block is about to be that of the ACME check: names without `resolvers` stay with
-        // the system.
-        let zones = if acme_check { hosts.iter().map(|h| (h.name.clone(), system(h.prefer, h.net.clone()))).collect() } else { Vec::new() };
+        // Keep `resolve-net` and `resolve-prefer` even when no server names a `resolvers` section.
+        let zones = hosts
+            .iter()
+            .filter(|h| acme_check || !h.net.is_empty() || h.prefer != IpFamily::V6)
+            .map(|h| (h.name.clone(), system(h.prefer, h.net.clone())))
+            .collect();
         return Dns { zones, ..Dns::default() };
     }
 
@@ -185,8 +188,18 @@ fn main_section(hosts: &[Host]) -> Option<String> {
 /// servers are the nameservers of the section; without them `do-resolve` has nobody to ask.
 pub(super) fn named(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, cx: &mut Ctx<'_>) -> Vec<(String, Resolver)> {
     let mut out: Vec<(String, Resolver)> = Vec::new();
-    for rule in proxies.iter().flat_map(|p| p.http_rules.iter()) {
-        let HttpAction::Verbatim { response: false, text } = &rule.action else { continue };
+    let http_texts = proxies.iter().flat_map(|p| p.http_rules.iter()).filter_map(|rule| match &rule.action {
+        HttpAction::Verbatim { response: false, text } => Some((text.as_str(), rule.line)),
+        _ => None,
+    });
+    let tcp_texts = proxies.iter().flat_map(|p| p.tcp_rules.iter()).map(|rule| {
+        let rest = rule
+            .text
+            .split_once(char::is_whitespace)
+            .map_or(rule.text.as_str(), |(_, tail)| tail.trim_start());
+        (rest, rule.line)
+    });
+    for (text, line) in http_texts.chain(tcp_texts) {
         let Some(name) = do_resolve_name(text) else { continue };
         if out.iter().any(|(n, _)| n == name) {
             continue;
@@ -196,7 +209,7 @@ pub(super) fn named(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, cx:
                 cx.diags.error(def.line, format!("resolvers \"{name}\": do-resolve спрашивает только nameserver, а их нет"));
             }
             Some(def) => out.push((name.to_string(), block(def, IpFamily::V4, Vec::new(), cx))),
-            None => cx.diags.error(rule.line, format!("resolvers \"{name}\" не найден")),
+            None => cx.diags.error(line, format!("resolvers \"{name}\" не найден")),
         }
     }
     out

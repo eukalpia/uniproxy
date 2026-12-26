@@ -2,7 +2,12 @@
 9	warning	директива "pidfile" не переносится: на поведение маршрутов не влияет
 16	warning	option forwardfor: UniProxy сам пишет X-Forwarded-For с адресом клиента, а заголовок клиента передаёт только из trusted_proxies. Если перед этим прокси стоит другой прокси, задайте trusted_proxies, иначе его X-Forwarded-For будет отброшен
 26	warning	пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
+39	warning	сайт old.example.com описан только на HTTP-фронтенде, но конфиг открывает и HTTPS: добавлено правило deny if { ssl_fc }, чтобы сайт не был доступен по HTTPS
 43	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
+51	warning	сайт www.example.com описан только на HTTPS-фронтенде, но конфиг открывает и HTTP: добавлено правило deny unless { ssl_fc }, чтобы сайт не был доступен без TLS
+52	warning	сайт blog.example.com описан только на HTTPS-фронтенде, но конфиг открывает и HTTP: добавлено правило deny unless { ssl_fc }, чтобы сайт не был доступен без TLS
+53	warning	сайт * описан только на HTTPS-фронтенде, но конфиг открывает и HTTP: добавлено правило deny unless { ssl_fc }, чтобы сайт не был доступен без TLS
 56	warning	сертификат по умолчанию этого фронтенда не используется: UniProxy берёт его у первого (строка 42); его файлы обслуживаются под своими именами
 57	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
+62	warning	сайт api.example.com описан только на HTTPS-фронтенде, но конфиг открывает и HTTP: добавлено правило deny unless { ssl_fc }, чтобы сайт не был доступен без TLS
 76	warning	UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта

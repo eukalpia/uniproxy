@@ -20,6 +20,28 @@ pub(super) fn is_checked(s: &Server) -> bool {
 /// A server with a named check (`healthcheck NAME`) keeps all its values: its check is not the
 /// route's, so nothing is moved to the route for it and the route's values do not reach it.
 pub(super) fn share(route: &mut HealthCheck, back: &Proxy, servers: &[&Server], out: &mut [Backend], cx: &mut Ctx<'_>) -> Option<()> {
+    for s in servers.iter().filter(|s| is_checked(s)) {
+        let Some(named) = &s.params.named_check else { continue };
+        let Some((_, check)) = &named.resolved else { continue };
+        let m = &s.params.more;
+        let own = [
+            (check.port.is_some() && m.check_port.is_some(), "port"),
+            (check.addr.is_some() && m.check_addr.is_some(), "addr"),
+            (check.tls.is_some() && m.check_ssl.is_some(), "ssl"),
+            (check.send_proxy.is_some() && m.check_send_proxy.is_some(), "send-proxy"),
+            (check.sni.is_some() && m.check_sni.is_some(), "sni"),
+        ];
+        if let Some((_, key)) = own.iter().find(|(both, _)| *both) {
+            cx.diags.error(
+                s.line,
+                format!(
+                    "healthcheck \"{}\" (connect {key}) и check {key} у сервера \"{}\" заданы оба: в UniProxy побеждает значение сервера, а не connect",
+                    named.section, s.name
+                ),
+            );
+            return None;
+        }
+    }
     let mut each: Vec<ServerCheck> = servers.iter().map(|s| of_server(s, back)).collect();
     super::health_values::share(route, servers, &mut each, cx)?;
     let Some(first) = each.iter().find(|c| !c.off && c.base.is_none()).cloned() else {

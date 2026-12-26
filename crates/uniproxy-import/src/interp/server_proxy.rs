@@ -40,9 +40,16 @@ pub(super) fn param(p: &mut Introduction, opt: &str, args: &[Word], i: &mut usiz
         "send-proxy-v2-ssl" => (p.v2, p.more.tls) = (true, true),
         "send-proxy-v2-ssl-cn" => (p.v2, p.more.tls, p.more.tls_cn) = (true, true, true),
         "no-send-proxy-v2" => p.v2 = false,
-        // HAProxy clears the v2 flag for these too, so they undo the header as a whole.
-        "no-send-proxy-v2-ssl" => (p.v2, p.more.tls) = (false, false),
-        "no-send-proxy-v2-ssl-cn" => (p.v2, p.more.tls, p.more.tls_cn) = (false, false, false),
+        // HAProxy clears the v2 flag and SSL sub-TLVs for these too, so overriding `default-server`
+        // cannot silently re-enable `PP2_TYPE_SSL` or client CN forwarding.
+        "no-send-proxy-v2-ssl" | "no-send-proxy-v2-ssl-cn" => {
+            p.v2 = false;
+            p.more.tls = false;
+            p.more.tls_cn = false;
+            p.more.tls_cipher = false;
+            p.more.cert_sig_alg = false;
+            p.more.cert_key_alg = false;
+        }
         "proxy-v2-options" => {
             for name in next_value(args, i).unwrap_or_default().split(',') {
                 let m = &mut p.more;

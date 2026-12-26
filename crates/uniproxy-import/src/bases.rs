@@ -21,10 +21,11 @@ pub fn of(g: &GlobalOpts) -> Bases {
     Bases { crt: pick(&g.crt_base), ca: pick(&g.ca_base), key: pick(&g.key_base) }
 }
 
-/// `dir/file` for a relative `file`; an absolute one, or no base, is returned as it is.
+/// `dir/file` for a relative `file`; an absolute one, a special `@...` reference (such as
+/// `@system-ca`), or no base, is returned as it is.
 pub fn join(base: Option<&str>, file: &str) -> String {
     match base {
-        Some(dir) if !file.starts_with('/') => {
+        Some(dir) if !file.starts_with('/') && !file.starts_with('@') => {
             if dir.ends_with('/') {
                 format!("{dir}{file}")
             } else {
@@ -39,7 +40,12 @@ pub fn join(base: Option<&str>, file: &str) -> String {
 pub fn apply_ca(proxies: &mut [Proxy], globals: &GlobalOpts) {
     let Some(base) = of(globals).ca else { return };
     let files = proxies.iter_mut().flat_map(|p| {
-        let binds = p.binds.iter_mut().flat_map(|b| [&mut b.extra.ca_file, &mut b.extra.crl_file]).flatten().map(|(path, _)| path);
+        let binds = p
+            .binds
+            .iter_mut()
+            .flat_map(|b| [&mut b.extra.ca_file, &mut b.extra.crl_file, &mut b.extra.ca_verify])
+            .flatten()
+            .map(|(path, _)| path);
         let servers = p.servers.iter_mut().flat_map(|s| [&mut s.params.ca_file, &mut s.params.tls.crl]).flatten();
         binds.chain(servers)
     });

@@ -165,6 +165,10 @@ pub(super) fn param(s: &mut ServerSocket, opt: &str, args: &[Word], i: &mut usiz
 /// `<addr>[:<port>[-<port>]] [usesrc ...] [interface <name>]`, from `args[*i]` on, as far as the
 /// words belong to it.
 fn source(s: &mut ServerSocket, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) {
+    // A `source` clause replaces any earlier `source` / `usesrc` / `interface` (e.g. from `default-server`).
+    s.source = None;
+    s.transparent = None;
+    s.interface = None;
     let Some(addr) = next_value(args, i) else {
         cx.diags.error(line, "source: нужен адрес");
         return;

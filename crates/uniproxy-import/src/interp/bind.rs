@@ -226,11 +226,11 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
     if !bind_opts::finish(&extra, line, cx) {
         return None;
     }
-    if !ssl && extra.strict_sni.is_some() {
+    if !quic && !ssl && extra.strict_sni.is_some() {
         cx.diags.error(line, "bind: strict-sni без ssl не действует");
         return None;
     }
-    if !ssl && extra.has_tls_settings() {
+    if !quic && !ssl && extra.has_tls_settings() {
         cx.diags.error(line, "bind: параметры TLS (версии, шифры, кривые, tickets) без ssl не действуют");
         return None;
     }

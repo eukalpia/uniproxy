@@ -76,6 +76,7 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
     match name {
         "httplog" => {
             if negated {
+                p.logs.format = None;
                 return true;
             }
             let format = match rest {
@@ -93,7 +94,9 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
         "httpslog" | "tcplog" => {
             if !rest.is_empty() {
                 cx.diags.error(line, format!("option {name}: лишние аргументы"));
-            } else if !negated {
+            } else if negated {
+                p.logs.format = None;
+            } else {
                 set_format(p, name, line, cx);
             }
         }
@@ -165,7 +168,11 @@ pub(super) fn section_log(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
         return;
     }
     if args.first().is_some_and(|w| w.is("to")) {
-        push_names(&mut p.logs.to, &args[1..], d.line, cx);
+        if p.is_frontend() {
+            push_names(&mut p.logs.to, &args[1..], d.line, cx);
+        } else {
+            cx.diags.warn(d.line, "журнал бэкенда не переносится: UniProxy пишет строки о серверах в общий журнал (см. global)");
+        }
         return;
     }
     if p.is_frontend() {

@@ -26,6 +26,8 @@ pub struct BindExtra {
     pub ticket_keys: Option<(String, usize)>,
     /// `alpn`: only TCP listeners have a choice of protocols.
     pub alpn: Vec<String>,
+    /// Explicit `no-alpn` on the bind line.
+    pub no_alpn: bool,
     /// `strict-sni` (true) or `no-strict-sni` (false).
     pub strict_sni: Option<(bool, usize)>,
     /// `crl-file`: the CRL that checks client certificates against `ca-file`.
@@ -55,6 +57,8 @@ impl BindExtra {
             || self.tickets.is_some()
             || self.ticket_keys.is_some()
             || self.strict_sni.is_some()
+            || !self.alpn.is_empty()
+            || self.no_alpn
     }
 
     /// What the listener of the bind speaks. `None`: no version is left, which is told.
@@ -89,7 +93,12 @@ impl BindExtra {
         let all = &self.sock;
         let mut ours = match addr {
             Address::Unix(a) => {
-                let mut ours = ListenOptions { backlog: all.backlog, idle_ping: all.idle_ping, ..ListenOptions::default() };
+                let mut ours = ListenOptions {
+                    backlog: all.backlog,
+                    max_connections: all.max_connections,
+                    idle_ping: all.idle_ping,
+                    ..ListenOptions::default()
+                };
                 if a.path().is_some() {
                     (ours.mode, ours.user, ours.group) = (all.mode, all.user.clone(), all.group.clone());
                 }
@@ -202,9 +211,13 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
         "alpn" => {
             if let Some(names) = value(args, i, opt, line, cx) {
                 b.alpn = names.text.split(',').map(str::to_string).collect();
+                b.no_alpn = false;
             }
         }
-        "no-alpn" => b.alpn.clear(),
+        "no-alpn" => {
+            b.alpn.clear();
+            b.no_alpn = true;
+        }
         "no-ca-names" => b.no_ca_names = Some(line),
         "crl-file" => {
             if let Some(v) = value(args, i, opt, line, cx) {

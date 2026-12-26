@@ -6,7 +6,10 @@
 use uniproxy_config::model::{Address, PeerDef, PeersDef, PeersTls, StickTableDef};
 use uniproxy_config::value;
 
+use crate::bases;
+use crate::certstore::{self, Stores};
 use crate::diag::Diags;
+use crate::interp::{Ctx, GlobalOpts};
 use crate::interp::email_alert::valid_name;
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind, Section};
@@ -25,20 +28,21 @@ type Member = (String, Option<Address>, usize, u32);
 
 /// The `peers` sections, in order. A section whose members cannot be used is an error: its
 /// stick tables would have no one to talk to.
-pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
+pub fn build(sections: &[Section], stores: &Stores, globals: &GlobalOpts, cx: &mut Ctx<'_>) -> Vec<PeersDef> {
+    let path_bases = bases::of(globals);
     let localpeer = localpeer(sections);
     let mut out: Vec<PeersDef> = Vec::new();
     for s in sections.iter().filter(|s| s.kind == Kind::Peers) {
         let Some(name) = s.name.clone() else {
-            diags.error(s.line, "секция peers без имени");
+            cx.diags.error(s.line, "секция peers без имени");
             continue;
         };
         if !valid_name(&name) {
-            diags.error(s.line, format!("неверное имя секции peers \"{name}\""));
+            cx.diags.error(s.line, format!("неверное имя секции peers \"{name}\""));
             continue;
         }
         if is_disabled(s) {
-            diags.warn(s.line, format!("peers \"{name}\": секция помечена disabled: пропущена, её таблицы остаются только у этой машины"));
+            cx.diags.warn(s.line, format!("peers \"{name}\": секция помечена disabled: пропущена, её таблицы остаются только у этой машины"));
             continue;
         }
         let mut members: Vec<Member> = Vec::new();
@@ -47,17 +51,17 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
         let mut shards: u32 = 0;
         let mut ok = true;
         for d in &s.body {
-            ok &= directive(d, &mut members, &mut bind, &mut bind_tls, &mut shards, diags);
+            ok &= directive(d, &mut members, &mut bind, &mut bind_tls, &mut shards, cx.diags);
         }
         if out.iter().any(|p| p.name == name) {
-            diags.error(s.line, format!("секция peers \"{name}\" уже объявлена"));
+            cx.diags.error(s.line, format!("секция peers \"{name}\" уже объявлена"));
             continue;
         }
         if !ok {
             continue;
         }
         if localpeer.is_none() {
-            diags.warn(s.line, format!("peers \"{name}\": нет localpeer в global, UniProxy считает себя членом с именем хоста; проверьте имена"));
+            cx.diags.warn(s.line, format!("peers \"{name}\": нет localpeer в global, UniProxy считает себя членом с именем хоста; проверьте имена"));
         }
         let mut defs = Vec::new();
         for (member, addr, line, shard) in members {
@@ -66,18 +70,18 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
                 (Some(a), _, _) => a,
                 (None, true, Some((b, _))) => b.clone(),
                 (None, true, None) => {
-                    diags.error(line, format!("peers \"{name}\": члену \"{member}\" нужен адрес или строка bind"));
+                    cx.diags.error(line, format!("peers \"{name}\": члену \"{member}\" нужен адрес или строка bind"));
                     ok = false;
                     continue;
                 }
                 (None, false, _) => {
-                    diags.error(line, format!("peers \"{name}\": члену \"{member}\" нужен адрес ip:port"));
+                    cx.diags.error(line, format!("peers \"{name}\": члену \"{member}\" нужен адрес ip:port"));
                     ok = false;
                     continue;
                 }
             };
             if shard > shards {
-                diags.error(line, format!("peers \"{name}\": shard {shard} члена \"{member}\" больше shards {shards}"));
+                cx.diags.error(line, format!("peers \"{name}\": shard {shard} члена \"{member}\" больше shards {shards}"));
                 ok = false;
                 continue;
             }
@@ -86,24 +90,43 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
         if let (Some(l), Some((_, line))) = (&localpeer, &bind)
             && !defs.iter().any(|m| &m.name == l)
         {
-            diags.error(*line, format!("peers \"{name}\": bind задан, а члена \"{l}\" (localpeer) нет"));
+            cx.diags.error(*line, format!("peers \"{name}\": bind задан, а члена \"{l}\" (localpeer) нет"));
             ok = false;
         }
         if defs.is_empty() {
-            diags.error(s.line, format!("секция peers \"{name}\" без членов"));
+            cx.diags.error(s.line, format!("секция peers \"{name}\" без членов"));
             ok = false;
         }
-        let tls = bind_tls.map(|t| {
-            // HAProxy checks no name of the peer in its certificate. A certificate that the CA signed
-            // is enough there; here it is enough too, and the warning says what the strict way is.
-            diags.warn(
-                t.line,
-                format!(
-                    "peers \"{name}\": HAProxy не проверяет имя члена в сертификате, записано any_name: true. Строже: отдельный сертификат для каждого члена с его именем (DNS-имя в SAN или CN) и без any_name; тогда член называется в рукопожатии именем своего сертификата"
-                ),
-            );
-            PeersTls { cert: t.crt.clone().into(), key: t.crt.into(), ca: t.ca.into(), any_name: true }
-        });
+        let tls = match bind_tls {
+            Some(t) => {
+                // HAProxy checks no name of the peer in its certificate. A certificate that the CA signed
+                // is enough there; here it is enough too, and the warning says what the strict way is.
+                cx.diags.warn(
+                    t.line,
+                    format!(
+                        "peers \"{name}\": HAProxy не проверяет имя члена в сертификате, записано any_name: true. Строже: отдельный сертификат для каждого члена с его именем (DNS-имя в SAN или CN) и без any_name; тогда член называется в рукопожатии именем своего сертификата"
+                    ),
+                );
+                let ca = bases::join(path_bases.ca.as_deref(), &t.ca);
+                if ca == "@system-ca" {
+                    cx.diags.warn(
+                        t.line,
+                        format!("peers \"{name}\": ca-file @system-ca принимает любой сертификат члена, подписанный CA системы; так делает и HAProxy"),
+                    );
+                }
+                match certstore::resolve(stores, path_bases.crt.as_deref(), globals.key_del_ext, &t.crt, t.line, cx) {
+                    Some((cert, key)) => {
+                        let key = key.unwrap_or_else(|| cert.clone());
+                        Some(PeersTls { cert: cert.into(), key: key.into(), ca: ca.into(), any_name: true })
+                    }
+                    None => {
+                        ok = false;
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
         if ok {
             out.push(PeersDef { name, localpeer: localpeer.clone(), members: defs, allow: Vec::new(), shards, tls, file: String::new(), line: s.line });
         }

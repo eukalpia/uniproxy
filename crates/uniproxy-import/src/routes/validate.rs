@@ -8,7 +8,7 @@ use uniproxy_rules::{Phase, Pos, RuleError, RuleSet, parse_sticks};
 
 /// Проверка правил тем же путём, что сервис: ACL собираются `AclSet`, правила `RuleSet::parse`.
 /// Ошибка идёт с номером строки haproxy.cfg (он же — номер строки правила в `RuleText`).
-pub(super) fn validate_site(site: &Site, used: &[&Proxy], lists: &HashSet<String>, cx: &mut Ctx<'_>) {
+pub(super) fn validate_site(site: &Site, front: &Proxy, used: &[&Proxy], lists: &HashSet<String>, cx: &mut Ctx<'_>) {
     let mut acls = cx.acls.clone();
     for a in &site.acls {
         if let Err(e) = acls.add_line(&format!("acl {} {}", a.name, a.body.text)) {
@@ -30,7 +30,7 @@ pub(super) fn validate_site(site: &Site, used: &[&Proxy], lists: &HashSet<String
         }
         check_auth(&c.text, c.line, lists, cx);
     }
-    for c in used.iter().flat_map(|b| b.persist.conditions()) {
+    for c in used.iter().flat_map(|b| b.persist.conditions()).chain(&front.persist.force_be_switch) {
         if let Err(e) = acls.condition(&c.text) {
             cx.diags.error(c.line, format!("условие «{}» не принимает UniProxy: {}", c.text, e.message));
         }

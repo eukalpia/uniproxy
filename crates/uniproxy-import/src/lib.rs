@@ -236,7 +236,11 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
 
     // Секции defaults разбираем сами по себе, чтобы ошибки в них не терялись,
     // даже если их никто не наследует. Повторы схлопываются в накопителе.
-    for s in sections.iter().filter(|s| s.kind == Kind::Defaults) {
+    for (i, s) in sections.iter().enumerate() {
+        if s.kind != Kind::Defaults {
+            continue;
+        }
+        let _ = chain(i, sections, &named, &mut Vec::new(), cx);
         let own: Vec<&Directive> = s.body.iter().collect();
         interp::interpret(Kind::Defaults, s.name.clone(), s.line, &own, 0, cx);
     }
@@ -293,7 +297,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let bandwidth = routes::limits(&mut proxies, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
     built.mailers = mailers::build(sections, cx.diags);
-    built.peers = peers::build(sections, cx.diags);
+    built.peers = peers::build(sections, &stores, &globals, cx);
     peers::unsync(sections, &mut built.stick_tables);
     mailers::check_refs(&built, cx.diags);
     fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);
@@ -337,7 +341,7 @@ fn inherited_body<'a>(
             .rposition(|d| d.kind == Kind::Defaults),
     };
     Some(match source {
-        Some(j) => chain(j, sections, named, &mut Vec::new()),
+        Some(j) => chain(j, sections, named, &mut Vec::new(), cx),
         None => Vec::new(),
     })
 }
@@ -348,14 +352,25 @@ fn chain<'a>(
     sections: &'a [Section],
     named: &HashMap<&str, usize>,
     visiting: &mut Vec<usize>,
+    cx: &mut Ctx<'_>,
 ) -> Vec<&'a Directive> {
     if visiting.contains(&index) {
+        cx.diags.error(
+            sections[index].line,
+            "циклическое наследование секций defaults через from",
+        );
         return Vec::new();
     }
     visiting.push(index);
     let d = &sections[index];
-    let mut out: Vec<&Directive> = match d.from.as_ref().and_then(|n| named.get(n.as_str())) {
-        Some(&j) => chain(j, sections, named, visiting),
+    let mut out: Vec<&Directive> = match &d.from {
+        Some(name) => match named.get(name.as_str()) {
+            Some(&j) => chain(j, sections, named, visiting, cx),
+            None => {
+                cx.diags.error(d.line, format!("defaults \"{name}\" не найден"));
+                Vec::new()
+            }
+        },
         None => Vec::new(),
     };
     out.extend(d.body.iter());

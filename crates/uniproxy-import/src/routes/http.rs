@@ -74,7 +74,10 @@ fn nameable<'a>(p: &Proxy, alts: &[Alt], backends: &HashMap<&str, &'a Proxy>, fr
     let formats: Vec<(&str, &str)> = alts
         .iter()
         .filter_map(|a| match &a.action {
-            AltAction::Named(f) => Some((f.split('%').next().unwrap_or(""), f.rsplit(']').next().unwrap_or(""))),
+            AltAction::Named(f) => {
+                let end = if f.contains(']') { f.rsplit(']').next().unwrap_or("") } else { "" };
+                Some((f.split('%').next().unwrap_or(""), end))
+            }
             _ => None,
         })
         .collect();
@@ -121,10 +124,13 @@ pub(super) fn http_frontend(
     use_alternatives(p, &mut alts, cx);
 
     if alts.is_empty() {
-        cx.diags.warn(
-            p.line,
-            "фронтенд без правил маршрутизации: сайты не созданы",
-        );
+        // One that only sends everybody to HTTPS is told by the sites there (`plain`).
+        if super::plain::to_https(p).is_none_or(|r| !r.always) {
+            cx.diags.warn(
+                p.line,
+                "фронтенд без правил маршрутизации: сайты не созданы",
+            );
+        }
         return Vec::new();
     }
     let mut hosts = host_list(&alts);
@@ -140,16 +146,26 @@ pub(super) fn http_frontend(
     let base = SiteBase { tls, http_request, http_response };
     let mut sites = Vec::new();
     let mut named = nameable(p, &alts, backends, &headers_front, cx);
+    let named_backs: Vec<&Proxy> = named.iter().map(|(_, back)| *back).collect();
     for (host, host_line) in &hosts {
         let (mut routes, mut used) = host_routes(p, &alts, host, backends, &headers_front, cx);
         if routes.is_empty() {
             continue;
         }
-        // One site has them for all. The last route stays the last: it is for names that nobody has.
+        let uses_named = routes.iter().any(|r| matches!(&r.action, Action::Use(_)));
+        // One site holds the `by_name: only` routes for all; every site that actually invokes a
+        // dynamic `use_route` still inherits site-level options from the target backends.
         for (route, back) in named.drain(..) {
             routes.insert(routes.len() - 1, route);
             if !used.iter().any(|u| std::ptr::eq(*u, back)) {
                 used.push(back);
+            }
+        }
+        if uses_named {
+            for &back in &named_backs {
+                if !used.iter().any(|u| std::ptr::eq(*u, back)) {
+                    used.push(back);
+                }
             }
         }
         check_front_native(&front_rules, &used, cx);
@@ -158,7 +174,7 @@ pub(super) fn http_frontend(
         if site_opts::apply(&mut site, p, &used, client_auth.clone(), pages, cx).is_none() {
             continue;
         }
-        validate_site(&site, &used, lists, cx);
+        validate_site(&site, p, &used, lists, cx);
         sites.push((site, *host_line));
     }
 
@@ -182,9 +198,12 @@ fn front_alternatives(p: &Proxy, front_rules: &[&HttpRule], cx: &mut Ctx<'_>) ->
         site_req.push(rule_text(text, line));
     };
     // Сначала все http-request redirect фронтенда, затем use_backend, затем default.
+    // If an earlier `http-request allow` short-circuits request rules, later redirects stay in
+    // `site_req` so `allow` still skips them as in HAProxy.
+    let mut saw_allow = false;
     for rule in front_rules {
         match &rule.action {
-            HttpAction::Redirect { to, code, text } => match silent_dnf(&rule.cond, p, cx) {
+            HttpAction::Redirect { to, code, text } => match if saw_allow { None } else { silent_dnf(&rule.cond, p, cx) } {
                 Some(dnf) => {
                     native_redirect.get_or_insert(rule.line);
                     alts.push(Alt {
@@ -207,7 +226,12 @@ fn front_alternatives(p: &Proxy, front_rules: &[&HttpRule], cx: &mut Ctx<'_>) ->
             HttpAction::Verbatim {
                 response: false,
                 text,
-            } => push_req(text, rule.line, native_redirect, cx),
+            } => {
+                if text.split_whitespace().next() == Some("allow") {
+                    saw_allow = true;
+                }
+                push_req(text, rule.line, native_redirect, cx);
+            }
             HttpAction::SetHeader { .. } | HttpAction::DelHeader { .. } => {}
         }
     }
@@ -258,6 +282,16 @@ fn host_list(alts: &[Alt]) -> Vec<(String, usize)> {
     hosts
 }
 
+fn host_matches(rule_host: &str, site_host: &str) -> bool {
+    if rule_host == site_host {
+        return true;
+    }
+    if let Some(suffix) = rule_host.strip_prefix('*') {
+        return site_host.len() > suffix.len() && site_host.ends_with(suffix);
+    }
+    false
+}
+
 fn host_routes<'a>(
     p: &Proxy,
     alts: &[Alt],
@@ -271,7 +305,7 @@ fn host_routes<'a>(
     let mut used: Vec<&Proxy> = Vec::new();
     for alt in alts {
         for set in &alt.dnf {
-            if host_of(set).is_some_and(|h| h != host) {
+            if host_of(set).is_some_and(|h| !host_matches(h, host)) {
                 continue;
             }
             let matcher = matcher_of(set, alt.line);
@@ -364,13 +398,22 @@ fn proxy_route(
     header_order(&back_rules, cx);
     // HAProxy adds X-Forwarded-For after the rules of the backend, so these come last.
     let mut req = verbatim_texts(&back_rules, false);
-    req.extend(super::forwardfor::rules(front, back, cx));
+    let xff_rules = super::forwardfor::rules(front, back, cx);
+    if !xff_rules.is_empty()
+        && let Some(allow) = req.iter().find(|r| r.text.split_whitespace().next() == Some("allow"))
+    {
+        cx.diags.warn(
+            allow.line,
+            "http-request allow останавливает правила маршрута раньше правил option forwardfor: для разрешённых запросов заголовок forwardfor не добавляется",
+        );
+    }
+    req.extend(xff_rules);
     let resp = verbatim_texts(&back_rules, true);
     let after = site_opts::after_response_of(front, back, cx)?;
     let mut proxy = ProxyOut::new(Vec::new());
     proxy.ident = back.ident.clone();
     proxy.alerts = super::alerts::of(back, cx.diags);
-    apply_http(&mut proxy, back, &all, &mut backends_out, cx)?;
+    apply_http(&mut proxy, front, back, &all, &mut backends_out, cx)?;
     // `http-reuse never`: no idle connection is kept, so no connection is shared by two clients.
     if back.reuse_never.is_some() {
         proxy.pool_max_conn = Some(0);

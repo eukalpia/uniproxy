@@ -56,8 +56,21 @@ pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, la
 /// The TLS settings of the HTTPS binds: all of them agree, as the listener has one set. A bind
 /// without TLS settings has the defaults, so it does not agree with one that narrows them.
 pub(super) fn merge_tls(slot: &mut Slot<TlsPolicy>, b: &Bind, cx: &mut Ctx<'_>) {
-    if b.extra.alpn.iter().any(|name| name != "h2" && name != "http/1.1") || b.extra.alpn == ["http/1.1"] {
-        cx.diags.warn(b.line, format!("bind: alpn {} не переносится: HTTPS предлагает h2 и http/1.1 (без HTTP/2 — limits.http2.enabled: false)", b.extra.alpn.join(",")));
+    if b.extra.no_alpn {
+        cx.diags.warn(b.line, "bind: no-alpn не переносится: HTTPS предлагает h2 и http/1.1 (без HTTP/2 — limits.http2.enabled: false)");
+    } else if !b.extra.alpn.is_empty() {
+        let is_default_pair = b.extra.alpn.iter().all(|n| n == "h2" || n == "http/1.1")
+            && b.extra.alpn.iter().any(|n| n == "h2")
+            && b.extra.alpn.iter().any(|n| n == "http/1.1");
+        if !is_default_pair {
+            cx.diags.warn(
+                b.line,
+                format!(
+                    "bind: alpn {} не переносится: HTTPS предлагает h2 и http/1.1 (без HTTP/2 — limits.http2.enabled: false)",
+                    b.extra.alpn.join(",")
+                ),
+            );
+        }
     }
     let Some(tls) = b.extra.tls_policy(b.line, cx) else { return };
     match slot {

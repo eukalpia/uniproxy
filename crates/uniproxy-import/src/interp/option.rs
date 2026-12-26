@@ -156,6 +156,10 @@ fn handled(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'
 pub(super) fn no_option(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<'_>) {
     if rest.first().is_some_and(|w| w.is("forwardfor")) {
         p.xff = None;
+        cx.diags.warn(
+            line,
+            "no option forwardfor не отключает X-Forwarded-For в UniProxy: UniProxy всегда пишет X-Forwarded-For сам и отбрасывает чужое значение вне trusted_proxies",
+        );
         return;
     }
     if let Some((name, args)) = rest.split_first() {

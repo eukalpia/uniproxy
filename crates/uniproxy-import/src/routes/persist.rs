@@ -7,6 +7,7 @@ use uniproxy_config::model::{Backend, CookiePersist, Proxy as ProxyOut, RetryOn,
 
 pub(super) fn apply_http(
     out: &mut ProxyOut,
+    front: &Proxy,
     back: &Proxy,
     enabled: &[&Server],
     backends: &mut [Backend],
@@ -25,7 +26,7 @@ pub(super) fn apply_http(
     out.fullconn = ps.fullconn.map(|(n, _)| n as u32);
     out.max_keep_alive_queue = ps.max_ka_queue.and_then(|(n, _)| n);
     out.server_state = crate::server_state::pool_state(back, cx)?;
-    out.checkcache = ps.checkcache.is_some();
+    out.checkcache = ps.checkcache.is_some() || front.persist.checkcache.is_some();
     out.retries = retries_of(back, cx)?;
     out.retry_on = ps.retry_on.as_ref().map_or_else(RetryOn::default, |(r, _)| r.clone());
     out.redispatch = redispatch_of(back);

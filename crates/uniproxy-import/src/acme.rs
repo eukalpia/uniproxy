@@ -144,9 +144,9 @@ fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, diags: &
                 diags.error(d.line, format!("contact \"{addr}\": нужна почта, например mailto:ops@example.com"));
             }
         }
-        ("challenge", ["http-01"]) => {}
-        ("challenge", ["dns-01"]) => out.dns01 = true,
-        ("challenge", ["tls-alpn-01"]) => out.alpn01 = true,
+        ("challenge", ["http-01"]) => (out.dns01, out.alpn01) = (false, false),
+        ("challenge", ["dns-01"]) => (out.dns01, out.alpn01) = (true, false),
+        ("challenge", ["tls-alpn-01"]) => (out.dns01, out.alpn01) = (false, true),
         ("challenge-ready", [list]) => {
             for item in list.split(',') {
                 match item {

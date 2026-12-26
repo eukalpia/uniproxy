@@ -202,12 +202,10 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             }
         };
     }
-    // `key-base` gives the directory of a relative key. The convention `<file>.key` needs no pair.
+    // `key-base` gives the directory of a relative key. Whether it matches UniProxy's implicit key
+    // path is checked later in `resolve`, once `crt-base` and `ssl-load-extra-del-ext` are known.
     if let Some(key) = key {
-        let path = join(key_base, &key.text);
-        if path != format!("{}.key", file.text) {
-            entry.key = Some(path);
-        }
+        entry.key = Some(join(key_base, &key.text));
     }
     if let Some(section) = acme_section {
         if !valid_section(&section) {
@@ -273,7 +271,8 @@ pub fn extra_files(d: &Directive, cx: &mut Ctx<'_>) {
 /// relative path gets the `crt-base` (the store's own, else the global one).
 pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &mut Ctx<'_>) {
     let global = bases::of(globals).crt;
-    let mut resolve = |path: &str, line| resolve(stores, global.as_deref(), path, line, cx);
+    let key_del_ext = globals.key_del_ext;
+    let mut resolve = |path: &str, line| resolve(stores, global.as_deref(), key_del_ext, path, line, cx);
     for p in proxies.iter_mut() {
         for b in p.binds.iter_mut() {
             for source in b.certs.iter_mut() {
@@ -305,8 +304,16 @@ pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &
     }
 }
 
-/// The file that `crt PATH` means, and that of its key where it is another one.
-fn resolve(stores: &Stores, global: Option<&str>, path: &str, line: usize, cx: &mut Ctx<'_>) -> Option<(String, Option<String>)> {
+/// The file that `crt PATH` means, and that of its key where it differs from UniProxy's implicit
+/// key convention (`<crt>.key`, or with the last extension stripped under `ssl-load-extra-del-ext`).
+pub(crate) fn resolve(
+    stores: &Stores,
+    global: Option<&str>,
+    key_del_ext: bool,
+    path: &str,
+    line: usize,
+    cx: &mut Ctx<'_>,
+) -> Option<(String, Option<String>)> {
     let Some(reference) = path.strip_prefix('@') else { return Some((join(global, path), None)) };
     let Some((store, entry)) = lookup(stores, reference) else {
         cx.diags.error(line, format!("сертификат \"@{reference}\" не найден в crt-store"));
@@ -316,7 +323,20 @@ fn resolve(stores: &Stores, global: Option<&str>, path: &str, line: usize, cx: &
         cx.diags.error(line, format!("сертификат \"@{reference}\" выдаёт ACME: bind его не получает; назовите секцию в tls: {{acme: NAME}} сайта (не переносится пока)"));
         return None;
     }
-    Some((join(store.crt_base.as_deref(), &entry.file), entry.key.clone()))
+    let crt_path = join(store.crt_base.as_deref().or(global), &entry.file);
+    let implicit = implicit_key_path(&crt_path, key_del_ext);
+    let key = entry.key.clone().filter(|k| *k != implicit);
+    Some((crt_path, key))
+}
+
+fn implicit_key_path(crt_path: &str, key_del_ext: bool) -> String {
+    if key_del_ext {
+        let name_start = crt_path.rfind('/').map_or(0, |i| i + 1);
+        if let Some(dot) = crt_path[name_start..].rfind('.') {
+            return format!("{}.key", &crt_path[..name_start + dot]);
+        }
+    }
+    format!("{crt_path}.key")
 }
 
 /// The section of an ACME entry that `crt PATH` names, if it names one.

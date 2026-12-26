@@ -29,7 +29,7 @@ impl Lift {
         {
             return Lift::default();
         }
-        let auth = lines.iter().any(|l| is_auth_rule(l));
+        let auth = directives.iter().zip(&lines).any(|(d, l)| is_auth_rule(d, l));
         let cookies = lines.iter().any(|l| reads_cookies(l));
         let coding = lines.iter().any(|l| uses_coding(l));
         let mut names = HashSet::new();
@@ -111,17 +111,27 @@ fn uses_coding(line: &str) -> bool {
 }
 
 /// Whether `line` names the header `name` as a word: `hdr(x-a)`, `set-header X-A`, `balance hdr(x-a)`.
-/// A `server` line names no header, though its address and name may be spelled like one.
+/// On `server` / `default-server` / `server-template` lines only expressions (`(...)` or `%[...]`,
+/// e.g. `sni`, `pool-conn-name`, `usesrc hdr_ip(...)`, `set-proxy-v2-tlv-fmt`) read headers, so a
+/// server's own name does not prevent lifting.
 fn names_header(line: &str, name: &str) -> bool {
+    let is_word = |s: &str| {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            .any(|word| word == name)
+    };
     if matches!(line.split_whitespace().next(), Some("server" | "default-server" | "server-template")) {
-        return false;
+        return line.split('(').skip(1).any(|after| {
+            let inside = after.split(')').next().unwrap_or(after);
+            is_word(inside)
+        });
     }
-    line.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
-        .any(|word| word == name)
+    is_word(line)
 }
 
-fn is_auth_rule(line: &str) -> bool {
-    line.contains("http_auth") || line.contains("http-request auth")
+fn is_auth_rule(d: &Directive, line: &str) -> bool {
+    line.contains("http_auth")
+        || (d.words.first().is_some_and(|w| w.is("http-request"))
+            && d.words.get(1).is_some_and(|w| w.is("auth")))
 }
 
 /// The header of a plain `http-request set-header NAME VALUE` or `del-header NAME` (no condition,

@@ -137,8 +137,18 @@ pub(super) fn crt_lists_of(p: &Proxy) -> Vec<PathBuf> {
 /// The certificate policy of a frontend: that of its TLS binds, which have the same certificates
 /// (see [`tls_of`]).
 pub(super) fn sni_of(p: &Proxy, cx: &mut Ctx<'_>) -> SniPolicy {
-    let Some(first) = p.binds.iter().find(|b| b.ssl) else { return SniPolicy::default() };
-    SniPolicy { strict: bind_tls::is_strict(first), default_cert: bind_tls::default_cert(first, cx) }
+    let mut ssl = p.binds.iter().filter(|b| b.ssl);
+    let Some(first) = ssl.next() else { return SniPolicy::default() };
+    let strict = bind_tls::is_strict(first);
+    for other in ssl {
+        if bind_tls::is_strict(other) != strict {
+            cx.diags.error(
+                other.line,
+                format!("strict-sni различается внутри фронтенда (строка {}): UniProxy задаёт его один раз на слушатель", first.line),
+            );
+        }
+    }
+    SniPolicy { strict, default_cert: bind_tls::default_cert(first, cx) }
 }
 
 pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {

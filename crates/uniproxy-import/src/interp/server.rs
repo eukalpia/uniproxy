@@ -175,7 +175,7 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
             },
             "maxconn" => {
                 match next_value(args, &mut i).map(|w| w.parse::<u32>()) {
-                    Some(Ok(0)) => {} // 0 = no limit in HAProxy
+                    Some(Ok(0)) => params.maxconn = None, // 0 = no limit in HAProxy
                     Some(Ok(n)) if n <= 10_000_000 => params.maxconn = Some(n),
                     _ => cx
                         .diags
@@ -210,8 +210,14 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 _ => cx.diags.error(line, "server: max-reuse должен быть -1 или числом от 0"),
             },
             "proto" => match next_value(args, &mut i).as_deref() {
-                Some("h2") => params.http2 = Some(true),
-                Some("h1") => params.http2 = Some(false),
+                Some("h2") => {
+                    params.http2 = Some(true);
+                    params.fcgi = false;
+                }
+                Some("h1") => {
+                    params.http2 = Some(false);
+                    params.fcgi = false;
+                }
                 Some("fcgi") => params.fcgi = true,
                 v => cx.diags.error(line, format!("server: proto {} не переносится: только h1, h2 и fcgi", v.unwrap_or(""))),
             },

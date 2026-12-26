@@ -51,7 +51,14 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
         }
         "dontlog-normal" => site.dontlog_normal = (!negated).then_some(line),
         "dontlognull" => site.dontlog_null = !negated,
-        "http-buffer-request" => {}
+        "http-buffer-request" => {
+            if !negated {
+                cx.diags.warn(
+                    line,
+                    "option http-buffer-request не переносится отдельно: UniProxy буферизует тело запроса только для правил, которые читают req.body",
+                );
+            }
+        }
         "originalto" => {
             if !rest.is_empty() {
                 cx.diags.error(line, "option originalto с except или header не переносится: UniProxy задаёт X-Original-To адресом слушателя");
@@ -165,11 +172,13 @@ pub(super) fn unique_id(p: &mut Proxy, name: &str, args: &[Word], line: usize, c
     }
 }
 
-pub(super) fn send_name_header(p: &mut Proxy, args: &[Word], line: usize) {
-    p.site.send_name = match args {
-        [v] => Some((v.text.clone(), line)),
-        _ => None,
-    };
+pub(super) fn send_name_header(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    match args {
+        [] => p.site.send_name = None,
+        [v] if super::valid_header_name(&v.text) => p.site.send_name = Some((v.text.clone(), line)),
+        [v] => cx.diags.error(line, format!("http-send-name-header: имя заголовка \"{}\" недопустимо", v.text)),
+        _ => cx.diags.error(line, "http-send-name-header принимает не больше одного имени заголовка"),
+    }
 }
 
 /// `http-restrict-req-hdr-names preserve|delete|reject`.

@@ -52,7 +52,11 @@ pub fn resolve_route(words: &[Word], acls: &[AclDef], cx: &mut Ctx<'_>, line: us
             return None;
         }
         let atoms = terms(group, cx, line)?.into_iter().map(|t| term(t, acls, cx, line)).collect::<Vec<_>>();
-        let sets: Vec<Vec<Prim>> = product(&atoms).into_iter().filter_map(|set| merge(set).transpose()).collect::<Result<_, _>>().unwrap_or_else(|_| {
+        let Some(combos) = product(&atoms) else {
+            cx.diags.error(line, "условие раскрывается более чем в 256 вариантов");
+            return None;
+        };
+        let sets: Vec<Vec<Prim>> = combos.into_iter().filter_map(|set| merge(set).transpose()).collect::<Result<_, _>>().unwrap_or_else(|_| {
             // Two paths in one condition, for example: then all of it is for `if`.
             vec![vec![Prim::Acl(group.iter().map(|w| written(&w.text)).collect::<Vec<_>>().join(" "))]]
         });
@@ -160,7 +164,12 @@ pub fn resolve(words: &[Word], acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -
             return None;
         }
         let atoms = group_atoms(group, acls, cx, line)?;
-        for set in product(&atoms) {
+        let Some(combos) = product(&atoms) else {
+            cx.diags
+                .error(line, "условие раскрывается более чем в 256 вариантов");
+            return None;
+        };
+        for set in combos {
             if out.len() >= MAX_ALTERNATIVES {
                 cx.diags
                     .error(line, "условие раскрывается более чем в 256 вариантов");
@@ -240,23 +249,44 @@ fn group_atoms(
 }
 
 /// Декартово произведение атомов: каждый AND-набор берёт по одному примитиву из атома.
-fn product(atoms: &[Vec<Prim>]) -> Vec<Vec<Prim>> {
+/// `None`, если число наборов превысило предел (чтобы варианты никогда не отбрасывались тихо).
+fn product(atoms: &[Vec<Prim>]) -> Option<Vec<Vec<Prim>>> {
     let mut acc: Vec<Vec<Prim>> = vec![Vec::new()];
     for alts in atoms {
         let mut next = Vec::new();
         for set in &acc {
             for prim in alts {
+                if next.len() >= MAX_ALTERNATIVES * 4 {
+                    return None;
+                }
                 let mut s = set.clone();
                 s.push(prim.clone());
                 next.push(s);
-                if next.len() >= MAX_ALTERNATIVES * 4 {
-                    break;
-                }
             }
         }
         acc = next;
     }
-    acc
+    Some(acc)
+}
+
+/// Narrower of two compatible hosts (`*.example.com` + `admin.example.com` -> `admin.example.com`).
+fn narrow_host<'a>(a: &'a str, b: &'a str) -> Option<&'a str> {
+    if a == b {
+        return Some(a);
+    }
+    if let Some(sfx) = a.strip_prefix('*')
+        && b.len() > sfx.len()
+        && b.ends_with(sfx)
+    {
+        return Some(b);
+    }
+    if let Some(sfx) = b.strip_prefix('*')
+        && a.len() > sfx.len()
+        && a.ends_with(sfx)
+    {
+        return Some(a);
+    }
+    None
 }
 
 /// Сливает примитивы одного AND-набора.
@@ -266,10 +296,11 @@ fn merge(set: Vec<Prim>) -> Result<Option<Vec<Prim>>, String> {
     for prim in set {
         match &prim {
             Prim::Host(h) => {
-                if let Some(Prim::Host(existing)) = out.iter().find(|p| matches!(p, Prim::Host(_)))
-                {
-                    if existing != h {
-                        return Ok(None);
+                if let Some(idx) = out.iter().position(|p| matches!(p, Prim::Host(_))) {
+                    let Prim::Host(existing) = &out[idx] else { unreachable!() };
+                    match narrow_host(existing, h) {
+                        Some(winner) => out[idx] = Prim::Host(winner.to_string()),
+                        None => return Ok(None),
                     }
                 } else {
                     out.push(prim);
@@ -371,34 +402,29 @@ fn atom(words: &[Word], cx: &mut Ctx<'_>, line: usize) -> Option<Vec<Prim>> {
         }
         i += 1;
     }
-    let m = mmatch.unwrap_or_else(|| "str".to_string());
     let crit = crit.text.as_str();
 
+    // Only HTTP Host header criteria become site hosts; TLS SNI (`ssl_fc_sni`, `req.ssl_sni`,
+    // `ssl_sni`) must stay a TLS condition so plaintext HTTP or no-SNI TLS cannot match it.
     let host_kind = match crit {
-        "hdr(host)" | "req.hdr(host)" | "ssl_fc_sni" | "req.ssl_sni" | "ssl_sni" => Some("str"),
+        "hdr(host)" | "req.hdr(host)" => Some("str"),
         "hdr_dom(host)" | "req.hdr_dom(host)" => Some("dom"),
         "hdr_end(host)" | "req.hdr_end(host)" => Some("end"),
         _ => None,
     };
     if let Some(default) = host_kind {
-        let mode = if m == "str" && default != "str" {
-            default
-        } else {
-            m.as_str()
-        };
+        let mode = mmatch.as_deref().unwrap_or(default);
         return host_atom(&patterns, ci, mode, line, cx, crit);
     }
 
     match crit {
         "path" | "path_beg" => {
-            let mode = if crit == "path_beg" {
-                "beg"
-            } else {
-                m.as_str()
-            };
+            let default = if crit == "path_beg" { "beg" } else { "str" };
+            let mode = mmatch.as_deref().unwrap_or(default);
             return path_atom(&patterns, ci, mode, line, cx);
         }
         "method" => {
+            let m = mmatch.as_deref().unwrap_or("str");
             if ci || m != "str" || patterns.is_empty() {
                 cx.diags.error(line, "method: нужны шаблоны без флагов");
                 return None;
@@ -422,7 +448,8 @@ fn atom(words: &[Word], cx: &mut Ctx<'_>, line: usize) -> Option<Vec<Prim>> {
         .or_else(|| crit.strip_prefix("req.hdr("))
         .and_then(|r| r.strip_suffix(')'))
     {
-        return header_atom(name, &patterns, ci, &m, line, cx);
+        let m = mmatch.as_deref().unwrap_or("str");
+        return header_atom(name, &patterns, ci, m, line, cx);
     }
 
     if crit.contains("http_req_rate") {
@@ -478,6 +505,10 @@ fn host_atom(
                     return None;
                 };
                 check_host(rest, line, cx)?;
+                cx.diags.warn(
+                    line,
+                    "hdr_end(host) сопоставляет любой уровень поддоменов (a.b.example.com): маска *.example.com в UniProxy совпадает только с одним уровнем поддомена",
+                );
                 out.push(Prim::Host(format!("*.{rest}")));
             }
             other => {
@@ -525,13 +556,22 @@ fn path_atom(
         match mode {
             "str" => out.push(Prim::Path(PathMatch::Exact(p.clone()))),
             "beg" => {
-                if p != "/" {
-                    cx.diags.warn(
-                        line,
-                        format!("path_beg {p} переносится приблизительно: UniProxy сопоставляет по границе сегмента, HAProxy — по строке, поэтому например /apix совпадает там и не совпадает здесь"),
-                    );
-                }
                 let prefix = p.trim_end_matches('/').to_string();
+                if p != "/" && prefix.is_empty() {
+                    cx.diags.error(
+                        line,
+                        format!("path_beg {p} не переносится матчером пути: после удаления «/» остался бы пустой префикс"),
+                    );
+                    return None;
+                }
+                if p != "/" {
+                    let note = if p.ends_with('/') {
+                        format!("path_beg {p} переносится как {prefix}/*: в UniProxy он также совпадает с самим {prefix} без завершающего «/»")
+                    } else {
+                        format!("path_beg {p} переносится приблизительно: UniProxy сопоставляет по границе сегмента, HAProxy — по строке, поэтому например /apix совпадает там и не совпадает здесь")
+                    };
+                    cx.diags.warn(line, note);
+                }
                 out.push(Prim::Path(PathMatch::Prefix(prefix)));
             }
             other => {
@@ -562,12 +602,18 @@ fn header_atom(
     }
     match mode {
         "found" if patterns.is_empty() => Some(vec![Prim::Header(name, ValueMatch::Present)]),
-        "str" if !patterns.is_empty() && !ci => Some(
-            patterns
-                .iter()
-                .map(|v| Prim::Header(name.clone(), ValueMatch::Exact(v.clone())))
-                .collect(),
-        ),
+        "str" if !patterns.is_empty() && !ci => {
+            cx.diags.warn(
+                line,
+                format!("hdr({name}): матчер заголовка UniProxy сравнивает значение целиком без разбиения по запятым, как fhdr({name}) в HAProxy"),
+            );
+            Some(
+                patterns
+                    .iter()
+                    .map(|v| Prim::Header(name.clone(), ValueMatch::Exact(v.clone())))
+                    .collect(),
+            )
+        }
         "str" if ci => {
             cx.diags.error(
                 line,

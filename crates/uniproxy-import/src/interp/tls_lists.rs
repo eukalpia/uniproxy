@@ -49,7 +49,10 @@ impl Lists {
             "ciphersuites" => (&mut self.ciphersuites, read_ciphersuites),
             _ => (&mut self.curves, read_curves),
         };
-        let ListRead { names, unknown } = read(text);
+        let ListRead { mut names, unknown } = read(text);
+        if which == "ciphers" {
+            apply_extra_exclusions(text, &mut names);
+        }
         if !unknown.is_empty() {
             cx.diags.warn(line, format!("{label}: UniProxy не поддерживает и пропускает {}", unknown.join(", ")));
         }
@@ -98,6 +101,36 @@ impl Lists {
 
     pub(crate) fn client_sigalgs(&self) -> Vec<String> {
         self.client_sigalgs.clone().unwrap_or_default()
+    }
+}
+
+/// Filters OpenSSL TLS 1.2 `!`/`-` property exclusions (`SHA256`, `SHA384`, `GCM`, `POLY1305`,
+/// `AEAD`) that apply to rustls's TLS 1.2 suites when not already excluded by `read_ciphers`.
+fn apply_extra_exclusions(text: &str, names: &mut Vec<&'static str>) {
+    for word in text.split([':', ',', ' ', ';']).filter(|w| !w.is_empty()) {
+        let Some(what) = word.strip_prefix('!').or_else(|| word.strip_prefix('-')) else { continue };
+        let parts: Vec<&str> = what.split('+').collect();
+        if !parts.iter().any(|p| matches!(*p, "SHA256" | "SHA384" | "GCM" | "POLY1305" | "AEAD")) {
+            continue;
+        }
+        names.retain(|suite| !parts.iter().all(|p| suite_matches_prop(suite, p)));
+    }
+}
+
+fn suite_matches_prop(suite: &str, prop: &str) -> bool {
+    match prop {
+        "ALL" | "DEFAULT" | "HIGH" | "TLSv1.2" | "ECDHE" | "EECDH" | "kECDHE" | "kEECDH" | "AEAD" => true,
+        "ECDSA" | "aECDSA" => suite.contains("_ECDSA_"),
+        "aRSA" => suite.contains("_RSA_"),
+        "AES" | "AESGCM" => suite.contains("_AES_"),
+        "AES128" => suite.contains("_AES_128_"),
+        "AES256" => suite.contains("_AES_256_"),
+        "CHACHA20" => suite.contains("_CHACHA20_"),
+        "GCM" => suite.contains("_GCM_"),
+        "POLY1305" => suite.contains("_POLY1305_"),
+        "SHA256" => suite.ends_with("_SHA256"),
+        "SHA384" => suite.ends_with("_SHA384"),
+        _ => false,
     }
 }
 
