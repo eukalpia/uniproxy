@@ -176,7 +176,7 @@ fn a_master_speaks_in_every_interval() {
 #[test]
 fn of_two_masters_the_one_with_the_higher_priority_stays() {
     let (mut machine, now) = master(settings(100));
-    assert_eq!(hear(&mut machine, now, LOWER, 101, ms(1000)), [Step::Release, Step::Now(Phase::Backup, Why::Yielded(LOWER.into(), 101))]);
+    assert_eq!(hear(&mut machine, now, LOWER, 101, ms(1000)), [Step::Release, Step::Advertise(100), Step::Now(Phase::Backup, Why::Yielded(LOWER.into(), 101))]);
     assert_eq!(wait(&machine, now), Duration::from_micros(3_609_375));
     let (mut machine, now) = master(settings(100));
     assert_eq!(hear(&mut machine, now, HIGHER, 99, ms(1000)), [Step::Advertise(100), Step::Announce]);

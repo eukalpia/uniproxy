@@ -75,13 +75,15 @@ struct Speaker {
 pub(super) struct System {
     addresses: Addresses,
     ports: Vec<Port>,
+    /// The port that is read, until there is nothing more in any of them.
+    turn: usize,
     /// For one packet.
     buf: Vec<u8>,
 }
 
 impl System {
     pub(super) fn new() -> io::Result<System> {
-        Ok(System { addresses: Addresses::open()?, ports: Vec::new(), buf: vec![0; LONGEST] })
+        Ok(System { addresses: Addresses::open()?, ports: Vec::new(), turn: 0, buf: vec![0; LONGEST] })
     }
 
     fn port(&self, name: &str, v6: bool) -> Option<&Port> {
@@ -168,15 +170,15 @@ impl World for System {
 
 impl Ground for System {
     fn take(&mut self, now: Instant) -> Option<(Arc<str>, Envelope, Vec<u8>)> {
-        for port in self.ports.iter_mut().filter(|p| !p.broken) {
-            while port.intake.take(now) {
+        while let Some(port) = self.ports.get_mut(self.turn) {
+            while !port.broken && port.intake.take(now) {
                 let packet = match port.receiver.receive(&mut self.buf) {
                     Ok(Some(packet)) => packet,
                     Ok(None) => break,
                     // The interface is gone, for example: the next look opens it again.
                     Err(_) => {
                         port.broken = true;
-                        break;
+                        continue;
                     }
                 };
                 let (envelope, message) = match packet {
@@ -188,7 +190,9 @@ impl Ground for System {
                 };
                 return Some((port.name.clone(), envelope, message.to_vec()));
             }
+            self.turn += 1;
         }
+        self.turn = 0;
         None
     }
 

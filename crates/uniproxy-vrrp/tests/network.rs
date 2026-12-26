@@ -165,6 +165,30 @@ fn two_masters_become_one_when_the_network_is_whole_again() {
     assert!(lan.machines[0].system.announced.len() >= before + 5, "the machines around have heard of the other one");
 }
 
+/// Whichever of the two speaks first when they hear each other again.
+#[test]
+fn after_two_masters_the_machines_around_believe_the_one_that_stays() {
+    for later in (0..1000).step_by(50) {
+        let mut lan = pair();
+        lan.machines[0].part = 1;
+        lan.pass(secs(100) + ms(later));
+        assert_eq!((lan.phases(), lan.believed), (vec![MASTER, MASTER], 1));
+        lan.machines[0].part = 0;
+        lan.pass(secs(2));
+        assert_eq!((lan.phases(), lan.believed), (vec![MASTER, BACKUP], 0), "after {later} ms");
+    }
+}
+
+#[test]
+fn a_master_tells_the_machines_around_from_time_to_time() {
+    let mut lan = pair();
+    let before = lan.machines[0].system.announced.len();
+    lan.pass(secs(600));
+    let told = lan.machines[0].system.announced.len() - before;
+    assert!((9..=12).contains(&told), "{told}");
+    assert!(lan.machines[1].system.announced.is_empty());
+}
+
 #[test]
 fn a_cable_that_is_pulled_out_ends_the_part_of_a_machine() {
     let mut lan = pair();

@@ -111,13 +111,15 @@ pub struct Lan {
     /// For how long, in the last call of [`Lan::pass`], the address was nowhere, and at several places.
     pub nowhere: Duration,
     pub twice: Duration,
+    /// To which machine a client in the part 0 sends what is for the address.
+    pub believed: usize,
 }
 
 impl Lan {
     /// One machine for each of these configurations, at 10.0.0.1 and so on. Somebody serves at all of them.
     pub fn new(configurations: Vec<Vec<Section>>) -> Lan {
         let now = Instant::now();
-        let mut lan = Lan { now, machines: Vec::new(), nowhere: Duration::ZERO, twice: Duration::ZERO };
+        let mut lan = Lan { now, machines: Vec::new(), nowhere: Duration::ZERO, twice: Duration::ZERO, believed: usize::MAX };
         for (i, sections) in configurations.into_iter().enumerate() {
             let own = Some(IpAddr::from([10, 0, 0, i as u8 + 1]));
             let system = System { now, own, up: true, addresses: HashMap::new(), out: Vec::new(), announced: Vec::new(), said: Vec::new(), refuses: false, calls: 0 };
@@ -142,10 +144,14 @@ impl Lan {
         while self.now < end {
             self.now += STEP;
             let mut sent = Vec::new();
-            for m in &mut self.machines {
+            for (i, m) in self.machines.iter_mut().enumerate() {
                 m.system.now = self.now;
+                let told = m.system.announced.len();
                 if m.alive {
                     m.node.run(self.now, &mut m.system);
+                }
+                if m.system.announced.len() > told && m.part == 0 && m.system.up {
+                    self.believed = i;
                 }
                 let (from, part) = (m.system.own, m.part);
                 sent.extend(m.system.out.drain(..).map(|(to, message)| (from, to, part, message)));

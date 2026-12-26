@@ -7,9 +7,13 @@ use std::time::Duration;
 /// The address of a network card.
 pub type Mac = [u8; 6];
 
-/// When it is told after an address has been taken. One packet may be lost, and a switch may just be
-/// learning its ports.
-pub const ROUNDS: [Duration; 5] = [Duration::ZERO, Duration::from_millis(200), Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(5)];
+/// How long to wait before each time that it is told, after an address has been taken: five times in the
+/// first five seconds. One packet may be lost, and a switch may just be learning its ports.
+pub const ROUNDS: [Duration; 5] = [Duration::ZERO, Duration::from_millis(200), Duration::from_millis(800), Duration::from_secs(1), Duration::from_secs(3)];
+
+/// How often it is told after that. There are routers that remember for hours what they have heard once,
+/// though it may have been another machine that was the master for a moment.
+pub const AGAIN: Duration = Duration::from_secs(60);
 
 /// The two messages of ARP that say `ip` is at `mac`: as a question for the own address (RFC 5227) and as
 /// an answer that nobody has asked for. There are machines that listen to only one of them.

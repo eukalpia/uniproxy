@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::limit::{Few, Seldom};
 use crate::machine::{Machine, OWNER, Phase, Settings, Step, Why};
-use crate::neighbour::ROUNDS;
+use crate::neighbour::{AGAIN, ROUNDS};
 use crate::packet::{self, Envelope, Sum};
 
 /// An address that the machines share, with the length of its network.
@@ -128,7 +128,8 @@ struct Router {
     look: Instant,
     /// The addresses are on the interface; when they are to be renewed, and how often that has failed.
     held: Option<(Instant, u32)>,
-    /// The next round of telling the machines around, and when the first was.
+    /// The next round of telling the machines around, and when it is due. After [`ROUNDS`] they are
+    /// told [`AGAIN`] from time to time.
     round: Option<(usize, Instant)>,
     sum: Sum,
     master: Option<Heard>,
@@ -261,7 +262,7 @@ impl Router {
                 Step::Advertise(priority) => self.advertise(now, world, priority),
                 Step::Announce => {
                     // (Not from the beginning if it is being told already.)
-                    if self.round.is_none() {
+                    if self.round.is_none_or(|(round, _)| round == ROUNDS.len()) {
                         self.round = Some((0, now));
                     }
                 }
@@ -389,8 +390,9 @@ impl Router {
 
     /// Tells the machines around where the addresses are, when it is time to.
     fn tell(&mut self, now: Instant, world: &mut dyn World) {
-        let Some((round, first)) = self.round.filter(|(round, first)| now >= *first + ROUNDS[*round]) else { return };
-        self.round = (round + 1 < ROUNDS.len()).then_some((round + 1, first));
+        let Some((round, _)) = self.round.filter(|(_, due)| now >= *due) else { return };
+        let next = (round + 1).min(ROUNDS.len());
+        self.round = Some((next, now + ROUNDS.get(next).copied().unwrap_or(AGAIN)));
         let told = self.section.ips().filter_map(|ip| world.announce(&self.section.interface, ip).err()).last();
         if let Some(e) = told {
             self.trouble(now, world, Trouble::Announce, || format!("the machines around cannot be told that the addresses are here: {e}"));
@@ -398,7 +400,7 @@ impl Router {
     }
 
     fn next(&self) -> Instant {
-        let round = self.round.map(|(round, first)| first + ROUNDS[round]);
+        let round = self.round.map(|(_, due)| due);
         let held = self.held.map(|(at, _)| at);
         [self.machine.next(), round, held].into_iter().flatten().fold(self.look, Instant::min)
     }

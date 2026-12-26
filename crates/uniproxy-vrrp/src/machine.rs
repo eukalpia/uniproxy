@@ -250,7 +250,9 @@ impl Machine {
                 if advert.priority > self.settings.priority || advert.priority == self.settings.priority && from > own {
                     self.wait(now, theirs);
                     self.earliest = Some(now + self.settings.every.time());
-                    return vec![Step::Release, Step::Now(Phase::Backup, Why::Yielded(from, advert.priority))];
+                    // The new master may not have heard of this one yet, and has to: the machines around
+                    // believe the one that has spoken to them last.
+                    return vec![Step::Release, Step::Advertise(self.settings.priority), Step::Now(Phase::Backup, Why::Yielded(from, advert.priority))];
                 }
                 // The other one is told at once who is the master. A few times per interval are enough,
                 // however often it is asked.
