@@ -260,3 +260,14 @@ fn an_allow_of_the_backend_is_no_way_past_the_login() {
         ["allow if { src 10.0.0.1 }", "auth realm \"HAProxy Statistics\" unless { src 10.0.0.2 }"]
     );
 }
+
+/// A `listen` that another frontend sends to has its rules for these clients as well.
+#[test]
+fn rules_of_a_listen_before_its_page_are_not_forgotten() {
+    let src = |rule: &str| {
+        format!("listen admin\n    bind :8404\n    mode http\n{rule}    stats enable\n    stats auth a:b\nfrontend web\n    bind :80\n    mode http\n    use_backend admin if {{ path_beg /haproxy }}\n    default_backend app\n{APP}")
+    };
+    ok(&src(""));
+    let d = fail(&src("    http-request deny unless { src 10.0.0.0/8 }\n"));
+    assert!(has_error(&d, 4, "listen \"admin\""), "{d:#?}");
+}

@@ -65,6 +65,10 @@ pub(super) fn of_backend(front: &Proxy, back: &Proxy, matcher: &Matcher, cx: &mu
     if std::ptr::eq(front, back) || hidden || !StatsPage::may_be_at(back.stats.uri(), &matcher.path) {
         return None;
     }
+    if let Some(r) = back.http_rules.iter().find(|r| r.frontend) {
+        cx.diags.error(r.line, format!("listen \"{}\" служит бэкендом другого фронтенда: его правила http перед страницей stats не переносятся", back.name.as_deref().unwrap_or("")));
+        return None;
+    }
     if back.servers.is_empty() && back.stats.uri() != "/" {
         cx.diags.warn(line, "бэкенд только со страницей stats: остальные его запросы в HAProxy получают 503, здесь они идут к следующим маршрутам");
     }
