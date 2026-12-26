@@ -188,16 +188,32 @@ fn names(names: &[&str]) -> BTreeSet<String> {
 /// it there until a check says otherwise. Its requests are counted where it is.
 #[test]
 fn a_server_down_by_its_check_stays_down_for_the_new_process() {
+    stays_down("down", "");
+}
+
+/// The new process learns only on its way where such a server is.
+#[test]
+fn a_server_that_has_a_name_stays_down_as_well() {
+    stays_down("down-named", "localhost");
+}
+
+/// `host`: how the configuration calls the servers.
+fn stays_down(name: &str, host: &str) {
     let (ok_check, dead_check) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
     let (dead_hits, ok_hits) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let ok = serve("ok", ok_check, ok_hits);
     let dead = serve("dead", dead_check.clone(), dead_hits.clone());
-    let file = file_of("down");
-    let top = format!("server_state: {{file: \"{}\"}}\n", file.display());
+    let file = file_of(name);
+    let top = format!("server_state: {{file: \"{}\"}}\ndns: {{accept: ipv4}}\n", file.display());
     // The second server is checked half an interval after the first: a new process has not
     // checked it yet during the first requests.
     let health = "health: {path: /check, every: 2s, rise: 1, fall: 1, init_state: fully-up}";
-    let mut site = Site::start("down", &[("ok", ok), ("dead", dead)], health, &top);
+    let (port, admin) = (free_port(), free_port());
+    let mut text = Site::text(port, admin, &top, &[("ok", ok), ("dead", dead)], health);
+    if !host.is_empty() {
+        text = text.replace(&format!("127.0.0.1:{ok}"), &format!("{host}:{ok}")).replace(&format!("127.0.0.1:{dead}"), &format!("{host}:{dead}"));
+    }
+    let mut site = Site { port, admin, _running: Some(start(&write_config(name, &text))) };
     until("dead is down", || site.api("show servers state app").lines().any(|l| l.split(' ').nth(3) == Some("dead") && l.split(' ').nth(5) == Some("0")));
     let hits_before = dead_hits.load(SeqCst);
 

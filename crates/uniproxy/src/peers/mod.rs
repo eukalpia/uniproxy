@@ -138,12 +138,7 @@ impl Peers {
             let names = if named.is_empty() {
                 None
             } else {
-                let names = Names::watch(named, &servers::sources(config)).map_err(|e| format!("peers {}: {e}", def.name))?;
-                // (After a crash the clients wait; a member that is found later is connected to then.)
-                if !crate::lifecycle::after_crash() {
-                    names.settle(Duration::from_secs(2));
-                }
-                Some(Arc::new(names))
+                Some(Arc::new(Names::of(named, &servers::sources(config)).map_err(|e| format!("peers {}: {e}", def.name))?))
             };
             if listen.is_none() {
                 note!("peers {}: \"{local}\" is not a member, so this machine only connects out", def.name);
@@ -163,6 +158,19 @@ impl Peers {
             sections.push(Section { name: def.name.clone(), local, epoch: *epoch, listen, remotes, names, member_shards, member_list, mirrors, tls, max_frames, allow, reloading, teach });
         }
         Ok((!sections.is_empty()).then(|| Peers { sections: Mutex::new(Some(sections)), shared: PeersShared::default() }))
+    }
+
+    /// Looks up the names of the members, of those sections for whose names `now` says yes.
+    pub(crate) fn find_members(&self, now: impl Fn(&Names) -> bool) -> Result<(), String> {
+        let sections = self.sections.lock().unwrap_or_else(|p| p.into_inner());
+        for (section, names) in sections.iter().flatten().filter_map(|s| s.names.as_ref().filter(|n| now(n)).map(|n| (s, n))) {
+            names.begin().map_err(|e| format!("peers {}: {e}", section.name))?;
+            // (After a crash the clients wait; a member that is found later is connected to then.)
+            if !crate::lifecycle::after_crash() {
+                names.settle(Duration::from_secs(2));
+            }
+        }
+        Ok(())
     }
 
     /// Starts every peers section on its own background event-loop thread so peer sync and expiry

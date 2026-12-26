@@ -55,23 +55,26 @@ struct Turn {
     due: Instant,
 }
 
-/// Looks up the targets `share` of `table`, all of them at once to begin with.
-pub(super) fn start(table: Arc<Table>, share: Vec<usize>, lookup: Arc<Lookup>, pace: Pace) -> Arc<dyn Asker> {
+/// Will look up the targets `share` of `table`, all of them at once to begin with.
+pub(super) fn prepare(table: Arc<Table>, share: Vec<usize>, lookup: Arc<Lookup>, pace: Pace) -> Arc<dyn Asker> {
     let now = Instant::now();
     let turns: Vec<Turn> = share.into_iter().map(|target| Turn { target, busy: false, again: false, last: None, due: now }).collect();
-    let threads = turns.len().min(THREADS);
-    let system = Arc::new(System { table, lookup, pace, plan: Mutex::new(Plan { turns, stop: false }), due: Condvar::new() });
-    for _ in 0..threads {
-        let system = system.clone();
-        let thread = std::thread::Builder::new().name("uniproxy-names".into()).stack_size(512 * 1024);
-        if let Err(e) = thread.spawn(move || system.run()) {
-            note!("cannot start a thread to look up names: {e}");
-        }
-    }
-    system
+    Arc::new(System { table, lookup, pace, plan: Mutex::new(Plan { turns, stop: false }), due: Condvar::new() })
 }
 
 impl Asker for System {
+    fn begin(self: Arc<Self>) -> Result<(), String> {
+        let threads = self.plan().turns.len().min(THREADS);
+        for _ in 0..threads {
+            let system = self.clone();
+            let thread = std::thread::Builder::new().name("uniproxy-names".into()).stack_size(512 * 1024);
+            if let Err(e) = thread.spawn(move || system.run()) {
+                note!("cannot start a thread to look up names: {e}");
+            }
+        }
+        Ok(())
+    }
+
     fn hurry(&self, target: usize) {
         let mut plan = self.plan();
         let Some(turn) = plan.turns.iter_mut().find(|t| t.target == target) else { return };

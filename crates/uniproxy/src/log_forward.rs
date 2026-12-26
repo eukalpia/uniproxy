@@ -43,7 +43,8 @@ pub(crate) fn datagram_place(address: &Address) -> Result<(SocketAddr, ListenOpt
     Ok((addr, opts))
 }
 
-/// Opens the ports and the targets of every forwarder.
+/// Opens the ports and the targets of every forwarder. (Without the names of the log servers in `around`,
+/// [`check_loops`] is to be asked again when they are known.)
 pub(crate) fn open(defs: &[LogForwardDef], global: &[RuleText], tag: &str, hostname: Option<&str>, around: &Around, runtime: &Runtime) -> Result<Vec<Forwarder>, String> {
     check_loops(defs, global, &around.names)?;
     defs.iter()
@@ -77,7 +78,7 @@ enum Endpoint {
 /// Stops a configuration in which messages go round: a target that is the port or unix path of a
 /// listener of the same forwarder, or a chain of forwarders that leads back to the first. A loop
 /// through another machine is not seen here.
-fn check_loops(defs: &[LogForwardDef], global: &[RuleText], names: &Found) -> Result<(), String> {
+pub(crate) fn check_loops(defs: &[LogForwardDef], global: &[RuleText], names: &Found) -> Result<(), String> {
     let outs: Vec<Vec<Endpoint>> = defs
         .iter()
         .map(|def| {

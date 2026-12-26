@@ -100,6 +100,44 @@ fn a_server_follows_its_name() {
     assert!(s.is_up());
 }
 
+/// The servers are made before anybody is asked for their names; and then they are as if they had had their addresses
+/// from the start.
+#[test]
+fn nobody_is_asked_before_it_begins() {
+    let hosts = Arc::new(Hosts::default());
+    hosts.set("app", &["10.0.0.1:80", "10.0.0.2:80"]);
+    let targets = [one("app", 80), one("late", 80)];
+    let names = Names::of(targets.clone(), &hosts.sources(OFTEN)).unwrap();
+    assert!(names.asks_system());
+    let spec = |addrs| ServerSpec { slowstart: Some(Duration::from_secs(600)), weight: 100, ..ServerSpec::new(addrs) };
+    let pool = Pool::with_limits(targets.iter().flat_map(|t| names.servers(t)).map(spec).collect(), Algo::RoundRobin);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!((hosts.asked.load(Ordering::SeqCst), at(&pool).len()), (0, 0));
+
+    names.begin().unwrap();
+    names.begin().unwrap();
+    names.settle(Duration::from_secs(5));
+    pool.servers().iter().for_each(|s| names.attach(s));
+    assert_eq!(at(&pool), ["10.0.0.1:80"]);
+    let (app, late) = (&pool.servers()[0], &pool.servers()[1]);
+    assert_eq!((app.effective_weight(), app.past().went_down), (100, 0), "it does not warm up: it was not away");
+    // They are followed from now on, and one that comes later comes back.
+    hosts.set("app", &["10.0.0.7:80"]);
+    until("the move", || app.addr() == addr("10.0.0.7:80").into());
+    hosts.set("late", &["10.0.0.9:80"]);
+    until("the one that was not there", || late.is_up());
+    assert_eq!(late.effective_weight(), 1);
+}
+
+#[test]
+fn servers_of_our_own_choice_need_no_file_of_the_system() {
+    let dns = Source::Dns(uniproxy_core::names::DnsConfig { client: uniproxy_dns::Config::default(), prefer: uniproxy_dns::Family::Ipv4, networks: Vec::new() });
+    let hosts = Arc::new(Hosts::default());
+    let sources = Sources { main: dns, zones: vec![("lan".into(), hosts.sources(OFTEN).main)], records: None };
+    assert!(!Names::of([one("app.example", 80)], &sources).unwrap().asks_system());
+    assert!(Names::of([one("app.example", 80), one("app.lan", 80)], &sources).unwrap().asks_system());
+}
+
 /// An address that the operator sets lasts until the next answer, also when that is the same as before.
 #[test]
 fn the_next_answer_replaces_an_address_set_by_hand() {

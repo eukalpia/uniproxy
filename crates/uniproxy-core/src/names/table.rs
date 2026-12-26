@@ -108,12 +108,17 @@ impl Table {
         self.state()[i].slots.iter().any(|s| !s.known.addrs.is_empty())
     }
 
-    /// `server` gets the news about its name from now on. Returns the target.
+    /// `server`, which nobody uses yet, gets the news about its name from now on. Returns the target.
     pub fn attach(&self, server: &Arc<Server>) -> Option<usize> {
         let &(i, k) = self.index.get(server.host())?;
         let mut state = self.state();
         let slot = &mut state[i].slots[k];
-        tell(server, &slot.known, true);
+        if server.is_placed() {
+            tell(server, &slot.known, true);
+        } else {
+            server.begin_at(slot.known.addrs.clone());
+            slot.known.weight.iter().for_each(|w| server.set_weight(*w));
+        }
         slot.servers.push(Arc::downgrade(server));
         Some(i)
     }

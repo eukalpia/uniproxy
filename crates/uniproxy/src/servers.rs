@@ -16,28 +16,42 @@ use crate::sockopts::known_here;
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 
+/// The names of all servers. Nobody is asked about them before [`look_up`].
+pub(crate) fn names(config: &Config) -> Result<Names, String> {
+    warn_of_files(config, backends(config).map(|b| &b.addr).chain(config.spoe.iter().flat_map(|e| &e.to)));
+    let (servers, mail) = targets(config);
+    if servers.is_empty() && mail.is_empty() {
+        return Names::of([], &Sources::system());
+    }
+    let sources = sources(config);
+    warn_of_chroot(config, &sources);
+    Names::of(servers.into_iter().chain(mail), &sources)
+}
+
 /// Looks up the names of all servers. Whoever is not found within a few seconds gets no requests
 /// until it is.
-pub(crate) fn names(config: &Config) -> Result<Names, String> {
+pub(crate) fn look_up(config: &Config, names: &Names) -> Result<(), String> {
+    names.begin()?;
+    let (_, mail) = targets(config);
+    names.settle_for(Duration::from_secs(5), |t| !mail.contains(t));
+    Ok(())
+}
+
+fn backends(config: &Config) -> impl Iterator<Item = &Backend> {
     let of_sites = config.sites.iter().flat_map(|s| &s.routes).filter_map(|r| r.action.proxy()).map(|p| &p.backends);
-    let backends = of_sites.chain(config.streams().flat_map(|t| t.pools()).map(|p| &p.backends)).flatten();
-    warn_of_files(config, backends.clone().map(|b| &b.addr).chain(config.spoe.iter().flat_map(|e| &e.to)));
-    // The mail servers that are named are followed too: an alert is sent to what they are now.
+    of_sites.chain(config.streams().flat_map(|t| t.pools()).map(|p| &p.backends)).flatten()
+}
+
+/// What is asked for: the servers, and the mail servers that are none of them. Those are followed too, for an alert is
+/// sent to what they are now; but nobody waits for them, as they are not needed to serve.
+fn targets(config: &Config) -> (Vec<Target>, Vec<Target>) {
+    let servers: Vec<Target> = backends(config).filter_map(target).collect();
     let mail = config.mailers.iter().flat_map(|m| &m.servers).filter_map(|a| match a {
         Address::Name { host, port } => Some(Target::One { host: host.clone(), port: *port }),
         Address::Ip(_) | Address::Any { .. } | Address::Unix(_) => None,
     });
-    let backends: Vec<Target> = backends.filter_map(target).collect();
-    // Nobody waits for the mail servers: they are not needed to serve.
-    let mail: Vec<Target> = mail.filter(|m| !backends.contains(m)).collect();
-    if backends.is_empty() && mail.is_empty() {
-        return Names::watch([], &Sources::system());
-    }
-    let sources = sources(config);
-    warn_of_chroot(config, &sources);
-    let names = Names::watch(backends.into_iter().chain(mail.iter().cloned()), &sources)?;
-    names.settle_for(Duration::from_secs(5), |t| !mail.contains(t));
-    Ok(names)
+    let mail = mail.filter(|m| !servers.contains(m)).collect();
+    (servers, mail)
 }
 
 /// The servers that a backend of the configuration stands for.

@@ -5,9 +5,11 @@ use crate::support;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::name_server::{NameServer, Zone, a, srv};
+use support::master::Master;
 use support::{api, free_port, start, write_config};
 
 /// Says `text` to whoever connects.
@@ -71,6 +73,30 @@ fn servers_come_and_go_with_the_srv_records() {
     wait_for(port, &["one", "two"]);
     dns.set("_app._tcp.test", vec![second]);
     wait_for(port, &["two"]);
+}
+
+/// Each new worker has to find its servers first; until then the one before it serves.
+#[test]
+fn nobody_is_turned_away_while_a_reload_looks_names_up() {
+    let one = greeter("one");
+    let dns = NameServer::start(Zone::from([("app.test", vec![a([127, 0, 0, 1])])]));
+    let (file, port) = config("reload-names", &dns, &format!("\"app.test:{}\"", one.port()));
+    let m = Master::start(&file);
+    wait_for(port, &["one"]);
+    let over = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let client = s.spawn(|| {
+            let (mut served, began) = (0, Instant::now());
+            while !over.load(Ordering::Relaxed) && began.elapsed() < Duration::from_secs(60) {
+                assert_eq!(greeting(port), "one", "after {served}");
+                served += 1;
+            }
+            served
+        });
+        (0..3).for_each(|_| m.reload());
+        over.store(true, Ordering::Relaxed);
+        assert!(client.join().unwrap() > 10);
+    });
 }
 
 #[test]

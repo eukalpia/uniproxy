@@ -407,6 +407,17 @@ impl Server {
         self.refresh_cookie();
     }
 
+    /// The same for one that nobody uses yet: as if it had been made with these addresses. It has not come back, and
+    /// there is nothing to tell.
+    pub(crate) fn begin_at(&self, list: Vec<SocketAddr>) {
+        {
+            let _turn = self.turn();
+            let _ = self.place.set(list);
+        }
+        self.pass_on_quietly();
+        self.refresh_cookie();
+    }
+
     /// The key of the dynamic cookies has changed, or the address.
     pub(super) fn refresh_cookie(&self) {
         if let Some(dynamic) = &self.dynamic {
