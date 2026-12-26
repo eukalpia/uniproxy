@@ -127,7 +127,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         Some(route) => route,
         None => {
             let route = e.route()?;
-            if let Some(links) = svc.signed.of(d.site.index(), route) {
+            for links in svc.signed.of(d.site.index(), route) {
                 e.check_signature(links, route)?;
             }
             route
@@ -145,15 +145,12 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         return Err(d.error(Some(route), 413));
     }
     // Before the body is waited for, the rules of the route run, or a file or a copy in the cache is sent.
-    if !matches!(memo.vouched, Vouched::Yes)
-        && let Some(auth) = svc.forward_auth.of(d.site.index(), route)
-    {
+    let vouched = if let Vouched::By(services) = memo.vouched { services } else { 0 };
+    if let Some(auth) = svc.forward_auth.of(d.site.index(), route).nth(vouched) {
         return Err(e.ask(auth, route));
     }
     if backend_from == Some(0) {
-        if let Some(names) = svc.forward_auth.not_asked(d.site.index(), route) {
-            e.forget(names);
-        }
+        svc.forward_auth.not_asked(d.site.index(), route).for_each(|names| e.forget(names));
         if d.body != BodyKind::None
             && memo.sought < BODY_SEEN
             && let Some(why) = svc.route_body[route].wait(svc.opts.head_timeout)

@@ -4,6 +4,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ring::hmac;
 use uniproxy_http::HttpOptions;
 use uniproxy_rt as rt;
 
@@ -129,5 +132,170 @@ fn a_cookie_for_one_client_does_not_keep_a_page_from_being_renewed() {
         .await;
         let asked: Vec<_> = b.seen.borrow().iter().map(|s| (path_of(s).to_owned(), s.header("if-none-match").is_some())).collect();
         assert_eq!(asked, [("/".to_owned(), false), ("/".to_owned(), true), ("/other".to_owned(), false)], "once for the page, and once whether it is still good");
+    });
+}
+
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_KEY: &str = "fedcba9876543210fedcba9876543210";
+
+/// `path` with a signature of `key` in the parameter `name`.
+fn signed(path: &str, name: &str, key: &str) -> String {
+    let mac = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()), format!("link\n4102444800\n{path}").as_bytes());
+    let mark = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{mark}{name}=4102444800-{}", URL_SAFE_NO_PAD.encode(mac))
+}
+
+/// `a.test` has a route that takes the route `app` of `b.test`, by a name that is known or by one that the request
+/// gives. The blocks of the two sites and of the route go on as it is said.
+struct Two {
+    known: SocketAddr,
+    named: SocketAddr,
+    app: Backend,
+    sso: [Backend; 2],
+}
+
+fn two(a: &str, b: &str, route: &str) -> Two {
+    let app = backend(|s| ok(&format!("{}|{}|{}", path_of(s), s.header("remote-user").unwrap_or_default(), s.header("remote-team").unwrap_or_default())));
+    // One knows users, and the other one teams.
+    let sso = ["remote-user", "remote-team"].map(|says| {
+        backend(move |s| match s.header("cookie") {
+            Some(c) if c.contains(says) => format!("HTTP/1.1 200 OK\r\n{says}: known\r\ncontent-length: 0\r\n\r\n").into_bytes(),
+            _ => b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n".to_vec(),
+        })
+    });
+    let start = |name: &str| {
+        proxy(
+            &format!(
+                "sites:\n  a.test:\n{a}    routes:\n      - {{ use_route: \"{name}\" }}\n  b.test:\n{b}    routes:\n      - {{ name: app, by_name: only, to: [\"{}\"]{route} }}\n  login.test:\n    routes:\n      - {{ name: users, to: [\"{}\"] }}\n      - {{ name: teams, to: [\"{}\"] }}\n",
+                app.addr, sso[0].addr, sso[1].addr
+            ),
+            HttpOptions::default(),
+        )
+    };
+    Two { known: start("app"), named: start("%[req.hdr(x-to)]"), app, sso }
+}
+
+impl Two {
+    /// The answer, which has to be the same whichever way the route was found.
+    async fn ask(&self, path: &str, fields: &str) -> (u16, String) {
+        let (known, named, path, fields) = (self.known, self.named, path.to_owned(), fields.to_owned());
+        client(move || {
+            let [one, other] = [known, named].map(|p| {
+                let r = ask(p, &path, &format!("x-to: app\r\n{fields}"));
+                (r.status, text(&r).to_owned())
+            });
+            assert_eq!(one, other, "by a known name and by one of the request");
+            one
+        })
+        .await
+    }
+
+    async fn status(&self, path: &str, fields: &str) -> u16 {
+        self.ask(path, fields).await.0
+    }
+}
+
+#[test]
+fn the_links_of_a_site_are_signed_whoever_sends_requests_to_its_routes() {
+    rt::block_on(async {
+        let [ours, theirs] = [KEY, OTHER_KEY].map(|key| format!("    signed: {{ keys: {key} }}\n"));
+        let link = signed("/x", "sign", KEY);
+
+        let t = two("", &ours, "");
+        assert_eq!((t.status("/x", "").await, t.status(&signed("/x", "sign", OTHER_KEY), "").await), (403, 403));
+        assert_eq!(t.ask(&link, "").await, (200, "/x||".into()));
+        // The route has the last word.
+        let t = two(&theirs, &ours, ", signed: off");
+        assert_eq!(t.status("/x", "").await, 200);
+        let t = two(&theirs, &theirs, &format!(", signed: {{ keys: {KEY} }}"));
+        assert_eq!((t.status("/x", "").await, t.status(&link, "").await), (403, 200));
+        // That of the site that was asked holds as well, and one signature is enough for the same key.
+        let t = two(&ours, "", "");
+        assert_eq!((t.status("/x", "").await, t.status(&link, "").await), (403, 200));
+        let t = two(&ours, &ours, "");
+        assert_eq!((t.status("/x", "").await, t.status(&link, "").await), (403, 200));
+        let t = two(&ours, &format!("    signed: {{ keys: {OTHER_KEY}, name: other }}\n"), "");
+        let inner = signed("/x", "other", OTHER_KEY);
+        assert_eq!((t.status(&link, "").await, t.status(&inner, "").await), (403, 403));
+        assert_eq!(t.ask(&signed(&inner, "sign", KEY), "").await, (200, "/x||".into()));
+        assert!(t.app.seen.borrow().iter().all(|s| !s.head.contains("sign=") && !s.head.contains("other=")));
+    });
+}
+
+#[test]
+fn the_service_of_a_site_is_asked_whoever_sends_requests_to_its_routes() {
+    rt::block_on(async {
+        let users = "    forward_auth: { route: users, copy_headers: [Remote-User] }\n";
+        let teams = "    forward_auth: { route: teams, copy_headers: [Remote-Team] }\n";
+        let forged = "remote-user: forged\r\nremote-team: forged\r\n";
+
+        let t = two("", users, "");
+        assert_eq!(t.status("/x", forged).await, 401);
+        assert_eq!(t.ask("/x", "cookie: remote-user\r\nremote-user: forged\r\n").await, (200, "/x|known|".into()));
+        let t = two(users, "", "");
+        assert_eq!((t.status("/x", "").await, t.status("/x", "cookie: remote-user\r\n").await), (401, 200));
+        // Both are asked, each once for a request.
+        let t = two(users, teams, "");
+        assert_eq!((t.status("/x", "cookie: remote-user\r\n").await, t.status("/x", "cookie: remote-team\r\n").await), (401, 401));
+        assert_eq!(t.ask("/x", &format!("cookie: remote-user; remote-team\r\n{forged}")).await, (200, "/x|known|known".into()));
+        assert_eq!(t.sso.each_ref().map(|s| s.seen.borrow().len()), [6, 4]);
+        let t = two(users, users, "");
+        assert_eq!(t.status("/x", "cookie: remote-user\r\n").await, 200);
+        assert_eq!(t.sso[0].seen.borrow().len(), 2, "the same question is not asked twice");
+        // Where the route asks nobody, nobody may speak for the services.
+        let t = two(users, teams, ", forward_auth: off");
+        assert_eq!(t.ask("/x", forged).await, (200, "/x||".into()));
+        let t = two(users, users, ", forward_auth: { route: teams, copy_headers: [Remote-Team] }");
+        assert_eq!(t.ask("/x", &format!("cookie: remote-team\r\n{forged}")).await, (200, "/x||known".into()));
+    });
+}
+
+#[test]
+fn a_body_is_as_large_as_both_sites_take() {
+    rt::block_on(async {
+        for (a, b, route, most) in [("", "10b", "", 10), ("20b", "10b", "", 10), ("10b", "20b", "", 10), ("off", "10b", "", 10), ("10b", "off", "", 10), ("10b", "", "", 10), ("10b", "10b", ", max_body: 30b", 30), ("", "", "", 40)] {
+            let site = |most: &str| if most.is_empty() { String::new() } else { format!("    max_body: {most}\n") };
+            let mut t = two(&site(a), &site(b), route);
+            if most == 40 {
+                // Nobody says anything: it is the common limit.
+                let yaml = format!("limits: {{ max_body: 40b }}\nsites:\n  a.test:\n    routes:\n      - {{ use_route: app }}\n  b.test:\n    routes:\n      - {{ name: app, by_name: only, to: [\"{}\"] }}\n", t.app.addr);
+                (t.known, t.named) = (proxy(&yaml, HttpOptions::default()), proxy(&yaml, HttpOptions::default()));
+            }
+            let doors = [t.known, t.named];
+            client(move || {
+                for p in doors {
+                    for (n, status) in [(most, 200), (most + 1, 413)] {
+                        let body = "x".repeat(n);
+                        let head = "POST /x HTTP/1.1\r\nhost: a.test\r\nx-to: app\r\n";
+                        let length = one(p, format!("{head}content-length: {n}\r\n\r\n{body}").as_bytes()).unwrap().status;
+                        let chunks = one(p, format!("{head}transfer-encoding: chunked\r\n\r\n{n:x}\r\n{body}\r\n0\r\n\r\n").as_bytes()).unwrap().status;
+                        assert_eq!((length, chunks), (status, status), "{a} and {b}{route}: {n} bytes");
+                    }
+                }
+            })
+            .await;
+        }
+    });
+}
+
+/// The servers of a `mirror` are for copies.
+#[test]
+fn nobody_can_name_the_servers_of_a_mirror() {
+    rt::block_on(async {
+        let (app, copies) = (backend(|_| ok("app")), backend(|_| ok("copy")));
+        let yaml = format!(
+            "sites:\n  a.test:\n    routes:\n      - {{ use_route: \"%[req.hdr(x-to)]\", if: \"{{ req.hdr(x-to) -m found }}\" }}\n      - {{ name: app, by_name: true, to: [\"{}\"], mirror: {{ to: [\"{}\"] }} }}\n",
+            app.addr, copies.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || {
+            for name in ["app", "app.mirror", "a.test.mirror", "nobody"] {
+                assert_eq!(text(&ask(p, "/", &format!("x-to: {name}\r\n"))), "app", "{name}");
+            }
+        })
+        .await;
+        rt::sleep(Duration::from_millis(100)).await;
+        assert!(copies.seen.borrow().iter().all(|s| s.header("x-mirrored").as_deref() == Some("1")));
+        assert_eq!(copies.seen.borrow().len(), 4);
     });
 }

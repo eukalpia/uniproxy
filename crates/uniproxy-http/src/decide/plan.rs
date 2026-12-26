@@ -619,7 +619,7 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, asked: &[u8], choice: Choice<'
         }
     }
     // What is behind a login is for one user, whatever the login goes by: as with `Authorization`.
-    if d.w.svc.forward_auth.of(d.site.index(), route).is_some() {
+    if d.w.svc.forward_auth.of(d.site.index(), route).next().is_some() || choice.fastcgi.is_some_and(Asked::names_user) {
         headers.push((b"authorization", b""));
     }
     let address = Address { host, forwarded: forwarded_host(d, asked, ruled(b"x-forwarded-host")), is_ruled: &ruled };

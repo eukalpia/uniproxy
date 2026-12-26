@@ -83,7 +83,7 @@ pub(crate) struct Memo {
     pub(crate) sent_continue: bool,
     /// A wait during [`settle`] failed with this status; render the site's error page with it.
     pub(crate) refused: Option<u16>,
-    /// What the service of `forward_auth` has said.
+    /// What the services of `forward_auth` have said.
     pub(crate) vouched: Vouched,
     /// The statistics page that was asked for, or what has become of an action.
     pub(crate) statistics: Option<Answer>,
@@ -92,11 +92,9 @@ pub(crate) struct Memo {
 }
 
 /// Whether a request may go on, as far as `forward_auth` goes.
-#[derive(Default)]
 pub(crate) enum Vouched {
-    #[default]
-    NotAsked,
-    Yes,
+    /// So many services have been asked, and all have said yes.
+    By(usize),
     /// The client gets this instead.
     No(Box<Refusal>),
 }
@@ -119,7 +117,7 @@ impl Memo {
             quick: false,
             sent_continue: false,
             refused: None,
-            vouched: Vouched::NotAsked,
+            vouched: Vouched::By(0),
             statistics: None,
             inner: None,
         }

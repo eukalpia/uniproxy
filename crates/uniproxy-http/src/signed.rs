@@ -11,11 +11,13 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
-use ring::hmac;
+use ring::{digest, hmac};
 use uniproxy_config::Config;
 use uniproxy_config::model::{KeySource, LinkForm, LinkKey, LinkPlace, LinkText, SignedUse};
 use uniproxy_h1::Header;
 use uniproxy_route::Router;
+
+use crate::policies::{OfRoute, Policies};
 
 /// A client may have the cookie of a link more than once: for a directory, and for one in it.
 const MOST_COOKIES: usize = 4;
@@ -24,24 +26,27 @@ const MOST_COOKIES: usize = 4;
 const MOST_DIGITS: usize = 12;
 
 /// The `signed` of a site or a route, with its keys.
-pub(crate) enum Links {
+pub(crate) struct Links {
+    form: Form,
+    /// The digest of the keys, and what else there is to compare.
+    is: (Vec<u8>, LinkForm),
+}
+
+/// Whether the same signature is good for both.
+impl PartialEq for Links {
+    fn eq(&self, other: &Links) -> bool {
+        self.is == other.is
+    }
+}
+
+enum Form {
     Hmac { keys: Vec<hmac::Key>, place: LinkPlace, prefix: Option<usize>, client: bool },
     Md5 { keys: Vec<Vec<u8>>, text: Vec<LinkText>, signature: String, expires: String },
 }
 
-enum OfRoute {
-    /// As the site that the request came to.
-    Site,
-    Off,
-    Own(Links),
-}
-
 /// The `signed` of all sites and routes. Empty when nobody has one.
 #[derive(Default)]
-pub(crate) struct AllLinks {
-    sites: Vec<Option<Links>>,
-    routes: Vec<OfRoute>,
-}
+pub(crate) struct AllLinks(Policies<Links>);
 
 impl AllLinks {
     /// `dir`: where relative paths of keys begin.
@@ -55,21 +60,20 @@ impl AllLinks {
             _ => None,
         };
         let sites = config.sites.iter().map(|s| own(&s.signed)).collect();
-        let routes = of_routes().map(|used| match used {
-            None => OfRoute::Site,
-            // (With an error in it the configuration is not used.)
-            Some(_) => own(used).map_or(OfRoute::Off, OfRoute::Own),
+        let routes = router.route_ids().zip(of_routes()).map(|(id, used)| {
+            let of_route = match used {
+                None => OfRoute::Site,
+                // (With an error in it the configuration is not used.)
+                Some(_) => own(used).map_or(OfRoute::Off, OfRoute::Own),
+            };
+            (router.site_of(id).index(), of_route)
         });
-        AllLinks { routes: routes.collect(), sites }
+        AllLinks(Policies::new(sites, routes.collect()))
     }
 
-    /// What a request that came to `site` and has the route `route` needs.
-    pub(crate) fn of(&self, site: usize, route: usize) -> Option<&Links> {
-        match self.routes.get(route)? {
-            OfRoute::Site => self.sites.get(site)?.as_ref(),
-            OfRoute::Off => None,
-            OfRoute::Own(links) => Some(links),
-        }
+    /// What a request that came to `site` and has the route `route` needs: each of them takes its signature out.
+    pub(crate) fn of(&self, site: usize, route: usize) -> impl Iterator<Item = &Links> {
+        self.0.of(site, route)
     }
 }
 
@@ -199,20 +203,22 @@ impl Links {
     fn of(signed: &uniproxy_config::model::Signed, dir: Option<&Path>) -> Result<Links, String> {
         let is_hmac = matches!(signed.form, LinkForm::Hmac { .. });
         let keys: Vec<Vec<u8>> = signed.keys.iter().map(|key| read(key, dir, is_hmac)).collect::<Result<_, _>>()?;
-        Ok(match &signed.form {
-            LinkForm::Hmac { place, prefix, client } => Links::Hmac {
+        let of_keys = keys.iter().flat_map(|key| digest::digest(&digest::SHA256, key).as_ref().to_vec()).collect();
+        let form = match &signed.form {
+            LinkForm::Hmac { place, prefix, client } => Form::Hmac {
                 keys: keys.iter().map(|key| hmac::Key::new(hmac::HMAC_SHA256, key)).collect(),
                 place: place.clone(),
                 prefix: prefix.map(usize::from),
                 client: *client,
             },
-            LinkForm::Md5 { text, signature, expires } => Links::Md5 { keys, text: text.clone(), signature: signature.clone(), expires: expires.clone() },
-        })
+            LinkForm::Md5 { text, signature, expires } => Form::Md5 { keys, text: text.clone(), signature: signature.clone(), expires: expires.clone() },
+        };
+        Ok(Links { form, is: (of_keys, signed.form.clone()) })
     }
 
     /// Whether the signature is a segment of the path, by which the route was chosen.
     pub(crate) fn is_in_path(&self) -> bool {
-        matches!(self, Links::Hmac { place: LinkPlace::Path, .. })
+        matches!(self.form, Form::Hmac { place: LinkPlace::Path, .. })
     }
 
     pub(crate) fn check(&self, asked: &Asked<'_>) -> Checked {
@@ -221,8 +227,8 @@ impl Links {
 
     /// `None`: there is no signature.
     fn checked(&self, asked: &Asked<'_>) -> Option<Checked> {
-        match self {
-            Links::Md5 { keys, text, signature, expires } => {
+        match &self.form {
+            Form::Md5 { keys, text, signature, expires } => {
                 let (origin, [signature, end]) = match text.contains(&LinkText::Expires) {
                     true => take_out(asked.origin, [signature, expires])?,
                     // (A parameter that is not signed says nothing.)
@@ -235,7 +241,7 @@ impl Links {
                 let good = keys.iter().fold(false, |good, key| good | uniproxy_auth::is_md5_of(&filled(text, asked, &origin, end, key), &signature));
                 Some(verdict(good, ends.flatten().is_some_and(|end| asked.now > end), origin, None))
             }
-            Links::Hmac { keys, place, prefix, client } => {
+            Form::Hmac { keys, place, prefix, client } => {
                 let client = client.then(|| name_of(asked.client));
                 let is_good = |token: &Token<'_>, origin: &[u8]| {
                     let (what, address): (&[u8], &[u8]) = match prefix {

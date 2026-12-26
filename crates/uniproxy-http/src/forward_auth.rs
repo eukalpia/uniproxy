@@ -21,6 +21,7 @@ use crate::decide::Plan;
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
 use crate::head::{self, Outgoing, insert_header, method_bytes};
 use crate::io::{BodyError, BodyLimits};
+use crate::policies::{OfRoute, Policies};
 use crate::server_conn::ServerConn;
 use crate::service::{RouteRt, Worker};
 
@@ -33,6 +34,7 @@ const REFUSAL: usize = 1024 * 1024;
 const UNREAD: usize = 64 * 1024;
 
 /// Who is asked about the requests of a route, and what is taken from the answer.
+#[derive(PartialEq)]
 pub(crate) struct ForwardAuth {
     route: usize,
     uri: String,
@@ -40,19 +42,9 @@ pub(crate) struct ForwardAuth {
     copy: Vec<String>,
 }
 
-enum OfRoute {
-    /// As the site that the request came to.
-    Site,
-    Off,
-    Own(ForwardAuth),
-}
-
 /// The `forward_auth` of all sites and routes.
 #[derive(Default)]
-pub(crate) struct ForwardAuths {
-    sites: Vec<Option<ForwardAuth>>,
-    routes: Vec<OfRoute>,
-}
+pub(crate) struct ForwardAuths(Policies<ForwardAuth>);
 
 impl ForwardAuths {
     /// `routes` are called `names`. Appends to `errors` what cannot be asked.
@@ -74,31 +66,27 @@ impl ForwardAuths {
             Some(ForwardAuth { route, uri: auth.uri.clone(), copy: auth.copy_headers.clone() })
         };
         let sites = config.sites.iter().map(|s| own(&s.forward_auth)).collect();
-        let of = router.route_ids().map(|id| match &router.route_config(id).forward_auth {
-            AuthUse::Unset => OfRoute::Site,
-            AuthUse::Off => OfRoute::Off,
-            used => own(used).map_or(OfRoute::Off, OfRoute::Own),
+        let of = router.route_ids().map(|id| {
+            let of_route = match &router.route_config(id).forward_auth {
+                AuthUse::Unset => OfRoute::Site,
+                AuthUse::Off => OfRoute::Off,
+                used => own(used).map_or(OfRoute::Off, OfRoute::Own),
+            };
+            (router.site_of(id).index(), of_route)
         });
         let routes = of.collect();
-        ForwardAuths { sites, routes }
+        ForwardAuths(Policies::new(sites, routes))
     }
 
-    /// The fields that only the service of `site` may write, for a route of which it is not asked. The
+    /// The fields that only the services of the sites may write, for a route of which they are not asked. The
     /// application is mostly the same, and believes them there as well.
-    pub(crate) fn not_asked(&self, site: usize, route: usize) -> Option<&[String]> {
-        match self.routes.get(route)? {
-            OfRoute::Site => None,
-            OfRoute::Off | OfRoute::Own(_) => Some(&self.sites.get(site)?.as_ref()?.copy[..]).filter(|names| !names.is_empty()),
-        }
+    pub(crate) fn not_asked(&self, site: usize, route: usize) -> impl Iterator<Item = &[String]> {
+        self.0.overruled(site, route).map(|auth| &auth.copy[..]).filter(|names| !names.is_empty())
     }
 
-    /// Who is asked about a request that came to `site` and has the route `route`.
-    pub(crate) fn of(&self, site: usize, route: usize) -> Option<&ForwardAuth> {
-        match self.routes.get(route)? {
-            OfRoute::Site => self.sites.get(site)?.as_ref(),
-            OfRoute::Off => None,
-            OfRoute::Own(auth) => Some(auth),
-        }
+    /// Who is asked about a request that came to `site` and has the route `route`, one after the other.
+    pub(crate) fn of(&self, site: usize, route: usize) -> impl Iterator<Item = &ForwardAuth> {
+        self.0.of(site, route)
     }
 }
 

@@ -170,6 +170,11 @@ impl Asked {
         matches!(tried, Err(uniproxy_fcgi::FcgiError::TooLarge))
     }
 
+    /// Whether the application is told who the user is.
+    pub(crate) fn names_user(&self) -> bool {
+        self.user.is_some()
+    }
+
     /// Writes down, for the key of the cache, what the application is told of the address and of the script beside the
     /// request itself: the port, and those of `set_param` that are about them.
     pub(crate) fn tell_address(&self, to: &mut Vec<u8>) {
