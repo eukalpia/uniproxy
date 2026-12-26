@@ -1,5 +1,5 @@
-//! The HTTP reverse proxy: clients over HTTP/1.1, HTTP/2 and HTTP/3, servers over HTTP/1.1, HTTP/2
-//! and FastCGI.
+//! The HTTP reverse proxy: clients over HTTP/1.1, HTTP/2 and HTTP/3, servers over HTTP/1.1, HTTP/2,
+//! FastCGI, uwsgi and SCGI.
 //!
 //! A request's way through the crate:
 //!

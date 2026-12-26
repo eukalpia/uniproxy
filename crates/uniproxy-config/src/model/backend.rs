@@ -28,6 +28,8 @@ pub struct Backend {
     /// Speak HTTP/2 to the server: `h2c://host:port` in the clear, `h2://host` over TLS (there
     /// a server that only knows HTTP/1.1 gets that), or `http2: true`.
     pub http2: bool,
+    /// `uwsgi://` or `scgi://`: it is an application that speaks this and not HTTP.
+    pub app: Option<super::AppScheme>,
     /// `websocket: h1`: a WebSocket never goes to it as a stream of HTTP/2 (HAProxy `ws h1`).
     /// Otherwise it does when the server says that it takes it (RFC 8441).
     pub websocket_h1: bool,
@@ -139,6 +141,7 @@ impl Backend {
             own_tls: None,
             own_socket: None,
             http2: false,
+            app: None,
             websocket_h1: false,
             slowstart: None,
             cookie: ServerCookie::Derived,

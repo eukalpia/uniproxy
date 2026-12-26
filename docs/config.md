@@ -1872,6 +1872,49 @@ sites:
 Проверка здоровья у таких серверов — открыть соединение; `type: http` для них не подходит. Одно
 соединение несёт один запрос за раз, поэтому `option max-reqs` и `option mpxs-conns` из HAProxy не нужны.
 
+## Приложения uwsgi и SCGI: `uwsgi://`, `scgi://`
+
+Приложения на Python, Perl и Ruby за uWSGI или сервером SCGI: схема адреса в `to` говорит, на чём с ними говорить. Это
+`uwsgi_pass` и `scgi_pass` в nginx. Всё остальное — балансировка, повторы, правила, кеш, сжатие, журнал, лимиты —
+работает так же, как с HTTP.
+
+```yaml
+sites:
+  django.example.com:
+    to: "uwsgi+unix:/run/uwsgi/django.sock"
+  example.com:
+    routes:
+      - path: /shop/*
+        to: ["uwsgi://10.0.0.1:3031", "uwsgi://10.0.0.2:3031"]
+        uwsgi: { mount: /shop, set_param: [{ name: SHOP_REGION, value: eu }] }
+      - to: "scgi://127.0.0.1:4000"
+```
+
+Адрес — `uwsgi://host:port` или `uwsgi+unix:/путь`, `scgi://host:port` или `scgi+unix:/путь`; порт обязателен. Все
+серверы маршрута говорят на одном протоколе. С `tls: true` у сервера соединение идёт по TLS (`suwsgi://` в nginx).
+
+Блок `uwsgi` или `scgi` рядом с `to` не обязателен:
+
+| Ключ | По умолчанию | Смысл |
+|---|---|---|
+| `mount` | нет | путь, под которым стоит приложение, например `/shop`: он уходит в `SCRIPT_NAME`, а остаток пути — в `PATH_INFO`. Без ключа `SCRIPT_NAME` пуст, а `PATH_INFO` — весь путь |
+| `set_param`, `acls` | нет | как у [FastCGI](#fastcgi-fastcgi_apps-и-fastcgi). `CONTENT_LENGTH` и `SCGI` задаёт прокси |
+| `modifier1`, `modifier2` | `0` | только `uwsgi`: вид запроса, от 0 до 255. 0 и 0 — WSGI |
+
+- **Переменные**: `REQUEST_METHOD`, `REQUEST_URI`, `REQUEST_SCHEME`, `QUERY_STRING`, `SCRIPT_NAME`, `PATH_INFO` (без `%XX`),
+  `CONTENT_LENGTH`, `CONTENT_TYPE`, `SERVER_NAME`, `SERVER_PORT`, `SERVER_PROTOCOL`, `SERVER_SOFTWARE`, `REMOTE_ADDR`,
+  `REMOTE_PORT`, `HTTPS` — и заголовки запроса как `HTTP_*`. `Authorization` передаётся: пароль или токен проверяет само
+  приложение. `DOCUMENT_ROOT` нет: это приложение, а не каталог.
+- **Строгости** те же, что у FastCGI: `REMOTE_USER` — только после проверки пароля самим прокси, `Proxy` не передаётся, имена
+  не из `[A-Za-z0-9-]` убираются, путь с `..` — 400, тело без длины больше 16 КБ — 411.
+- **Ответ** начинается со строки `HTTP/1.1 200 OK` или с `Status:`; без них статус 200, а с `Location` — 302. Без `Content-Length`
+  конец ответа — конец соединения: оборвавшееся приложение от закончившего тогда не отличить.
+- **Соединение** несёт один запрос. Для частых запросов сокет на той же машине (`+unix:`) быстрее.
+- **uwsgi** вмещает не больше 64 КБ переменных на запрос: больше — ответ 431. Это видно только с `limits.max_header`
+  намного больше обычного.
+- **Проверка здоровья** открывает соединение; `type: http` здесь не работает. Как цель `mirror` и `forward_auth` такие
+  маршруты не годятся: там нужен HTTP.
+
 ## Бэкенды
 
 `to` принимает один адрес, один блок или список:

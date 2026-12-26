@@ -49,11 +49,30 @@ pub fn parse_cgi_head<'b, 'h>(
     max_head: usize,
     headers: &'h mut [Header<'b>],
 ) -> Result<Status<CgiHead<'b, 'h>>, FcgiError> {
+    parse(buf, max_head, headers, false)
+}
+
+/// The same for the answer of a uwsgi or SCGI application, which may begin with the status line of HTTP/1
+/// instead of having a `Status`.
+///
+/// # Errors
+///
+/// Those of [`parse_cgi_head`].
+pub fn parse_app_head<'b, 'h>(
+    buf: &'b [u8],
+    max_head: usize,
+    headers: &'h mut [Header<'b>],
+) -> Result<Status<CgiHead<'b, 'h>>, FcgiError> {
+    parse(buf, max_head, headers, true)
+}
+
+fn parse<'b, 'h>(buf: &'b [u8], max_head: usize, headers: &'h mut [Header<'b>], may_have_line: bool) -> Result<Status<CgiHead<'b, 'h>>, FcgiError> {
     let window = &buf[..buf.len().min(max_head)];
     let mut pos = 0;
     let mut count = 0;
     let mut status: Option<(u16, &'b [u8])> = None;
     let mut has_location = false;
+    let mut may_be_line = may_have_line;
     loop {
         let rest = &window[pos..];
         let Some(lf) = rest.iter().position(|&b| b == b'\n') else {
@@ -64,6 +83,17 @@ pub fn parse_cgi_head<'b, 'h>(
         if line.is_empty() {
             break;
         }
+        // (No field has a "/" in its name.)
+        if std::mem::take(&mut may_be_line)
+            && let Some(rest) = line.strip_prefix(b"HTTP/")
+        {
+            let [b'1', b'.', b'0' | b'1', b' ', value @ ..] = rest else { return Err(FcgiError::BadCgiHead) };
+            if !is_text(value) {
+                return Err(FcgiError::BadCgiHead);
+            }
+            status = Some(parse_status(value)?);
+            continue;
+        }
         if matches!(line[0], b' ' | b'\t') {
             return Err(FcgiError::BadCgiHead);
         }
@@ -73,7 +103,7 @@ pub fn parse_cgi_head<'b, 'h>(
             return Err(FcgiError::BadCgiHead);
         }
         let value = trim_ows(&line[colon + 1..]);
-        if value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F) {
+        if !is_text(value) {
             return Err(FcgiError::BadCgiHead);
         }
         if name_eq(name, b"Status") {
@@ -96,6 +126,11 @@ pub fn parse_cgi_head<'b, 'h>(
         value: CgiHead { status, reason, headers: &headers[..count] },
         head_len: pos,
     })
+}
+
+/// Whether there is no control byte in it.
+fn is_text(value: &[u8]) -> bool {
+    !value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F)
 }
 
 /// `NNN` or `NNN reason`, with the reason after one space.

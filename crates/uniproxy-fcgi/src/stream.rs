@@ -19,13 +19,6 @@ impl<'o> Stream<'o> {
         Stream { out, kind, request_id, open: None }
     }
 
-    /// Writes `parts` one after another as content.
-    pub(crate) fn parts(&mut self, parts: &[&[u8]]) {
-        for part in parts {
-            self.bytes(part);
-        }
-    }
-
     /// Writes `bytes` as content, closing records as they fill up.
     pub(crate) fn bytes(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {

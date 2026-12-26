@@ -1,11 +1,42 @@
-//! FastCGI: applications (HAProxy `fcgi-app`) and the use of one by a route (`use-fcgi-app`).
+//! FastCGI: applications (HAProxy `fcgi-app`) and the use of one by a route (`use-fcgi-app`). Those that
+//! speak uwsgi or SCGI are described in the same way.
 
 use super::route::NamedText;
 
+/// What the servers of an application speak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppProtocol {
+    #[default]
+    Fastcgi,
+    /// The modifiers of a uwsgi request: 0 and 0 is one for WSGI.
+    Uwsgi { modifier1: u8, modifier2: u8 },
+    Scgi,
+}
+
+/// The protocol that the scheme of a server names: `uwsgi://host:port`, `scgi+unix:/path`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppScheme {
+    Uwsgi,
+    Scgi,
+}
+
+impl AppScheme {
+    /// The scheme, and the key of a route with the rest.
+    pub fn name(self) -> &'static str {
+        match self {
+            AppScheme::Uwsgi => "uwsgi",
+            AppScheme::Scgi => "scgi",
+        }
+    }
+}
+
 /// A FastCGI application: where its files are and what is sent to it (HAProxy `fcgi-app`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FastcgiApp {
-    /// Document root on the application's host. Required.
+    pub protocol: AppProtocol,
+    /// Where a uwsgi or SCGI application is mounted: `/app`, which is its `SCRIPT_NAME`.
+    pub mount: Option<String>,
+    /// Document root on the application's host. Required for FastCGI; the others have none.
     pub docroot: String,
     /// Appended to a script name that ends with `/`.
     pub index: Option<String>,
@@ -55,6 +86,13 @@ pub struct FastcgiUse {
     pub source: FastcgiSource,
     pub line: usize,
     pub col: usize,
+}
+
+impl FastcgiUse {
+    /// Whether the servers speak FastCGI, and not uwsgi or SCGI.
+    pub fn is_fastcgi(&self) -> bool {
+        !matches!(&self.source, FastcgiSource::Inline(app) if app.protocol != AppProtocol::Fastcgi)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

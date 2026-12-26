@@ -3813,6 +3813,16 @@
                 },
                 {
                   "required": [
+                    "uwsgi"
+                  ]
+                },
+                {
+                  "required": [
+                    "scgi"
+                  ]
+                },
+                {
+                  "required": [
                     "alerts"
                   ]
                 },
@@ -4168,6 +4178,9 @@
         "retry_on": {
           "$ref": "#/$defs/retryOn"
         },
+        "scgi": {
+          "$ref": "#/$defs/scgi"
+        },
         "server_socket": {
           "$ref": "#/$defs/serverSocket",
           "description": "Откуда и с какими параметрами сокета подключаться к серверам."
@@ -4217,8 +4230,69 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "uwsgi": {
+          "$ref": "#/$defs/uwsgi"
         }
       },
+      "type": "object"
+    },
+    "scgi": {
+      "additionalProperties": false,
+      "description": "Приложение за серверами scgi://. Без ключа — значения по умолчанию.",
+      "properties": {
+        "acls": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "description": "ACL только этого приложения: имя → условие в синтаксисе HAProxy.",
+          "type": "object"
+        },
+        "mount": {
+          "description": "Под каким путём стоит приложение (SCRIPT_NAME): /app. PATH_INFO — то, что после него.",
+          "pattern": "^(/[^/]+)+$",
+          "type": "string"
+        },
+        "set_param": {
+          "description": "Параметры, которые задаются или заменяют переменные CGI. Значение — строка в формате журнала.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "if": {
+                "description": "Условие: ACL приложения или { выражение }.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "unless": {
+                "description": "Условие: ACL приложения или { выражение }.",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [],
       "type": "object"
     },
     "serverSocket": {
@@ -4570,6 +4644,16 @@
                 {
                   "required": [
                     "fastcgi"
+                  ]
+                },
+                {
+                  "required": [
+                    "uwsgi"
+                  ]
+                },
+                {
+                  "required": [
+                    "scgi"
                   ]
                 },
                 {
@@ -5381,6 +5465,9 @@
           "minItems": 1,
           "type": "array"
         },
+        "scgi": {
+          "$ref": "#/$defs/scgi"
+        },
         "server_socket": {
           "$ref": "#/$defs/serverSocket",
           "description": "Только вместе с to. Откуда и с какими параметрами сокета подключаться к серверам."
@@ -5482,6 +5569,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "uwsgi": {
+          "$ref": "#/$defs/uwsgi"
         }
       },
       "type": "object"
@@ -6437,6 +6527,78 @@
           "type": "object"
         }
       ]
+    },
+    "uwsgi": {
+      "additionalProperties": false,
+      "description": "Приложение за серверами uwsgi://. Без ключа — значения по умолчанию.",
+      "properties": {
+        "acls": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "description": "ACL только этого приложения: имя → условие в синтаксисе HAProxy.",
+          "type": "object"
+        },
+        "modifier1": {
+          "default": 0,
+          "description": "Вид запроса uwsgi. 0 и 0 — WSGI.",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modifier2": {
+          "default": 0,
+          "description": "Вид запроса uwsgi. 0 и 0 — WSGI.",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mount": {
+          "description": "Под каким путём стоит приложение (SCRIPT_NAME): /app. PATH_INFO — то, что после него.",
+          "pattern": "^(/[^/]+)+$",
+          "type": "string"
+        },
+        "set_param": {
+          "description": "Параметры, которые задаются или заменяют переменные CGI. Значение — строка в формате журнала.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "if": {
+                "description": "Условие: ACL приложения или { выражение }.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "unless": {
+                "description": "Условие: ACL приложения или { выражение }.",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

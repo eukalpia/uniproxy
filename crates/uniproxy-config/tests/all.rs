@@ -15,6 +15,7 @@ mod examples;
 mod files;
 mod forward_auth;
 mod fastcgi;
+mod gateway;
 mod hash;
 mod health_keys;
 mod health_links;

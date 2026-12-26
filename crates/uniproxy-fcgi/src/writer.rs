@@ -18,7 +18,7 @@ pub const ROLE_RESPONDER: u16 = 1;
 pub const FLAG_KEEP_CONN: u8 = 1;
 
 /// Largest length a name or a value may have: the 4-byte length form carries 31 bits.
-pub(crate) const MAX_PAIR_PART: usize = 0x7FFF_FFFF;
+const MAX_PAIR_PART: usize = 0x7FFF_FFFF;
 
 /// Appends a BEGIN_REQUEST record for `id`.
 pub fn begin_request(out: &mut Vec<u8>, id: RequestId, keep_conn: bool) {
@@ -61,22 +61,28 @@ pub fn stdin_frames(id: RequestId, body_len: usize) -> impl Iterator<Item = Stdi
     })
 }
 
-/// Writes a name-value pair. The name is mapped as FastCGI requires.
-pub(crate) fn put_pair(s: &mut Stream<'_>, name: &[&[u8]], value: &[&[u8]]) -> Result<(), FcgiError> {
-    let name_len: usize = name.iter().map(|p| p.len()).sum();
-    let value_len: usize = value.iter().map(|p| p.len()).sum();
-    if name_len > MAX_PAIR_PART || value_len > MAX_PAIR_PART {
-        return Err(FcgiError::BadField);
+/// Where the parameters of a request go.
+pub(crate) trait Pairs {
+    /// Writes a pair. The name is mapped (`X-Foo` is `X_FOO`); `value` is `len` bytes in pieces.
+    fn pair<'v>(&mut self, name: &[&[u8]], len: usize, value: impl Iterator<Item = &'v [u8]>) -> Result<(), FcgiError>;
+}
+
+impl Pairs for Stream<'_> {
+    fn pair<'v>(&mut self, name: &[&[u8]], len: usize, value: impl Iterator<Item = &'v [u8]>) -> Result<(), FcgiError> {
+        let name_len: usize = name.iter().map(|p| p.len()).sum();
+        if name_len > MAX_PAIR_PART || len > MAX_PAIR_PART {
+            return Err(FcgiError::BadField);
+        }
+        put_length(self, name_len);
+        put_length(self, len);
+        self.name_parts(name);
+        value.for_each(|piece| self.bytes(piece));
+        Ok(())
     }
-    put_length(s, name_len);
-    put_length(s, value_len);
-    s.name_parts(name);
-    s.parts(value);
-    Ok(())
 }
 
 /// A length: one byte below 128, otherwise four bytes with the top bit set.
-pub(crate) fn put_length(s: &mut Stream<'_>, len: usize) {
+fn put_length(s: &mut Stream<'_>, len: usize) {
     if len < 0x80 {
         s.bytes(&[len as u8]);
     } else {

@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 mod dns;
+mod fastcgi;
 mod log_profile;
 mod health;
 mod http3;
@@ -154,7 +155,7 @@ fn schema() -> Value {
             "server_state": server_state_schema(),
             "stats_file": { "type": "string", "minLength": 1, "description": "Файл счётчиков (HAProxy stats-file): читается при старте и пишется при плавной остановке. Относительный путь — от каталога конфигурации." },
             "http_errors": http_errors_schema(),
-            "fastcgi_apps": fastcgi_apps_schema(),
+            "fastcgi_apps": fastcgi::apps_schema(),
             "stick_tables": stick_tables_schema(),
             "bandwidth": bandwidth_schema(),
             "rings": rings::rings_schema(),
@@ -221,7 +222,9 @@ fn schema() -> Value {
             "acls": acls_schema(),
             "site": sites::site_schema(),
             "route": sites::route_schema(),
-            "fastcgiApp": fastcgi_app_schema(),
+            "fastcgiApp": fastcgi::app_schema(),
+            "uwsgi": fastcgi::gateway_schema(true),
+            "scgi": fastcgi::gateway_schema(false),
             "files": sites::files_schema(),
             "fastcgiUse": {
                 "description": "Имя приложения из fastcgi_apps или блок приложения, объявленный здесь.",
@@ -273,56 +276,6 @@ fn server_state_schema() -> Value {
         "file": { "type": "string", "minLength": 1, "description": "Файл состояния серверов (HAProxy server-state-file). Относительный путь — от каталога конфигурации." },
         "save": { "type": "boolean", "default": true, "description": "true: процесс сам пишет файл при остановке и при перезагрузке. false: файл только читается (его пишет оператор командой show servers state)." }
     }), &["file"])
-}
-
-/// Приложение FastCGI (HAProxy fcgi-app). docroot обязателен.
-fn fastcgi_app_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["docroot"],
-        "properties": {
-            "docroot": { "type": "string", "pattern": "^/", "description": "Корень документов на хосте приложения (DOCUMENT_ROOT). Обязателен." },
-            "index": { "type": "string", "pattern": "^[^/]+$", "description": "Имя, которое дописывается к пути, оканчивающемуся на «/» (index.php)." },
-            "path_info": { "type": "string", "description": "Регулярное выражение пути: группа 1 — имя скрипта, группа 2 — PATH_INFO (необязательна)." },
-            "log_stderr": { "type": "boolean", "default": false, "description": "Строки STDERR приложения — в журнал." },
-            "pass_header": {
-                "type": "array",
-                "description": "Заголовки, которые передаются, хотя по умолчанию скрыты (Authorization). Proxy не передаётся никогда.",
-                "items": { "oneOf": [
-                    { "type": "string" },
-                    { "type": "object", "additionalProperties": false, "required": ["name"], "properties": {
-                        "name": { "type": "string" },
-                        "if": { "type": "string", "description": "Условие: ACL приложения или { выражение }." },
-                        "unless": { "type": "string", "description": "Условие: ACL приложения или { выражение }." }
-                    } }
-                ] }
-            },
-            "set_param": {
-                "type": "array",
-                "description": "Параметры, которые задаются или заменяют переменные CGI. Значение — строка в формате журнала.",
-                "items": { "type": "object", "additionalProperties": false, "required": ["name", "value"], "properties": {
-                    "name": { "type": "string" },
-                    "value": { "type": "string" },
-                    "if": { "type": "string", "description": "Условие: ACL приложения или { выражение }." },
-                    "unless": { "type": "string", "description": "Условие: ACL приложения или { выражение }." }
-                } }
-            },
-            "acls": { "type": "object", "additionalProperties": { "oneOf": [
-                { "type": "string" }, { "type": "array", "items": { "type": "string" } }
-            ] }, "description": "ACL только этого приложения: имя → условие в синтаксисе HAProxy." },
-            "keep_conn": { "type": "boolean", "default": true, "description": "Соединение с приложением остаётся для следующих запросов." }
-        }
-    })
-}
-
-/// `fastcgi_apps`: имя → приложение. Приложение объявляет docroot и то, что уходит в PARAMS.
-fn fastcgi_apps_schema() -> Value {
-    json!({
-        "type": "object",
-        "description": "Приложения FastCGI (HAProxy fcgi-app): имя → приложение. Маршрут берёт его по имени: fastcgi: имя.",
-        "additionalProperties": { "$ref": "#/$defs/fastcgiApp" }
-    })
 }
 
 fn http_errors_schema() -> Value {

@@ -17,7 +17,7 @@ use crate::header::{Header, is_token, is_value, name_eq};
 use crate::path::{check_decoded, split_target};
 use crate::record::{PARAMS, RequestId};
 use crate::stream::{Stream, normalize_byte};
-use crate::writer::{MAX_PAIR_PART, end_params, put_length, put_pair};
+use crate::writer::{Pairs, end_params};
 
 /// The value of SERVER_SOFTWARE.
 pub const SERVER_SOFTWARE: &str = "UniProxy";
@@ -127,9 +127,13 @@ pub fn write_params(out: &mut Vec<u8>, id: RequestId, app: &Application<'_>, req
 }
 
 fn write_inner(out: &mut Vec<u8>, id: RequestId, app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiError> {
-    check_request(app, req)?;
+    check_script(req)?;
+    if app.docroot.is_empty() || bad_text(app.docroot) || bad_text(app.index) {
+        return Err(FcgiError::BadField);
+    }
+    check_request(req)?;
     let mut s = Stream::new(out, PARAMS, id.get());
-    write_headers(&mut s, app, req)?;
+    write_headers(&mut s, app.pass_headers, req)?;
     write_defaults(&mut s, app, req)?;
     write_extra(&mut s, req)?;
     s.finish();
@@ -137,8 +141,8 @@ fn write_inner(out: &mut Vec<u8>, id: RequestId, app: &Application<'_>, req: &Re
     Ok(())
 }
 
-fn check_request(app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiError> {
-    check_decoded(req.path)?;
+/// Checks what is joined to the document root.
+fn check_script(req: &Request<'_>) -> Result<(), FcgiError> {
     let script_override = extra_value(req, b"SCRIPT_NAME");
     let info_override = extra_value(req, b"PATH_INFO");
     if let Some(val) = script_override {
@@ -167,10 +171,16 @@ fn check_request(app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiErr
             }
         }
     }
-    let bad_text = |b: &[u8]| b.iter().any(|&c| c < 0x20 || c == 0x7F);
-    if app.docroot.is_empty() || bad_text(app.docroot) || bad_text(app.index) {
-        return Err(FcgiError::BadField);
-    }
+    Ok(())
+}
+
+fn bad_text(b: &[u8]) -> bool {
+    b.iter().any(|&c| c < 0x20 || c == 0x7F)
+}
+
+/// Checks what every application is told.
+pub(crate) fn check_request(req: &Request<'_>) -> Result<(), FcgiError> {
+    check_decoded(req.path)?;
     if req.method.is_empty() || !is_token(req.method) || bad_text(req.target) {
         return Err(FcgiError::BadField);
     }
@@ -189,8 +199,8 @@ fn check_request(app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiErr
 
 /// The client's headers. Headers with one FastCGI name are one parameter. They are brought
 /// together by sorting: comparing each with each would let a client choose how long it takes.
-fn write_headers(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiError> {
-    let mut shown: Vec<&Header<'_>> = req.headers.iter().filter(|h| !same_name(h.name, b"content-length") && !is_hidden(app, h)).collect();
+pub(crate) fn write_headers(s: &mut impl Pairs, pass: &[&[u8]], req: &Request<'_>) -> Result<(), FcgiError> {
+    let mut shown: Vec<&Header<'_>> = req.headers.iter().filter(|h| !same_name(h.name, b"content-length") && !is_hidden(pass, h)).collect();
     shown.sort_by(|a, b| by_param(a, b));
     for group in shown.chunk_by(|a, b| by_param(a, b).is_eq()) {
         let name = group[0].name;
@@ -199,28 +209,12 @@ fn write_headers(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) -
             continue;
         }
         let total = group.iter().map(|h| h.value.len()).sum::<usize>() + 2 * (group.len() - 1);
-        if total > MAX_PAIR_PART {
-            return Err(FcgiError::BadField);
-        }
         // HTTP/2 clients send a cookie in pieces (RFC 9113, 8.2.3).
-        let between = if name_eq(name, b"cookie") { b"; " } else { b", " };
-        put_group(s, parts, group.iter().map(|h| h.value), between, total);
+        let between: &[u8] = if name_eq(name, b"cookie") { b"; " } else { b", " };
+        let values = group.iter().enumerate().flat_map(|(i, h)| [if i > 0 { between } else { EMPTY }, h.value]);
+        s.pair(parts, total, values)?;
     }
     Ok(())
-}
-
-/// Writes one parameter whose value is several values with `between` between them.
-fn put_group<'a>(s: &mut Stream<'_>, name: &[&[u8]], values: impl Iterator<Item = &'a [u8]>, between: &[u8; 2], total: usize) {
-    let name_len: usize = name.iter().map(|p| p.len()).sum();
-    put_length(s, name_len);
-    put_length(s, total);
-    s.name_parts(name);
-    for (i, v) in values.enumerate() {
-        if i > 0 {
-            s.bytes(between);
-        }
-        s.bytes(v);
-    }
 }
 
 fn is_content_type(name: &[u8]) -> bool {
@@ -236,11 +230,11 @@ fn by_param(a: &Header<'_>, b: &Header<'_>) -> Ordering {
     is_content_type(a.name).cmp(&is_content_type(b.name)).then_with(|| mapped(a.name).cmp(mapped(b.name)))
 }
 
-fn is_hidden(app: &Application<'_>, h: &Header<'_>) -> bool {
+fn is_hidden(pass: &[&[u8]], h: &Header<'_>) -> bool {
     if same_name(h.name, NEVER_PASSED) {
         return true;
     }
-    HIDDEN.iter().any(|n| same_name(h.name, n)) && !app.pass_headers.iter().any(|p| same_name(h.name, p))
+    HIDDEN.iter().any(|n| same_name(h.name, n)) && !pass.iter().any(|p| same_name(h.name, p))
 }
 
 /// A `Host` value without its port. The brackets of an IPv6 address stay (RFC 3875 4.1.14).
@@ -253,8 +247,7 @@ fn without_port(host: &[u8]) -> &[u8] {
 }
 
 /// The CGI variables that the proxy sets, unless a `set-param` replaces them.
-fn write_defaults(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiError> {
-    let (_, query) = split_target(req.target);
+fn write_defaults(s: &mut impl Pairs, app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiError> {
     let docroot = extra_value(req, b"DOCUMENT_ROOT").unwrap_or(app.docroot);
     let script_override = extra_value(req, b"SCRIPT_NAME");
     let info_override = extra_value(req, b"PATH_INFO");
@@ -268,6 +261,22 @@ fn write_defaults(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) 
         None => [split_script, b""],
     };
     let script_parts = &script[..];
+    default(s, req, b"GATEWAY_INTERFACE", &[b"CGI/1.1"], true)?;
+    default(s, req, b"DOCUMENT_ROOT", &[docroot], true)?;
+    default(s, req, b"SCRIPT_NAME", script_parts, script_override.is_none())?;
+    default(s, req, b"PATH_INFO", &[info.unwrap_or(EMPTY)], info.is_some() && info_override.is_none())?;
+    default(s, req, b"SCRIPT_FILENAME", &[docroot, script_parts[0], script_parts[1]], true)?;
+    let path_info = info.filter(|i| !i.is_empty());
+    default(s, req, b"PATH_TRANSLATED", &[docroot, path_info.unwrap_or(EMPTY)], path_info.is_some())?;
+    let mut length = Text::new();
+    length.write(req.content_length);
+    default(s, req, b"CONTENT_LENGTH", &[length.as_bytes()], true)?;
+    write_common(s, req)
+}
+
+/// Those that do not depend on what the application is: of the request and of the connection.
+pub(crate) fn write_common(s: &mut impl Pairs, req: &Request<'_>) -> Result<(), FcgiError> {
+    let (_, query) = split_target(req.target);
     let mut srv_host = Text::new();
     let host = req.headers.iter().find(|h| name_eq(h.name, b"host")).map(|h| without_port(h.value)).filter(|v| !v.is_empty());
     let mut port = Text::new();
@@ -285,8 +294,6 @@ fn write_defaults(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) 
         client_ip.write(client.ip());
         client_port.write(client.port());
     }
-    let mut length = Text::new();
-    length.write(req.content_length);
     let version: &[u8] = match req.version {
         HttpVersion::Http10 => b"HTTP/1.0",
         HttpVersion::Http11 => b"HTTP/1.1",
@@ -295,10 +302,6 @@ fn write_defaults(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) 
     };
     default(s, req, b"AUTH_TYPE", &[BASIC], req.remote_user.is_some())?;
     default(s, req, b"REMOTE_USER", &[req.remote_user.unwrap_or(EMPTY)], req.remote_user.is_some())?;
-    default(s, req, b"GATEWAY_INTERFACE", &[b"CGI/1.1"], true)?;
-    default(s, req, b"DOCUMENT_ROOT", &[docroot], true)?;
-    default(s, req, b"SCRIPT_NAME", script_parts, script_override.is_none())?;
-    default(s, req, b"PATH_INFO", &[info.unwrap_or(EMPTY)], info.is_some() && info_override.is_none())?;
     default(s, req, b"REQUEST_URI", &[req.target], true)?;
     default(s, req, b"REQUEST_METHOD", &[req.method], true)?;
     default(s, req, b"QUERY_STRING", &[query.unwrap_or(EMPTY)], query.is_some_and(|q| !q.is_empty()))?;
@@ -307,37 +310,33 @@ fn write_defaults(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) 
     default(s, req, b"SERVER_PROTOCOL", &[version], true)?;
     default(s, req, b"REMOTE_ADDR", &[client_ip.as_bytes()], req.client.is_some())?;
     default(s, req, b"REMOTE_PORT", &[client_port.as_bytes()], req.client.is_some())?;
-    default(s, req, b"SCRIPT_FILENAME", &[docroot, script_parts[0], script_parts[1]], true)?;
-    let path_info = info.filter(|i| !i.is_empty());
-    default(s, req, b"PATH_TRANSLATED", &[docroot, path_info.unwrap_or(EMPTY)], path_info.is_some())?;
-    default(s, req, b"CONTENT_LENGTH", &[length.as_bytes()], true)?;
     default(s, req, b"SERVER_SOFTWARE", &[SERVER_SOFTWARE.as_bytes()], true)?;
     default(s, req, b"HTTPS", &[b"on"], req.tls)?;
     Ok(())
 }
 
 /// Writes a CGI variable unless `set-param` replaces it or it has no value.
-fn default(s: &mut Stream<'_>, req: &Request<'_>, name: &[u8], value: &[&[u8]], present: bool) -> Result<(), FcgiError> {
+fn default(s: &mut impl Pairs, req: &Request<'_>, name: &[u8], value: &[&[u8]], present: bool) -> Result<(), FcgiError> {
     let len: usize = value.iter().map(|p| p.len()).sum();
     if !present || len == 0 || extra_value(req, name).is_some() {
         return Ok(());
     }
-    put_pair(s, &[name], value)
+    s.pair(&[name], len, value.iter().copied())
 }
 
 /// The `set-param` values, the last one of a name winning.
-fn write_extra(s: &mut Stream<'_>, req: &Request<'_>) -> Result<(), FcgiError> {
+pub(crate) fn write_extra(s: &mut impl Pairs, req: &Request<'_>) -> Result<(), FcgiError> {
     for (i, (name, value)) in req.extra.iter().enumerate() {
         if value.is_empty() || req.extra[i + 1..].iter().any(|(n, v)| !v.is_empty() && same_name(n, name)) {
             continue;
         }
-        put_pair(s, &[*name], &[*value])?;
+        s.pair(&[*name], value.len(), std::iter::once(*value))?;
     }
     Ok(())
 }
 
 /// The value of a `set-param` for a CGI name: the last non-empty one.
-fn extra_value<'a>(req: &Request<'a>, name: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn extra_value<'a>(req: &Request<'a>, name: &[u8]) -> Option<&'a [u8]> {
     req.extra.iter().rev().find(|(n, v)| !v.is_empty() && same_name(n, name)).map(|(_, v)| *v)
 }
 
@@ -358,23 +357,23 @@ fn same_param_parts(name: &[u8], parts: &[&[u8]]) -> bool {
 }
 
 /// A number or an address written into a fixed buffer, without allocation.
-struct Text {
+pub(crate) struct Text {
     buf: [u8; 64],
     len: usize,
 }
 
 impl Text {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Text { buf: [0; 64], len: 0 }
     }
 
-    fn write(&mut self, v: impl fmt::Display) {
+    pub(crate) fn write(&mut self, v: impl fmt::Display) {
         use fmt::Write as _;
         self.len = 0;
         let _ = write!(self, "{v}");
     }
 
-    fn as_bytes(&self) -> &[u8] {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.buf[..self.len]
     }
 }

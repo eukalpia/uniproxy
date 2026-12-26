@@ -7,7 +7,7 @@ use crate::value;
 
 use super::backend::{Around, decode_backend_tls, decode_backends};
 use super::cookie::decode_cookie;
-use super::fastcgi::{check_route, decode_use};
+use super::fastcgi::{app_of_route, check_route};
 use super::hash::decode_hash;
 use super::mail::{AlertsPatch, complete, decode_alerts};
 use super::rules::decode_rule_list;
@@ -152,10 +152,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
     let (allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay) =
         (allbackups?, prefer_last_server?, fullconn?, pool_max_conn?, pool_purge_delay?);
     let its_kind = get(entries, "health").is_some_and(|e| names_a_kind(&e.value, named));
-    let fastcgi = match get(entries, "fastcgi") {
-        Some(e) => Some(decode_use(d, e)?),
-        None => None,
-    };
+    let fastcgi = app_of_route(d, entries, &backends, to.value.pos)?;
     let no_http1 = fastcgi.is_some() || backends.iter().any(|b| b.http2);
     let health = health.map(|h| if no_http1 && !its_kind { by_connection(h) } else { h });
     if let (Some(used), Some(h)) = (&fastcgi, &health) {

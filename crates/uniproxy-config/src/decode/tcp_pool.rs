@@ -79,6 +79,10 @@ pub(super) fn decode_pool(
                 d.err(pos, "track, maxqueue, cookie, pool_name и redirect у сервера tcp не поддерживаются: только HTTP-маршруты", None);
                 return None;
             }
+            if let Some(app) = list.iter().find_map(|b| b.app) {
+                d.err(pos, format!("{}:// — только для HTTP-маршрутов", app.name()), None);
+                return None;
+            }
             Some(list)
         }),
         None => Some(Vec::new()),

@@ -208,6 +208,8 @@ pub(super) fn site_schema() -> Value {
             }), &["format"]),
             "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, у каждого ключи перекрывают его." },
             "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." },
+            "uwsgi": { "$ref": "#/$defs/uwsgi" },
+            "scgi": { "$ref": "#/$defs/scgi" },
             "log": site_log_schema(),
             "captures": object(json!({
                 "request": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/captureSpec" } },
@@ -310,7 +312,9 @@ pub(super) fn route_schema() -> Value {
             "http_response": { "type": "array", "items": { "type": "string" } },
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." },
             "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, ключи маршрута перекрывают его." },
-            "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." }
+            "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." },
+            "uwsgi": { "$ref": "#/$defs/uwsgi" },
+            "scgi": { "$ref": "#/$defs/scgi" }
         }
     })
 }

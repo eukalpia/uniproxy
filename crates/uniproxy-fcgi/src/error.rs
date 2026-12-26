@@ -24,6 +24,8 @@ pub enum FcgiError {
     BadPath,
     /// A method, header name or header value that cannot be sent as a parameter.
     BadField,
+    /// More variables than a uwsgi request can carry.
+    TooLarge,
     /// A split of the path that points outside it.
     BadSplit,
     /// A CGI head that is malformed, or that would let a value end the response head early.
@@ -43,6 +45,7 @@ impl fmt::Display for FcgiError {
             FcgiError::BadLength { kind, len } => write!(f, "FastCGI record type {kind} with length {len}"),
             FcgiError::BadPath => write!(f, "request path cannot be passed to the application"),
             FcgiError::BadField => write!(f, "request field cannot be passed to the application"),
+            FcgiError::TooLarge => write!(f, "request is too large for uwsgi"),
             FcgiError::BadSplit => write!(f, "path split is outside the path"),
             FcgiError::BadCgiHead => write!(f, "CGI response head is malformed"),
             FcgiError::CgiHeadTooLarge => write!(f, "CGI response head is too large"),

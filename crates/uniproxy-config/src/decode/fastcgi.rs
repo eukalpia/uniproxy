@@ -1,16 +1,20 @@
 //! FastCGI: `fastcgi_apps` (the applications), `fastcgi` on a route (the use of one), and the
-//! checks of both.
+//! checks of both. And `uwsgi` and `scgi` of a route, whose servers have these schemes.
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
+use crate::value;
 
 use super::rules::decode_acls;
-use super::util::{block, bool_value, fields, get, null_error, required, text, valid_header_name, valid_ident};
+use super::util::{block, bool_value, fields, get, has_ctl, null_error, required, text, typed, valid_header_name, valid_ident};
 
 const APP_KEYS: &[&str] = &["docroot", "index", "path_info", "log_stderr", "pass_header", "set_param", "acls", "keep_conn"];
 const SET_PARAM_KEYS: &[&str] = &["name", "value", "if", "unless"];
 const PASS_HEADER_KEYS: &[&str] = &["name", "if", "unless"];
+
+/// The parameters that say how long a request is: they are ours.
+const FRAMING: [&str; 2] = ["CONTENT_LENGTH", "SCGI"];
 
 /// `fastcgi_apps: { NAME: { ... } }`.
 pub(super) fn decode_fastcgi_apps(d: &mut Diags, node: &Node) -> Option<Vec<FastcgiAppDef>> {
@@ -31,8 +35,82 @@ pub(super) fn decode_fastcgi_apps(d: &mut Diags, node: &Node) -> Option<Vec<Fast
     Some(out)
 }
 
+/// What the servers of a route run, if they do not speak HTTP: the key `fastcgi` says it, or the scheme of
+/// the servers. `None`: an error, which has been told.
+pub(super) fn app_of_route(d: &mut Diags, entries: &[Entry], backends: &[Backend], to: Pos) -> Option<Option<FastcgiUse>> {
+    let scheme = backends.iter().find_map(|b| b.app);
+    let named = |app: AppScheme| Some(app) == scheme;
+    for other in [AppScheme::Uwsgi, AppScheme::Scgi].into_iter().filter(|app| !named(*app)) {
+        if let Some(e) = get(entries, other.name()) {
+            d.err(e.key_pos, format!("{0}: серверы маршрута говорят не {0}", other.name()), Some(format!("адрес сервера: {}://host:port или {}+unix:/путь", other.name(), other.name())));
+            return None;
+        }
+    }
+    let fastcgi = get(entries, "fastcgi");
+    let Some(scheme) = scheme else {
+        return fastcgi.map(|e| decode_use(d, e)).map_or(Some(None), |used| used.map(Some));
+    };
+    if backends.iter().any(|b| b.app != Some(scheme) || b.http2) || fastcgi.is_some() {
+        d.err(to, format!("{}://: все серверы маршрута должны говорить на одном протоколе", scheme.name()), None);
+        return None;
+    }
+    let (app, pos) = match get(entries, scheme.name()) {
+        Some(e) => (decode_gateway(d, &e.value, scheme)?, e.key_pos),
+        None => (FastcgiApp { protocol: protocol(scheme, 0, 0), ..FastcgiApp::default() }, to),
+    };
+    Some(Some(FastcgiUse { source: FastcgiSource::Inline(app), line: pos.line, col: pos.col }))
+}
+
+fn protocol(scheme: AppScheme, modifier1: u8, modifier2: u8) -> AppProtocol {
+    match scheme {
+        AppScheme::Uwsgi => AppProtocol::Uwsgi { modifier1, modifier2 },
+        AppScheme::Scgi => AppProtocol::Scgi,
+    }
+}
+
+/// The block `uwsgi` or `scgi`.
+fn decode_gateway(d: &mut Diags, node: &Node, scheme: AppScheme) -> Option<FastcgiApp> {
+    let keys: &[&str] = match scheme {
+        AppScheme::Uwsgi => &["mount", "set_param", "acls", "modifier1", "modifier2"],
+        AppScheme::Scgi => &["mount", "set_param", "acls"],
+    };
+    let entries = fields(d, node, keys)?;
+    let mount = match get(entries, "mount") {
+        None => Some(None),
+        Some(e) => {
+            let path = text(d, &e.value)?;
+            let good = path.starts_with('/') && !path.ends_with('/') && !has_ctl(path) && !path.split('/').skip(1).any(|part| matches!(part, "" | "." | ".."));
+            if !good {
+                d.err(e.value.pos, format!("mount: \"{path}\""), Some("путь, под которым стоит приложение, без косой черты в конце: /app".into()));
+                return None;
+            }
+            Some(Some(path.to_owned()))
+        }
+    };
+    let acls = match get(entries, "acls") {
+        Some(e) => decode_acls(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let set_param = match get(entries, "set_param") {
+        Some(e) => decode_set_params(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    if let (Some(e), Some(set)) = (get(entries, "set_param"), &set_param)
+        && let Some(ours) = set.iter().find(|p| FRAMING.iter().any(|f| p.name.replace('-', "_").eq_ignore_ascii_case(f)))
+    {
+        d.err(e.value.pos, format!("set_param: {} задаёт прокси", ours.name), None);
+        return None;
+    }
+    let mut modifier = |key: &str| match get(entries, key) {
+        None => Some(0),
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, key, 0, 255)).map(|n| n as u8),
+    };
+    let (modifier1, modifier2) = (modifier("modifier1"), modifier("modifier2"));
+    Some(FastcgiApp { protocol: protocol(scheme, modifier1?, modifier2?), mount: mount?, acls: acls?, set_param: set_param?, ..FastcgiApp::default() })
+}
+
 /// `fastcgi` of a route: a name, or an application written in place.
-pub(super) fn decode_use(d: &mut Diags, entry: &Entry) -> Option<FastcgiUse> {
+fn decode_use(d: &mut Diags, entry: &Entry) -> Option<FastcgiUse> {
     let pos = entry.key_pos;
     let source = match &entry.value.kind {
         Kind::Scalar { .. } => {
@@ -95,6 +173,8 @@ fn decode_app(d: &mut Diags, node: &Node) -> Option<FastcgiApp> {
         None => Some(true),
     };
     Some(FastcgiApp {
+        protocol: AppProtocol::Fastcgi,
+        mount: None,
         docroot: docroot?,
         index: index?,
         path_info: path_info?,
@@ -233,8 +313,15 @@ pub(super) fn check_uses(d: &mut Diags, apps: &[FastcgiAppDef], sites: &[Site]) 
 }
 
 /// What a route to FastCGI servers cannot have.
-pub(super) fn check_route(d: &mut Diags, used: &FastcgiUse, backends: &[Backend], _health: &HealthCheck) {
+pub(super) fn check_route(d: &mut Diags, used: &FastcgiUse, backends: &[Backend], health: &HealthCheck) {
     let pos = Pos { line: used.line, col: used.col };
+    if let FastcgiSource::Inline(app) = &used.source
+        && app.protocol != AppProtocol::Fastcgi
+        && health.enabled
+        && health.kind == CheckKind::Http
+    {
+        d.err(pos, "HTTP-проверка серверов uwsgi и scgi не поддерживается", Some("без type проверяется, что сервер принимает соединение".into()));
+    }
     if backends.iter().any(|b| b.http2) {
         d.err(pos, "fastcgi: сервер не может говорить и FastCGI, и HTTP/2", None);
     }

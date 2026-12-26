@@ -39,7 +39,7 @@ pub fn of_route(config: &Config, site: &Site, route: &Route, proxy: &Proxy) -> A
     }
     let rules = [&site.http_request, &site.http_response, &route.http_request, &route.http_response];
     all.extend(bandwidth(config, rules.into_iter().flatten()));
-    if let Some(app) = &proxy.fastcgi {
+    if let Some(app) = proxy.fastcgi.as_ref().filter(|app| app.is_fastcgi()) {
         all.push(match &app.source {
             FastcgiSource::Named(name) => Filter::new("fcgi", Some(name), String::new()),
             FastcgiSource::Inline(_) => Filter::new("fcgi", Some(&site.host), String::new()),

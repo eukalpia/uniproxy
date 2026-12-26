@@ -1,11 +1,12 @@
-//! One request to a FastCGI application, seen as an HTTP/1 connection.
+//! One request to a FastCGI application, or to one that speaks uwsgi or SCGI, seen as an HTTP/1 connection.
 //!
 //! The exchange with a server is written once, for the canonical HTTP/1 form that the proxy
 //! gives every request. So, as with HTTP/2 servers, a request goes in here in that form and
 //! leaves as records, and the answer comes out in it: with its `Content-Length`, or chunked.
 //!
 //! A connection carries one request at a time (PHP-FPM can do no more) and is kept for the next
-//! one when the application has said that it is done.
+//! one when the application has said that it is done. With uwsgi and SCGI the answer has no wrapping, and ends
+//! with the connection.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -15,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
-use uniproxy_fcgi::{CgiHead, Decoder, EndRequest, Event, Protocol, RequestId, begin_request, end_stdin, parse_cgi_head, stdin_frames};
+use uniproxy_fcgi::{CgiHead, Decoder, EndRequest, Event, Protocol, RequestId, Step, end_stdin, parse_app_head, parse_cgi_head, stdin_frames};
 use uniproxy_h1::{BodyKind, ChunkedDecoder, Limits, Method, Status, expects_continue, is_hop_by_hop, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream};
 
@@ -61,7 +62,8 @@ struct Receiving {
     /// The beginning of a head that came in more than one piece.
     head: Vec<u8>,
     form: Form,
-    /// The application has closed its STDOUT.
+    /// The application has closed its STDOUT; without records, it has begun to answer. The end of the
+    /// connection is the end of the answer then.
     closed: bool,
     /// The application ended the request with `REQUEST_COMPLETE`.
     completed: bool,
@@ -118,6 +120,9 @@ impl Call {
     /// The connection for another request: this one went out whole, and the application has said
     /// that it is done with it.
     pub(crate) fn into_idle(self) -> Option<Upstream> {
+        if self.asked.app.gateway.is_some() {
+            return None;
+        }
         let mut r = self.receiving.into_inner();
         let over = self.sending.get() == Sending::Done && r.is_over(&self.asked);
         (over && self.asked.app.keep_conn).then_some(self.conn)
@@ -131,6 +136,11 @@ impl Call {
             Sending::Done => (0, Cow::Borrowed(bytes)),
         };
         let left = left.checked_sub(body.len() as u64).ok_or_else(|| bad("bytes after the end of the request"))?;
+        if self.asked.app.gateway.is_some() {
+            out.extend_from_slice(&body);
+            self.sending.set(if left == 0 { Sending::Done } else { Sending::Body(left) });
+            return Ok(());
+        }
         for frame in stdin_frames(RequestId::ONE, body.len()) {
             out.extend_from_slice(&frame.header);
             out.extend_from_slice(&body[frame.body]);
@@ -172,7 +182,6 @@ impl Call {
             .filter(|h| !(waits && h.name.eq_ignore_ascii_case(b"expect")))
             .map(|h| uniproxy_fcgi::Header { name: h.name, value: h.value })
             .collect();
-        begin_request(out, RequestId::ONE, self.asked.app.keep_conn);
         self.asked.write(out, method_bytes(&req.method), req.target, &headers, length).map_err(bad)?;
         Ok((length, body))
     }
@@ -237,8 +246,15 @@ impl Receiving {
 
     /// Reads the next thing that the application has said. `false`: nothing more is here.
     fn step(&mut self, call: &Call) -> io::Result<bool> {
-        let step = self.decoder.decode(self.raw.as_slice()).map_err(bad)?;
         let app = &call.asked.app;
+        let step = match app.gateway {
+            None => self.decoder.decode(self.raw.as_slice()).map_err(bad)?,
+            Some(_) => {
+                let all = self.raw.len();
+                self.closed |= all > 0;
+                Step { consumed: all, event: (all > 0).then_some(Event::Stdout(0..all)) }
+            }
+        };
         let mut used = step.consumed;
         match step.event {
             None => {
@@ -303,9 +319,12 @@ impl Receiving {
             }
         };
         let mut fields = [uniproxy_fcgi::Header::default(); MAX_FIELDS];
-        match parse_cgi_head(so_far, call.max_head, &mut fields).map_err(bad)? {
+        let is_plain = call.asked.app.gateway.is_some();
+        let parse = if is_plain { parse_app_head } else { parse_cgi_head };
+        match parse(so_far, call.max_head, &mut fields).map_err(bad)? {
             uniproxy_fcgi::Status::Complete { value, head_len } => {
-                self.form = answer_head(&value, call.head_request.get(), &mut self.text);
+                let is_chunked = is_plain && comes_in_chunks(&value)?;
+                self.form = answer_head(&value, call.head_request.get(), is_chunked, &mut self.text);
                 Ok(Some(head_len - had))
             }
             uniproxy_fcgi::Status::Partial => {
@@ -356,9 +375,21 @@ impl Receiving {
     }
 }
 
+/// Whether the application has put its body into chunks, as some do for a server of HTTP. Then the chunks go
+/// on as they are, and are checked like those of any server.
+fn comes_in_chunks(head: &CgiHead<'_, '_>) -> io::Result<bool> {
+    let of = |name: &'static [u8]| head.headers.iter().filter(move |h| h.name.eq_ignore_ascii_case(name));
+    let mut codings = of(b"transfer-encoding");
+    match (codings.next(), codings.next()) {
+        (None, _) => Ok(false),
+        (Some(only), None) if only.value.eq_ignore_ascii_case(b"chunked") && of(b"content-length").next().is_none() => Ok(true),
+        _ => Err(bad("the framing of the answer")),
+    }
+}
+
 /// Writes the head of an answer in its HTTP/1 form and says how the body follows. The framing is
 /// ours, so the fields about a connection are left out.
-fn answer_head(head: &CgiHead<'_, '_>, head_request: bool, out: &mut Vec<u8>) -> Form {
+fn answer_head(head: &CgiHead<'_, '_>, head_request: bool, is_chunked: bool, out: &mut Vec<u8>) -> Form {
     let mut line = |parts: &[&[u8]]| {
         parts.iter().for_each(|p| out.extend_from_slice(p));
         out.extend_from_slice(b"\r\n");
@@ -379,7 +410,7 @@ fn answer_head(head: &CgiHead<'_, '_>, head_request: bool, out: &mut Vec<u8>) ->
         _ if has(b"content-length") => Form::Raw,
         _ => {
             line(&[b"transfer-encoding: chunked"]);
-            Form::Chunked
+            if is_chunked { Form::Raw } else { Form::Chunked }
         }
     };
     line(&[]);

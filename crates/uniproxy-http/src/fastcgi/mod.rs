@@ -1,4 +1,5 @@
-//! Routes to FastCGI applications, PHP-FPM above all (HAProxy `fcgi-app`).
+//! Routes to FastCGI applications, PHP-FPM above all (HAProxy `fcgi-app`), and to those that speak uwsgi or
+//! SCGI.
 //!
 //! [`App`] is an application as the configuration describes it. While a request is decided it
 //! settles what the application is told about it ([`Asked`]). A [`Call`] then carries the request
@@ -13,9 +14,9 @@ use std::sync::Arc;
 use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Condition};
 use uniproxy_acl::conv::Scratch;
-use uniproxy_config::model::FastcgiApp;
-use uniproxy_fcgi::{Application, Header, HttpVersion, PathSplit, RequestId, decode_path, is_value, write_params};
-use uniproxy_h1::Version;
+use uniproxy_config::model::{AppProtocol, FastcgiApp};
+use uniproxy_fcgi::{Application, Gateway, Header, HttpVersion, PathSplit, RequestId, begin_request, decode_path, is_value, write_gateway, write_params};
+use uniproxy_h1::{Status, Version, parse_request};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
 
@@ -23,12 +24,17 @@ pub(crate) use call::Call;
 
 use crate::client_conn::Speaks;
 use crate::ctx::ReqCtx;
+use crate::fields::Room;
 use crate::head::split_target;
 
 /// An application, compiled.
 pub(crate) struct App {
     /// What the log calls it.
     name: String,
+    /// It speaks uwsgi or SCGI. `None`: FastCGI.
+    gateway: Option<Gateway>,
+    /// The path that a uwsgi or SCGI application is mounted at.
+    mount: Vec<u8>,
     docroot: Vec<u8>,
     index: Vec<u8>,
     path_info: Option<Regex>,
@@ -81,11 +87,18 @@ impl App {
         (errors.len() == known).then(|| {
             Arc::new(App {
                 name: name.to_string(),
+                gateway: match app.protocol {
+                    AppProtocol::Fastcgi => None,
+                    AppProtocol::Uwsgi { modifier1, modifier2 } => Some(Gateway::Uwsgi { modifier1, modifier2 }),
+                    AppProtocol::Scgi => Some(Gateway::Scgi),
+                },
+                mount: app.mount.clone().unwrap_or_default().into_bytes(),
                 docroot: app.docroot.clone().into_bytes(),
                 index: app.index.clone().unwrap_or_default().into_bytes(),
                 path_info,
                 log_stderr: app.log_stderr,
-                keep_conn: app.keep_conn,
+                // (Uwsgi and SCGI end with the connection.)
+                keep_conn: app.keep_conn && app.protocol == AppProtocol::Fastcgi,
                 pass_header,
                 set_param,
             })
@@ -120,7 +133,10 @@ impl App {
         }
         Some(Asked {
             app: self.clone(),
-            split: self.path_info.as_ref().and_then(|re| split_path(re, &path)),
+            split: match self.gateway {
+                None => self.path_info.as_ref().and_then(|re| split_path(re, &path)),
+                Some(_) => Some(below(&self.mount, &path)),
+            },
             path,
             pass,
             set,
@@ -139,10 +155,36 @@ impl App {
 }
 
 impl Asked {
-    /// Appends the PARAMS of the request with this method, target, fields and size of body.
+    /// Whether the application cannot be asked with a head like `head`: uwsgi has room for 64 KB. Any other
+    /// answer than this one would be the fault of the server.
+    pub(crate) fn is_too_large(&self, head: &[u8]) -> bool {
+        let Some(gateway @ Gateway::Uwsgi { .. }) = self.app.gateway else { return false };
+        let set: usize = self.set.iter().map(|(_, value)| value.len()).sum();
+        if !uniproxy_fcgi::may_be_too_large(head.len() + set) {
+            return false;
+        }
+        let (mut fields, limits) = Room::for_own(head);
+        let Ok(Status::Complete { value: req, .. }) = parse_request(head, &limits, fields.get()) else { return false };
+        let headers: Vec<Header<'_>> = req.headers.iter().map(|h| Header { name: h.name, value: h.value }).collect();
+        let tried = self.with_request(crate::head::method_bytes(&req.method), req.target, &headers, u64::MAX, |request| write_gateway(&mut Vec::new(), gateway, request));
+        matches!(tried, Err(uniproxy_fcgi::FcgiError::TooLarge))
+    }
+
+    /// Appends all that comes before the body of a request with this method, target, fields and size of body.
     fn write(&self, out: &mut Vec<u8>, method: &[u8], target: &[u8], headers: &[Header<'_>], length: u64) -> Result<(), uniproxy_fcgi::FcgiError> {
         let app = &self.app;
-        let pass: Vec<&[u8]> = self.pass.iter().map(|&i| app.pass_header[i].0.as_bytes()).collect();
+        self.with_request(method, target, headers, length, |request| {
+            if let Some(gateway) = app.gateway {
+                return write_gateway(out, gateway, request);
+            }
+            let pass: Vec<&[u8]> = self.pass.iter().map(|&i| app.pass_header[i].0.as_bytes()).collect();
+            begin_request(out, RequestId::ONE, app.keep_conn);
+            write_params(out, RequestId::ONE, &Application { docroot: &app.docroot, index: &app.index, pass_headers: &pass }, request)
+        })
+    }
+
+    fn with_request<R>(&self, method: &[u8], target: &[u8], headers: &[Header<'_>], length: u64, f: impl FnOnce(&uniproxy_fcgi::Request<'_>) -> R) -> R {
+        let app = &self.app;
         let extra: Vec<(&[u8], &[u8])> = self.set.iter().map(|(i, v)| (app.set_param[*i].0.as_bytes(), v.as_slice())).collect();
         let request = uniproxy_fcgi::Request {
             method,
@@ -158,7 +200,7 @@ impl Asked {
             split: self.split.clone(),
             extra: &extra,
         };
-        write_params(out, RequestId::ONE, &Application { docroot: &app.docroot, index: &app.index, pass_headers: &pass }, &request)
+        f(&request)
     }
 }
 
@@ -174,11 +216,19 @@ fn split_path(re: &Regex, path: &[u8]) -> Option<PathSplit> {
     Some(PathSplit { script: found.get(1)?.range(), info: found.get(2).map(|m| m.range()) })
 }
 
+/// The mount point and what is below it, if `path` is; otherwise the application is asked for the whole path.
+fn below(mount: &[u8], path: &[u8]) -> PathSplit {
+    let at = path.strip_prefix(mount).filter(|rest| matches!(rest.first(), None | Some(b'/'))).map_or(0, |_| mount.len());
+    PathSplit { script: 0..at, info: Some(at..path.len()) }
+}
+
 #[cfg(test)]
 impl App {
     pub(super) fn for_test() -> App {
         App {
             name: "test".to_owned(),
+            gateway: None,
+            mount: Vec::new(),
             docroot: b"/srv".to_vec(),
             index: Vec::new(),
             path_info: None,

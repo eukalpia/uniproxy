@@ -532,6 +532,8 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             if plan.fastcgi.is_some() && (request.body == BodyKind::Chunked || request.recoded.is_some()) && !request.whole {
                 // An application reads as much as it is told: PHP would take the body for empty.
                 Err(Fail::Answer(411, "PR"))
+            } else if plan.fastcgi.as_ref().is_some_and(|asked| asked.is_too_large(&request.head[..request.head.len().saturating_sub(request.sent as usize)])) {
+                Err(Fail::Answer(431, "PR"))
             } else {
                 // What goes with the head goes in one piece, when it is its turn.
                 request.pace.turn(Way::Up, request.sent as usize, |_| {}).await;

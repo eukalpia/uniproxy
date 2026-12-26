@@ -23,7 +23,7 @@ use super::util::{LIST_MSG, bool_value, fields, get, null_error, parse_count, pl
 
 const ROUTE_KEYS: &[&str] = &[
     "name", "id", "guid", "path", "methods", "header", "query", "if", "unless", "by_name", "use_route", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "server_state", "checkcache",
-    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts", "spoe", "forward_auth", "tracing", "stats", "max_body", "mirror", "replace", "signed",
+    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "uwsgi", "scgi", "bandwidth", "alerts", "spoe", "forward_auth", "tracing", "stats", "max_body", "mirror", "replace", "signed",
 ];
 
 /// What goes with `use_route`.
@@ -155,7 +155,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
         _ if used.is_some() => used.and_then(|e| decode_use_route(d, &e.value)),
         _ if stats.is_some() => stats.and_then(|e| decode_stats_page(d, &e.value)).map(Action::Stats),
         Some(r) => {
-            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "server_state", "checkcache", "fastcgi", "bandwidth", "alerts", "mirror", "replace"] {
+            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "server_state", "checkcache", "fastcgi", "uwsgi", "scgi", "bandwidth", "alerts", "mirror", "replace"] {
                 if let Some(e) = get(entries, key) {
                     d.err(
                         e.key_pos,
