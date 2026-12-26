@@ -7087,8 +7087,8 @@
   ours: "stats.refresh -> заголовок Refresh; тест the_page_and_its_other_forms_show_the_numbers_of_show_stat"
 "proxy/stats show-node":
   status: done
-  ours: "stats.node; тесты whatever_the_texts_say_they_are_only_text, a_section_for_statistics_is_a_site_with_the_page"
-  note: "идентификаторы мастера и рабочего процесса (worker-id) не показываются"
+  ours: "stats.node; тесты whatever_the_texts_say_they_are_only_text, a_section_for_statistics_is_a_site_with_the_page, an_imported_listen_stats_is_a_page_that_works"
+  note: "с именем узла показываются master-id и worker-id, как в HAProxy"
 "proxy/stats show-desc":
   status: done
   ours: "stats.description; тесты the_page_and_its_other_forms_show_the_numbers_of_show_stat, a_section_for_statistics_is_a_site_with_the_page"

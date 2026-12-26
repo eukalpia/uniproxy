@@ -59,6 +59,7 @@ impl StatsRoute {
             ("cache-control", "no-store".into()),
             ("x-content-type-options", "nosniff".into()),
             ("x-frame-options", "DENY".into()),
+            ("cross-origin-resource-policy", "same-origin".into()),
             ("content-security-policy", office.policy().into()),
             // (Not `no-referrer`: the browser would not say where the form comes from.)
             ("referrer-policy", "same-origin".into()),

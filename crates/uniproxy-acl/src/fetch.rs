@@ -70,7 +70,7 @@ pub(crate) use args::takes_table;
 pub use args::{ArgError, check_args};
 pub use before_request::before_any_request;
 pub use misc::uuid_v7;
-pub use process::{Process, set_master_id, set_process, set_worker_id};
+pub use process::{Process, process_ids, set_master_id, set_process, set_worker_id};
 pub(crate) use args::check_names;
 pub use not_impl::NOT_IMPLEMENTED;
 pub use wants::{Wanted, want_chains, wanted};

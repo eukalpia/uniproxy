@@ -2,7 +2,7 @@
 //! elsewhere (`stats_page::Office`): here it is decided what is asked for, and what the answer means.
 
 use uniproxy_acl::ctx::Ctx as _;
-use uniproxy_core::stats_page::Told;
+use uniproxy_core::stats_page::{Form, Told};
 use uniproxy_h1::BodyKind;
 use uniproxy_rules::Edits;
 
@@ -51,7 +51,7 @@ impl Eval<'_> {
         }
         let user = self.memo.user.get().map(String::as_str);
         if !is_post(&d.parts.req.method) {
-            view.token = if admin { stats_page::token(page.number, user) } else { None };
+            view.token = if admin && view.form == Form::Html { stats_page::token(page.number, user) } else { None };
             return self.wait(Wait::Statistics(Ask::Page(page.number, view)), stage, all_ran);
         }
         if !admin || !is_from_here(d.parts.req.headers, d.target.host) {

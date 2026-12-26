@@ -5,15 +5,18 @@
 //!   second after.
 //! - After each job the thread rests three times as long as it has worked: all pages together take a
 //!   quarter of one processor at most, whoever asks, and how often.
+//! - One address cannot fill the queue.
 //! - The texts that clients are still reading have a limit together.
 
 use std::cell::{Cell, RefCell};
+use std::net::IpAddr;
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use uniproxy_core::names::lookup::owner_key;
 use uniproxy_core::stats_page::{Act, Keeper, Page, Told, TooLarge, View};
 use uniproxy_rt as rt;
 
@@ -22,6 +25,9 @@ const KEPT: Duration = Duration::from_secs(1);
 /// Different pages, and actions, that may wait for the thread. (It keeps no answers by itself: a text
 /// that nobody reads any more has to go.)
 const BOUNDS: rt::Bounds = rt::Bounds { at_once: 64, kept: 0 };
+/// Of these, those of one address: nobody can keep the others from their page. (Who asks for a page
+/// that is being made already does not count.)
+const PER_CLIENT: usize = 16;
 /// The longest that a client waits for its page.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The largest text, and the most that all texts may take that somebody still reads. (Ten thousand
@@ -108,7 +114,7 @@ impl Office {
         };
         let said = self.pages.iter().filter_map(of_nobody).collect();
         let pages = self.pages.clone();
-        let desk = rt::Desk::open("uniproxy-stats", BOUNDS, move |ask| {
+        let desk = rt::Desk::open_per_owner("uniproxy-stats", BOUNDS, PER_CLIENT, move |ask| {
             let (keeper, pages) = (keeper.clone(), pages.clone());
             async move { (ROOM.with(Rc::clone).answer(&*keeper, &pages, ask).await, Duration::ZERO) }
         });
@@ -121,9 +127,10 @@ impl Office {
         self.open.get().map_or("default-src 'none'", |o| &o.policy)
     }
 
-    pub(crate) async fn ask(&self, ask: Ask) -> Answer {
+    /// `client`: who asks.
+    pub(crate) async fn ask(&self, ask: Ask, client: Option<IpAddr>) -> Answer {
         let Some(open) = self.open.get() else { return Answer::Busy };
-        match rt::timeout(PATIENCE, std::pin::pin!(open.desk.ask(ask))).await {
+        match rt::timeout(PATIENCE, std::pin::pin!(open.desk.ask_for(ask, client.map(owner_key)))).await {
             Ok(Some(answer)) => answer,
             _ => Answer::Busy,
         }
@@ -248,7 +255,7 @@ mod tests {
             for _ in 0..500 {
                 let (office, done) = (office.clone(), done.clone());
                 rt::spawn(async move {
-                    assert_eq!(&text(office.ask(found("x")).await)[..], b"0");
+                    assert_eq!(&text(office.ask(found("x"), None).await)[..], b"0");
                     done.set(done.get() + 1);
                 });
             }
@@ -263,9 +270,9 @@ mod tests {
     fn a_text_is_kept_for_a_second_and_not_after_an_action() {
         rt::block_on(async {
             let (office, _) = office(Slow::default());
-            let get = async || text(office.ask(found("x")).await)[0];
+            let get = async || text(office.ask(found("x"), None).await)[0];
             assert_eq!((get().await, get().await), (b'0', b'0'));
-            assert!(matches!(office.ask(act()).await, Answer::Told(Told::Done)));
+            assert!(matches!(office.ask(act(), None).await, Answer::Told(Told::Done)));
             assert_eq!(get().await, b'1');
             rt::sleep(KEPT + Duration::from_millis(50)).await;
             assert_eq!(get().await, b'2');
@@ -280,7 +287,7 @@ mod tests {
             let (office, keeper) = office(Slow { work, ..Slow::default() });
             let began = Instant::now();
             for i in 0..10 {
-                text(office.ask(found(&i.to_string())).await);
+                text(office.ask(found(&i.to_string()), None).await);
             }
             assert_eq!(keeper.writes.load(SeqCst), 10);
             assert!(began.elapsed() >= work * (10 + 9 * 3), "{:?}", began.elapsed());
@@ -295,7 +302,7 @@ mod tests {
             for i in 0..BOUNDS.at_once + 40 {
                 let (office, refused) = (office.clone(), refused.clone());
                 rt::spawn(async move {
-                    if matches!(office.ask(found(&i.to_string())).await, Answer::Busy) {
+                    if matches!(office.ask(found(&i.to_string()), None).await, Answer::Busy) {
                         refused.set(refused.get() + 1);
                     }
                 });
@@ -306,22 +313,53 @@ mod tests {
         });
     }
 
+    /// One who asks for ever other pages gets no further than his share; a hundred behind one address
+    /// who look at the same few pages all get them.
+    #[test]
+    fn one_address_leaves_room_for_the_others() {
+        rt::block_on(async {
+            let (office, _) = office(Slow { work: Duration::from_millis(20), ..Slow::default() });
+            let (greedy, honest) = (Some("192.0.2.1".parse().unwrap()), Some("192.0.2.2".parse().unwrap()));
+            let refused = Rc::new(Cell::new(0));
+            for i in 0..BOUNDS.at_once {
+                let (office, refused) = (office.clone(), refused.clone());
+                rt::spawn(async move {
+                    if matches!(office.ask(found(&i.to_string()), greedy).await, Answer::Busy) {
+                        refused.set(refused.get() + 1);
+                    }
+                });
+            }
+            let served = Rc::new(Cell::new(0));
+            for i in 0..100 {
+                let (office, served) = (office.clone(), served.clone());
+                rt::spawn(async move {
+                    text(office.ask(found(["all", "api", "web"][i % 3]), honest).await);
+                    served.set(served.get() + 1);
+                });
+            }
+            while served.get() < 100 {
+                rt::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(refused.get(), BOUNDS.at_once - PER_CLIENT);
+        });
+    }
+
     #[test]
     fn texts_that_are_still_read_have_a_limit_together() {
         rt::block_on(async {
             let (office, _) = office(Slow { size: 60 << 20, ..Slow::default() });
             let mut read = Vec::new();
             for i in 0..4 {
-                read.push(text(office.ask(found(&i.to_string())).await));
+                read.push(text(office.ask(found(&i.to_string()), None).await));
             }
-            assert!(matches!(office.ask(found("one more")).await, Answer::Busy));
+            assert!(matches!(office.ask(found("one more"), None).await, Answer::Busy));
             read.clear();
             rt::sleep(KEPT * 2).await;
-            text(office.ask(found("one more")).await);
+            text(office.ask(found("one more"), None).await);
         });
         rt::block_on(async {
             let (office, _) = office(Slow { size: MOST_TEXT + 1, ..Slow::default() });
-            assert!(matches!(office.ask(found("x")).await, Answer::TooLarge));
+            assert!(matches!(office.ask(found("x"), None).await, Answer::TooLarge));
         });
     }
 
@@ -330,9 +368,9 @@ mod tests {
         rt::block_on(async {
             let (office, _) = office(Slow { panics: true, ..Slow::default() });
             for name in ["a", "b"] {
-                assert!(matches!(office.ask(found(name)).await, Answer::Busy));
+                assert!(matches!(office.ask(found(name), None).await, Answer::Busy));
             }
-            assert!(matches!(office.ask(act()).await, Answer::Told(Told::Done)));
+            assert!(matches!(office.ask(act(), None).await, Answer::Told(Told::Done)));
         });
     }
 
@@ -342,7 +380,7 @@ mod tests {
             assert!(Office::of(Vec::new()).is_none());
             let page = Page { uri: "/s".into(), scope: vec!["api".into()], ..Page::default() };
             let office = Office::of(vec![Arc::new(page)]).unwrap();
-            assert!(matches!(office.ask(found("x")).await, Answer::Busy));
+            assert!(matches!(office.ask(found("x"), None).await, Answer::Busy));
             assert!(office.open(Arc::new(Slow::default())).unwrap()[0].contains("api"));
         });
     }

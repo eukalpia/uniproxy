@@ -20,6 +20,10 @@ fn ask(port: u16, line: &str, login: bool, fields: &str, body: &str) -> (u16, St
     (said[9..12].parse().unwrap(), said)
 }
 
+fn token_of(page: &str) -> String {
+    page.split_once("name=\"token\" value=\"").unwrap().1.split_once('"').unwrap().0.to_owned()
+}
+
 fn haproxy(page: u16, db: u16, [one, two]: [u16; 2]) -> String {
     format!(
         "global\n\
@@ -52,19 +56,20 @@ fn an_imported_listen_stats_is_a_page_that_works() {
     let (lines, log) = mpsc::channel();
     let stderr = BufReader::new(child.stderr.take().unwrap());
     std::thread::spawn(move || stderr.lines().map_while(Result::ok).for_each(|l| _ = lines.send(l)));
+    let master = child.id();
     let _running = Proc(child);
 
     let (status, said) = ask(page, "GET /", false, "", "");
     assert!(status == 401 && said.contains("Basic realm=\"HAProxy Statistics\"") && !said.contains("d1"), "{said}");
     let (status, said) = ask(page, "GET /", true, "", "");
     let listener = format!("tcp:127.0.0.1:{db}");
-    for part in [" on lb-1</title>", "refresh: 10", &listener, "value=\"d1\"", "value=\"d2\""] {
+    for part in [" on lb-1</title>", "node lb-1 ", "master-id ", "worker-id ", "refresh: 10", &listener, "value=\"d1\"", "value=\"d2\""] {
         assert!(status == 200 && said.contains(part), "no {part} in {said}");
     }
     let (_, csv) = ask(page, "GET /;csv", true, "", "");
     assert!(csv.contains(&format!("\n{listener},d1,")) && csv.contains("\nhttp,FRONTEND,"), "{csv}");
 
-    let token = said.split_once("name=\"token\" value=\"").unwrap().1.split_once('"').unwrap().0;
+    let token = token_of(&said);
     let act = |token: &str| {
         let body = format!("s=d2&action=maint&b=tcp%3A127.0.0.1%3A{db}&token={token}");
         let fields = format!("Origin: http://lb.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n", body.len());
@@ -77,7 +82,7 @@ fn an_imported_listen_stats_is_a_page_that_works() {
     };
     let (status, said) = act("0123");
     assert!(status == 303 && said.contains("location: /;st=DENY") && state() == "UP", "{said}");
-    let (status, said) = act(token);
+    let (status, said) = act(&token);
     assert!(status == 303 && said.contains("location: /;st=DONE") && state() == "MAINT", "{said}");
 
     let until = Instant::now() + Duration::from_secs(5);
@@ -90,6 +95,16 @@ fn an_imported_listen_stats_is_a_page_that_works() {
         }
     };
     assert!(told.contains("user admin at 127.0.0.1:") && told.contains(&format!("maint for d2 in {listener}")), "{told}");
+
+    // The next process has other tokens.
+    assert!(Command::new("kill").args(["-HUP", &master.to_string()]).status().unwrap().success());
+    let until = Instant::now() + Duration::from_secs(15);
+    while token_of(&ask(page, "GET /", true, "", "").1) == token {
+        assert!(Instant::now() < until, "no new process");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (status, said) = act(&token);
+    assert!(status == 303 && said.contains("location: /;st=DENY"), "{said}");
 }
 
 #[test]

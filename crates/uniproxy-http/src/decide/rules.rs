@@ -152,7 +152,9 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     if e.edits.as_ref().and_then(Edits::uri).is_some_and(|u| is_suspicious_path(split_origin(&split_target(u).1).0)) {
         return Err(d.error(Some(route), 400));
     }
-    if let RouteRt::Stats(page) = &svc.routes[route] {
+    if proxy.is_none()
+        && let RouteRt::Stats(page) = &svc.routes[route]
+    {
         return Err(e.statistics(page, route));
     }
     // After the rules, as HAProxy evaluates it.

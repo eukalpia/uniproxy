@@ -93,7 +93,8 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
                 Err(gone) => Err(gone),
             },
             Wait::Statistics(ask) => {
-                let made = async { if let Some(office) = &w.svc.stats_office { office.ask(ask).await } else { Answer::Busy } };
+                let client = memo.client_ip();
+                let made = async { if let Some(office) = &w.svc.stats_office { office.ask(ask, client).await } else { Answer::Busy } };
                 request.unless_gone(Box::pin(made)).await.map(|answer| memo.statistics = Some(answer))
             }
         };

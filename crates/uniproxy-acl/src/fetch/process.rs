@@ -63,6 +63,11 @@ pub fn set_master_id(id: String) {
     let _ = MASTER_ID.set(id);
 }
 
+/// The identifier of the master, if there is one, and that of the worker.
+pub fn process_ids() -> [Option<&'static str>; 2] {
+    [&MASTER_ID, &WORKER_ID].map(|id| id.get().map(String::as_str))
+}
+
 /// `worker_id`: nothing before it is set.
 pub(super) fn worker_id<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     Some(Sample::Str(Cow::Borrowed(WORKER_ID.get()?.as_bytes())))

@@ -147,7 +147,7 @@ pub fn backend_name(action: &Action) -> &str {
             Address::Name { host, .. } => host,
             _ => panic!("ожидали имя бэкенда"),
         },
-        Action::Redirect(_) | Action::Use(_) => panic!("ожидали проксирование"),
+        Action::Redirect(_) | Action::Use(_) | Action::Stats(_) => panic!("ожидали проксирование"),
     }
 }
 

@@ -96,6 +96,12 @@ fn head(out: &mut String, keeper: &StatsKeeper, page: &Page, view: &View) {
     let up = keeper.started.elapsed().as_secs();
     let facts = [node, version.map(str::to_owned), Some(format!("up for {}", Span(up))), Some(format!("{} threads", keeper.threads))];
     out.push_str(&facts.into_iter().flatten().collect::<Vec<_>>().join(" &middot; "));
+    if page.node.is_some() {
+        // As HAProxy: they tell one process from the next after a reload.
+        for (name, id) in ["master-id", "worker-id"].iter().zip(uniproxy_acl::fetch::process_ids()).filter_map(|(name, id)| Some((name, id?))) {
+            put!(out, " &middot; {name} {}", Text(id));
+        }
+    }
     put!(out, "</p>\n");
     if let Some(d) = &page.description {
         put!(out, "<p>{}</p>\n", Text(d));
