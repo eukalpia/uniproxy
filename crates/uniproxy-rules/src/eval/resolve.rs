@@ -20,6 +20,21 @@ pub(super) fn ask(
     edits: &mut Edits,
     mode: spoe::SpoeMode,
 ) -> Option<bool> {
+    let stops = act(action, index, ctx, scratch, edits, mode)?;
+    // The expressions of a rule that waits for an answer are not evaluated again, those of one that
+    // waits for anything else are: what their converters have written counts once.
+    edits.settle(!stops || edits.suspended() == Some(Suspend::Lookup));
+    Some(stops)
+}
+
+fn act(
+    action: &Action,
+    index: usize,
+    ctx: &dyn Ctx,
+    scratch: &mut Scratch,
+    edits: &mut Edits,
+    mode: spoe::SpoeMode,
+) -> Option<bool> {
     match action {
         Action::SpoeEvent { engine, event, messages, once_per_session } => {
             return Some(spoe::eval_call(
@@ -64,7 +79,14 @@ pub(super) fn ask(
         return Some(false);
     }
     let question = match action {
-        Action::Resolve(arg) => lookup_of(arg, ctx, scratch, edits).map(Question::Address),
+        Action::Resolve(arg) => {
+            let name = lookup_of(arg, ctx, scratch, edits);
+            if ctx.undecided() {
+                edits.suspend(Suspend::Answer, index);
+                return Some(true);
+            }
+            name.map(Question::Address)
+        }
         Action::CheckCert { .. } => ctx.ssl_client_cert().map(|cert| Question::Revocation { cert: cert.to_vec(), chain: chain(ctx) }),
         _ => return None,
     };
