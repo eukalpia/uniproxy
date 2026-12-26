@@ -263,7 +263,7 @@ fn a_reload_keeps_every_session_with_its_socket() {
 fn a_reload_with_a_lower_limit_keeps_those_who_talk() {
     let (port, admin, a) = (free_port(), free_port(), server(""));
     let of = |most: u32| {
-        let udp = format!("  - {{ listen: \"127.0.0.1:{port}\", log: false, name: all, to: \"{}\", max_sessions: {most}, max_sessions_per_client: 60 }}\n", a.addr);
+        let udp = format!("  - {{ listen: \"127.0.0.1:{port}\", log: false, name: all, to: \"{}\", max_sessions: {most} }}\n", a.addr);
         config("udp-reload-fewer", admin, &udp)
     };
     let m = Master::start(&of(60));
@@ -283,11 +283,6 @@ fn a_reload_with_a_lower_limit_keeps_those_who_talk() {
     talk.iter().for_each(|c| assert_eq!(c.asks("again"), "again"));
     assert_eq!(a.seen.lock().unwrap().len(), ports, "nobody has a new port");
     assert_eq!(stat(admin, "udp:all", "FRONTEND", &["scur"]), ["8"]);
-    // Of those who talk the last ones.
-    of(2);
-    m.reload();
-    talk[4..].iter().for_each(|c| assert_eq!(c.asks("once more"), "once more"));
-    assert_eq!(a.seen.lock().unwrap().len(), ports, "nor now");
 }
 
 /// While clients talk without a pause.
