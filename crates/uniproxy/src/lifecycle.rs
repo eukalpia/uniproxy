@@ -20,11 +20,14 @@ pub(crate) static CONNECTIONS: OnceLock<Arc<Global>> = OnceLock::new();
 /// file beside `path`, which then replaces `path`: a link at `path` is replaced, not followed, and
 /// as root no parent link of another user is followed.
 pub(crate) fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
-    let body = format!("{}\n", std::process::id());
-    uniproxy_io::file::write_atomic_no_follow(path, body.as_bytes(), 0o644, false)
+    uniproxy_io::file::write_atomic_no_follow(path, body_of_pidfile().as_bytes(), 0o644, false)
         .map_err(|e| format!("run.pidfile {}: {e}", path.display()))?;
     let _ = PIDFILE.set(path.to_path_buf());
     Ok(())
+}
+
+fn body_of_pidfile() -> String {
+    format!("{}\n", std::process::id())
 }
 
 /// Whether a pid file can be written there, told before anything else is done.
@@ -35,10 +38,8 @@ pub(crate) fn check_pidfile(path: &std::path::Path) -> Result<(), String> {
 /// Removes the pid file this process wrote, if any, and if it is not of another process by now. Also
 /// called before a forced exit, which skips destructors.
 pub(crate) fn remove_pidfile() {
-    if let Some(p) = PIDFILE.get()
-        && std::fs::read_to_string(p).is_ok_and(|pid| pid.trim() == std::process::id().to_string())
-    {
-        let _ = std::fs::remove_file(p);
+    if let Some(p) = PIDFILE.get() {
+        let _ = uniproxy_io::file::remove_if_it_holds(p, body_of_pidfile().as_bytes());
     }
 }
 

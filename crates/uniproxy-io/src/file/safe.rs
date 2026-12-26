@@ -374,62 +374,21 @@ pub fn make_dir_for(path: &Path, uid: Option<u32>, gid: Option<u32>) -> io::Resu
     Ok(())
 }
 
-/// Verifies that the parent path of `path` does not traverse a symbolic link owned by another
-/// user when running as root.
-pub(crate) fn verify_parent_for_bind(path: &Path) -> io::Result<()> {
-    open_parent(path, trusted_link_owner()).map(drop)
-}
-
-/// Sets ownership and permissions on a Unix domain socket without following symbolic links at the
-/// final component or (when running as root) links owned by another user along the parent path.
-/// Refuses if `path` is not a socket.
-pub(crate) fn set_socket_access(path: &Path, uid: Option<u32>, gid: Option<u32>, mode: u32) -> io::Result<()> {
-    set_socket_access_as(path, uid, gid, mode, trusted_link_owner())
-}
-
-fn set_socket_access_as(path: &Path, uid: Option<u32>, gid: Option<u32>, mode: u32, trusted_uid: Option<u32>) -> io::Result<()> {
-    let (dir, name) = open_parent(path, trusted_uid)?;
-    let st = lstat_at(dir.as_raw_fd(), &name)?;
-    if st.st_mode & libc::S_IFMT != libc::S_IFSOCK {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "path is not a unix socket"));
-    }
-    if uid.is_some() || gid.is_some() {
-        let u = uid.map_or((!0u32) as libc::uid_t, |u| u as libc::uid_t);
-        let g = gid.map_or((!0u32) as libc::gid_t, |g| g as libc::gid_t);
-        // SAFETY: `dir` is open, `name` is NUL-terminated, and AT_SYMLINK_NOFOLLOW avoids links.
-        cvt(unsafe { libc::fchownat(dir.as_raw_fd(), name.as_ptr(), u, g, libc::AT_SYMLINK_NOFOLLOW) })?;
-    }
-    // macOS honors AT_SYMLINK_NOFOLLOW on fchmodat; Linux returns ENOTSUP, so re-verify S_IFSOCK
-    // via lstat_at right before fchmodat(..., 0) there.
-    #[cfg(target_os = "macos")]
-    let chmod_flags = libc::AT_SYMLINK_NOFOLLOW;
-    #[cfg(not(target_os = "macos"))]
-    let chmod_flags = {
-        let st2 = lstat_at(dir.as_raw_fd(), &name)?;
-        if st2.st_mode & libc::S_IFMT != libc::S_IFSOCK {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "path is not a unix socket"));
-        }
-        0
-    };
-    // SAFETY: `dir` is open and `name` is NUL-terminated.
-    cvt(unsafe { libc::fchmodat(dir.as_raw_fd(), name.as_ptr(), mode as libc::mode_t, chmod_flags) })?;
-    Ok(())
-}
-
-/// Removes `path` only if it is a Unix domain socket (and, when `expected_id` is `Some`, matches
-/// that `(dev, ino)`), refusing parent symlinks owned by another user when running as root.
-pub(crate) fn unlink_socket_no_follow(path: &Path, expected_id: Option<(u64, u64)>) -> io::Result<()> {
+/// Removes the regular file `path` if it holds `bytes` and nothing else, and says whether it did. A link at
+/// `path` is not followed, and what is no file does not hold anybody up.
+pub fn remove_if_it_holds(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     let (dir, name) = open_parent(path, trusted_link_owner())?;
-    let st = lstat_at(dir.as_raw_fd(), &name)?;
-    if st.st_mode & libc::S_IFMT != libc::S_IFSOCK {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "there is a file of this name that is not a socket"));
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let file = File::from(openat(dir.as_raw_fd(), &name, flags)?);
+    if !file.metadata()?.is_file() {
+        return Ok(false);
     }
-    if let Some((dev, ino)) = expected_id
-        && (st.st_dev as u64 != dev || st.st_ino as u64 != ino)
-    {
-        return Ok(());
+    let mut held = Vec::new();
+    file.take(bytes.len() as u64 + 1).read_to_end(&mut held)?;
+    if held != bytes {
+        return Ok(false);
     }
-    unlink_at(dir.as_raw_fd(), &name)
+    unlink_at(dir.as_raw_fd(), &name).map(|()| true)
 }
 
 /// Opens a regular file for reading without blocking on a FIFO. Symbolic links are followed
@@ -616,33 +575,24 @@ mod tests {
     }
 
     #[test]
-    fn set_socket_access_refuses_non_sockets_and_untrusted_parent_links() {
-        let dir = Dir::new("sock-access");
-        let real = dir.0.join("real");
-        fs::create_dir(&real).unwrap();
-        let file = real.join("plain");
-        fs::write(&file, b"hi").unwrap();
-        let sock_path = real.join("s.sock");
-        let _listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
-        let link = dir.0.join("via-link");
-        symlink(&real, &link).unwrap();
-
-        // Refuses regular files and symlinks.
-        let e = set_socket_access_as(&file, None, None, 0o600, None).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
-        let sym = real.join("sym.sock");
-        symlink(&sock_path, &sym).unwrap();
-        let e = set_socket_access_as(&sym, None, None, 0o600, None).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
-
-        // Refuses traversing a parent link owned by another uid.
-        let my_uid = crate::effective_uid();
-        let other_uid = my_uid.wrapping_add(1);
-        let e = set_socket_access_as(&link.join("s.sock"), None, None, 0o600, Some(other_uid)).unwrap_err();
-        assert_eq!(e.raw_os_error(), Some(libc::ELOOP), "{e}");
-
-        // Succeeds on a real socket through a trusted parent link and updates its mode.
-        set_socket_access_as(&link.join("s.sock"), None, None, 0o600, Some(my_uid)).unwrap();
-        assert_eq!(fs::symlink_metadata(&sock_path).unwrap().mode() & 0o777, 0o600);
+    fn a_file_is_removed_only_for_what_it_holds() {
+        let dir = Dir::new("remove-if");
+        let path = dir.0.join("p.pid");
+        fs::write(&path, b"12\n").unwrap();
+        for other in [&b"1"[..], b"12", b"12\n\n", b"13\n"] {
+            assert!(!remove_if_it_holds(&path, other).unwrap());
+        }
+        assert!(remove_if_it_holds(&path, b"12\n").unwrap());
+        assert_eq!(remove_if_it_holds(&path, b"12\n").unwrap_err().kind(), io::ErrorKind::NotFound);
+        // A link is not the file, a device has no end, and a pipe that nobody writes to is not waited for.
+        let kept = dir.0.join("kept");
+        fs::write(&kept, b"12\n").unwrap();
+        symlink(&kept, &path).unwrap();
+        assert!(remove_if_it_holds(&path, b"12\n").is_err());
+        assert!(!remove_if_it_holds(Path::new("/dev/zero"), b"12\n").unwrap());
+        fs::remove_file(&path).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+        assert!(!remove_if_it_holds(&path, b"12\n").unwrap());
+        assert!(kept.exists() && fs::symlink_metadata(&path).is_ok());
     }
 }
