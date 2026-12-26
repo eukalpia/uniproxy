@@ -26,7 +26,7 @@ impl Eval<'_> {
             Some(Answer::Text(text)) => {
                 let fields = page.fields(office, &view);
                 let fields = fields.iter().map(|(name, value)| (name.as_bytes(), value.as_bytes()));
-                let head = reply::serialize_head(200, b"OK", fields, text.len(), d.close);
+                let head = reply::serialize_head(200, b"OK", fields, Some(text.len() as u64), d.close);
                 let mut ctx = d.parts.ctx();
                 ctx.place.route = Some(route);
                 let mut ex = Exchange::new(0);

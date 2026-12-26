@@ -268,7 +268,7 @@ pub(crate) fn after_response_with_body<B: Deref<Target = [u8]>>(
         return (head, body);
     }
     let [_, slots] = &w.svc.site_ext[site].captures;
-    let body_len = body.as_deref().map_or(0, |b| b.len());
+    let body_len = body.as_deref().map(|b| b.len());
     match apply_after_head(sets().copied(), ctx, ex, &head, body_len, close, slots) {
         Some((new_head, keep_body)) => (new_head, keep_body.then_some(body).flatten()),
         None => (w.svc.errors.generated(Some(site), 500, &[], close), None),
@@ -287,20 +287,21 @@ fn apply_after<'s>(
 ) -> Option<Vec<u8>> {
     let head_len = head_len(bytes);
     let body = bytes.get(head_len..).unwrap_or(b"");
-    let (mut out, keep_body) = apply_after_head(sets, ctx, ex, &bytes[..head_len], body.len(), close, slots)?;
+    let (mut out, keep_body) = apply_after_head(sets, ctx, ex, &bytes[..head_len], Some(body.len()), close, slots)?;
     if keep_body {
         out.extend_from_slice(body);
     }
     Some(out)
 }
 
-/// Evaluates `http-after-response` over `head_bytes` and returns `(serialized_head, keep_body)`.
+/// Evaluates `http-after-response` over `head_bytes` and returns `(serialized_head, keep_body)`. `body_len`: of
+/// the body that follows; `None`: there is none, and the head tells of the one that a GET would get.
 fn apply_after_head<'s>(
     sets: impl Iterator<Item = &'s uniproxy_rules::RuleSet>,
     ctx: &ReqCtx<'_>,
     ex: &Exchange,
     head_bytes: &[u8],
-    body_len: usize,
+    body_len: Option<usize>,
     close: bool,
     slots: &CaptureSlots,
 ) -> Option<(Vec<u8>, bool)> {
@@ -333,7 +334,14 @@ fn apply_after_head<'s>(
         None => crate::head::reason(status).as_bytes(),
     };
     let keep_body = status >= 200 && !matches!(status, 204 | 304);
-    let len = if keep_body { body_len } else { 0 };
+    let told = || resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length")).and_then(|h| std::str::from_utf8(h.value).ok()?.parse().ok());
+    let len = match body_len {
+        Some(n) => keep_body.then_some(n as u64),
+        // (A 304 that is another answer now has an empty body.)
+        None if resp.status == 304 && keep_body => Some(0),
+        None if keep_body || resp.status == status => told(),
+        None => None,
+    };
     let head = match edits.response_headers() {
         Some(list) => serialize_head(status, reason, list.iter().map(|(n, v)| (n.as_slice(), v.as_slice())), len, close),
         None => serialize_head(status, reason, resp.headers.iter().map(|h| (h.name, h.value)), len, close),
@@ -360,17 +368,18 @@ pub(crate) fn serialize<'h>(
     close: bool,
 ) -> Vec<u8> {
     // Interim, 204 and 304 responses carry no body, whatever a rule gives them.
-    let body = if status < 200 || matches!(status, 204 | 304) { &[][..] } else { body };
-    let mut out = serialize_head(status, reason, headers, body.len(), close);
-    out.extend_from_slice(body);
+    let body = (status >= 200 && !matches!(status, 204 | 304)).then_some(body);
+    let mut out = serialize_head(status, reason, headers, body.map(|b| b.len() as u64), close);
+    out.extend_from_slice(body.unwrap_or_default());
     out
 }
 
+/// The head of [`serialize`]. `length`: what it says of the body, if it says anything.
 pub(crate) fn serialize_head<'h>(
     status: u16,
     reason: &[u8],
     headers: impl Iterator<Item = (&'h [u8], &'h [u8])>,
-    body_len: usize,
+    length: Option<u64>,
     close: bool,
 ) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {status} ").into_bytes();
@@ -388,8 +397,8 @@ pub(crate) fn serialize_head<'h>(
         out.extend_from_slice(v);
         out.extend_from_slice(b"\r\n");
     }
-    if status >= 200 && status != 204 {
-        out.extend_from_slice(format!("content-length: {body_len}\r\n").as_bytes());
+    if let Some(length) = length {
+        out.extend_from_slice(format!("content-length: {length}\r\n").as_bytes());
     }
     if close {
         out.extend_from_slice(b"connection: close\r\n");
