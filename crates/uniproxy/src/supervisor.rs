@@ -570,13 +570,13 @@ mod tests {
         let text = "listen: {http: \"10.0.0.100:80\", admin: \"127.0.0.1:9000\"}\n\
                     vrrp:\n  web: {interface: eth0, id: 51, addresses: [\"10.0.0.100/24\", \"10.0.0.101/24\"]}\n\
                     sites:\n  a.test:\n    tls: off\n    to: a:1\n\
-                    tcp:\n  - {listen: \"10.0.0.101:25\", to: \"b:1\"}\n  - {listen: \"10.0.0.1:25\", to: \"b:1\"}\n  - {listen: \":26\", to: \"b:1\"}\n";
+                    tcp:\n  - {listen: \"10.0.0.101:25\", to: \"b:1\"}\n  - {listen: \"10.0.0.1:25\", to: \"b:1\"}\n  - {listen: \":26\", to: \"b:1\"}\nudp:\n  - {listen: \"10.0.0.100:53\", to: \"b:1\"}\n";
         let config = uniproxy_config::from_yaml(text, "t.yaml").unwrap();
         let args = Args { source: crate::cli::Source::Inline(text.into()), check: false, threads: 1, no_supervisor: false };
         let port_and_free = |(place, _, opts): &Want| (place.to_string(), opts.freebind);
         let all: Vec<_> = addresses(&config, &args).unwrap().iter().map(port_and_free).collect();
         let free: Vec<&str> = all.iter().filter(|(_, free)| *free).map(|(place, _)| place.as_str()).collect();
-        assert_eq!((all.len(), free), (5, vec!["10.0.0.100:80", "10.0.0.101:25"]), "{all:?}");
+        assert_eq!((all.len(), free), (6, vec!["10.0.0.100:80", "10.0.0.101:25", "udp:10.0.0.100:53"]), "{all:?}");
     }
 
     #[test]

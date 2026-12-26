@@ -38,7 +38,7 @@ fn server(name: &'static str) -> Server {
 
 /// A port that is free for connections and for datagrams.
 fn free_port() -> u16 {
-    std::iter::repeat_with(crate::support::free_port).find(|port| UdpSocket::bind(("127.0.0.1", *port)).is_ok()).unwrap()
+    std::iter::repeat_with(crate::support::free_port).find(|port| UdpSocket::bind(("127.0.0.1", *port)).is_ok() && UdpSocket::bind(("::", *port)).is_ok()).unwrap()
 }
 
 struct Client(UdpSocket);
@@ -340,4 +340,30 @@ fn the_last_listener_that_a_reload_removes_gives_its_port_back() {
         UdpSocket::bind(("127.0.0.1", port)).is_ok()
     });
     assert!(since.elapsed() < Duration::from_secs(3), "{:?}", since.elapsed());
+}
+
+/// The tables count sessions as they count connections.
+#[test]
+fn rules_and_tables_know_the_sessions_and_checks_know_the_servers() {
+    let (port, admin, good) = (free_port(), free_port(), server(""));
+    let udp = format!(
+        "  - listen: \"127.0.0.1:{port}\"\n    name: t\n    log: false\n    to: [\"127.0.0.1:1\", \"{}\"]\n    health: {{ udp: {{ send: hello, contains: ell }}, every: 50ms, fall: 1, init_state: down }}\n    \
+         tcp_request: [\"connection track-sc0 src table per_src\", \"connection reject if {{ sc0_conn_cur gt 3 }}\"]\nstick_tables:\n  per_src: {{ type: ip, size: 1k, expire: 1m, store: [conn_cur, bytes_in_cnt] }}\n",
+        good.addr
+    );
+    let _p = start_on_one(&config("udp-rules", admin, &udp));
+    let clients: Vec<Client> = (0..5).map(|_| client(port)).collect();
+    assert_eq!(clients[0].asks_until("0"), "0");
+    let status = |server: &str| stat(admin, "udp:t", server, &["status"])[0].clone();
+    assert!(status("127.0.0.1:1").starts_with("DOWN") && status(&good.addr.to_string()).starts_with("UP"));
+    for c in &clients[1..3] {
+        assert_eq!(c.asks("x"), "x");
+    }
+    for c in &clients[3..] {
+        c.0.send(b"x").unwrap();
+        assert_eq!(c.hears(Duration::from_millis(100)), None);
+    }
+    assert!(get(admin, "/metrics").contains("uniproxy_udp_lost_total{frontend=\"udp:t\",reason=\"rules\"} 2"));
+    let table = api(admin, TOKEN, "show table per_src");
+    assert!(table.contains("conn_cur=3") && table.contains("bytes_in_cnt=3"), "{table}");
 }
