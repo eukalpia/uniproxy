@@ -126,7 +126,10 @@ fn a_reload_says_what_became_of_it_and_commands_reach_the_worker() {
     std::thread::sleep(Duration::from_millis(200));
     let old = m.worker();
     assert!(socat(&socket, "hard-reload\n").starts_with("Success=1\n"));
-    wait_for("it does not wait for its client", Duration::from_secs(5), || !workers(&socket).contains(&old));
+    assert_eq!(socat(&socket, &format!("@!{old} show info\n")), format!("The worker {old} takes no commands\n"));
+    wait_for("it does not wait for its client", Duration::from_secs(4), || !workers(&socket).contains(&old));
+    // It has ended by itself, with all that belongs to it.
+    m.hears("the master does not wait for 1 connection(s); exiting");
 }
 
 #[test]

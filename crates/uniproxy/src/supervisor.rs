@@ -283,17 +283,26 @@ impl Worker {
         signal(&mut self.process, sig);
     }
 
-    /// In every round: a second signal ends it at once, and if that does not, nothing asks it any more.
+    /// In every round. One that was told to stop has time to say its last words, and not more.
     fn hurry(&mut self) {
-        match self.hurries.map(|since| since.elapsed()) {
-            Some(late) if late > Duration::from_secs(2) => self.signal(libc::SIGKILL),
-            Some(late) if late > Duration::from_millis(100) => self.signal(libc::SIGTERM),
-            _ => {}
+        let Some(late) = self.hurries.map(|since| since.elapsed()) else { return };
+        if late > Duration::from_secs(5) {
+            self.signal(libc::SIGKILL);
+        } else if late > Duration::from_millis(100)
+            // Once: from then on it needs no line.
+            && let Some(line) = self.line.take()
+        {
+            master_cli::line::hurry(&line);
         }
     }
 
     fn entry(&self) -> Proc {
         Proc { pid: self.id(), reloads: self.reloads, since: self.since, line: self.line.clone() }
+    }
+
+    /// The same for one that has been replaced: it takes no more commands.
+    fn old_entry(&self) -> Proc {
+        Proc { line: None, ..self.entry() }
     }
 }
 
@@ -515,7 +524,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(50));
         systemd.alive();
         vrrp.tend();
-        desk.shows(std::iter::once(&worker).chain(&retiring).map(Worker::entry));
+        desk.shows(std::iter::once(worker.entry()).chain(retiring.iter().map(Worker::old_entry)));
         retiring.iter_mut().for_each(Worker::hurry);
         for i in (0..retiring.len()).rev() {
             if !matches!(retiring[i].process.try_wait(), Ok(None)) {

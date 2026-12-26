@@ -200,6 +200,10 @@ fn spawn_grace_watch() {
                 note!("all connections finished; exiting");
                 end(0);
             }
+            if crate::master_cli::line::is_hurried() {
+                note!("the master does not wait for {live} connection(s); exiting");
+                end(0);
+            }
             if t.elapsed() >= grace {
                 note!("{live} connection(s) still open after {grace:?}; exiting");
                 end(0);

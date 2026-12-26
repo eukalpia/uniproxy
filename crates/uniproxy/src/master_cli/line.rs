@@ -14,6 +14,9 @@ use uniproxy_rt::note;
 /// Tells a worker the descriptor of its end.
 pub(crate) const ENV: &str = "UNIPROXY_MASTER_LINE";
 
+/// Says that a worker is to end at once.
+const END: u8 = b'0';
+
 /// The most that is kept of what a worker has said.
 const LOG: usize = 64 * 1024;
 
@@ -37,7 +40,19 @@ pub(crate) fn is_here() -> bool {
 
 /// The end of this worker, for the thread that answers.
 pub(crate) fn take() -> Option<Ferry> {
-    ours().take()
+    ours().as_ref()?.try_clone().ok()
+}
+
+/// Whether the master has said that this worker, which is stopping, is not to wait for its clients. (Nobody else reads
+/// the line by then.)
+pub(crate) fn is_hurried() -> bool {
+    let mut room = [0; 1];
+    ours().as_ref().is_some_and(|line| line.recv(&mut room).is_ok_and(|(n, _)| room[..n] == [END]))
+}
+
+/// Tells a worker that is stopping so.
+pub(crate) fn hurry(line: &Ferry) {
+    let _ = line.send(&[END], &[]);
 }
 
 /// Gives the master what this process has said since its start. It does not wait: what does not fit is lost.
