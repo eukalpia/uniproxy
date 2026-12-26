@@ -110,6 +110,7 @@ impl Tasks {
     fn release(&mut self, id: TaskId) -> Option<Slot> {
         let e = self.get(id)?;
         let old = std::mem::replace(&mut e.slot, Slot::Free);
+        e.meter = None;
         e.gen_ = e.gen_.wrapping_add(1);
         self.free.push((id & 0xffff_ffff) as u32);
         Some(old)
@@ -483,22 +484,27 @@ fn run_task(cx: &Inner, id: TaskId) {
             true
         }
     };
-    let mut meter = if cost::is_on() { cx.meter.take() } else { None };
-    if let Some(meter) = &mut meter {
-        meter.stops();
-    }
     let mut tasks = cx.tasks.borrow_mut();
-    if let (Some(mut meter), Some(task)) = (meter, tasks.get(id)) {
-        // (It may have been woken while it ran.)
-        meter.woken = task.meter.take().and_then(|m| m.woken);
-        task.meter = Some(meter);
-    }
     match tasks.get(id) {
-        Some(task) if !done && !matches!(task.slot, Slot::Running { aborted: true }) => task.slot = Slot::Idle(fut, waker),
+        Some(task) if !done && !matches!(task.slot, Slot::Running { aborted: true }) => {
+            if cost::is_on()
+                && let Some(mut meter) = cx.meter.take()
+            {
+                meter.stops();
+                // (It may have been woken while it ran.)
+                meter.woken = task.meter.take().and_then(|m| m.woken);
+                task.meter = Some(meter);
+            }
+            task.slot = Slot::Idle(fut, waker);
+        }
         _ => {
             tasks.release(id);
             drop(tasks);
-            discard(|| drop(fut)); // with no borrow held, as in `abort`
+            // As in `abort`: with no borrow held, and the task still tells what it has cost.
+            discard(|| drop(fut));
+            if cost::is_on() {
+                cx.meter.take();
+            }
         }
     }
 }
@@ -640,6 +646,25 @@ impl Drop for ExitGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A place that waits for the next task holds nothing of the last one.
+    #[test]
+    fn nothing_is_left_of_a_task_that_is_over() {
+        cost::measure_tasks();
+        block_on(async {
+            spawn(async {});
+            let waits = spawn(std::future::pending());
+            spawn(async { panic!("a bug") });
+            crate::sleep(Duration::from_millis(1)).await;
+            waits.abort();
+            with(|cx| {
+                assert!(cx.meter.borrow().is_none());
+                let tasks = cx.tasks.borrow();
+                assert_eq!((tasks.slots.len(), tasks.free.len()), (3, 3));
+                assert!(tasks.slots.iter().all(|e| e.meter.is_none() && matches!(e.slot, Slot::Free)));
+            });
+        });
+    }
 
     /// A connection says goodbye in a task of its own when it is dropped, also at the very end.
     #[test]
