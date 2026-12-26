@@ -115,8 +115,6 @@ struct Limits {
     size: u64,
     max_object: u64,
     min_free: u64,
-    /// Bodies up to this size are read whole whenever a file is opened, and compared with their checksum.
-    checked: u64,
     max_age: u64,
     vary: bool,
     variants: usize,
@@ -196,6 +194,8 @@ pub(crate) struct Asked {
 pub(crate) struct Candidate {
     name: Name,
     inode: u64,
+    /// See [`Known::checked`](index::Known::checked).
+    checked: bool,
     /// Somebody else is being sent it.
     pub open: Option<Arc<Stored>>,
 }
@@ -212,7 +212,6 @@ impl Disk {
                 size: config.size,
                 max_object: config.max_object,
                 min_free: config.min_free,
-                checked: SMALL.min(memory.max_object_size as u64),
                 max_age: memory.max_age,
                 vary: memory.process_vary,
                 variants: memory.max_secondary_entries,
@@ -351,7 +350,7 @@ impl Asked {
         if found.is_none() {
             self.missed();
         }
-        found.map(|(name, inode, open)| Candidate { name, inode, open: open.filter(|open| open.is_for(info, now)) })
+        found.map(|(known, open)| Candidate { name: known.name, inode: known.inode, checked: known.checked, open: open.filter(|open| open.is_for(info, now)) })
     }
 
     pub fn missed(&self) {
@@ -362,9 +361,12 @@ impl Asked {
         self.disk.shared().counts.hits.fetch_add(1, Relaxed);
     }
 
-    /// `small`: bodies up to this size are read with the head.
+    /// `small`: bodies up to this size are read with the head; 0 if nobody needs the body. Those of an earlier
+    /// process are read once in any case, as long as they are not too long for it, to compare them with
+    /// their checksum.
     pub fn question(&self, candidate: &Candidate, info: &RequestInfo, small: u64, now: u64) -> Question {
-        let &Candidate { name, inode, .. } = candidate;
+        let &Candidate { name, inode, checked, .. } = candidate;
+        let small = if small == 0 || checked { small } else { SMALL };
         Question { disk: self.disk.clone(), name, inode, primary: info.primary.key.clone(), variant: info.variants.encode(name.vary), small, now }
     }
 

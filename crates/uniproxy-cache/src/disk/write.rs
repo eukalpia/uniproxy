@@ -19,6 +19,7 @@ use super::index::{Gone, Known};
 use super::name::{self, DirKind, Kind, Name, Place, kind};
 use super::volume::Target;
 use super::{Disk, MOST_FILES, Shared};
+use crate::found::SMALL;
 
 /// A piece of a body goes to the thread when it is so long.
 const PIECE: usize = 128 * 1024;
@@ -275,9 +276,9 @@ impl Writer {
             false => head_of(draft, &unfinished).and_then(|head| Ok(unfinished.file.write(&head, 0)?)),
         };
         let finished = has_head.and_then(|()| {
-            // Nobody compares the checksum of a long body, and after a loss of power there may be holes in what
-            // the system had not written yet: it gets its name when the disk has it.
-            if unfinished.len > shared.limits.checked {
+            // After a loss of power there may be holes in what the system had not written yet. Nobody compares
+            // a long body with its checksum: it gets its name when the disk has it.
+            if unfinished.len > SMALL {
                 unfinished.file.flush()?;
             }
             let time = UNIX_EPOCH.checked_add(Duration::from_secs(draft.head.fresh_until())).ok_or(Why::NotWanted)?;
@@ -301,6 +302,7 @@ impl Writer {
             takes: stat.takes.max(blocks(stat.len)),
             fresh_until: draft.head.fresh_until(),
             asked: draft.asked,
+            checked: true,
         };
         let mut gone = shared.index.stored(known, &shared.rules((shared.host.now)()));
         shared.counts.stored.fetch_add(1, Relaxed);

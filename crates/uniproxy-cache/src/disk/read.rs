@@ -106,7 +106,7 @@ impl Question {
         let file = shared.volume.read(&self.name.path(), wait)?;
         let facts = *file.facts();
         let fresh_until = u64::try_from(facts.modified.secs).unwrap_or(0);
-        *there = Some(Known { name: self.name, inode: facts.inode, takes: blocks(facts.len), fresh_until, asked: 0 });
+        *there = Some(Known { name: self.name, inode: facts.inode, takes: blocks(facts.len), fresh_until, asked: 0, checked: false });
         // A small file comes whole with the first look.
         let first = if facts.len <= AT_HAND { facts.len } else { FIRST };
         let mut bytes = Vec::new();
@@ -157,6 +157,12 @@ impl Question {
 }
 
 impl Stored {
+    /// Whether the body was read with the head. For the tests.
+    #[doc(hidden)]
+    pub fn has_body(&self) -> bool {
+        self.body.is_some()
+    }
+
     pub(super) fn is_for(&self, info: &RequestInfo, now: u64) -> bool {
         now < self.fresh_until && self.head.primary == info.primary.key && self.head.variant == info.variants.encode(self.head.vary)
     }

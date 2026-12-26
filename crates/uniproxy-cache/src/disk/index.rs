@@ -37,6 +37,9 @@ pub(super) struct Known {
     pub fresh_until: u64,
     /// When the server was asked for it, for `Forgotten`.
     pub asked: u64,
+    /// This process has written it, or has compared its body with the checksum. (The files of an earlier one
+    /// may have been there when the machine lost its power.)
+    pub checked: bool,
 }
 
 struct Slot {
@@ -220,9 +223,9 @@ impl Index {
         Gone { name: known.name, inode: Some(known.inode) }
     }
 
-    /// The fresh file for a request, its inode, and what is open of it. `variant_of` tells the variant of the
+    /// The fresh file for a request, and what is open of it. `variant_of` tells the variant of the
     /// request for what an answer varies on. Those that are not good any more go to `gone`.
-    pub fn find(&self, place: Place, rules: &Rules<'_>, variant_of: impl Fn(u8) -> u64, gone: &mut Vec<Gone>) -> Option<(Name, u64, Option<Arc<Stored>>)> {
+    pub fn find(&self, place: Place, rules: &Rules<'_>, variant_of: impl Fn(u8) -> u64, gone: &mut Vec<Gone>) -> Option<(Known, Option<Arc<Stored>>)> {
         let mut shard = self.shard(place.resource);
         shard.first.get(&place.resource)?;
         let (mut chosen, mut old) = (None, Vec::new());
@@ -241,7 +244,7 @@ impl Index {
                 continue;
             }
             if !rules.is_past(known) {
-                chosen = Some((id, (known.name, known.inode, slot.open.upgrade())));
+                chosen = Some((id, (*known, slot.open.upgrade())));
                 break;
             }
             old.push(id);
@@ -262,6 +265,7 @@ impl Index {
         let mut shard = self.shard(name.place.resource);
         if let Some(slot) = shard.named(name).and_then(|id| shard.slot_mut(id)) {
             slot.open = Arc::downgrade(stored);
+            slot.known.checked |= stored.body.is_some() && stored.file.facts().inode == slot.known.inode;
         }
     }
 
@@ -418,11 +422,11 @@ mod tests {
     }
 
     fn known(resource: u128, scope: u64, vary: u8, variant: u64, takes: u64) -> Known {
-        Known { name: Name { place: Place { resource, scope }, vary, variant }, inode: 1, takes, fresh_until: 100, asked: 0 }
+        Known { name: Name { place: Place { resource, scope }, vary, variant }, inode: 1, takes, fresh_until: 100, asked: 0, checked: true }
     }
 
     fn find(index: &Index, resource: u128, scope: u64, variant: u64, now: u64) -> Option<Name> {
-        index.find(Place { resource, scope }, &rules(now), |vary| if vary == 0 { 0 } else { variant }, &mut Vec::new()).map(|(name, ..)| name)
+        index.find(Place { resource, scope }, &rules(now), |vary| if vary == 0 { 0 } else { variant }, &mut Vec::new()).map(|(known, _)| known.name)
     }
 
     #[test]

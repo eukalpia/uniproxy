@@ -498,6 +498,9 @@ impl Target for SlowFile {
         wait(&self.1);
         self.0.write(bytes, at)
     }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
     fn finish(&mut self, time: SystemTime) -> std::io::Result<Stat> {
         self.0.finish(time)
     }

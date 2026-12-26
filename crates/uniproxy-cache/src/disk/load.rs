@@ -145,7 +145,7 @@ impl Shared {
         let resource = name.place.resource;
         // (The time of a file is the end of its freshness.)
         let fresh_until = u64::try_from(stat.modified.secs).unwrap_or(0);
-        let known = Known { name, inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until, asked: BEFORE };
+        let known = Known { name, inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until, asked: BEFORE, checked: false };
         if self.index.seen(known) {
             return;
         }

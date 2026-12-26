@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant};
 
 use uniproxy_cache::disk::{Disk, DiskConfig};
+use uniproxy_io::file::Disk as Wait;
 
 use crate::common::on_disk::*;
 use crate::common::*;
@@ -62,6 +63,38 @@ fn a_file_that_was_damaged_shortened_or_exchanged_is_not_served() {
         }
         assert!(ask(&disk, &page("/a")).is_none(), "{} bytes", body.len());
         wait_for("the file goes", || dir.files().is_empty());
+    }
+}
+
+/// The machine may have lost its power since a file was written, and with it a part of the body.
+#[test]
+fn the_bodies_of_an_earlier_process_are_looked_at_once() {
+    let dir = Temp::new("earlier");
+    let body = letters(100_000);
+    for is_damaged in [true, false] {
+        let disk = dir.disk(config(20 * MB));
+        put_on(&disk, &page("/a"), &fresh(), &body);
+        drop(disk);
+        let path = dir.files().remove(0);
+        if is_damaged {
+            let time = fs::metadata(&path).unwrap().modified().unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            std::os::unix::fs::FileExt::write_all_at(&file, &[0; 4096], 50_000).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        let disk = dir.disk(config(20 * MB));
+        until(&disk, |now| now.files == 1);
+        if is_damaged {
+            assert!(ask(&disk, &page("/a")).is_none());
+            wait_for("the file goes", || dir.files().is_empty());
+            continue;
+        }
+        for reads_all in [true, false] {
+            let found = expect_on_disk(page("/a").lookup(&cache_on(&disk), now()));
+            let stored = found.question(now()).unwrap().read(Wait::Wait).unwrap().unwrap();
+            assert_eq!(stored.has_body(), reads_all);
+            assert!(body_of(&found.served(&stored, now())) == body);
+        }
     }
 }
 

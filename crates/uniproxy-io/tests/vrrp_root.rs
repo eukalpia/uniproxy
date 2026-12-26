@@ -84,6 +84,8 @@ fn other(number: Say<i32>, cable: Said<()>, ready: Say<()>) {
     assert!(from.is_unicast_link_local(), "{from}");
     assert_eq!(v4.receive(&mut buf).unwrap(), None);
     ready.send(()).unwrap();
+    // With this thread its network goes, and with that the cable: not before the other one has ended.
+    let _ = cable.recv();
 }
 
 #[test]
