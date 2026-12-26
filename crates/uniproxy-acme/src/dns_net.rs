@@ -27,6 +27,8 @@ const MOST_ALIASES: usize = 8;
 const MOST_SERVERS: usize = 16;
 /// Between two looks at the servers: from the first, doubled, up to the last.
 const LOOK_AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(10));
+/// A wait that is longer is said in the log.
+const QUIET: Duration = Duration::from_secs(30);
 
 /// A TXT record that proves a name: where it is in the end, and its value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -162,7 +164,7 @@ impl DnsNet {
                 None => by_zone.push(OfZone { servers, wanted: vec![(name, &r.value)] }),
             }
         }
-        let mut pause = LOOK_AGAIN.0;
+        let (mut pause, since, mut is_told) = (LOOK_AGAIN.0, Instant::now(), false);
         loop {
             let mut wrong = None;
             for OfZone { servers, wanted } in &by_zone {
@@ -179,6 +181,11 @@ impl DnsNet {
             let Some(wrong) = wrong else { return Ok(()) };
             if Instant::now() + pause >= limit {
                 return Err(Error::Failed(format!("{wrong}: the time for that is up (dns_timeout)")));
+            }
+            // It may take minutes, and somebody may be sitting before the log.
+            if !is_told && since.elapsed() >= QUIET {
+                is_told = true;
+                rt::note!("acme: still waiting: {wrong}; at most {} seconds more", limit.saturating_duration_since(Instant::now()).as_secs());
             }
             rt::sleep(pause).await;
             pause = (pause * 2).min(LOOK_AGAIN.1);

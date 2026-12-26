@@ -77,6 +77,8 @@ def config(storage):
     to = f'to: "127.0.0.1:{HELPER}", health: off'
     return f"""\
 listen: {{ http: "127.0.0.1:{HTTP}", https: "127.0.0.1:{TLS}", admin: "127.0.0.1:{ADMIN}" }}
+# Where the records are to be seen: the DNS of the world knows nothing of them.
+dns: {{ servers: ["127.0.0.1:{RESOLVER}"] }}
 tls:
   storage: {storage}
   on_demand: {{ ask: "http://127.0.0.1:{HELPER}/check", wait: 60s }}
@@ -157,7 +159,8 @@ def main():
                 proxy.wait(20)
             for name in names:
                 if sys.exc_info()[0]:
-                    print(subprocess.run(["docker", "logs", "--tail", "60", name], capture_output=True, text=True).stderr[-6000:], file=sys.stderr)
+                    said = subprocess.run(["docker", "logs", "--tail", "60", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+                    print(f"== {name}\n{said[-6000:]}", file=sys.stderr)
                 subprocess.run(["docker", "rm", "-fv", name], capture_output=True)
 
 
