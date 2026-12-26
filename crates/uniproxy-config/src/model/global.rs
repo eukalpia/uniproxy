@@ -112,10 +112,23 @@ pub struct RunAs {
     pub nice_at_start: Option<i32>,
     /// HAProxy `pp2-never-send-local`: a health check says `PROXY` in its PROXY header of version 2.
     pub proxy_v2_never_local: bool,
+    /// HAProxy `on-unreliable-rules`.
+    pub unreliable_rules: UnreliableRules,
     /// HAProxy `jwt.decrypt_alg_list`, `jwt.decrypt_enc_list`: tokens with other algorithms are not
     /// decrypted. `None`: all that there are.
     pub jwt_decrypt_alg: Option<Vec<String>>,
     pub jwt_decrypt_enc: Option<Vec<String>>,
+}
+
+/// What is said of a rule that refuses a request for a pattern in its path, which is easy to get around.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UnreliableRules {
+    /// A line at the start.
+    #[default]
+    Notice,
+    /// A warning, which `zero_warning` makes an error.
+    Warn,
+    Ignore,
 }
 
 impl Default for RunAs {
@@ -142,6 +155,7 @@ impl Default for RunAs {
             nice: None,
             nice_at_start: None,
             proxy_v2_never_local: false,
+            unreliable_rules: UnreliableRules::Notice,
             jwt_decrypt_alg: None,
             jwt_decrypt_enc: None,
         }

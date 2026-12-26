@@ -62,6 +62,10 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             Some(Ok(family)) if args.len() == 1 => g.accept_family = family,
             _ => cx.diags.error(line, "dns-accept-family: нужно ipv4, ipv6, ipv4,ipv6 или auto"),
         },
+        "on-unreliable-rules" => match args {
+            [how] if uniproxy_config::value::parse_unreliable_rules(&how.text).is_ok() => set(g, "unreliable_rules", how.text.clone()),
+            _ => cx.diags.error(line, "on-unreliable-rules: нужно notice, warn или ignore"),
+        },
         "pp2-never-send-local" => set(g, "proxy_v2_never_local", "true".into()),
         "jwt.decrypt_alg_list" | "jwt.decrypt_enc_list" => {
             let (key, known) = match kw.ends_with("alg_list") {

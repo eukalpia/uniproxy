@@ -182,6 +182,20 @@ impl RuleSet {
         waits.fold((Duration::ZERO, false), |(longest, any), (time, no_fail)| (longest.max(time), any || no_fail))
     }
 
+    /// The rules that refuse a request for what its path or query says, which the same request in another
+    /// form gets around: where they are, and the fetch.
+    pub fn easy_to_bypass(&self) -> impl Iterator<Item = (&Pos, &'static str)> {
+        self.rules.iter().filter_map(|rule| {
+            let refuses = match &rule.action {
+                Action::Reply(spec) => spec.kind != ReplyKind::Return,
+                Action::Reject | Action::SilentDrop { .. } | Action::Auth { .. } => true,
+                _ => false,
+            };
+            let fetch = rule.condition.as_ref().filter(|_| refuses && !rule.no_warn)?.met_by_many_forms()?;
+            Some((&*rule.pos, fetch))
+        })
+    }
+
     /// The rule that an evaluation of this list waits for now, if it does.
     pub fn waiting(&self, edits: &Edits) -> Option<&Arc<Pos>> {
         let at = match edits.suspended()? {
@@ -257,6 +271,7 @@ impl RuleSet {
                 line: 0,
             });
             implicit.push(Rule {
+                no_warn: true,
                 condition: None,
                 action: Action::SpoeEvent {
                     engine,
@@ -399,6 +414,8 @@ pub(crate) struct Rule {
     pub(crate) asks: bool,
     /// What the converters of the condition and of the action do.
     pub(crate) effects: Effects,
+    /// `no-warn`: whoever wrote it knows that it is no protection by itself.
+    pub(crate) no_warn: bool,
 }
 
 /// What a rule does. Final actions end evaluation; the others record into `Edits`.

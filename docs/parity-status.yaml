@@ -7162,6 +7162,10 @@
   status: done
   ours: "limits.glitches_cpu -> crates/uniproxy-http/src/mux/client.rs (forgives), crates/uniproxy-h2conn/src/conn/mod.rs (forgive); тесты glitches_that_are_forgiven_end_nothing_until_that_is_over, errors_and_glitches_of_clients_are_carried"
   note: "HTTP/2 и HTTP/3 клиентов; занятость измеряется у потока соединения за последние полсекунды"
+"global/on-unreliable-rules":
+  status: done
+  ours: "run.unreliable_rules -> crates/uniproxy-rules/src/rule.rs (easy_to_bypass), crates/uniproxy-http/src/service/build.rs; тесты rules_that_another_form_of_the_request_gets_around_are_known, a_rule_that_is_easy_to_get_around_is_told_of"
+  note: "только http_request сайтов и маршрутов; no-warn перед условием молчит об одном правиле"
 
 # ---------------------------------------------------------------- proxy: keep-alive and checks (4.1)
 "proxy/max-keep-alive-queue":

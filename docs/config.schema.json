@@ -7034,6 +7034,15 @@
           "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false.",
           "type": "boolean"
         },
+        "unreliable_rules": {
+          "default": "notice",
+          "description": "Что говорить при старте о правилах, которые отказывают по образцу в пути или запросе (deny if { path_beg /x }): их легко обойти другим написанием (on-unreliable-rules в HAProxy). warn — предупреждение, для zero_warning это ошибка.",
+          "enum": [
+            "notice",
+            "warn",
+            "ignore"
+          ]
+        },
         "user": {
           "description": "Пользователь после открытия портов (вместо root).",
           "type": "string"

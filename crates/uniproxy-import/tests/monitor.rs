@@ -117,6 +117,7 @@ fn how_the_process_starts_is_carried() {
 #[test]
 fn limits_of_the_process_and_its_api_are_carried() {
     let of = |lines: &str| ok(&format!("global\n{lines}{}", web(""))).0;
+    assert_eq!(of("    on-unreliable-rules warn\n").run.unreliable_rules, uniproxy_config::model::UnreliableRules::Warn);
     let cfg = of("    pp2-never-send-local\n    tune.cli.max-payload-size 1m\n    tune.max-checks-per-thread 20\n");
     assert_eq!((cfg.run.proxy_v2_never_local, cfg.api.max_payload.0, cfg.limits.max_checks), (true, 1 << 20, 20));
     let cfg = of("    jwt.decrypt_alg_list ALL:!dir\n    jwt.decrypt_enc_list A256GCM\n");

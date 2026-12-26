@@ -199,7 +199,8 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
     let action = dispatch(&cx)?;
     let asks = cx.asks.get();
     let effects = cx.effects.into_inner();
-    Ok(Some(Rule { condition, action, pos: Arc::new(pos.clone()), asks, effects }))
+    let no_warn = args_end > 1 && words[args_end - 1].text == "no-warn";
+    Ok(Some(Rule { condition, action, pos: Arc::new(pos.clone()), asks, effects, no_warn }))
 }
 
 /// The name of an action in the matrices: there is a row for the first counters only.

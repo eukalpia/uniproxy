@@ -113,3 +113,20 @@ fn the_payload_of_a_command_may_be_as_large_as_is_said() {
     let taken = answer(", max_payload: 128k");
     assert!(taken.contains(env!("CARGO_PKG_VERSION")) && !taken.contains("too long"), "{taken}");
 }
+
+/// `run.unreliable_rules`: a rule that is easy to get around is told of, and with `warn` it can end the
+/// start.
+#[test]
+fn a_rule_that_is_easy_to_get_around_is_told_of() {
+    let check = |run: &str| {
+        let text = format!("run: {{ {run} }}\nlisten: {{ http: \"127.0.0.1:{}\" }}\nsites:\n  a.test:\n    tls: off\n    to: [\"127.0.0.1:1\"]\n    http_request:\n      - deny if {{ path_beg /admin }}\n", free_port());
+        let out = Command::new(BIN).arg("-c").arg(write_config(&format!("unreliable-{}", run.len()), &text)).arg("--check").output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (taken, said) = check("nice: 0");
+    assert!(taken && said.contains("note: ") && said.contains(":8: ") && said.contains("no-warn"), "{said}");
+    let (taken, said) = check("unreliable_rules: warn, zero_warning: true");
+    assert!(!taken && said.contains("warning: "), "{said}");
+    let (taken, said) = check("unreliable_rules: ignore, zero_warning: true");
+    assert!(taken && !said.contains("no-warn"), "{said}");
+}

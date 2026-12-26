@@ -1,7 +1,7 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Backend, ByName, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, ServerCookie, Site};
+use uniproxy_config::model::{Backend, UnreliableRules, ByName, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, ServerCookie, Site};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_core::announce::Introduction;
 use uniproxy_core::front_rules::FrontRules;
@@ -156,6 +156,18 @@ impl HttpService {
             || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::uses_debug);
         if uses_debug && config.log.access == uniproxy_config::model::AccessLog::Off {
             errors.push("debug writes to the log: set `log.access` to stdout, stderr or a file".to_owned());
+        }
+        if config.run.unreliable_rules != UnreliableRules::Ignore {
+            for (pos, fetch) in site_rules.iter().map(|s| &s.req).chain(route_rules.iter().map(|r| &r.req)).flat_map(RuleSet::easy_to_bypass) {
+                let what = format!(
+                    "{pos}: правило отказывает по образцу для {fetch}, а один и тот же запрос пишется по-разному (регистр, %-коды, //, /./). \
+                     Надёжно только отказывать всему, что не разрешено (unless). Если правило лишь добавочное, поставьте no-warn перед условием"
+                );
+                match config.run.unreliable_rules {
+                    UnreliableRules::Warn => warnings.push(what),
+                    _ => uniproxy_rt::note!("note: {what}"),
+                }
+            }
         }
         // `do-resolve` names a `resolvers` section, which must be there.
         let named: Vec<&str> = config.resolvers.iter().map(|(name, _)| name.as_str()).collect();

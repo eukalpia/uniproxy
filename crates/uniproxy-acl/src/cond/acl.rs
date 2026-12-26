@@ -69,7 +69,19 @@ impl std::fmt::Debug for Acl {
     }
 }
 
+/// Fetches of what a request asks for: one thing can be written there in many ways (case,
+/// percent-encoding, `//`, `/./`), so a pattern that is not met proves nothing (7.5).
+const MANY_FORMS: &[&str] = &["path", "pathq", "query", "url", "url_param", "urlp", "urlp_val", "base", "baseq", "capture.req.uri"];
+
 impl Acl {
+    /// A fetch of this ACL whose value has many equivalent forms.
+    pub(super) fn of_many_forms(&self) -> Option<&'static str> {
+        self.tests.iter().find_map(|test| match &test.body {
+            TestBody::Match { expr, .. } => MANY_FORMS.iter().find(|name| **name == expr.fetch_name()).copied(),
+            TestBody::Const(_) => None,
+        })
+    }
+
     /// Tells `f` what the converters of this ACL do besides their results.
     pub fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
         for test in &self.tests {

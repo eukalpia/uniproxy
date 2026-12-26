@@ -10,7 +10,7 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 111 | 23 | 30 | 131 | 24 | 81.1% |
+| Глобальная секция (3.x) | 319 | 112 | 23 | 30 | 131 | 23 | 81.6% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 116 | 43 | 22 | 5 | 15 | 81.4% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1421** | **220** | **77** | **228** | **89** | **89.0%** |
+| **Итого** | **2035** | **1422** | **220** | **77** | **228** | **88** | **89.0%** |
 
 ## Обозначения статусов
 
@@ -130,7 +130,7 @@
 | `ocsp-update.mindelay` | 3.x (стр. 1868) | done | tls.ocsp.min_delay; тесты ocsp_update::tests; импорт: тест the_updating_of_ocsp_answers_is_carried_over |  |
 | `ocsp-update.httpproxy` | 3.x (стр. 1869) | done | tls.ocsp.proxy; тесты ocsp_update::tests; импорт: тест the_updating_of_ocsp_answers_is_carried_over |  |
 | `ocsp-update.mode` | 3.x (стр. 1870) | done | tls.ocsp.update -> crates/uniproxy-tls/src/ocsp_update.rs; тесты ocsp_update::tests; импорт: crates/uniproxy-import/src/interp/ocsp.rs, тест the_updating_of_ocsp_answers_is_carried_over |  |
-| `on-unreliable-rules` | 3.x (стр. 1871) | todo |  |  |
+| `on-unreliable-rules` | 3.x (стр. 1871) | done | run.unreliable_rules -> crates/uniproxy-rules/src/rule.rs (easy_to_bypass), crates/uniproxy-http/src/service/build.rs; тесты rules_that_another_form_of_the_request_gets_around_are_known, a_rule_that_is_easy_to_get_around_is_told_of | только http_request сайтов и маршрутов; no-warn перед условием молчит об одном правиле |
 | `pidfile` | 3.x (стр. 1872) | done | run.pidfile -> crates/uniproxy/src/main.rs (write_pidfile), crates/uniproxy/src/supervisor.rs; тест pidfile_holds_the_master_pid_and_is_removed_at_exit |  |
 | `pp2-never-send-local` | 3.x (стр. 1873) | done | run.proxy_v2_never_local -> crates/uniproxy-core/src/proxy_protocol/encode.rs (never_send_local); тесты a_health_check_says_proxy_when_local_is_not_understood, limits_of_the_process_and_its_api_are_carried |  |
 | `presetenv` | 3.x (стр. 1874) | replaced | crates/uniproxy-import/src/env.rs (preset), sections.rs; тест: tests/env.rs presetenv_keeps_a_value_that_is_already_set | UniProxy не меняет своё окружение: переменные задаёт запуск (systemd, shell); импортёр применяет директиву при чтении файла, как HAProxy |

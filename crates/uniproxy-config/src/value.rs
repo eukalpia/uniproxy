@@ -726,6 +726,16 @@ pub fn parse_h2_errors(s: &str) -> Result<H2Errors, ValueError> {
     }
 }
 
+/// `run.unreliable_rules`: the words of `on-unreliable-rules`.
+pub fn parse_unreliable_rules(s: &str) -> Result<UnreliableRules, ValueError> {
+    match s {
+        "notice" => Ok(UnreliableRules::Notice),
+        "warn" => Ok(UnreliableRules::Warn),
+        "ignore" => Ok(UnreliableRules::Ignore),
+        _ => Err(ValueError::with_hint(format!("unreliable_rules: неизвестное значение \"{s}\""), "notice, warn или ignore")),
+    }
+}
+
 /// `hash.affinity`: the words of HAProxy's `hash-preserve-affinity`.
 pub fn parse_affinity(s: &str) -> Result<Affinity, ValueError> {
     match s {

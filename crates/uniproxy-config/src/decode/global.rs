@@ -36,6 +36,7 @@ const RUN_KEYS: &[&str] = &[
     "nice",
     "nice_at_start",
     "proxy_v2_never_local",
+    "unreliable_rules",
     "jwt_decrypt_alg",
     "jwt_decrypt_enc",
 ];
@@ -275,6 +276,12 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
                 Some(names) => *slot = Some(names.into_iter().map(|(name, _)| name).collect()),
                 None => ok = false,
             }
+        }
+    }
+    if let Some(e) = get(entries, "unreliable_rules") {
+        match typed(d, &e.value, value::parse_unreliable_rules) {
+            Some(how) => r.unreliable_rules = how,
+            None => ok = false,
         }
     }
     if let Some(e) = get(entries, "warn_blocked_after") {
