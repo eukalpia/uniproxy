@@ -150,7 +150,7 @@ impl Acquired {
             let view = backend_view(&server, &lease, reused);
             let (cert_chain, sni) = (view.cert_chain.map(<[u8]>::to_vec), view.sni.map(<[u8]>::to_vec));
             let socket = transport.tcp().handle();
-            ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec), cert_chain, sni, socket, usage: view.usage }));
+            ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec), cert_chain, sni, keys: view.keys.cloned(), socket, usage: view.usage }));
         }
         ex.server = Some(transport.addr);
         ex.served_by = Some(lease.server().number());

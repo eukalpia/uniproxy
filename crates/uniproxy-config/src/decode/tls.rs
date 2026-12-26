@@ -48,6 +48,7 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "acme_vars",
     "acme_scheduler",
     "crt_store",
+    "keylog",
 ];
 
 const OCSP_KEYS: &[&str] = &["update", "min_delay", "max_delay", "timeout", "proxy"];
@@ -114,6 +115,10 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => bool_value(d, &e.value)?,
         None => false,
     };
+    let keylog = match get(entries, "keylog") {
+        Some(e) => bool_value(d, &e.value)?,
+        None => false,
+    };
     let issuers = match get(entries, "issuers") {
         Some(e) => Some(PathBuf::from(text(d, &e.value)?)),
         None => None,
@@ -144,6 +149,7 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
     };
     Some(GlobalTls {
         key_del_ext,
+        keylog,
         issuers,
         acme_email: acme.email,
         acme_ca: acme.ca,

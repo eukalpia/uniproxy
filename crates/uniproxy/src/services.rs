@@ -138,6 +138,11 @@ fn ocsp_policy(o: &uniproxy_config::model::OcspUpdate) -> uniproxy_tls::OcspPoli
 impl Services {
     /// `open_files`: how many files the sites may hold open to send them.
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, open_files: usize, dir: Option<&Path>) -> Result<Services, String> {
+        // (Before there is a configuration of TLS.)
+        uniproxy_tls::keep_keys(config.tls.keylog);
+        if config.tls.keylog {
+            note!("warning: tls.keylog: the rules and the logs can read the keys of the TLS sessions; whoever gets them can decipher a recording of the traffic. Turn it off when you are done");
+        }
         uniproxy_core::health::spread::set(config.limits.spread_checks, config.limits.max_spread_checks);
         uniproxy_core::health::crowd::set_most(config.limits.max_checks);
         uniproxy_core::proxy_protocol::never_send_local(config.run.proxy_v2_never_local);

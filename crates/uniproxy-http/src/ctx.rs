@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, Timers, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
+use uniproxy_tls::SessionKeys;
 use uniproxy_addr::Addr;
 use uniproxy_core::greeting::ClientTls;
 use uniproxy_core::proxy_protocol::Tlvs;
@@ -82,6 +83,8 @@ pub(crate) struct BackendView<'a> {
     pub cert_chain: Option<&'a [u8]>,
     /// The SNI name sent to the backend, when the rules read it.
     pub sni: Option<&'a [u8]>,
+    /// The keys of the session, if the operator has them kept.
+    pub keys: Option<&'a SessionKeys>,
     pub socket: &'a TcpStream,
     pub usage: Usage,
 }
@@ -114,6 +117,7 @@ impl BackendView<'_> {
         match which {
             Fact::BackendChain => Some(Sample::Bin(Cow::Borrowed(self.cert_chain?))),
             Fact::BackendSni => Some(Sample::Str(Cow::Borrowed(self.sni?))),
+            Fact::ServerKey(which) => uniproxy_core::greeting::key_of(self.keys?, which),
             Fact::ServerPath(what) => uniproxy_core::path::sample(&self.socket.path(), what),
             _ => self.usage.fact(which),
         }

@@ -374,7 +374,7 @@ impl Ctx for Seen<'_> {
         let bytes = |n: &Cell<u64>| Some(Sample::Int(i64::try_from(n.get()).unwrap_or(i64::MAX)));
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.visit.announced.as_ref()?.get(kind)?.into())),
-            Fact::ClientHello | Fact::ClientChain | Fact::CrtName => self.tls()?.fact(which),
+            Fact::ClientHello | Fact::ClientChain | Fact::CrtName | Fact::ClientKey(_) => self.tls()?.fact(which),
             Fact::ClientPath(_) | Fact::ClientSyn | Fact::ClientGlitches | Fact::ClientStreams => self.visit.session.fact(which),
             Fact::ServerPath(what) => uniproxy_core::path::sample(&self.visit.to_server?.path(), what),
             // The way of plain bytes: nothing to go against, and one user.

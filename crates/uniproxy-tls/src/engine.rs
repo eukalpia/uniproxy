@@ -35,6 +35,7 @@ use uniproxy_rt::{self as rt, TcpStream};
 
 use crate::early::Pending;
 use crate::faults::Faults;
+use crate::keylog::SessionKeys;
 use crate::lock::TxLock;
 use crate::presented::Presented;
 use crate::tickets::Shown;
@@ -108,6 +109,8 @@ pub(crate) struct HandshakeInfo {
     pub negotiated: Option<Negotiated>,
     /// A server's own certificate.
     pub presented: Option<Presented>,
+    /// The keys of the session, if the operator wants them kept.
+    pub keys: Option<Box<SessionKeys>>,
 }
 
 /// So much is encrypted into one buffer and handed over to be sent. (The records take a little more.)
@@ -130,6 +133,8 @@ pub(crate) struct Engine {
     /// Set before the handshake by whoever made the connection (see `with_hello`, `sending_sni`).
     hello: RefCell<Option<Vec<u8>>>,
     sent_sni: RefCell<Option<String>>,
+    /// What comes up of the keys before the handshake is over.
+    keys: RefCell<Option<Box<SessionKeys>>>,
     /// Only of a connection whose client has sent early data (see `early`).
     pending: OnceCell<Box<Pending>>,
 }
@@ -191,6 +196,7 @@ impl Engine {
             shown: Cell::new(None),
             hello: RefCell::new(None),
             sent_sni: RefCell::new(None),
+            keys: RefCell::new(None),
             pending: OnceCell::new(),
         }
     }
@@ -204,6 +210,11 @@ impl Engine {
     /// What is known of the certificate of a session that is being resumed, if `conn` was made with one.
     pub(crate) fn with_shown(self, shown: Option<Shown>) -> Engine {
         self.shown.set(shown);
+        self
+    }
+
+    pub(crate) fn with_keys(self, keys: Option<Box<SessionKeys>>) -> Engine {
+        self.keys.replace(keys);
         self
     }
 
@@ -268,6 +279,7 @@ impl Engine {
             hello: self.hello.borrow_mut().take(),
             negotiated,
             presented: self.presented.take(),
+            keys: self.keys.take(),
         };
         drop(conn);
         // Set once; a second handshake on the same engine does not happen.
@@ -503,7 +515,7 @@ impl Engine {
             crate::tickets::with_shown(&self.shown, || self.conn.borrow_mut().process_new_packets())
         } else {
             let (r, cert) = crate::tickets::with_shown(&self.shown, || {
-                Presented::by(|| self.conn.borrow_mut().process_new_packets())
+                Presented::by(|| crate::keylog::catching(&self.keys, || self.conn.borrow_mut().process_new_packets()))
             });
             if cert.is_some() {
                 self.presented.set(cert);

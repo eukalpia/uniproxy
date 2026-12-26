@@ -10,7 +10,7 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 124 | 16 | 30 | 133 | 16 | 87.1% |
+| Глобальная секция (3.x) | 319 | 125 | 16 | 31 | 133 | 14 | 88.2% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 139 | 33 | 15 | 6 | 8 | 87.4% |
 | Действия правил (4.3 / 4.4) | 82 | 69 | 3 | 4 | 1 | 5 | 92.0% |
 | Опции bind (5.1) | 82 | 50 | 8 | 9 | 9 | 6 | 86.3% |
@@ -22,7 +22,7 @@
 | Конвертеры (7.3.1) | 181 | 172 | 4 | 0 | 5 | 0 | 98.9% |
 | Выборки: внутреннее состояние (7.3.2) | 62 | 59 | 2 | 0 | 1 | 0 | 98.4% |
 | Выборки: уровень 4 (7.3.3) | 239 | 224 | 14 | 0 | 1 | 0 | 97.1% |
-| Выборки: уровень 5 (7.3.4) | 116 | 82 | 1 | 0 | 29 | 4 | 94.8% |
+| Выборки: уровень 5 (7.3.4) | 116 | 98 | 1 | 0 | 17 | 0 | 99.5% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 32 | 0 | 0 | 0 | 0 | 100.0% |
 | Выборки: HTTP, уровень 7 (7.3.6) | 97 | 96 | 1 | 0 | 0 | 0 | 99.5% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 14 | 0 | — |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1481** | **183** | **71** | **228** | **72** | **91.0%** |
+| **Итого** | **2035** | **1498** | **183** | **72** | **216** | **66** | **91.3%** |
 
 ## Обозначения статусов
 
@@ -322,8 +322,8 @@
 | `tune.ssl.default-dh-param` | 3.x (стр. 2062) | n/a | нет | rustls не поддерживает DHE, DH-параметры не нужны (см. ssl-dh-param-file) |
 | `tune.ssl.force-private-cache` | 3.x (стр. 2063) | n/a | нет | рабочий процесс один: делить кеш сессий между процессами нечего |
 | `tune.ssl.hard-maxrecord` | 3.x (стр. 2064) | done | tls.max_record -> crates/uniproxy-tls/src/server.rs (assemble); тест no_record_is_larger_than_the_listener_says | от 256 байт |
-| `tune.ssl.keylog` | 3.x (стр. 2065) | todo |  |  |
-| `tune.ssl.keyupdate-rate-limit` | 3.x (стр. 2066) | todo |  |  |
+| `tune.ssl.keylog` | 3.x (стр. 2065) | done | tls.keylog -> crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept, tune_ssl_keylog_is_carried_with_a_warning | при старте предупреждение; нет ssl_*_server_random и ssl_*_early_exporter_secret (rustls их не отдаёт) и ключей HTTP/3 |
+| `tune.ssl.keyupdate-rate-limit` | 3.x (стр. 2066) | replaced | rustls закрывает соединение после 32 KeyUpdate подряд без данных; тесты a_flood_of_key_updates_ends_the_connection, the_limit_of_key_updates_is_the_one_that_is_always_there | счёт не в секунду, а между данными, числом не управляется; импорт предупреждает |
 | `tune.ssl.lifetime` | 3.x (стр. 2067) | done | uniproxy-import/src/interp/tls_defaults.rs (session_tune) -> tls.session_lifetime -> uniproxy-tls/src/session_cache.rs, tickets.rs; тесты uniproxy-import tests/tls_defaults.rs tune_ssl_lifetime_and_cachesize_are_the_sessions_of_every_listener, a_tcp_listener_has_the_sessions_of_the_global_section_too; uniproxy-tls tests/tickets.rs a_session_id_is_resumed_only_while_the_cache_keeps_it, a_ticket_older_than_the_lifetime_is_not_opened | срок сессии в памяти сервера и в билете; не больше 7 дней (RFC 8446) |
 | `tune.ssl.maxrecord` | 3.x (стр. 2068) | partial | crates/uniproxy-import/src/interp/tls_defaults.rs (session_tune): предупреждение | мелких записей только в начале передачи нет; для всех записей есть tls.max_record |
 | `tune.ssl.ssl-ctx-cache-size` | 3.x (стр. 2069) | n/a | нет | кэш SSL_CTX в OpenSSL; конфиг rustls строится один раз при старте, аналога нет |
@@ -1475,37 +1475,37 @@
 | `51d.all` | 7.3.4 (стр. 27433) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
 | `bs.aborted` | 7.3.4 (стр. 27434) | done | crates/uniproxy-http/src/exchange/facts.rs (Aborted); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_stream_of_an_http1_server_is_the_number_of_its_request | про сервер, которого спросили последним; HTTP/1, FastCGI и TCP — всегда 0, как в HAProxy |
 | `bs.debug_str` | 7.3.4 (стр. 27435) | n/a | нет | отладочная строка мультиплексора HAProxy |
-| `bs.hdng.fixed` | 7.3.4 (стр. 27436) | todo |  |  |
-| `bs.hdng.found` | 7.3.4 (стр. 27437) | todo |  |  |
+| `bs.hdng.fixed` | 7.3.4 (стр. 27436) | n/a | нет | профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches |
+| `bs.hdng.found` | 7.3.4 (стр. 27437) | n/a | нет | профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches |
 | `bs.id` | 7.3.4 (стр. 27438) | done | crates/uniproxy-http/src/ctx.rs (Usage::stream); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_stream_of_an_http1_server_is_the_number_of_its_request, a_line_has_the_way_to_the_client_and_to_the_server (TCP: 0) | HTTP/1: номер запроса на соединении с сервером, FastCGI: 1 |
 | `bs.rst_code` | 7.3.4 (стр. 27439) | done | crates/uniproxy-http/src/exchange/facts.rs (ResetCode); тест the_log_tells_who_broke_off_a_stream_and_with_which_code | QUIC к серверам нет, поэтому это всегда код HTTP/2 |
 | `fs.aborted` | 7.3.4 (стр. 27440) | done | crates/uniproxy-http/src/exchange/facts.rs (Aborted), mux/inbox.rs (broken_off); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code (crates/uniproxy-http/tests/facts.rs), the_log_has_the_code_that_a_client_gave_up_with (HTTP/3) | как в HAProxy, только RST_STREAM (HTTP/2) и RESET_STREAM/STOP_SENDING (HTTP/3); в HTTP/1 и TCP всегда 0. Сброс прерывает запрос сразу, поэтому 1 видно в журнале, а не в правилах ответа |
 | `fs.debug_str` | 7.3.4 (стр. 27441) | n/a | нет | отладочная строка мультиплексора HAProxy |
-| `fs.hdng.fixed` | 7.3.4 (стр. 27442) | todo |  |  |
-| `fs.hdng.found` | 7.3.4 (стр. 27443) | todo |  |  |
+| `fs.hdng.fixed` | 7.3.4 (стр. 27442) | n/a | нет | профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches |
+| `fs.hdng.found` | 7.3.4 (стр. 27443) | n/a | нет | профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches |
 | `fs.id` | 7.3.4 (стр. 27444) | done | crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs) |  |
 | `fs.rst_code` | 7.3.4 (стр. 27445) | done | crates/uniproxy-http/src/exchange/facts.rs (ResetCode); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_log_has_the_code_that_a_client_gave_up_with |  |
 | `ssl_bc` | 7.3.4 (стр. 27446) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session, plain_backend_is_not_ssl_bc, backend_tls_session_reaches_response_rules |  |
 | `ssl_bc_alg_keysize` | 7.3.4 (стр. 27447) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session |  |
 | `ssl_bc_alpn` | 7.3.4 (стр. 27448) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session |  |
 | `ssl_bc_cipher` | 7.3.4 (стр. 27449) | done | crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-tls/src/engine.rs (cipher_names); тесты ssl_bc_follows_the_backend_tls_session | имена OpenSSL есть у всех наборов шифров, которые умеет rustls; других соединение согласовать не может |
-| `ssl_bc_client_early_traffic_secret` | 7.3.4 (стр. 27450) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_bc_client_handshake_traffic_secret` | 7.3.4 (стр. 27451) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_bc_client_random` | 7.3.4 (стр. 27452) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_bc_client_traffic_secret_0` | 7.3.4 (стр. 27453) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_bc_client_early_traffic_secret` | 7.3.4 (стр. 27450) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | есть, когда запрос ушёл ранними данными; только с tls.keylog: true; у HTTP/3 нет |
+| `ssl_bc_client_handshake_traffic_secret` | 7.3.4 (стр. 27451) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
+| `ssl_bc_client_random` | 7.3.4 (стр. 27452) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | в HAProxy есть и без tune.ssl.keylog; только с tls.keylog: true; у HTTP/3 нет |
+| `ssl_bc_client_traffic_secret_0` | 7.3.4 (стр. 27453) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
 | `ssl_bc_curve` | 7.3.4 (стр. 27454) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест backend_curve_needs_a_backend_tls_session | как ssl_fc_curve |
-| `ssl_bc_early_exporter_secret` | 7.3.4 (стр. 27455) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_bc_early_exporter_secret` | 7.3.4 (стр. 27455) | n/a | нет | rustls не выводит этот секрет: не отдаёт его и KeyLog |
 | `ssl_bc_err` | 7.3.4 (стр. 27456) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_bc_err); тест backend_errors_follow_the_backend_tls_session | всегда 0 на TLS-бэкенде, как ssl_fc_err |
 | `ssl_bc_err_str` | 7.3.4 (стр. 27457) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_err_str); тест backend_errors_follow_the_backend_tls_session | HAProxy дает строку только для ненулевого кода: значения нет |
-| `ssl_bc_exporter_secret` | 7.3.4 (стр. 27458) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_bc_exporter_secret` | 7.3.4 (стр. 27458) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
 | `ssl_bc_is_resumed` | 7.3.4 (стр. 27459) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session |  |
 | `ssl_bc_npn` | 7.3.4 (стр. 27460) | n/a | нет | NPN не поддерживается: rustls реализует только ALPN |
 | `ssl_bc_protocol` | 7.3.4 (стр. 27461) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session, plain_backend_is_not_ssl_bc, backend_tls_session_reaches_response_rules |  |
-| `ssl_bc_server_handshake_traffic_secret` | 7.3.4 (стр. 27462) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_bc_server_random` | 7.3.4 (стр. 27463) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_bc_server_traffic_secret_0` | 7.3.4 (стр. 27464) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_bc_server_handshake_traffic_secret` | 7.3.4 (стр. 27462) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
+| `ssl_bc_server_random` | 7.3.4 (стр. 27463) | n/a | нет | rustls не отдаёт случайные байты сервера: не отдаёт его и KeyLog |
+| `ssl_bc_server_traffic_secret_0` | 7.3.4 (стр. 27464) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
 | `ssl_bc_session_id` | 7.3.4 (стр. 27465) | n/a | нет | rustls does not expose the TLS session ID |
-| `ssl_bc_session_key` | 7.3.4 (стр. 27466) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_bc_session_key` | 7.3.4 (стр. 27466) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
 | `ssl_bc_sni` | 7.3.4 (стр. 27467) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_bc_sni); тесты uniproxy-acl/tests/tls_facts.rs sni_to_the_backend_and_the_certificate_name, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | SNI, посланный TLS-бэкенду; у TCP-правил бэкенда нет |
 | `ssl_bc_unique_id` | 7.3.4 (стр. 27468) | n/a | нет | rustls does not expose the TLS unique channel binding |
 | `ssl_bc_use_keysize` | 7.3.4 (стр. 27469) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session |  |
@@ -1546,18 +1546,18 @@
 | `ssl_fc_cipherlist_hex` | 7.3.4 (стр. 27504) | done | crates/uniproxy-acl/src/fetch/hello.rs; тесты uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | заглавные hex, как dump_binary |
 | `ssl_fc_cipherlist_str` | 7.3.4 (стр. 27505) | partial | crates/uniproxy-acl/src/fetch/hello.rs, suite_names.rs; тест uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease | имена OpenSSL из таблицы; id вне таблицы печатаются как UNKNOWN(xxxx), а HAProxy назвал бы их |
 | `ssl_fc_cipherlist_xxh` | 7.3.4 (стр. 27506) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease | XXH64 всего списка, с GREASE; без tune.ssl.capture-buffer-size |
-| `ssl_fc_client_early_traffic_secret` | 7.3.4 (стр. 27507) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_client_handshake_traffic_secret` | 7.3.4 (стр. 27508) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_client_random` | 7.3.4 (стр. 27509) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_client_traffic_secret_0` | 7.3.4 (стр. 27510) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_fc_client_early_traffic_secret` | 7.3.4 (стр. 27507) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
+| `ssl_fc_client_handshake_traffic_secret` | 7.3.4 (стр. 27508) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
+| `ssl_fc_client_random` | 7.3.4 (стр. 27509) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | в HAProxy есть и без tune.ssl.keylog; только с tls.keylog: true; у HTTP/3 нет |
+| `ssl_fc_client_traffic_secret_0` | 7.3.4 (стр. 27510) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
 | `ssl_fc_crtname` | 7.3.4 (стр. 27511) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_fc_crtname); тесты uniproxy-acl/tests/tls_facts.rs sni_to_the_backend_and_the_certificate_name, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | имя из конфигурации (файл или псевдоним); сертификат без имени (add_pem) — отсутствие значения |
 | `ssl_fc_curve` | 7.3.4 (стр. 27512) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты the_rules_see_the_session_and_the_certificate_that_the_client_is_shown, front_curve_is_the_group_name_of_openssl_3_2 | имена групп OpenSSL 3.2 (x25519, secp256r1, secp384r1); при возобновлённой сессии значения нет |
-| `ssl_fc_early_exporter_secret` | 7.3.4 (стр. 27513) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_fc_early_exporter_secret` | 7.3.4 (стр. 27513) | n/a | нет | rustls не выводит этот секрет: не отдаёт его и KeyLog |
 | `ssl_fc_ecformats_bin` | 7.3.4 (стр. 27514) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | список форматов точек без байта длины |
 | `ssl_fc_eclist_bin` | 7.3.4 (стр. 27515) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | список групп как прислан, фильтр убирает GREASE |
 | `ssl_fc_err` | 7.3.4 (стр. 27516) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_fc_err); тест tls_connections_report_no_error_and_no_early_data | всегда 0 на TLS: соединение с ошибкой рукопожатия до правил не доходит |
 | `ssl_fc_err_str` | 7.3.4 (стр. 27517) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_err_str); тест tls_connections_report_no_error_and_no_early_data | HAProxy дает строку только для ненулевого кода: значения нет |
-| `ssl_fc_exporter_secret` | 7.3.4 (стр. 27518) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_fc_exporter_secret` | 7.3.4 (стр. 27518) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
 | `ssl_fc_extlist_bin` | 7.3.4 (стр. 27519) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | типы расширений по порядку, по 2 байта; HAProxy обрезает по capture-buffer-size |
 | `ssl_fc_has_crt` | 7.3.4 (стр. 27520) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_has_crt_is_the_presence_of_a_client_certificate |  |
 | `ssl_fc_has_early` | 7.3.4 (стр. 27521) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты rules_know_early_data_and_can_wait_for_the_handshake, over_http3_early_requests_go_on_and_the_others_wait, ssl_fc_session_fields_describe_the_negotiated_session |  |
@@ -1566,11 +1566,11 @@
 | `ssl_fc_npn` | 7.3.4 (стр. 27524) | n/a | нет | NPN не поддерживается: rustls реализует только ALPN |
 | `ssl_fc_protocol` | 7.3.4 (стр. 27525) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session, ssl_fc_session_fetches_fail_on_a_plain_connection, negotiated_session_reports_version_cipher_and_resumption_on_both_sides, tls_facts_reach_request_rules_and_the_backend |  |
 | `ssl_fc_protocol_hello_id` | 7.3.4 (стр. 27526) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | legacy_version ClientHello (0x0303 для TLS 1.3 клиентов) |
-| `ssl_fc_server_handshake_traffic_secret` | 7.3.4 (стр. 27527) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_server_random` | 7.3.4 (стр. 27528) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_server_traffic_secret_0` | 7.3.4 (стр. 27529) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_fc_server_handshake_traffic_secret` | 7.3.4 (стр. 27527) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
+| `ssl_fc_server_random` | 7.3.4 (стр. 27528) | n/a | нет | rustls не отдаёт случайные байты сервера: не отдаёт его и KeyLog |
+| `ssl_fc_server_traffic_secret_0` | 7.3.4 (стр. 27529) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
 | `ssl_fc_session_id` | 7.3.4 (стр. 27530) | n/a | нет | rustls does not expose the TLS session ID |
-| `ssl_fc_session_key` | 7.3.4 (стр. 27531) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
+| `ssl_fc_session_key` | 7.3.4 (стр. 27531) | done | crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept | только с tls.keylog: true; у HTTP/3 нет |
 | `ssl_fc_sigalgs_bin` | 7.3.4 (стр. 27532) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | список алгоритмов подписи как прислан |
 | `ssl_fc_sni` | 7.3.4 (стр. 27533) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context |  |
 | `ssl_fc_supported_versions_bin` | 7.3.4 (стр. 27534) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | список версий без байта длины |

@@ -130,6 +130,13 @@ fn alpn_of_a_listener_for_sites_is_a_list_or_off() {
     assert_error("sites: { a.com: { to: a:1 } }\ntcp: [{ listen: { address: \":25\", alpn: [imap] }, to: a:25 }]\n", "tls: {alpn: [imap]}");
 }
 
+#[test]
+fn the_keys_of_sessions_are_kept_only_when_that_is_said() {
+    assert!(!load(SITE).tls.keylog);
+    assert!(load(&format!("tls: {{ keylog: true }}\n{SITE}")).tls.keylog);
+    assert_error(&format!("tls: {{ keylog: /tmp/keys }}\n{SITE}"), "true");
+}
+
 /// Early data comes with a session that this process keeps and that is used once.
 #[test]
 fn early_data_is_off_by_default_and_needs_a_session_that_is_kept_here() {

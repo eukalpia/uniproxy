@@ -1,6 +1,6 @@
 //! Client side: TLS to backends.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -153,6 +153,9 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
         true => Resumption::store(Arc::new(Sessions::default())),
     };
     cfg.enable_early_data = o.early_data;
+    if let Some(log) = crate::keylog::of_config() {
+        cfg.key_log = log;
+    }
     Ok(Arc::new(cfg))
 }
 
@@ -280,13 +283,13 @@ impl TlsClientStream {
             ServerName::DnsName(name) => name.as_ref().to_owned(),
             _ => String::new(),
         });
-        let shown = Cell::new(None);
-        let mut conn = crate::tickets::with_shown(&shown, || ClientConnection::new(cfg, server_name))
+        let (shown, keys) = (Cell::new(None), RefCell::new(None));
+        let mut conn = crate::tickets::with_shown(&shown, || crate::keylog::catching(&keys, || ClientConnection::new(cfg, server_name)))
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         // All of it or nothing: the server must not wait for the rest of it.
         let says = !first.is_empty()
             && conn.early_data().is_some_and(|mut early| early.bytes_left() >= first.len() && early.write_all(first).is_ok());
-        let eng = Engine::new(tcp, rustls::Connection::from(conn)).with_shown(shown.get());
+        let eng = Engine::new(tcp, rustls::Connection::from(conn)).with_shown(shown.get()).with_keys(keys.take());
         let eng = Box::new(eng.sending_sni(sent.filter(|n| !n.is_empty())));
         eng.handshake().await.map_err(crate::reason::explained)?;
         let said = Cell::new(says && eng.took_early_data());
@@ -336,6 +339,11 @@ impl TlsClientStream {
     /// The SNI name sent to the server, when the rules read it (`ssl_bc_sni`).
     pub fn sent_sni(&self) -> Option<&str> {
         self.eng.info().sni.as_deref()
+    }
+
+    /// See [`crate::TlsStream::session_keys`].
+    pub fn session_keys(&self) -> Option<&crate::SessionKeys> {
+        self.eng.info().keys.as_deref()
     }
 
     /// The underlying TCP socket (for peer address and similar).

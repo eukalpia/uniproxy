@@ -120,6 +120,8 @@ pub struct Built {
     pub stats_file: Option<String>,
     /// `ssl-load-extra-del-ext`: the global `tls` block says `key_del_ext`.
     pub key_del_ext: bool,
+    /// `tune.ssl.keylog on`.
+    pub keylog: bool,
     /// `issuers-chain-path`: `tls.issuers`.
     pub issuers: Option<String>,
     pub stop: crate::interp::stop::Stop,
@@ -320,6 +322,7 @@ pub fn build(
         server_state: crate::server_state::file_of(globals),
         stats_file: globals.stats_file.as_ref().map(|(f, _)| f.clone()),
         key_del_ext: globals.key_del_ext,
+        keylog: cx.tls_defaults.keylog,
         issuers: globals.issuers.clone(),
         stop: globals.stop,
         tune: globals.tune.clone(),

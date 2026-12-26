@@ -666,6 +666,14 @@
   status: partial
   ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (session_tune): предупреждение"
   note: "мелких записей только в начале передачи нет; для всех записей есть tls.max_record"
+"global/tune.ssl.keylog":
+  status: done
+  ours: "tls.keylog -> crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept, tune_ssl_keylog_is_carried_with_a_warning"
+  note: "при старте предупреждение; нет ssl_*_server_random и ssl_*_early_exporter_secret (rustls их не отдаёт) и ключей HTTP/3"
+"global/tune.ssl.keyupdate-rate-limit":
+  status: replaced
+  ours: "rustls закрывает соединение после 32 KeyUpdate подряд без данных; тесты a_flood_of_key_updates_ends_the_connection, the_limit_of_key_updates_is_the_one_that_is_always_there"
+  note: "счёт не в секунду, а между данными, числом не управляется; импорт предупреждает"
 "global/tune.ssl.cachesize":
   status: done
   ours: "uniproxy-import/src/interp/tls_defaults.rs (session_tune) -> tls.session_cache; тесты tune_ssl_lifetime_and_cachesize_are_the_sessions_of_every_listener, a_session_id_is_resumed_only_while_the_cache_keeps_it"
@@ -4038,104 +4046,104 @@
   note: "HAProxy дает строку только для ненулевого кода: значения нет"
 
 "fetch-l5/ssl_fc_client_early_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_client_handshake_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_client_random":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "в HAProxy есть и без tune.ssl.keylog; только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_client_traffic_secret_0":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_early_exporter_secret":
   status: n/a
   ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  note: "rustls не выводит этот секрет: не отдаёт его и KeyLog"
 
 "fetch-l5/ssl_fc_exporter_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_server_handshake_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_server_random":
   status: n/a
   ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  note: "rustls не отдаёт случайные байты сервера: не отдаёт его и KeyLog"
 
 "fetch-l5/ssl_fc_server_traffic_secret_0":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_session_key":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_client_early_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "есть, когда запрос ушёл ранними данными; только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_client_handshake_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_client_random":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "в HAProxy есть и без tune.ssl.keylog; только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_client_traffic_secret_0":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_early_exporter_secret":
   status: n/a
   ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  note: "rustls не выводит этот секрет: не отдаёт его и KeyLog"
 
 "fetch-l5/ssl_bc_exporter_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_server_handshake_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_server_random":
   status: n/a
   ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  note: "rustls не отдаёт случайные байты сервера: не отдаёт его и KeyLog"
 
 "fetch-l5/ssl_bc_server_traffic_secret_0":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_session_key":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_session_id":
   status: n/a
@@ -7409,3 +7417,19 @@
   status: n/a
   ours: "нет"
   note: "режимы сессии master CLI, которого здесь нет"
+"fetch-l5/fs.hdng.fixed":
+  status: n/a
+  ours: "нет"
+  note: "профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches"
+"fetch-l5/fs.hdng.found":
+  status: n/a
+  ours: "нет"
+  note: "профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches"
+"fetch-l5/bs.hdng.fixed":
+  status: n/a
+  ours: "нет"
+  note: "профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches"
+"fetch-l5/bs.hdng.found":
+  status: n/a
+  ours: "нет"
+  note: "профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches"

@@ -200,3 +200,30 @@ fn the_client_errors_are_those_that_were_let_pass_and_absent_without_tls() {
         assert!(run(name, &TestCtx::default(), &[]).is_none(), "{name}");
     }
 }
+
+/// `tune.ssl.keylog`: the two that HAProxy has as bytes, and the secrets of TLS 1.3 in hexadecimal.
+#[test]
+fn the_keys_of_a_session_have_a_value_only_when_they_are_kept() {
+    use uniproxy_acl::fact::TlsKey;
+    let key = |fact, bytes: &'static [u8]| (fact, Sample::Bin(Cow::Borrowed(bytes)));
+    let facts = vec![
+        key(Fact::ClientKey(TlsKey::Random), b"\x01\xff"),
+        key(Fact::ClientKey(TlsKey::Master), b"\x02"),
+        key(Fact::ClientKey(TlsKey::ClientTraffic0), b"\x03\xab"),
+        key(Fact::ServerKey(TlsKey::Exporter), b"\x04"),
+    ];
+    let kept = TestCtx { ssl: true, facts, ..TestCtx::default() };
+    let bytes = |name: &str| match run(name, &kept, &[]) {
+        Some(Sample::Bin(b)) => Some(b.into_owned()),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!((bytes("ssl_fc_client_random"), bytes("ssl_fc_session_key")), (Some(vec![1, 255]), Some(vec![2])));
+    assert_eq!(text(run("ssl_fc_client_traffic_secret_0", &kept, &[])).as_deref(), Some("03ab"));
+    assert_eq!(text(run("ssl_bc_exporter_secret", &kept, &[])).as_deref(), Some("04"));
+    let none = TestCtx { ssl: true, ..TestCtx::default() };
+    for side in ["fc", "bc"] {
+        for name in ["client_random", "session_key", "client_early_traffic_secret", "client_handshake_traffic_secret", "server_handshake_traffic_secret", "client_traffic_secret_0", "server_traffic_secret_0", "exporter_secret"] {
+            assert!(run(&format!("ssl_{side}_{name}"), &none, &[]).is_none(), "{side} {name}");
+        }
+    }
+}

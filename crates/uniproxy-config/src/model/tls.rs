@@ -53,6 +53,9 @@ pub struct GlobalTls {
     /// `key_del_ext`: the key of `foo.crt` is `foo.key`, not `foo.crt.key` (HAProxy
     /// `ssl-load-extra-del-ext`). Only the key file beside a certificate is looked up this way.
     pub key_del_ext: bool,
+    /// Правила и журнал видят ключи TLS-сессий (`keylog`, HAProxy `tune.ssl.keylog`): кто их прочтёт, расшифрует
+    /// запись трафика.
+    pub keylog: bool,
     /// HAProxy `issuers-chain-path`: a directory with the chains for certificates that come alone.
     pub issuers: Option<PathBuf>,
     /// `ocsp`: the automatic update of the OCSP responses that are stapled (HAProxy `ocsp-update`).

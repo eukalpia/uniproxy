@@ -278,6 +278,9 @@ pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
         parts.push("strict_sni: true".to_string());
     }
     parts.extend(built.issuers.as_ref().map(|dir| format!("issuers: {}", quote(dir))));
+    if built.keylog {
+        parts.push("keylog: true".to_string());
+    }
     if built.key_del_ext {
         parts.push("key_del_ext: true".to_string());
     }

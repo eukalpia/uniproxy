@@ -57,6 +57,7 @@ mod http_bearer;
 mod http_capture;
 mod http_dump;
 mod http_ip;
+mod keys;
 mod misc;
 mod not_impl;
 mod parse;
@@ -380,6 +381,22 @@ static TABLE: &[FetchDef] = &[
     // The name of the front certificate, and the SNI sent to the backend (7.3.4).
     fetch!("ssl_fc_crtname", NONE, Str, conn::ssl_fc_crtname),
     fetch!("ssl_bc_sni", NONE, Str, conn::ssl_bc_sni),
+    fetch!("ssl_fc_client_random", NONE, Bin, keys::fc_client_random),
+    fetch!("ssl_fc_session_key", NONE, Bin, keys::fc_session_key),
+    fetch!("ssl_fc_client_early_traffic_secret", NONE, Str, keys::fc_client_early_traffic_secret),
+    fetch!("ssl_fc_client_handshake_traffic_secret", NONE, Str, keys::fc_client_handshake_traffic_secret),
+    fetch!("ssl_fc_server_handshake_traffic_secret", NONE, Str, keys::fc_server_handshake_traffic_secret),
+    fetch!("ssl_fc_client_traffic_secret_0", NONE, Str, keys::fc_client_traffic_secret_0),
+    fetch!("ssl_fc_server_traffic_secret_0", NONE, Str, keys::fc_server_traffic_secret_0),
+    fetch!("ssl_fc_exporter_secret", NONE, Str, keys::fc_exporter_secret),
+    fetch!("ssl_bc_client_random", NONE, Bin, keys::bc_client_random),
+    fetch!("ssl_bc_session_key", NONE, Bin, keys::bc_session_key),
+    fetch!("ssl_bc_client_early_traffic_secret", NONE, Str, keys::bc_client_early_traffic_secret),
+    fetch!("ssl_bc_client_handshake_traffic_secret", NONE, Str, keys::bc_client_handshake_traffic_secret),
+    fetch!("ssl_bc_server_handshake_traffic_secret", NONE, Str, keys::bc_server_handshake_traffic_secret),
+    fetch!("ssl_bc_client_traffic_secret_0", NONE, Str, keys::bc_client_traffic_secret_0),
+    fetch!("ssl_bc_server_traffic_secret_0", NONE, Str, keys::bc_server_traffic_secret_0),
+    fetch!("ssl_bc_exporter_secret", NONE, Str, keys::bc_exporter_secret),
     // The ClientHello (7.3.4), as the client sent it. The filter argument drops GREASE values.
     fetch!("ssl_fc_cipherlist_bin", upto(0, 1), Bin, hello::cipherlist_bin),
     fetch!("ssl_fc_cipherlist_hex", upto(0, 1), Str, hello::cipherlist_hex),

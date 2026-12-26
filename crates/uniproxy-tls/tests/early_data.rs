@@ -329,3 +329,36 @@ fn a_server_gets_the_first_request_with_the_first_message() {
         }
     });
 }
+
+/// Every KeyUpdate that asks for an answer costs us new keys and a record. A client that sends nothing else is let go
+/// (`tune.ssl.keyupdate-rate-limit`), and one that changes its keys while it speaks is not.
+#[test]
+fn a_flood_of_key_updates_ends_the_connection() {
+    run(async {
+        let ca = ca();
+        let own = leaf(&ca, &["localhost"]);
+        let (l, server, config) = (listener(), server(&own, |p| p.early_data = false, None), client(&ca));
+        for (each, is_fine) in [(1, true), (20, true), (100, false)] {
+            let (addr, config) = (l.local_addr().unwrap(), config.clone());
+            let peer = std::thread::spawn(move || {
+                let mut peer = Peer::new(addr, &config);
+                peer.write(b"x");
+                for _ in 0..50 {
+                    for _ in 0..each {
+                        if peer.conn.refresh_traffic_keys().is_err() || peer.conn.write_tls(&mut peer.tcp).is_err() {
+                            return;
+                        }
+                    }
+                    if rustls::Stream::new(&mut peer.conn, &mut peer.tcp).write_all(b"x").is_err() {
+                        return;
+                    }
+                }
+                let _ = peer.read(1); // until the server has read all
+            });
+            let s = accept(&l, &server).await.unwrap();
+            assert_eq!(recv_exact(&s, 51).await.is_ok(), is_fine, "{each} at once");
+            drop(s);
+            peer.join().unwrap();
+        }
+    });
+}

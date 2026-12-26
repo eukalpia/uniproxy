@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_acl::ctx::{CertFaults, TlsSession};
-use uniproxy_acl::fact::Fact;
+use uniproxy_acl::fact::{Fact, TlsKey};
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 use uniproxy_rules::ClientEdits;
-use uniproxy_tls::{Negotiated, Presented, TlsStream};
+use uniproxy_tls::{Negotiated, Presented, Secret, SessionKeys, TlsStream};
 
 use crate::proxy_protocol::{self, ProxyError, ProxyInfo, Tlvs};
 
@@ -123,6 +123,8 @@ pub struct ClientTls {
     pub chain: Option<Vec<u8>>,
     /// The crt-list group whose configuration the handshake used (0: the listener's own).
     pub group: usize,
+    /// The keys of the session, if the operator has them kept.
+    pub keys: Option<SessionKeys>,
     /// The client has sent early data.
     pub early: Option<std::rc::Rc<dyn Unfinished>>,
 }
@@ -138,6 +140,7 @@ impl ClientTls {
             hello: client.client_hello().map(<[u8]>::to_vec),
             chain: client.peer_chain_der().map(<[u8]>::to_vec),
             group: 0,
+            keys: client.session_keys().cloned(),
             early: None,
         }
     }
@@ -163,6 +166,7 @@ impl ClientTls {
             Fact::ClientHello => Some(Sample::Bin(Cow::Borrowed(self.hello.as_deref()?))),
             Fact::ClientChain => Some(Sample::Bin(Cow::Borrowed(self.chain.as_deref()?))),
             Fact::CrtName => Some(Sample::Str(Cow::Borrowed(self.own_name()?.as_bytes()))),
+            Fact::ClientKey(which) => key_of(self.keys.as_ref()?, which),
             Fact::EarlyData => Some(Sample::Bool(self.early.as_ref()?.is_pending())),
             _ => None,
         }
@@ -183,6 +187,21 @@ pub fn keep_what_rules_read() {
     if w.task_cost {
         uniproxy_rt::measure_tasks();
     }
+}
+
+/// One of the keys of a session, for the rules.
+pub fn key_of(keys: &SessionKeys, which: TlsKey) -> Option<Sample<'_>> {
+    let secret = match which {
+        TlsKey::Random => return Some(Sample::Bin(Cow::Borrowed(keys.client_random()))),
+        TlsKey::Master => Secret::Master,
+        TlsKey::ClientEarlyTraffic => Secret::ClientEarlyTraffic,
+        TlsKey::ClientHandshakeTraffic => Secret::ClientHandshakeTraffic,
+        TlsKey::ServerHandshakeTraffic => Secret::ServerHandshakeTraffic,
+        TlsKey::ClientTraffic0 => Secret::ClientTraffic0,
+        TlsKey::ServerTraffic0 => Secret::ServerTraffic0,
+        TlsKey::Exporter => Secret::Exporter,
+    };
+    keys.secret(secret).map(|secret| Sample::Bin(Cow::Borrowed(secret)))
 }
 
 /// The TLS session of a completed handshake, as the rules see it.

@@ -1545,6 +1545,11 @@
           "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy).",
           "type": "boolean"
         },
+        "keylog": {
+          "default": false,
+          "description": "Правила и журнал видят ключи TLS-сессий (tune.ssl.keylog, ssl_fc_client_random, ssl_fc_session_key, ssl_fc_*_secret, ssl_bc_*): кто их прочтёт, расшифрует запись трафика. Только для отладки.",
+          "type": "boolean"
+        },
         "max_record": {
           "description": "Наибольшая запись TLS в байтах (tune.ssl.hard-maxrecord). По умолчанию 16384.",
           "maximum": 16384,

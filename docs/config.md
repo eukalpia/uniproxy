@@ -704,6 +704,14 @@ sites:
 - `curves` — кривые для обмена ключами (`curves` в HAProxy): `X25519`, `P-256` (синонимы
   `prime256v1`, `secp256r1`), `P-384` (синоним `secp384r1`). Не задано — все три. Сервер
   выбирает кривую из списка клиента; при одной кривой в списке согласуется она.
+- `keylog` — `false` по умолчанию. `true` (HAProxy `tune.ssl.keylog`): ключи TLS-сессий видны правилам и
+  журналу: `ssl_fc_client_random`, `ssl_fc_session_key` (TLS 1.2), `ssl_fc_client_early_traffic_secret`,
+  `ssl_fc_client_handshake_traffic_secret`, `ssl_fc_server_handshake_traffic_secret`,
+  `ssl_fc_client_traffic_secret_0`, `ssl_fc_server_traffic_secret_0`, `ssl_fc_exporter_secret`, и те же
+  `ssl_bc_*` для сессии с сервером. Из них собирают `SSLKEYLOGFILE`, чтобы прочесть запись трафика в Wireshark. Кто
+  прочтёт такой журнал, расшифрует всё, что в нём названо, поэтому при старте идёт предупреждение; выключайте
+  сразу, как закончите. Без `keylog` у этих выборок нет значения, а рукопожатие ключей не хранит. Ключей
+  HTTP/3, случайных байтов сервера и `early_exporter_secret` библиотека не отдаёт.
 - `sigalgs` — алгоритмы подписи, которыми сервер подписывает (`sigalgs` в HAProxy), по именам
   OpenSSL: `ECDSA+SHA256`, `ECDSA+SHA384`, `RSA-PSS+SHA256` (и `rsa_pss_rsae_sha256`),
   `RSA+SHA256`, `ed25519`. Порядок списка — порядок предпочтения. `client_sigalgs` — алгоритмы,

@@ -786,6 +786,7 @@ pub(super) fn backend_view<'a>(conn: &'a ServerConn, lease: &Lease, reused: bool
         alpn: tls.and_then(|t| t.alpn()),
         cert_chain: tls.and_then(|t| t.peer_chain_der()),
         sni: tls.and_then(|t| t.sent_sni()).map(str::as_bytes),
+        keys: tls.and_then(|t| t.session_keys()),
         socket: server.tcp(),
         usage: conn.usage(),
     }

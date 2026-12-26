@@ -9,6 +9,7 @@ mod common;
 mod early_data;
 mod ignored_errors;
 mod keep;
+mod keylog;
 mod params;
 mod sigalgs;
 mod tickets;

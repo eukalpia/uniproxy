@@ -95,6 +95,11 @@ pub enum Fact {
     /// `ssl_fc_has_early`, `ssl_fc_early_rcvd`: there only when the client has sent early data; whether its
     /// handshake is still not over.
     EarlyData,
+    /// `ssl_fc_client_random`, `ssl_fc_session_key`, `ssl_fc_*_secret`: the keys of the session with the client, only if
+    /// the operator has them kept (`tls.keylog`).
+    ClientKey(TlsKey),
+    /// The same of the session with the server (`ssl_bc_*`).
+    ServerKey(TlsKey),
     /// `ssl_fc_*` hello fetches: the ClientHello as the client sent it (bytes, borrowed).
     ClientHello,
     /// `ssl_c_chain_der`, `ssl_c_r_dn`: the client's certificate chain, DER, leaf first.
@@ -175,4 +180,19 @@ pub enum Of {
     Backend,
     /// The one that applies to this request, as the rules have changed it.
     Request,
+}
+
+/// What a key log has of a TLS session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TlsKey {
+    /// The random bytes of the client, by which a session is found.
+    Random,
+    /// The master secret (TLS 1.2).
+    Master,
+    ClientEarlyTraffic,
+    ClientHandshakeTraffic,
+    ServerHandshakeTraffic,
+    ClientTraffic0,
+    ServerTraffic0,
+    Exporter,
 }

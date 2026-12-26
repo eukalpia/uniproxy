@@ -1,6 +1,6 @@
 //! Server side: TLS termination for accepted TCP connections.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
 use crate::faults::Ignored;
 use crate::forgiving::Forgiving;
+use crate::keylog::SessionKeys;
 use crate::params::{CipherOrder, TlsParams};
 use crate::presented::Presented;
 use crate::session_cache::SessionCache;
@@ -185,6 +186,9 @@ fn assemble(
     };
     cfg.alpn_protocols = protocols;
     crate::cert_compression::set(&mut cfg, params.cert_compression);
+    if let Some(log) = crate::keylog::of_config() {
+        cfg.key_log = log;
+    }
     cfg.max_fragment_size = params.max_record.map(|n| usize::from(n) + RECORD_HEADER);
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
     if params.early_data && client.is_none() {
@@ -338,9 +342,9 @@ impl TlsStream {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
             let cfg = choose(accepted.client_hello().server_name());
-            let shown = Cell::new(None);
+            let (shown, keys) = (Cell::new(None), RefCell::new(None));
             let (conn, cert) = crate::tickets::with_shown(&shown, || {
-                Presented::by(|| accepted.into_connection(cfg))
+                Presented::by(|| crate::keylog::catching(&keys, || accepted.into_connection(cfg)))
             });
             let conn = match conn {
                 Ok(c) => c,
@@ -356,6 +360,7 @@ impl TlsStream {
                 Engine::new(tcp, rustls::Connection::from(conn))
                     .presenting(cert)
                     .with_shown(shown.get())
+                    .with_keys(keys.take())
                     .with_hello(hello),
             );
             eng.handshake().await?;
@@ -385,6 +390,11 @@ impl TlsStream {
     /// The certificate that the client was shown.
     pub fn presented(&self) -> Option<&Presented> {
         self.eng.info().presented.as_ref()
+    }
+
+    /// The keys of the session, when they are kept ([`crate::keep_keys`]).
+    pub fn session_keys(&self) -> Option<&SessionKeys> {
+        self.eng.info().keys.as_deref()
     }
 
     /// The protocol, cipher suite and resumption of the handshake that just completed.
