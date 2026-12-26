@@ -8,5 +8,6 @@ mod ordering;
 mod places;
 mod proxying;
 mod settings;
+mod simulated;
 mod source;
 mod support;

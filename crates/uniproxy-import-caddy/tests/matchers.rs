@@ -80,6 +80,9 @@ fn who_the_client_is_behind_a_trusted_proxy() {
     assert_eq!(p.ask("GET /", "X-Forwarded-For: 8.8.8.8\r\n").body, "client 8.8.8.8 127.0.0.1");
     assert_eq!(p.ask("GET /", "CF-Connecting-IP: 8.8.8.8\r\nX-Forwarded-For: 9.9.9.9\r\n").body, "client 8.8.8.8 127.0.0.1");
     assert_eq!(p.ask("GET /", "X-Forwarded-For: 8.8.4.4\r\n").body, "remote");
+    // The trust of one proxy does not reach the matchers of others.
+    refused(&site("\t@c client_ip 8.8.8.8\n\trespond @c yes\n\treverse_proxy a:1 {\n\t\ttrusted_proxies private_ranges\n\t}"), 2, "client_ip вместе с trusted_proxies");
+    warned(&site("\treverse_proxy a:1 {\n\t\ttrusted_proxies private_ranges\n\t}"), 3, "один на все сайты");
     // Without trust nobody can say who they are.
     let p = Proxy::of(&site("\t@c client_ip 8.8.8.8\n\trespond @c yes\n\trespond no"));
     assert_eq!(p.ask("GET /", "X-Forwarded-For: 8.8.8.8\r\nCF-Connecting-IP: 8.8.8.8\r\n").body, "no");

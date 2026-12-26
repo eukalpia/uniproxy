@@ -52,6 +52,8 @@ fn names_that_are_tried() {
     assert_eq!((p.get("/page").body.as_str(), p.get("/none").status), ("page", 404));
     let p = of("{path} {path}/ {path}/index.html /page.html");
     assert_eq!((p.get("/docs/").body.as_str(), p.get("/none").body.as_str()), ("docs", "page"));
+    // (Caddy would send page.html: a directory is no file to it.)
+    assert_eq!(p.get("/docs").header("location").as_deref(), Some("/docs/"));
     refused(&site("\troot * /srv\n\ttry_files /maintenance.html {path}\n\tfile_server"), 3, "первым переносится только {path}");
     refused(&site("\troot * /srv\n\ttry_files {path} /index.html?{query}\n\tfile_server"), 3, "строка запроса");
     refused(&site("\troot * /srv\n\ttry_files {path} {file.base}.*\n\tfile_server"), 3, "{path}");

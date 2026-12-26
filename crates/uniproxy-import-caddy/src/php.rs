@@ -47,11 +47,14 @@ impl Flow<'_, '_> {
             return Some(st);
         }
         spot.warn(self.cx.diags, "php_fastcgi: файлы, которые есть на диске, UniProxy отдаёт сам, пути с .php идут приложению как есть, остальные — index.php. Есть ли скрипт на диске, UniProxy не проверяет: на несуществующий .php ответит PHP-FPM, а не index.php");
-        let rest = if cond.is_always() { None } else { Some(st.clone()) };
-        if self.select(&mut st, &cond, &spot).is_some() {
+        if cond.is_always() {
             self.app_route(st, app, true, &spot);
+            return None;
         }
-        rest.map(|rest| State { at_site: false, ..rest })
+        if let Some(inside) = self.branch(&mut st, &cond, &spot) {
+            self.app_route(inside, app, true, &spot);
+        }
+        Some(st)
     }
 
     /// `transport fastcgi` of a `reverse_proxy`.

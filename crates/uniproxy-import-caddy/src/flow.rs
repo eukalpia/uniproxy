@@ -206,6 +206,8 @@ pub struct State {
     pub front: Option<Front>,
     /// Rules on the answer of a server or a file, before those for its headers.
     pub answers: Vec<Rule>,
+    /// Some of its requests have been answered already.
+    pub thinned: bool,
     /// So many of the next `rewrite` have been done with the one before them.
     pub rewritten: usize,
 }
@@ -228,6 +230,7 @@ impl State {
             try_files: None,
             front: None,
             answers: Vec::new(),
+            thinned: false,
             rewritten: 0,
         }
     }
@@ -316,16 +319,30 @@ impl<'a, 'b> Flow<'a, 'b> {
     /// The same as one test that later rules do not change the answer of.
     pub fn kept(&mut self, st: &mut State, cond: Cond, spot: &Spot) -> Cond {
         let lasts = cond.single().is_some_and(|a| a.deps.iter().all(|d| matches!(d, Dep::Var(_))));
-        if cond.is_always() || cond.is_never() || lasts {
-            return cond;
-        }
+        if cond.is_always() || cond.is_never() || lasts { cond } else { self.noted(st, cond, spot) }
+    }
+
+    /// The same, and only for the requests that come as far as this.
+    pub fn noted(&mut self, st: &mut State, cond: Cond, spot: &Spot) -> Cond {
         let var = self.new_var("m");
         self.rule(st, format!("set-var({var}) bool(true)"), cond, [Dep::Var(var.clone())], spot);
         Cond::of(Atom::is_set(&var))
     }
 
+    /// The way of the requests for which `cond` holds; `st` is that of the others, which come after them.
+    pub fn branch(&mut self, st: &mut State, cond: &Cond, spot: &Spot) -> Option<State> {
+        // What is moved to the rules of the site is done for both.
+        if cond.depends_on(&st.changed) {
+            self.lift(st, spot)?;
+        }
+        let mut inside = st.clone();
+        st.at_site = false;
+        self.select(&mut inside, cond, spot)?;
+        Some(inside)
+    }
+
     /// Only the requests for which `cond` holds go on this way.
-    pub fn select(&mut self, st: &mut State, cond: &Cond, spot: &Spot) -> Option<()> {
+    fn select(&mut self, st: &mut State, cond: &Cond, spot: &Spot) -> Option<()> {
         if cond.depends_on(&st.changed) {
             self.lift(st, spot)?;
         }
@@ -343,7 +360,9 @@ impl<'a, 'b> Flow<'a, 'b> {
         }
         // The requests of the routes before this one are not for this way, whatever its condition says.
         let mark = self.new_var("way");
-        let earlier: Vec<Cond> = self.site.routes.iter().map(|r| r.cond.clone()).collect();
+        let all: Vec<&Cond> = self.site.routes.iter().map(|r| &r.cond).collect();
+        let is_said = |i: usize, cond: &Cond| all.iter().enumerate().any(|(j, c)| j != i && cond.is_within(c) && (!c.is_within(cond) || j < i));
+        let earlier: Vec<Cond> = all.iter().enumerate().filter(|(i, c)| !is_said(*i, c)).map(|(_, c)| (*c).clone()).collect();
         let changes = Deps::from([Dep::Var(mark.clone())]);
         for cond in earlier {
             self.site.request.push(Rule { text: format!("set-var({mark},ifnotexists) int(0)"), cond, changes: changes.clone(), spot: spot.clone() });
@@ -432,11 +451,9 @@ impl<'a, 'b> Flow<'a, 'b> {
                         // (The rules of a `route` or a `handle` for all are still those of the site.)
                         return self.run(&item.inner, false, Some(&rest), st);
                     }
-                    let mut inside = st.clone();
-                    if self.select(&mut inside, &cond, item.spot()).is_some() {
+                    if let Some(inside) = self.branch(&mut st, &cond, item.spot()) {
                         self.run(&item.inner, false, Some(&rest), inside);
                     }
-                    st.at_site = false;
                 }
                 _ => match self.step(item, &after, st) {
                     Some(left) => st = left,
@@ -485,9 +502,8 @@ impl<'a, 'b> Flow<'a, 'b> {
                 return;
             }
             let (cond, asked) = st.asked.remove(at);
-            let mut inside = State { asked: Vec::new(), ..st.clone() };
-            if self.select(&mut inside, &cond, spot).is_some() {
-                inside.asked = vec![(Cond::always(), asked)];
+            if let Some(inside) = self.branch(&mut st, &cond, spot) {
+                let inside = State { asked: vec![(Cond::always(), asked)], ..inside };
                 self.end(inside, action.clone(), kind, spot);
             }
         } else if st.asked.len() > 1 {
@@ -496,8 +512,8 @@ impl<'a, 'b> Flow<'a, 'b> {
         }
         st.bodies.sort_by_key(|(_, size)| *size);
         if let Some((cond, size)) = st.bodies.first().filter(|(cond, _)| !cond.is_always()).cloned() {
-            let mut inside = State { bodies: vec![(Cond::always(), size)], ..st.clone() };
-            if self.select(&mut inside, &cond, spot).is_some() {
+            if let Some(inside) = self.branch(&mut st, &cond, spot) {
+                let inside = State { bodies: vec![(Cond::always(), size)], ..inside };
                 self.end(inside, action.clone(), kind, spot);
             }
             st.bodies.remove(0);
@@ -523,9 +539,8 @@ impl<'a, 'b> Flow<'a, 'b> {
         if !st.encoded && !matches!(action, Action::Nothing) {
             self.site.plain_ways = true;
         }
-        let (own, heads, after) = self.heads_of(&st, kind);
+        let (heads, after) = self.heads_of(&st, kind);
         let response = st.answers.drain(..).chain(heads).collect();
-        st.pending.splice(0..0, own);
         self.site.routes.push(RouteOut { name: None, cond: st.cond, request: st.pending, response, after, action, more, spot: spot.clone() });
     }
 

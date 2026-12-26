@@ -5,8 +5,6 @@
 //! rules run on the finished answer. So a field that is written at once is added to those of a server, and what one
 //! directive takes back from another before it is settled here.
 
-use std::collections::BTreeMap;
-
 use crate::cond::{Atom, Cond, Dep, Deps};
 use crate::flow::{Flow, Item, Rule, State};
 use crate::tree::{Spot, Stmt};
@@ -148,7 +146,8 @@ impl Flow<'_, '_> {
         }
         // One of these makes the whole block wait. (`?` has a block of its own.)
         deferred |= lines.iter().any(|(l, _)| matches!(l.sign, Some('-' | '>')));
-        let cond = self.kept(st, cond, item.spot());
+        // (Who has been answered before does not come to this line.)
+        let cond = if st.thinned { self.noted(st, cond, item.spot()) } else { self.kept(st, cond, item.spot()) };
         let Ok(cond) = cond.and(&answers) else { return };
         let mut ops = Vec::new();
         for (line, spot) in lines {
@@ -328,20 +327,20 @@ impl Flow<'_, '_> {
         Some(Rule { text, cond: Cond::always(), changes: Deps::new(), spot: spot.clone() })
     }
 
-    /// The rules for the headers of a route: those of the request that they need, those on the answer of a server or
-    /// a file, and those on every answer.
-    pub fn heads_of(&mut self, st: &State, kind: Kind) -> (Vec<Rule>, Vec<Rule>, Vec<Rule>) {
-        let (mut request, mut response, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    /// The rules for the headers of a route: those on the answer of a server or a file, and those on every answer.
+    pub fn heads_of(&mut self, st: &State, kind: Kind) -> (Vec<Rule>, Vec<Rule>) {
+        let (mut response, mut after) = (Vec::new(), Vec::new());
         let here: Vec<HeadOp> = st.heads.iter().filter(|op| !is_by_route(op)).cloned().collect();
-        // The route has the last word on a field that the site writes at once.
+        // The route has the last word on a field that the site writes at once. (The rules of the site come after
+        // those of the route.)
         for op in &here {
             let is_over = matches!(op.op, Op::Set(_) | Op::Delete) || op.deferred && matches!(op.op, Op::Add(_));
             let site_has = self.site.heads.iter().any(|s| !s.deferred && same_field(&op.name, &s.name));
             if is_over && site_has {
                 for name in self.site.heads.iter().filter(|s| !s.deferred && same_field(&op.name, &s.name)).map(|s| own_var(&s.name)).collect::<std::collections::BTreeSet<_>>() {
                     let rule = Rule { text: format!("set-var({name}) bool(true)"), cond: op.cond.clone(), changes: Deps::new(), spot: op.spot.clone() };
-                    if !request.contains(&rule) {
-                        request.push(rule);
+                    if !after.contains(&rule) {
+                        after.push(rule);
                     }
                     if !self.owned.contains(&name) {
                         self.owned.push(name);
@@ -369,7 +368,7 @@ impl Flow<'_, '_> {
                 !rule.cond.is_never()
             });
         }
-        (request, response, after)
+        (response, after)
     }
 
     /// A rule is about to answer the requests of `cond`: those on the answer of a server or a file, with the
@@ -441,38 +440,75 @@ fn deletion(name: &str) -> Option<String> {
     })
 }
 
+/// Those of one name that are written at once, each with the condition under which no later one takes its place.
+/// `None`: that would be longer than anybody can read.
+fn settled<'a>(ops: &[&'a HeadOp]) -> Option<Vec<(&'a HeadOp, Cond)>> {
+    let mut taken = Cond::never();
+    let mut out = Vec::new();
+    for op in ops.iter().rev() {
+        let cond = op.cond.and(&taken.not().ok()?).ok()?;
+        if let Op::Set(_) = &op.op {
+            taken = taken.or(op.cond.clone()).ok()?;
+        }
+        if cond.size() > 12 {
+            return None;
+        }
+        if !cond.is_never() {
+            out.push((*op, cond));
+        }
+    }
+    out.reverse();
+    Some(out)
+}
+
+/// The rule for a field that is written at once, whose value is a word, and its condition.
+fn rule_at_once(op: &HeadOp, value: &str, cond: Cond, kind: Kind) -> (String, Cond) {
+    let name = &op.name;
+    match (class(name), kind) {
+        _ if matches!(op.op, Op::Add(_)) => (format!("add-header {name} {value}"), cond),
+        (Class::Single, Kind::Proxy) => {
+            let absent = Cond::of(Atom::new(&format!("res.fhdr({name}) -m found"), []).not());
+            (format!("set-header {name} {value}"), cond.and(&absent).unwrap_or(cond))
+        }
+        (Class::Rest | Class::Cache, Kind::Proxy) => (format!("add-header {name} {value}"), cond),
+        _ => (format!("set-header {name} {value}"), cond),
+    }
+}
+
 /// The operations as rules on a finished answer. `owned`: fields that some routes write themselves.
 fn rules(ops: &[HeadOp], kind: Kind, owned: &[String]) -> Vec<Rule> {
     let mut out = Vec::new();
     let mut push = |op: &HeadOp, text: String, cond: Cond| out.push(Rule { text, cond, changes: Deps::new(), spot: op.spot.clone() });
-    // Those that are written at once: a later one of the same name takes the place of the earlier ones.
-    let mut later: BTreeMap<String, Cond> = BTreeMap::new();
-    let mut at_once = Vec::new();
-    for op in ops.iter().rev().filter(|op| !op.deferred) {
+    let mut names: Vec<String> = Vec::new();
+    for op in ops.iter().filter(|op| !op.deferred) {
         let name = op.name.to_ascii_lowercase();
-        let taken = later.entry(name).or_insert_with(Cond::never);
-        let cond = taken.not().and_then(|free| op.cond.and(&free)).unwrap_or_else(|_| op.cond.clone());
-        if let Op::Set(_) = &op.op {
-            *taken = taken.clone().or(op.cond.clone()).unwrap_or_else(|_| Cond::always());
-        }
-        if !cond.is_never() {
-            at_once.push((op, cond));
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
-    for (op, cond) in at_once.into_iter().rev() {
-        let (value, adds) = match &op.op {
-            Op::Set(value) => (value, false),
-            Op::Add(value) => (value, true),
-            _ => continue,
-        };
-        let var = own_var(&op.name);
-        let cond = if owned.contains(&var) { cond.and(&Cond::of(Atom::is_set(&var).not())).unwrap_or(cond) } else { cond };
-        let is_there = Cond::of(Atom::new(&format!("res.fhdr({}) -m found", op.name), []).not());
-        match (class(&op.name), kind) {
-            _ if adds => push(op, format!("add-header {} {}", op.name, value.word()), cond),
-            (Class::Single, Kind::Proxy) => push(op, format!("set-header {} {}", op.name, value.word()), cond.and(&is_there).unwrap_or(cond)),
-            (Class::Rest | Class::Cache, Kind::Proxy) => push(op, format!("add-header {} {}", op.name, value.word()), cond),
-            _ => push(op, format!("set-header {} {}", op.name, value.word()), cond),
+    for name in names {
+        let these: Vec<&HeadOp> = ops.iter().filter(|op| !op.deferred && op.name.eq_ignore_ascii_case(&name)).collect();
+        let own = own_var(&name);
+        let free = |cond: Cond| if owned.contains(&own) { cond.and(&Cond::of(Atom::is_set(&own).not())).unwrap_or(cond) } else { cond };
+        let value = |op: &HeadOp| if let Op::Set(value) | Op::Add(value) = &op.op { value.word() } else { String::new() };
+        if let Some(all) = settled(&these) {
+            for (op, cond) in all {
+                let (rule, cond) = rule_at_once(op, &value(op), free(cond), kind);
+                push(op, rule, cond);
+            }
+            continue;
+        }
+        // One after another into a variable, and what is in it at the end is the value.
+        let var = format!("txn.h{}_{}", these[0].block, ident(&name));
+        for op in &these {
+            match &op.op {
+                Op::Set(value) => push(op, format!("set-var-fmt({var}) {}", value.word()), op.cond.clone()),
+                _ => push(op, format!("add-header {} {}", op.name, value(op)), free(op.cond.clone())),
+            }
+        }
+        if let Some(op) = these.iter().rfind(|op| matches!(op.op, Op::Set(_))) {
+            let (rule, cond) = rule_at_once(op, &format!("%[var({var})]"), free(Cond::of(Atom::is_set(&var))), kind);
+            push(op, rule, cond);
         }
     }
     // Those that wait: the first directive writes last. A block keeps its own order.

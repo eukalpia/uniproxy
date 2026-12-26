@@ -18,6 +18,8 @@ pub struct Options {
     pub acme_ca: Option<String>,
     pub key_curve: Option<&'static str>,
     pub trusted: Vec<String>,
+    /// Some of them are trusted by a proxy of a site alone.
+    pub trusted_by_some: bool,
     /// Fields besides `X-Forwarded-For` that say who the client is, the best first.
     pub ip_headers: Vec<String>,
     pub http2: bool,
@@ -44,6 +46,7 @@ impl Default for Options {
             acme_ca: None,
             key_curve: None,
             trusted: Vec::new(),
+            trusted_by_some: false,
             ip_headers: Vec::new(),
             http2: true,
             http3: true,
@@ -244,6 +247,7 @@ pub fn trust_of_proxies(cx: &mut Cx<'_>, all: &[Stmt]) {
                     stmt.spot.warn(cx.diags, "trusted_proxies у reverse_proxy: в UniProxy список один на все сайты");
                     for net in nets {
                         if !cx.options.trusted.contains(&net) {
+                            cx.options.trusted_by_some = true;
                             cx.options.trusted.push(net);
                         }
                     }

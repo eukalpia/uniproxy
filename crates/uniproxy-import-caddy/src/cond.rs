@@ -76,6 +76,16 @@ impl Cond {
         self.0.is_empty()
     }
 
+    /// How many tests it has.
+    pub fn size(&self) -> usize {
+        self.0.iter().map(Vec::len).sum()
+    }
+
+    /// Whether all that this holds for is in `other` as well, as far as their words tell.
+    pub fn is_within(&self, other: &Cond) -> bool {
+        self.0.iter().all(|one| other.0.iter().any(|wide| wide.iter().all(|atom| one.contains(atom))))
+    }
+
     /// The one test that it is, if it is one.
     pub fn single(&self) -> Option<&Atom> {
         match self.0.as_slice() {
@@ -176,11 +186,12 @@ mod tests {
         assert_eq!(ab.and(&t("c")).unwrap().text(), "{ a } { c } || { b } { c }");
         assert_eq!(ab.not().unwrap().text(), "!{ a } !{ b }");
         assert_eq!(ab.and(&t("c")).unwrap().not().unwrap().text(), "!{ a } !{ b } || !{ a } !{ c } || !{ c } !{ b } || !{ c }");
-        assert!(ab.or(Cond::always()).unwrap().is_always());
+        assert!(ab.clone().or(Cond::always()).unwrap().is_always());
         assert!(t("a").and(&t("a").not().unwrap()).unwrap().is_never());
         assert!(Cond::never().not().unwrap().is_always());
         assert!(Cond::always().not().unwrap().is_never());
         assert_eq!(Cond::always().suffix(), "");
+        assert!(ab.and(&t("c")).unwrap().is_within(&ab) && !ab.is_within(&t("a")) && ab.is_within(&Cond::always()));
     }
 
     #[test]

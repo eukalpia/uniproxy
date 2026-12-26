@@ -94,11 +94,9 @@ impl Flow<'_, '_> {
             spot.error(self.cx.diags, "reverse_proxy с матчером после файлов (try_files, pass_thru, матчер file) не переносится");
             return Some(st);
         }
-        let mut inside = st.clone();
-        if self.select(&mut inside, &cond, &spot).is_some() {
+        if let Some(inside) = self.branch(&mut st, &cond, &spot) {
             self.proxy(item, inside);
         }
-        st.at_site = false;
         Some(st)
     }
 

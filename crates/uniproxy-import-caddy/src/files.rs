@@ -138,11 +138,9 @@ impl Flow<'_, '_> {
             self.files_alone(st, front, item.spot());
             return None;
         }
-        let mut inside = st.clone();
-        if self.select(&mut inside, &cond, item.spot()).is_some() {
+        if let Some(inside) = self.branch(&mut st, &cond, item.spot()) {
             self.files_alone(inside, front, item.spot());
         }
-        st.at_site = false;
         Some(st)
     }
 
@@ -204,8 +202,7 @@ impl Flow<'_, '_> {
                 f(self, st, root);
                 return;
             }
-            let mut inside = st.clone();
-            if self.select(&mut inside, &cond, spot).is_some() {
+            if let Some(inside) = self.branch(&mut st, &cond, spot) {
                 f(self, inside, root);
             }
         }

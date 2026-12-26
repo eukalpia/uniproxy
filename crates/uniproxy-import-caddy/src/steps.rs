@@ -92,6 +92,7 @@ impl Flow<'_, '_> {
             self.end(st, Action::Nothing, Kind::Own, spot);
             return None;
         }
+        st.thinned = true;
         Some(st)
     }
 

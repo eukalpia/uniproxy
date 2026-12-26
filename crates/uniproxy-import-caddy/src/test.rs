@@ -62,6 +62,11 @@ impl Flow<'_, '_> {
                 let peer = self.cx.peer();
                 self.addresses(peer, all, spot)
             }
+            // In Caddy that is who the proxies of the global options say, and nobody else.
+            Part::ClientIp(_) if self.cx.options.trusted_by_some => {
+                spot.error(self.cx.diags, "client_ip вместе с trusted_proxies у reverse_proxy: в UniProxy список доверенных один, и client_ip поверил бы и им. Назовите прокси в servers trusted_proxies или пишите remote_ip");
+                None
+            }
             Part::ClientIp(all) => self.addresses("src", all, spot),
             Part::Header(field, values) => {
                 let sample = Sample::new(format!("req.fhdr({})", arg(field)), [Dep::Header(field.to_ascii_lowercase())]);
