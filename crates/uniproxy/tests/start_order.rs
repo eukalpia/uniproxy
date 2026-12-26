@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use crate::support::master::{PATIENCE, wait_for};
 use crate::support::{BIN, Proc, api, free_port, start, write_config};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -198,6 +199,8 @@ fn as_root_no_number_stays_in_the_pid_file() {
         let (config, port, _) = site("start-pid", &format!("run: {{ pidfile: {}, {more} }}\n", path.display()));
         let running = alone(&config);
         drop(crate::support::connect(port));
+        // (It is written when the ports are open: a second start by mistake ends before that.)
+        wait_for("the pid file", PATIENCE, || std::fs::read_to_string(&path).is_ok_and(|text| !text.is_empty()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{}\n", running.0.id()), "{more}");
         drop(running);
         assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), "", "{more}");
