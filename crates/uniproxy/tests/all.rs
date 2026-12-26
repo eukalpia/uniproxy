@@ -76,6 +76,7 @@ mod tcp_crt_lists;
 mod tcp_tls;
 mod tcp_tls_facts;
 mod tracing;
+mod udp;
 mod reload_listeners;
 mod server_state;
 mod stats_file;

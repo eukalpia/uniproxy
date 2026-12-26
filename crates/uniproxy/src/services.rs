@@ -19,6 +19,7 @@ use uniproxy_core::names::Names;
 use uniproxy_core::names::lookup::LookupSet;
 use uniproxy_core::stick;
 use uniproxy_core::tcp::{Handshake, serve_pools};
+use uniproxy_core::visit::Journal;
 use uniproxy_http::{Entrance, HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
 use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_io::privs::Rights;
@@ -33,6 +34,7 @@ use crate::peers::{self, Peers};
 use crate::rings;
 use crate::tcp_listeners::{self as tcpl, Tcp, listen};
 use crate::tcp_log::{self, TcpFormat};
+use crate::udp_listeners::{self, Udps};
 use crate::{certs, http3, lifecycle, servers, sockopts};
 use uniproxy_rt::note;
 
@@ -50,6 +52,7 @@ pub(crate) struct Services {
     pub(crate) global: Arc<Global>,
     http: Option<Http>,
     tcp: Vec<Tcp>,
+    udp: Udps,
     /// The checks of all servers, taken by the thread that runs them.
     checks: Mutex<Vec<Begun>>,
     /// Counts what the listeners in `tcp` do.
@@ -85,9 +88,9 @@ struct TcpLayout {
     format: Arc<TcpFormat>,
 }
 
-/// The access log of the TCP listeners: the layouts, and the handles.
+/// The access log of the TCP and UDP listeners: the layouts, and the handles.
 struct TcpLogs {
-    /// By listener index. `None`: the listener writes no line.
+    /// By listener index, those of UDP after those of TCP. `None`: the listener writes no line.
     layouts: Vec<Option<TcpLayout>>,
     /// `log.separate_errors`.
     separate_errors: bool,
@@ -161,6 +164,7 @@ impl Services {
                 tcpl::build(&all, t, tls, &global)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let udp = Udps::build(&all)?;
         unread_lists(&acls)?;
         let front = http.as_ref().is_some_and(|h| h.svc.checks_certs());
         if front || tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.checks_certs())) {
@@ -194,7 +198,7 @@ impl Services {
         let layouts = routes
             .tcp
             .iter()
-            .zip(&config.tcp)
+            .zip(config.streams())
             .map(|(route, listener)| {
                 let Some(route) = route else { return Ok(None) };
                 let format = TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
@@ -202,7 +206,7 @@ impl Services {
             })
             .collect::<Result<Vec<_>, String>>()?;
         let profiles = Arc::new(uniproxy_http::log_line::compile_profiles(&config.log_profiles, &acls, &routes.profile_tags)?);
-        let tcp_logs = TcpLogs { layouts, separate_errors: config.log.separate_errors, handles: handles(tcp.iter().any(|t| t.logging.on)), profiles, named: Arc::new(routes.loggers.clone()) };
+        let tcp_logs = TcpLogs { layouts, separate_errors: config.log.separate_errors, handles: handles(tcp.iter().any(|t| t.logging.on) || udp.each.iter().any(|u| u.logging.on)), profiles, named: Arc::new(routes.loggers.clone()) };
         // They write until they are dropped, and then what they hold.
         lifecycle::at_the_end(move || drop(loggers));
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
@@ -211,6 +215,7 @@ impl Services {
             if !config.tcp.is_empty() {
                 proxies.push(meters.overview().clone());
             }
+            proxies.extend(udp.overview());
             let said = h.svc.show_statistics(Arc::new(uniproxy_admin::StatsKeeper::new(proxies, threads)))?;
             said.iter().for_each(|s| note!("warning: {s}"));
         }
@@ -228,9 +233,11 @@ impl Services {
                 }
                 let listen = shared.local_addr().to_string();
                 let events = Arc::new(rings::RingEvents::new(rings.clone(), &config.rings));
-                let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir, &tcp)));
+                let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir, &tcp, &udp)));
                 let peers = peers.as_ref().map(|p| p.shared());
                 let mut admin = Admin { listen, certs, events, maker, peers, ..admin(&all, http.as_ref(), &meters, global.clone()) };
+                admin.proxies.extend(udp.overview());
+                admin.udp = udp.prometheus();
                 admin.names.is_public = !shared.local_addr().is_local();
                 lifecycle::at_the_end(uniproxy_admin::finish);
                 Some((shared, admin, tls))
@@ -238,20 +245,22 @@ impl Services {
             None => None,
         };
         let of_sites = http.iter().flat_map(|h| h.svc.pools());
-        for pool in of_sites.chain(tcp.iter().flat_map(|t| std::iter::once(&t.pool).chain(t.routes.iter().map(|r| &r.pool)))) {
+        let of_tcp = tcp.iter().flat_map(|t| std::iter::once(&t.pool).chain(t.routes.iter().map(|r| &r.pool)));
+        for pool in of_sites.chain(of_tcp).chain(udp.each.iter().map(|u| &u.pool)) {
             pool.servers().iter().for_each(|server| names.attach(server));
         }
         // All rules and log formats are compiled: the handshakes hear what they have to keep.
         uniproxy_core::greeting::keep_what_rules_read();
         let of_tcp = tcp.iter().flat_map(|l| std::iter::once((l.pool.clone(), l.checks.clone())).chain(l.routes.iter().map(|r| (r.pool.clone(), r.checks.clone()))));
-        let checked: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).collect();
+        let checked: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).chain(udp.each.iter().map(|u| (u.pool.clone(), u.checks.clone()))).collect();
         // The routes and TCP pools with a state file of their own, then the global file.
-        let pool_files: Vec<(String, std::path::PathBuf)> = http.iter().flat_map(|h| h.svc.state_files()).chain(tcp.iter().flat_map(|l| l.state_files.clone())).collect();
+        let pool_files: Vec<(String, std::path::PathBuf)> = http.iter().flat_map(|h| h.svc.state_files()).chain(tcp.iter().flat_map(|l| l.state_files.clone())).chain(udp.each.iter().filter_map(|u| u.state_file.clone())).collect();
         if config.server_state.is_some() || !pool_files.is_empty() {
             let mut overviews: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
             if !config.tcp.is_empty() {
                 overviews.push(meters.overview().clone());
             }
+            overviews.extend(udp.overview());
             crate::server_state::start_pools(&pool_files, dir, &overviews, &checked);
             if let Some(state) = &config.server_state {
                 crate::server_state::start(state, dir, overviews, &checked);
@@ -262,12 +271,13 @@ impl Services {
             if !config.tcp.is_empty() {
                 stats.push(meters.overview().clone());
             }
+            stats.extend(udp.overview());
             crate::stats_file::start(file, dir, stats);
             lifecycle::at_the_end(crate::stats_file::save);
         }
         // Now, for the threads begin with their clients whenever each of them is ready.
         let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
-        Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, stick, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_forwards })
+        Ok(Services { global, checks, http, tcp, udp, meters, _names: names, mail, peers, stick, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_forwards })
     }
 
     /// Before root becomes another user: makes the place where that one will write certificates. (Within a
@@ -361,25 +371,39 @@ impl Services {
         }
         let tcp_log = self.tcp_logs.handles[ctx.index].lock().unwrap().take().map(Rc::new);
         for (i, (l, meter)) in self.tcp.iter().zip(self.meters.of_thread(ctx.index)).enumerate() {
-            let journal = match (&tcp_log, &self.tcp_logs.layouts[i]) {
-                (Some(logs), Some(layout)) if l.logging.on => {
-                    let told = tcp_log::Listener {
-                        name: l.name(),
-                        pool: l.pool.clone(),
-                        routes: l.routes.iter().map(|r| (format!("{}/{}", l.name(), r.name), r.pool.clone())).collect(),
-                        gate: l.cfg.gate.clone(),
-                        meter: meter.clone(),
-                        logging: l.logging,
-                        separate_errors: self.tcp_logs.separate_errors,
-                    };
-                    let route = tcp_log::Route { logger: layout.logger, to: layout.to.clone(), named: self.tcp_logs.named.clone() };
-                    Some(tcp_log::journal(told, layout.format.clone(), logs.clone(), route, self.tcp_logs.profiles.clone()))
-                }
-                _ => None,
-            };
+            let journal = self.tcp_logs.journal(i, tcp_log.as_ref(), || tcp_log::Listener {
+                name: l.name(),
+                pool: l.pool.clone(),
+                routes: l.routes.iter().map(|r| (format!("{}/{}", l.name(), r.name), r.pool.clone())).collect(),
+                gate: l.cfg.gate.clone(),
+                meter: meter.clone(),
+                logging: l.logging,
+                separate_errors: self.tcp_logs.separate_errors,
+            });
             let pickers = std::iter::once(&l.pool).chain(l.routes.iter().map(|r| &r.pool)).map(|p| p.picker(ctx.index)).collect();
             rt::spawn(serve_pools(l.shared.local(ctx), pickers, Rc::new(l.cfg.clone()), meter, journal));
         }
+        self.udp.run_on(ctx, |i, u, meter| {
+            self.tcp_logs.journal(self.tcp.len() + i, tcp_log.as_ref(), || tcp_log::Listener {
+                name: u.name(),
+                pool: u.pool.clone(),
+                routes: Vec::new(),
+                gate: u.gate.clone(),
+                meter: meter.clone(),
+                logging: u.logging,
+                separate_errors: self.tcp_logs.separate_errors,
+            })
+        });
+    }
+}
+
+impl TcpLogs {
+    /// The log of the listener `i`, which `told` describes; `None` if it has none.
+    fn journal(&self, i: usize, logs: Option<&Rc<Vec<LogHandle>>>, told: impl FnOnce() -> tcp_log::Listener) -> Option<Journal> {
+        // (A listener that writes no lines has no layout.)
+        let (logs, layout) = (logs?, self.layouts[i].as_ref()?);
+        let route = tcp_log::Route { logger: layout.logger, to: layout.to.clone(), named: self.named.clone() };
+        Some(tcp_log::journal(told(), layout.format.clone(), logs.clone(), route, self.profiles.clone()))
     }
 }
 
@@ -458,11 +482,12 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
         tcpl::check_rules(&names, &acls, &spoe, t, &tables.tables)?;
         tcpl::warn_about_routes(t);
     }
+    udp_listeners::check(config, &names, &acls, &spoe)?;
     rings::create(&config.rings)?;
     crate::log_servers::find(config)?;
     peers::check(config, &stick_tables(config, 1)?, dir)?;
     let routes = config.log_routes()?;
-    for (route, listener) in routes.tcp.iter().zip(&config.tcp) {
+    for (route, listener) in routes.tcp.iter().zip(config.streams()) {
         if let Some(route) = route {
             TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
         }
@@ -710,17 +735,22 @@ fn start_spoe_agents(config: &Config, around: &Around) -> Result<Arc<uniproxy_co
 }
 
 /// Makes the servers that the runtime API adds.
-fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, dir: Option<&Path>, tcp: &[Tcp]) -> Maker {
+fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, dir: Option<&Path>, tcp: &[Tcp], udp: &Udps) -> Maker {
     // One entry per backend of the statistics, in their order: each listener, then its routes.
     let shared = config.tcp.iter().zip(tcp).flat_map(|(t, l)| {
         let own = std::iter::once((t.pool.health.clone(), t.pool.server_socket.clone(), l.checks.alert().cloned()));
         let routes = t.routes.iter().filter(|r| r.use_route.is_none()).zip(&l.routes).map(|(r, lr)| (r.pool.health.clone(), r.pool.server_socket.clone(), lr.checks.alert().cloned()));
-        own.chain(routes).map(|(health, socket, alert)| Shared { health, socket, alert })
+        own.chain(routes).map(|(health, socket, alert)| Shared { health, socket, alert, datagrams: false })
+    });
+    let tcp = meters.overview().backends.iter().map(|b| b.name.clone()).zip(shared);
+    let of_udp = config.udp.iter().zip(&udp.each).map(|(u, l)| {
+        let pool = &u.base.pool;
+        (l.name(), Shared { health: pool.health.clone(), socket: pool.server_socket.clone(), alert: l.checks.alert().cloned(), datagrams: true })
     });
     Maker {
         guids: crate::newcomers::config_guids(config),
         http: http.map(|h| h.svc.clone()),
-        tcp: meters.overview().backends.iter().map(|b| b.name.clone()).zip(shared).collect(),
+        tcp: tcp.chain(of_udp).collect(),
         acls: acls.clone(),
         dir: dir.map(Path::to_path_buf),
     }
@@ -760,6 +790,7 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
             let svc = h.svc.clone();
             Box::new(move || svc.trace_counts()) as _
         }),
+        udp: None,
         vrrp: crate::vrrp::reader().map(|read| Box::new(read) as _),
     }
 }

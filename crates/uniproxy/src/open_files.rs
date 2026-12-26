@@ -2,7 +2,7 @@
 //! left can neither take a client nor reach a server for those it has; so it takes no more
 //! clients than it can serve, and the others wait in the queue of the system.
 
-use uniproxy_config::model::{Action, Config};
+use uniproxy_config::model::{Action, Config, UdpListener};
 use uniproxy_io::rlimit;
 use uniproxy_rt::note;
 
@@ -24,9 +24,11 @@ const PIPES: u64 = 2048;
 const FEW: u64 = 8192;
 
 /// What may be open at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Room {
     pub connections: u32,
+    /// Sessions of each UDP listener, each with a socket to a server.
+    pub sessions: Vec<u32>,
     /// Files that a site sends.
     pub files: usize,
     pub pipes: usize,
@@ -42,7 +44,8 @@ pub(crate) fn divide(config: &Config) -> Result<Room, String> {
     let files = routes.any(|r| matches!(&r.action, Action::Proxy(p) if p.files.is_some()))
         || config.sites.iter().any(|site| site.cache.as_ref().is_some_and(|c| c.disk.is_some()));
     let pipes = if cfg!(target_os = "linux") { config.limits.max_pipes.map_or(PIPES, |n| u64::from(n) * 2) } else { 0 };
-    let needed = u64::from(wanted) * PER_CONNECTION + OTHERS + of(files, FILES) + pipes;
+    let sessions: Vec<Option<u32>> = config.udp.iter().map(|u| u.max_sessions).collect();
+    let needed = u64::from(wanted) * PER_CONNECTION + OTHERS + of(files, FILES) + pipes + all_sessions(&sessions);
     if run.max_open_files.is_some() || run.open_files_hard.is_some() {
         match rlimit::set_open_files(run.max_open_files, run.open_files_hard) {
             Ok(()) => {}
@@ -61,29 +64,55 @@ pub(crate) fn divide(config: &Config) -> Result<Room, String> {
         }
     };
     let limit = limit.map_err(|e| format!("the limit on open files: {e}"))?;
-    let Room { connections: fit, files, pipes } = room(limit, files, pipes);
-    if fit >= wanted {
-        return Ok(Room { connections: wanted, files, pipes });
+    let Room { connections: fit, sessions: fits, files, pipes } = room(limit, files, pipes, &sessions);
+    // (Those that nobody has asked for are as many as there is room for, without a word.)
+    if let Some((most, u)) = sessions.iter().zip(&fits).zip(&config.udp).find_map(|((wanted, fit), u)| wanted.filter(|n| n > fit).map(|_| (*fit, u))) {
+        let short = format!("udp {}: {limit} open files are allowed: at most {most} sessions, and not as many as max_sessions says", u.base.listen);
+        if run.strict_limits {
+            return Err(format!("run.strict_limits: {short}"));
+        }
+        note!("note: {short} (ulimit -n, LimitNOFILE=, run.max_open_files)");
+    }
+    // Without sites and TCP listeners there are no connections to have room for.
+    let connections = !(config.sites.is_empty() && config.tcp.is_empty() && config.log_forwards.is_empty());
+    if fit >= wanted || !connections {
+        return Ok(Room { connections: fit.min(wanted), sessions: fits, files, pipes });
     }
     let short = format!("{limit} open files are allowed, and limits.max_connections: {wanted} takes {needed}");
     if run.strict_limits {
         return Err(format!("run.strict_limits: {short}"));
     }
     note!("note: {short}: at most {fit} connections at once, the others wait (ulimit -n, LimitNOFILE=, run.max_open_files)");
-    Ok(Room { connections: fit, files, pipes })
+    Ok(Room { connections: fit, sessions: fits, files, pipes })
 }
 
 fn of(there: bool, n: u64) -> u64 {
     if there { n } else { 0 }
 }
 
+/// The files that all these sessions take. `None`: the listener does not say how many it wants.
+fn all_sessions(wanted: &[Option<u32>]) -> u64 {
+    wanted.iter().map(|n| u64::from(n.unwrap_or(UdpListener::DEFAULT_SESSIONS))).sum()
+}
+
+/// How many sessions each listener may have, all together a quarter of the open files at most; or half of them,
+/// if the configuration says how many it wants.
+fn sessions_of(limit: u64, wanted: &[Option<u32>]) -> Vec<u32> {
+    let most = if wanted.iter().any(Option::is_some) { limit / 2 } else { limit / 4 };
+    let all = all_sessions(wanted).max(1);
+    let share = |n: u32| if all <= most { n } else { (u128::from(n) * u128::from(most) / u128::from(all)) as u32 };
+    wanted.iter().map(|n| share(n.unwrap_or(UdpListener::DEFAULT_SESSIONS)).max(1)).collect()
+}
+
 /// What fits under a limit of `limit` open files, `pipes` of which are wanted for pipes.
-fn room(limit: u64, files: bool, pipes: u64) -> Room {
+fn room(limit: u64, files: bool, pipes: u64, sessions: &[Option<u32>]) -> Room {
     let others = OTHERS.min(limit / 4);
     let files = of(files, FILES.min(limit / 8));
     let pipes = of(limit >= FEW, pipes.min(limit / 16));
-    let connections = u32::try_from((limit - others - files - pipes) / PER_CONNECTION).unwrap_or(u32::MAX).max(1);
-    Room { connections, files: files as usize, pipes: pipes as usize / 2 }
+    let sessions = sessions_of(limit, sessions);
+    let taken = others + files + pipes + sessions.iter().map(|n| u64::from(*n)).sum::<u64>();
+    let connections = u32::try_from(limit.saturating_sub(taken) / PER_CONNECTION).unwrap_or(u32::MAX).max(1);
+    Room { connections, sessions, files: files as usize, pipes: pipes as usize / 2 }
 }
 
 #[cfg(test)]
@@ -93,8 +122,8 @@ mod tests {
     #[test]
     fn connections_leave_room_for_the_rest() {
         let alone = |limit| {
-            let Room { connections, files, pipes } = room(limit, false, 0);
-            assert_eq!((files, pipes), (0, 0));
+            let Room { connections, files, pipes, sessions } = room(limit, false, 0, &[]);
+            assert_eq!((files, pipes, sessions.len()), (0, 0, 0));
             connections
         };
         assert_eq!(alone(201_024), 100_000);
@@ -102,14 +131,32 @@ mod tests {
         assert_eq!(alone(256), 96);
         assert_eq!(alone(0), 1);
         assert_eq!(alone(u64::MAX), u32::MAX);
-        assert_eq!(room(205_120, true, 0), Room { connections: 100_000, files: 4096, pipes: 0 });
-        assert_eq!(room(207_168, true, PIPES), Room { connections: 100_000, files: 4096, pipes: 1024 });
-        assert_eq!(room(1024, true, PIPES), Room { connections: 320, files: 128, pipes: 0 });
-        for limit in [3, 64, 1000, 4096, 65_536, 1 << 20] {
+        let of = |connections, files, pipes| Room { connections, files, pipes, sessions: Vec::new() };
+        assert_eq!(room(205_120, true, 0, &[]), of(100_000, 4096, 0));
+        assert_eq!(room(207_168, true, PIPES, &[]), of(100_000, 4096, 1024));
+        assert_eq!(room(1024, true, PIPES, &[]), of(320, 128, 0));
+        for limit in [8, 64, 1000, 4096, 65_536, 1 << 20] {
             for (files, pipes) in [(false, 0), (true, 0), (true, PIPES)] {
-                let Room { connections, files, pipes } = room(limit, files, pipes);
-                assert!(u64::from(connections) * PER_CONNECTION + (files + 2 * pipes) as u64 <= limit, "{limit}");
+                for sessions in [&[][..], &[None], &[None, Some(1_000_000)]] {
+                    let Room { connections, files, pipes, sessions } = room(limit, files, pipes, sessions);
+                    let sessions: u64 = sessions.iter().map(|n| u64::from(*n)).sum();
+                    assert!(u64::from(connections) * PER_CONNECTION + (files + 2 * pipes) as u64 + sessions <= limit, "{limit}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn sessions_of_datagrams_have_their_share_and_leave_the_rest() {
+        const D: u32 = UdpListener::DEFAULT_SESSIONS;
+        // Enough for everybody, and for what is asked for.
+        assert_eq!(sessions_of(1 << 20, &[None, Some(100_000)]), [D, 100_000]);
+        // A quarter of all files by default, and a half if somebody wants more.
+        assert_eq!(sessions_of(1024, &[None]), [256]);
+        assert_eq!(sessions_of(1024, &[None, None]), [128, 128]);
+        assert_eq!(sessions_of(65_536, &[Some(1_000_000)]), [32_768]);
+        assert_eq!(sessions_of(65_536, &[Some(100)]), [100]);
+        assert_eq!(room(1024, false, 0, &[None]).connections, 256);
+        assert_eq!(sessions_of(0, &[None]), [1]);
     }
 }

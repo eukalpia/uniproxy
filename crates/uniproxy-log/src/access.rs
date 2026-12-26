@@ -25,6 +25,8 @@ pub struct AccessRecord<'a> {
     pub bytes_in: u64,
     /// Bytes sent to the client.
     pub bytes_out: u64,
+    /// Datagrams from the client and to it. `None`: it was a connection.
+    pub datagrams: Option<(u64, u64)>,
     /// Total time from accept to end of response.
     pub duration: Duration,
     /// Two-letter termination state, for example `--` for normal completion.
@@ -86,6 +88,12 @@ pub fn format_default(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
     lb.push_millis(rec.duration);
     lb.push_str(" ");
     lb.push_escaped(rec.termination);
+    if let Some((up, down)) = rec.datagrams {
+        lb.push_str(" ");
+        lb.push_u64(up);
+        lb.push_str("/");
+        lb.push_u64(down);
+    }
     if let Some(r) = rec.request {
         lb.push_str(" \"");
         lb.push_escaped(r.method);
@@ -102,7 +110,8 @@ pub fn format_default(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
 ///  "method":"...","path":"...","status":N,"bytes_in":N,"bytes_out":N,"duration_us":N,"termination":"..."}
 /// ```
 ///
-/// Without a request there is no `method`, `path` and `status`.
+/// Without a request there is no `method`, `path` and `status`. A session of datagrams has `datagrams_in` and
+/// `datagrams_out` after the bytes.
 /// String values are escaped per RFC 8259: `"`, `\`, the short forms `\n \r \t`,
 /// other control characters, DEL and the C1 range (U+0080..U+009F) as `\u00XX`.
 /// All other text is written as UTF-8.
@@ -136,6 +145,12 @@ pub fn format_json(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
     lb.push_u64(rec.bytes_in);
     lb.push_str(",\"bytes_out\":");
     lb.push_u64(rec.bytes_out);
+    if let Some((up, down)) = rec.datagrams {
+        lb.push_str(",\"datagrams_in\":");
+        lb.push_u64(up);
+        lb.push_str(",\"datagrams_out\":");
+        lb.push_u64(down);
+    }
     lb.push_str(",\"duration_us\":");
     lb.push_u64(rec.duration.as_micros().min(u128::from(u64::MAX)) as u64);
     lb.push_str(",\"termination\":");

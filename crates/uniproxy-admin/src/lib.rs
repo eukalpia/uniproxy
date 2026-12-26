@@ -101,6 +101,8 @@ pub struct Admin {
     pub peers: Option<uniproxy_api::peers::PeersShared>,
     /// The spans that the collector of `tracing` has taken, and those that were dropped; `None` without it.
     pub traces: Option<Box<dyn Fn() -> (u64, u64) + Send>>,
+    /// What `/metrics` says of the UDP listeners beside their statistics; `None` without them.
+    pub udp: Option<Box<dyn Fn(&mut String) + Send>>,
     /// Reads the state of the addresses that are shared with other machines (`vrrp`); `None` without them.
     pub vrrp: Option<Box<dyn Fn() -> uniproxy_api::vrrp::VrrpState + Send>>,
     /// The ACME certificates for `acme status`, `acme renew` and `acme challenge_ready`; `None`
@@ -323,6 +325,7 @@ mod tests {
             events: Arc::new(NoEvents),
             peers: None,
             traces: None,
+            udp: None,
             vrrp: None,
             acme: None,
         }

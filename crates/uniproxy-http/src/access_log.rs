@@ -265,6 +265,7 @@ fn write_log(
                 request: Some(uniproxy_log::Request { method, path: target, status: ex.status }),
                 bytes_in: ex.bytes_in,
                 bytes_out: ex.bytes_out.get(),
+                datagrams: None,
                 duration: came.active(rt::now()),
                 termination: ex.term,
             };

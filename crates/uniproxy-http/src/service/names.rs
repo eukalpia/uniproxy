@@ -66,7 +66,7 @@ pub(super) fn reads_last_rule(config: &Config) -> bool {
     let of_log = [&config.log.format, &config.log.tcp_format, &config.log.error_format].into_iter().any(format)
         || sd(&config.log.format_sd)
         || config.sites.iter().filter_map(|s| s.log.as_ref()).any(|l| l.format.as_ref().is_some_and(format) || l.error_format.as_ref().is_some_and(format) || sd(&l.format_sd))
-        || config.tcp.iter().filter_map(|t| t.log.as_ref()).any(|l| l.format.as_ref().is_some_and(format) || l.error_format.as_ref().is_some_and(format) || sd(&l.format_sd));
+        || config.streams().filter_map(|t| t.log.as_ref()).any(|l| l.format.as_ref().is_some_and(format) || l.error_format.as_ref().is_some_and(format) || sd(&l.format_sd));
     of_log
         || config.sites.iter().any(|s| {
             s.acls.iter().any(|a| asks(&a.body.text))

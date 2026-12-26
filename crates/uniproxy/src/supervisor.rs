@@ -37,7 +37,7 @@ use crate::certs::{Files, wants_https};
 use crate::cli::{self, Args};
 use crate::notify::{self, Systemd};
 use crate::vrrp::{self, Vrrp};
-use crate::{http3, log_forward, sockopts};
+use crate::{http3, log_forward, sockopts, udp_listeners};
 use uniproxy_rt::note;
 
 use state::{Keeper, Link};
@@ -149,6 +149,7 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     wanted.extend(crate::peers::local_addresses(config).into_iter().map(|a| (a, 1, &plain)));
     let streams = wanted.into_iter().map(|(a, n, o)| sockopts::listener(a, o).map(|(addr, opts)| (Place::Stream(addr), n, opts)));
     let datagrams = config.log_forwards.iter().flat_map(|f| &f.dgram_bind).map(|a| log_forward::datagram_place(a).map(|(addr, opts)| (Place::Udp(addr), 1, opts)));
+    let udp = config.udp.iter().map(|u| udp_listeners::place(u).map(|(addr, opts)| (Place::Udp(addr), threads, opts)));
     let http3 = l.http3.iter().filter(|_| https).map(|h| http3::place(h).map(|(addr, opts)| (Place::Udp(addr), threads, opts)));
     let shared = |want: Result<Want, String>| {
         want.map(|(place, n, mut opts)| {
@@ -160,7 +161,7 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
             (place, n, opts)
         })
     };
-    streams.chain(datagrams).chain(http3).map(shared).collect()
+    streams.chain(datagrams).chain(udp).chain(http3).map(shared).collect()
 }
 
 /// The sockets of one address. The file of a unix socket goes before them: nobody finds a file that

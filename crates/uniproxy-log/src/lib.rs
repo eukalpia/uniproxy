@@ -25,6 +25,7 @@
 //!     request: Some(Request { method: "GET", path: "/", status: 200 }),
 //!     bytes_in: 0,
 //!     bytes_out: 2,
+//!     datagrams: None,
 //!     duration: Duration::from_micros(40),
 //!     termination: "--",
 //! };

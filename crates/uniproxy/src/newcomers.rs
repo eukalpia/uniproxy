@@ -32,6 +32,8 @@ pub(crate) struct Shared {
     pub health: HealthCheck,
     pub socket: ServerSocket,
     pub alert: Option<uniproxy_core::mail::Alert>,
+    /// It is a listener of UDP.
+    pub datagrams: bool,
 }
 
 impl ServerMaker for Maker {
@@ -68,8 +70,11 @@ impl ServerMaker for Maker {
                 (http.newcomer(backend, &wanted, addrs)?, track, warnings, written)
             }
             _ => {
-                let (_, Shared { health, socket, alert }) = self.tcp.iter().find(|(name, _)| name == backend).ok_or("No such backend.")?;
+                let (_, Shared { health, socket, alert, datagrams }) = self.tcp.iter().find(|(name, _)| name == backend).ok_or("No such backend.")?;
                 let (wanted, addrs, track, warnings, written) = read(Around::default())?;
+                if *datagrams {
+                    takes_datagrams(&wanted.backend)?;
+                }
                 let newcomer = Newcomer { alert: alert.clone(), ..Newcomer::new(&wanted, addrs, (health, socket), &self.acls, self.dir.clone())? };
                 (newcomer, track, warnings, written)
             }
@@ -85,6 +90,20 @@ impl ServerMaker for Maker {
     }
 }
 
+/// Whether a server can be one of UDP.
+fn takes_datagrams(b: &uniproxy_config::model::Backend) -> Result<(), String> {
+    let not = [
+        (b.tls, "'ssl'"),
+        (b.http2, "'proto h2'"),
+        (b.send_proxy == uniproxy_config::model::ProxyProtocol::V1, "'send-proxy' (only 'send-proxy-v2')"),
+        (matches!(b.addr, Address::Unix(_)), "a unix socket"),
+    ];
+    match not.into_iter().find(|(is, _)| *is) {
+        Some((_, what)) => Err(format!("a server of a UDP listener cannot have {what}.")),
+        None => Ok(()),
+    }
+}
+
 /// Every `guid` of the configuration that is not a server's: of its routes, its TCP listeners, and its HTTP
 /// and HTTPS listeners.
 pub(crate) fn config_guids(config: &uniproxy_config::model::Config) -> std::collections::HashSet<String> {
@@ -96,7 +115,7 @@ pub(crate) fn config_guids(config: &uniproxy_config::model::Config) -> std::coll
             add(proxy.ident.guid.as_ref());
         }
     }
-    for t in &config.tcp {
+    for t in config.streams() {
         add(t.ident.guid.as_ref());
         add(t.listen_opts.names.guid.as_ref());
     }

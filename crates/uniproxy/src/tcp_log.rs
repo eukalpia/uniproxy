@@ -161,7 +161,9 @@ fn write_line(log: &LogHandle, listener: &Listener, format: &TcpFormat, over: Op
 
 /// The level of the line; `None`: there is none.
 fn level(listener: &Listener, visit: &Visit) -> Option<Level> {
-    let anomaly = is_anomaly(visit.end, visit.retries);
+    // Silence is how datagrams end.
+    let is_usual = visit.datagrams.is_some() && visit.end == "cD";
+    let anomaly = !is_usual && is_anomaly(visit.end, visit.retries);
     let logging = &listener.logging;
     if logging.dontlog_normal && !anomaly || logging.dontlog_null && visit.up.get() == 0 {
         return None;
@@ -231,6 +233,7 @@ impl Seen<'_> {
             request: None,
             bytes_in: self.visit.up.get(),
             bytes_out: self.visit.down.get(),
+            datagrams: self.visit.datagrams.map(|[up, down]| (up, down)),
             duration: self.lasted,
             termination: self.visit.end,
         }

@@ -95,6 +95,9 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
                      uniproxy_trace_spans_total{{outcome=\"sent\"}} {sent}\nuniproxy_trace_spans_total{{outcome=\"dropped\"}} {dropped}\n"
                 );
             }
+            if let Some(say) = &admin.udp {
+                say(&mut out);
+            }
             if let Some(read) = &admin.vrrp {
                 uniproxy_api::vrrp::prometheus(&read(), &mut out);
             }
