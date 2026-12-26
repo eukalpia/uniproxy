@@ -100,6 +100,22 @@ fn without_the_key_an_error_is_an_error() {
     });
 }
 
+/// The answer of the server is passed on as it is, when there is nothing to give in its place.
+#[test]
+fn an_error_of_the_server_stays_its_own() {
+    rt::block_on(async {
+        let b = once_good(|_| vec![answer("503 Bad", "x-own: yes\r\n", b"back at noon")]);
+        let p = proxy(&site(b.addr, ", stale: { if_error: 1h }, keep: 1h", ""), HttpOptions::default());
+        client(move || assert_eq!(get(p, "/strict", "").status, 200)).await;
+        grow_old().await;
+        client(move || {
+            let r = get(p, "/strict", "");
+            assert_eq!((told(&r), r.header("x-own").as_deref()), (is(503, "back at noon", "EXPIRED"), Some("yes")));
+        })
+        .await;
+    });
+}
+
 /// A server that has just failed is not waited for by the next ones, and asked again after a moment.
 #[test]
 fn a_server_that_is_away_is_not_seen() {

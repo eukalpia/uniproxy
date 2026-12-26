@@ -18,7 +18,7 @@ use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
-use uniproxy_cache::{Coming, Follows, Heard, Lead, ResponseView, Seat, Status, StoreTicket, Unfit, Use, Watch as Seats};
+use uniproxy_cache::{Alone, Coming, Follows, Heard, Lead, ResponseView, Seat, Status, StoreTicket, Unfit, Use, Watch as Seats};
 use uniproxy_core::announce::Client;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::Patience;
@@ -71,6 +71,7 @@ pub(super) struct Asker<'a, 'c, O> {
     pub ex: &'a mut Exchange,
     /// How long the client may be silent, if the rules on the answer have changed it.
     pub silence: Option<Duration>,
+    pub began: Instant,
 }
 
 /// How a request gets an answer that is not in the cache.
@@ -110,7 +111,7 @@ pub(super) enum Obtained {
 /// Answers the request with what is in the cache, or what comes there.
 pub(super) async fn serve<O: Outlet>(to: &mut Caller<'_, O>, ticket: Box<StoreTicket>, plan: &mut Plan, from: From<'_>, w: &Rc<Worker>, pages: Pages<'_>, ex: &mut Exchange) -> Served {
     let Some(caches) = w.svc.site_caches[plan.site].as_ref() else { return Served::Alone(ticket) };
-    Asker { to, plan, from, pages, w, caches, ex, silence: None }.serve(ticket).await
+    Asker { to, plan, from, pages, w, caches, ex, silence: None, began: rt::now() }.serve(ticket).await
 }
 
 impl<O: Outlet> Asker<'_, '_, O> {
@@ -146,7 +147,7 @@ impl<O: Outlet> Asker<'_, '_, O> {
                 // (The answer to a HEAD is not for the others: a GET is sent, and nothing of it is for this client alone.)
                 let give = (!ticket.is_for_head()).then_some(give);
                 handed = give.is_some().then_some(take);
-                self.template().order(&ticket, lead, false).go(give);
+                self.template().order(&ticket, lead, None).go(give);
             }
             if let Some(take) = handed {
                 match self.first(&mut ticket, take, end).await {
@@ -198,6 +199,12 @@ impl<O: Outlet> Asker<'_, '_, O> {
     /// The old answer for the client.
     async fn old(&mut self, ticket: &StoreTicket, status: Status) -> Served {
         let Some(served) = ticket.serve_old(unix_now()) else { return Served::Done(Err(Fail::Answer(502, "SC"))) };
+        if status == Status::Stale && self.ex.tried.is_some() {
+            // The server has failed, and the client has not: each is counted as what it was.
+            access_log::count_question(self.w, self.plan.route, self.ex, rt::now() - self.began);
+            let ex = std::mem::replace(self.ex, Exchange::new(0));
+            *self.ex = Exchange { bytes_in: ex.bytes_in, times: ex.times, cookies: ex.cookies, ..Exchange::new(0) };
+        }
         tell(self.ex, self.plan, self.pages, status);
         let ready = Ready::of(served, status);
         Served::Done(send(self.to.out, &ready, self.plan, self.from.session, self.pages, self.ex).await)
@@ -212,11 +219,7 @@ impl<O: Outlet> Asker<'_, '_, O> {
             && let Some(alone) = lead.watch().go_on()
         {
             drop(seat);
-            let order = self.template().order(ticket, lead, true);
-            rt::spawn(async move {
-                let _alone = alone;
-                order.run(None).await;
-            });
+            self.template().order(ticket, lead, Some(alone)).begin();
         }
     }
 
@@ -408,7 +411,8 @@ impl Template {
         From { peer: self.peer, client, session, first: false, last_server: self.last_server }
     }
 
-    pub fn order(&self, ticket: &StoreTicket, lead: Lead, is_behind: bool) -> Order {
+    /// `behind`: nobody waits for it from the beginning, for an old answer is being renewed.
+    pub fn order(&self, ticket: &StoreTicket, lead: Lead, behind: Option<Alone>) -> Order {
         let (mut fields, range) = (ticket.conditions(), ticket.range());
         let renews = !fields.is_empty();
         fields.extend(range.as_ref().map(|range| ("range", range.as_bytes())));
@@ -419,7 +423,7 @@ impl Template {
             renews,
             ticket: Box::new(ticket.clone()),
             lead,
-            is_behind,
+            behind,
             peer: self.peer,
             client: self.client.clone(),
             last_server: self.last_server,
@@ -436,8 +440,7 @@ pub(super) struct Order {
     renews: bool,
     ticket: Box<StoreTicket>,
     lead: Lead,
-    /// Nobody waits for it from the beginning: an old answer is being renewed.
-    is_behind: bool,
+    behind: Option<Alone>,
     peer: Addr,
     /// For a server that wants the PROXY header: the addresses of the client connection, and its protocol.
     client: Option<(Addr, Addr, Option<Vec<u8>>)>,
@@ -452,7 +455,7 @@ struct Fetched {
     ticket: Box<StoreTicket>,
     lead: Lead,
     renews: bool,
-    is_behind: bool,
+    behind: Option<Alone>,
 }
 
 impl Order {
@@ -466,7 +469,7 @@ impl Order {
     }
 
     async fn run(self, give: Option<Giver<Result<Fetched, Box<Exchange>>>>) {
-        let Order { w, plan, head, renews, ticket, lead, is_behind, peer, client, last_server } = self;
+        let Order { w, plan, head, renews, ticket, lead, behind, peer, client, last_server } = self;
         let Some(mut plan) = plan else { return };
         let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { return };
         let snapshot = plan.snapshot.clone();
@@ -484,7 +487,7 @@ impl Order {
         let to = &mut Caller { out: &mut no_client, watch: Watch::new(&mut never, false) };
         let asked = {
             let ask = pin!(attempt::ask(to, &request, &plan, route, from, pages, &mut ex));
-            wanted(&seats, is_behind, ask).await
+            wanted(&seats, behind.is_some(), ask).await
         };
         let count = |ex: &Exchange| access_log::count_question(&w, plan.route, ex, rt::now() - began);
         match asked {
@@ -516,7 +519,7 @@ impl Order {
                 }
             }
             Some(Ok((conn, got))) => {
-                let fetched = Ok(Fetched { conn, got, ex, ticket, lead, renews, is_behind });
+                let fetched = Ok(Fetched { conn, got, ex, ticket, lead, renews, behind });
                 let left = match give {
                     Some(give) => give.give(fetched).await,
                     None => Some(fetched),
@@ -580,10 +583,10 @@ enum Settled {
 /// From the head of an answer on: `to` gets it if it is not for others.
 #[allow(clippy::too_many_arguments)]
 async fn settle<O: Outlet>(to: &mut Caller<'_, O>, plan: &mut Plan, route: &ProxyRoute, fetched: Fetched, (peer, session): (Addr, &Session), pages: Pages<'_>, w: &Rc<Worker>, ex: &mut Exchange) -> Settled {
-    let Fetched { conn, got: GotHead { buf, len }, ticket, lead, renews, is_behind, .. } = fetched;
+    let Fetched { conn, got: GotHead { buf, len }, ticket, lead, renews, behind, .. } = fetched;
     let status = status_of(&buf.as_ref().expect("buffer").as_slice()[..len]);
     let is_error = w.svc.site_caches[plan.site].as_ref().is_some_and(|caches| caches.errors.contains(&status));
-    if is_error && ticket.has_old() {
+    if is_error && ticket.old_is_good(Use::Error, unix_now()) {
         conn.lease.server().passive().report_response(Some(status));
         ex.status = status;
         lead.failed(status, unix_now());
@@ -622,7 +625,7 @@ async fn settle<O: Outlet>(to: &mut Caller<'_, O>, plan: &mut Plan, route: &Prox
         Some(Kept::Stores(storing)) => {
             plan.pace = pace;
             let client = storing.client;
-            rt::spawn(keep(w.clone(), plan.route, conn, *storing, is_behind));
+            rt::spawn(keep(w.clone(), plan.route, conn, *storing, behind));
             Settled::Stores(client)
         }
         Some(Kept::Renews(fields, mut ticket, lead)) => {
@@ -646,7 +649,7 @@ async fn settle<O: Outlet>(to: &mut Caller<'_, O>, plan: &mut Plan, route: &Prox
 }
 
 /// Reads the body of an answer into the cache.
-async fn keep(w: Rc<Worker>, route: usize, conn: Acquired, storing: Storing, is_behind: bool) {
+async fn keep(w: Rc<Worker>, route: usize, conn: Acquired, storing: Storing, behind: Option<Alone>) {
     let RouteRt::Proxy(proxy) = &w.svc.routes[route] else { return };
     let Storing { mut writer, watch: seats, kind, opened, recoder, mut coding, mut buf, limits, silence, reusable, .. } = storing;
     let opened = match (opened, recoder) {
@@ -671,25 +674,29 @@ async fn keep(w: Rc<Worker>, route: usize, conn: Acquired, storing: Storing, is_
                     Some(out)
                 }
             };
-            if !writer.body(coded.as_deref().unwrap_or(bytes)) {
+            // (What is not stored any more, and nobody reads, is not worth the way.)
+            if !writer.body(coded.as_deref().unwrap_or(bytes)) || (!writer.is_kept() && seats.is_alone()) {
                 return Err(BodyError::TooLarge);
             }
             let is_for_disk = seats.is_for_disk();
             if is_for_disk && disk_is_late {
                 return Ok(());
             }
-            let limit = if is_for_disk { DISK } else { PATIENCE };
-            if rt::timeout(limit, poll_fn(|cx| seats.poll_room(cx.waker()))).await.is_err() {
-                // Who is much slower than the others does not hold them up for ever.
-                match is_for_disk {
-                    true => disk_is_late = true,
-                    false => seats.outrun(),
+            let (limit, began) = (if is_for_disk { DISK } else { PATIENCE }, rt::now());
+            while rt::timeout(limit, poll_fn(|cx| seats.poll_room(cx.waker()))).await.is_err() {
+                if is_for_disk {
+                    disk_is_late = true;
+                    break;
+                }
+                // Who is much slower than the others does not hold them up for ever. One alone holds up nobody.
+                if seats.readers() > 1 || rt::now() - began >= silence {
+                    seats.outrun();
                 }
             }
             Ok(())
         };
         let reading = pin!(read_body(source, &mut buf, kind, &limits, silence.into(), &mut take));
-        wanted(&seats, is_behind, reading).await
+        wanted(&seats, behind.is_some(), reading).await
     };
     let ended: Result<(), Fail> = match read {
         Some(Ok(())) => Ok(()),

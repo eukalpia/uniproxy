@@ -515,7 +515,12 @@ impl Watch {
     }
 
     pub fn is_alone(&self) -> bool {
-        lock(&self.flight.state).seats() == 0
+        self.readers() == 0
+    }
+
+    /// How many wait for the answer, or read it.
+    pub fn readers(&self) -> usize {
+        lock(&self.flight.state).seats()
     }
 
     /// Goes on all the same. `None`: enough of them do already.

@@ -176,7 +176,6 @@ impl Writer {
         if self.disk.as_mut().is_some_and(|disk| size > disk.max_object() || !disk.body(chunk)) {
             self.disk = None;
         }
-        let is_kept = self.memory.is_some() || self.disk.is_some();
         if let Some(lead) = &self.lead {
             let keeps = match (&self.memory, &self.disk) {
                 (Some(_), _) => Keeps::All,
@@ -185,7 +184,12 @@ impl Writer {
             };
             lead.push(chunk, keeps);
         }
-        is_kept || self.lead.is_some()
+        self.is_kept() || self.lead.is_some()
+    }
+
+    /// Whether the answer still has a place, in memory or on the disk.
+    pub fn is_kept(&self) -> bool {
+        self.memory.is_some() || self.disk.is_some()
     }
 
     /// Inserts the entry if the body is complete and the response is still fresh at

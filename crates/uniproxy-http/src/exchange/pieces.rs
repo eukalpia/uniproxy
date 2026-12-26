@@ -15,7 +15,7 @@ use uniproxy_cache::disk::Stored;
 use uniproxy_cache::{Follows, Piece, PieceLook, Place, Seat, Status, StoreTicket, Whole};
 use uniproxy_core::sessions::Session;
 use uniproxy_files::Content::Stretch;
-use uniproxy_rt::Leaving;
+use uniproxy_rt::{self as rt, Leaving};
 
 use super::fetch::{Asker, NoClient, Obtained, Served, Template};
 use super::flow::Flow;
@@ -70,7 +70,7 @@ fn supply(obtained: Obtained) -> Result<(Supply, Status), Option<Result<bool, Fa
 /// Answers a request for a part of a file that is not in the cache as a whole, from the piece `first` on.
 pub(super) async fn serve<O: Outlet>(to: &mut Caller<'_, O>, (whole, first): (Box<StoreTicket>, u64), plan: &mut Plan, from: From<'_>, w: &Rc<Worker>, pages: Pages<'_>, ex: &mut Exchange) -> Served {
     let Some(caches) = w.svc.site_caches[plan.site].as_ref() else { return Served::Alone(whole) };
-    let mut asker = Asker { to, plan, from, pages, w, caches, ex, silence: None };
+    let mut asker = Asker { to, plan, from, pages, w, caches, ex, silence: None, began: rt::now() };
     let (supply, status) = match look(&whole, first).await {
         Ok(piece) => (Supply::Here(piece), Status::Hit),
         Err(None) => return Served::Alone(whole),
@@ -199,7 +199,7 @@ impl Sliced {
         let pages = Pages { w, site: *site, route: *route, snap: snapshot.as_deref() };
         let (session, mut never, mut no_client, mut ex) = (Session::unlisted(*peer), Leaving::NEVER, NoClient, Exchange::new(0));
         let to = &mut Caller { out: &mut no_client, watch: Watch::new(&mut never, false) };
-        let obtained = Box::pin(Asker { to, plan: &mut plan, from: self.template.from(&session), pages, w, caches, ex: &mut ex, silence: None }.obtain(ticket)).await;
+        let obtained = Box::pin(Asker { to, plan: &mut plan, from: self.template.from(&session), pages, w, caches, ex: &mut ex, silence: None, began: rt::now() }.obtain(ticket)).await;
         drop(ahead);
         supply(obtained).map(|(supply, _)| supply).map_err(|_| broken("the server has not sent a piece"))
     }
@@ -218,7 +218,7 @@ impl Sliced {
             && let Some((lead, seat)) = ticket.join(None)
         {
             if let Some(lead) = lead {
-                self.template.order(&ticket, lead, false).begin();
+                self.template.order(&ticket, lead, None).begin();
             }
             place = Some(seat);
         }

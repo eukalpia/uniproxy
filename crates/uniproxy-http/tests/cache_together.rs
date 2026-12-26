@@ -231,6 +231,55 @@ fn a_length_that_nobody_knows() {
     });
 }
 
+/// One alone may take his time, also with an answer that has no place in the cache.
+#[test]
+fn a_slow_client_alone_is_not_cut_off() {
+    rt::block_on(async {
+        let large = letters(12_000_000);
+        let of_server = large.clone();
+        let b = origin(move |_, _| {
+            let mut steps = vec![Step::Send(format!("HTTP/1.1 200 OK\r\n{FOR_ALL}transfer-encoding: chunked\r\n\r\n").into_bytes())];
+            steps.extend(of_server.chunks(500_000).map(|piece| Step::Send([format!("{:x}\r\n", piece.len()).as_bytes(), piece, b"\r\n"].concat())));
+            steps.push(Step::Send(b"0\r\n\r\n".to_vec()));
+            steps
+        });
+        let yaml = site(b.addr, "", "").replace("idle: 4s", "idle: 20s");
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || {
+            let mut s = connect(p);
+            s.write_all(b"GET /a HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(11_000));
+            let r = read_resp(&mut s, &mut Vec::new(), false).unwrap();
+            assert!(r.body == large, "{} bytes", r.body.len());
+        })
+        .await;
+    });
+}
+
+/// An old answer becomes one that is too large for the cache: nobody fetches all of that for nobody.
+#[test]
+fn what_nobody_reads_and_nobody_keeps_is_given_up() {
+    rt::block_on(async {
+        let b = origin(|_, n| match n {
+            0 => vec![answer("200 OK", "cache-control: max-age=1\r\n", b"small")],
+            _ => {
+                let mut steps = vec![Step::Send(format!("HTTP/1.1 200 OK\r\n{FOR_ALL}transfer-encoding: chunked\r\n\r\n").into_bytes())];
+                steps.extend((0..200).map(|_| Step::Send([&b"f4240\r\n"[..], &letters(1_000_000), b"\r\n"].concat())));
+                steps
+            }
+        });
+        let p = proxy(&site(b.addr, ", stale: { while_revalidate: 1h }", ""), HttpOptions::default());
+        client(move || get(p, "/a", "")).await;
+        rt::sleep(Duration::from_millis(1100)).await;
+        client(move || assert_eq!(get(p, "/a", "").header("x-cache").as_deref(), Some("UPDATING"))).await;
+        let began = Instant::now();
+        while b.left.get() == 0 {
+            assert!(began.elapsed() < Duration::from_secs(5), "it goes on for ever");
+            rt::sleep(Duration::from_millis(5)).await;
+        }
+    });
+}
+
 #[test]
 fn conditions_and_codings_of_many_at_once() {
     rt::block_on(async {
@@ -340,13 +389,14 @@ fn many_different_requests_do_not_wait_for_one_another() {
         static DONE: AtomicUsize = AtomicUsize::new(0);
         client(move || {
             let began = Instant::now();
-            crowd(200, move |i| {
+            // (More at once than the system lets wait at the door of the server would fail there.)
+            crowd(100, move |i| {
                 assert_eq!(get(p, &format!("/{i}"), "").status, 200);
                 DONE.fetch_add(1, SeqCst);
             });
             assert!(began.elapsed() < Duration::from_millis(1500), "{:?}", began.elapsed());
         })
         .await;
-        assert_eq!((DONE.load(SeqCst), b.asked()), (200, 200));
+        assert_eq!((DONE.load(SeqCst), b.asked()), (100, 100));
     });
 }

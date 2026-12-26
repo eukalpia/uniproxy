@@ -29,7 +29,7 @@ fn every_request_is_counted_once_as_what_it_was() {
             }
         });
         let yaml = format!(
-            "log:\n  format: \"%HU %[res.cache_status] %[res.cache_hit]\"\nsites:\n  told.test:\n    to: [\"{}\"]\n    cache: {{ size: 4m, stale: {{ if_error: 1h }} }}\n    http_after_response:\n      - \"set-header x-cache %[res.cache_status]\"\n  other.test:\n    to: [\"{}\"]\n    http_after_response:\n      - \"set-header x-cache none if !{{ res.cache_status -m found }}\"\n",
+            "log:\n  format: \"%HU %[res.cache_status] %[res.cache_hit] %ts\"\nsites:\n  told.test:\n    to: [\"{}\"]\n    cache: {{ size: 4m, stale: {{ if_error: 1h }} }}\n    http_after_response:\n      - \"set-header x-cache %[res.cache_status]\"\n  other.test:\n    to: [\"{}\"]\n    http_after_response:\n      - \"set-header x-cache none if !{{ res.cache_status -m found }}\"\n",
             b.addr, b.addr
         );
         let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cache-status-{}.log", std::process::id()));
@@ -42,7 +42,8 @@ fn every_request_is_counted_once_as_what_it_was() {
         let then: [(&'static str, &'static str, &'static str); 4] = [("/renewed", "", "REVALIDATED"), ("/away", "", "STALE"), ("/replaced", "", "EXPIRED"), ("/behind", "", "UPDATING")];
         for round in [&first[..], &then[..]] {
             for &(path, fields, status) in round {
-                told.push(format!("{path} {status} {}", u8::from(!matches!(status, "MISS" | "EXPIRED" | "BYPASS"))));
+                // (Nothing has gone wrong for any of these clients.)
+                told.push(format!("{path} {status} {} --", u8::from(!matches!(status, "MISS" | "EXPIRED" | "BYPASS"))));
                 let r = client(move || get(p, path, fields)).await;
                 assert_eq!(r.header("x-cache").as_deref(), Some(status), "{path} {fields}: {}", r.head);
             }
