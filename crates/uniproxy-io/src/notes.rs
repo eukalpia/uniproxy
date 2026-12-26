@@ -14,6 +14,7 @@ impl<const N: usize> Notes<N> {
     pub(crate) const EMPTY: Notes<N> = Notes([0; N]);
 
     /// The notes that a message has brought. `head`: what the system has left of it; its notes are here.
+    #[allow(clippy::unnecessary_cast)] // (The type of the length differs from system to system.)
     pub(crate) fn of(&self, head: &libc::msghdr) -> impl Iterator<Item = Note<'_>> {
         read(&self.0[..(head.msg_controllen as usize).min(N)])
     }

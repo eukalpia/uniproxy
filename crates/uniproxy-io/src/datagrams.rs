@@ -32,6 +32,7 @@ pub struct Room {
     pieces: [Piece; PIECES],
     /// What was said beside each. (They stay, so that nothing has to be cleared for a call.)
     notes: Box<[Notes<NOTES>; PIECES]>,
+    failed: Option<io::Error>,
 }
 
 /// One datagram, or several of one sender.
@@ -66,13 +67,15 @@ impl Datagrams<'_> {
 impl Default for Room {
     fn default() -> Room {
         let empty = Piece { len: 0, each: 0, from: None, to: None, whole: true };
-        Room { bytes: vec![0; PIECES * LONGEST], pieces: [empty; PIECES], notes: Box::new([Notes::EMPTY; PIECES]) }
+        Room { bytes: vec![0; PIECES * LONGEST], pieces: [empty; PIECES], notes: Box::new([Notes::EMPTY; PIECES]), failed: None }
     }
 }
 
 impl Room {
-    /// Receives what is there. Tells how many pieces that is, at least one, and whether all has been taken.
+    /// Receives what is there. Tells how many pieces that is, at least one, and whether all has been taken. (An
+    /// error of the socket may have come after them, see [`Room::failed`].)
     pub fn recv(&mut self, from: BorrowedFd<'_>) -> io::Result<(usize, bool)> {
+        self.failed = None;
         let mut names: [MaybeUninit<libc::sockaddr_storage>; PIECES] = [const { MaybeUninit::zeroed() }; PIECES];
         let mut rooms = self.bytes.as_chunks_mut::<LONGEST>().0.iter_mut();
         let mut parts: [libc::iovec; PIECES] = array::from_fn(|_| {
@@ -92,7 +95,8 @@ impl Room {
         }
         // SAFETY: every head points to a name, a part and notes of the lengths it says, all of which live
         // until the end of this function; the parts are disjoint and belong to `self.bytes`, the notes to `self.notes`.
-        let got = unsafe { receive(from.as_raw_fd(), &mut heads) }?;
+        let (got, failed) = unsafe { receive(from.as_raw_fd(), &mut heads) }?;
+        self.failed = failed;
         for (i, head) in heads.iter_mut().enumerate().take(got) {
             let len = len_of(head);
             let head = head_of(head);
@@ -103,6 +107,11 @@ impl Room {
             self.pieces[i] = Piece { len, each: each.unwrap_or(len), from, to, whole: head.msg_flags & libc::MSG_TRUNC == 0 };
         }
         Ok((got, got < PIECES))
+    }
+
+    /// The error that the last call has met after what it has received, once: the system does not say it again.
+    pub fn failed(&mut self) -> Option<io::Error> {
+        self.failed.take()
     }
 
     /// The piece `i` of those that the last call has received.
@@ -132,27 +141,32 @@ fn len_of(head: &Head) -> usize {
     return head.1;
 }
 
+/// How many heads are filled, and the error that came after them. (Linux keeps it for the next call.)
+///
 /// # Safety
 /// All that the heads point to must be writable, for as long as they say.
 #[cfg(target_os = "linux")]
-unsafe fn receive(fd: RawFd, heads: &mut [Head]) -> io::Result<usize> {
+unsafe fn receive(fd: RawFd, heads: &mut [Head]) -> io::Result<(usize, Option<io::Error>)> {
     // SAFETY: as promised by the caller; `heads` is as long as the call is told.
-    uninterrupted(|| unsafe { libc::recvmmsg(fd, heads.as_mut_ptr(), heads.len() as libc::c_uint, libc::MSG_DONTWAIT as _, ptr::null_mut()) as libc::ssize_t })
+    let got = uninterrupted(|| unsafe { libc::recvmmsg(fd, heads.as_mut_ptr(), heads.len() as libc::c_uint, libc::MSG_DONTWAIT as _, ptr::null_mut()) as libc::ssize_t });
+    got.map(|got| (got, None))
 }
 
+/// How many heads are filled, and the error that came after them.
+///
 /// # Safety
 /// All that the heads point to must be writable, for as long as they say.
 #[cfg(not(target_os = "linux"))]
-unsafe fn receive(fd: RawFd, heads: &mut [Head]) -> io::Result<usize> {
+unsafe fn receive(fd: RawFd, heads: &mut [Head]) -> io::Result<(usize, Option<io::Error>)> {
     for (i, (head, len)) in heads.iter_mut().enumerate() {
         // SAFETY: as promised by the caller.
         match uninterrupted(|| unsafe { libc::recvmsg(fd, head, libc::MSG_DONTWAIT) }) {
             Ok(n) => *len = n,
-            // An error comes back with the next call, if it stays.
-            Err(e) => return if i > 0 { Ok(i) } else { Err(e) },
+            Err(e) if i == 0 => return Err(e),
+            Err(e) => return Ok((i, Some(e).filter(|e| !would_block(e)))),
         }
     }
-    Ok(heads.len())
+    Ok((heads.len(), None))
 }
 
 /// The address that a piece was sent to, and the length of each datagram in it. `None`: the system has not said it,
@@ -193,10 +207,14 @@ fn is_for_many(ip: IpAddr) -> bool {
 }
 
 /// Has the system tell to which address of this machine each datagram was sent. That is to be said before the
-/// socket is bound: of what comes earlier it is not known.
-pub(crate) fn tell_where_to(s: &Sock, is_ipv6: bool) -> io::Result<()> {
+/// socket is bound to `at`: of what comes earlier it is not known.
+pub(crate) fn tell_where_to(s: &Sock, at: &SocketAddr) -> io::Result<()> {
     let fd = s.as_raw_fd();
-    if is_ipv6 {
+    // FreeBSD refuses an answer that names its address if the socket has one already (ip(4)); and then it is known.
+    if cfg!(target_os = "freebsd") && matches!(at.ip().to_canonical(), IpAddr::V4(ip) if !ip.is_unspecified()) {
+        return Ok(());
+    }
+    if at.is_ipv6() {
         return setsockopt_int(fd, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, 1);
     }
     #[cfg(target_os = "freebsd")]
@@ -237,19 +255,24 @@ pub struct Way {
 impl Way {
     /// A socket of IPv6 that takes IPv4 as well wants to hear both addresses as those of IPv6.
     fn of_one_family(self) -> Way {
-        match (self.to, self.from) {
-            (SocketAddr::V4(to), Some(IpAddr::V6(_))) => Way { to: (to.ip().to_ipv6_mapped(), to.port()).into(), ..self },
-            _ => self,
+        if matches!(self.from, Some(IpAddr::V6(_))) { self.as_ipv6() } else { self }
+    }
+
+    fn as_ipv6(self) -> Way {
+        match self.to {
+            SocketAddr::V4(to) => Way { to: (to.ip().to_ipv6_mapped(), to.port()).into(), ..self },
+            SocketAddr::V6(_) => self,
         }
     }
 }
 
-/// Sends datagrams of `each` bytes, the last of which may be shorter; no bytes are one empty datagram.
+/// Sends datagrams of `each` bytes, the last of which may be shorter; no bytes are one empty datagram, and
+/// with `each` 0 all of them are one.
 /// `way`: `None` on a connected socket. How many of them the system has taken: the others are lost. An
 /// error if it has taken none.
 pub fn send(on: BorrowedFd<'_>, way: Option<Way>, bytes: &[u8], each: usize) -> io::Result<usize> {
     let fd = on.as_raw_fd();
-    if bytes.len() <= each {
+    if bytes.len() <= each || each == 0 {
         return send_piece(fd, way, bytes, None).map(|()| 1);
     }
     #[cfg(target_os = "linux")]
@@ -257,7 +280,7 @@ pub fn send(on: BorrowedFd<'_>, way: Option<Way>, bytes: &[u8], each: usize) -> 
         return done;
     }
     let (mut sent, mut failed) = (0, None);
-    for one in bytes.chunks(each.max(1)) {
+    for one in bytes.chunks(each) {
         match send_piece(fd, way, one, None) {
             Ok(()) => sent += 1,
             // There is no room for the others either.
@@ -313,14 +336,27 @@ fn send_at_once(fd: RawFd, way: Option<Way>, bytes: &[u8], each: usize) -> Optio
     }
 }
 
-/// One call. `each`: the piece is to be cut into datagrams of so many bytes.
+/// `each`: the piece is to be cut into datagrams of so many bytes.
 fn send_piece(fd: RawFd, way: Option<Way>, bytes: &[u8], each: Option<u16>) -> io::Result<()> {
+    let sent = send_once(fd, way.map(Way::of_one_family), bytes, each);
+    // Without an address to come from it does not show whether the socket is one of IPv6. Linux takes both kinds.
+    #[cfg(not(target_os = "linux"))]
+    if let (Err(e), Some(way @ Way { to: SocketAddr::V4(_), from: None })) = (&sent, way)
+        && matches!(e.raw_os_error(), Some(libc::EINVAL | libc::EAFNOSUPPORT))
+    {
+        return send_once(fd, Some(way.as_ipv6()), bytes, each);
+    }
+    sent
+}
+
+/// One call.
+fn send_once(fd: RawFd, way: Option<Way>, bytes: &[u8], each: Option<u16>) -> io::Result<()> {
     let mut part = libc::iovec { iov_base: bytes.as_ptr().cast_mut().cast(), iov_len: bytes.len() };
     let mut notes = Notes::<NOTES>::EMPTY;
     // SAFETY: zero is valid for this structure of numbers and pointers.
     let mut head: libc::msghdr = unsafe { mem::zeroed() };
     (head.msg_iov, head.msg_iovlen) = (&mut part, 1);
-    let mut name = way.map(|way| sys::inet_from(&way.of_one_family().to));
+    let mut name = way.map(|way| sys::inet_from(&way.to));
     if let Some((name, len)) = &mut name {
         head.msg_name = ptr::from_mut(name).cast();
         head.msg_namelen = *len;
