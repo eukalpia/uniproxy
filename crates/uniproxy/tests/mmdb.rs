@@ -51,6 +51,8 @@ fn a_new_database_comes_with_a_reload_and_a_broken_one_does_not() {
     assert_eq!(asked(), "FR", "nobody has asked for a reload");
     kill("-HUP", m.pid());
     wait_for("the new database", PATIENCE, || asked() == "DE");
+    // (The new worker serves before the master has said so.)
+    m.hears("reloaded: worker");
 
     let before = m.worker();
     std::fs::write(&file, &country("SE")[..40]).unwrap();

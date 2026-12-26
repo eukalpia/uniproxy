@@ -161,15 +161,21 @@ fn every_thread_gets_connections() {
             }
         })
     });
-    for _ in 0..9 {
+    let ask = || {
         let mut c = UnixStream::connect(&file).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         c.write_all(b"x").unwrap();
         let mut got = [0; 2];
         c.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"ok");
+    };
+    let so_far = || [0, 1, 2].map(|i| served[i].load(Ordering::SeqCst));
+    // (Who gets how many depends on what all threads of the process have to do, and other tests run in it.)
+    let begun = std::time::Instant::now();
+    while so_far().contains(&0) {
+        assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", so_far());
+        ask();
     }
-    assert_eq!([0, 1, 2].map(|i| served[i].load(Ordering::SeqCst)), [3, 3, 3]);
 }
 
 #[cfg(target_os = "linux")]
