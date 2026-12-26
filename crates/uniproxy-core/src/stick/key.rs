@@ -17,10 +17,20 @@ fn kind_of(kind: KeyType) -> Kind {
     }
 }
 
+/// The sample as the kind of the table. The key of an address is that of the client, however the
+/// address is written: `::ffff:192.0.2.1` is 192.0.2.1 also as a text.
+fn in_kind<'a>(kind: KeyType, sample: &Sample<'a>) -> Option<Sample<'a>> {
+    let sample = match sample {
+        Sample::Ip(ip) => Sample::Ip(ip.to_canonical()),
+        other => other.clone(),
+    };
+    cast(sample, kind_of(kind))
+}
+
 /// Calls `f` with `sample` as a key of a table of `kind`, converted as HAProxy's
 /// `smp_to_stkey` converts it. `None` when the sample cannot be converted.
 pub fn with_key<R>(kind: KeyType, sample: &Sample<'_>, f: impl FnOnce(&Key<'_>) -> R) -> Option<R> {
-    let converted = cast(sample.clone(), kind_of(kind))?;
+    let converted = in_kind(kind, sample)?;
     let key = match (kind, &converted) {
         (KeyType::Ip | KeyType::Ipv6, Sample::Ip(ip)) => Key::Ip(*ip),
         // An integer keeps its low 32 bits, as HAProxy stores it.
@@ -64,5 +74,23 @@ pub fn castable(from: Kind, to: KeyType) -> bool {
 
 /// The sample converted to the key type of a table, owned: what a stored key is made of.
 pub fn converted(kind: KeyType, sample: &Sample<'_>) -> Option<Sample<'static>> {
-    cast(sample.clone(), kind_of(kind)).map(Sample::into_owned)
+    in_kind(kind, sample).map(Sample::into_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_has_one_key_however_its_address_is_written() {
+        let ip = |text: &str| Sample::Ip(text.parse().unwrap());
+        for kind in [KeyType::String, KeyType::Binary, KeyType::Integer] {
+            let short = converted(kind, &ip("192.0.2.7")).unwrap();
+            let long = ip("::ffff:192.0.2.7");
+            assert_eq!(converted(kind, &long).as_ref(), Some(&short), "{kind:?}");
+            assert_eq!(with_key(kind, &long, |k| format!("{k:?}")), with_key(kind, &short, |k| format!("{k:?}")), "{kind:?}");
+        }
+        let own = with_key(KeyType::String, &ip("2001:db8::7"), |k| *k == Key::Str(b"2001:db8::7"));
+        assert_eq!(own, Some(true));
+    }
 }

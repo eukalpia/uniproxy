@@ -13,7 +13,8 @@ pub(super) fn change_client(action: &ClientAction, ctx: &dyn Ctx, may_change: bo
     match action {
         ClientAction::Address(end, expr) => {
             if let Some(ip) = address(expr, &view, scratch)? {
-                edits.client_mut().end(*end).ip = Some(ip);
+                // An IPv4 address is one however it is written: tables and lists know a client by it.
+                edits.client_mut().end(*end).ip = Some(ip.to_canonical());
             }
         }
         // (The low 16 bits, as in HAProxy.)

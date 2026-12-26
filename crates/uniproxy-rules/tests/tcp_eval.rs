@@ -229,6 +229,7 @@ fn an_address_without_a_usable_value_stays() {
 fn a_client_without_an_address_gets_one() {
     let moved = |rules: &[&str]| once(&parse_ok_list(CON, rules), &conn()).1.client().src.over(None);
     assert_eq!(moved(&["set-src str(192.0.2.9)"]), Some("192.0.2.9:0".parse().unwrap()));
+    assert_eq!(moved(&["set-src str(\"::ffff:192.0.2.9\")"]), Some("192.0.2.9:0".parse().unwrap()), "one client has one address");
     assert_eq!(moved(&["set-src-port int(81)"]), Some("0.0.0.0:81".parse().unwrap()));
     assert_eq!(moved(&[]), None);
 }

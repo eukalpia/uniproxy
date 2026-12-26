@@ -44,6 +44,19 @@ fn ipv4_key_is_four_bytes_and_ipv6_table_maps_it() {
 }
 
 #[test]
+fn an_ipv4_table_knows_an_address_that_is_written_as_ipv6() {
+    let t = table(KeyType::Ip, 0);
+    t.lookup_or_insert(&Key::Ip("192.0.2.7".parse().unwrap()), 0).unwrap();
+    // The forms of `v6tov4` in tools.c: mapped, compatible, 6to4.
+    for same in ["::ffff:192.0.2.7", "::192.0.2.7", "2002:c000:207::1"] {
+        let found = t.lookup(&Key::Ip(same.parse().unwrap())).unwrap();
+        assert_eq!(found.expect(same).key(), &[192, 0, 2, 7], "{same}");
+    }
+    assert!(t.lookup(&Key::Ip("::ffff:192.0.2.8".parse().unwrap())).unwrap().is_none());
+    assert!(t.lookup(&Key::Ip("::fffe:192.0.2.7".parse().unwrap())).is_err(), "an address of IPv6 alone");
+}
+
+#[test]
 fn ipv6_address_is_rejected_by_ipv4_table() {
     let t = table(KeyType::Ip, 0);
     let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
