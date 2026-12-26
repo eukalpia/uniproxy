@@ -195,7 +195,8 @@ pub(super) fn c_be2hex<'s>(s: Sample<'s>, p: &Prepared, c: &dyn Ctx, _: &mut Scr
             (sep, chunk, truncate)
         }
     };
-    let chunk = chunk.min(b.len().max(1));
+    // Without a separator the chunks are only seen when the last one is to be cut off.
+    let chunk = if sep.is_empty() && !truncate { usize::MAX } else { chunk };
     str_out(chunked_hex(&b, &sep, chunk, truncate)?.into_bytes())
 }
 

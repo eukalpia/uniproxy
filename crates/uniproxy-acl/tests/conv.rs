@@ -373,6 +373,10 @@ fn be2hex_examples() {
     check("bin(01020304050607),be2hex(--,2,1)", st("0102--0304--0506"));
     check("bin(0102030405060708),be2hex(,3,1)", st("010203040506"));
     check("bin(0abc),be2hex(-,1)", st("0A-BC"));
+    check("bin(0abc),be2hex(-,3)", st("0ABC"));
+    check("bin(0abc),be2hex(-,3,1)", st(""));
+    check("bin(0abc),be2hex(-,2,1)", st("0ABC"));
+    check("bin(0abc),be2hex(,1)", st("0ABC"));
 }
 
 #[test]
@@ -457,10 +461,6 @@ fn host_only_and_port_only() {
     check("str([::1]:80),port_only", int(80));
     check("str([::1]),port_only", int(0));
     check("str(127.0.0.1),host_only", st("127.0.0.1"));
-}
-
-#[test]
-fn language_picks_by_q_factor() {
     // The port is what follows the last colon, and all before it is the host.
     check("str([::1].Example.com),host_only", st("[::1].example.com"));
     check("str([::1].Example.com),port_only", int(0));
@@ -468,6 +468,10 @@ fn language_picks_by_q_factor() {
     check("str([::1].Example.com:80),port_only", int(80));
     check("str(example.com:x]),host_only", st("example.com:x]"));
     check("str(2001:db8::1),host_only", st("2001:db8::1"));
+}
+
+#[test]
+fn language_picks_by_q_factor() {
     // "this configuration switches to the backend matching a given language"
     check(r#"str("fr-CH, fr;q=0.9, en;q=0.8"),language(es;fr;en)"#, st("fr"));
     check(r#"str("de, en;q=0.5"),language(es;fr;en)"#, st("en"));
@@ -697,17 +701,6 @@ fn map_regm_expands_the_groups_of_the_first_match() {
     assert_eq!((run("str(b),map_regm(regm3.map)"), run("str(c),map_regm(regm3.map)")), (None, None), "cut in the middle");
 }
 
-#[test]
-fn map_regm_without_match_takes_the_default_or_fails() {
-    write_map("regm2.map", "^a(b)$ \\1\n");
-    let ctx = TestCtx::default();
-    let mut c = ctx.clone();
-    c.vars.push(("txn.r".to_owned(), Sample::Str(Cow::Owned(b"zz".to_vec()))));
-    assert_eq!(run_ctx("var(txn.r),map_regm(regm2.map)", &c), None, "no default: the lookup fails");
-    assert_eq!(run_ctx("var(txn.r),map_regm(regm2.map,dflt)", &c), st("dflt"));
-    assert_eq!(run_ctx("str(),map_regm(regm2.map,dflt)", &ctx), st("dflt"), "empty input");
-}
-
 /// What a client sends is put into the result as often as the replacement says: that has an end.
 #[test]
 fn a_result_that_grows_without_measure_is_no_result() {
@@ -724,6 +717,17 @@ fn a_result_that_grows_without_measure_is_no_result() {
     // A page whose every byte becomes an entity is honest.
     assert_eq!(run_ctx("var(txn.r),regsub(a,'&quot;',g),length", &ctx), int(6 * 16 * 1024));
     assert_eq!(run_ctx("var(txn.r),regsub(a,'b'),length", &ctx), int(16 * 1024));
+}
+
+#[test]
+fn map_regm_without_match_takes_the_default_or_fails() {
+    write_map("regm2.map", "^a(b)$ \\1\n");
+    let ctx = TestCtx::default();
+    let mut c = ctx.clone();
+    c.vars.push(("txn.r".to_owned(), Sample::Str(Cow::Owned(b"zz".to_vec()))));
+    assert_eq!(run_ctx("var(txn.r),map_regm(regm2.map)", &c), None, "no default: the lookup fails");
+    assert_eq!(run_ctx("var(txn.r),map_regm(regm2.map,dflt)", &c), st("dflt"));
+    assert_eq!(run_ctx("str(),map_regm(regm2.map,dflt)", &ctx), st("dflt"), "empty input");
 }
 
 #[test]
