@@ -14,6 +14,9 @@ use crate::syntax::{Entry, Kind, MAX_NODES, Node};
 const IMPORT: &str = "import";
 /// Snippets that use others, which use others.
 const DEEPEST: usize = 8;
+/// Bytes of text that snippets may become, all together: several times the longest file, and more than so many nodes
+/// have in any configuration that somebody means.
+const MAX_TEXT: usize = 64 * 1024 * 1024;
 
 /// Puts the snippets of `root` into their places. Without the key `snippets` nothing is looked at.
 pub(crate) fn expand(mut root: Node, d: &mut Diags) -> Node {
@@ -34,7 +37,7 @@ pub(crate) fn expand(mut root: Node, d: &mut Diags) -> Node {
         }
         known.insert(e.key.as_str(), &e.value);
     }
-    Expander { d, known, left: MAX_NODES, active: Vec::new() }.walk(root)
+    Expander { d, known, nodes: MAX_NODES, text: MAX_TEXT, active: Vec::new() }.walk(root)
 }
 
 fn is_name(s: &str) -> bool {
@@ -44,8 +47,10 @@ fn is_name(s: &str) -> bool {
 struct Expander<'a, 'd> {
     d: &'d mut Diags,
     known: HashMap<&'a str, &'a Node>,
-    /// Nodes that may still be made: a few lines could stand for millions.
-    left: usize,
+    /// Nodes and bytes of text that may still be made: a few lines could stand for millions. None at all once that was
+    /// too few.
+    nodes: usize,
+    text: usize,
     /// The snippets that are being put in now, one in the other.
     active: Vec<&'a str>,
 }
@@ -72,18 +77,24 @@ impl<'a> Expander<'a, '_> {
         let mut out = Vec::with_capacity(entries.len());
         if let Some(at) = entries.iter().position(|e| e.key == IMPORT) {
             let import = entries.remove(at);
-            for (body, name, pos) in self.bodies(&import.value) {
-                match body.kind {
-                    Kind::Map(more) => more.into_iter().for_each(|e| self.add(&mut out, e, Some(name))),
-                    _ => self.d.err(pos, format!("snippet \"{name}\" — список, а здесь блок"), Some("список вставляется отдельным элементом списка: - import: имя".into())),
-                }
-            }
+            let bodies = self.bodies(&import.value);
+            self.merge(bodies, &mut out);
         }
         for Entry { key, key_pos, value } in entries {
             let value = self.walk(value);
             self.add(&mut out, Entry { key, key_pos, value }, None);
         }
         out
+    }
+
+    /// Puts blocks into one.
+    fn merge(&mut self, bodies: Vec<(Node, &'a str, Pos)>, out: &mut Vec<Entry>) {
+        for (body, name, pos) in bodies {
+            match body.kind {
+                Kind::Map(more) => more.into_iter().for_each(|e| self.add(out, e, Some(name))),
+                _ => self.d.err(pos, format!("snippet \"{name}\" — список, а здесь блок"), Some("список вставляется отдельным элементом списка: - import: имя".into())),
+            }
+        }
     }
 
     fn list(&mut self, items: Vec<Node>) -> Vec<Node> {
@@ -101,8 +112,9 @@ impl<'a> Expander<'a, '_> {
             if bodies.iter().all(|(body, ..)| matches!(body.kind, Kind::Seq(_))) {
                 out.extend(bodies.into_iter().flat_map(|(body, ..)| if let Kind::Seq(items) = body.kind { items } else { Vec::new() }));
             } else {
-                let item = self.walk(item);
-                out.push(item);
+                let mut entries = Vec::new();
+                self.merge(bodies, &mut entries);
+                out.push(Node { pos: item.pos, kind: Kind::Map(entries), had_invalid_keys: item.had_invalid_keys });
             }
         }
         out
@@ -167,13 +179,34 @@ impl<'a> Expander<'a, '_> {
         Some((body, name, used.pos))
     }
 
-    /// A copy of `node` with the arguments in their places. `None`: there are too many nodes.
-    fn copy(&mut self, node: &Node, used: &Use<'_>, asked: &mut HashSet<String>) -> Option<Node> {
-        let Some(left) = self.left.checked_sub(1) else {
-            self.d.err(used.pos, format!("import: в конфиге получилось больше {MAX_NODES} узлов"), None);
-            return None;
+    /// Takes a node, or a text, from what may still be made. `None`: it is too much.
+    fn spend(&mut self, nodes: usize, text: usize, at: Pos) -> Option<()> {
+        let too_much = if nodes > self.nodes {
+            format!("{MAX_NODES} узлов")
+        } else if text > self.text {
+            format!("{} МБ текста", MAX_TEXT >> 20)
+        } else {
+            (self.nodes, self.text) = (self.nodes - nodes, self.text - text);
+            return Some(());
         };
-        self.left = left;
+        self.d.err(at, format!("import: в конфиге получилось больше {too_much}"), None);
+        (self.nodes, self.text) = (0, 0);
+        None
+    }
+
+    /// The same for a node: its keys, or its text.
+    fn spend_on(&mut self, node: &Node, at: Pos) -> Option<()> {
+        let text = match &node.kind {
+            Kind::Null | Kind::Invalid | Kind::Seq(_) => 0,
+            Kind::Scalar { text, .. } => text.len(),
+            Kind::Map(entries) => entries.iter().map(|e| e.key.len()).sum(),
+        };
+        self.spend(1, text, at)
+    }
+
+    /// A copy of `node` with the arguments in their places. `None`: there is too much of it.
+    fn copy(&mut self, node: &Node, used: &Use<'_>, asked: &mut HashSet<String>) -> Option<Node> {
+        self.spend_on(node, used.pos)?;
         let kind = match &node.kind {
             Kind::Null => Kind::Null,
             Kind::Invalid => Kind::Invalid,
@@ -200,14 +233,16 @@ impl<'a> Expander<'a, '_> {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(at) = rest.find("${") {
-            // (`$${` is `${`.)
-            if rest[..at].ends_with('$') {
-                out.push_str(&rest[..at]);
-                out.push('{');
+            // (`$${` is `${`; and so that there may be a `$` before an argument, two of them are one there.)
+            let before = rest[..at].trim_end_matches('$');
+            let signs = at - before.len();
+            out.push_str(before);
+            out.push_str(&rest[before.len()..][..signs / 2]);
+            if signs % 2 == 1 {
+                out.push_str("${");
                 rest = &rest[at + 2..];
                 continue;
             }
-            out.push_str(&rest[..at]);
             let Some((inner, after)) = rest[at + 2..].split_once('}') else {
                 self.d.err(node.pos, "\"${\" без \"}\"", Some("чтобы написать ${ как есть: $${".into()));
                 return Some(invalid(node));
@@ -218,7 +253,10 @@ impl<'a> Expander<'a, '_> {
             let alone = rest.len() == text.len() && at == 0 && after.is_empty();
             match (given, default) {
                 (Some(value), _) if alone => return self.argument(value, used),
-                (Some(Node { kind: Kind::Scalar { text, .. }, .. }), _) => out.push_str(text),
+                (Some(Node { kind: Kind::Scalar { text, .. }, .. }), _) => {
+                    self.spend(0, text.len(), used.pos)?;
+                    out.push_str(text);
+                }
                 (Some(Node { kind: Kind::Invalid, .. }), _) => return Some(invalid(node)),
                 (Some(value), _) => {
                     self.d.err(value.pos, format!("аргумент \"{name}\" стоит внутри текста: нужна строка или число"), None);
@@ -241,11 +279,7 @@ impl<'a> Expander<'a, '_> {
 
     /// An argument as it was given. It has no arguments itself: those of the snippet around it are in it already.
     fn argument(&mut self, value: &Node, used: &Use<'_>) -> Option<Node> {
-        let Some(left) = self.left.checked_sub(1) else {
-            self.d.err(used.pos, format!("import: в конфиге получилось больше {MAX_NODES} узлов"), None);
-            return None;
-        };
-        self.left = left;
+        self.spend_on(value, used.pos)?;
         let kind = match &value.kind {
             Kind::Null => Kind::Null,
             Kind::Invalid => Kind::Invalid,
