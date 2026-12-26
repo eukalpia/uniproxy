@@ -25,6 +25,19 @@ pub(crate) struct Pipes {
     out: usize,
 }
 
+impl Pipes {
+    /// Those in use, and those that wait for it.
+    pub(crate) fn counts(&self) -> [usize; 2] {
+        [self.out, self.free.len()]
+    }
+}
+
+/// How many pipes there may be on `threads` threads.
+pub fn most_pipes(threads: usize) -> usize {
+    let works = cfg!(target_os = "linux") && !REFUSED.load(Ordering::Relaxed);
+    if works { MOST.load(Ordering::Relaxed) * threads } else { 0 }
+}
+
 /// A pipe of this thread. It goes back when it is dropped empty.
 pub struct Lent(Option<Pipe>);
 

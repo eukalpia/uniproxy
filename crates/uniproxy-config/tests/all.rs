@@ -55,6 +55,7 @@ mod acme_dns;
 mod cache_disk;
 mod cache_stale;
 mod charset;
+mod command_sockets;
 mod compress;
 mod compress_schema;
 mod config_hardening;

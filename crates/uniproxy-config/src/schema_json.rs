@@ -97,6 +97,24 @@ fn admin_listen_object() -> Value {
     v
 }
 
+/// Один из `listen.command_sockets` в объектной форме.
+fn command_socket_object() -> Value {
+    let mut v = listen_object(false);
+    let own = json!({
+        "mode": { "type": ["string", "integer"], "pattern": "^0?[0-7]{3}$", "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 600: только владельцу." },
+        "level": { "enum": ["user", "operator", "admin"], "default": "operator", "description": "Что можно тому, кто подключился: user — смотреть, operator — ещё и таблицы, соединения и ошибки, admin — всё." },
+        "severity_output": { "enum": ["none", "number", "string"], "default": "none", "description": "Важность перед сообщениями команд: [3]: или [ERR]:." },
+        "token": { "type": "string", "minLength": 1, "description": "Токен (не короче 24 символов) или env:ИМЯ: первой командой соединения должна быть auth <токен>." },
+        "insecure": { "type": "boolean", "default": false, "description": "Разрешить порт, до которого доходят другие машины, без token." }
+    });
+    if let (Some(all), Value::Object(own)) = (v["properties"].as_object_mut(), own) {
+        all.extend(own);
+        // (It is no bind of a proxy.)
+        ["id", "name", "label", "guid_prefix", "proto"].iter().for_each(|name| _ = all.remove(*name));
+    }
+    v
+}
+
 fn keepalive_schema(desc: &str) -> Value {
     json!({
         "description": desc,
@@ -285,6 +303,7 @@ fn schema() -> Value {
 fn api_schema() -> Value {
     object(json!({
         "token": { "type": "string", "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ." },
+        "session_timeout": { "$ref": "#/$defs/duration", "description": "Сколько соединение сокета команд (listen.command_sockets) может молчать или не читать ответ (stats timeout в HAProxy). По умолчанию 10s; соединение меняет это для себя командой set timeout cli." },
         "max_payload": { "$ref": "#/$defs/size", "description": "Сколько байт команд с их данными может быть в одном запросе, от 1k до 64m (tune.cli.max-payload-size в HAProxy). По умолчанию 64k." }
     }), &[])
 }
@@ -424,6 +443,7 @@ fn listen_schema() -> Value {
         "more": listen_more::schema(listen_object(true)),
         "http3": http3::listen_schema(),
         "admin": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, admin_listen_object()] },
+        "command_sockets": { "type": "array", "maxItems": 16, "description": "Сокеты с языком команд stats-сокета HAProxy: для socat, hatop, экспортёров, dataplane API.", "items": { "anyOf": [{ "$ref": "#/$defs/listenAddress" }, command_socket_object()] } },
         "acls": { "$ref": "#/$defs/acls", "description": "Именованные ACL для tcp_request и quic_initial." },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила о клиенте до первого запроса, для http, https и http3: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS)." },
         "quic_initial": { "type": "array", "items": { "type": "string" }, "description": "Правила о первом пакете клиента HTTP/3, до рукопожатия: accept, reject, dgram-drop, send-retry." }

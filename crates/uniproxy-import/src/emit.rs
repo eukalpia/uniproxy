@@ -640,6 +640,7 @@ pub fn render(built: &Built) -> String {
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
     listen::more(&mut out, &built.more);
+    listen::command_sockets(&mut out, &built.stats.sockets);
     if let Some(t) = listen::tls(built) {
         out.push_str(&t);
     }

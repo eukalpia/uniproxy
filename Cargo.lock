@@ -1475,6 +1475,7 @@ dependencies = [
  "uniproxy-cache",
  "uniproxy-core",
  "uniproxy-h1",
+ "uniproxy-io",
  "uniproxy-rt",
  "uniproxy-rules",
  "uniproxy-stats",

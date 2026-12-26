@@ -40,6 +40,32 @@ impl TableCtl {
         TableValue { name: ty.name().to_string(), index: idx, label, value: value.as_i128() }
     }
 
+    fn set_key(&self, owned: OwnedKey, data: &[(String, String)]) -> Result<(), String> {
+        let schema = self.table.schema();
+        // Check every pair before writing any, so a bad pair leaves the entry as it was.
+        let mut writes = Vec::with_capacity(data.len());
+        for (dt, text) in data {
+            let (name, idx) = split_index(dt).ok_or("Unknown data type")?;
+            let ty = DataType::from_name(name).ok_or("Unknown data type")?;
+            if ty.is_rate() || ty.is_local() {
+                return Err("Data type cannot be set".into());
+            }
+            let stored = schema.data.iter().any(|(t, _)| *t == ty);
+            if !stored || ty == DataType::ServerKey {
+                return Err("Data type not stored in this table".into());
+            }
+            let value = Value::parse(ty, text).ok_or("Require a valid integer value to store")?;
+            self.table.check_set(ty, idx, &value).map_err(stick_error)?;
+            writes.push((ty, idx, value));
+        }
+        let now = self.now();
+        let entry = self.table.lookup_or_insert(&owned.as_key(), now).map_err(|_| "Invalid key".to_string())?;
+        for (ty, idx, value) in writes {
+            entry.set(ty, idx, value, now).map_err(stick_error)?;
+        }
+        Ok(())
+    }
+
     fn format_entry(&self, e: StickEntry, now: u64) -> TableEntry {
         let kt = self.table.schema().key_type;
         // HAProxy prints an entry's address first; that is not exposed here, so the
@@ -254,30 +280,11 @@ impl uniproxy_api::StickTable for TableCtl {
     }
 
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String> {
-        let schema = self.table.schema();
-        let owned = OwnedKey::parse(schema.key_type, key)?;
-        // Check every pair before writing any, so a bad pair leaves the entry as it was.
-        let mut writes = Vec::with_capacity(data.len());
-        for (dt, text) in data {
-            let (name, idx) = split_index(dt).ok_or("Unknown data type")?;
-            let ty = DataType::from_name(name).ok_or("Unknown data type")?;
-            if ty.is_rate() || ty.is_local() {
-                return Err("Data type cannot be set".into());
-            }
-            let stored = schema.data.iter().any(|(t, _)| *t == ty);
-            if !stored || ty == DataType::ServerKey {
-                return Err("Data type not stored in this table".into());
-            }
-            let value = Value::parse(ty, text).ok_or("Require a valid integer value to store")?;
-            self.table.check_set(ty, idx, &value).map_err(stick_error)?;
-            writes.push((ty, idx, value));
-        }
-        let now = self.now();
-        let entry = self.table.lookup_or_insert(&owned.as_key(), now).map_err(|_| "Invalid key".to_string())?;
-        for (ty, idx, value) in writes {
-            entry.set(ty, idx, value, now).map_err(stick_error)?;
-        }
-        Ok(())
+        self.set_key(OwnedKey::parse(self.table.schema().key_type, key)?, data)
+    }
+
+    fn set_printed(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String> {
+        self.set_key(OwnedKey::parse_printed(self.table.schema().key_type, key)?, data)
     }
 
     fn remove(&mut self, key: &str) -> bool {
@@ -461,5 +468,29 @@ mod tests {
         command(&table, "clear table t data.conn_cnt ne 3");
         assert_eq!(table.len(), 1_000);
         assert!(table.lookup(&Key::Int(3)).unwrap().is_some() && table.lookup(&Key::Int(4)).unwrap().is_none());
+    }
+
+    /// `ptr` is what stands at the beginning of a line of `show table`.
+    #[test]
+    fn an_entry_is_found_by_its_pointer() {
+        let table = of(KeyType::String, 16);
+        table.lookup_or_insert(&Key::Str(b"a b"), 0).unwrap();
+        table.lookup_or_insert(&Key::Str(b"other"), 0).unwrap();
+        let said = command(&table, "show table t key a\\ b");
+        let ptr = said.lines().nth(1).unwrap().split(':').next().unwrap().to_owned();
+        assert!(ptr.starts_with("0x"), "{said}");
+        assert_eq!(command(&table, &format!("set table t ptr {ptr} data.conn_cnt 7")), "");
+        let said = command(&table, &format!("show table t ptr {ptr}"));
+        assert!(said.contains(" key=a\\ b ") && said.contains(" conn_cnt=7") && said.lines().count() == 2, "{said}");
+        assert_eq!(command(&table, &format!("clear table t ptr {ptr} data.conn_cnt lt 7")), "");
+        assert_eq!(table.len(), 2, "the filter counts as well");
+        assert_eq!(command(&table, &format!("clear table t ptr {ptr}")), "");
+        assert_eq!(table.len(), 1);
+        for what in ["show table t ptr", "clear table t ptr", "set table t ptr"] {
+            let gone = command(&table, &format!("{what} {ptr}"));
+            assert_eq!(gone, "No entry can be found matching ptr.\n", "{what}");
+            assert!(command(&table, &format!("{what} 12")).starts_with("Pointer expected (0xffff notation)"));
+            assert!(command(&table, &format!("{what} 0xzz")).starts_with("Malformed ptr."));
+        }
     }
 }

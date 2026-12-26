@@ -268,7 +268,7 @@ const DEEDS: [(Deed, &str); 13] = [
 
 fn state_class(status: &str) -> &'static str {
     match status.split(' ').next().unwrap_or("") {
-        "UP" => "up",
+        "UP" | "no" => "up",
         "DRAIN" => "drain",
         "MAINT" => "maint",
         _ => "down",

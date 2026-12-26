@@ -147,6 +147,8 @@ pub(crate) struct Inner {
     pub now: Cell<Instant>,
     /// How long the loop has slept since it began.
     slept: Cell<Duration>,
+    /// Its turns, and the tasks that it has run in them.
+    turns: Cell<(u64, u64)>,
     pub pool: BufPool,
     pub small_pool: BufPool,
     pub large_pool: BufPool,
@@ -450,6 +452,16 @@ pub(crate) fn slept() -> Duration {
     with(|cx| cx.slept.get())
 }
 
+/// What the loop of this thread has done, and what it has to do.
+pub(crate) fn work_here() -> crate::figures::Work {
+    with(|cx| {
+        let (turns, ran) = cx.turns.get();
+        let tasks = cx.tasks.borrow();
+        let [pipes_used, pipes_free] = cx.pipes.borrow().counts();
+        crate::figures::Work { turns, ran, tasks: tasks.slots.len() - tasks.free.len(), ready: cx.run_queue.borrow().len(), pipes_used, pipes_free }
+    })
+}
+
 fn run_task(cx: &Inner, id: TaskId) {
     let (mut fut, waker) = {
         let mut tasks = cx.tasks.borrow_mut();
@@ -522,6 +534,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         timers: RefCell::new(Timers::default()),
         now: Cell::new(Instant::now()),
         slept: Cell::default(),
+        turns: Cell::default(),
         pool: BufPool::new(BUF_SIZE, BUF_CACHE),
         small_pool: BufPool::new(SMALL_BUF_SIZE, SMALL_BUF_CACHE),
         large_pool: BufPool::new(LARGE_BUF_SIZE, LARGE_BUF_CACHE),
@@ -562,10 +575,13 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         }
 
         inner.batch.set(inner.run_queue.borrow().len() > FEW);
+        let (turns, mut ran) = inner.turns.get();
         for _ in 0..BUDGET {
             let Some(id) = inner.run_queue.borrow_mut().pop_front() else { break };
             run_task(&inner, id);
+            ran += 1;
         }
+        inner.turns.set((turns + 1, ran));
 
         let busy = inner.main_woken.get()
             || !inner.run_queue.borrow().is_empty()

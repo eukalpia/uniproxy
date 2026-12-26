@@ -5,7 +5,7 @@ use super::server_socket::{keepalive, signed_and_paced};
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, MoreListen, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, sigalg_names, suites_of_version};
+use uniproxy_config::model::{AccessLevel, AccessLog, Address, CertRef, CommandSocket, ListenOptions, LogConfig, LogFormat, MoreListen, SaveSyn, SendHostname, SeverityOutput, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, sigalg_names, suites_of_version};
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
@@ -118,6 +118,35 @@ pub(super) fn more(out: &mut String, all: &[MoreListen]) {
         }
         acl_block(out, "      ", &l.acls);
         rule_list(out, "      ", "tcp_request", &l.tcp_request);
+    }
+}
+
+/// `listen.command_sockets`.
+pub(super) fn command_sockets(out: &mut String, all: &[CommandSocket]) {
+    if !all.is_empty() {
+        out.push_str("  command_sockets:\n");
+    }
+    for s in all {
+        let mut fields = vec![format!("address: {}", quote(&addr(&s.address)))];
+        if let Some(name) = match s.level {
+            AccessLevel::User => Some("user"),
+            AccessLevel::Operator => None,
+            AccessLevel::Admin => Some("admin"),
+        } {
+            fields.push(format!("level: {name}"));
+        }
+        if let Some(how) = match s.severity_output {
+            SeverityOutput::None => None,
+            SeverityOutput::Number => Some("number"),
+            SeverityOutput::String => Some("string"),
+        } {
+            fields.push(format!("severity_output: {how}"));
+        }
+        if s.insecure {
+            fields.push("insecure: true".into());
+        }
+        fields.extend(sock_fields(&s.opts));
+        let _ = writeln!(out, "    - {{ {} }}", fields.join(", "));
     }
 }
 

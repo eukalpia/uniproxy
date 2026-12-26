@@ -37,6 +37,12 @@ impl History {
         }
     }
 
+    /// The numbers begin again (`clear counters all`).
+    pub(super) fn clear(&self) {
+        self.failed_checks.store(0, Relaxed);
+        self.went_down.store(0, Relaxed);
+    }
+
     /// The state has been as it is for `secs` seconds already (a state file).
     pub(super) fn age(&self, secs: u64, now_ms: u64) {
         let secs = i64::try_from(secs).unwrap_or(i64::MAX / 2000);

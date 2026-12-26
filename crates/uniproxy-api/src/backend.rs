@@ -4,9 +4,12 @@
 //! Methods with a default body are optional: the default is "not implemented" (for commands) or
 //! "nothing to report" (for listings), so a backend only overrides what it supports.
 
+use std::net::IpAddr;
+
 use crate::certs::CertFiles;
 use crate::ocsp::OcspFiles;
 use crate::crt_lists::CrtListFiles;
+use crate::trace::{TraceSettings, TraceSource};
 use crate::trust::TrustFiles;
 use crate::command::{AdminState, BackendCmd, CounterScope, HealthState, MapEntry, MapKind, RateLimit, ServerRef, Weight};
 use crate::level::Level;
@@ -193,6 +196,13 @@ pub trait Backend {
         None
     }
 
+    /// The source of `trace`, as it is set now. `None`: there is none.
+    fn trace(&self) -> Option<TraceSource> {
+        None
+    }
+
+    fn set_trace(&mut self, _settings: TraceSettings) {}
+
     /// Whether a `wait` condition holds: `Ok(true)` when it does, `Ok(false)` while it does not,
     /// `Err` with the reason when it never will. Checked again while the driver waits.
     fn wait_check(&self, _condition: &crate::command::WaitCondition) -> Result<bool, String> {
@@ -279,6 +289,11 @@ pub trait ServerControl {
     fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<String, String>;
     fn set_health(&mut self, state: HealthState) -> Result<(), String>;
     fn set_agent(&mut self, up: bool) -> Result<(), String>;
+    /// Where the health checks go from now on; `None`: that stays.
+    fn set_check_place(&mut self, addr: Option<IpAddr>, port: Option<u16>) -> Result<(), String>;
+    fn set_agent_place(&mut self, addr: Option<IpAddr>, port: Option<u16>) -> Result<(), String>;
+    /// What the agent is sent.
+    fn set_agent_send(&mut self, text: &str) -> Result<(), String>;
     fn set_health_check(&mut self, enabled: bool) -> Result<(), String>;
     fn set_agent_check(&mut self, enabled: bool) -> Result<(), String>;
     fn set_maxconn(&mut self, value: u32) -> Result<(), String>;
@@ -330,6 +345,17 @@ pub trait StickTable {
     fn entry(&self, key: &str) -> Option<TableEntry> {
         self.entries().into_iter().find(|e| e.key == key)
     }
+    /// The entry that `show table` prints with this number.
+    fn entry_at(&self, ptr: u64) -> Option<TableEntry> {
+        let (ptr, mut found) = (format!("0x{ptr:016x}"), None);
+        self.for_each_entry(&mut |e| {
+            if e.ptr == ptr {
+                found = Some(e);
+            }
+            found.is_none()
+        });
+        found
+    }
     /// Streams entries to `f` until exhausted or `f` returns `false`, so bounded commands do not
     /// have to allocate the whole table at once.
     fn for_each_entry(&self, f: &mut dyn FnMut(TableEntry) -> bool) {
@@ -342,6 +368,10 @@ pub trait StickTable {
     /// Creates or updates the entry for `key` with the given `<type> <value>` pairs (the
     /// `data.` prefix already removed).
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String>;
+    /// The same for an entry whose key is as `entries` prints it.
+    fn set_printed(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String> {
+        self.set(key, data)
+    }
     /// Removes the entry for `key`, as `entries` prints it. Returns false when there was none.
     fn remove(&mut self, key: &str) -> bool;
     /// Removes the entries that `is_doomed` names. A table that is large does it while it looks at them,

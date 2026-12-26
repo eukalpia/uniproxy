@@ -158,6 +158,10 @@ pub(crate) fn check(config: &Config) -> Result<(), String> {
         }
         probe_accepted(&accepted_opts(o)).map_err(|e| format!("{name}: {e}"))?;
     }
+    for (i, s) in l.command_sockets.iter().enumerate() {
+        listener(&s.address, &s.opts).map_err(|e| format!("listen.command_sockets {}: {e}", i + 1))?;
+        probe_accepted(&accepted_opts(&s.opts)).map_err(|e| format!("listen.command_sockets {}: {e}", i + 1))?;
+    }
     if let Some(h) = &l.http3 {
         crate::http3::place(h).map_err(|e| format!("listen.http3: {e}"))?;
     }

@@ -2947,6 +2947,173 @@
             }
           ]
         },
+        "command_sockets": {
+          "description": "Сокеты с языком команд stats-сокета HAProxy: для socat, hatop, экспортёров, dataplane API.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/listenAddress"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "address": {
+                    "description": "Адрес слушателя: :порт, IP:порт или unix:/путь.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "backlog": {
+                    "description": "Очередь listen(2). По умолчанию 1024.",
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "congestion_control": {
+                    "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
+                    "pattern": "^[A-Za-z0-9_-]{1,15}$",
+                    "type": "string"
+                  },
+                  "defer_accept": {
+                    "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                    "type": "boolean"
+                  },
+                  "group": {
+                    "description": "Группа файла unix-сокета.",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "import": {
+                    "$ref": "#/$defs/import"
+                  },
+                  "insecure": {
+                    "default": false,
+                    "description": "Разрешить порт, до которого доходят другие машины, без token.",
+                    "type": "boolean"
+                  },
+                  "interface": {
+                    "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
+                    "maxLength": 15,
+                    "type": "string"
+                  },
+                  "keepalive": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 100,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "idle": {
+                            "$ref": "#/$defs/duration"
+                          },
+                          "interval": {
+                            "$ref": "#/$defs/duration"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "Keep-alive принятых соединений."
+                  },
+                  "level": {
+                    "default": "operator",
+                    "description": "Что можно тому, кто подключился: user — смотреть, operator — ещё и таблицы, соединения и ошибки, admin — всё.",
+                    "enum": [
+                      "user",
+                      "operator",
+                      "admin"
+                    ]
+                  },
+                  "mode": {
+                    "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 600: только владельцу.",
+                    "pattern": "^0?[0-7]{3}$",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "mss": {
+                    "description": "TCP_MAXSEG слушающего сокета (Linux).",
+                    "maximum": 65535,
+                    "minimum": 88,
+                    "type": "integer"
+                  },
+                  "nolinger": {
+                    "description": "Принятые соединения закрываются сбросом.",
+                    "type": "boolean"
+                  },
+                  "save_syn": {
+                    "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
+                    "enum": [
+                      "ip",
+                      "ethernet",
+                      "off"
+                    ]
+                  },
+                  "severity_output": {
+                    "default": "none",
+                    "description": "Важность перед сообщениями команд: [3]: или [ERR]:.",
+                    "enum": [
+                      "none",
+                      "number",
+                      "string"
+                    ]
+                  },
+                  "tcp_md5": {
+                    "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "tcp_user_timeout": {
+                    "$ref": "#/$defs/duration"
+                  },
+                  "tfo": {
+                    "description": "TCP Fast Open на слушающем сокете.",
+                    "type": "boolean"
+                  },
+                  "token": {
+                    "description": "Токен (не короче 24 символов) или env:ИМЯ: первой командой соединения должна быть auth <токен>.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "transparent": {
+                    "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
+                    "type": "boolean"
+                  },
+                  "user": {
+                    "description": "Владелец файла unix-сокета.",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "v4v6": {
+                    "description": "IPv4 и IPv6 на одном сокете.",
+                    "type": "boolean"
+                  },
+                  "v6only": {
+                    "description": "Только IPv6. По умолчанию для IPv6-адресов.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "address"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
         "http": {
           "anyOf": [
             {
@@ -7716,6 +7883,10 @@
         "max_payload": {
           "$ref": "#/$defs/size",
           "description": "Сколько байт команд с их данными может быть в одном запросе, от 1k до 64m (tune.cli.max-payload-size в HAProxy). По умолчанию 64k."
+        },
+        "session_timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Сколько соединение сокета команд (listen.command_sockets) может молчать или не читать ответ (stats timeout в HAProxy). По умолчанию 10s; соединение меняет это для себя командой set timeout cli."
         },
         "token": {
           "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ.",

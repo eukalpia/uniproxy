@@ -18,6 +18,7 @@ mod check_more;
 mod check_expect;
 mod check_vars;
 mod checks;
+pub(crate) mod command_sockets;
 pub(crate) mod compression;
 pub(crate) mod decompression;
 pub(crate) mod email_alert;

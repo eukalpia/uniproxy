@@ -11,11 +11,13 @@ pub struct ApiConfig {
     pub token: Option<String>,
     /// HAProxy `tune.cli.max-payload-size`: the most bytes that the commands of one request may have.
     pub max_payload: ByteSize,
+    /// HAProxy `stats timeout`: how long a connection of `listen.command_sockets` may be silent.
+    pub session_timeout: Duration,
 }
 
 impl Default for ApiConfig {
     fn default() -> ApiConfig {
-        ApiConfig { token: None, max_payload: ByteSize(64 << 10) }
+        ApiConfig { token: None, max_payload: ByteSize(64 << 10), session_timeout: Duration::from_secs(10) }
     }
 }
 

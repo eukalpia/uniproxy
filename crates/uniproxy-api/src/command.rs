@@ -2,6 +2,7 @@
 //! applies a `Command` to a `Backend`.
 
 use std::fmt;
+use std::net::IpAddr;
 
 use crate::keywords;
 use crate::level::Level;
@@ -95,12 +96,27 @@ pub struct DataFilter {
     pub value: String,
 }
 
-/// `show table [<name> [filters] [key <key>]]`.
+/// Which entry of a table is meant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableKey {
+    /// `key <key>`, as it is typed.
+    Key(String),
+    /// `ptr <0x...>`, as `show table` prints it at the beginning of a line.
+    Ptr(u64),
+}
+
+impl From<&str> for TableKey {
+    fn from(key: &str) -> TableKey {
+        TableKey::Key(key.to_owned())
+    }
+}
+
+/// `show table [<name> [filters] [key <key> | ptr <ptr>]]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TableQuery {
     pub name: Option<String>,
     pub filters: Vec<DataFilter>,
-    pub key: Option<String>,
+    pub key: Option<TableKey>,
 }
 
 /// `<backend>/<server>`.
@@ -156,6 +172,12 @@ pub enum ServerCmd {
     },
     /// `set server <b>/<s> agent up|down`.
     Agent { target: ServerRef, up: bool },
+    /// `set server <b>/<s> check-addr <ip> [port <p>]` and `check-port <p>`.
+    CheckPlace { target: ServerRef, addr: Option<IpAddr>, port: Option<u16> },
+    /// `set server <b>/<s> agent-addr <ip> [port <p>]` and `agent-port <p>`.
+    AgentPlace { target: ServerRef, addr: Option<IpAddr>, port: Option<u16> },
+    /// `set server <b>/<s> agent-send <text>`.
+    AgentSend { target: ServerRef, text: String },
     /// `enable health` / `disable health`.
     HealthCheck { target: ServerRef, enabled: bool },
     /// `enable agent` / `disable agent`.
@@ -280,17 +302,23 @@ pub enum Severity {
     String,
 }
 
-/// Prompt / interactive mode selector of `prompt`.
+/// How a connection goes on after a line of commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptMode {
-    /// `n`: one command, then the connection closes.
+    /// `n`: it ends.
     NonInteractive,
-    /// `i`: many commands, no prompt.
+    /// `i`: more lines may come, and there is no prompt.
     Interactive,
-    /// `p`: many commands with a prompt.
+    /// `p`: more lines may come, each after a prompt.
     Prompt,
-    /// `timed`: prompt with the uptime.
-    Timed,
+}
+
+/// `prompt [n|i|p|timed]*`. Without a mode it switches between `n` and `p`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PromptChange {
+    pub mode: Option<PromptMode>,
+    /// Shows the uptime in the prompt, or no more.
+    pub timed: bool,
 }
 
 /// One parsed command. Anything that is not understood is still a `Command`: documented but
@@ -299,8 +327,11 @@ pub enum PromptMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help(Option<String>),
-    Prompt(Option<PromptMode>),
+    Prompt(PromptChange),
+    PromptHelp,
     Quit,
+    /// `auth <token>`: opens a command socket that has a token. (HAProxy has none.)
+    Auth(Secret),
     Echo(String),
     /// `expert-mode [on|off]`; `None` means no argument was given.
     ExpertMode(Option<bool>),
@@ -308,6 +339,8 @@ pub enum Command {
     ExperimentalMode(Option<bool>),
     /// `operator` or `user`: lowers the session level.
     SetLevel(Level),
+    /// One of those that change the session, with `-` at its end: no empty line follows its (empty) answer.
+    Glued(Box<Command>),
     ShowCliLevel,
     /// `show anon`: the anonymized mode of the session, and its key to operators.
     ShowAnon,
@@ -366,6 +399,10 @@ pub enum Command {
         thread: Option<i64>,
     },
     ShowThreads,
+    /// `trace [<source> [<statement>]*]`: the words after it.
+    Trace(Vec<String>),
+    /// `show trace [<source>]`.
+    ShowTrace(Option<String>),
     /// `show cache`.
     ShowCache,
     /// `clear cache [<site>]`: forgets what is in the response caches, or in that of one site. HAProxy
@@ -394,11 +431,11 @@ pub enum Command {
     ClearTable {
         name: String,
         filters: Vec<DataFilter>,
-        key: Option<String>,
+        key: Option<TableKey>,
     },
     SetTable {
         name: String,
-        key: String,
+        key: TableKey,
         data: Vec<(String, String)>,
     },
     ClearCounters(CounterScope),
@@ -435,8 +472,9 @@ pub enum Command {
         file: String,
         spec: String,
     },
-    /// `show ssl sni`: every name that the crt-list lines give.
-    ShowSslSni,
+    /// `show ssl sni [-f <frontend>] [-A] [-t <offset>]`: every name that the crt-list lines give; with `expired`
+    /// only those whose certificate is, or will be after that time.
+    ShowSslSni { frontend: Option<String>, expired: Option<std::time::Duration> },
     /// `show ssl ocsp-response [text|base64] [<id|path>]`.
     ShowSslOcspResponse {
         format: crate::ocsp::OcspFormat,
@@ -498,12 +536,14 @@ pub enum Command {
 
 impl Command {
     /// The documented keyword this command is an instance of, used for permission checks.
-    /// `None` for `Unknown` and `Invalid`, which need no permission.
+    /// `None` for `Unknown`, `Invalid` and `Auth`, which need no permission.
     pub fn keyword(&self) -> Option<String> {
         use MapKind::{Acl, Map};
         let k = match self {
             Command::Help(_) => "help",
-            Command::Prompt(_) => "prompt",
+            Command::Prompt(_) | Command::PromptHelp => "prompt",
+            Command::Auth(_) => return None,
+            Command::Glued(of) => return of.keyword(),
             Command::Quit => "quit",
             Command::Echo(_) => "echo",
             Command::ExpertMode(_) => "expert-mode",
@@ -538,6 +578,8 @@ impl Command {
             Command::ShowActivity { .. } => "show activity",
             Command::ShowResolvers { .. } => "show resolvers",
             Command::ShowThreads => "show threads",
+            Command::Trace(_) => "trace",
+            Command::ShowTrace(_) => "show trace",
             Command::ShowCache => "show cache",
             Command::ClearCache { .. } => "clear cache",
             Command::ShowEnv { .. } => "show env",
@@ -571,6 +613,9 @@ impl Command {
                 | ServerCmd::Weight { .. }
                 | ServerCmd::Addr { .. }
                 | ServerCmd::Health { .. }
+                | ServerCmd::CheckPlace { .. }
+                | ServerCmd::AgentPlace { .. }
+                | ServerCmd::AgentSend { .. }
                 | ServerCmd::Agent { .. } => "set server",
                 ServerCmd::HealthCheck { .. } => "disable health",
                 ServerCmd::AgentCheck { .. } => "disable agent",
@@ -593,7 +638,7 @@ impl Command {
             Command::ShowSslCrtList { .. } => "show ssl crt-list",
             Command::AddSslCrtList { .. } => "add ssl crt-list",
             Command::DelSslCrtList { .. } => "del ssl crt-list",
-            Command::ShowSslSni => "show ssl sni",
+            Command::ShowSslSni { .. } => "show ssl sni",
             Command::ShowSslOcspResponse { .. } => "show ssl ocsp-response",
             Command::ShowSslOcspUpdates => "show ssl ocsp-updates",
             Command::AcmeStatus => "acme status",
@@ -652,7 +697,7 @@ pub struct EventsOptions {
     pub nul: bool,
     /// `-n`: only what is new.
     pub seek_new: bool,
-    /// `-w` or `-u`: wait for new lines. Not supported here.
+    /// `-w` or `-u`: wait for new lines, on a command socket.
     pub wait: bool,
     /// `-s`: sanitize the output.
     pub sanitize: bool,

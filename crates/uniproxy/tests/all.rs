@@ -16,6 +16,7 @@ mod cert_pairs;
 mod certs;
 mod cli;
 mod client_ca;
+mod command_sockets;
 mod client_ocsp;
 mod close_spread;
 mod default_cert;
@@ -49,6 +50,7 @@ mod lists;
 mod log_forward;
 mod mail_alerts;
 mod master;
+mod master_cli;
 mod mirror;
 #[cfg(target_os = "linux")]
 mod marks;

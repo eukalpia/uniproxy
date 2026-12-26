@@ -10,6 +10,7 @@ mod no_panic;
 mod parse;
 mod quic;
 mod render;
+mod show_stat;
 mod state_file;
 mod roster;
 mod table;

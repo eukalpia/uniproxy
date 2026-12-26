@@ -71,14 +71,33 @@ pub(super) fn parse_set_server(target: &str, attr: &str, rest: &[&str]) -> Comma
             "down" => Command::Server(ServerCmd::Agent { target, up: false }),
             _ => invalid("'set server <srv> agent' expects 'up' or 'down'."),
         },
-        (
-            "agent-addr" | "agent-port" | "agent-send" | "check-addr" | "check-port" | "fqdn"
-            | "ssl" | "name",
-            _,
-        ) => Command::Unsupported {
-            name: format!("set server {attr}"),
+        ("check-addr" | "agent-addr" | "check-port" | "agent-port", words) => match place(attr, words) {
+            Ok((addr, port)) if attr.starts_with("check") => Command::Server(ServerCmd::CheckPlace { target, addr, port }),
+            Ok((addr, port)) => Command::Server(ServerCmd::AgentPlace { target, addr, port }),
+            Err(why) => why,
         },
-        _ => invalid(format!("'set server': unknown attribute '{attr}'.")),
+        ("agent-send", words) => Command::Server(ServerCmd::AgentSend { target, text: words.join(" ") }),
+        ("fqdn" | "ssl" | "name", _) => Command::Unsupported { name: format!("set server {attr}") },
+        _ => invalid(
+            "usage: set server <backend>/<server> addr | agent | agent-addr | agent-port | agent-send | check-addr | check-port | health | state | weight",
+        ),
+    }
+}
+
+/// `<ip> [port <port>]` of `check-addr` and `agent-addr`, `<port>` of `check-port` and `agent-port`.
+fn place(attr: &str, words: &[&str]) -> Result<(Option<IpAddr>, Option<u16>), Command> {
+    let port = |word: &str| match word.parse::<i64>() {
+        Ok(n) => u16::try_from(n).map(Some).map_err(|_| invalid("provided port is invalid")),
+        Err(_) => Err(invalid("provided port is not an integer")),
+    };
+    match (attr.ends_with("-port"), words) {
+        (true, [word]) => Ok((None, port(word)?)),
+        (true, _) => Err(invalid(format!("set server <b>/<s> {attr} requires a port."))),
+        (false, [addr, rest @ ..]) if matches!(rest, [] | ["port", _]) => {
+            let ip = addr.parse().map_err(|_| invalid(format!("invalid addr '{addr}'")))?;
+            Ok((Some(ip), rest.get(1).map_or(Ok(None), |word| port(word))?))
+        }
+        (false, _) => Err(invalid(format!("set server <b>/<s> {attr} requires an address and optionally a port."))),
     }
 }
 

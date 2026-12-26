@@ -1,10 +1,12 @@
 //! Executor tests for `show table`, `clear table`, `set table`, `show activity` and `show threads`
 //! against a mock stick table. The formats follow HAProxy's stick-table dump: the header line,
-//! then `<ptr>: key=<k> use=<n> exp=<ms>` and one `<label>=<value>` per stored data type.
+//! then `<ptr>: key=<k> use=<n> exp=<ms> shard=<n>` and one `<label>=<value>` per stored data type.
+
+use std::time::Duration;
 
 use uniproxy_api::{
     Activity, Backend, Command, Info, Level, Resolver, ServerControl, ServerState, Session, StatRow,
-    StickTable, TableEntry, TableSummary, TableValue, execute, parse_line,
+    StickTable, TableEntry, TableSummary, TableValue, ThreadActivity, execute, parse_line,
 };
 
 fn value(name: &str, index: u32, label: &str, v: i128) -> TableValue {
@@ -141,8 +143,8 @@ fn dump_prints_header_then_key_use_exp_and_data_in_order() {
     assert_eq!(
         text(&mut be, Level::Operator, "show table t"),
         "# table: t, type: ip, size:100, used:2\n\
-         0xabc: key=10.0.0.1 use=2 exp=1500 gpc0=7 conn_rate(30000)=5\n\
-         0xabc: key=10.0.0.2 use=2 exp=1500 gpc1=3\n"
+         0xabc: key=10.0.0.1 use=2 exp=1500 shard=0 gpc0=7 conn_rate(30000)=5\n\
+         0xabc: key=10.0.0.2 use=2 exp=1500 shard=0 gpc1=3\n"
     );
 }
 
@@ -238,20 +240,22 @@ fn activity_and_threads_report_the_backend_or_say_not_implemented() {
     assert_eq!(text(&mut be, Level::Operator, "show activity"), "'show activity' is not implemented.\n");
     assert_eq!(text(&mut be, Level::User, "show threads"), "'show threads' is not implemented.\n");
 
-    be.activity = Some(Activity { threads: 4, loop_lag_max_ms: 12, overload: "pressure" });
+    let thread = |loops, lag_ms| ThreadActivity { loops, ran: 10 * loops, tasks: 3, ready: 1, busy: 50, lag_ms };
+    be.activity = Some(Activity { up: Duration::from_micros(61_000_007), overload: "pressure", threads: vec![thread(5, 0), thread(7, 12)] });
+    // Without the date, which is the first line.
+    let mut lines = |command: &str| -> String { text(&mut be, Level::Operator, command).lines().skip(1).map(|l| format!("{l}\n")).collect() };
     assert_eq!(
-        text(&mut be, Level::Operator, "show activity"),
-        "loop_lag_max_ms: 12\noverload_level: pressure\n"
+        lines("show activity"),
+        "uptime_now: 61.000007\ntasksw: 120 [ 50 70 ]\ncurr_rq: 2 [ 1 1 ]\nloops: 12 [ 5 7 ]\navg_cpu_pct: 50 [ 50 50 ]\ntasks: 6 [ 3 3 ]\nloop_lag_ms: 12 [ 0 12 ]\noverload_level: pressure\n"
     );
+    assert_eq!(lines("show activity -1"), lines("show activity"));
+    assert!(lines("show activity 0").contains("\nloops: 12\n"));
+    assert!(lines("show activity 2").contains("\nloops: 7\n"));
+    assert_eq!(text(&mut be, Level::Operator, "show activity 3"), "Thread ID number must be between -1 and nbthread\n");
     assert_eq!(
-        text(&mut be, Level::Operator, "show activity -1"),
-        "loop_lag_max_ms: 12\noverload_level: pressure\n"
+        text(&mut be, Level::User, "show threads"),
+        "  Thread 1 : act=1 rq=1 tasks=3 loops=5 tasksw=50 cpu=50% lag=0ms\n  Thread 2 : act=1 rq=1 tasks=3 loops=7 tasksw=70 cpu=50% lag=12ms\n"
     );
-    assert_eq!(
-        text(&mut be, Level::Operator, "show activity 1"),
-        "Per-thread activity is not available.\n"
-    );
-    assert!(text(&mut be, Level::User, "show threads").starts_with("# threads: 4\n"));
     assert_eq!(text(&mut be, Level::User, "show activity"), "Permission denied\n");
 }
 

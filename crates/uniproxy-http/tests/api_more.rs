@@ -246,8 +246,13 @@ fn show_info_reports_connection_counters_and_rate() {
     assert!(info_field(&info, "ConnRate").and_then(|v| v.parse::<u64>().ok()).is_some(), "{info}");
     assert!(info_field(&info, "CumReq").and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n >= 3), "{info}");
     // Not known to the runtime, so not printed (never a made-up number).
-    assert!(info_field(&info, "Memmax_MB").is_none(), "{info}");
     assert!(info_field(&info, "PoolAlloc_MB").is_none(), "{info}");
+    // There is no limit of the memory, which HAProxy says so.
+    assert_eq!(info_field(&info, "Memmax_MB"), Some("0"), "{info}");
+    // hatop gives up without them.
+    for name in ["Uptime", "Maxconn", "Maxpipes", "PipesUsed", "Tasks", "Run_queue", "node"] {
+        assert!(info_field(&info, name).is_some(), "{name}: {info}");
+    }
     // One process, and it is process 1, as in HAProxy without a master.
     assert_eq!(info_field(&info, "Nbproc"), Some("1"), "{info}");
     assert_eq!(info_field(&info, "Process_num"), Some("1"), "{info}");
@@ -315,13 +320,13 @@ fn show_activity_and_threads_are_minimal_and_keep_their_levels() {
         )
     });
     assert!(denied.contains("Permission denied"), "show activity is operator level: {denied}");
-    assert!(activity.lines().any(|l| l.starts_with("loop_lag_max_ms: ")), "{activity}");
+    assert!(activity.lines().any(|l| l.starts_with("uptime_now: ")), "{activity}");
     assert!(
         activity.lines().any(|l| matches!(l, "overload_level: normal" | "overload_level: pressure" | "overload_level: overload")),
         "{activity}"
     );
-    assert!(threads.starts_with("# threads: "), "{threads}");
-    assert!(threads.contains("loop_lag_max_ms: "), "{threads}");
+    // (The threads of a test are not those of the runtime: see command_sockets.rs of the program.)
+    assert!(!threads.contains("Permission denied"), "{threads}");
 }
 
 /// The server goes on: the next request gets a new connection to it.

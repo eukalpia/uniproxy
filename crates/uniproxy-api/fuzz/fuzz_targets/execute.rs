@@ -35,6 +35,15 @@ impl ServerControl for Accept {
     fn set_agent(&mut self, _: bool) -> Result<(), String> {
         Ok(())
     }
+    fn set_check_place(&mut self, _: Option<std::net::IpAddr>, _: Option<u16>) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_agent_place(&mut self, _: Option<std::net::IpAddr>, _: Option<u16>) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_agent_send(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn set_health_check(&mut self, _: bool) -> Result<(), String> {
         Ok(())
     }

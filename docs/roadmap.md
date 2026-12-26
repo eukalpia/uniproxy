@@ -20,7 +20,7 @@
 | 3 | Правила `http-request` / `http-response` / `http-after-response` / `tcp-request` на ACL: deny, allow, return, redirect (location/prefix/scheme), set/add/del/replace-header, set-path/query/uri, set-var, track-sc, capture, set-log-level | 4.3/4.4 (82) | |
 | 4 | Опции server: maxconn, maxqueue + очередь, slowstart, on-marked-down/up, disabled/maintenance, init-addr, resolvers, ssl/verify/sni/alpn к бэкендам, check-ssl, agent-check, observe, error-limit, track, redir, cookie | 5.2 (129) | |
 | 5 | Балансировка: uri, hdr, url_param, rdp-cookie, consistent hash (hash-type), hash-balance-factor, persistence (stick on, cookie) | proxy | |
-| 6 | Runtime API (socket + HTTP): show/set/add/del/enable/disable server/backend/map/acl/table/ssl, show stat/info/sess, master CLI, seamless reload (передача сокетов) | mgmt 9.3/9.4 (164) | |
+| 6 | Runtime API (socket + HTTP): show/set/add/del/enable/disable server/backend/map/acl/table/ssl, show stat/info/sess, master CLI, seamless reload (передача сокетов) | mgmt 9.3/9.4 (164) | сокеты команд и `-S` готовы; осталось: ECH, JWT и http-hardening на ходу, счётчики `show resolvers` в `clear counters all` |
 | 7 | Веб-интерфейс поверх runtime API и статистики | — | |
 | 8 | Глобальная секция: лимиты, tune.*, chroot/user/group/daemon, cpu-map, ssl-defaults, stats socket, log targets (syslog UDP/TCP, rings, log-forward) | 3.x (319) | |
 | 9 | Журнал: log-format с псевдонимами `%`, профили, уровни, захват заголовков | 8.x (65) | |

@@ -25,6 +25,8 @@ pub struct Listen {
     /// Имена, по которым эндпоинт можно звать сверх `localhost` и адресов (`listen.admin.names`),
     /// в нижнем регистре.
     pub admin_names: Vec<String>,
+    /// Сокеты команд (`listen.command_sockets`). По умолчанию нет.
+    pub command_sockets: Vec<super::CommandSocket>,
     /// Параметры сокетов `listen.http` (объектная форма). По умолчанию все не заданы.
     pub http_opts: ListenOptions,
     /// Параметры сокетов `listen.https`.

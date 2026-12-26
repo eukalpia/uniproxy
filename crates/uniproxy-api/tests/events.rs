@@ -85,7 +85,7 @@ fn wait_is_refused_with_its_reason() {
     for line in ["show events -w events", "show events -u events"] {
         let r = run(Level::Operator, line);
         assert!(r.error, "{line}");
-        assert!(r.text.starts_with("show events -w is not supported"), "{}", r.text);
+        assert!(r.text.starts_with("show events -w is for a command socket"), "{}", r.text);
     }
 }
 

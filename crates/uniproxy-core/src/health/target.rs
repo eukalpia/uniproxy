@@ -55,8 +55,10 @@ pub(super) fn way_to(server: &Server, past: bool) -> Way {
 pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
     let moved = p.is_moved();
     let current = server.addr();
-    let addrs = if moved {
-        let (Some(ip), Some(port)) = (p.addr.or(current.ip()), p.port.or(current.port())) else {
+    // (Where the operator sends the checks now changes nothing of how they are made.)
+    let (ip, port) = server.checks_elsewhere().of_check(p.addr, p.port);
+    let addrs = if ip.is_some() || port.is_some() {
+        let (Some(ip), Some(port)) = (ip.or(current.ip()), port.or(current.port())) else {
             return Err("the server is a unix socket: a check elsewhere needs both an address and a port".into());
         };
         vec![SocketAddr::new(ip, port).into()]

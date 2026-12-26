@@ -150,6 +150,7 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
         }
     }
     cx.unix_bind = globals.unix_bind.clone();
+    interp::command_sockets::finish(&mut globals);
     let profiles = log_profiles::build(sections, cx.diags);
     let loggers = loggers_section::build(sections, cx.diags);
     if let Some((name, line)) = globals.profile.clone() {
@@ -399,7 +400,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "pidfile"
         | "nbthread"
         | "nbproc"
-        | "stats"
         | "prealloc-fd"
         | "no-memory-trimming"
         | "master-worker"
@@ -422,6 +422,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             ),
             _ => cx.diags.error(d.line, "ssl-server-verify: нужно none или required"),
         },
+        "stats" => interp::command_sockets::global(globals, args, d.line, cx),
         "crt-base" => certstore::global_crt_base(d, cx, globals),
         "acme.scheduler" => match args {
             [v] if v.is("auto") || v.is("off") => globals.acme_scheduler = Some((v.text.clone(), d.line)),

@@ -205,6 +205,16 @@ pub fn idle() -> u8 {
     (THREAD_IDLE[..n].iter().map(|a| u32::from(a.load(Relaxed))).sum::<u32>() / n as u32) as u8
 }
 
+/// The last lag of the thread `index`.
+pub(crate) fn lag_of(index: usize) -> Duration {
+    Duration::from_millis(THREAD_LAG_MS.get(index).map_or(0, |ms| ms.load(Relaxed)).into())
+}
+
+/// How many threads the runtime has.
+pub(crate) fn threads() -> usize {
+    (THREADS.load(Relaxed) as usize).min(MAX_THREADS)
+}
+
 fn recompute() {
     let n = (THREADS.load(Relaxed) as usize).min(MAX_THREADS);
     let worst = THREAD_LEVEL[..n].iter().map(|a| a.load(Relaxed)).max().unwrap_or(0);
@@ -266,6 +276,7 @@ pub(crate) async fn monitor(index: usize, threads: usize) {
     let mut blocked = Blocked::default();
     loop {
         THREAD_BEAT_MS[index].store(epoch_ms(), Relaxed);
+        crate::figures::note(index, crate::exec::work_here());
         let before = Instant::now();
         crate::sleep(TICK).await;
         let lag = Instant::now().saturating_duration_since(before).saturating_sub(TICK);

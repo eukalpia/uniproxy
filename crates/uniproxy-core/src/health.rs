@@ -351,8 +351,9 @@ fn begin(server: &Server, params: &CheckParams) {
     server.watch(params.rise, params.fall, params.addr, params.port.unwrap_or(0));
     server.begin(initial_state(params.init_state, params.rise, params.fall), params.init_state, CheckLayer::of(&params.probe));
     server.passive().configure(params.observe, params.error_limit, params.on_error);
-    if params.agent.is_some() {
+    if let Some(agent) = &params.agent {
         server.set_agent_configured();
+        server.send_checks(|to| (to.agent_addr, to.agent_port) = (agent.addr, Some(agent.port)));
     }
 }
 

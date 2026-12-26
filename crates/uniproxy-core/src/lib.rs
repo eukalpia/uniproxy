@@ -17,6 +17,7 @@ pub mod greeting;
 pub mod hashing;
 pub mod health;
 pub mod lb;
+pub mod live;
 pub mod mail;
 pub mod meter;
 pub mod names;
