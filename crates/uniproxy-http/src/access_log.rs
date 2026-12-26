@@ -156,7 +156,17 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
         _ => {}
     }
     let Some(r) = route else { return };
-    let total = came.active(rt::now());
+    count_at_servers(w, r, ex, came.active(rt::now()));
+}
+
+/// Counts a question of the proxy itself: no client has sent it.
+pub(crate) fn count_question(w: &Worker, route: usize, ex: &Exchange, total: std::time::Duration) {
+    count_at_servers(w, route, ex, total);
+}
+
+/// Counts a request at its route and its server.
+fn count_at_servers(w: &Worker, r: usize, ex: &Exchange, total: std::time::Duration) {
+    let now_ms = w.svc.stats.now_ms();
     let apply = |c: uniproxy_stats::BackendCounters<'_>| {
         c.request(now_ms);
         c.bytes_in(ex.bytes_in);

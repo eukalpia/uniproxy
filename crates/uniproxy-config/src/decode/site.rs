@@ -21,6 +21,7 @@ use super::proxy::decode_proxy;
 use super::health::Named;
 use super::route::decode_routes;
 use super::rules::{decode_acls, decode_header_rules, decode_rule_list};
+use super::forward_auth::decode_forward_auth;
 use super::spoe::decode_spoe_refs;
 use super::tls::{decode_client_auth, decode_tls};
 use super::util::{block, fields, get, text, typed, valid_ident};
@@ -28,7 +29,7 @@ use super::util::{block, fields, get, text, typed, valid_ident};
 const SITE_KEYS: &[&str] = &[
     "to", "files", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
     "http_request", "http_response", "http_after_response", "compress", "decompress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options", "fastcgi", "log", "alerts", "spoe",
+    "unique_id", "captures", "options", "fastcgi", "log", "alerts", "spoe", "forward_auth",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -196,6 +197,10 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_spoe_refs(d, &e.value),
         None => Some(Vec::new()),
     };
+    let forward_auth = match get(entries, "forward_auth") {
+        Some(e) => decode_forward_auth(d, &e.value),
+        None => Some(AuthUse::Unset),
+    };
     let site_tarpit = decode_site_tarpit(d, entries, routes_entry, &routes);
     if !files_ok {
         return None;
@@ -206,6 +211,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
     Some(Site {
         log: log?,
         spoe: spoe?,
+        forward_auth: forward_auth?,
         tarpit: site_tarpit,
         errorfiles: errorfiles?,
         errors: errors?,
@@ -296,6 +302,7 @@ fn decode_site_routes(
         http_response: Vec::new(),
         http_after_response: Vec::new(),
         spoe: Vec::new(),
+        forward_auth: AuthUse::Unset,
     }])
 }
 

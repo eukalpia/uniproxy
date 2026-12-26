@@ -12,6 +12,20 @@ pub(super) fn sites_schema() -> Value {
     })
 }
 
+/// `forward_auth` of a site or of a route.
+pub(super) fn forward_auth_schema() -> Value {
+    let mut block = object(
+        json!({
+            "route": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя маршрута (name), серверы которого спрашивают." },
+            "uri": { "type": "string", "pattern": "^/[!-\"$-~]*$", "default": "/", "description": "Путь вопроса, вместе со строкой запроса." },
+            "copy_headers": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }, "description": "Заголовки хорошего ответа, с которыми запрос идёт дальше. То, что под этими именами прислал клиент, дальше не идёт никогда." }
+        }),
+        &["route"],
+    );
+    block["description"] = json!("Перед каждым запросом спросить сервис входа: ответ 2xx пропускает, любой другой получает клиент.");
+    json!({ "anyOf": [{ "enum": ["off"] }, block] })
+}
+
 /// Rules that tie `files` to the other keys of a route, or of a site in short form. `strip` needs a
 /// route with a prefix, which a site in short form is not.
 fn files_conditions(route: bool) -> Vec<Value> {
@@ -124,6 +138,7 @@ pub(super) fn site_schema() -> Value {
             "rate_limit": { "$ref": "#/$defs/rate" },
             "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
             "spoe": { "$ref": "#/$defs/spoeNames" },
+            "forward_auth": { "$ref": "#/$defs/forwardAuth" },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
             "acls": { "$ref": "#/$defs/acls" },
@@ -227,6 +242,7 @@ pub(super) fn route_schema() -> Value {
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа клиенту." },
             "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
             "spoe": { "$ref": "#/$defs/spoeNames" },
+            "forward_auth": { "$ref": "#/$defs/forwardAuth" },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." },

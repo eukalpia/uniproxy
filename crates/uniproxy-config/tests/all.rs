@@ -12,6 +12,7 @@ mod log_profiles;
 mod loggers;
 mod examples;
 mod files;
+mod forward_auth;
 mod fastcgi;
 mod hash;
 mod health_keys;

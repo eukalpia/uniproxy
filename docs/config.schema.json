@@ -1146,6 +1146,44 @@
       ],
       "description": "Файлы с диска: путь к каталогу или блок с root и остальными ключами."
     },
+    "forwardAuth": {
+      "anyOf": [
+        {
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "description": "Перед каждым запросом спросить сервис входа: ответ 2xx пропускает, любой другой получает клиент.",
+          "properties": {
+            "copy_headers": {
+              "description": "Заголовки хорошего ответа, с которыми запрос идёт дальше. То, что под этими именами прислал клиент, дальше не идёт никогда.",
+              "items": {
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "route": {
+              "description": "Имя маршрута (name), серверы которого спрашивают.",
+              "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+              "type": "string"
+            },
+            "uri": {
+              "default": "/",
+              "description": "Путь вопроса, вместе со строкой запроса.",
+              "pattern": "^/[!-\"$-~]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "route"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "globalTls": {
       "additionalProperties": false,
       "properties": {
@@ -3368,6 +3406,9 @@
           },
           "type": "array"
         },
+        "forward_auth": {
+          "$ref": "#/$defs/forwardAuth"
+        },
         "fullconn": {
           "maximum": 10000000,
           "minimum": 1,
@@ -4284,6 +4325,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "forward_auth": {
+          "$ref": "#/$defs/forwardAuth"
         },
         "fullconn": {
           "description": "Только вместе с to.",

@@ -20,7 +20,8 @@ use uniproxy_rules::{EditedCtx, Edits, RuleSet, Suspend, Verdict};
 
 use super::plan::Persistence;
 use crate::stick::Sticking;
-use super::{BODY_SEEN, Deciding, Memo, header};
+use super::{BODY_SEEN, Deciding, Memo, Vouched, header};
+use crate::forward_auth::ForwardAuth;
 use crate::ctx::{AuthCtx, ConnInfo, ReqCtx};
 use crate::fastcgi::{App, Asked};
 use crate::head::{method_bytes, method_from, split_target};
@@ -126,6 +127,12 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     };
     let proxy = svc.routes[route].proxy();
     e.ctx.place.route = Some(route);
+    // Before the body is waited for, the rules of the route run, or a file or a copy in the cache is sent.
+    if !matches!(memo.vouched, Vouched::Yes)
+        && let Some(auth) = svc.forward_auth.of(d.site.index(), route)
+    {
+        return Err(e.ask(auth, route));
+    }
     if d.body != BodyKind::None
         && memo.sought < BODY_SEEN
         && route_from == 0
@@ -234,6 +241,25 @@ impl Eval<'_> {
             // Not reached: the evaluation stops for a lookup only after it has named one.
             None => Wait::Time(Duration::ZERO),
         }
+    }
+
+    /// Stops before the rules of `route` until `auth` has said whether the request may go on.
+    fn ask(&mut self, auth: &ForwardAuth, route: usize) -> Halt {
+        let (d, received) = (self.d, &self.d.parts.req);
+        // (The fields of the answer are put into it.)
+        self.edits.get_or_insert_with(Edits::default).own_request_headers(&self.ctx);
+        let edits = self.edits.as_ref();
+        let headers = edited_headers(edits, received);
+        let req = Request {
+            method: edits.and_then(Edits::method).map_or(received.method, method_from),
+            target: edits.and_then(Edits::uri).unwrap_or(received.target),
+            version: received.version,
+            headers: &headers,
+        };
+        let host = header(&headers, b"host").unwrap_or(d.target.host);
+        let question = auth.question(d.w, d.conn, d.site.index(), &req, host, edits);
+        drop(headers);
+        self.wait(Wait::Vouch(Box::new(question)), ResumeStage::RouteReq(route), 0)
     }
 
     /// Stops here until `why` is over. The rules go on with rule `next` of `stage`.

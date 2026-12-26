@@ -73,6 +73,7 @@ pub(super) fn build_site(
         cache,
         client_auth: None,
         spoe: p.spoe_engines.clone(),
+        forward_auth: Default::default(),
     }
 }
 

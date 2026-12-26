@@ -66,6 +66,7 @@ pub fn config(sites: Vec<Site>) -> Config {
 pub fn site(host: &str, routes: Vec<Route>) -> Site {
     Site {
         spoe: Vec::new(),
+        forward_auth: Default::default(),
         log: None,
         host: host.to_string(),
         tls: TlsMode::Off,
@@ -104,6 +105,7 @@ pub fn route(
 ) -> Route {
     Route {
         spoe: Vec::new(),
+        forward_auth: Default::default(),
         name: None,
         by_name: Default::default(),
         matcher: Matcher {

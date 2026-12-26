@@ -1,12 +1,15 @@
 //! Where the body of a response comes from.
 
 use std::io;
+use std::pin::pin;
 
 use uniproxy_buf::Buf;
-use uniproxy_rt::AsyncStream;
+use uniproxy_h1::{BodyKind, Limits};
+use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::opened::Opened;
 use crate::files::Reader;
+use crate::io::{BodyError, BodyLimits, Idle, is_full, widen};
 use crate::server_conn::ServerConn;
 
 #[derive(Clone, Copy)]
@@ -45,4 +48,72 @@ impl AsyncStream for Source<'_> {
     async fn shutdown_write(&self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+/// Makes sure `buf` holds bytes of `source`, reading for up to `idle`. False at the end of the
+/// stream.
+pub(crate) async fn fill(source: Source<'_>, buf: &mut Option<Buf>, idle: Idle<'_>) -> Result<bool, BodyError> {
+    if !buf.as_ref().expect("buffer").is_empty() {
+        return Ok(true);
+    }
+    if is_full(buf) {
+        widen(buf, u64::MAX);
+    }
+    let mut b = buf.take().expect("buffer");
+    b.clear();
+    let got = idle.read(pin!(source.recv(b))).await;
+    match got {
+        Ok((r, b)) => {
+            *buf = Some(b);
+            r.map(|n| n > 0).map_err(|_| BodyError::Source)
+        }
+        Err(_) => {
+            *buf = Some(rt::buf_pool().get()); // the cancelled read took the old one with it
+            Err(BodyError::Timeout)
+        }
+    }
+}
+
+/// Reads a body to its end and gives what is in it to `to`, piece by piece.
+pub(crate) async fn read_body(source: Source<'_>, buf: &mut Option<Buf>, kind: BodyKind, limits: &Limits, idle: Idle<'_>, to: &mut dyn FnMut(&[u8]) -> Result<(), BodyError>) -> Result<(), BodyError> {
+    match kind {
+        BodyKind::None => {}
+        BodyKind::Length(mut left) => {
+            while left > 0 {
+                fill(source, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
+                let b = buf.as_mut().expect("buffer");
+                let n = (b.len() as u64).min(left) as usize;
+                left -= n as u64;
+                to(&b.as_slice()[..n])?;
+                b.advance(n);
+            }
+        }
+        BodyKind::Chunked => {
+            let mut dec = BodyLimits { framing: limits, max: None, idle, trailers: false }.decoder();
+            let mut done = false;
+            while !done {
+                fill(source, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
+                let b = buf.as_mut().expect("buffer");
+                while !b.is_empty() && !done {
+                    let d = dec.decode(b.as_slice()).map_err(BodyError::Framing)?;
+                    if let Some(r) = d.data.clone().filter(|r| !r.is_empty()) {
+                        to(&b.as_slice()[r])?;
+                    }
+                    b.advance(d.consumed);
+                    done = d.done;
+                    if d.consumed == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        BodyKind::UntilClose => {
+            while fill(source, buf, idle).await? {
+                let b = buf.as_mut().expect("buffer");
+                to(b.as_slice())?;
+                b.advance(b.len());
+            }
+        }
+    }
+    Ok(())
 }

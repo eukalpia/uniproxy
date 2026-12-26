@@ -5,19 +5,17 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
-use uniproxy_buf::Buf;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{End, Patience, pipe_at};
 use uniproxy_h1::{BodyKind, Response, Status, is_forbidden_trailer, parse_response};
 use uniproxy_h2conn::Fields;
-use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::extended::{Extended, Tunnel};
 use super::{Cut, Stream};
-use crate::exchange::{Body, Coding, Gone, Head, Outlet, Source};
+use crate::exchange::{Body, Coding, Gone, Head, Outlet, fill};
 use crate::fields::Room;
 use crate::head::Digits;
-use crate::io::{BodyError, BodyLimits, Idle, Tap, is_full, widen};
+use crate::io::{BodyError, BodyLimits, Idle, Tap, widen};
 use crate::server_conn::ServerConn;
 
 pub(super) struct MuxOut<'a, S> {
@@ -279,30 +277,6 @@ impl<S: Stream> Outflow<'_, S> {
     }
 }
 
-/// Makes sure `buf` holds bytes of `source`, reading for up to `idle`. False at the end of the
-/// stream.
-async fn fill(source: Source<'_>, buf: &mut Option<Buf>, idle: Idle<'_>) -> Result<bool, BodyError> {
-    if !buf.as_ref().expect("buffer").is_empty() {
-        return Ok(true);
-    }
-    if is_full(buf) {
-        widen(buf, u64::MAX);
-    }
-    let mut b = buf.take().expect("buffer");
-    b.clear();
-    let got = idle.read(pin!(source.recv(b))).await;
-    match got {
-        Ok((r, b)) => {
-            *buf = Some(b);
-            r.map(|n| n > 0).map_err(|_| BodyError::Source)
-        }
-        Err(_) => {
-            *buf = Some(rt::buf_pool().get()); // the cancelled read took the old one with it
-            Err(BodyError::Timeout)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -310,8 +284,10 @@ mod tests {
 
     use uniproxy_config::model::HeaderRules;
     use uniproxy_h1::{Limits, Version};
+    use uniproxy_rt as rt;
 
     use super::*;
+    use crate::exchange::Source;
     use crate::files::{Content as FileContent, Reader};
     use crate::mux::Inbox;
 

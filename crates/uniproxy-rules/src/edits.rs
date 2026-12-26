@@ -207,6 +207,25 @@ impl Edits {
         }
     }
 
+    /// Makes the header list of the request one of its own, so that [`Self::replace_fields`] can change
+    /// it when `base` is not at hand any more.
+    pub fn own_request_headers(&mut self, base: &dyn Ctx) {
+        self.headers_mut(false, base);
+    }
+
+    /// Puts `fields` in the place of all fields of the request called `names`, however these are spelled:
+    /// many an application takes `Remote_User` for `Remote-User`. They count as written by a rule.
+    pub fn replace_fields(&mut self, names: &[String], fields: Vec<Header>) {
+        let same = |a: &[u8], b: &[u8]| {
+            let plain = |c: &u8| if *c == b'_' { b'-' } else { c.to_ascii_lowercase() };
+            a.len() == b.len() && a.iter().map(plain).eq(b.iter().map(plain))
+        };
+        let list = self.req_headers.get_or_insert_with(Vec::new);
+        list.retain(|(name, _)| !names.iter().any(|n| same(name, n.as_bytes())));
+        list.extend(fields);
+        names.iter().for_each(|n| self.note_written(n.as_bytes()));
+    }
+
     /// The `early-hint` fields, one list per 103 response, in order.
     pub fn early_hints(&self) -> &[Vec<Header>] {
         &self.early_hints

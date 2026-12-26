@@ -57,6 +57,8 @@ pub struct Site {
     pub log: Option<SiteLog>,
     /// SPOE engines attached to this site (`spoe: [engine]`, HAProxy `filter spoe`).
     pub spoe: Vec<RuleText>,
+    /// `forward_auth` of the routes that say nothing of their own.
+    pub forward_auth: super::forward_auth::AuthUse,
 }
 
 /// Сжатие ответов (`compress: on` или блок).

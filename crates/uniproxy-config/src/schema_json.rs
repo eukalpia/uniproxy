@@ -197,6 +197,7 @@ fn schema() -> Value {
                 ]
             },
             "spoeNames": spoe::spoe_names_schema(),
+            "forwardAuth": sites::forward_auth_schema(),
             "balance": { "type": "string", "pattern": BALANCE },
             "tcpBalance": { "type": "string", "pattern": TCP_BALANCE },
             "address": address("Адрес: :порт, host:порт, [v6]:порт или unix:/путь."),

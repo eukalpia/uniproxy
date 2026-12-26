@@ -18,6 +18,7 @@ mod log_profile;
 mod errors_pages;
 mod fastcgi;
 pub(crate) mod files;
+mod forward_auth;
 mod global;
 mod global_vars;
 mod http_codes;

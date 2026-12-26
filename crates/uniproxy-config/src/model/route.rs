@@ -1,5 +1,6 @@
 //! Маршруты: условия, действия, перенаправления, правила заголовков и частоты.
 
+use super::forward_auth::AuthUse;
 use super::proxy::Proxy;
 
 /// Строка правила в синтаксисе HAProxy и её место в файле (для сообщений об ошибках).
@@ -56,6 +57,8 @@ pub struct Route {
     pub http_after_response: Vec<RuleText>,
     /// SPOE engines attached to this route (`spoe: [engine]`, HAProxy `filter spoe`).
     pub spoe: Vec<RuleText>,
+    /// `forward_auth`: who is asked before the rules of the route run.
+    pub forward_auth: AuthUse,
 }
 
 /// `by_name`: может ли формат `use_route` другого маршрута назвать этот.

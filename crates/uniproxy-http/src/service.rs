@@ -383,6 +383,8 @@ pub struct HttpService {
     pub(crate) site_ext: Vec<crate::site_opts::SiteExt>,
     /// Per route: `http-after-response` rules.
     pub(crate) route_after: Vec<uniproxy_rules::RuleSet>,
+    /// Who is asked before a request goes on.
+    pub(crate) forward_auth: crate::forward_auth::ForwardAuths,
     /// Per route: the FastCGI application of its servers.
     pub(crate) route_fastcgi: Vec<Option<Arc<crate::fastcgi::App>>>,
     /// Per route: its `stick:` rules, when it has any.

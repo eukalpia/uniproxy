@@ -19,7 +19,7 @@ use crate::fastcgi::Asked;
 use crate::files::{Ask, Quick};
 use crate::head::{self, Outgoing, method_bytes, own_response};
 use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot};
-use crate::service::{ProxyRoute, RouteRt};
+use crate::service::{HttpService, ProxyRoute, RouteRt};
 use crate::stick::Sticking;
 use crate::txn::Txn;
 
@@ -266,6 +266,50 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     })
 }
 
+impl Plan {
+    /// The plan for a question of the proxy itself to the servers of `route`, about a request that came to
+    /// `site`: a GET with this `head`. `None`: the route has no servers.
+    pub(crate) fn of_question(svc: &HttpService, (site, route): (usize, usize), head: Vec<u8>) -> Option<Plan> {
+        let proxy = svc.routes[route].proxy()?;
+        Some(Plan {
+            route,
+            site,
+            head,
+            body: BodyKind::None,
+            recoded: None,
+            client_head: false,
+            server_head: false,
+            idempotent: true,
+            post: false,
+            safe: true,
+            proves_connection: false,
+            client_close: false,
+            expect_continue: false,
+            upgrade: false,
+            upgrade_info: None,
+            interim: false,
+            early_hints: Vec::new(),
+            alt_svc: false,
+            websocket: false,
+            ask: None,
+            fastcgi: None,
+            wants_trailers: false,
+            hash_key: None,
+            // The cookie of that route is for its own clients.
+            persistence: Persistence { ignored: true, ..Persistence::default() },
+            txn: None,
+            sticking: None,
+            cache_ticket: None,
+            cache_inval: None,
+            compress: None,
+            snapshot: None,
+            times: Times::of(proxy, None),
+            packets: Packets::default(),
+            pace: Pace::default(),
+        })
+    }
+}
+
 /// The 103 responses that the rules ask for, when the client knows of interim responses.
 fn hints_for(edits: Option<&Edits>, interim: bool) -> Vec<Vec<(Vec<u8>, Vec<u8>)>> {
     match edits {
@@ -474,6 +518,10 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
         if !head::is_framing_or_hop(n.as_bytes()) {
             headers.push((n.as_bytes(), v.as_bytes()));
         }
+    }
+    // What is behind a login is for one user, whatever the login goes by: as with `Authorization`.
+    if d.w.svc.forward_auth.of(d.site.index(), route).is_some() {
+        headers.push((b"authorization", b""));
     }
     let key = CacheKey::of(d.conn, host, req.target, &headers, route);
     let view = RequestView {

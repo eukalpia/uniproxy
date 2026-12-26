@@ -68,6 +68,8 @@ pub(crate) enum Wait {
     Password { list: String, header: Option<Vec<u8>> },
     /// Somebody else is asked (`do-resolve`, `do-ocsp-request`).
     Lookup(uniproxy_rules::Question),
+    /// A service is asked whether the request may go on (`forward_auth`).
+    Vouch(Box<crate::forward_auth::Question>),
 }
 
 /// Which request-phase rule list [`Resume`] stopped inside.

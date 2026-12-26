@@ -53,7 +53,7 @@ use watch::{Caller, Watch};
 pub(crate) use compress::{Coding, CompressReq, Openings, for_server};
 pub(crate) use recode::Recoded;
 pub(crate) use sizes::Sizes;
-pub(crate) use source::Source;
+pub(crate) use source::{Source, fill, read_body};
 
 /// What happened to one request, for the access log and the statistics.
 #[derive(Debug)]

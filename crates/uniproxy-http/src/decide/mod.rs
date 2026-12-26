@@ -23,6 +23,7 @@ use uniproxy_rules::ClientEdits;
 
 use crate::client_conn::ClientConn;
 use crate::exchange::Exchange;
+use crate::forward_auth::Refusal;
 use crate::head::split_target;
 use crate::place::Place;
 use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume};
@@ -76,6 +77,18 @@ pub(crate) struct Memo {
     pub(crate) sent_continue: bool,
     /// A wait during [`settle`] failed with this status; render the site's error page with it.
     pub(crate) refused: Option<u16>,
+    /// What the service of `forward_auth` has said.
+    pub(crate) vouched: Vouched,
+}
+
+/// Whether a request may go on, as far as `forward_auth` goes.
+#[derive(Default)]
+pub(crate) enum Vouched {
+    #[default]
+    NotAsked,
+    Yes,
+    /// The client gets this instead.
+    No(Box<Refusal>),
 }
 
 impl Memo {
@@ -96,6 +109,7 @@ impl Memo {
             quick: false,
             sent_continue: false,
             refused: None,
+            vouched: Vouched::NotAsked,
         }
     }
 
@@ -236,6 +250,13 @@ impl Deciding<'_> {
         reply::after_response(&ctx, &ex, bytes, close)
     }
 
+    /// The answer of the service that has not let the request go on.
+    fn refuse(&self, route: Option<usize>, by: &Refusal) -> Halt {
+        let fields = by.fields.iter().map(|(name, value)| (name.as_slice(), value.as_slice()));
+        let bytes = reply::serialize(by.status, &by.reason, fields, &by.body, self.close);
+        Halt::Over(Over::Reply(OwnReply { denied: true, ..OwnReply::of(self.after(route, bytes, self.close), self.close) }))
+    }
+
     /// The site's error page for `status`; the connection ends.
     fn error(&self, route: Option<usize>, status: u16) -> Halt {
         self.answer(route, self.w.svc.errors.generated(Some(self.site.index()), status, &[], true), true)
@@ -285,6 +306,9 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, sent_continue: memo.sent_continue, seen, parts };
     if let Some(status) = memo.refused {
         return Err(d.error(memo.resume.as_ref().and_then(|r| r.route()), status));
+    }
+    if let Vouched::No(refusal) = &memo.vouched {
+        return Err(d.refuse(memo.resume.as_ref().and_then(|r| r.route()), refusal));
     }
     admission::admit(&d, memo.first_round())?;
     if body != BodyKind::None

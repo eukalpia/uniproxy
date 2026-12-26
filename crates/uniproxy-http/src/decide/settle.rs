@@ -4,7 +4,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use super::{Memo, Plan, own_error};
+use super::{Memo, Plan, Vouched, own_error};
+use crate::forward_auth::{self, Said};
 use crate::reply::{Halt, Over, Wait};
 use crate::service::Worker;
 
@@ -73,6 +74,21 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
                     }
                     Ok(())
                 }
+                Err(gone) => Err(gone),
+            },
+            Wait::Vouch(question) => match request.unless_gone(Box::pin(forward_auth::ask(w, *question))).await {
+                Ok(Ok(Said::Yes { names, fields })) => {
+                    if let Some(resume) = memo.resume.as_mut() {
+                        resume.edits.replace_fields(&names, fields);
+                        memo.vouched = Vouched::Yes;
+                    }
+                    Ok(())
+                }
+                Ok(Ok(Said::No(refusal))) => {
+                    memo.vouched = Vouched::No(Box::new(refusal));
+                    Ok(())
+                }
+                Ok(Err(status)) => Err(Broken::Refused(status)),
                 Err(gone) => Err(gone),
             },
         };

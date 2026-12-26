@@ -37,6 +37,7 @@ mod fastcgi_end;
 mod files;
 mod files_audit;
 mod files_quick;
+mod forward_auth;
 mod front_rules;
 mod glitches;
 mod head_stalls;

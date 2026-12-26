@@ -26,6 +26,7 @@ mod fields;
 pub mod failure_log;
 mod fastcgi;
 mod files;
+mod forward_auth;
 mod front;
 mod h1;
 mod h2;
