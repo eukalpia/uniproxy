@@ -45,15 +45,26 @@ pub(crate) fn render_received(directive: &LogDirective, ident: &Ident, got: &Rec
         msgid: got.msgid,
         sd: got.sd,
     };
-    let as_it_came = || match got.time {
+    render(directive, format_of(directive, got, host), &header, &Local::of(now, ident), got.text)
+}
+
+fn format_of(directive: &LogDirective, got: &Received<'_>, host: &[u8]) -> Format {
+    if directive.format_given {
+        return directive.format;
+    }
+    match got.time {
         ReceivedTime::Unknown | ReceivedTime::Iso(_) if !host.is_empty() => Format::Rfc5424,
         _ if !host.is_empty() => Format::Rfc3164,
         _ if !got.tag.is_empty() => Format::Local,
         _ if got.priority.is_some() => Format::Priority,
         _ => Format::Raw,
-    };
-    let format = if directive.format_given { directive.format } else { as_it_came() };
-    render(directive, format, &header, &Local::of(now, ident), got.text)
+    }
+}
+
+/// Whether a received message tells anything in the format of the directive: its structured data may be all
+/// that it has (RFC 5424, 6.4: the text is optional).
+pub(crate) fn is_worth_sending(directive: &LogDirective, got: &Received<'_>, host: &[u8]) -> bool {
+    !strip_trailing_lf_nul(got.text).is_empty() || (!got.sd.is_empty() && format_of(directive, got, host) == Format::Rfc5424)
 }
 
 /// What a header is made of. An empty field: there is none.
@@ -105,14 +116,17 @@ fn render(directive: &LogDirective, format: Format, h: &Header<'_>, now: &Local,
                 ReceivedTime::Unknown => out.extend_from_slice(b"- "),
                 time => push_iso_time(&mut out, time, now),
             }
-            for field in [h.host, h.tag, h.pid, h.msgid, h.sd] {
+            for field in [h.host, h.tag, h.pid, h.msgid] {
                 if field.is_empty() {
                     out.push(b'-');
                 } else {
-                    push_escaped(&mut out, field);
+                    push_field(&mut out, field);
                 }
                 out.push(b' ');
             }
+            // (The values in it are UTF-8.)
+            push_escaped(&mut out, if h.sd.is_empty() { b"-" } else { h.sd });
+            out.push(b' ');
         }
         Format::Priority => push_pri(&mut out, priority),
         Format::Short => push_pri(&mut out, level),
@@ -133,14 +147,22 @@ fn render(directive: &LogDirective, format: Format, h: &Header<'_>, now: &Local,
 /// clients (a path, a user agent, a received header), and none of its bytes may begin a line or a
 /// message of its own: a receiver would take that for a second message.
 pub(crate) fn push_escaped(out: &mut Vec<u8>, text: &[u8]) {
+    push_without(out, text, |b| b < 0x20 && b != b'\t' || b == 0x7f);
+}
+
+/// A field of the header of RFC 5424, which has visible ASCII only.
+fn push_field(out: &mut Vec<u8>, field: &[u8]) {
+    push_without(out, field, |b| !b.is_ascii_graphic());
+}
+
+fn push_without(out: &mut Vec<u8>, text: &[u8], is_escaped: impl Fn(u8) -> bool) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let is_control = |b: u8| b < 0x20 && b != b'\t' || b == 0x7f;
     // (Without a jump for each byte: lines are long, and nearly none has any.)
-    if !text.iter().fold(false, |any, b| any | is_control(*b)) {
+    if !text.iter().fold(false, |any, b| any | is_escaped(*b)) {
         return out.extend_from_slice(text);
     }
     for &b in text {
-        if is_control(b) {
+        if is_escaped(b) {
             out.extend_from_slice(&[b'#', HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]]);
         } else {
             out.push(b);

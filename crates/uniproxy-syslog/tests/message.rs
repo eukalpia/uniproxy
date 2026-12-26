@@ -177,3 +177,29 @@ fn control_bytes_of_a_received_message_never_start_a_line() {
     assert!(!line.bytes().any(|b| b < 0x20 || b == 0x7f), "{line:?}");
     assert!(line.ends_with("su#0D[230]: it#0Abroke"), "{line:?}");
 }
+
+/// The text of a message of RFC 5424 is optional: its structured data may be all that it says.
+#[test]
+fn structured_data_without_a_text_is_passed_on() {
+    for message in ["<165>1 2003-10-11T22:14:15.003Z web1 app 77 ID47 [a@1 k=\"v\"]", "<165>1 2003-10-11T22:14:15.003Z web1 app 77 ID47 [a@1 k=\"v\"] "] {
+        for spec in ["local0", "format rfc5424 local0"] {
+            assert_eq!(kept(spec, message).trim_end(), message.trim_end(), "{spec}");
+        }
+    }
+    // Where there is no place for the data, nothing is left to tell.
+    let rings = RingSet::new();
+    rings.create("r", 1 << 16).unwrap();
+    let mut targets = LogTargets::new(Ident::default());
+    targets.add_line("ring@r format rfc3164 local0", &rings).unwrap();
+    targets.add_line("ring@r format rfc5424 local0", &rings).unwrap();
+    let got = |text: &'static str| Received::parse(text.as_bytes());
+    assert_eq!(targets.relay(&got("<165>1 2003-10-11T22:14:15.003Z web1 app 77 ID47 [a@1]"), b"web1", now()), 1);
+    assert_eq!(targets.relay(&got("<165>1 2003-10-11T22:14:15.003Z web1 app 77 ID47 -"), b"web1", now()), 0);
+}
+
+/// The fields of the header of RFC 5424 are visible ASCII; the values of its data and the text are UTF-8.
+#[test]
+fn a_field_of_the_header_has_visible_ascii_only() {
+    let line = kept("format rfc5424 local0", "<165>1 2003-10-11T22:14:15.003Z w\teb \u{fc}pp 7\u{7f}7 ID\u{e9} [a@1 k=\"\u{fc}\"] \u{fc}ber");
+    assert_eq!(line, "<165>1 2003-10-11T22:14:15.003Z w#09eb #C3#BCpp 7#7F7 ID#C3#A9 [a@1 k=\"\u{fc}\"] \u{fc}ber");
+}
