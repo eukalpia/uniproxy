@@ -84,6 +84,10 @@ pub(crate) fn for_server<'a>(svc: &HttpService, route: &'a ProxyRoute, req: &Req
         // Its answers have to be read here.
         let headers = onward.headers.get_or_insert_with(|| req.headers.to_vec());
         headers.retain(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding"));
+        if route.ssi.is_some() && asks_for_parts(headers) {
+            // They would come in an envelope that does not say in its head what they are parts of.
+            headers.retain(|h| !(h.name.eq_ignore_ascii_case(b"range") || h.name.eq_ignore_ascii_case(b"if-range")));
+        }
         if route.openings.as_deref().is_none_or(|o| o.response.is_none()) {
             headers.push(Header { name: b"accept-encoding", value: b"identity" });
         }
@@ -100,6 +104,12 @@ pub(crate) fn for_server<'a>(svc: &HttpService, route: &'a ProxyRoute, req: &Req
         headers.push(Header { name: b"accept-encoding", value: &openings.offer });
     }
     Ok(onward)
+}
+
+/// Whether more than one part of an answer is asked for.
+fn asks_for_parts(headers: &[Header<'_>]) -> bool {
+    let mut ranges = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"range"));
+    ranges.next().is_some_and(|first| first.value.contains(&b',')) || ranges.next().is_some()
 }
 
 /// Whether the client takes a coding that `policy` compresses with.
@@ -171,7 +181,8 @@ fn request_recoding<'a>(svc: &HttpService, route: &ProxyRoute, headers: &[Header
     let Some(change) = change else { return Ok(Onward::default()) };
     let mut headers: Vec<Header<'a>> = headers.iter().filter(|h| !tells_of_the_coding(h.name)).copied().collect();
     headers.extend(coding.map(|token| Header { name: b"content-encoding", value: token.as_bytes() }));
-    let bounds = Bounds { most, ratio };
+    // (What is packed was counted when it came, and may be a little larger than that.)
+    let bounds = Bounds { most: most.filter(|_| coding.is_none()), ratio };
     let recoder = Recoder::new(body, change, bounds, svc.limits);
     Ok(Onward { body: Some(Box::new(Recoded::new(recoder))), headers: Some(headers) })
 }

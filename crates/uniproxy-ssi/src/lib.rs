@@ -70,6 +70,8 @@ pub struct Page {
     set: Vec<(String, Vec<u8>)>,
     failed: Vec<u8>,
     ifs: Vec<If>,
+    /// So many more were begun in the last of them than there may be. Nothing of those is shown.
+    beyond: usize,
     /// A command has come.
     had_command: bool,
 }
@@ -101,6 +103,7 @@ impl Page {
             set: Vec::new(),
             failed: FAILED.to_vec(),
             ifs: Vec::new(),
+            beyond: 0,
             had_command: false,
         }
     }
@@ -128,7 +131,7 @@ impl Page {
         loop {
             let room = enough.saturating_sub(out.len() - had);
             if self.inserted < self.insert.len() {
-                let end = self.insert.len().min(self.inserted + room);
+                let end = self.insert.len().min(self.inserted.saturating_add(room));
                 out.extend_from_slice(&self.insert[self.inserted..end]);
                 self.inserted = end;
                 if end < self.insert.len() {
@@ -193,7 +196,7 @@ impl Page {
     }
 
     fn is_shown(&self) -> bool {
-        self.ifs.last().is_none_or(|i| i.shown)
+        self.beyond == 0 && self.ifs.last().is_none_or(|i| i.shown)
     }
 
     /// Shows that a command has failed.
@@ -227,21 +230,33 @@ impl Page {
                 true
             }
             Command::Set { var, value } => {
-                let value = self.expand(value, vars);
+                let value = self.expand(value, vars).filter(|value| value.len() <= LONGEST_VALUE);
                 let known = self.set.iter().position(|(name, _)| *name == var);
-                let fits = value.len() <= LONGEST_VALUE && (known.is_some() || self.set.len() < MOST_VARIABLES);
-                match known {
-                    _ if !fits => {}
-                    Some(at) => self.set[at].1 = value,
-                    None => self.set.push((var, value)),
+                match (value, known) {
+                    (Some(value), Some(at)) => self.set[at].1 = value,
+                    (Some(value), None) if self.set.len() < MOST_VARIABLES => self.set.push((var, value)),
+                    _ => {
+                        self.fail();
+                        return None;
+                    }
                 }
-                fits
+                true
             }
             Command::Errors(text) => {
                 self.failed = text;
                 true
             }
-            Command::If(_) if self.ifs.len() >= MOST_IFS => false,
+            // (Where it ends is seen all the same. The page hears of it once.)
+            Command::If(_) if self.ifs.len() >= MOST_IFS => {
+                let is_heard = self.is_shown();
+                self.beyond += 1;
+                !is_heard
+            }
+            Command::Elif(_) | Command::Else if self.beyond > 0 => true,
+            Command::Endif if self.beyond > 0 => {
+                self.beyond -= 1;
+                true
+            }
             Command::If(condition) => {
                 let around = self.is_shown();
                 let holds = around.then(|| condition::holds(condition, &|text| self.expand(text, vars)));
@@ -284,11 +299,15 @@ impl Page {
         self.set.iter().find(|(n, _)| n == name).map(|(_, value)| value.clone()).or_else(|| vars.get(name))
     }
 
-    /// `text` with the values of `$name` and `${name}` in their places. One that is not there is empty.
-    fn expand(&self, text: &[u8], vars: &dyn Variables) -> Vec<u8> {
+    /// `text` with the values of `$name` and `${name}` in their places. One that is not there is empty. `None`: it has
+    /// become too long before its end.
+    fn expand(&self, text: &[u8], vars: &dyn Variables) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(text.len());
         let mut rest = text;
         while let Some((&b, after)) = rest.split_first() {
+            if out.len() > LONGEST_VALUE {
+                return None;
+            }
             rest = after;
             match b {
                 b'\\' => {
@@ -312,12 +331,8 @@ impl Page {
                 }
                 _ => out.push(b),
             }
-            // (No value may be longer; the caller sees that this one is.)
-            if out.len() > LONGEST_VALUE {
-                break;
-            }
         }
-        out
+        Some(out)
     }
 
     /// What stands in an include as an address of this site. `None`: it is none, or one that depends on

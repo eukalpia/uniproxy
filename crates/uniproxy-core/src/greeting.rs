@@ -119,8 +119,10 @@ pub fn handshake_error(e: &io::Error) -> ConnError {
 pub trait Unfinished: std::fmt::Debug {
     /// Whether what the client says may still be the repetition of what somebody has recorded.
     fn is_pending(&self) -> bool;
-    /// Waits for the end of the handshake. `false`: it does not come.
+    /// Goes on with the handshake to its end. `false`: it does not come. For the task of the client only.
     fn finish<'a>(&'a self) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>>;
+    /// The same for others: waits until the client's own task has come there.
+    fn passes<'a>(&'a self) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>>;
 }
 
 /// What the TLS handshake with a client has told.

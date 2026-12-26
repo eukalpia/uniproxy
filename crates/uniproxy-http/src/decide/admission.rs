@@ -54,9 +54,9 @@ pub(super) fn site(w: &Worker, conn: &ClientConn, req: &Request<'_, '_>, target:
 /// Everything a site checks before its rules. `count`: this is the request's first round, so
 /// it uses up the client's rate limit.
 pub(super) fn admit(d: &Deciding<'_>, count: bool) -> Result<(), Halt> {
-    // RFC 9110 11.6.2 defines `Authorization` as a single field; two values let the proxy and a
+    // RFC 9110 11.6.2 and 11.7.2 define both as single fields; two values let the proxy and a
     // backend disagree on which credentials apply.
-    if count && d.seen.credentials > 1 {
+    if count && d.seen.credentials.iter().any(|fields| *fields > 1) {
         return Err(d.error(None, 400));
     }
     body_size(d)?;

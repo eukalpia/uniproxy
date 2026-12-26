@@ -69,7 +69,7 @@ impl Early {
 }
 
 /// What has come on the first stream of `c`, as soon as there is an end to it.
-async fn heard(c: &Connection, other: &Connection) -> (u64, Vec<u8>) {
+pub async fn heard(c: &Connection, other: &Connection) -> (u64, Vec<u8>) {
     let id = until_with(c, other, |e| if let Event::Opened(id) = e { Some(id) } else { None }).await;
     let mut pieces = Vec::new();
     while c.read(id, usize::MAX, &mut pieces) == Read::Nothing {

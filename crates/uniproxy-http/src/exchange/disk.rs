@@ -21,7 +21,7 @@ use super::respond::{Edited, Ruled, after_rules, after_rules_apply, borrowed, ki
 use super::{Body, Exchange, Fail, Head, Outlet, Source, compress};
 use crate::decide::Plan;
 use crate::fields::Room;
-use crate::files::{Ask, Content, Entry, Files, Found, Reader, Wanted};
+use crate::files::{Ask, Changes, Content, Entry, Files, Found, Reader, Wanted};
 use crate::head::{Digits, date_now, own_response, reason};
 use crate::io::BodyError;
 use crate::reply::Pages;
@@ -49,14 +49,19 @@ pub(super) async fn serve<O: Outlet>(
     let own = match ask {
         Ask::Here(entry, answer) => Own::File(entry, answer),
         // Boxed: few requests have to wait for it.
-        ask => Box::pin(find(ask, plan.route, files, pages)).await?,
+        ask => Box::pin(find(ask, (plan.route, files, Changes::of(route)), pages)).await?,
     };
     Some(send(out, &own, plan, route, session, pages, ex).await)
 }
 
-async fn find(ask: Ask, route: usize, files: &Arc<Files>, pages: Pages<'_>) -> Option<Own> {
+async fn find(ask: Ask, (route, files, changes): (usize, &Arc<Files>, Changes<'_>), pages: Pages<'_>) -> Option<Own> {
     let page = |status, extra: &[(&str, &str)]| Some(Own::Page(pages.w.svc.errors.generated(Some(pages.site), status, extra, false)));
-    let elsewhere = |at: &[u8]| Some(Own::Page(own_response(308, &[("location", &as_uri(at))], false)));
+    let elsewhere = |at: &[u8]| {
+        // (The address of a client may have a signature in it, which ends.)
+        let is_signed = pages.w.svc.signed.of(pages.site, route).next().is_some();
+        let fields = [("location", &*as_uri(at)), ("cache-control", "no-store")];
+        Some(Own::Page(own_response(308, &fields[..if is_signed { 2 } else { 1 }], false)))
+    };
     let wanted = match ask {
         Ask::Here(entry, answer) => return Some(Own::File(entry, answer)),
         Ask::File(wanted) => wanted,
@@ -67,7 +72,7 @@ async fn find(ask: Ask, route: usize, files: &Arc<Files>, pages: Pages<'_>) -> O
     match pages.w.shelf.find(route, files, &wanted).await {
         Ok(Found::File(entry)) => {
             let conditions = wanted.conditions.iter().map(|(n, v)| (n.as_slice(), v.as_slice()));
-            let answer = (!wanted.conditions.is_empty()).then(|| entry.answer(conditions, wanted.head));
+            let answer = changes.answer(&entry, conditions, wanted.head);
             Some(Own::File(entry, answer))
         }
         Ok(Found::Dir) => elsewhere(&with_slash(&wanted)),
@@ -116,7 +121,8 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     let resp = Response { version: Version::Http11, status, reason: line, headers: fields };
     let kind = if bodyless || plan.client_head { BodyKind::None } else { BodyKind::Length(len) };
     let composed = match (&route.ssi, &plan.ssi) {
-        (Some(ssi), Some(host)) => ssi.compose(&resp, kind, plan.client_head, (w, host)).map_err(|status| Fail::Answer(status, "PR"))?,
+        // (No page is given in parts here.)
+        (Some(ssi), Some(host)) if status != 206 => ssi.compose(&resp, kind, plan.client_head, (w, host)).map_err(|status| Fail::Answer(status, "PR"))?,
         _ => None,
     };
     let is_composed = composed.is_some();
@@ -128,7 +134,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     };
     let retold = route.replace.as_ref().and_then(|r| r.retell(&resp, kind, plan.client_head, |format| rendered(format, &pages, &resp, None, ex)));
     let is_retold = is_composed || retold.is_some();
-    let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer));
+    let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer.map(|replacer| (replacer, r.is_for_one))));
     let retold_fields = retold_fields.as_deref().map(borrowed);
     let resp = match &retold_fields {
         Some(fields) => Response { headers: fields, ..resp },
@@ -140,7 +146,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         (recoder, _) => recoder,
     };
     let recoder = match (recoder, replacer) {
-        (Some(recoder), Some(replacer)) => Some(recoder.with(replacer)),
+        (Some(recoder), Some((replacer, is_personal))) => Some(recoder.with(replacer, is_personal)),
         (recoder, _) => recoder,
     };
     let recoder = if plan.chunks { recoder } else { recoder.map(Recoder::bare) };
@@ -174,8 +180,10 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         }
     };
     // `http-after-response` over what goes out.
+    let (id, router) = (RouteId::from_index(plan.route), &w.svc.router);
+    let adds = [&router.sites()[plan.site].response_headers, &router.route_config(id).response_headers];
     let after = if after_rules_apply(&pages, plan) {
-        Box::pin(after_rules(&pages, &resp, None, plan, ex)).await
+        Box::pin(after_rules(&pages, (&resp, &adds), None, plan, ex)).await
     } else {
         Ruled::default()
     };
@@ -214,17 +222,16 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         resp.headers = fields;
     }
 
-    let id = RouteId::from_index(plan.route);
-    let router = &w.svc.router;
     let shown = Head {
         resp,
-        rules: [&router.sites()[plan.site].response_headers, &router.route_config(id).response_headers],
+        rules: adds,
         body: if coding.is_some() { BodyKind::Chunked } else { kind },
         keep_length: (kind == BodyKind::None && !bodyless && !is_retold && resp.status != 204 && resp.status >= 200).then_some(length.as_bytes()),
         close: close || session.stops(w.svc.opts.close_spread),
         upgrade: false,
         alt_svc: plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten(),
         varies,
+        goes_on: false,
     };
     let open = !shown.close;
     out.start(&shown).map_err(|()| Fail::Answer(500, "ID"))?;

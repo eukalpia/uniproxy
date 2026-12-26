@@ -5,6 +5,7 @@ use std::pin::pin;
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::{BodyKind, Limits};
+use uniproxy_h2conn::Fields;
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::flow::Flow;
@@ -23,6 +24,18 @@ pub(crate) enum Source<'a> {
     Flow(&'a Flow),
     /// Of a file in pieces.
     Sliced(&'a Sliced),
+}
+
+impl Source<'_> {
+    /// Whether the server has more to say behind a body whose length it has told: trailers, or that there are none.
+    pub fn goes_on(&self) -> bool {
+        matches!(self, Source::Server(server) if server.goes_on())
+    }
+
+    /// Waits for that.
+    pub async fn trailers(&self) -> Fields {
+        if let Source::Server(server) = self { server.trailers().await } else { Fields::new() }
+    }
 }
 
 /// Only to be read.

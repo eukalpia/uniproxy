@@ -153,6 +153,24 @@ impl Call {
         Usage { stream: self.id.get().unwrap_or(0), streams: self.link.served(), glitches: self.link.glitches() }
     }
 
+    /// Nothing more comes of the answer.
+    fn has_ended(&self) -> bool {
+        self.reply.inbox.has_ended() || self.reply.over.get().is_some()
+    }
+
+    /// Whether there is something behind the body, or may be.
+    pub(crate) fn goes_on(&self) -> bool {
+        !self.has_ended() || self.reply.inbox.has_trailers()
+    }
+
+    /// Waits for the end of the answer, whose body has been read, and gives the trailers.
+    pub(crate) async fn trailers(&self) -> Fields {
+        while !self.has_ended() {
+            self.reply.inbox.arrived.wait().await;
+        }
+        self.reply.inbox.take_trailers()
+    }
+
     /// The code that the server has broken off the request with, if it did.
     pub(crate) fn reset_code(&self) -> Option<u64> {
         self.reply.inbox.reset_code()

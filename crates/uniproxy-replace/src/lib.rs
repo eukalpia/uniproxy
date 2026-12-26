@@ -1,8 +1,8 @@
 //! Puts texts in the place of others in a body that comes in pieces, without any I/O.
 //!
 //! All strings are looked for in one pass. The first one in the body counts, and of those that begin at the
-//! same place the longest; what was put in is not looked at again. So the result does not depend on how the body
-//! is cut into pieces. Of what has come only the end is kept, and only as long as it may be the beginning of a
+//! same place the longest; what was put in is not looked at again. One that is not to be changed any more is as if
+//! nobody had asked for it. So the result does not depend on how the body is cut into pieces. Of what has come only the end is kept, and only as long as it may be the beginning of a
 //! string: a server that sends a page in parts is not held up.
 //!
 //! What comes out may be much larger than what goes in, so it is given in measured parts
@@ -52,6 +52,9 @@ impl std::error::Error for Error {}
 pub struct Strings {
     search: AhoCorasick,
     ignore_case: bool,
+    /// As they were given, but in lower case if that does not matter; and for each whether another one may begin
+    /// in it.
+    all: Vec<(Vec<u8>, bool)>,
     /// In order, and in lower case if that does not matter: to see how a string may go on.
     sorted: Vec<Vec<u8>>,
     /// The bytes that they begin with.
@@ -83,22 +86,40 @@ impl Strings {
         for s in &sorted {
             first[usize::from(s[0])] = true;
         }
-        let all: usize = sorted.iter().map(Vec::len).sum();
-        let longest = sorted.iter().map(Vec::len).max().unwrap_or(0);
-        sorted.sort_unstable();
+        let bytes: usize = sorted.iter().map(Vec::len).sum();
+        let kind = if bytes <= FAST { AhoCorasickKind::DFA } else { AhoCorasickKind::ContiguousNFA };
+        let all = sorted.iter().map(|s| (s.clone(), holds_another(s, &sorted, &first))).collect();
+        Strings::build(all, ignore_case, kind)
+    }
+
+    fn build(all: Vec<(Vec<u8>, bool)>, ignore_case: bool, kind: AhoCorasickKind) -> Result<Strings, Error> {
+        let mut sorted: Vec<Vec<u8>> = all.iter().map(|(s, _)| s.clone()).collect();
         let search = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostLongest)
             .ascii_case_insensitive(ignore_case)
-            .kind(Some(if all <= FAST { AhoCorasickKind::DFA } else { AhoCorasickKind::ContiguousNFA }))
-            .build(strings)
+            .kind(Some(kind))
+            .build(&sorted)
             .map_err(|e| Error::Search(e.to_string()))?;
-        Ok(Strings { search, ignore_case, sorted, first, longest })
+        let mut first = [false; 256];
+        for s in &sorted {
+            first[usize::from(s[0])] = true;
+        }
+        let longest = sorted.iter().map(Vec::len).max().unwrap_or(0);
+        sorted.sort_unstable();
+        Ok(Strings { search, ignore_case, all, sorted, first, longest })
+    }
+
+    /// Those of them that `stay`, for the rest of one body.
+    fn only(&self, stay: impl Fn(usize) -> bool) -> Result<Strings, Error> {
+        let all = self.all.iter().enumerate().filter(|(i, _)| stay(*i)).map(|(_, s)| s.clone()).collect();
+        // (This is ready sooner than the other kind.)
+        Strings::build(all, self.ignore_case, AhoCorasickKind::ContiguousNFA)
     }
 
     /// None at all: every body stays as it is, but for what is put [around](Replacer::around) it.
     pub fn none() -> Strings {
         let search = AhoCorasick::builder().match_kind(MatchKind::LeftmostLongest).build::<_, &[u8]>([]).expect("no string is none too many");
-        Strings { search, ignore_case: false, sorted: Vec::new(), first: [false; 256], longest: 0 }
+        Strings { search, ignore_case: false, all: Vec::new(), sorted: Vec::new(), first: [false; 256], longest: 0 }
     }
 
     /// Where the first part at the end of `text` is that may become a string when more comes.
@@ -116,12 +137,21 @@ impl Strings {
     }
 }
 
+/// Whether one of the others may begin where `s` stands: at its beginning, if it is shorter, or within it.
+/// `first`: the bytes that they begin with.
+fn holds_another(s: &[u8], others: &[Vec<u8>], first: &[bool; 256]) -> bool {
+    (0..s.len()).filter(|&at| first[usize::from(s[at])]).any(|at| {
+        let rest = &s[at..];
+        others.iter().any(|other| other != s && (rest.starts_with(other) || (at > 0 && other.starts_with(rest))))
+    })
+}
+
 /// What a string becomes.
 #[derive(Debug, Clone, Default)]
 pub struct Change {
-    /// `None`: it stays as it is.
+    /// `None`: nothing else. It is not looked for.
     pub to: Option<Arc<[u8]>>,
-    /// Only the first time. Later ones stay as they are.
+    /// Only the first time. After that it is not looked for.
     pub once: bool,
 }
 
@@ -191,9 +221,14 @@ impl Replacer {
                 // (Nothing is open at the end of the last piece.)
                 break;
             };
+            let which = m.pattern().as_usize();
+            if self.changes[which].to.is_none() && self.strings.all[which].1 && self.forget_the_spent() {
+                // (Another string may lie there.)
+                continue;
+            }
+            let change = &mut self.changes[which];
             out.extend_from_slice(&self.text[self.done..m.start()]);
             self.done = m.end();
-            let change = &mut self.changes[m.pattern().as_usize()];
             match &change.to {
                 Some(to) => out.extend_from_slice(to),
                 None => out.extend_from_slice(&self.text[m.range()]),
@@ -206,6 +241,16 @@ impl Replacer {
             out.extend_from_slice(&after);
         }
         false
+    }
+
+    /// From now on only the strings are looked for that are still to be changed. That takes a while, so it is not done
+    /// before one of the others is in the way: once for each string at most. `false`: it cannot be done.
+    fn forget_the_spent(&mut self) -> bool {
+        let Ok(strings) = self.strings.only(|i| self.changes[i].to.is_some()) else { return false };
+        self.strings = Arc::new(strings);
+        self.changes.retain(|c| c.to.is_some());
+        self.begun = self.strings.begun(&self.text[self.done..]).map(|at| self.done + at);
+        true
     }
 
     /// How much of the body waits here.

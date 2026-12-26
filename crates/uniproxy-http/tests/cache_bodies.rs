@@ -114,3 +114,30 @@ fn an_answer_over_http2_is_for_all_as_well() {
         assert_eq!(b.asked(), 1);
     });
 }
+
+/// How long a body is is seen when it goes by, and not in a field that a rule has written.
+#[test]
+fn the_length_is_that_of_the_body() {
+    rt::block_on(async {
+        for rule in ["set-header content-length 3", "replace-header content-length .* 3000", "del-header content-length"] {
+            let b = backend(|_| b"HTTP/1.1 200 OK\r\ncache-control: max-age=60\r\ncontent-length: 10\r\n\r\n0123456789".to_vec());
+            let yaml = format!("sites:\n  a.test:\n    to: [\"{}\"]\n    cache: {{ size: 4m, coalesce: true }}\n    http_response: [\"{rule}\"]\n", b.addr);
+            let p = proxy(&yaml, HttpOptions::default());
+            client(move || {
+                for _ in 0..3 {
+                    let r = one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+                    assert_eq!((r.status, r.body.as_slice(), r.header("content-length").as_deref()), (200, &b"0123456789"[..], Some("10")), "{rule}");
+                }
+            })
+            .await;
+            assert_eq!(b.seen.borrow().len(), 1, "{rule}: it is stored");
+        }
+        // Clients count in 63 bits: a length beyond that is none, though a rule says it.
+        for (length, told) in [("9223372036854775807", Some("9223372036854775807")), ("9223372036854775808", None), ("9999999999999999999", None)] {
+            let b = backend(|_| b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n".to_vec());
+            let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    http_response: [\"set-header content-length {length}\"]\n", b.addr), HttpOptions::default());
+            let r = client(move || one(p, b"HEAD / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+            assert_eq!((r.status, r.header("content-length").as_deref()), (200, told));
+        }
+    });
+}

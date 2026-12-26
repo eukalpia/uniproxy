@@ -258,7 +258,7 @@ impl Ctx for ReqCtx<'_> {
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
         if which == Fact::AsProxy {
-            return Some(Sample::Bool(self.place.speaks_to_proxy(self.req.target)));
+            return Some(Sample::Bool(self.place.as_proxy));
         }
         self.conn.fact(which).or_else(|| self.known(None).fact(which))
     }
@@ -325,6 +325,9 @@ impl Ctx for ResCtx<'_> {
         self.req.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        if which == Fact::AsProxy {
+            return self.req.fact(which);
+        }
         self.backend
             .as_ref()
             .and_then(|b| b.fact(which))
@@ -460,7 +463,7 @@ mod tests {
             req: &req,
             auth: None,
             speaks: Speaks::Http1,
-            place: Place { w: &worker(), front: crate::frontend::FrontId::HTTPS, site: None, route: None },
+            place: Place { w: &worker(), front: crate::frontend::FrontId::HTTPS, site: None, route: None, as_proxy: false },
             txn: None,
         };
         f(&ctx)

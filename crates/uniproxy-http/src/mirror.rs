@@ -22,7 +22,7 @@ use uniproxy_core::greeting::Unfinished;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::Patience;
 use uniproxy_core::sessions::Session;
-use uniproxy_h1::{BodyKind, Limits, Response};
+use uniproxy_h1::{BodyKind, ChunkedDecoder, Limits, Response};
 use uniproxy_route::{RouteId, Router};
 use uniproxy_rt::{self as rt, AsyncStream, Leaving};
 
@@ -30,7 +30,7 @@ use crate::access_log;
 use crate::decide::Plan;
 use crate::exchange::{self, Body, Exchange, From, Gone, Head, Inlined, Intake, Outlet};
 use crate::head::insert_header;
-use crate::io::{BodyError, BodyLimits};
+use crate::io::{BodyError, BodyLimits, last_chunk};
 use crate::reply::head_len;
 use crate::server_conn::ServerConn;
 use crate::service::{HttpService, RouteRt, Worker};
@@ -65,7 +65,8 @@ enum End {
     Sent,
     /// There was no answer, or not in time.
     Failed,
-    /// It has gone nowhere: too large, too many of them, or the request did not come to its end.
+    /// It has gone nowhere: too large, too many of them, or the request did not come to its end, or the handshake
+    /// before it.
     Dropped,
 }
 
@@ -86,6 +87,9 @@ pub(crate) fn compile(router: &Router, names: &[String], routes: &mut [RouteRt],
         if to == index {
             wrong(format!("маршрут \"{name}\" шлёт копии сам себе"));
             continue;
+        }
+        if let RouteRt::Proxy(target) = &mut routes[to] {
+            target.takes_copies = true;
         }
         if let RouteRt::Proxy(route) = &mut routes[index] {
             route.mirror = Some(Arc::new(Mirror {
@@ -135,9 +139,9 @@ impl Mirror {
         let mut copy = Box::new(Duplicate {
             w: w.clone(),
             place,
-            site: plan.site,
             head,
             body: Vec::new(),
+            framing: (framing == Framing::Same && body == BodyKind::Chunked).then(|| Box::new(ChunkedDecoder::new(w.svc.limits))),
             kind: if framing == Framing::Same { body } else { BodyKind::None },
             facts: Facts { head: plan.server_head, idempotent: plan.idempotent, post: plan.post, safe: plan.safe, proves_connection: plan.proves_connection, early: plan.early.clone() },
             peer: from.peer,
@@ -233,6 +237,7 @@ struct Facts {
     post: bool,
     safe: bool,
     proves_connection: bool,
+    /// The handshake, if the request has come before its end.
     early: Option<Rc<dyn Unfinished>>,
 }
 
@@ -240,10 +245,12 @@ struct Facts {
 pub(crate) struct Duplicate {
     w: Rc<Worker>,
     place: Place,
-    site: usize,
     head: Vec<u8>,
     /// As it goes to the server: a chunked one with its chunks.
     body: Vec<u8>,
+    /// Reads the chunks of the request: what comes behind the last one is not copied. (A server of HTTP/1.1 may take
+    /// trailers for fields of the head.)
+    framing: Option<Box<ChunkedDecoder>>,
     kind: BodyKind,
     facts: Facts,
     peer: Addr,
@@ -253,29 +260,60 @@ pub(crate) struct Duplicate {
 
 impl Duplicate {
     /// Adds what has come of the body. `false`: that is too much.
-    fn add(&mut self, bytes: &[u8]) -> bool {
-        let fits = self.body.len() + bytes.len() <= self.place.mirror.max_body;
-        if fits {
-            self.body.extend_from_slice(bytes);
+    fn add(&mut self, mut bytes: &[u8]) -> bool {
+        let most = self.place.mirror.max_body;
+        let Some(framing) = &mut self.framing else {
+            let fits = self.body.len() + bytes.len() <= most;
+            if fits {
+                self.body.extend_from_slice(bytes);
+            }
+            return fits;
+        };
+        while !bytes.is_empty() {
+            // (It is our own framing, and good.)
+            let Ok(piece) = framing.decode(bytes) else { return false };
+            if let Some(data) = piece.data.filter(|data| !data.is_empty()) {
+                if self.body.len() + data.len() > most {
+                    return false;
+                }
+                self.body.extend_from_slice(format!("{:x}\r\n", data.len()).as_bytes());
+                self.body.extend_from_slice(&bytes[data]);
+                self.body.extend_from_slice(b"\r\n");
+            }
+            if piece.done {
+                last_chunk(std::iter::empty(), &mut self.body);
+                return true;
+            }
+            if piece.consumed == 0 {
+                return false;
+            }
+            bytes = &bytes[piece.consumed..];
         }
-        fits
+        true
     }
 
     /// The request is whole. The copy goes in a task of its own: a client that leaves does not take it along.
     pub(crate) fn send(self: Box<Self>) {
         rt::spawn(async move {
-            let Duplicate { w, place, site, head, body, kind, facts, peer, client } = *self;
+            let Duplicate { w, place, head, body, kind, facts, peer, client, .. } = *self;
             let mirror = &place.mirror;
+            // Its server hears nothing of early data: a copy has time, and goes when the client is known to be there.
+            // One whose handshake does not come to its end leaves no copy.
+            if let Some(early) = facts.early.filter(|early| early.is_pending())
+                && !early.passes().await
+            {
+                return;
+            }
             place.end.set(End::Failed);
             let mut ex = Exchange::new(head.len());
-            let Some(plan) = Plan::of_question(&w.svc, (site, mirror.to), head, facts.proves_connection) else { return };
-            let plan = Plan { body: kind, server_head: facts.head, idempotent: facts.idempotent, post: facts.post, safe: facts.safe, early: facts.early, ..plan };
+            let Some(plan) = Plan::of_question(&w.svc, mirror.to, head, facts.proves_connection) else { return };
+            let plan = Plan { body: kind, server_head: facts.head, idempotent: facts.idempotent, post: facts.post, safe: facts.safe, ..plan };
             // Not the session of the client: a server that signs a connection in must not bind the client's.
             let session = Session::unlisted(peer);
             let client = client.as_ref().map(|(src, dst, alpn)| Client { src: *src, dst: *dst, alpn: alpn.as_deref() });
             let from = From { peer, client, session: &session, via: false, first: false, last_server: None };
             let (began, mut nobody, mut never) = (rt::now(), Nobody::default(), Leaving::NEVER);
-            let ran = rt::timeout(mirror.timeout, pin!(exchange::run(&mut Whole(body), &mut nobody, plan, from, &mut never, &w, &mut ex))).await;
+            let ran = rt::timeout(mirror.timeout, pin!(exchange::run(&mut Whole(Rc::new(body)), &mut nobody, plan, from, &mut never, &w, &mut ex))).await;
             if ran.is_err() {
                 (ex.status, ex.term) = (504, "sH");
             } else if nobody.whole && !nobody.failed {
@@ -310,17 +348,23 @@ impl<T: AsyncStream> AsyncStream for Copying<'_, T> {
     }
 }
 
-/// The body of a copy.
-struct Whole(Vec<u8>);
+/// The body of a copy. All attempts to send it have the same one.
+struct Whole(Rc<Vec<u8>>);
 
 impl Intake for Whole {
     fn check(&self, _: &Plan, _: &Limits) -> Result<(), u16> {
         Ok(())
     }
 
-    fn inline_body(&mut self, _: BodyKind, _: usize, head: &mut Vec<u8>) -> Inlined {
-        head.append(&mut self.0);
+    fn inline_body(&mut self, _: BodyKind, most: usize, head: &mut Vec<u8>) -> Inlined {
+        if self.0.len() <= most {
+            head.extend_from_slice(&std::mem::take(&mut self.0));
+        }
         Inlined { sent: 0, whole: true }
+    }
+
+    fn rest(&mut self) -> Option<Rc<Vec<u8>>> {
+        (!self.0.is_empty()).then(|| self.0.clone())
     }
 
     async fn send_body<T: AsyncStream>(&mut self, _: &T, _: BodyKind, _: u64, _: &BodyLimits<'_>, _: &Cell<u64>) -> Result<(), BodyError> {
@@ -371,6 +415,21 @@ mod tests {
         let text = |framing| String::from_utf8(copied(head, framing)).unwrap();
         assert_eq!(text(Framing::Same), "POST /x-mirrored:1 HTTP/1.1\r\nhost: a\r\ncontent-length: 5\r\nx: y\r\nx-mirrored: 1\r\n\r\n");
         assert_eq!(text(Framing::Empty), "POST /x-mirrored:1 HTTP/1.1\r\nhost: a\r\nx: y\r\nx-mirrored: 1\r\ncontent-length: 0\r\n\r\n");
+    }
+
+    /// Each attempt writes the head anew. A body of many megabytes is not copied for that.
+    #[test]
+    fn a_large_body_stays_where_it_is() {
+        let (small, large) = (vec![b'a'; 100], vec![b'b'; 100_000]);
+        let mut head = b"head".to_vec();
+        let mut whole = Whole(Rc::new(small.clone()));
+        assert!(whole.inline_body(BodyKind::Length(100), 16 * 1024, &mut head).whole);
+        assert_eq!((head.len(), whole.rest()), (104, None));
+        let body = Rc::new(large);
+        let mut whole = Whole(body.clone());
+        assert!(whole.inline_body(BodyKind::Length(100_000), 16 * 1024, &mut head).whole);
+        assert_eq!(head.len(), 104);
+        assert!(whole.rest().is_some_and(|rest| Rc::ptr_eq(&rest, &body)));
     }
 
     #[test]

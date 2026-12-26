@@ -277,13 +277,46 @@ fn files_from_the_disk_are_pages_too() {
                 let r = ask(p, "/in/", "");
                 assert_eq!((r.status, text(&r), r.header("etag"), r.header("accept-ranges")), (200, "a[menu]b[app]c", None, None));
             }
-            assert_eq!(ask(p, "/in/", "range: bytes=0-5\r\n").status, 416);
+            // Of a page there is only all: it says of no version which one it is, and it has no parts.
+            for field in ["range: bytes=0-5", "range: bytes=0-0, 3-9", "if-none-match: *", "if-modified-since: Sat, 26 Dec 2099 10:00:00 GMT", "if-match: \"x\"", "if-unmodified-since: Sat, 26 Dec 1998 10:00:00 GMT"] {
+                let r = ask(p, "/in/", &format!("{field}\r\n"));
+                assert_eq!((r.status, text(&r), r.header("etag"), r.header("last-modified")), (200, "a[menu]b[app]c", None, None), "{field}");
+            }
             let r = ask(p, "/in/a.txt", "range: bytes=0-5\r\n");
             assert_eq!((r.status, text(&r)), (206, "<!--#i"));
         })
         .await;
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A server that knows several ranges would send parts of the page in an envelope of another type.
+#[test]
+fn several_parts_of_a_page_are_not_asked_for() {
+    rt::block_on(async {
+        let page = include("/part") + "text";
+        let envelope = |inner: &str| format!("HTTP/1.1 206 Partial Content\r\ncontent-type: multipart/byteranges; boundary=b\r\ncontent-length: {}\r\n\r\n--b\r\n{inner}", inner.len() + 5).into_bytes();
+        let b = backend(move |s| match (path_of(s), s.header("range")) {
+            ("/part", _) => html("part"),
+            // Whatever it was asked for.
+            ("/always", _) => envelope(&page),
+            (_, Some(range)) if range.contains(',') => envelope(&page),
+            ("/film", Some(_)) => b"HTTP/1.1 206 Partial Content\r\ncontent-type: video/mp4\r\ncontent-range: bytes 0-1/9\r\ncontent-length: 2\r\n\r\nfi".to_vec(),
+            _ => html(&page),
+        });
+        let p = start(&b, "    ssi: on\n");
+        client(move || {
+            for range in ["bytes=0-0, 2-9999", "bytes=0-0,2-", "bytes=0-1,"] {
+                let r = ask(p, "/page", &format!("range: {range}\r\nif-range: \"1\"\r\n"));
+                assert_eq!((r.status, text(&r)), (200, "parttext"), "{range}");
+            }
+            let r = ask(p, "/always", "");
+            assert!(r.status == 416 && !text(&r).contains("include"), "{} {}", r.status, text(&r));
+            assert_eq!(text(&ask(p, "/film", "range: bytes=0-1\r\n")), "fi");
+        })
+        .await;
+        assert!(b.seen.borrow().iter().filter(|s| path_of(s) == "/page").all(|s| s.header("range").is_none() && s.header("if-range").is_none()));
+    });
 }
 
 /// With one fetch for many, old answers and renewal behind the back of the client.
@@ -319,5 +352,28 @@ fn each_visitor_gets_a_page_of_their_own_whatever_the_cache_shares() {
             visitors.into_iter().for_each(|v| v.join().unwrap());
         })
         .await;
+    });
+}
+
+/// What a page is told of the request is what its server was told. An include is a request of the visitor, and goes
+/// through the rules by itself.
+#[test]
+fn a_page_sees_the_request_as_the_rules_have_left_it() {
+    rt::block_on(async {
+        let names = ["http_x_role", "http_x_real", "cookie_role", "cookie_who", "uri", "request_uri", "args", "arg_role", "host", "request_method", "http_x_y"];
+        let page: String = names.iter().map(|name| format!("<!--# echo var=\"{name}\" default=\"-\" -->|")).collect::<String>() + "<!--# if expr=\"$http_x_role = staff\" -->staff<!--# endif -->" + &include("part");
+        let b = app(vec![("/new/page?q=1", html(&page)), ("/new/part", html("part"))]);
+        let p = start(
+            &b,
+            "    ssi: on\n    http_request:\n      - del-header x-role\n      - add-header x-real yes\n      - \"replace-header cookie (.*)role=[a-z]*(.*) \\\\1\\\\2\"\n      - \"replace-uri ^/old/([a-z]*)([?]role=staff&q=1)?$ /new/\\\\1?q=1 if { url_param(role) -m found }\"\n      - \"replace-path ^/old/(.*) /new/\\\\1\"\n      - set-header host b.test\n",
+        );
+        client(move || {
+            let r = ask(p, "/old/page?role=staff&q=1", "x-role: staff\r\nx_role: staff\r\nx_y: 1\r\ncookie: who=anna; role=staff\r\n");
+            assert_eq!((r.status, text(&r)), (200, "-|yes|-|anna|/new/page|/new/page?q=1|q=1|-|b.test|GET|-|part"));
+        })
+        .await;
+        let seen = b.seen.borrow();
+        assert_eq!(seen.iter().map(path_of).collect::<Vec<_>>(), ["/new/page?q=1", "/new/part"]);
+        assert_eq!(seen[1].head.matches("x-real").count(), 1, "the rules have run once: {}", seen[1].head);
     });
 }

@@ -48,20 +48,17 @@ fn naive(rules: &[Rule], ignore_case: bool, body: &[u8]) -> Vec<u8> {
     let (mut out, mut at, mut used) = (Vec::new(), 0, vec![false; rules.len()]);
     let is_here = |rest: &[u8], from: &[u8]| rest.get(..from.len()).is_some_and(|r| if ignore_case { r.eq_ignore_ascii_case(from) } else { r == from });
     while at < body.len() {
-        let here = (0..rules.len()).filter(|&i| is_here(&body[at..], &rules[i].0)).max_by_key(|&i| rules[i].0.len());
+        let is_wanted = |i: usize| rules[i].1.is_some() && !(rules[i].2 && used[i]);
+        let here = (0..rules.len()).filter(|&i| is_wanted(i) && is_here(&body[at..], &rules[i].0)).max_by_key(|&i| rules[i].0.len());
         let Some(i) = here else {
             out.push(body[at]);
             at += 1;
             continue;
         };
-        let (from, to, once) = &rules[i];
-        let end = at + from.len();
-        match to {
-            Some(to) if !(*once && used[i]) => out.extend_from_slice(to),
-            _ => out.extend_from_slice(&body[at..end]),
-        }
+        let (from, to, _) = &rules[i];
+        out.extend_from_slice(to.as_ref().unwrap());
         used[i] = true;
-        at = end;
+        at += from.len();
     }
     out
 }
@@ -104,9 +101,36 @@ fn case_matters_unless_it_is_told_not_to() {
 fn once_is_once() {
     let mut rules = [rule("</head>", "<script></script></head>"), rule("a", "b")];
     rules[0].2 = true;
-    all_ways(&rules, false, "a</head>a</head>a", "b<script></script></head>b</head>b");
+    all_ways(&rules, false, "a</head>a</head>a", "b<script></script></head>b</hebd>b");
     rules[1].2 = true;
     all_ways(&rules, false, "a</head>a</head>a", "b<script></script></head>a</head>a");
+}
+
+/// A string that is not to be changed any more does not keep the others from being found where it stands.
+#[test]
+fn what_is_spent_is_not_in_the_way() {
+    let once = |from: &str, to: &str| (from.into(), Some(to.into()), true);
+    let links = [once("http://old.test", "NEW"), rule("http://", "//")];
+    all_ways(&links, false, "http://old.test http://old.test http://old.test http://x", "NEW //old.test //old.test //x");
+    // It ends where another one begins, or has another one in it, or both.
+    all_ways(&[once("abc", "1"), rule("cd", "2")], false, "abcd abcd cd", "1d ab2 2");
+    all_ways(&[once("abcde", "1"), rule("bcd", "2"), once("b", "3")], false, "abcde abcde b b", "1 a2e 3 b");
+    all_ways(&[("ab".into(), None, false), rule("bc", "2")], false, "abc ab", "a2 ab");
+    all_ways(&[once("Ab", "1"), rule("B", "2")], true, "aB aB", "1 a2");
+    all_ways(&[once("aa", "1"), once("a", "2")], false, "aaaaa", "12aa");
+}
+
+/// Each of the most and longest strings is in the way of all the others, once.
+#[test]
+fn many_that_are_spent_do_not_hold_up_a_body() {
+    let long = |n: usize| "a".repeat(LONGEST - n);
+    let mut rules: Vec<Rule> = (0..MOST_STRINGS - 1).map(|n| (long(n).into(), Some(b"-".to_vec()), true)).collect();
+    rules.push(rule("b", "c"));
+    let body = "a".repeat(1 << 20) + "b";
+    let began = std::time::Instant::now();
+    let out = run(&rules, false, body.as_bytes().chunks(16 * 1024), 16 * 1024);
+    assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+    assert_eq!((out.iter().filter(|b| **b == b'-').count(), out.last()), (MOST_STRINGS - 1, Some(&b'c')));
 }
 
 /// What cannot be the beginning of a string is not held back.

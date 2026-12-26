@@ -133,7 +133,7 @@ impl Worker {
 
     /// Where a client is before it has asked for a site.
     fn outside(&self, front: FrontId) -> Place<'_> {
-        Place { w: self, front, site: None, route: None }
+        Place { w: self, front, site: None, route: None, as_proxy: false }
     }
 
     fn turned_away(&self, front: FrontId) {

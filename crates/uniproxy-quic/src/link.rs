@@ -81,6 +81,11 @@ impl Link {
         self.woken.notify();
     }
 
+    /// The client has said what it wants, or has begun to, and there is no certificate for it yet, but there may be one.
+    pub fn waits_for_certificate(&self) -> bool {
+        self.endpoint.shared.settings.late.is_some() && self.quic.borrow().crypto_session().handshake_data().is_none()
+    }
+
     /// The handshake is complete, and nobody has decided about the client.
     pub fn begins_to_wait(&self) {
         self.waits.set(Some(0));

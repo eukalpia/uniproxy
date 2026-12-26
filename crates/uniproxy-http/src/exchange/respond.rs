@@ -6,6 +6,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
+use uniproxy_config::model::HeaderRules;
 use uniproxy_core::lb::Lease;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
@@ -20,6 +21,7 @@ use super::ahead::Ahead;
 use super::checkcache;
 use super::opened::{Opened, Raw, State};
 use super::recode::{Bounds, Change, Recoder};
+use super::whose::{is_for_early_data, is_for_one};
 use super::{Answer, Body, Caller, Coding, Exchange, Fail, From, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
@@ -27,7 +29,7 @@ use crate::bad_message;
 use crate::ctx::{BackendView, ResCtx};
 use crate::decide::{Plan, takes_up, unix_now, unix_now32};
 use crate::fields::Room;
-use crate::head;
+use crate::head::{self, Digits};
 use crate::io::{BodyError, Idle};
 use crate::reply::{self, Pages};
 use crate::server_conn::ServerConn;
@@ -142,11 +144,13 @@ pub(super) async fn respond<O: Outlet>(
     let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(refused)?;
     // Whether the server may mean another place by the end of its response than we do: any
     // Content-Length alongside chunked encoding is ambiguous (RFC 9112 6.3), and a non-zero
-    // Content-Length on 204 contradicts the bodyless status.
+    // Content-Length on 204 contradicts the bodyless status, as any Transfer-Encoding does (6.1).
     let mut lengths = resp.headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"content-length"));
     let doubtful = match kind {
         BodyKind::Chunked => lengths.next().is_some(),
-        _ if resp.status == 204 => lengths.any(|h| h.value.is_empty() || !h.value.iter().all(|&b| b == b'0')),
+        _ if resp.status == 204 => {
+            lengths.any(|h| h.value.is_empty() || !h.value.iter().all(|&b| b == b'0')) || resp.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"transfer-encoding"))
+        }
         _ => false,
     };
     let upgrade = resp.status == 101;
@@ -236,14 +240,14 @@ pub(super) async fn respond<O: Outlet>(
         }
         _ => None,
     };
-    let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer));
+    let (retold_fields, replacer, is_personal) = retold.map_or((None, None, false), |r| (Some(r.headers), r.replacer, r.is_for_one));
     let retold_fields = retold_fields.as_deref().map(borrowed);
     let resp = match &retold_fields {
         Some(fields) => Response { headers: fields, ..resp },
         None => resp,
     };
     let recoder = match replacer {
-        Some(replacer) => Some(recoder.unwrap_or_else(kept).with(replacer)),
+        Some(replacer) => Some(recoder.unwrap_or_else(kept).with(replacer, is_personal)),
         None => recoder,
     };
     // A client of HTTP/1.0 gets the bytes without chunks, up to the end of the connection.
@@ -255,6 +259,7 @@ pub(super) async fn respond<O: Outlet>(
         }
     };
     let shown_kind = recoder.as_ref().filter(|_| shown_kind != BodyKind::None).map_or(shown_kind, Recoder::gives);
+    let mut is_personal = is_for_early_data(resp.status) || is_for_one(false, recoder.as_ref());
 
     // (A copy of what has come behind the head: `resp` lies in the buffer.)
     let sees_body = w.svc.site_ext[plan.site].rules_see_response && !upgrade && shown_kind != BodyKind::None;
@@ -295,7 +300,9 @@ pub(super) async fn respond<O: Outlet>(
     let mut shown_kind = if upgrade { shown_kind } else { kind_after(resp.status, shown_kind, plan.client_head) };
     let mut muted = shown_kind == BodyKind::None && kind != BodyKind::None;
     ex.status = resp.status;
-    let with_cookie = match route.cookie.as_deref().filter(|_| !upgrade && !plan.persistence.ignored) {
+    // (A 304 that renews what is stored for all tells no client of a server: the first one gets what is stored, like the
+    // others.)
+    let with_cookie = match route.cookie.as_deref().filter(|_| !(upgrade || renews || plan.persistence.ignored)) {
         Some(cookie) => {
             let id = lease.server().cookie_id();
             let (fields, letter) = cookie.respond(plan.persistence.cookie.as_ref(), id.as_deref().unwrap_or_default(), unix_now32(), resp.headers, plan.post);
@@ -342,20 +349,23 @@ pub(super) async fn respond<O: Outlet>(
         upgrade,
         alt_svc: if upgrade { None } else { plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten() },
         varies,
+        goes_on: kind == BodyKind::Length(0) && shown_kind == kind && coding.is_none() && server.goes_on(),
     };
     let close_client = shown.close;
-    // A response with a persistence cookie is never stored: others would get the cookie. Nor is one
-    // that nobody can tell from a cut one, or whose head does not say to the end what a cache may do.
-    let is_whole = kind != BodyKind::UntilClose && !hides_cache;
+    // What is for one client is not stored. Nor is an answer that nobody can tell from a cut one, or whose head does
+    // not say to the end what a cache may do.
+    is_personal |= is_for_one(with_cookie.is_some(), None);
+    let is_whole = kind != BodyKind::UntilClose && !server.ends_unsaid() && !hides_cache;
     // (The key says which server a rule has chosen. After a failure it may have been another one.)
     let is_from_there = plan.persistence.server.is_none_or(|n| n == lease.server().number());
-    let ticket = plan.cache_ticket.take().filter(|_| renews || (with_cookie.is_none() && !upgrade && !muted && is_whole && is_from_there));
+    let ticket = plan.cache_ticket.take().filter(|_| renews || (!(is_personal || upgrade || muted) && is_whole && is_from_there));
     // What the cache keeps is the response before `http-after-response`, as HAProxy's cache-store
     // (which runs among the http-response rules) keeps it.
     let mut writer = None;
+    let length = Digits::of(if let (BodyKind::Length(n), Some(_)) = (shown.body, &ticket) { n } else { 0 });
     match (ticket, plan.lead.take()) {
         (Some(ticket), lead) if renews => {
-            let mut fields = stored_fields(&shown);
+            let mut fields = stored_fields(&shown, &length);
             if hides_cache || !is_from_there {
                 fields.push((b"cache-control", b"no-store"));
             }
@@ -364,11 +374,11 @@ pub(super) async fn respond<O: Outlet>(
             return Ok(Passed { kept: Some(Kept::Renews(fields, ticket, lead)), ..Passed::on(true, clean, false) });
         }
         (Some(ticket), None) => {
-            let fields = stored_fields(&shown);
+            let fields = stored_fields(&shown, &length);
             writer = ticket.accept_head(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now());
         }
         (Some(ticket), Some(lead)) => {
-            let fields = stored_fields(&shown);
+            let fields = stored_fields(&shown, &length);
             let watch = lead.watch();
             match ticket.accept_for_all(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now(), lead) {
                 Ok(writer) => {
@@ -406,7 +416,7 @@ pub(super) async fn respond<O: Outlet>(
         let after = if upgrade || !after_rules_apply(&pages, plan) {
             Ruled::default()
         } else {
-            Box::pin(after_rules(&pages, &shown.resp, Some((server, lease, *reused)), plan, ex)).await
+            Box::pin(after_rules(&pages, (&shown.resp, &shown.rules), Some((server, lease, *reused)), plan, ex)).await
         };
         pace.follow(&after.bandwidth);
         (after.edited, idle.or(after.server.or(ruled.server), after.client.or(ruled.client)).at(pace, Way::Down))
@@ -652,9 +662,12 @@ pub(super) fn after_rules_apply(pages: &Pages<'_>, plan: &Plan) -> bool {
     pages.snap.is_some() && (!pages.w.svc.route_after[plan.route].is_empty() || !pages.w.svc.site_rules[plan.site].after.is_empty())
 }
 
-/// `http-after-response`: the route's rules, then the site's, over the response as it goes out.
-pub(super) async fn after_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
-    run_rules(pages, resp, server, None, plan, ex, true).await
+/// `http-after-response`: the route's rules, then the site's, over the response as it goes out, with the fields that the
+/// configuration adds (`own`: `response_headers`). Those are written once more at the end: no rule takes them back.
+pub(super) async fn after_rules(pages: &Pages<'_>, (resp, own): (&Response<'_, '_>, &[&HeaderRules]), server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
+    let fields = head::ruled(resp.headers, own);
+    let resp = Response { headers: fields.as_deref().unwrap_or(resp.headers), ..*resp };
+    run_rules(pages, &resp, server, None, plan, ex, true).await
 }
 
 async fn run_rules(
@@ -814,16 +827,18 @@ fn keep_length<'a>(resp: &Response<'a, '_>, body: BodyKind, emptied: bool) -> Op
         return None;
     }
     let told = resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length")).map(|h| h.value);
-    // A rule may have written it: what is no number is left out, as in HAProxy.
-    told.filter(|v| (1..20).contains(&v.len()) && v.iter().all(u8::is_ascii_digit))
+    // A rule may have written it: what is no number is left out, as in HAProxy, and so is one that is larger than
+    // clients can count.
+    told.filter(|v| v.iter().all(u8::is_ascii_digit) && std::str::from_utf8(v).is_ok_and(|v| v.parse::<i64>().is_ok()))
 }
 
-/// The header list the cache stores: what the client gets, with the length when it is known.
-fn stored_fields<'a>(shown: &'a Head<'_>) -> Vec<(&'a [u8], &'a [u8])> {
+/// The header list the cache stores: what the client gets, with the length when it is known: `length`, whatever a rule
+/// has made of that field.
+fn stored_fields<'a>(shown: &'a Head<'_>, length: &'a Digits) -> Vec<(&'a [u8], &'a [u8])> {
     let mut out = Vec::with_capacity(shown.resp.headers.len());
     shown.lasting(false, |n, v| out.push((n, v)));
-    if let (BodyKind::Length(_), Some(h)) = (shown.body, shown.resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length"))) {
-        out.push((b"content-length", h.value));
+    if let BodyKind::Length(_) = shown.body {
+        out.push((b"content-length", length.as_bytes()));
     }
     out
 }

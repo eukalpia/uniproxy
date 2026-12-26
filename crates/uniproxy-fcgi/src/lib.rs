@@ -39,7 +39,7 @@ pub use decoder::{Decoder, EndRequest, Event, Protocol, Step};
 pub use error::FcgiError;
 pub use gateway::{Gateway, may_be_too_large, write_gateway};
 pub use header::{Header, is_token, is_value};
-pub use params::{Application, HttpVersion, PathSplit, Request, SERVER_SOFTWARE, write_params};
+pub use params::{Application, HttpVersion, PathSplit, Request, SERVER_SOFTWARE, param_name, write_params};
 pub use path::{check_decoded, decode_path, split_target};
 pub use record::{HEADER_LEN, MAX_CONTENT, RecordHeader, RequestId, VERSION};
 pub use writer::{FLAG_KEEP_CONN, ROLE_RESPONDER, StdinFrame, begin_request, end_stdin, stdin_frames};

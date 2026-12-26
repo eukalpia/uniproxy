@@ -48,6 +48,10 @@ impl Unfinished for OverTcp {
             rt::timeout(self.limit, end).await.unwrap_or(false)
         })
     }
+
+    fn passes<'a>(&'a self) -> Pin<Box<dyn Future<Output = bool> + 'a>> {
+        Box::pin(async { rt::timeout(self.limit, self.data.finished()).await.is_ok() })
+    }
 }
 
 /// `limit`: how long the rest of the handshake may take.
@@ -77,6 +81,10 @@ impl Unfinished for OverQuic {
             let Some(quic) = self.quic.upgrade() else { return false };
             rt::timeout(self.limit, quic.established()).await.unwrap_or(false)
         })
+    }
+
+    fn passes<'a>(&'a self) -> Pin<Box<dyn Future<Output = bool> + 'a>> {
+        self.finish()
     }
 }
 

@@ -269,6 +269,97 @@ fn rules_know_early_data_and_can_wait_for_the_handshake() {
     });
 }
 
+/// A client whose handshake is not over holds up nobody who wants the same, and the cache asks for it like for any other.
+#[test]
+fn what_is_fetched_for_all_is_not_asked_for_as_early_data() {
+    rt::block_on(async {
+        for (cache, part) in [("coalesce: { wait: 8s }", ""), ("slice: 1m", "Range: bytes=0-1\r\n")] {
+            let b = backend(|s| match s.header("early-data") {
+                Some(_) => b"HTTP/1.1 425 Too Early\r\nCache-Control: max-age=60\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                None => b"HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+            });
+            let yaml = format!("sites:\n{}    cache: {{ size: 64m, max_object: 8m, {cache} }}\n", site("a.test", b.addr));
+            let k = known(&service(&yaml, HttpOptions::default()), b"http/1.1").await;
+            let early = k.begin(&get("/all", part));
+            rt::sleep(Duration::from_millis(100)).await;
+            assert!(seen(&b, "/all").is_empty(), "{cache}: the server is not asked for somebody who may not be there");
+            // Another one comes, and is through at once.
+            let mut other = k.dial();
+            other.conn.writer().write_all(&get("/all", part)).unwrap();
+            let began = std::time::Instant::now();
+            let got = other.go_on(answered).await;
+            assert!(got.starts_with(b"HTTP/1.1 20") && answered(&got), "{cache}: {}", String::from_utf8_lossy(&got));
+            assert!(began.elapsed() < Duration::from_secs(2), "{cache}: it has waited for the first one: {:?}", began.elapsed());
+            let got = early.go_on(answered).await;
+            assert!(got.starts_with(b"HTTP/1.1 20"), "{cache}: {}", String::from_utf8_lossy(&got));
+            let marks: Vec<_> = seen(&b, "/all").iter().map(|s| s.header("early-data")).collect();
+            assert!(marks.iter().all(Option::is_none), "{cache}: {marks:?}");
+            // What is stored is there for early data as well, before the end of the handshake.
+            let (_, got) = k.begin(&get("/all", part)).hear(answered).await;
+            assert!(got.starts_with(b"HTTP/1.1 20"), "{cache}: {}", String::from_utf8_lossy(&got));
+            assert_eq!(seen(&b, "/all").len(), marks.len(), "{cache}");
+        }
+    });
+}
+
+/// 425 says nothing of what was asked for, whatever a rule makes of it: the next one asks the server.
+#[test]
+fn a_server_that_says_too_early_is_not_quoted_to_others() {
+    rt::block_on(async {
+        let b = backend(|s| match s.header("early-data") {
+            Some(_) => b"HTTP/1.1 425 Too Early\r\nCache-Control: max-age=60\r\nContent-Length: 2\r\n\r\nno".to_vec(),
+            None => b"HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+        });
+        for more in ["", ", coalesce: true"] {
+            let rule = "http_response: [\"set-status 200 if { status 425 }\"]";
+            let yaml = format!("sites:\n{}    cache: {{ size: 64m{more} }}\n    {rule}\n", site("a.test", b.addr));
+            let p = crate::support::front(&service(&yaml, HttpOptions::default()), None);
+            let ask = |fields: &str| {
+                let request = get("/told", fields);
+                client(move || one(p, &request).expect("an answer"))
+            };
+            let before = seen(&b, "/told").len();
+            assert_eq!(ask("Early-Data: 1\r\n").await.body, b"no", "the client has said so itself");
+            for _ in 0..2 {
+                assert_eq!(ask("").await.body, b"ok");
+            }
+            assert!(seen(&b, "/told").len() >= before + 2, "the refusal is not kept");
+        }
+    });
+}
+
+/// The servers of `mirror` hear of a request when it is known to be none that was recorded.
+#[test]
+fn a_copy_goes_after_the_handshake_and_without_a_mark() {
+    rt::block_on(async {
+        let (b, copies) = (backend(|_| ok("ok")), backend(|_| ok("ok")));
+        let yaml = format!(
+            "limits: {{ handshake_timeout: 500ms }}\nsites:\n{}    mirror: {{ to: [\"{}\"] }}\n",
+            site("a.test", b.addr),
+            copies.addr
+        );
+        let svc = service(&yaml, HttpOptions::default());
+        let k = known(&svc, b"http/1.1").await;
+        let (peer, got) = k.begin(&get("/copied", "")).hear(answered).await;
+        assert!(answered(&got) && seen(&b, "/copied")[0].header("early-data").is_some());
+        rt::sleep(Duration::from_millis(50)).await;
+        assert!(seen(&copies, "/copied").is_empty());
+        let mut peer = peer;
+        peer.conn.writer().write_all(&get("/next", "")).unwrap();
+        assert!(answered(&peer.go_on(answered).await));
+        until("the copy", || !seen(&copies, "/copied").is_empty()).await;
+        let copy = &seen(&copies, "/copied")[0];
+        assert_eq!((copy.header("early-data"), copy.header("x-mirrored").as_deref()), (None, Some("1")));
+
+        // A handshake that never comes to its end leaves none.
+        let dropped = || svc.mirrors()[0].1[2];
+        let (peer, _) = k.begin(&get("/never", "")).hear(answered).await;
+        until("the copy is given up", || dropped() == 1).await;
+        assert!(seen(&copies, "/never").is_empty());
+        drop(peer);
+    });
+}
+
 /// Somebody has recorded what a client has sent, and sends it again, before the client is through and after it.
 #[test]
 fn a_recording_of_a_request_is_not_served() {

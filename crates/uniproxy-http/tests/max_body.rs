@@ -213,3 +213,40 @@ fn many_bodies_of_the_largest_size_go_over_one_connection() {
         assert_eq!(b.seen.borrow().len(), 500);
     });
 }
+
+/// What cannot be packed any more becomes a little larger by that. The limit is for what the client sends.
+#[test]
+fn a_body_that_is_packed_on_its_way_is_counted_as_it_came() {
+    rt::block_on(async {
+        let b = backend(|seen| {
+            let mut open = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&seen.body[..]), &mut open).unwrap();
+            ok(&format!("{} {}", seen.header("content-encoding").unwrap_or_default(), open.len()))
+        });
+        let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    max_body: 20000b\n    compress: {{ requests: gzip }}\n", b.addr), HttpOptions::default());
+        client(move || {
+            // Noise: xorshift.
+            let mut x = 88_172_645_463_325_252_u64;
+            let noise: Vec<u8> = std::iter::repeat_with(|| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 32) as u8
+            })
+            .take(20_001)
+            .collect();
+            for n in [2_000, 10_000, 20_000, 20_001] {
+                let plain = [format!("POST / HTTP/1.1\r\nhost: a.test\r\ncontent-type: text/plain\r\ncontent-length: {n}\r\n\r\n").as_bytes(), &noise[..n]].concat();
+                let chunks = [format!("POST / HTTP/1.1\r\nhost: a.test\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\n\r\n{n:x}\r\n").as_bytes(), &noise[..n], b"\r\n0\r\n\r\n"].concat();
+                for request in [plain, chunks] {
+                    let r = one(p, &request).unwrap();
+                    match n {
+                        20_001 => assert_eq!(r.status, 413),
+                        _ => assert_eq!((r.status, String::from_utf8(r.body).unwrap()), (200, format!("gzip {n}"))),
+                    }
+                }
+            }
+        })
+        .await;
+    });
+}

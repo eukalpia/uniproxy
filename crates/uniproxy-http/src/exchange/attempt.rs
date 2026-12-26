@@ -15,7 +15,7 @@ use crate::decide::Plan;
 use crate::fields::Room;
 use crate::io::{HeadError, SendError, read_head, send_checked};
 use crate::reply::{Pages, status_of};
-use crate::server_conn::is_refusal;
+use crate::server_conn::{ServerConn, is_refusal};
 use crate::service::{ProxyRoute, Worker};
 
 /// Why one attempt gave no response.
@@ -190,17 +190,24 @@ fn parses(head: &[u8], w: &Worker) -> bool {
 /// Sends the request, if the server has not got it already, and waits for the response head.
 async fn attempt<O: Outlet>(out: &mut O, (request, was_told): (&Request, bool), conn: &Acquired, plan: &Plan, w: &Worker) -> Result<GotHead, Miss> {
     // All that is waited for is the answer.
-    let post = || if was_told { Ok(()) } else { conn.server.post(request.bytes_for(conn, plan, w)) };
-    let sent = match post() {
+    let post = || {
+        let bytes = request.bytes_for(conn, plan, w);
+        if request.rest.is_none() { conn.server.post(bytes) } else { Err(bytes) }
+    };
+    let sent = match if was_told { Ok(()) } else { post() } {
         Ok(()) => Ok(()),
-        Err(bytes) => send_checked(&conn.server, bytes, plan.times.idle.into()).await.map(drop),
+        Err(bytes) => match (send_checked(&conn.server, bytes, plan.times.idle.into()).await, &request.rest) {
+            // Boxed: few requests have so much behind them.
+            (Ok(_), Some(rest)) => Box::pin(send_behind(&conn.server, rest, plan.times.idle)).await,
+            (sent, _) => sent.map(drop),
+        },
     };
     match sent {
         Ok(()) => {}
         Err(SendError::Timeout) => return Err(Miss::Timeout),
+        Err(_) if let Some(status) = conn.server.cannot_ask() => return Err(Miss::Final(Fail::Answer(status, "PR"))),
         // An HTTP/2 server can end a request that it has not read to its end, with an answer or
         // without: reading tells.
-        Err(SendError::NothingSent | SendError::Partial) if conn.server.cannot_ask() => return Err(Miss::Final(Fail::Answer(431, "PR"))),
         Err(SendError::NothingSent | SendError::Partial) if conn.server.is_http2() => {}
         // Only a plain TCP write that failed before the first byte guarantees nothing reached the server.
         Err(SendError::NothingSent) if conn.server.as_tcp().is_some() => return Err(Miss::NotSent),
@@ -230,6 +237,18 @@ async fn attempt<O: Outlet>(out: &mut O, (request, was_told): (&Request, bool), 
     }
 }
 
+/// Sends a body behind its head, piece by piece, so that the others on this thread have their turn meanwhile.
+async fn send_behind(server: &ServerConn, body: &[u8], idle: Duration) -> Result<(), SendError> {
+    const PIECE: usize = 64 * 1024;
+    for piece in body.chunks(PIECE) {
+        // (The head has gone already.)
+        let sent = send_checked(server, Buf::from_vec(piece.to_vec()), idle.into()).await;
+        sent.map_err(|e| if e == SendError::Timeout { e } else { SendError::Partial })?;
+        rt::yield_now().await;
+    }
+    Ok(())
+}
+
 /// The interim responses to one request.
 pub(super) struct Interims<'a> {
     w: &'a Worker,
@@ -246,6 +265,11 @@ impl<'a> Interims<'a> {
 
     pub fn new(plan: &Plan, w: &'a Worker) -> Interims<'a> {
         Interims { w, known: plan.interim, waits: plan.expect_continue, left: Self::MOST }
+    }
+
+    /// Whether the client still waits for a 100.
+    pub fn waits(&self) -> bool {
+        self.waits
     }
 
     /// Passes on the head in the first `len` bytes of `buf` if it is an interim one, and says

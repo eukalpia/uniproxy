@@ -232,7 +232,7 @@ fn write_log(
     over: Option<&LogFmt>,
 ) {
     let (peer, front) = (conn.peer, conn.front);
-    let place = Place { w, front, site: reached.site.map(SiteId::index), route: reached.route };
+    let place = Place { w, front, site: reached.site.map(SiteId::index), route: reached.route, as_proxy: false };
     let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
     // Structured data is only for syslog targets; without them nothing is rendered for it.
     let sd = spec.sd.as_ref().filter(|_| log.wants_sd());

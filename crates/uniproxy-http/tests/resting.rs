@@ -124,3 +124,57 @@ fn silent_clients_do_not_keep_the_others_out() {
         assert!(svc.global().evicted() >= 72);
     });
 }
+
+/// Only requests keep a connection: what is refused as none does not.
+#[test]
+fn what_is_no_request_does_not_keep_a_connection() {
+    rt::block_on(async {
+        let b = backend(|_| ok("hi"));
+        for errors in ["stream", "none"] {
+            let yaml = format!("limits: {{ header_timeout: 400ms, keepalive_timeout: 20s, glitches_cpu: 100, http2: {{ log_errors: {errors} }} }}\nsites:\n{}", site("a.test", b.addr));
+            let p = front(&service(&yaml, HttpOptions::default()), None);
+            let took = client(move || {
+                let mut c = Client::connect(p);
+                let (began, mut some) = (Instant::now(), [0; 4096]);
+                c.s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+                loop {
+                    match c.s.read(&mut some) {
+                        Ok(0) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                        _ => c.head("GET", "bad host", "/", &[], true),
+                    };
+                    assert!(began.elapsed() < Duration::from_secs(5), "it goes on for ever");
+                }
+                began.elapsed()
+            })
+            .await;
+            assert!(took < Duration::from_secs(2), "{errors}: {took:?}");
+        }
+        assert!(b.seen.borrow().is_empty());
+    });
+}
+
+/// Thousands of short requests over one connection, some of which the client gives up, some that are refused, and a rest
+/// now and then that is longer than a head may take.
+#[test]
+fn a_connection_with_many_short_requests_goes_on() {
+    rt::block_on(async {
+        let b = backend(|_| ok("hi"));
+        let yaml = format!("limits: {{ header_timeout: 300ms, keepalive_timeout: 5s }}\nsites:\n{}", site("a.test", b.addr));
+        let p = front(&service(&yaml, HttpOptions::default()), None);
+        client(move || {
+            let mut c = Client::connect(p);
+            for round in 0..5 {
+                for _ in 0..20 {
+                    let ids: Vec<u32> = (0..20).map(|_| c.send("GET", "a.test", "/", &[], None)).collect();
+                    c.reset(ids[0]);
+                    ids[1..].iter().for_each(|id| assert_eq!(c.read(*id).status, 200, "round {round}"));
+                }
+                let bad = c.head("GET", "bad host", "/", &[], true);
+                assert!(c.read(bad).reset.is_some());
+                std::thread::sleep(Duration::from_millis(700));
+            }
+        })
+        .await;
+    });
+}

@@ -206,6 +206,8 @@ pub(crate) struct ProxyRoute {
     pub(crate) pool_purge_delay: Option<Duration>,
     /// `mirror`: who gets copies of the requests.
     pub(crate) mirror: Option<Arc<crate::mirror::Mirror>>,
+    /// Some route sends its copies here, with a field that says so.
+    pub(crate) takes_copies: bool,
     /// `files`: looked for before a server is asked.
     pub(crate) files: Option<Arc<crate::files::Files>>,
     /// Whether requests are routed here. Read on every request that matches the route; set by

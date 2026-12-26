@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use uniproxy_quic::{Dialer, IsOver, Settings};
+use uniproxy_quic::{Bytes, Dialer, Event, IsOver, Settings};
 use uniproxy_rt as rt;
 
-use crate::support::{NAME, ONLY, PROTOCOL, ask, echo, everybody, listener, some_bytes};
+use crate::early::heard;
+use crate::support::{NAME, ONLY, PROTOCOL, ask, beside, echo, everybody, listener, some_bytes, until_with};
 
 thread_local! {
     static LATE: RefCell<Option<IsOver>> = const { RefCell::new(None) };
@@ -111,6 +112,60 @@ fn a_handshake_goes_on_when_the_certificate_is_there() {
             assert!(began.elapsed() < Duration::from_millis(500));
         });
     }
+}
+
+/// A client that comes back sends its request with the first message, and the certificate is on its way again. The
+/// request comes when the handshake goes on: whole, once, and to somebody who can tell whether it may be a repetition.
+#[test]
+fn early_data_that_comes_before_the_certificate_is_not_lost() {
+    rt::block_on(async {
+        let s = setup(0);
+        let put = |is_there: bool| {
+            *s.shelf.cert.lock().unwrap() = is_there.then(|| s.cert.clone());
+            s.shelf.is_over.store(is_there, Ordering::Relaxed);
+        };
+        put(true);
+        let settings = Settings { late: Some(take_late), early_data: Some(Duration::from_secs(60)), ..Settings::default() };
+        let listener = listener(1, s.server.clone(), settings);
+        let (endpoint, addr) = (listener.local(&ONLY, everybody).unwrap(), listener.local_addr());
+        let mut client = (*s.client).clone();
+        client.enable_early_data = true;
+        let dialer = Dialer::new(false, Settings::default()).unwrap();
+        let tls = dialer.tls(Arc::new(client)).unwrap();
+        // A visit that leaves a session behind.
+        let client = dialer.connect(addr, NAME, &tls).await.unwrap();
+        let server = endpoint.accept().await.expect("not closed").expect("a client");
+        let id = server.open(true).unwrap();
+        server.write_copy(id, b"x").unwrap();
+        server.wake();
+        until_with(&client, &server, |e| matches!(e, Event::Opened(_)).then_some(())).await;
+
+        put(false);
+        let before = s.shelf.asked.load(Ordering::Relaxed);
+        let client = dialer.connect_early(addr, NAME, &tls).await.unwrap();
+        assert!(client.is_early());
+        let id = client.open(true).expect("a stream");
+        client.write(id, &mut [Bytes::from_static(b"early")]).unwrap();
+        client.finish(id).unwrap();
+        client.wake();
+        let waited = beside(&client, rt::timeout(Duration::from_millis(400), endpoint.accept())).await;
+        assert!(waited.is_err() && s.shelf.asked.load(Ordering::Relaxed) == before + 1, "there is nothing to go on with");
+        put(true);
+        let server = beside(&client, rt::timeout(Duration::from_secs(5), endpoint.accept())).await.expect("in time").unwrap().unwrap();
+        assert!(server.is_early() || !server.is_pending(), "who is not through is known to be early");
+        let (asked, got) = heard(&server, &client).await;
+        assert_eq!(got, b"early");
+        assert!(beside(&client, rt::timeout(Duration::from_secs(5), server.established())).await.unwrap());
+        server.write_copy(asked, b"answer").unwrap();
+        server.finish(asked).unwrap();
+        server.wake();
+        until_with(&client, &server, |e| matches!(e, Event::Readable(of) if of == id).then_some(())).await;
+        let mut pieces = Vec::new();
+        client.read(id, usize::MAX, &mut pieces);
+        assert_eq!(pieces.concat(), b"answer");
+        // Nothing of it comes a second time.
+        assert!(rt::timeout(Duration::from_millis(100), until_with(&server, &client, |e| matches!(e, Event::Opened(_)).then_some(()))).await.is_err());
+    });
 }
 
 #[test]

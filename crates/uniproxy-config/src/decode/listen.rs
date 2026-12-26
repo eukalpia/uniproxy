@@ -81,6 +81,15 @@ pub(super) struct ListenBlock {
 }
 
 impl ListenBlock {
+    /// Whether the clients of a site at this address (`None`: at the main ones) may come over TLS. One that is not
+    /// known is an error elsewhere.
+    pub(super) fn may_have_tls(&self, listener: Option<&str>) -> bool {
+        match listener {
+            None => !self.https.is_off(),
+            Some(name) => self.more.iter().find(|(l, _)| l.name == name).is_none_or(|(l, _)| l.tls),
+        }
+    }
+
     /// Адреса сверх первых, адреса `listen.more` и сокеты команд, для проверки портов. `web`: открыты ли главные.
     pub(super) fn further(&self, web: [bool; 2]) -> impl Iterator<Item = Listener> {
         let main = [(&self.http, &self.sockets.http, web[0]), (&self.https, &self.sockets.https, web[1])];

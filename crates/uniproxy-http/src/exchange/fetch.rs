@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 use uniproxy_addr::Addr;
 use uniproxy_cache::{Alone, Coming, Follows, Heard, Lead, ResponseView, Seat, Status, StoreTicket, Unfit, Use, Watch as Seats};
 use uniproxy_core::announce::Client;
-use uniproxy_core::greeting::Unfinished;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::Patience;
 use uniproxy_core::sessions::Session;
@@ -35,6 +34,7 @@ use super::opened::{Opened, Raw};
 use super::respond::{Answered, Asked, Kept, Storing, respond};
 use super::stored::{Bytes, Ready, send, tell};
 use super::watch::{Caller, Watch};
+use super::whose::may_be_for_all;
 use super::{Body, CompressReq, Exchange, Fail, From, Gone, Head, Outlet, Request, Source, read_body};
 use crate::access_log;
 use crate::decide::{Persistence, Plan, Times, unix_now};
@@ -85,9 +85,7 @@ pub(super) enum How {
 }
 
 pub(super) fn how(ticket: Box<StoreTicket>, plan: &Plan, route: &ProxyRoute) -> (Box<StoreTicket>, How) {
-    // A page that is put together is for its visitor, and so is what a server says to one who is signed in on the
-    // connection.
-    if route.ssi.is_some() || plan.proves_connection {
+    if !may_be_for_all(plan, route) {
         return (ticket, How::Alone);
     }
     let (now, p) = (unix_now(), &plan.persistence);
@@ -139,6 +137,9 @@ impl<O: Outlet> Asker<'_, '_, O> {
         let has_spare = |ticket: &StoreTicket| ticket.old_is_good(Use::Error, unix_now());
         if ticket.has_just_failed(now) && has_spare(&ticket) {
             return Obtained::Old(ticket, Status::Stale);
+        }
+        if !self.is_known().await {
+            return Obtained::Done(Err(LEFT));
         }
         let limit = if has_spare(&ticket) { self.caches.after } else { self.caches.wait };
         let end = rt::now() + limit;
@@ -202,6 +203,16 @@ impl<O: Outlet> Asker<'_, '_, O> {
         Obtained::Alone(ticket)
     }
 
+    /// What is fetched for all is asked for by a client that is there itself. One that has sent its request as early data
+    /// is waited for: the server may not want what may be a repetition, and the others would wait for this
+    /// client then. `false`: it does not come.
+    pub async fn is_known(&mut self) -> bool {
+        match self.plan.early.take().filter(|early| early.is_pending()) {
+            Some(early) => self.to.watch.during(pin!(early.finish())).await == Some(true),
+            None => true,
+        }
+    }
+
     /// The old answer for the client.
     async fn old(&mut self, ticket: &StoreTicket, status: Status) -> Served {
         let Some(served) = ticket.serve_old(unix_now()) else { return Served::Done(Err(Fail::Answer(502, "SC"))) };
@@ -216,9 +227,10 @@ impl<O: Outlet> Asker<'_, '_, O> {
         Served::Done(send(self.to.out, &ready, self.plan, self.from.session, self.pages, self.ex).await)
     }
 
-    /// Has the old answer renewed, unless that is being done, or has just failed.
+    /// Has the old answer renewed, unless that is being done, or has just failed. (Nor for early data: the next request
+    /// does it.)
     fn renew_behind(&self, ticket: &StoreTicket) {
-        if ticket.has_just_failed(unix_now()) {
+        if ticket.has_just_failed(unix_now()) || self.plan.early.as_ref().is_some_and(|early| early.is_pending()) {
             return;
         }
         if let Some((Some(lead), seat)) = ticket.join(None)
@@ -244,7 +256,6 @@ impl<O: Outlet> Asker<'_, '_, O> {
             pinned: Pinned { server: plan.persistence.server, forced: plan.persistence.forced },
             times: plan.times,
             packets: plan.packets,
-            early: plan.early.clone(),
             peer: self.from.peer,
             client: self.from.client.map(|c| (c.src, c.dst, c.alpn.map(<[u8]>::to_vec))),
             last_server: self.from.last_server,
@@ -395,7 +406,6 @@ pub(super) struct Template {
     pinned: Pinned,
     times: Times,
     packets: Packets,
-    early: Option<Rc<dyn Unfinished>>,
     pub peer: Addr,
     /// For a server that wants the PROXY header: the addresses of the client connection, and its protocol.
     client: Option<(Addr, Addr, Option<Vec<u8>>)>,
@@ -416,8 +426,9 @@ impl Template {
             persistence: Persistence { server: self.pinned.server, forced: self.pinned.forced, ignored: true, ..Persistence::default() },
             times: self.times,
             packets: self.packets,
-            early: self.early.clone(),
-            ..Plan::of_question(&self.w.svc, (self.site, self.route), head, false)?
+            // (The cache is that of the site that was asked for.)
+            site: self.site,
+            ..Plan::of_question(&self.w.svc, self.route, head, false)?
         })
     }
 
@@ -501,7 +512,7 @@ impl Order {
         let began = rt::now();
         let mut ex = Box::new(Exchange::new(head.len()));
         ex.times = Some(plan.times);
-        let request = Request { head, sent: 0, body: BodyKind::None, recoded: None, arrived: true, whole: true, pace: Pace::default(), copy: RefCell::new(None) };
+        let request = Request { head, sent: 0, body: BodyKind::None, recoded: None, arrived: true, rest: None, whole: true, pace: Pace::default(), copy: RefCell::new(None) };
         let (mut never, mut no_client) = (Leaving::NEVER, NoClient);
         let seats = lead.watch();
         let to = &mut Caller { out: &mut no_client, watch: Watch::new(&mut never, false) };
@@ -520,6 +531,11 @@ impl Order {
                 match fail {
                     // The client is to go to the server itself.
                     Fail::Moved(_) => lead.unshared(true, unix_now()),
+                    // There was no room for the fields of this client: that says nothing about the others.
+                    Fail::Answer(status, term @ "PR") => {
+                        (ex.status, ex.term) = (status, term);
+                        lead.unshared(false, unix_now());
+                    }
                     Fail::Answer(status, term) => {
                         (ex.status, ex.term) = (status, term);
                         lead.failed(status, unix_now());

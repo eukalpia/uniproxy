@@ -33,6 +33,7 @@ mod sizes;
 mod source;
 mod stored;
 mod watch;
+mod whose;
 
 use std::cell::{Cell, RefCell};
 use std::pin::pin;
@@ -275,6 +276,8 @@ pub(crate) struct Head<'a> {
     pub alt_svc: Option<&'a [u8]>,
     /// Whether it is compressed depends on `Accept-Encoding`.
     pub varies: bool,
+    /// Behind an empty body trailers may follow.
+    pub goes_on: bool,
 }
 
 impl<'a> Head<'a> {
@@ -349,6 +352,12 @@ pub(crate) trait Intake {
     /// them, so that a small request takes one write and can be sent again. A chunked body
     /// moves whole or not at all.
     fn inline_body(&mut self, body: BodyKind, most: usize, head: &mut Vec<u8>) -> Inlined;
+
+    /// A body that is in our hands whole, and too large to go with the head: it is sent behind it, as often as the
+    /// request is.
+    fn rest(&mut self) -> Option<Rc<Vec<u8>>> {
+        None
+    }
 
     /// Sends the rest of the request body, of which `sent` bytes went with the head, and adds
     /// what arrives of it to `arrived`.
@@ -448,6 +457,8 @@ struct Request {
     recoded: Option<Box<Recoded>>,
     /// Nothing more of it comes from the client.
     arrived: bool,
+    /// What follows `head` each time.
+    rest: Option<Rc<Vec<u8>>>,
     /// All of it is in our hands, so that it can be sent again (HAProxy keeps the same copy for
     /// its L7 retries).
     whole: bool,
@@ -476,7 +487,7 @@ impl Request {
         if let Some(r) = &mut recoded {
             whole &= r.begin(early, &mut head).map_err(|fault| duplex::clients_fault(&fault.into(), false))?;
         }
-        Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace), copy: RefCell::new(None) })
+        Ok(Request { head, sent, body: plan.body, recoded, arrived, rest: inn.rest(), whole, pace: std::mem::take(&mut plan.pace), copy: RefCell::new(None) })
     }
 
     /// The request for the first message of a connection to a server (`backend_tls.early_data`), if it may go there: it does
@@ -570,6 +581,10 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 }
                 ex.times = Some(plan.times);
             }
+            if plan.fastcgi.as_ref().is_some_and(|asked| asked.is_too_large(&plan.head)) {
+                // (Before anybody hears of it. What is added to the head later is counted when it is sent.)
+                break 'done Err(Fail::Answer(431, "PR"));
+            }
             if let Some((ticket, how)) = plan.cache_ticket.take().map(|ticket| fetch::how(ticket, &plan, route)) {
                 let to = &mut Caller { out: &mut *out, watch: Watch::new(&mut *leaving, route.abort_on_close) };
                 let served = match how {
@@ -593,20 +608,18 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 Ok(request) => request,
                 Err(fail) => break 'done Err(fail),
             };
-            if let Some(mirror) = &route.mirror
-                && !(plan.ours || plan.upgrade)
-            {
-                let framing = if request.recoded.is_some() { BodyKind::Chunked } else { request.body };
-                request.copy = RefCell::new(mirror.begin(&request.head, (framing, request.whole), &plan, &from, w));
-            }
             ex.request_read = request.whole;
             ex.bytes_in += request.sent;
             if plan.fastcgi.is_some() && (request.body == BodyKind::Chunked || request.recoded.is_some()) && !request.whole {
                 // An application reads as much as it is told: PHP would take the body for empty.
                 Err(Fail::Answer(411, "PR"))
-            } else if plan.fastcgi.as_ref().is_some_and(|asked| asked.is_too_large(&request.head[..request.head.len().saturating_sub(request.sent as usize)])) {
-                Err(Fail::Answer(431, "PR"))
             } else {
+                if let Some(mirror) = &route.mirror
+                    && !(plan.ours || plan.upgrade)
+                {
+                    let framing = if request.recoded.is_some() { BodyKind::Chunked } else { request.body };
+                    request.copy = RefCell::new(mirror.begin(&request.head, (framing, request.whole), &plan, &from, w));
+                }
                 // What goes with the head goes in one piece, when it is its turn.
                 request.pace.turn(Way::Up, request.sent as usize, |_| {}).await;
                 let to = &mut Caller { out: &mut *out, watch: Watch::new(leaving, route.abort_on_close) };

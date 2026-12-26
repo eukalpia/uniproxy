@@ -357,31 +357,39 @@ pub fn end_to_end<'a>(
     upgrade: bool,
     mut field: impl FnMut(&'a [u8], &'a [u8]),
 ) {
-    let replaced = |name: &[u8]| {
-        rules.iter().any(|r| {
-            r.remove.iter().any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
-                || r.set.iter().any(|(n, _)| name.eq_ignore_ascii_case(n.as_bytes()))
-        })
-    };
     let listed = Listed::of(resp.headers);
     for h in resp.headers {
         let hop = is_hop_by_hop(h.name) || listed.has(h.name);
         let kept = !hop || (upgrade && h.name.eq_ignore_ascii_case(b"upgrade"));
-        if kept && !h.name.eq_ignore_ascii_case(b"content-length") && !replaced(h.name) {
+        if kept && !h.name.eq_ignore_ascii_case(b"content-length") && !is_replaced(h.name, rules) {
             field(h.name, h.value);
         }
     }
+    set_fields(rules, field);
+}
+
+/// `headers` with what `rules` (the site's, then the route's) make of them, for those who have to see what the client
+/// will see. `None`: the rules say nothing.
+pub(crate) fn ruled<'a>(headers: &[Header<'a>], rules: &[&'a uniproxy_config::model::HeaderRules]) -> Option<Vec<Header<'a>>> {
+    if rules.iter().all(|r| r.set.is_empty() && r.remove.is_empty()) {
+        return None;
+    }
+    let mut out: Vec<Header<'a>> = headers.iter().filter(|h| !is_replaced(h.name, rules)).copied().collect();
+    set_fields(rules, |name, value| out.push(Header { name, value }));
+    Some(out)
+}
+
+/// Whether `rules` remove the field, or set another one in its place.
+fn is_replaced(name: &[u8], rules: &[&uniproxy_config::model::HeaderRules]) -> bool {
+    let is_it = |n: &String| name.eq_ignore_ascii_case(n.as_bytes());
+    rules.iter().any(|r| r.remove.iter().any(is_it) || r.set.iter().any(|(n, _)| is_it(n)))
+}
+
+/// The fields that `rules` set, without those of a rule that a later one takes back.
+fn set_fields<'a>(rules: &[&'a uniproxy_config::model::HeaderRules], mut field: impl FnMut(&'a [u8], &'a [u8])) {
     for (i, r) in rules.iter().enumerate() {
-        for (n, v) in &r.set {
-            if is_framing_or_hop(n.as_bytes()) {
-                continue;
-            }
-            let overridden = rules[i + 1..].iter().any(|later| {
-                later.set.iter().any(|(m, _)| m.eq_ignore_ascii_case(n)) || later.remove.iter().any(|m| m.eq_ignore_ascii_case(n))
-            });
-            if !overridden {
-                field(n.as_bytes(), v.as_bytes());
-            }
+        for (n, v) in r.set.iter().filter(|(n, _)| !is_framing_or_hop(n.as_bytes()) && !is_replaced(n.as_bytes(), &rules[i + 1..])) {
+            field(n.as_bytes(), v.as_bytes());
         }
     }
 }

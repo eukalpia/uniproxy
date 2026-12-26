@@ -334,6 +334,9 @@ impl Inner {
     }
 }
 
+/// So often a client is asked for a sign while its handshake waits for a certificate (see `session`).
+const SIGN: Duration = Duration::from_millis(250);
+
 /// Waits until the handshake of a new connection is complete, or, if `early`, until the client may be heard before that.
 pub(crate) async fn handshake(link: Rc<Link>, until: Instant, early: bool) -> Result<Connection, Lost> {
     // Closed and forgotten when it is dropped.
@@ -352,6 +355,13 @@ pub(crate) async fn handshake(link: Rc<Link>, until: Instant, early: bool) -> Re
                 return Ok(connection.ready(false));
             }
             None if rt::now() >= until => return Err(Lost::TimedOut),
+            None if link.waits_for_certificate() => {
+                let next = until.min(rt::now() + SIGN);
+                link.wait(Some(next)).await;
+                if rt::now() >= next {
+                    link.quic.borrow_mut().ping();
+                }
+            }
             None => link.wait(Some(until)).await,
         }
     }

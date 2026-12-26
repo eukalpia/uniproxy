@@ -572,6 +572,9 @@ fn telling_backend() -> u16 {
                 let n = s.read(&mut buf).unwrap_or(0);
                 let head = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}", head.len());
+                // (What comes behind it is read, too: an end with something unread would take the answer back.)
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                let _ = std::io::copy(&mut s, &mut std::io::sink());
             });
         }
     });
@@ -636,7 +639,7 @@ fn an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log() {
         let mut said = Vec::new();
         let _ = tls.read_to_end(&mut said);
         // PP2_TYPE_SSL, its length, the kind of the client, and then the result.
-        let at = said.windows(4).position(|w| w[0] == 0x20 && w[3] == 7).expect("a header with a certificate");
+        let at = said.windows(4).position(|w| w[0] == 0x20 && w[3] == 7).unwrap_or_else(|| panic!("no header with a certificate in {said:?}"));
         said[at + 4..at + 8].to_vec()
     };
     assert_eq!((verified(&expired), verified(&good)), (vec![0, 0, 0, 10], vec![0, 0, 0, 0]));

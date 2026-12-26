@@ -114,7 +114,8 @@ pub(super) fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch
             loc
         }
         RedirectKind::Prefix => {
-            let tail = tail_of(r, &parts, parts.path);
+            // (`OPTIONS *` is about the server itself, an address without a path: RFC 9112 3.2.4.)
+            let tail = tail_of(r, &parts, if parts.path == b"*" { b"/" } else { parts.path });
             let mut loc = if target == b"/" { Vec::new() } else { target };
             if loc.is_empty() {
                 if !tail.starts_with(b"/") {

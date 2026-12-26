@@ -176,6 +176,8 @@ pub(crate) struct ReqSnapshot {
     version: Version,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
     txn: Option<Rc<Txn>>,
+    /// See [`Place::as_proxy`].
+    as_proxy: bool,
 }
 
 impl ReqSnapshot {
@@ -188,6 +190,7 @@ impl ReqSnapshot {
             version: req.version,
             headers: req.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec())).collect(),
             txn: parts.txn.clone(),
+            as_proxy: parts.place.as_proxy,
         }
     }
 
@@ -208,7 +211,7 @@ impl ReqSnapshot {
             txn: self.txn.as_deref(),
             body: None,
             speaks: self.conn.speaks,
-            place: Place { w, front: self.conn.front, site: Some(site), route: Some(route) },
+            place: Place { w, front: self.conn.front, site: Some(site), route: Some(route), as_proxy: self.as_proxy },
         })
     }
 }
