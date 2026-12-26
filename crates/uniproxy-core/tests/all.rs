@@ -22,6 +22,7 @@ mod health_expect;
 mod health_fcgi;
 mod health_links;
 mod health_h2;
+mod health_host;
 mod health_named;
 mod health_per_server;
 mod health_protocols;

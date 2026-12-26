@@ -2009,7 +2009,7 @@ sites:
 | `type` | `http` у маршрута, `tcp` у listener | `tcp`, `http`, `redis`, `smtp`, `mysql`, `pgsql`, `ldap`, `ssl_hello`, `spop`, `grpc`. Можно не писать, если есть ключи одного вида: `path`, `method`, `host`, `headers`, `expect`, `disable_on_404` — это `http`, `tcp` — это `tcp` |
 | `path` | `/` | путь HTTP-проверки |
 | `method` | `GET` | метод HTTP-проверки (`http-check send meth`) |
-| `host` | адрес или TLS-имя | заголовок `Host`, log-format (`http-check send hdr host`, четвёртое слово `option httpchk`); пустая строка — запрос без Host, как HAProxy по умолчанию |
+| `host` | TLS-имя или адрес: `хост:порт` как в `to` (у `replicas` без номера места, у серверов из SRV — их текущий адрес, `name:` не влияет) | заголовок `Host`, log-format (`http-check send hdr host`, четвёртое слово `option httpchk`); пустая строка — запрос без Host, как HAProxy по умолчанию |
 | `headers` | нет | дополнительные заголовки: `{имя: значение}` |
 | `expect` | статус 2xx/3xx | правила ответа (см. ниже) |
 | `disable_on_404` | `false` | 404 переводит сервер в drain, а не в DOWN (`http-check disable-on-404`) |
