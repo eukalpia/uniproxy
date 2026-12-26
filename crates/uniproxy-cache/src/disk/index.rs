@@ -22,8 +22,9 @@ const MOST_OF_ONE: usize = 128;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Gone {
     pub name: Name,
-    /// The file that was meant: another one may have the name by now.
-    pub inode: u64,
+    /// The file that was meant: another process may have given the name to a new one by now. `None`:
+    /// whichever has the name.
+    pub inode: Option<u64>,
 }
 
 /// What is known of a file.
@@ -82,6 +83,10 @@ impl Shard {
             at = slot.next;
             Some((id, slot))
         })
+    }
+
+    fn named(&self, name: Name) -> Option<u32> {
+        self.of(name.place.resource).find(|(_, slot)| slot.known.name == name).map(|(id, _)| id)
     }
 
     fn unlink(&mut self, id: u32) {
@@ -212,12 +217,12 @@ impl Index {
     fn counted(&self, known: Known) -> Gone {
         self.bytes.fetch_sub(known.takes, Relaxed);
         self.files.fetch_sub(1, Relaxed);
-        Gone { name: known.name, inode: known.inode }
+        Gone { name: known.name, inode: Some(known.inode) }
     }
 
-    /// The fresh file for a request, and what is open of it. `variant_of` tells the variant of the
+    /// The fresh file for a request, its inode, and what is open of it. `variant_of` tells the variant of the
     /// request for what an answer varies on. Those that are not good any more go to `gone`.
-    pub fn find(&self, place: Place, rules: &Rules<'_>, variant_of: impl Fn(u8) -> u64, gone: &mut Vec<Gone>) -> Option<(Name, Option<Arc<Stored>>)> {
+    pub fn find(&self, place: Place, rules: &Rules<'_>, variant_of: impl Fn(u8) -> u64, gone: &mut Vec<Gone>) -> Option<(Name, u64, Option<Arc<Stored>>)> {
         let mut shard = self.shard(place.resource);
         shard.first.get(&place.resource)?;
         let (mut chosen, mut old) = (None, Vec::new());
@@ -236,33 +241,46 @@ impl Index {
                 continue;
             }
             if !rules.is_past(known) {
-                chosen = Some((id, known.name, slot.open.upgrade()));
+                chosen = Some((id, (known.name, known.inode, slot.open.upgrade())));
                 break;
             }
             old.push(id);
         }
         gone.extend(old.into_iter().filter_map(|id| shard.remove(id)).map(|known| self.counted(known)));
-        let (id, name, open) = chosen?;
+        let (id, found) = chosen?;
         let now = self.next_use();
         shard.unlink(id);
         shard.link_newest(id);
         if let Some(slot) = shard.slot_mut(id) {
             slot.used = now;
         }
-        Some((name, open))
+        Some(found)
     }
 
     /// The file `name` is open.
     pub fn opened(&self, name: Name, stored: &Arc<Stored>) {
         let mut shard = self.shard(name.place.resource);
-        let id = shard.of(name.place.resource).find(|(_, s)| s.known.name == name).map(|(id, _)| id);
-        if let Some(slot) = id.and_then(|id| shard.slot_mut(id)) {
+        if let Some(slot) = shard.named(name).and_then(|id| shard.slot_mut(id)) {
             slot.open = Arc::downgrade(stored);
         }
     }
 
+    /// A file was seen on the disk. False: it is not known. Another process may have put it in the place
+    /// of the one that is known: then it is the one that counts from now on.
+    pub fn seen(&self, now: Known) -> bool {
+        let mut shard = self.shard(now.name.place.resource);
+        let Some(slot) = shard.named(now.name).and_then(|id| shard.slot_mut(id)) else { return false };
+        if slot.known.inode != now.inode {
+            self.bytes.fetch_add(now.takes, Relaxed);
+            self.bytes.fetch_sub(slot.known.takes, Relaxed);
+            slot.known = Known { asked: slot.known.asked, ..now };
+            slot.open = Weak::new();
+        }
+        true
+    }
+
     pub fn has(&self, name: Name) -> bool {
-        self.shard(name.place.resource).of(name.place.resource).any(|(_, s)| s.known.name == name)
+        self.shard(name.place.resource).named(name).is_some()
     }
 
     /// A file that has just been written. As in memory, it takes the place of the one before it, of
@@ -321,11 +339,13 @@ impl Index {
         self.files.fetch_add(1, Relaxed);
     }
 
-    /// Forgets the file `name`.
-    pub fn remove(&self, name: Name) -> Option<Gone> {
+    /// Forgets the file `name`, unless another one than that with this inode has the name by now.
+    pub fn remove(&self, name: Name, inode: u64) {
         let mut shard = self.shard(name.place.resource);
-        let id = shard.of(name.place.resource).find(|(_, s)| s.known.name == name).map(|(id, _)| id)?;
-        shard.remove(id).map(|known| self.counted(known))
+        let id = shard.named(name).filter(|id| shard.slot(*id).is_some_and(|slot| slot.known.inode == inode));
+        if let Some(known) = id.and_then(|id| shard.remove(id)) {
+            self.counted(known);
+        }
     }
 
     /// Forgets the files of `resource` that `meant` tells of by when the server was asked for them.
@@ -402,7 +422,7 @@ mod tests {
     }
 
     fn find(index: &Index, resource: u128, scope: u64, variant: u64, now: u64) -> Option<Name> {
-        index.find(Place { resource, scope }, &rules(now), |vary| if vary == 0 { 0 } else { variant }, &mut Vec::new()).map(|(name, _)| name)
+        index.find(Place { resource, scope }, &rules(now), |vary| if vary == 0 { 0 } else { variant }, &mut Vec::new()).map(|(name, ..)| name)
     }
 
     #[test]
@@ -453,6 +473,20 @@ mod tests {
         assert!(find(&index, 1, 2, 0, 0).is_some());
     }
 
+    /// Two processes write under one name: what is counted, and removed, is the file that is there.
+    #[test]
+    fn a_file_of_another_process_takes_the_place_of_the_one_that_is_known() {
+        let index = Index::new();
+        let mine = known(1, 1, 0, 0, 10);
+        assert!(!index.seen(mine));
+        index.stored(mine, &rules(0));
+        assert!(index.seen(Known { inode: 2, takes: 50, ..mine }) && index.bytes() == 50);
+        index.remove(mine.name, 1);
+        assert_eq!(index.files(), 1, "that one has gone long ago");
+        assert_eq!(index.remove_all(1, |_| true), [Gone { name: mine.name, inode: Some(2) }]);
+        assert_eq!((index.files(), index.bytes()), (0, 0));
+    }
+
     #[test]
     fn a_url_that_is_asked_for_in_many_ways_has_a_bound() {
         let index = Index::new();
@@ -490,7 +524,7 @@ mod tests {
                 index.stored(known(i % 7, u64::try_from(i).unwrap(), 0, 0, 3), &rules(0));
             }
             index.remove_all(round % 7, |_| true);
-            index.remove(known(3, 3, 0, 0, 0).name);
+            index.remove(known(3, 3, 0, 0, 0).name, 1);
             index.shrink(90, usize::MAX, &mut Vec::new());
             let listed: usize = (0..7).map(|r| index.shard(r).of(r).count()).sum();
             assert_eq!((listed, index.bytes()), (index.files(), 3 * index.files() as u64));

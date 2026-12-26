@@ -7,8 +7,9 @@ use uniproxy_cache::disk::{Head, name_again};
 
 fn check(bytes: &[u8]) -> Option<Head> {
     let head = Head::decode(bytes)?;
-    let again = head.encode().unwrap();
-    assert_eq!((again.len(), &bytes[..again.len()]), (head.size(), &again[..]));
+    let again = head.encode().expect("what was read is not too long");
+    assert_eq!(again.len(), head.size());
+    assert_eq!(bytes[..again.len()], again);
     for field in &head.headers {
         assert!(!field.name.is_empty() && !field.name.contains(&b':'));
         assert!(![&field.name, &field.value].iter().any(|part| part.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))));

@@ -107,6 +107,13 @@ fn an_old_and_a_new_process_use_the_directory_together() {
         assert_eq!(ask(disk, &page("/late")).unwrap().1, b"of the new one");
     }
 
+    // Neither counts a file twice, nor leaves one that nobody counts.
+    new.look_again();
+    old.look_again();
+    for disk in [&old, &new] {
+        assert_eq!((disk.stats().files, dir.files().len()), (3, 3));
+    }
+
     // The old one is told to end. It stores nothing any more, and makes nothing go for want of room.
     put_on(&old, &page("/last"), &fresh(), b"stored just before");
     OLD_STOPS.store(true, SeqCst);
@@ -126,6 +133,34 @@ fn an_old_and_a_new_process_use_the_directory_together() {
     assert_eq!(body_of(&being_sent), letters(9000));
     drop(old);
     assert!(ask(&new, &page("/late")).is_some() && ask(&new, &page("/last")).is_some());
+}
+
+/// However many changes there are while the disk does nothing: that they were is kept, and in a bounded
+/// place.
+#[test]
+fn changes_while_the_disk_is_stuck_are_not_lost() {
+    let dir = Temp::new("changes-stuck");
+    let faults = std::sync::Arc::new(Faults::default());
+    let disk = dir.disk_of(config(20 * MB), Box::new(Faulty(dir.dir(), faults.clone())), HOST);
+    // Another process stores what this one does not know.
+    let other = dir.disk(config(20 * MB));
+    put_on(&other, &page("/theirs"), &fresh(), b"x");
+    put_on(&disk, &page("/mine"), &fresh(), b"x");
+    faults.stuck.store(true, SeqCst);
+    assert!(give(&cache_on(&disk), &page("/last"), &fresh(), b"x"));
+    let c = cache_on(&disk);
+    page("/mine").method("POST").invalidate(&c);
+    page("/theirs").method("POST").invalidate(&c);
+    for i in 0..70_000 {
+        let target: &'static str = Box::leak(format!("/{i}").into_boxed_str());
+        page(target).method("POST").invalidate(&c);
+    }
+    assert!(ask(&disk, &page("/mine")).is_none());
+    faults.stuck.store(false, SeqCst);
+    wait_for("the files go", || dir.files().is_empty());
+    assert_eq!(disk.stats().files, 0);
+    assert!(ask(&other, &page("/theirs")).is_none());
+    put_on(&disk, &page("/mine"), &fresh(), b"new");
 }
 
 /// A change before the directory is read counts for what is found there.

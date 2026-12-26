@@ -140,20 +140,20 @@ impl Shared {
     }
 
     fn found(&self, name: Name, stat: &Stat, now: u64) {
-        if self.index.has(name) {
-            return;
-        }
         // Whatever this process has been told to forget since it began is not taken from before.
         const BEFORE: u64 = 0;
         let resource = name.place.resource;
         // (The time of a file is the end of its freshness.)
         let fresh_until = u64::try_from(stat.modified.secs).unwrap_or(0);
         let known = Known { name, inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until, asked: BEFORE };
+        if self.index.seen(known) {
+            return;
+        }
         let is_good = fresh_until > now && !self.has_changed(resource, BEFORE);
         if !is_good || !self.index.found(known) {
             // (It may be known by now: it has just been written.)
             if !self.index.has(name) {
-                self.unlink(&[Gone { name, inode: stat.inode }]);
+                self.unlink(&[Gone { name, inode: Some(stat.inode) }]);
             }
             return;
         }

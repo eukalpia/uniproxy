@@ -346,7 +346,7 @@ impl Writer {
                     && let Kind::Stored(name) = kind(file)
                     && !self.shared.index.has(name)
                 {
-                    found.push(Gone { name, inode: stat.inode });
+                    found.push(Gone { name, inode: Some(stat.inode) });
                 }
                 found.len() < 4096
             });
@@ -376,7 +376,7 @@ impl Shared {
     pub(super) fn unlink(&self, gone: &[Gone]) {
         for one in gone {
             let path = one.name.path();
-            if self.volume.stat(&path).is_ok_and(|now| now.inode == one.inode) {
+            if one.inode.is_none_or(|inode| self.volume.stat(&path).is_ok_and(|now| now.inode == inode)) {
                 let _ = self.volume.remove(&path);
             }
         }
@@ -384,6 +384,7 @@ impl Shared {
 
     /// Gives up all directories at once, and removes what is in them beside.
     fn clear(self: &Arc<Shared>) {
+        self.clearing.store(false, Relaxed);
         let mut emptied = Vec::new();
         for (dir, _) in self.dirs("").into_iter().filter(|(_, kind)| *kind == DirKind::Ours) {
             let name = name::emptied(&dir, self.process, self.drafts.fetch_add(1, Relaxed));

@@ -1,10 +1,11 @@
 //! The response caches of the sites: what the configuration says of them, and those on the disk, which
 //! all threads share and which begin with the process.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use uniproxy_cache::disk::{Disk, DiskConfig, Host};
+use uniproxy_cache::disk::{Disk, DiskConfig, Host, Volume};
 use uniproxy_cache::{Cache, CacheConfig, Forgotten, fingerprint};
 use uniproxy_config::Config;
 use uniproxy_config::model::{Route, RuleText, Site, SiteCache};
@@ -138,9 +139,14 @@ impl HttpService {
     /// Begins with the caches on the disk. The process runs as the user that it stays by now, and no
     /// thread serves yet.
     pub fn start_disk_caches(&self) -> Result<(), String> {
+        self.start_disk_caches_in(|path| Ok(Box::new(OwnDir::open(path)?)))
+    }
+
+    /// The same with directories that `open` opens. (The tests have some on a disk that is slow.)
+    pub fn start_disk_caches_in(&self, open: impl Fn(&Path) -> io::Result<Box<dyn Volume>>) -> Result<(), String> {
         for (site, caches, disk) in self.on_disk() {
             let host = Host { now: unix_now, stopping: rt::shutdown_requested, tell: |what| note!("{what}") };
-            let started = OwnDir::open(&disk.path).and_then(|dir| Disk::start(site, Box::new(dir), disk.config, &caches.memory, host));
+            let started = open(&disk.path).and_then(|dir| Disk::start(site, dir, disk.config, &caches.memory, host));
             let started = started.map_err(|e| format!("site {site}: cache.disk {}: {e}", disk.path.display()))?;
             let _ = disk.cache.set(started);
         }

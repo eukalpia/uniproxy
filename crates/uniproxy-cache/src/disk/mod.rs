@@ -145,6 +145,8 @@ struct Shared {
     waiting: AtomicU64,
     /// Resources that have changed while there may be files of them that the index does not know.
     sought: Mutex<HashSet<u128>>,
+    /// The thread that writes has been told to give everything up, and has not done it yet.
+    clearing: AtomicBool,
     /// The directory was read once, and a second time: from then on the index knows every file.
     loaded: AtomicBool,
     settled: AtomicBool,
@@ -190,6 +192,7 @@ pub(crate) struct Asked {
 #[derive(Debug)]
 pub(crate) struct Candidate {
     name: Name,
+    inode: u64,
     /// Somebody else is being sent it.
     pub open: Option<Arc<Stored>>,
 }
@@ -217,6 +220,7 @@ impl Disk {
             writing: Mutex::default(),
             waiting: AtomicU64::new(0),
             sought: Mutex::default(),
+            clearing: AtomicBool::new(false),
             loaded: AtomicBool::new(false),
             settled: AtomicBool::new(false),
             process: RandomState::new().hash_one(std::process::id()),
@@ -268,7 +272,8 @@ impl Disk {
     pub(crate) fn forget(&self, primary: &Primary) {
         let (shared, resource) = (self.shared(), Place::of(primary).resource);
         shared.changes.forget(change_of(resource, &shared.changes));
-        self.remove(shared.index.remove_all(resource, |_| true));
+        // (Whichever file has the name by now: it was stored before the change.)
+        self.remove(shared.index.remove_all(resource, |_| true).into_iter().map(|gone| Gone { inode: None, ..gone }).collect());
         // Another process may have stored it, or an earlier one, and it is not known here.
         if !shared.settled.load(Relaxed) || (shared.host.stopping)() {
             let mut sought = lock(&shared.sought);
@@ -286,7 +291,9 @@ impl Disk {
         let shared = self.shared();
         let had = (shared.index.files(), shared.index.bytes());
         shared.changes.forget_all();
-        self.send(Job::Clear);
+        if !shared.clearing.swap(true, Relaxed) {
+            self.send(Job::Clear);
+        }
         had
     }
 
@@ -340,7 +347,7 @@ impl Asked {
         if found.is_none() {
             self.missed();
         }
-        found.map(|(name, open)| Candidate { name, open: open.filter(|open| open.is_for(info, now)) })
+        found.map(|(name, inode, open)| Candidate { name, inode, open: open.filter(|open| open.is_for(info, now)) })
     }
 
     pub fn missed(&self) {
@@ -353,8 +360,8 @@ impl Asked {
 
     /// `small`: bodies up to this size are read with the head.
     pub fn question(&self, candidate: &Candidate, info: &RequestInfo, small: u64, now: u64) -> Question {
-        let name = candidate.name;
-        Question { disk: self.disk.clone(), name, primary: info.primary.key.clone(), variant: info.variants.encode(name.vary), small, now }
+        let &Candidate { name, inode, .. } = candidate;
+        Question { disk: self.disk.clone(), name, inode, primary: info.primary.key.clone(), variant: info.variants.encode(name.vary), small, now }
     }
 
     /// Begins to store an answer that may be stored. `None`: another one is being stored for the same

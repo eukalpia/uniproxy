@@ -7,8 +7,9 @@ use uniproxy_io::file::{Disk as Wait, File};
 
 use super::Disk;
 use super::head::{Head, TELLS_LENGTH};
-use super::index::Gone;
+use super::index::{Gone, Known};
 use super::name::{Name, Place};
+use super::write::blocks;
 use crate::key::Primary;
 use crate::policy::{self, RequestInfo};
 
@@ -42,6 +43,8 @@ impl Drop for Stored {
 pub struct Question {
     pub(super) disk: Disk,
     pub(super) name: Name,
+    /// The file that is known under this name.
+    pub(super) inode: u64,
     pub(super) primary: Vec<u8>,
     pub(super) variant: Vec<u8>,
     /// Bodies up to this size are read, too.
@@ -72,8 +75,14 @@ impl Question {
     /// that it must not.
     pub fn read(&self, wait: Wait) -> io::Result<Option<Arc<Stored>>> {
         let shared = self.disk.shared();
-        let mut inode = None;
-        match self.look(wait, &mut inode) {
+        let mut there = None;
+        let read = self.look(wait, &mut there);
+        // Another process may have replaced it.
+        if let Some(there) = there {
+            shared.index.seen(there);
+        }
+        let inode = there.map_or(self.inode, |there| there.inode);
+        match read {
             Ok(stored) => {
                 let stored = Arc::new(stored);
                 shared.index.opened(self.name, &stored);
@@ -81,22 +90,23 @@ impl Question {
             }
             Err(Bad::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
             // Another process has removed it, or somebody by hand.
-            Err(Bad::Io(e)) if e.kind() == io::ErrorKind::NotFound => drop(shared.index.remove(self.name)),
+            Err(Bad::Io(e)) if e.kind() == io::ErrorKind::NotFound => shared.index.remove(self.name, inode),
             Err(Bad::Io(e)) => shared.tell(&format!("cannot read a file: {e}")),
             Err(Bad::NotFor) => {}
             Err(Bad::Damaged | Bad::Past) => {
-                shared.index.remove(self.name);
-                self.disk.remove(inode.map(|inode| Gone { name: self.name, inode }).into_iter().collect());
+                shared.index.remove(self.name, inode);
+                self.disk.remove(vec![Gone { name: self.name, inode: Some(inode) }]);
             }
         }
         Ok(None)
     }
 
-    fn look(&self, wait: Wait, inode: &mut Option<u64>) -> Result<Stored, Bad> {
+    fn look(&self, wait: Wait, there: &mut Option<Known>) -> Result<Stored, Bad> {
         let shared = self.disk.shared();
         let file = shared.volume.read(&self.name.path(), wait)?;
         let facts = *file.facts();
-        *inode = Some(facts.inode);
+        let fresh_until = u64::try_from(facts.modified.secs).unwrap_or(0);
+        *there = Some(Known { name: self.name, inode: facts.inode, takes: blocks(facts.len), fresh_until, asked: 0 });
         // A small file comes whole with the first look.
         let first = if facts.len <= AT_HAND { facts.len } else { FIRST };
         let mut bytes = Vec::new();
@@ -107,7 +117,7 @@ impl Question {
         let at = length as u64;
         // The file was given its time when it was whole: whoever has written to it since has changed that.
         let is_whole = at.checked_add(head.len) == Some(facts.len);
-        let is_untouched = u64::try_from(facts.modified.secs) == Ok(head.fresh_until()) && facts.modified.nanos == 0;
+        let is_untouched = fresh_until == head.fresh_until() && facts.modified.nanos == 0;
         if !is_whole || !is_untouched {
             return Err(Bad::Damaged);
         }

@@ -5,12 +5,14 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::{Duration, Instant, SystemTime};
 
-use uniproxy_cache::disk::{Disk, DiskStats};
+use uniproxy_cache::disk::{Disk, DiskStats, Target, Volume};
 use uniproxy_http::{HttpOptions, HttpService};
 use uniproxy_quic::Settings;
 use uniproxy_rt as rt;
+use uniproxy_rt::file::{Disk as Wait, File, OwnDir, Stat};
 
 use crate::https::{https_front, tls_request_until};
 use crate::support::front3::front3;
@@ -477,5 +479,92 @@ fn the_operator_sees_the_cache_and_clears_it() {
         while place.files().len() != 2 {
             rt::sleep(Duration::from_millis(2)).await;
         }
+    });
+}
+
+/// A disk that does nothing while it is stuck.
+struct Slow(OwnDir, Arc<AtomicBool>);
+
+struct SlowFile(Box<dyn Target>, Arc<AtomicBool>);
+
+fn wait(stuck: &AtomicBool) {
+    while stuck.load(SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+impl Target for SlowFile {
+    fn write(&mut self, bytes: &[u8], at: u64) -> std::io::Result<()> {
+        wait(&self.1);
+        self.0.write(bytes, at)
+    }
+    fn finish(&mut self, time: SystemTime) -> std::io::Result<Stat> {
+        self.0.finish(time)
+    }
+}
+
+impl Volume for Slow {
+    fn create(&self, name: &str) -> std::io::Result<Box<dyn Target>> {
+        Volume::create(&self.0, name).map(|file| Box::new(SlowFile(file, self.1.clone())) as Box<dyn Target>)
+    }
+    fn read(&self, name: &str, how: Wait) -> std::io::Result<File> {
+        if how == Wait::Never {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        wait(&self.1);
+        self.0.read(name, how)
+    }
+    fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+        self.0.rename(from, to)
+    }
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.0.remove(name)
+    }
+    fn remove_dir(&self, name: &str) -> std::io::Result<()> {
+        self.0.remove_dir(name)
+    }
+    fn stat(&self, name: &str) -> std::io::Result<Stat> {
+        self.0.stat(name)
+    }
+    fn each(&self, name: &str, each: &mut dyn FnMut(&[u8], &Stat) -> bool) -> std::io::Result<()> {
+        self.0.each(name, each)
+    }
+    fn free(&self) -> std::io::Result<u64> {
+        self.0.free()
+    }
+}
+
+/// A disk that hangs costs the first who asks two seconds, and nobody else anything.
+#[test]
+fn a_disk_that_hangs_does_not_hold_up_the_clients() {
+    const HUGE: usize = 10_000_000;
+    let (place, stuck) = (Arc::new(Place::new("hangs")), Arc::new(AtomicBool::new(false)));
+    rt::block_on(async {
+        let b = backend(|seen| if seen.head.starts_with("GET /huge") { answer("", &letters(HUGE)) } else { answer("", &letters(LARGE)) });
+        let svc = service(&place.yaml(b.addr, ""), HttpOptions::default());
+        svc.make_cache_dirs(None, None).unwrap();
+        svc.start_disk_caches_in(|path| Ok(Box::new(Slow(OwnDir::open(path)?, stuck.clone())))).unwrap();
+        let (p, at) = (front(&svc, None), place.clone());
+        client(move || at.get(p, "/large", "")).await;
+        place.until(|now| now.stored == 1).await;
+        stuck.store(true, SeqCst);
+        let at = place.clone();
+        client(move || {
+            let took = |path: &str, len: usize| {
+                let began = Instant::now();
+                let r = at.get(p, path, "");
+                assert!(r.status == 200 && r.body.len() == len && r.header("age").is_none(), "{path}: {}", r.head);
+                began.elapsed()
+            };
+            // It is stored as long as there is a place for what waits, and given up then.
+            assert!(took("/huge", HUGE) < Duration::from_secs(4));
+            let first = took("/large", LARGE);
+            assert!(first > Duration::from_millis(1900) && first < Duration::from_secs(4), "{first:?}");
+            assert!((0..5).all(|_| took("/large", LARGE) < Duration::from_millis(900)));
+        })
+        .await;
+        assert_eq!(place.disk().stats().given_up, 1);
+        stuck.store(false, SeqCst);
+        place.until(|now| now.bytes < 2 * LARGE as u64).await;
     });
 }
