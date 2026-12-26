@@ -182,8 +182,9 @@ pub(crate) fn as_nginx_reads(path: &[u8]) -> Vec<u8> {
     while let Some(&b) = path.get(at) {
         let escaped = (b == b'%').then(|| Some(hex(path.get(at + 1))? << 4 | hex(path.get(at + 2))?)).flatten();
         at += if escaped.is_some() { 3 } else { 1 };
+        let b = escaped.unwrap_or(b);
         if !(b == b'/' && out.last() == Some(&b'/')) {
-            out.push(escaped.unwrap_or(b));
+            out.push(b);
         }
     }
     out
@@ -364,7 +365,7 @@ mod tests {
 
     #[test]
     fn what_nginx_calls_the_uri() {
-        for (path, uri) in [("/a%20b", "/a b"), ("//a///b/", "/a/b/"), ("/%d0%BF", "/\u{43f}"), ("/100%", "/100%"), ("/%zz%4", "/%zz%4"), ("/%2541", "/%41")] {
+        for (path, uri) in [("/a%20b", "/a b"), ("//a///b/", "/a/b/"), ("/%d0%BF", "/\u{43f}"), ("/100%", "/100%"), ("/%zz%4", "/%zz%4"), ("/%2541", "/%41"), ("/a/%2f%2Fb%2f/c", "/a/b/c")] {
             assert_eq!(String::from_utf8(as_nginx_reads(path.as_bytes())).unwrap(), uri, "{path}");
         }
     }
