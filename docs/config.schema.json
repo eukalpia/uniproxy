@@ -960,7 +960,7 @@
           "$ref": "#/$defs/import"
         },
         "ips": {
-          "description": "IP-адреса как IP SAN (RFC 8738).",
+          "description": "IP-адреса как IP SAN (RFC 8738); у Let's Encrypt — только с профилем shortlived.",
           "items": {
             "minLength": 2,
             "type": "string"
@@ -980,6 +980,189 @@
         "acme"
       ],
       "type": "object"
+    },
+    "dnsProvider": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cloudflare": {
+              "additionalProperties": false,
+              "properties": {
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "token": {
+                  "description": "API Token с правами Zone:Read и DNS:Edit. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "zone_id": {
+                  "description": "Зона, если у токена нет права Zone:Read.",
+                  "pattern": "^[0-9A-Fa-f]{32}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "token"
+              ],
+              "type": "object"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
+            }
+          },
+          "required": [
+            "cloudflare"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
+            "rfc2136": {
+              "additionalProperties": false,
+              "properties": {
+                "algorithm": {
+                  "default": "hmac-sha256",
+                  "description": "Алгоритм ключа.",
+                  "enum": [
+                    "hmac-sha256",
+                    "hmac-sha384",
+                    "hmac-sha512"
+                  ]
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "key": {
+                  "description": "Имя ключа TSIG.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "secret": {
+                  "description": "Ключ TSIG в base64. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "server": {
+                  "description": "IP или IP:порт сервера имён, который принимает обновления (RFC 2136). Порт по умолчанию 53.",
+                  "minLength": 2,
+                  "type": "string"
+                },
+                "zone": {
+                  "description": "Зона. Не задана — её называет сам сервер.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "server",
+                "key",
+                "secret"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "rfc2136"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acme_dns": {
+              "additionalProperties": false,
+              "properties": {
+                "accounts": {
+                  "description": "JSON по доменам: {\"example.com\": {\"username\", \"password\", \"subdomain\"}}; \"*\" — для остальных. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "ca": {
+                  "description": "PEM с корнями, которым верить, вместо публичных.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "url": {
+                  "description": "Адрес acme-dns.",
+                  "pattern": "^https?://",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url",
+                "accounts"
+              ],
+              "type": "object"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
+            }
+          },
+          "required": [
+            "acme_dns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
+            "webhook": {
+              "additionalProperties": false,
+              "properties": {
+                "ca": {
+                  "description": "PEM с корнями, которым верить, вместо публичных.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "password": {
+                  "description": "Пароль для Authorization: Basic. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "token": {
+                  "description": "Authorization: Bearer. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "Ваш сервис: POST <url>/present и <url>/cleanup с {\"fqdn\", \"value\"} (как httpreq в lego).",
+                  "pattern": "^https?://",
+                  "type": "string"
+                },
+                "user": {
+                  "description": "Имя для Authorization: Basic.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "webhook"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Кто пишет TXT-запись для dns-01 и убирает её: ровно один провайдер."
     },
     "duration": {
       "pattern": "^[1-9][0-9]*(ms|s|m|h)$",
@@ -1316,8 +1499,12 @@
           "type": "boolean"
         },
         "acme_dns_delay": {
-          "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). Обязательна с dns-01, больше нуля.",
+          "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). С dns-01 нужна она, acme_dns_cli, acme_dns_check или acme_dns_provider.",
           "type": "string"
+        },
+        "acme_dns_provider": {
+          "$ref": "#/$defs/dnsProvider",
+          "description": "С acme_challenge: dns-01: кто пишет и убирает TXT-запись."
         },
         "acme_dns_timeout": {
           "description": "Сколько ждать сигнала или записи, прежде чем отказаться (dns-timeout, 10m). Не входит в срок заказа.",
@@ -1379,6 +1566,11 @@
           "description": "Имя провайдера DNS для внешней программы (provider-name).",
           "maxLength": 256,
           "type": "string"
+        },
+        "acme_reuse_key": {
+          "default": false,
+          "description": "Новый сертификат с ключом прежнего (reuse-key в HAProxy).",
+          "type": "boolean"
         },
         "acme_scheduler": {
           "default": "auto",
@@ -1554,6 +1746,57 @@
             }
           },
           "required": [],
+          "type": "object"
+        },
+        "on_demand": {
+          "additionalProperties": false,
+          "description": "Сертификаты по требованию для сайтов с tls: on_demand (on_demand_tls в Caddy).",
+          "properties": {
+            "ask": {
+              "description": "Ваш сервис: GET <ask>?domain=<имя>. Сертификат заказывается, только если он ответил 200.",
+              "pattern": "^https?://",
+              "type": "string"
+            },
+            "at_once": {
+              "default": 4,
+              "description": "Сколько заказов идёт одновременно.",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
+            "names": {
+              "default": 10000,
+              "description": "Сколько таких сертификатов хранится.",
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "per_hour": {
+              "default": 90,
+              "description": "Сколько заказов на новые имена в час. Продления не считаются.",
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "refused": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько помнится отказ ask. По умолчанию 1m."
+            },
+            "unused": {
+              "$ref": "#/$defs/duration",
+              "description": "Сертификат, который столько никто не просил, не продлевается. По умолчанию 720h."
+            },
+            "wait": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько рукопожатие ждёт сертификат. По умолчанию 30s."
+            }
+          },
+          "required": [
+            "ask"
+          ],
           "type": "object"
         },
         "session_cache": {
@@ -5988,6 +6231,7 @@
               "enum": [
                 "auto",
                 "internal",
+                "on_demand",
                 "off"
               ]
             },
@@ -6020,17 +6264,24 @@
                   "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
                   "type": "string"
                 },
+                "dns_provider": {
+                  "$ref": "#/$defs/dnsProvider",
+                  "description": "Имя этого сайта доказывается через dns-01 этим провайдером, какой бы ни была проверка секции."
+                },
                 "import": {
                   "$ref": "#/$defs/import"
+                },
+                "on_demand": {
+                  "default": false,
+                  "description": "Сертификат на каждое имя при первом обращении (см. tls.on_demand).",
+                  "type": "boolean"
                 }
               },
-              "required": [
-                "acme"
-              ],
+              "required": [],
               "type": "object"
             }
           ],
-          "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
+          "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), on_demand (сертификат на каждое имя при первом обращении, см. tls.on_demand), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
         },
         "to": {
           "$ref": "#/$defs/backends",
@@ -7368,6 +7619,10 @@
             "description": "С dns-01: пауза до проверки записи.",
             "type": "string"
           },
+          "dns_provider": {
+            "$ref": "#/$defs/dnsProvider",
+            "description": "С dns-01: кто пишет и убирает TXT-запись."
+          },
           "dns_timeout": {
             "description": "Сколько ждать сигнала или записи (10m).",
             "type": "string"
@@ -7431,6 +7686,11 @@
             "description": "Имя провайдера DNS для внешней программы (provider-name в HAProxy); печатается с TXT-записью.",
             "maxLength": 256,
             "type": "string"
+          },
+          "reuse_key": {
+            "default": false,
+            "description": "Новый сертификат с ключом прежнего (reuse-key в HAProxy).",
+            "type": "boolean"
           },
           "vars": {
             "description": "Произвольный текст для внешней программы (acme-vars в HAProxy); печатается с TXT-записью.",

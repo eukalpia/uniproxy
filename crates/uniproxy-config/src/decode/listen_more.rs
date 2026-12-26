@@ -77,7 +77,7 @@ pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Opti
     }
     // Открыт ли порт, на котором отвечают на проверки ACME: сам он открывается только для своих сайтов.
     let answers_acme = listen.http.listener().is_some_and(|l| l.pos.is_some() || sites.iter().any(|s| s.listener.is_none()));
-    let need_http: HashSet<String> = sites.iter().filter(|s| !answers_acme && certs.need_http(&s.tls)).map(|s| s.key().into_owned()).collect();
+    let need_http: HashSet<String> = sites.iter().filter(|s| !answers_acme && certs.need_http(s)).map(|s| s.key().into_owned()).collect();
     let mut used: Vec<&str> = Vec::new();
     if let Some(Entry { value: Node { kind: Kind::Map(entries), .. }, .. }) = sites_entry {
         for site in entries {

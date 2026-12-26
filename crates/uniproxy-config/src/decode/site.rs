@@ -29,7 +29,7 @@ use super::route::decode_routes;
 use super::rules::{decode_acls, decode_header_rules, decode_rule_list};
 use super::forward_auth::decode_forward_auth;
 use super::spoe::decode_spoe_refs;
-use super::tls::{decode_client_auth, decode_tls};
+use super::tls::{decode_client_auth, decode_site_tls};
 use super::tracing::decode_trace_use;
 use super::util::{block, fields, get, text, typed, valid_ident};
 use super::visitor_id::decode_visitor_id;
@@ -123,9 +123,10 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
     let files = files.flatten();
 
     let tls = match get(entries, "tls") {
-        Some(e) => decode_tls(d, &e.value),
-        None => Some(TlsMode::Auto { section: super::acme::DEFAULT.into() }),
+        Some(e) => decode_site_tls(d, &e.value),
+        None => Some((TlsMode::Auto { section: super::acme::DEFAULT.into() }, None)),
     };
+    let (tls, dns_provider) = tls.map_or((None, None), |(tls, provider)| (Some(tls), provider));
     let rate_limit = match get(entries, "rate_limit") {
         Some(e) => typed(d, &e.value, value::parse_rate).map(Some),
         None => Some(None),
@@ -246,6 +247,11 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
             d.err(e.value.pos, format!("tls: internal: сертификат на \"{host}\" клиенты не примут: за звёздочкой нужно хотя бы два имени"), Some("например \"*.apps.internal\", или отдельный сайт на каждое имя".into()));
         }
     }
+    if let (Some(e), Some(TlsMode::OnDemand { .. })) = (get(entries, "tls"), &tls)
+        && host.parse::<std::net::IpAddr>().is_ok()
+    {
+        d.err(e.value.pos, format!("tls: on_demand: сертификат выдаётся на имя, а у сайта \"{host}\" его нет"), None);
+    }
     Some(Site {
         log: log?,
         spoe: spoe?,
@@ -268,6 +274,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         host,
         listener: None,
         tls: tls?,
+        dns_provider,
         rate_limit: rate_limit?,
         routes: routes?,
         http: http?,

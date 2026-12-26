@@ -83,6 +83,7 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         tls: TlsMode::Off,
         rate_limit: None,
         routes,
+        dns_provider: None,
         http: uniproxy_config::model::HttpMode::Redirect,
         response_headers: HeaderRules::default(),
         acls: Vec::new(),

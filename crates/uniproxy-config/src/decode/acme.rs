@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
+use super::acme_dns::decode_provider;
 use super::util::{bool_value, block, fields, get, path_text, required, string_list, text, typed, validate_email};
 
 /// The keys of one section, without the `acme_` prefix (the section `acme.<name>`).
@@ -25,6 +26,8 @@ pub(super) const SECTION_KEYS: &[&str] = &[
     "dns_check",
     "provider_name",
     "vars",
+    "dns_provider",
+    "reuse_key",
 ];
 
 const EAB_KEYS: &[&str] = &["key_id_file", "mac_key_file", "mac_alg"];
@@ -95,11 +98,30 @@ pub(super) fn decode_acme_keys(d: &mut Diags, entries: &[Entry], prefix: &str, p
         Some(e) => bool_value(d, &e.value)?,
         None => false,
     };
+    let dns_provider = match get(entries, &key("dns_provider")) {
+        Some(e) => {
+            let provider = decode_provider(d, &e.value, &key("dns_provider"))?;
+            if challenge != AcmeChallengeType::Dns01 {
+                d.err(e.key_pos, format!("{} задан без {}: dns-01", key("dns_provider"), key("challenge")), None);
+                return None;
+            }
+            if dns_cli {
+                d.err(e.key_pos, format!("{} вместе с {}: запись создаёт либо UniProxy, либо оператор", key("dns_provider"), key("dns_cli")), None);
+                return None;
+            }
+            Some(provider)
+        }
+        None => None,
+    };
+    let reuse_key = match get(entries, &key("reuse_key")) {
+        Some(e) => bool_value(d, &e.value)?,
+        None => false,
+    };
     match (challenge, dns_delay.is_some() || dns_cli || dns_check) {
-        (AcmeChallengeType::Dns01, false) => {
+        (AcmeChallengeType::Dns01, false) if dns_provider.is_none() => {
             d.err(
                 pos,
-                format!("{}: dns-01 нужен {}: true или {}: пауза до проверки записи", key("challenge"), key("dns_cli"), key("dns_delay")),
+                format!("{}: dns-01 нужен {} (UniProxy пишет запись сам), {}: true или {}: пауза до проверки записи", key("challenge"), key("dns_provider"), key("dns_cli"), key("dns_delay")),
                 None,
             );
             return None;
@@ -112,7 +134,7 @@ pub(super) fn decode_acme_keys(d: &mut Diags, entries: &[Entry], prefix: &str, p
     }
     let provider_name = free_text(d, entries, &key("provider_name"))?;
     let vars = free_text(d, entries, &key("vars"))?;
-    Some(AcmeSection { email, ca, eab, profile, key_curve, account_key, challenge, dns_delay, dns_cli, dns_timeout, dns_check, provider_name, vars })
+    Some(AcmeSection { email, ca, eab, profile, key_curve, account_key, challenge, dns_delay, dns_cli, dns_timeout, dns_check, provider_name, vars, dns_provider, reuse_key })
 }
 
 /// A text for the external DNS tool: printed in quotes, so no control characters and no double quote.
@@ -201,7 +223,6 @@ fn decode_crt_store_entry(d: &mut Diags, node: &Node) -> Option<CrtStoreAcme> {
     }
     let mut ips = Vec::new();
     if let Some(e) = get(entries, "ips") {
-        d.err(e.key_pos, "crt_store: ips пока не поддерживается: сертификаты на IP-адреса не выдаются".to_string(), Some("задайте domains".into()));
         for (text, pos) in string_list(d, &e.value, "ips")? {
             match text.parse::<std::net::IpAddr>() {
                 Ok(ip) => ips.push(ip),
@@ -224,7 +245,7 @@ fn decode_crt_store_entry(d: &mut Diags, node: &Node) -> Option<CrtStoreAcme> {
         match text(d, &e.value)? {
             "ECDSA" => {}
             "RSA" => {
-                d.err(e.value.pos, "crt_store: keytype RSA пока не поддерживается: ключи RSA не создаются".to_string(), Some("используйте ECDSA".into()));
+                d.err(e.value.pos, "crt_store: keytype RSA: ключи RSA здесь не создаются (библиотека ring их не делает)".to_string(), Some("ECDSA, или свой ключ RSA и reuse_key: true в секции acme".into()));
                 return None;
             }
             other => {
@@ -290,4 +311,26 @@ fn decode_eab(d: &mut Diags, node: &Node, key: &str) -> Option<AcmeEab> {
         None => AcmeMacAlg::default(),
     };
     Some(AcmeEab { key_id_file, mac_key_file, mac_alg })
+}
+
+/// What an entry of `crt_store` with `ips` needs of its section: addresses are not proved by dns-01 (RFC 8738, 7), and
+/// Let's Encrypt gives certificates for them only with the profile `shortlived`.
+pub(super) fn check_ips(d: &mut Diags, tls_node: &Node, tls: &GlobalTls, acme: &[NamedAcme]) {
+    let Kind::Map(entries) = &tls_node.kind else { return };
+    let Some(Kind::Seq(items)) = get(entries, "crt_store").map(|e| &e.value.kind) else { return };
+    let default = tls.default_acme();
+    for (item, entry) in items.iter().zip(&tls.crt_store).filter(|(_, e)| !e.ips.is_empty()) {
+        let section = match acme.iter().find(|a| a.name == entry.section) {
+            Some(a) => &a.section,
+            None if entry.section == DEFAULT => &default,
+            None => continue, // said elsewhere
+        };
+        if section.challenge == AcmeChallengeType::Dns01 {
+            d.err(item.pos, format!("crt_store: ips: секция {} проверяет имена через DNS, а адреса так не проверить", entry.section), Some("нужна секция с challenge: http-01 или tls-alpn-01".into()));
+        }
+        let is_lets_encrypt = section.ca.as_deref().is_none_or(|ca| ca.contains(".letsencrypt.org/"));
+        if is_lets_encrypt && section.profile.as_deref() != Some("shortlived") {
+            d.err(item.pos, format!("crt_store: ips: Let's Encrypt выдаёт сертификаты на адреса только с профилем shortlived, а у секции {} его нет", entry.section), Some("profile: shortlived (acme_profile в tls)".into()));
+        }
+    }
 }

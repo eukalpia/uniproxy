@@ -4,6 +4,7 @@
 //! умолчанию подставлены явно. Поля не `Option` там, где у значения есть
 //! умолчание; `Option` означает «отсутствие» (например, нет ограничения частоты).
 
+mod acme_dns;
 mod backend;
 mod ident;
 mod bandwidth;
@@ -47,6 +48,7 @@ mod udp;
 mod userlists;
 mod vrrp;
 
+pub use self::acme_dns::*;
 pub use self::backend::*;
 pub use self::ident::*;
 pub use self::bandwidth::*;
