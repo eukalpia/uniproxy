@@ -76,6 +76,7 @@ fn listen_object(web: bool) -> Value {
             "description": "У HTTPS: протоколы ALPN в порядке предпочтения (HAProxy bind alpn). off — без ALPN (no-alpn). По умолчанию [h2, http/1.1].",
             "anyOf": [{ "const": "off" }, { "type": "array", "minItems": 1, "items": { "enum": ["h2", "http/1.1", "http/1.0"] } }]
         });
+        props["early_data"] = json!({ "type": "boolean", "default": false, "description": "У HTTPS: клиент, который возвращается, может прислать запрос до конца рукопожатия (0-RTT, HAProxy allow-0rtt). Дальше сразу идут только безопасные методы без тела." });
         props["idle_ping"] = json!({ "$ref": "#/$defs/duration", "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)." });
     }
     object(props, &["address"])

@@ -487,6 +487,9 @@ impl Request {
         {
             crate::head::insert_header(&mut head, name.as_bytes(), addr.to_string().as_bytes());
         }
+        if plan.early.as_ref().is_some_and(|early| early.is_pending()) {
+            crate::head::insert_header(&mut head, crate::early::FIELD, b"1");
+        }
         if let Some(span) = &conn.trace {
             span.fields.write(&mut head);
             span.sends(&head, conn.server.transport().tls().is_some(), conn.server.is_http2());

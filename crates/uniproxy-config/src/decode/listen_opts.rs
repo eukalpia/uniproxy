@@ -19,6 +19,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "backlog",
     "proto",
     "alpn",
+    "early_data",
     "defer_accept",
     "tfo",
     "mss",
@@ -177,10 +178,13 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         d.err(e.key_pos, msg, hint);
         return None;
     }
-    let of_web = |e: &&Entry| matches!(e.key.as_str(), "max_connections" | "max_connections_per_second" | "idle_ping" | "alpn");
+    let of_web = |e: &&Entry| matches!(e.key.as_str(), "max_connections" | "max_connections_per_second" | "idle_ping" | "alpn" | "early_data");
     if !role.is_web() && let Some(e) = entries.iter().find(of_web) {
         let msg = match role {
             Role::Tcp if e.key == "alpn" => "протоколы tcp-listener-а пишутся в его tls: tls: {alpn: [imap]}".into(),
+            Role::Tcp if e.key == "early_data" => {
+                "early_data есть только у HTTPS: что придёт в TCP до конца рукопожатия, может оказаться повтором чужой записи, а отличить безвредное там нельзя".into()
+            }
             Role::Tcp if e.key != "idle_ping" => format!("{} пишется рядом с listen, а не внутри", e.key),
             _ => format!("{} есть только у listen.http и listen.https", e.key),
         };
@@ -195,6 +199,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     });
     let proto = field(d, entries, "proto", None, |d, n| plain_typed(d, n, "proto: h1 или h2", parse_proto).map(Some));
     let alpn = field(d, entries, "alpn", None, |d, n| decode_alpn(d, n, get(entries, "proto").is_some()).map(Some));
+    let early_data = field(d, entries, "early_data", false, bool_value);
     let defer_accept = field(d, entries, "defer_accept", false, bool_value);
     let tfo = field(d, entries, "tfo", false, bool_value);
     let mss = field(d, entries, "mss", None, |d, n| {
@@ -249,6 +254,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         idle_ping: idle_ping?,
         proto: proto?,
         alpn: alpn?,
+        early_data: early_data?,
         mode: mode?,
         user: user?,
         group: group?,

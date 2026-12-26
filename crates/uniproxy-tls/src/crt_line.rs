@@ -25,6 +25,8 @@ pub struct Line {
 /// What a line changes for its clients. Lines with equal values share one TLS configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LineTls {
+    /// `allow-0rtt`.
+    pub early_data: bool,
     /// `alpn`: the protocols, in order. `no-alpn` gives an empty list.
     pub alpn: Option<Vec<String>>,
     pub verify: Verify,
@@ -209,7 +211,8 @@ fn read_options(line: &mut Line, words: &[&str], notes: &mut Vec<(usize, String)
                 let list = schemes(&names).map_err(|e| format!("{kw}: {e}"))?;
                 *(if kw == "sigalgs" { &mut line.tls.sigalgs } else { &mut line.tls.client_sigalgs }) = Some(list);
             }
-            "allow-0rtt" | "ca-verify-file" | "ecdhe" | "ktls" | "npn" | "crt" | "ocsp" | "issuer" | "sctl" | "ocsp-update" | "jwt" => {
+            "allow-0rtt" => line.tls.early_data = true,
+            "ca-verify-file" | "ecdhe" | "ktls" | "npn" | "crt" | "ocsp" | "issuer" | "sctl" | "ocsp-update" | "jwt" => {
                 return Err(format!("параметр \"{kw}\" в crt-list пока не поддерживается"));
             }
             other => return Err(format!("неизвестный параметр в скобках: \"{other}\"")),

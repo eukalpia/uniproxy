@@ -213,6 +213,7 @@ impl Eval<'_> {
             let why = match how {
                 Suspend::Pause(time) => Wait::Time(time),
                 Suspend::Body { time, enough, no_fail } => Wait::Body { enough, time, no_fail },
+                Suspend::Handshake => Wait::Handshake,
                 Suspend::Answer => self.password(),
                 Suspend::Lookup => self.lookup(),
             };

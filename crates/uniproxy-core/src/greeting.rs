@@ -99,6 +99,14 @@ pub fn handshake_error(e: &io::Error) -> ConnError {
     }
 }
 
+/// A handshake that is not over, although the client has been heard already (early data, HAProxy `allow-0rtt`).
+pub trait Unfinished: std::fmt::Debug {
+    /// Whether what the client says may still be the repetition of what somebody has recorded.
+    fn is_pending(&self) -> bool;
+    /// Waits for the end of the handshake. `false`: it does not come.
+    fn finish<'a>(&'a self) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>>;
+}
+
 /// What the TLS handshake with a client has told.
 #[derive(Debug, Clone, Default)]
 pub struct ClientTls {
@@ -115,6 +123,8 @@ pub struct ClientTls {
     pub chain: Option<Vec<u8>>,
     /// The crt-list group whose configuration the handshake used (0: the listener's own).
     pub group: usize,
+    /// The client has sent early data.
+    pub early: Option<std::rc::Rc<dyn Unfinished>>,
 }
 
 impl ClientTls {
@@ -128,7 +138,13 @@ impl ClientTls {
             hello: client.client_hello().map(<[u8]>::to_vec),
             chain: client.peer_chain_der().map(<[u8]>::to_vec),
             group: 0,
+            early: None,
         }
+    }
+
+    /// The handshake, if it is not over.
+    pub fn pending(&self) -> Option<&std::rc::Rc<dyn Unfinished>> {
+        self.early.as_ref().filter(|early| early.is_pending())
     }
 
     pub fn own_cert(&self) -> Option<&[u8]> {
@@ -147,6 +163,7 @@ impl ClientTls {
             Fact::ClientHello => Some(Sample::Bin(Cow::Borrowed(self.hello.as_deref()?))),
             Fact::ClientChain => Some(Sample::Bin(Cow::Borrowed(self.chain.as_deref()?))),
             Fact::CrtName => Some(Sample::Str(Cow::Borrowed(self.own_name()?.as_bytes()))),
+            Fact::EarlyData => Some(Sample::Bool(self.early.as_ref()?.is_pending())),
             _ => None,
         }
     }

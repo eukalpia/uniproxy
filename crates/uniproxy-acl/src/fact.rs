@@ -92,6 +92,9 @@ pub enum Fact {
     LastEntity,
     /// `waiting_entity`: the rule whose wait had not ended when the request failed (`file:line`).
     WaitingEntity,
+    /// `ssl_fc_has_early`, `ssl_fc_early_rcvd`: there only when the client has sent early data; whether its
+    /// handshake is still not over.
+    EarlyData,
     /// `ssl_fc_*` hello fetches: the ClientHello as the client sent it (bytes, borrowed).
     ClientHello,
     /// `ssl_c_chain_der`, `ssl_c_r_dn`: the client's certificate chain, DER, leaf first.

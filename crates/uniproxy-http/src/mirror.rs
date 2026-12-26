@@ -18,6 +18,7 @@ use std::time::Duration;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_core::announce::Client;
+use uniproxy_core::greeting::Unfinished;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::Patience;
 use uniproxy_core::sessions::Session;
@@ -138,7 +139,7 @@ impl Mirror {
             head,
             body: Vec::new(),
             kind: if framing == Framing::Same { body } else { BodyKind::None },
-            facts: Facts { head: plan.server_head, idempotent: plan.idempotent, post: plan.post, safe: plan.safe, proves_connection: plan.proves_connection },
+            facts: Facts { head: plan.server_head, idempotent: plan.idempotent, post: plan.post, safe: plan.safe, proves_connection: plan.proves_connection, early: plan.early.clone() },
             peer: from.peer,
             client: from.client.map(|c| (c.src, c.dst, c.alpn.map(<[u8]>::to_vec))),
         });
@@ -232,6 +233,7 @@ struct Facts {
     post: bool,
     safe: bool,
     proves_connection: bool,
+    early: Option<Rc<dyn Unfinished>>,
 }
 
 /// A copy that is being made.
@@ -267,7 +269,7 @@ impl Duplicate {
             place.end.set(End::Failed);
             let mut ex = Exchange::new(head.len());
             let Some(plan) = Plan::of_question(&w.svc, (site, mirror.to), head, facts.proves_connection) else { return };
-            let plan = Plan { body: kind, server_head: facts.head, idempotent: facts.idempotent, post: facts.post, safe: facts.safe, ..plan };
+            let plan = Plan { body: kind, server_head: facts.head, idempotent: facts.idempotent, post: facts.post, safe: facts.safe, early: facts.early, ..plan };
             // Not the session of the client: a server that signs a connection in must not bind the client's.
             let session = Session::unlisted(peer);
             let client = client.as_ref().map(|(src, dst, alpn)| Client { src: *src, dst: *dst, alpn: alpn.as_deref() });

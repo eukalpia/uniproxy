@@ -56,6 +56,11 @@ impl Write for Wire {
         Ok(n)
     }
 
+    /// All records in one piece, as a client sends them.
+    fn write_vectored(&mut self, records: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.write(&records.iter().flat_map(|r| r.iter().copied()).collect::<Vec<u8>>())
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         self.tcp.flush()
     }

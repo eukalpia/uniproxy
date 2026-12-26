@@ -12,6 +12,7 @@ pub(super) fn listen_schema() -> Value {
             { "$ref": "#/$defs/listenAddress" },
             object(json!({
                 "address": address("Адрес: :порт или IP:порт. По умолчанию — адрес listen.https."),
+                "early_data": { "type": "boolean", "default": false, "description": "Как у listen.https: запрос до конца рукопожатия (0-RTT) от клиента, который возвращается." },
                 "interface": { "type": "string", "maxLength": 15, "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права)." },
                 "v4v6": { "type": "boolean", "description": "IPv4 и IPv6 на одном сокете." },
                 "v6only": { "type": "boolean", "description": "Только IPv6." },

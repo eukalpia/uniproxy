@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use uniproxy_addr::Addr;
 use uniproxy_cache::{Alone, Coming, Follows, Heard, Lead, ResponseView, Seat, Status, StoreTicket, Unfit, Use, Watch as Seats};
 use uniproxy_core::announce::Client;
+use uniproxy_core::greeting::Unfinished;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::Patience;
 use uniproxy_core::sessions::Session;
@@ -243,6 +244,7 @@ impl<O: Outlet> Asker<'_, '_, O> {
             pinned: Pinned { server: plan.persistence.server, forced: plan.persistence.forced },
             times: plan.times,
             packets: plan.packets,
+            early: plan.early.clone(),
             peer: self.from.peer,
             client: self.from.client.map(|c| (c.src, c.dst, c.alpn.map(<[u8]>::to_vec))),
             last_server: self.from.last_server,
@@ -393,6 +395,7 @@ pub(super) struct Template {
     pinned: Pinned,
     times: Times,
     packets: Packets,
+    early: Option<Rc<dyn Unfinished>>,
     pub peer: Addr,
     /// For a server that wants the PROXY header: the addresses of the client connection, and its protocol.
     client: Option<(Addr, Addr, Option<Vec<u8>>)>,
@@ -413,6 +416,7 @@ impl Template {
             persistence: Persistence { server: self.pinned.server, forced: self.pinned.forced, ignored: true, ..Persistence::default() },
             times: self.times,
             packets: self.packets,
+            early: self.early.clone(),
             ..Plan::of_question(&self.w.svc, (self.site, self.route), head, false)?
         })
     }

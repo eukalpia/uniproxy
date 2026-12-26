@@ -91,9 +91,11 @@ pub(super) async fn ask<O: Outlet>(
     };
     let mut refusals = 0;
     let mut repeated = false;
+    let mut early = plan.early.as_ref();
     loop {
         let conn = choice.connection_for(&mut to.watch, &mut tries, kept, ex).await?;
         on_server_session(&pages, plan, &conn, ex).await;
+        early = early.filter(|early| early.is_pending());
         let got = {
             let attempt = pin!(attempt(to.out, request, &conn, plan, w));
             to.watch.during(attempt).await.unwrap_or(Err(Miss::Final(LEFT)))
@@ -105,6 +107,13 @@ pub(super) async fn ask<O: Outlet>(
                 let status = status_of(bytes);
                 if let Some(span) = &conn.trace {
                     span.answered(status);
+                }
+                // The server does not want what may be a repetition: it gets the request when we know that it is none.
+                if status == crate::early::TOO_EARLY
+                    && let Some(early) = early.take()
+                    && to.watch.during(pin!(early.finish())).await.ok_or(LEFT)?
+                {
+                    continue;
                 }
                 let mut junk = false;
                 let again = answers

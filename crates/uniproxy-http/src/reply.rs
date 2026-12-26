@@ -86,6 +86,8 @@ pub(crate) enum Wait {
     Time(Duration),
     /// The body: `enough` bytes of it, or all, for at most `time`.
     Body { enough: usize, time: Duration, no_fail: bool },
+    /// The end of the handshake: what came before it may be a repetition.
+    Handshake,
     /// A password is checked, off the event loop: the credentials of `header` in `list`.
     Password { list: String, header: Option<Vec<u8>> },
     /// Somebody else is asked (`do-resolve`, `do-ocsp-request`).

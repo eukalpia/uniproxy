@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use quinn_proto::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use quinn_proto::{ClientConfig, EndpointConfig, IdleTimeout, ServerConfig, TransportConfig, VarInt};
+use quinn_proto::{ClientConfig, EndpointConfig, IdleTimeout, ServerConfig, TransportConfig, ValidationTokenConfig, VarInt};
 use ring::{digest, hkdf, hmac};
 
 use crate::cid::{Cids, Keeper};
 use crate::generation::{Generation, Secret};
+use crate::tokens::Used;
 
 /// Decides how fast a connection sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -56,6 +57,10 @@ pub struct Settings {
     pub resets_per_second: Option<u32>,
     /// What several machines behind one address have in common.
     pub cluster: Option<ClusterSecret>,
+    /// A client that comes back may be heard before its handshake is over (0-RTT, [`crate::Connection::is_early`]): one that
+    /// has the session that the TLS configuration keeps, and shows with a token that its address is its own. The
+    /// tokens live for so long. `None`: every client is waited for.
+    pub early_data: Option<Duration>,
 }
 
 /// The secret of a cluster (HAProxy `cluster-secret`): any of its machines takes the token that another
@@ -93,6 +98,7 @@ impl Default for Settings {
             handshakes: 1000,
             resets_per_second: None,
             cluster: None,
+            early_data: None,
         }
     }
 }
@@ -139,10 +145,21 @@ impl Settings {
 
     /// For new connections. `tls` must know TLS 1.3 and the protocols (ALPN) of the listener.
     pub(crate) fn server(&self, tls: Arc<rustls::ServerConfig>, keys: &Keys) -> io::Result<Arc<ServerConfig>> {
+        // (RFC 9001, section 4.6.1: with QUIC it is all or nothing. The windows are the limit.)
+        let early = if self.early_data.is_some() { u32::MAX } else { 0 };
+        let mut tls = tls;
+        if tls.max_early_data_size != early {
+            Arc::make_mut(&mut tls).max_early_data_size = early;
+        }
         let tls = QuicServerConfig::try_from(tls).map_err(|_| invalid(NO_INITIAL))?;
         let tokens = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&self.derive(keys, "tokens"));
         let mut config = ServerConfig::new(Arc::new(tls), Arc::new(tokens));
         config.transport_config(Arc::new(self.transport()?)).migration(self.migration);
+        if let Some(lifetime) = self.early_data {
+            let mut tokens = ValidationTokenConfig::default();
+            tokens.lifetime(lifetime).sent(2).log(Arc::new(Used::default()));
+            config.validation_token_config(tokens);
+        }
         // Every attempt is decided as it comes, so nothing waits for a decision.
         config.max_incoming(1).incoming_buffer_size(0).incoming_buffer_size_total(0);
         Ok(Arc::new(config))

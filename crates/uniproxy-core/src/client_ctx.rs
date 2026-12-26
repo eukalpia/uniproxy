@@ -125,7 +125,7 @@ impl Ctx for ClientCtx<'_> {
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
-            Fact::ClientHello | Fact::ClientChain | Fact::CrtName => self.tls?.fact(which),
+            Fact::ClientHello | Fact::ClientChain | Fact::CrtName | Fact::EarlyData => self.tls?.fact(which),
             Fact::ClientPath(_) | Fact::ClientSyn | Fact::ClientGlitches | Fact::ClientStreams => self.wire.fact(which),
             _ => self.around.fact(which),
         }

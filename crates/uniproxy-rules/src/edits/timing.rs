@@ -38,6 +38,8 @@ pub enum Suspend {
     /// `wait-for-body`: until `enough` bytes of the body are here, or all of it, and for at most
     /// `time`. After that the message fails, unless `no_fail`. The rule after it is next.
     Body { time: Duration, enough: usize, no_fail: bool },
+    /// `wait-for-handshake`: until the handshake of a client that has sent early data is over. The rule after it is next.
+    Handshake,
     /// A fetch has asked for what is not known yet ([`uniproxy_acl::ctx::Ctx::undecided`]). The
     /// same rule is next.
     Answer,

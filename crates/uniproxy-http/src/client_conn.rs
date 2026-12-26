@@ -9,7 +9,7 @@ use uniproxy_addr::Addr;
 use uniproxy_config::model::Trusted;
 use uniproxy_core::announce::Client;
 use uniproxy_core::front_rules::Guest;
-use uniproxy_core::greeting::{ClientTls, Ends};
+use uniproxy_core::greeting::{ClientTls, Ends, Unfinished};
 use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_core::client_ctx::Wire;
 use uniproxy_core::sessions::Session;
@@ -139,6 +139,11 @@ impl ClientConn {
             announced: self.announced.as_ref(),
             session: &self.session,
         }
+    }
+
+    /// Its handshake, if that is not over yet.
+    pub(crate) fn pending(&self) -> Option<&Rc<dyn Unfinished>> {
+        self.tls.as_ref()?.pending()
     }
 
     /// How a server is told of it (`send_proxy`).

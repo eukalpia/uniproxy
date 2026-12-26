@@ -302,8 +302,10 @@ impl Inner {
         }
     }
 
-    async fn let_in(self: Rc<Self>, link: Rc<Link>, Attempt { from, to, .. }: Attempt) {
-        let connected = handshake(link, rt::now() + self.shared.settings.handshake_timeout).await;
+    async fn let_in(self: Rc<Self>, link: Rc<Link>, Attempt { from, to, proven, .. }: Attempt) {
+        // (Rules look at the address. One that is not proven yet may be that of somebody else.)
+        let early = proven && self.shared.settings.early_data.is_some();
+        let connected = handshake(link, rt::now() + self.shared.settings.handshake_timeout, early).await;
         let Some(accepting) = &self.accepting else { return };
         accepting.finish_handshake(from.ip());
         if !accepting.is_over.get() {

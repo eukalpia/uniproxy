@@ -177,7 +177,8 @@ impl Newcomer {
             Err(e) => return w.lost(guest.ends, front, handshake_error(&e)),
         };
         let h2 = client.alpn() == Some(b"h2");
-        let info = ClientTls { group: group.get(), ..ClientTls::of(&client) };
+        let early = client.early_data().map(|data| crate::early::over_tcp(data, h2, limit));
+        let info = ClientTls { group: group.get(), early, ..ClientTls::of(&client) };
         let mut conn = ClientConn {
             tls: Some(Rc::new(info)),
             speaks: if h2 { Speaks::Http2 } else { Speaks::Http1 },

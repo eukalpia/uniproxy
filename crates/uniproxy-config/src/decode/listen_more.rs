@@ -43,8 +43,8 @@ fn decode_one(d: &mut Diags, e: &Entry) -> Option<MoreListen> {
     let acls = get(inner, "acls").map_or(Some(Vec::new()), |e| decode_acls(d, &e.value));
     let tcp_request = get(inner, "tcp_request").map_or(Some(Vec::new()), |e| decode_rule_list(d, &e.value));
     let (address, opts) = listener?;
-    if opts.alpn.is_some() && tls == Some(false) {
-        d.err(e.key_pos, format!("listen.more.{}: alpn есть только у TLS", e.key), Some("включите его: tls: true у адреса".into()));
+    if let Some(name) = opts.of_tls().filter(|_| tls == Some(false)) {
+        d.err(e.key_pos, format!("listen.more.{}: {name} есть только у TLS", e.key), Some("включите его: tls: true у адреса".into()));
         return None;
     }
     Some(MoreListen { name: e.key.clone(), address, tls: tls?, opts, acls: acls?, tcp_request: tcp_request? })

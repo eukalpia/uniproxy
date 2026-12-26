@@ -71,6 +71,7 @@ fn params(p: &TlsPolicy, files: Files<'_>, place: &str) -> Result<TlsParams, Str
         session_cache: p.session_cache as usize,
         cert_compression: p.certificate_compression,
         max_record: p.max_record,
+        early_data: false, // each listener says it for itself
         tickets_at: None,
         min: p.min_version,
         max: p.max_version,
@@ -138,16 +139,17 @@ fn main_tls(config: &Config, m: OfSites, params: &TlsParams, all: &Arc<ServedCer
             None => certs.resolver(),
         }
     };
-    let mut tls = configs(main_sites(config), &certs, resolver(), &alpn(config, &config.listen.https_opts), params, all, files)?;
+    let of = |early_data| TlsParams { early_data, ..params.clone() };
+    let mut tls = configs(main_sites(config), &certs, resolver(), &alpn(config, &config.listen.https_opts), &of(config.listen.https_opts.early_data), all, files)?;
     if let Some(l) = &crt {
         tls = tls.with_crt(l.router.clone());
     }
-    let http3 = match config.listen.http3 {
+    let http3 = match &config.listen.http3 {
         None => None,
-        Some(_) => {
+        Some(l) => {
             // HTTP/3 asks no one for a certificate and has no configuration per name: a line with
             // options is refused by `crt_lists::load`, so the lines here are the listener's own.
-            let tls = server_config_params(resolver(), &[http3::ALPN], params, None).map_err(|e| format!("listen.http3: tls: {e}"))?;
+            let tls = server_config_params(resolver(), &[http3::ALPN], &of(l.early_data), None).map_err(|e| format!("listen.http3: tls: {e}"))?;
             http3::check(&config.limits, tls.clone())?;
             Some(tls)
         }
@@ -228,7 +230,8 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
 /// The lines of `tls.crt_lists`, for the main addresses. `certs`: what they fall back to.
 fn crt_lines(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>, certs: &ListenerCerts) -> Result<Option<crt_lists::Loaded>, String> {
     let alpn = alpn(config, &config.listen.https_opts);
-    let inherit = crt_lists::Inherit { alpn, params: params.clone(), client: None, place: "tls".into(), is_http: true };
+    let params = TlsParams { early_data: config.listen.https_opts.early_data, ..params.clone() };
+    let inherit = crt_lists::Inherit { alpn, params, client: None, place: "tls".into(), is_http: true };
     let client_sites: Vec<String> = main_sites(config).filter(|s| s.client_auth.is_some()).map(|s| s.host.clone()).collect();
     crt_lists::load(
         all,

@@ -9,7 +9,7 @@ use uniproxy_acl::conn_error::ConnError;
 use uniproxy_acl::ctx::TlsSession;
 use uniproxy_core::client_ctx::Wire;
 use uniproxy_core::front_rules::Guest;
-use uniproxy_core::greeting::{ClientTls, Ends};
+use uniproxy_core::greeting::{ClientTls, Ends, Unfinished};
 use uniproxy_core::sessions::{Door, QuicState, Session, Way};
 use uniproxy_h3::ErrorCode;
 use uniproxy_quic::{Connection, Endpoint, Failed, Listener, Lost, Verdict};
@@ -75,7 +75,8 @@ async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, fu
             continue;
         };
         let session = Session::begin_with(&door, guest.ends.client, way);
-        let mut conn = known(&quic, guest, session);
+        let early = quic.is_early().then(|| crate::early::over_quic(&quic, worker.svc.opts.handshake_timeout));
+        let mut conn = known(&quic, early, guest, session);
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
@@ -137,11 +138,13 @@ impl Way for OverQuic {
 
 /// What is known of a client after its handshake. (The library does not tell the cipher, nor which
 /// certificate was shown.)
-fn known(quic: &Connection, guest: Guest, session: Session) -> ClientConn {
+fn known(quic: &Connection, early: Option<Rc<dyn Unfinished>>, guest: Guest, session: Session) -> ClientConn {
     let tls = ClientTls {
         sni: quic.server_name(),
         alpn: quic.protocol(),
-        session: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None, faults: Default::default() }),
+        // (Early data comes with a session that is resumed. Else nobody tells.)
+        session: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: early.is_some(), curve: None, faults: Default::default() }),
+        early,
         ..ClientTls::default()
     };
     ClientConn {

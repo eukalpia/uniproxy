@@ -97,6 +97,6 @@ impl OfSet<'_> {
 
 /// The configurations of `l`, for its certificates.
 pub(super) fn tls(config: &Config, l: &MoreListen, certs: &ListenerCerts, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<TlsConfigs, String> {
-    let params = TlsParams { tickets_at: Some(Arc::from(l.name.as_str())), ..params.clone() };
+    let params = TlsParams { tickets_at: Some(Arc::from(l.name.as_str())), early_data: l.opts.early_data, ..params.clone() };
     configs(sites_of(config, l), certs, certs.resolver(), &alpn(config, &l.opts), &params, all, files)
 }

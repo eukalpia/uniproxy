@@ -115,10 +115,10 @@ pub(super) fn ssl_fc_has_crt<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Samp
     ctx.ssl_fc().then(|| Sample::Bool(ctx.ssl_client_cert().is_some()))
 }
 
-/// `ssl_fc_has_early`: early data are only sent before the handshake completes. Rules run
-/// after the handshake, so this is always false on TLS.
+/// `ssl_fc_has_early`: the client has sent early data, and its handshake is not over: what it says may be the
+/// repetition of a recording.
 pub(super) fn ssl_fc_has_early<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.ssl_fc().then_some(Sample::Bool(false))
+    ctx.ssl_fc().then(|| Sample::Bool(matches!(ctx.fact(Fact::EarlyData), Some(Sample::Bool(true)))))
 }
 
 /// The group name OpenSSL 3.2 gives (`SSL_get0_group_name`), for the groups the TLS layer uses.
@@ -143,10 +143,9 @@ pub(super) fn ssl_bc_curve<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample
     Some(Sample::Str(std::borrow::Cow::Borrowed(name.as_bytes())))
 }
 
-/// `ssl_fc_early_rcvd`: early data are never accepted here (rustls refuses 0-RTT unless the
-/// configuration sets `max_early_data_size`, and this proxy does not), so always false.
+/// `ssl_fc_early_rcvd`: the client has sent early data on this connection, whether or not its handshake is over now.
 pub(super) fn ssl_fc_early_rcvd<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.ssl_fc().then_some(Sample::Bool(false))
+    ctx.ssl_fc().then(|| Sample::Bool(ctx.fact(Fact::EarlyData).is_some()))
 }
 
 /// `ssl_fc_err` and `ssl_bc_err`: 0. A handshake that failed ends the connection before any

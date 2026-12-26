@@ -32,16 +32,27 @@ pub(crate) struct Inherit {
 }
 
 impl Inherit {
-    /// The first protocol of a line that the listener does not speak.
-    pub(super) fn foreign<'a>(&self, tls: &'a uniproxy_tls::LineTls) -> Option<&'a str> {
+    /// What a line wants that the listener cannot do. (Of the two lists of a listener, one speaks HTTP and nothing else,
+    /// and in the other nobody can tell which early data does no harm when it comes twice.)
+    pub(super) fn refuses(&self, tls: &uniproxy_tls::LineTls) -> Option<String> {
         let is_http = |name: &str| matches!(name, "h2" | "http/1.1" | "http/1.0");
-        tls.alpn.iter().flatten().map(String::as_str).find(|name| self.is_http && !is_http(name))
+        let foreign = tls.alpn.iter().flatten().find(|name| self.is_http && !is_http(name));
+        if let Some(name) = foreign {
+            return Some(format!("alpn: \"{name}\": сайты говорят только на h2 и http/1.1"));
+        }
+        let kept = self.params.ticket_keys.is_none() && self.params.session_cache > 0;
+        match (tls.early_data, self.is_http) {
+            (true, false) => Some("allow-0rtt есть только у HTTPS".into()),
+            (true, true) if !kept => Some("allow-0rtt не работает вместе с tls.ticket_keys и с tls.session_cache: 0".into()),
+            _ => None,
+        }
     }
 }
 
 /// The effective options of a line. Two lines with equal options share a configuration.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Effective {
+    early_data: bool,
     alpn: Vec<String>,
     min: uniproxy_tls::TlsVersion,
     max: uniproxy_tls::TlsVersion,
@@ -133,8 +144,8 @@ pub(crate) fn load(all: &Arc<ServedCerts>, l: &Listener<'_>) -> Result<Option<Lo
         names.push(file.clone());
         for line in parsed.lines {
             let at = format!("{what}, строка {}", line.number);
-            if let Some(name) = l.inherit.foreign(&line.tls) {
-                return Err(format!("{at}: alpn: \"{name}\": сайты говорят только на h2 и http/1.1"));
+            if let Some(why) = l.inherit.refuses(&line.tls) {
+                return Err(format!("{at}: {why}"));
             }
             let effective = effective(&line.tls, &own).map_err(|f| format!("{at}: {}", f.russian()))?;
             if l.http3 && effective != own {
@@ -233,6 +244,7 @@ fn listener_options(inherit: &Inherit) -> Effective {
         None => (ClientCert::Never, None, None, true),
     };
     Effective {
+        early_data: inherit.params.early_data,
         alpn: inherit.alpn.clone(),
         min: inherit.params.min,
         max: inherit.params.max,
@@ -250,6 +262,7 @@ fn listener_options(inherit: &Inherit) -> Effective {
 /// The options of a line, with what it inherits from `own`.
 pub(super) fn effective(tls: &uniproxy_tls::LineTls, own: &Effective) -> Result<Effective, Fault> {
     let mut eff = own.clone();
+    eff.early_data |= tls.early_data;
     if let Some(alpn) = &tls.alpn {
         eff.alpn = alpn.clone();
     }
@@ -306,6 +319,7 @@ pub(super) fn build(
     inherit: &Inherit,
 ) -> Result<ListenerTls, String> {
     let params = TlsParams {
+        early_data: eff.early_data,
         min: eff.min,
         max: eff.max,
         cipher_suites: eff.suites.clone(),
@@ -624,8 +638,29 @@ mod tests {
         assert!(e.contains("строка 1") && e.contains("imap"), "{e}");
         let tcp = Inherit { is_http: false, ..inherit(&["imap".to_string()]) };
         let line = |list: &str| uniproxy_tls::parse_crt_list(list).unwrap().lines.remove(0).tls;
-        assert_eq!(tcp.foreign(&line("a.pem [alpn pop3]\n")), None);
-        assert_eq!(inherit(&[]).foreign(&line("a.pem [alpn h2,http/1.0]\n")), None);
+        assert_eq!(tcp.refuses(&line("a.pem [alpn pop3]\n")), None);
+        assert_eq!(inherit(&[]).refuses(&line("a.pem [alpn h2,http/1.0]\n")), None);
+    }
+
+    /// Early data comes with a session that the process keeps, and only where a repetition can be told from what it does.
+    #[test]
+    fn a_line_may_take_early_data_where_that_does_no_harm() {
+        let dir = Dir::new("early");
+        dir.cert("a", "a.test");
+        dir.cert("b", "b.test");
+        let loaded = run(&fresh(), &dir, "a.pem [allow-0rtt] a.test\nb.pem b.test\n", &[], false, false).unwrap().unwrap();
+        let (_, cfg) = loaded.router.claim(Some("a.test")).expect("a group of its own");
+        assert!(cfg.max_early_data_size > 0 && !cfg.ticketer.enabled());
+        assert_eq!(loaded.shared.current().choice(Some("b.test")).group, 0);
+        let tls = uniproxy_tls::parse_crt_list("a.pem [allow-0rtt]\n").unwrap().lines.remove(0).tls;
+        assert!(inherit(&[]).refuses(&tls).is_none());
+        let of = |change: fn(&mut Inherit)| {
+            let mut inherit = inherit(&[]);
+            change(&mut inherit);
+            inherit.refuses(&tls).unwrap_or_default()
+        };
+        assert!(of(|i| i.is_http = false).contains("HTTPS"));
+        assert!(of(|i| i.params.session_cache = 0).contains("session_cache"));
     }
 
     /// With `listen.http3`, a line with TLS options is refused at start and at run time with the same

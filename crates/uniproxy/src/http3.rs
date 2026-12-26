@@ -39,7 +39,9 @@ pub(crate) fn open(h: &Http3Listen, config: &Config, tls: Arc<ServerConfig>, thr
     };
     let generation = Generation::inherited().unwrap_or_else(Generation::only);
     let cluster = config.run.cluster_secret.as_ref().map(|s| uniproxy_quic::ClusterSecret::of(&s.0));
-    let transport = uniproxy_quic::Settings { cluster, ..uniproxy_http::http3_transport(&config.limits) };
+    // (The session lives for so long, and without it the token is not asked for.)
+    let early_data = h.early_data.then_some(config.tls.policy.session_lifetime);
+    let transport = uniproxy_quic::Settings { cluster, early_data, ..uniproxy_http::http3_transport(&config.limits) };
     let listener = Listener::on(socks, threads, tls, transport, generation)
         .map_err(|e| format!("listen.http3: {e}"))?;
     note!("http3 {}", Place::Udp(listener.local_addr()));

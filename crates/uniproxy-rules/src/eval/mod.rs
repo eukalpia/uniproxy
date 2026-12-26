@@ -103,7 +103,7 @@ impl RuleSet {
                 None => {}
             }
             // A wait ends the evaluation here, whatever the rules after it do.
-            if matches!(rule.action, Action::Pause(_) | Action::WaitForBody { .. }) {
+            if matches!(rule.action, Action::Pause(_) | Action::WaitForBody { .. } | Action::WaitForHandshake) {
                 let suspend = {
                     let view = EditedCtx::new(ctx, &*edits);
                     suspension_of(&rule.action, &view, scratch)
@@ -153,7 +153,7 @@ impl RuleSet {
         }
         match action {
             Action::Allow => return Flow::Stop(Verdict::Continue),
-            // 0-RTT is never offered, so the handshake is over when the request is read.
+            // (It has been waited for.)
             Action::WaitForHandshake => {}
             Action::EarlyHint { name, fmt } => {
                 let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);

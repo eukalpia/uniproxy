@@ -49,10 +49,15 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
         let what = match &why {
             Wait::Body { .. } => "http-buffer-request",
             Wait::Vouch(_) => "forward_auth",
-            Wait::Time(_) | Wait::Password { .. } | Wait::Lookup(_) | Wait::Statistics(_) => "",
+            Wait::Time(_) | Wait::Handshake | Wait::Password { .. } | Wait::Lookup(_) | Wait::Statistics(_) => "",
         };
         let waited = match why {
             Wait::Time(time) => request.pause(time).await,
+            Wait::Handshake => {
+                let pending = memo.pending();
+                let is_over = async { if let Some(pending) = &pending { pending.finish().await } else { true } };
+                request.unless_gone(is_over).await.and_then(|is_over| if is_over { Ok(()) } else { Err(Broken::Gone) })
+            }
             Wait::Body { enough, time, no_fail } => {
                 memo.sought = memo.sought.max(enough);
                 // (What did not come in that time is not waited for again.)

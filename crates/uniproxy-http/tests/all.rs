@@ -53,6 +53,7 @@ mod front_rules;
 mod gateway;
 mod glitches;
 mod head_stalls;
+mod early_data;
 mod early_hints;
 mod h2;
 mod h2_backend;

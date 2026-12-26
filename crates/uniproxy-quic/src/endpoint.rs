@@ -327,8 +327,8 @@ impl Inner {
     }
 }
 
-/// Waits until the handshake of a new connection is complete.
-pub(crate) async fn handshake(link: Rc<Link>, until: Instant) -> Result<Connection, Lost> {
+/// Waits until the handshake of a new connection is complete, or, if `early`, until the client may be heard before that.
+pub(crate) async fn handshake(link: Rc<Link>, until: Instant, early: bool) -> Result<Connection, Lost> {
     // Closed and forgotten when it is dropped.
     let connection = Connection::new(link.clone());
     loop {
@@ -336,10 +336,14 @@ pub(crate) async fn handshake(link: Rc<Link>, until: Instant) -> Result<Connecti
         match event {
             Some(Event::Connected) => {
                 link.flush(); // the peer waits for our last word
-                return Ok(connection.complete());
+                return Ok(connection.ready(true));
             }
             Some(Event::ConnectionLost { reason }) => return Err(reason.into()),
             Some(_) => {}
+            None if early && link.quic.borrow().has_0rtt() => {
+                link.flush();
+                return Ok(connection.ready(false));
+            }
             None if rt::now() >= until => return Err(Lost::TimedOut),
             None => link.wait(Some(until)).await,
         }

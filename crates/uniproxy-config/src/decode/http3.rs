@@ -12,7 +12,7 @@ use super::listen::{Listener, Web, decode_listen_addr};
 use super::listen_opts::{Role, decode_listen_options};
 use super::util::{fields, get, typed};
 
-const LISTEN_KEYS: &[&str] = &["address", "interface", "v4v6", "v6only", "transparent", "advertise"];
+const LISTEN_KEYS: &[&str] = &["address", "interface", "v4v6", "v6only", "transparent", "advertise", "early_data"];
 const KEYS: &[&str] = &[
     "max_streams",
     "max_total_streams",
@@ -82,7 +82,7 @@ pub(super) fn decode_listen_http3(d: &mut Diags, node: &Node, https: &Web, of_ht
         Some(e) => typed(d, &e.value, parse_advertise)?,
         None => Advertise::Own,
     };
-    Some((Http3Listen { address, opts, advertise }, given.unwrap_or(node).pos))
+    Some((Http3Listen { address, opts, advertise, early_data: own.early_data }, given.unwrap_or(node).pos))
 }
 
 /// Для проверки, не занят ли порт: UDP и TCP друг другу не мешают.

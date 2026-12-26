@@ -56,7 +56,11 @@ impl Client {
     pub async fn connect_with(addr: SocketAddr, name: &str, settings: Settings) -> std::io::Result<Client> {
         let tls = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"h3"]).unwrap();
         let dialer = Dialer::new(false, settings).unwrap();
-        let quic = dialer.connect(addr, name, &dialer.tls(tls).unwrap()).await?;
+        Ok(Client::over(dialer.connect(addr, name, &dialer.tls(tls).unwrap()).await?))
+    }
+
+    /// Speaks HTTP/3 over a connection that is there already.
+    pub fn over(quic: quic::Connection) -> Client {
         let inner = Rc::new(Inner {
             quic,
             http: RefCell::new(Connection::client(Http::client())),
@@ -68,7 +72,7 @@ impl Client {
             unread: RefCell::default(),
         });
         rt::spawn(run(inner.clone()));
-        Ok(Client(inner))
+        Client(inner)
     }
 
     /// A whole request.

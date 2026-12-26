@@ -12,6 +12,8 @@ pub struct Http3Listen {
     /// Из параметров сокета у UDP есть только `interface`, `v4v6`, `v6only` и `transparent`.
     pub opts: ListenOptions,
     pub advertise: Advertise,
+    /// `early_data`: как у `listen.https` (0-RTT).
+    pub early_data: bool,
 }
 
 /// Что ответы по HTTPS говорят клиентам об HTTP/3 в поле `alt-svc` (RFC 7838): без него браузер о

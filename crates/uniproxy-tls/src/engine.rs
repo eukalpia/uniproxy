@@ -239,6 +239,8 @@ impl Engine {
             }
             if self.takes_early_data() {
                 let _ = self.pending.set(Box::default());
+                // (It may have come together with the first message, and rustls has it and has not looked at it.)
+                self.process()?;
                 break;
             }
             self.read_more().await?;
