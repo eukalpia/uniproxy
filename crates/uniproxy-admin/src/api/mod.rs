@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
+use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, ServerConns, ServerControl, ServerRef, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
 use uniproxy_acl::sample::Sample;
 use uniproxy_core::gate::Fast;
 use uniproxy_core::lb::{Pool, Server};
@@ -122,11 +122,7 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level, bytes: &mut Byt
         let allowed = session.level() >= command.required_level();
         match command {
             Command::Wait { delay, condition, .. } if allowed => {
-                let text = wait::run(&mut api, *delay, condition.as_ref()).await;
-                if !append_bounded(&mut out, &text, max_reply, bytes) {
-                    break;
-                }
-                continue;
+                api.waited = Some(wait::run(&api, *delay, condition.as_ref()).await);
             }
             Command::ShowSess(query) if allowed => {
                 api.threads.sessions = Some(sess::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
@@ -154,6 +150,8 @@ pub(crate) struct Api<'a> {
     table: Option<TableCtl>,
     frontend: Option<FrontendCtl>,
     threads: Said,
+    /// How a `wait` has ended.
+    waited: Option<Result<String, String>>,
 }
 
 /// What the threads of the proxy have said about the command that runs next.
@@ -173,7 +171,7 @@ struct Said {
 
 impl<'a> Api<'a> {
     pub(crate) fn new(admin: &'a Admin) -> Self {
-        Api { admin, server: None, table: None, frontend: None, threads: Said::default() }
+        Api { admin, server: None, table: None, frontend: None, threads: Said::default(), waited: None }
     }
 
     fn backends(&self) -> impl Iterator<Item = &'a overview::Backend> + use<'a> {
@@ -235,6 +233,10 @@ impl Backend for Api<'_> {
 
     fn wait_check(&self, condition: &WaitCondition) -> Result<bool, String> {
         wait::check(self, condition)
+    }
+
+    fn waited(&mut self) -> Result<String, String> {
+        self.waited.take().unwrap_or_else(|| Err("Interrupted.".to_owned()))
     }
 
     fn sessions(&self, _: &SessQuery, _: usize) -> Result<SessionRows, String> {
@@ -346,12 +348,28 @@ impl Backend for Api<'_> {
         self.backends().any(|b| names(b, name))
     }
 
+    fn backend_name(&self, name: &str) -> Option<String> {
+        self.backends().find(|b| names(b, name)).map(|b| b.name.clone())
+    }
+
+    fn resolve(&self, target: &ServerRef) -> ServerRef {
+        if self.found(&target.backend, &target.server).is_some() {
+            return target.clone();
+        }
+        let whole = format!("{}/{}", target.backend, target.server);
+        let ways = || whole.match_indices('/').map(|(at, _)| (&whole[..at], &whole[at + 1..]));
+        let found = ways().find(|(backend, server)| self.found(backend, server).is_some());
+        // Without such a server, the backend at least is told right.
+        let (backend, server) = found.or_else(|| ways().filter(|(backend, _)| self.has_backend(backend)).last()).unwrap_or((&target.backend, &target.server));
+        ServerRef { backend: backend.to_owned(), server: server.to_owned() }
+    }
+
     fn control_backend(&mut self, cmd: &BackendCmd) -> Result<(), String> {
         let name = match cmd {
             BackendCmd::Publish(n) | BackendCmd::Unpublish(n) | BackendCmd::EnableDynamicCookie(n) | BackendCmd::DisableDynamicCookie(n) => n,
             BackendCmd::SetDynamicCookieKey { backend, .. } => backend,
         };
-        let found = self.backends().find(|b| b.name == *name).ok_or("No such backend.")?;
+        let found = self.backends().find(|b| names(b, name)).ok_or("No such backend.")?;
         match cmd {
             BackendCmd::Publish(_) | BackendCmd::Unpublish(_) => {
                 let flag = found.published.as_ref().ok_or("Only the backends of HTTP routes can be published.")?;
@@ -393,6 +411,7 @@ impl Backend for Api<'_> {
                 Ok(())
             }
             CounterScope::Server { server, .. } => {
+                let server = self.resolve(server);
                 let found = self.found(&server.backend, &server.server).ok_or("No such server.")?;
                 if let Some(tally) = found.tally() {
                     tally.clear();
@@ -560,6 +579,23 @@ mod tests {
         let mut admin_out = String::new();
         assert!(append_bounded(&mut admin_out, &chunk, MAX_ADMIN_REPLY, &mut admin_bytes));
         assert_eq!(admin_out.len(), chunk.len());
+    }
+
+    #[test]
+    fn a_wait_is_answered_as_the_other_commands_are() {
+        let admin = test_admin(Some("t"));
+        let run = |commands: &str| {
+            let budget = crate::budget::Budget::default();
+            uniproxy_rt::block_on(async { super::run(&admin, commands, Level::Admin, &mut budget.reserve(Level::Admin)).await })
+        };
+        assert_eq!(run("wait 1ms; wait 1ms srv-removable a/b; echo x"), "Done.\nFailed. No such backend.\nx\n");
+        assert_eq!(
+            run("set severity-output number; wait 1ms; wait 1ms be-unknown a; wait 1ms srv-removable a/b; set severity-output none; wait 1ms"),
+            "[6]: Done.\n[6]: Done.\n[3]: Failed. No such backend.\nDone.\n"
+        );
+        let budget = crate::budget::Budget::default();
+        let denied = uniproxy_rt::block_on(async { super::run(&admin, "wait 1ms; show cache; show sess", Level::User, &mut budget.reserve(Level::User)).await });
+        assert_eq!(denied, "Permission denied\n".repeat(3));
     }
 
     #[test]

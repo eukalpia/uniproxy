@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use uniproxy_addr::Addr;
-use uniproxy_api::{QuicRequest, QuicRow, ServerRef, SessOf, SessQuery, SessionRow, SessionRows};
+use uniproxy_api::{Backend as _, QuicRequest, QuicRow, ServerRef, SessOf, SessQuery, SessionRow, SessionRows};
 use uniproxy_core::lb::Pool;
 use uniproxy_core::sessions::{self, QuicState, QuicView, View, Which};
 
@@ -36,9 +36,10 @@ fn which(api: &Api<'_>, query: &SessQuery) -> Result<Which, String> {
             which.frontend = Some(name.clone());
         }
         Some(SessOf::Backend(name)) => which.servers = Some(pool(api, name)?.servers().iter().map(|s| s.number()).collect()),
-        Some(SessOf::Server(ServerRef { backend, server })) => {
-            let pool = pool(api, backend)?;
-            let server = super::find(pool, server).ok_or("No such server.")?;
+        Some(SessOf::Server(server)) => {
+            let ServerRef { backend, server } = api.resolve(server);
+            let pool = pool(api, &backend)?;
+            let server = super::find(pool, &server).ok_or("No such server.")?;
             which.servers = Some(vec![server.number()]);
         }
     }
@@ -46,7 +47,7 @@ fn which(api: &Api<'_>, query: &SessQuery) -> Result<Which, String> {
 }
 
 fn pool<'a>(api: &Api<'a>, backend: &str) -> Result<&'a Pool, String> {
-    api.backends().find(|b| b.name == backend).map(|b| &*b.pool).ok_or_else(|| "No such backend.".into())
+    api.backends().find(|b| super::names(b, backend)).map(|b| &*b.pool).ok_or_else(|| "No such backend.".into())
 }
 
 fn row(v: View, servers: &HashMap<u64, ServerRef>) -> SessionRow {

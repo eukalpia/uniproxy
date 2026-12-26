@@ -42,7 +42,7 @@ impl Roster for Api<'_> {
             return Err(NameTaken.to_string());
         }
         let maker = self.admin.maker.as_ref().ok_or("Servers cannot be added here.")?;
-        let made = maker.make(owner.mode, &to.backend, &to.server, words)?;
+        let made = maker.make(owner.mode, &backend.name, &to.server, words)?;
         let spec = &made.newcomer.spec;
         if let Some(other) = backend.pool.servers().iter().find(|s| spec.number != 0 && s.id() == spec.number) {
             return Err(format!("custom id {} already used by server '{}'", spec.number, other.name()));

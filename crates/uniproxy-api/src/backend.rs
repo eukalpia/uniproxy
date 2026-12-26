@@ -8,7 +8,7 @@ use crate::certs::CertFiles;
 use crate::ocsp::OcspFiles;
 use crate::crt_lists::CrtListFiles;
 use crate::trust::TrustFiles;
-use crate::command::{AdminState, BackendCmd, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
+use crate::command::{AdminState, BackendCmd, CounterScope, HealthState, MapEntry, MapKind, RateLimit, ServerRef, Weight};
 use crate::level::Level;
 use crate::quic::QuicQuery;
 use crate::sess::{SessQuery, SessionRows};
@@ -36,6 +36,18 @@ pub trait Backend {
     /// Whether a backend is called `name`. As in HAProxy, `#<id>` names a backend by its number.
     fn has_backend(&self, name: &str) -> bool {
         self.backend_names().iter().any(|n| n == name)
+    }
+
+    /// The name of the backend that `name` names (see [`Backend::has_backend`]).
+    fn backend_name(&self, name: &str) -> Option<String> {
+        self.backend_names().into_iter().find(|n| n == name)
+    }
+
+    /// Where the name of the backend ends in `<backend>/<server>`. The parser ends it at the last `/`, but a server
+    /// that is called by its address may have more of them (`unix:/run/app.sock`, `app.internal:80/2`), and only
+    /// the backend knows its servers.
+    fn resolve(&self, target: &ServerRef) -> ServerRef {
+        target.clone()
     }
 
     /// A server to control, or `None` when the backend or server does not exist.
@@ -185,6 +197,12 @@ pub trait Backend {
     /// `Err` with the reason when it never will. Checked again while the driver waits.
     fn wait_check(&self, _condition: &crate::command::WaitCondition) -> Result<bool, String> {
         Err("'wait' conditions are not supported here.".into())
+    }
+
+    /// How the `wait` that runs now has ended: whoever drives the commands waits before it has this one
+    /// executed.
+    fn waited(&mut self) -> Result<String, String> {
+        Err("'wait' is run by the runtime API's driver, which waits between checks.".into())
     }
 
     /// The rings of the log, for `show events` without a name.

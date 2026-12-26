@@ -617,8 +617,8 @@ pub(crate) fn duration(word: &str, unit: u64) -> Option<std::time::Duration> {
 }
 
 pub(crate) fn server_ref(word: &str) -> Option<ServerRef> {
-    // A route's backend is named `<listener>/<route>`, so the server is what follows the last `/`:
-    // a server name has no `/` in it (the configuration refuses one).
+    // A route's backend is named `<listener>/<route>`, so the server is what follows the last `/`: a
+    // name that is given to a server has none. (For the others see `Backend::resolve`.)
     let (backend, server) = word.rsplit_once('/')?;
     (!backend.is_empty() && !server.is_empty())
         .then(|| ServerRef { backend: backend.to_string(), server: server.to_string() })
