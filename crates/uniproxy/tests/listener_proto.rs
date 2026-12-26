@@ -88,8 +88,11 @@ fn proxy_with(tag: &str, http_keys: &str, https_keys: &str) -> Ports {
 
 /// The ALPN protocol that the proxy picks for `offer`, or `None` when the handshake fails.
 fn alpn_of(port: u16, offer: &[&[u8]]) -> Option<String> {
-    let mut cfg = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, offer).unwrap();
-    let cfg = Arc::make_mut(&mut cfg).clone();
+    alpn_with(port, client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, offer).unwrap())
+}
+
+/// The same with this configuration, which gets a session.
+fn alpn_with(port: u16, cfg: Arc<rustls::ClientConfig>) -> Option<String> {
     let started = Instant::now();
     let mut sock = loop {
         match TcpStream::connect(("127.0.0.1", port)) {
@@ -99,8 +102,13 @@ fn alpn_of(port: u16, offer: &[&[u8]]) -> Option<String> {
         }
     };
     sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut conn = rustls::ClientConnection::new(Arc::new(cfg), ServerName::try_from("m.test").unwrap()).unwrap();
+    let mut conn = rustls::ClientConnection::new(cfg, ServerName::try_from("m.test").unwrap()).unwrap();
     conn.complete_io(&mut sock).ok()?;
+    // (The sessions come after the handshake.)
+    let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+    if tls.conn.alpn_protocol() == Some(b"http/1.1") {
+        let _ = tls.write_all(GET).and_then(|()| tls.read(&mut [0; 1]));
+    }
     conn.alpn_protocol().map(|p| String::from_utf8_lossy(p).into_owned())
 }
 
@@ -172,4 +180,28 @@ fn a_listener_without_alpn_speaks_http_1_with_everybody() {
     let _ = tls.read_to_string(&mut answer);
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert_eq!(conn.alpn_protocol(), None);
+}
+
+/// `early_data` of a listener reaches its handshakes: a client that comes back is answered with its first message.
+#[test]
+fn a_client_that_comes_back_may_be_early_where_the_listener_says_so() {
+    let p = proxy_with("early", "", ", early_data: true");
+    let q = proxy_with("not-early", "", "");
+    for (port, takes) in [(p.https, true), (q.https, false)] {
+        let mut cfg = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"http/1.1"]).unwrap();
+        Arc::make_mut(&mut cfg).enable_early_data = true;
+        assert!(alpn_with(port, cfg.clone()).is_some());
+        let mut conn = rustls::ClientConnection::new(cfg, ServerName::try_from("m.test").unwrap()).unwrap();
+        let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(conn.early_data().map(|mut early| early.write_all(GET).unwrap()).is_some(), takes);
+        let mut answer = String::new();
+        let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+        if !takes {
+            tls.write_all(GET).unwrap();
+        }
+        let _ = tls.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(conn.is_early_data_accepted(), takes);
+    }
 }

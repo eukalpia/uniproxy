@@ -1,7 +1,7 @@
 //! Client side: TLS to backends.
 
 use std::cell::Cell;
-use std::io;
+use std::io::{self, Write};
 use std::sync::Arc;
 
 use rustls::client::{ClientConnection, Resumption, WebPkiServerVerifier};
@@ -62,6 +62,9 @@ pub struct ClientOptions {
     /// Resume sessions with the server (TLS 1.2 session IDs and tickets, TLS 1.3 tickets). `false`
     /// makes every connection a full handshake (`no-ssl-reuse`).
     pub session_reuse: bool,
+    /// What is said first may go with the first message, if the session with the server allows it (`allow-0rtt`):
+    /// see [`TlsClientStream::connect_saying`].
+    pub early_data: bool,
 }
 
 // Not derived: `identity` holds a private key, which must not reach a log through `Debug`.
@@ -75,6 +78,7 @@ impl std::fmt::Debug for ClientOptions {
             .field("crl_pem", &self.crl_pem.as_ref().map(|c| c.len()))
             .field("verify_host", &self.verify_host)
             .field("session_reuse", &self.session_reuse)
+            .field("early_data", &self.early_data)
             .finish()
     }
 }
@@ -89,6 +93,7 @@ impl Default for ClientOptions {
             crl_pem: None,
             verify_host: None,
             session_reuse: true,
+            early_data: false,
         }
     }
 }
@@ -147,6 +152,7 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
         true if unchecked => Resumption::default(),
         true => Resumption::store(Arc::new(Sessions::default())),
     };
+    cfg.enable_early_data = o.early_data;
     Ok(Arc::new(cfg))
 }
 
@@ -241,6 +247,8 @@ impl ServerCertVerifier for VerifyAs {
 pub struct TlsClientStream {
     /// Boxed, as in [`crate::TlsStream`].
     eng: Box<Engine>,
+    /// See [`TlsClientStream::take_said`].
+    said: Cell<bool>,
 }
 
 impl TlsClientStream {
@@ -252,17 +260,42 @@ impl TlsClientStream {
         server_name: ServerName<'static>,
         cfg: Arc<ClientConfig>,
     ) -> io::Result<TlsClientStream> {
+        TlsClientStream::connect_saying(tcp, server_name, cfg, &[]).await
+    }
+
+    /// The same, and `first` goes with the first message if the server has given a session that allows it
+    /// ([`ClientOptions::early_data`]). [`TlsClientStream::take_said`] tells whether the server has taken it. Whoever has
+    /// recorded it can send it to the server again: it must be something that may come twice.
+    pub async fn connect_saying(
+        tcp: TcpStream,
+        server_name: ServerName<'static>,
+        mut cfg: Arc<ClientConfig>,
+        first: &[u8],
+    ) -> io::Result<TlsClientStream> {
+        if first.is_empty() && cfg.enable_early_data {
+            // (The server would be told that something comes, and take what follows for that.)
+            Arc::make_mut(&mut cfg).enable_early_data = false;
+        }
         let sent = crate::keep::kept().server_name.then(|| match &server_name {
             ServerName::DnsName(name) => name.as_ref().to_owned(),
             _ => String::new(),
         });
         let shown = Cell::new(None);
-        let conn = crate::tickets::with_shown(&shown, || ClientConnection::new(cfg, server_name))
+        let mut conn = crate::tickets::with_shown(&shown, || ClientConnection::new(cfg, server_name))
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        // All of it or nothing: the server must not wait for the rest of it.
+        let says = !first.is_empty()
+            && conn.early_data().is_some_and(|mut early| early.bytes_left() >= first.len() && early.write_all(first).is_ok());
         let eng = Engine::new(tcp, rustls::Connection::from(conn)).with_shown(shown.get());
         let eng = Box::new(eng.sending_sni(sent.filter(|n| !n.is_empty())));
         eng.handshake().await.map_err(crate::reason::explained)?;
-        Ok(TlsClientStream { eng })
+        let said = Cell::new(says && eng.took_early_data());
+        Ok(TlsClientStream { eng, said })
+    }
+
+    /// Whether the server has got already what [`TlsClientStream::connect_saying`] was to say. Once.
+    pub fn take_said(&self) -> bool {
+        self.said.take()
     }
 
     /// See [`crate::TlsStream::recv`].

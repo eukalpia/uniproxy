@@ -393,3 +393,99 @@ fn over_http3_early_requests_go_on_and_the_others_wait() {
         assert_eq!(marks("/next"), [false]);
     });
 }
+
+/// A server over TLS that takes early data, and says of each request whether it came as that: the head, and the mark.
+struct TlsOrigin {
+    addr: SocketAddr,
+    seen: Rc<std::cell::RefCell<Vec<(String, bool)>>>,
+}
+
+fn tls_origin(answer: impl Fn(&str, bool) -> Vec<u8> + 'static) -> TlsOrigin {
+    use uniproxy_tls::TlsStream;
+    let ck = rcgen::generate_simple_self_signed(vec!["srv.test".to_owned()]).unwrap();
+    let store = CertStore::from_pem(ck.cert.pem().as_bytes(), ck.signing_key.serialize_pem().as_bytes()).unwrap();
+    let tls = server_config_params(Arc::new(store), &[b"http/1.1"], &TlsParams { early_data: true, ..TlsParams::default() }, None).unwrap();
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let origin = TlsOrigin { addr: l.local_addr().unwrap(), seen: Rc::default() };
+    let (seen, answer) = (origin.seen.clone(), Rc::new(answer));
+    rt::spawn(async move {
+        while let Ok((tcp, _)) = l.accept().await {
+            let (tls, seen, answer) = (tls.clone(), seen.clone(), answer.clone());
+            rt::spawn(async move {
+                let Ok(s) = TlsStream::accept_with(tcp, None, |_| tls, LIMIT).await else { return };
+                let is_early = s.early_data().is_some();
+                let (_, buf) = s.recv(rt::buf_pool().get()).await;
+                let head = String::from_utf8_lossy(buf.as_slice()).into_owned();
+                let bytes = answer(&head, is_early);
+                seen.borrow_mut().push((head, is_early));
+                let _ = s.send_all(uniproxy_buf::Buf::from_vec(bytes)).await;
+                let _ = s.shutdown_write().await;
+                let _ = s.recv(rt::buf_pool().get()).await;
+            });
+        }
+    });
+    origin
+}
+
+const CLOSE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+
+/// `allow-0rtt` of a server with `retry-on 0rtt-rejected`: a safe request goes with the first message to a server that has
+/// been here before, and one that the server does not want like that goes again as ever.
+#[test]
+fn a_safe_request_goes_to_the_server_with_the_first_message() {
+    rt::block_on(async {
+        let o = tls_origin(|head, is_early| match is_early && head.contains("/late") {
+            true => b"HTTP/1.1 425 Too Early\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            false => CLOSE.as_bytes().to_vec(),
+        });
+        let yaml = |early: bool, more: &str| format!("sites:\n  a.test:\n    to: [\"https://{}\"]\n    backend_tls: {{ verify: false, early_data: {early} }}\n{more}", o.addr);
+        let retry = "    retry_on: [0rtt-rejected]\n";
+        let ask = async |p: SocketAddr, method: &str, path: &str, body: &str| {
+            let head = format!("{method} {path} HTTP/1.1\r\nHost: a.test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let head = if body.is_empty() { head.replace("Content-Length: 0\r\n", "") } else { head };
+            let got = aside(move || {
+                let mut s = StdStream::connect(p).unwrap();
+                s.set_read_timeout(Some(LIMIT)).unwrap();
+                s.write_all(head.as_bytes()).unwrap();
+                let mut got = String::new();
+                let _ = s.read_to_string(&mut got);
+                got
+            })
+            .await;
+            assert!(got.starts_with("HTTP/1.1 200"), "{path}: {got}");
+        };
+        let of = |path: &str| o.seen.borrow().iter().filter(|(head, _)| head.split(' ').nth(1) == Some(path)).map(|(_, early)| *early).collect::<Vec<_>>();
+        let p = crate::support::proxy(&yaml(true, retry), HttpOptions::default());
+        ask(p, "GET", "/first", "").await;
+        ask(p, "GET", "/second", "").await;
+        ask(p, "POST", "/pay", "money").await;
+        ask(p, "DELETE", "/delete", "").await;
+        ask(p, "GET", "/late", "").await;
+        assert_eq!((of("/first"), of("/second"), of("/pay"), of("/delete"), of("/late")), (vec![false], vec![true], vec![false], vec![false], vec![true, false]));
+        // Nobody has asked for it.
+        for (n, yaml) in [yaml(true, ""), yaml(false, retry)].into_iter().enumerate() {
+            let p = crate::support::proxy(&yaml, HttpOptions::default());
+            let path = format!("/plain{n}");
+            for _ in 0..3 {
+                ask(p, "GET", &path, "").await;
+            }
+            assert_eq!(of(&path), [false; 3]);
+        }
+    });
+}
+
+/// What the client has sent as early data goes on as early data, with the word that it is.
+#[test]
+fn an_early_request_goes_to_the_server_as_one() {
+    rt::block_on(async {
+        let o = tls_origin(|_, _| CLOSE.as_bytes().to_vec());
+        let yaml = format!("sites:\n  a.test:\n    to: [\"https://{}\"]\n    backend_tls: {{ verify: false, early_data: true }}\n", o.addr);
+        let k = known(&service(&yaml, HttpOptions::default()), b"http/1.1").await;
+        let (peer, got) = k.begin(&get("/early", "")).hear(answered).await;
+        assert!(got.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&got));
+        let (head, is_early) = o.seen.borrow().iter().find(|(head, _)| head.contains("/early ")).cloned().unwrap();
+        assert!(is_early);
+        assert_eq!(head.to_ascii_lowercase().matches("early-data: 1").count(), 1, "{head}");
+        drop(peer);
+    });
+}

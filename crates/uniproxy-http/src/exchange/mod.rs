@@ -55,7 +55,7 @@ use crate::io::{BodyError, BodyLimits, Idle, Tap};
 use crate::mirror::Duplicate;
 use crate::reply::Pages;
 use crate::server_conn::ServerConn;
-use crate::service::{RouteRt, Worker};
+use crate::service::{ProxyRoute, RouteRt, Worker};
 use crate::timeline::Stages;
 use watch::{Caller, Watch};
 
@@ -474,6 +474,23 @@ impl Request {
             whole &= r.begin(early, &mut head).map_err(|fault| duplex::clients_fault(&fault.into(), false))?;
         }
         Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace), copy: RefCell::new(None) })
+    }
+
+    /// The request for the first message of a connection to a server (`backend_tls.early_data`), if it may go there: it does
+    /// nothing by coming twice, and either the client has said it like that, or the route asks again when a server does not
+    /// want it so (`retry_on: 0rtt-rejected`), as in HAProxy. What the server is told of itself or of a trace is
+    /// not known yet then: such a request waits for its connection.
+    fn for_first_message(&self, plan: &Plan, route: &ProxyRoute, w: &Worker) -> Option<Vec<u8>> {
+        let is_early = plan.early.as_ref().is_some_and(|early| early.is_pending());
+        let knows_all = w.svc.tracing.is_none() && w.svc.site_ext[plan.site].options.send_name_header.is_none();
+        if !(plan.safe && self.body == BodyKind::None && !plan.upgrade && plan.fastcgi.is_none() && knows_all && (is_early || route.retry_on.zero_rtt_rejected)) {
+            return None;
+        }
+        let mut head = self.head.clone();
+        if is_early {
+            crate::head::insert_header(&mut head, crate::early::FIELD, b"1");
+        }
+        Some(head)
     }
 
     /// The bytes for the server of `conn`, with the field that tells it its own address

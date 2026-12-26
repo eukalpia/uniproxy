@@ -249,8 +249,8 @@ pub fn build(
     let (more, of_more) = listeners.more(&fronts, &lists, cx);
     sites.extend(of_more);
 
-    let (h3_listen, h3_limits) = http3::finish(&quic, &globals.tune.quic, cx);
     let tls_policy = tls.policy.map_or_else(|| cx.tls_defaults.all.clone(), |(t, _)| t);
+    let (h3_listen, h3_limits) = http3::finish(&quic, &globals.tune.quic, &tls_policy, cx);
     // `tcp[].tls` inherits top-level `tls.ticket_keys` when decoding YAML unless tickets are off.
     if tls_policy.ticket_keys.is_some() {
         for (l, src_line) in tcp.iter().zip(

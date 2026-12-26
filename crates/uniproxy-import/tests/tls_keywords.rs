@@ -132,3 +132,32 @@ fn alpn_of_a_bind_for_sites_is_that_of_its_listener() {
     assert_eq!(cfg.listen.https_opts.alpn, list(&["http/1.1"]));
     assert!(notes.iter().any(|d| d.line == 3 && d.message.contains("alpn")), "{notes:#?}");
 }
+
+#[test]
+fn allow_0rtt_goes_to_the_listener_where_there_can_be_early_data() {
+    let of = |global: &str, bind: &str| {
+        let (cfg, notes) = ok(&format!("{global}{}", https(&format!(":443 ssl {CERT} {bind}"))));
+        let left_out = notes.iter().any(|d| d.message.contains("allow-0rtt опущен"));
+        (cfg.listen.https_opts.early_data, left_out)
+    };
+    assert_eq!(of("", ""), (false, false));
+    assert_eq!(of("", "allow-0rtt"), (true, false));
+    assert_eq!(of("", "allow-0rtt ssl-max-ver TLSv1.2"), (false, true));
+    assert_eq!(of("", "allow-0rtt tls-ticket-keys /etc/keys"), (false, true));
+    assert_eq!(of("global\n    tune.ssl.cachesize 0\n", "allow-0rtt"), (false, true));
+}
+
+#[test]
+fn allow_0rtt_of_a_server_and_of_a_quic_bind_are_carried() {
+    let with = |server: &str| {
+        let (cfg, _) = ok(&https(":80").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {server}")));
+        only_proxy(&cfg, "a.example.com").clone()
+    };
+    assert!(with("ssl allow-0rtt").backend_tls.early_data);
+    assert!(!with("ssl").backend_tls.early_data && !with("ssl allow-0rtt no-ssl-reuse").backend_tls.early_data);
+    let quic = |more: &str| {
+        let src = https(&format!(":443 ssl {CERT}")).replacen("    mode http\n", &format!("    bind quic4@:443 ssl {CERT} alpn h3 {more}\n    mode http\n"), 1);
+        ok(&src).0.listen.http3.expect("HTTP/3").early_data
+    };
+    assert!(quic("allow-0rtt") && !quic(""));
+}

@@ -1170,8 +1170,8 @@
   note: "повтор идёт на другой сервер; на единственный (или привязанный cookie/stick) — на тот же, после паузы min(1s, timeout connect); пауза прерывается уходом клиента в HTTP; в TCP прерывается, только если abort_on_close (как HAProxy, где уход клиента без abortonclose не отменяет connect)"
 "proxy/retry-on":
   status: done
-  ours: "retry_on -> crates/uniproxy-config decode.rs (RetryOn), crates/uniproxy-http/src/exchange/acquire.rs (Tries); тесты retry_on_503_moves_the_request_to_the_next_server, empty_response_is_retried_only_when_asked, a_small_post_body_is_replayed_as_haproxy_does_for_a_buffered_request, a_chunked_body_is_replayed_only_when_all_of_it_is_here, retry_on_none_turns_off_connection_failure_retries_too, retry_on_reads_keywords_and_status_codes_as_a_list_or_a_string; retried_status_and_junk_responses_report_to_passive_health"
-  note: "повтор идёт на другой сервер, если он есть; 0rtt-rejected принимается, но не случается: 0-RTT к серверам не посылается; response-timeout — только до заголовков ответа, как в HAProxy; тело chunked повторяется, если оно уже целиком в буфере"
+  ours: "retry_on -> crates/uniproxy-config decode.rs (RetryOn), crates/uniproxy-http/src/exchange/acquire.rs (Tries); тесты retry_on_503_moves_the_request_to_the_next_server, empty_response_is_retried_only_when_asked, a_small_post_body_is_replayed_as_haproxy_does_for_a_buffered_request, a_chunked_body_is_replayed_only_when_all_of_it_is_here, retry_on_none_turns_off_connection_failure_retries_too, retry_on_reads_keywords_and_status_codes_as_a_list_or_a_string; retried_status_and_junk_responses_report_to_passive_health; a_safe_request_goes_to_the_server_with_the_first_message"
+  note: "повтор идёт на другой сервер, если он есть; 0rtt-rejected — вместе с allow-0rtt сервера; response-timeout — только до заголовков ответа, как в HAProxy; тело chunked повторяется, если оно уже целиком в буфере"
 "proxy/option redispatch":
   status: done
   ours: "redispatch -> crates/uniproxy-config decode.rs, crates/uniproxy-http/src/exchange/acquire.rs (redispatch_due, Tries); тесты redispatch_true_moves_the_last_retry_to_another_server, redispatch_interval_one_moves_on_the_first_retry, without_redispatch_retries_stay_on_the_cookie_server, redispatch_true_uses_the_last_retry_interval_and_integer_sets_it"
@@ -1232,8 +1232,8 @@
   note: "103 уходит клиенту перед запросом к серверу, только если запрос пересылается: при deny или ответе правилом 103 не будет (в HAProxy он уже записан в буфер ответа); правило без совпавшего условия не разрывает группу, как и в HAProxy; значение кодируется как у set-header; HTTP/2 и HTTP/3 получают interim HEADERS без конца потока"
 "action/wait-for-handshake":
   status: done
-  ours: "crates/uniproxy-rules/src/eval/mod.rs (Action::WaitForHandshake); тесты crates/uniproxy-rules/tests/eval.rs: wait_for_handshake_changes_nothing_and_the_rules_after_it_run; crates/uniproxy-rules/tests/parse.rs: wait_for_handshake_is_an_http_request_action_without_arguments"
-  note: "0-RTT не предлагается (allow-0rtt при импорте отбрасывается), поэтому рукопожатие закончено к чтению запроса и ждать нечего: действие ничего не делает"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs (Suspend::Handshake), crates/uniproxy-http/src/decide/settle.rs; тесты rules_know_early_data_and_can_wait_for_the_handshake, wait_for_handshake_changes_nothing_and_the_rules_after_it_run, wait_for_handshake_is_an_http_request_action_without_arguments"
+  note: "ждёт не дольше limits.handshake_timeout"
 "action/do-ocsp-request":
   status: done
   ours: "crates/uniproxy-tls/src/revocation.rs, crates/uniproxy-rules/src/eval/resolve.rs (Action::CheckCert), crates/uniproxy-core/src/names/lookup.rs (LookupSet::answer); тесты crates/uniproxy/tests/client_ocsp.rs: a_good_certificate_is_let_in_and_the_responder_is_asked_once, a_revoked_certificate_is_turned_away, a_tcp_listener_asks_before_it_calls_a_server; uniproxy-tls revocation::tests"
@@ -1427,6 +1427,10 @@
   status: replaced
   ours: "listen.https.alpn, listen.more.*.alpn, tcp[].tls.alpn, строки crt-list -> crates/uniproxy/src/certs.rs (alpn); тесты the_order_of_alpn_is_that_of_the_listener, alpn_of_a_bind_for_sites_is_that_of_its_listener, alpn_of_a_listener_for_sites_is_a_list_or_off, a_line_with_a_protocol_that_the_sites_do_not_speak_is_refused, ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener"
   note: "список и порядок — как в HAProxy. Осознанно иначе: клиенту без общего протокола — отказ (RFC 7301, 3.2; так же nginx), а HAProxy продолжает без ALPN; клиент только с http/1.0 (curl -0) обслуживается. У двух адресов одного фронтенда alpn один"
+"bind/allow-0rtt":
+  status: done
+  ours: "listen.https.early_data, listen.more.*.early_data, listen.http3.early_data, строки crt-list -> crates/uniproxy-tls/src/early.rs, crates/uniproxy-http/src/early.rs, crates/uniproxy-quic (is_early); тесты a_safe_request_goes_on_at_once_and_the_server_knows_that_it_is_early, a_request_that_does_something_waits_for_the_end_of_the_handshake, a_server_that_says_too_early_gets_the_request_again_after_the_handshake, a_recording_of_a_request_is_not_served, over_http2_early_requests_go_on_and_the_others_wait, over_http3_early_requests_go_on_and_the_others_wait, allow_0rtt_goes_to_the_listener_where_there_can_be_early_data"
+  note: "по умолчанию выключено. Строже HAProxy: небезопасные методы и запросы с телом ждут рукопожатия сами, без wait-for-handshake; сессия годна один раз, поэтому повтор записи не читается; по QUIC нужен ещё токен адреса; с client_auth клиента дожидаются. Без tls-ticket-keys (импорт предупреждает и опускает); у TCP-слушателей нет: импорт опускает с предупреждением"
 "bind/strict-sni":
   status: done
   ours: "tls.strict_sni, tcp[].tls.strict_sni -> crates/uniproxy-tls/src/crt_list.rs, crt_resolver.rs, cert.rs; тесты strict_sni_refuses_an_unknown_name_and_a_nameless_client, strict_sni_refuses_an_unknown_name_for_a_site_with_client_certificates (HTTPS), strict_sni_on_a_tcp_listener_refuses_an_unknown_name_and_a_nameless_client; импорт: strict_sni_on_a_bind_line_is_the_listener_setting"
@@ -1778,6 +1782,10 @@
   status: partial
   ours: "http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест alpn_takes_h2_and_http11_and_nothing_else"
   note: "только h2 и http/1.1 (другие значения — ошибка), порядок задать нельзя"
+"server/allow-0rtt":
+  status: done
+  ours: "backend_tls.early_data -> crates/uniproxy-tls/src/client.rs (connect_saying), crates/uniproxy-http/src/exchange/mod.rs (for_first_message); тесты a_safe_request_goes_to_the_server_with_the_first_message, an_early_request_goes_to_the_server_as_one, a_server_gets_the_first_request_with_the_first_message, allow_0rtt_of_a_server_and_of_a_quic_bind_are_carried"
+  note: "как в HAProxy: если клиент прислал запрос ранними данными или есть retry-on 0rtt-rejected; только безопасные методы без тела и только HTTP/1.1 (не с proto h2)"
 
 # ---------------------------------------------------------------- acl-match (7.1)
 "acl-match/str":
@@ -3947,7 +3955,7 @@
 
 "fetch-l5/ssl_fc_has_early":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session"
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты rules_know_early_data_and_can_wait_for_the_handshake, over_http3_early_requests_go_on_and_the_others_wait, ssl_fc_session_fields_describe_the_negotiated_session"
 
 "fetch-l5/ssl_c_san":
   status: done

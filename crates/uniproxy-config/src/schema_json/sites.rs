@@ -501,7 +501,8 @@ pub(super) fn backend_tls_schema() -> Value {
         "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384 (и их синонимы)." },
         "sigalgs": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Алгоритмы подписи сервера по именам OpenSSL." },
         "client_sigalgs": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Алгоритмы подписи клиентских сертификатов по именам OpenSSL." },
-        "session_reuse": { "type": "boolean", "default": true, "description": "Возобновлять сессии TLS с серверами. false — полное рукопожатие на каждое соединение (HAProxy no-ssl-reuse)." }
+        "session_reuse": { "type": "boolean", "default": true, "description": "Возобновлять сессии TLS с серверами. false — полное рукопожатие на каждое соединение (HAProxy no-ssl-reuse)." },
+        "early_data": { "type": "boolean", "default": false, "description": "Безопасный запрос без тела может уйти серверу HTTP/1.1 вместе с первым сообщением рукопожатия (0-RTT, HAProxy server allow-0rtt): если клиент сам прислал его ранними данными или задан retry_on: 0rtt-rejected." }
     }), &[])
 }
 

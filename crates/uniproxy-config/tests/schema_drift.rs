@@ -95,6 +95,7 @@ const REFUSED_FOR_THIS_PLACE: &[(&str, &str)] = &[
     ("p:listen/p:admin", "max_connections_per_second"),
     ("p:listen/p:admin", "idle_ping"),
     ("p:listen/p:admin", "alpn"),
+    ("p:listen/p:admin", "early_data"),
 ];
 
 /// The keys the decoder allows at the place of `config`, from its own message about the key.

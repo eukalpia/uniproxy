@@ -36,6 +36,8 @@ pub struct BindExtra {
     pub no_ca_names: Option<usize>,
     /// `ca-verify-file`, with its line: CAs that complete a chain and are not named to the client.
     pub ca_verify: Option<(String, usize)>,
+    /// `allow-0rtt`, with its line.
+    pub early_data: Option<usize>,
     /// `crt-ignore-err` and `ca-ignore-err`, with the line of the last one.
     pub ignored: Option<(Ignored, usize)>,
 }

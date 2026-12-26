@@ -277,3 +277,55 @@ fn early_data_is_offered_only_where_it_is_wanted() {
         }
     });
 }
+
+/// The other side of it: what we say to a server first goes with the first message, if the server has allowed it.
+#[test]
+fn a_server_gets_the_first_request_with_the_first_message() {
+    use uniproxy_tls::{ClientOptions, RootsChoice, TlsClientStream, client_config_with};
+    run(async {
+        let ca = ca();
+        let own = leaf(&ca, &["localhost"]);
+        let options = |early_data| ClientOptions { roots: RootsChoice::CustomCaPem(ca.pem.as_bytes().to_vec()), alpn: vec![b"http/1.1".to_vec()], early_data, ..ClientOptions::default() };
+        let l = listener();
+        let (takes, takes_not) = (server(&own, |_| {}, None), server(&own, |p| p.early_data = false, None));
+        let connect = async |server: &Arc<ServerConfig>, client: &Arc<ClientConfig>, first: &[u8]| {
+            let addr = l.local_addr().unwrap();
+            let ours = async {
+                let tcp = rt::TcpStream::connect(addr).await.unwrap();
+                let c = TlsClientStream::connect_saying(tcp, ServerName::try_from("localhost").unwrap(), client.clone(), first).await.unwrap();
+                let said = c.take_said();
+                assert!(!c.take_said(), "once");
+                if !said {
+                    send_bytes(&c, first).await.unwrap();
+                }
+                assert_eq!(recv_exact(&c, 2).await.unwrap(), b"ok");
+                said
+            };
+            let theirs = async {
+                let s = accept(&l, server).await.unwrap();
+                let is_early = s.early_data().is_some();
+                assert!(recv_exact(&s, first.len()).await.unwrap() == first, "all of it, and once");
+                // (The next sessions come after the end of the handshake, and before the answer then.)
+                if let Some(early) = s.early_data() {
+                    early.finish().await.unwrap();
+                }
+                send_bytes(&s, b"ok").await.unwrap();
+                let _ = recv_exact(&s, 1).await;
+                is_early
+            };
+            both(ours, theirs).await
+        };
+        let client = client_config_with(options(true)).unwrap();
+        assert_eq!(connect(&takes, &client, b"first").await, (false, false), "there is no session yet");
+        assert_eq!(connect(&takes, &client, b"again").await, (true, true));
+        assert_eq!(connect(&takes, &client, b"once more").await, (true, true));
+        assert_eq!(connect(&takes, &client, &vec![b'x'; 40_000]).await, (false, true), "too much for the first message");
+        assert_eq!(connect(&takes, &client, b"").await, (false, false), "nothing is announced when there is nothing to say");
+        assert_eq!(connect(&takes_not, &client, b"elsewhere").await, (false, false), "this server does not know the session");
+        assert_eq!(connect(&takes_not, &client, b"elsewhere").await, (false, false), "and allows nothing");
+        let careful = client_config_with(options(false)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(connect(&takes, &careful, b"later").await, (false, false));
+        }
+    });
+}

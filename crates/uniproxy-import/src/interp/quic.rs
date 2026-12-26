@@ -64,6 +64,8 @@ pub struct QuicBind {
     pub strict_sni: Option<bool>,
     /// The network options only: interface, v4v6, v6only and transparent.
     pub net: ListenOptions,
+    /// `allow-0rtt`.
+    pub early_data: bool,
     pub keys: QuicKeys,
 }
 
@@ -191,8 +193,8 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
     if tcp_only != ListenOptions::default() {
         cx.diags.warn(line, "bind quic: параметры TCP-сокета (backlog, tfo, user, mode и другие) на UDP не действуют и опущены");
     }
-    let net = network(&extra.sock);
-    p.quic.push(QuicBind { addr, line, certs, strict_sni, net, keys });
+    let (net, early_data) = (network(&extra.sock), extra.early_data.is_some());
+    p.quic.push(QuicBind { addr, line, certs, strict_sni, net, early_data, keys });
 }
 
 /// The QUIC keywords of a bind line. `false`: the line is an error, and that is said.

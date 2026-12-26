@@ -474,6 +474,11 @@
           "minItems": 1,
           "type": "array"
         },
+        "early_data": {
+          "default": false,
+          "description": "Безопасный запрос без тела может уйти серверу HTTP/1.1 вместе с первым сообщением рукопожатия (0-RTT, HAProxy server allow-0rtt): если клиент сам прислал его ранними данными или задан retry_on: 0rtt-rejected.",
+          "type": "boolean"
+        },
         "import": {
           "$ref": "#/$defs/import"
         },
@@ -2816,6 +2821,11 @@
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
                 },
+                "early_data": {
+                  "default": false,
+                  "description": "У HTTPS: клиент, который возвращается, может прислать запрос до конца рукопожатия (0-RTT, HAProxy allow-0rtt). Дальше сразу идут только безопасные методы без тела.",
+                  "type": "boolean"
+                },
                 "group": {
                   "description": "Группа файла unix-сокета.",
                   "type": [
@@ -3032,6 +3042,11 @@
                   "default": "on",
                   "description": "Сообщать о HTTP/3 в поле alt-svc ответов по HTTPS. Порт — если снаружи он другой."
                 },
+                "early_data": {
+                  "default": false,
+                  "description": "Как у listen.https: запрос до конца рукопожатия (0-RTT) от клиента, который возвращается.",
+                  "type": "boolean"
+                },
                 "import": {
                   "$ref": "#/$defs/import"
                 },
@@ -3133,6 +3148,11 @@
                 },
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                  "type": "boolean"
+                },
+                "early_data": {
+                  "default": false,
+                  "description": "У HTTPS: клиент, который возвращается, может прислать запрос до конца рукопожатия (0-RTT, HAProxy allow-0rtt). Дальше сразу идут только безопасные методы без тела.",
                   "type": "boolean"
                 },
                 "group": {
@@ -3392,6 +3412,11 @@
                   },
                   "defer_accept": {
                     "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                    "type": "boolean"
+                  },
+                  "early_data": {
+                    "default": false,
+                    "description": "У HTTPS: клиент, который возвращается, может прислать запрос до конца рукопожатия (0-RTT, HAProxy allow-0rtt). Дальше сразу идут только безопасные методы без тела.",
                     "type": "boolean"
                   },
                   "group": {

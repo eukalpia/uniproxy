@@ -116,14 +116,11 @@ fn retry_word(r: &mut RetryOn, word: &str, line: usize, cx: &mut Ctx<'_>) -> boo
         "conn-failure" => r.conn_failure = true,
         "empty-response" => r.empty_response = true,
         "response-timeout" => r.response_timeout = true,
-        "junk-response" | "0rtt-rejected" => {
+        "junk-response" => {
             cx.diags.warn(line, format!("retry-on {word} принимается, но UniProxy такой отказ не повторяет"));
-            if word == "junk-response" {
-                r.junk_response = true;
-            } else {
-                r.zero_rtt_rejected = true;
-            }
+            r.junk_response = true;
         }
+        "0rtt-rejected" => r.zero_rtt_rejected = true,
         "all-retryable-errors" => {
             r.conn_failure = true;
             r.empty_response = true;

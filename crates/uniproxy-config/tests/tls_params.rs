@@ -130,6 +130,29 @@ fn alpn_of_a_listener_for_sites_is_a_list_or_off() {
     assert_error("sites: { a.com: { to: a:1 } }\ntcp: [{ listen: { address: \":25\", alpn: [imap] }, to: a:25 }]\n", "tls: {alpn: [imap]}");
 }
 
+/// Early data comes with a session that this process keeps and that is used once.
+#[test]
+fn early_data_is_off_by_default_and_needs_a_session_that_is_kept_here() {
+    let of = |tls: &str, listen: &str| format!("tls: {{ {tls} }}\nlisten: {{ {listen} }}\nsites: {{ a.com: {{ to: a:1 }} }}\n");
+    let (https, http3) = ("https: { address: \":443\", early_data: true }", "http3: { early_data: true }");
+    let c = load(&of("", ""));
+    assert!(!c.listen.https_opts.early_data && !BackendTls::default().early_data);
+    let c = load(&of("", &format!("{https}, {http3}")));
+    assert!(c.listen.https_opts.early_data && c.listen.http3.unwrap().early_data);
+    assert!(!load(&of("", &format!("{https}, http3: on"))).listen.http3.unwrap().early_data, "HTTP/3 says it for itself");
+    for listen in [https, http3] {
+        assert_error(&of("ticket_keys: /etc/keys", listen), "early_data не работает вместе с tls.ticket_keys");
+        assert_error(&of("session_cache: 0", listen), "early_data не работает вместе с tls.session_cache");
+        assert_error(&of("max_version: \"1.2\"", listen), "early_data не работает вместе с tls.max_version");
+    }
+    assert_error(&of("", "http: { address: \":80\", early_data: true }"), "early_data есть только у TLS");
+    assert_error("sites: { a.com: { to: a:1 } }\ntcp: [{ listen: { address: \":25\", early_data: true }, to: a:25 }]\n", "early_data есть только у HTTPS");
+    let server = |keys: &str| format!("sites: {{ a.com: {{ to: \"https://a:1\", backend_tls: {{ early_data: true{keys} }} }} }}\n");
+    load(&server(""));
+    assert_error(&server(", session_reuse: false"), "только в возобновлённой сессии");
+    assert_error(&server(", max_version: \"1.2\""), "только в возобновлённой сессии");
+}
+
 #[test]
 fn tls_1_0_and_1_1_are_named_as_unsupported() {
     for v in ["1.0", "1.1"] {

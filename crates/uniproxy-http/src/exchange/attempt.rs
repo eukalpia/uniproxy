@@ -78,7 +78,8 @@ pub(super) async fn ask<O: Outlet>(
     ex: &mut Exchange,
 ) -> Result<(Acquired, GotHead), Fail> {
     let w = pages.w;
-    let choice = Choice::of(plan, route, from, pages);
+    let mut choice = Choice::of(plan, route, from, pages);
+    choice.says = request.for_first_message(plan, route, w);
     let (retry_on, answers) = (&route.retry_on, plan.times.retry_answers);
     let mut tries = Tries::new(plan.times.retries, route.redispatch.filter(|_| !plan.persistence.force_persist));
     // What must not be repeated takes a kept connection only when it is certainly open, and
@@ -96,8 +97,9 @@ pub(super) async fn ask<O: Outlet>(
         let conn = choice.connection_for(&mut to.watch, &mut tries, kept, ex).await?;
         on_server_session(&pages, plan, &conn, ex).await;
         early = early.filter(|early| early.is_pending());
+        let was_told = choice.says.is_some() && conn.server.has_got(request.head.len());
         let got = {
-            let attempt = pin!(attempt(to.out, request, &conn, plan, w));
+            let attempt = pin!(attempt(to.out, (request, was_told), &conn, plan, w));
             to.watch.during(attempt).await.unwrap_or(Err(Miss::Final(LEFT)))
         };
         ex.moved(&conn.server);
@@ -109,11 +111,15 @@ pub(super) async fn ask<O: Outlet>(
                     span.answered(status);
                 }
                 // The server does not want what may be a repetition: it gets the request when we know that it is none.
-                if status == crate::early::TOO_EARLY
-                    && let Some(early) = early.take()
-                    && to.watch.during(pin!(early.finish())).await.ok_or(LEFT)?
-                {
-                    continue;
+                if status == crate::early::TOO_EARLY && (was_told || early.is_some()) {
+                    choice.says = None;
+                    let is_over = match early.take() {
+                        Some(early) => to.watch.during(pin!(early.finish())).await.ok_or(LEFT)?,
+                        None => true,
+                    };
+                    if is_over {
+                        continue;
+                    }
                 }
                 let mut junk = false;
                 let again = answers
@@ -181,11 +187,11 @@ fn parses(head: &[u8], w: &Worker) -> bool {
     matches!(parse_response(head, &limits, Room::within(head, &limits).get()), Ok(Status::Complete { .. }))
 }
 
-/// Sends the request and waits for the response head.
-async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, w: &Worker) -> Result<GotHead, Miss> {
-    let bytes = request.bytes_for(conn, plan, w);
+/// Sends the request, if the server has not got it already, and waits for the response head.
+async fn attempt<O: Outlet>(out: &mut O, (request, was_told): (&Request, bool), conn: &Acquired, plan: &Plan, w: &Worker) -> Result<GotHead, Miss> {
     // All that is waited for is the answer.
-    let sent = match conn.server.post(bytes) {
+    let post = || if was_told { Ok(()) } else { conn.server.post(request.bytes_for(conn, plan, w)) };
+    let sent = match post() {
         Ok(()) => Ok(()),
         Err(bytes) => send_checked(&conn.server, bytes, plan.times.idle.into()).await.map(drop),
     };

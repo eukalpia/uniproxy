@@ -31,6 +31,9 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
         };
         f.push(format!("proto: {name}"));
     }
+    if o.early_data {
+        f.push("early_data: true".into());
+    }
     match o.alpn.as_deref() {
         None => {}
         Some([]) => f.push("alpn: off".into()),
@@ -126,16 +129,16 @@ pub(super) fn more(out: &mut String, all: &[MoreListen]) {
     }
 }
 
-/// What `listen.http3` takes from the options of a listener: the network ones, which UDP has too.
+/// What `listen.http3` takes from the options of a listener: the network ones, which UDP has too, and early data.
 fn network(o: &ListenOptions) -> ListenOptions {
-    ListenOptions { interface: o.interface.clone(), v4v6: o.v4v6, v6only: o.v6only, transparent: o.transparent, ..ListenOptions::default() }
+    ListenOptions { early_data: o.early_data, interface: o.interface.clone(), v4v6: o.v4v6, v6only: o.v6only, transparent: o.transparent, ..ListenOptions::default() }
 }
 
 /// `listen`. `http3`: `on` when HTTP/3 listens where HTTPS does, else its address.
 pub(super) fn listen(http: &Option<(Address, ListenOptions)>, https: &Option<(Address, ListenOptions)>, http3: &Option<(Address, ListenOptions)>) -> String {
     let h3 = match (http3, https) {
         (None, _) => String::new(),
-        (Some((a, o)), Some((of_https, https_opts))) if a == of_https && network(o) == network(https_opts) => "  http3: on\n".to_string(),
+        (Some((a, o)), Some((of_https, https_opts))) if a == of_https && !o.early_data && network(o) == network(&ListenOptions { early_data: false, ..https_opts.clone() }) => "  http3: on\n".to_string(),
         (Some((a, o)), _) => format!("  http3: {}\n", web_value(&Some((a.clone(), network(o))))),
     };
     format!("listen:\n  http: {}\n  https: {}\n{h3}", web_value(http), web_value(https))

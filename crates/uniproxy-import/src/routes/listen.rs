@@ -1,7 +1,7 @@
 //! Listeners: socket options of HTTP and HTTPS, the TLS settings and client certificates.
 //! UniProxy has one listener for the addresses of a frontend, so all its binds of one kind must agree.
 use crate::interp::{Bind, Ctx, Proxy};
-use uniproxy_config::model::{ClientAuth, ListenOptions, TlsPolicy};
+use uniproxy_config::model::{ClientAuth, ListenOptions, TlsPolicy, TlsVersion};
 
 use super::bind_tls;
 
@@ -17,7 +17,29 @@ fn sock_of(p: &Proxy, b: &Bind, cx: &mut Ctx<'_>) -> ListenOptions {
     sock.max_connections = [sock.max_connections, limit(p.maxconn, "maxconn", cx)].into_iter().flatten().min();
     sock.max_connections_per_second = limit(p.session_rate, "rate-limit sessions", cx);
     sock.alpn = alpn_of_sites(b, cx);
+    sock.early_data = early_data_of(b, cx);
     sock
+}
+
+/// `allow-0rtt` of a bind with this policy, where there can be early data: only with a session of TLS 1.3 that the
+/// process keeps.
+pub(super) fn takes_early_data(policy: &TlsPolicy, line: usize, cx: &mut Ctx<'_>) -> bool {
+    let why = if policy.max_version < TlsVersion::Tls13 {
+        "в TLS 1.2 ранних данных нет"
+    } else if policy.ticket_keys.is_some() {
+        "с tls-ticket-keys билет можно предъявить каждому процессу, и запрос выполнился бы несколько раз"
+    } else if policy.session_cache == 0 {
+        "без tune.ssl.cachesize сессию негде хранить"
+    } else {
+        return true;
+    };
+    cx.diags.warn(line, format!("bind: allow-0rtt опущен: {why}"));
+    false
+}
+
+fn early_data_of(b: &Bind, cx: &mut Ctx<'_>) -> bool {
+    let Some(line) = b.extra.early_data.filter(|_| b.ssl) else { return false };
+    b.extra.tls_policy(b.line, cx).is_some_and(|policy| takes_early_data(&policy, line, cx))
 }
 
 /// What an HTTPS bind agrees on. `None`: what it does by itself, or what `proto` says.
@@ -65,6 +87,12 @@ pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, bo
     {
         cx.diags.warn(b.line, format!("name, id и guid-prefix этого bind опущены: у слушателя с несколькими адресами они одни, как в строке {first_line}"));
         sock.names = first.names.clone();
+    }
+    if let Some((first, first_line)) = slot
+        && first.early_data != sock.early_data
+    {
+        cx.diags.warn(b.line, format!("allow-0rtt этого bind не такой, как в строке {first_line}, а слушатель у них один: ранние данные не принимаются"));
+        (first.early_data, sock.early_data) = (false, false);
     }
     if let Some((first, first_line)) = slot
         && first.alpn != sock.alpn

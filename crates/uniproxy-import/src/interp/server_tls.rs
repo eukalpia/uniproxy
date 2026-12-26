@@ -17,6 +17,8 @@ pub struct ServerTls {
     pub verify_host: Option<Option<String>>,
     /// `ssl-reuse` (true) or `no-ssl-reuse` (false); the default is reuse.
     pub session_reuse: Option<bool>,
+    /// `allow-0rtt`.
+    pub early_data: Option<bool>,
     /// `tls-tickets` (true) or `no-tls-tickets` (false).
     pub tickets: Option<bool>,
     pub versions: Versions,
@@ -102,6 +104,7 @@ pub(super) fn param(p: &mut ServerParams, opt: &str, args: &[Word], i: &mut usiz
         "no-verifyhost" => p.tls.verify_host = Some(None),
         "ssl-reuse" => p.tls.session_reuse = Some(true),
         "no-ssl-reuse" => p.tls.session_reuse = Some(false),
+        "allow-0rtt" => p.tls.early_data = Some(true),
         "sni-auto" => p.sni_auto = Some(true),
         "no-sni-auto" => p.sni_auto = Some(false),
         "crt" => match next_value(args, i) {

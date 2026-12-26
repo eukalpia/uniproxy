@@ -283,6 +283,11 @@ impl Engine {
         }
     }
 
+    /// Whether the server has taken what was sent with the first message.
+    pub(crate) fn took_early_data(&self) -> bool {
+        matches!(&*self.conn.borrow(), rustls::Connection::Client(client) if client.is_early_data_accepted())
+    }
+
     pub(crate) fn pending(&self) -> Option<&Pending> {
         self.pending.get().map(|pending| &**pending)
     }
