@@ -6507,9 +6507,9 @@
   ours: "cookie: { dynamic: true, dynamic_cookie_key } -> crates/uniproxy-config/src/decode/cookie.rs, crates/uniproxy-core/src/lb/dyncookie.rs, crates/uniproxy-http/src/service/build.rs; импорт: crates/uniproxy-import/src/interp/cookie.rs; тесты the_cookie_names_the_server_by_the_hash_of_the_key_and_follows_the_switch (uniproxy-http/tests/api_dynamic_cookie.rs)"
   note: "ключ задаётся внутри cookie (с dynamic: true), а не отдельной строкой бэкенда; на сервер с собственным cookie не действует, как в HAProxy"
 "proxy/default-server":
-  status: partial
+  status: done
   ours: "crates/uniproxy-import/src/interp.rs (default_server); тесты crates/uniproxy-import/tests/directives.rs (on_marked_down_and_up_are_carried_over, enabled_undoes_default_server_disabled)"
-  note: "опции переносятся так же, как у server (см. строки server/*), непереносимое даёт предупреждение или ошибку; не хватает: именованные default-server (name) и from <origin> у default-server"
+  note: "опции переносятся так же, как у server (см. строки server/*), непереносимое даёт предупреждение или ошибку; именованные default-server (name) и from — crates/uniproxy-import/tests/server_from.rs"
 "proxy/description":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/tables.rs (IGNORED_PROXY): предупреждение при импорте"

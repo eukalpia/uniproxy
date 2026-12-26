@@ -11,7 +11,7 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 98 | 22 | 30 | 131 | 38 | 73.9% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 110 | 43 | 22 | 5 | 21 | 78.3% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 111 | 42 | 22 | 5 | 21 | 78.6% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
 | Опции server и default-server (5.2) | 129 | 95 | 16 | 2 | 5 | 11 | 84.7% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1396** | **219** | **77** | **228** | **115** | **87.6%** |
+| **Итого** | **2035** | **1397** | **218** | **77** | **228** | **115** | **87.6%** |
 
 ## Обозначения статусов
 
@@ -403,7 +403,7 @@
 | `crt` | 4.1 (стр. 6563) | todo |  |  |
 | `declare capture` | 4.1 (стр. 6564) | done | sites.captures без header -> crates/uniproxy-http/src/txn.rs; тесты what_the_rules_capture_is_there_until_the_log_line, declared_slots_are_numbered_with_the_captured_headers | не больше 16 слотов на направление |
 | `decompression` | 4.1 (стр. 6565) | partial | sites.*.decompress -> crates/uniproxy-http/src/exchange/recode.rs, crates/uniproxy-compress/src/opening.rs; импорт: crates/uniproxy-import/src/interp/decompression.rs, routes/site_compress.rs; тесты the_server_gets_the_body_of_a_request_opened, a_response_is_opened_whatever_its_framing_is, what_cannot_be_opened_passes_or_is_refused, a_body_that_grows_beyond_all_reason_is_a_413 (crates/uniproxy-http/tests/decompress.rs); decompress_block_takes_its_defaults, decompress_refusals_with_their_places (crates/uniproxy-config/tests/compress.rs); request_and_response_directions_map_to_the_site, uslz_auto_and_unknown_algorithms_are_errors_with_their_line, both_directions_on_with_different_lists_is_an_error_at_the_backend (crates/uniproxy-import/tests/decompression.rs) | только HTTP: decompression в секции mode tcp — ошибка импорта; uslz-auto не поддержан. Один список алгоритмов на сайт (в HAProxy свой у каждого направления): при включённых обоих направлениях и разном списке — ошибка импорта. raw-deflate — это deflate. max_ratio: 100 — предел роста тела, которого в HAProxy нет (off снимает его). limits.max_body считает распакованные байты, а заявленный клиентом Content-Length проверяется по сжатым. filter decomp-req и decomp-res принимаются и ничего не добавляют; в HAProxy без algo они ошибка, здесь без decompression ничего не распаковывается. Без mode (none) алгоритмы ничего не значат, как в HAProxy |
-| `default-server` | 4.1 (стр. 6566) | partial | crates/uniproxy-import/src/interp.rs (default_server); тесты crates/uniproxy-import/tests/directives.rs (on_marked_down_and_up_are_carried_over, enabled_undoes_default_server_disabled) | опции переносятся так же, как у server (см. строки server/*), непереносимое даёт предупреждение или ошибку; не хватает: именованные default-server (name) и from <origin> у default-server |
+| `default-server` | 4.1 (стр. 6566) | done | crates/uniproxy-import/src/interp.rs (default_server); тесты crates/uniproxy-import/tests/directives.rs (on_marked_down_and_up_are_carried_over, enabled_undoes_default_server_disabled) | опции переносятся так же, как у server (см. строки server/*), непереносимое даёт предупреждение или ошибку; именованные default-server (name) и from — crates/uniproxy-import/tests/server_from.rs |
 | `default_backend` | 4.1 (стр. 6567) | replaced | короткая форма to: -> маршрут path /*, последний в списке routes; импорт переносит default_backend; в TCP — пул по умолчанию листенера (to); тесты shorthand_to_becomes_one_catch_all_route_with_defaults_filled, first_matching_route_in_config_order_wins, crates/uniproxy-import/tests/tcp_routes.rs (a_conditional_use_backend_is_a_route_with_its_pool), crates/uniproxy/tests/tcp_routes.rs (a_client_that_matches_no_route_goes_to_the_default_pool) | в HTTP отдельного ключа нет: бэкенд по умолчанию — маршрут, который берёт всё остальное. В TCP это пул листенера, а не маршрут: без него соединение, которое не подошло ни к одному маршруту, закрывается |
 | `description` | 4.1 (стр. 6568) | n/a | crates/uniproxy-import/src/interp/tables.rs (IGNORED_PROXY): предупреждение при импорте | текст для страницы статистики HAProxy; у UniProxy прокси называются своим name, описаний нет, маршруты от него не меняются |
 | `disabled` | 4.1 (стр. 6569) | done | crates/uniproxy-import/src/lib.rs (disabled: секция пропускается, backend остаётся с серверами в обслуживании); тесты crates/uniproxy-import/tests/disabled.rs (a_disabled_section_is_skipped_with_a_warning, a_disabled_backend_stays_known_to_its_frontend_with_its_servers_in_maintenance, a_backend_disabled_by_defaults_is_kept_too), crates/uniproxy-http/tests/server_options.rs (a_route_whose_servers_are_all_in_maintenance_answers_503) |  |

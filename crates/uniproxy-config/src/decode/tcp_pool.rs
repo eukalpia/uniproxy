@@ -75,8 +75,8 @@ pub(super) fn decode_pool(
         Some(n) => decode_backends(d, n, &around).and_then(|list| {
             // What the TCP pools do not do is an error, not a key without effect. `maxqueue` is for
             // clients that belong to a server, and nothing ties them to one here.
-            if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || !matches!(b.cookie, ServerCookie::Derived) || b.pool_name.is_some()) {
-                d.err(pos, "track, maxqueue, cookie и pool_name у сервера tcp не поддерживаются: только HTTP-маршруты", None);
+            if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || !matches!(b.cookie, ServerCookie::Derived) || b.pool_name.is_some() || b.redirect.is_some()) {
+                d.err(pos, "track, maxqueue, cookie, pool_name и redirect у сервера tcp не поддерживаются: только HTTP-маршруты", None);
                 return None;
             }
             Some(list)

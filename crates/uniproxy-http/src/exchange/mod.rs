@@ -21,6 +21,7 @@ mod compress;
 mod disk;
 mod duplex;
 mod facts;
+mod moved;
 mod opened;
 mod recode;
 mod respond;
@@ -399,6 +400,8 @@ enum Fail {
     /// The server has not looked at the request (HTTP/2), and we cannot send it again: its body
     /// has passed through. The client can.
     Refused,
+    /// The client is to ask the server at this place itself (`redirect` of a server).
+    Moved(std::sync::Arc<str>),
 }
 
 /// A request on its way to a server.
@@ -495,7 +498,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 // What goes with the head goes in one piece, when it is its turn.
                 request.pace.turn(Way::Up, request.sent as usize, |_| {}).await;
                 let to = &mut Caller { out: &mut *out, watch: Watch::new(leaving, route.abort_on_close) };
-                if request.whole {
+                let outcome = if request.whole {
                     attempt::run(to, &request, &mut plan, route, from, pages, ex).await
                 } else {
                     let (arrived, recoded) = (Cell::new(0), request.recoded.take());
@@ -503,6 +506,10 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                     let outcome = Box::pin(duplex::run(inn, to, (&request, recoded), &mut plan, route, from, pages, ex, &arrived)).await;
                     ex.bytes_in += arrived.get();
                     outcome
+                };
+                match outcome {
+                    Err(Fail::Moved(prefix)) => moved::answer(out, &prefix, &request, &plan, pages, ex).await,
+                    other => other,
                 }
             }
         }

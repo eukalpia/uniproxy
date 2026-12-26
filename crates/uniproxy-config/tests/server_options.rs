@@ -113,7 +113,7 @@ fn tcp(option: &str) -> String {
 #[test]
 fn a_tcp_server_may_be_disabled_but_has_nothing_to_tell_clients_apart() {
     assert!(from_yaml(&tcp("disabled: true"), "config.yaml").unwrap().tcp[0].pool.backends[0].disabled);
-    for option in ["maxqueue: 5", "cookie: a", "track: b"] {
+    for option in ["redirect: \"https://a.test\"", "maxqueue: 5", "cookie: a", "track: b"] {
         let e = errors(&tcp(option));
         assert!(e.iter().any(|m| m.contains("maxqueue") && m.contains("tcp")), "{option}: {e:?}");
     }
@@ -270,4 +270,15 @@ fn session_reuse_is_a_backend_tls_switch_on_by_default() {
 fn max_reuse_with_http2_is_refused_because_it_would_do_nothing() {
     let e = errors("sites:\n  a.test:\n    to:\n      - addr: h2c://10.0.0.1:8080\n        max_reuse: 2\n");
     assert!(e.iter().any(|m| m.contains("max_reuse") && m.contains("HTTP/2")), "{e:?}");
+}
+
+#[test]
+fn a_redirect_of_a_server_is_a_whole_address() {
+    let of = |options: &str| proxy_of(&server(options)).backends[0].redirect.clone();
+    assert_eq!(of("redirect: \"https://img1.example.com:8443/files\""), Some("https://img1.example.com:8443/files".to_owned()));
+    assert_eq!(of("weight: 2"), None);
+    for bad in ["/files", "img1.example.com", "\"https://\"", "\"https://a b\"", "ftp://a.test"] {
+        let e = errors(&server(&format!("redirect: {bad}")));
+        assert!(e.iter().any(|m| m.contains("redirect")), "{bad}: {e:?}");
+    }
 }

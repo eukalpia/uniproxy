@@ -78,6 +78,9 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if b.non_stick {
                     s.push_str(", non_stick: true");
                 }
+                if let Some(place) = &b.redirect {
+                    let _ = write!(s, ", redirect: {}", quote(place));
+                }
                 if let Some(m) = b.max_reuse {
                     let _ = write!(s, ", max_reuse: {m}");
                 }

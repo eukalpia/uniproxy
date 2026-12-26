@@ -102,3 +102,45 @@ fn a_route_whose_servers_are_all_in_maintenance_answers_503() {
         assert!(off.seen.borrow().is_empty());
     });
 }
+
+/// GET and HEAD are not passed on: the client goes to the server's own address, by the path that the
+/// rules have made. All else is served as usual, and the connection stays open.
+#[test]
+fn a_server_with_a_redirect_sends_readers_elsewhere() {
+    let b = answering(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+    let rest = format!(
+        "    to: [{{ addr: \"{b}\", redirect: \"https://img.example\" }}]\n    http_request:\n      - 'replace-path /old(.*) /new\\1'\n    http_after_response:\n      - 'set-header x-seen %[status]'\n"
+    );
+    let lines = log_lines("%ST %ts %HM %s", &rest, 4, |p| {
+        let (mut c, mut buf) = (connect(p), Vec::new());
+        let mut ask = |request: String, head: bool| {
+            std::io::Write::write_all(&mut c, request.as_bytes()).unwrap();
+            read_resp(&mut c, &mut buf, head).unwrap()
+        };
+        let get = ask("GET /old/a.png?x=1 HTTP/1.1\r\nHost: a.test\r\n\r\n".into(), false);
+        assert_eq!((get.status, get.header("location").as_deref()), (302, Some("https://img.example/new/a.png?x=1")));
+        assert_eq!((get.header("cache-control").as_deref(), get.header("x-seen").as_deref()), (Some("no-cache"), Some("302")));
+        assert_eq!((get.header("connection"), get.body.len()), (None, 0));
+        let head = ask("HEAD //evil.example/ HTTP/1.1\r\nHost: a.test\r\n\r\n".into(), true);
+        assert_eq!((head.status, head.header("location").as_deref()), (302, Some("https://img.example//evil.example/")));
+        let post = ask("POST /old HTTP/1.1\r\nHost: a.test\r\nContent-Length: 2\r\n\r\nhi".into(), false);
+        assert_eq!((post.status, post.body.as_slice()), (200, &b"ok"[..]));
+        // The body of such a GET is not read, so the connection ends with the answer.
+        let large = ask(format!("GET / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 100000\r\n\r\n{}", "x".repeat(10)), false);
+        assert_eq!((large.status, large.header("connection").as_deref()), (302, Some("close")));
+    });
+    assert_eq!(lines.iter().filter(|l| l.starts_with("302 LC GET")).count(), 2, "{lines:?}");
+    assert!(lines.contains(&format!("302 LC HEAD {b}")) && lines.contains(&format!("200 -- POST {b}")), "{lines:?}");
+}
+
+/// The rest of its servers are asked as ever.
+#[test]
+fn only_the_server_with_the_redirect_sends_away() {
+    let (b, _) = counting_backend(Duration::ZERO);
+    let yaml = format!("sites:\n  a.test:\n    to: [{{ addr: \"{b}\", redirect: \"https://img.example\" }}, \"127.0.0.1:{}\"]\n    health: off\n", counting_backend(Duration::ZERO).0.port());
+    rt::block_on(async move {
+        let p = proxy(&yaml, HttpOptions::default());
+        let got = client(move || (0..4).map(|_| get_host(p, "a.test").unwrap()).collect::<Vec<_>>()).await;
+        assert_eq!((got.iter().filter(|s| **s == 302).count(), got.iter().filter(|s| **s == 200).count()), (2, 2), "{got:?}");
+    });
+}

@@ -186,6 +186,7 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             proxy_v2,
             max_reuse: s.params.max_reuse.unwrap_or(None),
             non_stick: s.params.non_stick == Some(true),
+            redirect: s.params.redir.clone(),
             disabled: s.params.disabled == Some(true),
             maxqueue: s.params.maxqueue.unwrap_or(0),
             shutdown_when_down: s.params.more.shutdown_when_down,

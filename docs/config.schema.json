@@ -351,6 +351,11 @@
               "required": [],
               "type": "object"
             },
+            "redirect": {
+              "description": "GET и HEAD к этому серверу не передаются: клиент получает 302 на этот адрес, за которым следует путь запроса (HAProxy redir). Остальные методы сервер обслуживает как обычно.",
+              "pattern": "^https?://[^\\s]+$",
+              "type": "string"
+            },
             "replicas": {
               "description": "Каждый адрес имени — отдельный сервер, не больше стольких (HAProxy server-template). Для SRV-имени (_http._tcp.app) — сколько записей брать, по умолчанию 10.",
               "maximum": 1000,

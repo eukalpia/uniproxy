@@ -28,6 +28,8 @@ pub struct ServerParams {
     pub hash_key: Option<NodeKey>,
     /// `non-stick`, `stick`.
     pub non_stick: Option<bool>,
+    /// `redir`
+    pub redir: Option<String>,
     /// `id <n>`: the number of the server in its backend (HAProxy `id`).
     pub id: Option<u32>,
     /// `guid <string>`: a name unique in the whole configuration.
@@ -260,7 +262,11 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 }
                 params.http2 = Some(h2);
             }
-            "track" | "redir" | "check-port" => {
+            "redir" => match next_value(args, &mut i) {
+                Some(place) if ["http://", "https://"].iter().any(|s| place.starts_with(s)) => params.redir = Some(place),
+                _ => cx.diags.error(line, "server: redir: нужен полный адрес с http:// или https://: с относительным клиент ходил бы по кругу"),
+            },
+            "track" | "check-port" => {
                 i += 1;
                 cx.diags
                     .error(line, format!("server: параметр \"{opt}\" не переносится"));
