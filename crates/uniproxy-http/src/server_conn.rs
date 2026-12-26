@@ -60,9 +60,14 @@ impl ServerConn {
         matches!(self.wire, Wire::Http2(_))
     }
 
-    /// Whether the server cannot be asked this: its limits for a head are too low.
-    pub fn cannot_ask(&self) -> bool {
-        matches!(&self.wire, Wire::Http2(c) if !c.is_asked())
+    /// After the request could not be sent: the status for the client, if the server cannot be asked this at all. (Its
+    /// limits for a head are too low, or its protocol has no room for it.) The server is not to blame then.
+    pub fn cannot_ask(&self) -> Option<u16> {
+        match &self.wire {
+            Wire::Http1(_) => None,
+            Wire::Http2(call) => (!call.is_asked()).then_some(431),
+            Wire::Fastcgi(call) => call.cannot_ask(),
+        }
     }
 
     /// How many streams the connection may have, if it is HTTP/2.

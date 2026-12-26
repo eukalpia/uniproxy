@@ -515,6 +515,11 @@ impl Order {
                 match fail {
                     // The client is to go to the server itself.
                     Fail::Moved(_) => lead.unshared(true, unix_now()),
+                    // There was no room for the fields of this client: that says nothing about the others.
+                    Fail::Answer(status, term @ "PR") => {
+                        (ex.status, ex.term) = (status, term);
+                        lead.unshared(false, unix_now());
+                    }
                     Fail::Answer(status, term) => {
                         (ex.status, ex.term) = (status, term);
                         lead.failed(status, unix_now());

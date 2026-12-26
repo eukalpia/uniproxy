@@ -183,9 +183,9 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
     match sent {
         Ok(()) => {}
         Err(SendError::Timeout) => return Err(Miss::Timeout),
+        Err(_) if let Some(status) = conn.server.cannot_ask() => return Err(Miss::Final(Fail::Answer(status, "PR"))),
         // An HTTP/2 server can end a request that it has not read to its end, with an answer or
         // without: reading tells.
-        Err(SendError::NothingSent | SendError::Partial) if conn.server.cannot_ask() => return Err(Miss::Final(Fail::Answer(431, "PR"))),
         Err(SendError::NothingSent | SendError::Partial) if conn.server.is_http2() => {}
         // Only a plain TCP write that failed before the first byte guarantees nothing reached the server.
         Err(SendError::NothingSent) if conn.server.as_tcp().is_some() => return Err(Miss::NotSent),

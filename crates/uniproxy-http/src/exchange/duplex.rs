@@ -68,9 +68,9 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     on_server_session(&pages, plan, &conn, ex).await;
     let begun = send(&conn.server, request.bytes_for(&conn, plan, w), times.idle.into()).await.map(drop);
     if let Err(e) = &begun {
-        let failed = match e {
-            BodyError::SinkTimeout => Some(Fail::Answer(504, "sH")),
-            _ if conn.server.cannot_ask() => Some(Fail::Answer(431, "PR")),
+        let failed = match (e, conn.server.cannot_ask()) {
+            (BodyError::SinkTimeout, _) => Some(Fail::Answer(504, "sH")),
+            (_, Some(status)) => Some(Fail::Answer(status, "PR")),
             // An HTTP/2 server can end a request that it has not read to its end, with an answer or
             // without: reading tells.
             _ if conn.server.is_http2() => None,

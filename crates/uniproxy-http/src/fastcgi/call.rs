@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
-use uniproxy_fcgi::{CgiHead, Decoder, EndRequest, Event, Protocol, RequestId, Step, end_stdin, parse_app_head, parse_cgi_head, stdin_frames};
+use uniproxy_fcgi::{CgiHead, Decoder, EndRequest, Event, FcgiError, Protocol, RequestId, Step, end_stdin, parse_app_head, parse_cgi_head, stdin_frames};
 use uniproxy_h1::{BodyKind, ChunkedDecoder, Limits, Method, Status, expects_continue, is_hop_by_hop, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream};
 
@@ -82,6 +82,8 @@ pub(crate) struct Call {
     /// The request was a HEAD.
     head_request: Cell<bool>,
     sending: Cell<Sending>,
+    /// Why the application was not asked at all.
+    cannot_ask: Cell<Option<u16>>,
     receiving: RefCell<Receiving>,
 }
 
@@ -109,12 +111,18 @@ impl Call {
             max_head,
             head_request: Cell::new(false),
             sending: Cell::new(Sending::Head),
+            cannot_ask: Cell::new(None),
             receiving: RefCell::new(receiving),
         }
     }
 
     pub(crate) fn transport(&self) -> &Upstream {
         &self.conn
+    }
+
+    /// See [`crate::server_conn::ServerConn::cannot_ask`].
+    pub(crate) fn cannot_ask(&self) -> Option<u16> {
+        self.cannot_ask.get()
     }
 
     /// The connection for another request: this one went out whole, and the application has said
@@ -182,7 +190,10 @@ impl Call {
             .filter(|h| !(waits && h.name.eq_ignore_ascii_case(b"expect")))
             .map(|h| uniproxy_fcgi::Header { name: h.name, value: h.value })
             .collect();
-        self.asked.write(out, method_bytes(&req.method), req.target, &headers, length).map_err(bad)?;
+        if let Err(e) = self.asked.write(out, method_bytes(&req.method), req.target, &headers, length) {
+            self.cannot_ask.set(Some(if matches!(e, FcgiError::TooLarge) { 431 } else { 400 }));
+            return Err(bad(e));
+        }
         Ok((length, body))
     }
 }

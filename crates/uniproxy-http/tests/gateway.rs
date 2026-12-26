@@ -272,6 +272,75 @@ fn what_uwsgi_has_no_room_for_is_the_fault_of_the_client() {
     }
 }
 
+/// Whatever is added to a request on its way, or taken from it: one that has no room is not the fault of the server.
+#[test]
+fn a_request_without_room_harms_no_server() {
+    let limits = "limits: { max_header: 256k }\n";
+    let cookies = |n: usize| format!("GET /a HTTP/1.1\r\nHost: a.test\r\nCookie: {}\r\n\r\n", "x".repeat(n));
+    let a = app(|_| b"Status: 200\r\n\r\n".to_vec());
+    // The largest one that there is room for, and then the proxy has a field of its own for the server.
+    let plain = format!("{limits}{}", site("uwsgi", &a, "    retries: 0\n"));
+    let most = with(plain, move |p| {
+        let fits = |n: usize| one(p, cookies(n).as_bytes()).unwrap().status == 200;
+        let (mut good, mut bad) = (60_000, 65_536);
+        while bad - good > 1 {
+            let n = (good + bad) / 2;
+            if fits(n) { good = n } else { bad = n }
+        }
+        good
+    });
+    let b = app(|_| b"Status: 200\r\n\r\n".to_vec());
+    let health = "    health: { observe: layer7, error_limit: 2, on_error: mark-down }\n    options: { send_name_header: x-server }\n    compress: { requests: gzip, min_size: 100b }\n";
+    let answers = with(format!("{limits}{}", site("uwsgi", &b, health)), move |p| {
+        let post = |cookie: usize| format!("POST /a HTTP/1.1\r\nHost: a.test\r\nCookie: {}\r\nContent-Type: text/plain\r\nContent-Length: 300\r\n\r\n{}", "x".repeat(cookie), "y".repeat(300));
+        let mut all = Vec::new();
+        for _ in 0..5 {
+            all.push(one(p, cookies(most).as_bytes()).unwrap().status);
+            all.push(one(p, post(70_000).as_bytes()).unwrap().status);
+        }
+        (all, one(p, post(100).as_bytes()).unwrap().status)
+    });
+    assert_eq!(answers, (vec![431; 10], 200));
+    assert_eq!(b.got.lock().unwrap().len(), 1);
+}
+
+/// The proxy has checked the password, and only it knows of the user, for the rules have taken the field away.
+#[test]
+fn an_answer_for_a_user_is_not_for_the_next_one() {
+    let a = app(|got| {
+        let body = format!("for {}", got.get("REMOTE_USER"));
+        format!("HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    });
+    let users = "userlists:\n  staff: { anna: { insecure_password: a }, bert: { insecure_password: b } }\n";
+    let rest = "    cache: { size: 4m, coalesce: true }\n    http_request:\n      - \"auth unless { http_auth(staff) }\"\n      - \"del-header authorization\"\n";
+    let request = |login: &str| format!("GET /a HTTP/1.1\r\nHost: a.test\r\nAuthorization: Basic {login}\r\n\r\n");
+    let (anna, bert) = (request("YW5uYTph"), request("YmVydDpi"));
+    let answers = ask(format!("{users}{}", site("uwsgi", &a, rest)), &[&anna, &bert, &anna]);
+    let said: Vec<_> = answers.iter().map(|r| String::from_utf8_lossy(&r.body).into_owned()).collect();
+    assert_eq!(said, ["for anna", "for bert", "for anna"]);
+}
+
+/// Others who want the same have nothing to do with the cookies of the first one.
+#[test]
+fn a_request_without_room_is_that_of_one_client() {
+    let a = app(|_| b"Status: 200\r\nCache-Control: max-age=60\r\nContent-Length: 2\r\n\r\nhi".to_vec());
+    // (The name of the server is added at the end, and is what has no room.)
+    let rest = "    options: { send_name_header: x-server }\n    cache: { size: 4m, coalesce: true }\n";
+    let answers = with(format!("limits: {{ max_header: 256k }}\n{}", site("uwsgi", &a, rest)), |p| {
+        let clients: Vec<_> = (0..8)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    let cookie = "x".repeat(if i % 2 == 0 { 65_400 } else { 10 });
+                    one(p, format!("GET /a HTTP/1.1\r\nHost: a.test\r\nCookie: {cookie}\r\n\r\n").as_bytes()).unwrap().status
+                })
+            })
+            .collect();
+        clients.into_iter().map(|c| c.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert!(answers.iter().skip(1).step_by(2).all(|status| *status == 200), "{answers:?}");
+    assert!(answers.iter().step_by(2).all(|status| matches!(status, 200 | 431)), "{answers:?}");
+}
+
 #[test]
 fn without_an_application_there_is_no_answer() {
     let gone = App { addr: TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap(), got: Arc::default() };

@@ -155,8 +155,7 @@ impl App {
 }
 
 impl Asked {
-    /// Whether the application cannot be asked with a head like `head`: uwsgi has room for 64 KB. Any other
-    /// answer than this one would be the fault of the server.
+    /// Whether the application cannot be asked with a head like `head`: uwsgi has room for 64 KB.
     pub(crate) fn is_too_large(&self, head: &[u8]) -> bool {
         let Some(gateway @ Gateway::Uwsgi { .. }) = self.app.gateway else { return false };
         let set: usize = self.set.iter().map(|(_, value)| value.len()).sum();
