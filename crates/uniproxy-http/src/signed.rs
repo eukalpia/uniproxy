@@ -221,6 +221,12 @@ impl Links {
         matches!(self.form, Form::Hmac { place: LinkPlace::Path, .. })
     }
 
+    /// Path and query without the signature that is a segment of the path, whether it is good or not. `None`: there is
+    /// none.
+    pub(crate) fn out_of_path(&self, origin: &[u8]) -> Option<Vec<u8>> {
+        self.is_in_path().then(|| segment(origin).map(|(origin, _)| origin)).flatten()
+    }
+
     pub(crate) fn check(&self, asked: &Asked<'_>) -> Checked {
         self.checked(asked).unwrap_or(Checked::Bad)
     }
@@ -266,17 +272,7 @@ impl Links {
                         Some(verdict(is_good(&token, &origin), is_over(&token), origin, None))
                     }
                     LinkPlace::Path => {
-                        let (path, query) = split(asked.origin);
-                        let mut segments = path.split(|b| *b == b'/');
-                        let mut at = 0;
-                        // The first segment that looks like one.
-                        let (at, len, token) = segments.find_map(|segment| {
-                            let begin = at;
-                            at += segment.len() + 1;
-                            Some((begin, segment.len(), Token::of(segment)?))
-                        })?;
-                        let after = path.get(at + len..)?.strip_prefix(b"/")?;
-                        let origin = [&path[..at], after, query].concat();
+                        let (origin, token) = segment(asked.origin)?;
                         Some(verdict(is_good(&token, &origin), is_over(&token), origin, None))
                     }
                     LinkPlace::Cookie(name) => {
@@ -294,6 +290,19 @@ impl Links {
             }
         }
     }
+}
+
+/// The signature that is a segment of the path, the first one that looks like one, and `origin` without it.
+fn segment(origin: &[u8]) -> Option<(Vec<u8>, Token<'_>)> {
+    let (path, query) = split(origin);
+    let mut at = 0;
+    let (at, len, token) = path.split(|b| *b == b'/').find_map(|segment| {
+        let begin = at;
+        at += segment.len() + 1;
+        Some((begin, segment.len(), Token::of(segment)?))
+    })?;
+    let after = path.get(at + len..)?.strip_prefix(b"/")?;
+    Some(([&path[..at], after, query].concat(), token))
 }
 
 /// Who has no good signature is not told whether it would have ended.

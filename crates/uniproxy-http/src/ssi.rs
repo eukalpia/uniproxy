@@ -34,7 +34,7 @@ use crate::fields::Room;
 use crate::forward_auth::Nothing;
 use crate::head::{method_bytes, split_target};
 use crate::io::BodyError;
-use crate::replace::{is_coded, is_one_of, retold};
+use crate::replace::{has_type, is_coded, is_one_of, retold};
 use crate::reply::{Halt, Over, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::{RouteRt, Worker};
@@ -169,6 +169,11 @@ impl Ssi {
         })
     }
 
+    /// Whether a file of this type is a page.
+    pub(crate) fn reads(&self, content_type: &str) -> bool {
+        has_type(&self.types, content_type.as_bytes())
+    }
+
     /// Whether an answer with this head is a page.
     pub(crate) fn takes(&self, resp: &Response<'_, '_>) -> bool {
         resp.status >= 200 && !matches!(resp.status, 204 | 304) && is_one_of(&self.types, resp.headers)
@@ -178,6 +183,10 @@ impl Ssi {
     /// `Err`: it is a part of one, in which commands would show that begin or end somewhere else.
     pub(crate) fn compose(&self, resp: &Response<'_, '_>, body: BodyKind, head: bool, (w, host): (&Rc<Worker>, &Rc<Host>)) -> Result<Option<Composed>, u16> {
         let has_body = !matches!(body, BodyKind::None | BodyKind::Length(0));
+        // (Several parts at once come in an envelope, and nobody has asked for that.)
+        if resp.status == 206 && is_one_of(&["multipart/byteranges".to_owned()], resp.headers) {
+            return Err(416);
+        }
         if !self.takes(resp) || !(has_body || head) || is_coded(resp.headers) {
             return Ok(None);
         }

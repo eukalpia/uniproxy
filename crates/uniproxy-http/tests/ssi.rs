@@ -277,13 +277,46 @@ fn files_from_the_disk_are_pages_too() {
                 let r = ask(p, "/in/", "");
                 assert_eq!((r.status, text(&r), r.header("etag"), r.header("accept-ranges")), (200, "a[menu]b[app]c", None, None));
             }
-            assert_eq!(ask(p, "/in/", "range: bytes=0-5\r\n").status, 416);
+            // Of a page there is only all: it says of no version which one it is, and it has no parts.
+            for field in ["range: bytes=0-5", "range: bytes=0-0, 3-9", "if-none-match: *", "if-modified-since: Sat, 26 Dec 2099 10:00:00 GMT", "if-match: \"x\"", "if-unmodified-since: Sat, 26 Dec 1998 10:00:00 GMT"] {
+                let r = ask(p, "/in/", &format!("{field}\r\n"));
+                assert_eq!((r.status, text(&r), r.header("etag"), r.header("last-modified")), (200, "a[menu]b[app]c", None, None), "{field}");
+            }
             let r = ask(p, "/in/a.txt", "range: bytes=0-5\r\n");
             assert_eq!((r.status, text(&r)), (206, "<!--#i"));
         })
         .await;
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A server that knows several ranges would send parts of the page in an envelope of another type.
+#[test]
+fn several_parts_of_a_page_are_not_asked_for() {
+    rt::block_on(async {
+        let page = include("/part") + "text";
+        let envelope = |inner: &str| format!("HTTP/1.1 206 Partial Content\r\ncontent-type: multipart/byteranges; boundary=b\r\ncontent-length: {}\r\n\r\n--b\r\n{inner}", inner.len() + 5).into_bytes();
+        let b = backend(move |s| match (path_of(s), s.header("range")) {
+            ("/part", _) => html("part"),
+            // Whatever it was asked for.
+            ("/always", _) => envelope(&page),
+            (_, Some(range)) if range.contains(',') => envelope(&page),
+            ("/film", Some(_)) => b"HTTP/1.1 206 Partial Content\r\ncontent-type: video/mp4\r\ncontent-range: bytes 0-1/9\r\ncontent-length: 2\r\n\r\nfi".to_vec(),
+            _ => html(&page),
+        });
+        let p = start(&b, "    ssi: on\n");
+        client(move || {
+            for range in ["bytes=0-0, 2-9999", "bytes=0-0,2-", "bytes=0-1,"] {
+                let r = ask(p, "/page", &format!("range: {range}\r\nif-range: \"1\"\r\n"));
+                assert_eq!((r.status, text(&r)), (200, "parttext"), "{range}");
+            }
+            let r = ask(p, "/always", "");
+            assert!(r.status == 416 && !text(&r).contains("include"), "{} {}", r.status, text(&r));
+            assert_eq!(text(&ask(p, "/film", "range: bytes=0-1\r\n")), "fi");
+        })
+        .await;
+        assert!(b.seen.borrow().iter().filter(|s| path_of(s) == "/page").all(|s| s.header("range").is_none() && s.header("if-range").is_none()));
+    });
 }
 
 /// With one fetch for many, old answers and renewal behind the back of the client.

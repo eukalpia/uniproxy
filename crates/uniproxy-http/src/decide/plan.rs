@@ -18,7 +18,8 @@ use super::{Deciding, header};
 use crate::io::Idle;
 use crate::exchange::{CompressReq, Recoded, for_server};
 use crate::fastcgi::Asked;
-use crate::files::{Ask, Quick};
+use crate::fields::Room;
+use crate::files::{Ask, Changes, Quick};
 use crate::head::{self, Outgoing, method_bytes, own_response};
 use crate::replace::Replace;
 use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot, Shared};
@@ -257,7 +258,10 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let is_read = proxy.replace.is_some() || proxy.ssi.is_some();
     let plain = is_read.then(|| headers.iter().filter(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding")).copied().collect::<Vec<_>>());
     let asked = Request { headers: plain.as_deref().unwrap_or(req.headers), ..req };
-    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &asked, &d.target.origin, received.method == Method::Head, d.body));
+    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| {
+        let unsigned = d.w.svc.signed.of(d.site.index(), route).find_map(|links| links.out_of_path(&d.target.origin));
+        f.ask((&d.w.shelf, route, Changes::of(proxy)), &asked, (&d.target.origin, unsigned.as_deref()), received.method == Method::Head, d.body)
+    });
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
     let choice = Choice { route, server: persistence.server, fastcgi: fastcgi.as_deref() };
@@ -467,7 +471,7 @@ fn quick(d: &Deciding<'_>, decided: &Decided, proxy: &ProxyRoute) -> Option<Quic
     if !plain || !untouched || proxy.compress.is_some() || rules_on_response(d, route) {
         return None;
     }
-    match files.ask((&d.w.shelf, route), req, &d.target.origin, false, d.body)? {
+    match files.ask((&d.w.shelf, route, Changes::default()), req, (&d.target.origin, None), false, d.body)? {
         Ask::Here(entry, None) if entry.is_in_memory() => Some(Quick { entry, route, close: d.close, idle: Times::of(proxy, None).towards_client() }),
         _ => None,
     }

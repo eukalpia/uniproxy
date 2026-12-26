@@ -511,6 +511,11 @@ impl Entry {
         self.open.borrow().clone()
     }
 
+    /// Its type, if it is there without a coding, so that somebody can change it.
+    pub fn plain_type(&self) -> Option<&'static str> {
+        self.content_type.filter(|_| self.coding.is_none())
+    }
+
     /// The answer to a request with these `conditions`.
     pub fn answer<'a>(&self, conditions: impl Iterator<Item = (&'a [u8], &'a [u8])> + Clone, head: bool) -> Answer {
         let found = uniproxy_files::Found {

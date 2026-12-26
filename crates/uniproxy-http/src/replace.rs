@@ -92,6 +92,11 @@ impl Replace {
         self.asks
     }
 
+    /// Whether something becomes of a file of this type.
+    pub(crate) fn changes(&self, content_type: &str) -> bool {
+        has_type(&self.types, content_type.as_bytes())
+    }
+
     /// Whether the body of an answer with this head is one of those that are meant.
     pub(crate) fn takes(&self, resp: &Response<'_, '_>) -> bool {
         // A part of a body is left alone: a string may begin in one and end in another.
@@ -133,7 +138,12 @@ impl Replace {
 pub(crate) fn is_one_of(types: &[String], headers: &[Header<'_>]) -> bool {
     let mut said = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"content-type"));
     let (Some(only), None) = (said.next(), said.next()) else { return false };
-    let essence = only.value.split(|&b| b == b';').next().unwrap_or_default().trim_ascii();
+    has_type(types, only.value)
+}
+
+/// The same for the value of a `Content-Type`.
+pub(crate) fn has_type(types: &[String], value: &[u8]) -> bool {
+    let essence = value.split(|&b| b == b';').next().unwrap_or_default().trim_ascii();
     types.iter().any(|t| match t.strip_suffix("/*") {
         Some("*") => true,
         Some(kind) => essence.get(..kind.len()).is_some_and(|k| k.eq_ignore_ascii_case(kind.as_bytes())) && essence.get(kind.len()) == Some(&b'/'),
