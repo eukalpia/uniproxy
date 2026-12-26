@@ -97,6 +97,12 @@ impl Connection {
         Connection { link, closed_by_us: Cell::new(false), accepted_from, accepted_to, ready: rt::now() }
     }
 
+    /// Its handshake is complete now.
+    pub(crate) fn complete(mut self) -> Connection {
+        self.ready = rt::now();
+        self
+    }
+
     /// Of a client that waits to be let in. Until somebody asks for its events, little of what it sends is
     /// kept, and it sends the rest again.
     pub(crate) fn waiting(mut self, from: SocketAddr, to: SocketAddr) -> Connection {

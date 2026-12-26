@@ -336,7 +336,7 @@ pub(crate) async fn handshake(link: Rc<Link>, until: Instant) -> Result<Connecti
         match event {
             Some(Event::Connected) => {
                 link.flush(); // the peer waits for our last word
-                return Ok(connection);
+                return Ok(connection.complete());
             }
             Some(Event::ConnectionLost { reason }) => return Err(reason.into()),
             Some(_) => {}
