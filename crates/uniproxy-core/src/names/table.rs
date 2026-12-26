@@ -153,6 +153,10 @@ impl Table {
                     slot.known = known;
                     slot.servers.retain(|s| s.upgrade().is_some_and(|s| !s.is_gone()));
                     changes.extend(slot.servers.iter().filter_map(Weak::upgrade).map(|s| (s, slot.known.clone(), new_weight)));
+                } else if !known.addrs.is_empty() {
+                    // The operator may have given a server another address since the last answer.
+                    let elsewhere = |s: &Arc<Server>| s.addr().inet().is_some_and(|at| !known.addrs.contains(&at));
+                    changes.extend(slot.servers.iter().filter_map(Weak::upgrade).filter(elsewhere).map(|s| (s, known.clone(), false)));
                 }
             }
             (entry.news(&self.targets[i], addresses, trouble), changes)
