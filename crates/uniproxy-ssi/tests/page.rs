@@ -13,6 +13,7 @@ impl Variables for Known {
             "arg_eq" => Some(b"a = b".to_vec()),
             "host" => Some(b"a.test".to_vec()),
             "long" => Some(vec![b'x'; 3000]),
+            "huge" => Some(vec![b'x'; 20_000]),
             "empty" => Some(Vec::new()),
             _ => None,
         }
@@ -197,6 +198,65 @@ fn a_command_has_its_bounds() {
     let began = std::time::Instant::now();
     assert_eq!(show(hostile.as_bytes(), false, 16 * 1024, 16 * 1024).len(), hostile.len());
     assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+}
+
+/// The longest command is one wherever it is cut, and one byte more is text.
+#[test]
+fn the_longest_command_does_not_depend_on_the_pieces() {
+    let of = |len: usize| {
+        let (begin, end) = ("<!--# echo var=\"no\" default=\"", "\" -->");
+        format!("{begin}{}{end}", "x".repeat(len - begin.len() - end.len()))
+    };
+    for len in LONGEST - 2..LONGEST + 4 {
+        let page = of(len) + "<!--# echo var=\"host\" -->";
+        let whole = show(page.as_bytes(), false, usize::MAX, usize::MAX);
+        assert_eq!(whole.starts_with("xxx"), len <= LONGEST, "{len}");
+        assert!(whole.ends_with("a.test"));
+        for piece in [1, 2, 3, 1024, LONGEST - 1, LONGEST, LONGEST + 1] {
+            assert_eq!(show(page.as_bytes(), false, piece, usize::MAX), whole, "{len} in pieces of {piece}");
+        }
+    }
+}
+
+/// What is too long to be compared holds nothing, and says so.
+#[test]
+fn a_condition_that_cannot_be_read_to_its_end_does_not_hold() {
+    let of = |condition: &str| shown(&format!("<!--# if expr=\"{condition}\" -->yes<!--# else -->no<!--# endif -->"));
+    for condition in ["$huge$no", "$huge$host = x", "$huge$host != x", "a != $huge$host", "$long$long$host = /^x+$/"] {
+        assert_eq!(of(condition), format!("{ERROR}no"), "{condition}");
+    }
+    // A long value alone is there to its end.
+    for condition in ["$huge", "$huge = /^x+$/", "$host$huge = /^a.testx+$/", "$huge != x"] {
+        assert_eq!(of(condition), "yes", "{condition}");
+    }
+}
+
+/// Where a part of the page ends does not depend on how many there are in each other.
+#[test]
+fn what_is_too_deep_is_closed_all_the_same() {
+    let page = |condition: &str, depth: usize| {
+        let one = format!("<!--# if expr=\"{condition}\" -->");
+        format!("{}deep<!--# else -->other{}|end", one.repeat(depth), "<!--# endif -->".repeat(depth))
+    };
+    assert_eq!(shown(&page("$host", MOST_IFS)), "deep|end");
+    assert_eq!(shown(&page("$host", MOST_IFS + 1)), format!("{ERROR}|end"));
+    assert_eq!(shown(&page("$host", MOST_IFS + 9)), format!("{ERROR}|end"), "it is said once");
+    assert_eq!(shown(&page("$no", MOST_IFS + 9)), "|end");
+    let hidden = "<!--# if expr=\"$no\" -->".to_owned() + &page("$host", MOST_IFS + 3) + "hidden<!--# else -->shown<!--# endif -->";
+    assert_eq!(shown(&hidden), "shown");
+}
+
+/// Whoever calls may ask for as much as there is.
+#[test]
+fn an_include_goes_in_parts_of_any_size() {
+    let mut p = Page::new("/", false);
+    p.push(b"<!--#include virtual=\"/a\" -->");
+    let mut out = Vec::new();
+    assert_eq!(p.pull(&mut out, 1, true, &Known), Pull::Include("/a".into()));
+    p.included(Some(b"abc".to_vec()));
+    assert_eq!(p.pull(&mut out, 1, true, &Known), Pull::More);
+    assert_eq!(p.pull(&mut out, usize::MAX, true, &Known), Pull::Wants);
+    assert_eq!(out, b"abc");
 }
 
 proptest! {
