@@ -6,12 +6,13 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
 use super::http3::decode_listen_http3;
+use super::listen_more::{decode_more, split_key};
 use super::listen_opts::{ListenSockets, Role, decode_listener};
 use super::rules::{decode_acls, decode_rule_list};
 use super::tls::decode_admin_tls;
 use super::util::{fields, get, text, typed};
 
-const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin", "acls", "tcp_request", "quic_initial"];
+const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin", "acls", "tcp_request", "quic_initial", "more"];
 
 /// Слушатель для проверки конфликтов портов.
 #[derive(Clone)]
@@ -68,6 +69,27 @@ pub(super) struct ListenBlock {
     pub(super) acls: Vec<NamedText>,
     pub(super) tcp_request: Vec<RuleText>,
     pub(super) quic_initial: Vec<RuleText>,
+    /// `listen.more` с местом каждого имени.
+    pub(super) more: Vec<(MoreListen, Pos)>,
+    /// Кто-то из них не разобрался: о сайтах, у которых нет адреса, тогда не говорят.
+    pub(super) more_is_bad: bool,
+}
+
+impl ListenBlock {
+    /// Адреса сверх первых и адреса `listen.more`, для проверки портов. `web`: открыты ли главные.
+    pub(super) fn further(&self, web: [bool; 2]) -> impl Iterator<Item = Listener> {
+        let main = [(&self.http, &self.sockets.http, web[0]), (&self.https, &self.sockets.https, web[1])];
+        let main = main.into_iter().filter(|(.., open)| *open).filter_map(|(l, opts, _)| Some((l.listener()?.pos, &opts.also)));
+        let main = main.flat_map(|(pos, also)| also.iter().map(move |addr| (addr, pos)));
+        let more = self.more.iter().flat_map(|(l, pos)| l.opts.all(&l.address).map(move |addr| (addr, Some(*pos))));
+        main.chain(more).map(|(addr, pos)| Listener { addr: addr.clone(), pos, default_label: None })
+    }
+
+    /// Правила о клиентах сайта до их первого запроса, и ACL для них (как `Listen::rules_before`).
+    pub(super) fn rules_before(&self, site: &Site) -> (&[RuleText], &[NamedText]) {
+        let of_site = self.more.iter().find(|(l, _)| site.listener.as_ref() == Some(&l.name));
+        of_site.map_or((&self.tcp_request, &self.acls), |(l, _)| (&l.tcp_request, &l.acls))
+    }
 }
 
 impl Default for ListenBlock {
@@ -83,6 +105,8 @@ impl Default for ListenBlock {
             acls: Vec::new(),
             tcp_request: Vec::new(),
             quic_initial: Vec::new(),
+            more: Vec::new(),
+            more_is_bad: false,
         }
     }
 }
@@ -184,6 +208,10 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
     if let Some(w) = one("https", Role::Web, &mut block.sockets.https) {
         block.https = w;
     }
+    if let Some(e) = get(entries, "more") {
+        block.more = decode_more(d, &e.value);
+        block.more_is_bad = !matches!(&e.value.kind, Kind::Map(all) if all.len() == block.more.len());
+    }
     if let Some(e) = get(entries, "http3") {
         block.http3 = decode_listen_http3(d, &e.value, &block.https, &block.sockets.https);
     }
@@ -193,16 +221,16 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
 /// Согласует `tls` сайтов с выключенными слушателями. При `https: off` сайт без своего `tls`
 /// работает по HTTP; всё, что просит недоступный порт явно, — ошибка. `has_certs`: у `tls` есть свои
 /// сертификаты, и сайту без `tls` может не понадобиться автоматический. Есть ли среди них нужное имя,
-/// видно только при запуске, когда файлы прочитаны.
+/// видно только при запуске, когда файлы прочитаны. (Сайты `listen.more` — в `listen_more`.)
 pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site], has_certs: bool) {
     let (http_off, https_off) = (listen.http.is_off(), listen.https.is_off());
     if https_off {
-        for s in sites.iter_mut().filter(|s| matches!(s.tls, TlsMode::Auto { .. })) {
+        for s in sites.iter_mut().filter(|s| s.listener.is_none() && matches!(s.tls, TlsMode::Auto { .. })) {
             s.tls = TlsMode::Off;
         }
     }
     let Some(Entry { value: Node { kind: Kind::Map(entries), .. }, .. }) = sites_entry else { return };
-    for site in entries {
+    for site in entries.iter().filter(|site| split_key(&site.key).1.is_none()) {
         let Kind::Map(keys) = &site.value.kind else { continue };
         let tls = get(keys, "tls").map(|e| &e.value);
         let client_auth = get(keys, "client_auth");

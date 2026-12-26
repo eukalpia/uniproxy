@@ -57,6 +57,7 @@ mod tracing;
 mod acme;
 mod userlists;
 mod util;
+mod listen_more;
 mod listen_opts;
 mod mail;
 mod peers;
@@ -129,6 +130,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
                 d.err(e.value.pos, format!("crt_store: нет секции acme.{}", entry.section), Some("объявите её в блоке acme".into()));
             }
         }
+    }
+    if let Some(t) = &tls {
         check_acme_names(d, sites_entry.map(|e| &e.value), &sites, get(entries, "tls").map(|e| &e.value), t);
     }
     let stick_tables = match get(entries, "stick_tables") {
@@ -207,8 +210,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
 
     let has_certs = tls.as_ref().is_some_and(|t| !t.certs.is_empty() || !t.crt_lists.is_empty() || t.default_cert.is_some());
     match_sites(d, &listen, sites_entry, &mut sites, has_certs);
+    listen_more::match_sites(d, &listen, sites_entry, &mut sites, has_certs);
     let web = [listen.http.listener().is_some(), listen.https.listener().is_some()];
-    server_ids::check_names(d, &mut sites, &mut tcp, &mut listen.sockets, web);
+    server_ids::check_names(d, &mut sites, &mut tcp, &mut listen.sockets, web, &mut listen.more);
     check_listeners(d, listen_pos, &listen, &sites, &tcp, forward_listeners);
     if forwards_entry.is_none() {
         check_not_empty(d, root, sites_entry, tcp_entry);
@@ -246,13 +250,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             .chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.to))
             .chain(spoe.as_deref().unwrap_or(&[]).iter().flat_map(|e| &e.log.to)),
     );
-    let mut active_listeners: Vec<&Address> = Vec::new();
-    if let Some(l) = listen.http.listener().filter(|l| !sites.is_empty() || l.pos.is_some()) {
-        active_listeners.push(&l.addr);
-    }
-    if let Some(l) = listen.https.listener().filter(|l| sites.iter().any(|s| s.tls != TlsMode::Off) || l.pos.is_some()) {
-        active_listeners.push(&l.addr);
-    }
+    let web = opened(&listen, &sites);
+    let further: Vec<Listener> = listen.further(web.each_ref().map(Option::is_some)).collect();
+    let mut active_listeners: Vec<&Address> = web.into_iter().flatten().chain(&further).map(|l| &l.addr).collect();
     if let Some(l) = &listen.admin {
         active_listeners.push(&l.addr);
     }
@@ -262,7 +262,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
     track::check_tracks(d, &sites);
     use_route::check(d, &sites);
-    stats_page::check(d, &sites, &listen.tcp_request, &listen.acls);
+    stats_page::check(d, &sites, &listen);
     let mailers = match get(entries, "mailers") {
         Some(e) => decode_mailers(d, &e.value),
         None => Vec::new(),
@@ -299,6 +299,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     if let Some(dns) = &dns {
         check_dns_checks(d, entries, &tls, &acme, dns);
     }
+    // The default addresses are for the sites without an `@`: with others only, they stay closed.
+    let is_open = |l: &&Listener| l.pos.is_some() || sites.is_empty() || sites.iter().any(|s| s.listener.is_none());
     Some(Config {
         acme,
         global_vars,
@@ -307,8 +309,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         tracing: tracing?,
         http_errors,
         listen: Listen {
-            http: listen.http.listener().map(|l| l.addr.clone()),
-            https: listen.https.listener().map(|l| l.addr.clone()),
+            http: listen.http.listener().filter(is_open).map(|l| l.addr.clone()),
+            https: listen.https.listener().filter(is_open).map(|l| l.addr.clone()),
             http3: listen.http3.map(|(l, _)| l),
             admin: listen.admin.map(|a| a.addr),
             admin_tls: listen.admin_tls,
@@ -319,6 +321,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             acls: listen.acls,
             tcp_request: listen.tcp_request,
             quic_initial: listen.quic_initial,
+            more: listen.more.into_iter().map(|(l, _)| l).collect(),
         },
         tls,
         log,
@@ -387,11 +390,14 @@ fn check_acme_names(d: &mut Diags, sites_node: Option<&Node>, sites: &[Site], tl
     }
     let mut claims = Vec::new();
     if let Some(Node { kind: Kind::Map(entries), .. }) = sites_node {
-        let by_host: HashMap<&str, &TlsMode> = sites.iter().map(|s| (s.host.as_str(), &s.tls)).collect();
+        // (One host on two addresses is one name, and its certificate is for both.)
+        let by_key: HashMap<String, &TlsMode> = sites.iter().map(|s| (s.key().into_owned(), &s.tls)).collect();
         for e in entries {
-            let host = e.key.to_ascii_lowercase();
-            if let Some(TlsMode::Auto { section }) = by_host.get(host.as_str()) {
-                claims.push(Claim { section: section.clone(), pos: e.key_pos, what: format!("сайт {host}"), name: host, store: false });
+            let (host, listener) = listen_more::split_key(&e.key);
+            let host = host.to_ascii_lowercase();
+            let key = listener.map_or_else(|| host.clone(), |l| format!("{host}@{l}"));
+            if let Some(TlsMode::Auto { section }) = by_key.get(&key) {
+                claims.push(Claim { section: section.clone(), pos: e.key_pos, what: format!("сайт {key}"), name: host, store: false });
             }
         }
     }
@@ -428,8 +434,8 @@ fn check_site_sections(d: &mut Diags, sites_node: &Node, sites: &[Site], acme: &
         if section == self::acme::DEFAULT || acme.iter().any(|a| a.name == *section) {
             continue;
         }
-        let pos = entries.iter().find(|e| e.key == site.host).map_or(sites_node.pos, |e| e.key_pos);
-        d.err(pos, format!("сайт {}: нет секции acme.{section}", site.host), Some("объявите её в блоке acme".into()));
+        let pos = entries.iter().find(|e| e.key == site.key()).map_or(sites_node.pos, |e| e.key_pos);
+        d.err(pos, format!("сайт {}: нет секции acme.{section}", site.key()), Some("объявите её в блоке acme".into()));
     }
 }
 
@@ -461,14 +467,19 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
     (tls, log, limits)
 }
 
-/// Конфликты портов слушателей: http, https, admin, затем tcp в порядке объявления. Порты
-/// сайтов по умолчанию считаются, только если их откроют: без сайтов — ни один, без TLS — `:80`.
+/// Главные слушатели, HTTP и HTTPS, если их откроют: порт по умолчанию открывают только для сайтов на
+/// нём, `:443` — только для сайтов с TLS.
+fn opened<'a>(listen: &'a ListenBlock, sites: &[Site]) -> [Option<&'a Listener>; 2] {
+    let used = |tls: bool| sites.iter().any(|s| s.listener.is_none() && (!tls || s.tls != TlsMode::Off));
+    [listen.http.listener().filter(|l| l.pos.is_some() || used(false)), listen.https.listener().filter(|l| l.pos.is_some() || used(true))]
+}
+
+/// Конфликты портов слушателей: http, https, admin, их дальнейшие адреса, `more`, затем tcp в порядке
+/// объявления. Порты сайтов по умолчанию считаются, только если их откроют (см. [`opened`]).
 fn check_listeners(d: &mut Diags, listen_pos: Pos, listen: &ListenBlock, sites: &[Site], tcp: &[(TcpListener, Pos)], logs: Vec<(Listener, Pos)>) {
-    let opened = |l: &&Listener, used: bool| used || l.pos.is_some();
-    let http = listen.http.listener().filter(|l| opened(l, !sites.is_empty()));
-    let https = listen.https.listener().filter(|l| opened(l, sites.iter().any(|s| s.tls != TlsMode::Off)));
-    let mut listeners: Vec<(Listener, Pos)> =
-        http.into_iter().chain(https).chain(&listen.admin).map(|l| (l.clone(), listen_pos)).collect();
+    let web = opened(listen, sites);
+    let further = listen.further(web.each_ref().map(Option::is_some));
+    let mut listeners: Vec<(Listener, Pos)> = web.into_iter().flatten().chain(&listen.admin).cloned().chain(further).map(|l| (l, listen_pos)).collect();
     for (t, pos) in tcp {
         listeners.push((
             Listener {
@@ -511,7 +522,7 @@ fn check_errorfiles(d: &mut Diags, root: &Node, sites: &[Site], http_errors: &[H
         if let Some(name) = &site.errorfiles
             && !http_errors.iter().any(|s| &s.name == name)
         {
-            d.err(root.pos, format!("сайт \"{}\": секция http_errors \"{name}\" не объявлена", site.host), None);
+            d.err(root.pos, format!("сайт \"{}\": секция http_errors \"{name}\" не объявлена", site.key()), None);
         }
     }
 }

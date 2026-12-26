@@ -8,6 +8,7 @@ use uniproxy_addr::UnixAddr;
 
 use super::route::{NamedText, RuleText};
 use super::secret::Secret;
+use super::site::Site;
 use super::tls::AdminTls;
 
 /// Адреса HTTP и HTTPS listener-ов. По умолчанию `:80` и `:443`, `None` — выключен (`off`).
@@ -38,6 +39,44 @@ pub struct Listen {
     /// Правила о первом пакете клиента HTTP/3, до всякого соединения: строки HAProxy без
     /// `quic-initial`.
     pub quic_initial: Vec<RuleText>,
+    /// `listen.more`: дополнительные адреса HTTP и HTTPS, у каждого свои сайты. В порядке файла.
+    pub more: Vec<MoreListen>,
+}
+
+/// Один из `listen.more`: отдельный фронтенд. Его сайты пишутся как `"host@имя"`, и запрос, который
+/// пришёл сюда, видит только их.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoreListen {
+    /// Имя в ключах сайтов, в статистике, в журнале и в `fe_name`.
+    pub name: String,
+    pub address: Address,
+    /// Клиенты говорят только по TLS; без него — только открытый HTTP.
+    pub tls: bool,
+    pub opts: ListenOptions,
+    /// Именованные ACL для `tcp_request` этого адреса.
+    pub acls: Vec<NamedText>,
+    /// Правила о клиенте до его первого запроса. Те, что у `listen`, сюда не относятся.
+    pub tcp_request: Vec<RuleText>,
+}
+
+impl Listen {
+    /// Адрес, на котором стоит сайт. `None`: главные, `listen.http` и `listen.https`.
+    pub fn of_site(&self, site: &Site) -> Option<&MoreListen> {
+        let name = site.listener.as_ref()?;
+        self.more.iter().find(|l| l.name == *name)
+    }
+
+    /// Правила о клиентах сайта до их первого запроса, и ACL для них.
+    pub fn rules_before(&self, site: &Site) -> (&[RuleText], &[NamedText]) {
+        self.of_site(site).map_or((&self.tcp_request, &self.acls), |l| (&l.tcp_request, &l.acls))
+    }
+
+    /// Все адреса, на которых принимают HTTP и HTTPS, с параметрами. HTTP/3 и админ-эндпоинт — нет.
+    pub fn web(&self) -> impl Iterator<Item = (&Address, &ListenOptions)> {
+        let main = [(self.http.as_ref(), &self.http_opts), (self.https.as_ref(), &self.https_opts)];
+        let main = main.into_iter().filter_map(|(address, opts)| Some((address?, opts)));
+        main.chain(self.more.iter().map(|l| (&l.address, &l.opts))).flat_map(|(first, opts)| opts.all(first).map(move |a| (a, opts)))
+    }
 }
 
 /// Параметры сокета слушателя: объектная форма `listen: {http: {address: ..., backlog: ...}}`.
@@ -46,6 +85,9 @@ pub struct Listen {
 /// `nolinger`, `tcp_user_timeout`) применяются к каждому принятому соединению.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListenOptions {
+    /// Адреса сверх первого (`address: [":80", "[::1]:8080"]`): один слушатель с общими лимитами,
+    /// счётчиками и сайтами. Только у HTTP и HTTPS.
+    pub also: Vec<Address>,
     /// HAProxy `bind` `id`, `name`, `label`, `guid-prefix` (см. `ListenerNames`).
     pub names: super::ListenerNames,
     /// Очередь `listen(2)`, от 1 до 65535. `None`: 1024.
@@ -92,6 +134,13 @@ pub struct ListenOptions {
     /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.
     pub user: Option<String>,
     pub group: Option<String>,
+}
+
+impl ListenOptions {
+    /// Все адреса слушателя, у которого первый — `first`.
+    pub fn all<'a>(&'a self, first: &'a Address) -> impl Iterator<Item = &'a Address> {
+        std::iter::once(first).chain(&self.also)
+    }
 }
 
 /// С какого заголовка хранить первый пакет соединения.

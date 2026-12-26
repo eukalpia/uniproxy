@@ -185,3 +185,24 @@ fn malformed_hosts_ports_and_brackets_never_match_named_or_wildcard_sites() {
         assert_eq!(r.site(bad), None, "must not match: {:?}", String::from_utf8_lossy(bad));
     }
 }
+
+/// A request sees the sites of the address that it has come to, whatever host it names.
+#[test]
+fn the_sites_of_one_address_are_not_found_from_another() {
+    use uniproxy_route::Scope;
+    let text = "listen: { more: { x: \":81\", y: \":82\" } }\nsites:\n  a.test: { to: \"h:1\" }\n  \"*.b.test\": { to: \"h:1\" }\n  \"a.test@x\": { to: \"h:1\" }\n  \"c.test@x\": { to: \"h:1\" }\n  \"*@y\": { to: \"h:1\" }\n";
+    let r = Router::build(&uniproxy_config::from_yaml(text, "t.yaml").unwrap());
+    let key = |scope, host: &str| r.site_in(scope, host.as_bytes()).map(|id| r.site_config(id).key().into_owned());
+    let (main, x, y) = (Scope::MAIN, Scope::more(0), Scope::more(1));
+    for (host, of_main, of_x) in [
+        ("a.test", Some("a.test"), Some("a.test@x")),
+        ("A.TEST.:80", Some("a.test"), Some("a.test@x")),
+        ("c.test", None, Some("c.test@x")),
+        ("c.test@x", None, None),
+        ("z.b.test", Some("*.b.test"), None),
+        ("", None, None),
+    ] {
+        assert_eq!((key(main, host).as_deref(), key(x, host).as_deref(), key(y, host).as_deref()), (of_main, of_x, Some("*@y")), "{host}");
+    }
+    assert_eq!(r.site(b"c.test"), None);
+}

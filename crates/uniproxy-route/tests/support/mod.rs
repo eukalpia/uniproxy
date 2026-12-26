@@ -28,6 +28,7 @@ pub fn config(sites: Vec<Site>) -> Config {
             quic_initial: Vec::new(),
             admin_tls: None,
             admin_names: Vec::new(),
+            more: Vec::new(),
         },
         tls: GlobalTls::default(),
         log: LogConfig {
@@ -72,6 +73,7 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         tracing: None,
         log: None,
         host: host.to_string(),
+        listener: None,
         tls: TlsMode::Off,
         rate_limit: None,
         routes,

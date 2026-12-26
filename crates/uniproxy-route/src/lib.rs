@@ -72,97 +72,40 @@ pub struct RequestView<'a> {
     pub headers: &'a dyn HeaderLookup,
 }
 
-/// Место маршрута: сайт и индекс в его списке `routes`.
-#[derive(Debug, Clone, Copy)]
-struct Slot {
-    site: u32,
-    local: u32,
+/// Which sites a request may be for: those of the address that it has come to. It sees no others,
+/// whatever host it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Scope(u32);
+
+impl Scope {
+    /// The sites of `listen.http`, `listen.https` and `listen.http3`.
+    pub const MAIN: Scope = Scope(0);
+
+    /// The sites of the `i`-th of `listen.more`.
+    pub fn more(i: usize) -> Scope {
+        Scope(u32::try_from(i + 1).expect("addresses fit u32"))
+    }
 }
 
-/// Готовый к поиску роутер. Неизменяемый, `Send + Sync`, строится один раз на загрузку конфига.
-#[derive(Debug)]
-pub struct Router {
-    sites: Vec<Site>,
+/// The sites of one scope, by their hosts.
+#[derive(Debug, Default)]
+struct Hosts {
     /// Точные имена хостов в нижнем регистре.
     exact: HashMap<Box<[u8]>, SiteId>,
     /// Шаблоны `*.example.com`, ключ — суффикс без первой метки (`example.com`).
     wildcard: HashMap<Box<[u8]>, SiteId>,
     /// Сайт `*`: для запросов, чей хост не подошёл никому.
     fallback: Option<SiteId>,
-    /// Для сайта: `RouteId` его первого маршрута.
-    route_base: Vec<u32>,
-    /// Для `RouteId`: сайт и индекс маршрута в нём.
-    route_slots: Vec<Slot>,
 }
 
-/// The path of a route is compared with the one spelling of the path of a request, so it has to have
-/// that as well.
-fn spell_plainly(path: &mut PathMatch) {
-    let (PathMatch::Exact(text) | PathMatch::Prefix(text)) = path;
-    if let Some(plain) = plain_path(text.as_bytes()).and_then(|p| String::from_utf8(p.into_owned()).ok()) {
-        *text = plain;
-    }
-}
-
-impl Router {
-    /// Строит роутер из конфига. Конфиг должен пройти `uniproxy_config::from_yaml`.
-    ///
-    /// Имена сайтов приводятся к нижнему регистру. Если два сайта дают одно имя (чего
-    /// `from_yaml` не допускает), побеждает первый.
-    ///
-    /// # Panics
-    /// Если сайтов или маршрутов больше `u32::MAX`.
-    pub fn build(config: &Config) -> Router {
-        let mut sites = config.sites.clone();
-        sites.iter_mut().flat_map(|s| &mut s.routes).for_each(|r| spell_plainly(&mut r.matcher.path));
-        let mut exact = HashMap::with_capacity(sites.len());
-        let mut wildcard = HashMap::new();
-        let mut fallback = None;
-        let mut route_base = Vec::with_capacity(sites.len());
-        let mut route_slots = Vec::new();
-
-        for (i, site) in sites.iter().enumerate() {
-            let id = SiteId(u32::try_from(i).expect("слишком много сайтов"));
-            let host = site.host.to_ascii_lowercase();
-            match host.strip_prefix("*.") {
-                _ if host == "*" => {
-                    fallback.get_or_insert(id);
-                }
-                Some(suffix) => {
-                    wildcard.entry(suffix.as_bytes().into()).or_insert(id);
-                }
-                None => {
-                    exact.entry(host.as_bytes().into()).or_insert(id);
-                }
-            }
-            route_base.push(u32::try_from(route_slots.len()).expect("слишком много маршрутов"));
-            for local in 0..site.routes.len() {
-                route_slots.push(Slot {
-                    site: id.0,
-                    local: u32::try_from(local).expect("слишком много маршрутов"),
-                });
-            }
+impl Hosts {
+    fn add(&mut self, host: &str, id: SiteId) {
+        let host = host.to_ascii_lowercase();
+        match host.strip_prefix("*.") {
+            _ if host == "*" => _ = self.fallback.get_or_insert(id),
+            Some(suffix) => _ = self.wildcard.entry(suffix.as_bytes().into()).or_insert(id),
+            None => _ = self.exact.entry(host.as_bytes().into()).or_insert(id),
         }
-        // Проверка, что все RouteId помещаются в u32.
-        u32::try_from(route_slots.len()).expect("слишком много маршрутов");
-
-        Router {
-            sites,
-            exact,
-            wildcard,
-            fallback,
-            route_base,
-            route_slots,
-        }
-    }
-
-    /// Находит сайт по значению заголовка `Host` или `:authority`.
-    ///
-    /// Порядок: точное имя, затем `*.` шаблон (ровно одна метка), затем сайт `*`. Порт,
-    /// завершающая точка и регистр игнорируются. Имя длиннее 255 байт, пустое или с лишними
-    /// двоеточиями подходит только сайту `*`.
-    pub fn site(&self, host: &[u8]) -> Option<SiteId> {
-        self.named(host).or(self.fallback)
     }
 
     fn named(&self, host: &[u8]) -> Option<SiteId> {
@@ -182,6 +125,97 @@ impl Router {
             return None;
         }
         self.wildcard.get(suffix).copied()
+    }
+}
+
+/// Место маршрута: сайт и индекс в его списке `routes`.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    site: u32,
+    local: u32,
+}
+
+/// Готовый к поиску роутер. Неизменяемый, `Send + Sync`, строится один раз на загрузку конфига.
+#[derive(Debug)]
+pub struct Router {
+    sites: Vec<Site>,
+    /// By [`Scope`]: the main addresses first, then each of `listen.more`.
+    hosts: Vec<Hosts>,
+    /// Для сайта: `RouteId` его первого маршрута.
+    route_base: Vec<u32>,
+    /// Для `RouteId`: сайт и индекс маршрута в нём.
+    route_slots: Vec<Slot>,
+}
+
+/// The path of a route is compared with the one spelling of the path of a request, so it has to have
+/// that as well.
+fn spell_plainly(path: &mut PathMatch) {
+    let (PathMatch::Exact(text) | PathMatch::Prefix(text)) = path;
+    if let Some(plain) = plain_path(text.as_bytes()).and_then(|p| String::from_utf8(p.into_owned()).ok()) {
+        *text = plain;
+    }
+}
+
+impl Router {
+    /// Строит роутер из конфига. Конфиг должен пройти `uniproxy_config::from_yaml`.
+    ///
+    /// Имена сайтов приводятся к нижнему регистру. Если два сайта одного адреса дают одно имя (чего
+    /// `from_yaml` не допускает), побеждает первый; сайт на адресе, которого нет, не найти ниоткуда.
+    ///
+    /// # Panics
+    /// Если сайтов или маршрутов больше `u32::MAX`.
+    pub fn build(config: &Config) -> Router {
+        let mut sites = config.sites.clone();
+        sites.iter_mut().flat_map(|s| &mut s.routes).for_each(|r| spell_plainly(&mut r.matcher.path));
+        let mut hosts: Vec<Hosts> = Vec::new();
+        hosts.resize_with(1 + config.listen.more.len(), Hosts::default);
+        let mut route_base = Vec::with_capacity(sites.len());
+        let mut route_slots = Vec::new();
+
+        for (i, site) in sites.iter().enumerate() {
+            let id = SiteId(u32::try_from(i).expect("слишком много сайтов"));
+            let scope = match &site.listener {
+                None => Some(0),
+                Some(name) => config.listen.more.iter().position(|l| l.name == *name).map(|i| i + 1),
+            };
+            if let Some(scope) = scope {
+                hosts[scope].add(&site.host, id);
+            }
+            route_base.push(u32::try_from(route_slots.len()).expect("слишком много маршрутов"));
+            for local in 0..site.routes.len() {
+                route_slots.push(Slot {
+                    site: id.0,
+                    local: u32::try_from(local).expect("слишком много маршрутов"),
+                });
+            }
+        }
+        // Проверка, что все RouteId помещаются в u32.
+        u32::try_from(route_slots.len()).expect("слишком много маршрутов");
+
+        Router {
+            sites,
+            hosts,
+            route_base,
+            route_slots,
+        }
+    }
+
+    /// Находит сайт главных адресов по значению заголовка `Host` или `:authority`. См. [`Router::site_in`].
+    pub fn site(&self, host: &[u8]) -> Option<SiteId> {
+        self.site_in(Scope::MAIN, host)
+    }
+
+    /// Находит сайт по значению заголовка `Host` или `:authority` среди тех, что стоят на адресе `scope`.
+    ///
+    /// Порядок: точное имя, затем `*.` шаблон (ровно одна метка), затем сайт `*`. Порт,
+    /// завершающая точка и регистр игнорируются. Имя длиннее 255 байт, пустое или с лишними
+    /// двоеточиями подходит только сайту `*`.
+    ///
+    /// # Panics
+    /// Если `scope` не из конфига этого роутера.
+    pub fn site_in(&self, scope: Scope, host: &[u8]) -> Option<SiteId> {
+        let hosts = &self.hosts[scope.0 as usize];
+        hosts.named(host).or(hosts.fallback)
     }
 
     /// Первый маршрут сайта, чьи условия совпали с запросом.
