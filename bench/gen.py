@@ -80,24 +80,25 @@ def gen_haproxy(args, out_dir: str) -> str:
 
 def gen_uniproxy(args, out_dir: str) -> str:
     # Конфиг UniProxy (docs/config.md). tls: off — стенд без TLS; health-проверки по умолчанию.
+    # Журнал — как у остальных: по умолчанию UniProxy его пишет, а они здесь нет.
+    log = f"log: {{ access: {'stdout' if args.log == 'on' else 'off'} }}\n"
     if args.mode == "tcp":
-        return ('listen: { http: ":8080" }\n'
+        return ('listen: { http: ":8080" }\n' + log +
                 "tcp:\n"
                 '  - listen: ":8090"\n'
                 f'    to: ["{UPSTREAM}"]\n')
     if args.mode in ("tls", "h3"):
         h3 = ', http3: ":8443"' if args.mode == "h3" else ""
-        return (f'listen: {{ http: ":8080", https: ":8443"{h3} }}\n'
+        return (f'listen: {{ http: ":8080", https: ":8443"{h3} }}\n' + log +
                 "tls: { default_cert: /cfg/site.pem }\n"
                 "sites:\n  site1.test:\n    tls: { cert: /cfg/site.crt, key: /cfg/site.key }\n"
                 f'    to: ["{UPSTREAM}"]\n')
     if args.mode == "files":
-        return f'listen: {{ http: ":8080" }}\nsites:\n  site1.test:\n    tls: off\n    files: {others.WWW}\n'
+        return f'listen: {{ http: ":8080" }}\n{log}sites:\n  site1.test:\n    tls: off\n    files: {others.WWW}\n'
     if args.mode == "files-tls":
-        return ('listen: { http: ":8080", https: ":8443" }\n'
+        return ('listen: { http: ":8080", https: ":8443" }\n' + log +
                 f"sites:\n  site1.test:\n    tls: {{ cert: /cfg/site.crt, key: /cfg/site.key }}\n    files: {others.WWW}\n")
-    access = "stdout" if args.log == "on" else "off"
-    lines = ['listen: { http: ":8080" }', f"log: {{ access: {access} }}", "sites:"]
+    lines = ['listen: { http: ":8080" }', log.rstrip(), "sites:"]
     for i in range(1, args.sites + 1):
         lines += [f"  site{i}.test:", "    tls: off", f'    to: ["{UPSTREAM}"]']
     return "\n".join(lines) + "\n"
