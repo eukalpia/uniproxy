@@ -166,6 +166,7 @@ pub(super) fn site_schema() -> Value {
                 "connection": { "enum": ["keep-alive", "close", "server-close"], "default": "keep-alive" },
                 "dontlog_normal": { "type": "boolean", "default": false },
                 "originalto": { "type": "boolean", "default": false },
+                "proxy_headers": { "type": "boolean", "default": false, "description": "Перед прокси: запрос с адресом в первой строке (GET http://…) показывает пароль в Proxy-Authorization, а не в Authorization, и правило auth отвечает 407 (option http-use-proxy-header)." },
                 "forwarded": {
                     "description": "Заголовок Forwarded (RFC 7239) для сервера. true: proto и for.",
                     "anyOf": [

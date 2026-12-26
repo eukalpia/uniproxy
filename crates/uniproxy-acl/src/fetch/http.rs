@@ -536,10 +536,16 @@ pub(super) fn req_body_param<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sampl
 
 // --- Basic authentication -------------------------------------------------------------
 
+/// The field that has the credentials of the request.
+pub(super) fn credentials_field(ctx: &dyn Ctx) -> &'static [u8] {
+    let as_proxy = matches!(ctx.fact(crate::fact::Fact::AsProxy), Some(Sample::Bool(true)));
+    if as_proxy { b"proxy-authorization" } else { b"authorization" }
+}
+
 /// Decoded `user:password` from the first `Authorization` header, when its scheme is
 /// `Basic`, its credentials are valid base64 and the decoded text contains a colon.
 fn basic_credentials(ctx: &dyn Ctx) -> Option<Vec<u8>> {
-    let (_, value) = fields(ctx, Dir::Req, Some(&b"authorization"[..])).next()?;
+    let (_, value) = fields(ctx, Dir::Req, Some(credentials_field(ctx))).next()?;
     let value = trim_ows(value);
     let split = value.iter().position(|&b| b == b' ' || b == b'\t')?;
     if !value[..split].eq_ignore_ascii_case(b"basic") {

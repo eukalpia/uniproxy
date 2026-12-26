@@ -7,7 +7,7 @@ use crate::syntax::{Kind, Node};
 use super::util::{bool_value, fields, get, is_reserved_header, text, valid_header_name};
 
 const SITE_OPTIONS_KEYS: &[&str] =
-    &["connection", "dontlog_normal", "originalto", "forwarded", "send_name_header", "restrict_req_hdr_names", "h1_case_client", "h1_case_server"];
+    &["connection", "dontlog_normal", "originalto", "forwarded", "send_name_header", "restrict_req_hdr_names", "h1_case_client", "h1_case_server", "proxy_headers"];
 
 const FORWARDED: [(&str, ForwardedParam); 6] = [
     ("proto", ForwardedParam::Proto),
@@ -65,6 +65,7 @@ pub(super) fn decode_site_options(d: &mut Diags, node: &Node) -> Option<SiteOpti
     for (key, slot) in [
         ("dontlog_normal", &mut o.dontlog_normal),
         ("originalto", &mut o.originalto),
+        ("proxy_headers", &mut o.proxy_headers),
     ] {
         if let Some(e) = get(entries, key) {
             match bool_value(d, &e.value) {

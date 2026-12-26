@@ -7196,6 +7196,10 @@
   status: partial
   ours: "импорт: crates/uniproxy-import/src/interp/filters.rs (sequence); тест a_sequence_that_is_ours_anyway_is_silent"
   note: "порядок фильтров постоянный: правила и SPOE, распаковка, сжатие и кеш, ограничение скорости. Строка, которая просит этот же порядок, принимается молча, другая — предупреждение"
+"proxy/option http-use-proxy-header":
+  status: done
+  ours: "options.proxy_headers -> crates/uniproxy-http/src/place.rs (speaks_to_proxy), crates/uniproxy-rules/src/eval/mod.rs (407); тесты a_client_of_a_proxy_shows_its_password_in_the_headers_of_proxies, http_use_proxy_header_becomes_an_option_of_the_site"
+  note: "как в HAProxy, только для запросов, чья цель — адрес, а не путь"
 
 # ---------------------------------------------------------------- fetch-dev
 "fetch-dev/internal.htx.data":

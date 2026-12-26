@@ -4582,6 +4582,11 @@
               "default": false,
               "type": "boolean"
             },
+            "proxy_headers": {
+              "default": false,
+              "description": "Перед прокси: запрос с адресом в первой строке (GET http://…) показывает пароль в Proxy-Authorization, а не в Authorization, и правило auth отвечает 407 (option http-use-proxy-header).",
+              "type": "boolean"
+            },
             "restrict_req_hdr_names": {
               "description": "По умолчанию preserve, а для FastCGI delete.",
               "enum": [

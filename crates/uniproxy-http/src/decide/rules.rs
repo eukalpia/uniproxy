@@ -88,7 +88,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     let svc = &d.w.svc;
     let auth = AuthCtx {
         lists: &svc.userlists,
-        header: header(d.parts.req.headers, b"authorization"),
+        header: header(d.parts.req.headers, if d.parts.place.speaks_to_proxy(d.parts.req.target) { b"proxy-authorization" } else { b"authorization" }),
         known: &memo.auth,
         confirmed: &memo.user,
         pending: RefCell::new(None),

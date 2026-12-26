@@ -42,6 +42,9 @@ pub enum Fact {
     ListenerId,
     /// `so_name`: the `name` of that listener, when it has one.
     ListenerName,
+    /// The client speaks to a proxy (an address as the target), and the site has `proxy_headers`:
+    /// its credentials are those of `Proxy-Authorization`.
+    AsProxy,
     /// `txn.status`: as in the log.
     Status,
     /// `server_status`: what the server said, whatever the rules made of it.

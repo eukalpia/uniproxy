@@ -321,7 +321,13 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     if let (Some(u), Some(txn)) = (&ext.unique_id, &parts.txn) {
         txn.identify(|| crate::site_opts::render_unique_id(u, &parts.ctx()));
     }
-    let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
+    let ends_as_proxy = parts.place.speaks_to_proxy(req.target)
+        && header(req.headers, b"proxy-connection").is_some_and(|value| {
+            let mut asked = ConnFlags::default();
+            asked.add(value);
+            asked.close
+        });
+    let close = close || ends_as_proxy || ext.options.connection == uniproxy_config::model::ConnMode::Close;
     let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, sent_continue: memo.sent_continue, seen, parts };
     if let Some(status) = memo.refused {
         return Err(d.error(memo.resume.as_ref().and_then(|r| r.route()), status));

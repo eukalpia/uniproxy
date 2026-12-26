@@ -11,11 +11,11 @@ use super::parse::{Dir, fields, trim_ows};
 /// `Authorization` unless another header name is given.
 pub(super) fn http_auth_bearer<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     let name = match args.first() {
-        None => "Authorization",
-        Some(Arg::Str(s)) => s.as_str(),
+        None => super::http::credentials_field(ctx),
+        Some(Arg::Str(s)) => s.as_bytes(),
         Some(_) => return None,
     };
-    let (_, value) = fields(ctx, Dir::Req, Some(name.as_bytes())).next()?;
+    let (_, value) = fields(ctx, Dir::Req, Some(name)).next()?;
     let value = trim_ows(value);
     // The scheme ends at the first space; other spaces before the token are skipped.
     let space = value.iter().position(|&b| b == b' ')?;

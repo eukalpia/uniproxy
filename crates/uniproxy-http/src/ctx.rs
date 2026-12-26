@@ -253,6 +253,9 @@ impl Ctx for ReqCtx<'_> {
         self.place.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        if which == Fact::AsProxy {
+            return Some(Sample::Bool(self.place.speaks_to_proxy(self.req.target)));
+        }
         self.conn.fact(which).or_else(|| self.known(None).fact(which))
     }
     fn undecided(&self) -> bool {

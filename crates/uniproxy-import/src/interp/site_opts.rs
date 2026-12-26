@@ -21,6 +21,8 @@ pub struct SiteOpts {
     /// Sites never log a connection without a request; TCP listeners do.
     pub dontlog_null: bool,
     pub originalto: Option<usize>,
+    /// `option http-use-proxy-header`
+    pub proxy_headers: bool,
     /// `option h1-case-adjust-bogus-client` and `-server`.
     pub case_client: Option<usize>,
     pub case_server: Option<usize>,
@@ -62,6 +64,7 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
                 );
             }
         }
+        "http-use-proxy-header" => site.proxy_headers = !negated,
         "originalto" => {
             if !rest.is_empty() {
                 cx.diags.error(line, "option originalto с except или header не переносится: UniProxy задаёт X-Original-To адресом слушателя");

@@ -177,3 +177,32 @@ fn flood_from_one_address_returns_503_over_bound_while_another_address_logs_in()
         assert!(saw_site_503, "503 must use the site's 503 error page and http-after-response");
     });
 }
+
+/// `options.proxy_headers`: a client that speaks to a proxy is asked as by one. A request with a plain
+/// path, and a site without the option, know only the usual headers.
+#[test]
+fn a_client_of_a_proxy_shows_its_password_in_the_headers_of_proxies() {
+    rt::block_on(async {
+        let b = backend(|s| ok(&s.header("x-user").unwrap_or_default()));
+        let plain = proxy(&cfg(b.addr), HttpOptions::default());
+        let p = proxy(&cfg(b.addr).replace("    http_request:", "    options: { proxy_headers: true }\n    http_request:"), HttpOptions::default());
+        client(move || {
+            let ask = |p, target: &str, headers: &str| one(p, format!("GET {target} HTTP/1.1\r\nHost: a.test\r\n{headers}\r\n").as_bytes()).unwrap();
+            let (whole, bob) = ("http://a.test/private", "Basic Ym9iOnB3");
+            let refused = ask(p, whole, "");
+            assert_eq!((refused.status, refused.header("proxy-authenticate").as_deref()), (407, Some("Basic realm=\"Staff\"")));
+            assert_eq!(refused.header("www-authenticate"), None);
+            let taken = ask(p, whole, &format!("Proxy-Authorization: {bob}\r\n"));
+            assert_eq!((taken.status, taken.body.as_slice()), (200, &b"bob"[..]));
+            assert_eq!(ask(p, whole, &format!("Authorization: {bob}\r\n")).status, 407, "that one is for the server");
+            assert_eq!(ask(p, "/private", &format!("Proxy-Authorization: {bob}\r\n")).status, 401);
+            assert_eq!(ask(p, "/private", &format!("Authorization: {bob}\r\n")).status, 200);
+            assert_eq!(ask(plain, whole, &format!("Proxy-Authorization: {bob}\r\n")).status, 401);
+
+            // Nor does anybody else heed `Proxy-Connection`.
+            let ends = |p, target| ask(p, target, "Proxy-Connection: close\r\n").header("connection").as_deref() == Some("close");
+            assert_eq!((ends(p, "http://a.test/"), ends(p, "/"), ends(plain, "http://a.test/")), (true, false, false));
+        })
+        .await;
+    });
+}

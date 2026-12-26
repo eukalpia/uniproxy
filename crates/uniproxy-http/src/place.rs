@@ -37,6 +37,12 @@ impl<'a> Place<'a> {
         });
     }
 
+    /// Whether the site wants the headers of proxies heeded in a request with this target
+    /// (`options.proxy_headers`).
+    pub(crate) fn speaks_to_proxy(&self, target: &[u8]) -> bool {
+        self.site.is_some_and(|site| self.w.svc.site_ext[site].options.proxy_headers) && !matches!(target.first(), None | Some(b'/' | b'*'))
+    }
+
     fn gate(&self) -> &'a Gate {
         self.w.svc.gate(self.tls)
     }

@@ -182,3 +182,10 @@ fn the_smaller_of_two_header_timeouts_is_taken_with_a_warning() {
     assert_eq!(cfg.limits.header_timeout, std::time::Duration::from_secs(3));
     assert!(diags.iter().any(|d| d.line == 5 && d.message.contains("timeout http-request")), "{diags:#?}");
 }
+
+#[test]
+fn http_use_proxy_header_becomes_an_option_of_the_site() {
+    let of = |lines: &str| site(&ok(&site_with(lines, "")).0, "a.example.com").options.proxy_headers;
+    assert!(of("    option http-use-proxy-header\n"));
+    assert!(!of("    option http-use-proxy-header\n    no option http-use-proxy-header\n"));
+}
