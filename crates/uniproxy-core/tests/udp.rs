@@ -334,6 +334,50 @@ fn a_session_ends_when_each_datagram_has_its_answer() {
     assert_eq!(p.lines.lock().unwrap().iter().map(|l| l.2[0]).sum::<u64>(), 4);
 }
 
+/// However many come at once, the client gets as many as were to be expected.
+#[test]
+fn a_server_that_says_more_than_expected_is_cut_short() {
+    let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.set_read_timeout(Some(PATIENCE)).unwrap();
+    for expected in [1u8, 3] {
+        let p = proxy(&[s.local_addr().unwrap()], Settings { responses: Some(expected.into()), ..settings(100) });
+        let (c, other) = (client(p.addr), client(p.addr));
+        let asked = |c: &Client| {
+            c.0.send(b"x").unwrap();
+            s.recv_from(&mut [0; 16]).unwrap().1
+        };
+        let (of_c, of_other) = (asked(&c), asked(&other));
+        // The line about another session holds the thread up, until there is much to read.
+        let held = p.lines.lock().unwrap();
+        (0..expected).for_each(|_| _ = s.send_to(b"y", of_other).unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+        (0..20u8).for_each(|i| _ = s.send_to(&[i; 100], of_c).unwrap());
+        drop(held);
+        (0..expected).for_each(|i| assert_eq!(c.hears(), [i; 100]));
+        c.hears_nothing();
+        let n = u64::from(expected);
+        assert_eq!(p.ended(2)[1], ("--", [1, 100 * n], [1, n]));
+    }
+}
+
+/// What did not get to the server is nothing that it could answer.
+#[test]
+fn a_datagram_that_was_not_sent_on_is_not_waited_for() {
+    let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let spec = ServerSpec { send_proxy: SendProxy::V2.into(), ..ServerSpec::new(s.local_addr().unwrap()) };
+    let p = start("127.0.0.1:0", Pool::with_limits(vec![spec], Algo::RoundRobin), Settings { responses: Some(1), timeout: Duration::from_secs(60), ..settings(10) });
+    let c = client(p.addr);
+    // The longest that this machine lets a client send is too long with a header before it.
+    let longest = (1..=65_507).rev().find(|len| c.0.send(&vec![7; *len]).is_ok()).unwrap();
+    assert!(longest > 1000);
+    until("it is lost and its session is over", || p.lost(Lost::Size) + p.lost(Lost::Buffer) == 1 && p.gate.open() == 0);
+    c.0.send(b"x").unwrap();
+    let (n, from) = s.recv_from(&mut [0; 65_536]).unwrap();
+    assert!(n < 100);
+    s.send_to(b"y", from).unwrap();
+    assert_eq!(c.hears(), b"y");
+}
+
 /// `responses: 0`, for syslog: every datagram goes to the next server.
 #[test]
 fn without_answers_every_datagram_has_a_server_of_its_own() {

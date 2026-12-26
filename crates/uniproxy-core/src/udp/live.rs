@@ -59,7 +59,7 @@ pub(super) struct Guards {
 /// The datagrams of a session.
 #[derive(Default)]
 pub(super) struct Tally {
-    /// Those of the client, whether they have reached the server or not: it waits for the answers.
+    /// Those of the client that went to the server: it waits for the answers.
     asked: Cell<u64>,
     /// What the server has said.
     answers: Cell<u64>,
@@ -118,9 +118,9 @@ impl Live {
         if rest.is_empty() { Ok(sent) } else { Ok(sent + self.send(rest, each).unwrap_or(0)) }
     }
 
-    /// The client has said `asked` datagrams, `n` of which went on.
-    pub fn up(&self, n: usize, bytes: u64, asked: usize) {
-        self.tally.asked.set(self.tally.asked.get() + asked as u64);
+    /// `n` datagrams of the client went on.
+    pub fn up(&self, n: usize, bytes: u64) {
+        self.tally.asked.set(self.tally.asked.get() + n as u64);
         self.moved(Way::Up, n, bytes);
     }
 
@@ -149,11 +149,10 @@ impl Live {
         self.tally.answers.get() > 0
     }
 
-    /// `responses`: whether all has been said that was to be expected.
-    pub fn has_all_answers(&self) -> bool {
-        let Some(here) = self.here.upgrade() else { return false };
-        let each = here.of.settings.responses;
-        each.is_some_and(|each| self.tally.answers.get() >= self.tally.asked.get().saturating_mul(each.into()))
+    /// How many datagrams more the server is expected to say, with `each` for one of the client. `None`: as many as come.
+    pub fn answers_left(&self, each: Option<u32>) -> Option<u64> {
+        let Tally { asked, answers, .. } = &self.tally;
+        each.map(|each| asked.get().saturating_mul(each.into()).saturating_sub(answers.get()))
     }
 
     /// Passes on what the server says, until the session ends: then this is dropped where it waits.
@@ -163,7 +162,7 @@ impl Live {
             match got {
                 Ok(pieces) => {
                     ROOM.with_borrow(|room| (0..pieces).for_each(|i| here.alone(|| here.down(&self, &room.get(i)))));
-                    if self.has_all_answers() {
+                    if here.has_heard_all(&self) {
                         return here.end(&self, "--");
                     }
                     if pieces >= MUCH && !self.tally.in_pieces.replace(true) {

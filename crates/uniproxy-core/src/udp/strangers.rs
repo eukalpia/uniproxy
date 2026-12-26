@@ -57,7 +57,7 @@ impl Strangers {
         if most.left() <= self.0[thread].left().saturating_mul(2) {
             return false;
         }
-        match most.wanted.fetch_update(SeqCst, SeqCst, |n| (n < most.has.load(Relaxed)).then_some(n + 1)) {
+        match most.wanted.try_update(SeqCst, SeqCst, |n| (n < most.has.load(Relaxed)).then_some(n + 1)) {
             Ok(0) => {
                 let waker = most.waits().take();
                 waker.into_iter().for_each(Waker::wake);

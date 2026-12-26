@@ -251,10 +251,15 @@ impl Here {
     fn asked(&self, live: &Rc<Live>, d: &Datagrams<'_>, sent: io::Result<usize>) {
         let n = self.passed(d, sent);
         self.counts().up(n);
-        live.up(n, bytes_of(d, n), d.count());
-        if live.has_all_answers() {
+        live.up(n, bytes_of(d, n));
+        if self.has_heard_all(live) {
             self.end(live, "--");
         }
+    }
+
+    /// `responses`: whether the server of `live` has said all that was to be expected.
+    fn has_heard_all(&self, live: &Live) -> bool {
+        live.answers_left(self.of.settings.responses) == Some(0)
     }
 
     /// How many of the datagrams have been sent. The others are counted as lost.
@@ -271,8 +276,16 @@ impl Here {
         n
     }
 
-    /// What the server of `live` has said goes to the client.
+    /// What the server of `live` has said goes to the client, as far as it was to be expected.
     fn down(&self, live: &Rc<Live>, d: &Datagrams<'_>) {
+        let mut d = *d;
+        if let Some(left) = live.answers_left(self.of.settings.responses) {
+            if left == 0 {
+                return;
+            }
+            d.bytes = &d.bytes[..bytes_of(&d, left as usize) as usize];
+        }
+        let d = &d;
         let way = datagrams::Way { to: live.client, from: live.to };
         let sent = self.io.write_now(|fd| datagrams::send(fd, Some(way), d.bytes, d.each));
         let n = self.passed(d, sent.unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into())));
