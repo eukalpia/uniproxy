@@ -10,24 +10,13 @@ use crate::sample::{Arg, Kind, Sample};
 // Host headers.
 // ---------------------------------------------------------------------------------------------
 
-/// Splits a Host header value into (host, port). Brackets are kept on IPv6 literals.
+/// Splits a Host header value into (host, port) as HAProxy does: the port is what follows the last
+/// `:`, unless a `]` comes after that, and all before it is the host. Only an address of IPv6 without
+/// brackets, which HAProxy would cut, stays whole.
 fn split_host(v: &[u8]) -> (&[u8], Option<&[u8]>) {
-    if v.first() == Some(&b'[') {
-        if let Some(close) = v.iter().position(|&c| c == b']') {
-            let host = &v[..=close];
-            return match v.get(close + 1) {
-                Some(b':') => (host, Some(&v[close + 2..])),
-                _ => (host, None),
-            };
-        }
-        return (v, None);
-    }
-    let colons = v.iter().filter(|&&c| c == b':').count();
-    match colons {
-        1 => {
-            let i = v.iter().position(|&c| c == b':').unwrap_or(0);
-            (&v[..i], Some(&v[i + 1..]))
-        }
+    let bare_ipv6 = || !v.contains(&b']') && v.iter().filter(|&&c| c == b':').count() > 1;
+    match v.iter().rposition(|&c| matches!(c, b':' | b']')) {
+        Some(at) if v[at] == b':' && !bare_ipv6() => (&v[..at], Some(&v[at + 1..])),
         _ => (v, None),
     }
 }

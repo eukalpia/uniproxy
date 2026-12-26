@@ -461,6 +461,13 @@ fn host_only_and_port_only() {
 
 #[test]
 fn language_picks_by_q_factor() {
+    // The port is what follows the last colon, and all before it is the host.
+    check("str([::1].Example.com),host_only", st("[::1].example.com"));
+    check("str([::1].Example.com),port_only", int(0));
+    check("str([::1].Example.com:80),host_only", st("[::1].example.com"));
+    check("str([::1].Example.com:80),port_only", int(80));
+    check("str(example.com:x]),host_only", st("example.com:x]"));
+    check("str(2001:db8::1),host_only", st("2001:db8::1"));
     // "this configuration switches to the backend matching a given language"
     check(r#"str("fr-CH, fr;q=0.9, en;q=0.8"),language(es;fr;en)"#, st("fr"));
     check(r#"str("de, en;q=0.5"),language(es;fr;en)"#, st("en"));
