@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::object;
+use super::{CONTENT_TYPE, object};
 
 pub(super) fn sites_schema() -> Value {
     json!({
@@ -61,7 +61,7 @@ pub(super) fn replace_schema() -> Value {
             "before": { "type": "string", "maxLength": 65536, "description": "Текст перед телом. С %[...] — формат журнала." },
             "after": { "type": "string", "maxLength": 65536, "description": "Текст после тела. С %[...] — формат журнала." },
             "strings": list,
-            "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию [text/html]." },
+            "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": CONTENT_TYPE }, "description": "Типы содержимого. По умолчанию [text/html]." },
             "ignore_case": { "type": "boolean", "default": false, "description": "Не различать регистр латинских букв." }
         }),
         &[],
@@ -73,7 +73,7 @@ pub(super) fn replace_schema() -> Value {
 /// `charset` of a site or of a route.
 pub(super) fn charset_schema() -> Value {
     let name = json!({ "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,40}$", "description": "Имя кодировки, например utf-8; off — ничего не добавлять." });
-    let types = json!({ "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript." });
+    let types = json!({ "type": "array", "minItems": 1, "items": { "type": "string", "pattern": CONTENT_TYPE }, "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript." });
     json!({ "description": "Добавить charset к Content-Type ответов, где его нет. Само тело не меняется.", "anyOf": [name, object(json!({ "name": name, "types": types }), &["name"])] })
 }
 
@@ -160,7 +160,7 @@ pub(super) fn site_schema() -> Value {
                     { "enum": ["on", "off"] },
                     object(json!({
                         "algorithms": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["br", "gzip", "deflate"] }, "description": "По умолчанию [br, gzip]." },
-                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" } },
+                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": CONTENT_TYPE } },
                         "min_size": { "$ref": "#/$defs/size" },
                         "level": { "type": "integer", "minimum": 1, "maximum": 11 },
                         "offload": { "type": "boolean", "default": false, "description": "Не говорить серверам, что клиент принимает сжатые ответы: сжимает только прокси." },
@@ -168,7 +168,7 @@ pub(super) fn site_schema() -> Value {
                     }), &[]),
                     object(json!({
                         "algorithms": { "const": "off", "description": "off — ответы не сжимаются, сжимаются только запросы (requests)." },
-                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" } },
+                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": CONTENT_TYPE } },
                         "min_size": { "$ref": "#/$defs/size" },
                         "level": { "type": "integer", "minimum": 1, "maximum": 11 },
                         "requests": { "enum": ["gzip", "deflate", "br"], "description": "Обязателен вместе с algorithms: off." }

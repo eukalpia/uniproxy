@@ -8,11 +8,11 @@ use uniproxy_rt as rt;
 fn what_says_nothing_of_its_letters_gets_it_said() {
     rt::block_on(async {
         let b = backend(|s| {
-            let kind = s.header("x-type").map(|t| format!("content-type: {t}\r\n")).unwrap_or_default();
-            format!("HTTP/1.1 200 OK\r\n{kind}cache-control: max-age=60\r\ncontent-length: 2\r\n\r\nhi").into_bytes()
+            let kinds = s.header("x-type").map(|t| t.split(" + ").map(|t| format!("content-type: {t}\r\n")).collect::<String>()).unwrap_or_default();
+            format!("HTTP/1.1 200 OK\r\n{kinds}cache-control: max-age=60\r\ncontent-length: 2\r\n\r\nhi").into_bytes()
         });
         let yaml = format!(
-            "sites:\n  a.test:\n    charset: utf-8\n    cache: {{ size: 1m }}\n    routes:\n      - {{ path: /off/*, to: [\"{0}\"], charset: off }}\n      - {{ path: /old/*, to: [\"{0}\"], charset: {{ name: windows-1251, types: [text/*] }} }}\n      - {{ to: [\"{0}\"] }}\n",
+            "sites:\n  a.test:\n    charset: utf-8\n    cache: {{ size: 1m }}\n    routes:\n      - {{ path: /off/*, to: [\"{0}\"], charset: off }}\n      - {{ path: /old/*, to: [\"{0}\"], charset: {{ name: windows-1251, types: [text/*] }} }}\n      - {{ path: /all/*, to: [\"{0}\"], charset: {{ name: koi8-r, types: ['*/*'] }} }}\n      - {{ to: [\"{0}\"] }}\n",
             b.addr
         );
         let p = proxy(&yaml, HttpOptions::default());
@@ -29,6 +29,15 @@ fn what_says_nothing_of_its_letters_gets_it_said() {
                 ("/off/", "text/html", Some("text/html")),
                 ("/old/", "text/html", Some("text/html; charset=windows-1251")),
                 ("/old/", "text/vcard", Some("text/vcard; charset=windows-1251")),
+                // What the route leaves out, its site leaves out too.
+                ("/old/", "application/javascript", Some("application/javascript")),
+                ("/all/", "image/svg+xml", Some("image/svg+xml; charset=koi8-r")),
+                ("/all/", "text/html;charset=utf-8", Some("text/html;charset=utf-8")),
+                // A comma in a parameter divides nothing, and what is said twice is left as it is.
+                ("/", "text/html; charset=latin1; title=\"x, text/html, y\"", Some("text/html; charset=latin1; title=\"x, text/html, y\"")),
+                ("/", "text/html; title=\"x, text/html\"", Some("text/html; title=\"x, text/html\"")),
+                ("/", "text/html; charset=latin1 + text/html", Some("text/html; charset=latin1")),
+                ("/", "text/html + text/html; charset=latin1", Some("text/html")),
             ]
             .into_iter()
             .enumerate()
@@ -42,6 +51,6 @@ fn what_says_nothing_of_its_letters_gets_it_said() {
             }
         })
         .await;
-        assert_eq!(b.seen.borrow().len(), 11);
+        assert_eq!(b.seen.borrow().len(), 18);
     });
 }

@@ -640,7 +640,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript.",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,
@@ -4112,7 +4112,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию [text/html].",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,
@@ -5621,7 +5621,7 @@
                 },
                 "types": {
                   "items": {
-                    "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                    "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                     "type": "string"
                   },
                   "minItems": 1,
@@ -5659,7 +5659,7 @@
                 },
                 "types": {
                   "items": {
-                    "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                    "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                     "type": "string"
                   },
                   "minItems": 1,
@@ -6391,7 +6391,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию [text/html].",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,

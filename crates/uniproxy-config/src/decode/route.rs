@@ -6,7 +6,7 @@ use crate::syntax::{Kind, Node};
 use crate::value::ValueError;
 
 use super::bandwidth::limits_first;
-use super::charset::decode_charset;
+use super::charset::{Of, decode_charset};
 use super::files::{check_context, decode_files, file_only};
 use super::forward_auth::decode_forward_auth;
 use super::track::name_token;
@@ -191,7 +191,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
-    let charset = decode_charset(d, get(entries, "charset"));
+    let charset = decode_charset(d, get(entries, "charset"), Of::Route);
     let route_after = match get(entries, "http_after_response") {
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
