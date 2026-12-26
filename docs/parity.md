@@ -20,10 +20,10 @@
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 172 | 4 | 0 | 5 | 0 | 98.9% |
-| Выборки: внутреннее состояние (7.3.2) | 62 | 53 | 2 | 0 | 1 | 6 | 88.5% |
+| Выборки: внутреннее состояние (7.3.2) | 62 | 54 | 2 | 0 | 1 | 5 | 90.2% |
 | Выборки: уровень 4 (7.3.3) | 239 | 224 | 14 | 0 | 1 | 0 | 97.1% |
-| Выборки: уровень 5 (7.3.4) | 116 | 74 | 4 | 0 | 29 | 9 | 87.4% |
-| Выборки: буфер, уровень 6 (7.3.5) | 32 | 30 | 0 | 0 | 0 | 2 | 93.8% |
+| Выборки: уровень 5 (7.3.4) | 116 | 79 | 4 | 0 | 29 | 4 | 93.1% |
+| Выборки: буфер, уровень 6 (7.3.5) | 32 | 32 | 0 | 0 | 0 | 0 | 100.0% |
 | Выборки: HTTP, уровень 7 (7.3.6) | 97 | 96 | 1 | 0 | 0 | 0 | 99.5% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 14 | 0 | — |
 | Предопределённые ACL (7.4) | 23 | 23 | 0 | 0 | 0 | 0 | 100.0% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1382** | **219** | **77** | **228** | **129** | **86.8%** |
+| **Итого** | **2035** | **1390** | **219** | **77** | **228** | **121** | **87.2%** |
 
 ## Обозначения статусов
 
@@ -1217,7 +1217,7 @@
 | `uuid` | 7.3.2 (стр. 25226) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест uuid_v4_and_v7_layout |  |
 | `var` | 7.3.2 (стр. 25227) | done | crates/uniproxy-http/src/txn.rs (proc, sess, txn, req, res); тесты the_response_rules_see_what_the_request_rules_set, a_session_variable_lasts_as_long_as_the_connection |  |
 | `wait_end` | 7.3.2 (стр. 25228) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест wait_end_holds_a_client_until_the_delay_is_over (crates/uniproxy-core/tests/tcp.rs) |  |
-| `waiting_entity` | 7.3.2 (стр. 25229) | todo |  |  |
+| `waiting_entity` | 7.3.2 (стр. 25229) | done | crates/uniproxy-rules/src/rule.rs (RuleSet::waiting), crates/uniproxy-http/src/txn.rs (held_by); тест the_log_names_the_rule_that_waited_in_vain | file:line правила; тело, которого ждут без правила, — http-buffer-request, служба forward_auth — forward_auth. Фильтров, которые держат запрос, нет |
 | `worker_id` | 7.3.2 (стр. 25230) | done | crates/uniproxy-acl/src/fetch/process.rs, crates/uniproxy/src/main.rs; тест worker_and_master_ids_are_the_ones_the_process_was_given (crates/uniproxy-acl/tests/fetch_ids.rs) | run.worker_id (worker-id) или UUID v7, сделанный при старте процесса; переменная HAPROXY_WORKER_ID в окружении не выставляется |
 
 ## Выборки: уровень 4 (7.3.3)
@@ -1473,18 +1473,18 @@
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
 | `51d.all` | 7.3.4 (стр. 27433) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
-| `bs.aborted` | 7.3.4 (стр. 27434) | todo |  |  |
+| `bs.aborted` | 7.3.4 (стр. 27434) | done | crates/uniproxy-http/src/exchange/facts.rs (Aborted); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_stream_of_an_http1_server_is_the_number_of_its_request | про сервер, которого спросили последним; HTTP/1, FastCGI и TCP — всегда 0, как в HAProxy |
 | `bs.debug_str` | 7.3.4 (стр. 27435) | n/a | нет | отладочная строка мультиплексора HAProxy |
 | `bs.hdng.fixed` | 7.3.4 (стр. 27436) | todo |  |  |
 | `bs.hdng.found` | 7.3.4 (стр. 27437) | todo |  |  |
-| `bs.id` | 7.3.4 (стр. 27438) | todo |  |  |
-| `bs.rst_code` | 7.3.4 (стр. 27439) | todo |  |  |
-| `fs.aborted` | 7.3.4 (стр. 27440) | todo |  |  |
+| `bs.id` | 7.3.4 (стр. 27438) | done | crates/uniproxy-http/src/ctx.rs (Usage::stream); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_stream_of_an_http1_server_is_the_number_of_its_request, a_line_has_the_way_to_the_client_and_to_the_server (TCP: 0) | HTTP/1: номер запроса на соединении с сервером, FastCGI: 1 |
+| `bs.rst_code` | 7.3.4 (стр. 27439) | done | crates/uniproxy-http/src/exchange/facts.rs (ResetCode); тест the_log_tells_who_broke_off_a_stream_and_with_which_code | QUIC к серверам нет, поэтому это всегда код HTTP/2 |
+| `fs.aborted` | 7.3.4 (стр. 27440) | done | crates/uniproxy-http/src/exchange/facts.rs (Aborted), mux/inbox.rs (broken_off); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code (crates/uniproxy-http/tests/facts.rs), the_log_has_the_code_that_a_client_gave_up_with (HTTP/3) | как в HAProxy, только RST_STREAM (HTTP/2) и RESET_STREAM/STOP_SENDING (HTTP/3); в HTTP/1 и TCP всегда 0. Сброс прерывает запрос сразу, поэтому 1 видно в журнале, а не в правилах ответа |
 | `fs.debug_str` | 7.3.4 (стр. 27441) | n/a | нет | отладочная строка мультиплексора HAProxy |
 | `fs.hdng.fixed` | 7.3.4 (стр. 27442) | todo |  |  |
 | `fs.hdng.found` | 7.3.4 (стр. 27443) | todo |  |  |
 | `fs.id` | 7.3.4 (стр. 27444) | done | crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs) |  |
-| `fs.rst_code` | 7.3.4 (стр. 27445) | todo |  |  |
+| `fs.rst_code` | 7.3.4 (стр. 27445) | done | crates/uniproxy-http/src/exchange/facts.rs (ResetCode); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_log_has_the_code_that_a_client_gave_up_with |  |
 | `ssl_bc` | 7.3.4 (стр. 27446) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session, plain_backend_is_not_ssl_bc, backend_tls_session_reaches_response_rules |  |
 | `ssl_bc_alg_keysize` | 7.3.4 (стр. 27447) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session |  |
 | `ssl_bc_alpn` | 7.3.4 (стр. 27448) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session |  |
@@ -1595,8 +1595,8 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `distcc_body` | 7.3.5 (стр. 28622) | todo |  |  |
-| `distcc_param` | 7.3.5 (стр. 28623) | todo |  |  |
+| `distcc_body` | 7.3.5 (стр. 28622) | done | crates/uniproxy-acl/src/fetch/distcc.rs; тесты tokens_are_found_by_name_and_occurrence, what_is_no_such_message_gives_nothing | непохожие на distcc байты ждут до конца inspect-delay (HAProxy перестаёт ждать сразу) |
+| `distcc_param` | 7.3.5 (стр. 28623) | done | crates/uniproxy-acl/src/fetch/distcc.rs; тесты a_rule_waits_for_a_token_of_distcc (crates/uniproxy/tests/tcp_inspect.rs), tokens_are_found_by_name_and_occurrence | непохожие на distcc байты ждут до конца inspect-delay (HAProxy перестаёт ждать сразу) |
 | `payload` | 7.3.5 (стр. 28624) | done | crates/uniproxy-acl/src/fetch/buffer.rs; тест payload_reads_the_response_where_a_response_is_judged | в правилах ответа читает ответ, иначе запрос, как в HAProxy |
 | `payload_lv` | 7.3.5 (стр. 28625) | done | crates/uniproxy-acl/src/fetch/buffer.rs; тест payload_reads_the_response_where_a_response_is_judged | в правилах ответа читает ответ, иначе запрос, как в HAProxy |
 | `rdp_cookie` | 7.3.5 (стр. 28626) | done | crates/uniproxy-acl/src/rdp.rs, fetch/buffer.rs (req_rdp_cookie); тест fetch_with_a_name_matches_case_insensitively |  |

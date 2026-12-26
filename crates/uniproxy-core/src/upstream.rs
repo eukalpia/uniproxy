@@ -189,6 +189,11 @@ impl Upstream {
         n
     }
 
+    /// How many requests have ended cleanly on it.
+    pub fn ended_requests(&self) -> u32 {
+        self.requests.get()
+    }
+
     /// It carries no request now, until it [serves](Self::serve) a server again. `false`: it has been cut
     /// at once, for another connection that the server has no place for otherwise.
     pub fn rest(&self) -> bool {

@@ -560,6 +560,9 @@ async fn run_rules(
                     Ok(()) => {}
                     Err(BodyError::Timeout) if no_fail => ahead.look().await,
                     Err(e) => {
+                        if let (Some(txn), Some(rule)) = (&plan.txn, sets[list].waiting(&edits)) {
+                            txn.held_by(rule.to_string());
+                        }
                         let late = matches!(e, BodyError::Timeout);
                         let fail = if late { Fail::Answer(504, "sD") } else { Fail::Answer(502, "SD") };
                         return Ruled { edited: Some(Edited::Fail(fail)), ..Ruled::default() };

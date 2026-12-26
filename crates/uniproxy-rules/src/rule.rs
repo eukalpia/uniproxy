@@ -9,7 +9,7 @@ use uniproxy_acl::lists::{List, Wanted};
 use uniproxy_acl::cond::{Condition, Expr};
 use uniproxy_pace::Limit;
 
-use crate::edits::{End, LogLevel, Peer, TimeoutKind};
+use crate::edits::{Edits, End, LogLevel, Peer, Suspend, TimeoutKind};
 use crate::logfmt::LogFmt;
 use crate::parse::Effects;
 use crate::spoe::{CompiledSpoeEngine, SpoeRegistry};
@@ -180,6 +180,16 @@ impl RuleSet {
             _ => None,
         });
         waits.fold((Duration::ZERO, false), |(longest, any), (time, no_fail)| (longest.max(time), any || no_fail))
+    }
+
+    /// The rule that an evaluation of this list waits for now, if it does.
+    pub fn waiting(&self, edits: &Edits) -> Option<&Arc<Pos>> {
+        let at = match edits.suspended()? {
+            // These go on with the rule after them, the others are asked again.
+            Suspend::Pause(_) | Suspend::Body { .. } => edits.resume_at().checked_sub(1)?,
+            Suspend::Answer | Suspend::Lookup => edits.resume_at(),
+        };
+        self.rules.get(at).map(|rule| &rule.pos)
     }
 
     /// Whether a rule leaves something for later: a variable, or the level of the log line.

@@ -38,6 +38,8 @@ pub(crate) struct Txn {
     own: RefCell<Vars>,
     log_level: Cell<Option<LogLevel>>,
     last_rule: RefCell<Option<Arc<Pos>>>,
+    /// What waited when the request failed (`waiting_entity`).
+    held_by: OnceCell<String>,
     /// `unique_id`
     id: OnceCell<Vec<u8>>,
     /// The capture slots of the request, and those of the response.
@@ -61,6 +63,7 @@ impl Txn {
             own: RefCell::default(),
             log_level: Cell::new(None),
             last_rule: RefCell::default(),
+            held_by: OnceCell::new(),
             id: OnceCell::new(),
             captured: Default::default(),
             captured_len: Default::default(),
@@ -130,6 +133,15 @@ impl Txn {
     /// The last rule that ended a list.
     pub(crate) fn last_rule(&self) -> Option<Arc<Pos>> {
         self.last_rule.borrow().clone()
+    }
+
+    /// The wait of `who` (`file:line` of a rule, or a name) has failed the request.
+    pub(crate) fn held_by(&self, who: String) {
+        self.held_by.get_or_init(|| who);
+    }
+
+    pub(crate) fn holder(&self) -> Option<&str> {
+        self.held_by.get().map(String::as_str)
     }
 
     /// The `do-log` calls kept so far, in order.

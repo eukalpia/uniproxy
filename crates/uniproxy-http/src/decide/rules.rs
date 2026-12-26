@@ -16,7 +16,7 @@ use uniproxy_h1::{BodyKind, Header, Request};
 use uniproxy_rt::Parting;
 use uniproxy_route::{HeaderLookup, RequestView, RouteId, is_suspicious_path};
 use uniproxy_rules::logfmt::RuleInfo;
-use uniproxy_rules::{EditedCtx, Edits, RuleSet, Suspend, Verdict};
+use uniproxy_rules::{Pos, EditedCtx, Edits, RuleSet, Suspend, Verdict};
 
 use super::plan::Persistence;
 use crate::stick::Sticking;
@@ -196,7 +196,8 @@ impl Eval<'_> {
                 Suspend::Lookup => self.lookup(),
             };
             let next = self.edits.as_ref().map_or(0, Edits::resume_at);
-            return Err(self.wait(why, stage, next));
+            let rule = self.edits.as_ref().and_then(|e| set.waiting(e)).cloned();
+            return Err(self.wait_for(rule, why, stage, next));
         }
         self.edits.iter().for_each(|e| self.memo.moved.set(*e.client()));
         let r = match verdict {
@@ -288,8 +289,13 @@ impl Eval<'_> {
 
     /// Stops here until `why` is over. The rules go on with rule `next` of `stage`.
     fn wait(&mut self, why: Wait, stage: ResumeStage, next: usize) -> Halt {
+        self.wait_for(None, why, stage, next)
+    }
+
+    /// The same, when it is `rule` that waits.
+    fn wait_for(&mut self, rule: Option<Arc<Pos>>, why: Wait, stage: ResumeStage, next: usize) -> Halt {
         let edits = self.edits.take().unwrap_or_default();
-        Halt::Wait { why, resume: Some(Box::new(Resume { stage, next, edits })) }
+        Halt::Wait { why, resume: Some(Box::new(Resume { stage, next, edits, rule })) }
     }
 
     /// Calls `f` with the request as the rules have left it, and the scratch space of the rules. The

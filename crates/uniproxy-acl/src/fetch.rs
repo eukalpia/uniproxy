@@ -48,6 +48,7 @@ mod before_request;
 mod buffer;
 mod cert;
 mod conn;
+mod distcc;
 mod facts;
 mod hash;
 mod hello;
@@ -135,7 +136,7 @@ pub struct FetchDef {
 impl FetchDef {
     /// Whether it is about the server or the connection to it, when no argument names another one.
     pub fn of_server(&self) -> bool {
-        const SERVER: &[&str] = &["srv_id", "srv_name", "srv_is_up", "srv_iweight", "srv_weight"];
+        const SERVER: &[&str] = &["bs.id", "srv_id", "srv_name", "srv_is_up", "srv_iweight", "srv_weight"];
         SERVER.contains(&self.name) || ["bc_", "bc.", "ssl_bc", "ssl_s_"].iter().any(|p| self.name.starts_with(p))
     }
 
@@ -143,7 +144,7 @@ impl FetchDef {
     /// is one.
     pub fn of_response(&self) -> bool {
         let n = self.name;
-        const LATER: &[&str] = &["req.timer.queue", "req.bytes_out", "txn.status", "server_status", "txn.conn_retries", "txn.redispatched"];
+        const LATER: &[&str] = &["req.timer.queue", "req.bytes_out", "txn.status", "server_status", "txn.conn_retries", "txn.redispatched", "bs.aborted", "bs.rst_code"];
         if self.of_server() || LATER.contains(&n) {
             return true;
         }
@@ -156,7 +157,7 @@ impl FetchDef {
     /// answer is sent. `req.ver`, the timers and the captures stay.
     pub fn of_message(&self) -> bool {
         const PARTS: &[&str] = &[
-            "req.", "req_len", "req_ssl", "res.", "rep_ssl", "payload", "hdr", "fhdr", "shdr", "cook", "scook", "set-cookie", "base", "url32", "http_auth",
+            "distcc_", "req.", "req_len", "req_ssl", "res.", "rep_ssl", "payload", "hdr", "fhdr", "shdr", "cook", "scook", "set-cookie", "base", "url32", "http_auth",
             "rdp_cookie",
         ];
         let stays = ["req.ver", "req.proto_http"].contains(&self.name) || self.name.contains(".timer.") || facts::stays(self.name);
@@ -180,8 +181,9 @@ static ALL: std::sync::LazyLock<Vec<FetchDef>> =
 pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
     match def.name {
         "req.len" | "req_len" | "res.len" => Volatility::Growing,
+        "distcc_body" => Volatility::Growing,
         "req.payload" | "payload" | "res.payload" => buffer::payload_window(args),
-        "req.payload_lv" | "payload_lv" | "res.payload_lv" | "req.ssl_sni" | "req_ssl_sni"
+        "distcc_param" | "req.payload_lv" | "payload_lv" | "res.payload_lv" | "req.ssl_sni" | "req_ssl_sni"
         | "req.ssl_ver" | "req_ssl_ver" | "req.ssl_hello_type" | "req_ssl_hello_type"
         | "req.ssl_alpn" | "req.ssl_ec_ext" | "req.ssl_st_ext" | "req.ssl_cipherlist"
         | "req.ssl_supported_groups" | "req.ssl_sigalgs" | "req.ssl_keyshare_groups" | "res.ssl_hello_type"
@@ -435,6 +437,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("req.payload_lv", upto(2, 3), Bin, buffer::req_payload_lv),
     fetch!("payload_lv", upto(2, 3), Bin, buffer::payload_lv_of_either),
     fetch!("res.payload_lv", upto(2, 3), Bin, buffer::res_payload_lv),
+    fetch!("distcc_body", upto(1, 2), Bin, distcc::body),
+    fetch!("distcc_param", upto(1, 2), Int, distcc::param),
     fetch!("req.ssl_sni", NONE, Str, buffer::req_ssl_sni),
     fetch!("req_ssl_sni", NONE, Str, buffer::req_ssl_sni),
     fetch!("req.ssl_ver", NONE, Int, buffer::req_ssl_ver),

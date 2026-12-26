@@ -459,17 +459,20 @@ pub fn log_lines(format: &str, rest: &str, n: usize, talk: impl FnOnce(SocketAdd
 
 /// The same with a listener and clients that `talk` makes on this thread.
 pub fn log_lines_of(format: &str, rest: &str, n: usize, talk: impl AsyncFnOnce(Arc<HttpService>, uniproxy_log::LogHandle) + 'static) -> Vec<String> {
+    let (format, rest) = (format.to_owned(), rest.to_owned());
+    rt::block_on(async move { log_lines_with(&format, &rest, n, talk).await })
+}
+
+/// The same for a test that already runs, as its server does.
+pub async fn log_lines_with(format: &str, rest: &str, n: usize, talk: impl AsyncFnOnce(Arc<HttpService>, uniproxy_log::LogHandle)) -> Vec<String> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static FILES: AtomicU32 = AtomicU32::new(0);
     let name = format!("log-lines-{}-{}.log", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let logger = uniproxy_log::Logger::try_start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default()).unwrap();
     let yaml = format!("log:\n  format: \"{format}\"\nsites:\n  a.test:\n{rest}");
-    let (handle, written) = (logger.handle(), path.clone());
-    rt::block_on(async move {
-        talk(service(&yaml, HttpOptions::default()), handle).await;
-        logged(&written, n).await;
-    });
+    talk(service(&yaml, HttpOptions::default()), logger.handle()).await;
+    logged(&path, n).await;
     let text = std::fs::read_to_string(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     let lines: Vec<String> = text.lines().map(str::to_owned).collect();

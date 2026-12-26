@@ -214,6 +214,7 @@ impl Request {
             ex: Exchange::new(head.size()),
             txn: memo.txn(),
             came,
+            inbox: stream.inbox(),
             reset: true,
         };
         let mut out = MuxOut::new(stream, extended, w.svc.opts.write_timeout);
@@ -266,6 +267,7 @@ struct Finished<'a> {
     ex: Exchange,
     txn: Option<&'a Txn>,
     came: Arrival,
+    inbox: &'a Inbox,
     /// The task did not get to its end.
     reset: bool,
 }
@@ -275,6 +277,7 @@ impl Drop for Finished<'_> {
         if self.reset {
             self.ex.term = self.ex.abandoned();
         }
+        self.ex.resets.client = self.inbox.reset_code();
         access_log::finished(self.w, self.who, self.reached, self.line.as_ref(), &mut self.ex, self.txn, &self.came);
     }
 }

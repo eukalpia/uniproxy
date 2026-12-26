@@ -273,9 +273,12 @@ impl Link {
                         served.inbox.close(headers);
                     }
                 }
-                Event::Reset { stream, .. } => {
+                Event::Reset { stream, code, by_peer } => {
                     let served = self.streams.borrow_mut().remove(&stream);
                     if let Some(served) = served {
+                        if by_peer {
+                            served.inbox.broken_off(code.0);
+                        }
                         served.stop();
                         drop(served);
                         self.let_others_go_on();

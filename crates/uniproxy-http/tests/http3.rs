@@ -484,3 +484,24 @@ fn a_graceful_stop_finishes_what_is_under_way() {
         assert!(Client::connect_with(p, "a.test", Settings { handshake_timeout: Duration::from_millis(500), ..Settings::default() }).await.is_err());
     });
 }
+
+/// A client gives a request up by a reset, or by saying only that it does not want the answer.
+#[test]
+fn the_log_has_the_code_that_a_client_gave_up_with() {
+    let slow = by_hand(|mut s| {
+        s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nfirst").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    let rest = format!("    to: [\"{slow}\"]\n    health: off\n");
+    let seen = log_lines_of("%[fs.id] %[fs.aborted] '%[fs.rst_code]' %[bs.aborted]", &rest, 2, async |svc, log| {
+        let c = Client::connect(front3(&svc, &["a.test"], Some(log), Settings::default()), "a.test").await;
+        for how in [Client::cancel, Client::stop] {
+            let id = c.send("GET", "a.test", "/", &[], None);
+            assert_eq!(c.read_part(id, 5).await, b"first");
+            how(&c, id);
+            rt::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    let cancelled = ErrorCode::H3_REQUEST_CANCELLED.0;
+    assert_eq!(seen, [format!("0 1 '{cancelled}' 0"), format!("4 1 '{cancelled}' 0")]);
+}

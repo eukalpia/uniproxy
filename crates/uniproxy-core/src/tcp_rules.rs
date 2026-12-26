@@ -403,7 +403,13 @@ impl<'a> Place<'a> {
     }
 
     pub fn fact(&self, which: Fact) -> Option<Sample<'a>> {
-        matches!(which, Fact::FrontendName | Fact::BackendName).then(|| Sample::Str(self.gate.name().as_bytes().into()))
+        match which {
+            Fact::FrontendName | Fact::BackendName => Some(Sample::Str(self.gate.name().as_bytes().into())),
+            // Plain bytes come without streams, which is number 0 in HAProxy.
+            Fact::ClientStream => Some(Sample::Int(0)),
+            Fact::Aborted(_) => Some(Sample::Bool(false)),
+            _ => None,
+        }
     }
 }
 

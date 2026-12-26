@@ -58,3 +58,10 @@ path = "fuzz_targets/proto_ip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "payload"
+path = "fuzz_targets/payload.rs"
+test = false
+doc = false
+bench = false

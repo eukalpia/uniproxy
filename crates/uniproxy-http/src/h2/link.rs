@@ -212,6 +212,9 @@ impl<S: Side> Link<S> {
                 }
                 Event::Reset { stream, code, by_peer } => {
                     if let Some(st) = self.unregister(stream) {
+                        if by_peer {
+                            S::inbox(&st).broken_off(code.0.into());
+                        }
                         let refused = by_peer && code == ErrorCode::REFUSED_STREAM;
                         S::ended(&st, if refused { End::Refused } else { End::Reset(code) });
                     }

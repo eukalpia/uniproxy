@@ -129,11 +129,11 @@ fn the_rules_of_a_listener_capture_for_its_line() {
 #[test]
 fn a_line_has_the_way_to_the_client_and_to_the_server() {
     let rules = "    tcp_request:\n      - \"connection set-var(sess.early) fc_rtt(us)\"\n      - \"inspect-delay 5s\"\n      - \"content set-var(sess.later) fc_rtt(us) if { req.len gt 0 }\"\n";
-    let format = "%[var(sess.early)] %[var(sess.later)] %[fc_rtt(us)] %[bc_rtt(us)] %ts %[fc_nb_streams]%[fc_glitches]%[bc_nb_streams]%[bc_glitches]";
+    let format = "%[var(sess.early)] %[var(sess.later)] %[fc_rtt(us)] %[bc_rtt(us)] %ts %[fc_nb_streams]%[fc_glitches]%[bc_nb_streams]%[bc_glitches] %[fs.id]%[bs.id]%[fs.aborted]%[bs.aborted]";
     let (seen, ..) = lines("tcp-log-path", &format!("access: stdout, tcp_format: \"{format}\""), rules, &["hello"], 1);
     let words: Vec<&str> = seen[0].split(' ').collect();
     assert!(words[..4].iter().all(|us| us.parse::<u32>().is_ok()), "{seen:?}");
-    assert_eq!(words[4..], ["--", "1010"]);
+    assert_eq!(words[4..], ["--", "1010", "0000"]);
 }
 
 /// Nothing else reads the ClientHello here: the handshake keeps it for the line alone.

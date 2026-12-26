@@ -150,7 +150,12 @@ impl Call {
     }
 
     pub(crate) fn usage(&self) -> Usage {
-        Usage { streams: self.link.served(), glitches: self.link.glitches() }
+        Usage { stream: self.id.get().unwrap_or(0), streams: self.link.served(), glitches: self.link.glitches() }
+    }
+
+    /// The code that the server has broken off the request with, if it did.
+    pub(crate) fn reset_code(&self) -> Option<u64> {
+        self.reply.inbox.reset_code()
     }
 
     /// Opens the stream with the request head at the front of `buf`.

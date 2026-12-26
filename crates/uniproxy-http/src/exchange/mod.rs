@@ -96,8 +96,17 @@ pub(crate) struct Exchange {
     /// Whether the connection to the server was cut, which `term` cannot tell from the server
     /// closing it.
     pub fate: Option<Fate>,
+    pub resets: Resets,
     /// The request was read to its end: the next one can follow on the same connection.
     pub request_read: bool,
+}
+
+/// The codes that the two sides have broken off their streams of the request with (HTTP/2, HTTP/3).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Resets {
+    pub client: Option<u64>,
+    /// Of the server that was asked last.
+    pub server: Option<u64>,
 }
 
 /// How many waited in a queue when the request came to it: the queue of its server, and that of
@@ -169,6 +178,7 @@ impl Exchange {
             denied: false,
             term: "--",
             fate: None,
+            resets: Resets::default(),
             request_read: false,
         }
     }
@@ -178,11 +188,16 @@ impl Exchange {
         self.fate.as_ref().map_or(seen, |fate| fate.end(seen))
     }
 
-    /// Counts the bytes that have gone to `server` and come from it.
+    /// Counts the bytes that have gone to `server` and come from it, and takes down how it ended.
     fn moved(&mut self, server: &ServerConn) {
         let (up, down) = server.take_moved();
         self.to_server += up;
         self.from_server += down;
+        self.resets.server = server.reset_code();
+        if let Some(back) = &mut self.back {
+            // (A stream has its number only once the request is on its way.)
+            back.usage.stream = server.usage().stream;
+        }
     }
 
     /// The termination state of an exchange that is given up now, by the client's doing.

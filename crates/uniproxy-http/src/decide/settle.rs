@@ -43,6 +43,12 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
         if resume.is_some() {
             memo.resume = resume;
         }
+        // What the log calls it, if nothing comes of the wait and no rule has asked for it.
+        let what = match &why {
+            Wait::Body { .. } => "http-buffer-request",
+            Wait::Vouch(_) => "forward_auth",
+            Wait::Time(_) | Wait::Password { .. } | Wait::Lookup(_) => "",
+        };
         let waited = match why {
             Wait::Time(time) => request.pause(time).await,
             Wait::Body { enough, time, no_fail } => {
@@ -96,6 +102,7 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
             Ok(()) => {}
             Err(Broken::Gone) => return None,
             Err(Broken::Refused(status)) => {
+                memo.waited_in_vain(what);
                 if memo.site.is_some() {
                     memo.refused = Some(status);
                     if let Err(Halt::Over(over)) = request.decide(memo) {

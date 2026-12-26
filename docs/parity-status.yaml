@@ -5962,6 +5962,10 @@
   status: n/a
   ours: "нет"
   note: "отладочный журнал событий потока HAProxy"
+"fetch-internal/waiting_entity":
+  status: done
+  ours: "crates/uniproxy-rules/src/rule.rs (RuleSet::waiting), crates/uniproxy-http/src/txn.rs (held_by); тест the_log_names_the_rule_that_waited_in_vain"
+  note: "file:line правила; тело, которого ждут без правила, — http-buffer-request, служба forward_auth — forward_auth. Фильтров, которые держат запрос, нет"
 
 "fetch-l4/bc_be_queue":
   status: done
@@ -5986,6 +5990,25 @@
   status: n/a
   ours: "нет"
   note: "отладочная строка мультиплексора HAProxy"
+"fetch-l5/fs.aborted":
+  status: done
+  ours: "crates/uniproxy-http/src/exchange/facts.rs (Aborted), mux/inbox.rs (broken_off); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code (crates/uniproxy-http/tests/facts.rs), the_log_has_the_code_that_a_client_gave_up_with (HTTP/3)"
+  note: "как в HAProxy, только RST_STREAM (HTTP/2) и RESET_STREAM/STOP_SENDING (HTTP/3); в HTTP/1 и TCP всегда 0. Сброс прерывает запрос сразу, поэтому 1 видно в журнале, а не в правилах ответа"
+"fetch-l5/bs.aborted":
+  status: done
+  ours: "crates/uniproxy-http/src/exchange/facts.rs (Aborted); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_stream_of_an_http1_server_is_the_number_of_its_request"
+  note: "про сервер, которого спросили последним; HTTP/1, FastCGI и TCP — всегда 0, как в HAProxy"
+"fetch-l5/fs.rst_code":
+  status: done
+  ours: "crates/uniproxy-http/src/exchange/facts.rs (ResetCode); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_log_has_the_code_that_a_client_gave_up_with"
+"fetch-l5/bs.rst_code":
+  status: done
+  ours: "crates/uniproxy-http/src/exchange/facts.rs (ResetCode); тест the_log_tells_who_broke_off_a_stream_and_with_which_code"
+  note: "QUIC к серверам нет, поэтому это всегда код HTTP/2"
+"fetch-l5/bs.id":
+  status: done
+  ours: "crates/uniproxy-http/src/ctx.rs (Usage::stream); тесты the_log_tells_who_broke_off_a_stream_and_with_which_code, the_stream_of_an_http1_server_is_the_number_of_its_request, a_line_has_the_way_to_the_client_and_to_the_server (TCP: 0)"
+  note: "HTTP/1: номер запроса на соединении с сервером, FastCGI: 1"
 
 "fetch-l7/http_first_req":
   status: done
@@ -6402,6 +6425,14 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_keyshare_groups), crates/uniproxy-acl/src/tls.rs (keyshare_groups); тесты keyshare_groups_are_the_group_of_each_share, a_key_share_entry_that_runs_past_the_list_gives_no_groups"
   note: "группы записей key_share по два байта; запись, выходящая за список, — отсутствие значения (HAProxy берёт группы до неё)"
+"fetch-l6/distcc_body":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/distcc.rs; тесты tokens_are_found_by_name_and_occurrence, what_is_no_such_message_gives_nothing"
+  note: "непохожие на distcc байты ждут до конца inspect-delay (HAProxy перестаёт ждать сразу)"
+"fetch-l6/distcc_param":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/distcc.rs; тесты a_rule_waits_for_a_token_of_distcc (crates/uniproxy/tests/tcp_inspect.rs), tokens_are_found_by_name_and_occurrence"
+  note: "непохожие на distcc байты ждут до конца inspect-delay (HAProxy перестаёт ждать сразу)"
 "bind/prefer-client-ciphers":
   status: done
   ours: "tls.cipher_order: client -> crates/uniproxy-tls/src/server.rs (server_config_params); тесты a_list_is_in_the_order_of_the_server, the_order_that_counts_is_the_configured_one"

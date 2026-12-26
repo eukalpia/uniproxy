@@ -77,7 +77,16 @@ impl ServerConn {
     pub fn usage(&self) -> Usage {
         match &self.wire {
             Wire::Http2(call) => call.usage(),
-            Wire::Http1(_) | Wire::Fastcgi(_) => Usage { streams: 1, glitches: 0 },
+            Wire::Http1(conn) => Usage { stream: conn.ended_requests().saturating_add(1), streams: 1, glitches: 0 },
+            Wire::Fastcgi(_) => Usage { stream: 1, streams: 1, glitches: 0 },
+        }
+    }
+
+    /// The code that the server has broken off the request with, if it did (HTTP/2).
+    pub fn reset_code(&self) -> Option<u64> {
+        match &self.wire {
+            Wire::Http2(call) => call.reset_code(),
+            Wire::Http1(_) | Wire::Fastcgi(_) => None,
         }
     }
 

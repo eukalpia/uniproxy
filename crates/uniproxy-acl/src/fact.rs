@@ -29,6 +29,13 @@ pub enum Fact {
     /// `fs.id`: the number of the stream of an HTTP/2 client, or how many requests an HTTP/1
     /// client has sent on its connection.
     ClientStream,
+    /// `bs.id`: the number of the stream on the connection to the server, or how many requests an
+    /// HTTP/1 connection has carried with this one.
+    ServerStream,
+    /// `fs.aborted`, `bs.aborted`: whether the peer has broken off the stream of the request.
+    Aborted(Peer),
+    /// `fs.rst_code`, `bs.rst_code`: the code that it gave with it.
+    ResetCode(Peer),
     /// `srv_name`: of the server that was asked last.
     ServerName,
     /// `so_id`: the number of the listener the connection came in on.
@@ -77,6 +84,8 @@ pub enum Fact {
     LastRuleLine,
     /// `last_entity`: `file:line` of that rule. No filter of UniProxy interrupts a request.
     LastEntity,
+    /// `waiting_entity`: the rule whose wait had not ended when the request failed (`file:line`).
+    WaitingEntity,
     /// `ssl_fc_*` hello fetches: the ClientHello as the client sent it (bytes, borrowed).
     ClientHello,
     /// `ssl_c_chain_der`, `ssl_c_r_dn`: the client's certificate chain, DER, leaf first.
@@ -101,6 +110,13 @@ pub enum Fact {
     ServerGlitches,
     /// `bc_nb_streams`
     ServerStreams,
+}
+
+/// One side of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Peer {
+    Client,
+    Server,
 }
 
 /// What the system knows of the way to a peer. The times are in microseconds.
