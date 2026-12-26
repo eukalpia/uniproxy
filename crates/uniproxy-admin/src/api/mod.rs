@@ -3,7 +3,7 @@
 //! statistics: backend `<host>#<n>` (n-th route of the site) or `tcp:<address>`, server
 //! `<addr>#<k>` (or just `<addr>`).
 
-mod caches;
+pub(crate) mod caches;
 mod certs;
 mod crt_lists;
 mod errors;
@@ -131,6 +131,7 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level, bytes: &mut Byt
             }
             Command::ShutdownSession { id } if allowed => api.threads.killed = sessions::kill(*id).await,
             Command::ShowCache if allowed => api.threads.caches = caches::show().await,
+            Command::ClearCache { site } if allowed => api.threads.cleared = Some(caches::clear(site.clone()).await),
             _ => {}
         }
         let reply = uniproxy_api::execute(command, &mut session, &mut api);
@@ -161,6 +162,8 @@ struct Said {
     killed: bool,
     /// For `show cache`.
     caches: String,
+    /// For `clear cache`.
+    cleared: Option<Result<String, String>>,
 }
 
 impl<'a> Api<'a> {
@@ -235,6 +238,10 @@ impl Backend for Api<'_> {
 
     fn show_cache(&self) -> String {
         self.threads.caches.clone()
+    }
+
+    fn clear_cache(&mut self, _: Option<&str>) -> Result<String, String> {
+        self.threads.cleared.take().unwrap_or_else(|| Err("No such cache.".to_owned()))
     }
 
     fn quic_conns(&self, _: &QuicQuery, _: usize) -> Result<SessionRows, String> {

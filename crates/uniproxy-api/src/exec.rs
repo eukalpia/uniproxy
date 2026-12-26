@@ -241,6 +241,10 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             Some(a) => Response::ok(render::render_activity(&a)),
         },
         Command::ShowCache => Response::ok(backend.show_cache()),
+        Command::ClearCache { site } => match backend.clear_cache(site.as_deref()) {
+            Ok(text) => Response::ok(text),
+            Err(why) => Response::err(with_newline(why)),
+        },
         Command::ShowThreads => match backend.activity() {
             None => Response::err(not_implemented("show threads")),
             Some(a) => Response::ok(render::render_threads(&a)),

@@ -264,6 +264,9 @@ impl Services {
     /// (after [`lifecycle::drop_privileges`]).
     pub(crate) fn start_after_drop(&self, config: &Config) -> Result<(), String> {
         rings::forward(&self.rings, &config.rings)?;
+        if let Some(http) = &self.http {
+            http.svc.start_disk_caches()?;
+        }
         if config.run.chroot.is_some()
             && self.http.as_ref().is_some_and(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).is_some())
         {
@@ -273,6 +276,12 @@ impl Services {
             );
         }
         Ok(())
+    }
+
+    /// Makes the directories that the process could not make as the user that it will run as.
+    pub(crate) fn before_drop(&self, config: &Config) -> Result<(), String> {
+        let Some(http) = &self.http else { return Ok(()) };
+        http.svc.make_cache_dirs(lifecycle::owner(&config.run)?, config.run.chroot.as_deref())
     }
 
     /// Tells the workers before this one that it serves now. Nothing may fail after it.

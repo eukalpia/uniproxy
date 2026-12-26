@@ -332,6 +332,9 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "activity", rest @ ..] => parse_show_activity(rest),
         ["show", "threads"] => Command::ShowThreads,
         ["show", "cache"] => Command::ShowCache,
+        ["clear", "cache"] => Command::ClearCache { site: None },
+        ["clear", "cache", site] => Command::ClearCache { site: Some((*site).to_string()) },
+        ["clear", "cache", ..] => invalid("'clear cache' takes at most one site."),
         ["show", "env", name @ ..] => Command::ShowEnv {
             name: name.first().map(|n| (*n).to_string()),
         },

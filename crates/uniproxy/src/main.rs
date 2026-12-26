@@ -141,6 +141,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let _ = lifecycle::CONNECTIONS.set(services.global.clone());
     // Every port is open and every key file read: drop root now, before serving.
     let rights = services.rights(&config);
+    services.before_drop(&config)?;
     lifecycle::drop_privileges(&config.run, rights)?;
     services.start_after_drop(&config)?;
     // With no master, this process writes its own state, from here on without the rights it had.

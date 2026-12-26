@@ -14,7 +14,7 @@ use uniproxy_rt as rt;
 
 use crate::https::{https_front, tls_request_until};
 use crate::support::front3::front3;
-use crate::support::{Backend, Resp, backend, client, connect, front, front_of, h2c, h3c, ok, one, read_resp, service};
+use crate::support::{Backend, Resp, admin_of, backend, client, connect, front, front_of, h2c, h3c, ok, one, read_resp, service};
 
 /// A directory of the test's own, removed at its end. The site has its name, too: the caches of all
 /// tests are in one process.
@@ -432,5 +432,50 @@ fn a_directory_that_is_not_ours_alone_stops_the_start() {
         fs::remove_dir(&at).unwrap();
         start().unwrap();
         assert_eq!(fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o700);
+    });
+}
+
+#[test]
+fn the_operator_sees_the_cache_and_clears_it() {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    let place = Arc::new(Place::new("operator"));
+    rt::block_on(async {
+        let b = origin();
+        let svc = place.start(&place.yaml(b.addr, ""), HttpOptions::default()).await;
+        let (p, admin) = (front(&svc, None), admin_of(&svc, Some(TOKEN)));
+        let command = move |cmd: &str, token: bool| {
+            let bearer = if token { format!("Authorization: Bearer {TOKEN}\r\n") } else { String::new() };
+            let req = format!("POST /api HTTP/1.1\r\nHost: localhost\r\n{bearer}Content-Length: {}\r\n\r\n{cmd}", cmd.len());
+            String::from_utf8(one(admin, req.as_bytes()).unwrap().body).unwrap()
+        };
+        let metric = move |name: &str| {
+            let page = String::from_utf8(one(admin, b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap().body).unwrap();
+            let line = page.lines().find_map(|l| l.strip_prefix(&format!("uniproxy_cache_disk_{name}{{site=\"operator.test\"}} "))?.parse::<u64>().ok());
+            line.unwrap_or_else(|| panic!("{name}: {page}"))
+        };
+        let at = place.clone();
+        client(move || (at.get(p, "/large", ""), at.get(p, "/small", ""))).await;
+        place.until(|now| now.files == 2).await;
+        let at = place.clone();
+        client(move || {
+            at.get(p, "/large", "");
+            let shown = command("show cache", false);
+            let line = shown.lines().find(|l| l.starts_with("operator.test (disk, files:2, bytes:")).unwrap_or_else(|| panic!("{shown}"));
+            assert!(line.ends_with(", size:104857600, hits:1, misses:2, stored:2, given up:0, evicted:0)"), "{line}");
+            assert_eq!(["files", "hits_total", "misses_total", "stored_total", "given_up_total", "limit_bytes"].map(metric), [2, 1, 2, 2, 0, 104_857_600]);
+            assert!(metric("bytes") > LARGE as u64);
+
+            assert!(command("clear cache", false).contains("Permission denied"), "{}", command("clear cache", false));
+            assert!(command("clear cache none.test", true).contains("No such cache."));
+            assert!(at.get(p, "/large", "").header("age").is_some() && at.get(p, "/small", "").header("age").is_some());
+            let said = command("clear cache operator.test", true);
+            assert!(said.starts_with("1 entries in memory, 2 files of "), "{said}");
+            assert!(at.get(p, "/large", "").header("age").is_none() && at.get(p, "/small", "").header("age").is_none());
+        })
+        .await;
+        place.until(|now| now.stored == 4 && now.files == 2).await;
+        while place.files().len() != 2 {
+            rt::sleep(Duration::from_millis(2)).await;
+        }
     });
 }

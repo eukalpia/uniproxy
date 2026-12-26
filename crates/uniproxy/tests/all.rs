@@ -24,6 +24,7 @@ mod loggers;
 mod site_loggers;
 mod tcp_inspect;
 mod tcp_response_fetch;
+mod cache_disk;
 mod capture_cookie;
 mod do_resolve;
 #[allow(dead_code)]

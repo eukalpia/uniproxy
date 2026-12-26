@@ -13,7 +13,8 @@ const PER_CONNECTION: u64 = 2;
 /// for the next request.
 const OTHERS: u64 = 1024;
 
-/// For the files that the sites send, which stay open between requests.
+/// For the files that the sites send, which stay open between requests, and those of the caches on the
+/// disk.
 const FILES: u64 = 4096;
 
 /// For the pipes that large bodies go through, each of which has two ends.
@@ -39,7 +40,8 @@ pub(crate) struct Room {
 pub(crate) fn divide(config: &Config) -> Result<Room, String> {
     let (run, wanted) = (&config.run, config.limits.max_connections);
     let mut routes = config.sites.iter().flat_map(|site| &site.routes);
-    let files = routes.any(|r| matches!(&r.action, Action::Proxy(p) if p.files.is_some()));
+    let files = routes.any(|r| matches!(&r.action, Action::Proxy(p) if p.files.is_some()))
+        || config.sites.iter().any(|site| site.cache.as_ref().is_some_and(|c| c.disk.is_some()));
     let pipes = if cfg!(target_os = "linux") { config.limits.max_pipes.map_or(PIPES, |n| u64::from(n) * 2) } else { 0 };
     let needed = u64::from(wanted) * PER_CONNECTION + OTHERS + of(files, FILES) + pipes;
     if run.max_open_files.is_some() || run.open_files_hard.is_some() {
