@@ -102,7 +102,10 @@ fn say(text: &str) {
 
 /// Serves until a signal ends the process.
 fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), String> {
-    let mut config = args.source.load()?;
+    let mut config = match supervisor::handed_over()? {
+        Some(text) => args.source.parse(&text)?,
+        None => args.source.load()?,
+    };
     let h2 = config.limits.http2.enabled;
     let quic = config.listen.http3.is_some();
     uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2, quic });

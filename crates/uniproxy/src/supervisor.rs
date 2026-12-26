@@ -7,21 +7,22 @@
 //!   tells, and the master closes it as well, until the next worker.
 //! - A worker that exits abnormally (crash, watchdog abort, OOM kill) is restarted at once,
 //!   then with a growing pause (100 ms up to 10 s) while it keeps failing; a minute of uptime
-//!   resets the pause.
+//!   resets the pause. It gets the configuration of the one before it from the master, not from the
+//!   file: what somebody is writing there at the time takes effect with SIGHUP and not before.
 //! - SIGHUP: the configuration is checked in a new worker; when it reports ready, the old
 //!   worker is told to finish gracefully. A new worker that fails to start leaves the old
 //!   one serving.
 //! - SIGTERM / SIGINT: forwarded to the worker (graceful shutdown); the master exits with it.
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::fs::File;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
@@ -55,6 +56,20 @@ pub(crate) const WORKER_ENV: &str = "UNIPROXY_WORKER";
 /// The identifier of the master, given to every worker as `master_id` (HAProxy HAPROXY_MASTER_ID).
 /// It is made once, so it stays the same across reloads.
 pub(crate) const MASTER_ENV: &str = "UNIPROXY_MASTER_ID";
+
+/// Set for a worker that gets the text of its configuration on its standard input. (The master may be of
+/// an older version than the worker: then it is not there, and the worker reads the file.)
+const CONFIG_ENV: &str = "UNIPROXY_CONFIG_ON_STDIN";
+
+/// The configuration that the master has given to this worker, if it has.
+pub(crate) fn handed_over() -> Result<Option<String>, String> {
+    if std::env::var_os(CONFIG_ENV).is_none() {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).map_err(|e| format!("the configuration from the master: {e}"))?;
+    Ok(Some(text))
+}
 
 /// Set for a worker that replaces a running one: the old worker may teach its tables to it.
 pub(crate) const RELOAD_ENV: &str = "UNIPROXY_RELOAD";
@@ -194,11 +209,12 @@ struct Workers {
 }
 
 impl Workers {
-    /// Starts one; waits (up to 30 s) until it reports ready. `Err` if it exits first.
-    fn start(&mut self, listeners: &Listeners, reload: bool) -> Result<Worker, String> {
+    /// Starts one with the configuration `text`; waits (up to 30 s) until it reports ready. `Err` if it
+    /// exits first.
+    fn start(&mut self, listeners: &Listeners, text: &Arc<str>, reload: bool) -> Result<Worker, String> {
         let place = listeners.http3.then(|| self.generations.of_next_worker()).transpose().map_err(|e| format!("http3: {e}"))?;
         let generation = place.as_ref().map(Generation::number);
-        let started = start_worker(&self.args, &listeners.env(), place, reload, &self.master_id);
+        let started = start_worker(&self.args, &listeners.env(), text, place, reload, &self.master_id);
         if started.is_err() {
             self.forget(generation);
         }
@@ -225,7 +241,7 @@ impl Drop for InheritableFd {
 }
 
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
-fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: bool, master_id: &str) -> Result<(Child, File), String> {
+fn start_worker(args: &[String], env: &str, text: &Arc<str>, place: Option<Generation>, reload: bool, master_id: &str) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let wfd = InheritableFd(wfd);
     let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
@@ -239,10 +255,17 @@ fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: b
     let mut child = command
         .env(inherit::ENV, env)
         .env(inherit::READY_ENV, wfd.0.to_string())
+        .env(CONFIG_ENV, "1")
+        .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start the worker: {e}"))?;
     drop(place);
     drop(wfd);
+    if let Some(mut to) = child.stdin.take() {
+        let text = Arc::clone(text);
+        // On a thread: a pipe takes only so much at a time. (One that ends early says so itself.)
+        std::thread::spawn(move || _ = to.write_all(text.as_bytes()));
+    }
     // The pipe reads 1 when the worker is serving, EOF if it dies before. It stays open after
     // that: it is the link on which the worker answers for its state.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -292,12 +315,14 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         })
         .expect("signal thread");
 
-    // The worker gets our arguments and reads the configuration itself: the master needs only
-    // the addresses from it, and the file of the state.
+    // The worker gets our arguments and the text of the configuration: the master needs only the
+    // addresses from it, and the file of the state.
     let args_of_worker = std::env::args().skip(1).chain(["--no-supervisor".into()]).collect();
     let master_id = uniproxy_acl::fetch::uuid_v7().ok_or("master_id: the clock is before 1970")?;
     let mut workers = Workers { args: args_of_worker, generations: Generations::default(), master_id };
-    let config = args.source.load()?;
+    // The text that the worker runs with.
+    let mut text: Arc<str> = args.source.read()?.into();
+    let config = args.source.parse(&text)?;
     if let Some(p) = &config.run.pidfile {
         crate::lifecycle::write_pidfile(p)?;
     }
@@ -306,10 +331,12 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     keeper.check()?;
     let mut listeners = Listeners::default().with(&config, args)?;
     drop(config);
-    let mut worker = workers.start(&listeners, false)?;
+    let mut worker = workers.start(&listeners, &text, false)?;
     note!("master {} running worker {}", std::process::id(), worker.id());
     let mut started = Instant::now();
     let mut backoff = Duration::from_millis(100);
+    // The last start after a crash has failed.
+    let mut failed = false;
     let mut retiring: Vec<Worker> = Vec::new();
     loop {
         std::thread::sleep(Duration::from_millis(50));
@@ -325,13 +352,18 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             0 => {}
             libc::SIGHUP => {
                 note!("SIGHUP: reloading {}", args.source.name());
-                match args.source.load().and_then(|c| listeners.with(&c, args).map(|l| (c, l))) {
+                let read = args.source.read().and_then(|t| {
+                    let config = args.source.parse(&t)?;
+                    listeners.with(&config, args).map(|open| (Arc::<str>::from(t), config, open))
+                });
+                match read {
                     Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
-                    Ok((config, open)) => {
+                    Ok((new_text, config, open)) => {
                         // The old worker's state is written before the new one starts: it reads it.
                         keeper.save(worker.id(), &mut worker.link);
-                        match workers.start(&open, true) {
+                        match workers.start(&open, &new_text, true) {
                             Ok(new) => {
+                                (text, failed) = (new_text, false);
                                 listeners = open; // addresses no longer wanted close with the old worker
                                 keeper = Keeper::of(&config, args);
                                 note!("reloaded: worker {} replaces {}", new.id(), worker.id());
@@ -376,17 +408,32 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             note!("worker {} exited ({status}); restarting in {backoff:?}", worker.id());
             std::thread::sleep(backoff);
             backoff = (backoff * 2).min(Duration::from_secs(10));
-            // The next one reads the configuration too, and listens on what this one had closed.
-            if let Ok(open) = args.source.load().and_then(|c| listeners.with(&c, args)) {
+            // Every second time that it does not work, with the file as it is now: what is wrong may have
+            // been put right there.
+            let on_disk = || args.source.read().ok().filter(|t| failed && **t != *text && args.source.parse(t).is_ok());
+            let next = on_disk().map_or_else(|| Arc::clone(&text), Arc::from);
+            let config = args.source.parse(&next);
+            // The next one listens on what this one had closed, too.
+            if let Ok(open) = config.as_ref().map_err(String::clone).and_then(|c| listeners.with(c, args)) {
                 listeners = open;
             }
-            match workers.start(&listeners, false) {
+            match workers.start(&listeners, &next, false) {
                 Ok(w) => {
                     note!("worker {} started", w.id());
+                    if let Ok(config) = &config
+                        && !Arc::ptr_eq(&next, &text)
+                    {
+                        note!("it runs with {} as it is now", args.source.name());
+                        keeper = Keeper::of(config, args);
+                    }
+                    (text, failed) = (next, false);
                     worker = w;
                     started = Instant::now();
                 }
-                Err(e) => note!("{e}; retrying"),
+                Err(e) => {
+                    failed = !failed;
+                    note!("{e}; retrying");
+                }
             }
             // A failed start leaves `worker` exited: the next round tries again after backoff.
         } else {

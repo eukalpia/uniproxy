@@ -72,14 +72,22 @@ impl Source {
         }
     }
 
-    /// Reads and checks the configuration, down to the socket options the system accepts.
+    /// The configuration as it is now.
+    pub(crate) fn read(&self) -> Result<String, String> {
+        match self {
+            Source::File(p) => std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", self.name())),
+            Source::Inline(text) => Ok(text.clone()),
+        }
+    }
+
+    /// Reads and checks the configuration.
     pub(crate) fn load(&self) -> Result<Config, String> {
-        let name = self.name();
-        let text = match self {
-            Source::File(p) => std::fs::read_to_string(p).map_err(|e| format!("{name}: {e}"))?,
-            Source::Inline(text) => text.clone(),
-        };
-        let config = uniproxy_config::from_yaml(&text, &name)
+        self.parse(&self.read()?)
+    }
+
+    /// Checks `text`, which was read from here, down to the socket options the system accepts.
+    pub(crate) fn parse(&self, text: &str) -> Result<Config, String> {
+        let config = uniproxy_config::from_yaml(text, &self.name())
             .map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
         crate::sockopts::check(&config)?;
         Ok(config)

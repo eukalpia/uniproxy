@@ -516,6 +516,38 @@ fn a_killed_worker_is_restarted_and_waiting_clients_are_served() {
     assert_eq!(st.code(), Some(0));
 }
 
+/// What stands in the file at the time takes effect with SIGHUP, and not because the worker has crashed.
+#[test]
+fn a_crash_does_not_bring_up_a_file_that_somebody_is_writing() {
+    let (old, new) = (fixed_backend("old"), fixed_backend("new"));
+    let port = free_port();
+    let yaml = |b: SocketAddr| format!("listen: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{b}\"]\n    tls: off\n    health: off\n");
+    // Longer than a pipe takes at once.
+    let long = |b| format!("{}{}", yaml(b), "# a comment of many bytes, as a file with thousands of sites has them\n".repeat(4000));
+    let c = write_config("sup-draft", &long(old));
+    let (master, rx) = start_master(&c, port);
+    let master = Reap(master);
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut pid = worker_pid(&rx, "running worker ", "");
+    // Half of a line, another good one, and no file at all.
+    for draft in [Some("sites:\n  a.te".to_owned()), Some(yaml(new)), None] {
+        match &draft {
+            Some(text) => std::fs::write(&c, text).unwrap(),
+            None => std::fs::remove_file(&c).unwrap(),
+        }
+        assert!(Command::new("kill").args(["-KILL", &pid.to_string()]).status().unwrap().success());
+        assert_eq!(get_body(addr).as_deref(), Some("old"), "{draft:?}");
+        pid = worker_pid(&rx, "worker ", "started");
+    }
+    std::fs::write(&c, yaml(new)).unwrap();
+    let _ = Command::new("kill").args(["-HUP", &master.0.id().to_string()]).status();
+    let t = Instant::now();
+    while get_body(addr).as_deref() != Some("new") {
+        assert!(t.elapsed() < Duration::from_secs(10), "the reload did not take effect");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn sighup_reloads_without_failing_a_single_request() {
     let b1 = fixed_backend("one");
