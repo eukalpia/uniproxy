@@ -142,6 +142,13 @@ impl<T> Table<T> {
         Some((self.at(at)?, used))
     }
 
+    /// The one to give to another process next: first those that have been answered, each kind from the most silent one.
+    pub fn next_to_move(&self) -> Option<(&T, Instant)> {
+        let [strangers, others] = self.orders;
+        let at = if others.first == NONE { strangers.first } else { others.first };
+        Some((self.at(at)?, self.slots[at as usize].used))
+    }
+
     pub fn at(&self, at: u32) -> Option<&T> {
         self.slots.get(at as usize)?.entry.as_ref().map(|(_, item)| item)
     }
@@ -213,6 +220,7 @@ mod tests {
         t.touch(places[4], at(13));
         assert_eq!(t.most_silent(), Some((&1, at(1))));
         assert_eq!((t.unanswered(), t.unanswered_count()), (Some(&1), 4));
+        assert_eq!(t.next_to_move(), Some((&2, at(12))));
         assert_eq!(emptied(t), [1, 3, 0, 2, 4]);
     }
 
@@ -225,7 +233,7 @@ mod tests {
         }
         assert_eq!(t.unanswered(), None);
         let at = t.insert(key(7), 7, now);
-        assert_eq!(t.unanswered(), Some(&7));
+        assert_eq!((t.unanswered(), t.next_to_move()), (Some(&7), Some((&0, now))));
         t.remove(at);
         assert_eq!((t.unanswered(), t.len()), (None, 3));
     }

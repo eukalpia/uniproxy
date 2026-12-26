@@ -28,6 +28,7 @@ use uniproxy_io::{Sock, sock};
 use uniproxy_rt::{self as rt, OwnCalls, Receiver, Sender};
 
 use super::live::{Guards, Live};
+use crate::gate::Open;
 use super::{Here, Key};
 
 /// The environment variable that tells a worker the descriptors of its lines: `12` or `12,13`, to the one
@@ -376,7 +377,9 @@ impl Here {
         let lease = self.picker.place_at(&moved.server, sock::peer_addr(&sock).ok()?)?;
         let connected = self.meter.connected();
         let guest = self.admit(moved.client, moved.to).ok()?;
-        let guards = Guards { _connected: connected, _seat: self.of.clients.enter(moved.client.ip())?, place: Some(self.of.settings.gate.try_enter()?).into() };
+        let seat = self.of.clients.enter(moved.client.ip())?;
+        let place = self.place_for_moved(moved.answers > 0)?;
+        let guards = Guards { _connected: connected, _seat: seat, place: Some(place).into() };
         let mut visit = self.visit(guest, key);
         let ago = |ms| rt::now().checked_sub(Duration::from_millis(ms)).unwrap_or_else(rt::now);
         (visit.since, visit.datagrams, visit.server) = (ago(moved.age), Some(moved.datagrams), Some(lease.seat().clone()));
@@ -390,6 +393,20 @@ impl Here {
             self.answered(&live, ago(moved.silent));
         }
         Some(())
+    }
+}
+
+impl Here {
+    /// There may be fewer places here than the old worker had. Then those who talk go before those who were never
+    /// answered, and of those who talk the ones who did so last, whom the old worker sends last.
+    fn place_for_moved(&self, answered: bool) -> Option<Open> {
+        if let Some(place) = self.of.settings.gate.try_enter().or_else(|| self.make_room()) {
+            return Some(place);
+        }
+        let live = self.table.borrow().most_silent().filter(|_| answered).map(|(live, _)| live.clone())?;
+        let place = live.guards.place.take();
+        self.end(&live, "RD");
+        place
     }
 }
 
@@ -421,11 +438,12 @@ impl Here {
         }
     }
 
-    /// Takes as many sessions from the table as fit into `word`, the most silent ones first.
+    /// Takes as many sessions from the table as fit into `word`. Those who talk come first: the new worker may have
+    /// less time or fewer places than there are sessions.
     fn next_ones(&self, word: &mut Vec<u8>) -> Vec<Rc<Live>> {
         let mut few = Vec::new();
         while few.len() < ferry::MOST {
-            let Some((live, used)) = self.table.borrow().most_silent().map(|(live, used)| (live.clone(), used)) else { break };
+            let Some((live, used)) = self.table.borrow().next_to_move().map(|(live, used)| (live.clone(), used)) else { break };
             let mut one = Vec::new();
             Moved::of(&live, used).write(&mut one);
             if word.len() + 2 + one.len() > LONGEST {

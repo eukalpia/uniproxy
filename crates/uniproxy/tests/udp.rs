@@ -258,6 +258,38 @@ fn a_reload_keeps_every_session_with_its_socket() {
     wait_for("the old workers have ended", PATIENCE, || m.times("all connections finished; exiting") == 3);
 }
 
+/// Those who have been answered have the first claim, however long ago the others came.
+#[test]
+fn a_reload_with_a_lower_limit_keeps_those_who_talk() {
+    let (port, admin, a) = (free_port(), free_port(), server(""));
+    let of = |most: u32| {
+        let udp = format!("  - {{ listen: \"127.0.0.1:{port}\", log: false, name: all, to: \"{}\", max_sessions: {most}, max_sessions_per_client: 60 }}\n", a.addr);
+        config("udp-reload-fewer", admin, &udp)
+    };
+    let m = Master::start(&of(60));
+    let silent = |n: usize| {
+        let before = a.seen.lock().unwrap().len();
+        (0..n).for_each(|_| _ = client(port).0.send(b"quiet").unwrap());
+        wait_for("they have sessions", PATIENCE, || a.seen.lock().unwrap().len() == before + n);
+    };
+    client(port).asks_until("");
+    silent(20);
+    let talk: Vec<Client> = (0..6).map(|_| client(port)).collect();
+    talk.iter().for_each(|c| assert_eq!(c.asks("x"), "x"));
+    silent(20);
+    let ports = a.seen.lock().unwrap().len();
+    of(8);
+    m.reload();
+    talk.iter().for_each(|c| assert_eq!(c.asks("again"), "again"));
+    assert_eq!(a.seen.lock().unwrap().len(), ports, "nobody has a new port");
+    assert_eq!(stat(admin, "udp:all", "FRONTEND", &["scur"]), ["8"]);
+    // Of those who talk the last ones.
+    of(2);
+    m.reload();
+    talk[4..].iter().for_each(|c| assert_eq!(c.asks("once more"), "once more"));
+    assert_eq!(a.seen.lock().unwrap().len(), ports, "nor now");
+}
+
 /// While clients talk without a pause.
 #[test]
 fn a_reload_loses_no_datagram() {
