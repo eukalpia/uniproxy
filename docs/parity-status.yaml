@@ -929,6 +929,21 @@
   status: n/a
   ours: "импорт: crates/uniproxy-import/src/interp.rs (предупреждение max-session-srv-conns)"
   note: "не переносится: в TCP одно соединение с сервером на сессию, простаивающих соединений к серверам не держится; в HTTP пул соединений ограничен pool-max-conn, а не числом на сессию"
+"server/no-check-reuse-pool":
+  status: done
+  ours: "принимается импортом; тест hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried"
+  note: "проверка всегда идёт по своему соединению, как и просит это слово"
+"server/stick":
+  status: done
+  ours: "to[].non_stick: false; тест a_non_stick_server_leaves_no_entry_behind"
+  note: "по умолчанию записи пишутся"
+"server/non-stick":
+  status: done
+  ours: "to[].non_stick (exchange/respond.rs, uniproxy-core/src/tcp.rs); тесты a_non_stick_server_leaves_no_entry_behind, hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried"
+"server/hash-key":
+  status: done
+  ours: "to[] -> hash.key (crates/uniproxy-core/src/lb/hashed.rs: node_key); тесты hash_key_id_places_servers_by_their_numbers_and_addr_by_their_addresses, hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried"
+  note: "один ключ на backend: разные hash-key у серверов — ошибка импорта. addr у сервера по имени берётся на момент постройки кольца"
 "server/minconn":
   status: partial
   ours: "to[].minconn -> crates/uniproxy-core/src/lb/server.rs (Server::limit); тесты minconn_is_a_backend_option_below_maxconn, minconn_ramps_the_limit_with_the_pool_load, minconn_without_a_higher_maxconn_is_the_limit_of_the_server"

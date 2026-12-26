@@ -9,7 +9,7 @@ use super::{wrong_section, Ctx, Proxy, place};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use crate::time;
-use uniproxy_config::model::{Address, Replicas, ServerSocket, Sni};
+use uniproxy_config::model::{Address, NodeKey, Replicas, ServerSocket, Sni};
 
 /// `healthcheck NAME` of a server: the name, where it was, and after the sections are read the
 /// check that the name stands for (with the name it has in our configuration).
@@ -23,6 +23,10 @@ pub struct NamedRef {
 /// Параметры сервера. Значения из `default-server` перекрываются параметрами строки `server`.
 #[derive(Debug, Clone, Default)]
 pub struct ServerParams {
+    /// `hash-key`: what the points of the `consistent` ring are made of.
+    pub hash_key: Option<NodeKey>,
+    /// `non-stick`, `stick`.
+    pub non_stick: Option<bool>,
     /// `id <n>`: the number of the server in its backend (HAProxy `id`).
     pub id: Option<u32>,
     /// `guid <string>`: a name unique in the whole configuration.
@@ -153,6 +157,16 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 None => cx.diags.error(line, "healthcheck: нужно имя секции healthcheck"),
             },
             "no-check" => params.check = Some(false),
+            "non-stick" => params.non_stick = Some(true),
+            "stick" => params.non_stick = Some(false),
+            // A check has a connection of its own here, which is what `no-check-reuse-pool` asks.
+            "no-check-reuse-pool" => {}
+            "check-reuse-pool" => cx.diags.warn(line, "server: check-reuse-pool не переносится: проверка всегда идёт по своему соединению"),
+            "hash-key" => match next_value(args, &mut i).as_deref().map(uniproxy_config::value::parse_node_key) {
+                // `name` is ours, not a word of HAProxy.
+                Some(Ok(key)) if key != NodeKey::Name => params.hash_key = Some(key),
+                _ => cx.diags.error(line, "server: hash-key: нужно id, id32, guid, addr или addr-port"),
+            },
             "inter" => match next_value(args, &mut i).map(|v| time::parse_ms(&v)) {
                 Some(Ok(ms)) => params.inter = Some(ms),
                 Some(Err(e)) => {

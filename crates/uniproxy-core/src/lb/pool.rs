@@ -83,6 +83,8 @@ pub struct ServerSpec {
     pub cut_backups_when_back: bool,
     /// HAProxy `max-reuse`: requests after the first one that a connection to it may carry.
     pub max_reuse: Option<u32>,
+    /// `non-stick`: no stick entry is written for what this server answers.
+    pub non_stick: bool,
     /// `name`: what it is called; `None`: as its address.
     pub name: Option<String>,
     /// While the backend has dynamic cookies, such a one names it instead of `cookie`.
@@ -117,6 +119,7 @@ impl ServerSpec {
             cut_when_down: false,
             cut_backups_when_back: false,
             max_reuse: None,
+            non_stick: false,
             name: None,
             dynamic: false,
             number: 0,
@@ -148,6 +151,7 @@ impl ServerSpec {
             cut_when_down: b.shutdown_when_down,
             cut_backups_when_back: b.shutdown_backups_when_up,
             max_reuse: b.max_reuse,
+            non_stick: b.non_stick,
             dynamic: false,
             name: b.name.clone(),
             number: b.id,

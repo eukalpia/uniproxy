@@ -18,7 +18,7 @@ fn spec(port: u16, weight: u16, max_connections: Option<u32>) -> ServerSpec {
 }
 
 fn pool_with(specs: Vec<ServerSpec>, method: HashMethod, factor: Option<u32>) -> Arc<Pool> {
-    let opts = PoolOptions { hash: HashOptions { method, balance_factor: factor }, ..Default::default() };
+    let opts = PoolOptions { hash: HashOptions { method, balance_factor: factor, ..Default::default() }, ..Default::default() };
     Pool::with_options(specs, Algo::Hash, opts)
 }
 
@@ -238,4 +238,29 @@ fn a_retry_goes_beyond_the_balance_factor_rather_than_wait() {
         let got = picker.pick(client(), &[p.servers()[other].number()]).map(|l| l.index());
         assert_eq!(got, Some(busy.index()), "{method:?}");
     }
+}
+
+/// Where 2000 keys go on a `consistent` ring with `hash-key` `key`, by server id.
+fn placed(ports: &[(u16, u32)], key: uniproxy_config::model::NodeKey) -> Vec<u32> {
+    let specs = ports.iter().map(|&(port, id)| ServerSpec { number: id, ..spec(port, 1, None) }).collect();
+    let hash = HashOptions { method: HashMethod::Consistent, balance_factor: None, key };
+    let pool = Pool::with_options(specs, Algo::Hash, PoolOptions { hash, ..Default::default() });
+    let picker = pool.picker(0);
+    (0..2000).map(|i| lease(&picker, key_of(i), &[]).server().id()).collect()
+}
+
+#[test]
+fn hash_key_id_places_servers_by_their_numbers_and_addr_by_their_addresses() {
+    use uniproxy_config::model::NodeKey;
+    // Other addresses, the same numbers: every key stays with its number, as with HAProxy's default.
+    assert_eq!(placed(&[(3001, 1), (3002, 2), (3003, 3)], NodeKey::Id), placed(&[(4009, 1), (4008, 2), (4007, 3)], NodeKey::Id));
+    assert_eq!(placed(&[(3001, 1), (3002, 2)], NodeKey::Id32), placed(&[(3009, 1), (3008, 2)], NodeKey::Id32));
+    // Other numbers, the same addresses and ports: the addresses decide.
+    let by_addr = |ids: [u32; 3]| placed(&[(3001, ids[0]), (3002, ids[1]), (3003, ids[2])], NodeKey::AddrPort);
+    let (one, two) = (by_addr([1, 2, 3]), by_addr([7, 8, 9]));
+    assert_eq!(one.iter().map(|id| id + 6).collect::<Vec<_>>(), two);
+    // The points are HAProxy's: `full_hash(id * 4096 + j)`.
+    let ring = uniproxy_core::hashing::ChashRing::build(&[(4096, 1), (8192, 1)], &[true, true]);
+    let want: Vec<u32> = (0..2000).map(|i| ring.pick(key_of(i) as u32, &[], &|_| 0, None).unwrap() as u32 + 1).collect();
+    assert_eq!(placed(&[(3001, 1), (3002, 2)], NodeKey::Id), want);
 }

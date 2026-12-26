@@ -8,7 +8,7 @@ use crate::value;
 
 use super::util::{bool_value, fields, get, typed};
 
-const HASH_KEYS: &[&str] = &["method", "function", "avalanche", "balance_factor"];
+const HASH_KEYS: &[&str] = &["method", "function", "avalanche", "balance_factor", "key"];
 
 /// `hash: { method, function, avalanche, balance_factor }`. Все ключи необязательны.
 pub(super) fn decode_hash(d: &mut Diags, node: &Node) -> Option<HashConfig> {
@@ -29,7 +29,15 @@ pub(super) fn decode_hash(d: &mut Diags, node: &Node) -> Option<HashConfig> {
         Some(e) => typed(d, &e.value, value::parse_hash_balance_factor),
         None => Some(None),
     };
+    let key = match get(entries, "key") {
+        Some(e) => typed(d, &e.value, value::parse_node_key),
+        None => Some(NodeKey::default()),
+    };
+    if key.is_some_and(|k| k != NodeKey::Name) && method.is_some_and(|m| m != HashMethod::Consistent) {
+        d.err(node.pos, "hash.key нужен только с method: consistent", None);
+    }
     Some(HashConfig {
+        key: key?,
         method: method?,
         function: function?,
         avalanche: avalanche?,

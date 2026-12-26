@@ -380,6 +380,7 @@ pub(super) fn backend_item_schema() -> Value {
                 "check": super::health::server_check_schema(),
                 "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },
                 "max_reuse": { "type": "integer", "minimum": -1, "description": "Сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. -1 — без лимита, 0 — без keep-alive (HAProxy max-reuse)." },
+                "non_stick": { "type": "boolean", "default": false, "description": "Для запросов, на которые ответил этот сервер, stick-записи не пишутся (non-stick в HAProxy)." },
                 "strict_max_connections": { "type": "boolean", "default": false, "description": "max_connections ограничивает и простаивающие соединения, а не только запросы: лишнее закрывается, когда нужно место (HAProxy strict-maxconn)." },
                 "idle_ping": { "$ref": "#/$defs/duration", "description": "HTTP/2: сервер, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)." },
                 "pool_name": { "type": "string", "minLength": 1, "description": "Формат, например %[req.hdr(x-user)]: общие соединения только у запросов, для которых он даёт одно и то же (HAProxy pool-conn-name). Только HTTP-маршруты." },
@@ -404,6 +405,7 @@ pub(super) fn hash_schema() -> Value {
         "method": { "enum": ["rendezvous", "map-based", "consistent"], "default": "rendezvous", "description": "Выбор сервера по хешу. rendezvous — наш выбор по умолчанию." },
         "function": { "enum": ["sdbm", "djb2", "wt6", "crc32", "none"], "default": "wt6", "description": "Хеш-функция ключа запроса (balance uri, header, url_param). none: ключ — десятичное число." },
         "avalanche": { "type": "boolean", "description": "Дополнительно перемешать результат функции. По умолчанию true, при function: none — false." },
+        "key": { "type": "string", "enum": ["name", "id", "id32", "guid", "addr", "addr-port"], "default": "name", "description": "Из чего точки сервера на кольце consistent (hash-key в HAProxy)." },
         "balance_factor": { "type": "integer", "minimum": 0, "maximum": 4294967295u32, "description": "Ограничение нагрузки сервера в процентах от средней (HAProxy hash-balance-factor). 0 — выключено; 1..100 отвергается, как в HAProxy. Для consistent и rendezvous; map-based игнорирует." }
     }), &[])
 }

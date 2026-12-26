@@ -75,6 +75,9 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if b.shutdown_backups_when_up {
                     s.push_str(", on_marked_up: shutdown-backup-sessions");
                 }
+                if b.non_stick {
+                    s.push_str(", non_stick: true");
+                }
                 if let Some(m) = b.max_reuse {
                     let _ = write!(s, ", max_reuse: {m}");
                 }

@@ -14,7 +14,7 @@
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 105 | 43 | 23 | 5 | 25 | 76.3% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
-| Опции server и default-server (5.2) | 129 | 90 | 16 | 2 | 5 | 16 | 80.6% |
+| Опции server и default-server (5.2) | 129 | 94 | 16 | 2 | 5 | 12 | 83.9% |
 | Секция resolvers (5.3.2) | 7 | 4 | 2 | 1 | 0 | 0 | 85.7% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1367** | **220** | **78** | **228** | **142** | **86.1%** |
+| **Итого** | **2035** | **1371** | **220** | **78** | **228** | **138** | **86.3%** |
 
 ## Обозначения статусов
 
@@ -812,7 +812,7 @@
 | `force-tlsv12` | 5.2 (стр. 19884) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | на маршрут или на сервер (to[].tls) |
 | `force-tlsv13` | 5.2 (стр. 19891) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | как force-tlsv12 |
 | `guid` | 5.2 (стр. 19898) | partial | to[].guid -> crates/uniproxy-config/src/decode/server_ids.rs, crates/uniproxy/src/newcomers.rs (config_guids, add server); тесты guid_is_kept_as_written, guid_syntax_follows_haproxy, guid_is_unique_in_the_whole_configuration, guid_of_a_tcp_server_is_checked_against_the_routes (crates/uniproxy-config/tests/server_ids.rs) | уникально во всей конфигурации, в том числе у маршрутов и слушателей; add server проверяет по тому же пространству, но без теста; HAProxy не показывает guid в show stat и не принимает его в командах (guid_lookup только при старте), поэтому здесь этого нет |
-| `hash-key` | 5.2 (стр. 19906) | todo |  |  |
+| `hash-key` | 5.2 (стр. 19906) | done | to[] -> hash.key (crates/uniproxy-core/src/lb/hashed.rs: node_key); тесты hash_key_id_places_servers_by_their_numbers_and_addr_by_their_addresses, hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried | один ключ на backend: разные hash-key у серверов — ошибка импорта. addr у сервера по имени берётся на момент постройки кольца |
 | `healthcheck` | 5.2 (стр. 19950) | partial | server ... healthcheck NAME -> crates/uniproxy-import/src/interp/server.rs (NamedRef), crates/uniproxy-import/src/routes/health_named.rs (resolve), crates/uniproxy-import/src/routes/health_server.rs (of_server); вывод: crates/uniproxy-import/src/emit/health.rs (use:, checks); в UniProxy: crates/uniproxy-config/src/decode/server_check.rs (use); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_server_takes_the_section_as_its_check, the_server_keeps_its_own_intervals_over_the_section, a_server_that_names_no_section_is_an_error_at_its_line, healthcheck_at_a_server_without_check_is_a_warning_and_no_check), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import) | без check строка healthcheck не включает проверку (как в HAProxy, с предупреждением). Свои параметры сервера (inter, rise, port и др.) остаются у сервера. Не переносится: httpchk с Host из выражения (%[srv_name]) |
 | `http-hardening` | 5.2 (стр. 19962) | todo |  |  |
 | `id` | 5.2 (стр. 19974) | partial | to[].id -> crates/uniproxy-config/src/decode/server_ids.rs, crates/uniproxy/src/newcomers.rs (add server); тест a_server_added_with_an_id_and_a_guid_keeps_them (crates/uniproxy/tests/add_server.rs); тесты automatic_numbers_go_in_order_and_skip_the_written_ones, the_same_id_in_one_route_is_an_error_with_both_places, id_must_be_from_1_to_the_u32_maximum (crates/uniproxy-config/tests/server_ids.rs), server_id_and_guid_are_carried_over (crates/uniproxy-import/tests/directives.rs), show_stat_and_servers_state_show_the_written_proxy_and_server_ids, a_server_and_a_backend_are_named_by_their_numbers_in_commands (crates/uniproxy-http/tests/api_more.rs) | номер сервера показывают show stat (sid) и show servers state, #<id> работает в командах; add server ... id N тестом не проверен отдельно от guid (a_server_added_with_an_id_and_a_guid_keeps_them в crates/uniproxy/tests/add_server.rs); сохранение записанных id при перезагрузке не проверено тестом; статистика без guid, потому что в HAProxy его нет |
@@ -833,7 +833,7 @@
 | `no-agent-check` | 5.2 (стр. 20242) | done | to[].check.agent: off -> crates/uniproxy-core/src/health/per_server.rs (of_server); импорт: crates/uniproxy-import/src/routes/health_values.rs; тест a_server_with_no_agent_is_not_moved_by_the_routes_agent (crates/uniproxy-core/tests/health_per_server.rs) |  |
 | `no-backup` | 5.2 (стр. 20251) | done | to[].backup -> crates/uniproxy-import/src/interp/server.rs; тест backup_negation_undoes_default_server | снимает backup из default-server |
 | `no-check` | 5.2 (стр. 20260) | done | to[].check: off -> crates/uniproxy-core/src/health/per_server.rs; тест each_server_is_checked_in_its_own_way |  |
-| `no-check-reuse-pool` | 5.2 (стр. 20269) | todo |  |  |
+| `no-check-reuse-pool` | 5.2 (стр. 20269) | done | принимается импортом; тест hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried | проверка всегда идёт по своему соединению, как и просит это слово |
 | `no-check-sni-auto` | 5.2 (стр. 20275) | done | crates/uniproxy-import/src/routes/health_server.rs (own_name); тест a_check_over_tls_needs_a_name | имя для проверки — из адреса сервера |
 | `no-check-ssl` | 5.2 (стр. 20284) | done | health.tls: false (crates/uniproxy-core/src/health/target.rs); тест a_check_to_another_port_is_plain_unless_the_route_says_tls | то же, что health.tls: false |
 | `no-pha` | 5.2 (стр. 20293) | done | crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет | rustls не проверяет клиента после рукопожатия никогда |
@@ -853,7 +853,7 @@
 | `no-tlsv13` | 5.2 (стр. 20441) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | без 1.3 остаётся только 1.2; без обеих версий — ошибка |
 | `no-verifyhost` | 5.2 (стр. 20453) | done | backend_tls.verify_host -> crates/uniproxy-import/src/interp/server_tls.rs; тест ssl_reuse_and_verifyhost_are_route_settings_of_the_tls_servers | на маршрут или на сервер (to[].tls) |
 | `no-tfo` | 5.2 (стр. 20462) | done | crates/uniproxy-import/src/interp/server_socket.rs; тест what_all_servers_say_is_for_the_route |  |
-| `non-stick` | 5.2 (стр. 20471) | todo |  |  |
+| `non-stick` | 5.2 (стр. 20471) | done | to[].non_stick (exchange/respond.rs, uniproxy-core/src/tcp.rs); тесты a_non_stick_server_leaves_no_entry_behind, hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried |  |
 | `npn` | 5.2 (стр. 20478) | n/a | ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs | NPN устарел, ALPN его заменил; rustls NPN не реализует |
 | `observe` | 5.2 (стр. 20491) | done | health.observe и to[].check.observe -> crates/uniproxy-core/src/passive.rs, crates/uniproxy-core/src/health/per_server.rs; вызовы crates/uniproxy-http/src/exchange/acquire.rs (observe, report_connect), respond.rs; тесты a_server_that_answers_with_errors_is_marked_down, layer4_looks_at_connections_only (crates/uniproxy-http/tests/observed.rs), layer7_counts_whatever_gives_no_response_and_connections_only_when_they_fail, a_layer7_server_among_layer4_ones_keeps_its_mode, layer7_in_tcp_mode_is_an_error_at_its_line | таблица ошибок как в HAProxy, для HTTP/1.1, HTTP/2 и FastCGI серверов |
 | `on-error` | 5.2 (стр. 20504) | done | health.on_error и to[].check.on_error -> crates/uniproxy-core/src/health.rs (check_loop); тесты on_error_mark_down_takes_a_server_down_without_waiting_for_every, on_error_fail_check_counts_as_one_failed_check, on_error_fastinter_brings_the_next_check_nearer, on_error_sudden_death_makes_the_next_failed_check_the_last |  |
@@ -890,7 +890,7 @@
 | `ssl-max-ver` | 5.2 (стр. 21035) | done | backend_tls.max_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files | на маршрут |
 | `ssl-min-ver` | 5.2 (стр. 21042) | done | backend_tls.min_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded | на маршрут или на сервер (to[].tls); TLS 1.0 и 1.1 не поддерживаются |
 | `ssl-reuse` | 5.2 (стр. 21049) | done | backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тест session_reuse_off_makes_every_handshake_a_full_one | по умолчанию возобновление включено; на маршрут или на сервер (to[].tls) |
-| `stick` | 5.2 (стр. 21058) | todo |  |  |
+| `stick` | 5.2 (стр. 21058) | done | to[].non_stick: false; тест a_non_stick_server_leaves_no_entry_behind | по умолчанию записи пишутся |
 | `strict-maxconn` | 5.2 (стр. 21067) | done | to[].strict_max_connections -> crates/uniproxy-core/src/lb/rooms.rs; тесты a_strict_limit_counts_connections_that_rest, a_strict_limit_is_for_all_threads_together, threads_make_room_for_one_another | когда места нет, запрос ждёт его до таймаута соединения; HAProxy после нескольких попыток отвечает ошибкой |
 | `socks4` | 5.2 (стр. 21081) | done | server_socket.socks4, to[].socket.socks4 -> crates/uniproxy-core/src/socks4.rs; тесты the_proxy_is_told_of_the_server_and_then_out_of_the_way, a_proxy_that_does_not_connect_us_says_so_and_nothing_goes_past_it, servers_may_be_behind_a_socks4_proxy | адрес прокси — только IP, имя при импорте ошибка; сервер с адресом IPv6 за SOCKS4 — ошибка при загрузке |
 | `tcp-md5sig` | 5.2 (стр. 21088) | done | server_socket.tcp_md5, to[].socket.tcp_md5 -> crates/uniproxy-io/src/md5.rs; тесты only_who_knows_the_password_gets_a_connection, packets_may_be_paced_and_signed | Linux; в других системах ошибка при загрузке |

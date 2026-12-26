@@ -220,11 +220,28 @@ pub struct HashConfig {
     pub avalanche: bool,
     /// `balance_factor`: процент от средней нагрузки; `None` — выключено (`0` в конфиге).
     pub balance_factor: Option<u32>,
+    /// `key`: what a server's points of the `consistent` ring are made of (HAProxy `hash-key`).
+    pub key: NodeKey,
+}
+
+/// `hash.key` of `method: consistent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NodeKey {
+    /// The address as the configuration writes it: our default.
+    #[default]
+    Name,
+    /// `id`, `id32`, `guid`, `addr`, `addr-port` place the servers as HAProxy does.
+    Id,
+    Id32,
+    /// The `guid`; a server without one is keyed by `id`.
+    Guid,
+    Addr,
+    AddrPort,
 }
 
 impl Default for HashConfig {
     fn default() -> Self {
-        HashConfig { method: HashMethod::default(), function: HashFunction::default(), avalanche: true, balance_factor: None }
+        HashConfig { method: HashMethod::default(), function: HashFunction::default(), avalanche: true, balance_factor: None, key: NodeKey::Name }
     }
 }
 

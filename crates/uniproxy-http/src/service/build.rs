@@ -362,7 +362,7 @@ fn proxy_route(
             uniproxy_core::lb::PoolOptions {
                 allbackups: p.allbackups,
                 fullconn: Some(p.fullconn.unwrap_or_else(|| uniproxy_core::lb::auto_fullconn(frontends))),
-                hash: hash_options(&p.hash),
+                hash: uniproxy_core::lb::hash_options(&p.hash),
             },
             cookies,
         ),
@@ -407,16 +407,6 @@ pub(super) fn cookie_of(p: &Proxy, b: &Backend, addrs: &Addrs) -> Option<String>
     }
 }
 
-fn hash_options(h: &uniproxy_config::model::HashConfig) -> uniproxy_core::lb::HashOptions {
-    use uniproxy_config::model::HashMethod as Config;
-    use uniproxy_core::lb::HashMethod;
-    let method = match h.method {
-        Config::Rendezvous => HashMethod::Rendezvous,
-        Config::MapBased => HashMethod::MapBased,
-        Config::Consistent => HashMethod::Consistent,
-    };
-    uniproxy_core::lb::HashOptions { method, balance_factor: h.balance_factor }
-}
 
 /// The counters: frontends are the listeners, backends the routes.
 struct Statistics {

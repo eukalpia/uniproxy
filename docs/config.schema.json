@@ -294,6 +294,11 @@
               "pattern": "^[A-Za-z0-9_.-]{1,64}$",
               "type": "string"
             },
+            "non_stick": {
+              "default": false,
+              "description": "Для запросов, на которые ответил этот сервер, stick-записи не пишутся (non-stick в HAProxy).",
+              "type": "boolean"
+            },
             "on_marked_down": {
               "description": "Когда сервер упал или ушёл в обслуживание, его сессии закрываются сразу.",
               "enum": [
@@ -1506,6 +1511,19 @@
             "crc32",
             "none"
           ]
+        },
+        "key": {
+          "default": "name",
+          "description": "Из чего точки сервера на кольце consistent (hash-key в HAProxy).",
+          "enum": [
+            "name",
+            "id",
+            "id32",
+            "guid",
+            "addr",
+            "addr-port"
+          ],
+          "type": "string"
         },
         "method": {
           "default": "rendezvous",

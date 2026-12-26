@@ -185,9 +185,9 @@ impl Picker {
     pub(super) fn pick_keyed(&self, servers: &[Arc<Server>], elig: &[bool], tier: &[bool], key: u64) -> Option<usize> {
         match self.pool.hash.method {
             HashMethod::Rendezvous => pick_hrw(servers, elig, key),
-            method => {
+            _ => {
                 let mut table = self.table.borrow_mut();
-                table.sync(method, servers, tier);
+                table.sync(self.pool.hash, servers, tier);
                 table.pick(elig, key as u32)
             }
         }

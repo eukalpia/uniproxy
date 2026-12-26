@@ -185,6 +185,7 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             send_proxy,
             proxy_v2,
             max_reuse: s.params.max_reuse.unwrap_or(None),
+            non_stick: s.params.non_stick == Some(true),
             disabled: s.params.disabled == Some(true),
             maxqueue: s.params.maxqueue.unwrap_or(0),
             shutdown_when_down: s.params.more.shutdown_when_down,
@@ -200,10 +201,20 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
 
 /// `hash-type` and `hash-balance-factor` of the backend. Without them the route keeps our default
 /// (rendezvous); HAProxy's own default is map-based, so the keys of such a route map differently.
-pub(super) fn hash_of(back: &crate::interp::Proxy) -> uniproxy_config::model::HashConfig {
+pub(super) fn hash_of(back: &crate::interp::Proxy, cx: &mut Ctx<'_>) -> uniproxy_config::model::HashConfig {
     let mut h = back.hash_type.as_ref().map(|(h, _)| *h).unwrap_or_default();
     if let Some((factor, _)) = back.hash_factor {
         h.balance_factor = factor;
+    }
+    // HAProxy says `hash-key` of each server; here it is one setting of the ring.
+    if h.method == uniproxy_config::model::HashMethod::Consistent {
+        let mut said = back.servers.iter().map(|s| (s.params.hash_key, s.line));
+        if let Some((first, _)) = said.next() {
+            if let Some((_, line)) = said.find(|(key, _)| *key != first) {
+                cx.diags.error(line, "hash-key различается у серверов backend: UniProxy задаёт его один раз (hash.key)");
+            }
+            h.key = first.unwrap_or_default();
+        }
     }
     h
 }
