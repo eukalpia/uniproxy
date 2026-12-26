@@ -338,6 +338,7 @@ impl Hub {
     /// Asks `s` for the whole table if it is askable.
     fn ask(&self, s: &mut Session, serial: u64) {
         if self.askable(s.remote_name()) && s.request_resync() {
+            // Seen now: nothing settles while a member is asked.
             self.is_settled();
             self.asking.set(true);
             self.asker.set(serial);
