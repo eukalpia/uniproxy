@@ -361,6 +361,8 @@ pub struct HttpService {
     pub(crate) front: Option<crate::front::Front>,
     /// Requests have state that outlives their rules (`crate::txn`).
     pub(crate) keeps_state: bool,
+    /// `tracing`; `None` without the block.
+    pub(crate) tracing: Option<crate::trace::Tracer>,
     /// Userlists by name (`http_auth(<name>)`).
     pub(crate) userlists: std::collections::HashMap<String, Arc<uniproxy_auth::Userlist>>,
     /// Non-fatal findings while building (plaintext passwords, ...), for the operator.
@@ -395,6 +397,17 @@ impl HttpService {
     /// Whether a rule asks for the standing of the client's certificate (`do-ocsp-request`).
     pub fn checks_certs(&self) -> bool {
         self.site_rules.iter().map(|s| &s.req).chain(self.route_rules.iter().map(|(req, _)| req)).any(uniproxy_rules::RuleSet::checks_certs)
+    }
+
+    /// Sends the spans that are queued and waits for it, `limit` at most: for the end of the
+    /// process. It blocks the thread. `false`: the time was over.
+    pub fn flush_traces(&self, limit: Duration) -> bool {
+        self.tracing.as_ref().is_none_or(|t| t.exporter().flush(limit))
+    }
+
+    /// The spans that the collector has taken, and those that were dropped.
+    pub fn trace_counts(&self) -> (u64, u64) {
+        self.tracing.as_ref().map_or((0, 0), |t| (t.exporter().sent(), t.exporter().dropped()))
     }
 
     /// The lookups of the `resolvers` sections, for `do-resolve`.

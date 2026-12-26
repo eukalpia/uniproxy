@@ -595,6 +595,12 @@ impl Ctx for EditedCtx<'_> {
     fn unique_id(&self) -> Option<&[u8]> {
         self.base.unique_id()
     }
+    fn trace_id(&self) -> Option<&[u8]> {
+        self.base.trace_id()
+    }
+    fn span_id(&self) -> Option<&[u8]> {
+        self.base.span_id()
+    }
     fn capture_req(&self, idx: usize) -> Option<Cow<'_, [u8]>> {
         self.just_captured(false, idx).or_else(|| self.edits.slot(false, idx).map(Cow::Borrowed)).or_else(|| self.base.capture_req(idx))
     }

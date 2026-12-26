@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_acl::cond::AclSet;
@@ -579,7 +579,13 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     if config.listen.http3.is_some() && http3.is_none() {
         note!("note: listen.http3: no site is served over HTTPS, so none is over HTTP/3");
     }
-    Ok(Http { svc: Arc::new(svc), shared, own, https, http3, acme: Mutex::new(acme) })
+    let svc = Arc::new(svc);
+    if config.tracing.is_some() {
+        // What is queued when the process ends goes out, also when a reload ends it.
+        let traced = svc.clone();
+        lifecycle::at_the_end(move || _ = traced.flush_traces(Duration::from_millis(1500)));
+    }
+    Ok(Http { svc, shared, own, https, http3, acme: Mutex::new(acme) })
 }
 
 /// The hostname of the syslog headers: `log-send-hostname`.

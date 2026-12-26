@@ -425,15 +425,20 @@ impl Request {
         Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace) })
     }
 
-    /// The bytes for the server at `addr`, with the field that tells it its own address
-    /// (`http-send-name-header`).
-    fn bytes_for(&self, addr: Addr, plan: &Plan, w: &Worker) -> Buf {
+    /// The bytes for the server of `conn`, with the field that tells it its own address
+    /// (`http-send-name-header`) and those of the trace.
+    fn bytes_for(&self, conn: &acquire::Acquired, plan: &Plan, w: &Worker) -> Buf {
+        let addr = conn.server.transport().addr;
         let mut head = self.head.clone();
         if let Some(name) = w.svc.site_ext[plan.site].options.send_name_header.as_deref()
             && !crate::head::is_framing_or_hop(name.as_bytes())
             && !name.eq_ignore_ascii_case("host")
         {
             crate::head::insert_header(&mut head, name.as_bytes(), addr.to_string().as_bytes());
+        }
+        if let Some(span) = &conn.trace {
+            span.fields.write(&mut head);
+            span.sends(&head, conn.server.transport().tls().is_some(), conn.server.is_http2());
         }
         Buf::from_vec(head)
     }

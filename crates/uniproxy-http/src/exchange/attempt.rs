@@ -99,6 +99,9 @@ async fn ask<O: Outlet>(
             Ok(got) => {
                 let bytes = &got.buf.as_ref().expect("buffer").as_slice()[..got.len];
                 let status = status_of(bytes);
+                if let Some(span) = &conn.trace {
+                    span.answered(status);
+                }
                 let mut junk = false;
                 let again = answers
                     && tries.left()
@@ -111,6 +114,9 @@ async fn ask<O: Outlet>(
                     ex.stages.answered = Some(rt::now());
                     return Ok((conn, got));
                 }
+                if junk && let Some(span) = &conn.trace {
+                    span.failed("junk_response");
+                }
                 conn.lease.server().passive().report_response((!junk).then_some(status));
                 choice.missed(&mut tries, &conn.lease);
                 continue;
@@ -119,10 +125,16 @@ async fn ask<O: Outlet>(
         };
         let (retry, failure) = match miss {
             Miss::NotSent | Miss::Empty if conn.reused && kept == Kept::Any => {
+                if let Some(span) = &conn.trace {
+                    span.failed("connection_closed");
+                }
                 kept = Kept::No; // it was dead: one more try on a new connection
                 continue;
             }
             Miss::Refused if refusals < REFUSALS => {
+                if let Some(span) = &conn.trace {
+                    span.failed("refused");
+                }
                 refusals += 1;
                 continue;
             }
@@ -149,7 +161,7 @@ fn parses(head: &[u8], w: &Worker) -> bool {
 
 /// Sends the request and waits for the response head.
 async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, w: &Worker) -> Result<GotHead, Miss> {
-    let bytes = request.bytes_for(conn.server.transport().addr, plan, w);
+    let bytes = request.bytes_for(conn, plan, w);
     // All that is waited for is the answer.
     let sent = match conn.server.post(bytes) {
         Ok(()) => Ok(()),

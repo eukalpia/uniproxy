@@ -36,6 +36,7 @@ uniproxy-quic = { path = "../uniproxy-quic" }
 uniproxy-fcgi = { path = "../uniproxy-fcgi" }
 uniproxy-route = { path = "../uniproxy-route" }
 uniproxy-tls = { path = "../uniproxy-tls" }
+uniproxy-trace = { path = "../uniproxy-trace" }
 uniproxy-time = { workspace = true }
 uniproxy-log = { path = "../uniproxy-log" }
 uniproxy-stick = { path = "../uniproxy-stick" }

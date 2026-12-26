@@ -72,6 +72,7 @@ mod crt_lists_https;
 mod tcp_crt_lists;
 mod tcp_tls;
 mod tcp_tls_facts;
+mod tracing;
 mod server_state;
 mod stats_file;
 mod shutdown;

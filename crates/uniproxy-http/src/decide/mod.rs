@@ -29,6 +29,7 @@ use crate::place::Place;
 use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume};
 use crate::service::Worker;
 use crate::timeline::Arrival;
+use crate::trace::Traced;
 use crate::txn::Txn;
 
 pub(crate) use plan::{Persistence, Plan, Times, takes_up, unix_now, unix_now32};
@@ -274,6 +275,7 @@ fn own_error(w: &Worker, status: u16) -> OwnReply {
 
 /// Decides one request. Everything borrowed from the request's buffer is owned by the result.
 pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, body: BodyKind, memo: &mut Memo) -> Result<Plan, Halt> {
+    let direct = conn;
     let client = memo.client.get_or_insert_with(|| conn.of_request(req.headers, &w.svc.trusted_proxies)).clone();
     let conn = &client;
     let target = Target::of(req);
@@ -287,10 +289,17 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
         Some(headers) => Request { headers, ..*req },
         None => *req,
     };
-    if w.svc.keeps_state && memo.txn.is_none() {
-        let txn = Txn::new(&w.svc, conn);
-        txn.capture(false, &ext.captures[0], cleaned.headers);
-        memo.txn = Some(Rc::new(txn));
+    if (w.svc.keeps_state || w.svc.tracing.is_some()) && memo.txn.is_none() {
+        let trace = w.svc.tracing.as_ref().and_then(|tracer| {
+            // (The word about the trace is of who has sent it, not of whom it speaks for.)
+            Traced::begin(tracer, site.index(), &cleaned, conn, w.svc.trusted_proxies.has(direct.peer))
+        });
+        if w.svc.keeps_state || trace.is_some() {
+            let mut txn = Txn::new(&w.svc, conn);
+            txn.trace = trace.map(Box::new);
+            txn.capture(false, &ext.captures[0], cleaned.headers);
+            memo.txn = Some(Rc::new(txn));
+        }
     }
     let parts = ReqParts {
         conn,

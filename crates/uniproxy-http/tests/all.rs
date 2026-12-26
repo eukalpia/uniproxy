@@ -68,6 +68,7 @@ mod crt_lists;
 mod message_limits;
 mod mtls;
 mod tls_facts;
+mod tracing;
 mod observed;
 mod one_meaning;
 mod options_more;

@@ -24,6 +24,7 @@ use crate::server_conn::ServerConn;
 use crate::service::{ProxyRoute, Worker};
 use crate::stick::Sticking;
 use crate::timeline::Stages;
+use crate::trace::{Attempt, Traced, Tracer};
 
 /// How a request chooses its server.
 pub(super) struct Choice<'a> {
@@ -49,6 +50,8 @@ pub(super) struct Choice<'a> {
     pub fastcgi: Option<&'a Rc<fastcgi::Asked>>,
     pub times: Times,
     pub packets: Packets,
+    /// The request's part in a trace, when there is one.
+    pub trace: Option<(&'a Tracer, &'a Traced)>,
 }
 
 /// Which kept connections a request may take. The server may have closed one in the meantime,
@@ -69,6 +72,9 @@ pub(super) struct Acquired {
     pub lease: Lease,
     /// The connection was kept from an earlier request: the server may have closed it.
     pub reused: bool,
+    /// The span of this attempt and the fields that the server gets (`tracing`). It ends with the
+    /// connection's use for this request.
+    pub trace: Option<Box<Attempt>>,
 }
 
 impl Acquired {
@@ -79,6 +85,13 @@ impl Acquired {
             && how.starts_with(['S', 's'])
         {
             self.lease.server().passive().report_response(None);
+        }
+        if let Some(attempt) = &self.trace {
+            match ended {
+                Err(Fail::Answer(_, how) | Fail::Gone(how)) => attempt.failed(how),
+                Err(Fail::Refused) => attempt.failed("refused"),
+                Ok(_) => {}
+            }
         }
     }
 
@@ -95,7 +108,13 @@ impl Acquired {
         ex.fresh = !reused;
         ex.stages.connected = Some(rt::now());
         ex.fate = Some(transport.fate().clone());
-        Acquired { server, lease, reused }
+        Acquired { server, lease, reused, trace: None }
+    }
+
+    /// With the span of the attempt that got it.
+    fn traced(mut self, attempt: Option<Box<Attempt>>) -> Acquired {
+        self.trace = attempt;
+        self
     }
 
     /// Keeps the connection for another request, after an exchange that ended cleanly. (A
@@ -130,6 +149,7 @@ impl<'a> Choice<'a> {
             fastcgi: plan.fastcgi.as_ref(),
             times: plan.times,
             packets: plan.packets,
+            trace: pages.w.svc.tracing.as_ref().zip(plan.txn.as_deref().and_then(|t| t.trace.as_deref())),
         }
     }
 
@@ -217,17 +237,18 @@ impl<'a> Choice<'a> {
             ex.tried = Some(lease.seat().clone());
             ex.redispatched |= tries.last.is_some_and(|n| n != server.number());
             let http2 = server.http2 && !self.upgrade;
+            let attempt = self.trace.and_then(|(tracer, traced)| traced.attempt(tracer, self.pages.route, server.addr()).map(Box::new));
             // A connection that announced another client is no use to this one.
             let proxy = self.announce(server);
             // A shared connection is safe for every request: when the server closes it, it says
             // which requests it has not looked at.
             if http2 && let Some(call) = self.w.sessions.join(server, proxy.clone()) {
-                return Ok(Acquired::new(self.w, ServerConn::http2(call), lease, true, ex));
+                return Ok(Acquired::new(self.w, ServerConn::http2(call), lease, true, ex).traced(attempt));
             }
             if kept != Kept::No
                 && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, self.session, proxy.as_ref())
             {
-                return Ok(Acquired::new(self.w, self.alone(c), lease, true, ex));
+                return Ok(Acquired::new(self.w, self.alone(c), lease, true, ex).traced(attempt));
             }
             // Boxed: most requests find a connection that is open.
             let limit = self.times.connect;
@@ -242,6 +263,9 @@ impl<'a> Choice<'a> {
                 Opened::Http2 { call, reused } => (ServerConn::http2(call), reused),
                 Opened::Http1(c) => (self.alone(c), false),
                 Opened::Failed(why) => {
+                    if let Some(attempt) = attempt {
+                        attempt.failed("connect_error");
+                    }
                     // The log names the server that could not be reached, as HAProxy's does.
                     ex.server = Some(server.addr());
                     if let Some(why) = why {
@@ -267,7 +291,7 @@ impl<'a> Choice<'a> {
             if !reused {
                 server.passive().report_connect(true);
             }
-            return Ok(Acquired::new(self.w, conn, lease, reused, ex));
+            return Ok(Acquired::new(self.w, conn, lease, reused, ex).traced(attempt));
         }
     }
 

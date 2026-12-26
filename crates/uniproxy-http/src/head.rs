@@ -209,6 +209,8 @@ pub(crate) struct Outgoing<'a> {
     pub body: BodyKind,
     /// Keep `Upgrade` and `Connection: upgrade` (WebSocket and friends).
     pub upgrade: bool,
+    /// Leave out the client's `traceparent` and `tracestate`: ours go in their place.
+    pub retraced: bool,
     /// Drop the client's `Expect` header because `100 Continue` was already sent.
     pub strip_expect: bool,
     /// What the rules have made of the request.
@@ -239,6 +241,7 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
         if name.eq_ignore_ascii_case(b"host")
             || name.eq_ignore_ascii_case(b"content-length")
             || (out.strip_expect && name.eq_ignore_ascii_case(b"expect") && !ruled(name))
+            || (out.retraced && (name.eq_ignore_ascii_case(b"traceparent") || name.eq_ignore_ascii_case(b"tracestate")) && !ruled(name))
             || (!keep_upgrade && is_hop_by_hop(name))
             || ((listed.has(name) || DROPPED.iter().any(|o| name.eq_ignore_ascii_case(o))) && !keep_upgrade && !ruled(name))
             || out.remove.iter().any(|r| name.eq_ignore_ascii_case(r.as_bytes()))

@@ -70,6 +70,12 @@ pub(crate) fn finished(
     let Reached { site, route } = reached;
     ex.term = conn.session.end(ex.term);
     record_stats(w, conn, route, ex, came);
+    if let Some(tracer) = &w.svc.tracing
+        && let Some(trace) = txn.and_then(|t| t.trace.as_deref())
+    {
+        let name = route.map(|r| w.svc.route_names[r].as_str());
+        trace.finished(tracer, route, name, conn, ex, came);
+    }
     if let Some(t) = txn {
         // Nobody has failed a client that left before there was a response.
         t.stick.answered(if ex.left_early() { 0 } else { ex.status });
@@ -500,6 +506,12 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     }
     fn unique_id(&self) -> Option<&[u8]> {
         self.0.txn?.id()
+    }
+    fn trace_id(&self) -> Option<&[u8]> {
+        Some(self.0.txn?.trace.as_ref()?.trace_hex())
+    }
+    fn span_id(&self) -> Option<&[u8]> {
+        Some(self.0.txn?.trace.as_ref()?.span_hex())
     }
     fn capture_req(&self, i: usize) -> Option<Cow<'_, [u8]>> {
         self.0.txn?.captured(false, i)

@@ -16,6 +16,7 @@ use crate::client_conn::ClientConn;
 use crate::service::HttpService;
 use crate::site_opts::CaptureSlots;
 use crate::stick::StickState;
+use crate::trace::Traced;
 
 /// Per-connection session state shared across requests on the same client connection:
 /// `sess.` variables and the list of SPOE engines whose once-per-connection HTTP
@@ -48,6 +49,8 @@ pub(crate) struct Txn {
     do_logs: RefCell<Vec<DoLog>>,
     /// Per-transaction SPOE state (disabled engines, cumulative ms). `None` when no SPOE ran.
     spoe: RefCell<Option<SpoeStreamState>>,
+    /// Its part in a trace (`tracing`).
+    pub trace: Option<Box<Traced>>,
 }
 
 impl Txn {
@@ -64,6 +67,7 @@ impl Txn {
             session: Rc::clone(&conn.vars),
             do_logs: RefCell::default(),
             spoe: RefCell::new(None),
+            trace: None,
         }
     }
 

@@ -23,7 +23,7 @@ use super::recode::{Onward, Recoded};
 use super::{Caller, Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, send};
-use crate::reply::Pages;
+use crate::reply::{Pages, status_of};
 use crate::server_conn::{ServerConn, is_refusal};
 use crate::service::ProxyRoute;
 
@@ -65,10 +65,14 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         Choice::of(plan, route, from, pages).connection_for(&mut to.watch, &mut tries, kept, ex).await?
     };
     on_server_session(&pages, plan, &conn, ex).await;
-    send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), times.idle.into()).await.map_err(|e| match e {
-        BodyError::SinkTimeout => Fail::Answer(504, "sH"),
-        _ => Fail::Answer(502, "SH"),
-    })?;
+    if let Err(e) = send(&conn.server, request.bytes_for(&conn, plan, w), times.idle.into()).await {
+        let failed = Err::<(), _>(match e {
+            BodyError::SinkTimeout => Fail::Answer(504, "sH"),
+            _ => Fail::Answer(502, "SH"),
+        });
+        conn.observe(&failed);
+        return failed.map(|()| false);
+    }
 
     let started = Instant::now();
     let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
@@ -100,6 +104,9 @@ pub(super) async fn run<I: Intake, O: Outlet>(
             };
             ex.stages.answered = Some(rt::now());
             between.answered.set(true);
+            if let Some(span) = &conn.trace {
+                span.answered(status_of(&buf.as_ref().expect("buffer").as_slice()[..head_len]));
+            }
             let asked = match between.sent.get() {
                 true => Asked::Whole,
                 false if waits_for_100 && between.moved.get() == started => Asked::HeadOnly,

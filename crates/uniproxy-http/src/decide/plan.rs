@@ -453,9 +453,11 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
         None => Cow::Borrowed(&rules.remove),
         Some(name) => Cow::Owned(rules.remove.iter().map(String::as_str).chain([name]).map(str::to_owned).collect()),
     };
+    let trace = d.parts.txn.as_deref().and_then(|t| t.trace.as_deref());
     let mut out = Vec::with_capacity(512);
     let how = Outgoing {
         client: d.conn,
+        retraced: svc.tracing.as_ref().zip(trace).is_some_and(|(tracer, t)| t.takes_part(tracer, Some(route))),
         host,
         body,
         upgrade,

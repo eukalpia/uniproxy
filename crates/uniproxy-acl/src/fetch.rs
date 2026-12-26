@@ -468,6 +468,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("req_ver", NONE, Str, http::req_ver),
     fetch!("status", NONE, Int, http::status),
     fetch!("unique-id", NONE, Str, http::unique_id),
+    fetch!("trace_id", NONE, Str, http::trace_id),
+    fetch!("span_id", NONE, Str, http::span_id),
     fetch!("capture.req.method", NONE, Str, http_capture::capture_req_method),
     fetch!("capture.req.uri", NONE, Str, http_capture::capture_req_uri),
     fetch!("capture.req.ver", NONE, Str, http_capture::capture_req_ver),

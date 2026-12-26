@@ -186,6 +186,12 @@ impl Ctx for ReqCtx<'_> {
     fn unique_id(&self) -> Option<&[u8]> {
         self.txn?.id()
     }
+    fn trace_id(&self) -> Option<&[u8]> {
+        Some(self.txn?.trace.as_ref()?.trace_hex())
+    }
+    fn span_id(&self) -> Option<&[u8]> {
+        Some(self.txn?.trace.as_ref()?.span_hex())
+    }
     fn capture_req(&self, idx: usize) -> Option<Cow<'_, [u8]>> {
         self.txn?.captured(false, idx)
     }
@@ -331,6 +337,12 @@ impl Ctx for ResCtx<'_> {
     }
     fn unique_id(&self) -> Option<&[u8]> {
         self.req.unique_id()
+    }
+    fn trace_id(&self) -> Option<&[u8]> {
+        self.req.trace_id()
+    }
+    fn span_id(&self) -> Option<&[u8]> {
+        self.req.span_id()
     }
     fn capture_req(&self, idx: usize) -> Option<Cow<'_, [u8]>> {
         self.req.capture_req(idx)

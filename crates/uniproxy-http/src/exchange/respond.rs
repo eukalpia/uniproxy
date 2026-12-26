@@ -82,7 +82,7 @@ pub(super) async fn respond<O: Outlet>(
 ) -> Result<Passed, Fail> {
     let w = pages.w;
     let Caller { out, watch } = to;
-    let Answered { conn: Acquired { server, lease, reused }, client, session, mut buf, head_len, asked, idle, pace } = answered;
+    let Answered { conn: Acquired { server, lease, reused, .. }, client, session, mut buf, head_len, asked, idle, pace } = answered;
     let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
     let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
     let mut fields = Room::within(bytes, &limits);

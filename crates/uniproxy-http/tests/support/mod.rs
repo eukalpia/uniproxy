@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod collector;
 pub mod fcgi;
 pub mod h2c;
 pub mod h2s;

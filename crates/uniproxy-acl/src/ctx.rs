@@ -113,6 +113,14 @@ pub trait Ctx {
     fn unique_id(&self) -> Option<&[u8]> {
         None
     }
+    /// The id of the request's trace in hex (`trace_id`), and of its span (`span_id`), when the
+    /// request is traced.
+    fn trace_id(&self) -> Option<&[u8]> {
+        None
+    }
+    fn span_id(&self) -> Option<&[u8]> {
+        None
+    }
     /// Captured request header slot `idx`, numbered as configured (`capture.req.hdr(idx)`).
     fn capture_req(&self, _idx: usize) -> Option<Cow<'_, [u8]>> {
         None

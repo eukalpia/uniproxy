@@ -329,6 +329,16 @@ pub(super) fn unique_id<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c
     borrowed(ctx.unique_id()?)
 }
 
+/// `trace_id`: the id of the request's trace (`tracing`).
+pub(super) fn trace_id<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    borrowed(ctx.trace_id()?)
+}
+
+/// `span_id`: the id of the request's span.
+pub(super) fn span_id<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    borrowed(ctx.span_id()?)
+}
+
 /// `capture.req.hdr(idx)`: request header capture slot `idx`.
 pub(super) fn capture_req_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     let idx = usize::try_from(int_at(args, 0)??).ok()?;

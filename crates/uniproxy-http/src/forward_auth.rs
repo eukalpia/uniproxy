@@ -133,13 +133,17 @@ fn is_out_of_place(name: &[u8]) -> bool {
 
 impl ForwardAuth {
     /// The question about `req`, which came to `site` for `host`, as the rules (`edits`) have left it.
-    pub(crate) fn question(&self, w: &Worker, conn: &Rc<ClientConn>, site: usize, req: &Request<'_, '_>, host: &[u8], edits: Option<&Edits>) -> Question {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn question(&self, w: &Worker, conn: &Rc<ClientConn>, site: usize, req: &Request<'_, '_>, host: &[u8], edits: Option<&Edits>, trace: Option<crate::trace::Fields>) -> Question {
         let headers: Vec<Header<'_>> = req.headers.iter().filter(|h| !is_ours(h.name) && !is_out_of_place(h.name)).copied().collect();
         let asked = Request { method: Method::Get, target: self.uri.as_bytes(), version: Version::Http11, headers: &headers };
         let own = &w.svc.router.route_config(uniproxy_route::RouteId::from_index(self.route)).headers;
-        let how = Outgoing { client: conn, host, body: BodyKind::None, upgrade: false, strip_expect: true, edits, set: &own.set, remove: &own.remove };
+        let how = Outgoing { client: conn, retraced: trace.is_some(), host, body: BodyKind::None, upgrade: false, strip_expect: true, edits, set: &own.set, remove: &own.remove };
         let mut head = Vec::with_capacity(512);
         head::request_head(&asked, &how, &mut head);
+        if let Some(fields) = trace {
+            fields.write(&mut head);
+        }
         // Byte for byte as the server will get it: what the service reads must be what the request asks for.
         let method = method_bytes(&req.method);
         let (_, uri) = head::split_target(req.target);

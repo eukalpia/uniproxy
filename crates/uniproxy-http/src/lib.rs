@@ -47,6 +47,7 @@ pub mod site_opts;
 mod state_sizes;
 mod stick;
 mod timeline;
+mod trace;
 mod txn;
 mod websocket;
 

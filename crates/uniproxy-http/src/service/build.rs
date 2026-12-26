@@ -171,6 +171,8 @@ impl HttpService {
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
+        // Last: it starts a thread.
+        let tracing = crate::trace::Tracer::of(config, &router, opts.config_dir.as_deref())?;
         let keeps_state = !stick_tables.is_empty()
             || front.as_ref().is_some_and(|f| f.rules.leaves_state())
             || names::reads_last_rule(config)
@@ -245,6 +247,7 @@ impl HttpService {
             stick_tables,
             front,
             keeps_state,
+            tracing,
             warnings,
             route_rules: route_main,
             route_on_server,

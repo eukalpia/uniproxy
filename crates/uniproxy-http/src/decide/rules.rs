@@ -257,7 +257,9 @@ impl Eval<'_> {
             headers: &headers,
         };
         let host = header(&headers, b"host").unwrap_or(d.target.host);
-        let question = auth.question(d.w, d.conn, d.site.index(), &req, host, edits);
+        let trace = d.parts.txn.as_deref().and_then(|t| t.trace.as_deref());
+        let trace = d.w.svc.tracing.as_ref().zip(trace).and_then(|(tracer, t)| t.question(tracer));
+        let question = auth.question(d.w, d.conn, d.site.index(), &req, host, edits, trace);
         drop(headers);
         self.wait(Wait::Vouch(Box::new(question)), ResumeStage::RouteReq(route), 0)
     }
