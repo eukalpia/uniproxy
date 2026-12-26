@@ -456,8 +456,8 @@ fn allbackups_uses_every_backup_and_default_uses_the_first() {
 fn minconn_ramps_the_limit_with_the_pool_load() {
     use uniproxy_core::lb::PoolOptions;
     let spec = uniproxy_core::lb::ServerSpec { max_connections: Some(4), minconn: Some(1), ..uniproxy_core::lb::ServerSpec::new(sa(3001)) };
-    // fullconn 4: an idle pool takes one connection (minconn), the second waits.
-    let p = Pool::with_options(vec![spec.clone()], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(4), ..Default::default() });
+    // fullconn 8: a pool with two requests has a quarter of its load, and the limit is a quarter of 4.
+    let p = Pool::with_options(vec![spec.clone()], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(8), ..Default::default() });
     let picker = p.picker(0);
     let first = picker.pick(client(4), &[]).expect("first");
     assert!(picker.pick(client(4), &[]).is_none(), "limit is minconn while the pool is nearly idle");

@@ -12,7 +12,7 @@ use super::hashed::HashOptions;
 use super::list::List;
 use super::picker::Picker;
 use super::place::Addrs;
-use super::queue::{Numbers, WaitQueue};
+use super::queue::Line;
 use super::server::{Server, Shared, stick_id};
 use crate::cut::Why;
 use crate::announce::Introduction;
@@ -160,13 +160,12 @@ impl ServerSpec {
 pub struct Pool {
     pub(super) list: List,
     pub(super) algo: Algo,
-    pub(super) numbers: Numbers,
     /// All backup servers are used, not only the first usable one.
     pub(super) allbackups: bool,
     pub(super) hash: HashOptions,
     /// Some server gets a PROXY header that says something of the request.
     introduces: AtomicBool,
-    /// What each server gets of the pool. Its queue is that of the pool.
+    /// What each server gets of the pool.
     pub(super) shared: Shared,
 }
 
@@ -230,6 +229,7 @@ impl Pool {
         Arc::new_cyclic(|pool: &Weak<Pool>| {
             let shared = Shared::new(pool.clone(), opts.fullconn.unwrap_or(0), cookies);
             let introduces = servers.iter().any(|s| s.send_proxy.asks());
+            servers.iter().for_each(|spec| shared.expect(spec));
             let servers = servers.into_iter().zip(names).enumerate().map(|(at, (spec, name))| {
                 let id = if spec.number == 0 { at as u32 + 1 } else { spec.number };
                 Arc::new(Server::new(spec, name, id, &shared))
@@ -237,7 +237,6 @@ impl Pool {
             Pool {
                 list: List::new(servers.collect()),
                 algo: balance,
-                numbers: Numbers::default(),
                 allbackups: opts.allbackups,
                 hash: opts.hash,
                 introduces: introduces.into(),
@@ -267,6 +266,7 @@ impl Pool {
     pub fn add(&self, spec: ServerSpec) -> Result<Arc<Server>, NameTaken> {
         let name = spec.wanted_name();
         self.introduces.fetch_or(spec.send_proxy.asks(), Relaxed);
+        self.shared.expect(&spec);
         self.list.change(|now| {
             // Two names with one stick id: as likely as to guess a number of 32 bits.
             if now.iter().any(|s| s.name() == name || s.stick_id() == stick_id(&name)) {
@@ -298,29 +298,32 @@ impl Pool {
             server.leave();
             server.end_sessions(Why::Killed);
             Ok((now.iter().filter(|s| !Arc::ptr_eq(s, server)).cloned().collect(), ()))
-        })
+        })?;
+        // For one who has just got in line for it.
+        self.look_again();
+        Ok(())
     }
 
-    /// The most requests that waited in the pool's own queue at once (`qmax` of `show stat`).
-    /// Queues of single servers are not counted.
+    /// The most requests that waited for any server at once (`qmax` of `show stat`). Those who wait for
+    /// one server are not counted.
     pub fn queued_most(&self) -> usize {
-        self.queue().most()
+        self.line().any.most()
     }
 
     /// `clear counters`: the longest line of the pool starts again from the line as it is.
     pub fn clear_queued_most(&self) {
-        self.queue().clear_most();
+        self.line().any.clear_most();
         self.servers().iter().for_each(|s| s.own_queue.clear_most());
     }
 
-    /// Запросов, ждущих места: в очереди пула и в очередях серверов (все потоки).
+    /// Запросов, ждущих места: любого сервера или своего (все потоки).
     pub fn queued(&self) -> usize {
-        self.queue().len() + self.servers().iter().map(|s| s.queued()).sum::<usize>()
+        self.line().len()
     }
 
     /// Those of them that any server will do for.
     pub fn queued_for_any(&self) -> usize {
-        self.queue().len()
+        self.line().any.now()
     }
 
     /// Whether some server is told of the request by a PROXY header.
@@ -328,8 +331,13 @@ impl Pool {
         self.introduces.load(Relaxed)
     }
 
-    pub(super) fn queue(&self) -> &WaitQueue {
-        &self.shared.queue
+    pub(super) fn line(&self) -> &Line {
+        &self.shared.line
+    }
+
+    /// Whether the limit of some server follows the load of the pool (`minconn`).
+    pub(super) fn follows_load(&self) -> bool {
+        self.shared.follows_load()
     }
 
     /// The servers as they are now, for whoever is not in a hurry: a [`Picker`] has a list of its

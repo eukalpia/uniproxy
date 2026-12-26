@@ -3,16 +3,17 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed, fence};
 
 use super::checked::Hurry;
 use super::dyncookie::{Cookie, Dynamic, DynamicCookies};
 use super::history::{History, Past};
 use super::kept::Kept;
+use super::lease::Held;
 use super::keys::name_key;
 use super::place::{Change, Place};
 use super::pool::{Pool, ServerSpec, Stays};
-use super::queue::{WaitQueue, wake_oldest};
+use super::queue::{Length, Line};
 use super::rooms::Rooms;
 use crate::announce::Introduction;
 use crate::cut::{self, Why};
@@ -32,14 +33,16 @@ pub(super) fn stick_id(name: &str) -> i32 {
 /// What the servers of a pool have in common.
 #[derive(Clone)]
 pub(super) struct Shared {
-    /// Очередь пула: освобождённое место будит ожидающего.
-    pub queue: Arc<WaitQueue>,
-    /// Connections held on all of them, counted for the servers with a dynamic limit.
+    /// Those who wait for a place on one of them.
+    pub line: Arc<Line>,
+    /// Places held on all of them, counted for the servers with a dynamic limit while there is one.
     held: Arc<AtomicU32>,
+    /// Some server has a `minconn`. As long as none has, no request pays for `held`.
+    follows_load: Arc<AtomicBool>,
     /// `None`: the backend has no cookies at all.
     pub(super) cookies: Option<Arc<DynamicCookies>>,
     /// `fullconn` (0: none). The dynamic limit of a server ramps from `minconn` to
-    /// `max_connections` as `held` goes from 0 to this.
+    /// `max_connections` as the [load](Shared::load) goes from 0 to this.
     fullconn: u32,
     /// Weak: the pool holds its servers.
     pool: Weak<Pool>,
@@ -47,7 +50,25 @@ pub(super) struct Shared {
 
 impl Shared {
     pub fn new(pool: Weak<Pool>, fullconn: u32, cookies: Option<Arc<DynamicCookies>>) -> Shared {
-        Shared { queue: Arc::default(), held: Arc::default(), fullconn, pool, cookies }
+        Shared { line: Arc::default(), held: Arc::default(), follows_load: Arc::default(), fullconn, pool, cookies }
+    }
+
+    /// A server is made as `spec` says. (Places that are held by then are not counted: in a pool that
+    /// gets its first `minconn` while it runs, the limit follows the load late.)
+    pub fn expect(&self, spec: &ServerSpec) {
+        if spec.minconn.is_some() && self.fullconn > 0 {
+            self.follows_load.store(true, Relaxed);
+        }
+    }
+
+    pub fn follows_load(&self) -> bool {
+        self.follows_load.load(Relaxed)
+    }
+
+    /// The requests of the pool, as HAProxy's `beconn`: those that have a place and those that wait.
+    fn load(&self) -> u32 {
+        let waiting = u32::try_from(self.line.len()).unwrap_or(u32::MAX);
+        self.held.load(Ordering::SeqCst).saturating_add(waiting)
     }
 }
 
@@ -126,8 +147,8 @@ pub struct Server {
     /// Serializes the changes of this server (see [`Server::change`]). Only taken by `change`, and
     /// never while another server's lock is wanted: tracking is a tree.
     changing: Mutex<()>,
-    /// Those who wait for this server and no other.
-    pub(super) own_queue: WaitQueue,
+    /// How many wait for this server and no other.
+    pub(super) own_queue: Length,
     /// HAProxy `maxqueue`: the most that may wait in it; 0: any number.
     pub(super) maxqueue: u32,
     /// Hash of the name: reordering or adding servers in the config, or a server that moves,
@@ -213,7 +234,7 @@ impl Server {
             tally: OnceLock::new(),
             named: AtomicBool::new(false),
             gone: AtomicBool::new(false),
-            own_queue: WaitQueue::default(),
+            own_queue: Length::default(),
             maxqueue: spec.maxqueue,
             passive: crate::passive::Passive::default(),
             checked: AtomicU8::new(0),
@@ -411,9 +432,9 @@ impl Server {
 
     /// Меняет текущий вес (0..=256).
     pub fn set_weight(&self, w: u16) {
-        self.weight.store(w.min(256), Relaxed);
-        if w > 0 {
-            self.wake_waiting();
+        let before = self.weight.swap(w.min(256), Relaxed);
+        if (before > 0) != (w > 0) {
+            self.look_again();
         }
     }
 
@@ -443,13 +464,13 @@ impl Server {
         self.stick_id
     }
 
-    /// Меняет лимит соединений; 0 — без лимита. Освободившиеся места будят очередь.
+    /// Меняет лимит соединений; 0 — без лимита. Новые места достаются тем, кто ждёт.
     pub fn set_max_connections(&self, n: u32) {
         self.max_connections.store(n, Relaxed);
         if let Some(rooms) = &self.rooms {
             rooms.set_most(n);
         }
-        self.wake_waiting();
+        self.look_again();
     }
 
     pub fn admin_state(&self) -> AdminState {
@@ -575,7 +596,7 @@ impl Server {
     pub(super) fn change<T>(&self, how: impl FnOnce() -> T) -> T {
         let _turn = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let (was_up, was_in_service) = (self.is_up(), self.takes_its_own());
-        let was_in_maintenance = self.admin_state() == AdminState::Maint;
+        let (was_usable, was_in_maintenance) = (self.usable(), self.admin_state() == AdminState::Maint);
         let done = how();
         if was_in_maintenance && self.admin_state() != AdminState::Maint {
             self.comes_back();
@@ -595,7 +616,9 @@ impl Server {
         {
             pool.servers().iter().filter(|s| s.backup).for_each(|s| s.end_sessions(Why::BetterIsUp));
         }
-        self.wake_waiting();
+        if self.usable() != was_usable || in_service != was_in_service {
+            self.look_again();
+        }
         self.pass_on(false);
         done
     }
@@ -643,7 +666,7 @@ impl Server {
         if self.minconn == 0 || fullconn == 0 || max == 0 || self.minconn >= max {
             return max;
         }
-        let load = self.shared.held.load(Relaxed);
+        let load = self.shared.load();
         if load >= fullconn {
             return max;
         }
@@ -651,26 +674,21 @@ impl Server {
         ramp.max(u64::from(self.minconn)).min(u64::from(max)) as u32
     }
 
-    /// A place on it is free.
-    pub(super) fn wake_next(&self) {
-        wake_oldest(&self.own_queue, &self.shared.queue);
-    }
-
-    /// Something else about it has changed. Everybody looks again: at worst there is no server
-    /// left for them, and they need not wait for one.
-    fn wake_waiting(&self) {
-        self.own_queue.wake_all();
-        self.shared.queue.wake_all();
+    /// Its state or its limit has changed: those who wait may get a place now, or have to be told that
+    /// there is none for them any more.
+    pub(super) fn look_again(&self) {
+        // Most of the time nobody waits.
+        fence(Ordering::SeqCst);
+        if self.shared.line.len() > 0
+            && let Some(pool) = self.pool()
+        {
+            pool.look_again();
+        }
     }
 
     /// Requests that wait for this server and no other.
     pub fn queued(&self) -> usize {
-        self.own_queue.len()
-    }
-
-    /// Whether as many wait for it as may (`maxqueue`).
-    pub(super) fn queue_is_full(&self) -> bool {
-        self.maxqueue > 0 && self.queued() >= self.maxqueue as usize
+        self.own_queue.now()
     }
 
     pub(super) fn has_room(&self) -> bool {
@@ -679,23 +697,33 @@ impl Server {
     }
 
     /// Takes one slot, never above the limit even under races between threads.
-    pub(super) fn try_take(&self) -> bool {
-        let taken = self.take();
-        if taken && self.shared.fullconn > 0 {
-            self.shared.held.fetch_add(1, Ordering::AcqRel);
-        }
-        taken
+    pub(super) fn try_take(&self) -> Option<Held> {
+        self.take().then(|| {
+            let counted = self.shared.follows_load();
+            if counted {
+                self.shared.held.fetch_add(1, Ordering::SeqCst);
+            }
+            Held { counted }
+        })
     }
 
-    /// Gives the slot back, and wakes one who waits for it.
-    pub(super) fn give_back(&self) {
+    /// Gives the slot back, and offers it to those who wait for one.
+    pub(super) fn free(self: &Arc<Self>, held: Held) {
+        self.put_back(held);
+        if (self.own_queue.now() > 0 || self.shared.line.any.now() > 0)
+            && let Some(pool) = self.pool()
+        {
+            pool.offer(self);
+        }
+    }
+
+    /// Gives the slot back, and tells nobody.
+    pub(super) fn put_back(&self, held: Held) {
         let before = self.active.fetch_sub(1, Ordering::SeqCst);
         debug_assert!(before > 0, "a place given back that nobody had");
-        if self.shared.fullconn > 0 {
-            self.shared.held.fetch_sub(1, Ordering::AcqRel);
+        if held.counted {
+            self.shared.held.fetch_sub(1, Ordering::SeqCst);
         }
-        // Also the balance factor refuses without max_connections, so always wake a waiter.
-        self.wake_next();
     }
 
     fn take(&self) -> bool {
@@ -709,7 +737,7 @@ impl Server {
             if cur >= max {
                 return false;
             }
-            match self.active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Relaxed) {
+            match self.active.compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Relaxed) {
                 Ok(_) => return true,
                 Err(now) => cur = now,
             }

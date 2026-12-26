@@ -1,15 +1,30 @@
-//! Requests that wait for a place. Those that any server may take wait in the queue of the pool;
-//! those meant for one server (a cookie, a stick table, `use_server`) wait in the server's own.
-//! A place that gets free goes to whoever has waited longest in either.
+//! Requests that wait for a place on a server. Some may go to any server but those that they avoid,
+//! others are meant for one (a cookie, a stick table, `use_server`). There is one line for all of them
+//! and for all threads.
+//!
+//! A place that gets free is given to the first in line who can use it, in the moment in which it gets
+//! free: it does not look free to anybody else, and there is no wake-up that could get lost. One who
+//! leaves with a place gives it back like any other, to the next. So there is never a free place while
+//! somebody waits who could have it, and who comes late may take what is free: it is of no use to
+//! those in line.
+//!
+//! While nobody waits, all this costs a request a few plain loads. Whoever gets in line does so under
+//! the lock, counts itself first and looks for a place after that; whoever frees a place, or changes a
+//! server, does that first and looks for those who wait after that. One of the two sees the other.
 
-use std::collections::VecDeque;
+use std::cell::OnceCell;
+use std::collections::{HashMap, VecDeque};
 use std::future::{Future, poll_fn};
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::task::Waker;
+use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 
+use super::lease::{Held, Lease};
+use super::list::Seat;
+use super::picker::Attempt;
 use super::pool::Pool;
+use super::server::Server;
 
 /// Runs `pick`. If it has to wait, `ahead` becomes the number of those that wait already: the
 /// length of the `line`, in which it is by then, without it.
@@ -26,23 +41,17 @@ pub async fn in_line<T>(pick: impl Future<Output = T>, line: impl Fn() -> usize,
     .await
 }
 
-/// One queue, shared by all threads, in the order of the numbers of those who wait. While it is
-/// empty it costs the end of a request one atomic load.
+/// How many wait for the same: for any server, or for one. Written under the lock of the line.
 #[derive(Default)]
-pub(super) struct WaitQueue {
-    len: AtomicUsize,
-    /// The longest the line has been: `qmax` of `show stat`. Raised only on the waiting path.
+pub(super) struct Length {
+    now: AtomicUsize,
+    /// The most there have been: `qmax` of `show stat`.
     most: AtomicUsize,
-    waiters: Mutex<VecDeque<(u64, Waker)>>,
 }
 
-impl WaitQueue {
-    fn lock(&self) -> MutexGuard<'_, VecDeque<(u64, Waker)>> {
-        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.len.load(Ordering::SeqCst)
+impl Length {
+    pub(super) fn now(&self) -> usize {
+        self.now.load(Ordering::SeqCst)
     }
 
     pub(super) fn most(&self) -> usize {
@@ -51,119 +60,491 @@ impl WaitQueue {
 
     /// `clear counters`: the longest line starts again from the line as it is.
     pub(super) fn clear_most(&self) {
-        self.most.store(self.len(), Ordering::Relaxed);
-    }
-
-    /// Puts `number` in line, or back in line: one who was woken for nothing keeps the place it
-    /// had. Look for a free place after this call, not before it: whoever frees one from now on
-    /// sees that somebody waits.
-    fn register(&self, number: u64, waker: &Waker) {
-        let mut q = self.lock();
-        match q.binary_search_by_key(&number, |(n, _)| *n) {
-            Ok(at) => q[at].1.clone_from(waker),
-            Err(at) => {
-                q.insert(at, (number, waker.clone()));
-                self.most.fetch_max(q.len(), Ordering::Relaxed);
-            }
-        }
-        self.len.store(q.len(), Ordering::SeqCst);
-        fence(Ordering::SeqCst);
-    }
-
-    /// Whether `number` was still in line.
-    fn remove(&self, number: u64) -> bool {
-        let mut q = self.lock();
-        let at = q.binary_search_by_key(&number, |(n, _)| *n);
-        if let Ok(at) = at {
-            q.remove(at);
-            self.len.store(q.len(), Ordering::SeqCst);
-        }
-        at.is_ok()
-    }
-
-    /// The number of the one who has waited longest.
-    fn oldest(&self) -> Option<u64> {
-        if self.len() == 0 {
-            return None;
-        }
-        self.lock().front().map(|(n, _)| *n)
-    }
-
-    /// `false`: nobody waits.
-    fn wake_one(&self) -> bool {
-        let first = {
-            let mut q = self.lock();
-            let first = q.pop_front();
-            self.len.store(q.len(), Ordering::SeqCst);
-            first
-        };
-        first.map(|(_, w)| w.wake()).is_some()
-    }
-
-    pub(super) fn wake_all(&self) {
-        fence(Ordering::SeqCst);
-        if self.len() == 0 {
-            return;
-        }
-        let all = {
-            let mut q = self.lock();
-            self.len.store(0, Ordering::SeqCst);
-            std::mem::take(&mut *q)
-        };
-        for (_, w) in all {
-            w.wake();
-        }
+        self.most.store(self.now(), Ordering::Relaxed);
     }
 }
 
-/// Wakes the one who has waited longest in either queue.
-pub(super) fn wake_oldest(own: &WaitQueue, shared: &WaitQueue) {
-    loop {
-        let queue = match (own.oldest(), shared.oldest()) {
-            (None, None) => return,
-            (Some(o), Some(s)) if s < o => shared,
-            (Some(_), _) => own,
-            (None, Some(_)) => shared,
-        };
-        // Another thread may have woken the last one of this queue since; there is still the other.
-        if queue.wake_one() {
-            return;
-        }
-    }
-}
-
-/// Numbers for those who wait, one series for all queues of a pool.
+/// The line of a pool.
 #[derive(Default)]
-pub(super) struct Numbers(AtomicU64);
+pub(super) struct Line {
+    /// Those who may go to any server. (Those who wait for one are counted on that one.)
+    pub(super) any: Length,
+    /// All of them.
+    all: AtomicUsize,
+    waiters: Mutex<Waiters>,
+}
 
-impl Numbers {
-    fn next(&self) -> u64 {
-        self.0.fetch_add(1, Ordering::Relaxed)
+impl Line {
+    /// All who wait, for any server and for one.
+    pub(super) fn len(&self) -> usize {
+        self.all.load(Ordering::SeqCst)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Waiters> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// One who waits in `queue`. It leaves when this is dropped, with a place or without. If it had
-/// been woken by then, the place that it was woken for may be free, and somebody else is woken.
+#[derive(Default)]
+struct Waiters {
+    /// The number of the next one. Numbers go up, so the front of each queue has waited longest.
+    next: u64,
+    /// Those who avoid no server.
+    plain: Queue,
+    /// Those who avoid the same servers wait together, however many they are: a place is offered once to
+    /// each such group. None is empty.
+    picky: Vec<(Box<[u64]>, Queue)>,
+    /// Those who wait for one server, by its [number](Server::number). None is empty.
+    own: HashMap<u64, (Arc<Server>, Queue)>,
+}
+
+type Queue = VecDeque<Waiter>;
+
+struct Waiter {
+    number: u64,
+    /// It waits for its server whatever the state of that one is (`option persist`).
+    forced: bool,
+    ticket: Arc<Ticket>,
+}
+
+/// What has become of one who waits.
+enum Fate {
+    /// Nothing yet. It is still in line.
+    Waits(Waker),
+    Has(Arc<Server>, Held),
+    /// There is no server for it any more.
+    Nothing,
+    /// It has been told.
+    Told,
+}
+
+struct Ticket(Mutex<Fate>);
+
+impl Ticket {
+    fn lock(&self) -> MutexGuard<'_, Fate> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self) -> Fate {
+        std::mem::replace(&mut *self.lock(), Fate::Told)
+    }
+}
+
+/// Which queue one waits in.
+#[derive(Clone, Copy)]
+enum Of<'a> {
+    Any { avoid: &'a [u64] },
+    One(&'a Arc<Server>),
+}
+
+/// One who waits. It leaves when this is dropped; if it has been given a place by then, that is for the
+/// next one.
 pub(super) struct Waiting<'a> {
     pool: &'a Pool,
-    queue: &'a WaitQueue,
     number: u64,
+    avoid: Box<[u64]>,
+    /// `None`: any server will do.
+    server: Option<Arc<Server>>,
+    ticket: Arc<Ticket>,
 }
 
-impl<'a> Waiting<'a> {
-    pub(super) fn new(pool: &'a Pool, queue: &'a WaitQueue) -> Waiting<'a> {
-        Waiting { pool, queue, number: pool.numbers.next() }
-    }
-
-    pub(super) fn register(&self, waker: &Waker) {
-        self.queue.register(self.number, waker);
+impl Waiting<'_> {
+    /// Its place, once it has one; `None`: there is no server for it any more.
+    pub(super) fn poll(&self, cx: &Context<'_>) -> Poll<Option<(Arc<Server>, Held)>> {
+        let mut fate = self.ticket.lock();
+        if let Fate::Waits(waker) = &mut *fate {
+            waker.clone_from(cx.waker());
+            return Poll::Pending;
+        }
+        match std::mem::replace(&mut *fate, Fate::Told) {
+            Fate::Has(server, held) => Poll::Ready(Some((server, held))),
+            _ => Poll::Ready(None),
+        }
     }
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        if !self.queue.remove(self.number) {
-            self.pool.servers().iter().filter(|s| s.has_room()).for_each(|s| s.wake_next());
+        if matches!(*self.ticket.lock(), Fate::Told) {
+            return;
+        }
+        let of = match &self.server {
+            Some(server) => Of::One(server),
+            None => Of::Any { avoid: &self.avoid },
+        };
+        Turn::of(self.pool).leaves(of, self.number);
+        if let Fate::Has(server, held) = self.ticket.take() {
+            server.free(held);
         }
     }
+}
+
+/// What a request finds that wants a place.
+pub(super) enum Joined<'a> {
+    Has(Lease),
+    /// There is no server for it.
+    Nothing,
+    /// It is in line; `None`: it is not, for it did not want to wait.
+    Waits(Option<Waiting<'a>>),
+}
+
+/// Whether a request waits if there is no place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Patience {
+    None,
+    Waits,
+}
+
+/// Wakes when dropped.
+#[derive(Default)]
+struct Wakes(Vec<Waker>);
+
+impl Drop for Wakes {
+    fn drop(&mut self) {
+        self.0.drain(..).for_each(Waker::wake);
+    }
+}
+
+/// The line, while it is locked. Nothing else is locked under it but the list of the servers and a
+/// ticket.
+struct Turn<'a> {
+    // In this order: they are woken when the lock is gone.
+    waiters: MutexGuard<'a, Waiters>,
+    wakes: Wakes,
+    pool: &'a Pool,
+    /// The servers, for those who need to know.
+    servers: OnceCell<Arc<[Arc<Server>]>>,
+    /// The numbers of the servers that are usable and no backups.
+    primaries: OnceCell<Vec<u64>>,
+}
+
+impl Pool {
+    /// A place on `server` has become free. Whoever has waited longest and can use it gets it.
+    pub(super) fn offer(&self, server: &Arc<Server>) {
+        if server.own_queue.now() > 0 || self.line().any.now() > 0 {
+            Turn::of(self).fill(server);
+        }
+    }
+
+    /// The load has risen, and with it the limits of the servers that follow it.
+    pub(super) fn offer_more(&self) {
+        if self.line().len() > 0 {
+            Turn::of(self).fill_all();
+        }
+    }
+
+    /// The state of a server has changed, or its limit.
+    pub(super) fn look_again(&self) {
+        fence(Ordering::SeqCst);
+        if self.line().len() > 0 {
+            let mut turn = Turn::of(self);
+            turn.send_away();
+            turn.fill_all();
+        }
+    }
+
+    /// A place on any server but those that it avoids, by `attempt`, for one who has not found a free one
+    /// or is not the first to look.
+    pub(super) fn join_any(&self, avoid: &[u64], patience: Patience, mut attempt: impl FnMut() -> Attempt) -> Joined<'_> {
+        let mut avoid = avoid.to_vec();
+        avoid.sort_unstable();
+        avoid.dedup();
+        let mut turn = Turn::of(self);
+        let of = Of::Any { avoid: &avoid };
+        turn.count(of, 1);
+        // Where somebody waits already who may go to the same servers there is nothing for this one.
+        while !turn.waits_alike(&avoid) {
+            match attempt() {
+                Attempt::Got(lease) => match turn.first_for(lease.server()) {
+                    None => return turn.has(of, lease),
+                    // It has been free for a moment only: whoever has freed it is about to offer it.
+                    Some(first) => {
+                        let server = lease.server().clone();
+                        lease.give_on().into_iter().for_each(|held| turn.give(first, &server, held));
+                    }
+                },
+                Attempt::None => {
+                    turn.count(of, -1);
+                    return Joined::Nothing;
+                }
+                Attempt::Full => break,
+            }
+        }
+        turn.join(of, false, patience)
+    }
+
+    /// A place on the server of `seat`, as long as it `takes` this request.
+    pub(super) fn join_one(&self, seat: &Seat, forced: bool, takes: impl Fn() -> bool, patience: Patience) -> Joined<'_> {
+        let server = seat.server();
+        let mut turn = Turn::of(self);
+        let of = Of::One(server);
+        turn.count(of, 1);
+        if !takes() {
+            turn.count(of, -1);
+            return Joined::Nothing;
+        }
+        turn.fill(server);
+        if turn.first_for(server).is_none()
+            && let Some(lease) = Lease::try_new(seat.clone())
+        {
+            return turn.has(of, lease);
+        }
+        // It counts itself already.
+        if patience == Patience::Waits && server.maxqueue > 0 && server.own_queue.now() > server.maxqueue as usize {
+            turn.count(of, -1);
+            return Joined::Nothing;
+        }
+        turn.join(of, forced, patience)
+    }
+}
+
+impl<'a> Turn<'a> {
+    fn of(pool: &'a Pool) -> Turn<'a> {
+        Turn { waiters: pool.line().lock(), wakes: Wakes::default(), pool, servers: OnceCell::new(), primaries: OnceCell::new() }
+    }
+
+    fn servers(&self) -> &Arc<[Arc<Server>]> {
+        self.servers.get_or_init(|| self.pool.servers())
+    }
+
+    /// One more in line, or one less. The numbers are changed under the lock only, and those who do not
+    /// have it look at them.
+    fn count(&self, of: Of<'_>, by: isize) {
+        let length = match of {
+            Of::Any { .. } => &self.pool.line().any,
+            Of::One(server) => &server.own_queue,
+        };
+        length.now.fetch_add(by as usize, Ordering::SeqCst);
+        self.pool.line().all.fetch_add(by as usize, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+    }
+
+    /// Whether somebody waits who avoids the same servers.
+    fn waits_alike(&self, avoid: &[u64]) -> bool {
+        match avoid {
+            [] => !self.waiters.plain.is_empty(),
+            _ => self.waiters.picky.iter().any(|(theirs, _)| **theirs == *avoid),
+        }
+    }
+
+    /// Whether the state of `server` lets those have it who wait for any and avoid `avoid`: as
+    /// `Picker::snapshot` sees it.
+    fn may_use(&self, avoid: &[u64], server: &Server) -> bool {
+        if !server.usable() || avoid.contains(&server.number()) {
+            return false;
+        }
+        if !server.backup {
+            return true;
+        }
+        let primaries = self.primaries.get_or_init(|| {
+            self.servers().iter().filter(|s| !s.backup && s.usable()).map(|s| s.number()).collect()
+        });
+        let is_next = || self.servers().iter().find(|s| s.backup && s.usable()).is_some_and(|s| s.number() == server.number());
+        primaries.iter().all(|n| avoid.contains(n)) && (self.pool.allbackups || is_next())
+    }
+
+    /// The first in line who can use a place on `server`: its number, and the queue at whose front it is.
+    fn first_for(&self, server: &Arc<Server>) -> Option<First> {
+        let first = |queue: &Queue| queue.front().map(|w| w.number);
+        let mut found = self.waiters.own.get(&server.number()).and_then(|(_, queue)| first(queue)).map(|number| (number, First::Own(server.number())));
+        let mut offer = |number: Option<u64>, who: First, avoid: &[u64]| {
+            if let Some(number) = number
+                && found.is_none_or(|(before, _)| number < before)
+                && self.may_use(avoid, server)
+            {
+                found = Some((number, who));
+            }
+        };
+        offer(first(&self.waiters.plain), First::Plain, &[]);
+        for (at, (avoid, queue)) in self.waiters.picky.iter().enumerate() {
+            offer(first(queue), First::Picky(at), avoid);
+        }
+        found.map(|(_, who)| who)
+    }
+
+    /// Gives a place on `server` to `first`, who leaves the line with it.
+    fn give(&mut self, first: First, server: &Arc<Server>, held: Held) {
+        let (length, waiter) = match first {
+            First::Plain => (&self.pool.line().any, pop(&mut self.waiters.plain)),
+            First::Picky(at) => {
+                let waiter = self.waiters.picky.get_mut(at).and_then(|(_, queue)| queue.pop_front());
+                if self.waiters.picky.get(at).is_some_and(|(_, queue)| queue.is_empty()) {
+                    self.waiters.picky.swap_remove(at);
+                }
+                (&self.pool.line().any, waiter)
+            }
+            First::Own(number) => {
+                let waiter = self.waiters.own.get_mut(&number).and_then(|(_, queue)| queue.pop_front());
+                if self.waiters.own.get(&number).is_some_and(|(_, queue)| queue.is_empty()) {
+                    self.waiters.own.remove(&number);
+                }
+                (&server.own_queue, waiter)
+            }
+        };
+        let Some(waiter) = waiter else { return server.put_back(held) };
+        length.now.fetch_sub(1, Ordering::SeqCst);
+        self.pool.line().all.fetch_sub(1, Ordering::SeqCst);
+        self.tell(&waiter.ticket, Fate::Has(server.clone(), held));
+    }
+
+    fn tell(&mut self, ticket: &Ticket, fate: Fate) {
+        if let Fate::Waits(waker) = std::mem::replace(&mut *ticket.lock(), fate) {
+            self.wakes.0.push(waker);
+        }
+    }
+
+    /// Gives the free places of `server` to those who wait for them.
+    fn fill(&mut self, server: &Arc<Server>) {
+        while server.has_room()
+            && let Some(first) = self.first_for(server)
+            && let Some(held) = server.try_take()
+        {
+            self.give(first, server, held);
+        }
+    }
+
+    /// [`Turn::fill`] for every server that somebody waits for.
+    fn fill_all(&mut self) {
+        if self.waiters.plain.is_empty() && self.waiters.picky.is_empty() {
+            let wanted: Vec<Arc<Server>> = self.waiters.own.values().map(|(server, _)| server.clone()).collect();
+            wanted.iter().for_each(|server| self.fill(server));
+        } else {
+            self.servers().clone().iter().for_each(|server| self.fill(server));
+        }
+    }
+
+    /// Tells those for whom there is no server any more.
+    fn send_away(&mut self) {
+        let mut sent = Vec::new();
+        self.waiters.own.retain(|_, (server, queue)| {
+            let before = queue.len();
+            if server.is_gone() {
+                sent.extend(queue.drain(..).map(|w| w.ticket));
+            } else if !server.takes_its_own() {
+                queue.iter().filter(|w| !w.forced).for_each(|w| sent.push(w.ticket.clone()));
+                queue.retain(|w| w.forced);
+            }
+            server.own_queue.now.fetch_sub(before - queue.len(), Ordering::SeqCst);
+            !queue.is_empty()
+        });
+        let own = sent.len();
+        let hopeless = |turn: &Turn<'_>, avoid: &[u64]| !turn.servers().iter().any(|s| turn.may_use(avoid, s));
+        if !self.waiters.plain.is_empty() && hopeless(self, &[]) {
+            sent.extend(std::mem::take(&mut self.waiters.plain).into_iter().map(|w| w.ticket));
+        }
+        for at in (0..self.waiters.picky.len()).rev() {
+            if hopeless(self, &self.waiters.picky[at].0) {
+                sent.extend(self.waiters.picky.swap_remove(at).1.into_iter().map(|w| w.ticket));
+            }
+        }
+        self.pool.line().any.now.fetch_sub(sent.len() - own, Ordering::SeqCst);
+        self.pool.line().all.fetch_sub(sent.len(), Ordering::SeqCst);
+        for ticket in sent {
+            self.tell(&ticket, Fate::Nothing);
+        }
+    }
+
+    /// One who has been counted has found a place.
+    fn has(mut self, of: Of<'_>, lease: Lease) -> Joined<'a> {
+        self.count(of, -1);
+        self.has_risen();
+        Joined::Has(lease)
+    }
+
+    /// There is one request more. That is more load, and there may be servers whose limit follows it.
+    fn has_risen(&mut self) {
+        if self.pool.follows_load() {
+            self.fill_all();
+        }
+    }
+
+    /// The end of the line for one who has been counted and has found nothing.
+    fn join(mut self, of: Of<'_>, forced: bool, patience: Patience) -> Joined<'a> {
+        if patience == Patience::None {
+            self.count(of, -1);
+            return Joined::Waits(None);
+        }
+        let number = self.waiters.next;
+        self.waiters.next += 1;
+        let ticket = Arc::new(Ticket(Mutex::new(Fate::Waits(Waker::noop().clone()))));
+        let waiter = Waiter { number, forced, ticket: ticket.clone() };
+        let (avoid, server) = match of {
+            Of::Any { avoid: [] } => {
+                self.waiters.plain.push_back(waiter);
+                (Box::default(), None)
+            }
+            Of::Any { avoid } => {
+                match self.waiters.picky.iter_mut().find(|(theirs, _)| **theirs == *avoid) {
+                    Some((_, queue)) => queue.push_back(waiter),
+                    None => self.waiters.picky.push((avoid.into(), VecDeque::from([waiter]))),
+                }
+                (avoid.into(), None)
+            }
+            Of::One(server) => {
+                self.waiters.own.entry(server.number()).or_insert_with(|| (server.clone(), Queue::new())).1.push_back(waiter);
+                (Box::default(), Some(server.clone()))
+            }
+        };
+        let length = match of {
+            Of::Any { .. } => &self.pool.line().any,
+            Of::One(server) => &server.own_queue,
+        };
+        length.most.fetch_max(length.now(), Ordering::Relaxed);
+        self.has_risen();
+        Joined::Waits(Some(Waiting { pool: self.pool, number, avoid, server, ticket }))
+    }
+
+    /// The one with this `number` waits no longer, if it still does.
+    fn leaves(&mut self, of: Of<'_>, number: u64) {
+        fn remove(queue: &mut Queue, number: u64) -> bool {
+            let at = queue.binary_search_by_key(&number, |w| w.number);
+            at.is_ok_and(|at| queue.remove(at).is_some())
+        }
+        let was_there = match of {
+            Of::Any { avoid: [] } => remove(&mut self.waiters.plain, number),
+            Of::Any { avoid } => match self.waiters.picky.iter().position(|(theirs, _)| **theirs == *avoid) {
+                None => false,
+                Some(at) => {
+                    let was_there = remove(&mut self.waiters.picky[at].1, number);
+                    if self.waiters.picky[at].1.is_empty() {
+                        self.waiters.picky.swap_remove(at);
+                    }
+                    was_there
+                }
+            },
+            Of::One(server) => match self.waiters.own.get_mut(&server.number()) {
+                None => false,
+                Some((_, queue)) => {
+                    let (was_there, empty) = (remove(queue, number), queue.is_empty());
+                    if empty {
+                        self.waiters.own.remove(&server.number());
+                    }
+                    was_there
+                }
+            },
+        };
+        if was_there {
+            self.count(of, -1);
+        }
+    }
+}
+
+/// Where the first in line is found.
+#[derive(Clone, Copy)]
+enum First {
+    Plain,
+    /// The place of its group.
+    Picky(usize),
+    /// The number of its server.
+    Own(u64),
+}
+
+/// The first of a queue that stays when it is empty. The memory of a long line does not stay with it.
+fn pop(queue: &mut Queue) -> Option<Waiter> {
+    const KEPT: usize = 1024;
+    let first = queue.pop_front();
+    if queue.is_empty() && queue.capacity() > KEPT {
+        *queue = Queue::new();
+    }
+    first
 }

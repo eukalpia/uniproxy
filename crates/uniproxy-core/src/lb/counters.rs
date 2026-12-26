@@ -16,10 +16,10 @@ impl Pool {
                 (0, waiting) => waiting as i64 * 2,
                 (servers, waiting) => waiting.div_ceil(servers) as i64,
             },
-            "be_conn_free" => self.sum(|s| s.usable() && (!s.backup || !self.has_active()), Server::free),
+            "be_conn_free" => self.sum(|s| s.usable() && (!s.backup || !self.has_active()), Server::room),
             "connslots" => self.sum(Server::is_up, |s| {
                 let waiting = u32::try_from(s.queued()).unwrap_or(u32::MAX);
-                s.free().filter(|_| s.maxqueue > 0).map(|n| n + s.maxqueue.saturating_sub(waiting))
+                s.room().filter(|_| s.maxqueue > 0).map(|n| n + s.maxqueue.saturating_sub(waiting))
             }),
             _ => return None,
         })
@@ -53,7 +53,7 @@ impl Server {
     pub fn counter(&self, name: &str) -> Option<i64> {
         Some(match name {
             "srv_conn" => i64::from(self.active()),
-            "srv_conn_free" => self.free().map_or(-1, i64::from),
+            "srv_conn_free" => self.room().map_or(-1, i64::from),
             "srv_queue" => self.queued() as i64,
             "srv_is_up" => i64::from(self.is_up()),
             "srv_iweight" => i64::from(self.initial_weight),
@@ -64,7 +64,7 @@ impl Server {
     }
 
     /// How many more connections it takes; `None`: any number.
-    fn free(&self) -> Option<u32> {
+    fn room(&self) -> Option<u32> {
         let most = self.max_connections();
         (most > 0).then(|| most.saturating_sub(self.active()))
     }
