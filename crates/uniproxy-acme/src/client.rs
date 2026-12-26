@@ -219,8 +219,8 @@ impl AcmeClient {
                 "agree_to_terms must be true: the CA's terms of service are accepted on the account's behalf".into(),
             ));
         }
-        let http = HttpClient::new(config.roots, config.request_timeout)?;
         let url = parse_url(&config.directory_url)?;
+        let http = HttpClient::new(config.roots, config.request_timeout)?.of_ca(&url);
         let resp = http.request("GET", &url, &[], None).await?;
         if resp.status != 200 {
             return Err(status_error(&resp));
