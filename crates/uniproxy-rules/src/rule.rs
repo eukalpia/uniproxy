@@ -187,7 +187,8 @@ impl RuleSet {
     pub fn easy_to_bypass(&self) -> impl Iterator<Item = (&Pos, &'static str)> {
         self.rules.iter().filter_map(|rule| {
             let refuses = match &rule.action {
-                Action::Reply(spec) => spec.kind != ReplyKind::Return,
+                // (A page may be one that says no.)
+                Action::Reply(spec) => spec.kind != ReplyKind::Return || matches!(spec.status, 401 | 403),
                 Action::Reject | Action::SilentDrop { .. } | Action::Auth { .. } => true,
                 _ => false,
             };

@@ -74,6 +74,11 @@ impl Expr {
         (self.fetch.of_response() && !self.names_server()).then_some(self.fetch.name)
     }
 
+    /// The ACLs that `acl()` asks, each with its `!`.
+    pub(super) fn named_acls(&self) -> Option<&[(bool, Arc<Acl>)]> {
+        self.named.as_deref()
+    }
+
     /// The name of the fetch that starts the expression.
     pub fn fetch_name(&self) -> &'static str {
         self.fetch.name
