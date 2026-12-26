@@ -37,6 +37,12 @@ impl<'a> Place<'a> {
         });
     }
 
+    /// Whether the site wants the headers of proxies heeded in a request with this target
+    /// (`options.proxy_headers`).
+    pub(crate) fn speaks_to_proxy(&self, target: &[u8]) -> bool {
+        self.site.is_some_and(|site| self.w.svc.site_ext[site].options.proxy_headers) && !matches!(target.first(), None | Some(b'/' | b'*'))
+    }
+
     fn gate(&self) -> &'a Gate {
         self.w.svc.gate(self.tls)
     }
@@ -166,6 +172,7 @@ impl<'a> Known<'a> {
         let last_rule = || self.txn?.last_rule();
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
+            Fact::Cost(what) => uniproxy_core::task_cost::sample(what),
             Fact::FirstRequest => Some(Sample::Bool(self.came.first)),
             Fact::Anomaly => self.ex.map(|ex| Sample::Bool(crate::access_log::is_anomalous(ex))),
             Fact::Forwarded => self.ex.map(|ex| Sample::Bool(ex.server.is_some())),
@@ -173,6 +180,7 @@ impl<'a> Known<'a> {
             Fact::LastRuleFile => Some(Sample::Str(last_rule()?.file.clone().into_bytes().into())),
             Fact::LastRuleLine => Some(Sample::Int(i64::from(last_rule()?.line))),
             Fact::LastEntity => last_rule().map(|r| Sample::Str(format!("{}:{}", r.file, r.line).into_bytes().into())),
+            Fact::WaitingEntity => Some(Sample::Str(self.txn?.holder()?.as_bytes().into())),
             Fact::ServerName => {
                 let server = self.ex?.tried.as_ref()?;
                 Some(Sample::Str(server.name().as_bytes().into()))

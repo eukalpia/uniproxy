@@ -39,6 +39,9 @@ pub(crate) struct Req {
     pub first: Option<u32>,
 }
 
+/// All the fields of a response, one of which has changed.
+type Fields = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// What `indirect` (or prefix removal) does to one request header.
 pub(crate) enum Rewrite {
     Keep,
@@ -67,28 +70,30 @@ impl CookieRt {
         }
     }
 
-    /// The valid persistence cookie in the request, if any: the server it names.
-    pub(crate) fn request_cookie(&self, headers: &[Header<'_>], now: u32) -> Option<Req> {
+    /// The persistence cookie of the request: the server it names, if it is valid, and HAProxy's
+    /// letter for it in the log (8.5). `V` is not certain yet: the server may be unknown or down.
+    pub(crate) fn request_cookie(&self, headers: &[Header<'_>], now: u32) -> (Option<Req>, u8) {
         let name = self.name.as_bytes();
         let cookies = || headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"cookie"));
-        match self.mode {
+        let value = match self.mode {
+            CookieMode::Insert | CookieMode::Rewrite => cookies().find_map(|h| cookie::find_cookie(h.value, name)),
+            CookieMode::Prefix => cookies().find_map(|h| cookie::prefix_server(h.value, name)),
+        };
+        let Some(value) = value else { return (None, b'N') };
+        let (server, first) = match self.mode {
             CookieMode::Insert => {
-                let value = cookies().find_map(|h| cookie::find_cookie(h.value, name))?;
                 let p = cookie::parse_value(value);
-                if p.server.is_empty() || cookie::expired(now, &p, self.maxidle, self.maxlife) {
-                    return None;
+                if cookie::expired(now, &p, None, self.maxlife) {
+                    return (None, b'O');
                 }
-                Some(Req { server: p.server.to_vec(), first: p.first })
+                if cookie::expired(now, &p, self.maxidle, None) {
+                    return (None, b'E');
+                }
+                (p.server, p.first)
             }
-            CookieMode::Rewrite => {
-                let value = cookies().find_map(|h| cookie::find_cookie(h.value, name))?;
-                (!value.is_empty()).then(|| Req { server: value.to_vec(), first: None })
-            }
-            CookieMode::Prefix => {
-                let server = cookies().find_map(|h| cookie::prefix_server(h.value, name))?;
-                (!server.is_empty()).then(|| Req { server: server.to_vec(), first: None })
-            }
-        }
+            _ => (value, None),
+        };
+        if server.is_empty() { (None, b'I') } else { (Some(Req { server: server.to_vec(), first }), b'V') }
     }
 
     /// Request rewrites: prefix removal (always, in prefix mode) and, with `indirect`, removal of
@@ -131,7 +136,7 @@ impl CookieRt {
     /// dates need no update, when the server sets the cookie itself under `preserve`, or when
     /// the mode is not insert. `post`: the request is a POST (`postonly`). An empty `server_id`
     /// is a server without a cookie value: the cookie is removed, as HAProxy does.
-    pub(crate) fn response_headers(
+    fn response_headers(
         &self,
         req: Option<&Req>,
         server_id: &[u8],
@@ -142,8 +147,7 @@ impl CookieRt {
         if self.mode != CookieMode::Insert || (self.postonly && !post) {
             return None;
         }
-        let name = self.name.as_bytes();
-        if self.preserve && headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"set-cookie") && cookie::set_cookie_name(h.value) == name) {
+        if self.preserve && headers.iter().any(|h| self.is_own(h)) {
             return None;
         }
         let attrs = Attrs {
@@ -176,9 +180,37 @@ impl CookieRt {
         Some(out)
     }
 
+    /// Whether `field` is a cookie of the server with our name.
+    fn is_own(&self, field: &Header<'_>) -> bool {
+        field.name.eq_ignore_ascii_case(b"set-cookie") && cookie::set_cookie_name(field.value) == self.name.as_bytes()
+    }
+
+    /// What becomes of the cookie of this name in a response, as HAProxy does it, with its letter for
+    /// the log: ours is added, or that of the server rewritten, or taken out where ours is inserted.
+    pub(crate) fn respond(&self, req: Option<&Req>, server_id: &[u8], now: u32, headers: &[Header<'_>], post: bool) -> (Option<Fields>, u8) {
+        if let Some(all) = self.rewrite_response(headers, server_id) {
+            return (Some(all), b'R');
+        }
+        let own = headers.iter().any(|h| self.is_own(h));
+        let taken_out = own && self.mode == CookieMode::Insert && !self.preserve;
+        let added = self.response_headers(req, server_id, now, headers, post);
+        let letter = match &added {
+            Some(_) if req.is_some_and(|r| r.server == server_id) => b'U',
+            Some(_) => b'I',
+            None if taken_out => b'D',
+            None if own => b'P',
+            None => b'N',
+        };
+        if added.is_none() && !taken_out {
+            return (None, letter);
+        }
+        let kept = headers.iter().filter(|h| !(taken_out && self.is_own(h))).map(|h| (h.name.to_vec(), h.value.to_vec()));
+        (Some(kept.chain(added.into_iter().flatten().map(|(n, v)| (n.to_vec(), v))).collect()), letter)
+    }
+
     /// Rewrite and prefix modes: the response with the server's own cookie rewritten (the
     /// whole header list, owned). `None` when nothing matches or in insert mode.
-    pub(crate) fn rewrite_response(&self, headers: &[Header<'_>], server_id: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    fn rewrite_response(&self, headers: &[Header<'_>], server_id: &[u8]) -> Option<Fields> {
         let name = self.name.as_bytes();
         let mode = self.mode;
         // A server without a cookie value leaves its cookie as it is, as HAProxy does.

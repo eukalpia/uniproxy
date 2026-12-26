@@ -367,3 +367,17 @@ fn the_storage_belongs_to_the_user_that_writes_there_as_root() {
         }
     }
 }
+
+/// `acme_scheduler: off`: nothing is ordered by itself, not even what is missing; a command does it.
+#[test]
+fn without_the_scheduler_only_a_command_orders_a_certificate() {
+    let s = setup("no-scheduler", 1, one_ca(site(SITE), ", acme_scheduler: off".to_string()));
+    let (ca, orders) = (s.ca(), || s.ca().state.lock().unwrap().orders.len());
+    wait_for(30, "the proxy did not start", || std::net::TcpStream::connect(("127.0.0.1", s.admin)).is_ok());
+    assert_eq!(status_row(s.admin, SITE).unwrap()[2], "Stopped");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(orders(), 0);
+    assert!(api(s.admin, TOKEN, &format!("acme renew {SITE}")).contains("Task started"));
+    wait_for(60, "no certificate was served", || served_by_ca(s.https, ca, SITE).is_some());
+    assert_eq!(orders(), 1);
+}

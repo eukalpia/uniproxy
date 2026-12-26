@@ -3,6 +3,8 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use crate::wire::{TYPE_A, TYPE_AAAA};
+
 /// Address family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -108,6 +110,39 @@ pub struct Config {
     pub timeout_retry: Duration,
     /// `hold` periods.
     pub hold: Hold,
+    /// `dns-accept-family`
+    pub accept: Accept,
+}
+
+/// The families that are asked for, and whose addresses count (`dns-accept-family`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Accept {
+    /// A and AAAA records.
+    #[default]
+    Both,
+    /// A records only.
+    Ipv4,
+    /// AAAA records only.
+    Ipv6,
+}
+
+impl Accept {
+    /// Whether `ip` is of a family that counts.
+    pub fn takes(self, ip: &IpAddr) -> bool {
+        match self {
+            Accept::Both => true,
+            Accept::Ipv4 => ip.is_ipv4(),
+            Accept::Ipv6 => ip.is_ipv6(),
+        }
+    }
+
+    /// The family that is asked for first, for a name that prefers `family`.
+    pub(crate) fn first(self, family: Family) -> u16 {
+        match (self, family) {
+            (Accept::Ipv4, _) | (Accept::Both, Family::Ipv4) => TYPE_A,
+            (Accept::Ipv6, _) | (Accept::Both, Family::Ipv6) => TYPE_AAAA,
+        }
+    }
 }
 
 impl Default for Config {
@@ -119,6 +154,7 @@ impl Default for Config {
             timeout_resolve: Duration::from_secs(1),
             timeout_retry: Duration::from_secs(1),
             hold: Hold::default(),
+            accept: Accept::Both,
         }
     }
 }

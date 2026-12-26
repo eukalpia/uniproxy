@@ -29,7 +29,7 @@ use crate::keywords;
 use crate::trust::FileKind;
 use crate::level::Level;
 
-pub use text::parse_text;
+pub use text::{parse_text, parse_text_with_limits};
 
 use server::{agent_toggle, health_toggle, parse_set_server, parse_target, server_toggle_state, server_weight};
 use session::{parse_severity, parse_timeout_cli};
@@ -301,6 +301,10 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["set", "var", _, "expr", ..] | ["set", "var", _, ..] => Command::Unsupported { name: "set var expr".into() },
         ["show", "cli", "sockets"] => Command::ShowCliSockets,
         ["show", "libs"] => Command::ShowLibs,
+        ["show", "filter", rest @ ..] if !rest.is_empty() => match crate::filters::parse(rest) {
+            Ok(query) => Command::ShowFilter(query),
+            Err(message) => Command::Invalid { message },
+        },
         ["show", "version"] => Command::ShowVersion,
         ["show", "startup-logs"] => Command::ShowStartupLogs,
         ["show", "schema", "json"] => Command::ShowSchemaJson,

@@ -220,9 +220,8 @@ pub(super) fn decode_use_server(d: &mut Diags, node: &Node) -> Option<Vec<UseSer
     let mut ok = true;
     for item in items {
         let t = text(d, item)?;
-        let mut parts = t.splitn(2, char::is_whitespace);
-        let server = parts.next().unwrap_or_default().to_string();
-        let rest = parts.next().map(str::trim).filter(|r| !r.is_empty());
+        let (server, rest) = t.split_at(end_of_name(t));
+        let (server, rest) = (server.to_string(), Some(rest.trim()).filter(|r| !r.is_empty()));
         if server.is_empty() {
             d.err(item.pos, "use_server: не указан сервер", None);
             ok = false;
@@ -240,6 +239,20 @@ pub(super) fn decode_use_server(d: &mut Diags, node: &Node) -> Option<Vec<UseSer
         out.push(UseServer { server, cond });
     }
     ok.then_some(out)
+}
+
+/// Where the first word ends. A space between the brackets of `%[...]` belongs to it.
+fn end_of_name(text: &str) -> usize {
+    let mut open = 0_usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '[' => open += 1,
+            ']' => open = open.saturating_sub(1),
+            c if c.is_whitespace() && open == 0 => return at,
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 /// `force_persist` / `ignore_persist` / `force_be_switch`: каждая строка — `if <условие>` или `unless <условие>`.
@@ -335,7 +348,7 @@ pub(super) fn check_server_names(d: &mut Diags, backends: &[Backend], use_server
         }
         seen.push(name);
     }
-    for u in use_server {
+    for u in use_server.iter().filter(|u| !u.by_format()) {
         if !seen.contains(&u.server.as_str()) {
             d.err(pos, format!("use_server: нет бэкенда с именем \"{}\"", u.server), Some("задайте name: у бэкенда в to".into()));
             ok = false;

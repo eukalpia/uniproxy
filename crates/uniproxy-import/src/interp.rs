@@ -23,6 +23,7 @@ pub(crate) mod decompression;
 pub(crate) mod email_alert;
 mod cookie;
 mod errorpages;
+mod filters;
 mod forwardfor;
 mod http_reuse;
 mod hash;
@@ -37,6 +38,7 @@ pub(crate) mod place;
 pub(crate) mod quic;
 mod server;
 mod server_dns;
+pub mod server_from;
 mod server_more;
 mod server_proxy;
 mod server_socket;
@@ -88,7 +90,7 @@ pub(crate) use self::use_backend::CondSrc;
 
 use self::acl::acl;
 use self::balance::balance_directive;
-use self::hash::{hash_factor_directive, hash_type_directive};
+use self::hash::{affinity_directive, hash_factor_directive, hash_type_directive};
 pub(crate) use self::bind::Bind;
 use self::bind::bind;
 use self::check_more::{http_check, tcp_check};
@@ -137,6 +139,10 @@ pub struct Ctx<'a> {
     pub h1_case: h1_case::H1Case,
     /// Header rules that may become the native `headers:` of a route, see `lift`.
     pub lift: crate::lift::Lift,
+    /// The sections that have been read, for `from` of a server line.
+    pub origins: server_from::Origins,
+    /// The servers that others `track`, as (backend, server).
+    pub tracked: std::collections::HashSet<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +165,8 @@ pub struct Proxy {
     pub quic: Vec<quic::QuicBind>,
     pub servers: Vec<Server>,
     pub default_server: ServerParams,
+    /// `default-server name NAME` lines of the section itself.
+    pub named_defaults: HashMap<String, ServerParams>,
     pub default_backend: Option<(String, usize)>,
     pub uses: Vec<UseRule>,
     pub acls: Vec<AclDef>,
@@ -191,6 +199,8 @@ pub struct Proxy {
     pub hash_type: Option<(uniproxy_config::model::HashConfig, usize)>,
     /// `hash-balance-factor`: `None` — 0 (выключено); и строка.
     pub hash_factor: Option<(Option<u32>, usize)>,
+    /// `hash-preserve-affinity`
+    pub hash_affinity: Option<uniproxy_config::model::Affinity>,
     pub check: Option<Check>,
     /// Таймауты в миллисекундах: ключ — имя директивы (`connect`, `server`, ...), значение и строка.
     pub timeouts: HashMap<String, (u64, usize)>,
@@ -231,6 +241,8 @@ pub struct Proxy {
     pub monitor: monitor::Monitor,
     /// `stats ...` (see stats.rs).
     pub stats: stats::Stats,
+    /// `filter-config` and those who switch it (see filters.rs).
+    pub filters: filters::Switches,
 }
 
 impl Proxy {
@@ -245,6 +257,7 @@ impl Proxy {
             quic: Vec::new(),
             servers: Vec::new(),
             default_server: ServerParams::default(),
+            named_defaults: HashMap::new(),
             default_backend: None,
             uses: Vec::new(),
             acls: Vec::new(),
@@ -262,6 +275,7 @@ impl Proxy {
             balance: None,
             hash_type: None,
             hash_factor: None,
+            hash_affinity: None,
             check: None,
             timeouts: HashMap::new(),
             maxconn: None,
@@ -272,6 +286,7 @@ impl Proxy {
             stick: Vec::new(),
             monitor: Default::default(),
             stats: Default::default(),
+            filters: Default::default(),
             bandwidth: Vec::new(),
             spoe_filters: Vec::new(),
             spoe_engines: Vec::new(),
@@ -338,8 +353,12 @@ pub fn interpret(
     let own = name.clone().filter(|_| body.iter().any(|d| d.words[0].is("stick-table")));
     let mut p = Proxy::new(kind, name, line);
     let mut redirects = Vec::new();
+    // (An inherited line may be left out, and then fewer of them are inherited.)
+    let left_out = body.len();
+    let body = filters::settle(&mut p, body, own_from, cx);
+    let own_from = own_from - (left_out - body.len());
     for (i, d) in body.iter().enumerate() {
-        let d = own.as_ref().map_or(Cow::Borrowed(*d), |own| own_table::named(d, own));
+        let d = own.as_ref().map_or(Cow::Borrowed(&**d), |own| own_table::named(d, own));
         if kind != Kind::Healthcheck && d.words[0].is("redirect") {
             redirects.push((d, i < own_from));
             continue;
@@ -355,6 +374,8 @@ pub fn interpret(
     }
     monitor::rules(&mut p, cx);
     stats::finish(&mut p, lines, cx);
+    filters::apply(&mut p);
+    cx.origins.keep(&p);
     p
 }
 
@@ -442,6 +463,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "default-server" => default_server(p, d, cx, inherited),
         "balance" => balance_directive(p, d, cx, inherited),
         "hash-type" => hash_type_directive(p, d, cx, inherited),
+        "hash-preserve-affinity" => affinity_directive(p, d, cx, inherited),
         "hash-balance-factor" => hash_factor_directive(p, d, cx, inherited),
         "default_backend" => default_backend(p, d, cx, inherited),
         "use_backend" => {
@@ -469,10 +491,9 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         }
         "compression" => compression(p, args, line, cx),
         "decompression" => decompression::directive(p, d, cx, inherited),
-        "filter-sequence" => cx.diags.warn(
-            line,
-            "filter-sequence не переносится: порядок фильтров у UniProxy фиксированный; проверьте, что сжатие и кеш в нём те же",
-        ),
+        "filter-sequence" => filters::sequence(args, line, cx),
+        // See `filters::settle`.
+        "filter-enable" | "filter-disable" => {}
         "filter" | "filter-config" => bandwidth::filter(p, args, line, kw == "filter-config", cx),
         "stick" => {
             if !wrong_section(p, d, cx, inherited, BACK) {

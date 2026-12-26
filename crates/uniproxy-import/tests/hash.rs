@@ -93,21 +93,18 @@ fn hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried(
     assert_eq!(only_proxy(&cfg, "*").hash.key, uniproxy_config::model::NodeKey::Name);
 }
 
-/// HAProxy waits for the server that the hash has chosen; here a full one is stepped over. Who relies on it
-/// is told.
+/// HAProxy lets a key wait for its server unless told otherwise. It is said where a server can be full.
 #[test]
-fn a_hash_with_servers_that_can_be_full_is_warned_about() {
-    let warned = |balance: &str, servers: &str, mode: &str| {
-        let front = if mode == "http" { "bind :8080\n    acl h hdr(host) -i a.example.com\n    use_backend b if h" } else { "bind :5432\n    default_backend b" };
-        let (_, all) = ok(&format!("backend b\n    mode {mode}\n    balance {balance}\n{servers}frontend f\n    mode {mode}\n    {front}\n"));
-        all.iter().filter(|d| d.message.contains("следующему по хешу")).map(|d| d.line).collect::<Vec<_>>()
+fn hash_preserve_affinity_is_carried_with_its_default() {
+    use uniproxy_config::model::Affinity;
+    let of = |lines: &str, server: &str| {
+        let src = format!("defaults\n    mode http\nfrontend web\n    bind :8080\n    acl a hdr(host) -i a.example.com\n    use_backend app if a\nbackend app\n    {lines}\n    server s1 10.0.0.1:80 {server}\n");
+        only_proxy(&ok(&src).0, "a.example.com").hash.affinity
     };
-    let limited = "    server a 10.0.0.1:80 maxconn 10\n    server b 10.0.0.2:80\n";
-    let free = "    server a 10.0.0.1:80\n    server b 10.0.0.2:80\n";
-    for (balance, mode) in [("source", "http"), ("uri", "http"), ("hdr(host)", "http"), ("url_param id", "http"), ("source", "tcp")] {
-        assert_eq!(warned(balance, limited, mode), [3], "{balance}, {mode}");
-        assert_eq!(warned(balance, free, mode), [0usize; 0], "{balance}, {mode}: nothing can be full");
-        assert_eq!(warned(balance, "    server a 10.0.0.1:80 maxconn 10\n", mode), [0usize; 0], "{balance}, {mode}: there is one server");
-    }
-    assert_eq!(warned("leastconn", limited, "http"), [0usize; 0]);
+    assert_eq!(of("balance uri", "maxconn 5"), Affinity::Always);
+    assert_eq!(of("balance uri\n    hash-preserve-affinity maxconn", "maxconn 5"), Affinity::MaxConn);
+    assert_eq!(of("balance source\n    hash-preserve-affinity maxqueue", "maxconn 5 maxqueue 2"), Affinity::MaxQueue);
+    assert_eq!((of("balance uri", ""), of("balance roundrobin", "maxconn 5")), (Affinity::MaxConn, Affinity::MaxConn));
+    let bad = "listen web\n    mode http\n    bind :8080\n    balance source\n    hash-preserve-affinity never\n    server s1 10.0.0.1:80\n";
+    assert!(fail(bad).iter().any(|d| d.message.contains("hash-preserve-affinity")));
 }

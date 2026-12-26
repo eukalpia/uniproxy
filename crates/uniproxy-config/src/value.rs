@@ -705,6 +705,47 @@ pub fn parse_hash_function(s: &str) -> Result<HashFunction, ValueError> {
     }
 }
 
+/// `dns.accept`: `ipv4`, `ipv6`, both of them after a comma, or `auto`.
+pub fn parse_accept_family(s: &str) -> Result<AcceptFamily, ValueError> {
+    match s {
+        "ipv4" => Ok(AcceptFamily::Ipv4),
+        "ipv6" => Ok(AcceptFamily::Ipv6),
+        "ipv4,ipv6" | "ipv6,ipv4" => Ok(AcceptFamily::Both),
+        "auto" => Ok(AcceptFamily::Auto),
+        _ => Err(ValueError::with_hint(format!("accept: неизвестное значение \"{s}\""), "ipv4, ipv6, \"ipv4,ipv6\" или auto")),
+    }
+}
+
+/// `limits.http2.log_errors`: the words of `tune.h2.log-errors`.
+pub fn parse_h2_errors(s: &str) -> Result<H2Errors, ValueError> {
+    match s {
+        "none" => Ok(H2Errors::None),
+        "connection" => Ok(H2Errors::Connection),
+        "stream" => Ok(H2Errors::Stream),
+        _ => Err(ValueError::with_hint(format!("log_errors: неизвестное значение \"{s}\""), "none, connection или stream")),
+    }
+}
+
+/// `run.unreliable_rules`: the words of `on-unreliable-rules`.
+pub fn parse_unreliable_rules(s: &str) -> Result<UnreliableRules, ValueError> {
+    match s {
+        "notice" => Ok(UnreliableRules::Notice),
+        "warn" => Ok(UnreliableRules::Warn),
+        "ignore" => Ok(UnreliableRules::Ignore),
+        _ => Err(ValueError::with_hint(format!("unreliable_rules: неизвестное значение \"{s}\""), "notice, warn или ignore")),
+    }
+}
+
+/// `hash.affinity`: the words of HAProxy's `hash-preserve-affinity`.
+pub fn parse_affinity(s: &str) -> Result<Affinity, ValueError> {
+    match s {
+        "maxconn" => Ok(Affinity::MaxConn),
+        "always" => Ok(Affinity::Always),
+        "maxqueue" => Ok(Affinity::MaxQueue),
+        _ => Err(ValueError::with_hint(format!("affinity: неизвестное значение \"{s}\""), "maxconn, always или maxqueue")),
+    }
+}
+
 /// `hash.balance_factor`: `0` выключает ограничение. Как в HAProxy (`cfgparse-listen.c`), иначе
 /// значение должно быть больше 100: 1..=100 отвергается.
 pub fn parse_hash_balance_factor(s: &str) -> Result<Option<u32>, ValueError> {

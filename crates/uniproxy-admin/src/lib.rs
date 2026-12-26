@@ -132,6 +132,11 @@ pub use guard::HostNames;
 pub use stats_page::StatsKeeper;
 pub use uniproxy_api::events::MAX_EVENT_LINES;
 
+/// `api.max_payload`: the most bytes that the commands of one request may have.
+pub fn set_max_payload(bytes: usize) {
+    request::limit_body(bytes);
+}
+
 /// `run.anon_key`: the key of `set anon on` when a session gives none.
 pub fn set_anon_key(key: u32) {
     api::set_global_anon_key(key);

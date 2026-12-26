@@ -40,6 +40,9 @@ fn options(o: &SiteOptions) -> Option<String> {
     if o.originalto {
         parts.push("originalto: true".into());
     }
+    if o.proxy_headers {
+        parts.push("proxy_headers: true".into());
+    }
     if o.forwarded == [ForwardedParam::Proto, ForwardedParam::For] {
         parts.push("forwarded: true".into());
     } else if !o.forwarded.is_empty() {

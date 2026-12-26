@@ -7,7 +7,7 @@ use std::time::Instant;
 use crate::name::Name;
 use crate::rng::Rng;
 use super::answers::rank;
-use crate::config::{Config, Family, Network};
+use crate::config::{Accept, Config, Family, Network};
 use crate::wire::{self, TYPE_SRV};
 use super::{Entry, ID_TRIES, Key, Resolvers, Status, other_family};
 
@@ -59,7 +59,7 @@ impl<R: Rng> Resolvers<R> {
             srv: false,
         };
         self.entries.get(&key).map_or_else(Vec::new, |e| {
-            rank(e.addrs.iter().map(|i| i.addr).collect(), e.family, &e.nets)
+            rank(e.addrs.iter().map(|i| i.addr).filter(|a| self.cfg.accept.takes(a)).collect(), e.family, &e.nets)
         })
     }
 
@@ -156,7 +156,7 @@ impl<R: Rng> Resolvers<R> {
             // Nothing answered, or the fallback already ran: a full attempt.
             entry.query_type = entry.prefer_type;
             entry.tries -= 1;
-        } else if entry.prefer_type == TYPE_SRV {
+        } else if entry.prefer_type == TYPE_SRV || self.cfg.accept != Accept::Both {
             entry.tries -= 1;
         } else {
             // Some answers came back and the preferred type is in use: switch family, no retry used.

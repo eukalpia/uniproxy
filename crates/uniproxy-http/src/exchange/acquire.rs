@@ -47,6 +47,8 @@ pub(super) struct Choice<'a> {
     pub prefer: Option<u64>,
     /// The request asks for another protocol, which only HTTP/1.1 can switch to,
     pub upgrade: bool,
+    /// GET or HEAD: what a server with `redirect` does not get.
+    pub reads: bool,
     /// except for this one, which has a way over HTTP/2.
     pub websocket: bool,
     /// The servers are of a FastCGI application, which is told this.
@@ -131,7 +133,7 @@ impl Acquired {
             match ended {
                 Err(Fail::Answer(_, how) | Fail::Gone(how)) => attempt.failed(how),
                 Err(Fail::Refused) => attempt.failed("refused"),
-                Ok(_) => {}
+                Ok(_) | Err(Fail::Moved(_)) => {}
             }
         }
     }
@@ -187,6 +189,7 @@ impl<'a> Choice<'a> {
             sticking: plan.sticking.as_deref(),
             prefer: from.last_server.filter(|_| route.prefer_last_server || from.session.prefers_last_server()),
             upgrade: plan.upgrade,
+            reads: plan.reads,
             websocket: plan.websocket,
             fastcgi: plan.fastcgi.as_ref(),
             times: plan.times,
@@ -226,6 +229,7 @@ impl<'a> Choice<'a> {
         let picker = self.picker;
         let failure = |e| match e {
             PickError::QueueTimeout => Fail::Answer(503, "sQ"),
+            PickError::QueueFull => Fail::Answer(503, "SQ"),
             PickError::NoServer => Fail::Answer(503, "SC"),
         };
         if let Some(server) = self.meant(tries)
@@ -278,6 +282,9 @@ impl<'a> Choice<'a> {
             ex.retries = tries.used;
             ex.tried = Some(lease.seat().clone());
             ex.redispatched |= tries.last.is_some_and(|n| n != server.number());
+            if let Some(place) = server.redirect.as_ref().filter(|_| self.reads) {
+                return Err(Fail::Moved(place.clone()));
+            }
             let http2 = server.http2 && !self.upgrade;
             let attempt = self.trace.and_then(|(tracer, traced)| traced.attempt(tracer, self.pages.route, server.addr()).map(Box::new));
             // A connection that announced another client is no use to this one.

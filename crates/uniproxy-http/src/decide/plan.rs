@@ -43,6 +43,8 @@ pub(crate) struct Plan {
     pub post: bool,
     /// GET, HEAD, OPTIONS or TRACE.
     pub safe: bool,
+    /// The server is asked with GET or HEAD.
+    pub reads: bool,
     /// It carries credentials that the server takes for those of the connection (NTLM, Negotiate).
     pub proves_connection: bool,
     /// The client connection ends after the response.
@@ -161,6 +163,8 @@ pub(crate) struct Persistence {
     pub ignored: bool,
     /// The client's valid persistence cookie.
     pub cookie: Option<crate::persist::Req>,
+    /// HAProxy's letter for it in the log; 0: this route has none.
+    pub cookie_letter: u8,
 }
 
 pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt> {
@@ -201,8 +205,13 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         None
     };
 
+    if let Some(cookie) = &proxy.cookie {
+        let (found, letter) = cookie.request_cookie(&headers, unix_now32());
+        let other = persistence.ignored || persistence.server.is_some();
+        persistence.cookie_letter = if other && matches!(letter, b'V' | b'I') { b'U' } else { letter };
+        persistence.cookie = found.filter(|_| !persistence.ignored);
+    }
     let cookie = proxy.cookie.as_deref().filter(|_| !persistence.ignored);
-    persistence.cookie = cookie.and_then(|c| c.request_cookie(&headers, unix_now32()));
     let rewrites = cookie.map(|c| c.request_rewrites(&headers)).unwrap_or_default();
     let headers: Cow<'_, [Header<'_>]> = match rewrites.is_empty() {
         true => headers,
@@ -242,6 +251,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         idempotent: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace | Method::Put | Method::Delete),
         post: req.method == Method::Post,
         safe: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace),
+        reads: matches!(req.method, Method::Get | Method::Head),
         proves_connection: d.seen.proves_connection,
         client_close: d.close,
         expect_continue: d.seen.has_expect && !d.sent_continue && received.version == Version::Http11 && expects_continue(received.headers),
@@ -285,6 +295,7 @@ impl Plan {
             idempotent: true,
             post: false,
             safe: true,
+            reads: false,
             proves_connection,
             client_close: false,
             expect_continue: false,

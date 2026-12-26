@@ -347,7 +347,7 @@ impl World {
         let specs = specs.collect();
         let algo = [Algo::RoundRobin, Algo::LeastConn, Algo::Random, Algo::RandomDraws(2), Algo::First, Algo::Source, Algo::Hash][dice.below(7)];
         let method = [HashMethod::Rendezvous, HashMethod::MapBased, HashMethod::Consistent][dice.below(3)];
-        let hash = HashOptions { method, balance_factor: dice.one_in(3).then_some(125), key: Default::default() };
+        let hash = HashOptions { method, balance_factor: dice.one_in(3).then_some(125), key: Default::default(), affinity: Default::default() };
         let (allbackups, fullconn) = (dice.one_in(2), if ramps { 1 + dice.below(12) as u32 } else { 0 });
         let pool = Pool::with_options(specs, algo, PoolOptions { allbackups, fullconn: Some(fullconn), hash });
         let pickers = (0..2).map(|i| Rc::new(pool.picker(i))).collect();
@@ -409,6 +409,7 @@ impl World {
             }
             Ok(None) | Err(PickError::NoServer) => assert!(then.right.is_empty(), "{id} is sent away for nothing"),
             Err(PickError::QueueTimeout) => panic!("{id} has waited in vain"),
+            Err(PickError::QueueFull) => panic!("{id} waits for any server"),
         }
     }
 

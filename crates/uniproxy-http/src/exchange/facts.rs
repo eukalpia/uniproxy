@@ -1,6 +1,6 @@
 //! What rules and logs can ask of an exchange: how far it has got, and how.
 
-use uniproxy_acl::fact::{Fact, Of, Stage};
+use uniproxy_acl::fact::{Fact, Of, Peer, Stage};
 use uniproxy_acl::sample::Sample;
 
 use super::Exchange;
@@ -9,6 +9,10 @@ use crate::place::in_ms;
 impl Exchange {
     pub(crate) fn fact(&self, which: Fact) -> Option<Sample<'static>> {
         let text = |s: &'static str| Sample::Str(s.as_bytes().into());
+        let reset = |peer| match peer {
+            Peer::Client => self.resets.client,
+            Peer::Server => self.resets.server,
+        };
         let bytes = |n: u64| Sample::Int(i64::try_from(n).unwrap_or(i64::MAX));
         Some(match which {
             Fact::Status => Sample::Int(i64::from(Some(self.status).filter(|&s| s != 0)?)),
@@ -24,6 +28,8 @@ impl Exchange {
             Fact::ToClient => bytes(self.bytes_out.get()),
             Fact::ToServer => bytes(self.to_server),
             Fact::FromServer => bytes(self.from_server),
+            Fact::Aborted(peer) => Sample::Bool(reset(peer).is_some()),
+            Fact::ResetCode(peer) => bytes(reset(peer)?),
             Fact::CacheHit => Sample::Bool(self.cached),
             Fact::MaxRetries(Of::Request) => Sample::Int(i64::from(self.times?.retries)),
             Fact::Timeout(stage, Of::Request) => {

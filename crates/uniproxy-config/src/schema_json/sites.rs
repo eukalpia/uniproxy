@@ -172,6 +172,7 @@ pub(super) fn site_schema() -> Value {
                 "connection": { "enum": ["keep-alive", "close", "server-close"], "default": "keep-alive" },
                 "dontlog_normal": { "type": "boolean", "default": false },
                 "originalto": { "type": "boolean", "default": false },
+                "proxy_headers": { "type": "boolean", "default": false, "description": "Перед прокси: запрос с адресом в первой строке (GET http://…) показывает пароль в Proxy-Authorization, а не в Authorization, и правило auth отвечает 407 (option http-use-proxy-header)." },
                 "forwarded": {
                     "description": "Заголовок Forwarded (RFC 7239) для сервера. true: proto и for.",
                     "anyOf": [
@@ -416,6 +417,7 @@ pub(super) fn backend_item_schema() -> Value {
                 "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },
                 "max_reuse": { "type": "integer", "minimum": -1, "description": "Сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. -1 — без лимита, 0 — без keep-alive (HAProxy max-reuse)." },
                 "non_stick": { "type": "boolean", "default": false, "description": "Для запросов, на которые ответил этот сервер, stick-записи не пишутся (non-stick в HAProxy)." },
+                "redirect": { "type": "string", "pattern": "^https?://[^\\s]+$", "description": "GET и HEAD к этому серверу не передаются: клиент получает 302 на этот адрес, за которым следует путь запроса (HAProxy redir). Остальные методы сервер обслуживает как обычно." },
                 "strict_max_connections": { "type": "boolean", "default": false, "description": "max_connections ограничивает и простаивающие соединения, а не только запросы: лишнее закрывается, когда нужно место (HAProxy strict-maxconn)." },
                 "idle_ping": { "$ref": "#/$defs/duration", "description": "HTTP/2: сервер, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)." },
                 "pool_name": { "type": "string", "minLength": 1, "description": "Формат, например %[req.hdr(x-user)]: общие соединения только у запросов, для которых он даёт одно и то же (HAProxy pool-conn-name). Только HTTP-маршруты." },
@@ -441,6 +443,7 @@ pub(super) fn hash_schema() -> Value {
         "function": { "enum": ["sdbm", "djb2", "wt6", "crc32", "none"], "default": "wt6", "description": "Хеш-функция ключа запроса (balance uri, header, url_param). none: ключ — десятичное число." },
         "avalanche": { "type": "boolean", "description": "Дополнительно перемешать результат функции. По умолчанию true, при function: none — false." },
         "key": { "type": "string", "enum": ["name", "id", "id32", "guid", "addr", "addr-port"], "default": "name", "description": "Из чего точки сервера на кольце consistent (hash-key в HAProxy)." },
+        "affinity": { "type": "string", "enum": ["maxconn", "always", "maxqueue"], "default": "maxconn", "description": "Что делать, когда сервер ключа занят (hash-preserve-affinity в HAProxy). maxconn: взять следующий для этого ключа; always: ждать в очереди своего сервера; maxqueue: ждать, пока его очередь не полна (maxqueue сервера)." },
         "balance_factor": { "type": "integer", "minimum": 0, "maximum": 4294967295u32, "description": "Ограничение нагрузки сервера в процентах от средней (HAProxy hash-balance-factor). 0 — выключено; 1..100 отвергается, как в HAProxy. Для consistent и rendezvous; map-based игнорирует." }
     }), &[])
 }

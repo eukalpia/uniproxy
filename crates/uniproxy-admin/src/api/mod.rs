@@ -103,7 +103,8 @@ fn append_bounded(out: &mut String, piece: &str, max_reply: usize, bytes: &mut B
 /// runs over the following lines of the body. Yields between commands so timeouts fire and other
 /// tasks on the admin thread keep making progress.
 pub(crate) async fn run(admin: &Admin, body: &str, level: Level, bytes: &mut BytesGuard) -> String {
-    let commands = match uniproxy_api::parse_text(body) {
+    let limits = uniproxy_api::Limits { max_payload_len: crate::request::body_limit(), ..uniproxy_api::Limits::default() };
+    let commands = match uniproxy_api::parse_text_with_limits(body, &limits) {
         Ok(c) => c,
         Err(e) => return format!("{e}\n"),
     };
@@ -317,6 +318,14 @@ impl Backend for Api<'_> {
 
     fn servers(&self) -> Vec<ServerState> {
         servers::server_states(&self.admin.proxies)
+    }
+
+    fn filters(&self, proxy: &str) -> Option<Vec<uniproxy_api::filters::Filter>> {
+        if let Some(b) = self.backends().find(|b| names(b, proxy)) {
+            return Some(b.filters.iter().map(|f| uniproxy_api::filters::Filter { class: f.class.to_owned(), id: f.id.clone(), args: f.args.clone() }).collect());
+        }
+        // The rules and blocks of a site belong to its routes here: a frontend has none of its own.
+        self.admin.proxies.iter().flat_map(|o| &o.frontends).any(|f| f.name() == proxy).then(Vec::new)
     }
 
     fn libs(&self) -> Vec<(String, String)> {

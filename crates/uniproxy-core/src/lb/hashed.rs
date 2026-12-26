@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use uniproxy_config::model::{HashConfig, HashFunction, HashMethod as ConfigMethod, NodeKey};
+use uniproxy_config::model::{Affinity, HashConfig, HashFunction, HashMethod as ConfigMethod, NodeKey};
 use xxhash_rust::xxh32::xxh32;
 
 use crate::hashing::{HashFunc, full_hash};
@@ -19,7 +19,7 @@ pub fn hash_options(h: &HashConfig) -> HashOptions {
         ConfigMethod::MapBased => HashMethod::MapBased,
         ConfigMethod::Consistent => HashMethod::Consistent,
     };
-    HashOptions { method, balance_factor: h.balance_factor, key: h.key }
+    HashOptions { method, balance_factor: h.balance_factor, key: h.key, affinity: h.affinity }
 }
 
 /// The hash function of a configuration (`hash-type <method> <function>`).
@@ -56,6 +56,8 @@ pub struct HashOptions {
     pub balance_factor: Option<u32>,
     /// `hash-key`: what the points of the `consistent` ring are made of.
     pub key: NodeKey,
+    /// Whether a key waits for its own server when that one is full.
+    pub affinity: Affinity,
 }
 
 /// The seed of a server's points, as `chash_compute_server_key` of HAProxy makes it. With `name`

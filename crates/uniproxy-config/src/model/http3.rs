@@ -53,6 +53,9 @@ pub struct Http3 {
     pub max_handshakes: u32,
     /// Отменённых запросов клиента в секунду, сверх — соединение закрывается. От 1 до 1000.
     pub max_resets_per_second: u32,
+    /// HAProxy `tune.quic.sec.stateless-reset-rate`: сколько раз в секунду сказать клиенту, что его
+    /// соединения здесь уже нет (Stateless Reset), на все потоки вместе. От 1 до 1 000 000.
+    pub stateless_resets_per_second: Option<u32>,
     /// Нарушений протокола за жизнь соединения, затем оно закрывается. От 1 до 100 000.
     pub glitches_threshold: u32,
     /// Клиент может продолжить с другого адреса: телефон перешёл из Wi-Fi в сотовую сеть.
@@ -85,6 +88,7 @@ impl Default for Http3 {
             retry_from: 100,
             max_handshakes: 1000,
             max_resets_per_second: 100,
+            stateless_resets_per_second: None,
             glitches_threshold: 100,
             migration: true,
             segmentation: true,

@@ -18,6 +18,7 @@ pub(super) const HTTP2_KEYS: &[&str] = &[
     "max_total_streams",
     "max_resets_per_second",
     "glitches_threshold",
+    "log_errors",
     "connection_window",
     "websocket",
 ];
@@ -28,7 +29,18 @@ pub(super) fn decode_http2(d: &mut Diags, node: &Node) -> Option<Http2> {
     let entries = fields(d, node, HTTP2_KEYS)?;
     let base = Http2::default();
     let mut ok = true;
+    let log_errors = match get(entries, "log_errors") {
+        Some(e) => match typed(d, &e.value, value::parse_h2_errors) {
+            Some(which) => which,
+            None => {
+                ok = false;
+                base.log_errors
+            }
+        },
+        None => base.log_errors,
+    };
     let http2 = Http2 {
+        log_errors,
         enabled: flag(d, entries, "enabled", base.enabled, &mut ok),
         websocket: flag(d, entries, "websocket", base.websocket, &mut ok),
         max_streams: count(d, entries, "max_streams", 1, 10_000, base.max_streams, &mut ok),

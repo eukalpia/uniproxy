@@ -3,7 +3,7 @@
 
 use crate::interp::{Ctx, Proxy, Server};
 use std::time::Duration;
-use uniproxy_config::model::{Backend, Balance, CookiePersist, Proxy as ProxyOut, RetryOn, ServerCookie, UseServer};
+use uniproxy_config::model::{Backend, CookiePersist, Proxy as ProxyOut, RetryOn, ServerCookie, UseServer};
 
 pub(super) fn apply_http(
     out: &mut ProxyOut,
@@ -98,6 +98,14 @@ pub(super) fn tcp_pins(back: &Proxy, enabled: &[&Server], backends: &mut [Backen
 fn use_servers(back: &Proxy, enabled: &[&Server], backends: &mut [Backend], cx: &mut Ctx<'_>) -> Option<Vec<UseServer>> {
     let mut out = Vec::new();
     for u in &back.persist.use_server {
+        if u.server.contains('%') {
+            // Any of them may be meant.
+            for (server, out) in enabled.iter().zip(backends.iter_mut()) {
+                out.name = Some(server.name.clone());
+            }
+            out.push(UseServer { server: u.server.clone(), cond: u.cond.as_ref().map(|c| c.text.clone()) });
+            continue;
+        }
         let Some(idx) = enabled.iter().position(|s| s.name == u.server) else {
             cx.diags.error(u.line, format!("use-server: сервер \"{}\" не найден в бэкенде или отключён", u.server));
             return None;
@@ -159,25 +167,6 @@ pub(super) fn minconns(backends: &mut [Backend], enabled: &[&Server]) {
                 Some(_) => b.minconn = Some(m),
             }
         }
-    }
-}
-
-/// HAProxy keeps a request for the server that its hash has chosen, also when that one is full. UniProxy
-/// gives it to the next one, and clients whose sessions are in the memory of their server lose them.
-pub(super) fn check_hash(back: &Proxy, balance: &Balance, backends: &[Backend], cx: &mut Ctx<'_>) {
-    let by_hash = !matches!(
-        balance,
-        Balance::RoundRobin | Balance::StaticRr | Balance::LeastConn | Balance::Random | Balance::RandomDraws(_) | Balance::First
-    );
-    if by_hash
-        && backends.len() > 1
-        && backends.iter().any(|b| b.max_connections.is_some())
-        && let Some((_, line)) = &back.balance
-    {
-        cx.diags.warn(
-            *line,
-            "balance по хешу вместе с maxconn серверов: HAProxy ждёт место на своём сервере, UniProxy отдаёт запрос следующему по хешу. Если сервер держит сессии клиентов у себя, закрепите их через cookie или stick",
-        );
     }
 }
 

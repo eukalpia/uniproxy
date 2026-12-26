@@ -56,10 +56,10 @@ fn object_form_decodes_every_bind_option() {
 /// The password is told to nobody, not even if it is wrong.
 #[test]
 fn packets_may_be_paced_and_signed() {
-    let c = http_listen("{address: \":8080\", congestion_control: bbr, tcp_md5: secret}").unwrap();
+    let c = http_listen("{address: \":8080\", congestion_control: bbr, tcp_md5: the-password}").unwrap();
     let o = &c.listen.http_opts;
-    assert_eq!((o.congestion_control.as_deref(), &o.tcp_md5), (Some("bbr"), &Some(Secret("secret".into()))));
-    assert!(!format!("{c:?}").contains("secret"));
+    assert_eq!((o.congestion_control.as_deref(), &o.tcp_md5), (Some("bbr"), &Some(Secret("the-password".into()))));
+    assert!(!format!("{c:?}").contains("the-password"));
     let e = http_listen(&format!("{{address: \":8080\", tcp_md5: {}}}", "x".repeat(81))).unwrap_err();
     assert!(format!("{e:?}").contains("80") && !format!("{e:?}").contains("xxx"), "{e:?}");
     assert!(http_listen("{address: \":8080\", congestion_control: \"b br\"}").is_err());

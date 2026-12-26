@@ -373,3 +373,25 @@ fn wait_for_handshake_is_an_http_request_action_without_arguments() {
     let e = parse_err(Phase::Response, "wait-for-handshake");
     assert!(e.message.contains("not valid"), "{}", e.message);
 }
+
+/// A rule that refuses what is not allowed cannot be got around, and one that refuses a pattern can.
+#[test]
+fn rules_that_another_form_of_the_request_gets_around_are_known() {
+    let acls = || {
+        let mut acls = uniproxy_acl::cond::AclSet::new();
+        acls.add_line("acl admin path_beg /admin").unwrap();
+        acls
+    };
+    let found = |line: &str| {
+        let set = uniproxy_rules::RuleSet::parse(&[(line, uniproxy_rules::Pos { file: "t".into(), line: 1 })], &acls(), Phase::Request).unwrap();
+        set.easy_to_bypass().map(|(_, fetch)| fetch).next()
+    };
+    assert_eq!(found("deny if { path_beg /admin }"), Some("path"));
+    assert_eq!(found("deny if admin !{ src 10.0.0.0/8 }"), Some("path"));
+    assert_eq!(found("auth if { url_param(x) 1 }"), Some("url_param"));
+    assert_eq!(found("tarpit unless !admin"), Some("path"));
+    assert_eq!(found("silent-drop if { query -m found }"), Some("query"));
+    for sound in ["deny unless admin", "deny if !admin", "deny if { src 10.0.0.0/8 }", "allow if admin", "deny", "return status 200 if admin", "deny no-warn if admin", "set-header x 1 if admin"] {
+        assert_eq!(found(sound), None, "{sound}");
+    }
+}

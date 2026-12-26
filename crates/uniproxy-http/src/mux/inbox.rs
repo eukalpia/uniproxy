@@ -77,6 +77,8 @@ pub(crate) struct Inbox {
     /// were taken and are not out of memory yet.
     owed: Owed,
     ended: Cell<bool>,
+    /// The peer has broken off the stream, with this code.
+    reset: Cell<Option<u64>>,
     trailers: RefCell<Fields>,
     /// Something arrived, or nothing more will.
     pub arrived: Notify,
@@ -174,6 +176,16 @@ impl Inbox {
 
     pub fn end(&self) {
         self.ended.set(true);
+    }
+
+    /// The peer has broken off the stream.
+    pub fn broken_off(&self, code: u64) {
+        self.reset.set(Some(code));
+    }
+
+    /// The code that the peer has broken off the stream with, if it did.
+    pub fn reset_code(&self) -> Option<u64> {
+        self.reset.get()
     }
 
     pub fn waiting(&self) -> usize {

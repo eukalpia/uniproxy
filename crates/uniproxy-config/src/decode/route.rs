@@ -322,7 +322,7 @@ fn decode_redirect(d: &mut Diags, node: &Node) -> Option<Redirect> {
     })
 }
 
-fn is_http_url(s: &str) -> bool {
+pub(super) fn is_http_url(s: &str) -> bool {
     let rest = s
         .strip_prefix("https://")
         .or_else(|| s.strip_prefix("http://"));

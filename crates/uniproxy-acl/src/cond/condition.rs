@@ -23,6 +23,12 @@ pub struct Condition {
 }
 
 impl Condition {
+    /// Whether the condition can hold because a pattern is met by something that has many equivalent
+    /// forms: the fetch that gives it. A rule that refuses then is easy to get around.
+    pub fn met_by_many_forms(&self) -> Option<&'static str> {
+        self.groups.iter().flatten().filter(|term| term.negated == self.unless).find_map(|term| term.acl.of_many_forms())
+    }
+
     /// Tells `f` what the converters of this condition do besides their results.
     pub fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
         self.groups.iter().flatten().for_each(|term| term.acl.effects(f));

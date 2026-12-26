@@ -52,6 +52,14 @@ pub(super) trait Side: Sized + 'static {
 
     /// Something has arrived.
     fn heard(_: &Link<Self>) {}
+
+    /// Whether glitches are forgiven now, see [`Connection::forgive`].
+    fn forgives(&self) -> bool {
+        false
+    }
+
+    /// The peer has gone against the protocol so that the connection had to end.
+    fn failed(&self) {}
 }
 
 /// One connection.
@@ -212,6 +220,9 @@ impl<S: Side> Link<S> {
                 }
                 Event::Reset { stream, code, by_peer } => {
                     if let Some(st) = self.unregister(stream) {
+                        if by_peer {
+                            S::inbox(&st).broken_off(code.0.into());
+                        }
                         let refused = by_peer && code == ErrorCode::REFUSED_STREAM;
                         S::ended(&st, if refused { End::Refused } else { End::Reset(code) });
                     }
@@ -258,7 +269,11 @@ impl<S: Side> Link<S> {
         let mut buf = first;
         loop {
             // Feed everything buffered; the connection may stop early under backpressure.
-            let fed = self.conn.borrow_mut().feed(buf.as_slice(), self.now_ms());
+            let fed = {
+                let mut conn = self.conn.borrow_mut();
+                conn.forgive(self.side.forgives());
+                conn.feed(buf.as_slice(), self.now_ms())
+            };
             if let Ok(n) = fed {
                 buf.advance(n);
             }
@@ -266,7 +281,7 @@ impl<S: Side> Link<S> {
             S::heard(self);
             self.flush_soon();
             // On an error a GOAWAY is queued; `run` flushes it.
-            let Ok(consumed) = fed else { return };
+            let Ok(consumed) = fed else { return self.side.failed() };
             if self.conn.borrow().is_closed() {
                 return;
             }

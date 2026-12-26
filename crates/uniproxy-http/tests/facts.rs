@@ -230,6 +230,8 @@ fn the_log_names_the_last_rule_and_the_cache() {
     let rest = format!("    to: [\"{b}\"]\n    http_request:\n      - allow if {{ path / }}\n      - deny\n");
     let line = log_lines("%[last_rule_file]:%[last_rule_line] %[last_entity] %[res.cache_hit]", &rest, 1, |p| assert_eq!(one(p, GET).unwrap().status, 200));
     assert_eq!(line, ["test.yaml:7 test.yaml:7 0"]);
+    let line = log_lines("%[last_entity]", &rest, 1, |p| assert_eq!(one(p, GET).unwrap().status, 200));
+    assert_eq!(line, ["test.yaml:7"], "asked for alone");
 
     let b = answering(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncache-control: max-age=60\r\n\r\nok");
     let rest = format!("    to: [\"{}\"]\n    cache: {{ size: 1m }}\n", b);
@@ -253,4 +255,124 @@ fn the_log_says_how_a_response_was_compressed() {
         one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\nAccept-Encoding: gzip\r\n\r\n").unwrap();
     });
     assert_eq!(lines, ["0 '-'", "1 'gzip'"]);
+}
+
+/// A log line of a request over HTTP/2, to a server that speaks it as well.
+fn h2_line(format: &str, script: impl Fn(&mut h2s::H2Conn, Option<&uniproxy_h2conn::Event>) + 'static, talk: impl FnOnce(&mut h2c::Client) + Send + 'static) -> String {
+    let format = format.to_owned();
+    rt::block_on(async move {
+        let b = h2s::h2_backend(script);
+        let rest = format!("    to: [{{ addr: \"{}\", http2: true }}]\n    health: off\n    retries: 0\n", b.addr);
+        let mut lines = log_lines_with(&format, &rest, 1, async move |svc, log| {
+            let p = front(&svc, Some(log));
+            client(move || talk(&mut h2c::Client::connect(p))).await;
+        })
+        .await;
+        lines.remove(0)
+    })
+}
+
+/// `RST_STREAM` of one side is the business of that side only.
+#[test]
+fn the_log_tells_who_broke_off_a_stream_and_with_which_code() {
+    use uniproxy_h2conn::{ErrorCode, Event};
+    let format = "%[fs.aborted] '%[fs.rst_code]' %[bs.aborted] '%[bs.rst_code]' %[fs.id] %[bs.id]";
+    let line = h2_line(
+        format,
+        |c, ev| {
+            if let Some(Event::Request { stream, .. }) = ev {
+                c.h2.send_reset(*stream, ErrorCode::INTERNAL_ERROR).unwrap();
+            }
+        },
+        |c| {
+            let id = c.send("GET", "a.test", "/", &[], None);
+            assert_eq!(c.read(id).status, 502);
+        },
+    );
+    assert_eq!(line, "0 '-' 1 '2' 1 1");
+
+    let line = h2_line(
+        format,
+        |c, ev| {
+            if let Some(Event::Request { stream, .. }) = ev {
+                c.head(*stream, &[(":status", "200")], false);
+                c.body(*stream, b"first", None);
+            }
+        },
+        |c| {
+            let id = c.send("GET", "a.test", "/", &[], None);
+            assert_eq!(c.read_part(id, 5), b"first");
+            c.reset(id);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        },
+    );
+    assert_eq!(line, "1 '8' 0 '-' 1 1");
+}
+
+/// Over HTTP/1 there is no code, and the number is that of the request on its connection.
+#[test]
+fn the_stream_of_an_http1_server_is_the_number_of_its_request() {
+    let (b, _) = counting_backend(std::time::Duration::ZERO);
+    let lines = log_lines("%[bs.id] %[bs.aborted] '%[bs.rst_code]' %[fs.aborted]", &format!("    to: [\"{b}\"]\n"), 2, |p| {
+        let (mut c, mut buf) = (connect(p), Vec::new());
+        for _ in 0..2 {
+            std::io::Write::write_all(&mut c, GET).unwrap();
+            assert_eq!(read_resp(&mut c, &mut buf, false).unwrap().status, 200);
+        }
+    });
+    assert_eq!(lines, ["1 0 '-' 0", "2 0 '-' 0"]);
+}
+
+/// The rule that waited is named when nothing came of it, and not when it got what it waited for.
+#[test]
+fn the_log_names_the_rule_that_waited_in_vain() {
+    let (b, _) = counting_backend(std::time::Duration::ZERO);
+    let rest = format!("    to: [\"{b}\"]\n    http_request:\n      - set-header x-a 1\n      - wait-for-body time 100ms at-least 4\n");
+    let lines = log_lines("%[status] '%[waiting_entity]'", &rest, 2, |p| {
+        let post = |body: &str| format!("POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 4\r\n\r\n{body}");
+        assert_eq!(one(p, post("body").as_bytes()).unwrap().status, 200);
+        assert_eq!(one(p, post("bo").as_bytes()).unwrap().status, 408);
+    });
+    assert_eq!(lines, ["200 '-'", "408 'test.yaml:8'"]);
+
+    // Without such a rule it is the body that the proxy waits for on behalf of them all.
+    let rest = format!("    to: [\"{b}\"]\n    http_request:\n      - deny if {{ req.body -m sub bad }}\nlimits: {{ header_timeout: 100ms }}\n");
+    let lines = log_lines("%[status] '%[waiting_entity]'", &rest, 1, |p| {
+        assert_eq!(one(p, b"POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 4\r\n\r\nbo").unwrap().status, 408);
+    });
+    assert_eq!(lines, ["408 'http-buffer-request'"]);
+}
+
+/// Compressing a large answer is work, and it is counted for the request that wanted it only.
+#[test]
+fn the_log_says_what_a_request_has_cost() {
+    let body = "some text to compress ".repeat(20_000);
+    let b = answering(format!("HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    let format = "%[cpu_calls] %[cpu_ns_tot] %[cpu_ns_avg] %[lat_ns_tot] %[lat_ns_avg]";
+    let rest = format!("    to: [\"{b}\"]\n    compress: on\n    http_request:\n      - deny if {{ path /no }}\n");
+    let lines = log_lines_of(format, &rest, 2, async |svc, log| {
+        uniproxy_core::greeting::keep_what_rules_read();
+        let p = front(&svc, Some(log));
+        client(move || {
+            let (mut c, mut buf) = (connect(p), Vec::new());
+            let ask = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: a.test\r\nAccept-Encoding: gzip\r\n\r\n");
+            for (path, status) in [("/", 200), ("/no", 403)] {
+                std::io::Write::write_all(&mut c, ask(path).as_bytes()).unwrap();
+                assert_eq!(read_resp(&mut c, &mut buf, false).unwrap().status, status);
+            }
+        })
+        .await
+    });
+    let numbers = |line: &str| line.split(' ').map(|w| w.parse::<u64>().unwrap()).collect::<Vec<_>>();
+    // (The lines are sorted; the one with more calls is the first request.)
+    let (mut large, mut small) = (numbers(&lines[0]), numbers(&lines[1]));
+    if large[1] < small[1] {
+        std::mem::swap(&mut large, &mut small);
+    }
+    assert!(large[0] > small[0] && small[0] >= 1, "{lines:?}");
+    assert!(large[1] > 2 * small[1] && small[1] > 0, "the second request does not pay for the first: {lines:?}");
+    for n in [large, small] {
+        // (The clock goes on between the words of the line.)
+        assert!(n[2] >= n[1] / n[0] && n[2] < 2 * n[1] / n[0] && n[4] == n[3] / n[0], "{lines:?}");
+    }
 }

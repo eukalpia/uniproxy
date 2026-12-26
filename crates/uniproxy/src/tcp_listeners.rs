@@ -35,6 +35,8 @@ pub(crate) struct Tcp {
     /// HAProxy `id` and `guid` of the listener's proxy.
     pub(crate) number: u32,
     pub(crate) guid: Option<Box<str>>,
+    /// The filters at work, for the runtime API.
+    pub(crate) filters: Arc<[uniproxy_config::filters::Filter]>,
 }
 
 /// The routes that have a pool of their own, in order: they are the pools after the default one.
@@ -87,6 +89,7 @@ impl Tcp {
             number: self.number,
             guid: self.guid.clone(),
             routes: self.routes.iter().map(|r| RouteListener { name: r.name.clone(), pool: r.pool.clone(), number: r.number, guid: r.guid.clone() }).collect(),
+            filters: self.filters.clone(),
         }
     }
 }
@@ -118,18 +121,14 @@ fn pin_lines<'a>(p: &'a TcpPool, starts: &[usize], servers: &'a [Arc<uniproxy_co
     if p.use_server.is_empty() && p.force_persist.is_empty() && !p.persist && p.redispatch.is_none() && !hashes && !rdp {
         return None;
     }
-    let use_server = p
-        .use_server
-        .iter()
-        .filter_map(|u| {
-            let at = p.backends.iter().position(|b| b.name.as_deref() == Some(u.server.as_str()))?;
-            Some((servers.get(starts[at])?.clone(), u.cond.as_deref()))
-        })
-        .collect();
+    let use_server: Vec<_> = p.use_server.iter().map(|u| (u.server.as_str(), u.cond.as_deref())).collect();
+    let of_name = |(b, at): (&uniproxy_config::model::Backend, &usize)| Some((b.name.clone()?, servers.get(*at)?.clone()));
+    let named = if use_server.is_empty() { Arc::default() } else { p.backends.iter().zip(starts).filter_map(of_name).collect() };
     Some(uniproxy_core::tcp_rules::PinLines {
         persist_rdp: p.persist_rdp_cookie.as_deref(),
         servers,
         use_server,
+        named,
         force_persist: &p.force_persist,
         persist: p.persist,
         redispatch: p.redispatch,
@@ -261,6 +260,7 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
         .collect();
     Ok(Tcp {
         state_files,
+        filters: uniproxy_config::filters::of_listener(all.config, t),
         number: t.ident.id,
         guid: t.ident.guid.as_ref().map(|g| g.value.as_str().into()),
         shared,

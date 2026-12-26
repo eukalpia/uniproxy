@@ -1,5 +1,7 @@
 //! Глобальные блоки `api`, `run` и `limits`.
 
+use std::time::Duration;
+
 use std::path::PathBuf;
 
 use crate::error::Diags;
@@ -9,9 +11,9 @@ use crate::value;
 
 use super::http2::{decode_http2, decode_http2_upstream};
 use super::http3::decode_http3;
-use super::util::{LIST_MSG, bool_value, fields, get, path_text, plain_typed, text, typed};
+use super::util::{LIST_MSG, bool_value, fields, get, path_text, plain_typed, string_list, text, typed};
 
-const API_KEYS: &[&str] = &["token"];
+const API_KEYS: &[&str] = &["token", "max_payload"];
 const RUN_KEYS: &[&str] = &[
     "user",
     "group",
@@ -28,6 +30,16 @@ const RUN_KEYS: &[&str] = &[
     "mworker_max_reloads",
     "worker_id",
     "anon_key",
+    "quiet",
+    "zero_warning",
+    "warn_blocked_after",
+    "nice",
+    "nice_at_start",
+    "proxy_v2_never_local",
+    "unreliable_rules",
+    "cluster_secret",
+    "jwt_decrypt_alg",
+    "jwt_decrypt_enc",
 ];
 
 const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
@@ -35,6 +47,7 @@ const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
 const LIMITS_KEYS: &[&str] = &[
     "spread_checks",
     "max_spread_checks",
+    "max_checks",
     "max_header",
     "max_body",
     "max_connections",
@@ -48,6 +61,9 @@ const LIMITS_KEYS: &[&str] = &[
     "max_pipes",
     "spread_connections",
     "peers_max_updates",
+    "http10_payload",
+    "streams_elasticity",
+    "glitches_cpu",
     "header_timeout",
     "keepalive_timeout",
     "handshake_timeout",
@@ -91,7 +107,17 @@ fn parse_networks<'a>(d: &mut Diags, items: impl IntoIterator<Item = &'a Node>) 
 /// `api: { token: "<секрет>" | "env:ИМЯ" }`.
 pub(super) fn decode_api(d: &mut Diags, node: &Node) -> Option<ApiConfig> {
     let entries = fields(d, node, API_KEYS)?;
-    let Some(e) = get(entries, "token") else { return Some(ApiConfig::default()) };
+    let max_payload = match get(entries, "max_payload") {
+        Some(e) => match typed(d, &e.value, value::parse_size)? {
+            size if (1 << 10..=64 << 20).contains(&size.0) => size,
+            _ => {
+                d.err(e.value.pos, "api.max_payload: от 1k до 64m", None);
+                return None;
+            }
+        },
+        None => ApiConfig::default().max_payload,
+    };
+    let Some(e) = get(entries, "token") else { return Some(ApiConfig { token: None, max_payload }) };
     let raw = text(d, &e.value)?;
     let token = match raw.strip_prefix("env:") {
         Some(var) => match std::env::var(var) {
@@ -107,7 +133,7 @@ pub(super) fn decode_api(d: &mut Diags, node: &Node) -> Option<ApiConfig> {
         d.err(e.value.pos, "токен API: не короче 24 печатных символов без пробелов", Some("например: openssl rand -hex 24".into()));
         return None;
     }
-    Some(ApiConfig { token: Some(token) })
+    Some(ApiConfig { token: Some(token), max_payload })
 }
 
 /// `server_state: { file, save }`.
@@ -239,10 +265,58 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             None => ok = false,
         }
     }
-    if let Some(e) = get(entries, "strict_limits") {
-        match bool_value(d, &e.value) {
-            Some(b) => r.strict_limits = b,
+    for (key, slot) in [("strict_limits", &mut r.strict_limits), ("quiet", &mut r.quiet), ("zero_warning", &mut r.zero_warning), ("proxy_v2_never_local", &mut r.proxy_v2_never_local)] {
+        if let Some(e) = get(entries, key) {
+            match bool_value(d, &e.value) {
+                Some(b) => *slot = b,
+                None => ok = false,
+            }
+        }
+    }
+    for (key, slot) in [("jwt_decrypt_alg", &mut r.jwt_decrypt_alg), ("jwt_decrypt_enc", &mut r.jwt_decrypt_enc)] {
+        if let Some(e) = get(entries, key) {
+            match string_list(d, &e.value, key) {
+                Some(names) => *slot = Some(names.into_iter().map(|(name, _)| name).collect()),
+                None => ok = false,
+            }
+        }
+    }
+    if let Some(e) = get(entries, "cluster_secret") {
+        let secret = text(d, &e.value).and_then(|raw| match raw.strip_prefix("env:") {
+            Some(var) => std::env::var(var).map_err(|_| d.err(e.value.pos, format!("переменная окружения {var} не задана"), None)).ok(),
+            None => Some(raw.to_owned()),
+        });
+        match secret {
+            Some(s) if s.len() >= 16 => r.cluster_secret = Some(Secret(s)),
+            Some(_) => {
+                d.err(e.value.pos, "cluster_secret: не короче 16 символов", Some("например: openssl rand -hex 24".into()));
+                ok = false;
+            }
             None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "unreliable_rules") {
+        match typed(d, &e.value, value::parse_unreliable_rules) {
+            Some(how) => r.unreliable_rules = how,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "warn_blocked_after") {
+        match typed(d, &e.value, value::parse_duration) {
+            Some(t) if (Duration::from_millis(1)..=Duration::from_secs(1)).contains(&t) => r.warn_blocked_after = Some(t),
+            Some(_) => {
+                d.err(e.value.pos, "warn_blocked_after: от 1ms до 1s", None);
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    for (key, slot) in [("nice", &mut r.nice), ("nice_at_start", &mut r.nice_at_start)] {
+        if let Some(e) = get(entries, key) {
+            match plain_typed(d, &e.value, "ожидалось целое число от -20 до 19", parse_nice) {
+                Some(n) => *slot = Some(n),
+                None => ok = false,
+            }
         }
     }
     ok.then_some(r)
@@ -315,6 +389,28 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "spread_checks", 0, 50).map(|v| v as u8)),
         None => Some(base.spread_checks),
     };
+    let streams_elasticity = match get(entries, "streams_elasticity") {
+        Some(e) => match typed(d, &e.value, |s| value::parse_count_in(s, "streams_elasticity", 0, 1_000_000)) {
+            Some(1..=99) => {
+                d.err(e.value.pos, "streams_elasticity: 0 или не меньше 100: у каждого соединения есть хотя бы один запрос", None);
+                None
+            }
+            n => n,
+        },
+        None => Some(base.streams_elasticity),
+    };
+    let http10_payload = match get(entries, "http10_payload") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(base.http10_payload),
+    };
+    let glitches_cpu = match get(entries, "glitches_cpu") {
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "glitches_cpu", 0, 100).map(|v| v as u8)),
+        None => Some(base.glitches_cpu),
+    };
+    let max_checks = match get(entries, "max_checks") {
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "max_checks", 0, 1_000_000)),
+        None => Some(base.max_checks),
+    };
     let max_spread_checks = match get(entries, "max_spread_checks") {
         Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
         None => Some(base.max_spread_checks),
@@ -359,11 +455,15 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         vars: vars?,
         spread_checks: spread_checks?,
         max_spread_checks: max_spread_checks?,
+        max_checks: max_checks?,
         sockets: sockets?,
         max_compressions: max_compressions?,
         max_pipes: max_pipes?,
         spread_connections: spread_connections?,
         peers_max_updates: peers_max_updates?,
+        http10_payload: http10_payload?,
+        streams_elasticity: streams_elasticity?,
+        glitches_cpu: glitches_cpu?,
         max_connections: max_connections?,
         max_tls_connections,
         max_connections_per_second: connections.unwrap_or(0),
@@ -411,6 +511,12 @@ fn decode_var_limits(d: &mut Diags, node: &Node) -> Option<VarLimits> {
         limits.from_map_max = typed(d, &e.value, |s| value::parse_count_in(s, "from_map_max", 0, u32::MAX))?;
     }
     Some(limits)
+}
+
+/// `run.nice`: a priority of setpriority(2).
+fn parse_nice(s: &str) -> Result<i32, value::ValueError> {
+    let n = s.parse().ok().filter(|n| (-20..=19).contains(n));
+    n.ok_or_else(|| value::ValueError { message: format!("ожидалось целое число от -20 до 19, а не \"{s}\""), hint: None })
 }
 
 /// `run.anon_key`: a number of 32 bits.

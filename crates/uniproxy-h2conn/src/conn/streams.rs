@@ -141,6 +141,9 @@ impl Connection {
     pub(super) fn glitch(&mut self) -> Step {
         self.glitches = self.glitches.saturating_add(1);
         let threshold = u64::from(self.cfg.abuse.glitches_threshold);
+        if self.forgives {
+            return Ok(());
+        }
         if u64::from(self.glitches) >= threshold {
             return Err(self.shut(ErrorCode::ENHANCE_YOUR_CALM, "glitch threshold reached"));
         }

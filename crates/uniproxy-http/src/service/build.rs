@@ -1,9 +1,10 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Backend, ByName, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, ServerCookie, Site};
+use uniproxy_config::model::{Backend, UnreliableRules, ByName, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, ServerCookie, Site};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_core::announce::Introduction;
+use uniproxy_core::tcp_pins::Used;
 use uniproxy_core::front_rules::FrontRules;
 use uniproxy_core::gate::{Frontend, Gate, Global};
 use uniproxy_core::health::ChecksBuilder;
@@ -61,6 +62,10 @@ impl HttpService {
         opts.h2 = crate::h2::settings::server(&config.limits.http2, config.limits.max_header_fields);
         opts.h2_client = crate::h2::settings::client(&config.limits.http2_upstream, config.limits.max_header_fields);
         opts.h2_enabled = config.limits.http2.enabled;
+        opts.h2_log_errors = config.limits.http2.log_errors;
+        opts.glitches_cpu = config.limits.glitches_cpu;
+        opts.streams_elasticity = config.limits.streams_elasticity;
+        opts.http10_payload = config.limits.http10_payload;
         opts.h3 = crate::h3::settings::Http3::of(&config.limits);
         let router = Router::build(config);
         let mut acls = uniproxy_acl::cond::AclSet::new()
@@ -88,7 +93,7 @@ impl HttpService {
             })
             .collect();
         let mut routes = routes(&router, &opts, &acls, servers, &route_names, &frontends_maxconn(config))?;
-        let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
+        let Statistics { registry: stats, ids, backends } = statistics(config, &router, &routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
         let userlists = build_userlists(config, &mut errors, &mut warnings);
@@ -156,6 +161,18 @@ impl HttpService {
             || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::uses_debug);
         if uses_debug && config.log.access == uniproxy_config::model::AccessLog::Off {
             errors.push("debug writes to the log: set `log.access` to stdout, stderr or a file".to_owned());
+        }
+        if config.run.unreliable_rules != UnreliableRules::Ignore {
+            for (pos, fetch) in site_rules.iter().map(|s| &s.req).chain(route_rules.iter().map(|r| &r.req)).flat_map(RuleSet::easy_to_bypass) {
+                let what = format!(
+                    "{pos}: правило отказывает по образцу для {fetch}, а один и тот же запрос пишется по-разному (регистр, %-коды, //, /./). \
+                     Надёжно только отказывать всему, что не разрешено (unless). Если правило лишь добавочное, поставьте no-warn перед условием"
+                );
+                match config.run.unreliable_rules {
+                    UnreliableRules::Warn => warnings.push(what),
+                    _ => uniproxy_rt::note!("note: {what}"),
+                }
+            }
         }
         // `do-resolve` names a `resolvers` section, which must be there.
         let named: Vec<&str> = config.resolvers.iter().map(|(name, _)| name.as_str()).collect();
@@ -438,12 +455,12 @@ struct Statistics {
     backends: Vec<overview::Backend>,
 }
 
-fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<Statistics, String> {
+fn statistics(config: &Config, router: &Router, routes: &[RouteRt], names: &[String], threads: usize) -> Result<Statistics, String> {
     let mut registry = uniproxy_stats::RegistryBuilder::new();
     let [http, https] = names::FRONTENDS.map(|name| registry.frontend(name));
     let mut ids = StatIds { http, https, backends: Vec::new() };
     let mut backends = Vec::new();
-    for (route, name) in routes.iter().zip(names) {
+    for ((route, name), of) in routes.iter().zip(names).zip(router.route_ids()) {
         let id = registry.backend(name);
         if let RouteRt::Proxy(p) = route {
             if let Some(guid) = &p.guid {
@@ -456,6 +473,10 @@ fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<St
                 guid: p.guid.clone(),
                 pool: p.pool.clone(),
                 published: Some(p.published.clone()),
+                filters: match &router.route_config(of).action {
+                    Action::Proxy(proxy) => uniproxy_config::filters::of_route(config, router.site_config(router.site_of(of)), router.route_config(of), proxy),
+                    _ => Arc::default(),
+                },
             });
         }
         ids.backends.push(id);
@@ -533,16 +554,26 @@ fn pins_of_route(router: &Router, id: uniproxy_route::RouteId, routes: &[RouteRt
     let (Action::Proxy(p), RouteRt::Proxy(route)) = (&router.route_config(id).action, &routes[id.index()]) else { return pins };
     let servers = route.pool.servers();
     let acls = &site_rules[router.site_of(id).index()].acls;
+    // A backend before one may be several servers.
+    let mut at = 0;
+    let of_name = p.backends.iter().filter_map(|b| {
+        let first = &servers[at];
+        at += b.replicas.count();
+        Some((b.name.clone()?, first.clone()))
+    });
+    let named: Arc<[_]> = if p.use_server.is_empty() { Arc::default() } else { of_name.collect() };
     for u in &p.use_server {
-        let Some(at) = p.backends.iter().position(|b| b.name.as_deref() == Some(u.server.as_str())) else {
-            errors.push(format!("use_server: нет бэкенда \"{}\"", u.server));
-            continue;
-        };
-        if let Some(cond) = compile_condition(u.cond.as_deref(), acls, errors) {
-            // A backend before it may be several servers.
-            let server = &servers[p.backends[..at].iter().map(|b| b.replicas.count()).sum::<usize>()];
-            server.keep();
-            pins.use_server.push((server.clone(), cond));
+        let Some(cond) = compile_condition(u.cond.as_deref(), acls, errors) else { continue };
+        match Used::of(&u.server, &named, acls) {
+            Ok(Used::One(server)) => {
+                server.keep();
+                pins.use_server.push((Used::One(server), cond));
+            }
+            Ok(by_format) => {
+                named.iter().for_each(|(_, server)| server.keep());
+                pins.use_server.push((by_format, cond));
+            }
+            Err(e) => errors.push(e),
         }
     }
     let mut conditions = |texts: &[String]| texts.iter().filter_map(|t| compile_condition(Some(t), acls, errors).flatten()).collect();

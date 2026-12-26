@@ -73,6 +73,9 @@ pub struct SiteOptions {
     pub dontlog_normal: bool,
     /// `option originalto`: заголовок `X-Original-To` с адресом, на который пришло соединение.
     pub originalto: bool,
+    /// `option http-use-proxy-header`: a request with an address as its target is one to a proxy, and
+    /// has its credentials in `Proxy-Authorization` and its wish to close in `Proxy-Connection`.
+    pub proxy_headers: bool,
     /// `http-send-name-header <имя>`: заголовок с адресом выбранного сервера.
     pub send_name_header: Option<String>,
     /// `h1_case_client`, `h1_case_server`: header names as they are written to an HTTP/1 client

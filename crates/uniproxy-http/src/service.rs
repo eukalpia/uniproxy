@@ -9,7 +9,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{Action, Address, CloseSpread, RateKey};
 use uniproxy_core::greeting::Ends;
 use uniproxy_core::health::Checks;
-use uniproxy_core::lb::{Addrs, Algo, Picker, Pool, Server};
+use uniproxy_core::lb::{Addrs, Algo, Picker, Pool};
 use uniproxy_core::newcomer::{Newcomer, Wanted};
 use uniproxy_core::overview::{self, Overview};
 use uniproxy_core::pipe::Patience;
@@ -76,6 +76,15 @@ pub struct HttpOptions {
     pub h2_client: uniproxy_h2conn::Settings,
     /// `false`: no HTTP/2 to clients, neither in ALPN nor with prior knowledge.
     pub h2_enabled: bool,
+    /// `tune.h2.log-errors`
+    pub h2_log_errors: uniproxy_config::model::H2Errors,
+    /// `tune.glitches.kill.cpu-usage`: a connection with too many glitches ends only when its thread is as
+    /// busy as that, in percent. 0: always.
+    pub glitches_cpu: u8,
+    /// `limits.streams_elasticity`, in percent. 0: off.
+    pub streams_elasticity: u32,
+    /// GET, HEAD and DELETE of HTTP/1.0 may have a body (`limits.http10_payload`).
+    pub http10_payload: bool,
     /// HTTP/3 of our side of a client connection (`limits.http3`).
     pub h3: crate::h3::settings::Http3,
     /// The `mailers` sections: the alerts of the routes are queued here. `None`: no section.
@@ -110,6 +119,10 @@ impl Default for HttpOptions {
             h2: uniproxy_h2conn::Settings::default(),
             h2_client: uniproxy_h2conn::Settings::client(),
             h2_enabled: true,
+            h2_log_errors: Default::default(),
+            glitches_cpu: 0,
+            streams_elasticity: 0,
+            http10_payload: false,
             h3: Default::default(),
             mail: None,
         }
@@ -199,7 +212,7 @@ pub(crate) struct ProxyRoute {
 #[derive(Default)]
 pub(crate) struct RoutePins {
     /// In config order.
-    pub(crate) use_server: Vec<(Arc<Server>, Option<uniproxy_acl::cond::Condition>)>,
+    pub(crate) use_server: Vec<(uniproxy_core::tcp_pins::Used, Option<uniproxy_acl::cond::Condition>)>,
     pub(crate) force_persist: Vec<uniproxy_acl::cond::Condition>,
     pub(crate) ignore_persist: Vec<uniproxy_acl::cond::Condition>,
     /// While one holds, an unpublished route takes requests.

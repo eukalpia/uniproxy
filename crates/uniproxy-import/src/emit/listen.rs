@@ -235,27 +235,16 @@ fn in_tls(named: &[crate::acme::Named], crt_store: &[crate::certstore::CrtStoreO
 }
 
 /// The global `tls` block: what the HTTPS listener speaks, and the set of `certs`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn tls(
-    policy: &TlsPolicy,
-    ocsp: Option<&str>,
-    certs: &[CertRef],
-    crt_lists: &[std::path::PathBuf],
-    sni: &crate::routes::SniPolicy,
-    named: &[crate::acme::Named],
-    crt_store: &[crate::certstore::CrtStoreOut],
-    cert_options: &[uniproxy_config::model::CertOptions],
-    scheduler: Option<&str>,
-    key_del_ext: bool,
-) -> Option<String> {
+pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
+    let (policy, sni, named, crt_store) = (&built.tls, &built.sni, &built.acme, &built.crt_store);
     let mut parts = policy_keys(policy, &TlsPolicy::default());
-    parts.extend(ocsp.map(|value| format!("ocsp: {value}")));
-    if !certs.is_empty() {
-        let items: Vec<String> = certs.iter().map(cert_ref).collect();
+    parts.extend(built.ocsp.as_ref().map(|value| format!("ocsp: {value}")));
+    if !built.tls_certs.is_empty() {
+        let items: Vec<String> = built.tls_certs.iter().map(cert_ref).collect();
         parts.push(format!("certs: [{}]", items.join(", ")));
     }
-    if !crt_lists.is_empty() {
-        let items: Vec<String> = crt_lists.iter().map(|p| quote(&p.display().to_string())).collect();
+    if !built.tls_crt_lists.is_empty() {
+        let items: Vec<String> = built.tls_crt_lists.iter().map(|p| quote(&p.display().to_string())).collect();
         parts.push(format!("crt_lists: [{}]", items.join(", ")));
     }
     if let Some(entry) = &sni.default_cert {
@@ -264,7 +253,8 @@ pub(super) fn tls(
     if sni.strict {
         parts.push("strict_sni: true".to_string());
     }
-    if key_del_ext {
+    parts.extend(built.issuers.as_ref().map(|dir| format!("issuers: {}", quote(dir))));
+    if built.key_del_ext {
         parts.push("key_del_ext: true".to_string());
     }
     if in_tls(named, crt_store) {
@@ -274,11 +264,11 @@ pub(super) fn tls(
         let items: Vec<String> = crt_store.iter().map(crt_store_item).collect();
         parts.push(format!("crt_store: [{}]", items.join(", ")));
     }
-    if !cert_options.is_empty() {
-        let items: Vec<String> = cert_options.iter().map(cert_options_item).collect();
+    if !built.cert_options.is_empty() {
+        let items: Vec<String> = built.cert_options.iter().map(cert_options_item).collect();
         parts.push(format!("cert_options: [{}]", items.join(", ")));
     }
-    if let Some(value) = scheduler {
+    if let Some(value) = &built.acme_scheduler {
         parts.push(format!("acme_scheduler: {value}"));
     }
     (!parts.is_empty()).then(|| format!("tls: {{{}}}\n", parts.join(", ")))

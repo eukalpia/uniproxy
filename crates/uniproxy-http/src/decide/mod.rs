@@ -157,6 +157,16 @@ impl Memo {
         self.txn.as_deref()
     }
 
+    /// The wait of a rule has failed the request, or that of `what`.
+    fn waited_in_vain(&self, what: &str) {
+        let Some(txn) = self.txn() else { return };
+        match self.resume.as_ref().and_then(|r| r.rule.as_deref()) {
+            Some(rule) => txn.held_by(rule.to_string()),
+            None if !what.is_empty() => txn.held_by(what.to_owned()),
+            None => {}
+        }
+    }
+
     fn first_round(&self) -> bool {
         self.auth.is_empty() && self.body.is_none() && self.resume.is_none()
     }
@@ -316,7 +326,13 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     if let (Some(u), Some(txn)) = (&ext.unique_id, &parts.txn) {
         txn.identify(|| crate::site_opts::render_unique_id(u, &parts.ctx()));
     }
-    let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
+    let ends_as_proxy = parts.place.speaks_to_proxy(req.target)
+        && header(req.headers, b"proxy-connection").is_some_and(|value| {
+            let mut asked = ConnFlags::default();
+            asked.add(value);
+            asked.close
+        });
+    let close = close || ends_as_proxy || ext.options.connection == uniproxy_config::model::ConnMode::Close;
     let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, sent_continue: memo.sent_continue, seen, parts };
     if let Some(status) = memo.refused {
         return Err(d.error(memo.resume.as_ref().and_then(|r| r.route()), status));

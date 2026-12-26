@@ -460,3 +460,22 @@ fn a_stream_of_small_messages_is_no_abuse() {
     }
     assert_eq!(conn.glitches(), 0);
 }
+
+/// `forgive`: the glitches are counted, and end the connection only when they are not forgiven any more.
+#[test]
+fn glitches_that_are_forgiven_end_nothing_until_that_is_over() {
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(1, GET, false)).unwrap();
+    feed_all(&mut conn, &Client::rst(1, ErrorCode::CANCEL)).unwrap();
+    take_output(&mut conn);
+    conn.forgive(true);
+    let many = limits().glitches_threshold + 10;
+    for _ in 0..many {
+        conn.feed(&client.headers(1, &[(b"a", b"b")], true), 0).unwrap();
+    }
+    assert!(conn.glitches() >= many);
+    assert_eq!(goaway_code(&take_output(&mut conn)), None, "nor is it asked to go");
+    conn.forgive(false);
+    let err = conn.feed(&client.headers(1, &[(b"a", b"b")], true), 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::ENHANCE_YOUR_CALM);
+}

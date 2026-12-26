@@ -34,6 +34,20 @@ const STARTUP_LIMIT: usize = 64 * 1024;
 /// The lines told before [`mark_serving`], up to [`STARTUP_LIMIT`] bytes.
 static STARTUP: Mutex<String> = Mutex::new(String::new());
 static SERVING: AtomicBool = AtomicBool::new(false);
+/// Startup lines are kept, and not written.
+static QUIET: AtomicBool = AtomicBool::new(false);
+/// How many of the startup lines were warnings.
+static WARNINGS: AtomicU64 = AtomicU64::new(0);
+
+/// From now on the startup is silent (`true`), or not any more.
+pub fn quiet(on: bool) {
+    QUIET.store(on, Relaxed);
+}
+
+/// The warnings told during the startup.
+pub fn startup_warnings() -> u64 {
+    WARNINGS.load(Relaxed)
+}
 
 /// Tells the operator something: `note!("server {name} is down")`.
 #[macro_export]
@@ -106,6 +120,14 @@ const TRUNCATED: &str = "uniproxy: more startup messages than are kept here; see
 pub fn tell(line: fmt::Arguments<'_>) {
     let line = format!("uniproxy: {line}\n");
     keep_startup(&line);
+    if !SERVING.load(Relaxed) {
+        if line.starts_with("uniproxy: warning: ") {
+            WARNINGS.fetch_add(1, Relaxed);
+        }
+        if QUIET.load(Relaxed) {
+            return;
+        }
+    }
     let kept = CAPTURED.with(|c| match c.borrow_mut().as_mut() {
         Some(lines) => {
             lines.push(line.clone());

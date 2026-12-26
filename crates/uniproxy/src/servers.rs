@@ -64,6 +64,7 @@ fn target(b: &Backend) -> Option<Target> {
 
 pub(crate) fn sources(config: &Config) -> Sources {
     let dns = &config.dns;
+    uniproxy_core::names::accept_only(dns.accept);
     // SRV records cannot be had from the system, only from the servers that it asks itself.
     let of_system = std::fs::read_to_string(RESOLV_CONF).map(|t| uniproxy_dns::parse_resolv_conf(&t)).unwrap_or_default();
     let mut zones: Vec<_> = dns.zones.iter().map(|(zone, r)| (zone.clone(), source(r))).collect();
@@ -105,6 +106,8 @@ fn client(r: &Resolver, servers: &[std::net::SocketAddr]) -> DnsConfig {
     let hold = |d: Option<Duration>| d.unwrap_or(FOREVER);
     DnsConfig {
         client: uniproxy_dns::Config {
+            // (Set again before each round, see `names::accepted`.)
+            accept: Default::default(),
             nameservers: servers.iter().map(|&addr| Nameserver { name: addr.to_string(), addr }).collect(),
             accepted_payload_size: u32::from(r.packet_size),
             resolve_retries: r.attempts,

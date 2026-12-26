@@ -11,6 +11,11 @@ pub(super) fn dns_schema() -> Value {
         "additionalProperties": object(resolver(), &["servers"]),
         "description": "Свои DNS-серверы для домена и всего, что ниже: consul, corp.example. Остальное берётся из dns."
     });
+    main["accept"] = json!({
+        "enum": ["ipv4", "ipv6", "ipv4,ipv6", "ipv6,ipv4", "auto"],
+        "default": "ipv4,ipv6",
+        "description": "Адреса каких семейств вообще годятся, для всех имён процесса (dns-accept-family в HAProxy). Других не спрашивают и не берут. auto: IPv6, только пока у системы есть путь к нему."
+    });
     let mut schema = object(main, &[]);
     schema["description"] = json!("Кого и как часто спрашивать об адресах серверов, заданных именем.");
     schema

@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::net::IpAddr;
 use std::time::Instant;
 use crate::rng::Rng;
-use crate::config::{Family, Network};
+use crate::config::{Accept, Family, Network};
 use crate::validate::{self, Answers, Failure};
 use crate::wire::{self, Message, RCODE_NOERROR, RCODE_NXDOMAIN, RCODE_REFUSED, RCODE_SERVFAIL, TYPE_A, TYPE_SRV};
 use super::{AddrItem, Entry, Key, Resolvers, Status, other_family, status_of};
@@ -54,8 +54,9 @@ impl<R: Rng> Resolvers<R> {
             }
             return;
         }
-        if entry.prefer_type == TYPE_SRV {
-            // SRV has no family fallback: wait for the retry timer.
+        if entry.prefer_type == TYPE_SRV || self.cfg.accept != Accept::Both {
+            // SRV has no family fallback, nor has a family that is the only one: wait for the retry
+            // timer.
             return;
         }
         // Address query: try the other family at once, without using a retry.

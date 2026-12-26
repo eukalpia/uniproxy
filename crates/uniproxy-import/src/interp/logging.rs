@@ -50,6 +50,8 @@ pub struct GlobalOpts {
     pub stats_file: Option<(String, usize)>,
     /// `ssl-load-extra-del-ext`: the key of `foo.crt` is `foo.key`.
     pub key_del_ext: bool,
+    /// `issuers-chain-path`
+    pub issuers: Option<String>,
     /// `ca-base`, `key-base` and `default-path origin` of the global section and their lines.
     pub ca_base: Option<(String, usize)>,
     pub key_base: Option<(String, usize)>,
@@ -71,6 +73,12 @@ pub struct GlobalOpts {
     pub worker_id: Option<(String, usize)>,
     /// `anonkey`
     pub anon_key: Option<u32>,
+    /// `tune.cli.max-payload-size`
+    pub max_payload: Option<u64>,
+    /// `dns-accept-family`
+    pub accept_family: uniproxy_config::model::AcceptFamily,
+    /// Lines of `run` that say the same as a keyword (`quiet`, `tune.renice.*`): key and value.
+    pub run_lines: Vec<(&'static str, String)>,
     /// `harden.reject-privileged-ports.tcp|quic`: what the line said.
     pub reject_privileged_tcp: Option<bool>,
     pub reject_privileged_quic: Option<bool>,

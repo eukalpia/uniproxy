@@ -22,7 +22,6 @@ mod host;
 mod http;
 mod http3;
 mod listen;
-pub use self::listen::SniPolicy;
 mod logs;
 mod persist;
 mod plain;
@@ -36,6 +35,7 @@ mod stick;
 mod site_opts;
 mod tcp;
 mod timeouts;
+mod track;
 mod validate;
 
 pub(crate) use self::bandwidth::limits;
@@ -107,6 +107,10 @@ pub struct Built {
     pub description: Option<String>,
     /// run.anon_key, from `anonkey`.
     pub anon_key: Option<u32>,
+    /// `api.max_payload`
+    pub max_payload: Option<u64>,
+    /// More lines of `run`, key and value.
+    pub run_lines: Vec<(&'static str, String)>,
     /// run.worker_id, from `worker-id` of global.
     pub worker_id: Option<String>,
     /// `server_state.file` of the output, from `server-state-file` joined with `server-state-base`.
@@ -115,6 +119,8 @@ pub struct Built {
     pub stats_file: Option<String>,
     /// `ssl-load-extra-del-ext`: the global `tls` block says `key_del_ext`.
     pub key_del_ext: bool,
+    /// `issuers-chain-path`: `tls.issuers`.
+    pub issuers: Option<String>,
     pub stop: crate::interp::stop::Stop,
     /// `tune.h2.*` and `tune.http.maxhdr`: the limits block of the output.
     pub tune: crate::interp::Tune,
@@ -157,6 +163,7 @@ pub fn build(
         .filter_map(|p| p.name.as_deref().map(|n| (n, p)))
         .collect();
 
+    cx.tracked = track::tracked(proxies);
     let stick_tables = stick::tables(proxies, cx);
     // From now on a rule for a table that is not there is an error.
     cx.acls = cx.acls.clone().with_tables(stick_tables.iter().map(|t| t.name.clone()));
@@ -332,9 +339,13 @@ pub fn build(
     }
     share::backends(&mut sites);
     stats_page::scopes(&mut sites, &tcp, proxies, cx);
+    track::check(&sites, cx);
+    for compress in sites.iter_mut().filter_map(|s| s.compress.as_mut()) {
+        compress.level = globals.tune.compress_level;
+    }
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
-    let dns = dns::build(proxies, resolvers, globals.acme_dns_check, cx);
+    let dns = Dns { accept: globals.accept_family, ..dns::build(proxies, resolvers, globals.acme_dns_check, cx) };
     let named = dns::named(proxies, resolvers, cx);
     crate::server_state::join_bases(&mut sites, &mut tcp, globals.server_state_base.as_ref().map(|(b, _)| b.as_str()));
     Built {
@@ -370,10 +381,13 @@ pub fn build(
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
         anon_key: globals.anon_key,
+        max_payload: globals.max_payload,
+        run_lines: globals.run_lines.clone(),
         worker_id: globals.worker_id.as_ref().map(|(id, _)| id.clone()),
         server_state: crate::server_state::file_of(globals),
         stats_file: globals.stats_file.as_ref().map(|(f, _)| f.clone()),
         key_del_ext: globals.key_del_ext,
+        issuers: globals.issuers.clone(),
         stop: globals.stop,
         tune: globals.tune.clone(),
         set_vars: globals.set_vars.clone(),

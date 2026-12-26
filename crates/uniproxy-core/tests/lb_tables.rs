@@ -14,7 +14,7 @@ fn spec(i: usize, weight: u16) -> ServerSpec {
 }
 
 fn pool(specs: Vec<ServerSpec>, method: HashMethod) -> Arc<Pool> {
-    Pool::with_options(specs, Algo::Hash, PoolOptions { hash: HashOptions { method, balance_factor: None, key: Default::default() }, ..PoolOptions::default() })
+    Pool::with_options(specs, Algo::Hash, PoolOptions { hash: HashOptions { method, balance_factor: None, key: Default::default(), affinity: Default::default() }, ..PoolOptions::default() })
 }
 
 fn pick(picker: &Picker, key: u64) -> usize {

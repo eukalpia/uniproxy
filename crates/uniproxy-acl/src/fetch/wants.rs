@@ -1,4 +1,4 @@
-//! What the compiled rules read of the TLS handshakes. A fetch that needs the ClientHello, a
+//! What the compiled rules read of the TLS handshakes, and of what a request costs. A fetch that needs the ClientHello, a
 //! certificate chain, the name sent to the backend or the name of the certificate says so when
 //! its expression is compiled. The configuration passes the result on to the TLS layer, which
 //! keeps those bytes for the handshakes only when something reads them. Nothing is kept for a
@@ -10,6 +10,7 @@ static CLIENT_HELLO: AtomicBool = AtomicBool::new(false);
 static CHAINS: AtomicBool = AtomicBool::new(false);
 static SERVER_NAME: AtomicBool = AtomicBool::new(false);
 static CERT_NAME: AtomicBool = AtomicBool::new(false);
+static TASK_COST: AtomicBool = AtomicBool::new(false);
 
 /// What the compiled expressions have read so far.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct Wanted {
     pub chains: bool,
     pub server_name: bool,
     pub cert_name: bool,
+    /// What the tasks cost, which the event loop then measures.
+    pub task_cost: bool,
 }
 
 /// Notes that an expression reads the fetch `name`. Other names are not kept.
@@ -32,6 +35,7 @@ pub(crate) fn note(name: &str) {
         | "ssl_s_version" => &CHAINS,
         "ssl_bc_sni" => &SERVER_NAME,
         "ssl_fc_crtname" => &CERT_NAME,
+        "cpu_calls" | "cpu_ns_tot" | "cpu_ns_avg" | "lat_ns_tot" | "lat_ns_avg" => &TASK_COST,
         _ => return,
     };
     flag.store(true, Ordering::Relaxed);
@@ -49,5 +53,6 @@ pub fn wanted() -> Wanted {
         chains: CHAINS.load(Ordering::Relaxed),
         server_name: SERVER_NAME.load(Ordering::Relaxed),
         cert_name: CERT_NAME.load(Ordering::Relaxed),
+        task_cost: TASK_COST.load(Ordering::Relaxed),
     }
 }

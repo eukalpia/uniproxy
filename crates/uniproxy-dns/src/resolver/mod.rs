@@ -17,7 +17,7 @@ use std::time::Instant;
 use crate::name::Name;
 use crate::rng::Rng;
 use self::answers::rank;
-use crate::config::{Config, ConfigError, Family, Network, SrvOptions};
+use crate::config::{Accept, Config, ConfigError, Family, Network, SrvOptions};
 use crate::validate::Failure;
 use crate::wire::{CLASS_IN, Message, TYPE_A, TYPE_AAAA, TYPE_SRV};
 
@@ -251,14 +251,27 @@ impl<R: Rng> Resolvers<R> {
             existing.auto_target = false;
             return Ok(());
         }
-        let prefer = if family_prefer == Family::Ipv4 {
-            TYPE_A
-        } else {
-            TYPE_AAAA
-        };
+        let prefer = self.cfg.accept.first(family_prefer);
         let entry = Entry::new(key.clone(), family_prefer, net_prefer.to_vec(), prefer);
         self.entries.insert(key, entry);
         Ok(())
+    }
+
+    /// Asks only for addresses of these families from now on; those of others do not count any more.
+    pub fn accept(&mut self, accept: Accept) {
+        if self.cfg.accept == accept {
+            return;
+        }
+        self.cfg.accept = accept;
+        for entry in self.entries.values_mut() {
+            if !entry.key.srv {
+                entry.prefer_type = accept.first(entry.family);
+            }
+            // The answer that is known may be of the wrong kind: ask again at the next turn. (A query
+            // that is on its way goes on as it began.)
+            entry.last_resolution = None;
+            entry.ar_items.retain(|a| accept.takes(&a.addr));
+        }
     }
 
     /// Registers an SRV label (`_svc._tcp.example.com`) with `slots` server-template slots.
@@ -401,7 +414,7 @@ impl<R: Rng> Resolvers<R> {
             None => unknown,
             Some(entry) => Resolution {
                 addrs: rank(
-                    entry.addrs.iter().map(|i| i.addr).collect(),
+                    entry.addrs.iter().map(|i| i.addr).filter(|a| self.cfg.accept.takes(a)).collect(),
                     entry.family,
                     &entry.nets,
                 ),

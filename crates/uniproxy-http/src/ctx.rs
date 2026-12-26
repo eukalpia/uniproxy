@@ -89,6 +89,9 @@ pub(crate) struct BackendView<'a> {
 /// How a connection to a server is used, and how the server keeps to the protocol.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Usage {
+    /// The number of the request's stream, or how many requests the connection has carried with this
+    /// one.
+    pub stream: u32,
     /// The requests on it at the moment.
     pub streams: usize,
     pub glitches: u32,
@@ -97,6 +100,7 @@ pub(crate) struct Usage {
 impl Usage {
     pub fn fact(self, which: Fact) -> Option<Sample<'static>> {
         match which {
+            Fact::ServerStream => Some(Sample::Int(self.stream.into())),
             Fact::ServerStreams => Some(Sample::Int(self.streams as i64)),
             Fact::ServerGlitches => Some(Sample::Int(self.glitches.into())),
             _ => None,
@@ -249,6 +253,9 @@ impl Ctx for ReqCtx<'_> {
         self.place.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        if which == Fact::AsProxy {
+            return Some(Sample::Bool(self.place.speaks_to_proxy(self.req.target)));
+        }
         self.conn.fact(which).or_else(|| self.known(None).fact(which))
     }
     fn undecided(&self) -> bool {

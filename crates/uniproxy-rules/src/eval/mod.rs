@@ -12,6 +12,7 @@ use regex::bytes::Captures;
 use uniproxy_acl::cast::cast;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::{Kind, Sample};
 use self::bandwidth::bandwidth_of;
 use self::client::change_client;
@@ -175,10 +176,13 @@ impl RuleSet {
             Action::Auth { realm } => {
                 let mut value = b"Basic realm=".to_vec();
                 put_quoted_string(&mut value, realm.as_bytes());
+                // Who speaks to a proxy is asked as by one (RFC 9110 11.7).
+                let as_proxy = matches!(ctx.fact(Fact::AsProxy), Some(Sample::Bool(true)));
+                let (status, field) = if as_proxy { (407, &b"Proxy-Authenticate"[..]) } else { (401, &b"WWW-Authenticate"[..]) };
                 let reply = Reply {
-                    status: 401,
-                    reason: reason_phrase(401).to_owned(),
-                    headers: vec![(b"WWW-Authenticate".to_vec(), value)],
+                    status,
+                    reason: reason_phrase(status).to_owned(),
+                    headers: vec![(field.to_vec(), value)],
                     body: Vec::new(),
                     delay: None,
                     error_page: None,

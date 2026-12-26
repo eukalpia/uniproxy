@@ -231,10 +231,24 @@ fn filters_that_only_name_compression_and_decompression_change_nothing() {
         assert_eq!(cfg.sites, without.0.sites, "{line}");
         assert!(!diags.iter().any(|d| d.severity == uniproxy_import::Severity::Error), "{line}: {diags:#?}");
     }
-    for line in ["    filter-config http-comp-req\n", "    filter-config http-comp-res enabled\n", "    filter-config decomp-req\n"] {
+    // (Requests are not compressed here, so the filter for them may as well be off.)
+    for line in ["    filter-config http-comp-req\n", "    filter-config http-comp-res enabled\n", "    filter-config decomp-req enabled\n"] {
         let (cfg, _) = ok(&fe(&format!("{base}{line}")));
         assert_eq!(cfg.sites, without.0.sites, "{line}");
     }
+}
+
+/// In the new syntax a filter that is declared is off until it is enabled.
+#[test]
+fn a_filter_that_is_declared_and_not_enabled_does_nothing() {
+    let base = "    compression algo gzip\n    decompression mode-req auto\n    decompression algo-req gzip\n";
+    let of = |line: &str| {
+        let site = ok(&fe(&format!("{base}{line}"))).0.sites.remove(0);
+        (site.compress.is_some(), site.decompress.is_some())
+    };
+    assert_eq!(of(""), (true, true));
+    assert_eq!(of("    filter-config decomp-req\n"), (true, false));
+    assert_eq!(of("    filter-config http-comp-res\n"), (false, true));
 }
 
 #[test]

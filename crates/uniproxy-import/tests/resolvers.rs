@@ -315,3 +315,14 @@ fn hold_obsolete_zero_is_written_as_the_default_and_not_as_a_zone() {
     assert_eq!(cfg.dns.main.hold.obsolete, std::time::Duration::ZERO);
     assert!(!conv(&src).yaml.unwrap_or_default().contains("obsolete"));
 }
+
+#[test]
+fn dns_accept_family_is_of_the_whole_process() {
+    use uniproxy_config::model::AcceptFamily;
+    let of = |line: &str| {
+        let src = format!("global\n    {line}\nlisten web\n    mode http\n    bind :8080\n    server s1 app.internal:80\n");
+        ok(&src).0.dns.accept
+    };
+    assert_eq!((of("dns-accept-family ipv4"), of("dns-accept-family auto"), of("dns-accept-family ipv6,ipv4")), (AcceptFamily::Ipv4, AcceptFamily::Auto, AcceptFamily::Both));
+    assert!(fail("global\n    dns-accept-family ipv5\n").iter().any(|d| d.message.contains("dns-accept-family")));
+}

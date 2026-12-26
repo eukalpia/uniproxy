@@ -7,7 +7,7 @@ use std::time::Duration;
 use quinn_proto::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{ClientConfig, EndpointConfig, IdleTimeout, ServerConfig, TransportConfig, VarInt};
-use ring::{hkdf, hmac};
+use ring::{digest, hkdf, hmac};
 
 use crate::cid::{Cids, Keeper};
 use crate::generation::{Generation, Secret};
@@ -51,6 +51,28 @@ pub struct Settings {
     pub retry_from: usize,
     /// Handshakes of a thread that may be under way at once. More are not answered.
     pub handshakes: usize,
+    /// How often in a second a listener tells one that it knows no connection of theirs (RFC 9000,
+    /// section 10.3), on all of its threads together. `None`: 50 times on each.
+    pub resets_per_second: Option<u32>,
+    /// What several machines behind one address have in common.
+    pub cluster: Option<ClusterSecret>,
+}
+
+/// The secret of a cluster (HAProxy `cluster-secret`): any of its machines takes the token that another
+/// has given to a client, and can end a connection that another has had.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClusterSecret([u8; 32]);
+
+impl ClusterSecret {
+    pub fn of(text: &str) -> ClusterSecret {
+        ClusterSecret(digest::digest(&digest::SHA256, text.as_bytes()).as_ref().try_into().expect("SHA-256 has 32 bytes"))
+    }
+}
+
+impl std::fmt::Debug for ClusterSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClusterSecret")
+    }
 }
 
 impl Default for Settings {
@@ -69,6 +91,8 @@ impl Default for Settings {
             migration: true,
             retry_from: 100,
             handshakes: 1000,
+            resets_per_second: None,
+            cluster: None,
         }
     }
 }
@@ -100,6 +124,14 @@ fn invalid(what: impl std::fmt::Display) -> io::Error {
 }
 
 impl Settings {
+    /// A key that clients carry from one machine to another: of the cluster, if there is one.
+    fn derive(&self, keys: &Keys, purpose: &str) -> [u8; 32] {
+        match &self.cluster {
+            Some(ClusterSecret(secret)) => Keys::new(secret).derive(purpose),
+            None => keys.derive(purpose),
+        }
+    }
+
     /// Whether a listener can be made of this and `tls`.
     pub fn check(&self, tls: Arc<rustls::ServerConfig>) -> io::Result<()> {
         self.server(tls, &Keys::new(Generation::only().secret())).map(drop)
@@ -108,7 +140,7 @@ impl Settings {
     /// For new connections. `tls` must know TLS 1.3 and the protocols (ALPN) of the listener.
     pub(crate) fn server(&self, tls: Arc<rustls::ServerConfig>, keys: &Keys) -> io::Result<Arc<ServerConfig>> {
         let tls = QuicServerConfig::try_from(tls).map_err(|_| invalid(NO_INITIAL))?;
-        let tokens = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&keys.derive("tokens"));
+        let tokens = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&self.derive(keys, "tokens"));
         let mut config = ServerConfig::new(Arc::new(tls), Arc::new(tokens));
         config.transport_config(Arc::new(self.transport()?)).migration(self.migration);
         // Every attempt is decided as it comes, so nothing waits for a decision.
@@ -143,11 +175,35 @@ impl Settings {
         Ok(t)
     }
 
-    /// For the endpoint of one thread.
-    pub(crate) fn endpoint(&self, keys: &Keys, cids: &Cids, keeper: Keeper) -> Arc<EndpointConfig> {
-        let reset = hmac::Key::new(hmac::HMAC_SHA256, &keys.derive("stateless reset"));
+    /// For the endpoint of one thread, of `threads`.
+    pub(crate) fn endpoint(&self, keys: &Keys, cids: &Cids, keeper: Keeper, threads: usize) -> Arc<EndpointConfig> {
+        let reset = hmac::Key::new(hmac::HMAC_SHA256, &self.derive(keys, "stateless reset"));
         let mut config = EndpointConfig::new(Arc::new(reset));
         config.cid_generator(cids.of(keeper));
+        if let Some(n) = self.resets_per_second {
+            // Each thread has the same share.
+            config.min_reset_interval(Duration::from_secs(threads as u64) / n.max(1));
+        }
         Arc::new(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machines_with_one_secret_take_the_tokens_of_each_other() {
+        let of = |secret: Option<&str>, machine: u8| {
+            let settings = Settings { cluster: secret.map(ClusterSecret::of), ..Settings::default() };
+            let keys = Keys::new(&[machine; 32]);
+            (settings.derive(&keys, "tokens"), settings.derive(&keys, "stateless reset"), keys.identifiers())
+        };
+        let (one, other) = (of(Some("a secret"), 1), of(Some("a secret"), 2));
+        assert_eq!((one.0, one.1), (other.0, other.1));
+        assert_ne!(one.0, one.1, "each purpose has its own key");
+        assert_ne!(one.2, other.2, "the connections stay those of the machine");
+        assert_ne!(of(Some("another"), 1).0, one.0);
+        assert_ne!(of(None, 1).0, of(None, 2).0);
     }
 }

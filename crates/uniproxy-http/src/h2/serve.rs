@@ -5,9 +5,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
+use uniproxy_config::model::H2Errors;
 use uniproxy_h2conn::{Connection, ErrorCode, Fields};
 use uniproxy_rt::{self as rt, AsyncStream, JoinHandle};
 
+use super::elastic::Share;
 use super::link::{End, Link, Side};
 use crate::client_conn::ClientConn;
 use crate::h1::Counted;
@@ -31,7 +33,7 @@ impl Side for Client {
     /// Starts serving a request in a task of its own; a reset of the stream ends the task.
     fn head(link: &Rc<Link<Self>>, id: u32, headers: Fields, end: bool) {
         let Some(request) = Request::of(&link.side, id.into(), &headers, end) else {
-            Request::rejected(&link.side, id.into(), &headers);
+            Request::rejected(&link.side, id.into(), &headers, link.side.w.svc.opts.h2_log_errors == H2Errors::Stream);
             link.conn.borrow_mut().reject_stream(id, ErrorCode::PROTOCOL_ERROR);
             link.side.heard_glitches(link.glitches());
             link.flush_soon();
@@ -51,7 +53,23 @@ impl Side for Client {
     }
 
     fn heard(link: &Link<Self>) {
+        // What the state machine has refused by itself: nothing else tells of it. (What ends the connection
+        // is told in `failed`.)
+        let news = link.glitches() > link.side.known_glitches() && !link.conn.borrow().is_closed();
+        if news && link.side.w.svc.opts.h2_log_errors == H2Errors::Stream {
+            Request::unread(&link.side);
+        }
         link.side.heard_glitches(link.glitches());
+    }
+
+    fn forgives(&self) -> bool {
+        Client::forgives(self)
+    }
+
+    fn failed(&self) {
+        if self.w.svc.opts.h2_log_errors != H2Errors::None {
+            Request::unread(self);
+        }
     }
 
     /// Nobody waits for the response any more: the task ends wherever it is.
@@ -155,7 +173,12 @@ impl Held for Link<Client> {
 pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, conn: ClientConn, w: Rc<Worker>) {
     let _counted = Counted::open(&w, &conn);
     let (epoch, write_timeout) = (w.svc.epoch, w.svc.opts.write_timeout);
-    let engine = Connection::server(w.svc.opts.h2.clone());
+    let mut settings = w.svc.opts.h2.clone();
+    let share = Share::of(&w, settings.max_concurrent_streams);
+    if let Some(share) = &share {
+        settings.max_concurrent_streams = share.streams;
+    }
+    let engine = Connection::server(settings);
     let ping_every = conn.idle_ping;
     let link = Link::new(engine, Client::new(w, conn), epoch, ping_every);
     let timers = attend(&link);

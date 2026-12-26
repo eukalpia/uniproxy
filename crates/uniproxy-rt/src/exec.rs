@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use uniproxy_buf::BufPool;
 use uniproxy_io::{Completion, Driver, Notifier, Op};
 
+use crate::cost::{self, Meter};
 use crate::ops::Ops;
 use crate::time::Timers;
 
@@ -89,6 +90,8 @@ struct Entry {
     /// that waits for two things at a time would otherwise add entries faster than it uses
     /// them up, and the queue would grow at the expense of every other task.
     queued: bool,
+    /// What it costs, if tasks are measured. While it runs, that is in [`Inner::meter`].
+    meter: Option<Box<Meter>>,
 }
 
 #[derive(Default)]
@@ -152,6 +155,8 @@ pub(crate) struct Inner {
     run_queue: RefCell<VecDeque<TaskId>>,
     /// The task that runs, and what its waker points to.
     running: Cell<(TaskId, *const ())>,
+    /// What the task that runs costs, if tasks are measured.
+    pub(crate) meter: RefCell<Option<Box<Meter>>>,
     main_woken: Cell<bool>,
     /// Those who go on after the next look at the events ([`after_events`](crate::after_events)).
     pub(crate) after_events: RefCell<Vec<Waker>>,
@@ -316,6 +321,9 @@ fn schedule_local(cx: &Inner, id: TaskId) {
     } else if let Some(task) = cx.tasks.borrow_mut().get(id)
         && !std::mem::replace(&mut task.queued, true)
     {
+        if cost::is_on() {
+            task.meter.get_or_insert_default().woken = Some(Instant::now());
+        }
         cx.run_queue.borrow_mut().push_back(id);
     }
 }
@@ -335,19 +343,28 @@ impl JoinHandle {
     /// it is the task currently running).
     pub fn abort(&self) {
         with(|cx| {
-            let removed = {
+            let (removed, meter) = {
                 let mut tasks = cx.tasks.borrow_mut();
-                match tasks.get(self.id).map(|e| &mut e.slot) {
-                    None | Some(Slot::Free) => None,
-                    Some(Slot::Running { aborted }) => {
+                match tasks.get(self.id).map(|e| (&mut e.slot, &mut e.meter)) {
+                    None | Some((Slot::Free, _)) => (None, None),
+                    Some((Slot::Running { aborted }, _)) => {
                         *aborted = true;
-                        None
+                        (None, None)
                     }
-                    Some(Slot::Idle(..)) => tasks.release(self.id),
+                    Some((Slot::Idle(..), meter)) => {
+                        let meter = meter.take();
+                        (tasks.release(self.id), meter)
+                    }
                 }
             };
-            // Drop the future with no borrows held: its destructor may touch the runtime.
+            // Drop the future with no borrows held: its destructor may touch the runtime, and ask
+            // what the task has cost.
+            if meter.is_none() {
+                return drop(removed);
+            }
+            let runs = cx.meter.replace(meter);
             drop(removed);
+            cx.meter.replace(runs);
         });
     }
 }
@@ -364,7 +381,7 @@ fn enter(f: BoxFuture) -> JoinHandle {
         let slot = match tasks.free.pop() {
             Some(s) => s,
             None => {
-                tasks.slots.push(Entry { gen_: 0, slot: Slot::Free, queued: false });
+                tasks.slots.push(Entry { gen_: 0, slot: Slot::Free, queued: false, meter: None });
                 (tasks.slots.len() - 1) as u32
             }
         };
@@ -372,6 +389,8 @@ fn enter(f: BoxFuture) -> JoinHandle {
         let id = (u64::from(entry.gen_) << 32) | u64::from(slot);
         entry.slot = Slot::Idle(f, waker_for(&cx.remote, id));
         entry.queued = true;
+        entry.meter = cost::is_on().then(Box::<Meter>::default);
+        entry.meter.iter_mut().for_each(|meter| meter.woken = Some(Instant::now()));
         drop(tasks);
         cx.run_queue.borrow_mut().push_back(id);
         JoinHandle { id }
@@ -429,6 +448,11 @@ fn run_task(cx: &Inner, id: TaskId) {
         let mut tasks = cx.tasks.borrow_mut();
         let Some(task) = tasks.get(id) else { return }; // it is over
         task.queued = false;
+        if cost::is_on() {
+            let mut meter = task.meter.take().unwrap_or_default();
+            meter.starts();
+            cx.meter.replace(Some(meter));
+        }
         match std::mem::replace(&mut task.slot, Slot::Running { aborted: false }) {
             Slot::Idle(f, w) => (f, w),
             other => {
@@ -452,7 +476,16 @@ fn run_task(cx: &Inner, id: TaskId) {
             true
         }
     };
+    let mut meter = if cost::is_on() { cx.meter.take() } else { None };
+    if let Some(meter) = &mut meter {
+        meter.stops();
+    }
     let mut tasks = cx.tasks.borrow_mut();
+    if let (Some(mut meter), Some(task)) = (meter, tasks.get(id)) {
+        // (It may have been woken while it ran.)
+        meter.woken = task.meter.take().and_then(|m| m.woken);
+        task.meter = Some(meter);
+    }
     match tasks.get(id) {
         Some(task) if !done && !matches!(task.slot, Slot::Running { aborted: true }) => task.slot = Slot::Idle(fut, waker),
         _ => {
@@ -489,6 +522,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         tasks: RefCell::new(Tasks { slots: Vec::new(), free: Vec::new() }),
         run_queue: RefCell::new(VecDeque::new()),
         running: Cell::new((MAIN, std::ptr::null())),
+        meter: RefCell::default(),
         main_woken: Cell::new(true),
         after_events: RefCell::default(),
         remote: remote.clone(),

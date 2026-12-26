@@ -11,10 +11,10 @@ use crate::ctx::Ctx;
 use crate::sample::{Arg, Kind, Sample};
 use crate::stick::{Change, Entry, Found, Item};
 
-/// The counter argument at `i`: `0` to `2`, as `track-sc0` to `track-sc2`.
+/// The counter argument at `i`: `0` to `99`, as in `track-sc<n>`.
 fn counter_arg(args: &[Arg], i: usize) -> Option<u8> {
     match args.get(i)? {
-        Arg::Int(c) => u8::try_from(*c).ok().filter(|c| *c < 3),
+        Arg::Int(c) => u8::try_from(*c).ok().filter(|c| *c < 100),
         _ => None,
     }
 }

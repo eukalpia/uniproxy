@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_core::hashing::MapTable;
-use uniproxy_core::lb::{Algo, HashMethod, HashOptions, Lease, Picker, Pool, PoolOptions, ServerSpec};
+use uniproxy_config::model::Affinity;
+use uniproxy_core::lb::{AdminState, Algo, HashMethod, HashOptions, Lease, PickError, Picker, Pool, PoolOptions, ServerSpec};
 use uniproxy_rt as rt;
 
 use crate::support::numbers;
@@ -243,7 +244,7 @@ fn a_retry_goes_beyond_the_balance_factor_rather_than_wait() {
 /// Where 2000 keys go on a `consistent` ring with `hash-key` `key`, by server id.
 fn placed(ports: &[(u16, u32)], key: uniproxy_config::model::NodeKey) -> Vec<u32> {
     let specs = ports.iter().map(|&(port, id)| ServerSpec { number: id, ..spec(port, 1, None) }).collect();
-    let hash = HashOptions { method: HashMethod::Consistent, balance_factor: None, key };
+    let hash = HashOptions { method: HashMethod::Consistent, balance_factor: None, key, ..Default::default() };
     let pool = Pool::with_options(specs, Algo::Hash, PoolOptions { hash, ..Default::default() });
     let picker = pool.picker(0);
     (0..2000).map(|i| lease(&picker, key_of(i), &[]).server().id()).collect()
@@ -263,4 +264,76 @@ fn hash_key_id_places_servers_by_their_numbers_and_addr_by_their_addresses() {
     let ring = uniproxy_core::hashing::ChashRing::build(&[(4096, 1), (8192, 1)], &[true, true]);
     let want: Vec<u32> = (0..2000).map(|i| ring.pick(key_of(i) as u32, &[], &|_| 0, None).unwrap() as u32 + 1).collect();
     assert_eq!(placed(&[(3001, 1), (3002, 2)], NodeKey::Id), want);
+}
+
+/// Two servers with one place each, and one that may wait for it, and the picker of one key.
+fn affine(affinity: Affinity, method: HashMethod) -> (Arc<Pool>, Picker) {
+    let specs = [3001, 3002].map(|port| ServerSpec { maxqueue: 1, ..spec(port, 1, Some(1)) });
+    let hash = HashOptions { method, affinity, ..Default::default() };
+    let p = Pool::with_options(specs.into(), Algo::Hash, PoolOptions { hash, ..Default::default() });
+    let picker = p.picker(0);
+    (p, picker)
+}
+
+/// `hash-preserve-affinity`: what a key does when its server is full.
+#[test]
+fn a_key_waits_for_its_own_server_or_goes_on_as_affinity_says() {
+    for method in METHODS {
+        rt::block_on(async move {
+            let limit = Duration::from_millis(30);
+            let key = Some(key_of(7));
+            for affinity in [Affinity::MaxConn, Affinity::Always, Affinity::MaxQueue] {
+                let (_p, picker) = affine(affinity, method);
+                let picker = std::rc::Rc::new(picker);
+                let pick = || picker.pick_wait_keyed(client(), key, &[], limit);
+                let first = pick().await.expect("room");
+                let own = first.index();
+                if affinity == Affinity::MaxConn {
+                    let second = pick().await.expect("the other one");
+                    assert_ne!(second.index(), own, "{method:?}");
+                    assert_eq!(pick().await.err(), Some(PickError::QueueTimeout));
+                    continue;
+                }
+                // The other server is free, and yet the second one waits, for as long as it may.
+                assert_eq!(pick().await.err(), Some(PickError::QueueTimeout), "{method:?} {affinity:?}");
+                // One waits, and as many as may do so. The third is where the two differ.
+                let (waits, got) = (picker.clone(), std::rc::Rc::new(std::cell::Cell::new(None)));
+                let seen = got.clone();
+                rt::spawn(async move {
+                    let lease = waits.pick_wait_keyed(client(), key, &[], Duration::from_secs(5)).await.expect("its turn");
+                    seen.set(Some(lease.index()));
+                });
+                rt::sleep(Duration::from_millis(5)).await;
+                let third = pick().await;
+                match affinity {
+                    Affinity::Always => assert_eq!(third.err(), Some(PickError::QueueFull), "{method:?}"),
+                    _ => assert_ne!(third.expect("the other one").index(), own, "{method:?}"),
+                }
+                drop(first);
+                rt::sleep(Duration::from_millis(20)).await;
+                assert_eq!(got.get(), Some(own), "it got the server that it waited for");
+            }
+        });
+    }
+}
+
+/// A server that goes away does not hold those who wait for it: their key belongs to another now.
+#[test]
+fn who_waits_for_a_server_that_goes_away_gets_another() {
+    rt::block_on(async {
+        let (p, picker) = affine(Affinity::Always, HashMethod::Consistent);
+        let picker = std::rc::Rc::new(picker);
+        let first = picker.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(1)).await.unwrap();
+        let own = first.index();
+        let (waits, got) = (picker.clone(), std::rc::Rc::new(std::cell::Cell::new(None)));
+        let seen = got.clone();
+        rt::spawn(async move {
+            let lease = waits.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(5)).await;
+            seen.set(Some(lease.map(|l| l.index())));
+        });
+        rt::sleep(Duration::from_millis(5)).await;
+        p.servers()[own].set_admin_state(AdminState::Maint);
+        rt::sleep(Duration::from_millis(50)).await;
+        assert_eq!(got.get(), Some(Ok(1 - own)));
+    });
 }

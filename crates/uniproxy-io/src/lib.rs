@@ -16,6 +16,7 @@ mod sockopt;
 pub mod connect;
 pub mod file;
 pub mod mem;
+pub mod nice;
 pub mod inbox;
 pub mod inherit;
 pub mod link;

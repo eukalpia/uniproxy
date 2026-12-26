@@ -128,6 +128,7 @@ fn of_servers(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, acme_chec
     let mut dns = Dns {
         main: block(main_def, first.prefer, first.net.clone(), cx),
         zones: Vec::new(),
+        ..Dns::default()
     };
     for h in hosts.iter().filter(|h| h.section.as_deref() != Some(main.as_str())) {
         let resolver = match h.section.as_ref().and_then(|n| defs.get(n)) {

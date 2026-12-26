@@ -31,6 +31,7 @@ fn site_options(all: &[&Proxy], cx: &mut Ctx<'_>) -> Option<SiteOptions> {
     o.connection = unify(conn, "режим соединения (httpclose, http-server-close, http-keep-alive)", cx)?.unwrap_or_default();
     o.dontlog_normal = all.iter().any(|p| p.site.dontlog_normal.is_some());
     o.originalto = all.iter().any(|p| p.site.originalto.is_some());
+    o.proxy_headers = all.iter().any(|p| p.site.proxy_headers);
     let fwd: Vec<(Vec<ForwardedParam>, usize)> = all.iter().filter_map(|p| p.site.forwarded.clone()).collect();
     o.forwarded = unify(fwd, "option forwarded", cx)?.unwrap_or_default();
     let names: Vec<(String, usize)> = all.iter().filter_map(|p| p.site.send_name.clone()).collect();

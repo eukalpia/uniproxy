@@ -5,7 +5,7 @@ use crate::interp::{Ctx, Proxy, Server};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
-use uniproxy_config::model::{Address, Backend, BackendTls, Guid, HealthCheck, Replicas, ServerSocket, Sni};
+use uniproxy_config::model::{Address, Affinity, Backend, BackendTls, Balance, Guid, HealthCheck, Replicas, ServerSocket, Sni};
 
 /// Whether `s`'s health checks open a TLS connection even when its data traffic is plain TCP.
 fn uses_check_tls(s: &Server, health: &HealthCheck) -> bool {
@@ -187,6 +187,7 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             proxy_v2,
             max_reuse: s.params.max_reuse.unwrap_or(None),
             non_stick: s.params.non_stick == Some(true),
+            redirect: s.params.redir.clone(),
             disabled: s.params.disabled == Some(true),
             maxqueue: s.params.maxqueue.unwrap_or(0),
             shutdown_when_down: s.params.more.shutdown_when_down,
@@ -217,6 +218,12 @@ pub(super) fn hash_of(back: &crate::interp::Proxy, cx: &mut Ctx<'_>) -> uniproxy
             }
             h.key = first.unwrap_or_default();
         }
+    }
+    // HAProxy's default is to wait for the server of the key. Where no server can be full, or nothing is
+    // hashed, there is nothing to say.
+    let hashes = matches!(&back.balance, Some((Balance::Source | Balance::Uri(_) | Balance::Header(_) | Balance::HeaderDomain(_) | Balance::UrlParam(_) | Balance::Hash(_) | Balance::RdpCookie(_), _)));
+    if hashes && back.servers.iter().any(|s| s.params.maxconn.is_some()) {
+        h.affinity = back.hash_affinity.unwrap_or(Affinity::Always);
     }
     h
 }

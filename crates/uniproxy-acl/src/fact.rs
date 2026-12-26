@@ -29,12 +29,22 @@ pub enum Fact {
     /// `fs.id`: the number of the stream of an HTTP/2 client, or how many requests an HTTP/1
     /// client has sent on its connection.
     ClientStream,
+    /// `bs.id`: the number of the stream on the connection to the server, or how many requests an
+    /// HTTP/1 connection has carried with this one.
+    ServerStream,
+    /// `fs.aborted`, `bs.aborted`: whether the peer has broken off the stream of the request.
+    Aborted(Peer),
+    /// `fs.rst_code`, `bs.rst_code`: the code that it gave with it.
+    ResetCode(Peer),
     /// `srv_name`: of the server that was asked last.
     ServerName,
     /// `so_id`: the number of the listener the connection came in on.
     ListenerId,
     /// `so_name`: the `name` of that listener, when it has one.
     ListenerName,
+    /// The client speaks to a proxy (an address as the target), and the site has `proxy_headers`:
+    /// its credentials are those of `Proxy-Authorization`.
+    AsProxy,
     /// `txn.status`: as in the log.
     Status,
     /// `server_status`: what the server said, whatever the rules made of it.
@@ -77,6 +87,8 @@ pub enum Fact {
     LastRuleLine,
     /// `last_entity`: `file:line` of that rule. No filter of UniProxy interrupts a request.
     LastEntity,
+    /// `waiting_entity`: the rule whose wait had not ended when the request failed (`file:line`).
+    WaitingEntity,
     /// `ssl_fc_*` hello fetches: the ClientHello as the client sent it (bytes, borrowed).
     ClientHello,
     /// `ssl_c_chain_der`, `ssl_c_r_dn`: the client's certificate chain, DER, leaf first.
@@ -101,6 +113,15 @@ pub enum Fact {
     ServerGlitches,
     /// `bc_nb_streams`
     ServerStreams,
+    /// `cpu_calls`, `lat_ns_tot` and their kin: what the work on the request has cost.
+    Cost(Cost),
+}
+
+/// One side of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Peer {
+    Client,
+    Server,
 }
 
 /// What the system knows of the way to a peer. The times are in microseconds.
@@ -114,6 +135,18 @@ pub enum Path {
     Retrans,
     Fackets,
     Reordering,
+}
+
+/// The cost of the task that works on a request. The times are in nanoseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cost {
+    /// How often it ran.
+    Calls,
+    Ran,
+    RanPerCall,
+    /// How long it was ready to run and others were at work.
+    Waited,
+    WaitedPerCall,
 }
 
 /// What a timeout is for.

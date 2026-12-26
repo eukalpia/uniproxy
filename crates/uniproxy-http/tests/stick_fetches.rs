@@ -238,7 +238,7 @@ fn rules_name_only_tables_that_exist() {
         (one, "deny if { src,in_table(tt) }", "there is no stick table 'tt'"),
         (two, "track-sc0 src", "there are 2 stick tables"),
         (one, "deny if { sc_get_gpc(100,0) gt 1 }", "the index must be 0 to 99"),
-        (one, "deny if { sc_conn_cnt(3) gt 1 }", "the counter must be 0, 1 or 2"),
+        (one, "deny if { sc_conn_cnt(100) gt 1 }", "the counter must be 0 to 99"),
     ] {
         let e = build(tables, bad).expect_err(bad);
         assert!(e.contains(why), "{bad}: {e}");
@@ -389,4 +389,23 @@ fn nopurge_keeps_what_a_full_table_has() {
             assert_eq!(b.seen.borrow()[2].header("x-count").unwrap_or_default(), again, "nopurge: {nopurge}");
         });
     }
+}
+
+/// Any of a hundred counters can be used, by a request and by its connection. (HAProxy has three of
+/// them unless `tune.stick-counters` says more.)
+#[test]
+fn counters_after_the_third_work_as_the_first() {
+    let (b, _) = counting_backend(std::time::Duration::ZERO);
+    let yaml = format!(
+        "listen: {{ tcp_request: [\"connection track-sc4 src table t\"] }}\nstick_tables:\n  t: {{ type: ip, size: 100, expire: 1m, store: [http_req_cnt, conn_cnt, gpc0] }}\n  h: {{ type: string, len: 32, size: 100, expire: 1m, store: [http_req_cnt, gpc0] }}\n\
+         sites:\n  a.test:\n    to: [\"{b}\"]\n    http_request:\n      - 'track-sc7 src table t'\n      - 'track-sc99 path table h'\n      - 'track-sc99 src table t'\n      - 'sc-inc-gpc0(99)'\n\
+         \x20   http_response:\n      - 'set-header x-seen \"%[sc_http_req_cnt(7,t)] %[sc_http_req_cnt(99,h)] %[sc_get_gpc0(99,h)] %[sc_tracked(3)]%[sc_tracked(4)]%[sc_tracked(7)]%[sc_tracked(98)]%[sc_tracked(99)]\"'\n"
+    );
+    rt::block_on(async move {
+        let p = proxy(&yaml, HttpOptions::default());
+        let seen = client(move || ["/a", "/a", "/b"].map(|path| one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap().header("x-seen").unwrap())).await;
+        // The entry of the address counts a request for the connection that tracks it and for the request.
+        // The second track of a counter changes nothing.
+        assert_eq!(seen, ["2 1 1 01101", "4 2 2 01101", "6 1 1 01101"]);
+    });
 }

@@ -95,7 +95,7 @@ enum Slot {
     Backend,
     /// `[<backend>/]<server>`
     Server,
-    /// A counter of `track-sc`: 0, 1 or 2.
+    /// A counter of `track-sc`: 0 to 99.
     Counter,
     /// The index of a general purpose counter or tag.
     Index,
@@ -148,6 +148,7 @@ fn slots(name: &str) -> &'static [Slot] {
         "req.cook_names" | "res.cook_names" => &[Delim],
         "req.payload" | "payload" | "res.payload" => &[Int, Int],
         "req.payload_lv" | "payload_lv" | "res.payload_lv" => &[Int, Int, Offset],
+        "distcc_body" | "distcc_param" => &[Str, Int],
         "req.rdp_cookie" | "rdp_cookie" | "req.rdp_cookie_cnt" | "rdp_cookie_cnt" => &[Name],
         "ssl_c_s_dn" | "ssl_c_i_dn" | "ssl_c_r_dn" | "ssl_f_s_dn" | "ssl_f_i_dn" | "ssl_s_s_dn" | "ssl_s_i_dn" => {
             &[Str, Int, Choice(&["", "rfc2253"])]
@@ -241,8 +242,8 @@ fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Resul
         (Slot::HeaderField, Arg::Int(0..=255)) => Ok(()),
         (Slot::HeaderField, Arg::Str(s)) if super::announced::type_of(s).is_some() => Ok(()),
         (Slot::HeaderField, _) => Err(invalid("must be 0 to 255 or a name such as SSL or AUTHORITY")),
-        (Slot::Counter, Arg::Int(0..=2)) | (Slot::Index, Arg::Int(0..=99)) => Ok(()),
-        (Slot::Counter, Arg::Int(_)) => Err(invalid("the counter must be 0, 1 or 2")),
+        (Slot::Counter | Slot::Index, Arg::Int(0..=99)) => Ok(()),
+        (Slot::Counter, Arg::Int(_)) => Err(invalid("the counter must be 0 to 99")),
         (Slot::Index, Arg::Int(_)) => Err(invalid("the index must be 0 to 99")),
         (
             Slot::Str | Slot::Name | Slot::Table | Slot::Frontend | Slot::Backend | Slot::Server | Slot::Delim | Slot::Char | Slot::Choice(_),
@@ -270,6 +271,8 @@ fn check_values(fetch: &'static str, args: &[Arg]) -> Result<(), ArgError> {
             Some(Arg::Int(1..=4)) => Ok(()),
             _ => Err(invalid(1, "the length field must be 1 to 4 bytes".into())),
         },
+        "distcc_body" | "distcc_param" if text(0).len() != 4 => Err(invalid(1, "the token must have exactly 4 characters".into())),
+        "distcc_body" | "distcc_param" if matches!(args.get(1), Some(Arg::Int(..0))) => Err(invalid(2, "the occurrence must not be negative".into())),
         "bool" => match text(0) {
             "true" | "false" | "1" | "0" => Ok(()),
             _ => Err(invalid(1, "must be one of: true, false, 1, 0".into())),

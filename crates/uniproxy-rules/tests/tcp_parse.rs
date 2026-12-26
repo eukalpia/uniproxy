@@ -244,14 +244,16 @@ fn stick_counter_index_and_id_ranges() {
         msg(CNT, "sc-inc-gpc(100,0)").contains("0..99")
             || msg(CNT, "sc-inc-gpc(100,0)").contains("index")
     );
-    assert!(
-        msg(CNT, "sc-inc-gpc(0,3)").contains("0..2")
-            || msg(CNT, "sc-inc-gpc(0,3)").contains("stick")
-    );
+    parse_ok(CNT, "sc-inc-gpc(0,99)");
+    assert!(msg(CNT, "sc-inc-gpc(0,100)").contains("0..99"));
+    parse_ok(CNT, "track-sc12 src");
+    for bad in ["track-sc100 src", "track-sc src", "track-sc07 src", "track-sc-1 src", "track-sc+1 src"] {
+        assert!(msg(CNT, bad).contains("unknown action"), "{bad}");
+    }
     parse_ok(CNT, "sc-inc-gpc0(1)");
     parse_ok(CNT, "sc-inc-gpc1(2)");
     assert!(
-        msg(CNT, "sc-inc-gpc0(5)").contains("0..2") || msg(CNT, "sc-inc-gpc0(5)").contains("stick")
+        msg(CNT, "sc-inc-gpc0(100)").contains("0..99")
     );
 }
 

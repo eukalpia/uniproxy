@@ -20,6 +20,7 @@ mod health_links;
 mod health_named;
 mod http2_limits;
 mod http3;
+mod filters;
 mod global_vars;
 mod health_parse;
 mod error_page_headers;

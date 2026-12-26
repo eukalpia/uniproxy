@@ -4,11 +4,19 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// `api: { token }`. Без токена API только читает (`show ...`).
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApiConfig {
     /// Токен (`Authorization: Bearer ...`) для команд, меняющих состояние. Значение
     /// `env:ИМЯ` читается из переменной окружения при загрузке.
     pub token: Option<String>,
+    /// HAProxy `tune.cli.max-payload-size`: the most bytes that the commands of one request may have.
+    pub max_payload: ByteSize,
+}
+
+impl Default for ApiConfig {
+    fn default() -> ApiConfig {
+        ApiConfig { token: None, max_payload: ByteSize(64 << 10) }
+    }
 }
 
 impl std::fmt::Debug for ApiConfig {
@@ -91,6 +99,38 @@ pub struct RunAs {
     pub worker_id: Option<String>,
     /// HAProxy `anonkey`: the key of `set anon on` when a session gives none. 0: no key.
     pub anon_key: u32,
+    /// HAProxy `quiet`: the worker says nothing while it starts, but why it cannot.
+    pub quiet: bool,
+    /// HAProxy `zero-warning`: a warning ends the start, and `--check`.
+    pub zero_warning: bool,
+    /// HAProxy `warn-blocked-traffic-after`: a thread that has not looked at its connections for so long
+    /// is told of. `None`: it is not.
+    pub warn_blocked_after: Option<Duration>,
+    /// HAProxy `tune.renice.runtime`: the scheduling priority from the moment it serves.
+    pub nice: Option<i32>,
+    /// HAProxy `tune.renice.startup`: that of the start.
+    pub nice_at_start: Option<i32>,
+    /// HAProxy `pp2-never-send-local`: a health check says `PROXY` in its PROXY header of version 2.
+    pub proxy_v2_never_local: bool,
+    /// HAProxy `on-unreliable-rules`.
+    pub unreliable_rules: UnreliableRules,
+    /// HAProxy `cluster-secret`: what the machines behind one address have in common, for QUIC.
+    pub cluster_secret: Option<super::Secret>,
+    /// HAProxy `jwt.decrypt_alg_list`, `jwt.decrypt_enc_list`: tokens with other algorithms are not
+    /// decrypted. `None`: all that there are.
+    pub jwt_decrypt_alg: Option<Vec<String>>,
+    pub jwt_decrypt_enc: Option<Vec<String>>,
+}
+
+/// What is said of a rule that refuses a request for a pattern in its path, which is easy to get around.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UnreliableRules {
+    /// A line at the start.
+    #[default]
+    Notice,
+    /// A warning, which `zero_warning` makes an error.
+    Warn,
+    Ignore,
 }
 
 impl Default for RunAs {
@@ -111,6 +151,16 @@ impl Default for RunAs {
             mworker_max_reloads: 50,
             worker_id: None,
             anon_key: 0,
+            quiet: false,
+            zero_warning: false,
+            warn_blocked_after: None,
+            nice: None,
+            nice_at_start: None,
+            proxy_v2_never_local: false,
+            unreliable_rules: UnreliableRules::Notice,
+            cluster_secret: None,
+            jwt_decrypt_alg: None,
+            jwt_decrypt_enc: None,
         }
     }
 }
@@ -158,6 +208,13 @@ pub struct Limits {
     /// Обновлений таблиц, которые одна сессия `peers` отправляет подряд (HAProxy
     /// `tune.peers.max-updates-at-once`). По умолчанию 200.
     pub peers_max_updates: u32,
+    /// HAProxy `h1-accept-payload-with-any-method`: GET, HEAD and DELETE of HTTP/1.0 may have a body.
+    pub http10_payload: bool,
+    /// HAProxy `tune.streams-elasticity`: requests at once of all HTTP/2 connections together, in
+    /// percent of `max_connections`. 0: every connection has `http2.max_streams`.
+    pub streams_elasticity: u32,
+    /// `tune.glitches.kill.cpu-usage`: 0 to 100 percent.
+    pub glitches_cpu: u8,
     /// За сколько клиент должен прислать заголовки запроса (HAProxy `timeout http-request`).
     /// По умолчанию 10 секунд.
     pub header_timeout: Duration,
@@ -183,6 +240,8 @@ pub struct Limits {
     pub spread_checks: u8,
     /// HAProxy `max-spread-checks`: предел между первой и последней начальной проверкой. `None`: без предела.
     pub max_spread_checks: Option<std::time::Duration>,
+    /// HAProxy `tune.max-checks-per-thread`: so many health checks run at a time. 0: any number.
+    pub max_checks: u32,
     /// `tune.vars.*`: how many bytes the variables may take.
     pub vars: VarLimits,
 }
@@ -221,6 +280,7 @@ impl Default for Limits {
         Limits {
             spread_checks: 0,
             max_spread_checks: None,
+            max_checks: 0,
             max_header: ByteSize(16 * 1024),
             max_body: None,
             max_connections: 100_000,
@@ -234,6 +294,9 @@ impl Default for Limits {
             max_pipes: None,
             spread_connections: SpreadConnections::default(),
             peers_max_updates: 200,
+            http10_payload: false,
+            streams_elasticity: 0,
+            glitches_cpu: 0,
             header_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),
             handshake_timeout: None,

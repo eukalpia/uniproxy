@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::{ArgSpec, FetchDef};
 use crate::ctx::Ctx;
-use crate::fact::{Fact, Of, Stage};
+use crate::fact::{Cost, Fact, Of, Peer, Stage};
 use crate::sample::{Kind, Sample};
 
 macro_rules! facts {
@@ -36,6 +36,11 @@ pub(super) static FACTS: &[FetchDef] = facts![
     "cur_max_retries" Int Fact::MaxRetries(Of::Request);
     "http_first_req" Bool Fact::FirstRequest;
     "fs.id" Int Fact::ClientStream;
+    "bs.id" Int Fact::ServerStream;
+    "fs.aborted" Bool Fact::Aborted(Peer::Client);
+    "bs.aborted" Bool Fact::Aborted(Peer::Server);
+    "fs.rst_code" Int Fact::ResetCode(Peer::Client);
+    "bs.rst_code" Int Fact::ResetCode(Peer::Server);
     "srv_name" Str Fact::ServerName;
     "so_id" Int Fact::ListenerId;
     "so_name" Str Fact::ListenerName;
@@ -57,9 +62,15 @@ pub(super) static FACTS: &[FetchDef] = facts![
     "res.cache_hit" Bool Fact::CacheHit;
     "res.cache_name" Str Fact::CacheName;
     "res.comp_algo" Str Fact::Compression;
+    "cpu_calls" Int Fact::Cost(Cost::Calls);
+    "cpu_ns_tot" Int Fact::Cost(Cost::Ran);
+    "cpu_ns_avg" Int Fact::Cost(Cost::RanPerCall);
+    "lat_ns_tot" Int Fact::Cost(Cost::Waited);
+    "lat_ns_avg" Int Fact::Cost(Cost::WaitedPerCall);
     "last_rule_file" Str Fact::LastRuleFile;
     "last_rule_line" Int Fact::LastRuleLine;
     "last_entity" Str Fact::LastEntity;
+    "waiting_entity" Str Fact::WaitingEntity;
     "fc_pp_authority" Str Fact::Announced(0x02);
     "fc_pp_unique_id" Str Fact::Announced(0x05);
 ];

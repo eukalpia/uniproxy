@@ -122,6 +122,8 @@ pub struct Server {
     /// HAProxy `max-reuse`; `None` — no limit.
     pub(super) max_reuse: Option<u32>,
     non_stick: bool,
+    /// HAProxy `redir`: GET and HEAD are answered with a redirect to this place, followed by the path.
+    pub redirect: Option<Arc<str>>,
     pub(super) active: AtomicU32,
     /// Состояние по активным и пассивным проверкам.
     pub(super) up: AtomicBool,
@@ -230,6 +232,7 @@ impl Server {
             send_proxy: spec.send_proxy,
             max_reuse: spec.max_reuse,
             non_stick: spec.non_stick,
+            redirect: spec.redirect,
             active: AtomicU32::new(0),
             up: AtomicBool::new(true),
             history: History::from(monotonic_ms()),
@@ -736,6 +739,11 @@ impl Server {
     /// Requests that wait for this server and no other.
     pub fn queued(&self) -> usize {
         self.own_queue.now()
+    }
+
+    /// Whether as many wait for it as may (`maxqueue`).
+    pub(super) fn queue_is_full(&self) -> bool {
+        self.maxqueue > 0 && self.queued() >= self.maxqueue as usize
     }
 
     pub(super) fn has_room(&self) -> bool {

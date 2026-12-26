@@ -11,7 +11,7 @@ pub fn parse_text(text: &str) -> Result<Vec<Command>, ParseError> {
 }
 
 /// Parses a body of command lines, each with its payload if it has one.
-pub(super) fn parse_text_with_limits(text: &str, limits: &Limits) -> Result<Vec<Command>, ParseError> {
+pub fn parse_text_with_limits(text: &str, limits: &Limits) -> Result<Vec<Command>, ParseError> {
     let mut out = Vec::new();
     let mut lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
     while let Some(line) = lines.next() {

@@ -352,6 +352,9 @@ fn tcp_backend<'a>(backends: &HashMap<&str, &'a Proxy>, name: &str, line: usize,
         cx.diags.error(back.line, format!("в бэкенде \"{name}\" нет серверов"));
         return None;
     }
+    if let Some(s) = servers.iter().find(|s| s.params.redir.is_some()) {
+        cx.diags.warn(s.line, "redir в TCP не переносится: перенаправить можно только запрос HTTP");
+    }
     if let Some(s) = servers.iter().find(|s| s.params.maxqueue.unwrap_or(0) > 0) {
         cx.diags.warn(s.line, "maxqueue в TCP не переносится: у сервера нет закреплённых клиентов, которые ждали бы именно его");
     }
@@ -361,13 +364,16 @@ fn tcp_backend<'a>(backends: &HashMap<&str, &'a Proxy>, name: &str, line: usize,
 /// The pool of one backend: its servers, checks, pins, stick rules and timeouts to servers.
 fn pool_of(p: &Proxy, name: &str, line: usize, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -> Option<(TcpPool, TcpClientTimeouts)> {
     let (back, servers) = tcp_backend(backends, name, line, cx)?;
+    if let Some(s) = servers.iter().find(|s| s.params.track.is_some()) {
+        cx.diags.error(s.line, "track: в mode tcp не переносится, только у серверов HTTP");
+        return None;
+    }
     let mut backends_out = backend_list(&servers, cx)?;
     super::persist::minconns(&mut backends_out, &servers);
     let ListenerPins { use_server, force_persist, persist, redispatch } = tcp_pins(back, &servers, &mut backends_out, cx)?;
-    backends_out.iter_mut().for_each(|b| (b.maxqueue, b.pool_name) = (0, None));
+    backends_out.iter_mut().for_each(|b| (b.maxqueue, b.pool_name, b.redirect) = (0, None, None));
     let health = health_of(back, &servers, &mut backends_out, true, cx)?;
     let balance = tcp_balance(back, cx)?;
-    super::persist::check_hash(back, &balance, &backends_out, cx);
     let stick = tcp_stick(back, cx)?;
     let retries = tcp_retries(back, cx)?;
     let backend_tls = share_tls(&servers, &mut backends_out, false, &health, cx)?;

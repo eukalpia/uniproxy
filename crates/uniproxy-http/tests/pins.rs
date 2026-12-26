@@ -147,3 +147,19 @@ fn ignore_persist_drops_the_cookie_for_matching_requests() {
         assert!(ignored.header("set-cookie").is_none(), "no cookie is inserted for an ignored request");
     });
 }
+
+/// `use_server` may take the name from the request. A name that no server has is as no rule, and a
+/// server that is down is not taken.
+#[test]
+fn use_server_takes_the_name_that_a_format_gives() {
+    rt::block_on(async {
+        let (b0, b1) = (backend(|_| ok("b0")), backend(|_| ok("b1")));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to:\n      - addr: \"{}\"\n        name: s0\n      - \"127.0.0.1:1\"\n      - addr: \"{}\"\n        name: s1\n    balance: first\n    health: off\n    use_server: [\"%[req.hdr(x-server),lower,regsub(no such,s0)] if {{ req.hdr(x-server) -m found }}\"]\n",
+            b0.addr, b1.addr
+        );
+        let p = proxy(&cfg, opts());
+        let got = client(move || ["", "X-Server: S1\r\n", "X-Server: s9\r\n"].map(|h| one(p, &get(h)).unwrap().body)).await;
+        assert_eq!(got, [&b"b0"[..], b"b1", b"b0"]);
+    });
+}

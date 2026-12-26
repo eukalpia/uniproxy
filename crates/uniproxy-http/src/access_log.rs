@@ -158,7 +158,7 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     match ex.status {
         _ if ex.denied => fe.denied(),
         429 => fe.denied(),
-        400..=499 if matches!(ex.term, "PR" | "cR" | "CR") => fe.error(),
+        400..=499 if matches!(ex.term, "PR" | "PT" | "cR" | "CR") => fe.error(),
         _ => {}
     }
     let Some(r) = route else { return };
@@ -362,6 +362,9 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     fn term_state(&self) -> Option<[u8; 2]> {
         let t = self.ex.term.as_bytes();
         (t.len() == 2).then(|| [t[0], t[1]])
+    }
+    fn term_cookie(&self) -> Option<[u8; 2]> {
+        Some(self.ex.cookies)
     }
     fn actconn(&self) -> Option<u64> {
         Some(self.place.w.svc.global().open() as u64)

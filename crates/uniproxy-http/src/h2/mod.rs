@@ -10,6 +10,7 @@
 //! traits as an HTTP/1 one, and a request to a server is a byte stream that speaks HTTP/1.
 
 mod call;
+mod elastic;
 mod link;
 mod origin;
 mod serve;

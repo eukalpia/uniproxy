@@ -79,7 +79,7 @@ fn its_port_is_taken_only_for_datagrams() {
 #[test]
 fn the_limits_have_bounds() {
     let c = load(
-        "limits:\n  http3: {max_streams: 250, max_total_streams: 9000, stream_window: 1m, connection_window: 4m, send_window: 2m, idle_timeout: 1m, congestion: bbr, retry_from: 0, max_handshakes: 50, max_resets_per_second: 10, glitches_threshold: 7, migration: false, segmentation: false, websocket: false}\n",
+        "limits:\n  http3: {max_streams: 250, max_total_streams: 9000, stream_window: 1m, connection_window: 4m, send_window: 2m, idle_timeout: 1m, congestion: bbr, retry_from: 0, max_handshakes: 50, max_resets_per_second: 10, stateless_resets_per_second: 200, glitches_threshold: 7, migration: false, segmentation: false, websocket: false}\n",
     );
     let wanted = Http3 {
         max_streams: 250,
@@ -92,6 +92,7 @@ fn the_limits_have_bounds() {
         retry_from: 0,
         max_handshakes: 50,
         max_resets_per_second: 10,
+        stateless_resets_per_second: Some(200),
         glitches_threshold: 7,
         migration: false,
         segmentation: false,

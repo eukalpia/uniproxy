@@ -245,7 +245,11 @@ impl Link {
     fn feed(self: &Rc<Self>, id: u64, mut data: Bytes, end: bool) -> bool {
         loop {
             let now = self.now_ms();
-            let fed = self.http.borrow_mut().recv(id, &mut data, end, now);
+            let fed = {
+                let mut http = self.http.borrow_mut();
+                http.forgive(self.client.forgives());
+                http.recv(id, &mut data, end, now)
+            };
             self.settle();
             if fed.is_err() {
                 return false;
@@ -273,9 +277,12 @@ impl Link {
                         served.inbox.close(headers);
                     }
                 }
-                Event::Reset { stream, .. } => {
+                Event::Reset { stream, code, by_peer } => {
                     let served = self.streams.borrow_mut().remove(&stream);
                     if let Some(served) = served {
+                        if by_peer {
+                            served.inbox.broken_off(code.0);
+                        }
                         served.stop();
                         drop(served);
                         self.let_others_go_on();
@@ -292,7 +299,7 @@ impl Link {
     /// Starts serving a request in a task of its own; a reset of the stream ends the task.
     fn start(self: &Rc<Self>, id: u64, headers: Fields, end: bool) {
         let Some(request) = Request::of(&self.client, id, &headers, end) else {
-            Request::rejected(&self.client, id, &headers);
+            Request::rejected(&self.client, id, &headers, true);
             let now = self.now_ms();
             self.http.borrow_mut().reject_stream(id, ErrorCode::H3_MESSAGE_ERROR, now);
             return;

@@ -101,3 +101,52 @@ fn h1_case_adjust_is_turned_on_by_its_options() {
     let d = fail(&format!("global\n    h1-case-adjust a-b A-C\n{}", web("")));
     assert!(has_error(&d, 2, "только регистром"), "{d:#?}");
 }
+
+#[test]
+fn how_the_process_starts_is_carried() {
+    use std::time::Duration;
+    let src = format!("global\n    quiet\n    zero-warning\n    warn-blocked-traffic-after 50\n    tune.renice.runtime 5\n    tune.renice.startup 10\n    tune.renice.startup 12\n{}", web(""));
+    let run = ok(&src).0.run;
+    assert!(run.quiet && run.zero_warning);
+    assert_eq!((run.warn_blocked_after, run.nice, run.nice_at_start), (Some(Duration::from_millis(50)), Some(5), Some(12)));
+    for (line, needle) in [("warn-blocked-traffic-after 2s", "от 1 до 1000"), ("tune.renice.runtime 20", "от -20 до 19"), ("quiet yes", "без аргументов")] {
+        assert!(has_error(&fail(&format!("global\n    {line}\n{}", web(""))), 2, needle), "{line}");
+    }
+}
+
+#[test]
+fn limits_of_the_process_and_its_api_are_carried() {
+    let of = |lines: &str| ok(&format!("global\n{lines}{}", web(""))).0;
+    assert_eq!(of("    on-unreliable-rules warn\n").run.unreliable_rules, uniproxy_config::model::UnreliableRules::Warn);
+    let cfg = of("    pp2-never-send-local\n    tune.cli.max-payload-size 1m\n    tune.max-checks-per-thread 20\n");
+    assert_eq!((cfg.run.proxy_v2_never_local, cfg.api.max_payload.0, cfg.limits.max_checks), (true, 1 << 20, 20));
+    let cfg = of("    jwt.decrypt_alg_list ALL:!dir\n    jwt.decrypt_enc_list A256GCM\n");
+    assert_eq!(cfg.run.jwt_decrypt_alg.unwrap(), ["A128KW", "A192KW", "A256KW", "A128GCMKW", "A256GCMKW"]);
+    assert_eq!(cfg.run.jwt_decrypt_enc.unwrap(), ["A256GCM"]);
+    let (_, told) = ok(&format!("global\n    tune.stick-counters 12\n{}", web("")));
+    assert!(!told.iter().any(|d| d.message.contains("stick-counters")), "{told:?}");
+    assert!(has_error(&fail(&format!("global\n    tune.stick-counters 101\n{}", web(""))), 2, "от 0 до 100"));
+    // An algorithm that is not managed here is told of, and nothing else is let in for it.
+    let (cfg, told) = ok(&format!("global\n    jwt.decrypt_alg_list ECDH-ES:dir\n{}", web("")));
+    assert_eq!(cfg.run.jwt_decrypt_alg.unwrap(), ["dir"]);
+    assert!(has_warning(&told, 2, "ECDH-ES"), "{told:?}");
+    assert!(has_error(&fail(&format!("global\n    jwt.decrypt_alg_list ECDH-ES\n{}", web(""))), 2, "ни одного"));
+}
+
+#[test]
+fn the_secret_of_a_cluster_and_bodies_of_http10_are_carried() {
+    let of = |lines: &str| ok(&format!("global\n    {lines}\n{}", web(""))).0;
+    assert_eq!(of("cluster-secret 0123456789abcdef").run.cluster_secret.unwrap().0, "0123456789abcdef");
+    assert!(of("h1-accept-payload-with-any-method").limits.http10_payload);
+    assert_eq!(of("tune.streams-elasticity 1000").limits.streams_elasticity, 1000);
+    assert!(has_error(&fail(&format!("global\n    tune.streams-elasticity 50\n{}", web(""))), 2, "от 100"));
+    assert!(has_error(&fail(&format!("global\n    cluster-secret short\n{}", web(""))), 2, "16 символов"));
+}
+
+/// HAProxy compresses with this level wherever it compresses; without it our own stays.
+#[test]
+fn the_level_of_compression_goes_to_the_sites() {
+    let of = |line: &str| ok(&format!("global\n    nbthread 1\n{line}{}", web("    compression algo gzip\n"))).0.sites[0].compress.as_ref().unwrap().level;
+    assert_eq!((of(""), of("    tune.comp.maxlevel 3\n")), (None, Some(3)));
+    assert!(has_error(&fail(&format!("global\n    tune.comp.maxlevel 10\n{}", web(""))), 2, "от 1 до 9"));
+}

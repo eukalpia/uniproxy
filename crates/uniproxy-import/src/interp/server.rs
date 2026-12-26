@@ -2,6 +2,7 @@
 
 use super::server_dns::{self, ServerDns};
 use super::server_more::{self, ServerMore};
+use super::server_from;
 use super::server_proxy::{self, Introduction};
 use super::server_socket;
 use super::server_tls::{self, ServerTls};
@@ -27,6 +28,10 @@ pub struct ServerParams {
     pub hash_key: Option<NodeKey>,
     /// `non-stick`, `stick`.
     pub non_stick: Option<bool>,
+    /// `track [<backend>/]<server>`
+    pub track: Option<(Option<String>, String)>,
+    /// `redir`
+    pub redir: Option<String>,
     /// `id <n>`: the number of the server in its backend (HAProxy `id`).
     pub id: Option<u32>,
     /// `guid <string>`: a name unique in the whole configuration.
@@ -95,7 +100,16 @@ pub(super) fn default_server(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inh
         inherited,
         &[Kind::Defaults, Kind::Backend, Kind::Listen],
     ) {
-        let mut params = p.default_server.clone();
+        let Some((name, args)) = server_from::own_name(args, &p.servers, line, cx) else { return };
+        // Those of a `defaults` section stay there: only `srv:NAME/...` finds them.
+        if name.is_some() && inherited {
+            return;
+        }
+        let so_far = || match &name {
+            Some(name) => p.named_defaults.get(name).cloned().unwrap_or_default(),
+            None => p.default_server.clone(),
+        };
+        let Some((mut params, args)) = server_from::begin(p, args, so_far, line, cx) else { return };
         server_params(&mut params, args, line, cx);
         // HAProxy refuses these in default-server (default_ok 0): a name is for one server.
         for kw in ["id", "guid"] {
@@ -104,7 +118,10 @@ pub(super) fn default_server(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inh
                 return;
             }
         }
-        p.default_server = params;
+        match name {
+            Some(name) => drop(p.named_defaults.insert(name, params)),
+            None => p.default_server = params,
+        }
     }
 }
 
@@ -114,8 +131,8 @@ pub(super) fn server(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         cx.diags.error(line, "server: нужны имя и адрес");
         return;
     };
-    let mut params = p.default_server.clone();
-    server_params(&mut params, &args[2..], line, cx);
+    let Some((mut params, rest)) = server_from::begin(p, &args[2..], || p.default_server.clone(), line, cx) else { return };
+    server_params(&mut params, rest, line, cx);
     let addr = server_addr(&addr_word.text, None, line, cx);
     p.servers.push(Server {
         name: name.text.clone(),
@@ -247,10 +264,22 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 }
                 params.http2 = Some(h2);
             }
-            "track" | "redir" | "check-port" => {
+            "redir" => match next_value(args, &mut i) {
+                Some(place) if ["http://", "https://"].iter().any(|s| place.starts_with(s)) => params.redir = Some(place),
+                _ => cx.diags.error(line, "server: redir: нужен полный адрес с http:// или https://: с относительным клиент ходил бы по кругу"),
+            },
+            "track" => match next_value(args, &mut i) {
+                Some(of) => {
+                    params.track = Some(match of.split_once('/') {
+                        Some((back, server)) => (Some(back.to_string()), server.to_string()),
+                        None => (None, of),
+                    });
+                }
+                None => cx.diags.error(line, "server: track: нужно имя сервера или <бэкенд>/<сервер>"),
+            },
+            "from" => {
                 i += 1;
-                cx.diags
-                    .error(line, format!("server: параметр \"{opt}\" не переносится"));
+                cx.diags.error(line, "server: from может стоять только перед всеми параметрами");
             }
             other => {
                 cx.diags

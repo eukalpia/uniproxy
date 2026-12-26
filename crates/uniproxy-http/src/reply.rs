@@ -115,6 +115,8 @@ pub(crate) struct Resume {
     pub stage: ResumeStage,
     pub next: usize,
     pub edits: uniproxy_rules::Edits,
+    /// The rule that waits, if one does.
+    pub rule: Option<std::sync::Arc<uniproxy_rules::Pos>>,
 }
 
 impl Resume {

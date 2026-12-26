@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
-use uniproxy_config::model::{CertOptions, CertRef, ClientAuth};
-use uniproxy_tls::{ClientSetup, LiveConfig, Certs, ServedCerts, TlsParams};
+use uniproxy_config::model::{CertOptions, CertRef, ClientAuth, GlobalTls};
+use uniproxy_tls::{ClientSetup, Issuers, LiveConfig, Certs, ServedCerts, TlsParams};
 
 /// Reads files. A relative path starts from the directory of the configuration.
 #[derive(Clone, Copy)]
@@ -15,6 +15,8 @@ pub(crate) struct Files<'a> {
     key_del_ext: bool,
     /// `tls.cert_options`.
     options: &'a [CertOptions],
+    /// `tls.issuers`.
+    issuers: Option<&'a Issuers>,
 }
 
 /// A certificate and its key: the name they are served under (the path), and both as PEM.
@@ -65,17 +67,23 @@ impl ClientPem {
 impl<'a> Files<'a> {
     /// `dir`: that of the configuration, if it is in a file.
     pub(crate) fn of(dir: Option<&'a Path>) -> Files<'a> {
-        Files { dir: dir.unwrap_or(Path::new("")), key_del_ext: false, options: &[] }
+        Files { dir: dir.unwrap_or(Path::new("")), key_del_ext: false, options: &[], issuers: None }
     }
 
-    /// `ssl-load-extra-del-ext`: the key of `foo.crt` is looked up as `foo.key`.
-    pub(crate) fn with_del_ext(self, on: bool) -> Files<'a> {
-        Files { key_del_ext: on, ..self }
+    /// As the `tls` block of the configuration says. `issuers`: see [`Files::issuers`].
+    pub(crate) fn of_config(dir: Option<&'a Path>, tls: &'a GlobalTls, issuers: &'a Issuers) -> Files<'a> {
+        Files { key_del_ext: tls.key_del_ext, options: &tls.cert_options, issuers: Some(issuers), ..Files::of(dir) }
     }
 
-    /// `tls.cert_options`, which apply to whatever names one of their certificates.
-    pub(crate) fn with_options(self, options: &'a [CertOptions]) -> Files<'a> {
-        Files { options, ..self }
+    /// The chains in the directory `tls.issuers`.
+    pub(crate) fn issuers(dir: Option<&Path>, tls: &GlobalTls) -> Result<Issuers, String> {
+        let mut out = Issuers::default();
+        let Some(path) = &tls.issuers else { return Ok(out) };
+        let (files, what) = (Files::of(dir), "tls.issuers");
+        for file in files.files(path, what)? {
+            out.add_pem(&files.read(&file, what)?).map_err(|e| format!("{what}: {}: {e}", file.display()))?;
+        }
+        Ok(out)
     }
 
     /// A path of the configuration as the process uses it: a relative one starts from the directory
@@ -105,7 +113,7 @@ impl<'a> Files<'a> {
         // A bundle member keeps its suffix (HAProxy: del-ext "won't try to remove them").
         let bundle_member = matches!(cert.extension().and_then(|e| e.to_str()), Some("rsa" | "ecdsa" | "dsa"));
         let beside = if self.key_del_ext && !bundle_member { cert.with_extension("key") } else { PathBuf::from(format!("{name}.key")) };
-        let cert = self.read(cert, what)?;
+        let mut cert = self.read(cert, what)?;
         let key_file = key.map(|k| k.display().to_string());
         let key = match key {
             Some(key) => self.read(key, what)?,
@@ -114,6 +122,9 @@ impl<'a> Files<'a> {
                 self.read(&beside, what).map_err(|e| format!("{e} (и в {name} ключа нет)"))?
             }
         };
+        if let Some(issuers) = self.issuers {
+            issuers.complete(&mut cert);
+        }
         Ok(Pair { name, key_file, cert, key, ocsp, issuer, ocsp_update })
     }
 
@@ -273,11 +284,12 @@ mod tests {
         std::fs::write(dir.join("a.pem.ocsp"), b"beside").unwrap();
         std::fs::write(dir.join("named.der"), b"named").unwrap();
         std::fs::write(dir.join("ca.pem"), b"issuer").unwrap();
-        let mut options = [CertOptions { cert: "a.pem".into(), ocsp: Some("named.der".into()), issuer: Some("ca.pem".into()), ocsp_update: true }];
-        let pair = Files::of(Some(&dir)).with_options(&options).pair(Path::new("a.pem"), None, "tls.certs").unwrap();
+        let mut tls = GlobalTls { cert_options: vec![CertOptions { cert: "a.pem".into(), ocsp: Some("named.der".into()), issuer: Some("ca.pem".into()), ocsp_update: true }], ..GlobalTls::default() };
+        let nobody = Issuers::default();
+        let pair = Files::of_config(Some(&dir), &tls, &nobody).pair(Path::new("a.pem"), None, "tls.certs").unwrap();
         assert_eq!((pair.ocsp.as_deref(), pair.issuer.as_deref(), pair.ocsp_update), (Some(&b"named"[..]), Some(&b"issuer"[..]), true));
-        options[0].ocsp = Some("missing.der".into());
-        let missing = Files::of(Some(&dir)).with_options(&options).pair(Path::new("a.pem"), None, "tls.certs");
+        tls.cert_options[0].ocsp = Some("missing.der".into());
+        let missing = Files::of_config(Some(&dir), &tls, &nobody).pair(Path::new("a.pem"), None, "tls.certs");
         std::fs::remove_dir_all(&dir).ok();
         assert!(missing.is_err_and(|e| e.contains("missing.der")), "a file that is named must be there");
     }
@@ -309,7 +321,7 @@ mod tests {
         let ck = rcgen::generate_simple_self_signed(vec!["c.test".to_string()]).unwrap();
         std::fs::write(dir.join("c.crt"), ck.cert.pem()).unwrap();
         std::fs::write(dir.join("c.key"), ck.signing_key.serialize_pem()).unwrap();
-        let with = Files::of(Some(&dir)).with_del_ext(true).pair(Path::new("c.crt"), None, "tls.certs");
+        let with = Files::of_config(Some(&dir), &GlobalTls { key_del_ext: true, ..GlobalTls::default() }, &Issuers::default()).pair(Path::new("c.crt"), None, "tls.certs");
         let without = Files::of(Some(&dir)).pair(Path::new("c.crt"), None, "tls.certs");
         std::fs::remove_dir_all(&dir).ok();
         assert!(with.is_ok(), "the key is c.key");

@@ -79,3 +79,25 @@ fn a_redirect_with_a_location_longer_than_8_kib_gets_the_after_response_rules() 
         assert!(head.contains("\r\nX-After: yes\r\n"), "the rule's field is there: {}", head.len());
     });
 }
+
+/// Who stands between an HTTP/1.0 client and us may not see the body of a GET, and take it for a
+/// request. HTTP/1.1 is clear about it, and so is a POST of either.
+#[test]
+fn a_get_of_http10_with_a_body_is_refused_unless_it_is_allowed() {
+    let (b, _) = counting_backend(std::time::Duration::ZERO);
+    let ask = |limits: &str| {
+        let yaml = format!("{limits}\nsites:\n  a.test:\n    to: [\"{b}\"]\n");
+        rt::block_on(async move {
+            let p = proxy(&yaml, HttpOptions::default());
+            client(move || {
+                let of = |method: &str, version: &str, length: usize| {
+                    one(p, format!("{method} / HTTP/{version}\r\nHost: a.test\r\nContent-Length: {length}\r\n\r\n{}", "x".repeat(length)).as_bytes()).unwrap().status
+                };
+                [of("GET", "1.0", 5), of("DELETE", "1.0", 5), of("GET", "1.0", 0), of("GET", "1.1", 5), of("POST", "1.0", 5)]
+            })
+            .await
+        })
+    };
+    assert_eq!(ask(""), [413, 413, 200, 200, 200]);
+    assert_eq!(ask("limits: { http10_payload: true }"), [200; 5]);
+}

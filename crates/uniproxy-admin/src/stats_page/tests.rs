@@ -20,7 +20,7 @@ fn keeper(backend: &str, servers: impl Iterator<Item = String>, threads: usize) 
     let pool = Pool::with_limits(specs, Algo::RoundRobin);
     count_servers(&stats, id, &pool).unwrap();
     let gate = Gate::new("http", 100, Global::new(100));
-    let shown = Backend { id, name: backend.into(), number: 2, guid: None, pool: pool.clone(), published: None };
+    let shown = Backend { id, name: backend.into(), number: 2, guid: None, pool: pool.clone(), published: None, filters: Default::default() };
     (StatsKeeper::new(vec![Overview { mode: Mode::Http, stats, frontends: vec![gate], backends: vec![shown] }], threads), pool)
 }
 

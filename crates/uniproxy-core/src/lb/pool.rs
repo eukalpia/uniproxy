@@ -86,6 +86,8 @@ pub struct ServerSpec {
     pub max_reuse: Option<u32>,
     /// `non-stick`: no stick entry is written for what this server answers.
     pub non_stick: bool,
+    /// HAProxy `redir` (see [`Server::redirect`]).
+    pub redirect: Option<Arc<str>>,
     /// `name`: what it is called; `None`: as its address.
     pub name: Option<String>,
     /// While the backend has dynamic cookies, such a one names it instead of `cookie`.
@@ -121,6 +123,7 @@ impl ServerSpec {
             cut_backups_when_back: false,
             max_reuse: None,
             non_stick: false,
+            redirect: None,
             name: None,
             dynamic: false,
             number: 0,
@@ -153,6 +156,7 @@ impl ServerSpec {
             cut_backups_when_back: b.shutdown_backups_when_up,
             max_reuse: b.max_reuse,
             non_stick: b.non_stick,
+            redirect: b.redirect.as_deref().map(Into::into),
             dynamic: false,
             name: b.name.clone(),
             number: b.id,

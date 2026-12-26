@@ -202,7 +202,15 @@ pub(super) async fn respond<O: Outlet>(
     let mut shown_kind = if upgrade { shown_kind } else { kind_after(resp.status, shown_kind, plan.client_head) };
     let mut muted = shown_kind == BodyKind::None && kind != BodyKind::None;
     ex.status = resp.status;
-    let with_cookie = if upgrade { None } else { persistence_cookie(plan, route, lease, &resp) };
+    let with_cookie = match route.cookie.as_deref().filter(|_| !upgrade && !plan.persistence.ignored) {
+        Some(cookie) => {
+            let id = lease.server().cookie_id();
+            let (fields, letter) = cookie.respond(plan.persistence.cookie.as_ref(), id.as_deref().unwrap_or_default(), unix_now32(), resp.headers, plan.post);
+            ex.cookies[1] = letter;
+            fields
+        }
+        None => None,
+    };
     let with_cookie = with_cookie.as_deref().map(borrowed);
     if let Some(f) = &with_cookie {
         resp.headers = f;
@@ -560,6 +568,9 @@ async fn run_rules(
                     Ok(()) => {}
                     Err(BodyError::Timeout) if no_fail => ahead.look().await,
                     Err(e) => {
+                        if let (Some(txn), Some(rule)) = (&plan.txn, sets[list].waiting(&edits)) {
+                            txn.held_by(rule.to_string());
+                        }
                         let late = matches!(e, BodyError::Timeout);
                         let fail = if late { Fail::Answer(504, "sD") } else { Fail::Answer(502, "SD") };
                         return Ruled { edited: Some(Edited::Fail(fail)), ..Ruled::default() };
@@ -638,20 +649,6 @@ pub(super) fn backend_view<'a>(conn: &'a ServerConn, lease: &Lease, reused: bool
         socket: server.tcp(),
         usage: conn.usage(),
     }
-}
-
-/// The headers with the persistence cookie for the server that answered: added (insert mode,
-/// when the client does not hold a valid one yet), or put into the server's own cookie.
-fn persistence_cookie(plan: &Plan, route: &ProxyRoute, lease: &Lease, resp: &Response<'_, '_>) -> Option<Owned> {
-    let cookie = route.cookie.as_deref().filter(|_| !plan.persistence.ignored)?;
-    let id = lease.server().cookie_id();
-    let id = id.as_deref().unwrap_or_default();
-    if let Some(all) = cookie.rewrite_response(resp.headers, id) {
-        return Some(all);
-    }
-    let added = cookie.response_headers(plan.persistence.cookie.as_ref(), id, unix_now32(), resp.headers, plan.post)?;
-    let own = resp.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec()));
-    Some(own.chain(added.into_iter().map(|(n, v)| (n.to_vec(), v))).collect())
 }
 
 /// The server's `Content-Length` on a response without a body, where it describes the would-be

@@ -305,3 +305,11 @@ fn a_cookie_attr_with_a_semicolon_is_an_error_with_its_line() {
     let d = fail(&src);
     assert!(d.iter().any(|x| x.message.contains("attr")), "{d:#?}");
 }
+
+#[test]
+fn use_server_with_a_format_gives_every_server_its_name() {
+    let (cfg, _) = ok(&app("    use-server %[req.hdr(x-server)] if is_admin\n", TWO));
+    let p = only_proxy(&cfg, "a.example.com");
+    assert_eq!(p.use_server, [UseServer { server: "%[req.hdr(x-server)]".into(), cond: Some("if is_admin".into()) }]);
+    assert_eq!(p.backends.iter().map(|b| b.name.as_deref()).collect::<Vec<_>>(), [Some("s1"), Some("s2")]);
+}

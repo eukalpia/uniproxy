@@ -267,3 +267,15 @@ fn an_alt_svc_rule_of_the_file_stays_and_the_config_loads() {
     let (cfg, _) = ok(src);
     assert!(cfg.listen.http3.is_some());
 }
+
+/// HAProxy gives one stream a part of what all of them may receive ahead.
+#[test]
+fn the_part_of_a_stream_becomes_its_window() {
+    let window = |lines: &[&str]| ok(&doc(lines, &["bind :443 ssl crt /etc/a.pem", "bind quic4@:443 ssl crt /etc/a.pem"])).0.limits.http3.stream_window;
+    assert_eq!(window(&["tune.quic.fe.stream.data-ratio 50", "tune.quic.fe.stream.rxbuf 2m"]), 1 << 20);
+    assert_eq!(window(&["tune.quic.fe.stream.data-ratio 90"]), (1 << 20) * 90 / 100);
+    assert_eq!(window(&["tune.quic.fe.stream.data-ratio 1"]), 64 << 10);
+    let (cfg, _) = ok(&doc(&["tune.quic.sec.stateless-reset-rate 200"], &["bind :443 ssl crt /etc/a.pem", "bind quic4@:443 ssl crt /etc/a.pem"]));
+    assert_eq!(cfg.limits.http3.stateless_resets_per_second, Some(200));
+    assert!(!fail(&doc(&["tune.quic.fe.stream.data-ratio 101"], &["bind :80"])).is_empty());
+}

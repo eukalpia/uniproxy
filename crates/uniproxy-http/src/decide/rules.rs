@@ -16,7 +16,7 @@ use uniproxy_h1::{BodyKind, Header, Request};
 use uniproxy_rt::Parting;
 use uniproxy_route::{HeaderLookup, RequestView, RouteId, is_suspicious_path};
 use uniproxy_rules::logfmt::RuleInfo;
-use uniproxy_rules::{EditedCtx, Edits, RuleSet, Suspend, Verdict};
+use uniproxy_rules::{Pos, EditedCtx, Edits, RuleSet, Suspend, Verdict};
 
 use super::plan::Persistence;
 use crate::stick::Sticking;
@@ -88,7 +88,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     let svc = &d.w.svc;
     let auth = AuthCtx {
         lists: &svc.userlists,
-        header: header(d.parts.req.headers, b"authorization"),
+        header: header(d.parts.req.headers, if d.parts.place.speaks_to_proxy(d.parts.req.target) { b"proxy-authorization" } else { b"authorization" }),
         known: &memo.auth,
         confirmed: &memo.user,
         pending: RefCell::new(None),
@@ -201,7 +201,8 @@ impl Eval<'_> {
                 Suspend::Lookup => self.lookup(),
             };
             let next = self.edits.as_ref().map_or(0, Edits::resume_at);
-            return Err(self.wait(why, stage, next));
+            let rule = self.edits.as_ref().and_then(|e| set.waiting(e)).cloned();
+            return Err(self.wait_for(rule, why, stage, next));
         }
         self.edits.iter().for_each(|e| self.memo.moved.set(*e.client()));
         let r = match verdict {
@@ -293,8 +294,13 @@ impl Eval<'_> {
 
     /// Stops here until `why` is over. The rules go on with rule `next` of `stage`.
     pub(super) fn wait(&mut self, why: Wait, stage: ResumeStage, next: usize) -> Halt {
+        self.wait_for(None, why, stage, next)
+    }
+
+    /// The same, when it is `rule` that waits.
+    fn wait_for(&mut self, rule: Option<Arc<Pos>>, why: Wait, stage: ResumeStage, next: usize) -> Halt {
         let edits = self.edits.take().unwrap_or_default();
-        Halt::Wait { why, resume: Some(Box::new(Resume { stage, next, edits })) }
+        Halt::Wait { why, resume: Some(Box::new(Resume { stage, next, edits, rule })) }
     }
 
     /// Calls `f` with the request as the rules have left it, and the scratch space of the rules. The
@@ -396,21 +402,23 @@ impl Eval<'_> {
     fn persistence(&mut self, route: usize, proxy: &ProxyRoute) -> Persistence {
         let pins = &self.d.w.svc.route_pins[route];
         if pins.say_nothing() {
-            return Persistence { server: None, forced: proxy.persist, force_persist: false, ignored: false, cookie: None };
+            return Persistence { forced: proxy.persist, ..Persistence::default() };
         }
         self.seen(|ctx, scratch| {
             let by_rule = pins.force_persist.iter().any(|c| c.eval(ctx, scratch));
             let forced = proxy.persist || by_rule;
-            let server = pins.use_server.iter().find_map(|(server, cond)| {
-                let on = cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
-                (on && (forced || server.takes_its_own())).then(|| server.number())
+            let server = pins.use_server.iter().find_map(|(used, cond)| {
+                if !cond.as_ref().is_none_or(|c| c.eval(ctx, scratch)) {
+                    return None;
+                }
+                used.server(ctx, scratch).filter(|s| forced || s.takes_its_own()).map(|s| s.number())
             });
             Persistence {
                 server,
                 forced,
                 force_persist: by_rule,
                 ignored: pins.ignore_persist.iter().any(|c| c.eval(ctx, scratch)),
-                cookie: None,
+                ..Persistence::default()
             }
         })
     }

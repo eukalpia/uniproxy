@@ -53,6 +53,8 @@ impl Stages {
 impl Arrival {
     /// The request of `conn` that began at `began`; `last` is when the one before it was over.
     pub fn new(w: &Worker, conn: &ClientConn, stream: u64, last: Option<Instant>, began: Instant, read: Option<Instant>) -> Arrival {
+        // (Its connection may have been at work for others before.)
+        uniproxy_rt::restart_task_cost();
         let (since, ready) = last.map_or((conn.accepted, conn.ready), |t| (t, t));
         Arrival { number: w.number(), first: last.is_none(), stream, since, ready, began, read }
     }

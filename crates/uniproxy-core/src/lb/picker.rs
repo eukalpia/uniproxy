@@ -7,6 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use uniproxy_config::model::Affinity;
+
 use super::Algo;
 use super::hashed::{HashMethod, bound};
 use super::keys::{client_key, mix64};
@@ -25,6 +27,8 @@ pub enum PickError {
     NoServer,
     /// Все доступные серверы заняты до `max_connections`, а очередь истекла.
     QueueTimeout,
+    /// The server that the key belongs to is full, and as many wait for it as may.
+    QueueFull,
 }
 
 /// What says which server a request is meant for.
@@ -129,7 +133,7 @@ impl Picker {
         let hashes = matches!(self.pool.algo, Algo::Source | Algo::Hash) && self.pool.hash.method != HashMethod::Rendezvous;
         if hashes {
             let (mut elig, mut tier) = (self.eligible.borrow_mut(), self.tier.borrow_mut());
-            self.snapshot(&servers, &mut tier, &mut elig, &[]);
+            self.snapshot(&servers, &mut tier, &mut elig, &[], Affinity::MaxConn);
             self.table.borrow_mut().sync(&self.pool.tables, self.pool.hash, &servers, &tier);
         }
     }
@@ -223,12 +227,53 @@ impl Picker {
         avoid: &[u64],
         limit: Duration,
     ) -> Result<Lease, PickError> {
-        let got = match self.for_any(client.into(), key, avoid, Patience::Waits) {
+        let client = client.into();
+        if self.pool.hash.affinity != Affinity::MaxConn
+            && let Some(key) = self.key_of(client, key)
+        {
+            return self.wait_for_own(key, avoid, limit).await;
+        }
+        let got = match self.for_any(client, key, avoid, Patience::Waits) {
             Joined::Has(lease) => Some(lease),
             Joined::Nothing | Joined::Waits(None) => None,
             Joined::Waits(Some(waiting)) => self.wait(waiting, limit).await?,
         };
         got.ok_or(PickError::NoServer)
+    }
+
+    /// What a balancer that hashes goes by; `None` for the others, and for a request without it.
+    fn key_of(&self, client: Option<IpAddr>, key: Option<u64>) -> Option<u64> {
+        match self.pool.algo {
+            Algo::Source => client.map(client_key),
+            Algo::Hash => key,
+            _ => None,
+        }
+    }
+
+    /// The server that `key` belongs to, for which it waits when that one is full (`hash.affinity`).
+    async fn wait_for_own(&self, key: u64, avoid: &[u64], limit: Duration) -> Result<Lease, PickError> {
+        // The server may leave the pool while it is waited for, and then the key belongs to another. The
+        // request does not get more time by that.
+        let by = uniproxy_rt::now() + limit;
+        for _ in 0..=self.servers().len() {
+            let seat = self.own_seat(key, avoid)?;
+            if let Some(lease) = self.wait_for(&seat, false, by.saturating_duration_since(uniproxy_rt::now())).await? {
+                return Ok(lease);
+            }
+        }
+        Err(PickError::QueueFull)
+    }
+
+    fn own_seat(&self, key: u64, avoid: &[u64]) -> Result<Seat, PickError> {
+        let servers = self.servers();
+        let (mut elig, mut tier) = (self.eligible.borrow_mut(), self.tier.borrow_mut());
+        match self.snapshot(&servers, &mut tier, &mut elig, avoid, self.pool.hash.affinity) {
+            Snap::Some => {}
+            Snap::Full => return Err(PickError::QueueFull),
+            Snap::None => return Err(PickError::NoServer),
+        }
+        let at = self.pick_keyed(&servers, &elig, &tier, key).ok_or(PickError::NoServer)?;
+        Ok(Seat::new(&servers, at))
     }
 
     /// Waits until the line has a place for this request, or none any more (`None`).
@@ -287,7 +332,7 @@ impl Picker {
         for _ in 0..=servers.len() {
             let mut elig = self.eligible.borrow_mut();
             let mut tier = self.tier.borrow_mut();
-            match self.snapshot(&servers, &mut tier, &mut elig, avoid) {
+            match self.snapshot(&servers, &mut tier, &mut elig, avoid, Affinity::MaxConn) {
                 Snap::Some => {}
                 Snap::Full => return Attempt::Full,
                 Snap::None => return Attempt::None,
@@ -299,12 +344,10 @@ impl Picker {
                 Algo::Random => self.pick_random(&servers, elig),
                 Algo::RandomDraws(n) => self.pick_random_draws(&servers, elig, n),
                 Algo::First => elig.iter().position(|&e| e),
-                algo @ (Algo::Source | Algo::Hash) => {
-                    match if algo == Algo::Source { client.map(client_key) } else { key } {
-                        Some(k) => self.pick_keyed(&servers, elig, &tier, k),
-                        None => self.pick_round_robin(&servers, &tier, elig),
-                    }
-                }
+                Algo::Source | Algo::Hash => match self.key_of(client, key) {
+                    Some(k) => self.pick_keyed(&servers, elig, &tier, k),
+                    None => self.pick_round_robin(&servers, &tier, elig),
+                },
             }) else {
                 return Attempt::None;
             };
@@ -331,8 +374,14 @@ impl Picker {
     ///
     /// Servers at `max_connections` stay in the tier but are not eligible; when every
     /// usable server of the tier is full the result is `Full` (queue, as HAProxy does,
-    /// rather than spill over to backups).
-    fn snapshot(&self, servers: &[Arc<Server>], tier: &mut [bool], elig: &mut [bool], avoid: &[u64]) -> Snap {
+    /// rather than spill over to backups). With another `affinity` than that a server that is full
+    /// can be waited for, and is eligible as long as that is so.
+    fn snapshot(&self, servers: &[Arc<Server>], tier: &mut [bool], elig: &mut [bool], avoid: &[u64], affinity: Affinity) -> Snap {
+        let takes = |s: &Server| match affinity {
+            Affinity::MaxConn => s.has_room(),
+            Affinity::Always => true,
+            Affinity::MaxQueue => s.has_room() || !s.queue_is_full(),
+        };
         let avoided = |s: &Server| !avoid.is_empty() && avoid.contains(&s.number());
         // Without allbackups only the first usable backup server is in the backup tier.
         let first_backup = if self.pool.allbackups { None } else { servers.iter().position(|s| s.backup && s.usable()) };
@@ -343,7 +392,7 @@ impl Picker {
                 *t = in_tier && s.usable();
                 let ok = *t && !avoided(s);
                 usable |= ok;
-                *e = ok && s.has_room();
+                *e = ok && takes(s);
             }
             if let Some(factor) = self.bounded_factor() {
                 bound(servers, tier, elig, factor);
@@ -351,7 +400,7 @@ impl Picker {
                 // request was refused there), the others are better than waiting.
                 if !elig.contains(&true) {
                     for (i, (e, s)) in elig.iter_mut().zip(servers).enumerate() {
-                        *e = tier[i] && !avoided(s) && s.has_room();
+                        *e = tier[i] && !avoided(s) && takes(s);
                     }
                 }
             }

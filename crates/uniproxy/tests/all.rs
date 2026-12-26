@@ -78,6 +78,7 @@ mod tcp_tls_facts;
 mod tracing;
 mod reload_listeners;
 mod server_state;
+mod start_options;
 mod stats_file;
 mod stats_page;
 mod shutdown;

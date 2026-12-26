@@ -17,6 +17,7 @@ fn dns(servers: &[&NameServer]) -> DnsConfig {
     let nameservers = servers.iter().enumerate().map(|(i, s)| Nameserver { name: i.to_string(), addr: s.addr }).collect();
     let hold = Hold { nx: AGES, refused: AGES, timeout: AGES, other: AGES, ..Hold::default() };
     let client = Config {
+        accept: Default::default(),
         nameservers,
         accepted_payload_size: 1232,
         resolve_retries: 2,

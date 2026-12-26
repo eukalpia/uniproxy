@@ -26,7 +26,11 @@ pub struct QuicTune {
     /// `tune.quic.fe.stream.max-concurrent`.
     pub max_streams: Option<u32>,
     /// `tune.quic.fe.stream.rxbuf`: what all streams of a connection may receive ahead.
+    /// `tune.quic.sec.stateless-reset-rate`
+    pub stateless_resets: Option<u32>,
     pub connection_window: Option<u32>,
+    /// `tune.quic.fe.stream.data-ratio`
+    pub stream_part: Option<u32>,
     /// `tune.quic.fe.cc.max-win-size`: the window of a connection.
     pub send_window: Option<u32>,
     /// `tune.quic.fe.sec.retry-threshold`.
@@ -69,12 +73,25 @@ pub struct Http3Limits {
     pub max_streams: Option<u32>,
     pub max_total_streams: Option<u32>,
     pub glitches: Option<u32>,
+    /// `tune.quic.sec.stateless-reset-rate`
+    pub stateless_resets: Option<u32>,
     pub connection_window: Option<u32>,
+    /// `tune.quic.fe.stream.data-ratio`: the part of it that one stream may have, in percent.
+    pub stream_part: Option<u32>,
     pub send_window: Option<u32>,
     pub idle_timeout: Option<Duration>,
     pub congestion: Option<Congestion>,
     pub retry_from: Option<u32>,
     pub segmentation: Option<bool>,
+}
+
+impl Http3Limits {
+    /// `limits.http3.stream_window`, if a part is given: at least as much as one buffer.
+    pub fn stream_window(&self) -> Option<u32> {
+        const USUAL: u32 = 1 << 20;
+        let whole = u64::from(self.connection_window.unwrap_or(USUAL));
+        Some((whole * u64::from(self.stream_part?) / 100).clamp(64 << 10, 4 << 20) as u32)
+    }
 }
 
 /// The `tune.quic.*` keywords that have no counterpart, with why.
@@ -83,10 +100,8 @@ const NOT_TAKEN: &[(&str, &str)] = &[
     ("fe.cc.hystart", "HyStart++ UniProxy не переключает"),
     ("fe.cc.max-frame-loss", "предел потерянных кадров UniProxy не задаёт"),
     ("fe.cc.reorder-ratio", "порог переупорядочивания пакетов UniProxy задаёт сам"),
-    ("fe.stream.data-ratio", "доля rxbuf на поток UniProxy не задаёт: окно тела запроса (stream_window) своё"),
     ("fe.tx.pacing", "темп отправки UniProxy задаёт сам"),
     ("mem.tx-max", "память передачи QUIC у HAProxy общая для всех соединений, UniProxy ограничивает каждое (send_window)"),
-    ("sec.stateless-reset-rate", "ограничения Stateless Reset UniProxy не задаёт отдельно"),
     ("interop", "тестов совместимости QUIC в UniProxy нет"),
     ("zero-copy-fwd-send", "копирование при передаче UniProxy выбирает сам"),
 ];
@@ -273,7 +288,9 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "fe.stream.max-concurrent",
         "fe.stream.max-total",
         "fe.stream.rxbuf",
+        "fe.stream.data-ratio",
         "fe.sec.retry-threshold",
+        "sec.stateless-reset-rate",
         "fe.sec.glitches-threshold",
         "fe.tx.udp-gso",
         "fe.cc.max-win-size",
@@ -335,6 +352,14 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             Some(n) => q.connection_window = Some(take(n, 64 << 10, 16 << 20, kw, line, cx) as u32),
             None => cx.diags.error(line, format!("{kw}: \"{text}\" — не размер (1m, 64k)")),
         },
+        "sec.stateless-reset-rate" => {
+            let Some(n) = count(text, kw, line, cx) else { return true };
+            q.stateless_resets = Some(take(n, 1, 1_000_000, kw, line, cx) as u32);
+        }
+        "fe.stream.data-ratio" => match text.parse::<u32>() {
+            Ok(n) if n <= 100 => q.stream_part = Some(n),
+            _ => cx.diags.error(line, format!("{kw}: нужно число от 0 до 100")),
+        },
         "fe.cc.max-win-size" => {
             let Some(n) = size(text, kw, line, cx) else { return true };
             q.send_window = Some(take(n, 64 << 10, 16 << 20, kw, line, cx) as u32);
@@ -391,6 +416,8 @@ fn network(o: &ListenOptions) -> ListenOptions {
 /// `limits.http3` of the global settings and of the bind lines (which must agree).
 pub(crate) fn limits(q: &QuicTune, keys: &QuicKeys) -> Http3Limits {
     Http3Limits {
+        stream_part: q.stream_part,
+        stateless_resets: q.stateless_resets,
         max_streams: q.max_streams,
         max_total_streams: q.max_total_streams,
         glitches: q.glitches,

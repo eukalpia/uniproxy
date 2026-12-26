@@ -183,3 +183,16 @@ fn a_server_may_be_reached_in_its_own_way() {
     // As in HAProxy, not at run time.
     assert!(refused(HTTP, "10.0.0.1:80 tcp-ut 5s").contains("tcp-ut"));
 }
+
+/// `redir` is of the configuration only, as in HAProxy, and of HTTP.
+#[test]
+fn redir_is_carried_to_an_http_route() {
+    use crate::common::{fail, ok, only_proxy};
+    let http = |line: &str| format!("listen web\n    mode http\n    bind :8080\n    acl a hdr(host) -i a.example.com\n    use_backend app if a\nbackend app\n    mode http\n    {line}\n");
+    let (cfg, _) = ok(&http("server s1 10.0.0.1:80 redir http://img1.example.com check"));
+    assert_eq!(only_proxy(&cfg, "a.example.com").backends[0].redirect.as_deref(), Some("http://img1.example.com"));
+    assert!(fail(&http("server s1 10.0.0.1:80 redir /img")).iter().any(|d| d.message.contains("полный адрес")));
+    let (cfg, told) = ok("listen db\n    mode tcp\n    bind :5432\n    server a 10.0.0.1:5432 redir http://img1.example.com\n");
+    assert_eq!(cfg.tcp[0].pool.backends[0].redirect, None);
+    assert!(told.iter().any(|d| d.message.contains("redir в TCP")), "{told:?}");
+}

@@ -351,6 +351,11 @@
               "required": [],
               "type": "object"
             },
+            "redirect": {
+              "description": "GET и HEAD к этому серверу не передаются: клиент получает 302 на этот адрес, за которым следует путь запроса (HAProxy redir). Остальные методы сервер обслуживает как обычно.",
+              "pattern": "^https?://[^\\s]+$",
+              "type": "string"
+            },
             "replicas": {
               "description": "Каждый адрес имени — отдельный сервер, не больше стольких (HAProxy server-template). Для SRV-имени (_http._tcp.app) — сколько записей брать, по умолчанию 10.",
               "maximum": 1000,
@@ -1394,6 +1399,10 @@
           "$ref": "#/$defs/certRef",
           "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}."
         },
+        "issuers": {
+          "description": "Каталог (или файл) с цепочками (issuers-chain-path в HAProxy): сертификат без промежуточных получает цепочку того, кто его подписал. В каждом файле сначала сам издатель, за ним те, кто выше.",
+          "type": "string"
+        },
         "key_del_ext": {
           "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy).",
           "type": "boolean"
@@ -1491,6 +1500,16 @@
     "hash": {
       "additionalProperties": false,
       "properties": {
+        "affinity": {
+          "default": "maxconn",
+          "description": "Что делать, когда сервер ключа занят (hash-preserve-affinity в HAProxy). maxconn: взять следующий для этого ключа; always: ждать в очереди своего сервера; maxqueue: ждать, пока его очередь не полна (maxqueue сервера).",
+          "enum": [
+            "maxconn",
+            "always",
+            "maxqueue"
+          ],
+          "type": "string"
+        },
         "avalanche": {
           "description": "Дополнительно перемешать результат функции. По умолчанию true, при function: none — false.",
           "type": "boolean"
@@ -1832,6 +1851,13 @@
     "limits": {
       "additionalProperties": false,
       "properties": {
+        "glitches_cpu": {
+          "default": 0,
+          "description": "Соединение, набравшее glitches_threshold нарушений, закрывать, только когда его поток занят хотя бы на столько процентов (tune.glitches.kill.cpu-usage в HAProxy). 0 — закрывать всегда.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
         "handshake_timeout": {
           "$ref": "#/$defs/duration",
           "description": "За сколько клиент должен закончить рукопожатие TLS. По умолчанию как header_timeout."
@@ -1839,6 +1865,11 @@
         "header_timeout": {
           "$ref": "#/$defs/duration",
           "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s."
+        },
+        "http10_payload": {
+          "default": false,
+          "description": "Принимать тело у GET, HEAD и DELETE по HTTP/1.0 (h1-accept-payload-with-any-method в HAProxy). По умолчанию такой запрос получает 413: старые посредники тела не видят и приняли бы его за следующий запрос.",
+          "type": "boolean"
         },
         "http2": {
           "additionalProperties": false,
@@ -1864,6 +1895,15 @@
             "initial_window": {
               "$ref": "#/$defs/size",
               "description": "Окно потока, от 64k до 1m. По умолчанию 64k."
+            },
+            "log_errors": {
+              "default": "stream",
+              "description": "О каких ошибках клиентов HTTP/2 писать в журнал доступа: connection — о тех, что закрыли соединение, stream — ещё и о запросах, отвергнутых в своём потоке (tune.h2.log-errors в HAProxy).",
+              "enum": [
+                "none",
+                "connection",
+                "stream"
+              ]
             },
             "max_frame_size": {
               "$ref": "#/$defs/size",
@@ -1994,6 +2034,12 @@
               "$ref": "#/$defs/size",
               "description": "Отправленных байт, получение которых клиент ещё не подтвердил, от 64k до 16m. По умолчанию 1m."
             },
+            "stateless_resets_per_second": {
+              "description": "Сколько раз в секунду ответить, что соединения здесь уже нет (Stateless Reset), на все потоки вместе (tune.quic.sec.stateless-reset-rate в HAProxy). По умолчанию 50 на поток.",
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            },
             "stream_window": {
               "$ref": "#/$defs/size",
               "description": "Непрочитанных байт одного запроса, от 64k до 4m. По умолчанию 512k."
@@ -2013,6 +2059,13 @@
         "max_body": {
           "$ref": "#/$defs/size",
           "description": "Без ограничения, если не задано."
+        },
+        "max_checks": {
+          "default": 0,
+          "description": "Сколько проверок здоровья идёт одновременно, остальные ждут очереди (tune.max-checks-per-thread в HAProxy). 0 — без предела.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
         },
         "max_compression_cpu": {
           "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100.",
@@ -2142,6 +2195,13 @@
             "even",
             "off"
           ]
+        },
+        "streams_elasticity": {
+          "default": 0,
+          "description": "Запросов одновременно у всех соединений HTTP/2 вместе, в процентах от max_connections (tune.streams-elasticity в HAProxy): чем больше клиентов, тем меньше запросов сразу разрешено новому соединению. 0: каждому http2.max_streams; иначе не меньше 100.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
         },
         "vars": {
           "additionalProperties": false,
@@ -4626,6 +4686,11 @@
               "default": false,
               "type": "boolean"
             },
+            "proxy_headers": {
+              "default": false,
+              "description": "Перед прокси: запрос с адресом в первой строке (GET http://…) показывает пароль в Proxy-Authorization, а не в Authorization, и правило auth отвечает 407 (option http-use-proxy-header).",
+              "type": "boolean"
+            },
             "restrict_req_hdr_names": {
               "description": "По умолчанию preserve, а для FastCGI delete.",
               "enum": [
@@ -5873,6 +5938,10 @@
     "api": {
       "additionalProperties": false,
       "properties": {
+        "max_payload": {
+          "$ref": "#/$defs/size",
+          "description": "Сколько байт команд с их данными может быть в одном запросе, от 1k до 64m (tune.cli.max-payload-size в HAProxy). По умолчанию 64k."
+        },
         "token": {
           "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ.",
           "type": "string"
@@ -5932,6 +6001,17 @@
       "additionalProperties": false,
       "description": "Кого и как часто спрашивать об адресах серверов, заданных именем.",
       "properties": {
+        "accept": {
+          "default": "ipv4,ipv6",
+          "description": "Адреса каких семейств вообще годятся, для всех имён процесса (dns-accept-family в HAProxy). Других не спрашивают и не берут. auto: IPv6, только пока у системы есть путь к нему.",
+          "enum": [
+            "ipv4",
+            "ipv6",
+            "ipv4,ipv6",
+            "ipv6,ipv4",
+            "auto"
+          ]
+        },
         "attempts": {
           "default": 3,
           "maximum": 10,
@@ -7018,6 +7098,10 @@
             }
           ]
         },
+        "cluster_secret": {
+          "description": "Общий секрет машин за одним адресом (cluster-secret в HAProxy), не короче 16 символов, или env:ИМЯ: любая из них узнаёт QUIC-токены, которые выдала другая. По умолчанию случайный.",
+          "type": "string"
+        },
         "cpu_map": {
           "description": "auto: поток i привязывается к i-му CPU (только Linux). По умолчанию off.",
           "enum": [
@@ -7039,6 +7123,33 @@
           "$ref": "#/$defs/duration",
           "description": "Сколько ждать соединения после SIGTERM/SIGINT, по умолчанию 30s."
         },
+        "jwt_decrypt_alg": {
+          "description": "Какие алгоритмы ключа принимают конвертеры jwt_decrypt_* (jwt.decrypt_alg_list в HAProxy). По умолчанию все.",
+          "items": {
+            "enum": [
+              "dir",
+              "A128KW",
+              "A192KW",
+              "A256KW",
+              "A128GCMKW",
+              "A256GCMKW"
+            ]
+          },
+          "type": "array"
+        },
+        "jwt_decrypt_enc": {
+          "description": "Какие шифры содержимого принимают конвертеры jwt_decrypt_* (jwt.decrypt_enc_list в HAProxy). По умолчанию все.",
+          "items": {
+            "enum": [
+              "A128GCM",
+              "A256GCM",
+              "A128CBC-HS256",
+              "A192CBC-HS384",
+              "A256CBC-HS512"
+            ]
+          },
+          "type": "array"
+        },
         "max_open_files": {
           "description": "Мягкий лимит открытых файлов (RLIMIT_NOFILE). По умолчанию — лимит системы.",
           "maximum": 10000000,
@@ -7048,6 +7159,18 @@
         "mworker_max_reloads": {
           "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50.",
           "minimum": 0,
+          "type": "integer"
+        },
+        "nice": {
+          "description": "Приоритет рабочего процесса с начала обслуживания, см. setpriority(2) (tune.renice.runtime в HAProxy).",
+          "maximum": 19,
+          "minimum": -20,
+          "type": "integer"
+        },
+        "nice_at_start": {
+          "description": "Приоритет на время старта: чтения файлов, сертификатов, списков (tune.renice.startup в HAProxy).",
+          "maximum": 19,
+          "minimum": -20,
           "type": "integer"
         },
         "node": {
@@ -7067,13 +7190,36 @@
           "pattern": "^/",
           "type": "string"
         },
+        "proxy_v2_never_local": {
+          "default": false,
+          "description": "Проверка здоровья шлёт в заголовке PROXY v2 команду PROXY без адресов, а не LOCAL: для серверов, которые LOCAL не понимают (pp2-never-send-local в HAProxy).",
+          "type": "boolean"
+        },
+        "quiet": {
+          "default": false,
+          "description": "Рабочий процесс при старте молчит, кроме причины, по которой не стартовал (quiet в HAProxy). Предупреждения остаются в show startup-logs.",
+          "type": "boolean"
+        },
         "strict_limits": {
           "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false.",
           "type": "boolean"
         },
+        "unreliable_rules": {
+          "default": "notice",
+          "description": "Что говорить при старте о правилах, которые отказывают по образцу в пути или запросе (deny if { path_beg /x }): их легко обойти другим написанием (on-unreliable-rules в HAProxy). warn — предупреждение, для zero_warning это ошибка.",
+          "enum": [
+            "notice",
+            "warn",
+            "ignore"
+          ]
+        },
         "user": {
           "description": "Пользователь после открытия портов (вместо root).",
           "type": "string"
+        },
+        "warn_blocked_after": {
+          "$ref": "#/$defs/duration",
+          "description": "Сообщать, если поток столько не возвращался к своим соединениям, от 1ms до 1s (warn-blocked-traffic-after в HAProxy). По умолчанию не сообщается."
         },
         "worker_id": {
           "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте.",
@@ -7081,6 +7227,11 @@
           "minLength": 1,
           "pattern": "^[A-Za-z0-9._:-]+$",
           "type": "string"
+        },
+        "zero_warning": {
+          "default": false,
+          "description": "Предупреждение при старте — ошибка: процесс не стартует, --check не проходит (zero-warning в HAProxy).",
+          "type": "boolean"
         }
       },
       "required": [],

@@ -67,3 +67,12 @@ fn a_regex_on_bytes_that_come_later_waits_for_them() {
     let rules = "      - \"inspect-delay 5s\"\n      - \"content reject if { req.payload(0,5) -m reg ^hel }\"\n";
     assert_eq!(talk_in_parts("regex", rules, "he", "llo"), "");
 }
+
+/// The example of HAProxy's manual: the size of the file decides, and it comes after other tokens.
+#[test]
+fn a_rule_waits_for_a_token_of_distcc() {
+    let rules = "      - \"inspect-delay 5s\"\n      - \"content reject if { distcc_param(DOTI) gt 1000 }\"\n      - \"content accept if { distcc_param(DOTI) -m found }\"\n";
+    let first = "DIST00000003ARGC00000001ARGV00000003gccDO";
+    assert_eq!(talk_in_parts("distcc-small", rules, first, "TI00000002ab"), format!("{first}TI00000002ab!"));
+    assert_eq!(talk_in_parts("distcc-large", rules, first, "TI00001000ab"), "");
+}

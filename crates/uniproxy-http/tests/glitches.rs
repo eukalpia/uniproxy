@@ -31,7 +31,7 @@ fn with_http1_there_is_one_request_and_nothing_goes_on_after_a_glitch() {
 #[test]
 fn a_client_with_many_requests_is_counted() {
     let (b, _) = counting_backend(Duration::from_millis(100));
-    let seen = log_lines("%HP %[fc_nb_streams] %[fc_glitches]", &telling(&b.to_string()), 3, |p| {
+    let seen = log_lines("%HP %[fc_nb_streams] %[fc_glitches]", &telling(&b.to_string()), 4, |p| {
         let mut c = Client::connect(p);
         // A field that HTTP/2 does not have.
         let bad = c.send("GET", "a.test", "/bad", &[("connection", "close")], None);
@@ -45,7 +45,8 @@ fn a_client_with_many_requests_is_counted() {
         assert_eq!(c.read(last).header("x-seen"), Some("1 1 1 0"));
     });
     // The line of `/open` may be written when `/last` is here already.
-    assert_eq!((&*seen[0], &*seen[2]), ("/get 2 1", "/last 1 1"), "{seen:?}");
+    // The first is of the request that was refused.
+    assert_eq!((&*seen[0], &*seen[1], &*seen[3]), ("<BADREQ> 0 1", "/get 2 1", "/last 1 1"), "{seen:?}");
 }
 
 /// A server that answers `/bad` with more than it has announced, and the first other request
@@ -84,4 +85,31 @@ fn a_server_with_many_requests_is_counted() {
         .await;
         assert_eq!(b.connections.get(), 1);
     });
+}
+
+/// `limits.http2.log_errors`: what the log hears of clients that break the protocol: of a request that
+/// is refused on its stream, and of a connection that has to end.
+#[test]
+fn the_log_hears_of_errors_as_far_as_it_wants_to() {
+    use std::io::{Read, Write};
+    let (b, _) = counting_backend(Duration::ZERO);
+    let lines_with = |option: &str, want: usize| {
+        let rest = format!("    to: \"{b}\"\nlimits: {{ http2: {{ {option} }} }}\n");
+        log_lines("%ST %HM", &rest, want, |p| {
+            // A target that HTTP/1 could not carry is refused on its stream.
+            let mut c = Client::connect(p);
+            let bad = c.send("GET", "a.test", "/a b", &[], None);
+            assert!(c.read(bad).reset.is_some());
+            // Not a frame of anything.
+            let mut raw = connect(p);
+            raw.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").unwrap();
+            raw.write_all(&[0xff; 64]).unwrap();
+            let mut rest = Vec::new();
+            let _ = raw.read_to_end(&mut rest);
+            assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 200);
+        })
+    };
+    assert_eq!(lines_with("log_errors: stream", 3), ["400 <BADREQ>", "400 <BADREQ>", "200 GET"]);
+    assert_eq!(lines_with("log_errors: connection", 2), ["400 <BADREQ>", "200 GET"]);
+    assert_eq!(lines_with("log_errors: none", 1), ["200 GET"]);
 }

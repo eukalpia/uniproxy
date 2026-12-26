@@ -111,6 +111,11 @@ struct Http {
 }
 
 /// The settings of `tls.ocsp`, as the update task takes them: delays in seconds.
+/// `run.jwt_decrypt_alg` and `run.jwt_decrypt_enc`.
+fn jwt_algorithms(config: &Config) -> Result<(), String> {
+    uniproxy_acl::conv::allow_only_jwe(config.run.jwt_decrypt_alg.as_deref(), config.run.jwt_decrypt_enc.as_deref()).map_err(|e| format!("run.jwt_decrypt: {e}"))
+}
+
 fn ocsp_policy(o: &uniproxy_config::model::OcspUpdate) -> uniproxy_tls::OcspPolicy {
     uniproxy_tls::OcspPolicy {
         update: o.update,
@@ -125,6 +130,10 @@ impl Services {
     /// `open_files`: how many files the sites may hold open to send them.
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, open_files: usize, dir: Option<&Path>) -> Result<Services, String> {
         uniproxy_core::health::spread::set(config.limits.spread_checks, config.limits.max_spread_checks);
+        uniproxy_core::health::crowd::set_most(config.limits.max_checks);
+        uniproxy_core::proxy_protocol::never_send_local(config.run.proxy_v2_never_local);
+        uniproxy_admin::set_max_payload(config.api.max_payload.0 as usize);
+        jwt_algorithms(config)?;
         uniproxy_core::health::set_node(&config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()));
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
@@ -138,8 +147,9 @@ impl Services {
         let stick = stick_tables(config, threads)?;
         let spoe = uniproxy_core::agents::compile_registry(config, &acls)?;
         let lookups = Arc::new(servers::lookups(config)?);
-        let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups, spoe: &spoe };
-        let files = Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options);
+        let issuers = Files::issuers(dir, &config.tls)?;
+        let files = Files::of_config(dir, &config.tls, &issuers);
+        let all = Common { files, config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups, spoe: &spoe };
         let mut certs = Arc::new(ServedCerts::default());
         let http = if config.sites.is_empty() { None } else { Some(http(&all, &certs)?) };
         if http.as_ref().is_none_or(|h| h.https.is_none()) {
@@ -467,13 +477,15 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
             TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
         }
     }
-    let (files, certs) = (Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options), Arc::new(ServedCerts::default()));
+    let issuers = Files::issuers(dir, &config.tls)?;
+    let (files, certs) = (Files::of_config(dir, &config.tls, &issuers), Arc::new(ServedCerts::default()));
     for t in &config.tcp {
         tcp_tls(t, config, &certs, files)?;
     }
     if let Some(t) = &config.listen.admin_tls {
         certs::admin(t, &certs, &config.tls.policy, files)?;
     }
+    jwt_algorithms(config)?;
     let mut said = Vec::new();
     if !config.sites.is_empty() {
         let opts = http_options(&acls, dir, mail);
@@ -553,6 +565,8 @@ pub(crate) fn alert_of(alerts: Option<&EmailAlerts>, mail: Option<&Arc<Mail>>, l
 
 /// What the sites and the TCP listeners are all built with.
 pub(crate) struct Common<'a> {
+    /// Where certificates are read from.
+    pub(crate) files: Files<'a>,
     pub(crate) config: &'a Config,
     pub(crate) runtime: &'a Runtime,
     pub(crate) threads: usize,
@@ -585,7 +599,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     svc.warnings.iter().for_each(|w| note!("warning: {w}"));
     let (mut https, mut http3, mut acme) = (None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
-    if let Some((h, address)) = certs::https(config, certs, Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options))?.zip(config.listen.https.as_ref()) {
+    if let Some((h, address)) = certs::https(config, certs, all.files)?.zip(config.listen.https.as_ref()) {
         if let Some(a) = &h.acme {
             svc = svc.with_acme_challenges(a.challenges.clone());
         }

@@ -56,10 +56,11 @@ pub(super) fn of_rules(route_names: &[String], routes: &[RouteRt]) -> Names {
     }
 }
 
-/// Whether anything asks which rule was the last (`last_rule_file`, `last_rule_line`): only then
-/// is that kept from one list of rules to the next, and for the log.
+/// Whether anything asks which rule was the last (`last_rule_file`, `last_rule_line`, `last_entity`),
+/// or which one waited (`waiting_entity`): only then is that kept from one list of rules to the
+/// next, and for the log.
 pub(super) fn reads_last_rule(config: &Config) -> bool {
-    let asks = |text: &str| text.contains("last_rule_");
+    let asks = |text: &str| ["last_rule_", "last_entity", "waiting_entity"].iter().any(|name| text.contains(name));
     let any = |rules: &[RuleText]| rules.iter().any(|r| asks(&r.text));
     let format = |f: &LogFormat| matches!(f, LogFormat::Haproxy(text) if asks(text));
     let sd = |t: &Option<String>| t.as_deref().is_some_and(asks);

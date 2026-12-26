@@ -127,3 +127,17 @@ fn the_queueing_and_buffer_settings_are_named_as_not_carried_over() {
     assert!(has_warning(&d, 3, "tune.bufsize.large"));
     assert!(has_warning(&d, 4, "logurilen"));
 }
+
+#[test]
+fn errors_and_glitches_of_clients_are_carried() {
+    let of = |line: &str| {
+        let limits = ok(&format!("global\n    {line}\nlisten web\n    mode http\n    bind :8080\n    server s1 10.0.0.1:80\n")).0.limits;
+        (limits.http2.log_errors, limits.glitches_cpu)
+    };
+    use uniproxy_config::model::H2Errors;
+    assert_eq!(of("tune.h2.log-errors connection"), (H2Errors::Connection, 0));
+    assert_eq!(of("tune.glitches.kill.cpu-usage 80"), (H2Errors::Stream, 80));
+    for bad in ["tune.h2.log-errors some", "tune.glitches.kill.cpu-usage 101"] {
+        assert!(!fail(&format!("global\n    {bad}\n")).is_empty(), "{bad}");
+    }
+}

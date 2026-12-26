@@ -25,6 +25,17 @@ pub(super) fn hash_factor_directive(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'
     }
 }
 
+/// `hash-preserve-affinity { always | maxconn | maxqueue }`
+pub(super) fn affinity_directive(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
+    if wrong_section(p, d, cx, inherited, &[Kind::Defaults, Kind::Backend, Kind::Listen]) {
+        return;
+    }
+    match d.words.get(1).map(|w| uniproxy_config::value::parse_affinity(&w.text)) {
+        Some(Ok(affinity)) => p.hash_affinity = Some(affinity),
+        _ => cx.diags.error(d.line, "hash-preserve-affinity: нужно always, maxconn или maxqueue"),
+    }
+}
+
 /// `hash-type {map-based|consistent} [[<function>] avalanche]`, as in HAProxy `cfgparse-listen.c`.
 /// `consistent` without a function implies sdbm with avalanche, `map-based` without one is plain sdbm.
 fn parse_hash_type(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<HashConfig> {
@@ -64,7 +75,7 @@ fn parse_hash_type(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<HashC
             }
         }
     };
-    Some(HashConfig { method, function, avalanche, balance_factor: None, key: Default::default() })
+    Some(HashConfig { method, function, avalanche, balance_factor: None, key: Default::default(), affinity: Default::default() })
 }
 
 /// `hash-balance-factor <factor>`: 0 выключает; иначе как в HAProxy значение должно быть больше 100.
