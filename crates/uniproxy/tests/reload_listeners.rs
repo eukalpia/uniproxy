@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::support::master::{Master, PATIENCE, echo, echoes, kill, wait_for};
-use crate::support::{connect, free_port, tls, write_config};
+use crate::support::{api, connect, free_port, tls, write_config};
 
 /// Has the file say that these ports lead to `server`.
 fn listen(tag: &str, ports: &[u16], server: SocketAddr) -> PathBuf {
@@ -85,6 +85,32 @@ fn the_socket_of_http3_is_closed_as_well() {
     m.reload();
     wait_for("nobody has the port", PATIENCE, || UdpSocket::bind(("127.0.0.1", https)).is_ok());
     drop(connect(https));
+}
+
+/// The old worker lives on for the clients that it has. A command that it took would be lost.
+#[test]
+fn commands_go_to_the_worker_that_serves() {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    let (port, admin) = (free_port(), free_port());
+    let text = format!(
+        "listen: {{ admin: \"127.0.0.1:{admin}\" }}\napi: {{ token: {TOKEN} }}\nlog: {{ access: off }}\ntcp:\n  - listen: \"127.0.0.1:{port}\"\n    \
+         to: [{{ addr: \"{}\", name: s1 }}]\n    health: off\n",
+        echo()
+    );
+    let m = Master::start(&write_config("reload-admin", &text));
+    let mut held = connect(port);
+    assert!(echoes(&mut held, b"before"));
+    m.reload();
+    m.hears("graceful shutdown");
+    // One that it has accepted just before it still answers.
+    std::thread::sleep(Duration::from_millis(100));
+    let server = format!("tcp:127.0.0.1:{port}/s1");
+    for weight in 1..=50 {
+        assert_eq!(api(admin, TOKEN, &format!("set weight {server} {weight}")).trim(), "");
+        let said = api(admin, TOKEN, &format!("get weight {server}"));
+        assert!(said.starts_with(&format!("{weight} ")), "{weight}: {said}");
+    }
+    assert!(echoes(&mut held, b"after"));
 }
 
 /// A container may get fewer processors while it runs. The sockets are as many as before, and the kernel
