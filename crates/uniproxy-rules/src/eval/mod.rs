@@ -204,12 +204,17 @@ impl RuleSet {
             }
             Action::AddHeader { name, fmt } => {
                 let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
-                if !response && name.eq_ignore_ascii_case("host") && !crate::uri::is_valid_host(&value) {
+                let is_host = !response && name.eq_ignore_ascii_case("host");
+                if is_host && !crate::uri::is_valid_host(&value) {
                     return Flow::Next;
                 }
-                edits
-                    .headers_mut(response, ctx)
-                    .push((name.as_bytes().to_vec(), value));
+                let list = edits.headers_mut(response, ctx);
+                // A request has one Host (RFC 9112 3.2): the rules after this, the server and the
+                // cache all go by the one that was written last.
+                if is_host {
+                    list.retain(|(n, _)| !n.eq_ignore_ascii_case(b"host"));
+                }
+                list.push((name.as_bytes().to_vec(), value));
                 if !response {
                     edits.note_written(name.as_bytes());
                 }

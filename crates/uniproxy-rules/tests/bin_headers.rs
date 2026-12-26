@@ -268,3 +268,33 @@ fn the_bin_header_actions_are_not_valid_in_tcp_rules() {
     let e = parse_err(Phase::TcpRequestContent, "set-headers-bin var(txn.blk)");
     assert!(e.message.contains("not valid"), "{}", e.message);
 }
+
+/// A request has one Host, and it is the one that was written last.
+#[test]
+fn a_block_or_an_added_field_leaves_one_host() {
+    let one = |rule: &str, bytes: Vec<u8>, phase: Phase| {
+        let mut ctx = with_block(bytes).header("Host", "a.test").header("X-A", "old");
+        ctx.res_headers.push((b"Host".to_vec(), b"a.test".to_vec()));
+        let (v, edits) = run(&parse(phase, &[rule]).expect("parses"), &ctx);
+        assert_eq!(v, Verdict::Continue);
+        list(if phase == Phase::Request { edits.request_headers() } else { edits.response_headers() })
+    };
+    let two = || block(&[(b"host", b"b.test"), (b"X-A", b"1"), (b"Host", b"c.test"), (b"X-A", b"2")]);
+    assert_eq!(
+        one("add-headers-bin var(txn.blk)", two(), Phase::Request),
+        pairs(&[("X-A", "old"), ("X-A", "1"), ("Host", "c.test"), ("X-A", "2")])
+    );
+    assert_eq!(one("set-headers-bin var(txn.blk)", two(), Phase::Request), pairs(&[("X-A", "1"), ("Host", "c.test"), ("X-A", "2")]));
+    assert_eq!(one("add-header host b.test", Vec::new(), Phase::Request), pairs(&[("X-A", "old"), ("host", "b.test")]));
+    // In a response it is a field like any other.
+    assert_eq!(one("add-header Host b.test", Vec::new(), Phase::Response), pairs(&[("Host", "a.test"), ("Host", "b.test")]));
+}
+
+#[test]
+fn a_host_that_is_none_leaves_the_one_there_is() {
+    let ctx = with_block(block(&[(b"Host", b"b.test"), (b"Host", b"not a host")])).header("Host", "a.test");
+    let (v, edits) = run(&parse(Phase::Request, &["add-headers-bin var(txn.blk)"]).expect("parses"), &ctx);
+    assert_eq!((respond_status(&v), edits.request_headers().is_none()), (500, true));
+    let (_, edits) = run(&parse(Phase::Request, &["add-header Host 'not a host'"]).expect("parses"), &ctx);
+    assert!(edits.request_headers().is_none());
+}
