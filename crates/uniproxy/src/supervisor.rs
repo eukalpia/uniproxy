@@ -7,7 +7,7 @@
 //!   tells, and the master closes it as well, until the next worker.
 //! - A worker that exits abnormally (crash, watchdog abort, OOM kill) is restarted at once. If it does
 //!   not live long, there is a pause before the next one, and a longer one each time (100 ms up to
-//!   10 s, see [`pause`]). It gets the configuration of the one before it from the master, not from the
+//!   10 s, see [`Pauses`]). It gets the configuration of the one before it from the master, not from the
 //!   file: what somebody is writing there at the time takes effect with SIGHUP and not before.
 //! - SIGHUP: the configuration is checked in a new worker; when it reports ready, the old
 //!   worker is told to finish gracefully. A new worker that fails to start leaves the old
@@ -286,14 +286,34 @@ fn start_worker(args: &[String], env: &str, text: &Arc<str>, place: Option<Gener
     }
 }
 
-/// How long to wait before the next worker, when there were `last` before the one that has lived for
-/// `lived`. One that has worked for a while is replaced at once, however often that happens: nobody is
-/// served in a pause. The others must not keep the machine busy with starting.
-fn pause(last: Duration, lived: Duration) -> Duration {
-    if lived >= (last * 10).max(Duration::from_secs(1)) {
-        return Duration::ZERO;
+/// How long to wait before the next worker. One that has worked for a while is replaced at once, however
+/// often that happens: nobody is served in a pause. Those that end soon, or do not even start, must not
+/// keep the machine busy with starting.
+struct Pauses {
+    last: Duration,
+    /// When the last worker has started. `None`: it has not.
+    started: Option<Instant>,
+}
+
+impl Pauses {
+    fn begin(now: Instant) -> Pauses {
+        Pauses { last: Duration::ZERO, started: Some(now) }
     }
-    (last * 2).clamp(Duration::from_millis(100), Duration::from_secs(10))
+
+    fn started(&mut self, now: Instant) {
+        self.started = Some(now);
+    }
+
+    /// The pause now that there is no worker. Whatever happened to the one before counts once.
+    fn next(&mut self, now: Instant) -> Duration {
+        let lived = self.started.take().map_or(Duration::ZERO, |then| now.saturating_duration_since(then));
+        self.last = if lived >= (self.last * 10).max(Duration::from_secs(1)) {
+            Duration::ZERO
+        } else {
+            (self.last * 2).clamp(Duration::from_millis(100), Duration::from_secs(10))
+        };
+        self.last
+    }
 }
 
 /// Runs the master: opens the ports, keeps a worker running, reloads on SIGHUP, and passes on
@@ -347,8 +367,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     note!("master {} running worker {}", std::process::id(), worker.id());
     let mut systemd = Systemd::from_env();
     systemd.tell("READY=1");
-    let mut started = Instant::now();
-    let mut backoff = Duration::ZERO;
+    let mut pauses = Pauses::begin(Instant::now());
     // The last start after a crash has failed.
     let mut failed = false;
     let mut retiring: Vec<Worker> = Vec::new();
@@ -386,7 +405,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                                 let old = std::mem::replace(&mut worker, new);
                                 old.signal(libc::SIGTERM);
                                 retiring.push(old);
-                                started = Instant::now();
+                                pauses.started(Instant::now());
                                 // Those that outlive too many reloads are killed: `mworker-max-reloads`.
                                 let limit = config.run.mworker_max_reloads;
                                 for w in &mut retiring {
@@ -418,9 +437,9 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         if let Ok(Some(status)) = worker.process.try_wait() {
             live_remove(worker.id());
             workers.forget(worker.generation.take());
-            backoff = pause(backoff, started.elapsed());
-            note!("worker {} exited ({status}); restarting in {backoff:?}", worker.id());
-            std::thread::sleep(backoff);
+            let pause = pauses.next(Instant::now());
+            note!("worker {} exited ({status}); restarting in {pause:?}", worker.id());
+            std::thread::sleep(pause);
             // Every second time that it does not work, with the file as it is now: what is wrong may have
             // been put right there.
             let on_disk = || args.source.read().ok().filter(|t| failed && **t != *text && args.source.parse(t).is_ok());
@@ -441,7 +460,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                     }
                     (text, failed) = (next, false);
                     worker = w;
-                    started = Instant::now();
+                    pauses.started(Instant::now());
                 }
                 Err(e) => {
                     failed = !failed;
@@ -462,15 +481,24 @@ mod tests {
     #[test]
     fn only_workers_that_do_not_live_are_waited_for() {
         let (ms, s) = (Duration::from_millis, Duration::from_secs);
+        let mut now = Instant::now();
+        let mut pauses = Pauses::begin(now);
+        let mut after = |lived: Option<Duration>| {
+            if let Some(lived) = lived {
+                pauses.started(now);
+                now += lived;
+            }
+            pauses.next(now)
+        };
         // A crash after a while costs no pause, every time.
-        assert_eq!(pause(Duration::ZERO, s(1)), Duration::ZERO);
-        assert_eq!(pause(ms(100), s(3)), Duration::ZERO);
-        // One that ends at once is started less and less often.
-        let mut last = Duration::ZERO;
-        let pauses: Vec<Duration> = (0..9).map(|_| { last = pause(last, ms(50)); last }).collect();
-        assert_eq!(pauses, [ms(100), ms(200), ms(400), ms(800), ms(1600), ms(3200), ms(6400), s(10), s(10)]);
-        // After long pauses a second is no proof.
-        assert_eq!(pause(s(10), s(5)), s(10));
-        assert_eq!(pause(s(10), s(100)), Duration::ZERO);
+        assert_eq!([after(Some(s(1))), after(Some(s(3))), after(Some(s(2)))], [Duration::ZERO; 3]);
+        // One that has lived for an hour, and those after it do not start at all: less and less often.
+        assert_eq!(after(Some(s(3600))), Duration::ZERO);
+        let failed: Vec<Duration> = (0..9).map(|_| after(None)).collect();
+        assert_eq!(failed, [ms(100), ms(200), ms(400), ms(800), ms(1600), ms(3200), ms(6400), s(10), s(10)]);
+        // After long pauses a second is no proof; ending at once is as bad as not starting.
+        assert_eq!([after(Some(s(5))), after(Some(ms(50)))], [s(10); 2]);
+        assert_eq!(after(Some(s(100))), Duration::ZERO);
+        assert_eq!([after(Some(ms(50))), after(Some(ms(50)))], [ms(100), ms(200)]);
     }
 }
