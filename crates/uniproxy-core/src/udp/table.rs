@@ -60,11 +60,12 @@ pub(super) struct Table<T> {
     free: Vec<u32>,
     /// Those that have never been answered, and those that have.
     orders: [Order; 2],
+    unanswered: u32,
 }
 
 impl<T> Default for Table<T> {
     fn default() -> Self {
-        Table { by_key: HashMap::new(), slots: Vec::new(), free: Vec::new(), orders: [EMPTY; 2] }
+        Table { by_key: HashMap::new(), slots: Vec::new(), free: Vec::new(), orders: [EMPTY; 2], unanswered: 0 }
     }
 }
 
@@ -96,6 +97,7 @@ impl<T> Table<T> {
         };
         self.by_key.insert(key, at);
         self.link(at);
+        self.unanswered += 1;
         at
     }
 
@@ -110,6 +112,7 @@ impl<T> Table<T> {
     pub fn answered(&mut self, at: u32, now: Instant) {
         self.unlink(at);
         let slot = &mut self.slots[at as usize];
+        self.unanswered -= u32::from(!slot.answered);
         (slot.answered, slot.used) = (true, now);
         self.link(at);
     }
@@ -117,6 +120,7 @@ impl<T> Table<T> {
     pub fn remove(&mut self, at: u32) -> Option<T> {
         let (key, item) = self.slots.get_mut(at as usize)?.entry.take()?;
         self.unlink(at);
+        self.unanswered -= u32::from(!self.slots[at as usize].answered);
         self.by_key.remove(&key);
         self.free.push(at);
         Some(item)
@@ -125,6 +129,10 @@ impl<T> Table<T> {
     /// The one that has been silent for the longest time of those that have never been answered.
     pub fn unanswered(&self) -> Option<&T> {
         self.at(self.orders[0].first)
+    }
+
+    pub fn unanswered_count(&self) -> u32 {
+        self.unanswered
     }
 
     /// The one that has been silent for the longest time, and since when.
@@ -189,7 +197,7 @@ mod tests {
             assert_eq!(t.remove(at), Some(n));
             assert_eq!(t.remove(at), None, "it goes once");
         }
-        assert!(t.len() == 0 && t.unanswered().is_none());
+        assert!(t.len() == 0 && t.unanswered().is_none() && t.unanswered_count() == 0);
         all
     }
 
@@ -204,7 +212,7 @@ mod tests {
         t.touch(places[2], at(12));
         t.touch(places[4], at(13));
         assert_eq!(t.most_silent(), Some((&1, at(1))));
-        assert_eq!(t.unanswered(), Some(&1));
+        assert_eq!((t.unanswered(), t.unanswered_count()), (Some(&1), 4));
         assert_eq!(emptied(t), [1, 3, 0, 2, 4]);
     }
 

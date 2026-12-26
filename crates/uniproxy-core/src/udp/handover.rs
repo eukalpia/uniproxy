@@ -376,7 +376,7 @@ impl Here {
         let lease = self.picker.place_at(&moved.server, sock::peer_addr(&sock).ok()?)?;
         let connected = self.meter.connected();
         let guest = self.admit(moved.client, moved.to).ok()?;
-        let guards = Guards { _connected: connected, _seat: self.of.clients.enter(moved.client.ip())?, _place: self.of.settings.gate.try_enter()? };
+        let guards = Guards { _connected: connected, _seat: self.of.clients.enter(moved.client.ip())?, place: Some(self.of.settings.gate.try_enter()?).into() };
         let mut visit = self.visit(guest, key);
         let ago = |ms| rt::now().checked_sub(Duration::from_millis(ms)).unwrap_or_else(rt::now);
         (visit.since, visit.datagrams, visit.server) = (ago(moved.age), Some(moved.datagrams), Some(lease.seat().clone()));
@@ -387,7 +387,7 @@ impl Here {
         live.tally.set(moved.asked, moved.answers);
         self.enlist(key, &live, ago(moved.silent));
         if live.is_answered() {
-            self.table.borrow_mut().answered(live.at.get(), ago(moved.silent));
+            self.answered(&live, ago(moved.silent));
         }
         Some(())
     }

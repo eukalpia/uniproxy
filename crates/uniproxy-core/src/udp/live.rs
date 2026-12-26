@@ -45,14 +45,15 @@ pub(super) struct Live {
     /// Waits for what the server says.
     pub task: RefCell<Option<JoinHandle>>,
     pub here: Home,
-    _guards: Guards,
+    pub guards: Guards,
 }
 
 /// What a session holds of what is counted, until it is over.
 pub(super) struct Guards {
     pub _connected: meter::Client,
     pub _seat: super::clients::Seat,
-    pub _place: Open,
+    /// `None`: another session has it already.
+    pub place: Cell<Option<Open>>,
 }
 
 /// The datagrams of a session.
@@ -97,7 +98,7 @@ impl Live {
             visit: RefCell::new(visit),
             task: RefCell::default(),
             here: Rc::downgrade(here),
-            _guards: guards,
+            guards,
         })
     }
 

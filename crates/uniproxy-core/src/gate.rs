@@ -368,6 +368,13 @@ impl Gate {
         self.take(&mut None).ok()
     }
 
+    /// A place for somebody in whose favour another one is about to go: until then there may be `ahead` more than the
+    /// limit.
+    pub fn enter_ahead(self: &Arc<Self>, ahead: u32) -> Option<Open> {
+        let may = self.enabled() && self.open() < self.max_connections().saturating_add(ahead) as usize;
+        may.then(|| self.take_anyway())
+    }
+
     /// Everybody who comes costs something, also those who are turned away.
     async fn greet(&self) {
         let now_ms = || self.global.now_ms();
