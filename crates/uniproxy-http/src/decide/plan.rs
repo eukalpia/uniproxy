@@ -75,6 +75,8 @@ pub(crate) struct Plan {
     pub sticking: Option<Box<Sticking>>,
     /// A cache miss that may be stored once the response head is known.
     pub cache_ticket: Option<Box<uniproxy_cache::StoreTicket>>,
+    /// The answer may be in the cache on the disk: it is looked for before any server is asked.
+    pub stored: Option<Box<uniproxy_cache::Found>>,
     /// An unsafe request to a cached site: forget this URL after a 2xx/3xx answer.
     pub cache_inval: Option<Box<CacheKey>>,
     /// Accept-Encoding and friends, kept only when the route compresses.
@@ -225,7 +227,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, &d.target.origin, received.method == Method::Head, d.body));
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
-    let (cache_ticket, cache_inval) = match if upgrade || alone { Ok((None, None)) } else { cache(d, &req, host, route, edits) } {
+    let cached = match if upgrade || alone { Ok(Cached::default()) } else { cache(d, &req, host, route, edits) } {
         Ok(cached) => cached,
         Err((head, shared)) => return Err(Halt::Over(Over::Reply(OwnReply { shared, cached: true, pace, ..OwnReply::of(head, d.close) }))),
     };
@@ -256,8 +258,9 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         txn: d.parts.txn.clone(),
         sticking,
         alt_svc: d.w.svc.alternative(d.conn, d.site.index()).is_some(),
-        cache_ticket,
-        cache_inval,
+        cache_ticket: cached.ticket,
+        stored: cached.stored,
+        cache_inval: cached.inval,
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req))),
         snapshot: (rules_on_response(d, route) || proxy.pool.introduces()).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
@@ -300,6 +303,7 @@ impl Plan {
             txn: None,
             sticking: None,
             cache_ticket: None,
+            stored: None,
             cache_inval: None,
             compress: None,
             snapshot: None,
@@ -470,17 +474,24 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
 
 /// The head of an answer from the cache, and its body, which the cache keeps as well.
 type FromCache = (Vec<u8>, Option<Rc<[u8]>>);
-type CacheOutcome = (Option<Box<uniproxy_cache::StoreTicket>>, Option<Box<CacheKey>>);
 
-/// The site's response cache: a hit answers the request (`Err` is the response); a miss gives the
-/// ticket to store the answer; an unsafe method names the entry to forget.
-fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edits: Option<&Edits>) -> Result<CacheOutcome, FromCache> {
+/// What the cache has to do with a request that it does not answer at once.
+#[derive(Default)]
+struct Cached {
+    ticket: Option<Box<uniproxy_cache::StoreTicket>>,
+    stored: Option<Box<uniproxy_cache::Found>>,
+    inval: Option<Box<CacheKey>>,
+}
+
+/// The site's response cache: a hit answers the request (`Err` is the response), unless it is on the
+/// disk; a miss gives the ticket to store the answer; an unsafe method names the entry to forget.
+fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edits: Option<&Edits>) -> Result<Cached, FromCache> {
     use uniproxy_cache::{Lookup, RequestView};
-    let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok((None, None)) };
+    let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok(Cached::default()) };
     // A rule has made a HEAD of a GET or the other way round: what the server says is not what the
     // client gets.
     if (d.parts.req.method == Method::Head) != (req.method == Method::Head) {
-        return Ok((None, None));
+        return Ok(Cached::default());
     }
     let route_rules = &d.w.svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
     let host = route_rules
@@ -523,7 +534,7 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
     if d.w.svc.forward_auth.of(d.site.index(), route).is_some() {
         headers.push((b"authorization", b""));
     }
-    let key = CacheKey::of(d.conn, host, req.target, &headers, route);
+    let key = CacheKey::of(d.conn, host, req.target, &headers, d.w.svc.route_marks[route].bytes());
     let view = RequestView {
         method: method_bytes(&req.method),
         scheme: &key.scheme,
@@ -548,10 +559,11 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
             }
             Err(reply::after_response_with_body(&ctx, &ex, head, body, d.close))
         }
-        Lookup::Miss(t) => Ok((Some(Box::new(t)), None)),
+        Lookup::Miss(t) => Ok(Cached { ticket: Some(Box::new(t)), ..Cached::default() }),
+        Lookup::OnDisk(found) => Ok(Cached { stored: Some(found), ..Cached::default() }),
         Lookup::Bypass => {
             let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);
-            Ok((None, (!safe).then(|| Box::new(key))))
+            Ok(Cached { inval: (!safe).then(|| Box::new(key)), ..Cached::default() })
         }
     }
 }
@@ -596,7 +608,7 @@ fn cmp_ascii_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
 }
 
 impl CacheKey {
-    fn of(conn: &crate::client_conn::ClientConn, host: &[u8], target: &[u8], headers: &[(&[u8], &[u8])], route: usize) -> CacheKey {
+    fn of(conn: &crate::client_conn::ClientConn, host: &[u8], target: &[u8], headers: &[(&[u8], &[u8])], route: &[u8]) -> CacheKey {
         /// Many a framework takes these for the address or for the method, and does not say so in
         /// `Vary`. A client can send them.
         const TOLD: [&[u8]; 15] = [
@@ -608,8 +620,9 @@ impl CacheKey {
         let https = conn.https();
         let forwarded = conn.via.as_ref().and_then(|v| v.host.as_deref()).unwrap_or_default();
         // (No space is in a host, and no line end in a field.)
-        let mut scope = [&route.to_be_bytes(), host, b" ", forwarded].concat();
-        scope.make_ascii_lowercase();
+        let mut told = [host, b" ", forwarded].concat();
+        told.make_ascii_lowercase();
+        let mut scope = [route, &told].concat();
         for &(name, value) in headers.iter().filter(|(name, _)| TOLD.iter().any(|t| name.eq_ignore_ascii_case(t))) {
             scope.extend_from_slice(&[b"\n", &*name.to_ascii_lowercase(), b":", value].concat());
         }

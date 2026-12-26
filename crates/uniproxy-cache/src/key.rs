@@ -65,6 +65,15 @@ fn resource_key(scheme: &[u8], host: &[u8], target: &[u8]) -> Vec<u8> {
     key
 }
 
+/// A short name for `parts`: other parts have another one.
+pub fn fingerprint(parts: &[&[u8]]) -> [u8; 16] {
+    let mut all = Vec::new();
+    parts.iter().for_each(|part| push_field(&mut all, part));
+    let mut out = [0; 16];
+    out.copy_from_slice(&blake3::hash(&all).as_bytes()[..16]);
+    out
+}
+
 fn push_field(out: &mut Vec<u8>, field: &[u8]) {
     let len = u32::try_from(field.len()).unwrap_or(u32::MAX);
     out.extend_from_slice(&len.to_be_bytes());

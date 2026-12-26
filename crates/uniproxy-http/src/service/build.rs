@@ -143,7 +143,8 @@ impl HttpService {
         let routes_for_requests = nameable.filter_map(|(r, i)| Some((r.name.as_ref()?.name.clone(), i))).collect();
         let route_conds = router.route_ids().map(|id| cond_of_route(&router, id, &site_rules, &mut errors)).collect();
         let route_body = router.route_ids().zip(&route_rules).map(|(id, r)| BodyWatch::of(router.route_config(id).http_request.iter(), &r.req)).collect();
-        let site_caches = caches(config, &mut errors);
+        let site_caches = caches::of_sites(config, opts.config_dir.as_deref(), &mut errors);
+        let route_marks = caches::marks(&router);
         let forward_auth = crate::forward_auth::ForwardAuths::compile(config, &router, &route_names, &routes, &mut errors);
         let pages = error_pages(config, &opts, &site_rules, &route_rules, &mut errors);
         // `debug` writes to the access log: without one, its lines would go nowhere.
@@ -240,6 +241,7 @@ impl HttpService {
             alt_svc: None,
             site_rules,
             site_caches,
+            route_marks,
             client_auth: config.sites.iter().map(|s| s.client_auth.as_ref().map(|c| c.required)).collect(),
             userlists,
             stick_tables,
@@ -711,30 +713,6 @@ fn extras_of_site(site: &Site, rules: &SiteRules, errors: &mut Vec<String>) -> S
         rules_see_response: crate::site_opts::rules_see_response(site),
         normalizes_uri: rules.req.normalizes_uri(),
     }
-}
-
-fn caches(config: &Config, errors: &mut Vec<String>) -> Vec<Option<(uniproxy_cache::CacheConfig, Arc<uniproxy_cache::Forgotten>)>> {
-    let site_caches: Vec<Option<uniproxy_cache::CacheConfig>> = config
-        .sites
-        .iter()
-        .map(|site| {
-            site.cache.as_ref().map(|c| uniproxy_cache::CacheConfig {
-                total_max_size: c.size.0 as usize,
-                max_object_size: c.max_object.0 as usize,
-                max_age: c.max_age.as_secs().max(1),
-                process_vary: c.vary,
-                ..uniproxy_cache::CacheConfig::new(c.size.0 as usize)
-            })
-        })
-        .collect();
-    for (site, c) in config.sites.iter().zip(&site_caches) {
-        if let Some(c) = c
-            && let Err(e) = c.validate()
-        {
-            errors.push(format!("site {}: cache: {e}", site.host));
-        }
-    }
-    site_caches.into_iter().map(|c| c.map(|c| (c, Arc::default()))).collect()
 }
 
 /// The error pages of the sites, and the files that rules (`deny ... errorfile`) name.

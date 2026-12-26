@@ -172,6 +172,25 @@ fn an_answer_is_for_its_route_and_a_change_is_for_all_of_them() {
     });
 }
 
+/// However many routes there are: the number of one does not look like that of another.
+#[test]
+fn every_one_of_many_routes_has_answers_of_its_own() {
+    rt::block_on(async {
+        let b = backend(|s| resp("cache-control: max-age=60\r\n", &s.header("x-r").unwrap()));
+        let routes: String = (0..130).map(|n| format!("      - header: {{ x-r: \"{n}\" }}\n        to: [\"{}\"]\n", b.addr)).collect();
+        let p = proxy(&format!("sites:\n  a.test:\n    cache: {{ size: 4m }}\n    routes:\n{routes}"), HttpOptions::default());
+        client(move || {
+            for hit in [false, true] {
+                for n in 0..130 {
+                    let r = get(p, "/x", &format!("x-r: {n}\r\n"));
+                    assert_eq!((String::from_utf8(r.body.clone()).unwrap(), r.header("age").is_some()), (n.to_string(), hit));
+                }
+            }
+        })
+        .await;
+    });
+}
+
 /// A server that dies looks like one that is done, when only the end of the connection ends its answer.
 /// And what `Connection` names is gone behind this proxy: a `private` there is not to be overlooked.
 #[test]

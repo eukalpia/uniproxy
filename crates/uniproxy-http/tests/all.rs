@@ -17,6 +17,7 @@ mod backend_verify_host;
 mod balance_keys;
 mod bandwidth;
 mod cache;
+mod cache_disk;
 mod captures;
 mod client_left;
 mod client_timeouts;

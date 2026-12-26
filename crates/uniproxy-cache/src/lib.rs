@@ -33,5 +33,6 @@ pub use date::{format_http_date, parse_http_date};
 pub use dump::{Dump, DumpEntry, clear_mine, dump_mine, register};
 pub use forgotten::Forgotten;
 pub use found::{Found, Served};
+pub use key::fingerprint;
 pub use view::{CachedResponse, Header, RequestView, ResponseView};
 pub use writer::{StoreTicket, Writer};

@@ -26,6 +26,7 @@ mod recode;
 mod respond;
 mod sizes;
 mod source;
+mod stored;
 mod watch;
 
 use std::cell::Cell;
@@ -452,6 +453,15 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
         Ok(()) => 'done: {
             if !plan.early_hints.is_empty() && out.early_hints(&plan.early_hints).await.is_err() {
                 break 'done Err(Fail::Gone("CD"));
+            }
+            if let Some(found) = plan.stored.take() {
+                // No server is asked yet. Boxed, for the same reason as below.
+                ex.times = None;
+                if let Some(served) = Box::pin(stored::serve(out, found, &mut plan, from.session, pages, ex)).await {
+                    ex.request_read = !stored::has_body(&plan);
+                    break 'done served;
+                }
+                ex.times = Some(plan.times);
             }
             if let (Some(files), Some(ask)) = (&route.files, plan.ask.take()) {
                 // No server is asked yet. Boxed, for the same reason as below.
