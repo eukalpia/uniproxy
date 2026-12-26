@@ -21,7 +21,7 @@ Options:
                       `tls: internal` (PEM, without its key), and exit
       --to ADDR       servers for all requests: 127.0.0.1:3000, https://10.0.0.5, ...
       --listen ADDR   address for --to (default: :8080)
-      --threads N     event-loop threads (default: one per CPU)
+      --threads N     event-loop threads, 1024 at most (default: one per CPU)
       --no-supervisor one process: no reload and no restart after a crash
   -V, --version       print the version
   -h, --help          print this help

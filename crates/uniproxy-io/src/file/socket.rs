@@ -64,8 +64,8 @@ fn no_socket() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "path is not a unix socket")
 }
 
-/// The file itself is opened, looked at and changed. (`fchmodat` of Linux follows a link that has taken the
-/// place of the socket, and has no way to be told not to.)
+/// The file itself is opened, looked at and changed: what has been looked at is what is changed. (`fchmodat`
+/// of Linux cannot be told to leave links alone.)
 #[cfg(target_os = "linux")]
 fn set_access(at: &SocketName, uid: u32, gid: u32, mode: u32) -> io::Result<()> {
     let file = super::safe::openat(at.dir.as_raw_fd(), &at.name, libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)?;
@@ -203,9 +203,9 @@ mod tests {
         assert!(!at.is_taken().unwrap());
     }
 
-    /// Somebody who may write to the directory puts a link in the place of the socket, again and again.
+    /// The name stands for a socket and for a link in turn, all the time.
     #[test]
-    fn a_link_that_takes_the_place_of_the_socket_is_not_followed() {
+    fn only_what_is_a_socket_is_changed_while_the_name_moves() {
         let dir = Dir::new("swap");
         let victim = dir.0.join("victim");
         fs::write(&victim, b"").unwrap();
