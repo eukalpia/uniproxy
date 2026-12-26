@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use uniproxy_buf::Buf;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{Patience, pipe_at};
-use uniproxy_h1::{BodyKind, H1Error, Header, Limits, Request, Response, Status, Version, expects_continue, parse_request, request_body};
+use uniproxy_h1::{BodyKind, H1Error, Header, Limits, Method, Request, Response, Status, Version, expects_continue, parse_request, request_body};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, AsyncStream, Leaving};
 
@@ -353,6 +353,14 @@ fn decide_head(w: &Worker, conn: &Rc<ClientConn>, head: &[u8], memo: &mut Memo) 
     let named = implied_host(&req);
     let req = named.as_deref().map_or(req, |headers| Request { headers, ..req });
     let body = request_body(&req).map_err(|e| refused(w, conn, head, e))?;
+    // Some between the client and us may not know of such a body, and take it for a request.
+    if req.version == Version::Http10
+        && !matches!(body, BodyKind::None | BodyKind::Length(0))
+        && matches!(req.method, Method::Get | Method::Head | Method::Delete)
+        && !w.svc.opts.http10_payload
+    {
+        return Err(decide::error(w, 413));
+    }
     memo.follows = (body != BodyKind::None).then(|| Follows { framing: body, waits: expects_continue(req.headers) });
     decide::decide(w, conn, &req, body, memo)
 }

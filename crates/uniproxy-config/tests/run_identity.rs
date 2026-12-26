@@ -70,3 +70,12 @@ fn how_the_process_starts_and_what_it_lets_in() {
         assert!(e.iter().any(|e| e.to_string().contains(needle)), "{bad}: {e:?}");
     }
 }
+
+#[test]
+fn the_secret_of_a_cluster_is_long_and_is_not_shown() {
+    let c = from_yaml(&format!("run: {{ cluster_secret: 0123456789abcdef }}\n{SITE}"), "t.yaml").unwrap();
+    assert_eq!(c.run.cluster_secret.as_ref().unwrap().0, "0123456789abcdef");
+    assert!(!format!("{c:?}").contains("0123456789abcdef"));
+    let e = from_yaml(&format!("run: {{ cluster_secret: short }}\n{SITE}"), "t.yaml").unwrap_err();
+    assert!(e[0].to_string().contains("16"), "{e:?}");
+}

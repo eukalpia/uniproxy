@@ -37,6 +37,7 @@ const RUN_KEYS: &[&str] = &[
     "nice_at_start",
     "proxy_v2_never_local",
     "unreliable_rules",
+    "cluster_secret",
     "jwt_decrypt_alg",
     "jwt_decrypt_enc",
 ];
@@ -60,6 +61,7 @@ const LIMITS_KEYS: &[&str] = &[
     "max_pipes",
     "spread_connections",
     "peers_max_updates",
+    "http10_payload",
     "glitches_cpu",
     "header_timeout",
     "keepalive_timeout",
@@ -278,6 +280,20 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             }
         }
     }
+    if let Some(e) = get(entries, "cluster_secret") {
+        let secret = text(d, &e.value).and_then(|raw| match raw.strip_prefix("env:") {
+            Some(var) => std::env::var(var).map_err(|_| d.err(e.value.pos, format!("переменная окружения {var} не задана"), None)).ok(),
+            None => Some(raw.to_owned()),
+        });
+        match secret {
+            Some(s) if s.len() >= 16 => r.cluster_secret = Some(Secret(s)),
+            Some(_) => {
+                d.err(e.value.pos, "cluster_secret: не короче 16 символов", Some("например: openssl rand -hex 24".into()));
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
     if let Some(e) = get(entries, "unreliable_rules") {
         match typed(d, &e.value, value::parse_unreliable_rules) {
             Some(how) => r.unreliable_rules = how,
@@ -372,6 +388,10 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "spread_checks", 0, 50).map(|v| v as u8)),
         None => Some(base.spread_checks),
     };
+    let http10_payload = match get(entries, "http10_payload") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(base.http10_payload),
+    };
     let glitches_cpu = match get(entries, "glitches_cpu") {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "glitches_cpu", 0, 100).map(|v| v as u8)),
         None => Some(base.glitches_cpu),
@@ -430,6 +450,7 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         max_pipes: max_pipes?,
         spread_connections: spread_connections?,
         peers_max_updates: peers_max_updates?,
+        http10_payload: http10_payload?,
         glitches_cpu: glitches_cpu?,
         max_connections: max_connections?,
         max_tls_connections,

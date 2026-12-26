@@ -38,7 +38,9 @@ pub(crate) fn open(h: &Http3Listen, config: &Config, tls: Arc<ServerConfig>, thr
         None => sock::udp_open(addr, threads, &opts).map_err(|e| sockopts::listen_error(addr.into(), &e))?,
     };
     let generation = Generation::inherited().unwrap_or_else(Generation::only);
-    let listener = Listener::on(socks, threads, tls, uniproxy_http::http3_transport(&config.limits), generation)
+    let cluster = config.run.cluster_secret.as_ref().map(|s| uniproxy_quic::ClusterSecret::of(&s.0));
+    let transport = uniproxy_quic::Settings { cluster, ..uniproxy_http::http3_transport(&config.limits) };
+    let listener = Listener::on(socks, threads, tls, transport, generation)
         .map_err(|e| format!("listen.http3: {e}"))?;
     note!("http3 {}", Place::Udp(listener.local_addr()));
     Ok(listener)

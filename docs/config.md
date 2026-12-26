@@ -782,6 +782,12 @@ frontend дают его сайтам свои значения, а не общ�
   пока клиент не прислал заголовки, неизвестно, к какому он пришёл.
 - `max_header_fields` — полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2, от 1 до 32767,
   по умолчанию 101 (HAProxy `tune.http.maxhdr`). Больше — `431`.
+- `http10_payload` — принимать тело у `GET`, `HEAD` и `DELETE` по HTTP/1.0 (HAProxy
+  `h1-accept-payload-with-any-method`). По умолчанию `false`, такой запрос получает `413`: старый
+  посредник тела не увидит и примет его за следующий запрос.
+- `glitches_cpu` — соединение, набравшее `glitches_threshold` нарушений, закрывать, только когда его
+  поток занят хотя бы на столько процентов (HAProxy `tune.glitches.kill.cpu-usage`). По умолчанию `0`:
+  всегда.
 - `http2` — HTTP/2 к клиентам (HAProxy `tune.h2.fe.*`): `enabled` (`false` убирает `h2` из ALPN
   и не принимает HTTP/2 без TLS), `max_streams` (по умолчанию 100, до 10 000), `initial_window`
   (от `64k` до `1m`), `max_frame_size`, `header_table_size` (до `64k`), `max_total_streams`
@@ -3198,6 +3204,9 @@ run: { zero_warning: true, nice: -5, warn_blocked_after: 100ms }
   разрешено, или отдельный маршрут: маршруты узнают путь в любом написании. `notice` (по умолчанию) —
   строка при старте, `warn` — предупреждение (для `zero_warning` это ошибка), `ignore` — ничего (HAProxy
   `on-unreliable-rules`). Об одном правиле, которое лишь добавочное, молчат с `no-warn` перед условием.
+- `cluster_secret` — общий секрет машин за одним адресом (HAProxy `cluster-secret`), не короче 16
+  символов или `env:ИМЯ`. С ним любая из них узнаёт QUIC-токен, который выдала другая, и может закрыть
+  соединение, которое вела другая. По умолчанию случайный: его знают только процессы этой машины.
 - `proxy_v2_never_local: true` — проверка здоровья шлёт в заголовке PROXY v2 команду `PROXY` без
   адресов, а не `LOCAL` (HAProxy `pp2-never-send-local`): для серверов, которые `LOCAL` не понимают.
 - `jwt_decrypt_alg`, `jwt_decrypt_enc` — какие алгоритмы принимают конвертеры `jwt_decrypt_*`

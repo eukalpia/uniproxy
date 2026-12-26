@@ -10,7 +10,7 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 112 | 23 | 30 | 131 | 23 | 81.6% |
+| Глобальная секция (3.x) | 319 | 115 | 23 | 30 | 133 | 18 | 84.1% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 116 | 43 | 22 | 5 | 15 | 81.4% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1422** | **220** | **77** | **228** | **88** | **89.0%** |
+| **Итого** | **2035** | **1425** | **220** | **77** | **230** | **83** | **89.3%** |
 
 ## Обозначения статусов
 
@@ -75,7 +75,7 @@
 | `acme.scheduler` | 3.x (стр. 1813) | partial | crates/uniproxy-config/src/model/tls.rs (AcmeScheduler), crates/uniproxy/src/certs/acme.rs (Acme::new, Runner::run); тест the_scheduler_and_the_text_for_the_dns_tool_are_read (crates/uniproxy-config/tests/acme_sections.rs) | tls.acme_scheduler: auto\|off. off: ни один срок не наступает сам, acme renew работает, статус Stopped. Тест рантайма с off не написан |
 | `ca-base` | 3.x (стр. 1814) | done | crates/uniproxy-import/src/bases.rs (apply_ca); тесты tests/bases.rs ca_base_is_put_in_front_of_a_relative_ca_file, an_absolute_ca_file_ignores_ca_base, a_server_has_its_own_lists_versions_and_files | ca-file и crl-file строк bind и server |
 | `chroot` | 3.x (стр. 1815) | partial | run.chroot -> crates/uniproxy-io/src/privs.rs; тесты as_root_the_groups_of_the_user_are_found_with_a_chroot, chroot_is_run_chroot_and_a_required_verification_is_silent | auto и opportunistic не сделаны (импорт предупреждает); HAProxy без chroot сам пробует opportunistic |
-| `cluster-secret` | 3.x (стр. 1816) | todo |  |  |
+| `cluster-secret` | 3.x (стр. 1816) | done | run.cluster_secret -> crates/uniproxy-quic/src/settings.rs (ClusterSecret); тесты machines_with_one_secret_take_the_tokens_of_each_other, the_secret_of_a_cluster_is_long_and_is_not_shown, the_secret_of_a_cluster_and_bodies_of_http10_are_carried | токены Retry и Stateless Reset для QUIC; не короче 16 символов |
 | `cpu-affinity` | 3.x (стр. 1817) | partial | run.cpu_map: auto (crates/uniproxy/src/main.rs); тест cpu_map_auto_pins_each_runtime_thread_to_its_cpu | только «поток на CPU» и только Linux; per-core, per-group, per-ccx нет |
 | `cpu-map` | 3.x (стр. 1818) | partial | run.cpu_map: auto -> crates/uniproxy-io/src/lib.rs (pin_current_thread), crates/uniproxy/src/main.rs; тест cpu_map_auto_pins_each_runtime_thread_to_its_cpu (Linux) | только auto: поток i на i-й разрешённый CPU; карт группа-CPU как в HAProxy нет; вне Linux игнорируется |
 | `cpu-policy` | 3.x (стр. 1819) | replaced | --threads и набор разрешённых CPU (crates/uniproxy/src/cli.rs) | групп потоков нет, поток на CPU |
@@ -97,7 +97,7 @@
 | `gid` | 3.x (стр. 1835) | done | run.group; импортёр: crates/uniproxy-import/src/interp/process.rs; тест: uniproxy-import tests/process_keys.rs uid_and_gid_take_numbers | синоним group |
 | `grace` | 3.x (стр. 1836) | n/a | нет | устаревшая директива: задержка перед мягкой остановкой по SIGUSR1. У UniProxy SIGUSR1 запрашивает у рабочего его состояние (см. server_state), мягкая остановка по этому сигналу не делается; импорт предупреждает |
 | `group` | 3.x (стр. 1837) | done | run.group -> crates/uniproxy-io/src/privs.rs; импортёр: crates/uniproxy-import/src/interp/process.rs; тесты: uniproxy-import tests/process_keys.rs user_and_group_become_the_account_of_the_process, uniproxy tests/run_identity.rs numeric_user_and_group_pass_the_check | имя или числовой gid |
-| `h1-accept-payload-with-any-method` | 3.x (стр. 1838) | todo |  |  |
+| `h1-accept-payload-with-any-method` | 3.x (стр. 1838) | done | limits.http10_payload -> crates/uniproxy-http/src/h1.rs (decide_head); тесты a_get_of_http10_with_a_body_is_refused_unless_it_is_allowed, the_secret_of_a_cluster_and_bodies_of_http10_are_carried | по умолчанию 413, как в HAProxy |
 | `h1-case-adjust` | 3.x (стр. 1839) | done | options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options | ответы самого прокси без сайта (ошибки разбора) не меняются |
 | `h1-case-adjust-file` | 3.x (стр. 1840) | done | options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options | файл читается импортом, имена переносятся в конфиг |
 | `h1-do-not-close-on-insecure-transfer-encoding` | 3.x (стр. 1841) | n/a | crates/uniproxy-h1/src/body.rs; тест request_with_content_length_and_transfer_encoding_is_rejected_in_either_order | запрос с Content-Length и Transfer-Encoding отвергается; смягчать нечего |
@@ -287,7 +287,7 @@
 | `tune.quic.fe.sec.glitches-threshold` | 3.x (стр. 2027) | done | crates/uniproxy-config/src/model/http3.rs, crates/uniproxy-h3 (tests/glitches.rs), crates/uniproxy-import/src/interp/quic.rs, tests/quic.rs; limits.http3.glitches_threshold | по умолчанию 100, а не 0 (выключено): нарушения протокола всегда ограничены |
 | `tune.quic.fe.sec.retry-threshold` | 3.x (стр. 2028) | partial | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_retry_threshold_is_counted_per_thread_and_says_so; limits.http3.retry_from | HAProxy считает полуоткрытые рукопожатия по фронтенду, UniProxy по каждому потоку: порог применён к каждому |
 | `tune.quic.fe.sock-per-conn` | 3.x (стр. 2029) | replaced | crates/uniproxy-import/src/interp/quic.rs (предупреждение), crates/uniproxy-import/tests/quic.rs: the_socket_and_the_algorithm_only_tuning_are_warnings | сокет соединения выбирает поток; при импорте предупреждение |
-| `tune.quic.fe.stream.data-ratio` | 3.x (стр. 2030) | todo |  |  |
+| `tune.quic.fe.stream.data-ratio` | 3.x (стр. 2030) | done | импорт: limits.http3.stream_window (crates/uniproxy-import/src/interp/quic.rs: stream_window); тест the_part_of_a_stream_becomes_its_window | в нашем конфиге окно потока задаётся размером, а не долей; импорт считает его от окна соединения |
 | `tune.quic.fe.stream.max-concurrent` | 3.x (стр. 2031) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.max_streams | больше 10000 — 10000, с предупреждением |
 | `tune.quic.fe.stream.max-total` | 3.x (стр. 2032) | done | crates/uniproxy-config/src/model/http3.rs, crates/uniproxy-h3 (tests/glitches.rs), crates/uniproxy-import/src/interp/quic.rs, tests/quic.rs; limits.http3.max_total_streams |  |
 | `tune.quic.fe.stream.rxbuf` | 3.x (стр. 2033) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.connection_window | окно всего соединения, не окно одного потока; 0 (авто в HAProxy) не переносится |
@@ -336,8 +336,8 @@
 | `tune.vars.reqres-max-size` | 3.x (стр. 2076) | done | limits.vars.reqres -> crates/uniproxy-rules/src/vars.rs; тест: uniproxy-rules tests/vars_limits.rs those_of_the_request_and_the_response_have_a_limit_within_the_transaction | req. и res. считаются вместе до конца запроса; HAProxy забывает req. перед ответом |
 | `tune.vars.sess-max-size` | 3.x (стр. 2077) | done | limits.vars.sess -> crates/uniproxy-rules/src/vars.rs; тест: uniproxy-rules tests/vars_limits.rs what_a_transaction_has_counts_for_its_session_until_it_ends | Переменные запросов соединения считаются вместе с его собственными |
 | `tune.vars.txn-max-size` | 3.x (стр. 2078) | done | limits.vars.txn -> crates/uniproxy-rules/src/vars.rs; тесты: uniproxy-rules tests/vars_limits.rs a_text_that_finds_no_room_is_false_until_there_is_some, a_variable_without_room_for_itself_does_not_come_into_being | Вместе с req. и res. |
-| `tune.zlib.memlevel` | 3.x (стр. 2079) | todo |  |  |
-| `tune.zlib.windowsize` | 3.x (стр. 2080) | todo |  |  |
+| `tune.zlib.memlevel` | 3.x (стр. 2079) | n/a | нет | параметр библиотеки zlib: её здесь нет, а HAProxy без USE_ZLIB его тоже не читает; сжатие — miniz_oxide, память на кодировщик постоянная |
+| `tune.zlib.windowsize` | 3.x (стр. 2080) | n/a | нет | параметр библиотеки zlib: её здесь нет, а HAProxy без USE_ZLIB его тоже не читает; окно miniz_oxide всегда 32 КиБ |
 | `anonkey` | 3.x (стр. 2083) | done | run.anon_key (crates/uniproxy-admin: set_anon_key); тест anonkey_and_the_refusal_of_privileged_ports_are_carried |  |
 | `debug.counters` | 3.x (стр. 2084) | n/a | нет | отладочные счётчики в коде HAProxy |
 | `force-cfg-parser-pause` | 3.x (стр. 2085) | n/a | нет | отладка разбора конфига |

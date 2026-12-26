@@ -35,7 +35,7 @@ pub use connection::{Connection, Event, Lost, NotWanted, Read};
 pub use dialer::{Dialer, Tls};
 pub use figures::Figures;
 pub use listener::{Attempt, Endpoint, Failed, Listener, Verdict};
-pub use settings::{Congestion, Settings};
+pub use settings::{ClusterSecret, Congestion, Settings};
 
 /// Internal parsers exposed for fuzz targets.
 #[doc(hidden)]

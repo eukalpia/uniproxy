@@ -66,6 +66,12 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             [how] if uniproxy_config::value::parse_unreliable_rules(&how.text).is_ok() => set(g, "unreliable_rules", how.text.clone()),
             _ => cx.diags.error(line, "on-unreliable-rules: нужно notice, warn или ignore"),
         },
+        "cluster-secret" => match args {
+            [secret] if secret.text.len() >= 16 => set(g, "cluster_secret", crate::emit::quote(&secret.text)),
+            [_] => cx.diags.error(line, "cluster-secret: UniProxy принимает секрет не короче 16 символов"),
+            _ => cx.diags.error(line, "cluster-secret: нужен один секрет"),
+        },
+        "h1-accept-payload-with-any-method" => g.tune.http10_payload = Some(true),
         "pp2-never-send-local" => set(g, "proxy_v2_never_local", "true".into()),
         "jwt.decrypt_alg_list" | "jwt.decrypt_enc_list" => {
             let (key, known) = match kw.ends_with("alg_list") {

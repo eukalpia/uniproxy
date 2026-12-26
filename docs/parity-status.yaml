@@ -7166,6 +7166,26 @@
   status: done
   ours: "run.unreliable_rules -> crates/uniproxy-rules/src/rule.rs (easy_to_bypass), crates/uniproxy-http/src/service/build.rs; тесты rules_that_another_form_of_the_request_gets_around_are_known, a_rule_that_is_easy_to_get_around_is_told_of"
   note: "только http_request сайтов и маршрутов; no-warn перед условием молчит об одном правиле"
+"global/cluster-secret":
+  status: done
+  ours: "run.cluster_secret -> crates/uniproxy-quic/src/settings.rs (ClusterSecret); тесты machines_with_one_secret_take_the_tokens_of_each_other, the_secret_of_a_cluster_is_long_and_is_not_shown, the_secret_of_a_cluster_and_bodies_of_http10_are_carried"
+  note: "токены Retry и Stateless Reset для QUIC; не короче 16 символов"
+"global/h1-accept-payload-with-any-method":
+  status: done
+  ours: "limits.http10_payload -> crates/uniproxy-http/src/h1.rs (decide_head); тесты a_get_of_http10_with_a_body_is_refused_unless_it_is_allowed, the_secret_of_a_cluster_and_bodies_of_http10_are_carried"
+  note: "по умолчанию 413, как в HAProxy"
+"global/tune.quic.fe.stream.data-ratio":
+  status: done
+  ours: "импорт: limits.http3.stream_window (crates/uniproxy-import/src/interp/quic.rs: stream_window); тест the_part_of_a_stream_becomes_its_window"
+  note: "в нашем конфиге окно потока задаётся размером, а не долей; импорт считает его от окна соединения"
+"global/tune.zlib.memlevel":
+  status: n/a
+  ours: "нет"
+  note: "параметр библиотеки zlib: её здесь нет, а HAProxy без USE_ZLIB его тоже не читает; сжатие — miniz_oxide, память на кодировщик постоянная"
+"global/tune.zlib.windowsize":
+  status: n/a
+  ours: "нет"
+  note: "параметр библиотеки zlib: её здесь нет, а HAProxy без USE_ZLIB его тоже не читает; окно miniz_oxide всегда 32 КиБ"
 
 # ---------------------------------------------------------------- proxy: keep-alive and checks (4.1)
 "proxy/max-keep-alive-queue":

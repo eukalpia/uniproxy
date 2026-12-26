@@ -1862,6 +1862,11 @@
           "$ref": "#/$defs/duration",
           "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s."
         },
+        "http10_payload": {
+          "default": false,
+          "description": "Принимать тело у GET, HEAD и DELETE по HTTP/1.0 (h1-accept-payload-with-any-method в HAProxy). По умолчанию такой запрос получает 413: старые посредники тела не видят и приняли бы его за следующий запрос.",
+          "type": "boolean"
+        },
         "http2": {
           "additionalProperties": false,
           "properties": {
@@ -6931,6 +6936,10 @@
               "$ref": "#/$defs/duration"
             }
           ]
+        },
+        "cluster_secret": {
+          "description": "Общий секрет машин за одним адресом (cluster-secret в HAProxy), не короче 16 символов, или env:ИМЯ: любая из них узнаёт QUIC-токены, которые выдала другая. По умолчанию случайный.",
+          "type": "string"
         },
         "cpu_map": {
           "description": "auto: поток i привязывается к i-му CPU (только Linux). По умолчанию off.",

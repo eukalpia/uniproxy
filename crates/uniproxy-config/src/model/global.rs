@@ -114,6 +114,8 @@ pub struct RunAs {
     pub proxy_v2_never_local: bool,
     /// HAProxy `on-unreliable-rules`.
     pub unreliable_rules: UnreliableRules,
+    /// HAProxy `cluster-secret`: what the machines behind one address have in common, for QUIC.
+    pub cluster_secret: Option<super::Secret>,
     /// HAProxy `jwt.decrypt_alg_list`, `jwt.decrypt_enc_list`: tokens with other algorithms are not
     /// decrypted. `None`: all that there are.
     pub jwt_decrypt_alg: Option<Vec<String>>,
@@ -156,6 +158,7 @@ impl Default for RunAs {
             nice_at_start: None,
             proxy_v2_never_local: false,
             unreliable_rules: UnreliableRules::Notice,
+            cluster_secret: None,
             jwt_decrypt_alg: None,
             jwt_decrypt_enc: None,
         }
@@ -205,6 +208,8 @@ pub struct Limits {
     /// Обновлений таблиц, которые одна сессия `peers` отправляет подряд (HAProxy
     /// `tune.peers.max-updates-at-once`). По умолчанию 200.
     pub peers_max_updates: u32,
+    /// HAProxy `h1-accept-payload-with-any-method`: GET, HEAD and DELETE of HTTP/1.0 may have a body.
+    pub http10_payload: bool,
     /// `tune.glitches.kill.cpu-usage`: 0 to 100 percent.
     pub glitches_cpu: u8,
     /// За сколько клиент должен прислать заголовки запроса (HAProxy `timeout http-request`).
@@ -286,6 +291,7 @@ impl Default for Limits {
             max_pipes: None,
             spread_connections: SpreadConnections::default(),
             peers_max_updates: 200,
+            http10_payload: false,
             glitches_cpu: 0,
             header_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),

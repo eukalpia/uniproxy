@@ -31,6 +31,8 @@ pub struct Tune {
     pub max_spread_checks: Option<std::time::Duration>,
     /// `tune.max-checks-per-thread`: limits.max_checks.
     pub max_checks: Option<u32>,
+    /// `h1-accept-payload-with-any-method`: limits.http10_payload.
+    pub http10_payload: Option<bool>,
     /// `tune.h2.log-errors`: limits.http2.log_errors.
     pub h2_log_errors: Option<String>,
     /// `tune.glitches.kill.cpu-usage`: limits.glitches_cpu.
