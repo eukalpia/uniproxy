@@ -9,7 +9,6 @@
 //! of are changed (`replace`).
 
 use std::cell::{Cell, RefCell};
-use std::future::Future;
 use std::io;
 use std::pin::pin;
 
@@ -22,7 +21,7 @@ use uniproxy_ssi::Pull;
 
 use super::Coding;
 use crate::io::{BodyError, Idle, last_chunk};
-use crate::ssi::Composer;
+use crate::ssi::{Composer, Include};
 
 /// What a body may become without a look at how much it grows.
 const FREE: u64 = 1024 * 1024;
@@ -123,7 +122,7 @@ impl Recoder {
     }
 
     /// The include that is wanted now, if one is: [`Self::included`] has to be told what came of it.
-    pub fn wanted(&mut self) -> Option<impl Future<Output = Option<Vec<u8>>> + use<>> {
+    pub fn wanted(&mut self) -> Option<Include> {
         let address = self.wanted.take()?;
         self.composer.as_ref().map(|c| c.include(address))
     }

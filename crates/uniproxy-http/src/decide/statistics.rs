@@ -6,12 +6,12 @@ use uniproxy_core::stats_page::{Form, Told};
 use uniproxy_h1::BodyKind;
 use uniproxy_rules::Edits;
 
-use super::BODY_SEEN;
+use super::{BODY_SEEN, unix_now};
 use super::rules::Eval;
 use crate::exchange::Exchange;
 use crate::head::{own_response, split_target};
 use crate::reply::{self, Halt, Over, OwnReply, ResumeStage, Shared, Wait};
-use crate::stats_page::{self, Answer, Ask, StatsRoute, act_of, is_from_here, is_post};
+use crate::stats_page::{self, Answer, Ask, StatsRoute, Visitor, act_of, is_from_here, is_post};
 
 /// Over a page that nobody could read in one piece.
 const TOO_LARGE: &str = "The statistics are too large for one page: ask for a part of them, with ;scope= and a part of the name of a backend, or for ;csv\n";
@@ -26,7 +26,7 @@ impl Eval<'_> {
             Some(Answer::Text(text)) => {
                 let fields = page.fields(office, &view);
                 let fields = fields.iter().map(|(name, value)| (name.as_bytes(), value.as_bytes()));
-                let head = reply::serialize_head(200, b"OK", fields, text.len(), d.close);
+                let head = reply::serialize_head(200, b"OK", fields, Some(text.len() as u64), d.close);
                 let mut ctx = d.parts.ctx();
                 ctx.place.route = Some(route);
                 let mut ex = Exchange::new(0);
@@ -49,9 +49,10 @@ impl Eval<'_> {
         if self.ctx.undecided() {
             return self.wait(self.password(), stage, all_ran);
         }
-        let user = self.memo.user.get().map(String::as_str);
+        let certificate = || Some(Visitor::Certified(d.conn.tls.as_ref()?.cert.as_deref()?));
+        let who = self.memo.user.get().map(|name| Visitor::User(name)).or_else(certificate).unwrap_or(Visitor::Nameless);
         if !is_post(&d.parts.req.method) {
-            view.token = if admin && view.form == Form::Html { stats_page::token(page.number, user) } else { None };
+            view.token = if admin && view.form == Form::Html { stats_page::token(page.number, who, unix_now()) } else { None };
             return self.wait(Wait::Statistics(Ask::Page(page.number, view)), stage, all_ran);
         }
         if !admin || !is_from_here(d.parts.req.headers, d.target.host) {
@@ -69,7 +70,7 @@ impl Eval<'_> {
         if d.body == BodyKind::Chunked && body.len() >= BODY_SEEN {
             return self.back(page, route, Told::TooMuch);
         }
-        match act_of(body, page.number, user, &d.conn.peer) {
+        match act_of(body, page.number, who, unix_now(), &d.conn.peer) {
             Ok(act) => self.wait(Wait::Statistics(Ask::Act(page.number, act)), stage, all_ran),
             Err(told) => self.back(page, route, told),
         }

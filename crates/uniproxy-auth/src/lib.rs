@@ -23,6 +23,7 @@ mod realm;
 mod userlist;
 
 pub use basic::{BasicAuthError, Credentials, parse_basic};
+pub use config::quoted;
 pub use error::ConfigError;
 pub use realm::{Realm, www_authenticate};
 pub use userlist::{Options, Userlist};

@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use uniproxy_addr::Addr;
 use uniproxy_core::announce::Announce;
 use uniproxy_core::lb::Server;
-use uniproxy_core::sessions::Session;
 use uniproxy_core::upstream::Upstream;
 use uniproxy_core::way::Way;
 
@@ -110,14 +109,12 @@ impl IdlePool {
     /// PROXY header names a client serves that client only. None on which the server has sent
     /// something since, which would be taken for the answer. `checked`: nor has it this moment
     /// (one system call); needed when the request cannot be sent again. One that is kept for a client
-    /// ([`Upstream::keep_for`]) is given to `client` only, and before the others: the server knows him there.
-    pub fn take(&self, server: &Server, now: Instant, checked: bool, client: &Session, proxy: Option<&Announce>) -> Option<Upstream> {
+    /// ([`Upstream::keep_for`]) is given to `owner` only, and before the others if `own`: the server knows him there.
+    pub fn take(&self, server: &Server, now: Instant, checked: bool, (owner, mut own): (Option<u64>, bool), proxy: Option<&Announce>) -> Option<Upstream> {
         let list = self.list(server, server.addr());
         let mut list = list.borrow_mut();
         // Without PROXY headers the last one always fits. With them the clients share a list, and
         // so its limit: a list for each would let their number decide how many stay open.
-        let owner = client.as_owner();
-        let mut own = client.prefers_last_server();
         let fits = |c: &Idle, own: bool| c.conn.announced.as_ref() == proxy && if own { c.conn.is_own_of(owner) } else { c.conn.may_serve(owner) };
         loop {
             let Some(i) = list.iter().rposition(|c| fits(c, own)) else {
@@ -178,9 +175,7 @@ mod tests {
     use uniproxy_core::upstream::{connect, connect_for};
     use uniproxy_rt::{self as rt, ConnectOpts};
 
-    fn somebody() -> Session {
-        Session::unlisted(Addr::Ip("192.0.2.1:1".parse().unwrap()))
-    }
+    const SOMEBODY: (Option<u64>, bool) = (None, false);
 
     /// A server that moved gets no requests on its old connections, and they do not stay open.
     #[test]
@@ -200,13 +195,13 @@ mod tests {
             let late = connection().await;
             server.move_to(vec![new]);
             idle.put(server, late, now, keep(second * 3));
-            assert!(idle.take(server, now, false, &somebody(), None).is_none());
+            assert!(idle.take(server, now, false, SOMEBODY, None).is_none());
 
             idle.put(server, connection().await, now, keep(second * 3));
             let held = || idle.conns.borrow().values().map(|l| l.borrow().len()).collect::<Vec<_>>();
             idle.sweep(now + second);
             assert_eq!(held().iter().sum::<usize>(), 2);
-            assert_eq!(idle.take(server, now + second, false, &somebody(), None).map(|c| c.addr), Some(new.into()));
+            assert_eq!(idle.take(server, now + second, false, SOMEBODY, None).map(|c| c.addr), Some(new.into()));
             idle.sweep(now + second * 3);
             assert!(held().is_empty());
         });
@@ -233,10 +228,10 @@ mod tests {
             let conn = connect_for(server, a.clone(), Duration::from_secs(1)).await.unwrap();
             assert!(conn.announced.is_some() && conn.announced == a);
             idle.put(server, conn, now, keep);
-            assert!(idle.take(server, now, false, &somebody(), b.as_ref()).is_none());
-            assert!(idle.take(server, now, false, &somebody(), None).is_none());
-            assert!(idle.take(server, now, false, &somebody(), a.as_ref()).is_some());
-            assert!(idle.take(server, now, false, &somebody(), a.as_ref()).is_none(), "it was the only one");
+            assert!(idle.take(server, now, false, SOMEBODY, b.as_ref()).is_none());
+            assert!(idle.take(server, now, false, SOMEBODY, None).is_none());
+            assert!(idle.take(server, now, false, SOMEBODY, a.as_ref()).is_some());
+            assert!(idle.take(server, now, false, SOMEBODY, a.as_ref()).is_none(), "it was the only one");
         });
     }
 
@@ -257,8 +252,8 @@ mod tests {
             let (idle, now) = (IdlePool::new(8), rt::now());
             let conn = connect(trusted, Duration::from_secs(1)).await.unwrap();
             idle.put(trusted, conn, now, Keep { most: None, age: Duration::from_secs(30) });
-            assert!(idle.take(other, now, false, &somebody(), None).is_none());
-            assert!(idle.take(alike, now, false, &somebody(), None).is_some());
+            assert!(idle.take(other, now, false, SOMEBODY, None).is_none());
+            assert!(idle.take(alike, now, false, SOMEBODY, None).is_some());
         });
     }
 
@@ -278,9 +273,9 @@ mod tests {
             let (now, keep) = (rt::now(), Keep { most: None, age: Duration::from_secs(30) });
             let conn = connect(server, Duration::from_secs(1)).await.unwrap();
             idle.put(server, conn, now, keep);
-            let conn = idle.take(server, now, false, &somebody(), None).expect("one reuse is allowed");
+            let conn = idle.take(server, now, false, SOMEBODY, None).expect("one reuse is allowed");
             idle.put(server, conn, now, keep);
-            assert!(idle.take(server, now, false, &somebody(), None).is_none(), "no reuse after max-reuse");
+            assert!(idle.take(server, now, false, SOMEBODY, None).is_none(), "no reuse after max-reuse");
         });
     }
 
@@ -302,7 +297,7 @@ mod tests {
                 let conn = connect_for(server, client(port), Duration::from_secs(1)).await.unwrap();
                 idle.put(server, conn, now, Keep { most: None, age: Duration::from_secs(30) });
             }
-            let kept = |port| idle.take(server, now, false, &somebody(), client(port).as_ref()).is_some();
+            let kept = |port| idle.take(server, now, false, SOMEBODY, client(port).as_ref()).is_some();
             assert_eq!([1, 2, 3, 4].map(kept), [false, false, true, true]);
         });
     }

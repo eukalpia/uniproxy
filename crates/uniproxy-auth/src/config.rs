@@ -3,6 +3,20 @@
 //! Supported: `'...'` (literal), `"..."` (with `\"` and `\\`), a backslash outside quotes, and
 //! `#` starting a comment when it begins a word. This is a subset of HAProxy section 2.2.
 
+/// `word` as a line has to have it to mean just that, whatever characters are in it.
+pub fn quoted(word: &str) -> String {
+    let mut out = String::with_capacity(word.len() + 2);
+    out.push('"');
+    for c in word.chars() {
+        if matches!(c, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
 pub(crate) fn tokenize(line: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut chars = line.chars().peekable();
@@ -63,4 +77,17 @@ pub(crate) fn tokenize(line: &str) -> Result<Vec<String>, String> {
         out.push(word);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    proptest::proptest! {
+        #[test]
+        fn a_quoted_word_is_read_as_it_was(words in proptest::collection::vec("([ \t#'\"\\\\]|\\PC){0,12}", 0..4)) {
+            let line: Vec<String> = words.iter().map(|w| quoted(w)).collect();
+            assert_eq!(tokenize(&line.join(" ")), Ok(words));
+        }
+    }
 }

@@ -236,6 +236,7 @@ impl Request {
                     peer: who.peer,
                     client: who.as_client(),
                     session: &conn.session,
+                    via: who.via.is_some(),
                     first: came.first,
                     last_server: last_server.get(),
                 };

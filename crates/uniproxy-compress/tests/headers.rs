@@ -186,3 +186,16 @@ fn accept_ranges_is_removed_because_byte_offsets_change() {
             .any(|e| matches!(e, HeaderEdit::Remove("Accept-Ranges")))
     );
 }
+
+#[test]
+fn checksums_of_the_uncoded_body_are_removed() {
+    let names = ["Content-MD5", "Content-Digest", "Repr-Digest", "Digest"];
+    for (name, written) in names.into_iter().zip(["content-md5", "CONTENT-DIGEST", "Repr-Digest", "digest"]) {
+        let mut pairs = base();
+        pairs.push((written, "sha-256=:x:"));
+        let got = edits(Algo::Gzip, &pairs);
+        assert!(got.contains(&HeaderEdit::Remove(name)), "{name}: {got:?}");
+    }
+    let got = edits(Algo::Gzip, &base());
+    assert!(!got.iter().any(|e| matches!(e, HeaderEdit::Remove(n) if names.contains(n))), "{got:?}");
+}

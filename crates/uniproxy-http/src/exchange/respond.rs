@@ -5,11 +5,9 @@ use std::cell::Cell;
 use std::pin::pin;
 use std::time::Duration;
 
-use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_core::lb::Lease;
 use uniproxy_core::pace::{Pace, Way};
-use uniproxy_core::sessions::Session;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, AsyncStream as _, Parting, note};
@@ -21,7 +19,7 @@ use super::ahead::Ahead;
 use super::checkcache;
 use super::opened::{Opened, Raw};
 use super::recode::{Bounds, Change, Recoder};
-use super::{Answer, Body, Caller, Exchange, Fail, Head, Outlet, Owned, Source, compress};
+use super::{Answer, Body, Caller, Exchange, Fail, From, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
 use crate::bad_message;
@@ -43,8 +41,7 @@ const BAD: Fail = Fail::Answer(502, "SH");
 /// A server's response, up to its head.
 pub(super) struct Answered<'a> {
     pub conn: &'a Acquired,
-    pub client: Addr,
-    pub session: &'a Session,
+    pub from: &'a From<'a>,
     /// Holds the head and whatever followed it.
     pub buf: Option<Buf>,
     pub head_len: usize,
@@ -84,12 +81,13 @@ pub(super) async fn respond<O: Outlet>(
 ) -> Result<Passed, Fail> {
     let w = pages.w;
     let Caller { out, watch } = to;
-    let Answered { conn: Acquired { server, lease, reused, .. }, client, session, mut buf, head_len, asked, idle, pace } = answered;
+    let Answered { conn: Acquired { server, lease, reused, .. }, from, mut buf, head_len, asked, idle, pace } = answered;
+    let session = from.session;
     let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
     let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
     let mut fields = Room::within(bytes, &limits);
     let refused = |e| {
-        bad_message::response(w, pages.route, (client, lease.server().name()), bytes, &limits, e);
+        bad_message::response(w, pages.route, (from.peer, lease.server().name()), bytes, &limits, e);
         BAD
     };
     let resp = match parse_response(bytes, &limits, fields.get()) {
@@ -119,11 +117,18 @@ pub(super) async fn respond<O: Outlet>(
     }
     lease.server().passive().report_response(Some(resp.status));
     let asks = asks_for_the_connection(&resp);
-    if asks {
+    if asks.is_some() {
         session.pin_last_server();
     }
-    if asks || plan.proves_connection {
-        server.transport().keep_for(session.as_owner());
+    // (Over HTTP/2 the connection of such a request has nobody else on it, and ends with it.)
+    if !server.is_http2() {
+        if plan.proves_connection {
+            server.transport().keep_for(from.owner(asks == Some(true)));
+        } else if asks.is_some()
+            && let owner @ Some(_) = from.owner(false)
+        {
+            server.transport().keep_for(owner);
+        }
     }
     if let Some(txn) = &plan.txn {
         txn.stick.answered(resp.status);
@@ -431,14 +436,17 @@ pub(super) async fn respond<O: Outlet>(
     Ok(Passed { client_open: !close_client, server_clean, cut_request })
 }
 
-/// Whether it asks for NTLM or Negotiate, which prove who a connection is, and not a request.
-fn asks_for_the_connection(resp: &Response<'_, '_>) -> bool {
+/// Whether it asks for NTLM or Negotiate, which prove who a connection is, and not a request. If so: whether the
+/// client has begun with that, and has to go on where it has begun.
+fn asks_for_the_connection(resp: &Response<'_, '_>) -> Option<bool> {
     let name: &[u8] = match resp.status {
         401 => b"www-authenticate",
         407 => b"proxy-authenticate",
-        _ => return false,
+        _ => return None,
     };
-    resp.headers.iter().any(|h| h.name.eq_ignore_ascii_case(name) && head::proves_connection(h.value))
+    let schemes = resp.headers.iter().filter(|h| h.name.eq_ignore_ascii_case(name)).flat_map(|h| head::schemes_of_connection(h.value));
+    // The challenge stands behind the scheme.
+    schemes.map(|scheme| scheme.contains(&b' ')).reduce(|one, other| one || other)
 }
 
 /// The stick entries of the request are written with the server that answered, as HAProxy does

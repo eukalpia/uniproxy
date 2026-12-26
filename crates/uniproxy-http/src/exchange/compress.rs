@@ -191,6 +191,8 @@ impl Drop for Coding {
 /// Request facts compression needs at response time (captured only for routes that compress).
 pub(crate) struct CompressReq {
     accept: Vec<Vec<u8>>,
+    /// `User-Agent`, of the old browsers only: some of them take what they cannot read.
+    old_browser: Option<Vec<u8>>,
     head: bool,
     http11: bool,
 }
@@ -199,6 +201,7 @@ impl CompressReq {
     pub(crate) fn of(req: &Request<'_, '_>) -> CompressReq {
         CompressReq {
             accept: req.headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"accept-encoding")).map(|h| h.value.to_vec()).collect(),
+            old_browser: req.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"user-agent")).filter(|h| h.value.starts_with(b"Mozilla/4")).map(|h| h.value.to_vec()),
             head: req.method == Method::Head,
             http11: req.version == Version::Http11,
         }
@@ -226,7 +229,8 @@ pub(crate) fn compression(
     if matches!(body, BodyKind::None | BodyKind::Length(0)) {
         return None;
     }
-    let rh: Vec<CHeader<'_>> = req.accept.iter().map(|v| CHeader::new(b"accept-encoding", v)).collect();
+    let agent = req.old_browser.iter().map(|v| CHeader::new(b"user-agent", v));
+    let rh: Vec<CHeader<'_>> = req.accept.iter().map(|v| CHeader::new(b"accept-encoding", v)).chain(agent).collect();
     let sh: Vec<CHeader<'_>> = resp.headers.iter().map(|h| CHeader::new(h.name, h.value)).collect();
     let algo = uniproxy_compress::negotiate(
         policy,

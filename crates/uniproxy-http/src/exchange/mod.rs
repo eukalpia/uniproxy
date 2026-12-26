@@ -392,10 +392,21 @@ pub(crate) struct From<'a> {
     /// The client's addresses (peer and local); `None` if the local address is unknown.
     pub client: Option<uniproxy_core::announce::Client<'a>>,
     pub session: &'a uniproxy_core::sessions::Session,
+    /// A trusted proxy sends it, and may send those of others over the same connection.
+    pub via: bool,
     /// The first request of its client connection.
     pub first: bool,
     /// The number of the server this client connection used last (`prefer_last_server`).
     pub last_server: Option<u64>,
+}
+
+impl From<'_> {
+    /// The client connection that a connection to a server may be for alone, once a user is signed in on it
+    /// (NTLM, Negotiate). `signing`: the user is only about to be, which takes several messages. Of those who
+    /// come through a proxy nobody else has a use for a connection in that state, and none may have it later.
+    fn owner(&self, signing: bool) -> Option<u64> {
+        self.session.as_owner().filter(|_| signing || !self.via)
+    }
 }
 
 /// Why an exchange ended before its response could be passed on.

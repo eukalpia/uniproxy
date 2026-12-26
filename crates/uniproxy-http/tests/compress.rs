@@ -163,3 +163,71 @@ fn empty_response_at_min_size_zero_is_uncompressed_and_finishes_over_http2() {
         assert_eq!(b.seen.borrow().len(), 2);
     });
 }
+
+/// Some old browsers say that they take gzip and do not (HAProxy knows them by the same words).
+#[test]
+fn a_browser_that_cannot_read_it_gets_no_compressed_answer() {
+    rt::block_on(async {
+        let b = backend(|_| html(&page()));
+        for more in ["", "    cache: { size: 1m }\n"] {
+            let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    compress: on\n{more}", b.addr), HttpOptions::default());
+            let coding = client(move || {
+                [
+                    "Mozilla/4.0 (compatible; X)",
+                    "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.0)",
+                    "Mozilla/5.0 (X11; Linux x86_64)",
+                ]
+                .map(|agent| {
+                    let r = one(p, format!("GET / HTTP/1.1\r\nHost: a.test\r\nUser-Agent: {agent}\r\nAccept-Encoding: gzip\r\n\r\n").as_bytes()).unwrap();
+                    assert_eq!(r.status, 200);
+                    r.header("content-encoding")
+                })
+            })
+            .await;
+            assert_eq!(coding.each_ref().map(Option::as_deref), [None, Some("gzip"), Some("gzip")], "{more}");
+        }
+    });
+}
+
+/// A checksum of other bytes is worse than none.
+#[test]
+fn the_checksums_of_a_body_do_not_outlive_its_coding() {
+    rt::block_on(async {
+        let b = backend(|_| {
+            let body = page();
+            let sums = "content-md5: Q2hlY2sgSW50ZWdyaXR5IQ==\r\ndigest: sha-256=x\r\ncontent-digest: sha-256=:x:\r\nrepr-digest: sha-256=:x:\r\nx-kept: yes\r\n";
+            [format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n{sums}content-length: {}\r\n\r\n", body.len()).as_bytes(), &body].concat()
+        });
+        let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    compress: on\n", b.addr), HttpOptions::default());
+        let (packed, plain) = client(move || (get(p, "/", Some("gzip")), get(p, "/", None))).await;
+        assert_eq!((packed.header("content-encoding").as_deref(), gunzip(&packed.body)), (Some("gzip"), page()));
+        for name in ["content-md5", "digest", "content-digest", "repr-digest"] {
+            assert_eq!(packed.header(name), None, "{name}");
+            assert!(plain.header(name).is_some(), "{name}");
+        }
+        assert_eq!(packed.header("x-kept").as_deref(), Some("yes"));
+    });
+}
+
+#[test]
+fn a_checksum_behind_the_body_does_not_outlive_its_coding_either() {
+    rt::block_on(async {
+        let b = backend(|_| {
+            let body = page();
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n", body.len());
+            [head.as_bytes(), &body, b"\r\n0\r\nrepr-digest: sha-256=:x:\r\nx-end: 1\r\n\r\n"].concat()
+        });
+        let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    compress: on\n", b.addr), HttpOptions::default());
+        client(move || {
+            let mut c = support::h2c::Client::connect(p);
+            for (accepts, sums) in [("gzip", 0), ("identity", 1)] {
+                let s = c.send("GET", "a.test", "/", &[("accept-encoding", accepts)], None);
+                let r = c.read(s);
+                assert_eq!(r.header("content-encoding").is_some(), sums == 0);
+                let of = |name: &str| r.trailers.iter().filter(|(n, _)| n == name).count();
+                assert_eq!((of("repr-digest"), of("x-end")), (sums, 1), "{accepts}: {:?}", r.trailers);
+            }
+        })
+        .await;
+    });
+}

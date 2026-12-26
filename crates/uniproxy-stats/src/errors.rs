@@ -108,8 +108,8 @@ pub fn all() -> Vec<SeenError> {
 }
 
 /// A copy of `bytes` in which the values of credential headers are stars, also where the message is
-/// bad: a blank before the colon, a value that goes on in the next line. The length stays the
-/// same, so the positions in the dump stay right.
+/// bad: a blank before the name or the colon, no colon, a value that goes on in the next line. The length
+/// stays the same, so the positions in the dump stay right.
 fn hidden(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     let mut secret = false;
@@ -120,22 +120,39 @@ fn hidden(bytes: &[u8]) -> Vec<u8> {
         let end = if line.last() == Some(&b'\r') { line.len() - 1 } else { line.len() };
         let line = &mut line[..end];
         let bare_cr = line.contains(&b'\r');
-        let value = match line.iter().position(|&b| b == b':') {
-            _ if line.is_empty() => continue,
-            _ if matches!(line[0], b' ' | b'\t') => 0,
-            Some(colon) => {
-                let name = line[..colon].trim_ascii();
-                secret = SECRET_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h.as_bytes()));
+        let Some(first) = line.first() else { continue };
+        let goes_on = matches!(first, b' ' | b'\t');
+        let value = match (credentials_at(line), line.iter().position(|&b| b == b':')) {
+            _ if goes_on && secret => 0,
+            (Some(at), _) => {
+                secret = true;
+                at
+            }
+            (None, Some(colon)) if !goes_on => {
+                secret = false;
                 colon + 1
             }
             // Not a header of its own: the rest of the value that the line before it had.
-            None => 0,
+            _ => 0,
         };
         if secret || bare_cr {
             line[value..].fill(b'*');
         }
     }
     out
+}
+
+/// Where the value begins in a line that starts with the name of a credential header, whatever else is wrong
+/// with the line.
+fn credentials_at(line: &[u8]) -> Option<usize> {
+    let in_name = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    let from = line.iter().position(in_name)?;
+    let end = line[from..].iter().position(|b| !in_name(b)).map_or(line.len(), |len| from + len);
+    if !SECRET_HEADERS.iter().any(|h| line[from..end].eq_ignore_ascii_case(h.as_bytes())) {
+        return None;
+    }
+    let blanks = line[end..].iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+    Some(if line.get(end + blanks) == Some(&b':') { end + blanks + 1 } else { end })
 }
 
 /// Headers whose values are never shown.
@@ -166,6 +183,25 @@ mod tests {
         // The text after a bare CR is a value of the header that has come before it, not a
         // header of its own.
         assert_eq!(stars("Authorization: Basic c2VjcmV0\rX-Other: 1\r\nHost: a\r\n"), "Authorization:**************************\r\nHost: a\r\n");
+    }
+
+    /// Whoever writes a message badly has a password in it all the same.
+    #[test]
+    fn a_credential_header_is_known_in_a_line_that_is_none() {
+        let stars = |message: &str| String::from_utf8(hidden(message.as_bytes())).unwrap();
+        // It looks like the rest of the line before.
+        assert_eq!(stars("Host: a\r\n Authorization: Bearer xyz\r\nX: y"), "Host: a\r\n Authorization:***********\r\nX: y");
+        assert_eq!(stars("\tCookie: a=1\r\n b=2\r\nX: y"), "\tCookie:****\r\n****\r\nX: y");
+        assert_eq!(stars("Cookie: a=1\r\n Host: b\r\nX: y"), "Cookie:****\r\n********\r\nX: y", "still the value");
+        // Signs around the name, or no colon behind it.
+        assert_eq!(stars("\u{b}Cookie: a=1\r\nX: y"), "\u{b}Cookie:****\r\nX: y");
+        assert_eq!(stars("\"Cookie\": a=1\r\nX: y"), "\"Cookie******\r\nX: y");
+        assert_eq!(stars("Authorization Basic YTpi\r\nX: y"), "Authorization***********\r\nX: y");
+        assert_eq!(stars("Authorization=Basic a:b\r\nX: y"), "Authorization**********\r\nX: y");
+        // Others are shown as they are.
+        for plain in ["Host: a\r\n X-Other: b\r\n", "Cookies: 1\r\nCookie-Consent: yes\r\n", "X-Cookie: 1\r\n", "GET /cookie: HTTP/1.1\r\n"] {
+            assert_eq!(stars(plain), plain);
+        }
     }
 
     #[test]

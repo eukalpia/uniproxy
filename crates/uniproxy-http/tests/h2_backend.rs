@@ -656,3 +656,52 @@ fn a_connection_that_names_a_client_is_shared_by_its_requests_only() {
         assert!(from.iter().all(|c| clients.borrow().contains(c)), "{clients:?} are not {from:?}");
     });
 }
+
+/// The same for a request whose body is on its way: it is not the server's fault, and nobody says so.
+#[test]
+fn a_head_that_the_server_does_not_take_is_refused_with_a_body_too() {
+    rt::block_on(async {
+        let b = h2_backend_with(Settings { max_header_list_size: 1000, ..Settings::default() }, |c, ev| {
+            if let Some(Event::Request { stream, .. }) = ev {
+                c.head(*stream, &[(":status", "200")], true);
+            }
+        });
+        let watched = format!("sites:\n  a.test:\n    to: [{{addr: \"{}\", http2: true, check: {{ observe: layer7, error_limit: 1, on_error: mark-down }}}}]\n    health: {{ path: /up, every: 1h }}\n", b.addr);
+        let p = proxy(&watched, opts());
+        let statuses = client(move || {
+            let of = |more: &str| {
+                let mut s = connect(p);
+                write!(s, "POST / HTTP/1.1\r\nhost: a.test\r\ncontent-length: 9\r\nx-more: {more}\r\n\r\npart").unwrap();
+                read_resp(&mut s, &mut Vec::new(), false).unwrap().status
+            };
+            let get = || one(p, b"GET / HTTP/1.1\r\nhost: a.test\r\n\r\n").unwrap().status;
+            [get(), of(&"x".repeat(2000)), of(&"x".repeat(2000)), get()]
+        })
+        .await;
+        assert_eq!(statuses, [200, 431, 431, 200]);
+    });
+}
+
+/// The server has seen enough of a body that it does not want, before the first piece of it has gone.
+#[test]
+fn an_answer_that_comes_before_the_first_of_the_body_gets_through() {
+    rt::block_on(async {
+        let small = Settings { initial_window_size: 10, ..Settings::default() };
+        let b = h2_backend_with(small, |c, ev| {
+            if let Some(Event::Request { stream, .. }) = ev {
+                c.head(*stream, &[(":status", "401"), ("x-why", "no token")], true);
+                let _ = c.h2.send_reset(*stream, ErrorCode::NO_ERROR);
+            }
+        });
+        let p = proxy(&site_h2(b.addr, ""), opts());
+        let r = client(move || {
+            // (The window of the server holds from the second request on.)
+            assert_eq!(one(p, b"GET / HTTP/1.1\r\nhost: a.test\r\n\r\n").unwrap().status, 401);
+            let mut s = connect(p);
+            s.write_all(format!("POST / HTTP/1.1\r\nhost: a.test\r\ncontent-length: 100000\r\n\r\n{}", "x".repeat(5000)).as_bytes()).unwrap();
+            read_resp(&mut s, &mut Vec::new(), false).unwrap()
+        })
+        .await;
+        assert_eq!((r.status, r.header("x-why").as_deref()), (401, Some("no token")));
+    });
+}

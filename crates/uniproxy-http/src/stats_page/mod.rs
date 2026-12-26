@@ -135,28 +135,51 @@ fn key() -> Option<&'static ring::hmac::Key> {
     KEY.get_or_init(new).as_ref()
 }
 
-/// What a token stands for: the page, and the user who has logged in for it, if there is one.
-fn meaning(number: usize, user: Option<&str>) -> Vec<u8> {
-    let mut m = format!("statistics page {number} {}", if user.is_some() { "user " } else { "nobody" }).into_bytes();
-    m.extend_from_slice(user.unwrap_or("").as_bytes());
+/// Who has a page open, as far as it is known here.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Visitor<'a> {
+    /// The user who has logged in with a password.
+    User(&'a str),
+    /// The one with this client certificate (DER).
+    Certified(&'a [u8]),
+    /// A network, a token or another service has let him in, or the page is open to all.
+    Nameless,
+}
+
+/// The tokens of a day are good on this day and on the next one: a page may stay open overnight, and whoever has
+/// lost the right to see it does not know its token for ever. (In seconds.)
+const DAY: u64 = 24 * 60 * 60;
+
+/// What a token stands for: the page, who has it open, and the day.
+fn meaning(number: usize, who: Visitor<'_>, day: u64) -> Vec<u8> {
+    let (kind, name) = match who {
+        Visitor::User(name) => ("user", name.as_bytes()),
+        Visitor::Certified(cert) => ("certificate", cert),
+        Visitor::Nameless => ("nobody", &b""[..]),
+    };
+    let mut m = format!("statistics page {number} day {day} {kind} ").into_bytes();
+    m.extend_from_slice(name);
     m
 }
 
-/// What the page has in its forms for `user`, and nobody else can know.
-pub(crate) fn token(number: usize, user: Option<&str>) -> Option<String> {
-    let tag = ring::hmac::sign(key()?, &meaning(number, user));
+/// What the page has in its forms for `who`, and nobody else can know. `now`: in seconds.
+pub(crate) fn token(number: usize, who: Visitor<'_>, now: u64) -> Option<String> {
+    let tag = ring::hmac::sign(key()?, &meaning(number, who, now / DAY));
     Some(tag.as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-pub(crate) fn is_token(shown: &str, number: usize, user: Option<&str>) -> bool {
+pub(crate) fn is_token(shown: &str, number: usize, who: Visitor<'_>, now: u64) -> bool {
     let hex = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
     let tag: Option<Vec<u8>> = shown.as_bytes().chunks(2).map(|two| Some(hex(two[0])? * 16 + hex(*two.get(1)?)?)).collect();
+    let today = now / DAY;
     // (It compares in the same time wherever they differ.)
-    key().zip(tag).is_some_and(|(key, tag)| ring::hmac::verify(key, &meaning(number, user), &tag).is_ok())
+    key().zip(tag).is_some_and(|(key, tag)| [today, today.saturating_sub(1)].iter().any(|day| ring::hmac::verify(key, &meaning(number, who, *day), &tag).is_ok()))
 }
 
 /// Whether nothing says that a form comes from another place than `host`: `Sec-Fetch-Site`, `Origin`,
-/// or, without one, `Referer`. (What is no browser sends none of them.)
+/// or, without one, `Referer`. (What is no browser sends none of them. Whether the address begins with `http` or
+/// `https` says nothing here: another one before us may speak TLS with the browser, or not. A browser that does
+/// tells the two apart by itself, in `Sec-Fetch-Site`.)
 pub(crate) fn is_from_here(headers: &[Header<'_>], host: &[u8]) -> bool {
     let all = |name: &'static [u8]| headers.iter().filter(move |h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value);
     let here = |url: &[u8]| {
@@ -168,16 +191,16 @@ pub(crate) fn is_from_here(headers: &[Header<'_>], host: &[u8]) -> bool {
     all(b"sec-fetch-site").all(|site| matches!(site, b"same-origin" | b"none")) && all(from).all(here)
 }
 
-/// What is done with the form in `body`, which came to page `number` from `user` at `address`.
-pub(crate) fn act_of(body: &[u8], number: usize, user: Option<&str>, address: &dyn std::fmt::Display) -> Result<Act, Told> {
+/// What is done with the form in `body`, which came to page `number` from `who` at `address`.
+pub(crate) fn act_of(body: &[u8], number: usize, who: Visitor<'_>, now: u64, address: &dyn std::fmt::Display) -> Result<Act, Told> {
     let filled = ask::form_of(body);
-    if !filled.token.is_some_and(|t| is_token(&t, number, user)) {
+    if !filled.token.is_some_and(|t| is_token(&t, number, who, now)) {
         return Err(Told::Denied);
     }
     let (backend, deed, servers) = filled.wish?;
-    let who = match user {
-        Some(user) => format!("user {user} at {address}"),
-        None => format!("somebody at {address}"),
+    let who = match who {
+        Visitor::User(user) => format!("user {user} at {address}"),
+        Visitor::Certified(_) | Visitor::Nameless => format!("somebody at {address}"),
     };
     Ok(Act { backend, servers, deed, who })
 }
@@ -190,17 +213,31 @@ pub(crate) fn is_post(method: &Method<'_>) -> bool {
 mod tests {
     use super::*;
 
+    const NOW: u64 = 20_000 * DAY + 5;
+    const OPS: Visitor<'_> = Visitor::User("ops");
+
     #[test]
-    fn a_token_is_for_one_page_and_one_user() {
-        let t = token(1, Some("ops")).unwrap();
-        assert!(t.len() == 64 && is_token(&t, 1, Some("ops")));
-        for (number, user) in [(2, Some("ops")), (1, Some("op")), (1, Some("")), (1, None), (1, Some("nobody"))] {
-            assert!(!is_token(&t, number, user), "{number} {user:?}");
+    fn a_token_is_for_one_page_and_one_visitor() {
+        let t = token(1, OPS, NOW).unwrap();
+        assert!(t.len() == 64 && is_token(&t, 1, OPS, NOW));
+        for (number, who) in [(2, OPS), (1, Visitor::User("op")), (1, Visitor::User("")), (1, Visitor::Nameless), (1, Visitor::Certified(b"ops"))] {
+            assert!(!is_token(&t, number, who, NOW), "{number} {who:?}");
         }
         for shown in ["", "0", "zz", &t[..62], &format!("{t}00"), &t.replace(|c: char| c.is_ascii_digit(), "a"), "é"] {
-            assert!(!is_token(shown, 1, Some("ops")), "{shown}");
+            assert!(!is_token(shown, 1, OPS, NOW), "{shown}");
         }
-        assert_ne!(token(1, None), token(1, Some("")));
+        assert_ne!(token(1, Visitor::Nameless, NOW), token(1, Visitor::User(""), NOW));
+        assert_ne!(token(1, Visitor::Certified(b"a"), NOW), token(1, Visitor::Certified(b"b"), NOW));
+    }
+
+    #[test]
+    fn a_token_is_good_for_a_day_and_not_for_ever() {
+        for who in [OPS, Visitor::Certified(b"der"), Visitor::Nameless] {
+            let t = token(1, who, NOW).unwrap();
+            assert!([NOW, NOW + 60, NOW + DAY].iter().all(|now| is_token(&t, 1, who, *now)), "{who:?}");
+            assert!([NOW + 2 * DAY, NOW + 300 * DAY, NOW - DAY].iter().all(|now| !is_token(&t, 1, who, *now)), "{who:?}");
+        }
+        assert!(is_token(&token(1, OPS, 0).unwrap(), 1, OPS, 0), "a clock that has not been set");
     }
 
     #[test]
@@ -231,6 +268,8 @@ mod tests {
             &[("Referer", "http://lb.test:8404@evil.test/")],
             &[("Sec-Fetch-Site", "cross-site")],
             &[("Origin", "http://lb.test:8404"), ("Sec-Fetch-Site", "same-site")],
+            // The same name without TLS, as a browser sees it that has the page over TLS.
+            &[("Origin", "http://lb.test:8404"), ("Sec-Fetch-Site", "cross-site")],
         ] {
             assert!(!from(foreign), "{foreign:?}");
         }
@@ -240,12 +279,12 @@ mod tests {
     #[test]
     fn without_the_right_token_a_form_says_nothing() {
         let body = |t: &str| format!("s=web1&action=drain&b=api&token={t}").into_bytes();
-        let good = token(3, Some("ops")).unwrap();
-        let act = act_of(&body(&good), 3, Some("ops"), &"10.0.0.1").unwrap();
+        let good = token(3, OPS, NOW).unwrap();
+        let act = act_of(&body(&good), 3, OPS, NOW, &"10.0.0.1").unwrap();
         assert_eq!((act.backend.as_str(), act.who.as_str()), ("api", "user ops at 10.0.0.1"));
-        assert_eq!(act_of(&body(&good), 3, Some("eve"), &""), Err(Told::Denied));
-        assert_eq!(act_of(&body("x"), 3, Some("ops"), &""), Err(Told::Denied));
+        assert_eq!(act_of(&body(&good), 3, Visitor::User("eve"), NOW, &""), Err(Told::Denied));
+        assert_eq!(act_of(&body("x"), 3, OPS, NOW, &""), Err(Told::Denied));
         // Also when the rest is wrong: that is not for everybody to know.
-        assert_eq!(act_of(b"s=web1&action=reboot&b=api", 3, Some("ops"), &""), Err(Told::Denied));
+        assert_eq!(act_of(b"s=web1&action=reboot&b=api", 3, OPS, NOW, &""), Err(Told::Denied));
     }
 }

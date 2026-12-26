@@ -66,13 +66,21 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         Choice::of(plan, route, from, pages).connection_for(&mut to.watch, &mut tries, kept, ex).await?
     };
     on_server_session(&pages, plan, &conn, ex).await;
-    if let Err(e) = send(&conn.server, request.bytes_for(&conn, plan, w), times.idle.into()).await {
-        let failed = Err::<(), _>(match e {
-            BodyError::SinkTimeout => Fail::Answer(504, "sH"),
-            _ => Fail::Answer(502, "SH"),
-        });
-        conn.observe(&failed);
-        return failed.map(|()| false);
+    let begun = send(&conn.server, request.bytes_for(&conn, plan, w), times.idle.into()).await.map(drop);
+    if let Err(e) = &begun {
+        let failed = match e {
+            BodyError::SinkTimeout => Some(Fail::Answer(504, "sH")),
+            _ if conn.server.cannot_ask() => Some(Fail::Answer(431, "PR")),
+            // An HTTP/2 server can end a request that it has not read to its end, with an answer or
+            // without: reading tells.
+            _ if conn.server.is_http2() => None,
+            _ => Some(Fail::Answer(502, "SH")),
+        };
+        if let Some(fail) = failed {
+            let failed = Err::<bool, _>(fail);
+            conn.observe(&failed);
+            return failed;
+        }
     }
 
     let started = Instant::now();
@@ -87,6 +95,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
 
     let ended = {
         let mut upload = pin!(async {
+            begun?;
             if request.copy.borrow().is_none() {
                 return send_rest(inn, &conn.server, (request, recoded), &limits, arrived).await;
             }
@@ -114,7 +123,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
                 false => Asked::Partly,
             };
             let idle = times.towards_client().sharing(&between.moved);
-            respond(&mut to, plan, route, Answered { conn: &conn, client: from.peer, session: from.session, buf, head_len, asked, idle, pace: &request.pace }, pages, ex).await
+            respond(&mut to, plan, route, Answered { conn: &conn, from: &from, buf, head_len, asked, idle, pace: &request.pace }, pages, ex).await
         });
         let mut sent: Option<Result<(), BodyError>> = None;
         let passed = poll_fn(|cx| {
