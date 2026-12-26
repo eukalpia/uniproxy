@@ -70,6 +70,21 @@ fn a_name_that_is_not_there_is_an_error() {
     assert!(errors(inherited).contains("нет сервера"));
 }
 
+/// Whether it is a backend or a `defaults` section that stands above.
+#[test]
+fn the_order_of_the_file_decides_what_can_be_named() {
+    let front = "frontend web\n    mode http\n    bind :8080\n    default_backend app\n";
+    let other = "backend other\n    mode http\n    default-server weight 9\n    server o 10.0.0.9:80 weight 7\n";
+    let base = "defaults base\n    mode http\n    default-server from be:other maxconn 3\n";
+    let (cfg, _) = ok(&format!("{front}{other}{base}backend app from base\n    server s1 10.0.0.1:80\n    server s2 10.0.0.2:80 from srv:other/o\n"));
+    let got: Vec<_> = only_proxy(&cfg, "*").backends.iter().map(|b| (b.weight, b.max_connections)).collect();
+    assert_eq!(got, [(9, Some(3)), (7, None)]);
+    // Below, neither is known yet.
+    for (src, name) in [(format!("{base}{other}"), "other"), (format!("{other}backend app\n    mode http\n    server s 10.0.0.1:80 from be:base\n{base}"), "base")] {
+        assert!(errors(&format!("{front}{src}")).contains(&format!("выше нет секции backend, listen или defaults \"{name}\"")), "{src}");
+    }
+}
+
 /// `add server` knows no `default-server` lines, and begins with nothing anyway.
 #[test]
 fn a_server_of_the_runtime_api_begins_with_nothing() {
