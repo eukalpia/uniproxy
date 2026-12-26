@@ -4,6 +4,7 @@
 mod after_cache;
 mod after_response;
 mod api_errors;
+mod api_filters;
 mod api_more;
 mod api_next;
 mod api_cache;

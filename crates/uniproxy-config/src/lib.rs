@@ -7,6 +7,7 @@
 #![recursion_limit = "512"]
 #![forbid(unsafe_code)]
 
+pub mod filters;
 pub mod health_parse;
 pub mod model;
 pub mod value;

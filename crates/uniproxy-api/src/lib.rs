@@ -22,6 +22,7 @@ pub use acme::AcmeControl;
 pub mod backend;
 pub mod errors;
 pub mod events;
+pub mod filters;
 pub mod certs;
 pub mod crt_lists;
 pub mod command;

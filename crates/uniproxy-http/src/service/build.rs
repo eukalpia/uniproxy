@@ -88,7 +88,7 @@ impl HttpService {
             })
             .collect();
         let routes = routes(&router, &opts, &acls, servers, &route_names, &frontends_maxconn(config))?;
-        let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
+        let Statistics { registry: stats, ids, backends } = statistics(config, &router, &routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
         let userlists = build_userlists(config, &mut errors, &mut warnings);
@@ -422,12 +422,12 @@ struct Statistics {
     backends: Vec<overview::Backend>,
 }
 
-fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<Statistics, String> {
+fn statistics(config: &Config, router: &Router, routes: &[RouteRt], names: &[String], threads: usize) -> Result<Statistics, String> {
     let mut registry = uniproxy_stats::RegistryBuilder::new();
     let [http, https] = names::FRONTENDS.map(|name| registry.frontend(name));
     let mut ids = StatIds { http, https, backends: Vec::new() };
     let mut backends = Vec::new();
-    for (route, name) in routes.iter().zip(names) {
+    for ((route, name), of) in routes.iter().zip(names).zip(router.route_ids()) {
         let id = registry.backend(name);
         if let RouteRt::Proxy(p) = route {
             if let Some(guid) = &p.guid {
@@ -440,6 +440,10 @@ fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<St
                 guid: p.guid.clone(),
                 pool: p.pool.clone(),
                 published: Some(p.published.clone()),
+                filters: match &router.route_config(of).action {
+                    Action::Proxy(proxy) => uniproxy_config::filters::of_route(config, router.site_config(router.site_of(of)), router.route_config(of), proxy),
+                    _ => Arc::default(),
+                },
             });
         }
         ids.backends.push(id);

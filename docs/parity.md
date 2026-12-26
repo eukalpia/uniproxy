@@ -43,9 +43,9 @@
 | Секция acme (12.8) | 19 | 8 | 9 | 1 | 0 | 1 | 71.1% |
 | Секция healthcheck (12.9) | 21 | 17 | 4 | 0 | 0 | 0 | 90.5% |
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
-| Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
+| Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1404** | **219** | **77** | **228** | **107** | **88.0%** |
+| **Итого** | **2035** | **1407** | **219** | **77** | **228** | **104** | **88.2%** |
 
 ## Обозначения статусов
 
@@ -2277,9 +2277,9 @@
 | `show errors` | 9.3 (стр. 3222) | done | crates/uniproxy-stats/src/errors.rs, crates/uniproxy-http/src/bad_message.rs, crates/uniproxy-api/src/errors.rs; тесты show_errors_dumps_the_last_bad_request_without_its_credentials, show_errors_has_the_last_bad_response_of_a_backend, the_latest_bad_message_per_side_is_kept_and_cut_and_a_flood_is_not, the_position_is_the_line_that_is_wrong | последний плохой запрос каждого фронтенда и ответ каждого бэкенда (HTTP/1), до 16 КиБ; значения Authorization, Cookie и Set-Cookie скрыты; место ошибки — начало строки; имя прокси вместо iid |
 | `show events` | 9.3 (стр. 3278) | partial | crates/uniproxy-api/src/events.rs (run, parse); crates/uniproxy-admin/src/api/events.rs; crates/uniproxy/src/rings.rs (RingEvents); тесты events.rs (show_events_*, dumping_a_ring_needs_operator_level, a_ring_is_dumped_one_line_per_event, zero_ends_the_events_with_nul, sanitize_replaces_control_and_non_ascii_bytes, wait_is_refused_with_its_reason) | список буферов и дамп строк уровнем operator; -0, -n, -s, -r, -h. -w и -u — ошибка с объяснением: ответ — один блок текста. Дамп — самые новые строки, до 100000 |
 | `show fd` | 9.3 (стр. 3326) | n/a |  | таблицы дескрипторов по потокам здесь нет: дескрипторы живут в задачах и сокетах, учёта по номеру нет. Предел дескрипторов виден в show info (Ulimit-n, когда будет задан). Команда отвечает 'not implemented'. |
-| `show filter classes` | 9.3 (стр. 3359) | todo |  |  |
-| `show filter instance` | 9.3 (стр. 3370) | todo |  |  |
-| `show filter instances` | 9.3 (стр. 3380) | todo |  |  |
+| `show filter classes` | 9.3 (стр. 3359) | done | crates/uniproxy-api/src/filters.rs; тест the_classes_are_listed_and_wrong_questions_are_answered (crates/uniproxy-http/tests/api_filters.rs) | порядок постоянный: так запрос и ответ проходят фильтры у нас |
+| `show filter instance` | 9.3 (стр. 3370) | done | crates/uniproxy-api/src/filters.rs; тест a_filter_says_what_it_is_set_to | строки defined at нет; состояние всегда enabled: выключенный фильтр — это блок, которого нет в конфиге |
+| `show filter instances` | 9.3 (стр. 3380) | done | crates/uniproxy-config/src/filters.rs, crates/uniproxy-api/src/filters.rs; тесты the_filters_of_a_proxy_are_listed_in_their_order, a_listener_has_the_limits_that_its_rules_name | прокси — маршрут или TCP-листенер; у фронтендов http и https своих фильтров нет: блоки сайта действуют в его маршрутах |
 | `show http-hardening` | 9.3 (стр. 3391) | todo |  |  |
 | `show info` | 9.3 (стр. 3412) | partial | crates/uniproxy-admin/src/api/mod.rs (Backend::info); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_info_reports_connection_counters_and_rate | CurrConns, CumConns, CumReq, ConnRate (по фронтендам), Uptime, Start_time_sec, Nbproc и Process_num (1), Hard_maxconn (maxconn при старте), Maxsock (2 x Hard_maxconn + 1024, как расчёт дескрипторов), Ulimit-n (мягкий предел при старте), ConnRateLimit, SessRateLimit, SslRateLimit, CurrSslConns, MaxSslConns, Idle_pct. Не заданы: Run_queue и Tasks (нет счётчика задач планировщика), Memmax_MB и Pool* (нет аллокатора с учётом), Release_date (нет даты сборки), SessRate, MaxConnRate, MaxSessRate, SslRate, MaxSslRate, CumSslConns и счётчики кэша TLS-ключей, Compress*, Pipes*, Jobs, Stopping, Listeners, ActivePeers, ConnectedPeers, DroppedLogs, FailedResolutions, TotalBytesOut. |
 | `show libs` | 9.3 (стр. 3526) | replaced | crates/uniproxy-admin/src/api/libs.rs; тест show_libs_lists_the_build_and_needs_operator | бинарник статический: вместо разделяемых библиотек с адресами — вкомпилированные пакеты из Cargo.lock с версиями |

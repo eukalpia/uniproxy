@@ -48,6 +48,8 @@ pub struct Backend {
     /// Whether requests are routed to it (HAProxy `publish` / `unpublish backend`). `None` for a
     /// listener that has no routes to take them.
     pub published: Option<Arc<AtomicBool>>,
+    /// What works on its traffic, for `show filter instances`.
+    pub filters: Arc<[uniproxy_config::filters::Filter]>,
 }
 
 /// Gives every server of `pool` counters in `backend`.

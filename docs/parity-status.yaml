@@ -6936,6 +6936,18 @@
   status: n/a
   ours: "нет"
   note: "профилировщик задач планировщика HAProxy"
+"cli/show filter classes":
+  status: done
+  ours: "crates/uniproxy-api/src/filters.rs; тест the_classes_are_listed_and_wrong_questions_are_answered (crates/uniproxy-http/tests/api_filters.rs)"
+  note: "порядок постоянный: так запрос и ответ проходят фильтры у нас"
+"cli/show filter instances":
+  status: done
+  ours: "crates/uniproxy-config/src/filters.rs, crates/uniproxy-api/src/filters.rs; тесты the_filters_of_a_proxy_are_listed_in_their_order, a_listener_has_the_limits_that_its_rules_name"
+  note: "прокси — маршрут или TCP-листенер; у фронтендов http и https своих фильтров нет: блоки сайта действуют в его маршрутах"
+"cli/show filter instance":
+  status: done
+  ours: "crates/uniproxy-api/src/filters.rs; тест a_filter_says_what_it_is_set_to"
+  note: "строки defined at нет; состояние всегда enabled: выключенный фильтр — это блок, которого нет в конфиге"
 
 # ---------------------------------------------------------------- global: variables (2.8)
 "global/set-var":

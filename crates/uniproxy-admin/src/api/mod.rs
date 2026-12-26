@@ -313,6 +313,14 @@ impl Backend for Api<'_> {
         servers::server_states(&self.admin.proxies)
     }
 
+    fn filters(&self, proxy: &str) -> Option<Vec<uniproxy_api::filters::Filter>> {
+        if let Some(b) = self.backends().find(|b| names(b, proxy)) {
+            return Some(b.filters.iter().map(|f| uniproxy_api::filters::Filter { class: f.class.to_owned(), id: f.id.clone(), args: f.args.clone() }).collect());
+        }
+        // The rules and blocks of a site belong to its routes here: a frontend has none of its own.
+        self.admin.proxies.iter().flat_map(|o| &o.frontends).any(|f| f.name() == proxy).then(Vec::new)
+    }
+
     fn libs(&self) -> Vec<(String, String)> {
         libs::packages()
     }

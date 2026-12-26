@@ -22,6 +22,8 @@ pub struct Listener {
     pub guid: Option<Box<str>>,
     /// The routes, in the order of the rules: each is counted as a backend of its own.
     pub routes: Vec<RouteListener>,
+    /// The filters at work, which its routes share.
+    pub filters: Arc<[uniproxy_config::filters::Filter]>,
 }
 
 /// A route of a listener, as a backend of the statistics: named `<listener>/<route>`.
@@ -72,7 +74,7 @@ impl Meters {
             ids.push(Arc::new(Ids { frontend, backend }));
             // The listener's backend first, then its routes in their order (as the overview lists them).
             frontends.push(l.gate);
-            backends.push(Backend { id: backend, name: l.name.clone(), number: l.number, guid: l.guid, pool: l.pool, published: None });
+            backends.push(Backend { id: backend, name: l.name.clone(), number: l.number, guid: l.guid, pool: l.pool, published: None, filters: l.filters.clone() });
             let mut of_routes = Vec::with_capacity(l.routes.len());
             for r in l.routes {
                 let name = format!("{}/{}", l.name, r.name);
@@ -81,7 +83,7 @@ impl Meters {
                     registry.backend_guid(route_backend, &**guid);
                 }
                 of_routes.push(Arc::new(Ids { frontend, backend: route_backend }));
-                backends.push(Backend { id: route_backend, name, number: r.number, guid: r.guid, pool: r.pool, published: None });
+                backends.push(Backend { id: route_backend, name, number: r.number, guid: r.guid, pool: r.pool, published: None, filters: l.filters.clone() });
             }
             route_ids.push(of_routes);
         }

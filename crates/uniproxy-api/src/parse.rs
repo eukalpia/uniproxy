@@ -301,6 +301,10 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["set", "var", _, "expr", ..] | ["set", "var", _, ..] => Command::Unsupported { name: "set var expr".into() },
         ["show", "cli", "sockets"] => Command::ShowCliSockets,
         ["show", "libs"] => Command::ShowLibs,
+        ["show", "filter", rest @ ..] if !rest.is_empty() => match crate::filters::parse(rest) {
+            Ok(query) => Command::ShowFilter(query),
+            Err(message) => Command::Invalid { message },
+        },
         ["show", "version"] => Command::ShowVersion,
         ["show", "startup-logs"] => Command::ShowStartupLogs,
         ["show", "schema", "json"] => Command::ShowSchemaJson,

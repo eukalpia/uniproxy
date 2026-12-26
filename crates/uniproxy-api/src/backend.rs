@@ -196,6 +196,11 @@ pub trait Backend {
         String::new()
     }
 
+    /// The filters at work in the proxy of that name; `None`: there is none.
+    fn filters(&self, _proxy: &str) -> Option<Vec<crate::filters::Filter>> {
+        None
+    }
+
     /// The packages the program is built from (name, version), for `show libs`.
     fn libs(&self) -> Vec<(String, String)> {
         Vec::new()

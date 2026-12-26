@@ -325,6 +325,8 @@ pub enum Command {
     ShowCliSockets,
     /// `show libs`: the packages the program is built from.
     ShowLibs,
+    /// `show filter classes|instances|instance ...`.
+    ShowFilter(crate::filters::FilterQuery),
     /// `show version`: the version of the running program, one line.
     ShowVersion,
     /// `wait [-u] <delay> [<condition> [<args>]]`: the driver waits; see `WaitCondition`.
@@ -508,6 +510,7 @@ impl Command {
             Command::SetVar { .. } => "set var",
             Command::ShowCliSockets => "show cli sockets",
             Command::ShowLibs => "show libs",
+            Command::ShowFilter(_) => "show filter",
             Command::ShowVersion => "show version",
             Command::ShowStartupLogs => "show startup-logs",
             Command::ShowSchemaJson => "show schema json",

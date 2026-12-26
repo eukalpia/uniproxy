@@ -35,6 +35,8 @@ pub(crate) struct Tcp {
     /// HAProxy `id` and `guid` of the listener's proxy.
     pub(crate) number: u32,
     pub(crate) guid: Option<Box<str>>,
+    /// The filters at work, for the runtime API.
+    pub(crate) filters: Arc<[uniproxy_config::filters::Filter]>,
 }
 
 /// The routes that have a pool of their own, in order: they are the pools after the default one.
@@ -87,6 +89,7 @@ impl Tcp {
             number: self.number,
             guid: self.guid.clone(),
             routes: self.routes.iter().map(|r| RouteListener { name: r.name.clone(), pool: r.pool.clone(), number: r.number, guid: r.guid.clone() }).collect(),
+            filters: self.filters.clone(),
         }
     }
 }
@@ -261,6 +264,7 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
         .collect();
     Ok(Tcp {
         state_files,
+        filters: uniproxy_config::filters::of_listener(all.config, t),
         number: t.ident.id,
         guid: t.ident.guid.as_ref().map(|g| g.value.as_str().into()),
         shared,
