@@ -99,12 +99,8 @@ fn count(text: &str, line: usize, cx: &mut Ctx<'_>) -> Result<Option<u32>, Strin
 
 /// Whole seconds, rounded up; a number without a unit is seconds here.
 fn seconds(text: &str) -> Result<Option<Duration>, String> {
-    let is_number = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    if is_number && text.bytes().all(|b| b == b'0') {
-        return Ok(None);
-    }
-    let ms = if is_number { time::parse_ms(&format!("{text}s"))? } else { time::parse_ms(text)? };
-    Ok(Some(Duration::from_secs(ms.div_ceil(1000))))
+    let ms = time::parse_ms_or_none(&time::in_seconds(text))?;
+    Ok(ms.map(|ms| Duration::from_secs(ms.div_ceil(1000))))
 }
 
 /// `option tcpka`, `clitcpka`, `srvtcpka` and `nolinger`. `false`: another option.

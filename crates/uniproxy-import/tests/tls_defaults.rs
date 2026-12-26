@@ -272,3 +272,13 @@ fn the_check_of_client_certificates_is_carried_over() {
     let yaml = conv(&src).yaml.expect("yaml");
     assert!(yaml.contains("do-ocsp-request status-var txn.s reason-var txn.r"), "{yaml}");
 }
+
+/// Without a unit it is seconds, as in HAProxy, and so are the other times of this kind.
+#[test]
+fn the_life_of_a_session_is_in_seconds() {
+    for (written, seconds) in [("300", 300), ("5m", 300), ("2000ms", 2)] {
+        let src = format!("global\n    tune.ssl.lifetime {written}\nfrontend web\n    bind :443 ssl crt /a.pem\n    mode http\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:80\n");
+        let (cfg, _) = ok(&src);
+        assert_eq!(cfg.tls.policy.session_lifetime, std::time::Duration::from_secs(seconds), "{written}");
+    }
+}

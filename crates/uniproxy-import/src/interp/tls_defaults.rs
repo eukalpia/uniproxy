@@ -67,7 +67,7 @@ fn session_tune(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
         return;
     };
     match kw {
-        "tune.ssl.lifetime" => match crate::time::parse_ms(&word.text) {
+        "tune.ssl.lifetime" => match crate::time::parse_seconds(&word.text) {
             Ok(ms) => cx.tls_defaults.all.session_lifetime = std::time::Duration::from_millis(ms),
             Err(e) => cx.diags.error(line, format!("{kw}: {e}")),
         },

@@ -1,8 +1,21 @@
 //! Длительности HAProxy: число с необязательной единицей (`us`, `ms`, `s`, `m`, `h`, `d`).
 //! Без единицы — миллисекунды. Результат — миллисекунды, целые.
 
+use std::borrow::Cow;
+
 pub fn parse_ms(text: &str) -> Result<u64, String> {
     parse_ms_or_none(text)?.ok_or_else(|| format!("\"{text}\": нулевая длительность не переносится"))
+}
+
+/// Where HAProxy takes a number without a unit for seconds.
+pub fn parse_seconds(text: &str) -> Result<u64, String> {
+    parse_ms(&in_seconds(text))
+}
+
+/// `text` with the unit that it leaves out.
+pub fn in_seconds(text: &str) -> Cow<'_, str> {
+    let bare = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if bare { Cow::Owned(format!("{text}s")) } else { Cow::Borrowed(text) }
 }
 
 /// The same where zero means that there is none.

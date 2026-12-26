@@ -7,6 +7,7 @@
 use crate::diag::Diags;
 use crate::sections::{Directive, Kind, Section};
 
+use crate::time::in_seconds;
 /// One `acme NAME` section, with the line it starts at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
@@ -157,8 +158,8 @@ fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, diags: &
                 }
             }
         }
-        ("dns-delay", [time]) => out.dns_delay_text = Some(time.to_string()),
-        ("dns-timeout", [time]) => out.dns_timeout_text = Some(time.to_string()),
+        ("dns-delay", [time]) => out.dns_delay_text = Some(in_seconds(time).into_owned()),
+        ("dns-timeout", [time]) => out.dns_timeout_text = Some(in_seconds(time).into_owned()),
         ("challenge", [other]) => diags.error(
             d.line,
             format!("challenge {other} не переносится: UniProxy умеет http-01, dns-01 и tls-alpn-01"),
