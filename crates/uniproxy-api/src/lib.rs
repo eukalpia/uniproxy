@@ -55,7 +55,7 @@ pub use command::{
     MapCmd, MapEntry, MapKind, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
     StatOpts, StatTarget, TableQuery, TrustOp, Weight,
 };
-pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, Response, Session, WAIT_USAGE, execute};
+pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, Response, Session, WAIT_USAGE, execute, hide_variable};
 pub use level::Level;
 pub use roster::{Purged, Roster, RosterCmd};
 pub use errors::render_errors;

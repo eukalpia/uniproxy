@@ -11,9 +11,10 @@ use uniproxy_http::TlsConfigs;
 use uniproxy_rt::note;
 use uniproxy_tls::{ListenerCerts, ServedCerts, TlsParams};
 
-use super::acme::{Auto, asks_over_http, proves_wildcards, publicly_certifiable};
+use super::acme::{Auto, needs_http, proves_wildcards, publicly_certifiable};
+use super::on_demand;
 use super::files::Pair;
-use super::{Files, Wanted, add, add_own, alpn, configs};
+use super::{Files, Wanted, add, add_own, alpn, configs, with_gate};
 
 fn sites_of<'a>(config: &'a Config, l: &'a MoreListen) -> impl Iterator<Item = &'a Site> + Clone {
     config.sites.iter().filter(|s| s.listener.as_ref() == Some(&l.name))
@@ -55,14 +56,14 @@ pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<Served
         let TlsMode::Auto { section } = &site.tls else { continue };
         let why = if site.host == "*" {
             "у \"*\" нет имени, на которое его выдать"
-        } else if site.host.starts_with("*.") && !proves_wildcards(config, section) {
+        } else if site.host.starts_with("*.") && site.dns_provider.is_none() && !proves_wildcards(config, section) {
             "на шаблон его выдают только по acme_challenge: dns-01"
         } else if !publicly_certifiable(&site.host) {
             "на такое имя его не выдаст ни один публичный центр"
-        } else if config.listen.http.is_none() && asks_over_http(config, section) {
+        } else if config.listen.http.is_none() && needs_http(config, site, section) {
             "ACME спрашивает через listen.http, а он выключен"
         } else {
-            wanted.auto.push(Auto { section: section.clone(), host: site.host.clone(), on });
+            wanted.auto.push(Auto::of(site, section, on));
             continue;
         };
         if has_default {
@@ -96,7 +97,20 @@ impl OfSet<'_> {
 }
 
 /// The configurations of `l`, for its certificates.
-pub(super) fn tls(config: &Config, l: &MoreListen, certs: &ListenerCerts, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<TlsConfigs, String> {
+pub(super) fn tls(
+    config: &Config,
+    l: &MoreListen,
+    certs: &ListenerCerts,
+    shared: Option<&Arc<on_demand::Shared>>,
+    params: &TlsParams,
+    all: &Arc<ServedCerts>,
+    files: Files<'_>,
+) -> Result<TlsConfigs, String> {
+    let gate = shared.and_then(|s| on_demand::Gate::of(s, sites_of(config, l), certs, None));
     let params = TlsParams { tickets_at: Some(Arc::from(l.name.as_str())), ..params.clone() };
-    configs(sites_of(config, l), certs, certs.resolver(), alpn(config, l.opts.proto), &params, all, files)
+    let tls = configs(sites_of(config, l), certs, with_gate(&gate, certs.resolver()), alpn(config, l.opts.proto), &params, all, files)?;
+    Ok(match gate {
+        Some(gate) => tls.with_gate(gate),
+        None => tls,
+    })
 }

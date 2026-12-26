@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::{Advertise, Http3Listen, Limits};
+use uniproxy_config::model::{Advertise, Http3Listen, Limits, TlsMode};
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{self, ListenOpts};
 use uniproxy_quic::Listener;
@@ -39,11 +39,19 @@ pub(crate) fn open(h: &Http3Listen, config: &Config, tls: Arc<ServerConfig>, thr
     };
     let generation = Generation::inherited().unwrap_or_else(Generation::only);
     let cluster = config.run.cluster_secret.as_ref().map(|s| uniproxy_quic::ClusterSecret::of(&s.0));
-    let transport = uniproxy_quic::Settings { cluster, ..uniproxy_http::http3_transport(&config.limits) };
+    // (A site with certificates on demand: its first client waits.)
+    let on_demand = config.sites.iter().any(|s| matches!(s.tls, TlsMode::OnDemand { .. }));
+    let late = on_demand.then_some(take_late as uniproxy_quic::TakeLate);
+    let transport = uniproxy_quic::Settings { cluster, late, ..uniproxy_http::http3_transport(&config.limits) };
     let listener = Listener::on(socks, threads, tls, transport, generation)
         .map_err(|e| format!("listen.http3: {e}"))?;
     note!("http3 {}", Place::Udp(listener.local_addr()));
     Ok(listener)
+}
+
+/// What the certificates of the listener have said of one that is on its way.
+fn take_late() -> Option<uniproxy_quic::IsOver> {
+    uniproxy_tls::on_demand::take_late().map(|late| Box::new(move || late.is_over()) as _)
 }
 
 /// The port that the answers over HTTPS name.

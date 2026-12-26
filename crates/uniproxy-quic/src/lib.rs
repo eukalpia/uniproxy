@@ -27,6 +27,7 @@ pub mod generation;
 mod link;
 mod listener;
 mod notify;
+mod session;
 mod settings;
 mod socket;
 
@@ -35,6 +36,7 @@ pub use connection::{Connection, Event, Lost, NotWanted, Read};
 pub use dialer::{Dialer, Tls};
 pub use figures::Figures;
 pub use listener::{Attempt, Endpoint, Failed, Listener, Verdict};
+pub use session::{IsOver, TakeLate};
 pub use settings::{ClusterSecret, Congestion, Settings};
 
 /// Internal parsers exposed for fuzz targets.

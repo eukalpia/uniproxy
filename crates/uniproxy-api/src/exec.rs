@@ -14,6 +14,7 @@ mod acme;
 mod ssl;
 mod trust;
 
+pub use env::hide_variable;
 pub use session::Session;
 
 use std::time::{SystemTime, UNIX_EPOCH};
