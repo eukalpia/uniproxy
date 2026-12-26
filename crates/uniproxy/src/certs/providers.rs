@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -31,10 +32,10 @@ pub(super) fn all(config: &Config, files: Files<'_>) -> Result<BTreeMap<String, 
     let mut out = BTreeMap::new();
     for (label, provider, place) in default.into_iter().chain(sections).chain(sites) {
         provider.variables().for_each(uniproxy_api::hide_variable);
-        if !out.contains_key(&label) {
+        if let Entry::Vacant(free) = out.entry(label) {
             let ready = read(provider, files, &place)?;
             Provider::check(ready.clone()).map_err(|e| format!("{place}: {e}"))?;
-            out.insert(label, ready);
+            free.insert(ready);
         }
     }
     Ok(out)

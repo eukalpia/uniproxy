@@ -62,6 +62,8 @@ pub struct AcmeOut {
     pub provider_name: Option<String>,
     /// `acme-vars`: `vars` of the section (`tls.acme_vars`).
     pub vars: Option<String>,
+    /// `reuse-key on`: `reuse_key` of the section (`tls.acme_reuse_key`).
+    pub reuse_key: bool,
 }
 
 /// The `acme NAME` sections of the file. A section needs a name (HAProxy requires one), and a
@@ -204,7 +206,7 @@ fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, diags: &
         ),
         ("keytype", [kind]) => {
             if !kind.eq_ignore_ascii_case("ECDSA") {
-                diags.error(d.line, format!("keytype {kind} не переносится: UniProxy выпускает только ECDSA"));
+                diags.error(d.line, format!("keytype {kind} не переносится: UniProxy создаёт только ключи ECDSA (его библиотека ring не умеет создавать RSA). Свой ключ RSA он возьмёт с reuse-key on: положите его как key.pem сертификата"));
             }
         }
         ("curves", [curve]) => {
@@ -217,9 +219,8 @@ fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, diags: &
                 }
             };
         }
-        ("reuse-key", ["off"]) => {}
-        ("reuse-key", [_]) => diags.error(d.line, "reuse-key on не переносится: UniProxy берёт новый ключ при каждом выпуске"),
-        ("bits", _) => diags.error(d.line, "bits не переносится: UniProxy выпускает ECDSA, а не RSA"),
+        ("reuse-key", [value @ ("on" | "off")]) => out.reuse_key = *value == "on",
+        ("bits", _) => diags.error(d.line, "bits не переносится: ключи RSA UniProxy не создаёт (его библиотека ring этого не умеет)"),
         ("account-key", [path]) => {
             if out.account_key.is_some() {
                 diags.error(d.line, "account-key задан дважды");

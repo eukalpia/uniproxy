@@ -252,8 +252,7 @@ impl Certified {
 
     /// Whether it is good for one of `sites` that is an IP address.
     pub(crate) fn is_for_address(&self, sites: &[String]) -> bool {
-        let ips = sites.iter().filter_map(|s| s.parse::<std::net::IpAddr>().ok());
-        ips.map(|ip| self.is_for(ip)).any(|is| is)
+        sites.iter().filter_map(|s| s.parse::<std::net::IpAddr>().ok()).any(|ip| self.is_for(ip))
     }
 
     fn is_for(&self, ip: std::net::IpAddr) -> bool {
