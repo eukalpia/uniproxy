@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use uniproxy_core::hashing::MapTable;
 use uniproxy_config::model::Affinity;
-use uniproxy_core::lb::{AdminState, Algo, HashMethod, HashOptions, Lease, PickError, Picker, Pool, PoolOptions, ServerSpec};
+use uniproxy_core::lb::{AdminState, Algo, HashMethod, HashOptions, Lease, Meant, PickError, Picker, Pool, PoolOptions, Server, ServerSpec};
 use uniproxy_rt as rt;
 
 use crate::support::numbers;
@@ -317,23 +317,88 @@ fn a_key_waits_for_its_own_server_or_goes_on_as_affinity_says() {
     }
 }
 
-/// A server that goes away does not hold those who wait for it: their key belongs to another now.
+/// What happens to a server, and its name.
+type Way = (&'static str, fn(&Server));
+
+/// A server that goes away, or takes nobody new, does not hold those who wait for it: their key belongs to another now.
 #[test]
 fn who_waits_for_a_server_that_goes_away_gets_another() {
+    let ways: [Way; 4] = [
+        ("maintenance", |s| s.set_admin_state(AdminState::Maint)),
+        ("drain", |s| s.set_admin_state(AdminState::Drain)),
+        ("no weight", |s| s.set_weight(0)),
+        ("stopping", |s| s.set_stopping(true)),
+    ];
+    for (what, goes) in ways {
+        rt::block_on(async move {
+            let (p, picker) = affine(Affinity::Always, HashMethod::Consistent);
+            let picker = std::rc::Rc::new(picker);
+            let first = picker.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(1)).await.unwrap();
+            let own = first.index();
+            let (waits, got) = (picker.clone(), std::rc::Rc::new(std::cell::Cell::new(None)));
+            let seen = got.clone();
+            rt::spawn(async move {
+                let lease = waits.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(5)).await;
+                seen.set(Some(lease.map(|l| l.index())));
+            });
+            rt::sleep(Duration::from_millis(5)).await;
+            goes(&p.servers()[own]);
+            rt::sleep(Duration::from_millis(50)).await;
+            assert_eq!(got.get(), Some(Ok(1 - own)), "{what}");
+            assert_eq!(p.servers()[own].queued(), 0, "{what}");
+        });
+    }
+}
+
+/// Whoever belongs to a server by a cookie or a table still gets its place there while it drains.
+#[test]
+fn who_is_meant_for_a_server_that_drains_goes_on_waiting() {
     rt::block_on(async {
         let (p, picker) = affine(Affinity::Always, HashMethod::Consistent);
         let picker = std::rc::Rc::new(picker);
         let first = picker.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(1)).await.unwrap();
-        let own = first.index();
-        let (waits, got) = (picker.clone(), std::rc::Rc::new(std::cell::Cell::new(None)));
+        let own = p.servers()[first.index()].clone();
+        let (waits, got, number) = (picker.clone(), std::rc::Rc::new(std::cell::Cell::new(None)), own.number());
         let seen = got.clone();
         rt::spawn(async move {
-            let lease = waits.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(5)).await;
-            seen.set(Some(lease.map(|l| l.index())));
+            let seat = waits.find(Meant::Number(number), &[], false).unwrap();
+            let lease = waits.wait_for(&seat, false, Duration::from_secs(5)).await;
+            seen.set(Some(lease.map(|l| l.map(|l| l.server().number()))));
         });
         rt::sleep(Duration::from_millis(5)).await;
-        p.servers()[own].set_admin_state(AdminState::Maint);
-        rt::sleep(Duration::from_millis(50)).await;
-        assert_eq!(got.get(), Some(Ok(1 - own)));
+        own.set_admin_state(AdminState::Drain);
+        rt::sleep(Duration::from_millis(5)).await;
+        assert_eq!((got.get(), own.queued()), (None, 1));
+        drop(first);
+        rt::sleep(Duration::from_millis(20)).await;
+        assert_eq!(got.get(), Some(Ok(Some(number))));
     });
+}
+
+/// To be turned away costs one look at the servers, not one for each of them.
+#[test]
+fn a_key_whose_server_has_no_place_in_line_is_refused_at_once() {
+    let refused = |servers: u16| {
+        let specs = (0..servers).map(|i| ServerSpec { maxqueue: 1, ..spec(3001 + i, 1, Some(1)) }).collect();
+        let hash = HashOptions { method: HashMethod::Rendezvous, affinity: Affinity::Always, ..Default::default() };
+        let p = Pool::with_options(specs, Algo::Hash, PoolOptions { hash, ..Default::default() });
+        rt::block_on(async move {
+            let picker = std::rc::Rc::new(p.picker(0));
+            let _first = picker.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(1)).await.unwrap();
+            let waits = picker.clone();
+            rt::spawn(async move { _ = waits.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(60)).await });
+            rt::sleep(Duration::from_millis(5)).await;
+            let mut best = Duration::MAX;
+            for _ in 0..20 {
+                let since = std::time::Instant::now();
+                for _ in 0..5 {
+                    assert_eq!(picker.pick_wait_keyed(client(), Some(key_of(7)), &[], Duration::from_secs(1)).await.err(), Some(PickError::QueueFull));
+                }
+                best = best.min(since.elapsed());
+            }
+            best
+        })
+    };
+    let (few, many) = (refused(4), refused(400));
+    assert!(many < few * 1000, "{few:?} with 4 servers, {many:?} with 400");
 }

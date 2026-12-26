@@ -107,10 +107,14 @@ type Queue = VecDeque<Waiter>;
 
 struct Waiter {
     number: u64,
-    /// It waits for its server whatever the state of that one is (`option persist`).
-    forced: bool,
+    /// Whether it still waits for a server that is in this state.
+    takes: Takes,
     ticket: Arc<Ticket>,
 }
+
+/// What the server that a request waits for has to be: [in service](Server::takes_its_own) for one that belongs there,
+/// [usable](Server::usable) for one that the balancer has sent, and anything if it is forced (`option persist`).
+pub(super) type Takes = fn(&Server) -> bool;
 
 /// What has become of one who waits.
 enum Fate {
@@ -311,16 +315,16 @@ impl Pool {
                 Attempt::Full => break,
             }
         }
-        turn.join(of, false, patience)
+        turn.join(of, Server::usable, patience)
     }
 
-    /// A place on the server of `seat`, as long as it `takes` this request.
-    pub(super) fn join_one(&self, seat: &Seat, forced: bool, takes: impl Fn() -> bool, patience: Patience) -> Joined<'_> {
+    /// A place on the server of `seat`, as long as that is one that this request `takes`.
+    pub(super) fn join_one(&self, seat: &Seat, takes: Takes, patience: Patience) -> Joined<'_> {
         let server = seat.server();
         let mut turn = Turn::of(self);
         let of = Of::One(server);
         turn.count(of, 1);
-        if !takes() {
+        if seat.is_gone() || !takes(seat) {
             turn.count(of, -1);
             return Joined::Nothing;
         }
@@ -335,7 +339,7 @@ impl Pool {
             turn.count(of, -1);
             return Joined::Nothing;
         }
-        turn.join(of, forced, patience)
+        turn.join(of, takes, patience)
     }
 }
 
@@ -388,7 +392,7 @@ impl<'a> Turn<'a> {
     fn first_for(&self, server: &Arc<Server>) -> Option<First> {
         let first = |queue: &Queue| queue.front().map(|w| w.number);
         // The server may have gone down a moment ago, and those who wait for it be told next.
-        let has_it = |w: &&Waiter| !server.is_gone() && (w.forced || server.takes_its_own());
+        let has_it = |w: &&Waiter| !server.is_gone() && (w.takes)(server);
         let own = self.waiters.own.get(&server.number()).and_then(|(_, queue)| queue.front()).filter(has_it);
         let mut found = own.map(|w| (w.number, First::Own(server.number())));
         let mut offer = |number: Option<u64>, who: First, avoid: &[u64]| {
@@ -475,9 +479,9 @@ impl<'a> Turn<'a> {
             let before = queue.len();
             if server.is_gone() {
                 sent.extend(queue.drain(..).map(|w| w.ticket));
-            } else if !server.takes_its_own() {
-                queue.iter().filter(|w| !w.forced).for_each(|w| sent.push(w.ticket.clone()));
-                queue.retain(|w| w.forced);
+            } else {
+                queue.iter().filter(|w| !(w.takes)(server)).for_each(|w| sent.push(w.ticket.clone()));
+                queue.retain(|w| (w.takes)(server));
             }
             server.own_queue.now.fetch_sub(before - queue.len(), Ordering::SeqCst);
             !queue.is_empty()
@@ -514,7 +518,7 @@ impl<'a> Turn<'a> {
     }
 
     /// The end of the line for one who has been counted and has found nothing.
-    fn join(mut self, of: Of<'_>, forced: bool, patience: Patience) -> Joined<'a> {
+    fn join(mut self, of: Of<'_>, takes: Takes, patience: Patience) -> Joined<'a> {
         if patience == Patience::None {
             self.count(of, -1);
             return Joined::Waits(None);
@@ -522,7 +526,7 @@ impl<'a> Turn<'a> {
         let number = self.waiters.next;
         self.waiters.next += 1;
         let ticket = Arc::new(Ticket(Mutex::new(Fate::Waits(Waker::noop().clone()))));
-        let waiter = Waiter { number, forced, ticket: ticket.clone() };
+        let waiter = Waiter { number, takes, ticket: ticket.clone() };
         let (avoid, server) = match of {
             Of::Any { avoid: [] } => {
                 self.waiters.plain.push_back(waiter);
