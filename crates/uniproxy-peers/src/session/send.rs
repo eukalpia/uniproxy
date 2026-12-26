@@ -42,7 +42,8 @@ impl Session {
         if let Some(f) = self.next_table_frame() {
             return Some(f);
         }
-        if self.teaching && !self.teach_finished {
+        // (With more to come the sender has only given the thread to others for a while.)
+        if self.teaching && !self.teach_finished && !self.more {
             return Some(self.finish_teach());
         }
         None
@@ -61,6 +62,7 @@ impl Session {
     /// Next define or update for the tables that have changes after their cursor. Teaching
     /// uses the same path (its cursors start at zero), so a teach is a full push.
     fn next_table_frame(&mut self) -> Option<Vec<u8>> {
+        self.more = false;
         if self.teach_finished {
             return None;
         }
@@ -139,7 +141,7 @@ fn update_frame(t: &mut LocalTable, now: u64, timed: bool, shard: u32) -> Step {
         };
         if shard != 0 && s.shard_of(key) != shard {
             drop(s);
-            t.last_pushed = id;
+            t.pass_over(id);
             return Step::Passed;
         }
         (id, key.to_vec())
@@ -149,7 +151,7 @@ fn update_frame(t: &mut LocalTable, now: u64, timed: bool, shard: u32) -> Step {
         s.get(&key).map(|v| (v, s.expire_at(&key).unwrap_or(0)))
     };
     let Some((values, expire_at)) = entry else {
-        t.last_pushed = id;
+        t.pass_over(id);
         return Step::Passed;
     };
     // After a connect the peer's counter is unknown, so the first id is always explicit. A

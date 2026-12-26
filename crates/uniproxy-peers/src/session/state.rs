@@ -43,10 +43,19 @@ pub(super) struct LocalTable {
     pub(super) remote_id: u32,
     /// Layout of the peer's updates for this table, after a matching define.
     pub(super) layout: Option<Layout>,
-    /// The next update must carry its id (after connect, the peer's counter is unknown).
+    /// The next update must carry its id: after a connect the peer's counter is unknown, and it is
+    /// behind when an update was not sent.
     pub(super) force_id: bool,
     /// A full resync in progress: every entry of the table, in key order, not only the log.
     pub(super) scan: Option<Scan>,
+}
+
+impl LocalTable {
+    /// The update `id` is not sent. The peer does not count it, so the next one says its number.
+    pub(super) fn pass_over(&mut self, id: u32) {
+        self.last_pushed = id;
+        self.force_id = true;
+    }
 }
 
 /// The walk over a table for a full resync.
