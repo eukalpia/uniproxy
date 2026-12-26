@@ -398,6 +398,7 @@ fn proxy_route(
         pool_purge_delay: p.pool_purge_delay,
         files: None,
         mirror: None,
+        takes_copies: false,
         replace: None,
         ssi: None,
         published: Arc::new(std::sync::atomic::AtomicBool::new(!p.be_unpublished)),

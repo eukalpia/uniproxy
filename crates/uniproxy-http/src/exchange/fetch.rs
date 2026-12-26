@@ -412,7 +412,9 @@ impl Template {
             persistence: Persistence { server: self.pinned.server, forced: self.pinned.forced, ignored: true, ..Persistence::default() },
             times: self.times,
             packets: self.packets,
-            ..Plan::of_question(&self.w.svc, (self.site, self.route), head, false)?
+            // (The cache is that of the site that was asked for.)
+            site: self.site,
+            ..Plan::of_question(&self.w.svc, self.route, head, false)?
         })
     }
 
@@ -496,7 +498,7 @@ impl Order {
         let began = rt::now();
         let mut ex = Box::new(Exchange::new(head.len()));
         ex.times = Some(plan.times);
-        let request = Request { head, sent: 0, body: BodyKind::None, recoded: None, arrived: true, whole: true, pace: Pace::default(), copy: RefCell::new(None) };
+        let request = Request { head, sent: 0, body: BodyKind::None, recoded: None, arrived: true, rest: None, whole: true, pace: Pace::default(), copy: RefCell::new(None) };
         let (mut never, mut no_client) = (Leaving::NEVER, NoClient);
         let seats = lead.watch();
         let to = &mut Caller { out: &mut no_client, watch: Watch::new(&mut never, false) };

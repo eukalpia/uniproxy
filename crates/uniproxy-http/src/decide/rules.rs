@@ -286,7 +286,7 @@ impl Eval<'_> {
         let trace = d.w.svc.tracing.as_ref().zip(trace).and_then(|(tracer, t)| t.question(tracer));
         // The client as the rules have left it (`set-src`).
         let moved = edits.and_then(|e| d.conn.moved(e.client()));
-        let question = auth.question(d.w, moved.as_ref().unwrap_or(d.conn), d.site.index(), &req, host, edits, trace);
+        let question = auth.question(d.w, moved.as_ref().unwrap_or(d.conn), &req, host, edits, trace);
         drop(headers);
         self.wait(Wait::Vouch(Box::new(question)), ResumeStage::Backend(route), 0)
     }

@@ -15,7 +15,7 @@ use crate::decide::Plan;
 use crate::fields::Room;
 use crate::io::{HeadError, SendError, read_head, send_checked};
 use crate::reply::{Pages, status_of};
-use crate::server_conn::is_refusal;
+use crate::server_conn::{ServerConn, is_refusal};
 use crate::service::{ProxyRoute, Worker};
 
 /// Why one attempt gave no response.
@@ -176,9 +176,13 @@ fn parses(head: &[u8], w: &Worker) -> bool {
 async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, w: &Worker) -> Result<GotHead, Miss> {
     let bytes = request.bytes_for(conn, plan, w);
     // All that is waited for is the answer.
-    let sent = match conn.server.post(bytes) {
+    let sent = match if request.rest.is_none() { conn.server.post(bytes) } else { Err(bytes) } {
         Ok(()) => Ok(()),
-        Err(bytes) => send_checked(&conn.server, bytes, plan.times.idle.into()).await.map(drop),
+        Err(bytes) => match (send_checked(&conn.server, bytes, plan.times.idle.into()).await, &request.rest) {
+            // Boxed: few requests have so much behind them.
+            (Ok(_), Some(rest)) => Box::pin(send_behind(&conn.server, rest, plan.times.idle)).await,
+            (sent, _) => sent.map(drop),
+        },
     };
     match sent {
         Ok(()) => {}
@@ -213,6 +217,18 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
             return Err(Miss::Timeout);
         }
     }
+}
+
+/// Sends a body behind its head, piece by piece, so that the others on this thread have their turn meanwhile.
+async fn send_behind(server: &ServerConn, body: &[u8], idle: Duration) -> Result<(), SendError> {
+    const PIECE: usize = 64 * 1024;
+    for piece in body.chunks(PIECE) {
+        // (The head has gone already.)
+        let sent = send_checked(server, Buf::from_vec(piece.to_vec()), idle.into()).await;
+        sent.map_err(|e| if e == SendError::Timeout { e } else { SendError::Partial })?;
+        rt::yield_now().await;
+    }
+    Ok(())
 }
 
 /// The interim responses to one request.

@@ -93,7 +93,6 @@ impl ForwardAuths {
 /// One question, with all that it takes to ask it.
 pub(crate) struct Question {
     route: usize,
-    site: usize,
     head: Vec<u8>,
     copy: Vec<String>,
     conn: Rc<ClientConn>,
@@ -132,9 +131,8 @@ fn is_out_of_place(name: &[u8]) -> bool {
 }
 
 impl ForwardAuth {
-    /// The question about `req`, which came to `site` for `host`, as the rules (`edits`) have left it.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn question(&self, w: &Worker, conn: &Rc<ClientConn>, site: usize, req: &Request<'_, '_>, host: &[u8], edits: Option<&Edits>, trace: Option<crate::trace::Fields>) -> Question {
+    /// The question about `req`, which came for `host`, as the rules (`edits`) have left it.
+    pub(crate) fn question(&self, w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, host: &[u8], edits: Option<&Edits>, trace: Option<crate::trace::Fields>) -> Question {
         let headers: Vec<Header<'_>> = req.headers.iter().filter(|h| !is_ours(h.name) && !is_out_of_place(h.name)).copied().collect();
         let asked = Request { method: Method::Get, target: self.uri.as_bytes(), version: Version::Http11, headers: &headers };
         let own = &w.svc.router.route_config(uniproxy_route::RouteId::from_index(self.route)).headers;
@@ -152,17 +150,17 @@ impl ForwardAuth {
             insert_header(&mut head, name.as_bytes(), value);
         }
         let signs_in = head::signs_in(&headers);
-        Question { route: self.route, site, head, copy: self.copy.clone(), conn: conn.clone(), signs_in }
+        Question { route: self.route, head, copy: self.copy.clone(), conn: conn.clone(), signs_in }
     }
 }
 
 /// Asks the servers. `Err`: there is no answer, and the status to say so with.
 pub(crate) async fn ask(w: &Rc<Worker>, question: Question) -> Result<Said, u16> {
-    let Question { route, site, head, copy, conn, signs_in } = question;
+    let Question { route, head, copy, conn, signs_in } = question;
     let began = rt::now();
     let mut ex = Exchange::new(head.len());
     let mut heard = Heard::default();
-    let Some(plan) = Plan::of_question(&w.svc, (site, route), head, signs_in) else { return Err(502) };
+    let Some(plan) = Plan::of_question(&w.svc, route, head, signs_in) else { return Err(502) };
     let from = exchange::From { peer: conn.peer, client: conn.as_client(), session: &conn.session, via: conn.via.is_some(), first: false, last_server: None };
     let mut never = Leaving::NEVER;
     exchange::run(&mut Nothing, &mut heard, plan, from, &mut never, w, &mut ex).await;

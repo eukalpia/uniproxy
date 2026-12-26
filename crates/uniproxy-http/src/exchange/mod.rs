@@ -348,6 +348,12 @@ pub(crate) trait Intake {
     /// moves whole or not at all.
     fn inline_body(&mut self, body: BodyKind, most: usize, head: &mut Vec<u8>) -> Inlined;
 
+    /// A body that is in our hands whole, and too large to go with the head: it is sent behind it, as often as the
+    /// request is.
+    fn rest(&mut self) -> Option<Rc<Vec<u8>>> {
+        None
+    }
+
     /// Sends the rest of the request body, of which `sent` bytes went with the head, and adds
     /// what arrives of it to `arrived`.
     async fn send_body<T: AsyncStream>(
@@ -446,6 +452,8 @@ struct Request {
     recoded: Option<Box<Recoded>>,
     /// Nothing more of it comes from the client.
     arrived: bool,
+    /// What follows `head` each time.
+    rest: Option<Rc<Vec<u8>>>,
     /// All of it is in our hands, so that it can be sent again (HAProxy keeps the same copy for
     /// its L7 retries).
     whole: bool,
@@ -474,7 +482,7 @@ impl Request {
         if let Some(r) = &mut recoded {
             whole &= r.begin(early, &mut head).map_err(|fault| duplex::clients_fault(&fault.into(), false))?;
         }
-        Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace), copy: RefCell::new(None) })
+        Ok(Request { head, sent, body: plan.body, recoded, arrived, rest: inn.rest(), whole, pace: std::mem::take(&mut plan.pace), copy: RefCell::new(None) })
     }
 
     /// The bytes for the server of `conn`, with the field that tells it its own address

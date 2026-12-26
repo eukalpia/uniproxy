@@ -406,6 +406,132 @@ fn what_no_server_gets_the_mirror_does_not_get_either() {
     });
 }
 
+/// A server of HTTP/1.1 might take the fields behind a body for some of the head.
+#[test]
+fn a_copy_ends_with_its_body() {
+    rt::block_on(async {
+        let app = h2_backend(|c, e| {
+            if let Some(id) = whole(e) {
+                c.answer(id, b"app");
+            }
+        });
+        let l = StdListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let (mut got, mut some) = (Vec::new(), [0u8; 4096]);
+                while !got.windows(5).any(|w| w == b"0\r\n\r\n" || w == b"0\r\nx-") {
+                    let n = std::io::Read::read(&mut s, &mut some).unwrap();
+                    assert!(n > 0, "{}", String::from_utf8_lossy(&got));
+                    got.extend_from_slice(&some[..n]);
+                }
+                s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+                tell.send(String::from_utf8(got).unwrap()).unwrap();
+            }
+        });
+        let yaml = format!("sites:\n  a.test:\n    to: \"h2c://{}\"\n    mirror: {{ to: [\"{addr}\"] }}\n", app.addr);
+        let (svc, p) = start(&yaml);
+        client(move || {
+            let mut c = h2c::Client::connect(p);
+            let id = c.head("POST", "a.test", "/", &[], false);
+            for piece in [&b"first, "[..], b"second"] {
+                c.data(id, piece, false);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            c.trailers(id, &[("x-role", "admin"), ("x-sum", "1")]);
+            assert_eq!(c.read(id).status, 200);
+            let mut s = connect(p);
+            s.write_all(b"POST / HTTP/1.1\r\nhost: a.test\r\ntransfer-encoding: chunked\r\n\r\n7\r\nfirst, \r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            s.write_all(b"6\r\nsecond\r\n0\r\nx-role: admin\r\n\r\n").unwrap();
+            assert_eq!(read_resp(&mut s, &mut Vec::new(), false).unwrap().status, 200);
+        })
+        .await;
+        all_ended(&svc, 2).await;
+        assert_eq!(ended(&svc), [2, 0, 0]);
+        for _ in 0..2 {
+            let copy = told.try_recv().unwrap();
+            let (head, body) = copy.split_once("\r\n\r\n").unwrap();
+            assert!(head.contains("transfer-encoding: chunked") && !copy.contains("x-role") && body.ends_with("\r\n0\r\n\r\n"), "{copy}");
+            let text: String = body.split("\r\n").skip(1).step_by(2).collect();
+            assert_eq!(text, "first, second");
+        }
+        assert!(app.seen.borrow().iter().all(|s| s.trailers.iter().any(|(n, v)| n == "x-role" && v == "admin")), "the server has them");
+    });
+}
+
+/// The servers of a route are asked as that route asks them, whoever has the request copied.
+#[test]
+fn a_copy_goes_to_the_servers_of_a_route_as_its_own_requests_do() {
+    rt::block_on(async {
+        let (app, one_of, other) = (backend(|_| ok("app")), backend(|_| ok("")), backend(|_| ok("")));
+        let yaml = format!(
+            "sites:\n  a.test:\n    options: {{ send_name_header: x-ours }}\n    to: [\"{}\"]\n    mirror: {{ route: staging }}\n  b.test:\n    options: {{ send_name_header: x-theirs }}\n    routes:\n      - {{ name: staging, to: [\"{}\", \"{}\"], balance: uri }}\n",
+            app.addr, one_of.addr, other.addr
+        );
+        let (svc, p) = start(&yaml);
+        client(move || {
+            for _ in 0..3 {
+                for path in 0..20 {
+                    assert_eq!(one(p, &get(&format!("/{path}"), "")).unwrap().status, 200);
+                }
+            }
+            // What a client says to be a copy is none, whichever way it takes.
+            for path in 0..20 {
+                assert_eq!(one(p, format!("GET /{path} HTTP/1.1\r\nhost: b.test\r\nx-mirrored: 1\r\nX-Mirrored: 2\r\n\r\n").as_bytes()).unwrap().status, 200);
+            }
+        })
+        .await;
+        all_ended(&svc, 60).await;
+        let paths = |b: &Backend, copies: bool| b.seen.borrow().iter().filter(|s| s.header("x-mirrored").is_some() == copies).map(|s| s.head.split(' ').nth(1).unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+        let (here, there) = (paths(&one_of, true), paths(&other, true));
+        assert!(here.len() + there.len() == 20 && !here.is_empty() && !there.is_empty(), "{here:?} {there:?}");
+        assert_eq!((paths(&one_of, false), paths(&other, false)), (here, there), "each path has its server");
+        for b in [&one_of, &other] {
+            assert!(b.seen.borrow().iter().all(|s| s.header("x-theirs") == Some(b.addr.to_string()) && s.header("x-ours").is_none()));
+        }
+        assert!(app.seen.borrow().iter().all(|s| s.header("x-ours") == Some(app.addr.to_string())));
+    });
+}
+
+/// A body of many megabytes, and a server that has to be asked again.
+#[test]
+fn a_large_copy_goes_to_another_server_too() {
+    rt::block_on(async {
+        let (app, mirror) = (backend(|_| ok("app")), backend(|_| ok("")));
+        let gone = StdListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let (svc, p) = start(&yaml(&app, &format!("to: [\"{gone}\", \"{}\"], max_body: 32m, timeout: 20s", mirror.addr)));
+        let body = text(20 << 20);
+        let sent = body.clone();
+        client(move || {
+            for _ in 0..2 {
+                assert_eq!(one(p, &post("/", &sent)).unwrap().status, 200);
+                assert_eq!(one(p, &post_chunked("/", &sent[..100_000], 9000)).unwrap().status, 200);
+            }
+        })
+        .await;
+        all_ended(&svc, 4).await;
+        assert_eq!(ended(&svc), [4, 0, 0]);
+        let mut sizes: Vec<_> = mirror.seen.borrow().iter().map(|s| (s.body.len(), s.body == body[..s.body.len()])).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [(100_000, true), (100_000, true), (20 << 20, true), (20 << 20, true)]);
+    });
+}
+
+/// What the proxy refuses before any server hears of it is not copied.
+#[test]
+fn a_request_that_has_no_length_is_not_copied() {
+    rt::block_on(async {
+        let mirror = backend(|_| ok(""));
+        let yaml = format!("sites:\n  a.test:\n    to: \"uwsgi://127.0.0.1:1\"\n    retries: 0\n    mirror: {{ to: [\"{}\"] }}\n", mirror.addr);
+        let (svc, p) = start(&yaml);
+        client(move || assert_eq!(one(p, &post_chunked("/", &text(40_000), 9000)).unwrap().status, 411)).await;
+        rt::sleep(Duration::from_millis(100)).await;
+        assert_eq!((ended(&svc), mirror.seen.borrow().len()), ([0, 0, 0], 0));
+    });
+}
+
 /// A client that has its answer and is gone does not take the copy along.
 #[test]
 fn a_copy_outlives_its_client() {
