@@ -59,9 +59,10 @@ pub(crate) struct Peers {
 }
 
 /// The addresses this machine listens on for its `peers` sections: the supervisor opens them, so a
-/// new process can take them over at a reload.
+/// new process can take them over at a reload. A section without tables does nothing, so it has none.
 pub(crate) fn local_addresses(config: &Config) -> Vec<&Address> {
-    config.peers.iter().filter_map(|def| local_member(def).map(|m| &m.address)).collect()
+    let has_tables = |def: &&PeersDef| config.stick_tables.iter().any(|t| t.peers.as_ref().is_some_and(|r| r.name == def.name));
+    config.peers.iter().filter(has_tables).filter_map(|def| local_member(def).map(|m| &m.address)).collect()
 }
 
 /// The member that is this machine: `localpeer`, or the name of the host.

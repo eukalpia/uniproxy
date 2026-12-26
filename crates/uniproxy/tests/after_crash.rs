@@ -151,6 +151,31 @@ fn nobody_knows_the_mail_server() {
     crashes_and_serves(&m, port);
 }
 
+/// Neither the configuration that has served nor the one that is in the file now can be started. Who comes
+/// meanwhile waits at the port, and is served as soon as there is a worker again.
+#[test]
+fn the_ports_stay_open_while_no_worker_can_be_started() {
+    let (dir, old, new) = (dir("ports"), free_port(), free_port());
+    let (list, never) = (dir.join("list"), dir.join("never"));
+    std::fs::write(&list, "192.0.2.1\n").unwrap();
+    let of = |port: u16, list: &Path| {
+        let rule = format!("connection reject if {{ src -f {} }}", list.display());
+        write_config("after-crash-ports", &format!("log: {{ access: off }}\n{}    tcp_request: [{rule:?}]\n", text(port, "")))
+    };
+    let m = Master::start(&of(old, &list));
+    served(old);
+    of(new, &never);
+    std::fs::remove_file(&list).unwrap();
+    kill("-KILL", m.worker());
+    // The one, the other, and both again.
+    wait_for("both have been tried", PATIENCE, || m.times("; retrying") >= 4);
+    let mut waits = TcpStream::connect(("127.0.0.1", old)).expect("the port is open");
+    std::fs::write(&list, "192.0.2.1\n").unwrap();
+    waits.set_read_timeout(Some(PATIENCE)).unwrap();
+    assert!(echoes(&mut waits, b"hello"));
+    assert!(TcpStream::connect(("127.0.0.1", new)).is_err());
+}
+
 /// Neither the cache on the disk nor the traces are needed to serve.
 #[test]
 fn the_cache_and_the_collector_are_gone() {
