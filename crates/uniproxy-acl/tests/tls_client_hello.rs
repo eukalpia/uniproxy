@@ -317,7 +317,7 @@ fn control_or_space_in_host_name_is_malformed() {
 }
 
 #[test]
-fn of_an_extension_that_comes_twice_the_first_counts() {
+fn an_extension_that_comes_twice_is_malformed() {
     let list16 = |id: u16, ids: [u8; 2]| (id, vec![0, 2, ids[0], ids[1]]);
     let alpn = |name: &[u8]| (16, [&[0, name.len() as u8 + 1, name.len() as u8][..], name].concat());
     let share = |group: u8| (51, vec![0, 5, 0, group, 0, 1, 7]);
@@ -340,13 +340,22 @@ fn of_an_extension_that_comes_twice_the_first_counts() {
         (35, vec![]),
     ];
     let record = |exts: &[(u16, Vec<u8>)]| handshake_record(0x0301, 1, &client_hello_body(0x0303, &[], &[0x13, 0x01], Some(&extensions_block(exts))));
-    let (short, long) = (record(&once), record(&[&once[..], &again[..]].concat()));
-    let (Parse::Complete(short), Parse::Complete(long)) = (tls::client_hello(&short), tls::client_hello(&long)) else { panic!("both are complete") };
-    assert_eq!(ClientHello { extensions: short.extensions.clone(), ..long }, short);
-    // A list that does not fit is no list, whatever comes after it.
-    let bad = record(&[(13, vec![0, 9, 4, 3]), list16(13, [4, 3])]);
+    assert!(!is_invalid(&record(&once)));
+    for one in &again {
+        assert!(is_invalid(&record(&[&once[..], std::slice::from_ref(one)].concat())), "{one:?}");
+    }
+    // Also one that nobody reads here, wherever the two stand and however many are around them.
+    let others = |n: u16| (0..n).map(|i| (0x1000 + i, vec![])).collect::<Vec<_>>();
+    for n in [1, 5, 16, 17, 100, 1000] {
+        assert!(!is_invalid(&record(&[&once[..], &others(n)].concat())), "{n} that differ");
+        for same in [0x1000, 0x1000 + n / 2, 0x1000 + n - 1] {
+            assert!(is_invalid(&record(&[&others(n)[..], &[(same, vec![7])], &once].concat())), "{same:x} of {n}");
+        }
+    }
+    // A list that does not fit is no list, and the rest of the hello is as good as before.
+    let bad = record(&[(13, vec![0, 9, 4, 3]), alpn(b"h2")]);
     let Parse::Complete(bad) = tls::client_hello(&bad) else { panic!("complete") };
-    assert_eq!(bad.sigalgs, None);
+    assert!(bad.sigalgs.is_none() && bad.alpn.is_some());
 }
 
 #[test]
