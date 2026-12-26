@@ -321,7 +321,7 @@ pub fn build(
     share::backends(&mut sites);
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
-    let dns = dns::build(proxies, resolvers, globals.acme_dns_check, cx);
+    let dns = Dns { accept: globals.accept_family, ..dns::build(proxies, resolvers, globals.acme_dns_check, cx) };
     let named = dns::named(proxies, resolvers, cx);
     crate::server_state::join_bases(&mut sites, &mut tcp, globals.server_state_base.as_ref().map(|(b, _)| b.as_str()));
     Built {

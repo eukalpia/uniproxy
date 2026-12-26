@@ -156,6 +156,7 @@ impl Client {
         let mut report_at = None;
         loop {
             let now = Instant::now();
+            self.resolvers.accept(super::accepted());
             self.hurry_due(now);
             for (server, message) in self.resolvers.poll(now) {
                 self.waiting.push_back(Query { server, message, since: now });

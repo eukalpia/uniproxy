@@ -10,7 +10,7 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 102 | 23 | 30 | 131 | 33 | 76.3% |
+| Глобальная секция (3.x) | 319 | 103 | 23 | 30 | 131 | 32 | 76.9% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 116 | 43 | 22 | 5 | 15 | 81.4% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1412** | **220** | **77** | **228** | **98** | **88.5%** |
+| **Итого** | **2035** | **1413** | **220** | **77** | **228** | **97** | **88.5%** |
 
 ## Обозначения статусов
 
@@ -88,7 +88,7 @@
 | `deviceatlas-log-level` | 3.x (стр. 1826) | n/a | нет | DeviceAtlas — проприетарная библиотека; вне scope |
 | `deviceatlas-properties-cookie` | 3.x (стр. 1827) | n/a | нет | DeviceAtlas — проприетарная библиотека; вне scope |
 | `deviceatlas-separator` | 3.x (стр. 1828) | n/a | нет | DeviceAtlas — проприетарная библиотека; вне scope |
-| `dns-accept-family` | 3.x (стр. 1829) | todo |  |  |
+| `dns-accept-family` | 3.x (стр. 1829) | done | dns.accept -> crates/uniproxy-core/src/names/family.rs, crates/uniproxy-dns/src/config.rs (Accept); тесты a_family_that_is_not_accepted_is_not_asked_for, known_addresses_of_a_family_go_when_it_is_not_accepted_any_more, the_setting_says_which_addresses_count, dns_accept_family_is_of_the_whole_process | по умолчанию у нас обе семьи (в HAProxy 3.5 auto); действует и там, где имя ищет система |
 | `expose-deprecated-directives` | 3.x (стр. 1830) | n/a | нет: устаревших директив в конфиге нет (строгая схема) | ключи, которых нет в схеме, отвергаются |
 | `expose-experimental-directives` | 3.x (стр. 1831) | n/a | нет: экспериментальных директив нет (строгая схема) | ключи, которых нет в схеме, отвергаются |
 | `external-check` | 3.x (стр. 1832) | todo |  |  |

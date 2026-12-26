@@ -12,6 +12,19 @@ pub struct Dns {
     pub main: Resolver,
     /// `zones`: a domain, and what is below it.
     pub zones: Vec<(String, Resolver)>,
+    /// `accept` (HAProxy `dns-accept-family`), for all names that the process looks up.
+    pub accept: AcceptFamily,
+}
+
+/// Which addresses of names are used at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AcceptFamily {
+    #[default]
+    Both,
+    Ipv4,
+    Ipv6,
+    /// Those of IPv6 only as long as the system has a way to them.
+    Auto,
 }
 
 /// Who is asked, how often, and what to do without an answer.

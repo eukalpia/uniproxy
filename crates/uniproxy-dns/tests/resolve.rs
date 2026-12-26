@@ -11,7 +11,7 @@ use common::{
     a, aaaa, cname, config, query_id, query_qtype, resolvers, resolvers_with, response, with_id,
 };
 use uniproxy_dns::{
-    Config, DropReason, Failure, Family, Hold, Network, Resolvers, SplitMix64, Status, Verdict,
+    Accept, Config, DropReason, Failure, Family, Hold, Network, Resolvers, SplitMix64, Status, Verdict,
 };
 
 fn t(base: Instant, secs: u64) -> Instant {
@@ -831,4 +831,42 @@ fn next_due_is_when_poll_has_something_to_do() {
     assert!(sent(&mut r, again - ms(1)).is_empty());
     r.hurry("a.example", false);
     assert_eq!(sent(&mut r, again - ms(1)).len(), 1);
+}
+
+// ---- One family only (`dns-accept-family`) ------------------------------------------------
+
+/// A family that is not wanted is never asked for, whatever the name prefers, and the tries come to
+/// their end without it.
+#[test]
+fn a_family_that_is_not_accepted_is_not_asked_for() {
+    let base = Instant::now();
+    let mut r = resolvers_with(Config { accept: Accept::Ipv4, ..config(1) }, 1);
+    r.add_name("example.com", Family::Ipv6, &[]).unwrap();
+    let mut asked = Vec::new();
+    for secs in 0..10 {
+        for (ns, id, qtype) in sent(&mut r, t(base, secs)) {
+            asked.push(qtype);
+            let nothing = response(id, 0, false, "example.com", qtype, &[], &[]);
+            r.on_datagram(ns, &nothing, t(base, secs));
+        }
+        if r.results("example.com").status != Status::None {
+            break;
+        }
+    }
+    assert!(!asked.is_empty() && asked.iter().all(|q| *q == 1), "{asked:?}");
+    assert_ne!(r.results("example.com").status, Status::None, "it does not ask for ever: {asked:?}");
+}
+
+/// The setting may change while names are known (`auto`): what is not wanted any more is not given.
+#[test]
+fn known_addresses_of_a_family_go_when_it_is_not_accepted_any_more() {
+    let base = Instant::now();
+    let mut r = resolvers(1, 1);
+    r.add_name("example.com", Family::Ipv4, &[]).unwrap();
+    let id = sent(&mut r, base)[0].1;
+    r.on_datagram(0, &captured_a(id), base);
+    assert!(!r.results("example.com").addrs.is_empty());
+    r.accept(Accept::Ipv6);
+    assert!(r.results("example.com").addrs.is_empty());
+    assert_eq!(sent(&mut r, base)[0].2, 28, "it is asked for the others at once");
 }

@@ -25,7 +25,7 @@ pub mod txt;
 pub mod wire;
 
 pub use config::{
-    Config, ConfigError, Family, Hold, Nameserver, Network, SrvOptions, parse_nameserver_addr,
+    Accept, Config, ConfigError, Family, Hold, Nameserver, Network, SrvOptions, parse_nameserver_addr,
 };
 pub use name::{Name, NameError};
 pub use resolv_conf::parse_resolv_conf;

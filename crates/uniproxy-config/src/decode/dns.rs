@@ -17,7 +17,7 @@ const HOLD_KEYS: [&str; 6] = ["nx", "refused", "timeout", "other", "obsolete", "
 /// the main block what it does not say itself.
 pub(super) fn decode_dns(d: &mut Diags, node: &Node) -> Option<Dns> {
     let mut keys = RESOLVER_KEYS.to_vec();
-    keys.push("zones");
+    keys.extend(["zones", "accept"]);
     let entries = fields(d, node, &keys)?;
     let main = resolver(d, entries, &Resolver::default());
     let mut zones = Vec::new();
@@ -38,7 +38,11 @@ pub(super) fn decode_dns(d: &mut Diags, node: &Node) -> Option<Dns> {
             }
         }
     }
-    Some(Dns { main: main?, zones })
+    let accept = match get(entries, "accept") {
+        Some(e) => typed(d, &e.value, value::parse_accept_family),
+        None => Some(AcceptFamily::Both),
+    };
+    Some(Dns { main: main?, zones, accept: accept? })
 }
 
 fn resolver(d: &mut Diags, entries: &[Entry], base: &Resolver) -> Option<Resolver> {

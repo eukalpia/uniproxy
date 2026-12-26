@@ -18,18 +18,21 @@ use crate::lb::{Addrs, Server};
 use table::Table;
 
 mod dns;
+mod family;
 pub mod lookup;
 mod stats;
 mod system;
 mod table;
 
 pub use dns::{DnsConfig, random_u16};
+pub use family::{accept_only, accepted};
 pub use stats::{Counts, Resolver};
 pub use system::{Lookup, Pace};
 
 /// The system's answer.
 pub fn system(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    Ok((host, port).to_socket_addrs()?.collect())
+    let accept = accepted();
+    Ok((host, port).to_socket_addrs()?.filter(|a| accept.takes(&a.ip())).collect())
 }
 
 /// What the configuration gives by one name.

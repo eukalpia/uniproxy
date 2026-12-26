@@ -7127,6 +7127,10 @@
   status: done
   ours: "run.nice_at_start -> crates/uniproxy/src/main.rs (renice); тесты the_process_has_the_priority_of_run_nice, how_the_process_starts_is_carried"
   note: "действует с момента, когда конфиг прочитан: пока читаются сертификаты, списки и открываются порты"
+"global/dns-accept-family":
+  status: done
+  ours: "dns.accept -> crates/uniproxy-core/src/names/family.rs, crates/uniproxy-dns/src/config.rs (Accept); тесты a_family_that_is_not_accepted_is_not_asked_for, known_addresses_of_a_family_go_when_it_is_not_accepted_any_more, the_setting_says_which_addresses_count, dns_accept_family_is_of_the_whole_process"
+  note: "по умолчанию у нас обе семьи (в HAProxy 3.5 auto); действует и там, где имя ищет система"
 
 # ---------------------------------------------------------------- proxy: keep-alive and checks (4.1)
 "proxy/max-keep-alive-queue":

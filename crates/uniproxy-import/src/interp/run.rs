@@ -44,6 +44,10 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             [key] if key.text.parse::<u32>().is_ok() => g.anon_key = key.text.parse().ok(),
             _ => cx.diags.error(line, "anonkey: нужно число от 0 до 4294967295"),
         },
+        "dns-accept-family" => match args.first().map(|w| uniproxy_config::value::parse_accept_family(&w.text)) {
+            Some(Ok(family)) if args.len() == 1 => g.accept_family = family,
+            _ => cx.diags.error(line, "dns-accept-family: нужно ipv4, ipv6, ipv4,ipv6 или auto"),
+        },
         "quiet" | "zero-warning" => match args {
             [] => set(g, if kw == "quiet" { "quiet" } else { "zero_warning" }, "true".into()),
             _ => cx.diags.error(line, format!("{kw}: без аргументов")),

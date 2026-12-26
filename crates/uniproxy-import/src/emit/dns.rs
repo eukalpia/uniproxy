@@ -5,11 +5,17 @@ use super::quote;
 use crate::time::format_ms;
 use std::fmt::Write;
 use std::time::Duration;
-use uniproxy_config::model::{DnsHold, IpFamily, Resolver};
+use uniproxy_config::model::{AcceptFamily, DnsHold, IpFamily, Resolver};
 
 pub(super) fn dns(out: &mut String, d: &uniproxy_config::model::Dns) {
     let _ = writeln!(out, "dns:");
     resolver(out, "  ", &d.main);
+    match d.accept {
+        AcceptFamily::Both => {}
+        AcceptFamily::Ipv4 => out.push_str("  accept: ipv4\n"),
+        AcceptFamily::Ipv6 => out.push_str("  accept: ipv6\n"),
+        AcceptFamily::Auto => out.push_str("  accept: auto\n"),
+    }
     if !d.zones.is_empty() {
         let _ = writeln!(out, "  zones:");
         for (name, r) in &d.zones {

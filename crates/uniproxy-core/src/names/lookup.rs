@@ -174,6 +174,7 @@ async fn lookup(config: &Config, name: &str, ipv4_first: bool) -> Option<IpAddr>
     let deadline = Instant::now() + patience;
     let family = if ipv4_first { Family::Ipv4 } else { Family::Ipv6 };
     let mut resolvers = Resolvers::new(config.clone(), OsRng).ok()?;
+    resolvers.accept(super::accepted());
     resolvers.add_name(name, family, &[]).ok()?;
     let (answers_tx, answers) = rt::channel::<Reply>();
     loop {

@@ -705,6 +705,17 @@ pub fn parse_hash_function(s: &str) -> Result<HashFunction, ValueError> {
     }
 }
 
+/// `dns.accept`: `ipv4`, `ipv6`, both of them after a comma, or `auto`.
+pub fn parse_accept_family(s: &str) -> Result<AcceptFamily, ValueError> {
+    match s {
+        "ipv4" => Ok(AcceptFamily::Ipv4),
+        "ipv6" => Ok(AcceptFamily::Ipv6),
+        "ipv4,ipv6" | "ipv6,ipv4" => Ok(AcceptFamily::Both),
+        "auto" => Ok(AcceptFamily::Auto),
+        _ => Err(ValueError::with_hint(format!("accept: неизвестное значение \"{s}\""), "ipv4, ipv6, \"ipv4,ipv6\" или auto")),
+    }
+}
+
 /// `hash.affinity`: the words of HAProxy's `hash-preserve-affinity`.
 pub fn parse_affinity(s: &str) -> Result<Affinity, ValueError> {
     match s {

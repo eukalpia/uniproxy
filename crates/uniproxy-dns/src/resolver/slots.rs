@@ -5,9 +5,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 use crate::name::Name;
 use crate::rng::Rng;
-use crate::config::Family;
 use crate::validate::Answers;
-use crate::wire::{TYPE_A, TYPE_AAAA};
 use super::answers::{ha_weight, rank};
 use super::{ArItem, Entry, Key, Resolvers, Slot, SrvItem, Status};
 
@@ -87,7 +85,7 @@ impl<R: Rng> Resolvers<R> {
 
     /// SRV answer handling: `resolv_srvrq` and `resolv_check_response` in HAProxy.
     pub(super) fn apply_srv(&mut self, key: &Key, answers: Answers, now: Instant) {
-        let obsolete = self.cfg.hold.obsolete;
+        let (obsolete, accept) = (self.cfg.hold.obsolete, self.cfg.accept);
         let Some(entry) = self.entries.get_mut(key) else {
             return;
         };
@@ -111,7 +109,7 @@ impl<R: Rng> Resolvers<R> {
                 });
             }
         }
-        for (target, addr, _ttl) in answers.additional {
+        for (target, addr, _ttl) in answers.additional.into_iter().filter(|(_, addr, _)| accept.takes(addr)) {
             if let Some(item) = entry
                 .ar_items
                 .iter_mut()
@@ -186,11 +184,7 @@ impl<R: Rng> Resolvers<R> {
                 name: target.clone(),
                 srv: false,
             };
-            let prefer = if family == Family::Ipv4 {
-                TYPE_A
-            } else {
-                TYPE_AAAA
-            };
+            let prefer = self.cfg.accept.first(family);
             self.entries.entry(k.clone()).or_insert_with(|| {
                 let mut e = Entry::new(k, family, nets.clone(), prefer);
                 e.auto_target = true;
