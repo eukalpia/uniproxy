@@ -13,7 +13,7 @@ use super::mail::{AlertsPatch, decode_alerts};
 
 use super::cache::decode_cache;
 use super::captures::{decode_captures, decode_unique_id};
-use super::charset::decode_charset;
+use super::charset::{Of, decode_charset};
 use super::compress::{decode_compress, decode_decompress};
 use super::bandwidth::limits_first;
 use super::errors_pages::decode_error_entries;
@@ -152,7 +152,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
-    let charset = decode_charset(d, get(entries, "charset"));
+    let charset = decode_charset(d, get(entries, "charset"), Of::Site);
     let site_after = match get(entries, "http_after_response") {
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),

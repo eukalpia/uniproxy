@@ -1,6 +1,7 @@
 //! The life of the process: its pid file, signals, privileges, and a worker that outlives its
 //! master.
 
+use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -9,7 +10,13 @@ use uniproxy_rt as rt;
 use uniproxy_rt::note;
 
 /// The pid file this process wrote (`run.pidfile`); [`remove_pidfile`] deletes it at exit.
-static PIDFILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+static PIDFILE: OnceLock<PidFile> = OnceLock::new();
+
+struct PidFile {
+    path: std::path::PathBuf,
+    /// Held, for this process may be another user at its end, or in a chroot.
+    file: std::fs::File,
+}
 
 /// Grace period of graceful shutdown (`run.hard_stop_after`), set once the configuration is read.
 pub(crate) static HARD_STOP: OnceLock<Duration> = OnceLock::new();
@@ -20,10 +27,28 @@ pub(crate) static CONNECTIONS: OnceLock<Arc<Global>> = OnceLock::new();
 /// file beside `path`, which then replaces `path`: a link at `path` is replaced, not followed, and
 /// as root no parent link of another user is followed.
 pub(crate) fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
-    uniproxy_io::file::write_atomic_no_follow(path, body_of_pidfile().as_bytes(), 0o644, false)
-        .map_err(|e| format!("run.pidfile {}: {e}", path.display()))?;
-    let _ = PIDFILE.set(path.to_path_buf());
+    let _ = PIDFILE.set(PidFile::write(path)?);
     Ok(())
+}
+
+impl PidFile {
+    fn write(path: &std::path::Path) -> Result<PidFile, String> {
+        let file = uniproxy_io::file::write_atomic_and_hold(path, body_of_pidfile().as_bytes(), 0o644);
+        Ok(PidFile { path: path.to_path_buf(), file: file.map_err(|e| format!("run.pidfile {}: {e}", path.display()))? })
+    }
+
+    /// Without the right to remove it, or the way to it, the file stays, but the number is taken out: that will be
+    /// somebody else's one day. Another number, which somebody has written since, is left alone.
+    fn remove(&self) {
+        let body = body_of_pidfile();
+        if uniproxy_io::file::remove_if_it_holds(&self.path, body.as_bytes()).unwrap_or(false) {
+            return;
+        }
+        let mut held = vec![0; body.len() + 1];
+        if self.file.read_at(&mut held, 0).is_ok_and(|n| held[..n] == *body.as_bytes()) {
+            let _ = self.file.set_len(0);
+        }
+    }
 }
 
 fn body_of_pidfile() -> String {
@@ -38,8 +63,8 @@ pub(crate) fn check_pidfile(path: &std::path::Path) -> Result<(), String> {
 /// Removes the pid file this process wrote, if any, and if it is not of another process by now. Also
 /// called before a forced exit, which skips destructors.
 pub(crate) fn remove_pidfile() {
-    if let Some(p) = PIDFILE.get() {
-        let _ = uniproxy_io::file::remove_if_it_holds(p, body_of_pidfile().as_bytes());
+    if let Some(file) = PIDFILE.get() {
+        file.remove();
     }
 }
 
@@ -268,7 +293,7 @@ pub(crate) fn watch_master() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_pidfile;
+    use super::{PidFile, write_pidfile};
 
     /// An empty directory under `$TMPDIR`, removed when the test ends.
     struct Dir(std::path::PathBuf);
@@ -298,6 +323,36 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{}\n", std::process::id()));
         let names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    #[test]
+    fn at_the_end_no_number_is_left_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Dir::new("end");
+        let path = dir.0.join("uniproxy.pid");
+        PidFile::write(&path).unwrap().remove();
+        assert!(!path.exists());
+        // It cannot be found any more, as from within a chroot.
+        let (file, elsewhere) = (PidFile::write(&path).unwrap(), dir.0.join("elsewhere"));
+        std::fs::rename(&path, &elsewhere).unwrap();
+        file.remove();
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "");
+        // It may not be removed. (Root may remove everything.)
+        let file = PidFile::write(&path).unwrap();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        file.remove();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), "");
+        // Another number in it stays, and so does the file of another process.
+        let file = PidFile::write(&path).unwrap();
+        std::fs::write(&path, "1\n").unwrap();
+        file.remove();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n");
+        let file = PidFile::write(&path).unwrap();
+        std::fs::write(dir.0.join("new"), "1\n").unwrap();
+        std::fs::rename(dir.0.join("new"), &path).unwrap();
+        file.remove();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n");
     }
 
     #[test]

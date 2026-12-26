@@ -11,6 +11,7 @@ use std::net::IpAddr;
 use std::os::fd::{AsFd, BorrowedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -45,7 +46,7 @@ enum Order {
     Worker(u32),
     /// Give the addresses to another machine, and say when it is done.
     Leave(SyncSender<()>),
-    /// The same without waiting for another one.
+    /// The same without waiting for another one. It is the last order: the thread ends.
     Stop(SyncSender<()>),
 }
 
@@ -63,19 +64,22 @@ impl Control {
         let _ = (&*self.bell).write(&[1]);
     }
 
-    /// Gives an order that has an end, and waits for it.
-    fn wait(&self, order: impl FnOnce(SyncSender<()>) -> Order, most: Duration) {
+    /// Gives an order that has an end, and waits for it. False: it has not been done in time.
+    fn wait(&self, order: impl FnOnce(SyncSender<()>) -> Order, most: Duration) -> bool {
         let (done, is_done) = sync_channel(1);
         self.order(order(done));
-        let _ = is_done.recv_timeout(most);
+        is_done.recv_timeout(most).is_ok()
     }
 }
 
 /// The thread that runs, for an end in a hurry.
 static CONTROL: Mutex<Option<Control>> = Mutex::new(None);
+/// The process ends: no thread is to begin any more.
+static ENDS: AtomicBool = AtomicBool::new(false);
 
 /// Before the process ends at once: no address of others stays here.
 pub(crate) fn let_go() {
+    ENDS.store(true, Ordering::SeqCst);
     let control = CONTROL.lock().unwrap_or_else(PoisonError::into_inner).clone();
     if let Some(control) = control {
         control.wait(Order::Stop, HURRY);
@@ -119,7 +123,7 @@ impl Vrrp {
     }
 
     fn start(&mut self) {
-        let Some(board) = self.board.clone() else { return };
+        let Some(board) = self.board.clone().filter(|_| !ENDS.load(Ordering::SeqCst)) else { return };
         match System::new().map_err(|e| e.to_string()).and_then(|system| start(system, board)) {
             Ok(running) => {
                 running.0.order(Order::Sections(self.sections.clone()));
@@ -147,7 +151,7 @@ impl Vrrp {
 
     /// Called again and again: a thread that has ended, which only a bug can do, is started again.
     pub(crate) fn tend(&mut self) {
-        if !self.leaving && self.running.as_ref().is_some_and(|(_, thread)| thread.is_finished()) {
+        if !self.leaving && !ENDS.load(Ordering::SeqCst) && self.running.as_ref().is_some_and(|(_, thread)| thread.is_finished()) {
             note!("vrrp: the thread has ended; it begins again");
             self.running = None;
             self.start();
@@ -165,8 +169,11 @@ impl Vrrp {
 
 impl Drop for Vrrp {
     fn drop(&mut self) {
-        if let Some((control, _)) = &self.running {
-            control.wait(Order::Stop, HURRY);
+        // (One that does not do it in time may wait for the system: nobody waits for that.)
+        if let Some((control, thread)) = self.running.take()
+            && control.wait(Order::Stop, HURRY)
+        {
+            let _ = thread.join();
         }
     }
 }
@@ -223,6 +230,7 @@ fn run(mut ground: impl Ground, orders: &Receiver<Order>, bell: &UnixStream, boa
     let mut published: Option<Instant> = None;
     // Whoever waits for the addresses to be gone.
     let mut waits: Vec<SyncSender<()>> = Vec::new();
+    let mut is_last = false;
     loop {
         let now = Instant::now();
         // First what the others have said: after a long pause it counts more than the clock.
@@ -245,6 +253,7 @@ fn run(mut ground: impl Ground, orders: &Receiver<Order>, bell: &UnixStream, boa
                 Order::Stop(done) => {
                     node.stop(now, &mut ground);
                     waits.push(done);
+                    is_last = true;
                 }
             }
         }
@@ -259,6 +268,9 @@ fn run(mut ground: impl Ground, orders: &Receiver<Order>, bell: &UnixStream, boa
             published = Some(now);
             // (It fails when the memory is full, and is written again soon.)
             let _ = board.write(&state(&node.reports(), now).to_text());
+        }
+        if is_last {
+            break;
         }
         let (mut sockets, opens) = ground.sockets(now);
         sockets.push(bell.as_fd());

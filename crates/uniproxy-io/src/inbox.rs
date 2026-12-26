@@ -4,10 +4,10 @@
 //! there, `adopt` takes it.
 
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixDatagram;
 
-use crate::inherit::set_cloexec;
+use crate::inherit::claim;
 use crate::sock::{Sock, is_datagram};
 use crate::sys::setsockopt_int;
 
@@ -69,7 +69,7 @@ impl Outbox {
         self.0.try_clone().map(Outbox)
     }
 
-    /// Takes an end that was passed on to this process, if `fd` is one. Once.
+    /// Takes an end that was passed on to this process, if `fd` is one that nobody has taken yet.
     pub fn adopt(fd: RawFd) -> Option<Outbox> {
         adopt(fd).map(Outbox)
     }
@@ -105,24 +105,16 @@ impl AsRawFd for Inbox {
     }
 }
 
+/// A nameless unix socket for datagrams that this process was started with.
 pub(crate) fn adopt(fd: RawFd) -> Option<UnixDatagram> {
-    if fd < 0 {
-        return None;
-    }
-    // SAFETY: it is kept only after a look shows a nameless unix socket for datagrams, which this
-    // process has made nowhere before it adopts what it inherited; if not, it is given back
-    // without being closed.
-    let end = unsafe { UnixDatagram::from_raw_fd(fd) };
-    if is_datagram(&end) && end.local_addr().is_ok_and(|a| a.is_unnamed()) && set_cloexec(fd, true).is_ok() {
-        return Some(end);
-    }
-    std::mem::forget(end);
-    None
+    let is_nameless = |s: BorrowedFd<'_>| s.try_clone_to_owned().and_then(|s| UnixDatagram::from(s).local_addr()).is_ok_and(|a| a.is_unnamed());
+    claim(fd, |s| is_datagram(&s) && is_nameless(s)).map(UnixDatagram::from)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inherit::as_if_inherited;
     use std::os::fd::IntoRawFd;
 
     #[test]
@@ -150,15 +142,30 @@ mod tests {
     fn only_such_an_end_is_adopted() {
         let (to, from) = pair().unwrap();
         let fd = to.0.into_raw_fd();
+        as_if_inherited(fd).unwrap();
         assert_eq!(Outbox::adopt(fd).unwrap().send(b"hello"), Sent::Taken);
         assert_eq!(from.recv(&mut [0; 9]).unwrap(), 5);
 
         let file = std::fs::File::open("/dev/null").unwrap();
         let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-        for fd in [-1, 99_999, file.as_raw_fd(), udp.as_raw_fd(), stream.as_raw_fd()] {
+        for fd in [-1, 0, 1, 2, 99_999, file.as_raw_fd(), udp.as_raw_fd(), stream.as_raw_fd()] {
+            let _ = as_if_inherited(fd);
             assert!(Inbox::adopt(fd).is_none(), "{fd}");
         }
         assert!(udp.local_addr().is_ok() && stream.peer_addr().is_ok(), "they are left as they are");
+    }
+
+    #[test]
+    fn an_end_has_one_owner() {
+        let (to, _from) = pair().unwrap();
+        let fd = to.0.into_raw_fd();
+        as_if_inherited(fd).unwrap();
+        let first = Outbox::adopt(fd).unwrap();
+        assert!(Outbox::adopt(fd).is_none() && Inbox::adopt(fd).is_none());
+        drop(first);
+        // One that this process has made itself is nobody's to take.
+        let (ours, _other) = pair().unwrap();
+        assert!(Outbox::adopt(ours.as_raw_fd()).is_none());
     }
 }

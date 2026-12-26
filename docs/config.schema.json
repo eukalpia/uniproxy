@@ -691,7 +691,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript.",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,
@@ -3175,6 +3175,12 @@
                     "minimum": 88,
                     "type": "integer"
                   },
+                  "namespace": {
+                    "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "nolinger": {
                     "description": "Принятые соединения закрываются сбросом.",
                     "type": "boolean"
@@ -3195,6 +3201,10 @@
                       "number",
                       "string"
                     ]
+                  },
+                  "socket_stats": {
+                    "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                    "type": "boolean"
                   },
                   "tcp_md5": {
                     "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
@@ -4439,7 +4449,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию [text/html].",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,
@@ -5954,7 +5964,7 @@
                 },
                 "types": {
                   "items": {
-                    "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                    "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                     "type": "string"
                   },
                   "minItems": 1,
@@ -5992,7 +6002,7 @@
                 },
                 "types": {
                   "items": {
-                    "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                    "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                     "type": "string"
                   },
                   "minItems": 1,
@@ -6724,7 +6734,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию [text/html].",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,

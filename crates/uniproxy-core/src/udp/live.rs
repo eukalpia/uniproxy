@@ -165,6 +165,9 @@ impl Live {
                     if self.has_all_answers() {
                         return here.end(&self, "--");
                     }
+                    if let Some(e) = ROOM.with_borrow_mut(|room| room.failed()).filter(is_nobody) {
+                        return here.refused(&self, &e);
+                    }
                     if pieces >= MUCH && !self.tally.in_pieces.replace(true) {
                         datagrams::take_in_pieces(self.io.sock(), true);
                     }

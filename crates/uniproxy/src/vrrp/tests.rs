@@ -168,6 +168,24 @@ fn whoever_leaves_alone_or_in_a_hurry_does_not_wait_for_long() {
     }
 }
 
+/// Nothing goes on when the process has no use for it any more.
+#[test]
+fn the_thread_ends_with_its_owner() {
+    let worker = Alive::new();
+    let (fake, board) = (Fake::default(), Arc::new(Board::new().unwrap()));
+    let sections = vec![section(&uniproxy_config::from_yaml("vrrp:\n  web: { interface: eth0, id: 51, addresses: [\"10.0.0.100/24\"], every: 50ms, down_after: 300ms }\nsites:\n  a.test:\n    to: a:1\n", "t.yaml").unwrap().vrrp[0]).unwrap()];
+    let mut vrrp = Vrrp::default();
+    vrrp.running = Some(start(fake.clone(), board).unwrap());
+    vrrp.apply(Plan(sections));
+    vrrp.serves(worker.0.id());
+    until("the address does not come", || fake.has());
+    vrrp.tend();
+    assert!(!vrrp.running.as_ref().unwrap().1.is_finished());
+    drop(vrrp);
+    assert!(!fake.has());
+    assert_eq!(Arc::strong_count(&fake.0), 1, "the thread has dropped what it had");
+}
+
 #[test]
 fn the_workers_can_read_how_it_is() {
     let worker = Alive::new();

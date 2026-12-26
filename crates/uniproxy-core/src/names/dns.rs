@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
@@ -49,19 +49,28 @@ struct Answer {
     stream: bool,
 }
 
-struct Thread(rt::Sender<Event>);
+struct Thread {
+    to: rt::Sender<Event>,
+    /// What it does, until it begins.
+    work: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
 
 impl Asker for Thread {
+    fn begin(self: Arc<Self>) -> Result<(), String> {
+        let Some(work) = self.work.lock().unwrap_or_else(|p| p.into_inner()).take() else { return Ok(()) };
+        let thread = std::thread::Builder::new().name("uniproxy-dns".into()).stack_size(1024 * 1024);
+        thread.spawn(work).map(drop).map_err(|e| format!("cannot start a thread to ask DNS servers: {e}"))
+    }
     fn hurry(&self, i: usize) {
-        self.0.send(Event::Hurry(i));
+        self.to.send(Event::Hurry(i));
     }
     fn stop(&self) {
-        self.0.send(Event::Stop);
+        self.to.send(Event::Stop);
     }
 }
 
-/// Looks up the targets `share` of `table`, and counts what the servers of `config` answer.
-pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, counts: Resolver, ignore_weight: bool) -> Result<Arc<dyn Asker>, String> {
+/// Will look up the targets `share` of `table`, and count what the servers of `config` answer.
+pub(super) fn prepare(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, counts: Resolver, ignore_weight: bool) -> Result<Arc<dyn Asker>, String> {
     let mut resolvers = Resolvers::new(config.client.clone(), OsRng).map_err(|e| format!("dns: {e:?}"))?;
     for &i in &share {
         let target = &table.targets()[i].target;
@@ -81,7 +90,7 @@ pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, cou
     }
     let (to_thread, events) = rt::channel();
     let answers = to_thread.clone();
-    let run = move || {
+    let work = move || {
         rt::block_on(async move {
             let client = Client {
                 table,
@@ -100,9 +109,7 @@ pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, cou
             client.run(events).await;
         });
     };
-    let thread = std::thread::Builder::new().name("uniproxy-dns".into()).stack_size(1024 * 1024);
-    thread.spawn(run).map_err(|e| format!("cannot start a thread to ask DNS servers: {e}"))?;
-    Ok(Arc::new(Thread(to_thread)))
+    Ok(Arc::new(Thread { to: to_thread, work: Mutex::new(Some(Box::new(work))) }))
 }
 
 /// Query ids must not be guessed.

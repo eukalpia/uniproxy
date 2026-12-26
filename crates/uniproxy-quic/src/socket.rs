@@ -25,6 +25,8 @@ pub(crate) struct Arrival {
 pub(crate) struct Socket {
     io: OwnCalls,
     state: UdpSocketState,
+    /// Answers may say which address they come from.
+    says_whence: bool,
     /// The system has no room for more datagrams.
     full: Cell<bool>,
     /// Who wants to know when it has.
@@ -42,7 +44,8 @@ pub(crate) struct Room {
 impl Socket {
     pub fn new(sock: Sock) -> io::Result<Socket> {
         let state = UdpSocketState::new((&sock).into())?;
-        Ok(Socket { io: OwnCalls::from_sock(sock), state, full: Cell::default(), waiting: RefCell::default() })
+        let says_whence = uniproxy_io::datagrams::may_say_whence(&uniproxy_io::sock::local_addr(&sock)?);
+        Ok(Socket { io: OwnCalls::from_sock(sock), state, says_whence, full: Cell::default(), waiting: RefCell::default() })
     }
 
     /// Whether the system sends a datagram whole or not at all, as the search for the longest
@@ -87,7 +90,7 @@ impl Socket {
                 ecn: t.ecn.and_then(|e| quinn_udp::EcnCodepoint::from_bits(e as u8)),
                 contents,
                 segment_size: t.segment_size,
-                src_ip: t.src_ip,
+                src_ip: t.src_ip.filter(|_| self.says_whence),
             };
             if self.io.write_now(|fd| self.state.try_send((&fd).into(), &datagrams)).is_some() {
                 return true;

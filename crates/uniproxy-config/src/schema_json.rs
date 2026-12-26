@@ -30,6 +30,8 @@ const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
 const SPEED: &str = "^[1-9][0-9]*(b|k|m|g)/(s|m|h|[1-9][0-9]*(ms|s|m|h))$";
 const RATE: &str = "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$";
 const BALANCE: &str = "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+|hash .+|rdp-cookie(\\([^)]+\\))?)$";
+/// `text/html`, `text/*` or `*/*`.
+const CONTENT_TYPE: &str = "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$";
 const TCP_BALANCE: &str = "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|first|hash .+|rdp-cookie(\\([^)]+\\))?)$";
 
 /// `{from: [...]}` of `proxy_protocol` and `accept_proxy`.

@@ -184,13 +184,13 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     }
     renice(config.run.nice.or(config.run.nice_at_start.map(|_| usual_nice)));
     uniproxy_rt::overload::warn_when_blocked(config.run.warn_blocked_after);
-    // Every port is open and every key file read: drop root now, before serving.
+    // Every port is open and every key file read: drop root now, before this process speaks with anybody.
     let rights = services.rights(&config);
     sockopts::enter_namespaces(&config)?;
     services.before_drop(&config)?;
     services.make_storage(&config.run)?;
     lifecycle::drop_privileges(&config.run, rights)?;
-    services.start_after_drop(&config)?;
+    services.start_after_drop(&config, args.source.dir())?;
     // With no master, this process writes its own state, from here on without the rights it had.
     if !worker && let Some(state) = config.server_state.as_ref().filter(|s| s.save) {
         server_state::check_dir("server_state.file", &server_state::path_of(state, args.source.dir()))?;

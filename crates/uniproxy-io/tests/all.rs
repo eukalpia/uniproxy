@@ -4,7 +4,6 @@
 mod child;
 mod datagrams;
 mod driver;
-mod emfile;
 mod file;
 mod link;
 #[cfg(target_os = "linux")]

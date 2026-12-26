@@ -24,6 +24,7 @@ pub mod inbox;
 pub mod inherit;
 pub mod link;
 mod md5;
+mod notes;
 pub mod path;
 mod parting;
 pub mod privs;

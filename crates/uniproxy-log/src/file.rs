@@ -14,6 +14,8 @@ const LOOK: Duration = Duration::from_secs(1);
 /// new one, and nobody has to say so.
 pub(crate) struct LogFile {
     path: PathBuf,
+    /// False: it stays with the file that it has opened, whatever becomes of the name.
+    follows: bool,
     /// `None`: it could not be opened, and is tried again with every write.
     file: Option<File>,
     /// Device and number of a regular file with a name of its own. The others stay what they are.
@@ -26,21 +28,21 @@ pub(crate) struct LogFile {
 }
 
 impl LogFile {
-    pub(crate) fn open(path: &Path) -> io::Result<LogFile> {
-        let mut log = LogFile::closed(path);
+    pub(crate) fn open(path: &Path, follows: bool) -> io::Result<LogFile> {
+        let mut log = LogFile::closed(path, follows);
         log.reopen()?;
         Ok(log)
     }
 
     /// One that is opened when something is written.
-    pub(crate) fn closed(path: &Path) -> LogFile {
-        LogFile { path: path.to_owned(), id: None, file: None, looked: Instant::now(), is_whole: true, is_told: false }
+    pub(crate) fn closed(path: &Path, follows: bool) -> LogFile {
+        LogFile { path: path.to_owned(), follows, id: None, file: None, looked: Instant::now(), is_whole: true, is_told: false }
     }
 
     fn reopen(&mut self) -> io::Result<()> {
         let file = open(&self.path)?;
         // Another name for what the process has already is never moved away.
-        self.id = if is_linked(&self.path) { None } else { id(&file)? };
+        self.id = if !self.follows || is_linked(&self.path) { None } else { id(&file)? };
         (self.file, self.is_told) = (Some(file), false);
         Ok(())
     }
@@ -116,7 +118,7 @@ mod tests {
     fn standard_output_in_a_file_is_opened_once() {
         const CHILD: &str = "UNIPROXY_LOG_TEST_STDOUT";
         if std::env::var_os(CHILD).is_some() {
-            let mut log = LogFile::open(Path::new("/dev/stdout")).unwrap();
+            let mut log = LogFile::open(Path::new("/dev/stdout"), true).unwrap();
             let is_file = log.file.as_ref().unwrap().metadata().unwrap().is_file();
             let number = |log: &LogFile| std::os::fd::AsRawFd::as_raw_fd(log.file.as_ref().unwrap());
             let before = number(&log);

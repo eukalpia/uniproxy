@@ -43,6 +43,9 @@ pub struct LogOptions {
     /// Upper bound on how long written bytes stay in the userspace buffer
     /// while lines keep arriving. An idle writer flushes at once. Default: 50 ms.
     pub flush_every: Duration,
+    /// When the file gets another name, the log goes on in a new one with the old name. Not for a process
+    /// that enters a chroot: the name is of another file in there. Default: true.
+    pub follow: bool,
 }
 
 impl Default for LogOptions {
@@ -50,6 +53,7 @@ impl Default for LogOptions {
         LogOptions {
             ring_bytes_per_thread: 1 << 20,
             flush_every: Duration::from_millis(50),
+            follow: true,
         }
     }
 }
@@ -81,7 +85,7 @@ impl Logger {
     /// Fails when the file sink cannot be opened: a link, a directory, a socket or a block device is
     /// refused, and so is a pipe that nobody reads.
     pub fn try_start(sink: Sink, opts: LogOptions) -> io::Result<Logger> {
-        Ok(Self::spawn(open_sink(sink)?, opts, None))
+        Ok(Self::spawn(open_sink(sink, opts.follow)?, opts, None))
     }
 
     /// Like [`try_start`](Self::try_start), and every line is also sent to each syslog target. The
@@ -94,7 +98,7 @@ impl Logger {
     ///
     /// Fails when the file sink cannot be opened.
     pub fn try_start_with_syslog(sink: Sink, opts: LogOptions, syslog: LogTargets) -> io::Result<Logger> {
-        Ok(Self::spawn(open_sink(sink)?, opts, Some(syslog)))
+        Ok(Self::spawn(open_sink(sink, opts.follow)?, opts, Some(syslog)))
     }
 
     /// Counters of each syslog target, in the order they were configured. Empty when the
@@ -172,16 +176,16 @@ impl Drop for Logger {
     }
 }
 
-fn open_sink(sink: Sink) -> io::Result<Out> {
+fn open_sink(sink: Sink, follow: bool) -> io::Result<Out> {
     let open = |sink| Out::new(sink, WRITE_BUF_BYTES);
     Ok(match sink {
         Sink::Stdout => open(Box::new(io::stdout())),
         Sink::Stderr => open(Box::new(io::stderr())),
         Sink::Discard => open(Box::new(io::sink())),
-        Sink::File(path) => open(Box::new(LogFile::open(&path)?)),
-        Sink::PatientFile(path) => match LogFile::open(&path) {
+        Sink::File(path) => open(Box::new(LogFile::open(&path, follow)?)),
+        Sink::PatientFile(path) => match LogFile::open(&path, follow) {
             Ok(file) => open(Box::new(file)),
-            Err(e) => Out::failing(Box::new(LogFile::closed(&path)), WRITE_BUF_BYTES, &e),
+            Err(e) => Out::failing(Box::new(LogFile::closed(&path, follow)), WRITE_BUF_BYTES, &e),
         },
     })
 }
@@ -362,6 +366,7 @@ mod tests {
         let opts = LogOptions {
             ring_bytes_per_thread: 256,
             flush_every: Duration::from_millis(1),
+            ..LogOptions::default()
         };
         let logger = Logger::start_writer(Box::new(gate.clone()), opts);
         let h = logger.handle();

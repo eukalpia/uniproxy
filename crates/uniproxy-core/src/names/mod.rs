@@ -11,6 +11,7 @@
 
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -124,6 +125,8 @@ impl Sources {
 
 /// Something that looks names up, one after the other or all at once.
 trait Asker: Send + Sync {
+    /// Starts its threads. Once.
+    fn begin(self: Arc<Self>) -> Result<(), String>;
     /// Looks target `i` up as soon as the pace allows. Called once until [`Table::asking`].
     fn hurry(&self, i: usize);
     /// Ends the lookups.
@@ -137,11 +140,20 @@ pub struct Names {
     askers: Vec<Arc<dyn Asker>>,
     asker_of: Vec<usize>,
     resolvers: Vec<Resolver>,
+    asks_system: bool,
+    begun: AtomicBool,
 }
 
 impl Names {
     /// Begins to look up `targets`.
     pub fn watch(targets: impl IntoIterator<Item = impl Into<Wanted>>, sources: &Sources) -> Result<Names, String> {
+        let names = Names::of(targets, sources)?;
+        names.begin()?;
+        Ok(names)
+    }
+
+    /// The names `targets`. Nobody is asked about them before [`begin`](Names::begin).
+    pub fn of(targets: impl IntoIterator<Item = impl Into<Wanted>>, sources: &Sources) -> Result<Names, String> {
         let table = Arc::new(Table::new(targets));
         // The targets of each source, by its number, that want the same.
         let mut shares: Vec<(usize, &Wish, Source, Vec<usize>)> = Vec::new();
@@ -152,22 +164,23 @@ impl Names {
                 None => shares.push((id, wish, source, vec![i])),
             }
         }
+        let asks_system = shares.iter().any(|(_, _, source, _)| matches!(source, Source::System { .. }));
         let shares: Vec<_> = shares.into_iter().map(|(id, wish, source, share)| (id, wish.clone(), source, share)).collect();
-        let mut names = Names { asker_of: vec![0; table.targets().len()], table, askers: Vec::new(), resolvers: Vec::new() };
+        let mut names = Names { asker_of: vec![0; table.targets().len()], table, askers: Vec::new(), resolvers: Vec::new(), asks_system, begun: AtomicBool::new(false) };
         for (id, wish, source, share) in shares {
             for &i in &share {
                 names.asker_of[i] = names.askers.len();
             }
             let table = names.table.clone();
             names.askers.push(match source {
-                Source::System { lookup, pace } if wish.is_plain() => system::start(table, share, lookup, pace),
+                Source::System { lookup, pace } if wish.is_plain() => system::prepare(table, share, lookup, pace),
                 Source::System { lookup, pace } => {
                     let ordered = move |host: &str, port: u16| {
                         let mut list = lookup(host, port)?;
                         wish.order(&mut list);
                         Ok(list)
                     };
-                    system::start(table, share, Arc::new(ordered), pace)
+                    system::prepare(table, share, Arc::new(ordered), pace)
                 }
                 Source::Dns(mut config) => {
                     config.prefer = wish.prefer.unwrap_or(config.prefer);
@@ -181,11 +194,21 @@ impl Names {
                         names.resolvers.push(resolver.clone());
                         resolver
                     });
-                    dns::start(table, share, config, resolver, wish.ignore_weight)?
+                    dns::prepare(table, share, config, resolver, wish.ignore_weight)?
                 }
             });
         }
         Ok(names)
+    }
+
+    /// Begins to look up the names, unless that has begun already.
+    pub fn begin(&self) -> Result<(), String> {
+        if self.begun.swap(true, Ordering::Relaxed) { Ok(()) } else { self.askers.iter().try_for_each(|a| a.clone().begin()) }
+    }
+
+    /// Whether the system is asked about one of them: it reads files of its own for that.
+    pub fn asks_system(&self) -> bool {
+        self.asks_system
     }
 
     /// The DNS servers that are asked, and how they do.
@@ -218,7 +241,8 @@ impl Names {
         wanted.target.servers().into_iter().map(of).collect()
     }
 
-    /// Keeps the address of `server` up to date, if it is given by one of the names.
+    /// Keeps the address of `server`, which nobody uses yet, up to date, if it is given by one of the names. What is
+    /// known by now it has at once, as if it had been made with it.
     pub fn attach(&self, server: &Arc<Server>) {
         let Some(i) = self.table.attach(server) else { return };
         let table = Arc::downgrade(&self.table);

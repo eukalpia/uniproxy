@@ -22,3 +22,7 @@ path = "tests/all.rs"
 [[test]]
 name = "inherit"
 path = "tests/inherit.rs"
+
+[[test]]
+name = "emfile"
+path = "tests/emfile.rs"

@@ -118,6 +118,81 @@ fn nobody_there_is_an_error_of_the_socket_that_asks() {
     assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
 }
 
+/// A server that has answered `one` and is gone, as `s` hears of it: what it has received, and the error.
+fn last_words() -> (Vec<Vec<u8>>, Option<std::io::ErrorKind>) {
+    let server = client("127.0.0.1:0");
+    let s = datagrams_to(&server.local_addr().unwrap(), &ConnectOpts::default()).unwrap();
+    datagrams::send(s.as_fd(), None, b"hello", 5).unwrap();
+    let (_, us) = server.recv_from(&mut [0; 8]).unwrap();
+    server.send_to(b"one", us).unwrap();
+    drop(server);
+    datagrams::send(s.as_fd(), None, b"hello", 5).unwrap();
+    // (It takes a moment until the system says that nobody is there, and looking would take the answer.)
+    std::thread::sleep(Duration::from_millis(100));
+    let (mut room, mut heard) = (Room::default(), Vec::new());
+    for _ in 0..3 {
+        match room.recv(s.as_fd()) {
+            Ok((pieces, _)) => heard.extend((0..pieces).map(|i| room.get(i).bytes.to_vec())),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return (heard, Some(e.kind())),
+        }
+        if let Some(e) = room.failed() {
+            assert!(room.failed().is_none(), "it is told once");
+            return (heard, Some(e.kind()));
+        }
+    }
+    (heard, None)
+}
+
+/// Both are told, whatever comes with one call.
+#[test]
+fn an_error_that_comes_after_datagrams_is_not_lost() {
+    // (A process that another test is just starting has a copy of the server's socket for a moment: then there is no
+    // error.)
+    let told = (0..10).map(|_| last_words()).find(|(_, e)| e.is_some());
+    assert_eq!(told, Some((vec![b"one".to_vec()], Some(std::io::ErrorKind::ConnectionRefused))));
+}
+
+/// Nobody has said to which address the client has spoken: that is so with a broadcast.
+#[test]
+fn an_answer_goes_out_without_an_address_to_come_from() {
+    for (at, from, only) in [("0.0.0.0:0", "127.0.0.1:0", true), ("127.0.0.1:0", "127.0.0.1:0", true), ("[::]:0", "[::1]:0", true), ("[::]:0", "127.0.0.1:0", false)] {
+        let (s, _) = listener(at, only);
+        let c = client(from);
+        let way = Way { to: c.local_addr().unwrap(), from: None };
+        for (bytes, each) in [(&b"answer"[..], 6), (b"answers", 4)] {
+            let count = bytes.len().div_ceil(each);
+            assert_eq!(datagrams::send(s.as_fd(), Some(way), bytes, each).map_err(|e| format!("{at} {from}: {e}")), Ok(count));
+            let got: Vec<u8> = (0..count).flat_map(|_| { let mut buf = [0; 16]; let n = c.recv(&mut buf).unwrap(); buf[..n].to_vec() }).collect();
+            assert_eq!(got, bytes);
+        }
+    }
+}
+
+/// On FreeBSD the system does not tell it for such a socket, and takes no such answer.
+#[test]
+fn a_listener_at_one_address_answers_from_there() {
+    for (at, only) in [("127.0.0.1:0", true), ("[::1]:0", true), ("[::ffff:127.0.0.1]:0", false)] {
+        let (s, addr) = listener(at, only);
+        let c = client(&SocketAddr::new(addr.ip(), 0).to_string());
+        c.send_to(b"who", addr).unwrap();
+        let got = receive(&s, &mut Room::default(), 1);
+        assert_eq!(got[0].2.map(|ip| ip.to_canonical()).unwrap_or(addr.ip()), addr.ip(), "{at}");
+        let way = Way { to: got[0].1.unwrap(), from: got[0].2 };
+        assert_eq!(datagrams::send(s.as_fd(), Some(way), b"me", 2).map_err(|e| format!("{at} {way:?}: {e}")), Ok(1));
+        assert_eq!(c.recv_from(&mut [0; 8]).unwrap(), (2, addr));
+    }
+}
+
+/// The length of each is the caller's to know; without one it is all one datagram.
+#[test]
+fn datagrams_without_a_length_are_one() {
+    let server = client("127.0.0.1:0");
+    let s = datagrams_to(&server.local_addr().unwrap(), &ConnectOpts::default()).unwrap();
+    assert_eq!(datagrams::send(s.as_fd(), None, b"hello", 0).unwrap(), 1);
+    assert_eq!(server.recv(&mut [0; 8]).unwrap(), 5);
+}
+
 #[test]
 fn a_datagram_that_no_way_takes_is_refused_and_the_next_one_goes() {
     let server = client("127.0.0.1:0");

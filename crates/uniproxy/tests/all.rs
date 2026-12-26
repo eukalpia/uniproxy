@@ -92,6 +92,7 @@ mod udp;
 mod reload_listeners;
 mod server_state;
 mod start_options;
+mod start_order;
 mod stats_file;
 mod stats_page;
 mod shutdown;

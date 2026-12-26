@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::{Admin, HostNames};
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, EmailAlerts, RunAs, SendHostname, TcpListener};
-use uniproxy_core::agents::{AgentSet, EngineConfig, LogCallback};
+use uniproxy_config::model::{AccessLog, EmailAlerts, SendHostname, TcpListener};
+use uniproxy_core::agents::{EngineConfig, LogCallback};
 use uniproxy_core::gate::Global;
 use uniproxy_core::health::Begun;
 use uniproxy_core::mail::{Alert, Mail};
@@ -37,11 +37,14 @@ use crate::tcp_listeners::{self as tcpl, Tcp};
 use crate::tcp_log::{self, TcpFormat};
 use crate::udp_listeners::{self, Udps};
 use crate::admin::{self, AdminSlot};
-use crate::{certs, http3, lifecycle, servers, sockopts};
+use crate::{certs, http3, lifecycle, log_servers, server_state, servers, sockopts};
 use uniproxy_rt::note;
 
-/// Everything the process serves. Building it opens every port and reads every key file;
-/// [`Services::run_on`] then needs no privileges.
+use begin::{Waiting, writes_in_chroot};
+mod begin;
+
+/// Everything the process serves. Building it opens every port and reads every key file, and speaks with nobody. Then
+/// the process becomes the user that it runs as, and [`Services::start_after_drop`] does the rest.
 pub(crate) struct Services {
     /// The limits that all frontends share.
     pub(crate) global: Arc<Global>,
@@ -58,9 +61,13 @@ pub(crate) struct Services {
     tcp_logs: TcpLogs,
     /// The rings, and the addresses of the log servers.
     around: Around,
+    /// The addresses of the log servers are not among them yet.
+    log_names_wait: bool,
     log_forwards: Vec<Forwarder>,
     /// Follows the addresses of the servers until dropped.
-    _names: Arc<Names>,
+    names: Arc<Names>,
+    /// Until [`Services::start_after_drop`].
+    waiting: Mutex<Option<Waiting>>,
     /// The automatic update of OCSP responses (`tls.ocsp.update`), taken by the thread beside.
     ocsp: Mutex<Option<uniproxy_tls::OcspUpdater>>,
     /// The `mailers` sections, when the configuration has any.
@@ -179,17 +186,18 @@ impl Services {
         let udp = Udps::build(&all)?;
         unread_lists(&acls)?;
         let front = http.as_ref().is_some_and(|h| h.svc.checks_certs());
+        let mut issuers = None;
         if front || tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.checks_certs())) {
-            let issuers = certs.clone();
-            let revocations = uniproxy_tls::Revocations::start(ocsp_policy(&config.tls.ocsp), move || issuers.client_issuers());
-            lookups.ask_about_certs(revocations.map_err(|e| format!("tls.ocsp: {e}"))?);
+            issuers = Some(certs.clone());
         }
         for l in &tcp {
             note!("tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
         }
         let routes = config.log_routes()?;
         let rings = Arc::new(rings::create(&config.rings)?);
-        let around = Around { rings: rings.clone(), names: crate::log_servers::find(config)?, patient: lifecycle::after_crash() };
+        let log_names_wait = log_servers::may_wait(&config.run);
+        let found = if log_names_wait { Arc::default() } else { log_servers::find(config)? };
+        let around = Around { rings: rings.clone(), names: found, patient: lifecycle::after_crash() };
         let loggers = loggers(config, &routes, &around)?;
         let agents = Mutex::new(spoe_engines(config, &around)?);
         let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &around, runtime)?;
@@ -245,88 +253,22 @@ impl Services {
             }
             false => None,
         };
-        let of_sites = http.iter().flat_map(|h| h.svc.pools());
-        let of_tcp = tcp.iter().flat_map(|t| std::iter::once(&t.pool).chain(t.routes.iter().map(|r| &r.pool)));
-        for pool in of_sites.chain(of_tcp).chain(udp.each.iter().map(|u| &u.pool)) {
-            pool.servers().iter().for_each(|server| names.attach(server));
-        }
         // All rules and log formats are compiled: the handshakes hear what they have to keep.
         uniproxy_core::greeting::keep_what_rules_read();
         let of_tcp = tcp.iter().flat_map(|l| std::iter::once((l.pool.clone(), l.checks.clone())).chain(l.routes.iter().map(|r| (r.pool.clone(), r.checks.clone()))));
         let checked: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).chain(udp.each.iter().map(|u| (u.pool.clone(), u.checks.clone()))).collect();
         // The routes and TCP pools with a state file of their own, then the global file.
         let pool_files: Vec<(String, std::path::PathBuf)> = http.iter().flat_map(|h| h.svc.state_files()).chain(tcp.iter().flat_map(|l| l.state_files.clone())).chain(udp.each.iter().filter_map(|u| u.state_file.clone())).collect();
-        if config.server_state.is_some() || !pool_files.is_empty() {
-            let mut overviews: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
-            if !config.tcp.is_empty() {
-                overviews.push(meters.overview().clone());
-            }
-            overviews.extend(udp.overview());
-            crate::server_state::start_pools(&pool_files, dir, &overviews, &checked);
-            if let Some(state) = &config.server_state {
-                crate::server_state::start(state, dir, overviews, &checked);
-            }
+        let mut saved = server_state::read_pools(pool_files, dir);
+        if let Some(state) = config.server_state.as_ref().filter(|_| !writes_in_chroot(config)) {
+            saved.push(server_state::read_own(state, dir));
         }
-        if let Some(file) = &config.stats_file {
-            let mut stats: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
-            if !config.tcp.is_empty() {
-                stats.push(meters.overview().clone());
-            }
-            stats.extend(udp.overview());
-            crate::stats_file::start(file, dir, stats);
-            lifecycle::at_the_end(crate::stats_file::save);
+        let waiting = Mutex::new(Some(Waiting { checked, saved, issuers }));
+        let services = Services { global, checks: Mutex::default(), http, tcp, udp, meters, names, waiting, mail, peers, stick, agents, lookups, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_names_wait, log_forwards };
+        if config.run.chroot.is_none() {
+            services.read_counters(config, dir);
         }
-        // Now, for the threads begin with their clients whenever each of them is ready.
-        let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
-        Ok(Services { global, checks, http, tcp, udp, meters, _names: names, mail, peers, stick, agents, lookups, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_forwards })
-    }
-
-    /// Before root becomes another user: makes the place where that one will write certificates. (Within a
-    /// chroot it is the operator who makes it.)
-    pub(crate) fn make_storage(&self, run: &RunAs) -> Result<(), String> {
-        if uniproxy_io::effective_uid() == 0
-            && run.chroot.is_none()
-            && let (Some(user), group) = lifecycle::identity(run)?
-            && let Some(http) = &self.http
-        {
-            let (uid, gid) = (Some(user.uid), group.or(Some(user.gid)));
-            http.acme.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|acme| acme.make_storage(uid, gid));
-            http.internal.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|internal| internal.make_storage(uid, gid));
-        }
-        Ok(())
-    }
-
-    /// Starts background network tasks that must run under the final unprivileged credentials
-    /// (after [`lifecycle::drop_privileges`]).
-    pub(crate) fn start_after_drop(&self, config: &Config) -> Result<(), String> {
-        rings::forward(&self.around, &config.rings)?;
-        let agents = std::mem::take(&mut *self.agents.lock().unwrap_or_else(|p| p.into_inner()));
-        if !agents.is_empty() {
-            self.lookups.ask_agents(Arc::new(AgentSet::start(agents)?));
-        }
-        if let Some(http) = &self.http {
-            lifecycle::unless_after_crash(http.svc.start_disk_caches())?;
-            if let Some(internal) = http.internal.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-                lifecycle::unless_after_crash(internal.begin(std::time::SystemTime::now()))?;
-            }
-        }
-        let acme = self.http.as_ref().map(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()));
-        if let Some(acme) = acme.as_ref().and_then(|acme| acme.as_ref()) {
-            acme.check_storage(config.run.user.as_deref());
-        }
-        if config.run.chroot.is_some() && acme.is_some_and(|acme| acme.is_some()) {
-            note!(
-                "warning: run.chroot is set while ACME is enabled; ensure the ACME state directory, \
-                 CA trust store, and resolver configuration exist inside the chroot"
-            );
-        }
-        Ok(())
-    }
-
-    /// Makes the directories that the process could not make as the user that it will run as.
-    pub(crate) fn before_drop(&self, config: &Config) -> Result<(), String> {
-        let Some(http) = &self.http else { return Ok(()) };
-        lifecycle::unless_after_crash(http.svc.make_cache_dirs(lifecycle::owner(&config.run)?, config.run.chroot.as_deref()))
+        Ok(services)
     }
 
     /// Tells the workers before this one that it serves now. Nothing may fail after it.
@@ -479,6 +421,7 @@ impl Services {
 pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, String> {
     // Tells about names that are not found: a typo, or a server that is not there yet.
     let names = Arc::new(servers::names(config)?);
+    servers::look_up(config, &names)?;
     let mail = Mail::build(config, names.clone(), &mail_host());
     let acls = acls(config, dir)?;
     let spoe = uniproxy_core::agents::compile_registry(config, &acls)?;
@@ -699,7 +642,7 @@ fn loggers(config: &Config, routes: &LogRoutes, around: &Around) -> Result<Vec<L
                 (AccessLog::File(p), true) => Sink::File(p.clone()),
                 _ => Sink::Discard,
             };
-            Logger::try_start_with_syslog(sink, LogOptions::default(), syslog).map_err(|e| format!("access log {e}"))
+            Logger::try_start_with_syslog(sink, LogOptions { follow: config.run.chroot.is_none(), ..LogOptions::default() }, syslog).map_err(|e| format!("access log {e}"))
         })
         .collect()
 }

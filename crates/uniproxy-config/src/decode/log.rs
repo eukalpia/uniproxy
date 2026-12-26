@@ -291,7 +291,8 @@ pub(super) fn decode_site_log(d: &mut Diags, node: &Node) -> Option<SiteLog> {
 }
 
 /// The fields that the lines have by themselves (`uniproxy_log::JSON_FIELDS`).
-const TAKEN: [&str; 12] = ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "duration_us", "termination"];
+const TAKEN: [&str; 14] =
+    ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "datagrams_in", "datagrams_out", "duration_us", "termination"];
 const MOST_FIELDS: usize = 32;
 const LONGEST_FIELD: usize = 1024;
 

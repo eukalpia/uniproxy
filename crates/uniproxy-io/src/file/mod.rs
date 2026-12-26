@@ -23,7 +23,8 @@ pub use list::{Entry, Listed};
 pub use own::{Kind, OwnDir, Stat};
 pub use safe::{
     check_dir_writable, create_dir_all_no_follow, make_dir_for, open_append_no_follow, open_regular_read,
-    remove_if_it_holds, remove_subdir_files_no_follow, replace_symlink_no_follow, write_atomic_no_follow,
+    remove_if_it_holds, remove_subdir_files_no_follow, replace_symlink_no_follow, write_atomic_and_hold,
+    write_atomic_no_follow,
 };
 
 /// Whether a call may wait for the disk.
