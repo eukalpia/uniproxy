@@ -116,6 +116,9 @@ tcp:
   api: { token: env:UNIPROXY_API_TOKEN }   # не короче 24 символов; openssl rand -hex 24
   ```
 
+  Команда с данными (сертификат, карта) может быть большой: сколько байт принимает один запрос,
+  задаёт `api.max_payload` (HAProxy `tune.cli.max-payload-size`), от `1k` до `64m`, по умолчанию `64k`.
+
   Кто сейчас подключён — `show sess` (самые старые первыми, не больше 1000; отбор: `older 60`,
   `frontend http`, `backend a.test`, `server a.test/s1`). Закрыть одно соединение —
   `shutdown session 0x1000000000007` с номером из первого столбца: оно обрывается сразу, даже если
@@ -1509,7 +1512,7 @@ sites:
 |---|---|---|
 | `name` | — | имя cookie (обязательно) |
 | `mode` | `insert` | `insert`: UniProxy ставит свою cookie; `rewrite`: значение cookie сервера заменяется его id (`SRV=s1`); `prefix`: перед значением cookie сервера ставится `s1~` и префикс снимается из запросов |
-| `preserve` | `false` | только `insert`: если сервер сам ставит эту cookie, UniProxy её не трогает и своей не добавляет |
+| `preserve` | `false` | только `insert`: если сервер сам ставит эту cookie, UniProxy её не трогает и своей не добавляет. Без него cookie сервера с этим именем убирается из ответа, как в HAProxy |
 | `indirect` | `false` | убрать persistence-cookie из запроса к серверу; клиенту не отдавать её повторно, если у него уже есть верная |
 | `nocache` | `false` | к ответу с `Set-Cookie` добавить `Cache-Control: private` (HAProxy `nocache`) |
 | `httponly` | `false` | атрибут `HttpOnly` |
