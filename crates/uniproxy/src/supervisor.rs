@@ -5,9 +5,9 @@
 //!   sockets (`uniproxy_io::inherit`), and the master keeps them: while a worker restarts, clients
 //!   wait in the kernel's accept queue. What the operator closes (`shutdown frontend`) the worker
 //!   tells, and the master closes it as well, until the next worker.
-//! - A worker that exits abnormally (crash, watchdog abort, OOM kill) is restarted at once,
-//!   then with a growing pause (100 ms up to 10 s) while it keeps failing; a minute of uptime
-//!   resets the pause. It gets the configuration of the one before it from the master, not from the
+//! - A worker that exits abnormally (crash, watchdog abort, OOM kill) is restarted at once. If it does
+//!   not live long, there is a pause before the next one, and a longer one each time (100 ms up to
+//!   10 s, see [`pause`]). It gets the configuration of the one before it from the master, not from the
 //!   file: what somebody is writing there at the time takes effect with SIGHUP and not before.
 //! - SIGHUP: the configuration is checked in a new worker; when it reports ready, the old
 //!   worker is told to finish gracefully. A new worker that fails to start leaves the old
@@ -284,6 +284,16 @@ fn start_worker(args: &[String], env: &str, text: &Arc<str>, place: Option<Gener
     }
 }
 
+/// How long to wait before the next worker, when there were `last` before the one that has lived for
+/// `lived`. One that has worked for a while is replaced at once, however often that happens: nobody is
+/// served in a pause. The others must not keep the machine busy with starting.
+fn pause(last: Duration, lived: Duration) -> Duration {
+    if lived >= (last * 10).max(Duration::from_secs(1)) {
+        return Duration::ZERO;
+    }
+    (last * 2).clamp(Duration::from_millis(100), Duration::from_secs(10))
+}
+
 /// Runs the master: opens the ports, keeps a worker running, reloads on SIGHUP, and passes on
 /// the signal that ends it all. The master writes the state file, see [`state`].
 pub(crate) fn run(args: &Args) -> Result<(), String> {
@@ -334,7 +344,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     let mut worker = workers.start(&listeners, &text, false)?;
     note!("master {} running worker {}", std::process::id(), worker.id());
     let mut started = Instant::now();
-    let mut backoff = Duration::from_millis(100);
+    let mut backoff = Duration::ZERO;
     // The last start after a crash has failed.
     let mut failed = false;
     let mut retiring: Vec<Worker> = Vec::new();
@@ -402,12 +412,9 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         if let Ok(Some(status)) = worker.process.try_wait() {
             live_remove(worker.id());
             workers.forget(worker.generation.take());
-            if started.elapsed() > Duration::from_secs(60) {
-                backoff = Duration::from_millis(100);
-            }
+            backoff = pause(backoff, started.elapsed());
             note!("worker {} exited ({status}); restarting in {backoff:?}", worker.id());
             std::thread::sleep(backoff);
-            backoff = (backoff * 2).min(Duration::from_secs(10));
             // Every second time that it does not work, with the file as it is now: what is wrong may have
             // been put right there.
             let on_disk = || args.source.read().ok().filter(|t| failed && **t != *text && args.source.parse(t).is_ok());
@@ -439,5 +446,25 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         } else {
             keeper.tick(worker.process.id(), &mut worker.link);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_workers_that_do_not_live_are_waited_for() {
+        let (ms, s) = (Duration::from_millis, Duration::from_secs);
+        // A crash after a while costs no pause, every time.
+        assert_eq!(pause(Duration::ZERO, s(1)), Duration::ZERO);
+        assert_eq!(pause(ms(100), s(3)), Duration::ZERO);
+        // One that ends at once is started less and less often.
+        let mut last = Duration::ZERO;
+        let pauses: Vec<Duration> = (0..9).map(|_| { last = pause(last, ms(50)); last }).collect();
+        assert_eq!(pauses, [ms(100), ms(200), ms(400), ms(800), ms(1600), ms(3200), ms(6400), s(10), s(10)]);
+        // After long pauses a second is no proof.
+        assert_eq!(pause(s(10), s(5)), s(10));
+        assert_eq!(pause(s(10), s(100)), Duration::ZERO);
     }
 }

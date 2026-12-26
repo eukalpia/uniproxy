@@ -88,6 +88,8 @@ runs it in Docker on your machine: measure on your own hardware before drawing c
 - Every parser of network input has a fuzz target (`scripts/fuzz.sh`).
 - `difftest/` sends the same malformed and smuggling requests to HAProxy and UniProxy and
   compares what the server behind them receives.
+- `scripts/endure.py` kills the worker and the servers, breaks the configuration and fills the disk
+  under load, and counts every answer that is lost, cut or somebody else's.
 - Defaults are in [docs/security-defaults.md](docs/security-defaults.md).
 
 Report a vulnerability privately: see [SECURITY.md](SECURITY.md).
