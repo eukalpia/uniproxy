@@ -74,3 +74,28 @@ fn pool_purge_delay_ends_an_idle_connection_in_time() {
         assert_eq!(b.connections.get(), 2, "the idle connection was too old");
     });
 }
+
+/// An answer without a body that speaks of chunks all the same: they may still be on their way, and are not the next
+/// answer.
+#[test]
+fn what_may_follow_an_answer_without_a_body_is_nobodys_answer() {
+    use support::origin::{Step, origin};
+    rt::block_on(async {
+        let b = origin(|head, _| {
+            if head.starts_with("GET /none ") {
+                return vec![Step::Send(b"HTTP/1.1 204 No Content\r\ntransfer-encoding: chunked\r\n\r\n".to_vec()), Step::Wait(30), Step::Send(b"0\r\n\r\n".to_vec())];
+            }
+            vec![Step::Send(ok("page"))]
+        });
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), HttpOptions::default());
+        client(move || {
+            for _ in 0..5 {
+                let none = one(p, b"GET /none HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+                assert_eq!((none.status, none.header("transfer-encoding")), (204, None));
+                std::thread::sleep(Duration::from_millis(60));
+                assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").map(|r| r.body), Some(b"page".to_vec()));
+            }
+        })
+        .await;
+    });
+}

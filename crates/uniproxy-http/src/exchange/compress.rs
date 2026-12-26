@@ -181,7 +181,8 @@ fn request_recoding<'a>(svc: &HttpService, route: &ProxyRoute, headers: &[Header
     let Some(change) = change else { return Ok(Onward::default()) };
     let mut headers: Vec<Header<'a>> = headers.iter().filter(|h| !tells_of_the_coding(h.name)).copied().collect();
     headers.extend(coding.map(|token| Header { name: b"content-encoding", value: token.as_bytes() }));
-    let bounds = Bounds { most, ratio };
+    // (What is packed was counted when it came, and may be a little larger than that.)
+    let bounds = Bounds { most: most.filter(|_| coding.is_none()), ratio };
     let recoder = Recoder::new(body, change, bounds, svc.limits);
     Ok(Onward { body: Some(Box::new(Recoded::new(recoder))), headers: Some(headers) })
 }

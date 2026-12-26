@@ -28,7 +28,7 @@ use crate::bad_message;
 use crate::ctx::{BackendView, ResCtx};
 use crate::decide::{Plan, takes_up, unix_now, unix_now32};
 use crate::fields::Room;
-use crate::head;
+use crate::head::{self, Digits};
 use crate::io::{BodyError, Idle};
 use crate::reply::{self, Pages};
 use crate::server_conn::ServerConn;
@@ -143,11 +143,13 @@ pub(super) async fn respond<O: Outlet>(
     let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(refused)?;
     // Whether the server may mean another place by the end of its response than we do: any
     // Content-Length alongside chunked encoding is ambiguous (RFC 9112 6.3), and a non-zero
-    // Content-Length on 204 contradicts the bodyless status.
+    // Content-Length on 204 contradicts the bodyless status, as any Transfer-Encoding does (6.1).
     let mut lengths = resp.headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"content-length"));
     let doubtful = match kind {
         BodyKind::Chunked => lengths.next().is_some(),
-        _ if resp.status == 204 => lengths.any(|h| h.value.is_empty() || !h.value.iter().all(|&b| b == b'0')),
+        _ if resp.status == 204 => {
+            lengths.any(|h| h.value.is_empty() || !h.value.iter().all(|&b| b == b'0')) || resp.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"transfer-encoding"))
+        }
         _ => false,
     };
     let upgrade = resp.status == 101;
@@ -358,9 +360,10 @@ pub(super) async fn respond<O: Outlet>(
     // What the cache keeps is the response before `http-after-response`, as HAProxy's cache-store
     // (which runs among the http-response rules) keeps it.
     let mut writer = None;
+    let length = Digits::of(if let BodyKind::Length(n) = shown.body { n } else { 0 });
     match (ticket, plan.lead.take()) {
         (Some(ticket), lead) if renews => {
-            let mut fields = stored_fields(&shown);
+            let mut fields = stored_fields(&shown, &length);
             if hides_cache || !is_from_there {
                 fields.push((b"cache-control", b"no-store"));
             }
@@ -369,11 +372,11 @@ pub(super) async fn respond<O: Outlet>(
             return Ok(Passed { kept: Some(Kept::Renews(fields, ticket, lead)), ..Passed::on(true, clean, false) });
         }
         (Some(ticket), None) => {
-            let fields = stored_fields(&shown);
+            let fields = stored_fields(&shown, &length);
             writer = ticket.accept_head(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now());
         }
         (Some(ticket), Some(lead)) => {
-            let fields = stored_fields(&shown);
+            let fields = stored_fields(&shown, &length);
             let watch = lead.watch();
             match ticket.accept_for_all(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now(), lead) {
                 Ok(writer) => {
@@ -818,16 +821,18 @@ fn keep_length<'a>(resp: &Response<'a, '_>, body: BodyKind, emptied: bool) -> Op
         return None;
     }
     let told = resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length")).map(|h| h.value);
-    // A rule may have written it: what is no number is left out, as in HAProxy.
-    told.filter(|v| (1..20).contains(&v.len()) && v.iter().all(u8::is_ascii_digit))
+    // A rule may have written it: what is no number is left out, as in HAProxy, and so is one that is larger than
+    // clients can count.
+    told.filter(|v| v.iter().all(u8::is_ascii_digit) && std::str::from_utf8(v).is_ok_and(|v| v.parse::<i64>().is_ok()))
 }
 
-/// The header list the cache stores: what the client gets, with the length when it is known.
-fn stored_fields<'a>(shown: &'a Head<'_>) -> Vec<(&'a [u8], &'a [u8])> {
+/// The header list the cache stores: what the client gets, with the length when it is known: `length`, whatever a rule
+/// has made of that field.
+fn stored_fields<'a>(shown: &'a Head<'_>, length: &'a Digits) -> Vec<(&'a [u8], &'a [u8])> {
     let mut out = Vec::with_capacity(shown.resp.headers.len());
     shown.lasting(false, |n, v| out.push((n, v)));
-    if let (BodyKind::Length(_), Some(h)) = (shown.body, shown.resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length"))) {
-        out.push((b"content-length", h.value));
+    if let BodyKind::Length(_) = shown.body {
+        out.push((b"content-length", length.as_bytes()));
     }
     out
 }
