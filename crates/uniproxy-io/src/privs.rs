@@ -21,40 +21,90 @@ fn cstr(s: &str) -> io::Result<CString> {
     CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in name"))
 }
 
-/// Looks up a user by name, or by number (`"1000"`).
+/// Room for the strings of one entry: what nearly all need, and what a group with very many members takes.
+const ROOM: usize = 16 * 1024;
+const MOST_ROOM: usize = 64 << 20;
+
+/// One entry of the user or the group database. `ask` gets room for its strings, more of it if that was not
+/// enough (`ERANGE`), and gives the number of an error.
+fn entry<T>(mut ask: impl FnMut(&mut [u8]) -> Result<Option<T>, libc::c_int>) -> Result<Option<T>, libc::c_int> {
+    let mut room = vec![0u8; ROOM];
+    loop {
+        match ask(&mut room) {
+            Err(libc::EINTR) => {}
+            Err(libc::ERANGE) if room.len() < MOST_ROOM => room = vec![0; room.len() * 4],
+            done => return done,
+        }
+    }
+}
+
+type AskUser<'a> = &'a dyn Fn(&mut libc::passwd, &mut [u8], &mut *mut libc::passwd) -> libc::c_int;
+
+/// `ask` is one of the two calls that find a user.
+fn user(ask: AskUser<'_>) -> Result<Option<Account>, libc::c_int> {
+    entry(|room| {
+        // SAFETY: an all-zero passwd is a valid out-parameter.
+        let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut out: *mut libc::passwd = std::ptr::null_mut();
+        match ask(&mut pw, room, &mut out) {
+            0 if out.is_null() => Ok(None),
+            0 => {
+                // SAFETY: on success pw_name points into `room`, which is still there, and ends with a zero byte.
+                let name = unsafe { CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned();
+                Ok(Some(Account { uid: pw.pw_uid, gid: pw.pw_gid, name }))
+            }
+            code => Err(code),
+        }
+    })
+}
+
+/// Nobody has this name, or (an error that says something else) nobody can tell.
+fn unknown(what: &str, name: &str, why: Option<libc::c_int>) -> io::Error {
+    match why {
+        // (With these some systems say that there is no such entry.)
+        None | Some(libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM) => io::Error::new(io::ErrorKind::NotFound, format!("no such {what}: {name}")),
+        Some(code) => {
+            let e = io::Error::from_raw_os_error(code);
+            io::Error::new(e.kind(), format!("cannot look up the {what} {name}: {e}"))
+        }
+    }
+}
+
+/// Looks up a user by name, or by number (`"1000"`). A number that belongs to nobody is its own group.
 pub fn lookup_user(name: &str) -> io::Result<Account> {
     let c = cstr(name)?;
-    let mut buf = vec![0u8; 16 * 1024];
-    // SAFETY: an all-zero passwd is a valid out-parameter; `buf` outlives the call and the
-    // pointers it fills in are only read before `buf` is dropped.
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut out: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: valid C string, out-parameter, buffer and its length.
-    let r = unsafe { libc::getpwnam_r(c.as_ptr(), &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut out) };
-    if r == 0 && !out.is_null() {
-        // SAFETY: on success pw_name points into `buf`, NUL-terminated.
-        let n = unsafe { CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned();
-        return Ok(Account { uid: pw.pw_uid, gid: pw.pw_gid, name: n });
-    }
-    match name.parse::<u32>() {
-        Ok(uid) => Ok(Account { uid, gid: uid, name: name.to_string() }),
-        Err(_) => Err(io::Error::new(io::ErrorKind::NotFound, format!("no such user: {name}"))),
-    }
+    // SAFETY: a valid C string, out-parameters, and room with its length.
+    let by_name = user(&|pw, room, out| unsafe { libc::getpwnam_r(c.as_ptr(), pw, room.as_mut_ptr().cast(), room.len(), out) });
+    let why = match by_name {
+        Ok(Some(account)) => return Ok(account),
+        Ok(None) => None,
+        Err(code) => Some(code),
+    };
+    let uid = name.parse::<u32>().map_err(|_| unknown("user", name, why))?;
+    // SAFETY: out-parameters, and room with its length.
+    let by_number = user(&|pw, room, out| unsafe { libc::getpwuid_r(uid, pw, room.as_mut_ptr().cast(), room.len(), out) });
+    Ok(by_number.ok().flatten().unwrap_or_else(|| Account { uid, gid: uid, name: name.to_string() }))
 }
 
 /// Looks up a group by name, or by number.
 pub fn lookup_group(name: &str) -> io::Result<u32> {
     let c = cstr(name)?;
-    let mut buf = vec![0u8; 16 * 1024];
-    // SAFETY: as in `lookup_user`.
-    let mut gr: libc::group = unsafe { std::mem::zeroed() };
-    let mut out: *mut libc::group = std::ptr::null_mut();
-    // SAFETY: valid C string, out-parameter, buffer and its length.
-    let r = unsafe { libc::getgrnam_r(c.as_ptr(), &mut gr, buf.as_mut_ptr().cast(), buf.len(), &mut out) };
-    if r == 0 && !out.is_null() {
-        return Ok(gr.gr_gid);
-    }
-    name.parse::<u32>().map_err(|_| io::Error::new(io::ErrorKind::NotFound, format!("no such group: {name}")))
+    let found = entry(|room| {
+        // SAFETY: an all-zero group is a valid out-parameter.
+        let mut gr: libc::group = unsafe { std::mem::zeroed() };
+        let mut out: *mut libc::group = std::ptr::null_mut();
+        // SAFETY: a valid C string, out-parameters, and room with its length.
+        match unsafe { libc::getgrnam_r(c.as_ptr(), &mut gr, room.as_mut_ptr().cast(), room.len(), &mut out) } {
+            0 => Ok((!out.is_null()).then_some(gr.gr_gid)),
+            code => Err(code),
+        }
+    });
+    let why = match found {
+        Ok(Some(gid)) => return Ok(gid),
+        Ok(None) => None,
+        Err(code) => Some(code),
+    };
+    name.parse::<u32>().map_err(|_| unknown("group", name, why))
 }
 
 /// What to drop to. `None` fields keep the current value.
@@ -214,4 +264,40 @@ fn chroot(dir: &Path) -> io::Result<()> {
     check(unsafe { libc::chroot(c.as_ptr()) }, "chroot")?;
     // SAFETY: static C string.
     check(unsafe { libc::chdir(c"/".as_ptr()) }, "chdir")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_gets_as_much_room_as_it_needs() {
+        let mut asked = Vec::new();
+        let needs = |bytes: usize, asked: &mut Vec<usize>| {
+            entry(|room| {
+                asked.push(room.len());
+                if room.len() < bytes { Err(libc::ERANGE) } else { Ok(Some(room.len())) }
+            })
+        };
+        assert_eq!(needs(100, &mut asked), Ok(Some(ROOM)));
+        assert_eq!(needs(1 << 20, &mut asked), Ok(Some(1 << 20)));
+        assert_eq!(asked, [ROOM, ROOM, ROOM * 4, ROOM * 16, ROOM * 64]);
+        // One that is never content does not get all of the memory.
+        asked.clear();
+        assert_eq!(needs(usize::MAX, &mut asked), Err(libc::ERANGE));
+        assert_eq!(asked.last(), Some(&MOST_ROOM));
+    }
+
+    #[test]
+    fn a_call_that_is_interrupted_is_made_again_and_an_error_is_told() {
+        let mut left = 3;
+        let done = entry(|_| {
+            left -= 1;
+            if left > 0 { Err(libc::EINTR) } else { Ok(Some(7)) }
+        });
+        assert_eq!(done, Ok(Some(7)));
+        assert_eq!(entry::<()>(|_| Err(libc::EIO)), Err(libc::EIO));
+        assert_eq!(unknown("group", "web", Some(libc::ENOENT)).to_string(), "no such group: web");
+        assert!(unknown("group", "web", Some(libc::EIO)).to_string().starts_with("cannot look up the group web: "));
+    }
 }
