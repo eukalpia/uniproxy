@@ -329,7 +329,7 @@ impl Writer {
         target.write(&[bytes, vec![0; first.place() as usize]].concat()[..first.place() as usize], at + first.len)?;
         let stat = target.finish(time(&next)?)?;
         let fresh_until = next.response_time.saturating_add(next.life.fresh.saturating_sub(next.initial_age));
-        let known = Known { name: *name, inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until, keeps: keeps(&next), asked: *asked, checked: false };
+        let known = Known { name: *name, inode: stat.inode, len: stat.len, takes: stat.takes.max(blocks(stat.len)), fresh_until, keeps: keeps(&next), asked: *asked, checked: false };
         shared.index.renewed(known);
         if shared.has_changed(name.place.resource, *asked) {
             shared.unlink(&shared.index.remove_all(name.place.resource, |asked| shared.has_changed(name.place.resource, asked)));
@@ -369,6 +369,7 @@ impl Writer {
         let known = Known {
             name: draft.name,
             inode: stat.inode,
+            len: stat.len,
             takes: stat.takes.max(blocks(stat.len)),
             fresh_until: draft.head.response_time.saturating_add(draft.head.life.fresh.saturating_sub(draft.head.initial_age)),
             keeps: keeps(&draft.head),

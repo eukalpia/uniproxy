@@ -30,11 +30,15 @@ pub(super) struct Gone {
     pub inode: Option<u64>,
 }
 
+/// The inode of a file, and its length.
+pub(super) type Which = (u64, u64);
+
 /// What is known of a file.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Known {
     pub name: Name,
     pub inode: u64,
+    pub len: u64,
     /// The bytes that it takes on the disk.
     pub takes: u64,
     /// For a file that was found on the disk, until when it is of use: whether it is fresh as long as that is
@@ -187,6 +191,11 @@ pub(super) fn change_of(resource: u128, changes: &Forgotten) -> u64 {
 }
 
 impl Known {
+    /// Which file it is. (The number alone does not say it: Linux gives that of a file which has gone to the next one.)
+    pub fn which(&self) -> Which {
+        (self.inode, self.len)
+    }
+
     pub fn is_fresh(&self, now: u64) -> bool {
         now < self.fresh_until
     }
@@ -296,7 +305,8 @@ impl Index {
         let mut shard = self.shard(was.name.place.resource);
         let Some(slot) = shard.named(was.name).and_then(|id| shard.slot_mut(id)) else { return };
         let known = &mut slot.known;
-        if known.inode == stored.file.facts().inode && (known.fresh_until, known.keeps) == (was.fresh_until, was.keeps) {
+        let facts = stored.file.facts();
+        if known.which() == (facts.inode, facts.len) && (known.fresh_until, known.keeps) == (was.fresh_until, was.keeps) {
             known.checked |= stored.body.is_some();
             (known.fresh_until, known.keeps) = stored.until();
             slot.open = Arc::downgrade(stored);
@@ -315,12 +325,12 @@ impl Index {
         true
     }
 
-    /// Another process has put the file `now` in the place of the one with the inode `was`: it is the one that counts from
+    /// Another process has put the file `now` in the place of the file `was`: it is the one that counts from
     /// now on. What is known of it, or `None` if `was` is not what is known any more: whoever has changed that since has
     /// seen more than the caller.
-    pub fn replaced(&self, was: u64, now: Known) -> Option<Known> {
+    pub fn replaced(&self, was: Which, now: Known) -> Option<Known> {
         let mut shard = self.shard(now.name.place.resource);
-        let slot = shard.named(now.name).and_then(|id| shard.slot_mut(id)).filter(|slot| slot.known.inode == was)?;
+        let slot = shard.named(now.name).and_then(|id| shard.slot_mut(id)).filter(|slot| slot.known.which() == was)?;
         self.bytes.fetch_add(now.takes, Relaxed);
         self.bytes.fetch_sub(slot.known.takes, Relaxed);
         slot.known = Known { asked: slot.known.asked, ..now };
@@ -328,14 +338,14 @@ impl Index {
         Some(slot.known)
     }
 
-    /// The inode of the file that is known as `name`.
-    pub fn inode(&self, name: Name) -> Option<u64> {
+    /// Which file is known as `name`.
+    pub fn which(&self, name: Name) -> Option<Which> {
         let shard = self.shard(name.place.resource);
-        shard.named(name).and_then(|id| shard.slot(id)).map(|slot| slot.known.inode)
+        shard.named(name).and_then(|id| shard.slot(id)).map(|slot| slot.known.which())
     }
 
     pub fn has(&self, name: Name) -> bool {
-        self.inode(name).is_some()
+        self.which(name).is_some()
     }
 
     /// A file that has just been written. As in memory, it takes the place of the one before it, of
@@ -475,7 +485,7 @@ mod tests {
     }
 
     fn known(resource: u128, scope: u64, vary: u8, variant: u64, takes: u64) -> Known {
-        Known { name: Name { place: Place { resource, scope }, vary, variant }, inode: 1, takes, fresh_until: 100, keeps: 0, asked: 0, checked: true }
+        Known { name: Name { place: Place { resource, scope }, vary, variant }, inode: 1, len: takes, takes, fresh_until: 100, keeps: 0, asked: 0, checked: true }
     }
 
     fn find(index: &Index, resource: u128, scope: u64, variant: u64, now: u64) -> Option<Name> {
@@ -567,16 +577,19 @@ mod tests {
     fn a_file_of_another_process_takes_the_place_of_the_one_that_is_known() {
         let index = Index::new();
         let mine = known(1, 1, 0, 0, 10);
-        let theirs = Known { inode: 2, takes: 50, asked: 3, ..mine };
-        assert!(index.replaced(1, theirs).is_none() && index.files() == 0, "nobody knows the first one");
+        let theirs = Known { inode: 2, len: 50, takes: 50, asked: 3, ..mine };
+        assert!(index.replaced(mine.which(), theirs).is_none() && index.files() == 0, "nobody knows the first one");
         index.stored(mine, &rules(0));
         // When the server was asked for it nobody has told: not after the one before it.
-        assert!(index.replaced(1, theirs).is_some_and(|now| (now.inode, now.asked) == (2, 0)));
-        assert_eq!((index.bytes(), index.inode(mine.name)), (50, Some(2)));
-        assert!(index.replaced(1, Known { inode: 3, takes: 70, ..mine }).is_none(), "who has looked before that comes too late");
-        assert_eq!((index.bytes(), index.inode(mine.name)), (50, Some(2)));
+        assert!(index.replaced(mine.which(), theirs).is_some_and(|now| (now.inode, now.asked) == (2, 0)));
+        assert_eq!((index.bytes(), index.which(mine.name)), (50, Some((2, 50))));
+        assert!(index.replaced(mine.which(), Known { inode: 3, takes: 70, ..mine }).is_none(), "who has looked before that comes too late");
+        assert_eq!((index.bytes(), index.which(mine.name)), (50, Some((2, 50))));
         index.remove(mine.name, 1);
         assert_eq!(index.files(), 1, "that one has gone long ago");
+        // The next one has got the number of the one before it.
+        let next = Known { len: 90, takes: 90, checked: false, ..theirs };
+        assert!(index.replaced(theirs.which(), next).is_some_and(|now| !now.checked) && index.bytes() == 90);
         assert_eq!(index.remove_all(1, |_| true), [Gone { name: mine.name, inode: Some(2) }]);
         assert_eq!((index.files(), index.bytes()), (0, 0));
     }

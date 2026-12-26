@@ -144,8 +144,8 @@ impl Question {
         let (name, mut known, mut there) = (self.known.name, self.known, None);
         let read = self.look(wait, &mut there);
         // Another process may have replaced it. (Or this one: then the index knows already.)
-        if let Some(there) = there.filter(|there| there.inode != known.inode)
-            && let Some(now) = shared.index.replaced(known.inode, there)
+        if let Some(there) = there.filter(|there| there.which() != known.which())
+            && let Some(now) = shared.index.replaced(known.which(), there)
         {
             known = now;
         }
@@ -174,7 +174,7 @@ impl Question {
         let Opened { file, mut bytes, at, head, .. } = open(&*shared.volume, &name, wait, &mut |file| {
             let facts = file.facts();
             let kept_until = u64::try_from(facts.modified.secs).unwrap_or(0);
-            *there = Some(Known { name, inode: facts.inode, takes: file.takes().max(blocks(facts.len)), fresh_until: kept_until, keeps: 0, asked: 0, checked: false });
+            *there = Some(Known { name, inode: facts.inode, len: facts.len, takes: file.takes().max(blocks(facts.len)), fresh_until: kept_until, keeps: 0, asked: 0, checked: false });
         })?;
         let shown = self.check(&head)?;
         let mut body = None;

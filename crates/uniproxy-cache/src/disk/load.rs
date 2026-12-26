@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use uniproxy_io::file::{Kind as FileKind, Stat};
 
-use super::index::{Gone, Known};
+use super::index::{Gone, Known, Which};
 use super::name::{DirKind, Kind, Name, dir_kind, kind};
 use super::write::blocks;
 use super::{Handle, MOST_FILES, Shared};
@@ -139,14 +139,14 @@ impl Shared {
         }
     }
 
-    /// The directory had another file as `then.name` than the one that is known, which has this inode. That may be a newer
+    /// The directory had another file as `then.name` than `known`, the one that is known. That may be a newer
     /// one of this process, or an older one than another process has put there: what is there now says it.
-    fn see_again(&self, then: Known, inode: u64) {
+    fn see_again(&self, then: Known, known: Which) {
         if let Ok(stat) = self.volume.stat(&then.name.path())
             && stat.kind == FileKind::File
-            && stat.inode != inode
+            && (stat.inode, stat.len) != known
         {
-            self.index.replaced(inode, Known { inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until: u64::try_from(stat.modified.secs).unwrap_or(0), ..then });
+            self.index.replaced(known, Known { inode: stat.inode, len: stat.len, takes: stat.takes.max(blocks(stat.len)), fresh_until: u64::try_from(stat.modified.secs).unwrap_or(0), ..then });
         }
     }
 
@@ -156,10 +156,10 @@ impl Shared {
         let resource = name.place.resource;
         // (The time of a file is the end of its use.)
         let kept_until = u64::try_from(stat.modified.secs).unwrap_or(0);
-        let known = Known { name, inode: stat.inode, takes: stat.takes.max(blocks(stat.len)), fresh_until: kept_until, keeps: 0, asked: BEFORE, checked: false };
-        if let Some(inode) = self.index.inode(name) {
-            if inode != stat.inode {
-                self.see_again(known, inode);
+        let known = Known { name, inode: stat.inode, len: stat.len, takes: stat.takes.max(blocks(stat.len)), fresh_until: kept_until, keeps: 0, asked: BEFORE, checked: false };
+        if let Some(which) = self.index.which(name) {
+            if which != known.which() {
+                self.see_again(known, which);
             }
             return;
         }
