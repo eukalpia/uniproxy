@@ -97,6 +97,12 @@ impl Reading {
     }
 }
 
+/// Whether nothing is in it.
+pub(super) fn is_empty(dir: OwnedFd) -> io::Result<bool> {
+    let mut dir = Reading::of(dir)?;
+    Ok(std::iter::from_fn(|| dir.next()).all(|name| name == b"." || name == b".."))
+}
+
 pub(super) fn list(dir: OwnedFd, open: &dyn Fn(&[u8]) -> io::Result<OwnedFd>, links: Links, most: usize) -> io::Result<Listed> {
     let mut dir = Reading::of(dir)?;
     let mut out = Listed::default();

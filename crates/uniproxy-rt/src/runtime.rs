@@ -408,6 +408,9 @@ mod tests {
 
     const THREADS: usize = 4;
 
+    /// The threads of a runtime count their clients in the same places as those of any other one.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
     /// Every client is greeted with the number of the thread that has it, and kept. All of them come to
     /// thread 0: the others listen elsewhere.
     fn serve_all_from_one() -> (SocketAddr, CloseHandle, std::thread::JoinHandle<()>) {
@@ -436,6 +439,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_gets_all_connections_shares_them() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         let (addr, close, threads) = serve_all_from_one();
         let mut clients = Vec::new();
         let mut counts = [0; THREADS];
@@ -459,6 +463,7 @@ mod tests {
 
     #[test]
     fn what_a_thread_has_been_given_is_served_when_the_listener_closes() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         for _ in 0..5 {
             let (addr, close, threads) = serve_all_from_one();
             let greeted = Arc::new(AtomicUsize::new(0));

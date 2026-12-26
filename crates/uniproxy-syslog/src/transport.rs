@@ -1,7 +1,7 @@
 //! Delivery mechanisms. Nothing on the caller's path blocks:
 //!
 //! - UDP and unix datagrams use non-blocking sockets. EAGAIN is a drop.
-//! - TCP and stdio hand frames to a worker thread through a bounded byte queue. The worker
+//! - UDP to a server whose name is not known yet, TCP and stdio hand frames to a worker thread through a bounded byte queue. The worker
 //!   connects with backoff (1 s doubling to 30 s), writes, and re-sends the frame after a
 //!   failure, up to a few failed writes: a frame the peer refuses every time is dropped, so that it
 //!   cannot hold up the ones behind it. A full queue, or a contended queue lock, is a drop. When
@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ring::LINE_COST;
+use crate::server::Addresses;
 
 /// Failed writes of one frame after which it is dropped.
 const FRAME_FAILURES: u32 = 3;
@@ -261,14 +262,12 @@ pub(crate) trait Connect: Send {
     fn connect(&mut self) -> io::Result<Box<dyn Write + Send>>;
 }
 
-pub(crate) struct TcpConnect {
-    pub addrs: Vec<SocketAddr>,
-}
+pub(crate) struct TcpConnect(pub Addresses);
 
 impl Connect for TcpConnect {
     fn connect(&mut self) -> io::Result<Box<dyn Write + Send>> {
         let mut last = io::Error::new(io::ErrorKind::NotFound, "no address to connect to");
-        for addr in &self.addrs {
+        for addr in self.0.get().map_err(io::Error::other)? {
             match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
                 Ok(stream) => {
                     stream.set_nodelay(true)?;
@@ -279,6 +278,45 @@ impl Connect for TcpConnect {
             }
         }
         Err(last)
+    }
+}
+
+/// Every frame is a datagram.
+pub(crate) struct UdpConnect {
+    pub addrs: Addresses,
+    pub counters: Arc<Counters>,
+}
+
+impl Connect for UdpConnect {
+    fn connect(&mut self) -> io::Result<Box<dyn Write + Send>> {
+        let dest = *self.addrs.get().map_err(io::Error::other)?.first().ok_or(io::ErrorKind::NotFound)?;
+        Ok(Box::new(Datagrams { socket: udp_socket(&dest)?, dest, counters: self.counters.clone() }))
+    }
+}
+
+/// A socket to send to `dest` with.
+pub(crate) fn udp_socket(dest: &SocketAddr) -> io::Result<UdpSocket> {
+    UdpSocket::bind(if dest.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })
+}
+
+struct Datagrams {
+    socket: UdpSocket,
+    dest: SocketAddr,
+    counters: Arc<Counters>,
+}
+
+impl Write for Datagrams {
+    /// One that the system does not take is lost, as it is with a server that is known: the next one may
+    /// be shorter.
+    fn write(&mut self, frame: &[u8]) -> io::Result<usize> {
+        if self.socket.send_to(frame, self.dest).is_err() {
+            self.counters.error();
+        }
+        Ok(frame.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

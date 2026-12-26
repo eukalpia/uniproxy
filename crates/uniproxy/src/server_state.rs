@@ -216,14 +216,15 @@ pub(crate) fn answer() -> Receiver<()> {
 }
 
 /// Makes sure a file can be written in the directory of `path`, as the process that writes it is
-/// about to need. Refused at start: a file that cannot be written is a mistake of the setup.
-pub(crate) fn check_dir(path: &Path) -> Result<(), String> {
+/// about to need. Refused at start: a file that cannot be written is a mistake of the setup. `key` names it in
+/// the configuration.
+pub(crate) fn check_dir(key: &str, path: &Path) -> Result<(), String> {
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
     uniproxy_io::file::check_dir_writable(path)
-        .map_err(|e| format!("server_state.file {}: the directory {} is not writable: {e}", path.display(), dir.display()))
+        .map_err(|e| format!("{key} {}: the directory {} is not writable: {e}", path.display(), dir.display()))
 }
 
 /// Writes `bytes` to `path` through an exclusive temporary file in the verified parent directory,

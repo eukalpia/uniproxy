@@ -75,3 +75,36 @@ fn the_lines_of_a_ring_reach_its_server_in_its_format() {
     let line = got.last().unwrap();
     assert_eq!(line, "503 /a", "the ring format is raw: only the message, as the access line made it");
 }
+
+/// The server comes back just when the proxy is told to stop: it gets what the ring has for it.
+#[test]
+fn the_last_lines_of_a_ring_are_sent_before_the_end() {
+    let (http, syslog) = (free_port(), free_port());
+    let config = format!(
+        "listen: {{ http: \"127.0.0.1:{http}\" }}\n\
+         log: {{ access: off, format: \"%ST %HU\", targets: [\"ring@events local0\"] }}\n\
+         rings: {{ events: {{ format: raw, size: 64k, servers: {{ syslog1: {{ address: \"127.0.0.1:{syslog}\", log_proto: octet-count }} }} }} }}\n\
+         sites:\n  plain.test: {{ tls: off, routes: [{{ redirect: {{ to: \"https://b.test/\", code: 302 }} }}] }}\n"
+    );
+    let mut running = start(&write_config("ring-last", &config));
+    (0..20).for_each(|n| get(http, "plain.test", &format!("/last{n}")));
+    let server = TcpListener::bind(("127.0.0.1", syslog)).unwrap();
+    crate::support::master::kill("-TERM", running.0.id());
+    let since = Instant::now();
+    server.set_nonblocking(true).unwrap();
+    let mut stream = loop {
+        match server.accept() {
+            Ok((stream, _)) => break stream,
+            Err(_) => assert!(since.elapsed() < Duration::from_secs(5), "the lines are lost"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    stream.set_nonblocking(false).unwrap();
+    let mut got: Vec<String> = std::iter::from_fn(|| frame(&mut stream, Duration::from_secs(5))).collect();
+    let mut all: Vec<String> = (0..20).map(|n| format!("302 /last{n}")).collect();
+    // (Every thread has written its own.)
+    got.sort();
+    all.sort();
+    assert_eq!(got, all);
+    assert!(running.0.wait().unwrap().success() && since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+}

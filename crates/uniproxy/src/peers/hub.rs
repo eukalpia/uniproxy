@@ -26,11 +26,14 @@ use uniproxy_peers::{CloseReason, Event, Role, Session};
 use uniproxy_rt::{self as rt, note};
 
 use super::mirror::Mirror;
+use super::seats::{ALL, Seat, Seats};
 use super::tls::Tls;
 
-/// Most accepted connections that are not yet closed. A stranger on the port costs one of these
-/// until its handshake times out.
-pub(super) const MAX_ACCEPTED: usize = 64;
+/// A member that is asked for the whole table, and of which nothing comes for so long, does not keep the others
+/// from being asked, ...
+const SILENT: Duration = Duration::from_secs(5);
+/// ... nor one that goes on and on. Nothing is lost by it: both answers count.
+const LONGEST_ANSWER: Duration = Duration::from_secs(60);
 
 /// One section, as the tasks of the peers thread see it.
 pub(crate) struct Hub {
@@ -69,12 +72,17 @@ pub(crate) struct Hub {
     told_in_part: RefCell<BTreeSet<String>>,
     /// A session has been asked for the full table and has not answered yet.
     asking: Cell<bool>,
-    /// The session that was asked for the table.
+    /// The session that was asked for the table, its member, when, and when an entry has come last.
     asker: Cell<u64>,
+    asked: RefCell<String>,
+    asked_at: Cell<Instant>,
+    heard_at: Cell<Instant>,
     /// The table is complete: a teacher or a remote member said it had everything.
     complete: Cell<bool>,
     /// Connections accepted and not yet closed.
-    pub(super) accepted: Cell<usize>,
+    seats: Seats,
+    /// When a connection without a place was last told.
+    full_at: Cell<Option<Instant>>,
     /// Set when the accept loop has stopped: a handover may now connect to our own address.
     pub(super) accept_closed: Cell<bool>,
     /// Sessions opened so far, and the id of the current session for each remote member.
@@ -114,8 +122,12 @@ impl Hub {
             told_in_part: RefCell::new(BTreeSet::new()),
             asking: Cell::new(false),
             asker: Cell::new(0),
+            asked: RefCell::default(),
+            asked_at: Cell::new(rt::now()),
+            heard_at: Cell::new(rt::now()),
             complete: Cell::new(false),
-            accepted: Cell::new(0),
+            seats: Seats::default(),
+            full_at: Cell::new(None),
             accept_closed: Cell::new(false),
             serial: Cell::new(0),
             current: RefCell::new(HashMap::new()),
@@ -135,13 +147,29 @@ impl Hub {
     /// Whether a plain connection from `from` is taken: see [`uniproxy_config::model::may_connect`].
     /// With TLS the certificate decides, and this is not asked.
     pub(super) fn may_connect(&self, from: Option<IpAddr>) -> bool {
-        if self.tls.is_some() {
-            return true;
-        }
-        let Some(ip) = from else { return false };
+        self.tls.is_some() || from.is_some_and(|ip| self.is_known(ip))
+    }
+
+    /// Whether the configuration has this address: of a member, of this machine, or in `allow`.
+    fn is_known(&self, ip: IpAddr) -> bool {
         let mut members = self.member_ips();
         members.extend(self.listen_ip);
         may_connect(&self.allow, &members, ip)
+    }
+
+    /// A place for a connection from `from`. One without a place is closed at once, and that is told once a
+    /// minute.
+    pub(super) fn seat(&self, from: Option<IpAddr>) -> Option<Seat> {
+        let seat = from.and_then(|ip| self.seats.take(ip, self.is_known(ip)));
+        if seat.is_none() && may_note(&self.full_at) {
+            let who = from.map_or_else(|| "an unknown address".to_string(), |ip| ip.to_string());
+            note!("peers {}: connection from {who} closed: too many connections wait for their handshake (of all at most {ALL}, less for addresses that are no member's)", self.name);
+        }
+        seat
+    }
+
+    pub(super) fn leave(&self, seat: Seat) {
+        self.seats.leave(seat);
     }
 
     /// A connection was refused: noted once a minute, with its address.
@@ -278,11 +306,34 @@ impl Hub {
         if self.askable(s.remote_name()) && s.request_resync() {
             self.asking.set(true);
             self.asker.set(serial);
+            s.remote_name().clone_into(&mut self.asked.borrow_mut());
+            self.asked_at.set(rt::now());
+            self.heard_at.set(rt::now());
+        }
+    }
+
+    /// Lets the next one be asked when the one that is asked does not answer. It is not asked again while it stays
+    /// connected; what still comes from it counts.
+    fn give_up_waiting(&self) {
+        let since = |at: &Cell<Instant>| rt::now().saturating_duration_since(at.get());
+        if self.asking.get() && (since(&self.heard_at) >= SILENT || since(&self.asked_at) >= LONGEST_ANSWER) {
+            self.asking.set(false);
+            let name = self.asked.take();
+            note!("peers {}: {name} has not sent its whole table, another member is asked", self.name);
+            self.told_in_part.borrow_mut().insert(name);
+        }
+    }
+
+    /// The session `serial` does not owe an answer any more.
+    fn answered(&self, serial: u64) {
+        if self.asker.get() == serial {
+            self.asking.set(false);
         }
     }
 
     /// Each session asks again on its ticks: the hold may be over, or another shard may be missing.
     pub(super) fn tick_ask(&self, s: &mut Session, serial: u64) {
+        self.give_up_waiting();
         if s.is_established() {
             self.ask(s, serial);
         }
@@ -303,7 +354,7 @@ impl Hub {
                 // with a shard it is that shard only: the table is complete when every shard of
                 // the remote members has answered (peers.c, `peer->srv->shard`).
                 Event::ResyncFinished { partial } => {
-                    self.asking.set(false);
+                    self.answered(serial);
                     if partial {
                         self.told_in_part.borrow_mut().insert(s.remote_name().to_owned());
                     } else {
@@ -321,6 +372,9 @@ impl Hub {
                     }
                 }
                 Event::EntryUpdated { table, key, .. } => {
+                    if self.asker.get() == serial {
+                        self.heard_at.set(rt::now());
+                    }
                     if let Some(m) = self.mirrors.get((table as usize).wrapping_sub(1)) {
                         m.apply(&key, self.now());
                     }
@@ -353,8 +407,8 @@ impl Hub {
             }
         }
         // A session that ends before its table is complete gives the question back.
-        if s.is_closed() && self.asking.get() && self.asker.get() == serial {
-            self.asking.set(false);
+        if s.is_closed() {
+            self.answered(serial);
         }
     }
 }

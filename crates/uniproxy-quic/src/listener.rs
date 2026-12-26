@@ -83,6 +83,7 @@ impl Listener {
             ready: RefCell::default(),
             is_ready: Notify::default(),
             is_over: Cell::default(),
+            kept: Cell::default(),
         };
         Ok(Endpoint { inner: Inner::start(self.shared.clone(), ctx.index, Some(accepting))? })
     }
@@ -221,6 +222,8 @@ pub(crate) struct Accepting {
     is_ready: Notify,
     /// Nobody will accept them.
     is_over: Cell<bool>,
+    /// What is kept in all for clients that wait to be let in.
+    pub kept: Cell<usize>,
 }
 
 impl Accepting {
@@ -304,7 +307,7 @@ impl Inner {
         let Some(accepting) = &self.accepting else { return };
         accepting.finish_handshake(from.ip());
         if !accepting.is_over.get() {
-            let ready = connected.map(|c| c.with_accepted(from, to)).map_err(|why| Failed { from, to, why });
+            let ready = connected.map(|c| c.waiting(from, to)).map_err(|why| Failed { from, to, why });
             accepting.ready.borrow_mut().push_back(ready);
         }
         accepting.is_ready.notify(); // or there is one less to wait for

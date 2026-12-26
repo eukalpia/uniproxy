@@ -253,13 +253,14 @@ impl Inner {
     fn arrived(self: &Rc<Self>, Arrival { from, to, ecn }: Arrival, datagram: BytesMut) {
         let mut out = self.out.borrow_mut();
         out.clear();
+        let size = datagram.len();
         let event = self.quic.borrow_mut().handle(rt::now(), from, to, ecn, datagram, &mut out);
         match event {
             None => {}
             Some(DatagramEvent::ConnectionEvent(ConnectionHandle(i), event)) => {
                 let link = self.links.borrow().get(i).cloned().flatten();
                 if let Some(link) = link {
-                    link.arrived(event);
+                    link.arrived(event, size);
                 }
             }
             Some(DatagramEvent::NewConnection(incoming)) => self.decide(incoming, &mut out),

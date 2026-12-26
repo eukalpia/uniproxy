@@ -25,6 +25,8 @@ pub struct Connection {
     accepted_from: SocketAddr,
     /// Our local address that the handshake arrived on.
     accepted_to: SocketAddr,
+    /// When its handshake was complete.
+    ready: Instant,
 }
 
 /// What has happened.
@@ -90,10 +92,13 @@ impl Connection {
     pub(crate) fn new(link: Rc<Link>) -> Connection {
         let accepted_from = link.quic.borrow().remote_address();
         let accepted_to = link.endpoint.local_addr(link.quic.borrow().local_ip());
-        Connection { link, closed_by_us: Cell::new(false), accepted_from, accepted_to }
+        Connection { link, closed_by_us: Cell::new(false), accepted_from, accepted_to, ready: rt::now() }
     }
 
-    pub(crate) fn with_accepted(mut self, from: SocketAddr, to: SocketAddr) -> Connection {
+    /// Of a client that waits to be let in. Until somebody asks for its events, little of what it sends is
+    /// kept, and it sends the rest again.
+    pub(crate) fn waiting(mut self, from: SocketAddr, to: SocketAddr) -> Connection {
+        self.link.begins_to_wait();
         self.accepted_from = from;
         self.accepted_to = to;
         self
@@ -126,8 +131,15 @@ impl Connection {
         self.link.woken.notify();
     }
 
+    /// How much longer the client may wait to be let in. Nobody looks after a connection meanwhile: whether
+    /// the client is still there is not known.
+    pub fn patience(&self) -> Duration {
+        (self.ready + self.link.endpoint.shared.settings.admission_timeout).saturating_duration_since(rt::now())
+    }
+
     /// The next thing that has happened.
     pub fn event(&self) -> Option<Event> {
+        self.link.is_let_in();
         let mut quic = self.link.quic.borrow_mut();
         while let Some(event) = quic.poll() {
             return Some(match event {
@@ -368,6 +380,7 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        self.link.is_let_in();
         if rt::try_now().is_none() {
             return; // the thread ends
         }

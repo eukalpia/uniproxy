@@ -263,3 +263,24 @@ fn over_tls_the_counters_replicate_and_a_plain_stranger_gets_no_session() {
     }
     wait_gpc0(mb, "127.0.0.1", 3);
 }
+
+/// At a stop there is no new process to teach. The master still holds the port, so nobody refuses the attempt.
+#[test]
+fn a_stop_over_tls_does_not_wait_for_a_process_that_does_not_come() {
+    let (ca, members) = peers_ca();
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let write = |name: &str, text: &str| {
+        let p = dir.join(format!("{name}-{}.pem", std::process::id()));
+        std::fs::write(&p, text).unwrap();
+        p.display().to_string()
+    };
+    let (cert, key) = &members[0];
+    let tls = format!("    tls: {{cert: \"{}\", key: \"{}\", ca: \"{}\"}}\n", write("peers-stop-cert", cert), write("peers-stop-key", key), write("peers-stop-ca", &ca));
+    let (site, be) = (free_port(), backend());
+    let mut a = start(&write_config("peers-stop", &config_tls("pa", site, free_port(), [free_port(), free_port()], be, &tls)));
+    request(site, "a.test");
+    let since = Instant::now();
+    crate::support::master::kill("-TERM", a.0.id());
+    assert!(a.0.wait().unwrap().success());
+    assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+}

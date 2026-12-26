@@ -27,14 +27,16 @@ pub(crate) fn names(config: &Config) -> Result<Names, String> {
         Address::Name { host, port } => Some(Target::One { host: host.clone(), port: *port }),
         Address::Ip(_) | Address::Any { .. } | Address::Unix(_) => None,
     });
-    let targets: Vec<Target> = backends.filter_map(target).chain(mail).collect();
-    if targets.is_empty() {
+    let backends: Vec<Target> = backends.filter_map(target).collect();
+    // Nobody waits for the mail servers: they are not needed to serve.
+    let mail: Vec<Target> = mail.filter(|m| !backends.contains(m)).collect();
+    if backends.is_empty() && mail.is_empty() {
         return Names::watch([], &Sources::system());
     }
     let sources = sources(config);
     warn_of_chroot(config, &sources);
-    let names = Names::watch(targets, &sources)?;
-    names.settle(Duration::from_secs(5));
+    let names = Names::watch(backends.into_iter().chain(mail.iter().cloned()), &sources)?;
+    names.settle_for(Duration::from_secs(5), |t| !mail.contains(t));
     Ok(names)
 }
 

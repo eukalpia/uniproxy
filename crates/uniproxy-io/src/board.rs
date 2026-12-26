@@ -1,6 +1,7 @@
 //! A text that the master process keeps for its workers: what it knows and they show. It is a file
-//! without a name, which every worker inherits. A worker reads it when it is asked, so the text costs
-//! nothing until then, and the master never waits for a worker.
+//! without a name, which every worker gets when it is started (see [`crate::inherit::spawn_with`]).
+//! A worker reads it when it is asked, so the text costs nothing until then, and the master never
+//! waits for a worker.
 
 use std::fs::File;
 use std::io;
@@ -18,9 +19,7 @@ pub struct Board(File);
 
 impl Board {
     pub fn new() -> io::Result<Board> {
-        let file = nameless()?;
-        crate::inherit::set_cloexec(file.as_raw_fd(), false)?;
-        Ok(Board(file))
+        nameless().map(Board)
     }
 
     /// The number by which a worker finds it, see [`Reader::inherited`].
@@ -143,9 +142,8 @@ mod tests {
     #[test]
     fn a_number_that_is_no_such_file_is_refused() {
         let (_read, pipe) = crate::inherit::ready_pipe().unwrap();
-        for bad in ["", "x", "-1", "0", "2", "999999", &pipe.to_string()] {
+        for bad in ["", "x", "-1", "0", "2", "999999", &pipe.as_raw_fd().to_string()] {
             assert!(Reader::inherited(bad).is_none(), "{bad}");
         }
-        crate::inherit::close(pipe);
     }
 }

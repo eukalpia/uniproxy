@@ -35,6 +35,8 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 #![warn(missing_docs)]
 
+use std::sync::Arc;
+
 mod access;
 mod failure;
 mod file;
@@ -49,7 +51,7 @@ pub use line::LineBuf;
 pub use logger::{LogOptions, Logger, Sink};
 pub use ring::LogHandle;
 pub use uniproxy_syslog::{
-    Destination, ForwardSpec, Framer, HostPolicy, Ident, Level, LogDirective, LogRecord, LogTargets, MAX_MESSAGE, Proto, ReadItem, Received, Ring, RingReader, RingSet, RingSpec, TargetStats, Timestamp, forward,
+    Destination, ForwardSpec, Found, Framer, HostPolicy, Ident, Level, LogDirective, LogRecord, LogTargets, MAX_MESSAGE, Proto, ReadItem, Received, Ring, RingReader, RingSet, RingSpec, Server, TargetStats, Timestamp, forward,
 };
 
 /// The name of this computer for the syslog header, or `None` if it cannot be used there: a
@@ -82,15 +84,25 @@ pub fn syslog_targets_as<'a>(
             return Err(uniproxy_syslog::Error::Config(format!("'{line}': ring targets are not available here")));
         }
     }
-    syslog_targets_in(tag, hostname, &uniproxy_syslog::RingSet::new(), directives)
+    syslog_targets_in(tag, hostname, &Around::default(), directives)
 }
 
-/// As [`syslog_targets_as`], with the rings of the configuration: a `ring@` target writes to
-/// the ring of that name in `rings`.
+/// What the targets of a configuration are opened with.
+#[derive(Default)]
+pub struct Around {
+    /// A `ring@` target writes to the ring of that name.
+    pub rings: Arc<RingSet>,
+    /// The addresses of the log servers with a name.
+    pub names: Arc<Found>,
+    /// A target that cannot be opened now is opened later, instead of being an error.
+    pub patient: bool,
+}
+
+/// As [`syslog_targets_as`], with what the whole configuration has.
 pub fn syslog_targets_in<'a>(
     tag: &str,
     hostname: Option<String>,
-    rings: &uniproxy_syslog::RingSet,
+    around: &Around,
     directives: impl IntoIterator<Item = &'a str>,
 ) -> Result<LogTargets, uniproxy_syslog::Error> {
     let ident = Ident {
@@ -99,9 +111,9 @@ pub fn syslog_targets_in<'a>(
         pid: std::process::id(),
         tz_offset_secs: 0,
     };
-    let mut targets = LogTargets::new(ident);
+    let mut targets = LogTargets::new(ident).with_names(around.names.clone()).patient(around.patient);
     for line in directives {
-        targets.add_line(line, rings)?;
+        targets.add_line(line, &around.rings)?;
     }
     Ok(targets)
 }

@@ -91,8 +91,9 @@ impl Table {
         &self.targets
     }
 
-    pub fn settle(&self, limit: Duration) {
-        let waiting = |s: &mut Vec<Entry>| s.iter().any(|e| !e.asked);
+    pub fn settle(&self, limit: Duration, matters: impl Fn(&Target) -> bool) {
+        let matters: Vec<bool> = self.targets.iter().map(matters).collect();
+        let waiting = |s: &mut Vec<Entry>| s.iter().zip(&matters).any(|(e, matters)| *matters && !e.asked);
         drop(self.answered.wait_timeout_while(self.state(), limit, waiting));
     }
 

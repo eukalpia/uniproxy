@@ -2,15 +2,17 @@
 //! worker restart or a reload never closes a listening socket: connections that arrive in
 //! between wait in the kernel's accept queue instead of being refused or reset.
 //!
-//! The master opens the sockets, makes them inheritable and passes
-//! `UNIPROXY_LISTEN_FDS=<addr>=<fd>:<fd>,udp:<addr>=<fd>` to the worker; the worker takes them by
+//! The master opens the sockets, starts the worker with those that are for it ([`spawn_with`]) and passes
+//! `UNIPROXY_LISTEN_FDS=<addr>=<fd>:<fd>,udp:<addr>=<fd>` to it; the worker takes them by
 //! address with [`take`] and [`take_udp`].
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
 use std::sync::Mutex;
 
 use uniproxy_addr::Addr;
@@ -56,16 +58,24 @@ impl fmt::Display for Place {
     }
 }
 
-/// Opens the sockets of `place` without close-on-exec, so a child inherits them.
-pub fn open_inheritable(place: Place, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
-    let socks = match place {
-        Place::Stream(addr) => sock::open(addr, count, opts)?,
-        Place::Udp(addr) => sock::udp_open(addr, count, opts)?,
-    };
-    for s in &socks {
-        set_cloexec(s.as_raw_fd(), false)?;
+/// Opens the sockets of `place`. Like all that is open here they are for this process alone, until
+/// [`spawn_with`] gives them to another one.
+pub fn open(place: Place, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
+    match place {
+        Place::Stream(addr) => sock::open(addr, count, opts),
+        Place::Udp(addr) => sock::udp_open(addr, count, opts),
     }
-    Ok(socks)
+}
+
+/// Starts `command` as a process that has `fds` open too, under the same numbers, and nothing else of what
+/// this one has open: a socket that a process has without knowing of it is served by nobody. The
+/// marks are taken off in the new process alone, so no other one that is started meanwhile gets them.
+pub fn spawn_with(command: &mut Command, fds: Vec<RawFd>) -> io::Result<Child> {
+    let give = move || fds.iter().try_for_each(|fd| set_cloexec(*fd, false));
+    // SAFETY: between fork and exec only `fcntl` is called, on numbers that were gathered before; nothing is
+    // allocated or locked there. (`last_os_error` only reads `errno`.)
+    unsafe { command.pre_exec(give) };
+    command.spawn()
 }
 
 pub(crate) fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
@@ -183,26 +193,17 @@ pub fn signal_ready() {
     }
 }
 
-/// A pipe for readiness: (read end, write end); the write end is inheritable.
-pub fn ready_pipe() -> io::Result<(std::fs::File, RawFd)> {
+/// A pipe for readiness: (read end, write end). The write end is for the worker.
+pub fn ready_pipe() -> io::Result<(std::fs::File, OwnedFd)> {
     let mut fds = [0 as RawFd; 2];
     // SAFETY: valid out array of two fds.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    set_cloexec(fds[0], true)?;
-    use std::os::fd::FromRawFd;
-    // SAFETY: fds[0] is the pipe's read end we just created and own.
-    let read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-    Ok((read, fds[1]))
-}
-
-/// Closes a raw fd (the master's copy of a readiness pipe's write end).
-pub fn close(fd: RawFd) {
-    // SAFETY: closing an fd this process owns and no longer uses.
-    unsafe {
-        libc::close(fd);
-    }
+    // SAFETY: both ends are new, and nobody else has them.
+    let (read, write) = unsafe { (std::fs::File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    fds.iter().try_for_each(|fd| set_cloexec(*fd, true))?;
+    Ok((read, write))
 }
 
 /// The parent process id (a worker whose master died sees 1 or a subreaper).
@@ -231,7 +232,7 @@ pub fn kill(pid: u32, sig: i32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::IntoRawFd;
+    use std::os::fd::{AsRawFd, IntoRawFd};
 
     #[test]
     fn ready_fd_rejects_stdio_negative_closed_and_non_pipe_descriptors() {
@@ -242,10 +243,9 @@ mod tests {
         let file = std::fs::File::open("/dev/null").unwrap();
         assert_eq!(validated_ready_fd(Some(&file.as_raw_fd().to_string())), None);
         // A real pipe write end is accepted.
-        let (read, wfd) = ready_pipe().unwrap();
+        let (_read, write) = ready_pipe().unwrap();
+        let wfd = write.as_raw_fd();
         assert_eq!(validated_ready_fd(Some(&wfd.to_string())), Some(wfd));
-        close(wfd);
-        drop(read);
     }
 
     #[test]
@@ -254,7 +254,8 @@ mod tests {
         let addr1 = l1.local_addr().unwrap();
         let l2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr2 = l2.local_addr().unwrap();
-        let (read_pipe, wfd) = ready_pipe().unwrap();
+        let (_read, write) = ready_pipe().unwrap();
+        let wfd = write.as_raw_fd();
 
         // Duplicate entries, stdio fds, closed fds, wrong-type pipe fd, and duplicate place names.
         let fd1 = l1.into_raw_fd();
@@ -268,8 +269,6 @@ mod tests {
         assert_eq!(got1[0].as_raw_fd(), fd1);
         // Because `fd2` was bound to `addr2`, it must NOT be adopted under `addr1`, and IS adopted under `addr2`.
         assert!(is_open_fd(wfd), "pipe fd must not have been closed");
-        close(wfd);
-        drop(read_pipe);
         let got2 = adopted.remove(&Place::Stream(addr2.into())).unwrap_or_default();
         assert_eq!(got2.len(), 1);
         assert_eq!(got2[0].as_raw_fd(), fd2);

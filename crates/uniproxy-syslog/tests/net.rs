@@ -318,3 +318,26 @@ fn a_busy_worker_loses_no_line() {
     drop(targets);
     reader.join().unwrap().unwrap();
 }
+
+/// Its lines wait until the name is found, and are sent then as they are to any other server.
+#[test]
+fn a_server_whose_name_nobody_has_looked_up_gets_its_lines() {
+    let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let port = rx.local_addr().unwrap().port();
+    let named = targets_with(&[&format!("udp4@localhost:{port} format raw local0 info")]);
+    // Longer than a datagram may be: it is lost, and the next one is not.
+    let long = vec![b'x'; 65_534];
+    let _ = named.send(&LogRecord { message: &long, ..rec(Level::Info, b"") });
+    for line in [&b"one"[..], b"two"] {
+        assert_eq!(named.send(&rec(Level::Info, line)), 1);
+        let mut got = [0; 100];
+        let n = loop {
+            let n = rx.recv(&mut got).unwrap();
+            if n < 100 {
+                break n;
+            }
+        };
+        assert_eq!(&got[..n], [line, b"\n"].concat());
+    }
+}

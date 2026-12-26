@@ -177,7 +177,13 @@ impl HttpService {
             return Err(errors.join("\n"));
         }
         // Last: it starts a thread.
-        let tracing = crate::trace::Tracer::of(config, &router, opts.config_dir.as_deref())?;
+        let tracing = match crate::trace::Tracer::of(config, &router, opts.config_dir.as_deref()) {
+            Err(e) if opts.after_crash => {
+                uniproxy_rt::note!("warning: {e}; going on without traces");
+                None
+            }
+            made => made?,
+        };
         let keeps_state = !stick_tables.is_empty()
             || front.as_ref().is_some_and(|f| f.rules.leaves_state())
             || names::reads_last_rule(config)

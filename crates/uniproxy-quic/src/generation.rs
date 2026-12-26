@@ -10,6 +10,7 @@
 
 use std::io;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -112,16 +113,14 @@ impl Generation {
         Some(Generation { number, secret, inbox: Mutex::new(Some(inbox)), older })
     }
 
-    /// Lets the process that is started next inherit it. Gives the value of [`ENV`]. This one is
-    /// to be dropped after the start.
-    pub fn pass_on(&self) -> io::Result<String> {
+    /// For the process that it is made for: the value of [`ENV`], and the descriptors to start it with. This
+    /// one is to be dropped after the start.
+    pub fn pass_on(&self) -> io::Result<(String, Vec<RawFd>)> {
         let inbox = self.inbox.lock().unwrap_or_else(|p| p.into_inner());
-        let own = inbox.as_ref().ok_or(io::ErrorKind::NotFound)?.pass_on()?;
-        let mut text = format!("{}={own}", self.number);
-        for (number, to) in &self.older {
-            text += &format!(",{number}={}", to.pass_on()?);
-        }
-        Ok(text)
+        let own = inbox.as_ref().ok_or(io::ErrorKind::NotFound)?.as_raw_fd();
+        let ends: Vec<End> = std::iter::once((self.number, own)).chain(self.older.iter().map(|(n, to)| (*n, to.as_raw_fd()))).collect();
+        let text: Vec<String> = ends.iter().map(|(number, fd)| format!("{number}={fd}")).collect();
+        Ok((text.join(","), ends.into_iter().map(|(_, fd)| fd).collect()))
     }
 
     pub fn number(&self) -> u8 {
@@ -174,7 +173,7 @@ pub(crate) enum Word<'a> {
 }
 
 /// The number of a generation and the descriptor of its end.
-pub(crate) type End = (u8, std::os::fd::RawFd);
+pub(crate) type End = (u8, RawFd);
 
 /// Parses [`ENV`] into `(own, older)` pairs of `(generation, fd)` without touching any OS file
 /// descriptor.
@@ -327,7 +326,8 @@ mod tests {
     fn what_was_passed_on_is_adopted_once_it_is_whole() {
         let mut master = Generations::default();
         let (first, second) = (master.of_next_worker().unwrap(), master.of_next_worker().unwrap());
-        let text = second.pass_on().unwrap();
+        let (text, fds) = second.pass_on().unwrap();
+        assert_eq!(fds.len(), 2);
         let (inbox, older) = (second.take_inbox().unwrap(), second.older);
         // As if it were another process: the numbers have one owner.
         std::mem::forget((inbox, older));

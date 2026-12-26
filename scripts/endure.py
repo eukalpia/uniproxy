@@ -99,10 +99,10 @@ class Tally:
 
     def __init__(self):
         self.good, self.posts, self.longest = 0, [], 0.0
-        self.bad = []  # (когда, что, метод)
+        self.bad = []  # (когда, что, метод, какая дверь, не было ли на соединении ещё ни одного ответа)
 
 
-async def exchange(streams, tally, ident, rng):
+async def exchange(streams, tally, ident, rng, door, fresh):
     """Один запрос. Возвращает, годится ли соединение для следующего."""
     reader, writer = streams
     post, size = rng.random() < 0.3, rng.choice((2, 300, 5000, 70000))
@@ -112,7 +112,7 @@ async def exchange(streams, tally, ident, rng):
     began = time.time()
 
     def lost(what):
-        tally.bad.append((time.time(), what, "POST" if post else "GET"))
+        tally.bad.append((time.time(), what, "POST" if post else "GET", door, fresh))
         return False
 
     try:
@@ -146,20 +146,22 @@ async def person(number, ports, until, tally):
     rng, count = random.Random(number), 0
     tls = ssl.create_default_context()
     tls.check_hostname, tls.verify_mode = False, ssl.CERT_NONE
-    secure = number % 3 == 0
+    # Каждый третий идёт по HTTPS, а если есть третья дверь, то каждый третий — в неё.
+    door = {0: 1, 1: 2 if len(ports) > 2 else 0}.get(number % 3, 0)
+    secure = door == 1
     while time.time() < until:
         began = time.time()
         try:
-            opened = asyncio.open_connection("127.0.0.1", ports[secure], ssl=tls if secure else None, server_hostname="a.test" if secure else None)
+            opened = asyncio.open_connection("127.0.0.1", ports[door], ssl=tls if secure else None, server_hostname="a.test" if secure else None)
             streams = await asyncio.wait_for(opened, PATIENCE)
         except (OSError, asyncio.TimeoutError) as e:
-            tally.bad.append((time.time(), "нет соединения: %s" % type(e).__name__, "-"))
+            tally.bad.append((time.time(), "нет соединения: %s" % type(e).__name__, "-", door, True))
             await asyncio.sleep(0.05)
             continue
         tally.longest = max(tally.longest, time.time() - began)
-        for _ in range(rng.choice((1, 5, 50))):
+        for turn in range(rng.choice((1, 5, 50))):
             count += 1
-            if time.time() >= until or not await exchange(streams, tally, "c%d-%d" % (number, count), rng):
+            if time.time() >= until or not await exchange(streams, tally, "c%d-%d" % (number, count), rng, door, not turn):
                 break
             await asyncio.sleep(rng.random() / 200)
         streams[1].close()
@@ -200,9 +202,13 @@ def free_ports(n):
 
 
 class Stand:
-    def __init__(self, args, where, extra="", files=None, log=None):
+    def __init__(self, args, where, extra="", files=None, log=None, third_door=False):
         self.args, self.where = args, where
-        self.http, self.https, *self.origins = free_ports(5)
+        self.http, self.https, self.third, *self.origins = free_ports(6)
+        self.logs = os.path.join(where, "logs")
+        os.mkdir(self.logs)
+        self.wrong = []  # что ломающий заметил сам
+        self.shut = []  # когда третьей двери не было: [с, до]
         self.journal = os.path.join(where, "posts")
         self.backends = [None] * 3
         for i in range(3):
@@ -214,11 +220,16 @@ class Stand:
         self.config = os.path.join(where, "uniproxy.yaml")
         self.text = (
             f"listen: {{ http: \"127.0.0.1:{self.http}\", https: \"127.0.0.1:{self.https}\" }}\n"
-            f"log: {{ access: \"{log or os.path.join(where, 'access.log')}\" }}\n{extra}"
+            f"log: {{ access: \"{log or os.path.join(self.logs, 'access.log')}\" }}\n{extra}"
             f"sites:\n  a.test:\n    http: serve\n    tls: {{ cert: \"{cert}\", key: \"{key}\" }}\n"
             f"    to: [{', '.join(chr(34) + '127.0.0.1:%d' % p + chr(34) for p in self.origins)}]\n"
             "    timeouts: { request: 1s, connect: 500ms }\n"
             "    health: { path: /health, every: 200ms, timeout: 300ms, rise: 1, fall: 2 }\n")
+        self.ports, self.two_doors = (self.http, self.https), self.text
+        if third_door:
+            self.ports += (self.third,)
+            self.text += (f"tcp:\n  - listen: \"127.0.0.1:{self.third}\"\n"
+                          f"    to: [{', '.join(chr(34) + '127.0.0.1:%d' % p + chr(34) for p in self.origins)}]\n")
         self.write(self.text)
 
         def limits():
@@ -261,6 +272,26 @@ class Stand:
 
     def reload(self):
         self.proxy.send_signal(signal.SIGHUP)
+
+    def until_said(self, what, before):
+        """Ждёт, пока мастер скажет это больше `before` раз."""
+        since = time.time()
+        while self.said(what) <= before:
+            if time.time() - since > PATIENCE:
+                return self.wrong.append(f"за {PATIENCE} с не сказано «{what}»")
+            time.sleep(0.01)
+
+    def reload_to(self, text):
+        before = self.said("reloaded: worker ")
+        self.write(text)
+        self.reload()
+        self.until_said("reloaded: worker ", before)
+
+    def is_forgiven(self, when, what, _, door, fresh):
+        """В дверь, которой в это время не было, никто войти и не мог: ему отказывает система, а того, кто стоял
+        в очереди, она отпускает. Кого прокси уже начал обслуживать, тот обслужен до конца."""
+        refused = what.startswith("нет соединения: Connection") or what in ("соединение оборвано", "соединение закрыто без ответа")
+        return door == 2 and fresh and refused and any(a <= when <= b for a, b in self.shut)
 
     def crash(self):
         self.kills += 1
@@ -309,6 +340,39 @@ def crash(stand, until):
             stand.write("sites:\n  a.te")
         stand.crash()
     stand.write(stand.text)
+
+
+def doors(stand, until):
+    """Порт убран из конфига, через секунду он там снова. Тем, кто в других дверях, до этого нет дела."""
+    for _ in every(1.0, until - 2):
+        began = time.time()
+        stand.reload_to(stand.two_doors)
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", stand.third), 1).close()
+            except ConnectionRefusedError:
+                break
+            except OSError as e:
+                stand.wrong.append(f"порт, которого нет в конфиге, не закрыт: {type(e).__name__}")
+                break
+            if time.time() - began > 5:
+                stand.wrong.append("порт, которого нет в конфиге, всё ещё открыт")
+                break
+            time.sleep(0.01)
+        time.sleep(0.5)
+        stand.reload_to(stand.text)
+        stand.shut.append((began, time.time() + 0.1))
+    time.sleep(max(0, until - time.time()))
+
+
+def lost_logs(stand, until):
+    """Каталога журнала нет как раз тогда, когда рабочий процесс падает."""
+    for _ in every(2.0, until):
+        os.rename(stand.logs, stand.logs + ".gone")
+        before = stand.said(" started")
+        stand.crash()
+        stand.until_said(" started", before)
+        os.rename(stand.logs + ".gone", stand.logs)
 
 
 def backends(stand, until):
@@ -368,6 +432,8 @@ SCENARIOS = {
     "reload": Scenario("перезагрузка каждую секунду, иногда с испорченным файлом", reload, lambda s, c, t: 0),
     # Обрываются только запросы, которые шли в этот миг: не больше одного на соединение.
     "crash": Scenario("рабочий процесс убит каждые 2 с", crash, lambda s, c, t: s.kills * c),
+    "doors": Scenario("порт убран из конфига и возвращён, снова и снова", doors, lambda s, c, t: 0, third_door=True),
+    "lost-logs": Scenario("рабочий процесс убит, а каталога журнала нет", lost_logs, lambda s, c, t: s.kills * c),
     "backends": Scenario("сервер за прокси убит каждые 2 с", backends, lambda s, c, t: t / 2.8 * c / 3),
     "hang": Scenario("сервер за прокси завис на 1,5 с", hang, lambda s, c, t: t / 3.5 * c),
     "crowded": Scenario("сотни чужих соединений, которые ничего не делают", crowded, lambda s, c, t: 0),
@@ -384,7 +450,7 @@ def play(name, args):
         pipes, crowds = [], []
         for part in range(4):
             mine, theirs = multiprocessing.Pipe(False)
-            p = multiprocessing.Process(target=crowd, args=(range(part, args.connections, 4), (stand.http, stand.https), until, theirs))
+            p = multiprocessing.Process(target=crowd, args=(range(part, args.connections, 4), stand.ports, until, theirs))
             p.start()
             pipes.append(mine)
             crowds.append(p)
@@ -394,10 +460,11 @@ def play(name, args):
             g, some, most, lost = pipe.recv()
             good, posts, longest, bad = good + g, posts + some, max(longest, most), bad + lost
             p.join()
+        bad = [b for b in bad if not stand.is_forgiven(*b)]
         code = stand.end()
         done = collections.Counter(open(stand.journal).read().split()) if os.path.exists(stand.journal) else {}
         allowed = int(scenario.allowed(stand, args.connections, args.seconds))
-        kinds = collections.Counter(what for _, what, _ in bad)
+        kinds = collections.Counter(what for _, what, *_ in bad)
         twice, never = [i for i, n in done.items() if n > 1], [i for i in posts if i not in done]
         checks = [
             (len(bad) > allowed, f"пропало {len(bad)}, можно {allowed}"),
@@ -414,11 +481,11 @@ def play(name, args):
         early, late = (statistics.median(part) if part else 0 for part in (weights[: len(weights) // 3], weights[-(len(weights) // 3 or 1):]))
         if name == "steady" and args.seconds >= 60:
             checks.append((late > early * 1.1 + 5, f"память растёт: {early:.0f} → {late:.0f} МБ"))
-        wrong = [text for failed, text in checks if failed]
+        wrong = [text for failed, text in checks if failed] + sorted(set(stand.wrong))
         row = f"| {scenario.what} | {good} | {len(bad)} | {allowed} | {longest * 1000:.0f} | {early:.0f} → {late:.0f} | {'; '.join(wrong) or 'да'} |"
         print(row, flush=True)
         if kinds:
-            by_method = collections.Counter(f"{method} {what}" for _, what, method in bad)
+            by_method = collections.Counter(f"{method} {what}" for _, what, method, *_ in bad)
             print("  <!-- " + ", ".join(f"{what}: {n}" for what, n in by_method.most_common()) + " -->", flush=True)
         if wrong:
             print("".join(stand.lines[-40:]), file=sys.stderr, flush=True)

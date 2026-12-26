@@ -34,6 +34,13 @@ impl Out {
         Out { sink, held: Vec::with_capacity(2 * buffer), most: buffer, failure: None, retry: RETRY }
     }
 
+    /// With a sink that does not take anything yet, because of `e`.
+    pub(crate) fn failing(sink: Box<dyn Write + Send>, buffer: usize, e: &io::Error) -> Out {
+        let mut out = Out::new(sink, buffer);
+        out.failed(e);
+        out
+    }
+
     pub(crate) fn put(&mut self, bytes: &[u8]) {
         let mut bytes = bytes;
         if let Some(f) = &mut self.failure {

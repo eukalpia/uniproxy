@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::IpAddr;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -139,9 +139,10 @@ impl Vrrp {
         }
     }
 
-    /// What a worker that runs with `plan` needs in its environment to show the state.
-    pub(crate) fn env(&self, plan: &Plan) -> Option<(&'static str, String)> {
-        self.board.as_ref().filter(|_| !plan.0.is_empty()).map(|b| (BOARD_ENV, b.number().to_string()))
+    /// What a worker that runs with `plan` gets to show the state: a descriptor, and the name of the variable
+    /// that tells it the number.
+    pub(crate) fn env(&self, plan: &Plan) -> Option<(&'static str, RawFd)> {
+        self.board.as_ref().filter(|_| !plan.0.is_empty()).map(|b| (BOARD_ENV, b.number()))
     }
 
     /// Called again and again: a thread that has ended, which only a bug can do, is started again.

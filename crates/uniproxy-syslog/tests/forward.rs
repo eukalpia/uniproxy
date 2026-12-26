@@ -10,7 +10,8 @@ use uniproxy_syslog::{ForwardSpec, LINE_COST, Proto, Ring, RingSet, forward};
 
 fn spec(addr: SocketAddr, proto: Proto, write_timeout: Duration) -> ForwardSpec {
     ForwardSpec {
-        addrs: vec![addr],
+        server: addr.into(),
+        addrs: Vec::new(),
         proto,
         connect_timeout: Duration::from_secs(1),
         write_timeout,

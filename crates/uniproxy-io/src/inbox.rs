@@ -1,7 +1,7 @@
 //! Messages to another process of this machine. Each arrives whole, or not at all.
 //!
-//! The master makes a [`pair`] for a worker. [`Outbox::pass_on`] and [`Inbox::pass_on`] let the
-//! next process that is started inherit an end; there, `adopt` takes it.
+//! The master makes a [`pair`] for a worker, and starts it with an end ([`crate::inherit::spawn_with`]);
+//! there, `adopt` takes it.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -63,11 +63,6 @@ impl Outbox {
         self.0.try_clone().map(Outbox)
     }
 
-    /// Processes that are started while this end exists inherit it, under the number returned.
-    pub fn pass_on(&self) -> io::Result<RawFd> {
-        pass_on(&self.0)
-    }
-
     /// Takes an end that was passed on to this process, if `fd` is one. Once.
     pub fn adopt(fd: RawFd) -> Option<Outbox> {
         adopt(fd).map(Outbox)
@@ -86,20 +81,22 @@ impl Inbox {
         Ok(Sock::from(own))
     }
 
-    /// As [`Outbox::pass_on`].
-    pub fn pass_on(&self) -> io::Result<RawFd> {
-        pass_on(&self.0)
-    }
-
     /// As [`Outbox::adopt`].
     pub fn adopt(fd: RawFd) -> Option<Inbox> {
         adopt(fd).map(Inbox)
     }
 }
 
-fn pass_on(end: &UnixDatagram) -> io::Result<RawFd> {
-    set_cloexec(end.as_raw_fd(), false)?;
-    Ok(end.as_raw_fd())
+impl AsRawFd for Outbox {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl AsRawFd for Inbox {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
 }
 
 fn adopt(fd: RawFd) -> Option<UnixDatagram> {
@@ -135,14 +132,18 @@ mod tests {
         let taken = (0..100_000).take_while(|_| to.send(&long) == Sent::Taken).count();
         assert!((1..100_000).contains(&taken) && to.send(&long) == Sent::Full, "{taken}");
         drop(from);
-        assert_eq!((to.send(b"x"), to.send(b"x")), (Sent::Gone, Sent::Gone));
+        // (A process that another test is just starting has a copy for a moment.)
+        let since = std::time::Instant::now();
+        while to.send(b"x") != Sent::Gone {
+            assert!(since.elapsed() < std::time::Duration::from_secs(10), "nobody reads it");
+        }
+        assert_eq!(to.send(b"x"), Sent::Gone);
     }
 
     #[test]
     fn only_such_an_end_is_adopted() {
         let (to, from) = pair().unwrap();
-        let fd = to.pass_on().unwrap();
-        assert_eq!(fd, to.0.into_raw_fd());
+        let fd = to.0.into_raw_fd();
         assert_eq!(Outbox::adopt(fd).unwrap().send(b"hello"), Sent::Taken);
         assert_eq!(from.recv(&mut [0; 9]).unwrap(), 5);
 

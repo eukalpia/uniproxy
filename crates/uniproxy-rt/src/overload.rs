@@ -96,6 +96,27 @@ pub(crate) async fn beat_beside(slot: Option<usize>) {
 
 /// How long a thread's loop may stop before the watchdog acts.
 pub const WATCHDOG: Duration = Duration::from_secs(10);
+/// How often the watchdog looks.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// What the watchdog has seen of one loop. It counts its own looks and not the time: while the process is
+/// frozen (`docker pause`, a snapshot of the machine) the clock goes on, but neither the loops nor the
+/// watchdog do, and afterwards the loops need a moment to beat again.
+#[derive(Clone, Copy, Default)]
+struct Watched {
+    beat: u64,
+    /// So many looks have found the same beat.
+    same: u64,
+}
+
+impl Watched {
+    /// Whether the loop has stood still for too long, now that its last beat is this one.
+    fn is_stuck(&mut self, beat: u64) -> bool {
+        self.same = if beat != 0 && beat == self.beat { self.same + 1 } else { 0 };
+        self.beat = beat;
+        self.same >= WATCHDOG.as_secs() / LOOK.as_secs()
+    }
+}
 
 /// Starts the watchdog thread once per process: a runtime thread whose loop has not run for
 /// [`WATCHDOG`] is stuck (an endless task, a blocking call); its connections are dead. The
@@ -108,40 +129,34 @@ pub(crate) fn start_watchdog() {
     }
     STARTED.call_once(|| {
         let _ = std::thread::Builder::new().name("uniproxy-watchdog".into()).spawn(|| {
+            let mut threads = vec![Watched::default(); MAX_THREADS];
+            let mut beside = [Watched::default(); MAX_BESIDE];
             loop {
-                std::thread::sleep(Duration::from_secs(1));
-                let now = epoch_ms();
+                std::thread::sleep(LOOK);
                 let n = (THREADS.load(Relaxed) as usize).min(MAX_THREADS);
-                for (i, beat) in THREAD_BEAT_MS[..n].iter().enumerate() {
-                    let last = beat.load(Relaxed);
-                    if last != 0 && now.saturating_sub(last) > WATCHDOG.as_millis() as u64 {
-                        note!(
-                            "watchdog: event loop of thread {i} has not run for {} ms (stuck task or blocking call); exiting so the supervisor restarts the process",
-                            now - last
-                        );
-                        note::flush();
-                        std::process::abort();
+                for (i, (beat, watched)) in THREAD_BEAT_MS[..n].iter().zip(&mut threads).enumerate() {
+                    if watched.is_stuck(beat.load(Relaxed)) {
+                        give_up(&i.to_string(), watched.beat);
                     }
                 }
-                for (i, beat) in BESIDE_BEAT_MS.iter().enumerate() {
-                    let last = beat.load(Relaxed);
-                    if last != 0 && now.saturating_sub(last) > WATCHDOG.as_millis() as u64 {
-                        let label = BESIDE_NAMES
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)[i]
-                            .clone()
-                            .unwrap_or_else(|| format!("beside-{i}"));
-                        note!(
-                            "watchdog: event loop of thread {label} has not run for {} ms (stuck task or blocking call); exiting so the supervisor restarts the process",
-                            now - last
-                        );
-                        note::flush();
-                        std::process::abort();
+                for (i, (beat, watched)) in BESIDE_BEAT_MS.iter().zip(&mut beside).enumerate() {
+                    if watched.is_stuck(beat.load(Relaxed)) {
+                        let name = BESIDE_NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i].clone();
+                        give_up(&name.unwrap_or_else(|| format!("beside-{i}")), watched.beat);
                     }
                 }
             }
         });
     });
+}
+
+fn give_up(thread: &str, beat: u64) -> ! {
+    note!(
+        "watchdog: event loop of thread {thread} has not run for {} ms (stuck task or blocking call); exiting so the supervisor restarts the process",
+        epoch_ms().saturating_sub(beat)
+    );
+    note::flush();
+    std::process::abort();
 }
 
 /// A thread that leaves the runtime is no longer watched.
@@ -246,5 +261,21 @@ pub(crate) async fn monitor(index: usize, threads: usize) {
             THREAD_LEVEL[index].store(next, Relaxed);
             recompute();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Watched;
+
+    #[test]
+    fn a_loop_is_stuck_when_many_looks_find_the_same_beat() {
+        let mut w = Watched::default();
+        // One that has not begun, or has ended, is not watched.
+        assert!((0..100).all(|_| !w.is_stuck(0)));
+        assert!((1..100).all(|beat| !w.is_stuck(beat)));
+        // However late a look comes, it is one look.
+        assert!((0..9).all(|_| !w.is_stuck(99)) && !w.is_stuck(20_000));
+        assert_eq!((0..11).map(|_| w.is_stuck(20_000)).position(|stuck| stuck), Some(9));
     }
 }

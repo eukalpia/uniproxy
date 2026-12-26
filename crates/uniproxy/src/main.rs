@@ -29,6 +29,7 @@ mod tcp_listeners;
 mod tcp_log;
 mod http3;
 mod log_forward;
+mod log_servers;
 mod peers;
 mod rings;
 mod vrrp;
@@ -66,10 +67,8 @@ fn main() -> ExitCode {
         supervisor::run(&args)
     } else {
         lifecycle::install_signal_handling();
-        if worker {
-            lifecycle::watch_master();
-        }
-        serve(&args, worker, started)
+        let watched = if worker { lifecycle::watch_master() } else { Ok(()) };
+        watched.and_then(|()| serve(&args, worker, started))
     };
     lifecycle::remove_pidfile();
     let code = match done {
@@ -138,27 +137,29 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     });
     let [client, server] = sockopts::buffers(&config);
     uniproxy_io::sockbuf::set(client, server);
-    // Without a master this process writes the pid file; a worker never does.
-    if !worker && let Some(p) = &config.run.pidfile {
-        lifecycle::write_pidfile(p)?;
-    }
     if !worker {
         sockopts::note_backlog(&config);
     }
     let runtime = Runtime::new(args.threads);
     let services = services::Services::build(&config, &runtime, args.threads, room.files, args.source.dir())?;
     let _ = lifecycle::CONNECTIONS.set(services.global.clone());
+    // Without a master this process writes the pid file; a worker never does. Not before the ports are open: a
+    // second start by mistake ends there, and leaves the file of the first one alone.
+    if !worker && let Some(p) = &config.run.pidfile {
+        lifecycle::write_pidfile(p)?;
+    }
     // Every port is open and every key file read: drop root now, before serving.
     let rights = services.rights(&config);
     services.before_drop(&config)?;
+    services.make_storage(&config.run)?;
     lifecycle::drop_privileges(&config.run, rights)?;
     services.start_after_drop(&config)?;
     // With no master, this process writes its own state, from here on without the rights it had.
     if !worker && let Some(state) = config.server_state.as_ref().filter(|s| s.save) {
-        server_state::check_dir(&server_state::path_of(state, args.source.dir()))?;
+        server_state::check_dir("server_state.file", &server_state::path_of(state, args.source.dir()))?;
     }
     if let Some(file) = &config.stats_file {
-        server_state::check_dir(&stats_file::path_of(file, args.source.dir()))?;
+        lifecycle::unless_after_crash(server_state::check_dir("stats_file", &stats_file::path_of(file, args.source.dir())))?;
     }
     services::Services::check_rights(rights, &config)?;
     let cpus = pinned_cpus(&config)?;
@@ -170,7 +171,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     uniproxy_io::inherit::signal_ready();
     if !worker {
         let systemd = notify::Systemd::from_env();
-        systemd.tell("READY=1");
+        systemd.ready();
         systemd.keep_telling();
     }
     uniproxy_rt::note::mark_serving();

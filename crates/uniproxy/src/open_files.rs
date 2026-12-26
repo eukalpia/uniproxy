@@ -35,8 +35,7 @@ pub(crate) struct Room {
 /// Sets the limit on open files and says what may be open at once under it: the connections that
 /// `limits.max_connections` wants, or as many as there is room for, and files if a site sends some.
 ///
-/// The limit is `run.max_open_files`; without it, what all that takes, as far as the system
-/// and `run.open_files_hard` allow. What the system refuses is an error with `run.strict_limits`, and a note otherwise.
+/// The limit is `run.max_open_files`; without it, as much as the system and `run.open_files_hard` allow. What the system refuses is an error with `run.strict_limits`, and a note otherwise.
 pub(crate) fn divide(config: &Config) -> Result<Room, String> {
     let (run, wanted) = (&config.run, config.limits.max_connections);
     let mut routes = config.sites.iter().flat_map(|site| &site.routes);
@@ -53,7 +52,13 @@ pub(crate) fn divide(config: &Config) -> Result<Room, String> {
     }
     let limit = match run.max_open_files {
         Some(_) => rlimit::open_files().map(|(soft, _)| soft),
-        None => rlimit::raise_open_files(needed.min(run.open_files_hard.unwrap_or(u64::MAX))),
+        None => {
+            let most = run.open_files_hard.unwrap_or(u64::MAX);
+            // First what all that takes, for which root may raise the hard limit. Then all that the system allows: a
+            // client of HTTP/2 or HTTP/3 may have a hundred requests at once, each with a server of its own.
+            let raised = rlimit::raise_open_files(needed.min(most)).and_then(|_| rlimit::open_files());
+            raised.and_then(|(_, hard)| rlimit::raise_open_files(hard.min(most)))
+        }
     };
     let limit = limit.map_err(|e| format!("the limit on open files: {e}"))?;
     let Room { connections: fit, files, pipes } = room(limit, files, pipes);

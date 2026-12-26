@@ -19,7 +19,7 @@ fn loggers_are_named_lists_of_targets_written_like_log_targets() {
 
 #[test]
 fn a_logger_list_with_a_bad_target_is_an_error_with_its_place() {
-    let err = load("loggers:\n  audit:\n    - \"udp@nowhere local0\"\n").unwrap_err();
+    let err = load("loggers:\n  audit:\n    - \"udp@no/where local0\"\n").unwrap_err();
     assert!(err.contains("audit") || err.contains("udp"), "{err}");
 }
 

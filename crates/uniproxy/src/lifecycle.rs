@@ -27,16 +27,23 @@ pub(crate) fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes the pid file this process wrote, if any. Also called before a forced exit, which
-/// skips destructors.
+/// Whether a pid file can be written there, told before anything else is done.
+pub(crate) fn check_pidfile(path: &std::path::Path) -> Result<(), String> {
+    uniproxy_io::file::check_dir_writable(path).map_err(|e| format!("run.pidfile {}: {e}", path.display()))
+}
+
+/// Removes the pid file this process wrote, if any, and if it is not of another process by now. Also
+/// called before a forced exit, which skips destructors.
 pub(crate) fn remove_pidfile() {
-    if let Some(p) = PIDFILE.get() {
+    if let Some(p) = PIDFILE.get()
+        && std::fs::read_to_string(p).is_ok_and(|pid| pid.trim() == std::process::id().to_string())
+    {
         let _ = std::fs::remove_file(p);
     }
 }
 
-/// `run.user` and `run.group`.
-fn identity(run: &uniproxy_config::model::RunAs) -> Result<(Option<uniproxy_io::privs::Account>, Option<u32>), String> {
+/// `run: { user, group }`: who this process will be.
+pub(crate) fn identity(run: &uniproxy_config::model::RunAs) -> Result<(Option<uniproxy_io::privs::Account>, Option<u32>), String> {
     use uniproxy_io::privs;
     let user = run.user.as_deref().map(privs::lookup_user).transpose().map_err(|e| format!("run.user: {e}"))?;
     let group = run.group.as_deref().map(privs::lookup_group).transpose().map_err(|e| format!("run.group: {e}"))?;
@@ -89,17 +96,26 @@ static ANSWER: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>> = std::sy
 
 type LastWord = Box<dyn FnOnce() + Send>;
 
-/// What has to be done before the process ends: lines of the logs are on their way.
-static LAST_WORDS: Mutex<Vec<LastWord>> = Mutex::new(Vec::new());
+/// What has to be done before the process ends: lines of the logs are on their way. First and after it.
+static LAST_WORDS: Mutex<[Vec<LastWord>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
 
 /// `word` is done when the process ends in good order. It may take a second or two, not more.
 pub(crate) fn at_the_end(word: impl FnOnce() + Send + 'static) {
-    LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner).push(Box::new(word));
+    LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner)[0].push(Box::new(word));
+}
+
+/// The same when all of [`at_the_end`] is done: for what the logs write to with their last words.
+pub(crate) fn after_the_logs(word: impl FnOnce() + Send + 'static) {
+    LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner)[1].push(Box::new(word));
+}
+
+fn say_last_words() {
+    let words = std::mem::take(&mut *LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner));
+    words.into_iter().filter(|words| !words.is_empty()).for_each(say);
 }
 
 /// Nobody waits for long: a disk or a server that takes nothing does not keep the process.
-fn say_last_words() {
-    let words = std::mem::take(&mut *LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner));
+fn say(words: Vec<LastWord>) {
     let (done, all_done) = std::sync::mpsc::channel::<()>();
     for word in words {
         let done = done.clone();
@@ -145,8 +161,8 @@ pub(crate) fn install_signal_handling() {
             let mut began = false;
             loop {
                 match uniproxy_io::signal::wait_termination() {
-                    Ok(libc::SIGHUP) => {
-                        note!("SIGHUP: reload is done by the master process (this one runs with --no-supervisor or as a worker)");
+                    Ok(libc::SIGHUP | libc::SIGUSR2) => {
+                        note!("a signal to reload: it is done by the master process (this one runs with --no-supervisor or as a worker)");
                     }
                     Ok(libc::SIGUSR1) => drop(crate::server_state::answer()),
                     Ok(sig) if began && supervised => {
@@ -192,23 +208,56 @@ fn spawn_grace_watch() {
     });
 }
 
+/// Set by the master for a worker that takes the place of one that has crashed.
+pub(crate) const CRASH_ENV: &str = "UNIPROXY_AFTER_CRASH";
+
+/// Whether this worker takes the place of one that has crashed. Nobody is there then who could put
+/// something right, and the clients wait. So what a worker only writes to or tells others of (logs,
+/// statistics) does not keep it from serving if it is not there: it says so and tries again. At a start and
+/// at a reload the same thing is an error.
+pub(crate) fn after_crash() -> bool {
+    static IS: OnceLock<bool> = OnceLock::new();
+    *IS.get_or_init(|| std::env::var_os(CRASH_ENV).is_some())
+}
+
+/// What `after_crash` lets pass.
+pub(crate) fn unless_after_crash(done: Result<(), String>) -> Result<(), String> {
+    match done {
+        Err(e) if after_crash() => {
+            note!("warning: {e}; going on without it");
+            Ok(())
+        }
+        done => done,
+    }
+}
+
+/// The master tells every worker its pid. By the time that a worker asks for its parent the master may be
+/// dead, and then it would look after somebody else.
+pub(crate) const MASTER_PID_ENV: &str = "UNIPROXY_MASTER_PID";
+
 /// A worker whose master is gone (killed) finishes its connections and exits, instead of
-/// running unsupervised forever.
-pub(crate) fn watch_master() {
-    let master = uniproxy_io::inherit::parent_pid();
+/// running unsupervised forever. One whose master is gone already does not start.
+pub(crate) fn watch_master() -> Result<(), String> {
+    let parent = uniproxy_io::inherit::parent_pid;
+    // (A master of an older version does not tell.)
+    let master = std::env::var(MASTER_PID_ENV).ok().and_then(|pid| pid.parse().ok()).unwrap_or_else(parent);
+    if parent() != master {
+        return Err("the master process is gone".into());
+    }
     std::thread::Builder::new()
         .name("uniproxy-master-watch".into())
         .spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                if uniproxy_io::inherit::parent_pid() != master {
+                if parent() != master {
                     note!("the master process is gone: graceful shutdown");
                     let _ = uniproxy_io::inherit::kill(std::process::id(), libc::SIGTERM);
                     return;
                 }
             }
         })
-        .expect("master watch thread");
+        .map(drop)
+        .map_err(|e| format!("no thread to watch the master: {e}"))
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use uniproxy_addr::Addr;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::{Admin, HostNames};
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, SendHostname, TcpListener};
+use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, RunAs, SendHostname, TcpListener};
 use uniproxy_core::gate::Global;
 use uniproxy_core::health::Begun;
 use uniproxy_core::mail::{Alert, Mail};
@@ -22,7 +22,7 @@ use uniproxy_core::tcp::{Handshake, serve_pools};
 use uniproxy_http::{Entrance, HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
 use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_io::privs::Rights;
-use uniproxy_log::{LogHandle, LogOptions, Logger, RingSet, Sink};
+use uniproxy_log::{Around, LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 use uniproxy_tls::ServedCerts;
 
@@ -58,7 +58,8 @@ pub(crate) struct Services {
     admin: Mutex<Option<AdminSlot>>,
     logs: ThreadLogs,
     tcp_logs: TcpLogs,
-    rings: Arc<RingSet>,
+    /// The rings, and the addresses of the log servers.
+    around: Around,
     log_forwards: Vec<Forwarder>,
     /// Follows the addresses of the servers until dropped.
     _names: Arc<Names>,
@@ -172,12 +173,13 @@ impl Services {
         }
         let routes = config.log_routes()?;
         let rings = Arc::new(rings::create(&config.rings)?);
-        let loggers = loggers(config, &routes, &rings)?;
+        let around = Around { rings: rings.clone(), names: crate::log_servers::find(config)?, patient: lifecycle::after_crash() };
+        let loggers = loggers(config, &routes, &around)?;
         if !config.spoe.is_empty() {
-            let agents = start_spoe_agents(config, &rings)?;
+            let agents = start_spoe_agents(config, &around)?;
             lookups.ask_agents(agents);
         }
-        let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &rings, runtime)?;
+        let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &around, runtime)?;
         log_forwards.iter().for_each(|f| lifecycle::at_the_end(f.last_words()));
         // Each thread gets its own handle per handle spec: its ring, and the tag of the spec.
         let handles = |used: bool| -> ThreadLogs {
@@ -265,19 +267,34 @@ impl Services {
         }
         // Now, for the threads begin with their clients whenever each of them is ready.
         let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
-        Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, stick, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, rings, log_forwards })
+        Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, stick, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_forwards })
+    }
+
+    /// Before root becomes another user: makes the place where that one will write certificates. (Within a
+    /// chroot it is the operator who makes it.)
+    pub(crate) fn make_storage(&self, run: &RunAs) -> Result<(), String> {
+        if uniproxy_io::effective_uid() == 0
+            && run.chroot.is_none()
+            && let (Some(user), group) = lifecycle::identity(run)?
+            && let Some(acme) = self.http.as_ref().map(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner())).as_ref().and_then(|acme| acme.as_ref())
+        {
+            acme.make_storage(Some(user.uid), group.or(Some(user.gid)));
+        }
+        Ok(())
     }
 
     /// Starts background network tasks that must run under the final unprivileged credentials
     /// (after [`lifecycle::drop_privileges`]).
     pub(crate) fn start_after_drop(&self, config: &Config) -> Result<(), String> {
-        rings::forward(&self.rings, &config.rings)?;
+        rings::forward(&self.around, &config.rings)?;
         if let Some(http) = &self.http {
-            http.svc.start_disk_caches()?;
+            lifecycle::unless_after_crash(http.svc.start_disk_caches())?;
         }
-        if config.run.chroot.is_some()
-            && self.http.as_ref().is_some_and(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).is_some())
-        {
+        let acme = self.http.as_ref().map(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()));
+        if let Some(acme) = acme.as_ref().and_then(|acme| acme.as_ref()) {
+            acme.check_storage(config.run.user.as_deref());
+        }
+        if config.run.chroot.is_some() && acme.is_some_and(|acme| acme.is_some()) {
             note!(
                 "warning: run.chroot is set while ACME is enabled; ensure the ACME state directory, \
                  CA trust store, and resolver configuration exist inside the chroot"
@@ -289,7 +306,7 @@ impl Services {
     /// Makes the directories that the process could not make as the user that it will run as.
     pub(crate) fn before_drop(&self, config: &Config) -> Result<(), String> {
         let Some(http) = &self.http else { return Ok(()) };
-        http.svc.make_cache_dirs(lifecycle::owner(&config.run)?, config.run.chroot.as_deref())
+        lifecycle::unless_after_crash(http.svc.make_cache_dirs(lifecycle::owner(&config.run)?, config.run.chroot.as_deref()))
     }
 
     /// Tells the workers before this one that it serves now. Nothing may fail after it.
@@ -442,6 +459,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
         tcpl::warn_about_routes(t);
     }
     rings::create(&config.rings)?;
+    crate::log_servers::find(config)?;
     peers::check(config, &stick_tables(config, 1)?, dir)?;
     let routes = config.log_routes()?;
     for (route, listener) in routes.tcp.iter().zip(&config.tcp) {
@@ -509,6 +527,7 @@ fn http_options(acls: &AclSet, dir: Option<&Path>, mail: Option<Arc<Mail>>) -> H
         lists: acls.lists().clone(),
         bandwidth: Some(acls.bandwidth().clone()),
         mail,
+        after_crash: lifecycle::after_crash(),
         ..HttpOptions::default()
     }
 }
@@ -619,17 +638,18 @@ fn log_hostname(config: &Config) -> Option<String> {
 /// The access log: one background writer per logger, one lock-free ring per event-loop thread and
 /// logger. Each writer also sends its lines to its syslog targets, so no proxy thread waits on the
 /// network.
-fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<Logger>, String> {
+fn loggers(config: &Config, routes: &LogRoutes, around: &Around) -> Result<Vec<Logger>, String> {
     let hostname = log_hostname(config);
     routes
         .writers
         .iter()
         .map(|spec| {
             let targets = spec.targets.iter().map(|t| t.text.as_str());
-            let syslog = uniproxy_log::syslog_targets_in(&config.log.tag, hostname.clone(), rings, targets).map_err(|e| format!("log.targets: {e}"))?;
+            let syslog = uniproxy_log::syslog_targets_in(&config.log.tag, hostname.clone(), around, targets).map_err(|e| format!("log.targets: {e}"))?;
             let sink = match (&config.log.access, spec.access) {
                 (AccessLog::Stdout, true) => Sink::Stdout,
                 (AccessLog::Stderr, true) => Sink::Stderr,
+                (AccessLog::File(p), true) if around.patient => Sink::PatientFile(p.clone()),
                 (AccessLog::File(p), true) => Sink::File(p.clone()),
                 _ => Sink::Discard,
             };
@@ -640,7 +660,7 @@ fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<L
 
 /// Starts one background thread per configured SPOE engine and wires its activity logging
 /// (`SPOE.txt` section 4) to syslog targets or stderr when enabled.
-fn start_spoe_agents(config: &Config, rings: &Arc<RingSet>) -> Result<Arc<uniproxy_core::agents::AgentSet>, String> {
+fn start_spoe_agents(config: &Config, around: &Around) -> Result<Arc<uniproxy_core::agents::AgentSet>, String> {
     let hostname = log_hostname(config);
     let mut spoe_loggers = Vec::new();
     let mut spoe_configs = Vec::with_capacity(config.spoe.len());
@@ -657,7 +677,7 @@ fn start_spoe_agents(config: &Config, rings: &Arc<RingSet>) -> Result<Arc<unipro
             }
             let tag = engine.log.tag.as_deref().unwrap_or(&config.log.tag);
             if !targets.is_empty() {
-                let syslog = uniproxy_log::syslog_targets_in(tag, hostname.clone(), rings, targets)
+                let syslog = uniproxy_log::syslog_targets_in(tag, hostname.clone(), around, targets)
                     .map_err(|e| format!("spoe.{}.log: {e}", engine.name))?;
                 let logger = Logger::try_start_with_syslog(Sink::Discard, LogOptions::default(), syslog)
                     .map_err(|e| format!("spoe.{}.log: {e}", engine.name))?;

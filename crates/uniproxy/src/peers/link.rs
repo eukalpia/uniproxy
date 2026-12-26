@@ -17,7 +17,8 @@ use uniproxy_peers::{Role, Session};
 use uniproxy_rt::{self as rt, LocalAccept, TcpStream, note};
 use uniproxy_tls::{Conn, ServerName, TlsClientStream, TlsStream};
 
-use super::hub::{Hub, MAX_ACCEPTED};
+use super::hub::Hub;
+use super::seats::Seat;
 
 /// How often a session runs its timers, and the local copy is compared with the stick tables.
 const TICK: Duration = Duration::from_millis(100);
@@ -32,6 +33,8 @@ pub(super) const TEACH: Duration = Duration::from_secs(5);
 /// Time for the new process to answer the hello of a handover. Nobody answers when there is no
 /// new process (the master keeps the port open), and then the stop must not wait for the teaching.
 const HANDOVER_HELLO: Duration = Duration::from_millis(500);
+/// The same for its TLS handshake, which costs a busy machine more.
+const HANDOVER_TLS: Duration = Duration::from_secs(1);
 
 /// Copies local updates into the sessions' tables, for ever. A batch of updates is copied per
 /// turn, and the thread goes on with its other tasks between batches.
@@ -86,14 +89,11 @@ pub(super) async fn accept(hub: Rc<Hub>, from: LocalAccept) {
             hub.refused(peer.ip());
             continue;
         }
-        if hub.accepted.get() >= MAX_ACCEPTED {
-            // Closed at once: a stranger does not get a session to hold.
-            continue;
-        }
-        hub.accepted.set(hub.accepted.get() + 1);
+        // Without a place it is closed at once: a stranger does not get a session to hold.
+        let Some(seat) = hub.seat(peer.ip()) else { continue };
         let hub = hub.clone();
         rt::spawn(async move {
-            let _slot = Slot(hub.clone());
+            let _slot = Slot(hub.clone(), seat);
             let Some(conn) = answer(&hub, tcp).await else { return };
             // With TLS the certificate says who the peer is; without it, the address does.
             // With `any_name` the certificate is only checked by the CA: the address decides, as
@@ -136,7 +136,7 @@ pub(super) async fn handover(hub: Rc<Hub>, addr: SocketAddr, budget: Duration) {
     let Ok(Ok(tcp)) = rt::timeout(budget, TcpStream::connect(addr)).await else {
         return;
     };
-    let Some(conn) = dial(&hub, tcp, addr, None).await else {
+    let Ok(Some(conn)) = rt::timeout(HANDOVER_TLS.min(budget), dial(&hub, tcp, addr, None)).await else {
         return;
     };
     let Some((mut s, serial)) = hub.session(Role::Connect, &hub.local, true, true) else {
@@ -177,11 +177,11 @@ fn identity_of(conn: &Conn) -> Vec<String> {
 }
 
 /// Gives the slot of an accepted connection back when its task ends.
-struct Slot(Rc<Hub>);
+struct Slot(Rc<Hub>, Seat);
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.accepted.set(self.0.accepted.get().saturating_sub(1));
+        self.0.leave(self.1);
     }
 }
 

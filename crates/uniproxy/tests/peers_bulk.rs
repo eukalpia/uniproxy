@@ -247,3 +247,46 @@ fn a_member_given_by_a_host_name_is_followed() {
         thread::sleep(Duration::from_millis(200));
     }
 }
+
+/// The one that is asked for the table is there and says nothing of it. After a while another one is asked:
+/// after a restart the tables would otherwise have only what is new.
+#[test]
+fn a_member_that_does_not_answer_does_not_keep_the_others_from_being_asked() {
+    let (pa, pb, pc) = (free_port(), free_port(), free_port());
+    let text = config("pa", free_port(), free_port(), [pa, pb], backend());
+    let third = format!("      pc: {{ address: \"127.0.0.1:{pc}\" }}\nstick_tables:");
+    let _a = start(&write_config("mute-a", &text.replace("stick_tables:", &third)));
+
+    let began = Instant::now();
+    let join = |name: &str| {
+        let link = connect(pa);
+        link.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        (link, Session::new(Role::Connect, name, "pa").unwrap())
+    };
+    // Whether it has been asked after one more turn.
+    let turn = |(link, s): &mut (TcpStream, Session)| {
+        let mut events = s.on_tick(began.elapsed().as_millis() as u64);
+        while let Some(frame) = s.poll_output() {
+            link.write_all(&frame).unwrap();
+        }
+        let mut buf = [0; 65536];
+        match link.read(&mut buf) {
+            Ok(0) => panic!("the proxy closed the link"),
+            Ok(n) => events.extend(s.feed(&buf[..n])),
+            Err(_) => {}
+        }
+        events.iter().any(|e| matches!(e, Event::ResyncRequested))
+    };
+    let mut mute = join("pb");
+    while !turn(&mut mute) {
+        assert!(began.elapsed() < Duration::from_secs(20), "the first one is not asked");
+    }
+    let asked = Instant::now();
+    let mut other = join("pc");
+    while !turn(&mut other) {
+        assert!(asked.elapsed() < Duration::from_secs(15), "the second one is not asked");
+        // It lives, and that is all that is known of it.
+        mute.0.write_all(&[0, 4]).unwrap();
+        let _ = mute.0.read(&mut [0; 4096]);
+    }
+}

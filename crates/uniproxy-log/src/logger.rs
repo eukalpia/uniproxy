@@ -1,6 +1,6 @@
 //! The single background writer thread and the public [`Logger`].
 
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -27,6 +27,9 @@ pub enum Sink {
     /// followed when it is a link (see `file.rs`). When another file has the name, or none, the log goes
     /// on in that one within a second or so.
     File(PathBuf),
+    /// The same, but if it cannot be opened, this is said, and it is tried again every few seconds. Until
+    /// then the lines are lost.
+    PatientFile(PathBuf),
     /// Lines are formatted and counted, then thrown away.
     Discard,
 }
@@ -104,11 +107,11 @@ impl Logger {
     }
 
     #[cfg(test)]
-    fn start_writer(out: Box<dyn Write + Send>, opts: LogOptions) -> Logger {
-        Self::spawn(out, opts, None)
+    fn start_writer(out: Box<dyn io::Write + Send>, opts: LogOptions) -> Logger {
+        Self::spawn(Out::new(out, WRITE_BUF_BYTES), opts, None)
     }
 
-    fn spawn(out: Box<dyn Write + Send>, opts: LogOptions, syslog: Option<LogTargets>) -> Logger {
+    fn spawn(out: Out, opts: LogOptions, syslog: Option<LogTargets>) -> Logger {
         let syslog = syslog.map(|t| Arc::new(Mutex::new(t)));
         let ring_cap = opts
             .ring_bytes_per_thread
@@ -121,7 +124,7 @@ impl Logger {
             rx,
             stop: Arc::clone(&stop),
             rings: Vec::new(),
-            out: Out::new(out, WRITE_BUF_BYTES),
+            out,
             scratch: vec![0; SCRATCH_BYTES],
             flush_every: opts.flush_every,
             pending_dropped: 0,
@@ -169,12 +172,17 @@ impl Drop for Logger {
     }
 }
 
-fn open_sink(sink: Sink) -> io::Result<Box<dyn Write + Send>> {
+fn open_sink(sink: Sink) -> io::Result<Out> {
+    let open = |sink| Out::new(sink, WRITE_BUF_BYTES);
     Ok(match sink {
-        Sink::Stdout => Box::new(io::stdout()),
-        Sink::Stderr => Box::new(io::stderr()),
-        Sink::Discard => Box::new(io::sink()),
-        Sink::File(path) => Box::new(LogFile::open(&path)?),
+        Sink::Stdout => open(Box::new(io::stdout())),
+        Sink::Stderr => open(Box::new(io::stderr())),
+        Sink::Discard => open(Box::new(io::sink())),
+        Sink::File(path) => open(Box::new(LogFile::open(&path)?)),
+        Sink::PatientFile(path) => match LogFile::open(&path) {
+            Ok(file) => open(Box::new(file)),
+            Err(e) => Out::failing(Box::new(LogFile::closed(&path)), WRITE_BUF_BYTES, &e),
+        },
     })
 }
 
@@ -315,6 +323,7 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::sync::{Condvar, Mutex};
     use std::time::Instant;
 

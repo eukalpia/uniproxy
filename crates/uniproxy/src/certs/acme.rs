@@ -229,6 +229,30 @@ fn jittered(pause: Duration) -> Duration {
     pause + Duration::from_nanos(if spread == 0 { 0 } else { nanos % spread })
 }
 
+/// What has become of a round.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Round {
+    Done,
+    /// The authority was asked in vain, or for a part of it.
+    Failed,
+    /// Nobody was asked: what it gives could not be kept.
+    NoRoom,
+}
+
+impl Plan {
+    /// Whether the certificates of `orders` can be written where the section keeps them. A storage that is
+    /// missing is made.
+    fn has_room<'a>(&self, orders: impl IntoIterator<Item = &'a Order>) -> Result<(), String> {
+        use uniproxy_io::file;
+        let of_names = orders.into_iter().map(|o| self.storage.join(&o.cert)).filter(|dir| std::fs::symlink_metadata(dir).is_ok());
+        let try_dir = |dir: PathBuf| {
+            let done = file::create_dir_all_no_follow(&dir).and_then(|()| file::check_dir_writable(&dir.join("cert.pem")));
+            done.map_err(|e| format!("tls.storage: {} cannot be written: {e}", dir.display()))
+        };
+        std::iter::once(self.storage.clone()).chain(of_names).try_for_each(try_dir)
+    }
+}
+
 /// The state of a section while the task runs.
 struct Section {
     plan: Plan,
@@ -270,6 +294,32 @@ impl Acme {
             }
         }
         Acme { challenges: ChallengeStore::new(), control: Control::new(rows), plans, certs, scheduler, dns }
+    }
+
+    /// The directories of the sections, for the user that will write there: `/var/lib` is closed to it. Called
+    /// by root before it gives up its rights. What goes wrong is seen by [`Acme::check_storage`].
+    pub(crate) fn make_storage(&self, uid: Option<u32>, gid: Option<u32>) {
+        for plan in &self.plans {
+            let _ = uniproxy_io::file::make_dir_for(&plan.storage, uid, gid);
+        }
+    }
+
+    /// Tells the operator, with the rights that this process has kept, when no certificate could be written. It
+    /// is no reason not to serve: those that are there are good for weeks.
+    pub(crate) fn check_storage(&self, user: Option<&str>) {
+        /// Certificates that are looked at: whoever is wrong about one is wrong about all, and there may be thousands.
+        const SOME: usize = 20;
+        for plan in &self.plans {
+            if let Err(e) = plan.has_room(plan.orders.iter().take(SOME)) {
+                let user = user.map_or_else(|| uniproxy_io::effective_uid().to_string(), str::to_owned);
+                note!(
+                    "warning: {e}. No certificate of the section {} can be issued or renewed until the user {user} may write there: \
+                     chown -R {user} {}, or give another directory in tls.storage",
+                    plan.name,
+                    plan.storage.display()
+                );
+            }
+        }
     }
 
     /// The control of the runtime commands. Taken before [`run`](Self::run) consumes the task.
@@ -323,15 +373,20 @@ impl Runner {
     /// not push back the certificates that were due.
     async fn round(&self, i: usize, only: Option<Vec<String>>) {
         let section = &self.sections[i];
-        let ok = self.issue_orders(&section.plan, only.as_deref()).await;
+        let ended = self.issue_orders(&section.plan, only.as_deref()).await;
         if only.is_none() {
-            let pause = if ok {
-                section.failures.set(0);
-                RECHECK
-            } else {
-                let n = section.failures.get();
-                section.failures.set(n.saturating_add(1));
-                retry_pause(n)
+            let pause = match ended {
+                Round::Done => {
+                    section.failures.set(0);
+                    RECHECK
+                }
+                Round::Failed => {
+                    let n = section.failures.get();
+                    section.failures.set(n.saturating_add(1));
+                    retry_pause(n)
+                }
+                // The authority knows nothing of it.
+                Round::NoRoom => RETRY_BASE,
             };
             section.due.set(now_secs() + jittered(pause).as_secs() as i64);
         }
@@ -351,9 +406,10 @@ impl Runner {
         }
     }
 
-    async fn issue_orders(&self, plan: &Plan, only: Option<&[String]>) -> bool {
+    async fn issue_orders(&self, plan: &Plan, only: Option<&[String]>) -> Round {
         let mut client: Option<AcmeClient> = None;
         let mut all_ok = true;
+        let mut no_room = false;
         let mut changed = false;
         for order in &plan.orders {
             let (cp, _) = cert_files(&plan.storage, &order.cert);
@@ -365,6 +421,12 @@ impl Runner {
                 continue;
             }
             let name = order.cert.as_str();
+            // An authority gives only so many certificates for the same names: none is asked for that would be lost.
+            if let Err(e) = plan.has_room([order]) {
+                note!("acme: {name}: {e}; its certificate is not ordered before that is put right");
+                no_room = true;
+                continue;
+            }
             self.control.update(name, |r| r.running = true);
             if client.is_none() {
                 match self.client(plan).await {
@@ -372,7 +434,7 @@ impl Runner {
                     Err(e) => {
                         note!("acme: section {}: account at {}: {e}", plan.name, plan.settings.ca.as_deref().unwrap_or(LETS_ENCRYPT));
                         self.control.update(name, |r| r.running = false);
-                        return false;
+                        return Round::Failed;
                     }
                 }
             }
@@ -396,7 +458,11 @@ impl Runner {
             serve_auto(&self.certs, &plan.orders, &plan.storage);
             self.certs.publish();
         }
-        all_ok
+        match (all_ok, no_room) {
+            (false, _) => Round::Failed,
+            (true, true) => Round::NoRoom,
+            (true, false) => Round::Done,
+        }
     }
 
     /// The client of a section: its account is created or read here.

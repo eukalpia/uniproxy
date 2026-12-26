@@ -171,7 +171,8 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// most, and a request may chain several.
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Serves `admin` until accepting fails. `handshake` turns each accepted TCP connection into the
+/// Serves `admin` until the process is told to stop: a worker that a reload has replaced has the same socket as
+/// the new one, and a command that it took would change nothing for new clients. `handshake` turns each accepted TCP connection into the
 /// stream that is read and answered: the identity, for TLS, or the connection itself. It runs in
 /// the connection's own task, so a slow one holds up no other. `None` closes the connection.
 pub async fn serve<S, F, Fut>(accept: impl Into<LocalAccept>, admin: Admin, handshake: F)
@@ -183,7 +184,7 @@ where
     let (accept, admin, clients) = (accept.into(), Rc::new(admin), Rc::new(Cell::new(0)));
     let budget = Budget::default();
     let handshake = Rc::new(handshake);
-    while let Ok((tcp, _)) = accept.accept().await {
+    while let Some((tcp, _)) = accept.accept_until_shutdown().await {
         if let Some(place) = Place::take(&clients) {
             let (admin, budget, handshake) = (admin.clone(), budget.clone(), handshake.clone());
             rt::spawn(async move {

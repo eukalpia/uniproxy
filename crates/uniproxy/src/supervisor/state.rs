@@ -5,17 +5,22 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::process::Child;
 use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_admin::state_file::MAX_FILE;
 use uniproxy_config::Config;
-use uniproxy_io::inherit;
 use uniproxy_io::link::{Answers, Missed, Said};
 use uniproxy_rt::note;
 
 use crate::cli::Args;
 use crate::server_state;
+
+use super::Worker;
+use writer::Writer;
+
+mod writer;
 
 /// How often the worker is asked. When it crashes, or the machine loses its power, the file is no
 /// older than this: a server that has been back at work for months must not return to the
@@ -24,6 +29,9 @@ const EVERY: Duration = Duration::from_secs(5);
 
 /// How long an answer is waited for. Meanwhile the master does nothing else.
 const WAIT: Duration = Duration::from_secs(1);
+
+/// How long the disk is waited for, when somebody is about to read the file or the process ends.
+const DISK: Duration = Duration::from_secs(10);
 
 /// The link to a worker.
 pub(super) struct Link {
@@ -39,12 +47,12 @@ impl Link {
         Link { answers: Answers::new(from), owes: false, closed: Vec::new() }
     }
 
-    /// The state of the worker `pid` as it is now.
-    fn ask(&mut self, pid: u32) -> Result<Vec<u8>, Missed> {
+    /// The state of the worker as it is now.
+    fn ask(&mut self, worker: &mut Child) -> Result<Vec<u8>, Missed> {
         if self.owes {
             self.answer()?; // of an earlier time
         }
-        let _ = inherit::kill(pid, libc::SIGUSR1);
+        super::signal(worker, libc::SIGUSR1);
         self.owes = true;
         self.answer()
     }
@@ -83,36 +91,39 @@ impl Link {
 /// The file, if the configuration has the process write one.
 pub(super) struct Keeper {
     path: Option<PathBuf>,
-    /// A hash of what the file says.
+    writer: Option<Writer>,
+    /// A hash of what the file says, or will.
     written: Option<u64>,
     asked: Instant,
-    /// The last attempt failed, and the operator has been told.
+    /// The last worker did not answer, and the operator has been told.
     failing: bool,
 }
 
 impl Keeper {
     pub(super) fn of(config: &Config, args: &Args) -> Keeper {
         let path = config.server_state.as_ref().filter(|s| s.save).map(|s| server_state::path_of(s, args.source.dir()));
-        Keeper { path, written: None, asked: Instant::now(), failing: false }
+        Keeper { path, writer: None, written: None, asked: Instant::now(), failing: false }
     }
 
     /// Refuses the start when the file could not be written.
     pub(super) fn check(&self) -> Result<(), String> {
-        self.path.as_deref().map_or(Ok(()), server_state::check_dir)
+        self.path.as_deref().map_or(Ok(()), |path| server_state::check_dir("server_state.file", path))
     }
 
     /// Asks from time to time.
-    pub(super) fn tick(&mut self, pid: u32, link: &mut Link) {
+    pub(super) fn tick(&mut self, worker: &mut Worker) {
         if self.path.is_some() && self.asked.elapsed() >= EVERY {
-            self.save(pid, link);
+            let answer = worker.link.ask(&mut worker.process);
+            self.keep(answer);
         }
     }
 
-    /// Asks, and writes the answer.
-    pub(super) fn save(&mut self, pid: u32, link: &mut Link) {
+    /// Asks, and writes the answer before the next worker reads it.
+    pub(super) fn save(&mut self, worker: &mut Worker) {
         if self.path.is_some() {
-            let answer = link.ask(pid);
+            let answer = worker.link.ask(&mut worker.process);
             self.keep(answer);
+            self.settle();
         }
     }
 
@@ -121,25 +132,57 @@ impl Keeper {
         if self.path.is_some() {
             let answer = link.last_words();
             self.keep(answer);
+            self.settle();
         }
     }
 
     fn keep(&mut self, answer: Result<Vec<u8>, Missed>) {
         self.asked = Instant::now();
         let Some(path) = &self.path else { return };
-        let done = answer.map_err(|e| format!("the worker did not say it: {e}")).and_then(|text| {
-            let says = substance(&text);
-            if text.is_empty() || self.written == Some(says) {
-                return Ok(());
+        let done = match answer {
+            Err(e) => Err(format!("the worker did not say it: {e}")),
+            Ok(text) if text.is_empty() => Ok(()),
+            Ok(text) => {
+                let says = substance(&text);
+                if self.written == Some(says) && !self.writer.as_ref().is_some_and(Writer::has_failed) {
+                    return;
+                }
+                let writer = self.writer.take().map_or_else(|| Writer::start(store_into(path.clone())), Ok);
+                writer.map_err(|e| e.to_string()).map(|writer| {
+                    writer.write(text);
+                    (self.writer, self.written) = (Some(writer), Some(says));
+                })
             }
-            server_state::store(path, &text).map(|()| self.written = Some(says)).map_err(|e| e.to_string())
-        });
+        };
         if let Err(e) = &done
             && !self.failing
         {
             note!("warning: server state {}: not saved: {e}", path.display());
         }
         self.failing = done.is_err();
+    }
+
+    fn settle(&self) {
+        if let (Some(path), Some(writer)) = (&self.path, &self.writer)
+            && !writer.settle(DISK)
+        {
+            note!("warning: server state {}: the disk has not taken it for {DISK:?}; going on without", path.display());
+        }
+    }
+}
+
+/// Writes the file, and tells the operator once when that is not possible any more.
+fn store_into(path: PathBuf) -> impl FnMut(&[u8]) -> bool + Send + 'static {
+    let mut failing = false;
+    move |text| {
+        let done = server_state::store(&path, text);
+        if let Err(e) = &done
+            && !failing
+        {
+            note!("warning: server state {}: not saved: {e}", path.display());
+        }
+        failing = done.is_err();
+        !failing
     }
 }
 

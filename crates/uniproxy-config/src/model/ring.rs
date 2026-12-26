@@ -1,9 +1,8 @@
 //! Кольцевые буферы журнала (`rings`, HAProxy `ring`).
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
-use uniproxy_syslog::Format;
+use uniproxy_syslog::{Format, Server};
 
 /// `rings: { <имя>: { description, format, maxlen, size, timeouts, servers } }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,8 +29,8 @@ pub struct RingDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingServer {
     pub name: String,
-    /// The addresses of `address`, tried in order.
-    pub addrs: Vec<SocketAddr>,
+    /// `address`: a name is looked up when the process starts.
+    pub server: Server,
     pub proto: LogProto,
     pub file: String,
     pub line: usize,

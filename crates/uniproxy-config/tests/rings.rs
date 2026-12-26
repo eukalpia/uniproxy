@@ -44,7 +44,7 @@ fn a_ring_takes_every_key_it_has_in_haproxy() {
     assert_eq!(r.size, 32764);
     assert_eq!((r.connect, r.server), (Duration::from_secs(5), Duration::from_secs(10)));
     assert_eq!(r.servers[0].name, "syslog1");
-    assert_eq!(r.servers[0].addrs, vec!["127.0.0.1:6514".parse::<SocketAddr>().unwrap()]);
+    assert_eq!(r.servers[0].server.addr(), Some("127.0.0.1:6514".parse::<SocketAddr>().unwrap()));
     assert_eq!(r.servers[0].proto, LogProto::OctetCount);
 }
 

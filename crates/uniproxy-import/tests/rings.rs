@@ -27,7 +27,7 @@ fn a_ring_section_becomes_a_ring_with_its_keys() {
     assert_eq!(r.size, 32 << 10);
     assert_eq!((r.connect, r.server), (Duration::from_secs(5), Duration::from_secs(10)));
     assert_eq!(r.servers[0].proto, LogProto::OctetCount);
-    assert_eq!(r.servers[0].addrs[0].to_string(), "127.0.0.1:6514");
+    assert_eq!(r.servers[0].server.to_string(), "127.0.0.1:6514");
 }
 
 #[test]

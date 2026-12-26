@@ -59,6 +59,9 @@ pub struct HttpOptions {
     /// Directory of the config file: relative `-f` pattern files and `file` replies resolve
     /// against it.
     pub config_dir: Option<std::path::PathBuf>,
+    /// The process takes the place of one that has crashed: what is not needed to serve does not keep it
+    /// from serving.
+    pub after_crash: bool,
     /// Maps and the files of ACLs, which TCP listeners share.
     pub lists: Arc<uniproxy_acl::lists::Lists>,
     /// The bandwidth limits, which TCP listeners share. `None`: those of the configuration.
@@ -99,6 +102,7 @@ impl Default for HttpOptions {
             threads: 1,
             open_files: 1024,
             config_dir: None,
+            after_crash: false,
             lists: Arc::default(),
             bandwidth: None,
             max_compressions: 256,

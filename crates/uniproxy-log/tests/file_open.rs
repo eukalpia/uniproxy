@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uniproxy_log::{LogOptions, Logger, Sink};
 
@@ -98,4 +98,59 @@ fn the_log_goes_on_in_a_new_file_when_the_old_one_is_moved() {
     let old = std::fs::read_to_string(&moved).unwrap();
     assert!(old.ends_with('\n'), "no line is divided between the two");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A worker that takes the place of one that has crashed serves whether or not its log can be written.
+#[test]
+fn a_patient_log_begins_when_its_directory_is_there() {
+    let d = dir("patient");
+    let path = d.join("later").join("access.log");
+    assert!(try_open(&path).is_err(), "without patience it is an error");
+    let logger = Logger::try_start(Sink::PatientFile(path.clone()), LogOptions::default()).unwrap();
+    let handle = logger.handle();
+    handle.log(|line| line.push_str("early"));
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::create_dir(d.join("later")).unwrap();
+    let since = Instant::now();
+    let text = loop {
+        handle.log(|line| line.push_str("here"));
+        std::thread::sleep(Duration::from_millis(100));
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if text.ends_with("here\n") {
+            break text;
+        }
+        assert!(since.elapsed() < Duration::from_secs(15), "{text}");
+    };
+    assert!(text.contains("could not be written for") && !text.contains("early"), "{text}");
+}
+
+/// `logrotate` has moved the file away, and a process that has given its rights up may not make a new one.
+#[test]
+fn without_the_right_to_make_a_new_file_the_log_goes_on_in_the_old_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("no-right");
+    let (path, moved) = (d.join("access.log"), d.join("access.log.1"));
+    let allow = |mode| fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
+    let logger = try_open(&path).unwrap();
+    let handle = logger.handle();
+    fs::rename(&path, &moved).unwrap();
+    allow(0o555);
+    let may = fs::File::create(d.join("may-i")).is_ok();
+    let until = |file: &Path, text: &str| {
+        let since = Instant::now();
+        while !fs::read_to_string(file).is_ok_and(|all| all.contains(text)) {
+            assert!(since.elapsed() < Duration::from_secs(10), "{text}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    if !may {
+        // (It looks for another file once in a second.)
+        std::thread::sleep(Duration::from_millis(1100));
+        handle.log(|line| line.push_str("still here"));
+        until(&moved, "still here\n");
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    allow(0o755);
+    handle.log(|line| line.push_str("now there"));
+    until(&path, "now there\n");
 }
