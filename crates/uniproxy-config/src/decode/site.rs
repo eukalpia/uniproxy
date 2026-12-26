@@ -13,6 +13,7 @@ use super::mail::{AlertsPatch, decode_alerts};
 
 use super::cache::decode_cache;
 use super::captures::{decode_captures, decode_unique_id};
+use super::charset::decode_charset;
 use super::compress::{decode_compress, decode_decompress};
 use super::bandwidth::limits_first;
 use super::errors_pages::decode_error_entries;
@@ -36,7 +37,7 @@ use super::visitor_id::decode_visitor_id;
 const SITE_KEYS: &[&str] = &[
     "to", "files", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
     "http_request", "http_response", "http_after_response", "compress", "decompress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options", "fastcgi", "uwsgi", "scgi", "log", "alerts", "spoe", "forward_auth", "tracing", "max_body", "mirror", "replace", "signed", "ssi", "visitor_id",
+    "unique_id", "captures", "options", "fastcgi", "uwsgi", "scgi", "log", "alerts", "spoe", "forward_auth", "tracing", "max_body", "mirror", "replace", "signed", "ssi", "visitor_id", "charset",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -150,6 +151,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
+    let charset = decode_charset(d, get(entries, "charset"));
     let site_after = match get(entries, "http_after_response") {
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
@@ -272,7 +274,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         response_headers: site_response?,
         acls: acls?,
         http_request: visitor.request.into_iter().chain(site_req?).collect(),
-        http_response: site_resp?,
+        http_response: site_resp?.into_iter().chain(charset?).collect(),
         http_after_response: site_after?.into_iter().chain(visitor.after).collect(),
     })
 }

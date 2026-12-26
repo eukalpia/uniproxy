@@ -56,15 +56,25 @@ pub(super) fn replace_schema() -> Value {
         &["from", "to"],
     );
     let list = json!({ "type": "array", "minItems": 1, "maxItems": 100, "items": one });
-    let block = object(
+    let mut block = object(
         json!({
+            "before": { "type": "string", "maxLength": 65536, "description": "Текст перед телом. С %[...] — формат журнала." },
+            "after": { "type": "string", "maxLength": 65536, "description": "Текст после тела. С %[...] — формат журнала." },
             "strings": list,
             "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию [text/html]." },
             "ignore_case": { "type": "boolean", "default": false, "description": "Не различать регистр латинских букв." }
         }),
-        &["strings"],
+        &[],
     );
+    block["anyOf"] = json!([{ "required": ["strings"] }, { "required": ["before"] }, { "required": ["after"] }]);
     json!({ "description": "Замена строк в телах ответов.", "anyOf": [{ "enum": ["off"] }, list, block] })
+}
+
+/// `charset` of a site or of a route.
+pub(super) fn charset_schema() -> Value {
+    let name = json!({ "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,40}$", "description": "Имя кодировки, например utf-8; off — ничего не добавлять." });
+    let types = json!({ "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript." });
+    json!({ "description": "Добавить charset к Content-Type ответов, где его нет. Само тело не меняется.", "anyOf": [name, object(json!({ "name": name, "types": types }), &["name"])] })
 }
 
 /// `visitor_id` of a site.
@@ -208,6 +218,7 @@ pub(super) fn site_schema() -> Value {
             "replace": { "$ref": "#/$defs/replace" },
             "signed": { "$ref": "#/$defs/signed" },
             "ssi": { "$ref": "#/$defs/ssi" },
+            "charset": { "$ref": "#/$defs/charset" },
             "mirror": { "$ref": "#/$defs/mirror", "description": "Только вместе с to. Копии запросов другим серверам." },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
@@ -327,6 +338,7 @@ pub(super) fn route_schema() -> Value {
             "replace": { "$ref": "#/$defs/replace" },
             "signed": { "$ref": "#/$defs/signed" },
             "ssi": { "$ref": "#/$defs/ssi" },
+            "charset": { "$ref": "#/$defs/charset" },
             "mirror": { "$ref": "#/$defs/mirror" },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
@@ -389,6 +401,7 @@ pub(super) fn files_schema() -> Value {
                     ]
                 },
                 "hidden": { "type": "boolean", "default": false, "description": "Имена с точкой в начале отдаются. /.well-known/ отдаётся всегда." },
+                "random_index": { "type": "boolean", "default": false, "description": "Для пути, оканчивающегося на /, — случайный файл каталога. Вместо index." },
                 "listing": { "type": "boolean", "default": false, "description": "Каталог без index показывается списком." },
                 "symlinks": { "enum": ["inside", "none", "any"], "default": "inside", "description": "inside: ссылки идут, пока остаются внутри root; none: ссылка не найдена; any: куда угодно." }
             }), &["root"])

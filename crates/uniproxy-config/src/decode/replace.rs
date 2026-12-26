@@ -12,13 +12,19 @@ const LONGEST: usize = 1024;
 /// The longest text in the place of a string.
 const LONGEST_TEXT: usize = 64 * 1024;
 
-/// `off`, a list of `{ from, to, once }`, or a block with such a list in `strings`.
+/// `off`, a list of `{ from, to, once }`, or a block with such a list in `strings`, and `before` and `after`.
 pub(super) fn decode_replace(d: &mut Diags, node: &Node) -> Option<ReplaceUse> {
     let default = || vec!["text/html".to_owned()];
+    let (mut before, mut after) = (None, None);
     let (strings, types, ignore_case) = match &node.kind {
         Kind::Scalar { text, .. } if text == "off" => return Some(ReplaceUse::Off),
         Kind::Map(_) => {
-            let entries = fields(d, node, &["strings", "types", "ignore_case"])?;
+            let entries = fields(d, node, &["before", "after", "strings", "types", "ignore_case"])?;
+            for (key, slot) in [("before", &mut before), ("after", &mut after)] {
+                if let Some(e) = get(entries, key) {
+                    *slot = Some(decode_text(d, &e.value, key)?);
+                }
+            }
             let ignore_case = match get(entries, "ignore_case") {
                 Some(e) => bool_value(d, &e.value),
                 None => Some(false),
@@ -27,12 +33,15 @@ pub(super) fn decode_replace(d: &mut Diags, node: &Node) -> Option<ReplaceUse> {
                 Some(e) => content_types(d, &e.value),
                 None => Some(default()),
             };
-            let strings = required(d, entries, node.pos, "strings").and_then(|list| decode_strings(d, list, ignore_case.unwrap_or(false)));
+            let strings = match get(entries, "strings") {
+                None if before.is_some() || after.is_some() => Some(Vec::new()),
+                _ => required(d, entries, node.pos, "strings").and_then(|list| decode_strings(d, list, ignore_case.unwrap_or(false))),
+            };
             (strings, types, ignore_case)
         }
         _ => (decode_strings(d, node, false), Some(default()), Some(false)),
     };
-    Some(ReplaceUse::On(Replace { strings: strings?, types: types?, ignore_case: ignore_case? }))
+    Some(ReplaceUse::On(Replace { before, after, strings: strings?, types: types?, ignore_case: ignore_case? }))
 }
 
 fn decode_strings(d: &mut Diags, node: &Node, ignore_case: bool) -> Option<Vec<Replacement>> {
@@ -65,6 +74,16 @@ fn decode_strings(d: &mut Diags, node: &Node, ignore_case: bool) -> Option<Vec<R
     ok.then(|| out.into_iter().map(|(r, _)| r).collect())
 }
 
+/// A text that is put into a body.
+fn decode_text(d: &mut Diags, node: &Node, key: &str) -> Option<RuleText> {
+    let given = text(d, node)?;
+    if given.len() > LONGEST_TEXT {
+        d.err(node.pos, format!("replace: {key} не длиннее 64k"), None);
+        return None;
+    }
+    Some(RuleText { text: given.to_owned(), file: d.file().to_string(), line: node.pos.line, col: node.pos.col })
+}
+
 fn decode_one(d: &mut Diags, node: &Node) -> Option<(Replacement, Pos)> {
     let entries = fields(d, node, &["from", "to", "once"])?;
     let from = required(d, entries, node.pos, "from").and_then(|n| {
@@ -75,14 +94,7 @@ fn decode_one(d: &mut Diags, node: &Node) -> Option<(Replacement, Pos)> {
         }
         Some((from.to_owned(), n.pos))
     });
-    let to = required(d, entries, node.pos, "to").and_then(|n| {
-        let to = text(d, n)?;
-        if to.len() > LONGEST_TEXT {
-            d.err(n.pos, "replace: to не длиннее 64k", None);
-            return None;
-        }
-        Some(RuleText { text: to.to_owned(), file: d.file().to_string(), line: n.pos.line, col: n.pos.col })
-    });
+    let to = required(d, entries, node.pos, "to").and_then(|n| decode_text(d, n, "to"));
     let once = match get(entries, "once") {
         Some(e) => bool_value(d, &e.value),
         None => Some(false),

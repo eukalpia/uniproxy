@@ -68,7 +68,7 @@ fn the_block_form_with_only_root_has_every_default() {
 #[test]
 fn every_key_of_the_block() {
     let src = asset_route(
-        "          root: /srv/app\n          index: [home.htm, index.html]\n          fallback: /shell.html\n          strip: true\n          precompressed: [zstd, br]\n          hidden: true\n          listing: true\n          symlinks: any\n",
+        "          root: /srv/app\n          index: [home.htm, index.html]\n          fallback: /shell.html\n          strip: true\n          precompressed: [zstd, br]\n          hidden: true\n          listing: true\n          random_index: false\n          symlinks: any\n",
     );
     let config = valid(&src);
     assert_eq!(
@@ -82,6 +82,7 @@ fn every_key_of_the_block() {
             hidden: true,
             listing: true,
             symlinks: Symlinks::Any,
+            random_index: false,
         }
     );
 }
@@ -283,4 +284,14 @@ fn the_schema_has_files_on_routes_and_sites_and_refuses_server_keys_without_to()
     }
     assert!(!refused.contains(&json!({ "required": ["timeouts"] })), "timeouts is allowed");
     assert!(!refused.contains(&json!({ "required": ["bandwidth"] })), "bandwidth is allowed");
+}
+
+#[test]
+fn a_random_index_takes_the_place_of_the_named_ones() {
+    let load = |block: &str| uniproxy_config::from_yaml(&format!("sites:\n  a.test:\n    files: {{ root: /srv, {block} }}\n"), "t.yaml");
+    let config = load("random_index: true").unwrap();
+    let files = config.sites[0].routes[0].action.proxy().unwrap().files.clone().unwrap();
+    assert!(files.random_index && files.index.is_empty());
+    let errors = load("random_index: true, index: a.html").unwrap_err();
+    assert!(errors[0].to_string().contains("index и random_index"), "{errors:?}");
 }

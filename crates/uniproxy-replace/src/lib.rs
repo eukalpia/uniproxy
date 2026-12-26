@@ -95,9 +95,15 @@ impl Strings {
         Ok(Strings { search, ignore_case, sorted, first, longest })
     }
 
+    /// None at all: every body stays as it is, but for what is put [around](Replacer::around) it.
+    pub fn none() -> Strings {
+        let search = AhoCorasick::builder().match_kind(MatchKind::LeftmostLongest).build::<_, &[u8]>([]).expect("no string is none too many");
+        Strings { search, ignore_case: false, sorted: Vec::new(), first: [false; 256], longest: 0 }
+    }
+
     /// Where the first part at the end of `text` is that may become a string when more comes.
     fn begun(&self, text: &[u8]) -> Option<usize> {
-        let from = text.len().saturating_sub(self.longest - 1);
+        let from = text.len().saturating_sub(self.longest.saturating_sub(1));
         let mut end = text[from..].to_vec();
         if self.ignore_case {
             end.make_ascii_lowercase();
@@ -132,6 +138,9 @@ pub struct Replacer {
     begun: Option<usize>,
     /// Some string is still to be changed.
     at_work: bool,
+    /// What the body begins and ends with, until that is out.
+    before: Option<Arc<[u8]>>,
+    after: Option<Arc<[u8]>>,
 }
 
 impl Replacer {
@@ -139,7 +148,12 @@ impl Replacer {
     pub fn new(strings: Arc<Strings>, mut changes: Vec<Change>) -> Replacer {
         changes.resize(strings.search.patterns_len(), Change::default());
         let at_work = changes.iter().any(|c| c.to.is_some());
-        Replacer { strings, changes, text: Vec::new(), done: 0, begun: None, at_work }
+        Replacer { strings, changes, text: Vec::new(), done: 0, begun: None, at_work, before: None, after: None }
+    }
+
+    /// The body begins with `before` and ends with `after`. No string is looked for in them.
+    pub fn around(self, before: Option<Arc<[u8]>>, after: Option<Arc<[u8]>>) -> Replacer {
+        Replacer { before, after, ..self }
     }
 
     /// Takes the next piece of the body. All of it is kept until it is [pulled](Self::pull).
@@ -154,6 +168,9 @@ impl Replacer {
     /// is more to come. Else all that can be said is said, and the next piece is wanted. `last`: there is none.
     pub fn pull(&mut self, out: &mut Vec<u8>, enough: usize, last: bool) -> bool {
         let had = out.len();
+        if let Some(before) = self.before.take() {
+            out.extend_from_slice(&before);
+        }
         while self.done < self.text.len() {
             if out.len() - had >= enough {
                 return true;
@@ -171,7 +188,8 @@ impl Replacer {
                 let end = open.unwrap_or(self.text.len());
                 out.extend_from_slice(&self.text[self.done..end]);
                 self.done = end;
-                return false;
+                // (Nothing is open at the end of the last piece.)
+                break;
             };
             out.extend_from_slice(&self.text[self.done..m.start()]);
             self.done = m.end();
@@ -183,6 +201,9 @@ impl Replacer {
             if change.once && change.to.take().is_some() {
                 self.at_work = self.changes.iter().any(|c| c.to.is_some());
             }
+        }
+        if last && let Some(after) = self.after.take() {
+            out.extend_from_slice(&after);
         }
         false
     }

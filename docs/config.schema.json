@@ -604,6 +604,39 @@
         }
       ]
     },
+    "charset": {
+      "anyOf": [
+        {
+          "description": "Имя кодировки, например utf-8; off — ничего не добавлять.",
+          "pattern": "^[A-Za-z0-9_.:-]{1,40}$",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Имя кодировки, например utf-8; off — ничего не добавлять.",
+              "pattern": "^[A-Za-z0-9_.:-]{1,40}$",
+              "type": "string"
+            },
+            "types": {
+              "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript.",
+              "items": {
+                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Добавить charset к Content-Type ответов, где его нет. Само тело не меняется."
+    },
     "checkLink": {
       "additionalProperties": false,
       "description": "Одно следующее соединение проверки: connect и ключи запроса (path, expect, ...) или шаги tcp.",
@@ -1127,6 +1160,11 @@
                 }
               ],
               "description": "a.css.br, a.css.zst, a.css.gz рядом с a.css отдаются тем, кто их берёт. true — все три; false или off — нет; список — в этом порядке."
+            },
+            "random_index": {
+              "default": false,
+              "description": "Для пути, оканчивающегося на /, — случайный файл каталога. Вместо index.",
+              "type": "boolean"
             },
             "root": {
               "description": "Каталог. Символическая ссылка здесь проходится, в том числе когда её меняют (current -> releases/42).",
@@ -3551,7 +3589,34 @@
         },
         {
           "additionalProperties": false,
+          "anyOf": [
+            {
+              "required": [
+                "strings"
+              ]
+            },
+            {
+              "required": [
+                "before"
+              ]
+            },
+            {
+              "required": [
+                "after"
+              ]
+            }
+          ],
           "properties": {
+            "after": {
+              "description": "Текст после тела. С %[...] — формат журнала.",
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "before": {
+              "description": "Текст перед телом. С %[...] — формат журнала.",
+              "maxLength": 65536,
+              "type": "string"
+            },
             "ignore_case": {
               "default": false,
               "description": "Не различать регистр латинских букв.",
@@ -3598,9 +3663,7 @@
               "type": "array"
             }
           },
-          "required": [
-            "strings"
-          ],
+          "required": [],
           "type": "object"
         }
       ],
@@ -4005,6 +4068,9 @@
             false,
             "only"
           ]
+        },
+        "charset": {
+          "$ref": "#/$defs/charset"
         },
         "checkcache": {
           "type": "boolean"
@@ -4874,6 +4940,9 @@
           },
           "required": [],
           "type": "object"
+        },
+        "charset": {
+          "$ref": "#/$defs/charset"
         },
         "checkcache": {
           "default": false,

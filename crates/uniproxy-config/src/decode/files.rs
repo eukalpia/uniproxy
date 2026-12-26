@@ -9,7 +9,7 @@ use crate::syntax::{Entry, Kind, Node};
 use super::timeouts::{decode_http_timeouts, default_timeouts};
 use super::util::{bool_value, fields, get, has_ctl, plain, required, text};
 
-const FILES_KEYS: &[&str] = &["root", "index", "fallback", "strip", "precompressed", "hidden", "listing", "symlinks"];
+const FILES_KEYS: &[&str] = &["root", "index", "fallback", "strip", "precompressed", "hidden", "listing", "symlinks", "random_index"];
 
 /// Keys that only servers use. A route or site with `files` and without `to` may not have them.
 /// `headers` changes the request to a server; `alerts` mails about servers.
@@ -103,7 +103,13 @@ fn decode_block(d: &mut Diags, node: &Node) -> Option<Files> {
         Some(n) => root_path(d, n),
         None => None,
     };
+    let random_index = flag(d, entries, "random_index");
     let index = match get(entries, "index") {
+        Some(e) if random_index == Some(true) => {
+            d.err(e.key_pos, "index и random_index нельзя использовать вместе", None);
+            None
+        }
+        None if random_index == Some(true) => Some(Vec::new()),
         Some(e) => decode_index(d, &e.value),
         None => Some(defaults.index),
     };
@@ -131,6 +137,7 @@ fn decode_block(d: &mut Diags, node: &Node) -> Option<Files> {
         hidden: hidden?,
         listing: listing?,
         symlinks: symlinks?,
+        random_index: random_index?,
     })
 }
 

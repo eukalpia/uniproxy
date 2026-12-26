@@ -20,6 +20,7 @@ mod bandwidth;
 mod cache;
 mod cache_disk;
 mod captures;
+mod charset;
 mod client_left;
 mod client_timeouts;
 mod compress;

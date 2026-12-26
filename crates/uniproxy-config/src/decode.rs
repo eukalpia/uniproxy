@@ -10,6 +10,7 @@
 mod backend;
 mod cache;
 mod captures;
+mod charset;
 mod check_rules;
 mod compress;
 mod cookie;

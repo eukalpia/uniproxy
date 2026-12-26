@@ -34,6 +34,8 @@ pub(crate) struct Files {
     strip: Vec<Vec<u8>>,
     names: Options,
     listing: bool,
+    /// Any file of a directory may be its index.
+    random_index: bool,
     /// The compressed neighbours that are looked for, the best first.
     codings: Vec<Coding>,
     links: Links,
@@ -92,6 +94,7 @@ impl Files {
             strip,
             names: Options { hidden: of.hidden },
             listing: of.listing,
+            random_index: of.random_index,
             codings: of
                 .precompressed
                 .iter()

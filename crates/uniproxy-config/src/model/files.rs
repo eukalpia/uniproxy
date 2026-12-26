@@ -20,6 +20,8 @@ pub struct Files {
     /// A directory without an index is shown as a list.
     pub listing: bool,
     pub symlinks: Symlinks,
+    /// Some file of a directory is the index of it, another one every time. `index` is empty then.
+    pub random_index: bool,
 }
 
 /// `a.css.br`, `a.css.zst` and `a.css.gz` beside `a.css`.
@@ -53,6 +55,7 @@ impl Files {
             hidden: false,
             listing: false,
             symlinks: Symlinks::Inside,
+            random_index: false,
         }
     }
 }

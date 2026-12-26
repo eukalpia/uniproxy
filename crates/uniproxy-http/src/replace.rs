@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use uniproxy_compress::{Algo, Opening, tells_of_the_coding};
-use uniproxy_config::model::ReplaceUse;
+use uniproxy_config::model::{ReplaceUse, RuleText, is_format};
 use uniproxy_h1::{BodyKind, Header, Response};
 use uniproxy_replace::{Change, Replacer, Strings};
 use uniproxy_route::Router;
@@ -23,6 +23,9 @@ const RATIO: u32 = 100;
 
 /// The `replace` of a route.
 pub(crate) struct Replace {
+    /// What the bodies begin and end with.
+    before: Option<What>,
+    after: Option<What>,
     strings: Arc<Strings>,
     /// In the order of the strings.
     to: Vec<To>,
@@ -50,25 +53,21 @@ pub(crate) fn compile(router: &Router, routes: &mut [RouteRt], sites: &[SiteRule
         let RouteRt::Proxy(route) = route else { continue };
         let site = router.site_of(id);
         let Some(ReplaceUse::On(replace)) = router.route_config(id).replace.as_ref().or(router.site_config(site).replace.as_ref()) else { continue };
-        let mut to = Vec::with_capacity(replace.strings.len());
-        for one in &replace.strings {
-            let what = match one.is_format() {
-                false => What::Text(one.to.text.as_bytes().into()),
-                true => match LogFmt::compile(&one.to.text, &sites[site.index()].acls, false) {
-                    Ok(format) => What::Format(Box::new(format)),
-                    Err(e) => {
-                        errors.push(format!("{}:{}:{}: replace: {e}", one.to.file, one.to.line, one.to.col));
-                        continue;
-                    }
-                },
-            };
-            to.push(To { what, once: one.once });
-        }
+        let mut what = |text: &RuleText| {
+            if !is_format(text) {
+                return Some(What::Text(text.text.as_bytes().into()));
+            }
+            let format = LogFmt::compile(&text.text, &sites[site.index()].acls, false);
+            format.map(|format| What::Format(Box::new(format))).map_err(|e| errors.push(format!("{}:{}:{}: replace: {e}", text.file, text.line, text.col))).ok()
+        };
+        let (before, after) = (replace.before.as_ref().and_then(&mut what), replace.after.as_ref().and_then(&mut what));
+        // (With an error in one of them the configuration is not used.)
+        let to = replace.strings.iter().filter_map(|one| Some(To { what: what(&one.to)?, once: one.once })).collect();
         let strings: Vec<&str> = replace.strings.iter().map(|r| r.from.as_str()).collect();
-        match Strings::new(&strings, replace.ignore_case) {
+        match if strings.is_empty() { Ok(Strings::none()) } else { Strings::new(&strings, replace.ignore_case) } {
             Ok(strings) => {
                 let opening = Opening { algorithms: vec![Algo::Gzip, Algo::Deflate], always: false, ratio: Some(RATIO) };
-                route.replace = Some(Arc::new(Replace { strings: Arc::new(strings), to, types: replace.types.clone(), opening }));
+                route.replace = Some(Arc::new(Replace { before, after, strings: Arc::new(strings), to, types: replace.types.clone(), opening }));
             }
             Err(e) => errors.push(format!("site {}: replace: {e}", router.site_config(site).host)),
         }
@@ -85,7 +84,7 @@ pub(crate) struct Retold {
 impl Replace {
     /// Whether a text depends on the request or the answer.
     pub(crate) fn asks(&self) -> bool {
-        self.to.iter().any(|to| matches!(to.what, What::Format(_)))
+        self.to.iter().map(|to| &to.what).chain(&self.before).chain(&self.after).any(|what| matches!(what, What::Format(_)))
     }
 
     /// Whether the body of an answer with this head is one of those that are meant.
@@ -108,14 +107,13 @@ impl Replace {
             return None;
         }
         let replacer = has_body.then(|| {
-            let changes = self.to.iter().map(|to| {
-                let text = match &to.what {
-                    What::Text(text) => Some(text.clone()),
-                    What::Format(format) => Some(value(format)).filter(|text| text.len() <= LONGEST).map(Arc::from),
-                };
-                Change { to: text, once: to.once }
-            });
-            Box::new(Replacer::new(self.strings.clone(), changes.collect()))
+            let mut text = |what: &What| match what {
+                What::Text(text) => Some(text.clone()),
+                What::Format(format) => Some(value(format)).filter(|text| text.len() <= LONGEST).map(Arc::from),
+            };
+            let changes = self.to.iter().map(|to| Change { to: text(&to.what), once: to.once }).collect();
+            let (before, after) = (self.before.as_ref().and_then(&mut text), self.after.as_ref().and_then(&mut text));
+            Box::new(Replacer::new(self.strings.clone(), changes).around(before, after))
         });
         Some(Retold { headers: retold(resp.headers, has_body), replacer })
     }

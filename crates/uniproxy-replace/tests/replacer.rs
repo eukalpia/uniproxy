@@ -191,3 +191,30 @@ proptest! {
         prop_assert_eq!(run(&rules, ignore_case, pieces.into_iter(), enough), expected);
     }
 }
+
+#[test]
+fn texts_stand_around_the_body_and_are_not_looked_at() {
+    let texts = |a: &str, b: &str| (Some(Arc::from(a.as_bytes())), Some(Arc::from(b.as_bytes())));
+    let strings = Arc::new(Strings::new(&["ab", "abc"], false).unwrap());
+    let changes = || vec![Change { to: Some(Arc::from(&b"x"[..])), once: false }, Change::default()];
+    for piece in 1..6 {
+        for (strings, changes, want) in [(strings.clone(), changes(), "<ab>-x-<ab>"), (Arc::new(Strings::none()), Vec::new(), "<ab>-ab-<ab>")] {
+            let (before, after) = texts("<ab>", "<ab>");
+            let mut replacer = Replacer::new(strings, changes).around(before, after);
+            let mut out = Vec::new();
+            for part in b"-ab-".chunks(piece) {
+                replacer.push(part);
+                while replacer.pull(&mut out, 1, false) {}
+            }
+            while replacer.pull(&mut out, 1, true) {}
+            // Nothing comes twice.
+            assert!(!replacer.pull(&mut out, 1, true));
+            assert_eq!(String::from_utf8(out).unwrap(), want, "{piece}");
+        }
+    }
+    // An empty body is only what is around it.
+    let (before, after) = texts("a", "b");
+    let mut out = Vec::new();
+    Replacer::new(Arc::new(Strings::none()), Vec::new()).around(before, after).pull(&mut out, 1, true);
+    assert_eq!(out, b"ab");
+}

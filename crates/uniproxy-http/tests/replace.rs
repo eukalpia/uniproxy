@@ -452,3 +452,25 @@ fn rules_on_the_answer_see_the_new_text() {
         assert_eq!(b.seen.borrow()[0].header("accept-encoding").as_deref(), Some("br"));
     });
 }
+
+#[test]
+fn texts_stand_before_and_after_a_page() {
+    rt::block_on(async {
+        let b = backend(|s| match s.head.split(' ').nth(1).unwrap() {
+            "/chunked" => chunked(b"OLD page", 3),
+            "/css" => b"HTTP/1.1 200 OK\r\ncontent-type: text/css\r\ncontent-length: 8\r\n\r\nOLD page".to_vec(),
+            _ => html("", b"OLD page"),
+        });
+        let p = start(&b, "{ before: \"<OLD %[path]>\", after: \"<OLD>\" }", "    http_response: [\"set-header x-path %[path]\"]\n");
+        let both = start(&b, "{ before: \"<OLD>\", strings: [{ from: OLD, to: NEW }] }", "    compress: on\n");
+        client(move || {
+            for path in ["/", "/chunked"] {
+                let r = one(p, &get(path, "")).unwrap();
+                assert_eq!((text(&r), r.header("content-length")), (format!("<OLD {path}>OLD page<OLD>").as_str(), None));
+            }
+            assert_eq!(text(&one(p, &get("/css", "")).unwrap()), "OLD page");
+            assert_eq!(text(&one(both, &get("/", "")).unwrap()), "<OLD>NEW page");
+        })
+        .await;
+    });
+}

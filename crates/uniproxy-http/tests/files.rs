@@ -538,3 +538,28 @@ fn a_file_in_the_log() {
     let start = |line: &str| line.rsplit_once(' ').unwrap().0.to_owned();
     assert_eq!([start(&lines[0]), start(&lines[1])], ["/a.txt 200 LR -", "/none 404 LR -"]);
 }
+
+#[test]
+fn a_directory_may_give_any_of_its_files() {
+    let all = ["a.html", "b.html", "c.html"];
+    let mut files: Vec<(&str, &[u8])> = all.iter().map(|name| (*name, name.as_bytes())).collect();
+    files.extend([("a.html.gz", &b"packed"[..]), (".hidden", b"no"), ("x.php", b"no"), ("sub/d.html", b"no"), ("only/one.html", b"one")]);
+    let site = Site::new("random", &files);
+    std::fs::create_dir_all(site.root().join("empty")).unwrap();
+    rt::block_on(async {
+        let p = site.proxy(", random_index: true");
+        client(move || {
+            let mut seen = std::collections::BTreeSet::new();
+            // (Not all three after so many: once in 10^17 runs.)
+            for _ in 0..100 {
+                let r = get(p, "/");
+                assert_eq!((r.status, r.header("content-type").as_deref()), (200, Some("text/html; charset=utf-8")));
+                seen.insert(String::from_utf8(r.body).unwrap());
+            }
+            assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
+            assert_eq!(get(p, "/only/").body, b"one");
+            assert_eq!((get(p, "/only").status, get(p, "/empty/").status, get(p, "/none/").status), (308, 404, 404));
+        })
+        .await;
+    });
+}

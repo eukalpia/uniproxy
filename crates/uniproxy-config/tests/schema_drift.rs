@@ -69,6 +69,7 @@ const PROBES: &[(&str, &str)] = &[
     ("sites:\n  a.com:\n    to: \"uwsgi://1.2.3.4:80\"\n    uwsgi:\n      KEY: 1\n", "d:uwsgi"),
     ("sites:\n  a.com:\n    to: \"scgi://1.2.3.4:80\"\n    scgi:\n      KEY: 1\n", "d:scgi"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    visitor_id:\n      KEY: 1\n", "d:visitorId"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    charset:\n      KEY: 1\n", "d:charset"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    ssi:\n      KEY: 1\n", "d:ssi"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    signed:\n      KEY: 1\n", "d:signed"),
     ("sites:\n  a.com:\n    routes:\n      - KEY: 1\n", "p:sites/*/p:routes/[]"),
