@@ -82,6 +82,8 @@ pub(crate) struct Call {
     /// The request was a HEAD.
     head_request: Cell<bool>,
     sending: Cell<Sending>,
+    /// The end of the connection is the only end that the answer has.
+    ends_unsaid: Cell<bool>,
     /// Why the application was not asked at all.
     cannot_ask: Cell<Option<u16>>,
     receiving: RefCell<Receiving>,
@@ -111,6 +113,7 @@ impl Call {
             max_head,
             head_request: Cell::new(false),
             sending: Cell::new(Sending::Head),
+            ends_unsaid: Cell::new(false),
             cannot_ask: Cell::new(None),
             receiving: RefCell::new(receiving),
         }
@@ -123,6 +126,11 @@ impl Call {
     /// See [`crate::server_conn::ServerConn::cannot_ask`].
     pub(crate) fn cannot_ask(&self) -> Option<u16> {
         self.cannot_ask.get()
+    }
+
+    /// Whether nobody can tell an answer that has come to its end from one whose application has died.
+    pub(crate) fn ends_unsaid(&self) -> bool {
+        self.ends_unsaid.get()
     }
 
     /// The connection for another request: this one went out whole, and the application has said
@@ -336,6 +344,7 @@ impl Receiving {
             uniproxy_fcgi::Status::Complete { value, head_len } => {
                 let is_chunked = is_plain && comes_in_chunks(&value)?;
                 self.form = answer_head(&value, call.head_request.get(), is_chunked, &mut self.text);
+                call.ends_unsaid.set(is_plain && self.form == Form::Chunked);
                 Ok(Some(head_len - had))
             }
             uniproxy_fcgi::Status::Partial => {

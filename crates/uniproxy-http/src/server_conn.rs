@@ -70,6 +70,11 @@ impl ServerConn {
         }
     }
 
+    /// Whether the answer has no end but that of the connection, though it does not say so (uwsgi, SCGI).
+    pub fn ends_unsaid(&self) -> bool {
+        matches!(&self.wire, Wire::Fastcgi(call) if call.ends_unsaid())
+    }
+
     /// How many streams the connection may have, if it is HTTP/2.
     pub fn http2_streams(&self) -> Option<u32> {
         match &self.wire {

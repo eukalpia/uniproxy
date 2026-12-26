@@ -43,6 +43,11 @@ const NEVER_PASSED: &[u8] = b"proxy";
 const BASIC: &[u8] = b"Basic";
 const EMPTY: &[u8] = b"";
 
+/// `name` as the application gets it: `Script-Name` is `SCRIPT_NAME`.
+pub fn param_name(name: &str) -> String {
+    name.bytes().map(|b| char::from(normalize_byte(b))).collect()
+}
+
 /// The application's own settings, from its configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct Application<'a> {
@@ -141,16 +146,16 @@ fn write_inner(out: &mut Vec<u8>, id: RequestId, app: &Application<'_>, req: &Re
     Ok(())
 }
 
+/// Checks the paths that `set-param` gives, as those of a request are checked.
+pub(crate) fn check_paths(req: &Request<'_>) -> Result<(), FcgiError> {
+    [&b"SCRIPT_NAME"[..], b"PATH_INFO"].into_iter().filter_map(|name| extra_value(req, name)).try_for_each(check_decoded)
+}
+
 /// Checks what is joined to the document root.
 fn check_script(req: &Request<'_>) -> Result<(), FcgiError> {
+    check_paths(req)?;
     let script_override = extra_value(req, b"SCRIPT_NAME");
     let info_override = extra_value(req, b"PATH_INFO");
-    if let Some(val) = script_override {
-        check_decoded(val)?;
-    }
-    if let Some(val) = info_override {
-        check_decoded(val)?;
-    }
     if let Some(split) = &req.split {
         let in_path = |r: &Range<usize>| r.start <= r.end && r.end <= req.path.len();
         if !in_path(&split.script) || split.info.as_ref().is_some_and(|r| !in_path(r)) {
@@ -193,6 +198,9 @@ pub(crate) fn check_request(req: &Request<'_>) -> Result<(), FcgiError> {
         if name.is_empty() || !is_value(value) {
             return Err(FcgiError::BadField);
         }
+    }
+    if req.remote_user.is_some_and(bad_text) {
+        return Err(FcgiError::BadField);
     }
     Ok(())
 }

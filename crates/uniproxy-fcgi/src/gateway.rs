@@ -6,7 +6,7 @@
 //! is mounted, and `PATH_INFO` the path below, both always there, as WSGI wants them.
 
 use crate::error::FcgiError;
-use crate::params::{Request, Text, check_request, extra_value, write_common, write_extra, write_headers};
+use crate::params::{Request, Text, check_paths, check_request, extra_value, write_common, write_extra, write_headers};
 use crate::stream::normalize_byte;
 use crate::writer::Pairs;
 
@@ -74,6 +74,7 @@ fn scgi(out: &mut Vec<u8>, req: &Request<'_>) -> Result<(), FcgiError> {
 
 fn variables(s: &mut impl Pairs, req: &Request<'_>) -> Result<(), FcgiError> {
     check_request(req)?;
+    check_paths(req)?;
     let mut length = Text::new();
     length.write(req.content_length);
     let mut one = |name: &[u8], value: &[u8]| match extra_value(req, name) {

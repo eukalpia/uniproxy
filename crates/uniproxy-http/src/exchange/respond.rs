@@ -350,7 +350,7 @@ pub(super) async fn respond<O: Outlet>(
     // What is for one client is not stored. Nor is an answer that nobody can tell from a cut one, or whose head does
     // not say to the end what a cache may do.
     is_personal |= is_for_one(with_cookie.is_some(), None);
-    let is_whole = kind != BodyKind::UntilClose && !hides_cache;
+    let is_whole = kind != BodyKind::UntilClose && !server.ends_unsaid() && !hides_cache;
     // (The key says which server a rule has chosen. After a failure it may have been another one.)
     let is_from_there = plan.persistence.server.is_none_or(|n| n == lease.server().number());
     let ticket = plan.cache_ticket.take().filter(|_| renews || (!(is_personal || upgrade || muted) && is_whole && is_from_there));

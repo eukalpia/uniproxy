@@ -15,7 +15,7 @@ use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Condition};
 use uniproxy_acl::conv::Scratch;
 use uniproxy_config::model::{AppProtocol, FastcgiApp};
-use uniproxy_fcgi::{Application, Gateway, Header, HttpVersion, PathSplit, RequestId, begin_request, decode_path, is_value, write_gateway, write_params};
+use uniproxy_fcgi::{Application, Gateway, Header, HttpVersion, PathSplit, RequestId, begin_request, decode_path, is_value, param_name, write_gateway, write_params};
 use uniproxy_h1::{Status, Version, parse_request};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
@@ -79,7 +79,8 @@ impl App {
         let mut set_param = Vec::with_capacity(conditions.len());
         for (p, cond) in app.set_param.iter().zip(conditions) {
             match LogFmt::compile(&p.value, &acls, false) {
-                Ok(value) => set_param.push((p.name.clone(), value, cond)),
+                // (By the name that the application sees, so that nothing here takes one for another.)
+                Ok(value) => set_param.push((param_name(&p.name), value, cond)),
                 Err(e) => wrong(&p.name, e.to_string()),
             }
         }
@@ -123,7 +124,7 @@ impl App {
                     return None;
                 }
                 if !value.is_empty()
-                    && (name.eq_ignore_ascii_case("SCRIPT_NAME") || name.eq_ignore_ascii_case("PATH_INFO"))
+                    && matches!(name.as_str(), "SCRIPT_NAME" | "PATH_INFO")
                     && uniproxy_fcgi::check_decoded(&value).is_err()
                 {
                     return None;
@@ -186,7 +187,7 @@ impl Asked {
         }
         for (i, value) in &self.set {
             let name = self.app.set_param[*i].0.as_str();
-            if ABOUT.iter().any(|about| name.eq_ignore_ascii_case(about)) {
+            if ABOUT.contains(&name) {
                 to.extend_from_slice(format!("\n{i} ").as_bytes());
                 to.extend_from_slice(value);
             }

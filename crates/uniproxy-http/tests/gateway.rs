@@ -341,6 +341,41 @@ fn a_request_without_room_is_that_of_one_client() {
     assert!(answers.iter().step_by(2).all(|status| matches!(status, 200 | 431)), "{answers:?}");
 }
 
+/// A parameter is what the application sees, however its name is written in the configuration.
+#[test]
+fn a_parameter_is_the_same_with_a_dash() {
+    let a = app(|got| {
+        let body = format!("{} {}", got.get("PATH_INFO"), got.get("REQUEST_URI"));
+        format!("HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    });
+    let rest = "    cache: { size: 4m }\n    uwsgi: { set_param: [{ name: Path-Info, value: \"%[req.hdr(x-path)]\" }, { name: Request-Uri, value: \"%[req.hdr(x-uri)]\" }] }\n";
+    let request = |path: &str, uri: &str| format!("GET /a HTTP/1.1\r\nHost: a.test\r\nX-Path: {path}\r\nX-Uri: {uri}\r\n\r\n");
+    let said: Vec<_> = [request("/one", "/1"), request("/two", "/1"), request("/one", "/2"), request("/a/../../b", "/1"), request("b", "/1")]
+        .into_iter()
+        .map(|r| ask(site("uwsgi", &a, rest), &[&r]).remove(0))
+        .map(|r| (r.status, String::from_utf8_lossy(&r.body).into_owned()))
+        .collect();
+    assert_eq!(said[..3], [(200, "/one /1".into()), (200, "/two /1".into()), (200, "/one /2".into())]);
+    assert_eq!((said[3].0, said[4].0), (400, 400));
+    // And the cache tells them apart.
+    let told = with(site("uwsgi", &a, rest), move |p| [request("/one", "/1"), request("/two", "/1"), request("/one", "/2")].map(|r| String::from_utf8(one(p, r.as_bytes()).unwrap().body).unwrap()));
+    assert_eq!(told, ["/one /1", "/two /1", "/one /2"]);
+}
+
+/// Without its length nobody can say whether an answer is there to its end, or its application has died.
+#[test]
+fn what_may_have_been_cut_is_not_stored() {
+    for (fields, times) in [("", 3), ("Content-Length: 4\r\n", 1), ("Transfer-Encoding: chunked\r\n", 1)] {
+        for scheme in ["uwsgi", "scgi"] {
+            let a = app(move |_| format!("Status: 200\r\nCache-Control: max-age=60\r\n{fields}\r\n{}", if fields.starts_with('T') { "4\r\nhalf\r\n0\r\n\r\n" } else { "half" }).into_bytes());
+            let answers = ask(site(scheme, &a, "    cache: { size: 4m, coalesce: true }\n"), &[GET, GET, GET]);
+            // (The client gets it like any other one, and its connection goes on.)
+            assert!(answers.iter().all(|r| r.status == 200 && r.body == b"half" && r.header("connection").is_none()));
+            assert_eq!(a.got.lock().unwrap().len(), times, "{scheme} {fields}");
+        }
+    }
+}
+
 #[test]
 fn without_an_application_there_is_no_answer() {
     let gone = App { addr: TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap(), got: Arc::default() };

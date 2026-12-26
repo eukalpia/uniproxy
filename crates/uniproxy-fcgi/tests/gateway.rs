@@ -161,6 +161,22 @@ fn the_framing_is_nobody_elses() {
     }
 }
 
+/// A path that a parameter gives is checked like that of a request, however the parameter is written.
+#[test]
+fn a_given_path_leads_nowhere_else() {
+    for how in [WSGI, Gateway::Scgi] {
+        for name in ["SCRIPT_NAME", "PATH_INFO", "Script-Name", "path.info"] {
+            let told = |value: &str| write_gateway(&mut Vec::new(), how, &request(b"/", b"/", &[], &[(name.as_bytes(), value.as_bytes())]));
+            assert_eq!(["/app", "", "/a/../b", "a", "/a\tb"].map(told), [Ok(()), Ok(()), Err(FcgiError::BadPath), Err(FcgiError::BadPath), Err(FcgiError::BadPath)], "{name}");
+        }
+        for (user, good) in [(&b"anna"[..], true), ("\u{430}".as_bytes(), true), (b"a\0HTTPS\0on", false), (b"a\nb", false)] {
+            let req = Request { remote_user: Some(user), ..request(b"/", b"/", &[], &[]) };
+            assert_eq!(write_gateway(&mut Vec::new(), how, &req).is_ok(), good, "{user:?}");
+        }
+    }
+    assert_eq!(uniproxy_fcgi::param_name("X-Real.Name_1"), "X_REAL_NAME_1");
+}
+
 fn answer(bytes: &[u8]) -> Result<(u16, String, Vec<String>, usize), FcgiError> {
     let mut slots = [Header::default(); 8];
     match parse_app_head(bytes, 4096, &mut slots)? {
