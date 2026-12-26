@@ -54,6 +54,24 @@ fn tagged() -> Resp {
     fresh().h("etag", "\"1\"")
 }
 
+/// As in memory: a long body may take longer than its answer is fresh.
+#[test]
+fn what_is_past_when_it_has_come_is_stored_if_it_is_of_use() {
+    let dir = Temp::new("stale-slow");
+    let disk = disk_at(&dir, &rules(), now);
+    let bytes = letters(50_000);
+    let slow = |later: u64| {
+        let Lookup::Miss(ticket) = page().h("cache-control", "no-cache").lookup(&cache(&disk), now()) else { panic!("found") };
+        let mut writer = tagged().accept(*ticket, now()).unwrap();
+        bytes.chunks(10_000).all(|piece| writer.body(piece)) && writer.finish(now() + later)
+    };
+    assert!(!slow(600 + 200_000 + 10), "of no use to anybody");
+    wait_for("another one may be stored", || slow(700));
+    until(&disk, |now| now.stored == 1);
+    let ticket = ask_at(&disk, 700).unwrap().unwrap_err();
+    assert!(body_of(&ticket.serve_old(now() + 700).unwrap()) == bytes);
+}
+
 #[test]
 fn an_old_answer_is_there_after_a_restart() {
     let dir = Temp::new("stale-restart");

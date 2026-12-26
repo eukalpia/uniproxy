@@ -301,10 +301,10 @@ impl InMemory {
         has_room
     }
 
-    /// Inserts the entry, unless it has become old or the resource has changed meanwhile.
+    /// Inserts the entry, unless it is of no use any more or the resource has changed meanwhile.
     fn finish(mut self, now: u64, body: Rc<[u8]>) -> Option<Rc<[u8]>> {
         let has_changed = self.inner.borrow().forgotten.has_changed(self.bucket, self.asked);
-        if has_changed || !self.shown.is_fresh(now) {
+        if has_changed || self.shown.age(now) >= self.shown.life.kept {
             return None;
         }
         let cost = self.head_cost + body.len();

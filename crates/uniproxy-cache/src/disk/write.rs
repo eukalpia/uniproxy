@@ -128,11 +128,11 @@ impl Saving {
     }
 
     /// The answer is whole. False: it is not stored, for one of the reasons above, or because it is
-    /// not fresh any more. `lead`: see [`Job::Last`].
+    /// of no use any more. `lead`: see [`Job::Last`].
     pub fn finish(mut self, now: u64, lead: Option<Lead>) -> bool {
         let Head { response_time, initial_age, life, .. } = &self.draft.head;
-        let is_fresh = policy::current_age(*initial_age, *response_time, now) < life.fresh;
-        let is_good = is_fresh && !self.draft.failed.load(Relaxed);
+        let is_of_use = policy::current_age(*initial_age, *response_time, now) < life.kept;
+        let is_good = is_of_use && !self.draft.failed.load(Relaxed);
         let handed = is_good && self.hand_over(|draft, piece| Job::Last(draft, piece, lead));
         self.done |= handed;
         handed

@@ -198,6 +198,17 @@ fn the_server_is_asked_with_its_own_words() {
     assert_eq!(header(&ticket.serve_old(NOW + 20).unwrap().head, "etag"), Some(&b"W/\"zipped\""[..]));
 }
 
+/// A long body may take longer than its answer is fresh.
+#[test]
+fn what_is_past_when_it_has_come_is_kept_if_it_is_of_use() {
+    let keeps = CacheConfig { keep: 1000, stale: Stale::default(), ..config() };
+    for (cfg, after, is_kept) in [(keeps, 10, true), (keeps, 1010, false), (config(), 100, true), (CacheConfig { stale: Stale::default(), ..config() }, 10, false)] {
+        let c = cache_with(cfg);
+        assert_eq!(put_split(&c, &page(), &for_10s("").h("etag", "\"1\""), b"slow", NOW, NOW + after), is_kept, "{after}");
+        assert_eq!(expect_miss(page().lookup(&c, NOW + after)).has_old(), is_kept, "{after}");
+    }
+}
+
 #[test]
 fn a_new_answer_takes_the_place_of_the_old_one() {
     let c = cache_with(config());
