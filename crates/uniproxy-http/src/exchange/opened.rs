@@ -92,10 +92,10 @@ impl<'a> Opened<'a> {
                 Raw::Files(file) => file.recv(read).await,
             };
             let mut state = self.state.borrow_mut();
-            state.takes(read);
+            let fits = state.takes(read);
             match got {
                 Ok(0) if !state.recoder.ends() => return (Err(io::ErrorKind::UnexpectedEof.into()), buf),
-                Ok(_) if state.input.as_ref().is_some_and(|input| input.len() > MOST_WAITING) => return (Err(io::ErrorKind::InvalidData.into()), buf),
+                Ok(_) if !fits => return (Err(io::ErrorKind::InvalidData.into()), buf),
                 Ok(_) => {}
                 Err(e) => return (Err(e), buf),
             }
@@ -104,15 +104,16 @@ impl<'a> Opened<'a> {
 }
 
 impl State {
-    /// More has come.
-    fn takes(&mut self, read: Buf) {
-        match &mut self.input {
-            Some(input) => {
-                input.compact();
-                add(&mut self.input, read.as_slice());
-            }
-            None => self.input = Some(read),
-        }
+    /// More has come. `false`: too much waits for it already.
+    fn takes(&mut self, read: Buf) -> bool {
+        let Some(input) = &mut self.input else {
+            self.input = Some(read);
+            return true;
+        };
+        let fits = input.len() <= MOST_WAITING;
+        input.compact();
+        add(&mut self.input, read.as_slice());
+        fits
     }
 
     /// Puts some of what there is into `buf`: how much, 0 at the end. `None`: more has to come from the
