@@ -109,8 +109,12 @@ async fn send_piece(stream: impl Stream, mut data: &[u8], end: bool, limit: Idle
 }
 
 impl<S: Stream> Outlet for MuxOut<'_, S> {
-    async fn interim(&mut self, _: &Response<'_, '_>) -> Result<(), Gone> {
-        Ok(()) // not passed on: these clients do not wait for 100, and 103 is only advice
+    async fn interim(&mut self, head: &Response<'_, '_>) -> Result<(), Gone> {
+        let mut fields = Vec::with_capacity(head.headers.len());
+        crate::head::end_to_end(head, &[], false, |name, value| fields.push((name, value)));
+        // (It is only advice: whether the client is there is seen when the answer comes.)
+        let _ = self.send_head(head.status, fields.into_iter(), false);
+        Ok(())
     }
 
     async fn early_hints(&mut self, groups: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<(), Gone> {
@@ -138,7 +142,7 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
         let mut fields = Vec::with_capacity(head.resp.headers.len() + 4);
         head.fields(false, |n, v| fields.push((n, v)));
         let shown = fields.into_iter().filter(|(n, _)| !(opens && n.eq_ignore_ascii_case(b"sec-websocket-accept")));
-        let end = !opens && matches!(head.body, BodyKind::None | BodyKind::Length(0));
+        let end = !opens && !head.goes_on && matches!(head.body, BodyKind::None | BodyKind::Length(0));
         self.send_head(if opens { 200 } else { status }, shown.chain(length.map(|l| (&b"content-length"[..], l))), end)?;
         self.done = end;
         Ok(())
@@ -154,17 +158,26 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
         let flush = matches!(kind, BodyKind::Chunked | BodyKind::UntilClose);
         let mut out = Outflow { stream: self.stream, coding, tap, flush, idle, sent };
         match kind {
-            // A non-final head (for example with compression) still needs an end-of-stream marker.
-            BodyKind::Length(0) => out.push(&[], true).await?,
             BodyKind::Length(mut left) => {
+                let mut has_ended = false;
                 while left > 0 {
                     widen(buf, left);
                     fill(source, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
                     let b = buf.as_mut().expect("buffer");
                     let n = (b.len() as u64).min(left) as usize;
                     left -= n as u64;
-                    out.push(&b.as_slice()[..n], left == 0).await?;
+                    has_ended = left == 0 && !source.goes_on();
+                    out.push(&b.as_slice()[..n], has_ended).await?;
                     b.advance(n);
+                }
+                if !has_ended {
+                    // Also a head that was not the end needs one. (All that was announced is here: a server that says
+                    // nothing more has nothing more to say.)
+                    let trailers = match source.goes_on() {
+                        true => idle.read(Box::pin(source.trailers()).as_mut()).await.unwrap_or_default(),
+                        false => Fields::new(),
+                    };
+                    out.finish(trailers.iter()).await?;
                 }
             }
             BodyKind::Chunked => {
@@ -337,6 +350,7 @@ mod tests {
                 upgrade: false,
                 alt_svc: None,
                 varies: false,
+                goes_on: false,
             };
             out.start(&head).unwrap();
             assert_eq!(*stream.heads.borrow(), [false]);

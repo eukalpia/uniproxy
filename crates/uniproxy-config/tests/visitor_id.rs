@@ -12,11 +12,26 @@ fn rules(site: &str) -> Result<(Vec<String>, Vec<String>), String> {
 #[test]
 fn its_rules_are_around_those_of_the_site() {
     let (request, after) = rules("    visitor_id: on\n    http_request: [\"allow\"]\n    http_after_response: [\"del-header server\"]\n").unwrap();
-    assert_eq!((request.len(), request[3].as_str(), after.len(), after[0].as_str()), (4, "allow", 2, "del-header server"));
+    assert_eq!((request.len(), request[4].as_str(), after.len(), after[0].as_str()), (5, "allow", 2, "del-header server"));
     assert!(after[1].contains("\"visitor=%[var(txn.visitor_new)]; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly; Secure\""), "{}", after[1]);
     for off in ["", "    visitor_id: off\n"] {
         assert_eq!(rules(off).unwrap(), (Vec::new(), Vec::new()));
     }
+}
+
+/// A browser takes no `Secure` cookie over plain HTTP, and would be a new visitor every time.
+#[test]
+fn a_site_without_tls_where_it_is_served_has_a_cookie_for_plain_http() {
+    let cookie = |listen: &str, key: &str, block: &str| {
+        let yaml = format!("listen: {{ {listen} }}\nsites:\n  {key}:\n    to: 1.2.3.4:80\n    visitor_id: {block}\n");
+        from_yaml(&yaml, "t.yaml").map(|c| c.sites[0].http_after_response[0].text.contains("; Secure")).map_err(|e| e[0].to_string())
+    };
+    let more = |tls: bool| format!("more: {{ in: {{ address: \":8080\", tls: {tls} }} }}");
+    assert_eq!(cookie("http: \":80\"", "a.test", "on"), Ok(true));
+    assert_eq!(cookie("http: \":80\", https: off", "a.test", "on"), Ok(false));
+    assert_eq!(cookie(&more(false), "\"a.test@in\"", "on"), Ok(false));
+    assert_eq!(cookie(&more(false), "\"a.test@in\"", "{ secure: true }"), Ok(true), "the operator knows better");
+    assert!(cookie(&more(false), "\"a.test@in\"", "{ same_site: none }").unwrap_err().contains("secure"));
 }
 
 #[test]

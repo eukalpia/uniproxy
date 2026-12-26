@@ -20,6 +20,10 @@ use uniproxy_files::{Answer, Coding, Codings, Named, Options, accepted, name};
 use uniproxy_h1::{BodyKind, Method, Request};
 use uniproxy_rt::file::Links;
 
+use crate::replace::Replace;
+use crate::service::ProxyRoute;
+use crate::ssi::Ssi;
+
 pub(crate) use quick::Quick;
 pub(crate) use read::{Reader, post_parts, send_file, send_parts};
 pub(crate) use shelf::{Content, Entry, Found, Shelf};
@@ -77,6 +81,39 @@ pub(crate) struct Wanted {
 /// The fields of [`Wanted::conditions`].
 const CONDITIONS: [&[u8]; 6] = [b"if-match", b"if-none-match", b"if-modified-since", b"if-unmodified-since", b"if-range", b"range"];
 
+/// Who changes files on their way to the client. A client knows nothing of the file then, and cannot ask for a part of
+/// it, or whether it is still what it was.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Changes<'a> {
+    ssi: Option<&'a Ssi>,
+    replace: Option<&'a Replace>,
+}
+
+impl<'a> Changes<'a> {
+    pub fn of(route: &'a ProxyRoute) -> Changes<'a> {
+        Changes { ssi: route.ssi.as_deref(), replace: route.replace.as_deref() }
+    }
+
+    /// Whether the condition `name` counts for `entry`.
+    fn heed(self, name: &[u8], entry: &Entry) -> bool {
+        let Some(kind) = entry.plain_type() else { return true };
+        if self.ssi.is_some_and(|ssi| ssi.reads(kind)) {
+            return false;
+        }
+        match self.replace {
+            // With the same texts for everybody the file has its tag, a weak one.
+            Some(replace) if replace.changes(kind) => !replace.asks() && [&b"if-none-match"[..], b"if-match"].iter().any(|n| name.eq_ignore_ascii_case(n)),
+            _ => true,
+        }
+    }
+
+    /// The answer to a request for `entry` with these `conditions`. `None`: none of them counts.
+    pub fn answer<'c>(self, entry: &Entry, conditions: impl Iterator<Item = (&'c [u8], &'c [u8])> + Clone, head: bool) -> Option<Answer> {
+        let counting = conditions.filter(|(name, _)| self.heed(name, entry));
+        counting.clone().next().is_some().then(|| entry.answer(counting, head))
+    }
+}
+
 impl Files {
     pub fn new(of: &model::Files, path: &PathMatch, alone: bool, config_dir: Option<&Path>) -> Arc<Files> {
         let strip = match path {
@@ -115,9 +152,10 @@ impl Files {
     }
 
     /// What `req` wants of the files, or `None` if it is for the servers. `req` is the request as
-    /// the rules have left it, `came` the path and the query that the client sent, and `head` whether
-    /// it sent a HEAD: a rule may have changed the method, but not what the client waits for.
-    pub fn ask(&self, (shelf, route): (&Shelf, usize), req: &Request<'_, '_>, came: &[u8], head: bool, body: BodyKind) -> Option<Ask> {
+    /// the rules have left it, `came` the path and the query that the client sent, `unsigned` the same without the
+    /// signature in the path if there is one, and `head` whether it sent a HEAD: a rule may have changed the method, but
+    /// not what the client waits for.
+    pub fn ask(&self, (shelf, route, changes): (&Shelf, usize, Changes<'_>), req: &Request<'_, '_>, (came, unsigned): (&[u8], Option<&[u8]>), head: bool, body: BodyKind) -> Option<Ask> {
         // What is not to be found here is the servers' business, if there are any: an application
         // may see a difference between two spellings of a path that is none for files.
         let or = |ask| self.alone.then_some(ask);
@@ -132,10 +170,15 @@ impl Files {
             // Even after a rewrite, what the client sent must be in its canonical spelling so
             // rules evaluated on the original path saw the same path segments.
             let (came_path, came_query) = split_query(came);
-            match name(came_path, self.names) {
-                Named::File { .. } => {}
-                Named::Elsewhere(at) => return or(Ask::Elsewhere([&at, came_query].concat())),
-                Named::NotFound => return or(Ask::NotFound),
+            let seen = match unsigned {
+                // (A signature is no part of the name, which may be one that is only good at the beginning.)
+                Some(origin) if matches!(name(split_query(origin).0, self.names), Named::File { .. }) => None,
+                _ => Some(name(came_path, self.names)),
+            };
+            match seen {
+                None | Some(Named::File { .. }) => {}
+                Some(Named::Elsewhere(at)) => return or(Ask::Elsewhere([&at, came_query].concat())),
+                Some(Named::NotFound) => return or(Ask::NotFound),
             }
         }
         let (path, query) = split_query(&target);
@@ -168,7 +211,7 @@ impl Files {
             _ => None,
         };
         if let Some(entry) = known {
-            let answer = conditions.clone().next().is_some().then(|| entry.answer(conditions, head));
+            let answer = changes.answer(&entry, conditions, head);
             return Some(Ask::Here(entry, answer));
         }
         let (path, query) = split_query(came);
@@ -242,7 +285,7 @@ mod tests {
         let files = Files::new(&cfg, &PathMatch::Prefix("/assets".to_owned()), true, None);
         let shelf = Shelf::new(1, 32);
         let req = Request { method: Method::Get, target: b"/assets;x/private/a.txt", version: uniproxy_h1::Version::Http11, headers: &[] };
-        let ask = files.ask((&shelf, 0), &req, b"/assets;x/private/a.txt", false, BodyKind::None);
+        let ask = files.ask((&shelf, 0, Changes::default()), &req, (b"/assets;x/private/a.txt", None), false, BodyKind::None);
         assert!(matches!(ask, Some(Ask::NotFound)), "path parameter segment must not be stripped as /assets");
     }
 
@@ -253,7 +296,7 @@ mod tests {
         let shelf = Shelf::new(1, 32);
         // Client sent `/app/%70rivate/x`; a rule rewrote `/app` away leaving `/%70rivate/x`.
         let req = Request { method: Method::Get, target: b"/%70rivate/x", version: uniproxy_h1::Version::Http11, headers: &[] };
-        let ask = files.ask((&shelf, 0), &req, b"/app/%70rivate/x", false, BodyKind::None);
+        let ask = files.ask((&shelf, 0, Changes::default()), &req, (b"/app/%70rivate/x", None), false, BodyKind::None);
         assert!(
             matches!(ask, Some(Ask::Elsewhere(ref at)) if at == b"/app/private/x"),
             "non-canonical client path must redirect to canonical spelling before serving"

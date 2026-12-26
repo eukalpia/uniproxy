@@ -24,6 +24,7 @@ use super::replace::decode_replace;
 use super::signed::decode_signed;
 use super::ssi::decode_ssi;
 use super::health::Named;
+use super::listen::ListenBlock;
 use super::listen_more::{listener_name, repeated, split_key};
 use super::route::decode_routes;
 use super::rules::{decode_acls, decode_header_rules, decode_rule_list};
@@ -69,7 +70,7 @@ fn normalize_host(raw: &str) -> Result<String, ValueError> {
     }
 }
 
-pub(super) fn decode_sites(d: &mut Diags, node: &Node, named: &[Named]) -> Vec<Site> {
+pub(super) fn decode_sites(d: &mut Diags, node: &Node, named: &[Named], listen: &ListenBlock) -> Vec<Site> {
     let Some(entries) = block(d, node) else {
         return Vec::new();
     };
@@ -90,7 +91,8 @@ pub(super) fn decode_sites(d: &mut Diags, node: &Node, named: &[Named]) -> Vec<S
             continue;
         }
         seen.insert(key, entry.key_pos);
-        if let Some(site) = decode_site(d, host, entry.key_pos, &entry.value, named) {
+        let has_tls = listen.may_have_tls(listener.as_deref());
+        if let Some(site) = decode_site(d, host, entry.key_pos, &entry.value, (named, has_tls)) {
             sites.push(Site { listener, ..site });
         }
     }
@@ -106,7 +108,8 @@ fn decode_site_timeouts(d: &mut Diags, node: &Node) -> Option<Duration> {
     }
 }
 
-fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[Named]) -> Option<Site> {
+/// `has_tls`: the address that the site is served at may have it.
+fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, (named, has_tls): (&[Named], bool)) -> Option<Site> {
     let entries = fields(d, node, SITE_KEYS)?;
     let to = get(entries, "to");
     let routes_entry = get(entries, "routes");
@@ -157,7 +160,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
-    let visitor = decode_visitor_id(d, get(entries, "visitor_id"), !matches!(tls, Some(TlsMode::Off)));
+    let visitor = decode_visitor_id(d, get(entries, "visitor_id"), has_tls && !matches!(tls, Some(TlsMode::Off)));
     // With `to` the site's alerts are read by the one route, as its own keys; with `routes` they
     // are inherited by each route that has none of its own.
     let site_alerts = match (routes_entry, get(entries, "alerts")) {

@@ -140,7 +140,7 @@ impl HttpService {
             };
             ext.default_route = taken_by.filter(|_| route.matcher.takes_all());
         }
-        let nameable = router.route_ids().map(|id| router.route_config(id)).zip(0..).filter(|(r, _)| r.by_name != ByName::No);
+        let nameable = router.route_ids().map(|id| router.route_config(id)).zip(0..).filter(|(r, _)| r.by_name != ByName::No && !r.for_copies);
         let routes_for_requests: std::collections::HashMap<String, usize> = nameable.filter_map(|(r, i)| Some((r.name.as_ref()?.name.clone(), i))).collect();
         let body_most = crate::body_most::BodyMost::of(config, &router, &routes, routes_for_requests.values().copied());
         let route_conds = router.route_ids().map(|id| cond_of_route(&router, id, &site_rules, &mut errors)).collect();
@@ -401,6 +401,7 @@ fn proxy_route(
         pool_purge_delay: p.pool_purge_delay,
         files: None,
         mirror: None,
+        takes_copies: false,
         replace: None,
         ssi: None,
         published: Arc::new(std::sync::atomic::AtomicBool::new(!p.be_unpublished)),

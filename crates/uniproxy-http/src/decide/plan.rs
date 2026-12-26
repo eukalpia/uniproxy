@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use uniproxy_core::pace::Pace;
 use uniproxy_core::pipe::Patience;
-use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens, expects_continue};
 use uniproxy_core::lb::Stay;
+use uniproxy_h1::{BodyKind, Header, Method, Request, Status, Version, connection_tokens, expects_continue, parse_request};
+use uniproxy_route::RouteId;
 use uniproxy_rules::{Edits, Packets, Priority, TimeoutKind};
 
 use super::admission::host_without_port;
@@ -18,7 +19,8 @@ use super::{Deciding, header};
 use crate::io::Idle;
 use crate::exchange::{CompressReq, Recoded, for_server};
 use crate::fastcgi::Asked;
-use crate::files::{Ask, Quick};
+use crate::fields::Room;
+use crate::files::{Ask, Changes, Quick};
 use crate::head::{self, Outgoing, method_bytes, own_response};
 use crate::replace::Replace;
 use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot, Shared};
@@ -266,7 +268,10 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let is_read = proxy.replace.is_some() || proxy.ssi.is_some();
     let plain = is_read.then(|| headers.iter().filter(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding")).copied().collect::<Vec<_>>());
     let asked = Request { headers: plain.as_deref().unwrap_or(req.headers), ..req };
-    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &asked, &d.target.origin, received.method == Method::Head, d.body));
+    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| {
+        let unsigned = d.w.svc.signed.of(d.site.index(), route).find_map(|links| links.out_of_path(&d.target.origin));
+        f.ask((&d.w.shelf, route, Changes::of(proxy)), &asked, (&d.target.origin, unsigned.as_deref()), received.method == Method::Head, d.body)
+    });
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
     let choice = Choice { route, server: persistence.server, fastcgi: fastcgi.as_deref() };
@@ -312,7 +317,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         renews: false,
         in_pieces: false,
         cache_inval: cached.inval,
-        ssi: proxy.ssi.as_deref().map(|ssi| ssi.host(d.conn, received, &d.target.origin, d.target.host, d.inner)),
+        ssi: proxy.ssi.as_deref().map(|ssi| ssi.host(d.conn, (received, &d.target.origin), (&req, host), d.inner)),
         compress: proxy.compress.is_some().then(|| Rc::new(CompressReq::of(&req))),
         snapshot: (rules_on_response(d, route) || proxy.pool.introduces() || proxy.replace.as_deref().is_some_and(Replace::asks)).then(|| Rc::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
@@ -323,13 +328,18 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
 }
 
 impl Plan {
-    /// The plan for a question of the proxy itself to the servers of `route`, about a request that came to
-    /// `site`: a GET with this `head`. `None`: the route has no servers.
-    pub(crate) fn of_question(svc: &HttpService, (site, route): (usize, usize), head: Vec<u8>, proves_connection: bool) -> Option<Plan> {
+    /// The plan for a question of the proxy itself to the servers of `route`: a GET with this `head`. They are asked as
+    /// the requests of that route are, whatever site the question is about. `None`: the route has no servers.
+    pub(crate) fn of_question(svc: &HttpService, route: usize, head: Vec<u8>, proves_connection: bool) -> Option<Plan> {
         let proxy = svc.routes[route].proxy()?;
+        let hash_key = proxy.hash_by.as_ref().and_then(|by| {
+            let (mut fields, limits) = Room::for_own(&head);
+            let Ok(Status::Complete { value: req, .. }) = parse_request(&head, &limits, fields.get()) else { return None };
+            by.key(req.target, req.headers)
+        });
         Some(Plan {
             route,
-            site,
+            site: svc.router.site_of(RouteId::from_index(route)).index(),
             head,
             body: BodyKind::None,
             max_body: None,
@@ -353,7 +363,7 @@ impl Plan {
             ask: None,
             fastcgi: None,
             wants_trailers: false,
-            hash_key: None,
+            hash_key,
             // The cookie of that route is for its own clients.
             persistence: Persistence { ignored: true, ..Persistence::default() },
             txn: None,
@@ -471,7 +481,7 @@ fn quick(d: &Deciding<'_>, decided: &Decided, proxy: &ProxyRoute) -> Option<Quic
     if !plain || !untouched || proxy.compress.is_some() || rules_on_response(d, route) {
         return None;
     }
-    match files.ask((&d.w.shelf, route), req, &d.target.origin, false, d.body)? {
+    match files.ask((&d.w.shelf, route, Changes::default()), req, (&d.target.origin, None), false, d.body)? {
         Ask::Here(entry, None) if entry.is_in_memory() => Some(Quick { entry, route, close: d.close, idle: Times::of(proxy, None).towards_client() }),
         _ => None,
     }
@@ -494,7 +504,7 @@ fn rules_on_response(d: &Deciding<'_>, route: usize) -> bool {
 /// The head for the server: the request, the route's `headers`, and the site's own fields.
 fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, body): (&[u8], BodyKind), upgrade: bool, edits: Option<&Edits>) -> Vec<u8> {
     let svc = &d.w.svc;
-    let rules = &svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
+    let rules = &svc.router.route_config(RouteId::from_index(route)).headers;
     let ext = &svc.site_ext[d.site.index()];
     let mut extra = crate::site_opts::server_headers(&ext.options, d.conn, host);
     if let (Some(u), Some(id)) = (&ext.unique_id, d.parts.txn.as_ref().and_then(|t| t.id()))
@@ -517,7 +527,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
         Cow::Owned(rules.set.iter().cloned().chain(extra).filter(|(n, _)| !collides(n)).collect())
     };
     // These we write ourselves: what a client says there is not for the server.
-    let mark = svc.routes[route].proxy().and_then(|p| p.mirror.as_ref()).map(|_| crate::mirror::MARK);
+    let mark = svc.routes[route].proxy().filter(|p| p.mirror.is_some() || p.takes_copies).map(|_| crate::mirror::MARK);
     let remove: Cow<'_, [String]> = match (send_name, mark) {
         (None, None) => Cow::Borrowed(&rules.remove),
         ours => Cow::Owned(rules.remove.iter().map(String::as_str).chain(ours.0).chain(ours.1).map(str::to_owned).collect()),
@@ -591,7 +601,7 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, asked: &[u8], choice: Choice<'
         return Ok(bypass);
     }
     let route = choice.route;
-    let route_rules = &d.w.svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
+    let route_rules = &d.w.svc.router.route_config(RouteId::from_index(route)).headers;
     let host = route_rules
         .set
         .iter()
@@ -629,7 +639,7 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, asked: &[u8], choice: Choice<'
         }
     }
     // What is behind a login is for one user, whatever the login goes by: as with `Authorization`.
-    if d.w.svc.forward_auth.of(d.site.index(), route).is_some() {
+    if d.w.svc.forward_auth.of(d.site.index(), route).next().is_some() || choice.fastcgi.is_some_and(Asked::names_user) {
         headers.push((b"authorization", b""));
     }
     let address = Address { host, forwarded: forwarded_host(d, asked, ruled(b"x-forwarded-host")), is_ruled: &ruled };

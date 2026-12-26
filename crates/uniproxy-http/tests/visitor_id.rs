@@ -53,6 +53,55 @@ fn a_visitor_gets_one_id_and_keeps_it() {
     });
 }
 
+/// The value that is looked at is the one that is taken.
+#[test]
+fn one_good_cookie_does_not_vouch_for_another() {
+    rt::block_on(async {
+        let b = backend(|s| ok(&s.header("x-visitor").unwrap_or_default()));
+        let p = proxy(&format!("sites:\n  a.test:\n    visitor_id: on\n    to: [\"{}\"]\n    http_request:\n      - \"set-header x-visitor %[var(txn.visitor_id)]\"\n", b.addr), HttpOptions::default());
+        client(move || {
+            let good = given(&ask(p, "/", "")).unwrap().0;
+            let of = |fields: &str| String::from_utf8(ask(p, "/", fields).body).unwrap();
+            for fields in [format!("cookie: visitor={good}; visitor=forged\r\n"), format!("cookie: visitor={good}\r\ncookie: visitor=forged\r\n")] {
+                let id = of(&fields);
+                assert!(id.len() == 36 && id != good, "{id}");
+            }
+            // One that is left over from another path or domain does no harm.
+            assert_eq!(of(&format!("cookie: visitor=forged; visitor={good}\r\n")), good);
+            assert_eq!(of(&format!("cookie: visitor={good}; visitor={good}\r\n")), good);
+        })
+        .await;
+    });
+}
+
+/// The fields that the configuration adds count like those of the server.
+#[test]
+fn an_answer_that_is_made_public_has_no_id_of_anybody() {
+    let dir = std::env::temp_dir().join(format!("uniproxy-visitor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "file").unwrap();
+    rt::block_on(async {
+        let b = backend(|_| ok("page"));
+        let public = "response_headers: { set: { cache-control: \"public, max-age=60\" } }";
+        let yaml = format!(
+            "sites:\n  a.test:\n    visitor_id: on\n    http_after_response:\n      - \"set-header x-seen %[res.fhdr(cache-control)]\"\n    routes:\n      - {{ path: /files/*, files: {{ root: \"{}\", strip: true }}, {public} }}\n      - {{ path: /public, to: [\"{addr}\"], {public} }}\n      - {{ to: [\"{addr}\"] }}\n",
+            dir.display(),
+            addr = b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || {
+            for (path, status) in [("/files/a.txt", 200), ("/public", 200)] {
+                let r = ask(p, path, "");
+                assert_eq!((r.status, given(&r), r.header("x-seen").as_deref()), (status, None, Some("public, max-age=60")), "{path}");
+                assert_eq!(r.head.to_ascii_lowercase().matches("cache-control:").count(), 1, "{}", r.head);
+            }
+            assert!(given(&ask(p, "/", "")).is_some());
+        })
+        .await;
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_cache_gives_nobody_the_id_of_another() {
     rt::block_on(async {

@@ -40,6 +40,7 @@ mod mirror;
 mod mux;
 mod persist;
 mod place;
+mod policies;
 mod pool;
 mod replace;
 mod reply;

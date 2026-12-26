@@ -79,7 +79,8 @@ impl RequestInfo {
                 if trim_ows(value) != b"0" {
                     return None;
                 }
-            } else if is(name, "authorization") {
+            } else if is(name, "authorization") || is(name, "proxy-authorization") {
+                // (Whoever has asked for it: what is behind a login is for one user.)
                 authorization = true;
             } else if is(name, "cache-control") {
                 cc_seen = true;

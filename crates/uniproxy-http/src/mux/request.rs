@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
-use uniproxy_h1::{BodyKind, Header, Request as Http1, Version, check_host, check_request_line};
+use uniproxy_h1::{BodyKind, Header, Request as Http1, Version, check_host, check_request_line, expects_continue};
 use uniproxy_h2conn::Fields;
 use uniproxy_rt::{self as rt, Leaving};
 
@@ -71,6 +71,11 @@ impl Asks {
         self.fields.size() + around
     }
 
+    /// Whether the client may wait for a `100 Continue` before it sends the body.
+    fn expects_continue(&self) -> bool {
+        self.fields.iter().skip(1).any(|(name, value)| name == b"expect" && expects_continue(&[Header { name, value }]))
+    }
+
     /// The method and the target.
     fn line(&self) -> (&[u8], &[u8]) {
         self.fields.iter().next().unwrap_or_default()
@@ -110,16 +115,18 @@ impl Asks {
 const _: () = assert!(uniproxy_rules::MOST_BODY <= 65_536 / 2 && decide::BODY_SEEN <= uniproxy_rules::MOST_BODY);
 
 /// A request that is being decided.
-struct Asked<'a> {
+struct Asked<'a, S> {
     w: &'a Worker,
     conn: &'a Rc<ClientConn>,
     head: &'a Asks,
     ended: bool,
-    inbox: &'a Inbox,
+    stream: S,
+    sent_continue: bool,
 }
 
-impl Waiting for Asked<'_> {
+impl<S: Stream> Waiting for Asked<'_, S> {
     fn decide(&self, memo: &mut Memo) -> Result<Plan, Halt> {
+        memo.sent_continue |= self.sent_continue;
         self.head.decide(self.w, self.conn, self.ended, memo)
     }
 
@@ -132,7 +139,13 @@ impl Waiting for Asked<'_> {
     /// `enough` is at most half of what a stream takes: a client can always send as much, also
     /// one that pads its frames (what padding took comes back when it is half of the window).
     async fn body(&mut self, enough: usize, most: Option<u64>, time: Duration) -> Result<Vec<u8>, Broken> {
-        wait_body(self.inbox, enough, most, time).await
+        let inbox = self.stream.inbox();
+        // A client that waits for a 100 would wait for us, and we for it.
+        if !self.sent_continue && !inbox.has_ended() && inbox.waiting() == 0 && self.head.expects_continue() {
+            self.stream.send_fields(&[(b":status", b"100")], false).map_err(|()| Broken::Gone)?;
+            self.sent_continue = true;
+        }
+        wait_body(inbox, enough, most, time).await
     }
 }
 
@@ -173,10 +186,10 @@ impl Request {
     }
 
     /// Logs and counts a stream head that [`Request::of`] refused before it could be served. `told`:
-    /// the log wants to hear of it.
+    /// the log wants to hear of it. (The connection has not had a request by that.)
     pub fn rejected(client: &Client, id: u64, fields: &Fields, told: bool) {
         let now = rt::now();
-        let came = Arrival::new(&client.w, &client.conn, id, client.last_request.replace(Some(now)), now, Some(now));
+        let came = Arrival::new(&client.w, &client.conn, id, client.last_request.get(), now, Some(now));
         client.conn.session.count_request();
         Request::bad(client, &came, fields.size(), told);
     }
@@ -184,7 +197,7 @@ impl Request {
     /// Logs what has ended a connection: bytes that are no protocol, or too much against it.
     pub fn unread(client: &Client) {
         let now = rt::now();
-        let came = Arrival::new(&client.w, &client.conn, 0, client.last_request.replace(Some(now)), now, None);
+        let came = Arrival::new(&client.w, &client.conn, 0, client.last_request.get(), now, None);
         Request::bad(client, &came, 0, true);
     }
 
@@ -203,7 +216,7 @@ impl Request {
         let extended = head.extended.as_ref();
         conn.session.count_request();
         let mut memo = Memo::new(came);
-        let mut asked = Asked { w, conn, head: &head, ended, inbox: stream.inbox() };
+        let mut asked = Asked { w, conn, head: &head, ended, stream, sent_continue: false };
         let decided = if head.size_as_http1() >= w.svc.opts.max_head {
             // Too large for an HTTP/1.1 head: it is refused on its stream, and no server sees it.
             Err(Over::Reply(OwnReply::of(w.svc.errors.generated(None, 431, &[], false), false)))

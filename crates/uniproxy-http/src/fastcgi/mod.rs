@@ -15,7 +15,7 @@ use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Condition};
 use uniproxy_acl::conv::Scratch;
 use uniproxy_config::model::{AppProtocol, FastcgiApp};
-use uniproxy_fcgi::{Application, Gateway, Header, HttpVersion, PathSplit, RequestId, begin_request, decode_path, is_value, write_gateway, write_params};
+use uniproxy_fcgi::{Application, Gateway, Header, HttpVersion, PathSplit, RequestId, begin_request, decode_path, is_value, param_name, write_gateway, write_params};
 use uniproxy_h1::{Status, Version, parse_request};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
@@ -79,7 +79,8 @@ impl App {
         let mut set_param = Vec::with_capacity(conditions.len());
         for (p, cond) in app.set_param.iter().zip(conditions) {
             match LogFmt::compile(&p.value, &acls, false) {
-                Ok(value) => set_param.push((p.name.clone(), value, cond)),
+                // (By the name that the application sees, so that nothing here takes one for another.)
+                Ok(value) => set_param.push((param_name(&p.name), value, cond)),
                 Err(e) => wrong(&p.name, e.to_string()),
             }
         }
@@ -123,7 +124,7 @@ impl App {
                     return None;
                 }
                 if !value.is_empty()
-                    && (name.eq_ignore_ascii_case("SCRIPT_NAME") || name.eq_ignore_ascii_case("PATH_INFO"))
+                    && matches!(name.as_str(), "SCRIPT_NAME" | "PATH_INFO")
                     && uniproxy_fcgi::check_decoded(&value).is_err()
                 {
                     return None;
@@ -155,8 +156,7 @@ impl App {
 }
 
 impl Asked {
-    /// Whether the application cannot be asked with a head like `head`: uwsgi has room for 64 KB. Any other
-    /// answer than this one would be the fault of the server.
+    /// Whether the application cannot be asked with a head like `head`: uwsgi has room for 64 KB.
     pub(crate) fn is_too_large(&self, head: &[u8]) -> bool {
         let Some(gateway @ Gateway::Uwsgi { .. }) = self.app.gateway else { return false };
         let set: usize = self.set.iter().map(|(_, value)| value.len()).sum();
@@ -168,6 +168,11 @@ impl Asked {
         let headers: Vec<Header<'_>> = req.headers.iter().map(|h| Header { name: h.name, value: h.value }).collect();
         let tried = self.with_request(crate::head::method_bytes(&req.method), req.target, &headers, u64::MAX, |request| write_gateway(&mut Vec::new(), gateway, request));
         matches!(tried, Err(uniproxy_fcgi::FcgiError::TooLarge))
+    }
+
+    /// Whether the application is told who the user is.
+    pub(crate) fn names_user(&self) -> bool {
+        self.user.is_some()
     }
 
     /// Writes down, for the key of the cache, what the application is told of the address and of the script beside the
@@ -182,7 +187,7 @@ impl Asked {
         }
         for (i, value) in &self.set {
             let name = self.app.set_param[*i].0.as_str();
-            if ABOUT.iter().any(|about| name.eq_ignore_ascii_case(about)) {
+            if ABOUT.contains(&name) {
                 to.extend_from_slice(format!("\n{i} ").as_bytes());
                 to.extend_from_slice(value);
             }

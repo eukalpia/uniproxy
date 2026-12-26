@@ -27,7 +27,7 @@ use crate::client_conn::ClientConn;
 use crate::exchange::Exchange;
 use crate::forward_auth::Refusal;
 use crate::head::split_target;
-use crate::place::Place;
+use crate::place::{Place, is_for_proxy};
 use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume};
 use crate::service::Worker;
 use crate::ssi::Inner;
@@ -83,7 +83,7 @@ pub(crate) struct Memo {
     pub(crate) sent_continue: bool,
     /// A wait during [`settle`] failed with this status; render the site's error page with it.
     pub(crate) refused: Option<u16>,
-    /// What the service of `forward_auth` has said.
+    /// What the services of `forward_auth` have said.
     pub(crate) vouched: Vouched,
     /// The statistics page that was asked for, or what has become of an action.
     pub(crate) statistics: Option<Answer>,
@@ -92,11 +92,9 @@ pub(crate) struct Memo {
 }
 
 /// Whether a request may go on, as far as `forward_auth` goes.
-#[derive(Default)]
 pub(crate) enum Vouched {
-    #[default]
-    NotAsked,
-    Yes,
+    /// So many services have been asked, and all have said yes.
+    By(usize),
     /// The client gets this instead.
     No(Box<Refusal>),
 }
@@ -119,7 +117,7 @@ impl Memo {
             quick: false,
             sent_continue: false,
             refused: None,
-            vouched: Vouched::NotAsked,
+            vouched: Vouched::By(0),
             statistics: None,
             inner: None,
         }
@@ -186,8 +184,8 @@ impl Memo {
 #[derive(Default)]
 struct Glance {
     connection: ConnFlags,
-    /// How many `Authorization` fields there are.
-    credentials: usize,
+    /// How many `Authorization` fields there are, and how many `Proxy-Authorization`.
+    credentials: [usize; 2],
     /// They, or those for a proxy, prove who the connection is ([`crate::head::proves_connection`]).
     proves_connection: bool,
     has_expect: bool,
@@ -204,10 +202,13 @@ impl Glance {
                 6 if h.name.eq_ignore_ascii_case(b"expect") => seen.has_expect = true,
                 10 if h.name.eq_ignore_ascii_case(b"connection") => seen.connection.add(h.value),
                 13 if h.name.eq_ignore_ascii_case(b"authorization") => {
-                    seen.credentials += 1;
+                    seen.credentials[0] += 1;
                     seen.proves_connection |= crate::head::proves_connection(h.value);
                 }
-                19 if h.name.eq_ignore_ascii_case(b"proxy-authorization") => seen.proves_connection |= crate::head::proves_connection(h.value),
+                19 if h.name.eq_ignore_ascii_case(b"proxy-authorization") => {
+                    seen.credentials[1] += 1;
+                    seen.proves_connection |= crate::head::proves_connection(h.value);
+                }
                 _ => {}
             }
         }
@@ -333,18 +334,17 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
         conn,
         came: memo.came,
         req: cleaned,
-        place: Place { w, front: conn.front, site: Some(site.index()), route: None },
+        place: Place { w, front: conn.front, site: Some(site.index()), route: None, as_proxy: ext.options.proxy_headers && is_for_proxy(req.target) },
         txn: memo.txn.clone(),
     };
     if let (Some(u), Some(txn)) = (&ext.unique_id, &parts.txn) {
         txn.identify(|| crate::site_opts::render_unique_id(u, &parts.ctx()));
     }
-    let ends_as_proxy = parts.place.speaks_to_proxy(req.target)
-        && header(req.headers, b"proxy-connection").is_some_and(|value| {
-            let mut asked = ConnFlags::default();
-            asked.add(value);
-            asked.close
-        });
+    let ends_as_proxy = parts.place.as_proxy && {
+        let mut asked = ConnFlags::default();
+        req.headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"proxy-connection")).for_each(|h| asked.add(h.value));
+        asked.close
+    };
     let close = close || ends_as_proxy || ext.options.connection == uniproxy_config::model::ConnMode::Close;
     let inner = memo.inner.clone();
     let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, sent_continue: memo.sent_continue, inner: inner.as_ref(), seen, parts };

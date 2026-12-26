@@ -427,10 +427,35 @@ fn files_from_the_disk_get_it_too() {
                 assert_eq!((not_changed.status, not_changed.header("etag")), (304, r.header("etag")));
                 let head = one(p, b"HEAD /a.html HTTP/1.1\r\nhost: a.test\r\n\r\n").unwrap();
                 assert_eq!((head.status, head.header("etag"), head.header("content-length")), (200, r.header("etag"), None));
+                // No part of the old text is to be had.
+                for field in ["range: bytes=0-9", "range: bytes=0-9, 12-20", "if-modified-since: Sat, 26 Dec 2099 10:00:00 GMT"] {
+                    let r = one(p, &get("/a.html", &format!("{field}\r\n"))).unwrap();
+                    assert_eq!((r.status, text(&r)), (200, NEW_PAGE), "{field}");
+                }
+                assert_eq!(one(p, &get("/a.css", "range: bytes=0-9\r\n")).unwrap().status, 206);
+                assert_eq!(one(p, &get("/a.css", "if-modified-since: Sat, 26 Dec 2099 10:00:00 GMT\r\n")).unwrap().status, 304);
                 let css = one(p, &get("/a.css", "")).unwrap();
                 assert_eq!((text(&css), css.header("content-length")), (PAGE, Some(PAGE.len().to_string())));
                 assert!(css.header("etag").unwrap().starts_with('"') && css.header("last-modified").is_some());
                 assert!(one(p, &get("/long.html", "")).unwrap().body == new);
+            }
+        })
+        .await;
+    });
+}
+
+/// A text that is made for each request is another one the next time, though the file has not changed.
+#[test]
+fn a_file_with_a_text_of_the_request_is_always_sent() {
+    let dir = Dir(std::env::temp_dir().join(format!("uniproxy-replace-own-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(dir.0.join("a.html"), "for WHO").unwrap();
+    rt::block_on(async {
+        let p = proxy(&format!("sites:\n  a.test:\n    files: \"{}\"\n    replace: [{{ from: WHO, to: \"%[req.cook(who)]\" }}]\n", dir.0.display()), HttpOptions::default());
+        client(move || {
+            for who in ["anna", "bert"] {
+                let r = one(p, &get("/a.html", &format!("cookie: who={who}\r\nif-none-match: *\r\n"))).unwrap();
+                assert_eq!((r.status, text(&r), r.header("etag")), (200, format!("for {who}").as_str(), None));
             }
         })
         .await;

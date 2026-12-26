@@ -21,6 +21,7 @@ use crate::decide::Plan;
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
 use crate::head::{self, Outgoing, insert_header, method_bytes};
 use crate::io::{BodyError, BodyLimits};
+use crate::policies::{OfRoute, Policies};
 use crate::server_conn::ServerConn;
 use crate::service::{RouteRt, Worker};
 
@@ -33,6 +34,7 @@ const REFUSAL: usize = 1024 * 1024;
 const UNREAD: usize = 64 * 1024;
 
 /// Who is asked about the requests of a route, and what is taken from the answer.
+#[derive(PartialEq)]
 pub(crate) struct ForwardAuth {
     route: usize,
     uri: String,
@@ -40,19 +42,9 @@ pub(crate) struct ForwardAuth {
     copy: Vec<String>,
 }
 
-enum OfRoute {
-    /// As the site that the request came to.
-    Site,
-    Off,
-    Own(ForwardAuth),
-}
-
 /// The `forward_auth` of all sites and routes.
 #[derive(Default)]
-pub(crate) struct ForwardAuths {
-    sites: Vec<Option<ForwardAuth>>,
-    routes: Vec<OfRoute>,
-}
+pub(crate) struct ForwardAuths(Policies<ForwardAuth>);
 
 impl ForwardAuths {
     /// `routes` are called `names`. Appends to `errors` what cannot be asked.
@@ -74,38 +66,33 @@ impl ForwardAuths {
             Some(ForwardAuth { route, uri: auth.uri.clone(), copy: auth.copy_headers.clone() })
         };
         let sites = config.sites.iter().map(|s| own(&s.forward_auth)).collect();
-        let of = router.route_ids().map(|id| match &router.route_config(id).forward_auth {
-            AuthUse::Unset => OfRoute::Site,
-            AuthUse::Off => OfRoute::Off,
-            used => own(used).map_or(OfRoute::Off, OfRoute::Own),
+        let of = router.route_ids().map(|id| {
+            let of_route = match &router.route_config(id).forward_auth {
+                AuthUse::Unset => OfRoute::Site,
+                AuthUse::Off => OfRoute::Off,
+                used => own(used).map_or(OfRoute::Off, OfRoute::Own),
+            };
+            (router.site_of(id).index(), of_route)
         });
         let routes = of.collect();
-        ForwardAuths { sites, routes }
+        ForwardAuths(Policies::new(sites, routes))
     }
 
-    /// The fields that only the service of `site` may write, for a route of which it is not asked. The
+    /// The fields that only the services of the sites may write, for a route of which they are not asked. The
     /// application is mostly the same, and believes them there as well.
-    pub(crate) fn not_asked(&self, site: usize, route: usize) -> Option<&[String]> {
-        match self.routes.get(route)? {
-            OfRoute::Site => None,
-            OfRoute::Off | OfRoute::Own(_) => Some(&self.sites.get(site)?.as_ref()?.copy[..]).filter(|names| !names.is_empty()),
-        }
+    pub(crate) fn not_asked(&self, site: usize, route: usize) -> impl Iterator<Item = &[String]> {
+        self.0.overruled(site, route).map(|auth| &auth.copy[..]).filter(|names| !names.is_empty())
     }
 
-    /// Who is asked about a request that came to `site` and has the route `route`.
-    pub(crate) fn of(&self, site: usize, route: usize) -> Option<&ForwardAuth> {
-        match self.routes.get(route)? {
-            OfRoute::Site => self.sites.get(site)?.as_ref(),
-            OfRoute::Off => None,
-            OfRoute::Own(auth) => Some(auth),
-        }
+    /// Who is asked about a request that came to `site` and has the route `route`, one after the other.
+    pub(crate) fn of(&self, site: usize, route: usize) -> impl Iterator<Item = &ForwardAuth> {
+        self.0.of(site, route)
     }
 }
 
 /// One question, with all that it takes to ask it.
 pub(crate) struct Question {
     route: usize,
-    site: usize,
     head: Vec<u8>,
     copy: Vec<String>,
     conn: Rc<ClientConn>,
@@ -144,9 +131,8 @@ fn is_out_of_place(name: &[u8]) -> bool {
 }
 
 impl ForwardAuth {
-    /// The question about `req`, which came to `site` for `host`, as the rules (`edits`) have left it.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn question(&self, w: &Worker, conn: &Rc<ClientConn>, site: usize, req: &Request<'_, '_>, host: &[u8], edits: Option<&Edits>, trace: Option<crate::trace::Fields>) -> Question {
+    /// The question about `req`, which came for `host`, as the rules (`edits`) have left it.
+    pub(crate) fn question(&self, w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, host: &[u8], edits: Option<&Edits>, trace: Option<crate::trace::Fields>) -> Question {
         let headers: Vec<Header<'_>> = req.headers.iter().filter(|h| !is_ours(h.name) && !is_out_of_place(h.name)).copied().collect();
         let asked = Request { method: Method::Get, target: self.uri.as_bytes(), version: Version::Http11, headers: &headers };
         let own = &w.svc.router.route_config(uniproxy_route::RouteId::from_index(self.route)).headers;
@@ -164,17 +150,17 @@ impl ForwardAuth {
             insert_header(&mut head, name.as_bytes(), value);
         }
         let signs_in = head::signs_in(&headers);
-        Question { route: self.route, site, head, copy: self.copy.clone(), conn: conn.clone(), signs_in }
+        Question { route: self.route, head, copy: self.copy.clone(), conn: conn.clone(), signs_in }
     }
 }
 
 /// Asks the servers. `Err`: there is no answer, and the status to say so with.
 pub(crate) async fn ask(w: &Rc<Worker>, question: Question) -> Result<Said, u16> {
-    let Question { route, site, head, copy, conn, signs_in } = question;
+    let Question { route, head, copy, conn, signs_in } = question;
     let began = rt::now();
     let mut ex = Exchange::new(head.len());
     let mut heard = Heard::default();
-    let Some(plan) = Plan::of_question(&w.svc, (site, route), head, signs_in) else { return Err(502) };
+    let Some(plan) = Plan::of_question(&w.svc, route, head, signs_in) else { return Err(502) };
     let from = exchange::From { peer: conn.peer, client: conn.as_client(), session: &conn.session, via: conn.via.is_some(), first: false, last_server: None };
     let mut never = Leaving::NEVER;
     exchange::run(&mut Nothing, &mut heard, plan, from, &mut never, w, &mut ex).await;

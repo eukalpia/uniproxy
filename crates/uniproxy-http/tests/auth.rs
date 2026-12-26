@@ -207,6 +207,46 @@ fn a_client_of_a_proxy_shows_its_password_in_the_headers_of_proxies() {
     });
 }
 
+/// Whether a client speaks to a proxy is seen in what it has sent. A rule that writes another address changes nothing of
+/// that: one and the same login is checked, named and shown, up to the last rule on the answer.
+#[test]
+fn a_login_for_a_proxy_stays_one_whatever_becomes_of_the_address() {
+    rt::block_on(async {
+        let b = backend(|s| ok(&format!("{} {}", s.header("x-user").unwrap_or_default(), s.header("x-token").unwrap_or_default())));
+        let yaml = format!(
+            "userlists:\n  staff:\n    bob: {{ insecure_password: pw }}\nsites:\n  a.test:\n    options: {{ proxy_headers: true }}\n    routes:\n      - {{ if: \"{{ http_auth_user -m str bob }}\", to: [\"{}\"] }}\n    http_request:\n      - \"auth unless {{ http_auth(staff) }}\"\n      - \"set-uri /inside\"\n      - \"set-header X-User %[http_auth_user]\"\n    http_response:\n      - \"set-header x-then %[http_auth_user]\"\n    http_after_response:\n      - \"set-header x-last %[http_auth_user]\"\n",
+            b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        // (eve:pw, for the server.)
+        let r = client(move || one(p, b"GET http://a.test/private HTTP/1.1\r\nHost: a.test\r\nProxy-Authorization: Basic Ym9iOnB3\r\nAuthorization: Basic ZXZlOnB3\r\n\r\n").unwrap()).await;
+        assert_eq!((r.status, String::from_utf8_lossy(&r.body).trim()), (200, "bob"));
+        assert_eq!((r.header("x-then").as_deref(), r.header("x-last").as_deref()), (Some("bob"), Some("bob")));
+        assert!(b.seen.borrow()[0].head.starts_with("GET /inside "));
+    });
+}
+
+/// Two fields of a kind that there is only one of: nobody could say which one counts.
+#[test]
+fn there_is_one_login_of_each_kind() {
+    rt::block_on(async {
+        let b = backend(|_| ok("in"));
+        let p = proxy(&format!("sites:\n  a.test:\n    options: {{ proxy_headers: true }}\n    to: [\"{}\"]\n", b.addr), HttpOptions::default());
+        client(move || {
+            let ask = |fields: &str| one(p, format!("GET / HTTP/1.1\r\nHost: a.test\r\n{fields}\r\n").as_bytes()).unwrap();
+            let (a, pa) = ("Authorization: Bearer 1\r\n", "Proxy-Authorization: Bearer 2\r\n");
+            assert_eq!([a.repeat(2), pa.repeat(2), format!("{a}{pa}{pa}")].map(|fields| ask(&fields).status), [400; 3]);
+            assert_eq!([a.to_owned(), pa.to_owned(), format!("{a}{pa}")].map(|fields| ask(&fields).status), [200; 3]);
+            // Each word that ends the connection is heard, whichever field it is in.
+            for (fields, ends) in [("keep-alive\r\nProxy-Connection: close", true), ("close\r\nProxy-Connection: keep-alive", true), ("keep-alive\r\nProxy-Connection: keep-alive", false)] {
+                let r = one(p, format!("GET http://a.test/ HTTP/1.1\r\nHost: a.test\r\nProxy-Connection: {fields}\r\n\r\n").as_bytes()).unwrap();
+                assert_eq!(r.header("connection").as_deref() == Some("close"), ends, "{fields}");
+            }
+        })
+        .await;
+    });
+}
+
 /// A password is what is written, whatever characters are in it.
 #[test]
 fn a_password_in_the_clear_is_taken_as_it_is() {

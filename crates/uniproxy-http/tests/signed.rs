@@ -316,6 +316,39 @@ fn files_are_found_without_the_signature() {
             assert_eq!(ask(p, "/hls/film42/a.ts", "").status, 403);
         })
         .await;
+        // What may stand only at the beginning of a path is found behind a signature too, and nothing else is.
+        std::fs::create_dir_all(dir.join(".well-known")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".well-known/a.txt"), "known").unwrap();
+        std::fs::write(dir.join(".git/config"), "secret").unwrap();
+        let p = proxy(&yaml("link.key").replace("prefix: 2", "prefix: 1"), opts());
+        client(move || {
+            let of = |first: &str| format!("{LATER}-{}", sign(KEY, &format!("prefix\n{LATER}\n/{first}/")));
+            let (known, git) = (of(".well-known"), of(".git"));
+            let status = |path: String| ask(p, &path, "").status;
+            assert_eq!(ask(p, &format!("/{known}/.well-known/a.txt"), "").body, b"known");
+            assert_eq!(ask(p, &format!("/.well-known/{known}/a.txt"), "").body, b"known");
+            assert_eq!(status(format!("/{git}/.git/config")), 404);
+            // The client is sent to the one spelling, and keeps its signature.
+            let r = ask(p, &format!("/hls//{}/film42/a.ts", of("hls")), "");
+            assert_eq!((r.status, r.header("location"), r.header("cache-control").as_deref()), (308, Some(format!("/hls/{}/film42/a.ts", of("hls"))), Some("no-store")));
+        })
+        .await;
+        // So it does on the way to a directory. Nobody keeps that address longer than the signature is good.
+        let by_query = yaml("link.key").replace("place: path, prefix: 2", "prefix: 1").replace(&format!("files: {}", dir.display()), &format!("files: {{ root: {}, listing: true }}", dir.display()));
+        let p = proxy(&by_query, opts());
+        client(move || {
+            let sign = format!("sign={LATER}-{}", sign(KEY, &format!("prefix\n{LATER}\n/hls/")));
+            let r = ask(p, &format!("/hls/film42?{sign}"), "");
+            assert_eq!((r.status, r.header("location"), r.header("cache-control").as_deref()), (308, Some(format!("/hls/film42/?{sign}")), Some("no-store")));
+        })
+        .await;
+        let p = proxy(&format!("sites:\n  a.test:\n    files: {{ root: {}, listing: true }}\n", dir.display()), opts());
+        client(move || {
+            let r = ask(p, "/hls/film42", "");
+            assert_eq!((r.status, r.header("location").as_deref(), r.header("cache-control")), (308, Some("/hls/film42/"), None));
+        })
+        .await;
     });
     for (key, why) in [("no.key", "No such file"), ("short.key", "короче 16")] {
         let config = uniproxy_config::from_yaml(&yaml(key), "t.yaml").unwrap();

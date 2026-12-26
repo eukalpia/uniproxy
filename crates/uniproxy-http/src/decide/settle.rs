@@ -90,7 +90,9 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
                 Ok(Ok(Said::Yes { names, fields })) => {
                     if let Some(resume) = memo.resume.as_mut() {
                         resume.edits.replace_fields(&names, fields);
-                        memo.vouched = Vouched::Yes;
+                        if let Vouched::By(services) = &mut memo.vouched {
+                            *services += 1;
+                        }
                     }
                     Ok(())
                 }

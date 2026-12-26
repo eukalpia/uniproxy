@@ -5,6 +5,7 @@ use std::io;
 
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
+use uniproxy_h2conn::Fields;
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::ctx::Usage;
@@ -60,9 +61,30 @@ impl ServerConn {
         matches!(self.wire, Wire::Http2(_))
     }
 
-    /// Whether the server cannot be asked this: its limits for a head are too low.
-    pub fn cannot_ask(&self) -> bool {
-        matches!(&self.wire, Wire::Http2(c) if !c.is_asked())
+    /// After the request could not be sent: the status for the client, if the server cannot be asked this at all. (Its
+    /// limits for a head are too low, or its protocol has no room for it.) The server is not to blame then.
+    pub fn cannot_ask(&self) -> Option<u16> {
+        match &self.wire {
+            Wire::Http1(_) => None,
+            Wire::Http2(call) => (!call.is_asked()).then_some(431),
+            Wire::Fastcgi(call) => call.cannot_ask(),
+        }
+    }
+
+    /// Whether the answer has no end but that of the connection, though it does not say so (uwsgi, SCGI).
+    pub fn ends_unsaid(&self) -> bool {
+        matches!(&self.wire, Wire::Fastcgi(call) if call.ends_unsaid())
+    }
+
+    /// Whether the message goes on for a server of HTTP/2, though its body may be here: trailers can come behind a body
+    /// whose length was told.
+    pub fn goes_on(&self) -> bool {
+        matches!(&self.wire, Wire::Http2(call) if call.goes_on())
+    }
+
+    /// Waits for the end of the message, and gives its trailers.
+    pub async fn trailers(&self) -> Fields {
+        if let Wire::Http2(call) = &self.wire { call.trailers().await } else { Fields::new() }
     }
 
     /// How many streams the connection may have, if it is HTTP/2.

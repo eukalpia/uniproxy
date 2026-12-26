@@ -61,6 +61,10 @@ fn a_host_that_is_not_a_host_refuses_the_redirect_with_400() {
 #[test]
 fn redirect_prefix_slash_on_bare_absolute_target_keeps_root_slash() {
     assert_eq!(location("redirect prefix /", &TestCtx::get("http://example.com")), b"/".to_vec());
+    // The request is about the server itself.
+    assert_eq!(location("redirect prefix https://n.test", &TestCtx::get("*")), b"https://n.test/".to_vec());
+    assert_eq!(location("redirect prefix https://n.test/app", &TestCtx::get("*")), b"https://n.test/app/".to_vec());
+    assert_eq!(location("redirect prefix /", &TestCtx::get("*")), b"/".to_vec());
     assert_eq!(location("redirect prefix /", &TestCtx::get("http://example.com?a=1")), b"/?a=1".to_vec());
 }
 

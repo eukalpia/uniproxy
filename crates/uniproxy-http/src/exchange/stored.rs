@@ -141,7 +141,8 @@ pub(super) async fn send<O: Outlet>(out: &mut O, ready: &Ready, plan: &mut Plan,
 
     let pace = std::mem::take(&mut plan.pace);
     let after = if after_rules_apply(&pages, plan) {
-        Box::pin(after_rules(&pages, &resp, None, plan, ex)).await
+        // (The fields of the site and of the route are in it already.)
+        Box::pin(after_rules(&pages, (&resp, &[]), None, plan, ex)).await
     } else {
         Ruled::default()
     };
@@ -178,6 +179,7 @@ pub(super) async fn send<O: Outlet>(out: &mut O, ready: &Ready, plan: &mut Plan,
         upgrade: false,
         alt_svc: plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten(),
         varies: false,
+        goes_on: false,
     };
     let open = !shown.close;
     out.start(&shown).map_err(|()| Fail::Answer(500, "ID"))?;

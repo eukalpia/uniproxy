@@ -26,7 +26,7 @@ pub(crate) fn find(text: &[u8]) -> Found {
             (Some(_), b'\\') => at += 1,
             (Some(open), b) if b == open => quote = None,
             (None, b @ (b'"' | b'\'')) => quote = Some(b),
-            (None, b'-') if rest.starts_with(CLOSE) => return Found::Whole { len: at + CLOSE.len(), inner: OPEN.len()..at },
+            (None, b'-') if at + CLOSE.len() <= LONGEST && rest.starts_with(CLOSE) => return Found::Whole { len: at + CLOSE.len(), inner: OPEN.len()..at },
             _ => {}
         }
         at += 1;

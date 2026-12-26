@@ -11,11 +11,13 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
-use ring::hmac;
+use ring::{digest, hmac};
 use uniproxy_config::Config;
 use uniproxy_config::model::{KeySource, LinkForm, LinkKey, LinkPlace, LinkText, SignedUse};
 use uniproxy_h1::Header;
 use uniproxy_route::Router;
+
+use crate::policies::{OfRoute, Policies};
 
 /// A client may have the cookie of a link more than once: for a directory, and for one in it.
 const MOST_COOKIES: usize = 4;
@@ -24,24 +26,27 @@ const MOST_COOKIES: usize = 4;
 const MOST_DIGITS: usize = 12;
 
 /// The `signed` of a site or a route, with its keys.
-pub(crate) enum Links {
+pub(crate) struct Links {
+    form: Form,
+    /// The digest of the keys, and what else there is to compare.
+    is: (Vec<u8>, LinkForm),
+}
+
+/// Whether the same signature is good for both.
+impl PartialEq for Links {
+    fn eq(&self, other: &Links) -> bool {
+        self.is == other.is
+    }
+}
+
+enum Form {
     Hmac { keys: Vec<hmac::Key>, place: LinkPlace, prefix: Option<usize>, client: bool },
     Md5 { keys: Vec<Vec<u8>>, text: Vec<LinkText>, signature: String, expires: String },
 }
 
-enum OfRoute {
-    /// As the site that the request came to.
-    Site,
-    Off,
-    Own(Links),
-}
-
 /// The `signed` of all sites and routes. Empty when nobody has one.
 #[derive(Default)]
-pub(crate) struct AllLinks {
-    sites: Vec<Option<Links>>,
-    routes: Vec<OfRoute>,
-}
+pub(crate) struct AllLinks(Policies<Links>);
 
 impl AllLinks {
     /// `dir`: where relative paths of keys begin.
@@ -55,21 +60,20 @@ impl AllLinks {
             _ => None,
         };
         let sites = config.sites.iter().map(|s| own(&s.signed)).collect();
-        let routes = of_routes().map(|used| match used {
-            None => OfRoute::Site,
-            // (With an error in it the configuration is not used.)
-            Some(_) => own(used).map_or(OfRoute::Off, OfRoute::Own),
+        let routes = router.route_ids().zip(of_routes()).map(|(id, used)| {
+            let of_route = match used {
+                None => OfRoute::Site,
+                // (With an error in it the configuration is not used.)
+                Some(_) => own(used).map_or(OfRoute::Off, OfRoute::Own),
+            };
+            (router.site_of(id).index(), of_route)
         });
-        AllLinks { routes: routes.collect(), sites }
+        AllLinks(Policies::new(sites, routes.collect()))
     }
 
-    /// What a request that came to `site` and has the route `route` needs.
-    pub(crate) fn of(&self, site: usize, route: usize) -> Option<&Links> {
-        match self.routes.get(route)? {
-            OfRoute::Site => self.sites.get(site)?.as_ref(),
-            OfRoute::Off => None,
-            OfRoute::Own(links) => Some(links),
-        }
+    /// What a request that came to `site` and has the route `route` needs: each of them takes its signature out.
+    pub(crate) fn of(&self, site: usize, route: usize) -> impl Iterator<Item = &Links> {
+        self.0.of(site, route)
     }
 }
 
@@ -182,8 +186,9 @@ pub(crate) fn as_nginx_reads(path: &[u8]) -> Vec<u8> {
     while let Some(&b) = path.get(at) {
         let escaped = (b == b'%').then(|| Some(hex(path.get(at + 1))? << 4 | hex(path.get(at + 2))?)).flatten();
         at += if escaped.is_some() { 3 } else { 1 };
+        let b = escaped.unwrap_or(b);
         if !(b == b'/' && out.last() == Some(&b'/')) {
-            out.push(escaped.unwrap_or(b));
+            out.push(b);
         }
     }
     out
@@ -198,20 +203,28 @@ impl Links {
     fn of(signed: &uniproxy_config::model::Signed, dir: Option<&Path>) -> Result<Links, String> {
         let is_hmac = matches!(signed.form, LinkForm::Hmac { .. });
         let keys: Vec<Vec<u8>> = signed.keys.iter().map(|key| read(key, dir, is_hmac)).collect::<Result<_, _>>()?;
-        Ok(match &signed.form {
-            LinkForm::Hmac { place, prefix, client } => Links::Hmac {
+        let of_keys = keys.iter().flat_map(|key| digest::digest(&digest::SHA256, key).as_ref().to_vec()).collect();
+        let form = match &signed.form {
+            LinkForm::Hmac { place, prefix, client } => Form::Hmac {
                 keys: keys.iter().map(|key| hmac::Key::new(hmac::HMAC_SHA256, key)).collect(),
                 place: place.clone(),
                 prefix: prefix.map(usize::from),
                 client: *client,
             },
-            LinkForm::Md5 { text, signature, expires } => Links::Md5 { keys, text: text.clone(), signature: signature.clone(), expires: expires.clone() },
-        })
+            LinkForm::Md5 { text, signature, expires } => Form::Md5 { keys, text: text.clone(), signature: signature.clone(), expires: expires.clone() },
+        };
+        Ok(Links { form, is: (of_keys, signed.form.clone()) })
     }
 
     /// Whether the signature is a segment of the path, by which the route was chosen.
     pub(crate) fn is_in_path(&self) -> bool {
-        matches!(self, Links::Hmac { place: LinkPlace::Path, .. })
+        matches!(self.form, Form::Hmac { place: LinkPlace::Path, .. })
+    }
+
+    /// Path and query without the signature that is a segment of the path, whether it is good or not. `None`: there is
+    /// none.
+    pub(crate) fn out_of_path(&self, origin: &[u8]) -> Option<Vec<u8>> {
+        self.is_in_path().then(|| segment(origin).map(|(origin, _)| origin)).flatten()
     }
 
     pub(crate) fn check(&self, asked: &Asked<'_>) -> Checked {
@@ -220,8 +233,8 @@ impl Links {
 
     /// `None`: there is no signature.
     fn checked(&self, asked: &Asked<'_>) -> Option<Checked> {
-        match self {
-            Links::Md5 { keys, text, signature, expires } => {
+        match &self.form {
+            Form::Md5 { keys, text, signature, expires } => {
                 let (origin, [signature, end]) = match text.contains(&LinkText::Expires) {
                     true => take_out(asked.origin, [signature, expires])?,
                     // (A parameter that is not signed says nothing.)
@@ -234,7 +247,7 @@ impl Links {
                 let good = keys.iter().fold(false, |good, key| good | uniproxy_auth::is_md5_of(&filled(text, asked, &origin, end, key), &signature));
                 Some(verdict(good, ends.flatten().is_some_and(|end| asked.now > end), origin, None))
             }
-            Links::Hmac { keys, place, prefix, client } => {
+            Form::Hmac { keys, place, prefix, client } => {
                 let client = client.then(|| name_of(asked.client));
                 let is_good = |token: &Token<'_>, origin: &[u8]| {
                     let (what, address): (&[u8], &[u8]) = match prefix {
@@ -259,17 +272,7 @@ impl Links {
                         Some(verdict(is_good(&token, &origin), is_over(&token), origin, None))
                     }
                     LinkPlace::Path => {
-                        let (path, query) = split(asked.origin);
-                        let mut segments = path.split(|b| *b == b'/');
-                        let mut at = 0;
-                        // The first segment that looks like one.
-                        let (at, len, token) = segments.find_map(|segment| {
-                            let begin = at;
-                            at += segment.len() + 1;
-                            Some((begin, segment.len(), Token::of(segment)?))
-                        })?;
-                        let after = path.get(at + len..)?.strip_prefix(b"/")?;
-                        let origin = [&path[..at], after, query].concat();
+                        let (origin, token) = segment(asked.origin)?;
                         Some(verdict(is_good(&token, &origin), is_over(&token), origin, None))
                     }
                     LinkPlace::Cookie(name) => {
@@ -287,6 +290,19 @@ impl Links {
             }
         }
     }
+}
+
+/// The signature that is a segment of the path, the first one that looks like one, and `origin` without it.
+fn segment(origin: &[u8]) -> Option<(Vec<u8>, Token<'_>)> {
+    let (path, query) = split(origin);
+    let mut at = 0;
+    let (at, len, token) = path.split(|b| *b == b'/').find_map(|segment| {
+        let begin = at;
+        at += segment.len() + 1;
+        Some((begin, segment.len(), Token::of(segment)?))
+    })?;
+    let after = path.get(at + len..)?.strip_prefix(b"/")?;
+    Some(([&path[..at], after, query].concat(), token))
 }
 
 /// Who has no good signature is not told whether it would have ended.
@@ -364,7 +380,7 @@ mod tests {
 
     #[test]
     fn what_nginx_calls_the_uri() {
-        for (path, uri) in [("/a%20b", "/a b"), ("//a///b/", "/a/b/"), ("/%d0%BF", "/\u{43f}"), ("/100%", "/100%"), ("/%zz%4", "/%zz%4"), ("/%2541", "/%41")] {
+        for (path, uri) in [("/a%20b", "/a b"), ("//a///b/", "/a/b/"), ("/%d0%BF", "/\u{43f}"), ("/100%", "/100%"), ("/%zz%4", "/%zz%4"), ("/%2541", "/%41"), ("/a/%2f%2Fb%2f/c", "/a/b/c")] {
             assert_eq!(String::from_utf8(as_nginx_reads(path.as_bytes())).unwrap(), uri, "{path}");
         }
     }

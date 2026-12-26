@@ -34,6 +34,7 @@ use super::opened::{Opened, Raw};
 use super::respond::{Answered, Asked, Kept, Storing, respond};
 use super::stored::{Bytes, Ready, send, tell};
 use super::watch::{Caller, Watch};
+use super::whose::may_be_for_all;
 use super::{Body, CompressReq, Exchange, Fail, From, Gone, Head, Outlet, Request, Source, read_body};
 use crate::access_log;
 use crate::decide::{Persistence, Plan, Times, unix_now};
@@ -84,9 +85,7 @@ pub(super) enum How {
 }
 
 pub(super) fn how(ticket: Box<StoreTicket>, plan: &Plan, route: &ProxyRoute) -> (Box<StoreTicket>, How) {
-    // A page that is put together is for its visitor, and so is what a server says to one who is signed in on the
-    // connection.
-    if route.ssi.is_some() || plan.proves_connection {
+    if !may_be_for_all(plan, route) {
         return (ticket, How::Alone);
     }
     let (now, p) = (unix_now(), &plan.persistence);
@@ -413,7 +412,9 @@ impl Template {
             persistence: Persistence { server: self.pinned.server, forced: self.pinned.forced, ignored: true, ..Persistence::default() },
             times: self.times,
             packets: self.packets,
-            ..Plan::of_question(&self.w.svc, (self.site, self.route), head, false)?
+            // (The cache is that of the site that was asked for.)
+            site: self.site,
+            ..Plan::of_question(&self.w.svc, self.route, head, false)?
         })
     }
 
@@ -497,7 +498,7 @@ impl Order {
         let began = rt::now();
         let mut ex = Box::new(Exchange::new(head.len()));
         ex.times = Some(plan.times);
-        let request = Request { head, sent: 0, body: BodyKind::None, recoded: None, arrived: true, whole: true, pace: Pace::default(), copy: RefCell::new(None) };
+        let request = Request { head, sent: 0, body: BodyKind::None, recoded: None, arrived: true, rest: None, whole: true, pace: Pace::default(), copy: RefCell::new(None) };
         let (mut never, mut no_client) = (Leaving::NEVER, NoClient);
         let seats = lead.watch();
         let to = &mut Caller { out: &mut no_client, watch: Watch::new(&mut never, false) };
@@ -516,6 +517,11 @@ impl Order {
                 match fail {
                     // The client is to go to the server itself.
                     Fail::Moved(_) => lead.unshared(true, unix_now()),
+                    // There was no room for the fields of this client: that says nothing about the others.
+                    Fail::Answer(status, term @ "PR") => {
+                        (ex.status, ex.term) = (status, term);
+                        lead.unshared(false, unix_now());
+                    }
                     Fail::Answer(status, term) => {
                         (ex.status, ex.term) = (status, term);
                         lead.failed(status, unix_now());

@@ -21,6 +21,14 @@ pub(crate) struct Place<'a> {
     pub front: FrontId,
     pub site: Option<usize>,
     pub route: Option<usize>,
+    /// The client speaks to a proxy, and the site heeds the fields for one (`options.proxy_headers`). Said once for a
+    /// request, by what has come: a rule may write another address.
+    pub as_proxy: bool,
+}
+
+/// Whether a request with this target is one to a proxy.
+pub(crate) fn is_for_proxy(target: &[u8]) -> bool {
+    !matches!(target.first(), None | Some(b'/' | b'*'))
 }
 
 impl<'a> Place<'a> {
@@ -35,12 +43,6 @@ impl<'a> Place<'a> {
             lb.push_str(": ");
             lb.push_logline(sample);
         });
-    }
-
-    /// Whether the site wants the headers of proxies heeded in a request with this target
-    /// (`options.proxy_headers`).
-    pub(crate) fn speaks_to_proxy(&self, target: &[u8]) -> bool {
-        self.site.is_some_and(|site| self.w.svc.site_ext[site].options.proxy_headers) && !matches!(target.first(), None | Some(b'/' | b'*'))
     }
 
     fn gate(&self) -> &'a Gate {
