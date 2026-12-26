@@ -469,6 +469,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
         remove: &remove,
     };
     head::request_head(req, &how, &mut out);
+    head::adjust_case(&mut out, &ext.options.h1_case_server);
     out
 }
 

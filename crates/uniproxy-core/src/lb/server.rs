@@ -93,6 +93,7 @@ pub struct Server {
     pub(super) send_proxy: Introduction,
     /// HAProxy `max-reuse`; `None` — no limit.
     pub(super) max_reuse: Option<u32>,
+    non_stick: bool,
     pub(super) active: AtomicU32,
     /// Состояние по активным и пассивным проверкам.
     pub(super) up: AtomicBool,
@@ -198,6 +199,7 @@ impl Server {
             rooms: spec.strict.then(|| Arc::new(Rooms::new(spec.max_connections.unwrap_or(0)))),
             send_proxy: spec.send_proxy,
             max_reuse: spec.max_reuse,
+            non_stick: spec.non_stick,
             active: AtomicU32::new(0),
             up: AtomicBool::new(true),
             history: History::from(monotonic_ms()),
@@ -405,6 +407,11 @@ impl Server {
     /// How it is told of its clients: the PROXY header first on each new connection, if any.
     pub fn introduction(&self) -> &Introduction {
         &self.send_proxy
+    }
+
+    /// HAProxy `non-stick`: whether no stick entry is written for what it answers.
+    pub fn non_stick(&self) -> bool {
+        self.non_stick
     }
 
     /// How many requests after the first one a connection to this server may carry; `None`: any.

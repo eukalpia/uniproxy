@@ -126,6 +126,11 @@ impl Events for NoEvents {
 pub use guard::HostNames;
 pub use uniproxy_api::events::MAX_EVENT_LINES;
 
+/// `run.anon_key`: the key of `set anon on` when a session gives none.
+pub fn set_anon_key(key: u32) {
+    api::set_global_anon_key(key);
+}
+
 /// The rows of `show servers state` for these listeners: also what the state file keeps.
 pub fn server_states(proxies: &[Overview]) -> Vec<ServerState> {
     api::server_states(proxies)

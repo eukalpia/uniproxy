@@ -21,6 +21,7 @@ use crate::routes::Built;
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
+    NodeKey,
     Action, Address, Balance, ByName, Compress, CompressAlgo, Decompress, Dns, EmailAlerts, Opening, FastcgiAppDef, FastcgiSource, FastcgiUse,
     HashConfig, HashFunction, HashMethod, MailersDef, PathMatch, Route, Site, SiteCache,
     SyslogLevel, TcpClientTimeouts, TcpListener, TcpPool, TcpRoute, TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
@@ -68,7 +69,16 @@ fn hash(h: &HashConfig) -> String {
         HashFunction::Crc32 => "crc32",
         HashFunction::None => "none",
     };
-    let factor = h.balance_factor.map_or(String::new(), |f| format!(", balance_factor: {f}"));
+    let mut factor = h.balance_factor.map_or(String::new(), |f| format!(", balance_factor: {f}"));
+    let key = match h.key {
+        NodeKey::Name => None,
+        NodeKey::Id => Some("id"),
+        NodeKey::Id32 => Some("id32"),
+        NodeKey::Guid => Some("guid"),
+        NodeKey::Addr => Some("addr"),
+        NodeKey::AddrPort => Some("addr-port"),
+    };
+    factor.extend(key.map(|key| format!(", key: {key}")));
     format!("{{method: {method}, function: {function}, avalanche: {}{factor}}}", h.avalanche)
 }
 
@@ -658,7 +668,7 @@ pub fn render(built: &Built) -> String {
     acl_block(&mut out, "  ", &built.front.acls);
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
-    if let Some(t) = listen::tls(&built.tls, built.ocsp.as_deref(), &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme, &built.crt_store, built.acme_scheduler.as_deref(), built.key_del_ext) {
+    if let Some(t) = listen::tls(&built.tls, built.ocsp.as_deref(), &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme, &built.crt_store, &built.cert_options, built.acme_scheduler.as_deref(), built.key_del_ext) {
         out.push_str(&t);
     }
     if let Some(a) = listen::acme_sections(&built.acme, &built.crt_store) {

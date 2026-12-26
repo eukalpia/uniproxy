@@ -17,6 +17,25 @@
 #   n/a      — неприменимо (ОС-специфика, проприетарная библиотека); в note причина.
 
 # ---------------------------------------------------------------- global (3.x)
+"global/h1-case-adjust-file":
+  status: done
+  ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
+  note: "файл читается импортом, имена переносятся в конфиг"
+"global/h1-case-adjust":
+  status: done
+  ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
+  note: "ответы самого прокси без сайта (ошибки разбора) не меняются"
+"global/harden.reject-privileged-ports.quic":
+  status: partial
+  ours: "импорт: quic_initial reject if { src_port lt 1024 }; тест quic_turns_away_privileged_ports_when_the_line_says_so"
+  note: "только когда написано on; в HAProxy эта защита QUIC включена и без строки"
+"global/harden.reject-privileged-ports.tcp":
+  status: done
+  ours: "импорт: первым правилом фронтендов reject if { src_port lt 1024 }; тест anonkey_and_the_refusal_of_privileged_ports_are_carried"
+  note: "за PROXY-заголовком проверяется объявленный порт клиента"
+"global/anonkey":
+  status: done
+  ours: "run.anon_key (crates/uniproxy-admin: set_anon_key); тест anonkey_and_the_refusal_of_privileged_ports_are_carried"
 "global/nbthread":
   status: replaced
   ours: "crates/uniproxy/src/main.rs: --threads (по умолчанию available_parallelism)"
@@ -862,6 +881,22 @@
   status: done
   ours: "ssl-default-bind-options -> crates/uniproxy-import/src/interp/tls_defaults.rs (bind_options), interp/bind_opts.rs (take_defaults); тесты no_tlsv13_in_the_defaults_caps_every_listener_at_tls12, a_bind_line_keeps_its_own_version_setting_over_the_default, a_force_of_sslv3_or_tls11_in_the_defaults_is_an_error_with_its_line, default_bind_options_do_not_touch_a_plain_bind_without_ssl"
   note: "ssl-min-ver, ssl-max-ver, no-tlsv12/13, force-tlsv12/13, tls-tickets, no-tls-tickets, strict-sni, no-strict-sni, prefer-client-ciphers; force-sslv3/tlsv10/tlsv11 — ошибка: TLS ниже 1.2 нет"
+"proxy/option h1-case-adjust-bogus-server":
+  status: done
+  ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
+  note: "на сайт: если опция не у всех его backend, меняются имена для всех (предупреждение)"
+"proxy/option h1-case-adjust-bogus-client":
+  status: done
+  ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
+  note: "по сайтам фронтенда"
+"proxy/tcp-response inspect-delay":
+  status: done
+  ours: "tcp[].tcp_response (inspect-delay) -> crates/uniproxy-core/src/tcp_response.rs; тесты inspect_delay_lets_the_rules_wait_for_the_bytes_that_decide"
+  note: "только у tcp-слушателей"
+"proxy/monitor fail":
+  status: done
+  ours: "monitor fail -> return status 503 в http_request; тесты monitor_fail_answers_503_for_each_alternative_of_its_condition, monitor_fail_unless_answers_503_when_the_condition_does_not_hold"
+  note: "несколько строк unless не переносятся (ошибка)"
 "proxy/balance":
   status: partial
   ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb/algo.rs (Algo); uri [len|depth|whole|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend"
@@ -929,6 +964,21 @@
   status: n/a
   ours: "импорт: crates/uniproxy-import/src/interp.rs (предупреждение max-session-srv-conns)"
   note: "не переносится: в TCP одно соединение с сервером на сессию, простаивающих соединений к серверам не держится; в HTTP пул соединений ограничен pool-max-conn, а не числом на сессию"
+"server/no-check-reuse-pool":
+  status: done
+  ours: "принимается импортом; тест hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried"
+  note: "проверка всегда идёт по своему соединению, как и просит это слово"
+"server/stick":
+  status: done
+  ours: "to[].non_stick: false; тест a_non_stick_server_leaves_no_entry_behind"
+  note: "по умолчанию записи пишутся"
+"server/non-stick":
+  status: done
+  ours: "to[].non_stick (exchange/respond.rs, uniproxy-core/src/tcp.rs); тесты a_non_stick_server_leaves_no_entry_behind, hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried"
+"server/hash-key":
+  status: done
+  ours: "to[] -> hash.key (crates/uniproxy-core/src/lb/hashed.rs: node_key); тесты hash_key_id_places_servers_by_their_numbers_and_addr_by_their_addresses, hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried"
+  note: "один ключ на backend: разные hash-key у серверов — ошибка импорта. addr у сервера по имени берётся на момент постройки кольца"
 "server/minconn":
   status: partial
   ours: "to[].minconn -> crates/uniproxy-core/src/lb/server.rs (Server::limit); тесты minconn_is_a_backend_option_below_maxconn, minconn_ramps_the_limit_with_the_pool_load, minconn_without_a_higher_maxconn_is_the_limit_of_the_server"
@@ -1084,9 +1134,9 @@
   ours: "crates/uniproxy-core/src/pipe.rs, crates/uniproxy-http/src/io.rs"
   note: "без копирования идёт всё, что для этого подходит, без опций; выключает limits.max_pipes: 0"
 "proxy/monitor-uri":
-  status: replaced
-  ours: "listen.admin -> /healthz в crates/uniproxy-admin/src/pages.rs"
-  note: "отдельный эндпоинт на admin-порту, а не на сайте"
+  status: done
+  ours: "импорт: первые правила http_request (crates/uniproxy-import/src/interp/monitor.rs); тест monitor_uri_is_answered_before_the_other_rules"
+  note: "ответ 200 раньше остальных правил фронтенда; действует на сайты фронтенда (для неизвестного Host без default_backend ответа нет); запрос пишется в журнал"
 "proxy/log":
   status: done
   ours: "sites[].log и tcp[].log -> crates/uniproxy-config/src/log_routes.rs (Config::log_routes), crates/uniproxy-http/src/log_line.rs, crates/uniproxy/src/services.rs (loggers); импорт: crates/uniproxy-import/src/routes/logs.rs (site_log); тесты log_routes.rs (11 случаев), sites_with_nothing_of_their_own_share_the_global_logger, no_log_writes_nothing_for_the_site, log_lines_of_a_frontend_are_its_own_targets_and_global_is_kept_apart"
@@ -2040,6 +2090,10 @@
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест urlp_val_converts_integer_value"
 
 # ---------------------------------------------------------------- predef-acl (7.4)
+"predef-acl/RDP_COOKIE":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond/predefined.rs; тест predefined_rdp_cookie_matches_a_request_with_a_cookie"
+  note: "req.rdp_cookie_cnt -m int gt 0"
 "predef-acl/METH_GET":
   status: done
   ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
@@ -2075,8 +2129,8 @@
   ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
 "predef-acl/HTTP":
   status: done
-  ours: "crates/uniproxy-acl/src/cond/predefined.rs (req.ver -m reg .); тест predefined_http_is_true_for_a_request_with_a_version_only (crates/uniproxy-acl/tests/cond.rs)"
-  note: "HTTP/1.x и HTTP/2 разобранный запрос; в режиме TCP ложь. req.proto_http не реализован: разбор буфера не нужен"
+  ours: "crates/uniproxy-acl/src/cond/predefined.rs (req.proto_http); тесты predefined_http_is_true_for_a_request_with_a_version_only, req_proto_http_reads_the_bytes_of_a_tcp_client"
+  note: "и в mode http, и в tcp (разбор буфера), как в HAProxy"
 "predef-acl/HTTP_1.0":
   status: done
   ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails"
@@ -2452,6 +2506,15 @@
   note: "файл, отображённый в память, не переносится: нужен unsafe вне uniproxy-io. Буфер живёт в памяти процесса"
 
 # ---------------------------------------------------------------- cli (management 9.3)
+"cli/acme challenge_ready":
+  status: done
+  ours: "acme challenge_ready -> crates/uniproxy-acme/src/control.rs; тесты challenge_ready_marks_the_identifier_and_counts_what_waits, renew_and_challenge_ready_report_what_the_backend_says"
+"cli/acme renew":
+  status: done
+  ours: "acme renew -> crates/uniproxy/src/certs/acme.rs; тест tls_auto_site_gets_a_certificate_and_renew_replaces_it_without_restart"
+"cli/acme status":
+  status: done
+  ours: "acme status -> crates/uniproxy-api/src/exec/acme.rs; тест status_prints_a_header_and_the_columns_in_order"
 "cli/show stat":
   status: partial
   ours: "crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-admin/src/api/stat.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks; TCP-листенеры: crates/uniproxy-core/src/meter.rs, тест tcp_listeners_are_in_the_statistics_and_the_runtime_api_without_any_site"
@@ -2579,7 +2642,7 @@
 "cli/set anon global-key":
   status: done
   ours: "crates/uniproxy-admin/src/api/mod.rs (GLOBAL_ANON_KEY); тесты set_anon_global_key_is_the_key_of_set_anon_on_without_one, set_anon_refuses_a_key_when_turning_off_and_a_bad_global_key"
-  note: "глобального ключа конфигурации anonkey нет (это отдельное слово)"
+  note: "ключ из конфигурации — run.anon_key (anonkey)"
 "cli/show servers state":
   status: partial
   ours: "crates/uniproxy-admin/src/api/servers.rs (state, check_state); crates/uniproxy-core/src/lb/restore.rs (op_state, admin_bits); тесты runtime_api_shows_state_and_changes_servers_only_with_the_token, check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks, crates/uniproxy-api/tests/state_file.rs what_we_write_is_what_we_read"
@@ -3226,6 +3289,14 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors; тест xxh_seed_is_truncated_like_haproxy"
 
 # ---------------------------------------------------------------- fetch-internal (новые ключи)
+"fetch-internal/last_entity":
+  status: done
+  ours: "crates/uniproxy-http/src/place.rs (LastEntity); тест the_log_names_the_last_rule_and_the_cache"
+  note: "file:line последнего окончательного правила; фильтров, которые прерывают запрос, нет"
+"fetch-internal/acl":
+  status: done
+  ours: "acl() -> crates/uniproxy-acl/src/cond/expr.rs (named_acls); тест the_acl_fetch_is_true_when_every_named_acl_holds"
+  note: "ACL объявляется до выражения; до 12 имён, ! отрицает"
 "fetch-internal/act_conn":
   status: done
   ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
@@ -4131,6 +4202,14 @@
 
 
 # ---------------------------------------------------------------- fetch-l6 (7.3.5, буфер)
+"fetch-l6/req_proto_http":
+  status: done
+  ours: "то же, что req.proto_http; тест req_proto_http_reads_the_bytes_of_a_tcp_client"
+  note: "устаревшее имя"
+"fetch-l6/req.proto_http":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_proto_http); тест req_proto_http_reads_the_bytes_of_a_tcp_client"
+  note: "разобранный запрос или целая голова HTTP/1 в буфере; предопределённый ACL HTTP спрашивает его же"
 "fetch-l6/req.len":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_len); тест req_len_is_the_buffered_byte_count"
@@ -4144,9 +4223,9 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_payload); тест payload_reads_a_window_at_an_offset"
 "fetch-l6/payload":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_payload); тест res_payload_lv_and_the_old_names_read_their_buffer"
-  note: "всегда читает запрос, как req.payload; в контексте ответа HAProxy читает ответ (res.payload), у нас нет"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs; тест payload_reads_the_response_where_a_response_is_judged"
+  note: "в правилах ответа читает ответ, иначе запрос, как в HAProxy"
 "fetch-l6/res.payload":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (res_payload); тест res_payload_reads_the_response_buffer"
@@ -4154,9 +4233,9 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_payload_lv); тест payload_lv_reads_a_length_prefixed_block"
 "fetch-l6/payload_lv":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_payload_lv); тест res_payload_lv_and_the_old_names_read_their_buffer"
-  note: "всегда читает запрос, как req.payload_lv; в контексте ответа HAProxy читает ответ (res.payload_lv), у нас нет"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs; тест payload_reads_the_response_where_a_response_is_judged"
+  note: "в правилах ответа читает ответ, иначе запрос, как в HAProxy"
 "fetch-l6/res.payload_lv":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (res_payload_lv); тест res_payload_lv_and_the_old_names_read_their_buffer"
@@ -5365,8 +5444,8 @@
   note: "относительный путь идёт от каталога конфига UniProxy, а HAProxy — от текущего каталога; у crt-store свой crt-base, глобальный на его записи не действует"
 "crt-store/crt-store":
   status: partial
-  ours: "crates/uniproxy-import/src/certstore.rs (build, apply); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base (crates/uniproxy-import/tests/store_acme.rs)"
-  note: "записи переносятся в tls.certs или в сертификат сайта; load ... acme NAME с domains, alias, generate-dummy, keytype ECDSA, curves становятся tls.crt_store (файл записи не переносится). Без ocsp, issuer, sctl, ocsp-update, jwt; ips и keytype RSA — ошибка; bind на запись ACME — ошибка (сайт берёт ACME через tls: {acme: NAME})"
+  ours: "crates/uniproxy-import/src/certstore.rs (build, apply); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
+  note: "записи переносятся в tls.certs, в сертификат сайта, в tls.cert_options и tls.crt_store. Нет: sctl, ips, bits и keytype RSA, generate-dummy без acme; bind на запись ACME получает сайт через tls: {acme: NAME}"
 "crt-store/key-base":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (store_line, load); тесты uniproxy-import tests/store_acme.rs a_store_key_base_is_the_directory_of_a_relative_key, tests/cert_files.rs"
@@ -5377,8 +5456,8 @@
   note: "отменяет глобальный crt-base для своих записей, как в HAProxy; относительный путь — от каталога конфига UniProxy"
 "crt-store/load":
   status: partial
-  ours: "crates/uniproxy-import/src/certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, a_store_key_named_file_key_is_the_convention_and_is_accepted, tests/cert_files.rs"
-  note: "load crt FILE с alias и key; load ... acme NAME domains ... переносится в tls.crt_store; ips, bits и keytype RSA — ошибка с номером строки; ocsp, ocsp-update, issuer, sctl, jwt — ошибка"
+  ours: "certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate"
+  note: "crt, key, alias, ocsp, issuer, ocsp-update, jwt, acme, domains, generate-dummy, keytype ECDSA, curves; нет ips, sctl, bits, keytype RSA"
 "crt-store/crt":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load), crates/uniproxy/src/certs/files.rs (pair); тесты crt_store_entries_are_referenced_by_alias_and_start_from_their_base, a_store_key_that_is_not_the_file_key_is_a_pair_of_the_site, a_key_in_another_file_is_served_with_its_certificate"
@@ -5387,6 +5466,42 @@
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load, lookup); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
   note: "ссылка crt \"@NAME/ALIAS\" или \"@/ALIAS\" для безымянного хранилища; повтор alias в хранилище — ошибка"
+"crt-store/acme":
+  status: done
+  ours: "certstore.rs (load, acme_entries) -> tls.crt_store (crates/uniproxy/src/certs/acme.rs); тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section"
+  note: "пока сертификат не выдан, отдаётся временный; файл записи не переносится: UniProxy хранит выданный у себя"
+"crt-store/domains":
+  status: done
+  ours: "certstore.rs (load) -> tls.crt_store[].domains; тест a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section"
+  note: "первое имя — CN, как в HAProxy"
+"crt-store/generate-dummy":
+  status: partial
+  ours: "tls.crt_store[].generate_dummy; тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section, jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
+  note: "только вместе с acme (временный сертификат с заданным ключом); без acme — ошибка"
+"crt-store/keytype":
+  status: partial
+  ours: "certstore.rs (load); тест ips_and_rsa_in_a_crt_store_acme_entry_are_errors_with_their_line"
+  note: "ECDSA с acme; RSA — ошибка: UniProxy не создаёт ключи RSA"
+"crt-store/curves":
+  status: partial
+  ours: "certstore.rs (load) -> tls.crt_store[].curves; тест a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section"
+  note: "P-256 и P-384 с acme; других кривых нет"
+"crt-store/ocsp":
+  status: done
+  ours: "tls.cert_options[].ocsp -> crates/uniproxy/src/certs/files.rs (pair); тесты the_options_of_a_certificate_name_its_response_and_issuer_files, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate"
+  note: "ответ проверяется при загрузке; негодный не отдаётся (в журнале), названный, но отсутствующий файл — ошибка"
+"crt-store/issuer":
+  status: done
+  ours: "tls.cert_options[].issuer -> crates/uniproxy-tls/src/cert.rs (issuer_der); тест an_issuer_given_beside_the_chain_lets_the_response_be_asked_for_and_stapled"
+  note: "издатель только для OCSP, в цепочку рукопожатия не добавляется"
+"crt-store/ocsp-update":
+  status: done
+  ours: "tls.cert_options[].ocsp_update -> crates/uniproxy-tls/src/ocsp_update.rs; тест with_the_process_switch_off_only_a_certificate_that_asks_is_updated"
+  note: "off при общем tls.ocsp.update: true не исключает сертификат из обновления"
+"crt-store/jwt":
+  status: partial
+  ours: "certstore.rs (load); тест jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
+  note: "отметка не нужна: jwt_verify* читает PEM по пути; имя записи (alias, crt-base) в выражении не подставляется"
 "crt-store/key":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load, apply) -> crates/uniproxy/src/certs/files.rs (pair); тесты tests/cert_files.rs a_crt_store_key_elsewhere_becomes_a_site_certificate_with_its_key, the_convention_key_next_to_the_file_is_not_a_pair; uniproxy/tests/cert_pairs.rs"

@@ -84,6 +84,11 @@ impl Acl {
         self.tests.iter().any(|t| t.eval(ctx, scratch))
     }
 
+    /// Whether its answer may still change while the context's buffer fills.
+    pub(super) fn reads_the_buffer(&self) -> bool {
+        self.tests.iter().any(|t| matches!(&t.body, TestBody::Match { expr, .. } if expr.volatility() != Volatility::Stable))
+    }
+
     /// Three-valued OR of the declarations: a pass wins, then a miss.
     pub(super) fn eval_tri(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> Tri {
         let mut any_miss = false;

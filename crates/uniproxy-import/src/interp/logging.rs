@@ -69,6 +69,11 @@ pub struct GlobalOpts {
     pub description: Option<(String, usize)>,
     /// `worker-id` of the global section.
     pub worker_id: Option<(String, usize)>,
+    /// `anonkey`
+    pub anon_key: Option<u32>,
+    /// `harden.reject-privileged-ports.tcp|quic`: what the line said.
+    pub reject_privileged_tcp: Option<bool>,
+    pub reject_privileged_quic: Option<bool>,
     pub stop: super::stop::Stop,
 }
 

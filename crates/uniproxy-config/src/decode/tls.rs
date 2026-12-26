@@ -33,6 +33,7 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "certificate_compression",
     "max_record",
     "ocsp",
+    "cert_options",
     "acme_eab",
     "acme_profile",
     "acme_key_curve",
@@ -116,6 +117,10 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => decode_ocsp(d, &e.value)?,
         None => OcspUpdate::default(),
     };
+    let cert_options = match get(entries, "cert_options") {
+        Some(e) => decode_cert_options(d, &e.value)?,
+        None => Vec::new(),
+    };
     let acme = decode_acme_keys(d, entries, "acme_", node.pos)?;
     let acme_scheduler = match get(entries, "acme_scheduler") {
         Some(e) => match text(d, &e.value)? {
@@ -143,6 +148,7 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         crt_lists,
         strict_sni,
         ocsp,
+        cert_options,
         acme_eab: acme.eab,
         acme_profile: acme.profile,
         acme_key_curve: acme.key_curve,
@@ -315,6 +321,35 @@ fn decode_cert_ref(d: &mut Diags, node: &Node) -> Option<CertRef> {
     let cert = required(d, entries, node.pos, "cert").and_then(|n| path_text(d, n));
     let key = required(d, entries, node.pos, "key").and_then(|n| path_text(d, n));
     Some(CertRef::Pair { cert: cert?, key: key? })
+}
+
+/// `cert_options: [{cert, ocsp, issuer, ocsp_update}]`.
+fn decode_cert_options(d: &mut Diags, node: &Node) -> Option<Vec<CertOptions>> {
+    let Kind::Seq(items) = &node.kind else {
+        d.err(node.pos, "cert_options: ожидался список", Some("например: cert_options: [{cert: a.pem, ocsp_update: true}]".into()));
+        return None;
+    };
+    let mut out: Vec<CertOptions> = Vec::new();
+    for item in items {
+        let entries = fields(d, item, &["cert", "ocsp", "issuer", "ocsp_update"])?;
+        let cert = required(d, entries, item.pos, "cert").and_then(|n| path_text(d, n))?;
+        let mut options = CertOptions { cert, ..CertOptions::default() };
+        if let Some(e) = get(entries, "ocsp") {
+            options.ocsp = Some(path_text(d, &e.value)?);
+        }
+        if let Some(e) = get(entries, "issuer") {
+            options.issuer = Some(path_text(d, &e.value)?);
+        }
+        if let Some(e) = get(entries, "ocsp_update") {
+            options.ocsp_update = bool_value(d, &e.value)?;
+        }
+        if out.iter().any(|o| o.cert == options.cert) {
+            d.err(item.pos, format!("cert_options: {} назван дважды", options.cert.display()), None);
+            return None;
+        }
+        out.push(options);
+    }
+    Some(out)
 }
 
 /// `client_auth: { ca: <PEM>, verify: required | optional, crl: <PEM> }`.

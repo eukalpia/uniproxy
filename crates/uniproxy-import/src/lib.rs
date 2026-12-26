@@ -94,6 +94,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             acls: base_dir.map_or_else(AclSet::new, |dir| AclSet::new().with_base_dir(dir)),
             unix_bind: interp::UnixBind::default(),
             tls_defaults: Default::default(),
+            h1_case: Default::default(),
             socks4: sections.iter().flat_map(|s| &s.body).any(|d| d.words.iter().any(|w| w.is("socks4"))),
             lift: lift::Lift::of(&directives, sections.iter().any(|s| s.kind == Kind::Cache)),
         };
@@ -291,6 +292,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
+    reject_privileged_ports(&mut proxies, &globals);
     guids::check(&proxies, cx);
     routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
@@ -318,8 +320,26 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     }
     built.acme = acme;
     built.crt_store = crt_store;
+    built.cert_options = certstore::cert_options(&stores, &globals);
     built.acme_scheduler = globals.acme_scheduler.as_ref().map(|(v, _)| v.clone());
     Some(built)
+}
+
+/// `harden.reject-privileged-ports.* on`: the frontends turn away clients whose source port is below
+/// 1024. HAProxy does so on QUIC without being asked; here only when the line is written.
+fn reject_privileged_ports(proxies: &mut [Proxy], globals: &GlobalOpts) {
+    const LOW_PORT: &str = "reject if { src_port lt 1024 }";
+    for p in proxies.iter_mut().filter(|p| p.is_frontend()) {
+        let rule = |text: String| interp::TcpRule { text, inherited: false, line: p.line };
+        if globals.reject_privileged_tcp == Some(true) && !p.binds.is_empty() {
+            let rule = rule(format!("connection {LOW_PORT}"));
+            p.tcp_rules.insert(0, rule);
+        }
+        if globals.reject_privileged_quic == Some(true) && !p.quic.is_empty() {
+            let rule = rule(LOW_PORT.to_string());
+            p.quic_rules.insert(0, rule);
+        }
+    }
 }
 
 /// Директивы, которые секция наследует из `defaults`: явного `from NAME` или последней
@@ -386,6 +406,9 @@ fn chain<'a>(
 fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
     let kw = d.words[0].text.as_str();
     let args = &d.words[1..];
+    if interp::h1_case::global(kw, args, d.line, cx) {
+        return;
+    }
     let known = [
         interp::global_opt,
         interp::global_place,
@@ -446,7 +469,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "zero-warning"
         | "prealloc-fd"
         | "no-memory-trimming"
-        | "h1-case-adjust"
         | "master-worker"
         | "grace"
         | "setcap"

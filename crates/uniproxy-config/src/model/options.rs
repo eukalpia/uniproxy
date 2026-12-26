@@ -75,6 +75,10 @@ pub struct SiteOptions {
     pub originalto: bool,
     /// `http-send-name-header <имя>`: заголовок с адресом выбранного сервера.
     pub send_name_header: Option<String>,
+    /// `h1_case_client`, `h1_case_server`: header names as they are written to an HTTP/1 client
+    /// and to the servers (HAProxy `h1-case-adjust`). Empty: as they came.
+    pub h1_case_client: Vec<String>,
+    pub h1_case_server: Vec<String>,
     /// `None`: `delete` for a route to FastCGI, `preserve` for the others, as in HAProxy.
     pub restrict_req_hdr_names: Option<RestrictHdrNames>,
     /// Какие параметры класть в `Forwarded` для сервера; пусто — заголовка нет.

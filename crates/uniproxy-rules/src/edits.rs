@@ -433,6 +433,7 @@ impl Edits {
         let kind = match which {
             Fact::LastRuleFile => return Some(Sample::Str(self.last_rule()?.file.clone().into_bytes().into())),
             Fact::LastRuleLine => return Some(Sample::Int(i64::from(self.last_rule()?.line))),
+            Fact::LastEntity => return self.last_rule().map(|r| Sample::Str(format!("{}:{}", r.file, r.line).into_bytes().into())),
             Fact::MaxRetries(Of::Request) => return self.retries.map(|n| Sample::Int(i64::from(n))),
             Fact::Timeout(Stage::Connect, Of::Request) => TimeoutKind::Connect,
             Fact::Timeout(Stage::Queue, Of::Request) => TimeoutKind::Queue,

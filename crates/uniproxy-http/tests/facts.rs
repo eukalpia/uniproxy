@@ -228,8 +228,8 @@ fn a_page_of_the_proxy_says_why_it_is_sent() {
 fn the_log_names_the_last_rule_and_the_cache() {
     let (b, _) = counting_backend(std::time::Duration::ZERO);
     let rest = format!("    to: [\"{b}\"]\n    http_request:\n      - allow if {{ path / }}\n      - deny\n");
-    let line = log_lines("%[last_rule_file]:%[last_rule_line] %[res.cache_hit]", &rest, 1, |p| assert_eq!(one(p, GET).unwrap().status, 200));
-    assert_eq!(line, ["test.yaml:7 0"]);
+    let line = log_lines("%[last_rule_file]:%[last_rule_line] %[last_entity] %[res.cache_hit]", &rest, 1, |p| assert_eq!(one(p, GET).unwrap().status, 200));
+    assert_eq!(line, ["test.yaml:7 test.yaml:7 0"]);
 
     let b = answering(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncache-control: max-age=60\r\n\r\nok");
     let rest = format!("    to: [\"{}\"]\n    cache: {{ size: 1m }}\n", b);

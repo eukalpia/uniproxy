@@ -29,6 +29,7 @@ mod hash;
 mod healthcheck_section;
 pub(crate) mod http_rules;
 pub(crate) mod logging;
+mod monitor;
 mod option;
 mod own_table;
 mod persist;
@@ -44,6 +45,7 @@ mod run;
 pub(crate) mod stop;
 mod tune;
 mod global_vars;
+pub(crate) mod h1_case;
 mod http_codes;
 pub(crate) mod ocsp;
 pub(crate) mod tls_defaults;
@@ -103,7 +105,8 @@ use self::server_template::server_template;
 use self::stick_table::{stick_line, stick_table};
 use self::tables::{IGNORED_PROXY, REFUSED_PROXY};
 
-use self::tcp::{TcpRule, tcp_request, tcp_response};
+pub(crate) use self::tcp::TcpRule;
+use self::tcp::{tcp_request, tcp_response};
 use self::timeouts::timeout;
 pub(crate) use self::use_backend::UseRule;
 use self::use_backend::{default_backend, use_backend};
@@ -129,6 +132,8 @@ pub struct Ctx<'a> {
     pub tls_defaults: tls_defaults::TlsDefaults,
     /// Some server is behind a SOCKS4 proxy: only then checks have to say whether they are as well.
     pub socks4: bool,
+    /// `h1-case-adjust`, `h1-case-adjust-file` of the global section.
+    pub h1_case: h1_case::H1Case,
     /// Header rules that may become the native `headers:` of a route, see `lift`.
     pub lift: crate::lift::Lift,
 }
@@ -221,6 +226,8 @@ pub struct Proxy {
     pub email_alert: email_alert::EmailAlertLines,
     /// `source`, keep-alive and linger (see server_socket.rs).
     pub sockets: SocketOpts,
+    /// `monitor-uri`, `monitor fail` (see monitor.rs).
+    pub monitor: monitor::Monitor,
 }
 
 impl Proxy {
@@ -260,6 +267,7 @@ impl Proxy {
             retries: None,
             stick_tables: Vec::new(),
             stick: Vec::new(),
+            monitor: Default::default(),
             bandwidth: Vec::new(),
             spoe_filters: Vec::new(),
             spoe_engines: Vec::new(),
@@ -340,6 +348,7 @@ pub fn interpret(
             http_request(&mut p, &http_rules::as_http_request(&d), cx, inherited);
         }
     }
+    monitor::rules(&mut p, cx);
     p
 }
 
@@ -440,6 +449,8 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
             }
         }
         "acl" => acl(p, d, cx),
+        "monitor-uri" => monitor::uri(p, d, cx, inherited),
+        "monitor" => monitor::fail(p, d, cx, inherited),
         "http-request" => http_request(p, d, cx, inherited),
         "http-response" => http_response(p, d, cx, inherited),
         "tcp-request" => tcp_request(p, d, cx, inherited),

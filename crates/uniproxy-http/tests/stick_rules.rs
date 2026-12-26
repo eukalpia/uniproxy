@@ -208,3 +208,17 @@ fn a_bad_stick_action_is_an_error() {
     let e = build_err(&site_with("keep src table sessions", SESSIONS));
     assert!(e.contains("keep"), "{e}");
 }
+
+#[test]
+fn a_non_stick_server_leaves_no_entry_behind() {
+    rt::block_on(async {
+        let a = backend(|_| ok("A"));
+        let b = backend(|_| ok("B"));
+        let yaml = two_backends_yaml("    stick:\n      - \"on src table clients\"\n", &a.addr.to_string(), &b.addr.to_string())
+            .replace("cookie: a\n", "cookie: a\n        non_stick: true\n");
+        let p = proxy(&yaml, HttpOptions::default());
+        let bodies = client(move || (0..4).map(|_| one(p, &get("")).unwrap().body).collect::<Vec<_>>()).await;
+        // A leaves no entry, so round robin goes on to B, whose answer is the one that is kept.
+        assert_eq!(bodies, [b"A", b"B", b"B", b"B"]);
+    });
+}

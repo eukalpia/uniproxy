@@ -244,6 +244,7 @@ pub(super) fn tls(
     sni: &crate::routes::SniPolicy,
     named: &[crate::acme::Named],
     crt_store: &[crate::certstore::CrtStoreOut],
+    cert_options: &[uniproxy_config::model::CertOptions],
     scheduler: Option<&str>,
     key_del_ext: bool,
 ) -> Option<String> {
@@ -273,10 +274,26 @@ pub(super) fn tls(
         let items: Vec<String> = crt_store.iter().map(crt_store_item).collect();
         parts.push(format!("crt_store: [{}]", items.join(", ")));
     }
+    if !cert_options.is_empty() {
+        let items: Vec<String> = cert_options.iter().map(cert_options_item).collect();
+        parts.push(format!("cert_options: [{}]", items.join(", ")));
+    }
     if let Some(value) = scheduler {
         parts.push(format!("acme_scheduler: {value}"));
     }
     (!parts.is_empty()).then(|| format!("tls: {{{}}}\n", parts.join(", ")))
+}
+
+/// One `tls.cert_options` entry.
+fn cert_options_item(o: &uniproxy_config::model::CertOptions) -> String {
+    let path = |p: &std::path::Path| quote(&p.display().to_string());
+    let mut parts = vec![format!("cert: {}", path(&o.cert))];
+    parts.extend(o.ocsp.as_deref().map(|p| format!("ocsp: {}", path(p))));
+    parts.extend(o.issuer.as_deref().map(|p| format!("issuer: {}", path(p))));
+    if o.ocsp_update {
+        parts.push("ocsp_update: true".to_string());
+    }
+    format!("{{{}}}", parts.join(", "))
 }
 
 /// `acme: {NAME: {...}}` for the sections that are not in `tls`.

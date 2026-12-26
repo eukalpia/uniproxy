@@ -64,7 +64,7 @@ fn parse_hash_type(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<HashC
             }
         }
     };
-    Some(HashConfig { method, function, avalanche, balance_factor: None })
+    Some(HashConfig { method, function, avalanche, balance_factor: None, key: Default::default() })
 }
 
 /// `hash-balance-factor <factor>`: 0 выключает; иначе как в HAProxy значение должно быть больше 100.

@@ -164,3 +164,70 @@ fn an_update_asked_for_at_once_is_made_then_and_only_once() {
     assert!(served.update_state("a.pem").unwrap().successes >= 2, "a second update was made");
     assert!(served.take_asked().is_empty(), "each ask is taken once");
 }
+
+/// The chain of the file is the leaf alone; the issuer is given beside it.
+fn served_with_issuer_beside(url: &str, issuer: bool, update: bool) -> (Pki, Arc<ServedCerts>) {
+    let pki = Pki::new_with_url(url);
+    let pem = |label: &str, der: &[u8]| {
+        use base64::Engine;
+        format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", base64::engine::general_purpose::STANDARD.encode(der))
+    };
+    let served = Arc::new(ServedCerts::default());
+    let listener = served.listener();
+    let issuer_pem = pem("CERTIFICATE", &pki.issuer);
+    let staple = crate::Staple { response: None, issuer: issuer.then_some(issuer_pem.as_bytes()), update };
+    let key = pem("PRIVATE KEY", &crate::ocsp_vectors::pkcs8_leaf(&pki));
+    listener.add_with("a.pem", pem("CERTIFICATE", &pki.leaf).as_bytes(), key.as_bytes(), &[], staple, 0).unwrap();
+    listener.publish();
+    (pki, served)
+}
+
+#[test]
+fn an_issuer_given_beside_the_chain_lets_the_response_be_asked_for_and_stapled() {
+    let (url, mode) = responder();
+    let (_, served) = served_with_issuer_beside(&url, false, false);
+    assert!(served.ocsp_candidates().is_empty(), "without an issuer there is no CertID to ask for");
+    let (pki, served) = served_with_issuer_beside(&url, true, false);
+    let body = window_good(&pki);
+    *mode.lock().unwrap() = Mode::Answer(body.clone());
+    let mut up = OcspUpdater::new(served.clone(), policy());
+    fetch(&mut up, now0());
+    assert_eq!(served.staples()[0].response, body);
+}
+
+#[test]
+fn with_the_process_switch_off_only_a_certificate_that_asks_is_updated() {
+    let (url, mode) = responder();
+    let off = OcspPolicy { update: false, ..policy() };
+    let (pki, served) = served_with_issuer_beside(&url, true, false);
+    assert!(!served.wants_ocsp_update());
+    *mode.lock().unwrap() = Mode::Answer(window_good(&pki));
+    let mut up = OcspUpdater::new(served.clone(), off.clone());
+    fetch(&mut up, now0());
+    assert!(served.staples().is_empty() && served.update_state("a.pem").is_none(), "no request was made");
+
+    let (pki, served) = served_with_issuer_beside(&url, true, true);
+    assert!(served.wants_ocsp_update());
+    *mode.lock().unwrap() = Mode::Answer(window_good(&pki));
+    let mut up = OcspUpdater::new(served.clone(), off);
+    fetch(&mut up, now0());
+    assert_eq!(served.staples().len(), 1);
+}
+
+#[test]
+fn a_certificate_put_in_the_place_of_another_keeps_the_issuer_and_the_wish_for_updates() {
+    let (url, mode) = responder();
+    let (pki, served) = served_with_issuer_beside(&url, true, true);
+    let pem = |label: &str, der: &[u8]| {
+        use base64::Engine;
+        format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", base64::engine::general_purpose::STANDARD.encode(der))
+    };
+    let payload = pem("CERTIFICATE", &pki.leaf) + &pem("PRIVATE KEY", &crate::ocsp_vectors::pkcs8_leaf(&pki));
+    served.set("a.pem", &payload).unwrap();
+    served.commit("a.pem").unwrap();
+    assert!(served.wants_ocsp_update());
+    *mode.lock().unwrap() = Mode::Answer(window_good(&pki));
+    let mut up = OcspUpdater::new(served.clone(), OcspPolicy { update: false, ..policy() });
+    fetch(&mut up, now0());
+    assert_eq!(served.staples().len(), 1);
+}

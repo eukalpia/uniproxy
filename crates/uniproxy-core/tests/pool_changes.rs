@@ -123,7 +123,7 @@ fn a_place_belongs_to_its_server_and_not_to_a_position() {
 fn hashed_clients_stay_where_they_are_when_another_server_goes() {
     for method in [HashMethod::Rendezvous, HashMethod::Consistent] {
         let specs = ["a", "b", "c", "d"].iter().zip(0..).map(|(name, i)| named(name, i)).collect();
-        let hash = HashOptions { method, balance_factor: None };
+        let hash = HashOptions { method, balance_factor: None, ..Default::default() };
         let pool = Pool::with_options(specs, Algo::Hash, PoolOptions { hash, ..PoolOptions::default() });
         let picker = pool.picker(0);
         let of_all = || -> HashMap<u64, String> {

@@ -476,8 +476,13 @@ listen:
       update: true
       timeout: 5s
   ```
-  Пока только для всех сертификатов сразу: переключателя на один сертификат (`ocsp-update` в
-  crt-list и в crt-store) нет.
+  Один сертификат обновляется и без `update: true`, если так сказано в `cert_options`.
+- `cert_options` — OCSP отдельных сертификатов (`ocsp`, `issuer`, `ocsp-update` в crt-store HAProxy):
+  `cert_options: [{cert: a.pem, ocsp: a.der, issuer: ca.pem, ocsp_update: true}]`. `cert` — путь так,
+  как он записан в `certs`, `default_cert` или у сайта. `ocsp` — файл ответа (DER) вместо
+  `<файл>.ocsp`; `issuer` — PEM издателя, когда в цепочке его нет (без него ответ OCSP не с чем
+  сверить); `ocsp_update` — обновлять ответ этого сертификата. Названный файл должен читаться, иначе
+  это ошибка старта. На строки crt-list `issuer` и `ocsp_update` не действуют.
 - `key_del_ext: true` — ключ файла `foo.crt` ищется как `foo.key`, а не `foo.crt.key` (HAProxy `ssl-load-extra-del-ext`);
   суффиксы `.rsa`, `.ecdsa`, `.dsa` не трогаются. Импорт переносит ключ из строки `ssl-load-extra-del-ext`.
 - Набор по типу ключа: `certs: [site.pem]`, когда файла `site.pem` нет, а есть `site.pem.rsa` и `site.pem.ecdsa`
@@ -499,10 +504,11 @@ listen:
   `acme challenge_ready <сертификат> domain <имя>` работают в административном сокете. Секция
   `crt-store` и глобальный `crt-base` дают файлы в `certs`: `crt "@NAME/REF"` подставляет файл
   записи, относительный путь идёт от `crt-base` (у хранилища свой, он отменяет глобальный). Ключ
-  в другом файле (`key`, с `key-base`) становится парой `{cert, key}`. `ocsp`, `acme` по сертификату,
-  `domains`, `ips`, `generate-dummy`, `keytype`, `bits`, `curves` и `ssl-load-extra-del-ext` импорт
-  не переносит: это ошибка с номером строки и причиной. Самоподписанный сертификат при загрузке
-  UniProxy не выпускает. `issuers-chain-path`
+  в другом файле (`key`, с `key-base`) становится парой `{cert, key}`. `ocsp`, `issuer` и
+  `ocsp-update on` записи становятся `cert_options`; `jwt on` — предупреждение: конвертеры
+  `jwt_verify*` читают PEM по пути из выражения. `acme` с `domains` — записью `crt_store`. `ips`,
+  `sctl`, `bits`, `keytype RSA` и `generate-dummy on` без `acme` — ошибка с номером строки и причиной:
+  самоподписанный сертификат без ACME UniProxy не выпускает. `issuers-chain-path`
   тоже ошибка: UniProxy не достраивает цепочку, в файле должна быть полная. `ssl-load-extra-files`
   с `ocsp` или `sctl` — предупреждение, и импорт не переносит такие файлы; `sctl` не делается совсем. `crl-file` в
   `bind` переносится в `client_auth.crl`.
@@ -963,7 +969,7 @@ HAProxy: для них ставьте `normalize-uri` первым правил�
 | Ключ | По умолчанию | Значения |
 |---|---|---|
 | `balance` | `round-robin` | `round-robin`, `least-conn`, `random` (или `random draws N`), `source`, `uri` (с `len N`, `depth N`, `whole`, `path-only`), `url_param:<имя>`, `header:<имя>` или `hdr(<имя>) use_domain_only`, `first` |
-| `hash` | нет | блок `{method, function, avalanche, balance_factor}` для `source`, `uri`, `url_param`, `header`; см. «Выбор по хешу» |
+| `hash` | нет | блок `{method, function, avalanche, balance_factor, key}` для `source`, `uri`, `url_param`, `header`; см. «Выбор по хешу» |
 | `use_server` | нет | список `имя [if\|unless <условие>]`: направить запрос на бэкенд с этим `name:`; см. «Выбор сервера» |
 | `force_persist` | нет | список `if\|unless <условие>`: слать на сервер cookie, даже если он недоступен |
 | `ignore_persist` | нет | список `if\|unless <условие>`: cookie в этом запросе игнорируется |
@@ -1665,6 +1671,7 @@ sites:
 | `on_marked_up` | нет | `shutdown-backup-sessions` (HAProxy `on-marked-up`): когда сервер вернулся, закрываются сессии всех `backup`-серверов, и клиенты переходят на него |
 | `check` | нет | что в проверках этого сервера иначе, чем в `health`: блок или `off`; см. «Проверки здоровья» |
 | `cookie` | нет | значение persistence-cookie этого сервера (HAProxy `cookie <значение>` в `server`). Только буквы, цифры, `_`, `-`, `.`, до 64 символов. Без него значение выводится из адреса или имени сервера (см. «Постоянство по cookie») |
+| `non_stick` | `false` | HAProxy `non-stick`: если на запрос ответил этот сервер, stick-записи не пишутся (удобно для `backup`) |
 | `max_reuse` | `-1` | HAProxy `max-reuse`: сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. `-1` — без лимита, `0` — без keep-alive. Только HTTP/1; с `http2` — ошибка |
 | `websocket` | `auto` | как WebSocket идёт к серверу с `http2`: `auto` — потоком HTTP/2, если сервер сообщает, что умеет (RFC 8441), иначе соединением HTTP/1.1; `h1` — всегда HTTP/1.1 (HAProxy `ws`) |
 | `idle_ping` | нет | HTTP/2: сервер, который столько молчит, получает PING; если он не ответил за ещё один такой срок, соединение закрывается, и следующий запрос не попадает на мёртвое (HAProxy `idle-ping`). Ответы не продлевают `pool_purge_delay` |
@@ -1797,6 +1804,7 @@ HTTP/2 — получит HTTP/1.1. Соединение к бэкенду об�
 | `function` | `wt6` | `sdbm`, `djb2`, `wt6`, `crc32` или `none` (ключ — десятичное число). Для `source` не используется |
 | `avalanche` | `true` | перемешать биты результата; при `function: none` — `false` |
 | `balance_factor` | `0` | предел нагрузки сервера в процентах от средней (больше 100): `150` — не больше полутора средних, лишнее уходит на следующий сервер для этого ключа. Защищает от одного популярного ключа. `map-based` его не учитывает |
+| `key` | `name` | из чего точки сервера на кольце `consistent`: `name` — адрес, как записан (перестановка серверов ничего не сдвигает); `id`, `id32`, `guid`, `addr`, `addr-port` — как `hash-key` HAProxy, ключи клиентов ложатся на те же серверы, что и там. Для `addr` и `addr-port` у сервера по имени берётся адрес на момент постройки кольца, и смена адреса в DNS кольцо не перестраивает |
 
 **TLS к бэкендам** включается `https://` или `tls: true`. Сертификат бэкенда проверяется всегда —
 по корням Mozilla и по имени хоста из адреса (для IP — по IP в сертификате). Частная PKI —
@@ -3141,6 +3149,8 @@ run: { pidfile: /run/uniproxy.pid, hard_stop_after: 10s, cpu_map: auto }
 - `node` — имя узла (буквы, цифры, `-`, `_`, до 63 символов). Видно в `show info` и на
   странице статистики, и становится именем хоста в заголовках syslog. По умолчанию — имя машины.
 - `description` — текст до 256 символов. Видно в `show info` и на странице статистики.
+- `anon_key` — ключ анонимного режима, когда `set anon on` не называет свой (HAProxy `anonkey`):
+  число от 0 до 4294967295; 0 — ключа нет.
 - `worker_id` — идентификатор рабочего процесса (HAProxy `worker-id`): до 127 символов, буквы,
   цифры, `.`, `:`, `-`, `_`. Без него делается UUID при старте. Его отдаёт выражение `%[worker_id]`.
 
@@ -3290,7 +3300,7 @@ tcp:
 | `to` | — | серверы пула по умолчанию: его берут соединения, которые не подошли ни к одному маршруту. Обязательно, если нет `routes` |
 | `routes` | нет | маршруты к своим пулам серверов, см. «Маршруты TCP» ниже |
 | `balance` | `round-robin` | `round-robin`, `static-rr`, `least-conn`, `random`, `source`, `first`, `hash <выражение>` (`src`, `req.payload(0,4)`, `req.ssl_sni` …), `rdp-cookie[(<имя>)]`. Выражение, которое читает HTTP (`req.hdr`, `path` …), — ошибка загрузки |
-| `hash` | нет | блок `{method, function, avalanche, balance_factor}` для `hash` и `rdp-cookie` |
+| `hash` | нет | блок `{method, function, avalanche, balance_factor, key}` для `hash` и `rdp-cookie` |
 | `persist_rdp_cookie` | нет | `true` или `<имя>` (по умолчанию `msts`): сервер, названный RDP-cookie клиента (адрес и порт), берётся даже недоступный; см. ниже |
 | `allbackups` | `false` | все резервные серверы принимают клиентов, а не только первый свободный |
 | `fullconn` | 10 % от `max_connections` | нагрузка, при которой серверы с `minconn` доходят до своего `max_connections` (как у HAProxy: 10 % от суммы maxconn фронтендов) |
@@ -3690,6 +3700,7 @@ sites:
 | `dontlog_normal` | `false` | `option dontlog-normal`: писать в журнал только то, что пошло не так: ответы 5xx, обрывы, таймауты, повторы и отказы по правилам. Ответ 404 от сервера — обычный |
 | `originalto` | `false` | `option originalto`: заголовок `X-Original-To` с адресом, на который пришло соединение |
 | `forwarded` | `false` | `option forwarded`: заголовок `Forwarded` (RFC 7239) для бэкенда. `true` — протокол и адрес клиента; или список из `proto`, `host`, `by`, `by_port`, `for`, `for_port` |
+| `h1_case_client`, `h1_case_server` | — | имена заголовков в нужном регистре для клиента и для сервера по HTTP/1 (HAProxy `h1-case-adjust`): `[X-API-Token, Content-Length]`. Остальные — как пришли |
 | `send_name_header` | нет | `http-send-name-header <имя>`: заголовок с адресом выбранного сервера |
 | `restrict_req_hdr_names` | `preserve`, для FastCGI `delete` | `option http-restrict-req-hdr-names`: `preserve` (без проверки), `delete` (убрать заголовки, чьи имена не из `[A-Za-z0-9-]`), `reject` (ответить 403) |
 

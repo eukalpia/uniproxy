@@ -53,6 +53,9 @@ pub struct GlobalTls {
     pub key_del_ext: bool,
     /// `ocsp`: the automatic update of the OCSP responses that are stapled (HAProxy `ocsp-update`).
     pub ocsp: OcspUpdate,
+    /// `cert_options`: the OCSP of single certificate files (HAProxy `load ... ocsp issuer
+    /// ocsp-update`).
+    pub cert_options: Vec<CertOptions>,
     /// `acme_eab`: the CA's external account binding for creating the ACME account (HAProxy
     /// `eab-key-id`, `eab-mac-key`, `eab-mac-alg`). `None` — no binding.
     pub acme_eab: Option<AcmeEab>,
@@ -260,6 +263,19 @@ impl From<PathBuf> for CertRef {
     fn from(p: PathBuf) -> CertRef {
         CertRef::Path(p)
     }
+}
+
+/// `tls.cert_options`: the OCSP of one certificate, found by the path that names it elsewhere.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CertOptions {
+    /// `cert`: the path as `certs`, `default_cert` or a site writes it.
+    pub cert: PathBuf,
+    /// `ocsp`: a file with a DER response, instead of `<cert>.ocsp`.
+    pub ocsp: Option<PathBuf>,
+    /// `issuer`: a PEM with the issuer, when the chain does not have it.
+    pub issuer: Option<PathBuf>,
+    /// `ocsp_update`: the response is updated even when `tls.ocsp.update` is off.
+    pub ocsp_update: bool,
 }
 
 /// Какой TLS принимает слушатель.

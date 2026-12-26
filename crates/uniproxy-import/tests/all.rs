@@ -49,6 +49,7 @@ mod invariants;
 mod listen;
 mod log_forwards;
 mod mailers;
+mod monitor;
 mod peers;
 mod publish;
 mod log_profiles;

@@ -64,6 +64,8 @@ pub struct Backend {
     /// HAProxy `max-reuse`: a connection to it carries at most this many requests after the first
     /// one, then it is closed. `None`: no limit. 0: no keep-alive.
     pub max_reuse: Option<u32>,
+    /// `non_stick` (HAProxy `non-stick`): no stick entry is written for a request that it served.
+    pub non_stick: bool,
     /// HAProxy `strict-maxconn`: `max_connections` is the limit of its connections, those that wait for
     /// a request included, and not of the requests alone.
     pub strict_max_connections: bool,
@@ -150,6 +152,7 @@ impl Backend {
             shutdown_backups_when_up: false,
             max_reuse: None,
             strict_max_connections: false,
+            non_stick: false,
             idle_ping: None,
             pool_name: None,
             id: 0,

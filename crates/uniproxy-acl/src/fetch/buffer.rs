@@ -5,6 +5,8 @@
 
 use std::borrow::Cow;
 
+use uniproxy_h1::{Header, Limits, Status, parse_request};
+
 use crate::ctx::Ctx;
 use crate::fetch::Volatility;
 use crate::rdp;
@@ -56,6 +58,21 @@ pub(super) fn res_len<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>>
     Some(Sample::Int(ctx.res_payload()?.len() as i64))
 }
 
+/// `req.proto_http`: a parsed request, or bytes that the request parser takes as a whole head.
+/// Without a value while a head may still be on its way.
+pub(super) fn req_proto_http<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    if ctx.http_version().is_some() {
+        return Some(Sample::Bool(true));
+    }
+    let buf = ctx.req_payload()?;
+    let mut headers = [Header::default(); 101];
+    match parse_request(buf, &Limits::default(), &mut headers) {
+        Ok(Status::Complete { .. }) => Some(Sample::Bool(true)),
+        Ok(Status::Partial) => None,
+        Err(_) => Some(Sample::Bool(false)),
+    }
+}
+
 /// `req.payload(<offset>,<length>)`.
 pub(super) fn req_payload<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     let buf = ctx.req_payload()?;
@@ -68,6 +85,17 @@ pub(super) fn res_payload<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'
     let buf = ctx.res_payload()?;
     let w = window(buf, int_arg(args, 0)?, int_arg(args, 1)?)?;
     Some(bytes_out(w))
+}
+
+/// `payload(<offset>,<length>)`: of the response where a response is judged, else of the request.
+pub(super) fn payload<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    if ctx.in_response() { res_payload(ctx, args) } else { req_payload(ctx, args) }
+}
+
+/// `payload_lv(...)`, likewise.
+pub(super) fn payload_lv_of_either<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let buf = if ctx.in_response() { ctx.res_payload() } else { ctx.req_payload() };
+    payload_lv(buf?, args).map(bytes_out)
 }
 
 /// `req.payload_lv(<offset1>,<length>[,<offset2>])`: a block whose size is the big-endian value of

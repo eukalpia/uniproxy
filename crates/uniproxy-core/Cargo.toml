@@ -21,6 +21,8 @@ uniproxy-trace = { path = "../uniproxy-trace" }
 uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-dns = { path = "../uniproxy-dns" }
 uniproxy-acl = { path = "../uniproxy-acl" }
+# XXH32, for `hash-key guid` and IPv6 addresses (as HAProxy); uniproxy-acl has the crate already.
+xxhash-rust = { version = "0.8", features = ["xxh32"] }
 uniproxy-rules = { path = "../uniproxy-rules" }
 uniproxy-spoe = { path = "../uniproxy-spoe" }
 uniproxy-stats = { path = "../uniproxy-stats" }

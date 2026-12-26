@@ -45,6 +45,11 @@ use tables::TableCtl;
 /// `set anon global-key`: the key of the anonymized mode when a session turns it on without one.
 static GLOBAL_ANON_KEY: AtomicU32 = AtomicU32::new(0);
 
+/// `run.anon_key`: the global key that the process starts with.
+pub(crate) fn set_global_anon_key(key: u32) {
+    GLOBAL_ANON_KEY.store(key, Ordering::Relaxed);
+}
+
 /// The server of `pool` that `name` names: by its name, by `#<id>` as HAProxy, or by its address.
 pub(crate) fn find(pool: &Pool, name: &str) -> Option<Arc<Server>> {
     if let Some(id) = numbered(name) {

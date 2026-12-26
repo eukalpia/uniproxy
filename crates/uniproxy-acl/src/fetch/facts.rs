@@ -59,6 +59,7 @@ pub(super) static FACTS: &[FetchDef] = facts![
     "res.comp_algo" Str Fact::Compression;
     "last_rule_file" Str Fact::LastRuleFile;
     "last_rule_line" Int Fact::LastRuleLine;
+    "last_entity" Str Fact::LastEntity;
     "fc_pp_authority" Str Fact::Announced(0x02);
     "fc_pp_unique_id" Str Fact::Announced(0x05);
 ];

@@ -1,0 +1,103 @@
+//! `monitor-uri` and `monitor fail` become the first rules of the site.
+
+use crate::common;
+use common::*;
+
+fn web(extra: &str) -> String {
+    format!(
+        "frontend web\n\
+         \x20   bind :80\n\
+         \x20   mode http\n\
+         {extra}\
+         \x20   default_backend app\n\
+         backend app\n\
+         \x20   mode http\n\
+         \x20   server s1 10.0.0.1:8080\n"
+    )
+}
+
+fn rules(src: &str) -> Vec<String> {
+    let (cfg, _) = ok(src);
+    site(&cfg, "*").http_request.iter().map(|r| format!("{r:?}")).collect()
+}
+
+#[test]
+fn monitor_uri_is_answered_before_the_other_rules() {
+    let got = rules(&web("    http-request deny if { src 10.0.0.0/8 }\n    monitor-uri /health\n"));
+    assert_eq!(got.len(), 2, "{got:#?}");
+    assert!(got[0].contains("status 200") && got[0].contains("{ pathq -m str /health }"), "{got:#?}");
+    assert!(got[1].contains("deny"), "{got:#?}");
+}
+
+#[test]
+fn monitor_fail_answers_503_for_each_alternative_of_its_condition() {
+    let got = rules(&web("    acl dead nbsrv(app) lt 1\n    acl off path /off\n    monitor-uri /health\n    monitor fail if dead || off\n"));
+    assert_eq!(got.len(), 3, "{got:#?}");
+    assert!(got[0].contains("status 503") && got[0].contains("{ pathq -m str /health } dead"), "{got:#?}");
+    assert!(got[1].contains("status 503") && got[1].contains("{ pathq -m str /health } off"), "{got:#?}");
+    assert!(got[2].contains("status 200"), "{got:#?}");
+}
+
+#[test]
+fn monitor_fail_unless_answers_503_when_the_condition_does_not_hold() {
+    let got = rules(&web("    acl alive nbsrv(app) ge 1\n    monitor-uri /health\n    monitor fail unless alive\n"));
+    assert_eq!(got.len(), 2, "{got:#?}");
+    assert!(got[0].contains("status 200") && got[0].contains("alive"), "{got:#?}");
+    assert!(got[1].contains("status 503") && !got[1].contains("alive"), "{got:#?}");
+}
+
+#[test]
+fn what_cannot_be_said_about_a_monitor_is_told_with_its_line() {
+    let d = fail(&web("    monitor-uri \"/a b\"\n"));
+    assert!(has_error(&d, 4, "monitor-uri"), "{d:#?}");
+    let d = fail(&web("    monitor-uri /h\n    monitor fail unless TRUE\n    monitor fail unless FALSE\n"));
+    assert!(has_error(&d, 6, "monitor fail unless"), "{d:#?}");
+    let (_, d) = ok(&web("    monitor fail if TRUE\n"));
+    assert!(has_warning(&d, 4, "без monitor-uri"), "{d:#?}");
+}
+
+#[test]
+fn anonkey_and_the_refusal_of_privileged_ports_are_carried() {
+    let src = format!("global\n    anonkey 4294967295\n    harden.reject-privileged-ports.tcp on\n{}", web(""));
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.run.anon_key, u32::MAX);
+    let rules = format!("{cfg:?}");
+    assert!(rules.contains("reject if { src_port lt 1024 }"), "{rules}");
+    let (cfg, _) = ok(&format!("global\n    harden.reject-privileged-ports.tcp off\n{}", web("")));
+    assert!(!format!("{cfg:?}").contains("src_port lt 1024"));
+    let d = fail(&format!("global\n    anonkey many\n{}", web("")));
+    assert!(has_error(&d, 2, "anonkey"), "{d:#?}");
+}
+
+#[test]
+fn quic_turns_away_privileged_ports_when_the_line_says_so() {
+    let quic = |global: &str| {
+        format!("{global}{}", web("    bind :443 ssl crt /etc/a.pem\n    bind quic4@:443 ssl crt /etc/a.pem alpn h3\n"))
+    };
+    let (cfg, _) = ok(&quic("global\n    harden.reject-privileged-ports.quic on\n"));
+    assert!(format!("{cfg:?}").contains("reject if { src_port lt 1024 }"));
+    let (cfg, _) = ok(&quic(""));
+    assert!(!format!("{cfg:?}").contains("src_port lt 1024"));
+}
+
+#[test]
+fn h1_case_adjust_is_turned_on_by_its_options() {
+    let dir = std::env::temp_dir().join(format!("uniproxy-h1-case-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("names");
+    std::fs::write(&list, "# comment\n\nx-api-token X-API-Token\n").unwrap();
+    let global = format!("global\n    h1-case-adjust content-length Content-Length\n    h1-case-adjust-file {}\n", list.display());
+    let src = format!("{global}{}    option h1-case-adjust-bogus-server\n", web("    option h1-case-adjust-bogus-client\n"));
+    let (cfg, _) = ok(&src);
+    let options = &site(&cfg, "*").options;
+    assert_eq!(options.h1_case_client, ["Content-Length", "X-API-Token"]);
+    assert_eq!(options.h1_case_server, options.h1_case_client);
+    let (cfg, _) = ok(&format!("{global}{}", web("")));
+    assert!(site(&cfg, "*").options.h1_case_client.is_empty(), "without the options nothing changes");
+    std::fs::write(&list, "X-Api x-api\n").unwrap();
+    let d = fail(&src);
+    assert!(has_error(&d, 3, "нижнем регистре"), "{d:#?}");
+    std::fs::remove_dir_all(&dir).ok();
+    let d = fail(&format!("global\n    h1-case-adjust a-b A-C\n{}", web("")));
+    assert!(has_error(&d, 2, "только регистром"), "{d:#?}");
+}

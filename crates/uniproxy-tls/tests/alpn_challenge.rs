@@ -5,7 +5,7 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rcgen::{CertificateParams, CustomExtension, KeyPair};
@@ -20,6 +20,13 @@ use crate::common::{self, Ca, ca, leaf, run};
 const ACME_IDENTIFIER_OID: &[u8] = &[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x1f];
 const NAME: &str = "app.test";
 const KEY_AUTHORIZATION: &str = "tok-1.thumbprint";
+
+/// Runs `test` while no other test of this file runs: open challenges are seen by the whole process.
+fn alone(test: impl Future<Output = ()>) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    run(test);
+}
 
 /// A challenge certificate for `name` (self-signed, one dNSName, the critical acmeIdentifier
 /// extension with SHA-256 of the key authorization), as PEM, and the digest.
@@ -93,7 +100,7 @@ fn validator() -> Arc<uniproxy_tls::ClientConfig> {
 
 #[test]
 fn the_validation_handshake_gets_the_challenge_certificate_and_is_not_served() {
-    run(async {
+    alone(async {
         let e = env();
         let (cert_pem, key_pem, d) = challenge_cert(NAME, KEY_AUTHORIZATION);
         let _challenge = open_alpn_challenge(NAME, cert_pem.as_bytes(), key_pem.as_bytes()).unwrap();
@@ -112,7 +119,7 @@ fn the_validation_handshake_gets_the_challenge_certificate_and_is_not_served() {
 
 #[test]
 fn a_validation_handshake_without_an_open_challenge_is_refused() {
-    run(async {
+    alone(async {
         let e = env();
         let (server, client) = handshake(&e, NAME, validator()).await;
         assert!(client.is_err(), "no challenge, no certificate, no handshake");
@@ -122,7 +129,7 @@ fn a_validation_handshake_without_an_open_challenge_is_refused() {
 
 #[test]
 fn a_challenge_serves_only_its_own_name() {
-    run(async {
+    alone(async {
         let e = env();
         let (cert_pem, key_pem, _) = challenge_cert("other.test", KEY_AUTHORIZATION);
         let _challenge = open_alpn_challenge("other.test", cert_pem.as_bytes(), key_pem.as_bytes()).unwrap();
@@ -133,7 +140,7 @@ fn a_challenge_serves_only_its_own_name() {
 
 #[test]
 fn a_normal_client_during_a_challenge_gets_its_normal_certificate_and_a_session() {
-    run(async {
+    alone(async {
         let e = env();
         let (cert_pem, key_pem, _) = challenge_cert(NAME, KEY_AUTHORIZATION);
         let _challenge = open_alpn_challenge(NAME, cert_pem.as_bytes(), key_pem.as_bytes()).unwrap();
@@ -148,7 +155,7 @@ fn a_normal_client_during_a_challenge_gets_its_normal_certificate_and_a_session(
 
 #[test]
 fn the_challenge_ends_with_its_handle_even_on_a_reload() {
-    run(async {
+    alone(async {
         let e = env();
         let (cert_pem, key_pem, _) = challenge_cert(NAME, KEY_AUTHORIZATION);
         let challenge = open_alpn_challenge(NAME, cert_pem.as_bytes(), key_pem.as_bytes()).unwrap();

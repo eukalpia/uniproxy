@@ -119,6 +119,7 @@ fn term(t: Term<'_>, acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Vec<Prim
     if !t.negated {
         let mut tried = Diags::new();
         let mut quiet = Ctx {
+            h1_case: Default::default(),
             diags: &mut tried,
             base_dir: cx.base_dir,
             acls: cx.acls.clone(),

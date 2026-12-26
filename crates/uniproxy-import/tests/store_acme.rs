@@ -98,9 +98,34 @@ fn a_store_key_named_file_key_is_the_convention_and_is_accepted() {
 
 #[test]
 fn a_store_load_option_that_is_not_supported_is_an_error() {
-    let src = format!("crt-store\n    load crt \"a.pem\" ocsp \"a.ocsp\"\n{}", https(":443 ssl crt \"@/a.pem\""));
+    let src = format!("crt-store\n    load crt \"a.pem\" sctl \"a.sctl\"\n{}", https(":443 ssl crt \"@/a.pem\""));
     let d = fail(&src);
-    assert!(has_error(&d, 2, "параметр \"ocsp\" не переносится"), "{d:#?}");
+    assert!(has_error(&d, 2, "параметр \"sctl\" не переносится"), "{d:#?}");
+}
+
+#[test]
+fn ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate() {
+    let src = format!(
+        "crt-store web\n    crt-base /etc/ssl\n    load crt \"a.pem\" ocsp \"a.der\" issuer \"ca.pem\" ocsp-update on alias \"a\"\n    \
+         load crt \"b.pem\" ocsp \"b.pem.ocsp\" ocsp-update off alias \"b\"\n{}",
+        https(":443 ssl crt \"@web/a\" crt \"@web/b\"")
+    );
+    let (cfg, _) = ok(&src);
+    let [only] = cfg.tls.cert_options.as_slice() else { panic!("{:?}", cfg.tls.cert_options) };
+    assert_eq!(only.cert, PathBuf::from("/etc/ssl/a.pem"));
+    assert_eq!(only.ocsp, Some(PathBuf::from("/etc/ssl/a.der")));
+    assert_eq!(only.issuer, Some(PathBuf::from("/etc/ssl/ca.pem")));
+    assert!(only.ocsp_update);
+}
+
+#[test]
+fn jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default() {
+    let src = format!("crt-store\n    load crt \"/a.pem\" jwt on generate-dummy off\n{}", https(":443 ssl crt \"@//a.pem\""));
+    let (cfg, d) = ok(&src);
+    assert!(has_warning(&d, 2, "jwt on"), "{d:#?}");
+    assert!(cfg.tls.cert_options.is_empty());
+    let d = fail(&format!("crt-store\n    load crt \"/a.pem\" ocsp-update yes\n{}", https(":443 ssl crt \"@//a.pem\"")));
+    assert!(has_error(&d, 2, "нужно on или off"), "{d:#?}");
 }
 
 #[test]

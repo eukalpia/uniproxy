@@ -366,6 +366,13 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 6. **Сокет HTTP на процесс.** Параметры сокета `listen.http` и `listen.https` общие для всех
    `bind` одного вида; разные значения — ошибка.
 
+## `crt-store`: `ocsp`, `issuer`, `ocsp-update`, `jwt`
+
+`load crt FILE ocsp R issuer I ocsp-update on` даёт `tls.cert_options: [{cert: FILE, ocsp: R,
+issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут от `crt-base`, как сам файл.
+`ocsp FILE.ocsp` не пишется: такой файл читается и без настройки. `jwt on` принимается с
+предупреждением: конвертеры `jwt_verify*` берут сертификат по пути из выражения, а не по `alias`.
+
 ## ACME (`acme NAME`, `crt-store` с `acme`)
 
 - Каждая секция `acme NAME` становится секцией `acme: {NAME: ...}` UniProxy. Одна секция, на которую
@@ -378,6 +385,24 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 - `provider-name` и `acme-vars` переносятся как `provider_name` и `vars` секции (текст без кавычек).
 - `challenge-ready dns` переносится как `dns_check`: TXT-запись ищут у серверов `dns`.
 - `acme.scheduler auto|off` в глобальной секции — `tls.acme_scheduler`.
+
+## `monitor-uri` и `monitor fail`
+
+Становятся первыми правилами `http_request` сайтов фронтенда: `return status 503`, пока держится
+условие `monitor fail`, и `return status 200` для `{ pathq -m str <uri> }`. Такие запросы, в
+отличие от HAProxy, попадают в журнал. Несколько строк `monitor fail unless` — ошибка.
+
+## `anonkey`, `harden.reject-privileged-ports`
+
+`anonkey N` — `run.anon_key: N`. `harden.reject-privileged-ports.tcp on` и `.quic on` — первое
+правило фронтендов `reject if { src_port lt 1024 }` (`tcp-request connection` и `quic-initial`).
+Защита QUIC, которая в HAProxy включена и без строки, без строки не добавляется.
+
+## `h1-case-adjust`
+
+`h1-case-adjust` и `h1-case-adjust-file` дают список имён; `option h1-case-adjust-bogus-client`
+фронтенда ставит его в `options.h1_case_client` его сайтов, `-bogus-server` backend — в
+`options.h1_case_server`.
 
 ## Приближения (с предупреждением)
 

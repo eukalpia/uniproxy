@@ -33,6 +33,17 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             },
             _ => cx.diags.error(line, "worker-id принимает ровно один идентификатор"),
         },
+        "anonkey" => match args {
+            [key] if key.text.parse::<u32>().is_ok() => g.anon_key = key.text.parse().ok(),
+            _ => cx.diags.error(line, "anonkey: нужно число от 0 до 4294967295"),
+        },
+        "harden.reject-privileged-ports.tcp" | "harden.reject-privileged-ports.quic" => match args {
+            [v] if v.is("on") || v.is("off") => {
+                let slot = if kw.ends_with(".tcp") { &mut g.reject_privileged_tcp } else { &mut g.reject_privileged_quic };
+                *slot = Some(v.is("on"));
+            }
+            _ => cx.diags.error(line, format!("{kw}: нужно on или off")),
+        },
         _ => return false,
     }
     true

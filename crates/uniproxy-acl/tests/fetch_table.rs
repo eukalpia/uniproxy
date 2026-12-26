@@ -100,7 +100,7 @@ fn not_implemented_lists_known_gaps_with_reasons() {
     for implemented in ["res.ver", "wait_end", "fe_name", "be_name", "txn.sess_term_state"] {
         assert!(find(implemented).is_none() && lookup(implemented).is_some(), "{implemented}");
     }
-    assert!(find("acl").is_some());
+    assert!(find("acl").is_none() && lookup("acl").is_some());
 }
 
 #[test]

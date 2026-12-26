@@ -579,3 +579,31 @@ fn network_and_resolver_flags_are_accepted() {
     c.src = Some("10.1.2.3:1".parse().unwrap());
     assert!(eval(&s, "n", &c));
 }
+
+#[test]
+fn the_acl_fetch_is_true_when_every_named_acl_holds() {
+    let mut s = AclSet::new();
+    s.add_line("acl get method GET").unwrap();
+    s.add_line("acl api path -m beg /api").unwrap();
+    assert!(eval(&s, "{ acl(get,api) -m bool }", &ctx("/api", "GET")));
+    assert!(!eval(&s, "{ acl(get,api) -m bool }", &ctx("/x", "GET")));
+    assert!(eval(&s, "{ acl(get,!api) -m bool }", &ctx("/x", "GET")));
+    assert!(!eval(&s, "{ acl(get,!api) -m bool }", &ctx("/x", "PUT")));
+    let text = s.expr("acl(api)").unwrap();
+    assert_eq!(text.eval(&ctx("/api", "GET"), &mut Scratch::default()), Some(Sample::Bool(true)));
+    assert!(s.expr("acl(nope)").unwrap_err().to_string().contains("nope"));
+    assert!(s.expr("acl()").is_err());
+}
+
+#[test]
+fn req_proto_http_reads_the_bytes_of_a_tcp_client() {
+    let s = AclSet::new();
+    let bytes = |b: &[u8], may_change: bool| TestCtx { req_payload: Some(b.to_vec()), may_change, ..TestCtx::default() };
+    let whole = bytes(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", true);
+    assert!(eval(&s, "HTTP", &whole) && eval(&s, "{ req.proto_http }", &whole));
+    assert!(!eval(&s, "HTTP", &bytes(b"\x16\x03\x01\x00\xa5", false)));
+    // Half a head: not decided while more may come, so `!HTTP` must not reject yet.
+    let half = bytes(b"GET / HTTP/1.1\r\nHo", true);
+    let not_http = s.condition("!HTTP").unwrap();
+    assert_eq!(not_http.eval_tri(&half, &mut Scratch::default()), uniproxy_acl::cond::Tri::Miss);
+}

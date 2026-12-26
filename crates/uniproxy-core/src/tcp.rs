@@ -252,7 +252,7 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         return meter.abandoned(visit.server.as_deref().map(Arc::as_ref));
     };
     let Some((server, lease, took)) = found else { return };
-    if let Some((_, stores, now)) = persistence {
+    if let Some((_, stores, now)) = persistence.filter(|_| !lease.server().non_stick()) {
         stores.commit(lease.server().stick_id(), now);
     }
     visit.to_server = Some(server.tcp().handle());

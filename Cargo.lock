@@ -1430,6 +1430,7 @@ dependencies = [
  "ring",
  "serde_json",
  "time",
+ "uniproxy-h1",
  "uniproxy-io",
  "uniproxy-pace",
  "uniproxy-time",
@@ -1561,6 +1562,7 @@ dependencies = [
  "uniproxy-stick",
  "uniproxy-tls",
  "uniproxy-trace",
+ "xxhash-rust",
 ]
 
 [[package]]

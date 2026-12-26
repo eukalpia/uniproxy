@@ -677,6 +677,19 @@ pub fn parse_hash_method(s: &str) -> Result<HashMethod, ValueError> {
     }
 }
 
+/// `hash.key`: `name`, `id`, `id32`, `guid`, `addr` or `addr-port`.
+pub fn parse_node_key(s: &str) -> Result<NodeKey, ValueError> {
+    match s {
+        "name" => Ok(NodeKey::Name),
+        "id" => Ok(NodeKey::Id),
+        "id32" => Ok(NodeKey::Id32),
+        "guid" => Ok(NodeKey::Guid),
+        "addr" => Ok(NodeKey::Addr),
+        "addr-port" => Ok(NodeKey::AddrPort),
+        _ => Err(ValueError::with_hint(format!("неизвестный ключ хеш-кольца \"{s}\""), "допустимо: name, id, id32, guid, addr, addr-port")),
+    }
+}
+
 /// `hash.function`: `sdbm`, `djb2`, `wt6`, `crc32` или `none`.
 pub fn parse_hash_function(s: &str) -> Result<HashFunction, ValueError> {
     match s {

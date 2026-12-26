@@ -37,6 +37,17 @@ fn site_options(all: &[&Proxy], cx: &mut Ctx<'_>) -> Option<SiteOptions> {
     o.send_name_header = unify(names, "http-send-name-header", cx)?;
     let restrict: Vec<(RestrictHdrNames, usize)> = all.iter().filter_map(|p| p.site.restrict).collect();
     o.restrict_req_hdr_names = unify(restrict, "http-restrict-req-hdr-names", cx)?;
+    // The client is the frontend's side, the servers are the backends'.
+    if all[0].site.case_client.is_some() {
+        o.h1_case_client = cx.h1_case.names();
+    }
+    let servers: Vec<bool> = all.iter().filter(|p| p.is_backend()).map(|p| p.site.case_server.is_some()).collect();
+    if servers.contains(&true) {
+        if servers.contains(&false) {
+            cx.diags.warn(all[0].line, "option h1-case-adjust-bogus-server есть не у всех backend сайта: имена меняются для всех его серверов");
+        }
+        o.h1_case_server = cx.h1_case.names();
+    }
     Some(o)
 }
 

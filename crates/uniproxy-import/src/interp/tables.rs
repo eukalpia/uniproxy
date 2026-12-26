@@ -14,11 +14,6 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
         "dispatch не переносится: выбор сервера по правилам",
     ),
     (
-        "monitor-uri",
-        "monitor-uri не переносится: ответ на проверку задаётся в HAProxy",
-    ),
-    ("monitor", "monitor не переносится"),
-    (
         "block",
         "устаревшее block не переносится: блокировка запросов",
     ),

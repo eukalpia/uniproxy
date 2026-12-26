@@ -394,6 +394,9 @@ fn asks_for_the_connection(resp: &Response<'_, '_>) -> bool {
 /// the response as the server sent it.
 fn stick_stores(pages: &Pages<'_>, plan: &mut Plan, resp: &Response<'_, '_>, server: &ServerConn, lease: &Lease, reused: bool, ex: &Exchange) {
     let Some(mut st) = plan.sticking.take() else { return };
+    if lease.server().non_stick() {
+        return;
+    }
     let w = pages.w;
     let Some(rs) = w.svc.route_sticks[plan.route].as_deref() else { return };
     let mut scratch = uniproxy_acl::conv::Scratch::default();

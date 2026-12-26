@@ -101,7 +101,8 @@ impl OcspUpdater {
     /// Makes a request for the certificate whose update is due first, if it is due at `now`. Returns
     /// the seconds until the next one is due (0 when there is none to wait for).
     pub async fn step(&mut self, now: i64) -> i64 {
-        let candidates = self.served.ocsp_candidates();
+        let mut candidates = self.served.ocsp_candidates();
+        candidates.retain(|c| self.policy.update || c.wanted);
         self.forget_gone(&candidates);
         for name in self.served.take_asked() {
             if candidates.iter().any(|c| c.name == name) {

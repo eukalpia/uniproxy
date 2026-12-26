@@ -15,7 +15,7 @@ use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name", "id", "guid"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name", "id", "guid", "non_stick"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -298,6 +298,10 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                 Some(e) => plain_typed(d, &e.value, "ожидалось -1 или целое число от 0", parse_max_reuse),
                 None => Some(None),
             };
+            let non_stick = match get(entries, "non_stick") {
+                Some(e) => bool_value(d, &e.value),
+                None => Some(false),
+            };
             let strict = match get(entries, "strict_max_connections") {
                 Some(e) => bool_value(d, &e.value),
                 None => Some(false),
@@ -384,6 +388,7 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     shutdown_when_down: shutdown_when_down?,
                     shutdown_backups_when_up: shutdown_backups_when_up?,
                     max_reuse: max_reuse?,
+                    non_stick: non_stick?,
                     strict_max_connections: strict?,
                     idle_ping: idle_ping?,
                     pool_name: pool_name?,

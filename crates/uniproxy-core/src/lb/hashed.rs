@@ -1,11 +1,13 @@
 //! Hash-selected servers: `hash-type` (map-based, consistent, or our rendezvous) and the
 //! bounded load of `hash-balance-factor`.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
-use uniproxy_config::model::{HashConfig, HashFunction, HashMethod as ConfigMethod};
+use uniproxy_config::model::{HashConfig, HashFunction, HashMethod as ConfigMethod, NodeKey};
+use xxhash_rust::xxh32::xxh32;
 
-use crate::hashing::{ChashRing, HashFunc, MapTable};
+use crate::hashing::{ChashRing, HashFunc, MapTable, full_hash};
 
 use super::server::Server;
 
@@ -17,7 +19,7 @@ pub fn hash_options(h: &HashConfig) -> HashOptions {
         ConfigMethod::MapBased => HashMethod::MapBased,
         ConfigMethod::Consistent => HashMethod::Consistent,
     };
-    HashOptions { method, balance_factor: h.balance_factor }
+    HashOptions { method, balance_factor: h.balance_factor, key: h.key }
 }
 
 /// The hash function of a configuration (`hash-type <method> <function>`).
@@ -52,6 +54,8 @@ pub struct HashOptions {
     /// HAProxy applies it to `consistent` only, we also apply it to rendezvous; `map-based`
     /// ignores it, as HAProxy does.
     pub balance_factor: Option<u32>,
+    /// `hash-key`: what the points of the `consistent` ring are made of.
+    pub key: NodeKey,
 }
 
 /// The effective weight, which grows with `slowstart` at every moment, in 16 steps: each of them costs
@@ -60,6 +64,26 @@ fn weight_in_steps(s: &Server) -> u16 {
     let (now, full) = (s.effective_weight(), s.weight());
     let step = (full / 16).max(1);
     if now >= full { full } else { (now / step * step).max(1).min(now) }
+}
+
+/// The seed of a server's points, as `chash_compute_server_key` of HAProxy makes it. With `name`
+/// it is the address as written, not the position: a reordered configuration moves nothing.
+fn node_key(s: &Server, by: NodeKey) -> u64 {
+    // SRV_EWGHT_RANGE of HAProxy.
+    let by_id = || u64::from(s.id().wrapping_mul(4096));
+    let ip = |port: u32| match s.addr().ip().filter(|ip| !ip.is_unspecified()) {
+        Some(IpAddr::V4(ip)) => Some(u64::from(full_hash(port.wrapping_add(u32::from_ne_bytes(ip.octets()))))),
+        Some(IpAddr::V6(ip)) => Some(u64::from(xxh32(&ip.octets(), port))),
+        None => None,
+    };
+    match by {
+        NodeKey::Name => s.key,
+        NodeKey::Id => by_id(),
+        NodeKey::Id32 => u64::from(full_hash(s.id().swap_bytes())),
+        NodeKey::Guid => s.guid().map_or_else(by_id, |guid| u64::from(xxh32(guid.as_bytes(), 0))),
+        NodeKey::Addr => ip(0).unwrap_or_else(by_id),
+        NodeKey::AddrPort => s.addr().port().and_then(|port| ip(full_hash(u32::from(port)))).unwrap_or_else(by_id),
+    }
 }
 
 /// The table of one picker for `map-based` or `consistent`. Built for the servers in use and
@@ -97,7 +121,8 @@ impl Table {
 
     /// Brings the table in line with `tier` (the usable servers of the tier in use) and the
     /// current weights. Allocates only when it rebuilds.
-    pub(super) fn sync(&mut self, method: HashMethod, servers: &[Arc<Server>], tier: &[bool]) {
+    pub(super) fn sync(&mut self, options: HashOptions, servers: &[Arc<Server>], tier: &[bool]) {
+        let method = options.method;
         let same = self.key.len() == servers.len()
             && self.key.iter().zip(servers).zip(tier).all(|((&k, s), &t)| k == if t { weight_in_steps(s) } else { 0 });
         if same {
@@ -111,8 +136,7 @@ impl Table {
         self.built = match method {
             HashMethod::MapBased => Built::Map(MapTable::build(&weights, tier)),
             HashMethod::Consistent => {
-                // The key is the server address, not its position: a config reorder moves nothing.
-                let ring: Vec<(u64, u16)> = servers.iter().zip(&weights).map(|(s, &w)| (s.key, w)).collect();
+                let ring: Vec<(u64, u16)> = servers.iter().zip(&weights).map(|(s, &w)| (node_key(s, options.key), w)).collect();
                 Built::Ring(ChashRing::build(&ring, tier))
             }
             HashMethod::Rendezvous => Built::None,

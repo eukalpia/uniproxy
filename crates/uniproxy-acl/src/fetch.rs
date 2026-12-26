@@ -159,7 +159,7 @@ impl FetchDef {
             "req.", "req_len", "req_ssl", "res.", "rep_ssl", "payload", "hdr", "fhdr", "shdr", "cook", "scook", "set-cookie", "base", "url32", "http_auth",
             "rdp_cookie",
         ];
-        let stays = self.name == "req.ver" || self.name.contains(".timer.") || facts::stays(self.name);
+        let stays = ["req.ver", "req.proto_http"].contains(&self.name) || self.name.contains(".timer.") || facts::stays(self.name);
         !stays && PARTS.iter().any(|p| self.name.starts_with(p))
     }
 }
@@ -185,7 +185,7 @@ pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
         | "req.ssl_ver" | "req_ssl_ver" | "req.ssl_hello_type" | "req_ssl_hello_type"
         | "req.ssl_alpn" | "req.ssl_ec_ext" | "req.ssl_st_ext" | "req.ssl_cipherlist"
         | "req.ssl_supported_groups" | "req.ssl_sigalgs" | "req.ssl_keyshare_groups" | "res.ssl_hello_type"
-        | "rep_ssl_hello_type" | "req.rdp_cookie" | "rdp_cookie" | "req.rdp_cookie_cnt" | "rdp_cookie_cnt" | "wait_end" => Volatility::Partial,
+        | "rep_ssl_hello_type" | "req.proto_http" | "req_proto_http" | "req.rdp_cookie" | "rdp_cookie" | "req.rdp_cookie_cnt" | "rdp_cookie_cnt" | "wait_end" => Volatility::Partial,
         _ => Volatility::Stable,
     }
 }
@@ -193,6 +193,10 @@ pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
 /// Every fetch in the table, in table order.
 pub fn table() -> &'static [FetchDef] {
     &ALL
+}
+
+fn unresolved_acl<'c>(_: &'c dyn Ctx, _: &[Arg]) -> Option<Sample<'c>> {
+    None
 }
 
 macro_rules! fetch {
@@ -426,10 +430,10 @@ static TABLE: &[FetchDef] = &[
     fetch!("req_len", NONE, Int, buffer::req_len),
     fetch!("res.len", NONE, Int, buffer::res_len),
     fetch!("req.payload", upto(2, 2), Bin, buffer::req_payload),
-    fetch!("payload", upto(2, 2), Bin, buffer::req_payload),
+    fetch!("payload", upto(2, 2), Bin, buffer::payload),
     fetch!("res.payload", upto(2, 2), Bin, buffer::res_payload),
     fetch!("req.payload_lv", upto(2, 3), Bin, buffer::req_payload_lv),
-    fetch!("payload_lv", upto(2, 3), Bin, buffer::req_payload_lv),
+    fetch!("payload_lv", upto(2, 3), Bin, buffer::payload_lv_of_either),
     fetch!("res.payload_lv", upto(2, 3), Bin, buffer::res_payload_lv),
     fetch!("req.ssl_sni", NONE, Str, buffer::req_ssl_sni),
     fetch!("req_ssl_sni", NONE, Str, buffer::req_ssl_sni),
@@ -465,6 +469,10 @@ static TABLE: &[FetchDef] = &[
     fetch!("urlp", upto(0, 3), Str, http::url_param),
     fetch!("urlp_val", upto(0, 3), Int, http::urlp_val),
     fetch!("req.ver", NONE, Str, http::req_ver),
+    fetch!("req.proto_http", NONE, Bool, buffer::req_proto_http),
+    fetch!("req_proto_http", NONE, Bool, buffer::req_proto_http),
+    // The ACLs that it names are resolved when the expression is compiled (cond/expr.rs).
+    fetch!("acl", upto(1, 12), Bool, unresolved_acl),
     fetch!("req_ver", NONE, Str, http::req_ver),
     fetch!("status", NONE, Int, http::status),
     fetch!("unique-id", NONE, Str, http::unique_id),

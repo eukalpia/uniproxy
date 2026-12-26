@@ -389,6 +389,7 @@ fn run_schema() -> Value {
         "max_open_files": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Мягкий лимит открытых файлов (RLIMIT_NOFILE). По умолчанию — лимит системы." },
         "open_files_hard": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Жёсткий лимит открытых файлов." },
         "strict_limits": { "type": "boolean", "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false." },
+        "anon_key": { "type": "integer", "minimum": 0, "maximum": 4294967295u64, "default": 0, "description": "Ключ set anon on без своего ключа (anonkey в HAProxy). 0 — нет." },
         "worker_id": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте." },
         "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])
@@ -525,6 +526,12 @@ fn global_tls_schema() -> Value {
         "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке." },
         "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." },
         "key_del_ext": { "type": "boolean", "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy)." },
+        "cert_options": { "type": "array", "items": object(json!({
+            "cert": { "type": "string", "minLength": 1, "description": "Путь сертификата так, как он записан в certs, default_cert или у сайта." },
+            "ocsp": { "type": "string", "minLength": 1, "description": "Файл ответа OCSP (DER) вместо <файл>.ocsp." },
+            "issuer": { "type": "string", "minLength": 1, "description": "PEM издателя, если его нет в цепочке." },
+            "ocsp_update": { "type": "boolean", "default": false, "description": "Обновлять ответ этого сертификата, даже если tls.ocsp.update выключен." }
+        }), &["cert"]), "description": "OCSP отдельных сертификатов (load ... ocsp, issuer, ocsp-update в crt-store HAProxy)." },
         "acme_dns_check": { "type": "boolean", "default": false, "description": "С dns-01: проверять TXT-запись через резолверы из dns (challenge-ready dns)." },
         "acme_scheduler": { "type": "string", "enum": ["auto", "off"], "default": "auto", "description": "auto: сертификаты продлеваются сами; off: только по команде acme renew (acme.scheduler в HAProxy)." },
         "acme_provider_name": { "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name)." },

@@ -75,6 +75,8 @@ pub enum Fact {
     LastRuleFile,
     /// `last_rule_line`
     LastRuleLine,
+    /// `last_entity`: `file:line` of that rule. No filter of UniProxy interrupts a request.
+    LastEntity,
     /// `ssl_fc_*` hello fetches: the ClientHello as the client sent it (bytes, borrowed).
     ClientHello,
     /// `ssl_c_chain_der`, `ssl_c_r_dn`: the client's certificate chain, DER, leaf first.

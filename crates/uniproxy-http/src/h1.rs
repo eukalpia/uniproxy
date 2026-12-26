@@ -194,7 +194,8 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
             Err(_) => None,
         };
         let reached = Reached { site: memo.site, route };
-        let mut out = Http1Out { io: client, head: Vec::new(), last: false, write_timeout: opts.write_timeout };
+        let case = memo.site.map_or(&[][..], |site| &w.svc.site_ext[site.index()].options.h1_case_client);
+        let mut out = Http1Out { io: client, head: Vec::new(), last: false, write_timeout: opts.write_timeout, case };
         let keep = match decided {
             Ok(plan) => {
                 let mut inn = Http1In { io: client, buf: &mut *buf };
@@ -237,6 +238,7 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
                     crate::head::insert_header(&mut bytes, b"connection", b"close");
                     close = true;
                 }
+                crate::head::adjust_case(&mut bytes, out.case);
                 ex.answered(&bytes);
                 if let Some(b) = &shared
                     && !head_only
@@ -552,6 +554,8 @@ fn spare(mut head: Vec<u8>) {
 /// What an HTTP/1 client gets.
 struct Http1Out<'a, C> {
     io: &'a C,
+    /// `h1_case_client` of the site.
+    case: &'a [String],
     /// The response head, until the first body bytes go out with it.
     head: Vec<u8>,
     /// The connection ends after this response: it must be known when all of it is gone.
@@ -565,6 +569,7 @@ impl<C: AsyncStream> Http1Out<'_, C> {
         let site = at.site.expect("a file has a site");
         let rules = [&router.site_config(site).response_headers, &router.route_config(RouteId::from_index(file.route)).response_headers];
         file.head(rules, w.svc.alternative(who, site.index()), close, &mut head);
+        crate::head::adjust_case(&mut head, self.case);
         let (to, body, mut left) = (&Counting { io: self.io, sent }, file.body(), &head[..]);
         let posted = !close && body.in_memory().is_some_and(|bytes| post_parts(to, [left, bytes]));
         if !posted && !send_file(to, &mut left, &body, file.idle).await? {
@@ -623,6 +628,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         self.head = room();
         self.last = head.close;
         crate::head::response_head(head, &mut self.head);
+        crate::head::adjust_case(&mut self.head, self.case);
         Ok(())
     }
 

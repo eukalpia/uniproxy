@@ -9,7 +9,7 @@ use crate::value;
 
 use super::http2::{decode_http2, decode_http2_upstream};
 use super::http3::decode_http3;
-use super::util::{LIST_MSG, bool_value, fields, get, path_text, text, typed};
+use super::util::{LIST_MSG, bool_value, fields, get, path_text, plain_typed, text, typed};
 
 const API_KEYS: &[&str] = &["token"];
 const RUN_KEYS: &[&str] = &[
@@ -27,6 +27,7 @@ const RUN_KEYS: &[&str] = &[
     "strict_limits",
     "mworker_max_reloads",
     "worker_id",
+    "anon_key",
 ];
 
 const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
@@ -226,6 +227,12 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             None => ok = false,
         }
     }
+    if let Some(e) = get(entries, "anon_key") {
+        match plain_typed(d, &e.value, "ожидалось целое число от 0 до 4294967295", parse_anon_key) {
+            Some(key) => r.anon_key = key,
+            None => ok = false,
+        }
+    }
     if let Some(e) = get(entries, "worker_id") {
         match typed(d, &e.value, value::parse_worker_id) {
             Some(id) => r.worker_id = Some(id),
@@ -404,4 +411,9 @@ fn decode_var_limits(d: &mut Diags, node: &Node) -> Option<VarLimits> {
         limits.from_map_max = typed(d, &e.value, |s| value::parse_count_in(s, "from_map_max", 0, u32::MAX))?;
     }
     Some(limits)
+}
+
+/// `run.anon_key`: a number of 32 bits.
+fn parse_anon_key(s: &str) -> Result<u32, value::ValueError> {
+    s.parse().map_err(|_| value::ValueError { message: format!("anon_key: ожидалось целое число от 0 до 4294967295, а не \"{s}\""), hint: None })
 }
