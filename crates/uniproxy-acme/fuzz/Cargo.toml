@@ -31,5 +31,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "answers"
+path = "fuzz_targets/answers.rs"
+test = false
+doc = false
+bench = false
+
 # Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
 [workspace]

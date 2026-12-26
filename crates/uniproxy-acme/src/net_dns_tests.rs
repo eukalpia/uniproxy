@@ -22,15 +22,19 @@ const TOKEN: &str = "tok-dns";
 
 /// The POSTs of an order for `a.example.com` answered with DNS-01: the authorization is pending
 /// until the challenge is answered, then valid. The certificate download is refused at the end.
-fn dns_script() -> Vec<Vec<u8>> {
+pub(crate) fn dns_script() -> Vec<Vec<u8>> {
+    dns_script_for("a.example.com")
+}
+
+pub(crate) fn dns_script_for(name: &str) -> Vec<Vec<u8>> {
     let order_new = json!({ "status": "pending", "authorizations": ["BASE/authz/1"], "finalize": "BASE/order/1/finalize" });
     let authz_pending = json!({
         "status": "pending",
-        "identifier": { "type": "dns", "value": "a.example.com" },
+        "identifier": { "type": "dns", "value": name },
         "challenges": [{ "type": "dns-01", "url": "BASE/chall/1", "token": TOKEN, "status": "pending" }],
     });
     let challenge_done = json!({ "type": "dns-01", "url": "BASE/chall/1", "token": TOKEN, "status": "processing" });
-    let authz_valid = json!({ "status": "valid", "identifier": { "type": "dns", "value": "a.example.com" }, "challenges": [] });
+    let authz_valid = json!({ "status": "valid", "identifier": { "type": "dns", "value": name }, "challenges": [] });
     let order_ready = json!({ "status": "ready", "authorizations": ["BASE/authz/1"], "finalize": "BASE/order/1/finalize" });
     let processing = json!({ "status": "processing", "authorizations": ["BASE/authz/1"], "finalize": "BASE/order/1/finalize" });
     let order_valid = json!({ "status": "valid", "authorizations": ["BASE/authz/1"], "finalize": "BASE/order/1/finalize", "certificate": "BASE/cert/1" });
@@ -174,7 +178,7 @@ fn a_wildcard_needs_dns01_and_is_accepted_with_it() {
 
 /// A certificate for a name and its wildcard: two authorizations for the same identifier, each
 /// with its own TXT record at the same name.
-fn wildcard_pair_script() -> Vec<Vec<u8>> {
+pub(crate) fn wildcard_pair_script() -> Vec<Vec<u8>> {
     let order_new = json!({ "status": "pending", "authorizations": ["BASE/authz/1", "BASE/authz/2"], "finalize": "BASE/order/1/finalize" });
     let authz = |n: u32, token: &str| {
         json!({

@@ -1,4 +1,4 @@
-//! ACME v2 client (RFC 8555) for HTTP-01 challenges, on `uniproxy-rt`.
+//! ACME v2 client (RFC 8555) on `uniproxy-rt`.
 //!
 //! The pieces, bottom up:
 //!
@@ -8,6 +8,7 @@
 //!   backoff handling.
 //! * [`ChallengeStore`]: the token-to-key-authorization map the HTTP listener serves from
 //!   `/.well-known/acme-challenge/<token>`.
+//! * [`Provider`]: writes the TXT records of DNS-01 into the DNS, and takes them out again.
 //! * [`needs_renewal`]: when to renew.
 //!
 //! ```ignore
@@ -27,40 +28,59 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod account;
+mod ari;
+mod ask;
 mod challenge;
 mod client;
 mod control;
 mod dns01;
+mod dns_net;
 mod eab;
 mod error;
 mod http;
 mod internal;
 mod jws;
+mod leftovers;
 mod parse;
+mod provider;
 mod renewal;
 mod storage;
 mod temp;
 mod tls_alpn;
+mod tsig;
 mod txt;
+#[cfg(test)]
+mod fake_dns;
 #[cfg(test)]
 mod net_tests;
 #[cfg(test)]
+mod net_provider_tests;
+#[cfg(test)]
 mod net_order_tests;
+#[cfg(test)]
+mod net_request_tests;
 #[cfg(test)]
 mod net_dns_tests;
 #[cfg(test)]
 mod net_alpn_tests;
 
+pub use ari::{ASK_AGAIN, RenewalInfo, Window, certificate_id};
+pub use ask::{Answer, Ask};
 pub use challenge::ChallengeStore;
 pub use eab::{Eab, EabFiles, MacAlg};
-pub use client::{AcmeClient, AcmeConfig, ChallengeType, Issued, KeyCurve};
+pub use client::{AcmeClient, AcmeConfig, ChallengeType, Issued, KeyCurve, Request};
 pub use control::{CertRow, Control};
 pub use dns01::{DnsChallenges, Entry as DnsEntry};
+pub use dns_net::{DnsNet, Record};
 pub use error::{Error, Problem};
+pub use parse::check_dns_name;
 pub use internal::{Authority, Leaf, root_in};
-pub use renewal::{expiry_and_renewal, needs_renewal};
+pub use leftovers::sweep;
+pub use provider::{Accounts, Hidden, HookAuth, Provider, ProviderConfig};
+pub use renewal::{expiry_and_renewal, needs_renewal, renewal_as_asked};
 pub use storage::pair_paths;
 pub use temp::temporary;
+pub use tsig::TsigAlg;
 pub use txt::{LookupFuture, TxtLookup, TxtSource};
 pub use uniproxy_tls::RootsChoice;
 
@@ -115,6 +135,16 @@ pub mod fuzz {
 
     pub fn backoff(attempt: u32, retry_after: Option<&str>) -> Option<Duration> {
         parse::backoff(attempt, retry_after)
+    }
+
+    /// The answer of a CA about when to renew: whether it names a time.
+    pub fn renewal_window(body: &[u8]) -> bool {
+        crate::ari::read_window(body, None).is_ok_and(|w| (w.start..w.end).contains(&w.pick()))
+    }
+
+    /// The answer of a name server to an update: whether it counts, without the key that it must be signed with.
+    pub fn takes_update_answer(answer: &[u8]) -> bool {
+        crate::provider::takes_answer(answer)
     }
 
     pub fn check_chain(chain: &[u8], names: &[String], public_point: &[u8]) -> bool {

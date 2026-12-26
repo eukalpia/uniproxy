@@ -1,6 +1,7 @@
 //! Parsing of the CA's objects (order, authorization, challenge, problem documents) and the
 //! checks on what we send and receive: names, `Retry-After`, backoff, the issued chain.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -66,14 +67,16 @@ pub(crate) fn parse_order(v: &Value) -> Result<Order, Error> {
 
 pub(crate) fn parse_authz(v: &Value) -> Result<Authz, Error> {
     let ident = v.get("identifier");
-    if ident.and_then(|i| i.get("type")).and_then(Value::as_str) != Some("dns") {
-        return Err(Error::Protocol("authorization is not for a dns identifier".into()));
-    }
-    let identifier = ident
+    let value = ident
         .and_then(|i| i.get("value"))
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::Protocol("authorization has no identifier value".into()))?
-        .to_ascii_lowercase();
+        .ok_or_else(|| Error::Protocol("authorization has no identifier value".into()))?;
+    // A name that looks like an address is no address, and the other way round.
+    let identifier = match (ident.and_then(|i| i.get("type")).and_then(Value::as_str), ip_of(value)) {
+        (Some("dns"), None) => value.to_ascii_lowercase(),
+        (Some("ip"), Some(ip)) => ip.to_string(),
+        _ => return Err(Error::Protocol("authorization is not for a dns or ip identifier".into())),
+    };
     let raw_challenges = v
         .get("challenges")
         .and_then(Value::as_array)
@@ -117,7 +120,13 @@ pub(crate) fn challenge_failure(authz: &Authz) -> String {
     format!("authorization for {} is {}: {detail}", authz.identifier, authz.status)
 }
 
-/// Checks a DNS name for HTTP-01 issuance and returns the lowercased list.
+/// The IP address that a name of a certificate is, if it is one.
+pub(crate) fn ip_of(name: &str) -> Option<IpAddr> {
+    name.parse().ok()
+}
+
+/// Checks the DNS names and IP addresses of an order and returns the lowercased list. `wildcards`: they are proved
+/// by DNS-01, which does for wildcards, and not for addresses (RFC 8738, 7).
 pub(crate) fn validate_names(names: &[&str], wildcards: bool) -> Result<Vec<String>, Error> {
     if names.is_empty() {
         return Err(Error::Config("no names to issue for".into()));
@@ -127,8 +136,14 @@ pub(crate) fn validate_names(names: &[&str], wildcards: bool) -> Result<Vec<Stri
     }
     let mut out: Vec<String> = Vec::with_capacity(names.len());
     for raw in names {
-        let name = raw.to_ascii_lowercase();
-        check_dns_name(&name, wildcards)?;
+        let name = match ip_of(raw) {
+            Some(_) if wildcards => return Err(Error::Config(format!("{raw}: an IP address cannot be proved by DNS-01"))),
+            Some(ip) => ip.to_string(),
+            None => raw.to_ascii_lowercase(),
+        };
+        if ip_of(&name).is_none() {
+            check_dns_name(&name, wildcards)?;
+        }
         if out.contains(&name) {
             return Err(Error::Config(format!("name {name:?} is listed twice")));
         }
@@ -137,7 +152,12 @@ pub(crate) fn validate_names(names: &[&str], wildcards: bool) -> Result<Vec<Stri
     Ok(out)
 }
 
-pub(crate) fn check_dns_name(name: &str, wildcards: bool) -> Result<(), Error> {
+/// Whether `name` is a DNS name in lower case that a CA may be asked about; `wildcards`: also `*.` before one.
+///
+/// # Errors
+///
+/// [`Error::Config`], which says what is wrong with it.
+pub fn check_dns_name(name: &str, wildcards: bool) -> Result<(), Error> {
     let bad = |why: &str| Error::Config(format!("name {name:?}: {why}"));
     if name.len() > 253 {
         return Err(bad("longer than 253 bytes"));
@@ -162,7 +182,7 @@ pub(crate) fn check_dns_name(name: &str, wildcards: bool) -> Result<(), Error> {
         }
     }
     if name.rsplit('.').next().is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit())) {
-        return Err(bad("looks like an IP address; IP identifiers are not supported"));
+        return Err(bad("looks like an IP address, and is none"));
     }
     Ok(())
 }
@@ -193,6 +213,12 @@ pub(crate) fn backoff(attempt: u32, retry_after: Option<&str>) -> Option<Duratio
         Some(secs) => Some(Duration::from_secs(secs.max(1))),
         None => Some(Duration::from_secs((1u64 << attempt.min(6)).min(60))),
     }
+}
+
+/// An IP address as a certificate has it.
+fn ip_from(bytes: &[u8]) -> Option<IpAddr> {
+    let v4 = || <[u8; 4]>::try_from(bytes).ok().map(IpAddr::from);
+    v4().or_else(|| <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from))
 }
 
 pub(crate) fn parse_json(body: &[u8]) -> Result<Value, Error> {
@@ -257,6 +283,7 @@ pub(crate) fn check_chain(chain: &[u8], names: &[String], public_point: &[u8]) -
                     .iter()
                     .filter_map(|g| match g {
                         GeneralName::DNSName(d) => Some(d.to_ascii_lowercase()),
+                        GeneralName::IPAddress(bytes) => ip_from(bytes).map(|ip| ip.to_string()),
                         _ => None,
                     })
                     .collect(),

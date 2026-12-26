@@ -1452,8 +1452,10 @@ dependencies = [
  "serde_json",
  "time",
  "uniproxy-buf",
+ "uniproxy-dns",
  "uniproxy-h1",
  "uniproxy-rt",
+ "uniproxy-time",
  "uniproxy-tls",
  "x509-parser",
 ]
