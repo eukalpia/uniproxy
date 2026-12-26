@@ -17,12 +17,14 @@ fn term_set() -> libc::sigset_t {
         // Not termination: the master asks a worker for its server state. Blocked like the rest,
         // so that the request is received, not lost.
         libc::sigaddset(&mut set, libc::SIGUSR1);
+        // The reload signal of HAProxy: without this it would end the process.
+        libc::sigaddset(&mut set, libc::SIGUSR2);
         set
     }
 }
 
-/// Blocks SIGTERM, SIGINT, SIGHUP and SIGUSR1 for the calling thread and every thread it starts
-/// later.
+/// Blocks SIGTERM, SIGINT, SIGHUP, SIGUSR1 and SIGUSR2 for the calling thread and every thread it
+/// starts later.
 pub fn block_termination() -> io::Result<()> {
     let set = term_set();
     // SAFETY: valid set pointer; a null old-set pointer is allowed.

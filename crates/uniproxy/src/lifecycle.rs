@@ -27,10 +27,17 @@ pub(crate) fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes the pid file this process wrote, if any. Also called before a forced exit, which
-/// skips destructors.
+/// Whether a pid file can be written there, told before anything else is done.
+pub(crate) fn check_pidfile(path: &std::path::Path) -> Result<(), String> {
+    uniproxy_io::file::check_dir_writable(path).map_err(|e| format!("run.pidfile {}: {e}", path.display()))
+}
+
+/// Removes the pid file this process wrote, if any, and if it is not of another process by now. Also
+/// called before a forced exit, which skips destructors.
 pub(crate) fn remove_pidfile() {
-    if let Some(p) = PIDFILE.get() {
+    if let Some(p) = PIDFILE.get()
+        && std::fs::read_to_string(p).is_ok_and(|pid| pid.trim() == std::process::id().to_string())
+    {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -141,8 +148,8 @@ pub(crate) fn install_signal_handling() {
             let mut began = false;
             loop {
                 match uniproxy_io::signal::wait_termination() {
-                    Ok(libc::SIGHUP) => {
-                        note!("SIGHUP: reload is done by the master process (this one runs with --no-supervisor or as a worker)");
+                    Ok(libc::SIGHUP | libc::SIGUSR2) => {
+                        note!("a signal to reload: it is done by the master process (this one runs with --no-supervisor or as a worker)");
                     }
                     Ok(libc::SIGUSR1) => drop(crate::server_state::answer()),
                     Ok(sig) if began && supervised => {
@@ -188,23 +195,33 @@ fn spawn_grace_watch() {
     });
 }
 
+/// The master tells every worker its pid. By the time that a worker asks for its parent the master may be
+/// dead, and then it would look after somebody else.
+pub(crate) const MASTER_PID_ENV: &str = "UNIPROXY_MASTER_PID";
+
 /// A worker whose master is gone (killed) finishes its connections and exits, instead of
-/// running unsupervised forever.
-pub(crate) fn watch_master() {
-    let master = uniproxy_io::inherit::parent_pid();
+/// running unsupervised forever. One whose master is gone already does not start.
+pub(crate) fn watch_master() -> Result<(), String> {
+    let parent = uniproxy_io::inherit::parent_pid;
+    // (A master of an older version does not tell.)
+    let master = std::env::var(MASTER_PID_ENV).ok().and_then(|pid| pid.parse().ok()).unwrap_or_else(parent);
+    if parent() != master {
+        return Err("the master process is gone".into());
+    }
     std::thread::Builder::new()
         .name("uniproxy-master-watch".into())
         .spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                if uniproxy_io::inherit::parent_pid() != master {
+                if parent() != master {
                     note!("the master process is gone: graceful shutdown");
                     let _ = uniproxy_io::inherit::kill(std::process::id(), libc::SIGTERM);
                     return;
                 }
             }
         })
-        .expect("master watch thread");
+        .map(drop)
+        .map_err(|e| format!("no thread to watch the master: {e}"))
 }
 
 #[cfg(test)]

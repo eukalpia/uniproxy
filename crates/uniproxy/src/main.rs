@@ -64,10 +64,8 @@ fn main() -> ExitCode {
         supervisor::run(&args)
     } else {
         lifecycle::install_signal_handling();
-        if worker {
-            lifecycle::watch_master();
-        }
-        serve(&args, worker, started)
+        let watched = if worker { lifecycle::watch_master() } else { Ok(()) };
+        watched.and_then(|()| serve(&args, worker, started))
     };
     lifecycle::remove_pidfile();
     let code = match done {
@@ -129,16 +127,17 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     });
     let [client, server] = sockopts::buffers(&config);
     uniproxy_io::sockbuf::set(client, server);
-    // Without a master this process writes the pid file; a worker never does.
-    if !worker && let Some(p) = &config.run.pidfile {
-        lifecycle::write_pidfile(p)?;
-    }
     if !worker {
         sockopts::note_backlog(&config);
     }
     let runtime = Runtime::new(args.threads);
     let services = services::Services::build(&config, &runtime, args.threads, room.files, args.source.dir())?;
     let _ = lifecycle::CONNECTIONS.set(services.global.clone());
+    // Without a master this process writes the pid file; a worker never does. Not before the ports are open: a
+    // second start by mistake ends there, and leaves the file of the first one alone.
+    if !worker && let Some(p) = &config.run.pidfile {
+        lifecycle::write_pidfile(p)?;
+    }
     // Every port is open and every key file read: drop root now, before serving.
     let rights = services.rights(&config);
     lifecycle::drop_privileges(&config.run, rights)?;
@@ -160,7 +159,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     uniproxy_io::inherit::signal_ready();
     if !worker {
         let systemd = notify::Systemd::from_env();
-        systemd.tell("READY=1");
+        systemd.ready();
         systemd.keep_telling();
     }
     uniproxy_rt::note::mark_serving();

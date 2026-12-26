@@ -7049,7 +7049,7 @@
 # ---------------------------------------------------------------- master-cli
 "master-cli/reload":
   status: replaced
-  ours: "SIGHUP мастеру (crates/uniproxy/src/supervisor.rs); тест sighup_reloads_without_failing_a_single_request"
+  ours: "SIGHUP или SIGUSR2 мастеру (crates/uniproxy/src/supervisor.rs); тесты sighup_reloads_without_failing_a_single_request, sigusr2_reloads_and_sigusr1_does_no_harm"
   note: "CLI у мастера нет, поэтому ответа с выводом запуска на команду нет"
 "master-cli/show startup-logs":
   status: replaced

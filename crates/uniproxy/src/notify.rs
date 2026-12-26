@@ -34,7 +34,17 @@ impl Systemd {
         Systemd { to, every: asked.map(|us| Duration::from_micros(us) / 3), last: Instant::now() }
     }
 
-    /// `READY=1`, `STOPPING=1`. Whether it arrives is not our business.
+    /// That it serves. This is the one word that has to arrive: without it the start counts as failed, and
+    /// systemd ends the process. So it is worth to wait a moment while the queue of systemd is full.
+    pub(crate) fn ready(&self) {
+        if let Some((socket, name)) = &self.to {
+            let _ = socket.set_nonblocking(false).and_then(|()| socket.set_write_timeout(Some(Duration::from_secs(5))));
+            let _ = send(socket, b"READY=1", name);
+            let _ = socket.set_nonblocking(true);
+        }
+    }
+
+    /// `STOPPING=1`. Whether it arrives is not our business.
     pub(crate) fn tell(&self, state: &str) {
         if let Some((socket, name)) = &self.to {
             let _ = send(socket, state.as_bytes(), name);

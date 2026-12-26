@@ -43,6 +43,7 @@ mod keep_alive;
 mod lists;
 mod log_forward;
 mod mail_alerts;
+mod master;
 #[cfg(target_os = "linux")]
 mod marks;
 mod peers;

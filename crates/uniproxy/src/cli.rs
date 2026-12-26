@@ -24,7 +24,7 @@ Options:
 
 Signals:
   TERM, INT           stop accepting, finish what is in flight, exit; a second one exits at once
-  HUP                 reload the configuration without dropping connections
+  HUP, USR2           reload the configuration without dropping connections
 ";
 
 /// Looked for in this order when no `-c` is given.

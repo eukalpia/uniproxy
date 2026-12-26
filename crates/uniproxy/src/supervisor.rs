@@ -9,7 +9,7 @@
 //!   not live long, there is a pause before the next one, and a longer one each time (100 ms up to
 //!   10 s, see [`Pauses`]). It gets the configuration of the one before it from the master, not from the
 //!   file: what somebody is writing there at the time takes effect with SIGHUP and not before.
-//! - SIGHUP: the configuration is checked in a new worker; when it reports ready, the old
+//! - SIGHUP, or SIGUSR2 as with HAProxy: the configuration is checked in a new worker; when it reports ready, the old
 //!   worker is told to finish gracefully. A new worker that fails to start leaves the old
 //!   one serving.
 //! - SIGTERM / SIGINT: forwarded to the worker (graceful shutdown); the master exits with it.
@@ -58,17 +58,20 @@ pub(crate) const WORKER_ENV: &str = "UNIPROXY_WORKER";
 /// It is made once, so it stays the same across reloads.
 pub(crate) const MASTER_ENV: &str = "UNIPROXY_MASTER_ID";
 
-/// Set for a worker that gets the text of its configuration on its standard input. (The master may be of
-/// an older version than the worker: then it is not there, and the worker reads the file.)
+/// Set for a worker that gets the text of its configuration on its standard input: how many bytes it has.
+/// (The master may be of an older version than the worker: then it is not there, and the worker reads the
+/// file, or it is 1.)
 const CONFIG_ENV: &str = "UNIPROXY_CONFIG_ON_STDIN";
 
 /// The configuration that the master has given to this worker, if it has.
 pub(crate) fn handed_over() -> Result<Option<String>, String> {
-    if std::env::var_os(CONFIG_ENV).is_none() {
-        return Ok(None);
-    }
+    let Ok(len) = std::env::var(CONFIG_ENV) else { return Ok(None) };
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text).map_err(|e| format!("the configuration from the master: {e}"))?;
+    // A master that dies while it writes leaves a beginning, which may well be a configuration.
+    if len != "1" && len != text.len().to_string() {
+        return Err(format!("the configuration from the master is not whole: {} bytes of {len}", text.len()));
+    }
     Ok(Some(text))
 }
 
@@ -99,6 +102,23 @@ fn kill_all_and_exit() -> ! {
 }
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+/// Waits before the next start. `false`: an order has come meanwhile, which is not to wait for the end of
+/// the pause.
+fn rests(pause: Duration, systemd: &mut Systemd) -> bool {
+    let since = Instant::now();
+    while SIGNAL.load(Ordering::SeqCst) == 0 {
+        let Some(left) = pause.checked_sub(since.elapsed()).filter(|left| !left.is_zero()) else { return true };
+        systemd.alive();
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+    false
+}
+
+/// Sends `sig` to a process that has not ended: the number of one that has may be somebody else's by now.
+fn signal(process: &mut Child, sig: i32) -> bool {
+    matches!(process.try_wait(), Ok(None)) && inherit::kill(process.id(), sig).is_ok()
+}
 
 /// One address the worker listens on: its socket count and the listener options the master
 /// sets when it opens the socket.
@@ -197,8 +217,8 @@ impl Worker {
         self.process.id()
     }
 
-    fn signal(&self, sig: i32) {
-        let _ = inherit::kill(self.id(), sig);
+    fn signal(&mut self, sig: i32) {
+        signal(&mut self.process, sig);
     }
 }
 
@@ -220,7 +240,6 @@ impl Workers {
             self.forget(generation);
         }
         let (process, link) = started?;
-        live_add(process.id());
         Ok(Worker { process, generation, link: Link::new(link), reloads: 0 })
     }
 
@@ -237,7 +256,7 @@ fn start_worker(args: &[String], listeners: &[(Place, Vec<RawFd>)], text: &Arc<s
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let mut fds: Vec<RawFd> = listeners.iter().flat_map(|(_, fds)| fds).copied().chain([wfd.as_raw_fd()]).collect();
     let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
-    command.args(args).env(WORKER_ENV, "1").env(MASTER_ENV, master_id);
+    command.args(args).env(WORKER_ENV, "1").env(MASTER_ENV, master_id).env(crate::lifecycle::MASTER_PID_ENV, std::process::id().to_string());
     notify::ENV.iter().for_each(|name| _ = command.env_remove(name));
     if reload {
         command.env(RELOAD_ENV, "1");
@@ -250,11 +269,12 @@ fn start_worker(args: &[String], listeners: &[(Place, Vec<RawFd>)], text: &Arc<s
     command
         .env(inherit::ENV, inherit::encode(listeners))
         .env(inherit::READY_ENV, wfd.as_raw_fd().to_string())
-        .env(CONFIG_ENV, "1")
+        .env(CONFIG_ENV, text.len().to_string())
         .stdin(Stdio::piped());
     // What it is not told of it does not get: nobody would serve a port that a reload has removed.
     let mut child = inherit::spawn_with(&mut command, fds)
         .map_err(|e| format!("cannot start the worker: {e}"))?;
+    live_add(child.id());
     drop(place);
     drop(wfd);
     if let Some(mut to) = child.stdin.take() {
@@ -275,6 +295,7 @@ fn start_worker(args: &[String], listeners: &[(Place, Vec<RawFd>)], text: &Arc<s
         _ => {
             let _ = child.kill();
             let st = child.wait().ok();
+            live_remove(child.id());
             Err(format!("the worker did not start ({})", st.map_or("timeout".into(), |s| s.to_string())))
         }
     }
@@ -324,8 +345,9 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             while let Ok(sig) = uniproxy_io::signal::wait_termination() {
                 match sig {
                     // Only a worker answers for the state.
-                    libc::SIGUSR1 => {}
+                    libc::SIGUSR1 => note!("SIGUSR1 is for the workers: SIGTERM stops, SIGHUP or SIGUSR2 reloads"),
                     sig => {
+                        let sig = if sig == libc::SIGUSR2 { libc::SIGHUP } else { sig };
                         // The second end signal ends everything, the workers included.
                         if sig != libc::SIGHUP {
                             ends += 1;
@@ -349,18 +371,23 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     // The text that the worker runs with.
     let mut text: Arc<str> = args.source.read()?.into();
     let config = args.source.parse(&text)?;
-    if let Some(p) = &config.run.pidfile {
-        crate::lifecycle::write_pidfile(p)?;
-    }
+    let pidfile = config.run.pidfile.clone();
+    pidfile.as_deref().map_or(Ok(()), crate::lifecycle::check_pidfile)?;
     sockopts::note_backlog(&config);
     let mut keeper = Keeper::of(&config, args);
     keeper.check()?;
     let mut listeners = Listeners::default().with(&config, args)?;
     drop(config);
     let mut worker = workers.start(&listeners, &text, false)?;
+    // Not before: a second start by mistake does not come so far, and leaves the file of the first alone.
+    if let Some(Err(e)) = pidfile.as_deref().map(crate::lifecycle::write_pidfile) {
+        worker.signal(libc::SIGTERM);
+        let _ = worker.process.wait();
+        return Err(e);
+    }
     note!("master {} running worker {}", std::process::id(), worker.id());
     let mut systemd = Systemd::from_env();
-    systemd.tell("READY=1");
+    systemd.ready();
     let mut pauses = Pauses::begin(Instant::now());
     // The last start after a crash has failed.
     let mut failed = false;
@@ -379,7 +406,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         match SIGNAL.swap(0, Ordering::SeqCst) {
             0 => {}
             libc::SIGHUP => {
-                note!("SIGHUP: reloading {}", args.source.name());
+                note!("reloading {}", args.source.name());
                 let read = args.source.read().and_then(|t| {
                     let config = args.source.parse(&t)?;
                     listeners.with(&config, args).map(|open| (Arc::<str>::from(t), config, open))
@@ -388,7 +415,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                     Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
                     Ok((new_text, config, open)) => {
                         // The old worker's state is written before the new one starts: it reads it.
-                        keeper.save(worker.id(), &mut worker.link);
+                        keeper.save(&mut worker);
                         match workers.start(&open, &new_text, true) {
                             Ok(new) => {
                                 (text, failed) = (new_text, false);
@@ -396,7 +423,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                                 keeper = Keeper::of(&config, args);
                                 note!("reloaded: worker {} replaces {}", new.id(), worker.id());
                                 // Nobody reads its last answer: it must not overwrite the newer state.
-                                let old = std::mem::replace(&mut worker, new);
+                                let mut old = std::mem::replace(&mut worker, new);
                                 old.signal(libc::SIGTERM);
                                 retiring.push(old);
                                 pauses.started(Instant::now());
@@ -433,7 +460,9 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             workers.forget(worker.generation.take());
             let pause = pauses.next(Instant::now());
             note!("worker {} exited ({status}); restarting in {pause:?}", worker.id());
-            std::thread::sleep(pause);
+            if !rests(pause, &mut systemd) {
+                continue;
+            }
             // Every second time that it does not work, with the file as it is now: what is wrong may have
             // been put right there.
             let on_disk = || args.source.read().ok().filter(|t| failed && **t != *text && args.source.parse(t).is_ok());
@@ -463,7 +492,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             }
             // A failed start leaves `worker` exited: the next round tries again after backoff.
         } else {
-            keeper.tick(worker.process.id(), &mut worker.link);
+            keeper.tick(&mut worker);
         }
     }
 }
@@ -471,6 +500,17 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_that_has_ended_gets_no_signal() {
+        let mut runs = Command::new("sleep").arg("60").spawn().unwrap();
+        assert!(signal(&mut runs, libc::SIGKILL));
+        while matches!(runs.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // (0 is no signal, only the question whether there is somebody. Its number is free now.)
+        assert!(!signal(&mut runs, 0) && !signal(&mut runs, libc::SIGTERM));
+    }
 
     #[test]
     fn only_workers_that_do_not_live_are_waited_for() {
