@@ -75,30 +75,34 @@ gives completion in editors.
 ## Speed
 
 Thousands of requests per second on one ARM core of a GitHub runner, medians of three rounds
-(commit b364a84, 2026-12-26). The best of a row is bold, also when the difference is within the noise:
+(commit c45f593, 2026-12-26). None of them writes an access log, but in the row that says so. The best of
+a row is bold, also when the difference is within the noise:
 
 | | UniProxy | nginx 1.30 | HAProxy 3.5 | Envoy | Traefik | Caddy |
 |---|---|---|---|---|---|---|
-| HTTP/1.1, 1 site | **49.5** | 48.3 | 38.6 | 11.5 | 10.3 | 8.5 |
-| HTTP/2, 1 site | **57.7** | 37.6 | 33.0 | 12.2 | 7.3 | 5.9 |
-| HTTP/3 | 58.0 | **61.4** | 38.5 | — | — | 7.0 |
-| HTTP/1.1, 500 sites | **49.1** | 45.1 | 37.5 | 9.4 | 8.0 | 4.8 |
-| HTTP/2, 500 sites | **63.3** | 40.2 | 31.9 | 12.3 | 6.1 | 3.6 |
-| 64 KB files of a server, 500 sites | **21.2** | 18.9 | 9.1 | 5.6 | 5.1 | 3.7 |
-| HTTP/1.1, 500 sites, access log | **46.5** | 25.7 | 28.2 | 7.8 | 5.3 | 0.8 |
-| TCP | **76.1** | 70.0 | 61.7 | 29.5 | 56.1 | — |
-| HTTPS, HTTP/1.1 | **47.8** | 27.4 | 26.3 | 10.6 | 9.3 | 7.8 |
-| HTTPS, HTTP/2 | **61.3** | 40.3 | 25.7 | 13.3 | 7.0 | 5.8 |
-| HTTPS, 64 KB files of a server | **12.3** | 7.0 | 5.5 | 4.1 | 4.7 | 4.1 |
-| HTTPS, a connection for each request | **6.1** | 1.9 | 1.6 | 2.7 | 2.1 | 1.9 |
-| 1 KB from the disk, HTTP/1.1 | **155.6** | 123.7 | — | — | — | 25.1 |
-| 64 KB from the disk, HTTP/1.1 | 78.5 | **80.9** | — | — | — | 15.0 |
-| 1 KB from the disk, HTTP/2 | **204.7** | 108.2 | — | — | — | 13.2 |
+| HTTP/1.1, 1 site | **74.4** | 70.8 | 60.8 | 29.5 | 23.6 | 18.2 |
+| HTTP/2, 1 site | **100.1** | 60.9 | 54.5 | 26.7 | 15.2 | 11.3 |
+| HTTP/3 | **85.3** | 77.5 | 56.8 | — | — | 10.3 |
+| HTTP/1.1, 500 sites | **66.6** | 61.9 | 50.3 | 22.0 | 16.7 | 8.5 |
+| HTTP/2, 500 sites | **77.1** | 44.3 | 36.8 | 19.5 | 11.9 | 6.1 |
+| 64 KB files of a server, 500 sites | **30.0** | 29.6 | 12.7 | 12.0 | 11.2 | 6.7 |
+| HTTP/1.1, 500 sites, access log | **39.5** | 20.0 | 21.4 | 6.3 | 4.6 | 0.8 |
+| TCP | **69.2** | 62.0 | 56.2 | 25.8 | 47.7 | — |
+| HTTPS, HTTP/1.1 | **50.1** | 32.9 | 29.7 | 10.9 | 10.1 | 8.4 |
+| HTTPS, HTTP/2 | **66.1** | 41.7 | 28.2 | 13.1 | 7.2 | 6.2 |
+| HTTPS, 64 KB files of a server | **12.7** | 8.6 | 5.9 | 4.2 | 4.9 | 4.4 |
+| HTTP/3, 64 KB files of a server | **11.8** | 4.3 | 7.5 | — | — | 3.9 |
+| HTTPS, a connection for each request | **6.2** | 2.0 | 1.7 | 2.7 | 2.2 | 1.9 |
+| 1 KB from the disk, HTTP/1.1 | **169.7** | 123.6 | — | — | — | 27.6 |
+| 16 KB from the disk, HTTP/1.1 | **111.1** | 93.4 | — | — | — | 21.1 |
+| 64 KB from the disk, HTTP/1.1 | 81.7 | **83.4** | — | — | — | 16.5 |
+| 1 KB from the disk, HTTP/2 | **246.6** | 102.1 | — | — | — | 14.8 |
+| 64 KB from the disk, HTTPS | **20.7** | 17.3 | — | — | — | 12.8 |
 
 Each group of rows ran on a machine of its own: compare within a row, not between rows.
 Differences of a few percent are within the noise of a shared runner. The slowest 1% of the answers
-come sooner from nginx in some rows: 1 KB from the disk after 2.3 ms against 2.9 ms, TCP after 3.9 ms
-against 4.5 ms. A full TLS handshake costs all of them the same.
+come sooner from nginx in two rows: 64 KB files of a server after 9.6 ms against 13.6 ms, HTTP/3 after
+11.3 ms against 12.0 ms. A full TLS handshake costs all of them the same.
 
 The `bench` workflow repeats the comparison, also with Caddy, Traefik and Envoy; `bench/run.sh`
 runs it in Docker on your machine: measure on your own hardware before drawing conclusions.
