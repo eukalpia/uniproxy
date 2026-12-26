@@ -230,3 +230,44 @@ fn what_does_not_come_across_is_told_with_its_line() {
     let d = fail(&format!("defaults\n    mode http\n    stats admin if TRUE\n{}", web("")));
     assert!(has_error(&d, 3, "defaults"), "{d:#?}");
 }
+
+/// In HAProxy `allow` ends the rules of the backend, and the page asks for its login after them.
+#[test]
+fn an_allow_of_the_backend_is_no_way_past_the_login() {
+    let of = |rules_of_app: &str, login: &str| {
+        let src = format!("frontend web\n    bind :80\n    mode http\n    default_backend app\nbackend app\n    mode http\n    acl known src 10.0.0.0/8\n{rules_of_app}    stats enable\n{login}    stats admin if TRUE\n    server s1 10.0.0.1:8080\n");
+        let (cfg, _) = ok(&src);
+        let (route, page) = first(&cfg);
+        assert_eq!((page.public, page.admin.len()), (false, 1));
+        rules(route).into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    const AUTH: &str = "auth realm \"HAProxy Statistics\" unless { http_auth(stats-app) }";
+    let login = "    stats auth a:b\n";
+    assert_eq!(of("    http-request deny if { path_beg /x }\n    http-request allow\n", login), ["deny if { path_beg /x }", AUTH]);
+    assert_eq!(of("    http-request allow if known\n", login), [AUTH]);
+    assert_eq!(
+        of("    http-request allow if known || { path /open }\n    http-request set-header X-A 1\n    http-request deny if { path_beg /x } || { path_beg /y }\n", login),
+        [
+            "set-var(txn.uniproxy.allowed) bool(true) if known || { path /open }",
+            "set-header X-A 1 if !{ var(txn.uniproxy.allowed) -m bool }",
+            "deny if { path_beg /x } !{ var(txn.uniproxy.allowed) -m bool } || { path_beg /y } !{ var(txn.uniproxy.allowed) -m bool }",
+            AUTH
+        ]
+    );
+    // The rules of the page are a list of their own, whose `allow` ends just them.
+    assert_eq!(
+        of("    http-request allow if known\n", "    stats http-request allow if { src 10.0.0.1 }\n    stats http-request auth unless { src 10.0.0.2 }\n"),
+        ["allow if { src 10.0.0.1 }", "auth realm \"HAProxy Statistics\" unless { src 10.0.0.2 }"]
+    );
+}
+
+/// A `listen` that another frontend sends to has its rules for these clients as well.
+#[test]
+fn rules_of_a_listen_before_its_page_are_not_forgotten() {
+    let src = |rule: &str| {
+        format!("listen admin\n    bind :8404\n    mode http\n{rule}    stats enable\n    stats auth a:b\nfrontend web\n    bind :80\n    mode http\n    use_backend admin if {{ path_beg /haproxy }}\n    default_backend app\n{APP}")
+    };
+    ok(&src(""));
+    let d = fail(&src("    http-request deny unless { src 10.0.0.0/8 }\n"));
+    assert!(has_error(&d, 4, "listen \"admin\""), "{d:#?}");
+}

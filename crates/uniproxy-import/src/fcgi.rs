@@ -64,6 +64,10 @@ fn app_of(s: &Section, diags: &mut Diags) -> Option<FastcgiApp> {
                     diags.warn(d.line, "log-stderr: цель журнала не переносится: строки STDERR идут в журнал UniProxy");
                 }
             }
+            ("pass-header" | "set-param", [name, ..]) if !is_name(name) => {
+                diags.error(d.line, format!("{kw}: имя {name:?} не переносится: нужны буквы, цифры, - и _"));
+                ok = false;
+            }
             ("pass-header", [name, rest @ ..]) => match condition(d, rest, diags) {
                 Some(cond) => pass_header.push(PassHeader { name: (*name).to_string(), cond }),
                 None => ok = false,
@@ -92,6 +96,11 @@ fn app_of(s: &Section, diags: &mut Diags) -> Option<FastcgiApp> {
         return None;
     }
     Some(FastcgiApp { docroot, index, path_info, log_stderr, pass_header, set_param, acls, keep_conn, ..FastcgiApp::default() })
+}
+
+/// A name of a header or of a parameter, as `fastcgi_apps` takes it.
+fn is_name(name: &str) -> bool {
+    (1..=256).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 /// The condition after a `pass-header` or `set-param` name: nothing, or `if ...` / `unless ...`.

@@ -172,6 +172,9 @@ pub(super) fn log_format_sd(p: &mut Proxy, args: &[Word], line: usize, cx: &mut 
 pub(super) fn section_log(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
     p.logs.on = true;
     let mut args = &d.words[1..];
+    if args.is_empty() {
+        return cx.diags.error(d.line, "log: нужна цель");
+    }
     if let Some((name, rest)) = log_profiles::split_profile(args) {
         log_profiles::attach(&mut p.logs, name, d.line, cx.diags);
         args = rest;

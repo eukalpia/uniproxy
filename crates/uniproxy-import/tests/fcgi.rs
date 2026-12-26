@@ -120,3 +120,14 @@ fn http_checks_of_fcgi_servers_are_refused_at_their_line() {
     assert_eq!(p.health.path.as_deref(), Some("/ping"));
     converts(&src("")); // nothing is checked
 }
+
+/// Lines of one name are alternatives, wherever they stand.
+#[test]
+fn acl_lines_of_one_name_are_one_acl() {
+    let src = format!(
+        "{SITE}backend app\n    mode http\n    use-fcgi-app php\n    server php1 127.0.0.1:9000 proto fcgi\n\
+         fcgi-app php\n    docroot /srv\n    acl odd path /a\n    acl even path /c\n    acl odd path /b\n    pass-header X-A if odd !even\n"
+    );
+    let yaml = converts(&src);
+    assert!(yaml.contains(r#""odd": ["path /a", "path /b"]"#) && yaml.contains(r#""even": "path /c""#), "{yaml}");
+}

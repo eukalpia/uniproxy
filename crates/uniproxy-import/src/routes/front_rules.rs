@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use uniproxy_config::model::{NamedText, RuleText};
 use uniproxy_core::front_rules::FrontRules as Compiled;
 
-use super::rules::{rule_text, select_acls};
+use super::rules::{rule_text, select_acls, with_condition};
 use super::tcp::locate;
 use super::validate::check_auth;
 use crate::interp::{Ctx, Proxy};
@@ -110,54 +110,12 @@ fn one_list(fronts: &[Front<'_>], cx: &mut Ctx<'_>) -> Option<Vec<RuleText>> {
         }
     }
     let limited = |f: &Front<'_>| {
-        let only = format!("fe_name {}", f.listeners.join(" "));
-        f.rules.iter().map(|r| rule_text(&with_condition(&r.text, &only), r.line)).collect::<Vec<_>>()
+        let here = format!("{{ fe_name {} }}", f.listeners.join(" "));
+        f.rules.iter().map(|r| rule_text(&with_condition(&r.text, &here, &format!("!{here}")), r.line)).collect::<Vec<_>>()
     };
     Some(fronts.iter().flat_map(limited).collect())
 }
 
 fn same_acls(a: &Proxy, b: &Proxy) -> bool {
     a.acls.iter().map(|acl| (&acl.name, &acl.body)).eq(b.acls.iter().map(|acl| (&acl.name, &acl.body)))
-}
-
-/// The rule `text`, where `test` is true as well.
-fn with_condition(text: &str, test: &str) -> String {
-    let mut out = String::with_capacity(text.len() + test.len() + 8);
-    let (mut kind, mut braces) = ("", false);
-    for word in text.split_whitespace() {
-        match word {
-            "if" | "unless" if kind.is_empty() => kind = word,
-            w if kind == "if" && !braces && (w == "||" || w.eq_ignore_ascii_case("or")) => {
-                out += &format!("{{ {test} }} ");
-            }
-            "}" => braces = false,
-            _ if !kind.is_empty() && word.ends_with('{') => braces = true,
-            _ => {}
-        }
-        out += word;
-        out.push(' ');
-    }
-    match kind {
-        "" => out + &format!("if {{ {test} }}"),
-        "if" => out + &format!("{{ {test} }}"),
-        // Not (this or another listener).
-        _ => out + &format!("|| !{{ {test} }}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::with_condition;
-
-    #[test]
-    fn a_condition_is_added_to_every_kind_of_rule() {
-        for (rule, expected) in [
-            ("connection reject", "connection reject if { fe_name http }"),
-            ("connection reject if bad", "connection reject if bad { fe_name http }"),
-            ("connection reject if bad !ok || { src 10.0.0.1 } or worse", "connection reject if bad !ok { fe_name http } || { src 10.0.0.1 } { fe_name http } or worse { fe_name http }"),
-            ("connection reject unless ok || { src 10.0.0.1 }", "connection reject unless ok || { src 10.0.0.1 } || !{ fe_name http }"),
-        ] {
-            assert_eq!(with_condition(rule, "fe_name http"), expected);
-        }
-    }
 }

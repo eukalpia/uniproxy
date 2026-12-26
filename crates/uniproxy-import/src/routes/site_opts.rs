@@ -94,13 +94,15 @@ fn after_response(front: &Proxy) -> Vec<RuleText> {
 
 fn errors(site: &mut Site, front: &Proxy, used: &[&Proxy], pages: &HashSet<String>, cx: &mut Ctx<'_>) -> Option<()> {
     for b in used.iter().filter(|b| !std::ptr::eq(**b, front)) {
-        if let Some((_, line)) = b.errors.first() {
-            cx.diags.error(*line, "errorfile/errorloc в бэкенде не переносится: страницы ошибок UniProxy задаются на сайт, а не на маршрут");
-            return None;
-        }
-        if let Some((_, line)) = &b.errorfiles {
-            cx.diags.error(*line, "errorfiles в бэкенде не переносится: страницы ошибок UniProxy задаются на сайт");
-            return None;
+        let pages = b.errors.iter().filter(|page| !front.errors.contains(page)).map(|(e, line)| (format!("errorfile/errorloc {}", e.code), *line));
+        let lists = b.errorfiles.iter().filter(|list| front.errorfiles.as_ref() != Some(list)).map(|(name, line)| (format!("errorfiles {name}"), *line));
+        for (what, line) in pages.chain(lists) {
+            // What `defaults` give the frontend as well is there. (They stand above the section.)
+            if line > b.line {
+                cx.diags.error(line, format!("{what} в бэкенде не переносится: страницы ошибок UniProxy задаются на сайт, а не на маршрут"));
+                return None;
+            }
+            cx.diags.warn(line, format!("{what} из defaults: у фронтенда со строки {} другая страница, и бэкенд отвечает ею же", front.line));
         }
     }
     if let Some((name, line)) = &front.errorfiles {

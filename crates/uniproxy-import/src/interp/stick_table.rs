@@ -8,7 +8,7 @@ use crate::time::parse_ms;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StickTable {
-    pub ttype: String,
+    pub ttype: &'static str,
     pub store: Vec<String>,
     /// Entries (`size`), with `k` and `m` suffixes already applied.
     pub size: Option<u64>,
@@ -36,6 +36,9 @@ pub struct StickLine {
     pub line: usize,
 }
 
+/// The most entries that a table of UniProxy takes.
+const MAX_SIZE: u64 = 100_000_000;
+
 /// `stick-table type T size S [expire E] [store A,B] [nopurge] [len L]`.
 pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     let mut ttype = None;
@@ -60,9 +63,24 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
                 i += 1;
                 match opt {
                     // `ipv4` is the name HAProxy 3.2 gives to what `ip` has always been.
-                    "type" => ttype = Some(if v.text == "ipv4" { "ip".to_string() } else { v.text.clone() }),
+                    "type" => match v.text.as_str() {
+                        "ip" | "ipv4" => ttype = Some("ip"),
+                        "ipv6" => ttype = Some("ipv6"),
+                        "integer" => ttype = Some("integer"),
+                        "string" => ttype = Some("string"),
+                        "binary" => ttype = Some("binary"),
+                        other => {
+                            cx.diags.error(line, format!("stick-table: type {other:?}: нужен ip, ipv6, integer, string или binary"));
+                            ok = false;
+                        }
+                    },
                     "size" => match count(&v.text) {
-                        Some(n) => size = Some(n),
+                        Some(n) => {
+                            if n > MAX_SIZE {
+                                cx.diags.warn(line, format!("stick-table: size {}: в таблице UniProxy до {MAX_SIZE} записей, взято столько", v.text));
+                            }
+                            size = Some(n.min(MAX_SIZE));
+                        }
                         None => {
                             cx.diags.error(line, format!("stick-table: size \"{}\": число записей с k или m", v.text));
                             ok = false;

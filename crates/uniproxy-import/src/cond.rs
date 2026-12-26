@@ -5,8 +5,9 @@
 //! отбрасывается: такой набор не совпадает ни с одним запросом.
 
 use crate::diag::Diags;
+use crate::env::Env;
 use crate::interp::{AclDef, Ctx};
-use crate::lexer::Word;
+use crate::lexer::{self, Word};
 use uniproxy_config::model::{PathMatch, ValueMatch};
 
 /// Один примитив матчинга.
@@ -30,6 +31,34 @@ fn is_or(w: &Word) -> bool {
     w.is("||") || w.text.eq_ignore_ascii_case("or")
 }
 
+/// The text of a rule before its condition, and the condition: its `if` or `unless`, and what stands behind.
+/// Read as rules are read: a string in quotes may have an `if` in it.
+pub(crate) fn of_rule(text: &str) -> (&str, Option<(&str, &str)>) {
+    // (A line that cannot be read again is refused as a rule, whatever is said of its condition.)
+    let words = lexer::split(text, &Env::default()).map(|s| s.words).unwrap_or_default();
+    let found = words.iter().zip(words.iter().skip(1)).find_map(|(w, next)| {
+        let kw = text.get(w.start..w.end).filter(|kw| matches!(*kw, "if" | "unless"))?;
+        Some((text.get(..w.start)?.trim_end(), kw, text.get(next.start..words.last()?.end)?))
+    });
+    match found {
+        Some((head, kw, expr)) => (head, Some((kw, expr))),
+        None => (text.trim(), None),
+    }
+}
+
+/// The alternatives of a condition. In braces `||` and `or` are patterns, as acl.c reads them.
+pub(crate) fn alternatives(words: &[Word]) -> impl Iterator<Item = &[Word]> {
+    let mut braces = false;
+    words.split(move |w| {
+        match w.text.trim_start_matches('!') {
+            "{" => braces = true,
+            "}" => braces = false,
+            _ => {}
+        }
+        !braces && is_or(w)
+    })
+}
+
 /// Слово так, как его пишут в условии: в кавычках, если без них оно распалось бы.
 pub(crate) fn written(w: &str) -> String {
     let plain = !w.is_empty() && !w.contains([' ', '\t', '#', '"', '\'', '\\', '$']);
@@ -46,7 +75,7 @@ pub(crate) fn written(w: &str) -> String {
 /// остальное идёт в его `if` как есть. `try_native` говорит, что переносится матчерами.
 pub fn resolve_route(words: &[Word], acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Option<Dnf> {
     let mut out: Dnf = Vec::new();
-    for group in words.split(is_or) {
+    for group in alternatives(words) {
         if group.is_empty() {
             cx.diags.error(line, "пустой операнд у «||»");
             return None;
@@ -161,7 +190,7 @@ const MAX_ALTERNATIVES: usize = 256;
 /// Разбирает условие правила (слова после `if`). `None` — ошибка уже выдана.
 pub fn resolve(words: &[Word], acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Option<Dnf> {
     let mut out: Dnf = Vec::new();
-    for group in words.split(is_or) {
+    for group in alternatives(words) {
         if group.is_empty() {
             cx.diags.error(line, "пустой операнд у «||»");
             return None;
@@ -353,7 +382,10 @@ fn merge(set: Vec<Prim>) -> Result<Option<Vec<Prim>>, String> {
                             out[idx] = Prim::Header(name.clone(), vm.clone());
                         }
                         (ValueMatch::Exact(_), ValueMatch::Present) => {}
-                        (ValueMatch::Exact(_), ValueMatch::Exact(_)) => return Ok(None),
+                        // A header may be there twice, or have a list for its value.
+                        (ValueMatch::Exact(_), ValueMatch::Exact(_)) => {
+                            return Err(format!("два значения заголовка {name} в одном условии матчером не переносятся"));
+                        }
                         (ValueMatch::Present, ValueMatch::Present) => {}
                     }
                 } else {
@@ -364,6 +396,12 @@ fn merge(set: Vec<Prim>) -> Result<Option<Vec<Prim>>, String> {
         }
     }
     Ok(Some(out))
+}
+
+/// `hdr`, if `fetch` is `hdr(Host)`: the name of a header has no case.
+pub(crate) fn of_host(fetch: &str) -> Option<&str> {
+    let (name, arg) = fetch.strip_suffix(')')?.split_once('(')?;
+    arg.eq_ignore_ascii_case("host").then_some(name)
 }
 
 /// Один критерий ACL (или inline `{ ... }`) с флагами и шаблонами.
@@ -397,9 +435,8 @@ fn atom(words: &[Word], cx: &mut Ctx<'_>, line: usize) -> Option<Vec<Prim>> {
                     return None;
                 }
             }
-        } else if w == "--" {
-            flags_done = true;
         } else {
+            // (Behind the first pattern, or behind `--`, a dash is a letter as any other.)
             flags_done = true;
             patterns.push(w.to_string());
         }
@@ -409,10 +446,10 @@ fn atom(words: &[Word], cx: &mut Ctx<'_>, line: usize) -> Option<Vec<Prim>> {
 
     // Only HTTP Host header criteria become site hosts; TLS SNI (`ssl_fc_sni`, `req.ssl_sni`,
     // `ssl_sni`) must stay a TLS condition so plaintext HTTP or no-SNI TLS cannot match it.
-    let host_kind = match crit {
-        "hdr(host)" | "req.hdr(host)" => Some("str"),
-        "hdr_dom(host)" | "req.hdr_dom(host)" => Some("dom"),
-        "hdr_end(host)" | "req.hdr_end(host)" => Some("end"),
+    let host_kind = match of_host(crit) {
+        Some("hdr" | "req.hdr") => Some("str"),
+        Some("hdr_dom" | "req.hdr_dom") => Some("dom"),
+        Some("hdr_end" | "req.hdr_end") => Some("end"),
         _ => None,
     };
     if let Some(default) = host_kind {

@@ -271,3 +271,20 @@ fn a_tcp_check_comment_is_for_the_expects_up_to_the_next_send() {
     assert_eq!(comments, [Some("pong-wait"), Some("last-word"), Some("pong-wait"), None]);
     assert!(!diags.iter().any(|d| d.message.contains("comment не переносится")), "{diags:#?}");
 }
+
+#[test]
+fn a_header_of_a_check_is_sent_once_and_its_name_has_no_case() {
+    let d = fail(&app("    option httpchk\n    http-check send meth GET uri / hdr X-A 1 hdr x-a 2\n", CHECKED));
+    assert!(has_error(&d, 9, "дважды"), "{d:#?}");
+}
+
+/// A check that `defaults` ask for is gone, with the request that it would have sent.
+#[test]
+fn an_option_that_is_taken_back_leaves_no_check() {
+    for (option, no) in [("option mysql-check user u", "mysql-check"), ("option smtpchk", "smtpchk"), ("option redis-check", "redis-check"), ("option ldap-check", "ldap-check")] {
+        let src = format!("defaults\n    {option}\n{}", app(&format!("    no option {no}\n"), CHECKED));
+        assert_eq!(health(&src).kind, CheckKind::Tcp, "{option}");
+    }
+    let src = format!("defaults\n    option httpchk GET /old\n{}", app("    no option httpchk\n    option tcp-check\n    tcp-check connect\n", CHECKED));
+    assert_eq!(health(&src).kind, CheckKind::Tcp);
+}

@@ -102,13 +102,7 @@ fn cookie_value(c: &mut CookiePersist, opt: &str, value: &str, line: usize, cx: 
             c.domains.push(value.to_string());
         }
         _ => {
-            // HAProxy parses bare numbers for `maxidle` and `maxlife` as seconds (TIME_UNIT_S).
-            let parsed = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
-                time::parse_ms(&format!("{value}s"))
-            } else {
-                time::parse_ms(value)
-            };
-            match parsed {
+            match time::parse_seconds(value) {
                 Ok(ms) => {
                     let d = Duration::from_millis(ms);
                     if opt == "maxidle" {

@@ -4,7 +4,7 @@
 
 use super::http_rules::{HttpAction, HttpRule};
 use super::{CondSrc, Ctx, Kind, Mode, Proxy, wrong_section};
-use crate::lexer::Word;
+use crate::cond;
 use crate::sections::Directive;
 
 #[derive(Debug, Clone, Default)]
@@ -43,6 +43,12 @@ pub(super) fn fail(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bo
     }
 }
 
+/// The alternatives of a `monitor fail`, each for a rule of its own: `||` binds less than the AND that joins
+/// the probe to the condition.
+fn groups(d: &Directive) -> impl Iterator<Item = &str> {
+    cond::alternatives(&d.words[3..]).filter_map(|group| Some(&d.src[group.first()?.start..group.last()?.end]))
+}
+
 /// Puts the rules of the section's monitor in front of its other rules.
 pub(super) fn rules(p: &mut Proxy, cx: &mut Ctx<'_>) {
     let monitor = std::mem::take(&mut p.monitor);
@@ -67,15 +73,10 @@ pub(super) fn rules(p: &mut Proxy, cx: &mut Ctx<'_>) {
         cx.diags.error(second.line, "несколько monitor fail unless не переносятся: объедините условия");
     }
     for d in monitor.fail.iter().filter(|d| d.words[2].is("if")) {
-        // `||` binds less than the AND that joins the probe to the condition: it joins each group.
-        for group in d.words[3..].split(|w: &Word| w.is("||") || w.is("or")) {
-            if let (Some(first), Some(last)) = (group.first(), group.last()) {
-                out.push((format!("return {DOWN} if {probe} {}", &d.src[first.start..last.end]), d.line));
-            }
-        }
+        out.extend(groups(d).map(|group| (format!("return {DOWN} if {probe} {group}"), d.line)));
     }
     if let Some(d) = unless.first() {
-        out.push((format!("return {OK} if {probe} {}", &d.src[d.words[3].start..]), d.line));
+        out.extend(groups(d).map(|group| (format!("return {OK} if {probe} {group}"), d.line)));
         out.push((format!("return {DOWN} if {probe}"), d.line));
     } else {
         out.push((format!("return {OK} if {probe}"), line));

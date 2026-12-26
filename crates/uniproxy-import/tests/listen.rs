@@ -366,3 +366,13 @@ fn no_ca_names_turns_off_the_names_of_the_request() {
     let auth = site(&cfg, "a.example.com").client_auth.clone().expect("client_auth");
     assert!(!auth.ca_names, "{auth:?}");
 }
+
+#[test]
+fn a_unix_bind_keeps_its_protocol_and_its_names() {
+    let (cfg, d) = ok(&web("/run/up.sock proto h2 id 7 name up label Up guid-prefix up"));
+    let o = &cfg.listen.http_opts;
+    assert_eq!((o.proto, o.names.id), (Some(uniproxy_config::model::HttpProto::H2), 7));
+    assert_eq!((o.names.name.as_deref(), o.names.label.as_deref()), (Some("up"), Some("Up")));
+    assert_eq!(o.names.guid.as_ref().map(|g| g.value.as_str()), Some("up-0"));
+    assert!(!d.iter().any(|d| d.message.contains("опущены")), "{d:#?}");
+}

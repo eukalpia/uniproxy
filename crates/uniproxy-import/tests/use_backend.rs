@@ -100,3 +100,44 @@ fn a_map_with_a_default_sends_all_other_hosts_there() {
     let cfg = uniproxy_config::from_yaml(&c.yaml.unwrap_or_else(|| panic!("{:#?}", c.diagnostics)), "uniproxy.yaml").unwrap();
     assert_eq!((plan(&cfg, "a.example.com"), plan(&cfg, "*")), (vec!["app".to_string(), "rest".to_string()], vec!["-> rest".to_string()]));
 }
+
+/// A backend that only a name from the request finds cannot be without that name.
+#[test]
+fn a_backend_that_cannot_have_its_name_here_is_an_error() {
+    let src = front("    use_backend %[path,field(2,/)]\n    default_backend rest\n");
+    let d = fail(&src.replace("backend app\n", "backend app:v1\n"));
+    assert!(has_error(&d, 7, "app:v1"), "{d:#?}");
+    let host = "    use_backend api if { hdr(host) -i app }\n    use_backend %[req.hdr(host)]\n    default_backend rest\n";
+    let d = fail(&front(host));
+    assert!(has_error(&d, 8, "не имя сайта"), "{d:#?}");
+    let two = src + "frontend other\n    mode http\n    bind :8080\n    timeout client 5s\n    acl a hdr(host) -i a.example.com\n    use_backend %[path,field(2,/)] if a\n";
+    let d = fail(&two);
+    assert!(d.iter().any(|x| x.message.contains("разные маршруты")), "{d:#?}");
+}
+
+#[test]
+fn a_format_with_a_variable_at_its_end_names_what_begins_as_it_does() {
+    let cfg = written(&front("    use_backend ap%[path,field(2,/)]_%ci\n    use_backend %[path,field(2,/)]pp\n    default_backend rest\n"));
+    assert_eq!(plan(&cfg, "*"), ["-> ap%[path,field(2,/)]_%ci", "-> %[path,field(2,/)]pp", "app only", "api only", "rest"]);
+}
+
+/// What a backend asks of its site is asked of those that can send requests to it.
+#[test]
+fn a_site_that_names_no_backend_by_a_format_gets_nothing_of_them() {
+    let src = front("    use_backend rest if { hdr(host) -i a.example.com }\n    acl b hdr(host) -i b.example.com\n    use_backend ap%[path,field(2,/)] if b\n")
+        .replace("backend app\n    mode http\n", "backend app\n    mode http\n    compression algo gzip\n    compression type text/html\n");
+    let cfg = written(&src);
+    assert_eq!(plan(&cfg, "a.example.com"), ["rest"]);
+    assert!(plan(&cfg, "b.example.com").contains(&"app only".to_string()), "{:?}", plan(&cfg, "b.example.com"));
+    assert!(site(&cfg, "a.example.com").compress.is_none() && site(&cfg, "b.example.com").compress.is_some());
+}
+
+#[test]
+fn a_map_with_a_key_that_is_no_host_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("uniproxy-import-badmap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hosts.map"), "a_b.example.com app\n").unwrap();
+    let c = uniproxy_import::convert(&front("    use_backend %[req.hdr(Host),lower,map(hosts.map,rest)]\n"), "haproxy.cfg", Some(&dir));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(has_error(&c.diagnostics, 5, "a_b.example.com"), "{:#?}", c.diagnostics);
+}

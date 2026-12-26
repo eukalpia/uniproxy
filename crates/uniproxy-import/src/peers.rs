@@ -85,12 +85,16 @@ pub fn build(sections: &[Section], stores: &Stores, globals: &GlobalOpts, cx: &m
                 ok = false;
                 continue;
             }
+            if defs.iter().any(|m: &PeerDef| m.name == member) {
+                cx.diags.error(line, format!("peers \"{name}\": член \"{member}\" уже есть"));
+                ok = false;
+                continue;
+            }
             defs.push(PeerDef { name: member, address, shard, file: String::new(), line });
         }
-        if let (Some(l), Some((_, line))) = (&localpeer, &bind)
-            && !defs.iter().any(|m| &m.name == l)
-        {
-            cx.diags.error(*line, format!("peers \"{name}\": bind задан, а члена \"{l}\" (localpeer) нет"));
+        if let Some(l) = localpeer.as_ref().filter(|l| !defs.is_empty() && !defs.iter().any(|m| m.name == **l)) {
+            let line = bind.as_ref().map_or(s.line, |(_, line)| *line);
+            cx.diags.error(line, format!("peers \"{name}\": члена \"{l}\" (localpeer) нет, эта машина не знала бы своего адреса"));
             ok = false;
         }
         if defs.is_empty() {

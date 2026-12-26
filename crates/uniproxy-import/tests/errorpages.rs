@@ -77,3 +77,39 @@ fn http_error_without_content_type_or_with_a_log_format_header_is_refused() {
     let d = fail(&site_with("    http-error status 503 content-type text/plain string x hdr x-id %[uuid]\n"));
     assert!(d.iter().any(|x| x.message.contains("формат")), "{d:#?}");
 }
+
+/// Of two pages for one status the last one counts, also over one of `defaults`.
+#[test]
+fn a_later_page_for_the_same_status_takes_the_place_of_the_first() {
+    let src = format!("defaults\n    mode http\n    errorfile 503 /old.http\n    errorfile 502 /kept.http\n{}", site_with("    errorfile 503 /new.http\n    http-error status 503 content-type text/plain string gone\n"))
+        .replace("    errorloc 404 /missing\n", "    errorloc 404 /missing\n    errorfile 404 /later.http\n");
+    let (cfg, _) = ok(&src);
+    let errors = &site(&cfg, "a.example.com").errors;
+    assert_eq!(errors.iter().map(|e| e.code).collect::<Vec<_>>(), [502, 503]);
+    assert!(matches!(&errors[1].action, ErrorAction::Text { body, .. } if body == "gone"), "{errors:?}");
+    let section = &cfg.http_errors[0].entries;
+    assert_eq!(section.iter().find(|e| e.code == 404).map(|e| e.action.clone()), Some(ErrorAction::File(PathBuf::from("/later.http"))));
+}
+
+#[test]
+fn a_header_of_a_page_is_there_once() {
+    let page = |headers: &str| site_with(&format!("    http-error status 503 content-type text/plain string gone {headers}\n"));
+    let d = fail(&page("hdr X-A 1 hdr x-a 2"));
+    assert!(has_error(&d, 9, "дважды"), "{d:#?}");
+    let (cfg, d) = ok(&page("hdr X-A 1 hdr Connection close"));
+    assert!(has_warning(&d, 9, "Connection"), "{d:#?}");
+    assert!(matches!(&site(&cfg, "a.example.com").errors[0].action, ErrorAction::Text { headers, .. } if headers.len() == 1));
+}
+
+/// Pages of `defaults` are those of the frontend and of its backends: a site has them once.
+#[test]
+fn pages_of_defaults_are_pages_of_the_site() {
+    let src = |front: &str| format!("defaults\n    mode http\n    errorfile 503 /all.http\n    errorfiles pages\n{}", site_with(front));
+    let (cfg, d) = ok(&src(""));
+    assert_eq!(site(&cfg, "a.example.com").errors.len(), 1);
+    assert!(!d.iter().any(|x| x.message.contains("errorfile")), "{d:#?}");
+    let (_, d) = ok(&src("    errorfile 503 /own.http\n"));
+    assert!(has_warning(&d, 3, "503"), "{d:#?}");
+    let d = fail(&site_with("").replace("    server s1", "    errorfile 503 /b.http\n    server s1"));
+    assert!(has_error(&d, 12, "в бэкенде"), "{d:#?}");
+}

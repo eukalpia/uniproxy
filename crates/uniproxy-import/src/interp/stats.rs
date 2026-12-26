@@ -6,7 +6,7 @@ use uniproxy_config::model::{Shown, UserDef, UserPassword, UserlistDef};
 use super::{Ctx, Kind, Mode, Proxy};
 use crate::extras::{SRC_FILE, valid_ident, valid_password};
 use crate::sections::Directive;
-use crate::time::parse_ms_or_none;
+use crate::time::{in_seconds, parse_ms_or_none};
 
 /// As HAProxy has them built in.
 const URI: &str = "/haproxy?stats";
@@ -92,9 +92,7 @@ pub(super) fn directive(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherite
         }
         ["scope", name] => s.scope.push(((*name).to_owned(), line)),
         ["refresh", time] => {
-            // Without a unit it is seconds here.
-            let with_unit = if time.bytes().all(|b| b.is_ascii_digit()) { format!("{time}s") } else { (*time).to_owned() };
-            match parse_ms_or_none(&with_unit) {
+            match parse_ms_or_none(&in_seconds(time)) {
                 Ok(Some(ms)) => s.refresh = Some(ms.max(1000)),
                 Ok(None) => s.refresh = None,
                 Err(e) => return cx.diags.error(line, format!("stats refresh: {e}")),

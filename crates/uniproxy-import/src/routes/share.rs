@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::rules::rule_text;
+use crate::interp::{Ctx, Proxy};
 use uniproxy_config::model::{Action, ByName, Ident, Matcher, Route, Site};
 
 /// A route that sends its requests to the one called `name`, or by the name that this format gives.
@@ -22,9 +23,26 @@ fn servers_of(r: &Route) -> Route {
     r
 }
 
+/// A route that is found by its name only cannot do without it.
+fn must_be_named(r: &Route, proxies: &[Proxy], why: &str, cx: &mut Ctx<'_>) {
+    if let (ByName::Only, Some(name)) = (r.by_name, &r.name) {
+        let line = proxies.iter().find(|p| p.is_backend() && p.name.as_ref() == Some(&name.name)).map_or(0, |p| p.line);
+        cx.diags.error(line, format!("бэкенд \"{}\" выбирает по имени use_backend %[...], а {why}", name.name));
+    }
+}
+
+/// What a format of `use_backend` has before the first of its variables and behind the last one: the names
+/// that it can give begin and end so.
+pub(super) fn around(format: &str) -> (&str, &str) {
+    let begin = format.split('%').next().unwrap_or("");
+    // (`]` ends an expression. Behind it there may be a variable without one.)
+    let end = format.rsplit_once(']').map_or("", |(_, end)| end);
+    (begin, if end.contains('%') { "" } else { end })
+}
+
 /// The first route of each backend keeps its name. The others name it, if they are the same: the
 /// timeouts and the headers of another frontend make another route.
-pub(super) fn backends(sites: &mut [Site]) {
+pub(super) fn backends(sites: &mut [Site], proxies: &[Proxy], cx: &mut Ctx<'_>) {
     let hosts: Vec<String> = sites.iter().map(|s| s.key().into_owned()).collect();
     // A route without a name is called as its host, `<host>_2` and so on.
     let may_be = |name: &str| {
@@ -46,7 +64,10 @@ pub(super) fn backends(sites: &mut [Site]) {
             let again = !seen.insert(name.clone());
             match known {
                 None if may_be(&name) => _ = first.insert(name, (site, at)),
-                None => sites[site].routes[at].name = None,
+                None => {
+                    must_be_named(route, proxies, "маршрут UniProxy так назвать нельзя (до 64 букв, цифр, _ - . и не имя сайта)", cx);
+                    sites[site].routes[at].name = None;
+                }
                 Some((s, a)) if servers_of(&sites[s].routes[a]) == servers_of(route) => {
                     let line = route.matcher.cond.as_ref().map_or(0, |c| c.line);
                     let (by_name, matcher) = (route.by_name, route.matcher.clone());
@@ -60,7 +81,10 @@ pub(super) fn backends(sites: &mut [Site]) {
                     }
                     sites[site].routes[at] = reference(matcher, &name, line);
                 }
-                Some(_) => sites[site].routes[at].name = None,
+                Some(_) => {
+                    must_be_named(route, proxies, "у фронтендов, которые его называют, разные таймауты, заголовки или правила, и это разные маршруты", cx);
+                    sites[site].routes[at].name = None;
+                }
             }
             if again && let Some(p) = sites[site].routes[at].action.proxy_mut() {
                 p.ident = Ident::default();

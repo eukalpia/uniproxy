@@ -254,7 +254,7 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
 }
 
 /// A section name the configuration takes: a plain word.
-fn valid_section(name: &str) -> bool {
+pub(crate) fn valid_section(name: &str) -> bool {
     name.len() <= 32 && name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 

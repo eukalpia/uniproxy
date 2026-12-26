@@ -4,6 +4,7 @@ use super::check_list::Request;
 use super::checks::{httpchk_args, Check, Httpchk};
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
+use crate::sections::Kind;
 use uniproxy_config::model::{user_problem, CheckKind, MysqlMode};
 
 pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>, inherited: bool) {
@@ -17,10 +18,7 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
     }
     match name.text.as_str() {
         "httpchk" => {
-            if !p.is_backend() {
-                if !inherited {
-                    cx.diags.error(line, "option httpchk не допускается в секции frontend: проверки задаются в backend");
-                }
+            if !takes_checks(p, "httpchk", line, cx, inherited) {
                 return;
             }
             match httpchk_args(rest) {
@@ -87,12 +85,18 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
     }
 }
 
+/// Whether the section has servers to check, or hands the option on to those that have.
+pub(super) fn takes_checks(p: &Proxy, name: &str, line: usize, cx: &mut Ctx<'_>, inherited: bool) -> bool {
+    let takes = p.is_backend() || p.kind == Kind::Defaults;
+    if !takes && !inherited {
+        cx.diags.error(line, format!("option {name} не допускается в секции frontend: проверки задаются в backend"));
+    }
+    takes
+}
+
 /// `option mysql-check`, `pgsql-check`, `ldap-check`, `ssl-hello-chk`: the backend's check kind.
 fn wire_check(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>, inherited: bool) {
-    if !p.is_backend() {
-        if !inherited {
-            cx.diags.error(line, format!("option {name} не допускается в секции frontend: проверки задаются в backend"));
-        }
+    if !takes_checks(p, name, line, cx, inherited) {
         return;
     }
     match wire_kind(name, rest) {
@@ -177,7 +181,11 @@ pub(super) fn no_option(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<
         }
     }
     match rest.first().map(|w| w.text.as_str()) {
-        Some("httpchk") | Some("tcp-check") | Some("spop-check") => p.check = None,
+        // (HAProxy refuses these lines. What they ask for is clear.)
+        Some("httpchk" | "tcp-check" | "spop-check" | "mysql-check" | "pgsql-check" | "ldap-check" | "ssl-hello-chk" | "redis-check" | "smtpchk") => {
+            p.check = None;
+            p.checks.drop_implicit();
+        }
         Some(other) => cx.diags.warn(
             line,
             format!("no option {other} не переносится: на поведение маршрутов не влияет"),

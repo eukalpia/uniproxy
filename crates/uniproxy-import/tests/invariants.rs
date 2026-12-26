@@ -44,6 +44,8 @@ proptest! {
     #[test]
     fn arbitrary_text_never_panics(src in "[ -~\n\t]{0,400}") {
         let c = uniproxy_import::convert(&src, "fuzz.cfg", None);
+        let own = c.diagnostics.iter().find(|d| d.message.starts_with(uniproxy_import::OWN_BUG));
+        prop_assert!(own.is_none(), "{own:?}");
         if let Some(yaml) = c.yaml {
             prop_assert!(uniproxy_config::from_yaml(&yaml, "uniproxy.yaml").is_ok());
         }
@@ -166,6 +168,8 @@ proptest! {
             src.push('\n');
         }
         let c = uniproxy_import::convert(&src, "fuzz.cfg", None);
+        let own = c.diagnostics.iter().find(|d| d.message.starts_with(uniproxy_import::OWN_BUG));
+        prop_assert!(own.is_none(), "{own:?}");
         if let Some(yaml) = c.yaml {
             prop_assert!(uniproxy_config::from_yaml(&yaml, "uniproxy.yaml").is_ok());
         }

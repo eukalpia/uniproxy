@@ -8,7 +8,7 @@ pub(super) fn tables(out: &mut String, defs: &[StickTableDef]) {
     let _ = writeln!(out, "stick_tables:");
     for t in defs {
         let _ = writeln!(out, "  {}:", quote(&t.name));
-        let _ = writeln!(out, "    type: {}", t.key_type);
+        let _ = writeln!(out, "    type: {}", quote(&t.key_type));
         if let Some(n) = t.len {
             let _ = writeln!(out, "    len: {n}");
         }

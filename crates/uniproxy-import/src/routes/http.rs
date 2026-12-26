@@ -6,7 +6,7 @@ use super::default_target;
 use super::headers::{backend_header_rules, frontend_header_rules, headers_from};
 use super::health::health_of;
 use super::host::{host_of, matcher_of};
-use super::rules::{cache_use_order, check_front_native, header_order, route_dnf, rule_text, silent_dnf, verbatim_texts};
+use super::rules::{cache_use_order, check_front_native, header_order, route_dnf, rule_text, silent_dnf, that_end_with_themselves, verbatim_texts};
 use super::listen::client_auth_of;
 use super::site::{build_site, tls_of, SiteBase};
 use super::share;
@@ -77,10 +77,7 @@ fn nameable<'a>(p: &Proxy, alts: &[Alt], backends: &HashMap<&str, &'a Proxy>, fr
     let formats: Vec<(&str, &str)> = alts
         .iter()
         .filter_map(|a| match &a.action {
-            AltAction::Named(f) => {
-                let end = if f.contains(']') { f.rsplit(']').next().unwrap_or("") } else { "" };
-                Some((f.split('%').next().unwrap_or(""), end))
-            }
+            AltAction::Named(f) => Some(share::around(f)),
             _ => None,
         })
         .collect();
@@ -159,15 +156,12 @@ pub(super) fn http_frontend(
             continue;
         }
         let uses_named = routes.iter().any(|r| matches!(&r.action, Action::Use(_)));
-        // One site holds the `by_name: only` routes for all; every site that actually invokes a
-        // dynamic `use_route` still inherits site-level options from the target backends.
-        for (route, back) in named.drain(..) {
-            routes.insert(routes.len() - 1, route);
-            if !used.iter().any(|u| std::ptr::eq(*u, back)) {
-                used.push(back);
-            }
-        }
+        // The first site that names a route by a format holds the `by_name: only` routes for all, and each
+        // of them inherits site-level options from the target backends.
         if uses_named {
+            for (route, _) in named.drain(..) {
+                routes.insert(routes.len() - 1, route);
+            }
             for &back in &named_backs {
                 if !used.iter().any(|u| std::ptr::eq(*u, back)) {
                     used.push(back);
@@ -417,13 +411,8 @@ fn proxy_route(
     // HAProxy adds X-Forwarded-For after the rules of the backend, so these come last.
     let mut req = verbatim_texts(&back_rules, false);
     let xff_rules = super::forwardfor::rules(front, back, cx);
-    if !xff_rules.is_empty()
-        && let Some(allow) = req.iter().find(|r| r.text.split_whitespace().next() == Some("allow"))
-    {
-        cx.diags.warn(
-            allow.line,
-            "http-request allow останавливает правила маршрута раньше правил option forwardfor: для разрешённых запросов заголовок forwardfor не добавляется",
-        );
+    if !xff_rules.is_empty() {
+        req = that_end_with_themselves(req);
     }
     req.extend(xff_rules);
     let resp = verbatim_texts(&back_rules, true);

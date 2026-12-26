@@ -4,7 +4,8 @@
 //! after the route choice and after the cache lookup. HAProxy applies each rule where it stands, so
 //! a header that something after the rule can see keeps its rule in `http_request`. The file is read
 //! as a whole: a reader may be a named ACL, a condition of `use_backend`, a `balance hdr()`, a log
-//! format, a rule of a backend, or a reader of all headers, which names none of them.
+//! format, a rule of a backend, or a reader of all headers, which names none of them. Agents (SPOE) read
+//! what their own files say, and are asked before the native headers are applied.
 
 use std::collections::HashSet;
 
@@ -21,9 +22,10 @@ impl Lift {
     pub fn of(directives: &[&Directive], caches: bool) -> Lift {
         let lines: Vec<String> = directives.iter().map(|d| d.src.to_ascii_lowercase()).collect();
         let natives: Vec<Option<String>> = directives.iter().map(|d| native_name(d)).collect();
-        // A reader that does not name the header, a dynamic header block, or an early `allow`:
+        // A reader that does not name the header, agents, a dynamic header block, or an early `allow`:
         // every header stays in place so rule order and short-circuits are preserved.
         if caches
+            || directives.iter().any(|d| asks_agents(d))
             || lines.iter().any(|l| reads_every_header(l))
             || directives.iter().any(|d| stops_or_mutates_dynamically(d))
         {
@@ -39,7 +41,8 @@ impl Lift {
             if name == "host"
                 || name.starts_with("x-forwarded-")
                 || is_framing_or_hop(name)
-                || (auth && name == "authorization")
+                || !is_plain(name)
+                || (auth && matches!(name.as_str(), "authorization" | "proxy-authorization"))
                 || (cookies && name == "cookie")
                 || (coding && matches!(name.as_str(), "accept-encoding" | "content-encoding"))
             {
@@ -81,6 +84,18 @@ fn stops_or_mutates_dynamically(d: &Directive) -> bool {
         })
         || (words.iter().any(|w| w.is("del-header"))
             && words.windows(2).any(|p| p[0].is("-m") && !p[1].is("str")))
+}
+
+/// `filter spoe`, `filter-config spoe`, and the rules that ask agents by themselves.
+fn asks_agents(d: &Directive) -> bool {
+    let is_filter = d.words[0].is("filter") || d.words[0].is("filter-config");
+    (is_filter && d.words.get(1).is_some_and(|w| w.is("spoe"))) || d.words.iter().any(|w| w.is("send-spoe-group"))
+}
+
+/// Letters, digits and dashes. Names with anything else are what `http-restrict-req-hdr-names` looks for
+/// (and what a FastCGI application is spared), after the rules and before the native headers.
+fn is_plain(name: &str) -> bool {
+    name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// Framing and hop-by-hop headers rejected in native `headers.set`.
@@ -129,7 +144,9 @@ fn names_header(line: &str, name: &str) -> bool {
 }
 
 fn is_auth_rule(d: &Directive, line: &str) -> bool {
+    // (The login of a statistics page is one of the rules, too.)
     line.contains("http_auth")
+        || d.words.first().is_some_and(|w| w.is("stats"))
         || (d.words.first().is_some_and(|w| w.is("http-request"))
             && d.words.get(1).is_some_and(|w| w.is("auth")))
 }

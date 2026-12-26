@@ -287,3 +287,45 @@ fn framing_header_is_not_lifted_into_native_headers() {
     assert!(!lifted(&cfg, "*", "connection"));
     assert_eq!(texts(&site(&cfg, "*").http_request), ["set-header Connection keep-alive"]);
 }
+
+fn with_agents(rule: &str, front: &str) -> uniproxy_config::model::Config {
+    let dir = std::env::temp_dir().join(format!("uniproxy-import-lift-{}-{}", std::process::id(), front.len()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // What the agents read is said in their own file only.
+    let agents = "spoe-agent auth\n    messages ask\n    option var-prefix auth\n    timeout processing 1s\n    use-backend agents\nspoe-message ask\n    args user=req.hdr(X-Auth-User)\n    event on-frontend-http-request\n";
+    std::fs::write(dir.join("spoe.conf"), agents).unwrap();
+    let src = format!("frontend web\n    bind :8080\n    mode http\n    {rule}\n{front}    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\nbackend agents\n    mode tcp\n    server a1 10.0.0.9:12345\n");
+    let c = uniproxy_import::convert(&src, "haproxy.cfg", Some(&dir));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let yaml = c.yaml.unwrap_or_else(|| panic!("{:#?}", c.diagnostics));
+    uniproxy_config::from_yaml(&yaml, "uniproxy.yaml").unwrap()
+}
+
+#[test]
+fn headers_stay_in_their_place_before_agents_that_may_read_them() {
+    for front in ["    filter spoe engine auth config spoe.conf\n", "    filter-config spoe id a enabled config spoe.conf\n"] {
+        let front = front.replace("engine auth ", "");
+        for (rule, name) in [("http-request del-header X-Auth-User", "x-auth-user"), ("http-request set-header X-Auth-User nobody", "x-auth-user")] {
+            let cfg = with_agents(rule, &front);
+            assert!(!lifted(&cfg, "*", name), "{front}{rule}");
+            assert_eq!(texts(&site(&cfg, "*").http_request), [rule.trim_start_matches("http-request ")]);
+        }
+    }
+}
+
+/// `http-restrict-req-hdr-names` looks at the headers after the rules, and before the native ones.
+#[test]
+fn names_that_are_restricted_are_changed_where_the_rule_stands() {
+    let src = "frontend web\n    bind :8080\n    mode http\n    http-restrict-req-hdr-names reject\n    http-request del-header X_Foo\n    http-request set-header X.Bar 1\n    http-request set-header X-Plain 1\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(texts(&site(&cfg, "*").http_request), ["del-header X_Foo", "set-header X.Bar 1"]);
+    assert!(lifted(&cfg, "*", "x-plain"));
+}
+
+/// The login of a statistics page is read after the rules of the frontend.
+#[test]
+fn credentials_that_a_rule_changes_are_changed_before_the_login() {
+    let src = "frontend web\n    bind :8080\n    mode http\n    http-request del-header Authorization\n    stats enable\n    stats auth a:b\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(texts(&site(&cfg, "*").http_request), ["del-header Authorization"]);
+}

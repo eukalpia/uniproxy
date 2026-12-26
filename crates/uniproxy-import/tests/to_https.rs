@@ -49,3 +49,67 @@ fn a_frontend_and_its_backend_may_have_the_same_name() {
         assert!(fail(twice).iter().any(|x| x.message.contains("уже используется")), "{twice}");
     }
 }
+
+/// `frontend http` with these lines, and one with TLS whose site is `a.example.com` alone.
+fn beside(http: &str, https: &str) -> String {
+    let https = HTTPS.replace("    default_backend app\n", "").replace("    acl h hdr(host)", &format!("{https}    acl h hdr(host)"));
+    format!("frontend http\n    bind :80\n    mode http\n{http}{https}")
+}
+
+#[test]
+fn who_is_turned_away_without_tls_is_turned_away_and_not_redirected() {
+    let http = "    acl bad src 192.0.2.0/24\n    acl slow src_conn_rate(app) gt 9\n    http-request track-sc0 src table app\n    http-request deny if bad or slow\n    http-request silent-drop unless { hdr(user-agent) -m found }\n    http-request redirect scheme https code 301\n    http-request deny\n";
+    let src = beside(http, "").replace("backend app\n", "backend app\n    stick-table type ip size 1k expire 1m store conn_rate(10s)\n");
+    let (cfg, d) = ok(&src);
+    assert_eq!(
+        rules(&cfg, "a.example.com"),
+        [
+            "track-sc0 src table app if !{ ssl_fc }",
+            "deny if bad !{ ssl_fc } or slow !{ ssl_fc }",
+            "silent-drop unless { hdr(user-agent) -m found } || { ssl_fc }",
+            "redirect scheme https code 301 unless { ssl_fc }",
+        ]
+    );
+    let acls: Vec<&str> = site(&cfg, "a.example.com").acls.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(acls, ["h", "bad", "slow"].into_iter().filter(|a| acls.contains(a)).collect::<Vec<_>>());
+    assert!(acls.contains(&"bad") && acls.contains(&"slow"), "{acls:?}");
+    assert!(d.iter().any(|x| x.message.contains("его правила перенесены")), "{d:#?}");
+}
+
+#[test]
+fn a_redirect_with_a_condition_keeps_the_refusals_behind_it() {
+    let http = "    http-request redirect scheme https if { path / }\n    http-request allow if { path /open }\n    http-request auth unless { src 10.0.0.0/8 }\n";
+    let (cfg, d) = ok(&beside(http, ""));
+    assert_eq!(
+        rules(&cfg, "a.example.com"),
+        [
+            "redirect scheme https if { path / } !{ ssl_fc }",
+            // An `allow` ends the rules of that frontend, and not those of the site.
+            "set-var(txn.uniproxy.allowed) bool(true) if { path /open } !{ ssl_fc }",
+            "auth unless { src 10.0.0.0/8 } || { var(txn.uniproxy.allowed) -m bool } || { ssl_fc }",
+            "redirect scheme https unless { ssl_fc }",
+        ]
+    );
+    assert!(d.iter().any(|x| x.message.contains("вне условия этого redirect")), "{d:#?}");
+}
+
+#[test]
+fn what_the_refusals_look_at_has_to_come_with_them() {
+    let deny = "    acl bad src 192.0.2.0/24\n    http-request deny if bad\n    http-request redirect scheme https\n";
+    // One set of ACLs for a site, so a name means one thing.
+    let d = fail(&beside(deny, "    acl bad path_beg /bad\n    http-request deny if bad\n"));
+    assert!(has_error(&d, 4, "acl bad"), "{d:#?}");
+    let (cfg, _) = ok(&beside(deny, "    acl bad src 192.0.2.0/24\n    http-request deny if bad\n"));
+    assert_eq!(site(&cfg, "a.example.com").acls.iter().filter(|a| a.name == "bad").count(), 1);
+    // A rule that cannot be read is told of at its line.
+    let d = fail(&beside(&deny.replace("if bad", "if nobody"), ""));
+    assert!(has_error(&d, 5, "nobody"), "{d:#?}");
+    let d = fail(&beside("    capture request header x-a len 9\n    http-request deny if { capture.req.hdr(0) x }\n    http-request redirect scheme https\n", ""));
+    assert!(has_error(&d, 5, "capture.req"), "{d:#?}");
+}
+
+#[test]
+fn rules_of_the_answer_that_only_redirects_are_told_of() {
+    let (_, d) = ok(&beside("    http-request redirect scheme https\n    http-after-response set-header X-A 1\n", ""));
+    assert!(has_warning(&d, 5, "http-after-response"), "{d:#?}");
+}

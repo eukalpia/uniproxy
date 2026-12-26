@@ -114,6 +114,7 @@ fn address(f: &mut ForwardOut, kw: &str, args: &[Word], line: usize, cx: &mut Ct
         let list = if datagrams { &mut f.dgram_bind } else { &mut f.bind };
         match addr {
             Err(why) => cx.diags.error(line, format!("{kw}: адрес \"{part}\" не поддерживается: {why}")),
+            Ok(addr) if list.contains(&addr.to_string()) => cx.diags.error(line, format!("{kw}: адрес {part} уже есть в этой секции")),
             Ok(_) if list.len() == MAX_BINDS => return cx.diags.error(line, format!("больше {MAX_BINDS} адресов {kw}")),
             Ok(addr) => list.push(addr.to_string()),
         }
@@ -168,7 +169,7 @@ pub fn render(forwards: &[ForwardOut]) -> String {
             let _ = writeln!(out, "    maxconn: {n}");
         }
         if let Some(ms) = f.timeout_ms {
-            let _ = writeln!(out, "    timeout_client: {}", time::format_ms(ms));
+            let _ = writeln!(out, "    timeout_client: {}", quote(&time::format_ms(ms)));
         }
         if f.assume_ntf {
             let _ = writeln!(out, "    assume_rfc6587_ntf: true");

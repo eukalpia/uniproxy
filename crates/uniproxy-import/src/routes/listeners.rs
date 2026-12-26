@@ -264,6 +264,7 @@ fn only_redirects(p: &Proxy, cx: &mut Ctx<'_>) -> Option<(Site, usize)> {
         HttpAction::Verbatim { response: false, text } if r.frontend => Some((text, r.line)),
         _ => None,
     })?;
+    super::plain::answer_is_plain(p, cx);
     cx.diags.warn(p.line, "фронтенд только перенаправляет на HTTPS: маршрут его сайта написан для формы, до него запросы не доходят");
     Some((site::of_rule(p, rule.0, rule.1, cx), rule.1))
 }

@@ -8,6 +8,7 @@ use uniproxy_config::model::{NamedText, RuleText, SpoeArg, SpoeEngine, SpoeEvent
 use crate::env::Env;
 use crate::interp::Ctx;
 use crate::lexer;
+use crate::sections::Directive;
 use crate::time::parse_ms;
 
 /// Parsed raw `spoe-agent` section before resolving `use-backend` and cross-references.
@@ -86,6 +87,7 @@ pub(super) fn parse_scope(
     config_file: &str,
     scope_wanted: Option<&str>,
     filter_line: usize,
+    env: &Env,
     cx: &mut Ctx<'_>,
 ) -> Option<ParsedScope> {
     let mut in_scope = scope_wanted.is_none();
@@ -95,7 +97,6 @@ pub(super) fn parse_scope(
     let mut agent: Option<RawAgent> = None;
     let mut messages: Vec<RawMessage> = Vec::new();
     let mut groups: Vec<RawGroup> = Vec::new();
-    let env = Env::default();
     let mut ok = true;
 
     for (idx, raw_line) in text.lines().enumerate() {
@@ -119,7 +120,7 @@ pub(super) fn parse_scope(
             continue;
         }
 
-        let split = match lexer::split(raw_line, &env) {
+        let split = match lexer::split(raw_line, env) {
             Ok(s) => s,
             Err(e) => {
                 cx.diags.error(filter_line, format!("{config_file}:{lno}: ошибка разбора строки: {e:?}"));
@@ -130,8 +131,12 @@ pub(super) fn parse_scope(
         if split.words.is_empty() {
             continue;
         }
-        let kw = split.words[0].text.as_str();
-        let args = &split.words[1..];
+        for name in &split.undefined {
+            cx.diags.warn(filter_line, format!("{config_file}:{lno}: переменная окружения \"{name}\" не задана: подставлена пустая строка"));
+        }
+        let d = Directive { line: lno, words: split.words, src: split.src };
+        let kw = d.words[0].text.as_str();
+        let args = &d.words[1..];
 
         match kw {
             "spoe-agent" => {
@@ -197,13 +202,13 @@ pub(super) fn parse_scope(
                 }
                 CurSection::Agent => {
                     if let Some(a) = agent.as_mut()
-                        && !parse_agent_line(a, kw, args, raw_line, config_file, lno, filter_line, cx)
+                        && !parse_agent_line(a, &d, config_file, filter_line, cx)
                     {
                         ok = false;
                     }
                 }
                 CurSection::Message(idx) => {
-                    if !parse_message_line(&mut messages[idx], kw, args, &split.words, raw_line, config_file, lno, filter_line, cx) {
+                    if !parse_message_line(&mut messages[idx], &d, config_file, filter_line, cx) {
                         ok = false;
                     }
                 }
@@ -242,17 +247,8 @@ pub(super) fn parse_scope(
     Some(ParsedScope { agent, messages, groups, ok })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn parse_agent_line(
-    agent: &mut RawAgent,
-    kw: &str,
-    args: &[lexer::Word],
-    raw_line: &str,
-    file: &str,
-    lno: usize,
-    filter_line: usize,
-    cx: &mut Ctx<'_>,
-) -> bool {
+fn parse_agent_line(agent: &mut RawAgent, d: &Directive, file: &str, filter_line: usize, cx: &mut Ctx<'_>) -> bool {
+    let (kw, args, lno) = (d.words[0].text.as_str(), &d.words[1..], d.line);
     match kw {
         "use-backend" => match args {
             [name] => {
@@ -383,9 +379,8 @@ fn parse_agent_line(
             if args.len() == 1 && args[0].is("global") {
                 agent.log.global = true;
             } else if !args.is_empty() {
-                let tail = raw_line.trim().strip_prefix("log").unwrap_or("").trim();
                 agent.log.targets.push(RuleText {
-                    text: tail.to_string(),
+                    text: args.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
                     file: file.to_string(),
                     line: lno,
                     col: 1,
@@ -470,18 +465,8 @@ fn parse_agent_option(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn parse_message_line(
-    msg: &mut RawMessage,
-    kw: &str,
-    args: &[lexer::Word],
-    all_words: &[lexer::Word],
-    raw_line: &str,
-    file: &str,
-    lno: usize,
-    filter_line: usize,
-    cx: &mut Ctx<'_>,
-) -> bool {
+fn parse_message_line(msg: &mut RawMessage, d: &Directive, file: &str, filter_line: usize, cx: &mut Ctx<'_>) -> bool {
+    let (kw, args, lno) = (d.words[0].text.as_str(), &d.words[1..], d.line);
     match kw {
         "args" => {
             if args.is_empty() {
@@ -525,10 +510,8 @@ fn parse_message_line(
                     cx.diags.error(filter_line, format!("{file}:{lno}: после имени события ожидалось if/unless <условие>"));
                     return false;
                 }
-                let cond_start = all_words[2].start;
-                let cond_text = strip_comment(&raw_line[cond_start..]).trim().to_string();
                 msg.cond = Some(RuleText {
-                    text: cond_text,
+                    text: d.tail(2).to_string(),
                     file: file.to_string(),
                     line: lno,
                     col: 1,
@@ -541,12 +524,10 @@ fn parse_message_line(
                 cx.diags.error(filter_line, format!("{file}:{lno}: acl требует имя и критерий"));
                 return false;
             }
-            let body_start = all_words[2].start;
-            let body = strip_comment(&raw_line[body_start..]).trim().to_string();
             msg.acls.push(NamedText {
                 name: args[0].text.clone(),
                 body: RuleText {
-                    text: body,
+                    text: d.tail(2).to_string(),
                     file: file.to_string(),
                     line: lno,
                     col: 1,
@@ -572,25 +553,4 @@ fn split_spoe_arg(s: &str) -> (&str, &str) {
 
 fn is_var_part(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-}
-
-/// Strips an unquoted `#` trailing comment from a HAProxy directive tail.
-fn strip_comment(s: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escape = false;
-    for (i, ch) in s.char_indices() {
-        if escape {
-            escape = false;
-            continue;
-        }
-        match ch {
-            '\\' if !in_single => escape = true,
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '#' if !in_single && !in_double => return &s[..i],
-            _ => {}
-        }
-    }
-    s
 }

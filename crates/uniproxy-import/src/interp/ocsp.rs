@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use uniproxy_config::model::OcspUpdate;
+
 use super::Ctx;
 use crate::lexer::Word;
 
@@ -13,7 +15,10 @@ pub(crate) fn global(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> 
         return true;
     };
     let value = word.text.as_str();
-    let seconds = || value.parse().map(Duration::from_secs).map_err(|_| format!("число секунд, а не \"{value}\""));
+    let seconds = || match value.parse() {
+        Ok(n @ 1..=crate::time::MAX_SECONDS) => Ok(Duration::from_secs(n)),
+        _ => Err(format!("число секунд от 1, а не \"{value}\"")),
+    };
     let switch = || match value {
         "on" => Ok(true),
         "off" => Ok(false),
@@ -32,8 +37,12 @@ pub(crate) fn global(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> 
         }
         _ => return false,
     };
+    let usual = OcspUpdate::default();
+    let (min, max) = (ocsp.min_delay.unwrap_or(usual.min_delay), ocsp.max_delay.unwrap_or(usual.max_delay));
     if let Err(e) = done {
         cx.diags.error(line, format!("{kw}: {e}"));
+    } else if what.ends_with("delay") && min > max {
+        cx.diags.error(line, format!("{kw}: mindelay больше maxdelay"));
     }
     true
 }
@@ -57,7 +66,7 @@ impl Ocsp {
             parts.push("update: true".to_string());
         }
         for (key, time) in [("min_delay", self.min_delay), ("max_delay", self.max_delay), ("timeout", self.timeout)] {
-            parts.extend(time.map(|t| format!("{key}: {}", crate::time::format_ms(t.as_millis() as u64))));
+            parts.extend(time.map(|t| format!("{key}: {}", crate::emit::quote(&crate::time::format_ms(t.as_millis() as u64)))));
         }
         parts.extend(self.proxy.as_ref().map(|p| format!("proxy: {}", crate::emit::quote(p))));
         (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(", ")))

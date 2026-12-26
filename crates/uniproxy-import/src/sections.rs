@@ -75,7 +75,8 @@ const UNSUPPORTED_SECTIONS: &[&str] = &[
     "traces",
 ];
 
-pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
+/// The sections, and the variables as they are at the end: other files are read with these.
+pub fn parse(src: &str, diags: &mut Diags) -> (Vec<Section>, Env) {
     let mut sections: Vec<Section> = Vec::new();
     let mut names: HashSet<(Kind, String)> = HashSet::new();
     let mut skipping = false;
@@ -190,7 +191,7 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             None => diags.error(line, format!("директива \"{kw}\" вне секции")),
         }
     }
-    sections
+    (sections, environment)
 }
 
 fn is_env_directive(kw: &str) -> bool {

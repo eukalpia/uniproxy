@@ -178,6 +178,10 @@ fn server(r: &mut RingOut, args: &[Word], line: usize, diags: &mut Diags) {
         }
         i += 2;
     }
+    if r.servers.iter().any(|s| s.name == name.text) {
+        diags.error(line, format!("server {}: такое имя уже есть в этой секции", name.text));
+        return;
+    }
     r.servers.push(ServerOut { name: name.text.clone(), address: addr.text.clone(), octet_count });
 }
 
@@ -220,10 +224,10 @@ pub fn render(rings: &[RingOut]) -> String {
         if r.connect_ms.is_some() || r.server_ms.is_some() {
             let _ = writeln!(out, "    timeouts:");
             if let Some(ms) = r.connect_ms {
-                let _ = writeln!(out, "      connect: {}", crate::time::format_ms(ms));
+                let _ = writeln!(out, "      connect: {}", quote(&crate::time::format_ms(ms)));
             }
             if let Some(ms) = r.server_ms {
-                let _ = writeln!(out, "      server: {}", crate::time::format_ms(ms));
+                let _ = writeln!(out, "      server: {}", quote(&crate::time::format_ms(ms)));
             }
         }
         if !r.servers.is_empty() {

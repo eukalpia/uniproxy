@@ -7,7 +7,7 @@ use std::time::Duration;
 use uniproxy_config::model::{Action, Matcher, NamedText, Route, RuleText, Site, StatsPage, TcpListener};
 use uniproxy_config::stats_guard;
 
-use super::rules::{rule_text, verbatim_texts};
+use super::rules::{rule_text, that_end_with_themselves, verbatim_texts};
 use crate::interp::{Ctx, HttpRule, Mode, Proxy};
 
 /// A section that only shows statistics: `listen stats` with an address of its own.
@@ -34,6 +34,9 @@ pub(super) fn route_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Route> {
     // Rules of a backend come before its page; those of a frontend are rules of the site.
     let own: Vec<&HttpRule> = p.http_rules.iter().filter(|r| !r.frontend).collect();
     let mut http_request = verbatim_texts(&own, false);
+    if !s.rules.is_empty() {
+        http_request = that_end_with_themselves(http_request);
+    }
     http_request.extend(s.rules.iter().map(|(text, line)| rule_text(text, *line)));
     let own_name = p.name.clone().unwrap_or_default();
     let page = StatsPage {
@@ -60,6 +63,10 @@ pub(super) fn of_backend(front: &Proxy, back: &Proxy, matcher: &Matcher, cx: &mu
     let line = back.stats.line?;
     let hidden = front.stats.line.is_some() && back.stats.uri().starts_with(front.stats.uri());
     if std::ptr::eq(front, back) || hidden || !StatsPage::may_be_at(back.stats.uri(), &matcher.path) {
+        return None;
+    }
+    if let Some(r) = back.http_rules.iter().find(|r| r.frontend) {
+        cx.diags.error(r.line, format!("listen \"{}\" служит бэкендом другого фронтенда: его правила http перед страницей stats не переносятся", back.name.as_deref().unwrap_or("")));
         return None;
     }
     if back.servers.is_empty() && back.stats.uri() != "/" {

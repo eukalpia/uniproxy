@@ -35,6 +35,7 @@ mod loggers_section;
 mod mailers;
 mod peers;
 mod read_file;
+mod refused;
 mod resolvers;
 mod rings;
 mod routes;
@@ -83,7 +84,7 @@ impl Conversion {
 /// `base_dir` — каталог, относительно которого ищутся map-файлы (если `None`, map — ошибка).
 pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversion {
     let mut diags = Diags::new();
-    let sections = sections::parse(src, &mut diags);
+    let (sections, env) = sections::parse(src, &mut diags);
     // The directives as HAProxy reads them, after `setenv`: what a header rule may be read by.
     let directives: Vec<&Directive> = sections.iter().flat_map(|s| &s.body).collect();
 
@@ -100,7 +101,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             socks4: sections.iter().flat_map(|s| &s.body).any(|d| d.words.iter().any(|w| w.is("socks4"))),
             lift: lift::Lift::of(&directives, sections.iter().any(|s| s.kind == Kind::Cache)),
         };
-        run(&sections, &mut cx)
+        run(&sections, &env, &mut cx)
     };
 
     let Some(built) = built else {
@@ -157,8 +158,13 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
                 Severity::Error => diags.error(d.line, d.message),
             }
         }
-        let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
-        diags.error(0, format!("{OWN_BUG}: {}", text.join("; ")));
+        match refused::by_lines(&errors, &yaml, &sections) {
+            Some(told) => told.into_iter().for_each(|(line, message)| diags.error(line, message)),
+            None => {
+                let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
+                diags.error(0, format!("{OWN_BUG}: {}", text.join("; ")));
+            }
+        }
         return failed(diags);
     }
     Conversion {
@@ -178,15 +184,26 @@ fn check_listeners(built: &routes::Built, diags: &mut Diags) {
     for l in &built.tcp {
         all.push((format!("TCP {}", emit::addr(&l.listen)), l.listen.clone()));
     }
-    for (i, (la, a)) in all.iter().enumerate() {
-        for (lb, b) in &all[i + 1..] {
-            if a.overlaps(b) {
-                diags.error(
-                    0,
-                    format!("слушатели {la} и {lb} конфликтуют: один порт и пересекающиеся адреса"),
-                );
-            }
+    let of_logs = |binds: fn(&log_forwards::ForwardOut) -> &Vec<String>| {
+        let addrs = built.log_forwards.iter().flat_map(move |f| binds(f).iter().map(move |text| (format!("log-forward {} ({text})", f.name), text)));
+        addrs.filter_map(|(name, text)| Some((name, uniproxy_config::value::parse_address(text).ok()?))).collect::<Vec<_>>()
+    };
+    all.extend(of_logs(|f| &f.bind));
+    apart(&all, diags);
+    let mut datagrams = of_logs(|f| &f.dgram_bind);
+    datagrams.extend(built.http3.iter().flat_map(|(first, opts)| opts.all(first).map(|a| ("HTTP/3".to_owned(), a.clone()))));
+    apart(&datagrams, diags);
+}
+
+/// (There may be thousands of them: those of one port are compared.)
+fn apart(all: &[(String, uniproxy_config::model::Address)], diags: &mut Diags) {
+    let mut by_port: HashMap<Option<u16>, Vec<usize>> = HashMap::new();
+    for (i, (name, addr)) in all.iter().enumerate() {
+        let same = by_port.entry(addr.port()).or_default();
+        for (other, _) in same.iter().map(|&i| &all[i]).filter(|(_, b)| b.overlaps(addr)) {
+            diags.error(0, format!("слушатели {other} и {name} конфликтуют: один порт и пересекающиеся адреса"));
         }
+        same.push(i);
     }
 }
 
@@ -213,7 +230,7 @@ fn failed(diags: Diags) -> Conversion {
 }
 
 /// Полный проход по секциям. `None` — структурная ошибка, которую нельзя обойти.
-fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
+fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let mut named: HashMap<&str, usize> = HashMap::new();
     for (i, s) in sections.iter().enumerate() {
         if s.kind == Kind::Defaults
@@ -307,7 +324,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     certstore::apply(&mut proxies, &stores, &globals, cx);
     bases::apply_ca(&mut proxies, &globals);
     routes::tcp_content::lift(&mut proxies, cx);
-    let spoe = spoe::resolve(&mut proxies, cx);
+    let spoe = spoe::resolve(&mut proxies, env, cx);
     let bandwidth = routes::limits(&mut proxies, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
     built.spoe = spoe;
@@ -331,6 +348,8 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     built.crt_store = crt_store;
     built.cert_options = certstore::cert_options(&stores, &globals);
     built.acme_scheduler = globals.acme_scheduler.as_ref().map(|(v, _)| v.clone());
+    acme::check(&built, cx.diags);
+    guids::once(&mut built, cx);
     Some(built)
 }
 

@@ -4,8 +4,15 @@
 //! UniProxy issues ECDSA keys. Each keyword that would change that is an error (or a warning where
 //! the default differs only in strength), never a silent no-op.
 
+use std::collections::HashMap;
+
+use uniproxy_config::model::TlsMode;
+
+use crate::certstore::valid_section;
 use crate::diag::Diags;
+use crate::routes::Built;
 use crate::sections::{Directive, Kind, Section};
+use crate::time::in_seconds;
 
 /// One `acme NAME` section, with the line it starts at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +82,38 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<Named> {
         }
     }
     named
+}
+
+/// One section stays in the keys of `tls` when no crt-store entry names it and it is the only one.
+pub fn is_in_tls(built: &Built) -> bool {
+    built.acme.len() == 1 && !built.crt_store.iter().any(|e| e.section == built.acme[0].name)
+}
+
+/// What UniProxy has of the sections: names that are plain words, and one section for one host.
+pub fn check(built: &Built, diags: &mut Diags) {
+    // (A section that keeps its name is a directory of UniProxy, and `default` is that of `tls`.)
+    for n in built.acme.iter().filter(|_| !is_in_tls(built)).filter(|n| n.name == "default" || !valid_section(&n.name)) {
+        diags.error(n.line, format!("секция acme {}: в UniProxy имя секции — до 32 букв, цифр, - и _, и не default: переименуйте её", n.name));
+    }
+    let mut taken: HashMap<&str, &str> = HashMap::new();
+    for s in &built.sites {
+        if let TlsMode::Auto { section } = &s.tls
+            && let Some(other) = taken.insert(&s.host, section).filter(|other| other != section)
+        {
+            let line = built.crt_store.iter().find(|e| e.section == *section || e.section == other).map_or(0, |e| e.line);
+            diags.error(line, format!("хост {} есть у двух фронтендов с разными сертификатами ({other} и {section}): UniProxy получает сертификат хоста один раз", s.host));
+        }
+    }
+    let mut stored: HashMap<&str, usize> = HashMap::new();
+    for e in &built.crt_store {
+        for name in &e.domains {
+            if let Some(first) = stored.insert(name, e.line) {
+                diags.error(e.line, format!("имя {name} уже есть в domains: строка {first}"));
+            } else if taken.get(name.as_str()).is_some_and(|section| *section != e.section) {
+                diags.error(e.line, format!("имя {name}: у сайта с этим именем другой сертификат, а UniProxy получает его один раз"));
+            }
+        }
+    }
 }
 
 fn section_out(section: &Section, diags: &mut Diags) -> Option<AcmeOut> {
@@ -157,8 +196,8 @@ fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, diags: &
                 }
             }
         }
-        ("dns-delay", [time]) => out.dns_delay_text = Some(time.to_string()),
-        ("dns-timeout", [time]) => out.dns_timeout_text = Some(time.to_string()),
+        ("dns-delay", [time]) => out.dns_delay_text = Some(in_seconds(time).into_owned()),
+        ("dns-timeout", [time]) => out.dns_timeout_text = Some(in_seconds(time).into_owned()),
         ("challenge", [other]) => diags.error(
             d.line,
             format!("challenge {other} не переносится: UniProxy умеет http-01, dns-01 и tls-alpn-01"),

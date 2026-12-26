@@ -627,6 +627,8 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
                 p.logs.on = false;
                 p.logs.global = false;
                 p.logs.targets.clear();
+                p.logs.to.clear();
+                p.logs.profile = None;
             }
             _ => cx.diags.warn(
                 line,

@@ -32,6 +32,14 @@ pub(super) struct Httpchk {
     pub host: Option<String>,
 }
 
+/// The method of a check, which UniProxy takes in capitals only.
+pub(super) fn method(text: &str) -> Result<String, String> {
+    match !text.is_empty() && text.bytes().all(|b| b.is_ascii_uppercase()) {
+        true => Ok(text.to_owned()),
+        false => Err(format!("метод {text:?} не переносится: нужны заглавные буквы, например GET или HEAD")),
+    }
+}
+
 /// `option httpchk [URI | МЕТОД URI [ВЕРСИЯ [ХОСТ]]]`, as HAProxy reads it: one word is the URI.
 pub(super) fn httpchk_args(rest: &[Word]) -> Result<Httpchk, String> {
     let word = |i: usize| rest.get(i).map(|w| w.text.clone());
@@ -39,6 +47,7 @@ pub(super) fn httpchk_args(rest: &[Word]) -> Result<Httpchk, String> {
     if rest.len() > 4 {
         return Err(format!("option httpchk: лишнее слово \"{}\"", rest[4].text));
     }
+    let method = method.map(|m| self::method(&m)).transpose().map_err(|why| format!("option httpchk: {why}"))?;
     if uri.as_ref().is_some_and(|u| !u.starts_with('/') && u != "*") {
         return Err("option httpchk: URI должен начинаться с \"/\" (или быть \"*\")".into());
     }

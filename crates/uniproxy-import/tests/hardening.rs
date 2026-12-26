@@ -174,8 +174,11 @@ fn a_warning_that_names_a_line_break_keeps_it_inside_its_comment() {
 
 #[test]
 fn chroot_auto_and_a_relative_directory_are_said_about() {
-    let (cfg, d) = ok(&global("    chroot auto"));
-    assert!(has_warning(&d, 2, "chroot auto"), "{d:#?}");
+    // HAProxy does not start without the jail of `auto`, and does without that of `opportunistic`.
+    let d = fail(&global("    chroot auto"));
+    assert!(has_error(&d, 2, "chroot auto"), "{d:#?}");
+    let (cfg, d) = ok(&global("    chroot opportunistic"));
+    assert!(has_warning(&d, 2, "chroot opportunistic"), "{d:#?}");
     assert!(cfg.run.chroot.is_none());
     let d = fail(&global("    chroot var/empty"));
     assert!(has_error(&d, 2, "абсолютный"), "{d:#?}");
@@ -221,4 +224,22 @@ fn http_error_file_requires_base_dir_and_refuses_non_regular_files() {
         "{:#?}",
         c_dev.diagnostics
     );
+}
+
+/// What a word says is a value, or an error at its line, and never a key of the output.
+#[test]
+fn words_of_checks_and_tables_cannot_write_keys() {
+    let with = |line: &str| format!("{}    {line}\n", global("    nbthread 1"));
+    for (line, needle) in [
+        (r#"option httpchk "GET, timeout: 1s, x: {" /"#, "option httpchk"),
+        (r#"option httpchk "GET, every: 1s}\n        backend_tls: {verify: false}\n        #" /"#, "option httpchk"),
+        ("option httpchk get /", "заглавные"),
+        (r#"http-check send meth "GET, rise: 1""#, "http-check send meth"),
+        (r#"stick-table type "ip\n    size: 1" size 1k store gpc0"#, "stick-table"),
+        (r#"stick-table type "|" size 1k store gpc0"#, "stick-table"),
+    ] {
+        let d = fail(&with(line));
+        assert!(d.iter().any(|x| x.line > 0 && x.message.contains(needle)), "{line}: {d:#?}");
+        assert!(!d.iter().any(|x| x.message.starts_with(uniproxy_import::OWN_BUG)), "{line}: {d:#?}");
+    }
 }

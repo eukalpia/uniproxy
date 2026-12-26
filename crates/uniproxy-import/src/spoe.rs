@@ -13,13 +13,14 @@ use uniproxy_config::model::{
     SpoeMessage,
 };
 
+use crate::env::Env;
 use crate::extras::SRC_FILE;
 use crate::interp::{Check, Ctx, Mode, Proxy, Server};
 use crate::routes::Built;
 
 /// Resolves every `filter spoe` across `proxies`, populates each proxy's `spoe_engines` list,
 /// and returns the deduplicated top-level `SpoeEngine` list.
-pub(crate) fn resolve(proxies: &mut [Proxy], cx: &mut Ctx<'_>) -> Vec<SpoeEngine> {
+pub(crate) fn resolve(proxies: &mut [Proxy], env: &Env, cx: &mut Ctx<'_>) -> Vec<SpoeEngine> {
     let backend_snap: HashMap<String, Proxy> = proxies
         .iter()
         .filter(|p| p.is_backend())
@@ -32,7 +33,7 @@ pub(crate) fn resolve(proxies: &mut [Proxy], cx: &mut Ctx<'_>) -> Vec<SpoeEngine
     for proxy in proxies.iter_mut() {
         let filters = proxy.spoe_filters.clone();
         for f in filters {
-            let Some(engine) = load_engine(&f.config_file, f.engine.as_deref(), f.line, &backend_snap, cx) else {
+            let Some(engine) = load_engine(&f.config_file, f.engine.as_deref(), f.line, &backend_snap, env, cx) else {
                 continue;
             };
             let name = engine.name.clone();
@@ -237,6 +238,7 @@ fn load_engine(
     scope_wanted: Option<&str>,
     filter_line: usize,
     backends: &HashMap<String, Proxy>,
+    env: &Env,
     cx: &mut Ctx<'_>,
 ) -> Option<SpoeEngine> {
     let path = match resolve_file(config_file, cx.base_dir) {
@@ -254,7 +256,7 @@ fn load_engine(
         }
     };
 
-    let parsed = parse::parse_scope(&text, config_file, scope_wanted, filter_line, cx)?;
+    let parsed = parse::parse_scope(&text, config_file, scope_wanted, filter_line, env, cx)?;
     let agent = parsed.agent;
     let messages = parsed.messages;
     let groups = parsed.groups;
@@ -283,7 +285,11 @@ fn load_engine(
         } else if srv.params.disabled != Some(true)
             && let Some(addr) = &srv.addr
         {
-            to.push(addr.clone());
+            if to.contains(addr) {
+                cx.diags.warn(srv.line, format!("бэкенд SPOE \"{be_name}\": адрес сервера \"{}\" уже есть, агент спрашивается один раз", srv.name));
+            } else {
+                to.push(addr.clone());
+            }
         }
     }
     if to.is_empty() {

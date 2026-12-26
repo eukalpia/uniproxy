@@ -5,7 +5,7 @@ use super::server_socket::{keepalive, signed_and_paced};
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, MoreListen, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, suites_of_version};
+use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, MoreListen, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, sigalg_names, suites_of_version};
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
@@ -180,10 +180,10 @@ fn policy_keys(policy: &TlsPolicy, base: &TlsPolicy) -> Vec<String> {
         parts.push(format!("cipher_order: {}", policy.cipher_order.as_str()));
     }
     if policy.sigalgs != base.sigalgs {
-        parts.push(format!("sigalgs: [{}]", quoted_list(policy.sigalgs.clone())));
+        parts.push(format!("sigalgs: [{}]", quoted_list(all_if_empty(&policy.sigalgs, sigalg_names))));
     }
     if policy.client_sigalgs != base.client_sigalgs {
-        parts.push(format!("client_sigalgs: [{}]", quoted_list(policy.client_sigalgs.clone())));
+        parts.push(format!("client_sigalgs: [{}]", quoted_list(all_if_empty(&policy.client_sigalgs, sigalg_names))));
     }
     if policy.curves != base.curves {
         parts.push(format!("curves: [{}]", quoted_list(all_if_empty(&policy.curves, curve_names))));
@@ -193,8 +193,8 @@ fn policy_keys(policy: &TlsPolicy, base: &TlsPolicy) -> Vec<String> {
 
 /// The list as it is written where it differs from that of the top-level `tls`: an empty one there
 /// would mean that of the top level, not all that there is.
-fn all_if_empty(list: &[String], all: fn() -> Vec<&'static str>) -> Vec<String> {
-    if list.is_empty() { all().into_iter().map(str::to_owned).collect() } else { list.to_vec() }
+fn all_if_empty<T: Into<String>>(list: &[String], all: fn() -> Vec<T>) -> Vec<String> {
+    if list.is_empty() { all().into_iter().map(Into::into).collect() } else { list.to_vec() }
 }
 
 fn all_suites() -> Vec<&'static str> {
@@ -213,7 +213,7 @@ fn acme_pairs(acme: &crate::acme::AcmeOut, prefix: &str) -> Vec<String> {
     }
     if let (Some(key_id), Some(mac_key)) = (&acme.eab_key_id_file, &acme.eab_mac_key_file) {
         let alg = acme.eab_mac_alg.as_deref().unwrap_or("HS256");
-        parts.push(format!("{}: {{key_id_file: {}, mac_key_file: {}, mac_alg: {alg}}}", key("eab"), quote(key_id), quote(mac_key)));
+        parts.push(format!("{}: {{key_id_file: {}, mac_key_file: {}, mac_alg: {}}}", key("eab"), quote(key_id), quote(mac_key), quote(alg)));
     }
     if let Some(name) = &acme.profile {
         parts.push(format!("{}: {}", key("profile"), quote(name)));
@@ -250,11 +250,6 @@ fn acme_pairs(acme: &crate::acme::AcmeOut, prefix: &str) -> Vec<String> {
     parts
 }
 
-/// One section stays in the keys of `tls` when no crt-store entry names it and it is the only one.
-fn in_tls(named: &[crate::acme::Named], crt_store: &[crate::certstore::CrtStoreOut]) -> bool {
-    named.len() == 1 && !crt_store.iter().any(|e| e.section == named[0].name)
-}
-
 /// The global `tls` block: what the HTTPS listener speaks, and the set of `certs`.
 pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
     let (policy, sni, named, crt_store) = (&built.tls, &built.sni, &built.acme, &built.crt_store);
@@ -278,7 +273,7 @@ pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
     if built.key_del_ext {
         parts.push("key_del_ext: true".to_string());
     }
-    if in_tls(named, crt_store) {
+    if crate::acme::is_in_tls(built) {
         parts.extend(acme_pairs(&named[0].out, "acme_"));
     }
     if !crt_store.is_empty() {
@@ -308,11 +303,11 @@ fn cert_options_item(o: &uniproxy_config::model::CertOptions) -> String {
 }
 
 /// `acme: {NAME: {...}}` for the sections that are not in `tls`.
-pub(super) fn acme_sections(named: &[crate::acme::Named], crt_store: &[crate::certstore::CrtStoreOut]) -> Option<String> {
-    if named.is_empty() || in_tls(named, crt_store) {
+pub(super) fn acme_sections(built: &crate::routes::Built) -> Option<String> {
+    if built.acme.is_empty() || crate::acme::is_in_tls(built) {
         return None;
     }
-    let items: Vec<String> = named.iter().map(|n| format!("{}: {{{}}}", n.name, acme_pairs(&n.out, "").join(", "))).collect();
+    let items: Vec<String> = built.acme.iter().map(|n| format!("{}: {{{}}}", quote(&n.name), acme_pairs(&n.out, "").join(", "))).collect();
     Some(format!("acme: {{{}}}\n", items.join(", ")))
 }
 
@@ -322,7 +317,7 @@ fn crt_store_item(e: &crate::certstore::CrtStoreOut) -> String {
     if let Some(alias) = &e.alias {
         parts.push(format!("alias: {}", quote(alias)));
     }
-    parts.push(format!("acme: {}", e.section));
+    parts.push(format!("acme: {}", quote(&e.section)));
     let domains: Vec<String> = e.domains.iter().map(|d| quote(d)).collect();
     parts.push(format!("domains: [{}]", domains.join(", ")));
     if e.generate_dummy {

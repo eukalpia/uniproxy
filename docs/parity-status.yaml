@@ -247,7 +247,7 @@
 "global/chroot":
   status: partial
   ours: "run.chroot -> crates/uniproxy-io/src/privs.rs; тесты as_root_the_groups_of_the_user_are_found_with_a_chroot, chroot_is_run_chroot_and_a_required_verification_is_silent"
-  note: "auto и opportunistic не сделаны (импорт предупреждает); HAProxy без chroot сам пробует opportunistic"
+  note: "auto и opportunistic не сделаны (auto при импорте — ошибка, opportunistic — предупреждение); HAProxy без chroot сам пробует opportunistic"
 
 "global/setenv":
   status: replaced

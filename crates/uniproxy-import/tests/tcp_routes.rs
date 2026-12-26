@@ -114,3 +114,9 @@ fn a_route_gets_the_id_and_guid_of_its_backend_only_in_the_first_frontend() {
     assert!(second.ident.guid.is_none());
     assert!(diags.iter().any(|d| d.message.contains("id и guid бэкенда получил только первый фронтенд")), "{diags:#?}");
 }
+
+#[test]
+fn a_condition_may_have_tabs_for_spaces() {
+    let (cfg, _) = ok(&SNI.replace("mail if { req.ssl_sni -i mail.example.com }", "mail\tif\t{\treq.ssl_sni\t-i\tmail.example.com }"));
+    assert!(cfg.tcp[0].routes[0].cond.as_ref().is_some_and(|c| c.text.starts_with("if ") && c.text.contains("mail.example.com")));
+}
