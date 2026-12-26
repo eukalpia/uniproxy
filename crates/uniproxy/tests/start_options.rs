@@ -103,7 +103,7 @@ fn the_payload_of_a_command_may_be_as_large_as_is_said() {
         c.write_all(format!("POST /api HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 100000\r\n\r\n").as_bytes()).unwrap();
         // (Who is refused hears it before the body.)
         if !more.is_empty() {
-            c.write_all(format!("{:100000}", "show version;").as_bytes()).unwrap();
+            c.write_all(format!("show version;{}", " ".repeat(100_000 - 13)).as_bytes()).unwrap();
         }
         let mut said = String::new();
         c.read_to_string(&mut said).unwrap();
