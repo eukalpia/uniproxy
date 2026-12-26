@@ -65,6 +65,7 @@ pub enum Opened {
 pub struct File {
     file: std::fs::File,
     facts: Facts,
+    takes: u64,
     /// See [`File::that_stays`].
     stays: bool,
 }
@@ -111,8 +112,8 @@ impl Dir {
         if !meta.is_file() {
             return Ok(Opened::Other);
         }
-        let facts = Facts::of(&meta);
-        Ok(Opened::File(File { file, facts, stays: false }))
+        let (facts, takes) = (Facts::of(&meta), meta.blocks().saturating_mul(512));
+        Ok(Opened::File(File { file, facts, takes, stays: false }))
     }
 
     /// The entries of the directory `name`, at most `most` of them, in no order. Links are among them
@@ -161,6 +162,11 @@ impl File {
     /// Of the moment when it was opened.
     pub fn facts(&self) -> &Facts {
         &self.facts
+    }
+
+    /// The bytes that it took on the disk then. (That is no fact of its content: the disk may settle it later.)
+    pub fn takes(&self) -> u64 {
+        self.takes
     }
 
     /// Whether the file is still what it was when it was opened. (Nobody waits for this: the

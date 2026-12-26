@@ -174,7 +174,7 @@ impl Question {
         let Opened { file, mut bytes, at, head, .. } = open(&*shared.volume, &name, wait, &mut |file| {
             let facts = file.facts();
             let kept_until = u64::try_from(facts.modified.secs).unwrap_or(0);
-            *there = Some(Known { name, inode: facts.inode, takes: blocks(facts.len), fresh_until: kept_until, keeps: 0, asked: 0, checked: false });
+            *there = Some(Known { name, inode: facts.inode, takes: file.takes().max(blocks(facts.len)), fresh_until: kept_until, keeps: 0, asked: 0, checked: false });
         })?;
         let shown = self.check(&head)?;
         let mut body = None;
