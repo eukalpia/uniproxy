@@ -414,3 +414,34 @@ fn engines_of_one_name_with_other_messages_are_an_error() {
     assert!(conv.yaml.is_none());
     assert!(conv.diagnostics.iter().any(|d| d.severity == Severity::Error && d.message.contains("waf")), "{:?}", conv.diagnostics);
 }
+
+const FRONT: &str = "frontend web\n    bind :8080\n    mode http\n    filter spoe config spoe.conf\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\nbackend agents\n    mode tcp\n    server a1 10.0.0.9:12345\n";
+
+fn engine_of(src: &str, message: &str, agent: &str) -> uniproxy_import::Conversion {
+    let dir = TempDir::new("words");
+    dir.write("spoe.conf", &format!("spoe-agent auth\n    messages ask\n    timeout processing 1s\n    use-backend agents\n{agent}spoe-message ask\n    args ip=src\n{message}"));
+    convert(src, "haproxy.cfg", Some(&dir.0))
+}
+
+/// The files of agents have the variables of the main one, and rules are cut out of the line with these in it.
+#[test]
+fn variables_in_the_file_of_agents_are_put_in_their_places() {
+    let src = format!("global\n    setenv NET 10.0.0.0/8\n{FRONT}");
+    let c = engine_of(&src, "    acl known src \"$NET\" \"${NONE-192.0.2.0/24}\" # as in the office\n    event on-frontend-http-request if known { path \"${NONE-/a}\" } # and there\n", "    log \"${NONE-127.0.0.1:514}\" local0 # said twice\n");
+    let yaml = c.yaml.unwrap_or_else(|| panic!("{:#?}", c.diagnostics));
+    let cfg = uniproxy_config::from_yaml(&yaml, "uniproxy.yaml").unwrap();
+    let engine = &cfg.spoe[0];
+    assert_eq!(engine.messages[0].acls[0].body.text, "src \"10.0.0.0/8\" \"192.0.2.0/24\"");
+    assert_eq!(engine.messages[0].cond.as_ref().unwrap().text, "if known { path \"/a\" }");
+    assert_eq!(engine.log.targets[0].text, "127.0.0.1:514 local0");
+}
+
+#[test]
+fn a_variable_that_is_not_there_moves_nothing_and_is_told_of() {
+    for cond in ["\"${NOT_THERE_AT_ALL}\" if { path /a }", "if { path \"${NOT_THERE_AT_ALL}\" } é", "if \"${N-$$$$$$$$$$$$$$$$$$$$$$$$}\""] {
+        let c = engine_of(FRONT, &format!("    event on-frontend-http-request {cond}\n    acl \"${{NOT_THERE_AT_ALL}}\" é\n"), "");
+        assert!(c.diagnostics.iter().any(|d| d.line == 4 && d.severity == Severity::Error), "{cond}: {:#?}", c.diagnostics);
+    }
+    let c = engine_of(FRONT, "    event on-frontend-http-request if { path /a \"${NOT_THERE_AT_ALL}\" }\n", "");
+    assert!(c.diagnostics.iter().any(|d| d.line == 4 && d.message.contains("NOT_THERE_AT_ALL")), "{:#?}", c.diagnostics);
+}
