@@ -14,7 +14,7 @@ use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 use uniproxy_rules::ClientEdits;
-use uniproxy_tls::{Negotiated, Presented, TlsStream};
+use uniproxy_tls::{ClientChain, Negotiated, Presented, TlsStream};
 
 use crate::proxy_protocol::{self, ProxyError, ProxyInfo, Tlvs};
 
@@ -111,8 +111,8 @@ pub struct ClientTls {
     pub shown: Option<Presented>,
     /// The ClientHello as the client sent it; only when the rules read it.
     pub hello: Option<Vec<u8>>,
-    /// The certificate chain of the client, DER, leaf first; only when the rules read chains.
-    pub chain: Option<Vec<u8>>,
+    /// The certificates of the client; only when the rules read chains.
+    pub chain: Option<ClientChain>,
     /// The crt-list group whose configuration the handshake used (0: the listener's own).
     pub group: usize,
 }
@@ -126,7 +126,7 @@ impl ClientTls {
             session: client.negotiated().map(session_of),
             shown: client.presented().cloned(),
             hello: client.client_hello().map(<[u8]>::to_vec),
-            chain: client.peer_chain_der().map(<[u8]>::to_vec),
+            chain: client.client_chain().cloned(),
             group: 0,
         }
     }
@@ -145,7 +145,8 @@ impl ClientTls {
     pub fn fact(&self, which: Fact) -> Option<Sample<'_>> {
         match which {
             Fact::ClientHello => Some(Sample::Bin(Cow::Borrowed(self.hello.as_deref()?))),
-            Fact::ClientChain => Some(Sample::Bin(Cow::Borrowed(self.chain.as_deref()?))),
+            Fact::ClientChain => Some(Sample::Bin(Cow::Borrowed(self.chain.as_ref()?.der()?))),
+            Fact::ClientRoot => Some(Sample::Bin(Cow::Borrowed(self.chain.as_ref()?.root()?))),
             Fact::CrtName => Some(Sample::Str(Cow::Borrowed(self.own_name()?.as_bytes()))),
             _ => None,
         }

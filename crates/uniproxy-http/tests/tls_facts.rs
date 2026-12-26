@@ -13,9 +13,12 @@ use uniproxy_http::{HttpOptions, HttpService, TlsConfigs, Worker, serve_https};
 use uniproxy_rt::{self as rt, TcpListener, TcpStream};
 use uniproxy_tls::{ListenerCerts, ServedCerts, TlsClientStream, TlsStream, server_config_client_auth, server_config_with};
 
-/// Client identity: a root, an intermediate and a leaf, so the client sends two certificates.
+/// Client identity: a root, an intermediate and a leaf, so the client sends two certificates, and between them one that
+/// no trusted CA has signed.
 struct Chain {
     root_pem: String,
+    /// It has the name of the intermediate, and names a root of its own.
+    stranger_der: Vec<u8>,
     mid_der: Vec<u8>,
     leaf_der: Vec<u8>,
     leaf_key: PrivateKeyDer<'static>,
@@ -44,8 +47,16 @@ fn chain() -> Chain {
     let mut leaf = CertificateParams::new(Vec::<String>::new()).unwrap();
     leaf.distinguished_name = named("alice");
     let leaf_cert = leaf.signed_by(&leaf_key, &mid_issuer).unwrap();
+    let mut other_root = CertificateParams::new(Vec::<String>::new()).unwrap();
+    other_root.distinguished_name = named("Another Root");
+    let mut stranger = CertificateParams::new(Vec::<String>::new()).unwrap();
+    stranger.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    stranger.distinguished_name = named("Test Intermediate");
+    let other_key = KeyPair::generate().unwrap();
+    let stranger_cert = stranger.signed_by(&KeyPair::generate().unwrap(), &rcgen::Issuer::new(other_root, &other_key)).unwrap();
     Chain {
         root_pem: root_cert.pem(),
+        stranger_der: stranger_cert.der().to_vec(),
         mid_der: mid_cert.der().to_vec(),
         leaf_der: leaf_cert.der().to_vec(),
         leaf_key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
@@ -142,7 +153,7 @@ async fn request(addr: SocketAddr, chain: &Chain, server_der: &[u8], suites: Vec
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .unwrap()
         .with_root_certificates(roots);
-    let certs = vec![CertificateDer::from(chain.leaf_der.clone()), CertificateDer::from(chain.mid_der.clone())];
+    let certs = [&chain.leaf_der, &chain.stranger_der, &chain.mid_der].map(|der| CertificateDer::from(der.clone())).to_vec();
     let mut cfg = b.with_client_auth_cert(certs, chain.leaf_key.clone_key()).unwrap();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     let tcp = TcpStream::connect(addr).await.unwrap();
@@ -187,10 +198,10 @@ fn the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend() {
         assert_eq!(header(&answer, "x-hello"), Some("13011302"), "{answer}");
         assert_eq!(header(&answer, "x-suites"), Some("tls_aes_128_gcm_sha256,tls_aes_256_gcm_sha384"), "{answer}");
         assert_eq!(header(&answer, "x-version"), Some("771"), "TLS 1.2 in the hello, as TLS 1.3 clients send");
-        // The client's chain: its leaf and its intermediate, as sent (the root is not sent).
-        let sent = format!("{}{}", hex(&chain.leaf_der), hex(&chain.mid_der));
-        assert_eq!(header(&answer, "x-chain"), Some(sent.as_str()), "chain as sent");
-        assert_eq!(header(&answer, "x-r-dn"), Some("test root"), "root CA from the chain");
+        // The client's chain: its leaf and its intermediate. What it has sent beside them is not on the way to the root.
+        let way = format!("{}{}", hex(&chain.leaf_der), hex(&chain.mid_der));
+        assert_eq!(header(&answer, "x-r-dn"), Some("test root"), "root CA of the verified chain");
+        assert_eq!(header(&answer, "x-chain"), Some(way.as_str()), "the verified chain");
         // The name of the certificate shown, as the configuration names it.
         assert_eq!(header(&answer, "x-crt"), Some("certs/site.pem"));
         // The backend's certificate and the SNI sent to it.

@@ -19,6 +19,7 @@ use crate::presented::Presented;
 use crate::session_cache::SessionCache;
 use crate::sigalgs::{Certs, LimitedClients, Presenter};
 use crate::tickets::{OfFile, Random, Rules};
+use crate::way::{Checks, ClientChain};
 
 /// Builds the server configuration: TLS 1.2 and 1.3 only (rustls has no older versions and no
 /// renegotiation), the `ring` provider, session tickets on, and the given ALPN protocols in
@@ -66,12 +67,12 @@ pub fn server_config_client_auth(
 ) -> Result<Arc<ServerConfig>, Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let auth = ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None };
-    let verifier = client_verifier(provider.clone(), &auth, true)?;
+    let (verifier, checks) = client_verifier(provider.clone(), &auth, true)?;
     let protocols = crate::alpn_challenge::with_protocol(alpn);
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_client_cert_verifier(verifier)
-        .with_cert_resolver(Arc::new(Presenter::new(resolver, &[], &protocols)));
+        .with_cert_resolver(Arc::new(Presenter::new(resolver, &[], &protocols).checking(Some(checks))));
     cfg.alpn_protocols = protocols;
     let lifetime = Duration::from_secs(24 * 3600);
     cfg.ticketer = Arc::new(Random::new(Rules::of(Some(&auth), &[]), lifetime)?);
@@ -164,9 +165,9 @@ fn assemble(
 ) -> Result<Arc<ServerConfig>, Error> {
     let versions = params.versions()?;
     let provider = Arc::new(params.provider()?);
-    let verifier = client.map(|c| client_verifier(provider.clone(), &c, ca_names)).transpose()?;
+    let (verifier, checks) = client.map(|c| client_verifier(provider.clone(), &c, ca_names)).transpose()?.unzip();
     let protocols = crate::alpn_challenge::with_protocol(alpn);
-    let resolver = Arc::new(Presenter::new(resolver, &params.sigalgs, &protocols));
+    let resolver = Arc::new(Presenter::new(resolver, &params.sigalgs, &protocols).checking(checks));
     let verifier = match verifier {
         Some(v) if !params.client_sigalgs.is_empty() => Some(Arc::new(LimitedClients::new(v, &params.client_sigalgs)) as _),
         v => v,
@@ -200,25 +201,29 @@ pub(crate) fn client_verifier(
     provider: Arc<rustls::crypto::CryptoProvider>,
     c: &ClientAuthPem<'_>,
     ca_names: bool,
-) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, Error> {
+) -> Result<(Arc<dyn rustls::server::danger::ClientCertVerifier>, Arc<Checks>), Error> {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     let mut roots = rustls::RootCertStore::empty();
-    let mut n = 0;
+    let mut cas = Vec::new();
     for der in CertificateDer::pem_slice_iter(c.ca_pem) {
-        roots.add(der.map_err(|e| Error::Pem(e.to_string()))?)?;
-        n += 1;
+        let der = der.map_err(|e| Error::Pem(e.to_string()))?;
+        roots.add(der.clone())?;
+        cas.push(der);
     }
-    if n == 0 {
+    if cas.is_empty() {
         return Err(Error::Roots("no CA certificate in the client CA file".into()));
     }
     // The names of the request are those of `ca_pem` alone; `verify_pem` only adds trust anchors.
     let named = roots.subjects();
     if let Some(verify) = c.verify_pem {
         for der in CertificateDer::pem_slice_iter(verify) {
-            roots.add(der.map_err(|e| Error::Pem(e.to_string()))?)?;
+            let der = der.map_err(|e| Error::Pem(e.to_string()))?;
+            roots.add(der.clone())?;
+            cas.push(der);
         }
     }
-    let mut builder = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+    let (roots, algorithms) = (Arc::new(roots), provider.signature_verification_algorithms.all);
+    let mut builder = rustls::server::WebPkiClientVerifier::builder_with_provider(roots.clone(), provider);
     if c.verify_pem.is_some() && ca_names {
         builder = builder.clear_root_hint_subjects().add_root_hint_subjects(named);
     }
@@ -236,7 +241,8 @@ pub(crate) fn client_verifier(
         builder = builder.clear_root_hint_subjects();
     }
     let verifier = builder.build().map_err(|e| Error::Roots(e.to_string()))?;
-    Ok(Arc::new(crate::sigalgs::NotingExpiry::new(verifier, terms)))
+    let checks = Checks { cas, roots, algorithms, verifier: verifier.clone(), has_lists: c.crl_pem.is_some() };
+    Ok((Arc::new(crate::sigalgs::NotingExpiry::new(verifier, terms)), Arc::new(checks)))
 }
 
 /// A server-side TLS connection on top of an accepted [`TcpStream`].
@@ -320,10 +326,9 @@ impl TlsStream {
         self.eng.info().peer_cert.as_ref()
     }
 
-    /// The client's certificate chain as DER, leaf first, when it sent one and the rules read
-    /// chains (see [`crate::Keep`]).
-    pub fn peer_chain_der(&self) -> Option<&[u8]> {
-        self.eng.info().chain.as_deref()
+    /// The certificates of the client, when it sent some and the rules read chains (see [`crate::Keep`]).
+    pub fn client_chain(&self) -> Option<&ClientChain> {
+        self.eng.info().client_chain.as_ref()
     }
 
     /// The ClientHello as the client sent it, when the rules read it (see [`crate::Keep`]).
