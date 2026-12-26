@@ -5,6 +5,7 @@ mod driver;
 mod emfile;
 mod file;
 mod link;
+mod own_dir;
 mod privs;
 mod privs_root;
 mod sock;

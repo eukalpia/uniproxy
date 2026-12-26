@@ -25,7 +25,7 @@ pub struct Listed {
 }
 
 /// An open directory, closed when this is dropped.
-struct Reading(*mut libc::DIR);
+pub(super) struct Reading(*mut libc::DIR);
 
 impl Drop for Reading {
     fn drop(&mut self) {
@@ -35,7 +35,7 @@ impl Drop for Reading {
 }
 
 impl Reading {
-    fn of(dir: OwnedFd) -> io::Result<Reading> {
+    pub(super) fn of(dir: OwnedFd) -> io::Result<Reading> {
         let fd = dir.into_raw_fd();
         // SAFETY: `fd` is open and ours; the stream owns it from here on.
         let stream = unsafe { libc::fdopendir(fd) };
@@ -48,7 +48,7 @@ impl Reading {
         Ok(Reading(stream))
     }
 
-    fn next(&mut self) -> Option<Vec<u8>> {
+    pub(super) fn next(&mut self) -> Option<Vec<u8>> {
         // SAFETY: the stream is open, and used by one thread at a time (`&mut`).
         let entry = unsafe { libc::readdir(self.0) };
         if entry.is_null() {
@@ -59,22 +59,28 @@ impl Reading {
         Some(unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast()) }.to_bytes().to_vec())
     }
 
+    fn look(&self, name: &[u8], flags: libc::c_int) -> Option<libc::stat> {
+        let path = std::ffi::CString::new(name).ok()?;
+        // SAFETY: `stat` is numbers, for which zeroes are valid.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the stream is open, `path` ends with a zero byte, and `st` is writable.
+        cvt(unsafe { libc::fstatat(libc::dirfd(self.0), path.as_ptr(), &raw mut st, flags) }).ok().map(|_| st)
+    }
+
+    /// What is under `name`, a link itself and not where it leads. `None`: it has gone.
+    pub(super) fn lstat(&self, name: &[u8]) -> Option<libc::stat> {
+        self.look(name, libc::AT_SYMLINK_NOFOLLOW)
+    }
+
     /// What `name` is; `None` if it is nothing that is served, or has gone. `open` opens it as a client
     /// would get it.
     fn entry(&self, name: Vec<u8>, open: &dyn Fn(&[u8]) -> io::Result<OwnedFd>, links: Links) -> Option<Entry> {
-        let path = std::ffi::CString::new(name.as_slice()).ok()?;
-        let look = |flags| {
-            // SAFETY: `stat` is numbers, for which zeroes are valid.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: the stream is open, `path` ends with a zero byte, and `st` is writable.
-            cvt(unsafe { libc::fstatat(libc::dirfd(self.0), path.as_ptr(), &raw mut st, flags) }).ok().map(|_| st)
-        };
         let is = |st: &libc::stat, kind| st.st_mode & libc::S_IFMT == kind;
-        let mut st = look(libc::AT_SYMLINK_NOFOLLOW)?;
+        let mut st = self.lstat(&name)?;
         if is(&st, libc::S_IFLNK) {
             match links {
                 Links::Refuse => return None,
-                Links::Follow => st = look(0)?,
+                Links::Follow => st = self.look(&name, 0)?,
                 // Nobody is to hear of one that leads to where it may not.
                 Links::Inside => {
                     let there = open(&name).ok()?;

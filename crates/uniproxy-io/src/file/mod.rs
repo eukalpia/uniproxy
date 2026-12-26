@@ -7,6 +7,7 @@
 
 mod list;
 mod open;
+mod own;
 pub(crate) mod safe;
 mod send;
 
@@ -18,6 +19,7 @@ use std::path::Path;
 use crate::sys::uninterrupted_io;
 
 pub use list::{Entry, Listed};
+pub use own::{Kind, OwnDir, Stat};
 pub use safe::{
     check_dir_writable, create_dir_all_no_follow, open_append_no_follow, open_regular_read,
     remove_subdir_files_no_follow, replace_symlink_no_follow, write_atomic_no_follow,

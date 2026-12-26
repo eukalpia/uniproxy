@@ -34,14 +34,14 @@ fn error(code: libc::c_int) -> io::Error {
     io::Error::from_raw_os_error(code)
 }
 
-fn openat(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+pub(super) fn openat(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
     // SAFETY: `name` is NUL-terminated; `dir` is an open directory fd or AT_FDCWD.
     let fd = uninterrupted(|| unsafe { libc::openat(dir, name.as_ptr(), flags) } as libc::ssize_t)?;
     // SAFETY: `fd` was just returned by `openat` and is exclusively owned here.
     Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
-fn openat_create(dir: RawFd, name: &CStr, flags: libc::c_int, mode: u32) -> io::Result<OwnedFd> {
+pub(super) fn openat_create(dir: RawFd, name: &CStr, flags: libc::c_int, mode: u32) -> io::Result<OwnedFd> {
     // SAFETY: `name` is NUL-terminated; `dir` is an open directory fd; `mode` is promoted to
     // `c_uint` for C variadic ABI compatibility across Linux and macOS.
     let fd = uninterrupted(|| unsafe { libc::openat(dir, name.as_ptr(), flags, mode as libc::c_uint) } as libc::ssize_t)?;
@@ -49,7 +49,7 @@ fn openat_create(dir: RawFd, name: &CStr, flags: libc::c_int, mode: u32) -> io::
     Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
-fn lstat_at(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
+pub(super) fn lstat_at(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
     // SAFETY: `libc::stat` is a plain C struct where zeroed bytes are valid before `fstatat` writes it.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `dir` is open, `name` is NUL-terminated, and `st` is writable.
@@ -68,12 +68,12 @@ fn readlink_at(dir: RawFd, name: &CStr) -> io::Result<Vec<u8>> {
     Ok(to)
 }
 
-fn rename_at(dir: RawFd, from: &CStr, to: &CStr) -> io::Result<()> {
+pub(super) fn rename_at(dir: RawFd, from: &CStr, to: &CStr) -> io::Result<()> {
     // SAFETY: `dir` is open; `from` and `to` are NUL-terminated.
     cvt(unsafe { libc::renameat(dir, from.as_ptr(), dir, to.as_ptr()) }).map(drop)
 }
 
-fn unlink_at(dir: RawFd, name: &CStr) -> io::Result<()> {
+pub(super) fn unlink_at(dir: RawFd, name: &CStr) -> io::Result<()> {
     // SAFETY: `dir` is open; `name` is NUL-terminated.
     cvt(unsafe { libc::unlinkat(dir, name.as_ptr(), 0) }).map(drop)
 }
@@ -83,7 +83,7 @@ fn unlink_dir_at(dir: RawFd, name: &CStr) -> io::Result<()> {
     cvt(unsafe { libc::unlinkat(dir, name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop)
 }
 
-fn mkdir_at(dir: RawFd, name: &CStr, mode: u32) -> io::Result<()> {
+pub(super) fn mkdir_at(dir: RawFd, name: &CStr, mode: u32) -> io::Result<()> {
     // SAFETY: `dir` is open; `name` is NUL-terminated.
     cvt(unsafe { libc::mkdirat(dir, name.as_ptr(), mode as libc::mode_t) }).map(drop)
 }
@@ -110,7 +110,7 @@ fn single_component(name: &str) -> io::Result<CString> {
 
 /// Only when running as root do links of another user need to be refused: a non-root process has
 /// no privilege to lend them.
-fn trusted_link_owner() -> Option<u32> {
+pub(super) fn trusted_link_owner() -> Option<u32> {
     (crate::effective_uid() == 0).then_some(0)
 }
 
@@ -121,7 +121,7 @@ fn split_components(bytes: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + 
 /// Resolves `path` into an open descriptor for its parent directory and the final file name.
 /// Every symbolic link along the parent path is checked against `trusted_uid`: when `Some(uid)`,
 /// a link whose owner is not `uid` is refused with `ELOOP`.
-fn open_parent(path: &Path, trusted_uid: Option<u32>) -> io::Result<(OwnedFd, CString)> {
+pub(super) fn open_parent(path: &Path, trusted_uid: Option<u32>) -> io::Result<(OwnedFd, CString)> {
     let raw = path.as_os_str().as_bytes();
     if raw.is_empty() || raw.ends_with(b"/") {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"));
