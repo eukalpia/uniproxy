@@ -421,6 +421,8 @@ async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
         let place = crowd::Place::wait().await;
+        // It begins now: the time in line is none of the server's, and the next one is due that much later.
+        let (started, era) = (rt::now(), server.era());
         let result = Box::pin(check_once(server, p, server.health())).await;
         drop(place);
         let took = rt::now().saturating_duration_since(started);
