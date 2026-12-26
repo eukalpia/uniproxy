@@ -159,3 +159,13 @@ fn a_bad_network_is_an_error_at_its_line() {
     let d = fail(&config("", "        option forwardfor except example.com\n", ""));
     assert!(has_error(&d, 4, "example.com"), "{d:#?}");
 }
+
+/// The header comes after the rules of the backend, and `allow` ends these only.
+#[test]
+fn an_allow_of_the_backend_does_not_leave_the_header_out() {
+    let (got, d) = rules(&config("", "", "    http-request allow if { path /open }\n    http-request deny if { path /shut }\n    option forwardfor header X-Client\n"));
+    assert_eq!(got[0], "set-var(txn.uniproxy.allowed) bool(true) if { path /open }");
+    assert_eq!(got[1], "deny if { path /shut } !{ var(txn.uniproxy.allowed) -m bool }");
+    assert!(got[2..].iter().any(|r| r == "add-header x-client %[src]"), "{got:#?}");
+    assert!(!d.iter().any(|x| x.message.contains("allow")), "nothing is lost: {d:#?}");
+}

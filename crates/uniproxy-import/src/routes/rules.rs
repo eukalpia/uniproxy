@@ -2,8 +2,10 @@
 
 use crate::cond::{self, Dnf, Prim};
 use crate::diag::Diags;
+use crate::env::Env;
 use crate::extras::{CacheDef, SRC_FILE};
 use crate::interp::{AclDef, CondSrc, Ctx, HttpAction, HttpRule, Proxy, UseRule};
+use crate::lexer;
 use std::collections::{HashMap, HashSet};
 use uniproxy_config::model::{NamedText, RuleText};
 
@@ -29,6 +31,52 @@ pub(super) fn verbatim_texts(rules: &[&HttpRule], response: bool) -> Vec<RuleTex
             _ => None,
         })
         .collect()
+}
+
+/// The rule `text`, where the term `holds` is true as well. `fails` is the same term turned round.
+pub(super) fn with_condition(text: &str, holds: &str, fails: &str) -> String {
+    let (head, expr) = match cond::of_rule(text) {
+        (_, None) => return format!("{text} if {holds}"),
+        // Not (what is there, or the other).
+        (_, Some(("unless", _))) => return format!("{text} || {fails}"),
+        (head, Some((_, expr))) => (head, expr),
+    };
+    let words = lexer::split(expr, &Env::default()).map(|s| s.words).unwrap_or_default();
+    let (mut out, mut done) = (format!("{head} if "), 0);
+    for last in cond::alternatives(&words).filter_map(|group| group.last()) {
+        out += &format!("{} {holds}", &expr[done..last.end]);
+        done = last.end;
+    }
+    out
+}
+
+/// What says that an `allow` has held.
+const ALLOWED: &str = "txn.uniproxy.allowed";
+
+/// The request rules of a section, for a list that goes on after them. In HAProxy `allow` ends the rules
+/// of its section only: the login of a statistics page and `option forwardfor` come after them all the
+/// same. In one list with those it would end them too, so here the rules behind an `allow` look whether
+/// it has held.
+pub(super) fn that_end_with_themselves(mut rules: Vec<RuleText>) -> Vec<RuleText> {
+    // The condition of an `allow`, which may be none.
+    let allow = |r: &RuleText| r.text.strip_prefix("allow").filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).map(|rest| rest.trim().to_owned());
+    if let Some(always) = rules.iter().position(|r| allow(r).is_some_and(|cond| cond.is_empty())) {
+        rules.truncate(always);
+    }
+    while rules.last().is_some_and(|r| allow(r).is_some()) {
+        rules.pop();
+    }
+    let has_held = format!("{{ var({ALLOWED}) -m bool }}");
+    let mut behind = false;
+    for r in &mut rules {
+        if let Some(cond) = allow(r) {
+            r.text = format!("set-var({ALLOWED}) bool(true) {cond}");
+            behind = true;
+        } else if behind {
+            r.text = with_condition(&r.text, &format!("!{has_held}"), &has_held);
+        }
+    }
+    rules
 }
 
 /// Есть ли в тексте правила слово `name` (без учёта регистра): признак, что правило трогает заголовок.
@@ -239,4 +287,41 @@ pub(super) fn check_front_native(front_rules: &[&HttpRule], used: &[&Proxy], cx:
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rule_text, that_end_with_themselves, with_condition};
+
+    #[test]
+    fn a_condition_is_added_to_every_kind_of_rule() {
+        for (rule, expected) in [
+            ("connection reject", "connection reject if { fe_name http }"),
+            ("connection reject if bad", "connection reject if bad { fe_name http }"),
+            ("connection reject if bad !ok || { src 10.0.0.1 } or worse", "connection reject if bad !ok { fe_name http } || { src 10.0.0.1 } { fe_name http } or worse { fe_name http }"),
+            ("connection reject unless ok || { src 10.0.0.1 }", "connection reject unless ok || { src 10.0.0.1 } || !{ fe_name http }"),
+            // What stands in quotes or in braces is no condition, and stays as it is written.
+            ("return string \"ask  if you\\tcan || not\"", "return string \"ask  if you\\tcan || not\" if { fe_name http }"),
+            ("deny\tif { path or || } ||\tbad", "deny if { path or || } { fe_name http } ||\tbad { fe_name http }"),
+        ] {
+            assert_eq!(with_condition(rule, "{ fe_name http }", "!{ fe_name http }"), expected);
+        }
+    }
+
+    #[test]
+    fn an_allow_ends_the_rules_of_its_section_and_nothing_after_them() {
+        let of = |rules: &[&str]| that_end_with_themselves(rules.iter().map(|r| rule_text(r, 1)).collect()).into_iter().map(|r| r.text).collect::<Vec<_>>();
+        assert_eq!(of(&["deny if bad", "allow"]), ["deny if bad"]);
+        assert_eq!(of(&["allow", "deny"]), [""; 0]);
+        assert_eq!(of(&["deny if bad", "allow if a", "allow unless b"]), ["deny if bad"]);
+        assert_eq!(
+            of(&["set-header X-A 1", "allow if a || b", "deny", "deny unless c"]),
+            [
+                "set-header X-A 1",
+                "set-var(txn.uniproxy.allowed) bool(true) if a || b",
+                "deny if !{ var(txn.uniproxy.allowed) -m bool }",
+                "deny unless c || { var(txn.uniproxy.allowed) -m bool }",
+            ]
+        );
+    }
 }

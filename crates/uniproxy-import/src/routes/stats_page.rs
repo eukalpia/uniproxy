@@ -7,7 +7,7 @@ use std::time::Duration;
 use uniproxy_config::model::{Action, Matcher, NamedText, Route, RuleText, Site, StatsPage, TcpListener};
 use uniproxy_config::stats_guard;
 
-use super::rules::{rule_text, verbatim_texts};
+use super::rules::{rule_text, that_end_with_themselves, verbatim_texts};
 use crate::interp::{Ctx, HttpRule, Mode, Proxy};
 
 /// A section that only shows statistics: `listen stats` with an address of its own.
@@ -34,6 +34,9 @@ pub(super) fn route_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Route> {
     // Rules of a backend come before its page; those of a frontend are rules of the site.
     let own: Vec<&HttpRule> = p.http_rules.iter().filter(|r| !r.frontend).collect();
     let mut http_request = verbatim_texts(&own, false);
+    if !s.rules.is_empty() {
+        http_request = that_end_with_themselves(http_request);
+    }
     http_request.extend(s.rules.iter().map(|(text, line)| rule_text(text, *line)));
     let own_name = p.name.clone().unwrap_or_default();
     let page = StatsPage {
