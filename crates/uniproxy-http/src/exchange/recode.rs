@@ -4,14 +4,17 @@
 //! This stands between the one who reads a body and the one who writes it, whatever protocols they speak:
 //! it takes the bytes as they are framed (a length, chunks) and gives chunks. A thousand bytes may become
 //! a million, so it gives a measured piece at a time, and it stops one that grows beyond all reason.
+//!
+//! The texts in an answer that others take the place of (`replace`) are changed here too, once it is open.
 
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::pin::pin;
 
 use uniproxy_buf::Buf;
-use uniproxy_compress::{Decoder, STEP};
+use uniproxy_compress::{Decoder, STEP, tells_of_the_coding};
 use uniproxy_h1::{BodyKind, ChunkedDecoder, Limits};
+use uniproxy_replace::Replacer;
 use uniproxy_rt::AsyncStream;
 
 use super::Coding;
@@ -24,6 +27,8 @@ const FREE: u64 = 1024 * 1024;
 pub(crate) enum Change {
     Open(Decoder),
     Pack(Coding),
+    /// The bytes stay as they are, as far as it goes here.
+    Keep,
 }
 
 /// How much may come out.
@@ -72,14 +77,22 @@ enum Framing {
 pub(crate) struct Recoder {
     framing: Framing,
     change: Change,
+    /// What it is given to then.
+    replacer: Option<Box<Replacer>>,
+    /// It gives the bytes without chunks around them.
+    bare: bool,
     bounds: Bounds,
     /// The input begins with so many bytes of the body, and so many of its framing behind them.
     held: usize,
     behind: usize,
     /// There is more to come out of `change` before more has to go in.
     full: bool,
+    /// And out of `replacer`.
+    waits: bool,
     /// Nothing of the body comes behind `held`.
     last: bool,
+    /// `change` has said all.
+    finished: bool,
     over: bool,
     /// Bytes of the body that have come, and what has become of them.
     came: u64,
@@ -94,7 +107,22 @@ impl Recoder {
             BodyKind::Chunked => Framing::Chunked(Box::new(ChunkedDecoder::keeping_trailers(limits))),
             BodyKind::UntilClose => Framing::Endless,
         };
-        Recoder { framing, change, bounds, held: 0, behind: 0, full: false, last: false, over: false, came: 0, made: 0 }
+        Recoder { framing, change, replacer: None, bare: false, bounds, held: 0, behind: 0, full: false, waits: false, last: false, finished: false, over: false, came: 0, made: 0 }
+    }
+
+    /// What comes out goes through `replacer`.
+    pub fn with(self, replacer: Box<Replacer>) -> Recoder {
+        Recoder { replacer: Some(replacer), ..self }
+    }
+
+    /// For a client that knows no chunks (HTTP/1.0): the body ends with the connection.
+    pub fn bare(self) -> Recoder {
+        Recoder { bare: true, ..self }
+    }
+
+    /// How what comes out is framed.
+    pub fn gives(&self) -> BodyKind {
+        if self.bare { BodyKind::UntilClose } else { BodyKind::Chunked }
     }
 
     /// All of it has come out, the end of the body as well.
@@ -115,10 +143,10 @@ impl Recoder {
         let (mut used, mut plain, mut fed) = (0, Vec::new(), false);
         let mut again = false;
         while !self.over {
-            if self.held > 0 || self.full {
+            if self.held > 0 || self.full || self.waits {
                 let n = self.change(&input[used..used + self.held], &mut plain)?;
                 (used, self.held, fed) = (used + n, self.held - n, true);
-                if self.full || plain.len() >= STEP {
+                if self.full || self.waits || plain.len() >= STEP {
                     again = true;
                     break;
                 }
@@ -126,6 +154,10 @@ impl Recoder {
                 used += std::mem::take(&mut self.behind);
                 if self.last {
                     self.finish(&mut plain)?;
+                    if !self.over {
+                        again = true;
+                        break;
+                    }
                 } else if !self.unframe(&input[used..], &mut used)? {
                     break;
                 }
@@ -138,14 +170,17 @@ impl Recoder {
             // Who sends a body in pieces wants them to arrive.
             encoder.flush(&mut plain).map_err(|_| Fault::Corrupt)?;
         }
-        if !plain.is_empty() {
+        if self.bare {
+            out.append(&mut plain);
+        } else if !plain.is_empty() {
             out.extend_from_slice(format!("{:x}\r\n", plain.len()).as_bytes());
             out.extend_from_slice(&plain);
             out.extend_from_slice(b"\r\n");
         }
-        if self.over {
+        if self.over && !self.bare {
             match &self.framing {
-                Framing::Chunked(framing) => last_chunk(framing.trailers().map(|h| (h.name, h.value)), out),
+                // (A checksum is of bytes that are others now.)
+                Framing::Chunked(framing) => last_chunk(framing.trailers().map(|h| (h.name, h.value)).filter(|(name, _)| !tells_of_the_coding(name)), out),
                 _ => last_chunk(std::iter::empty(), out),
             }
         }
@@ -179,6 +214,20 @@ impl Recoder {
 
     /// Returns how much of `input` is used up.
     fn change(&mut self, input: &[u8], plain: &mut Vec<u8>) -> Result<usize, Fault> {
+        let Some(mut replacer) = self.replacer.take() else { return self.recode(input, plain) };
+        let mut used = 0;
+        // (What is there goes on before more comes to it.)
+        if !self.waits {
+            let mut text = Vec::new();
+            used = self.recode(input, &mut text)?;
+            replacer.push(&text);
+        }
+        self.waits = replacer.pull(plain, STEP, false);
+        self.replacer = Some(replacer);
+        Ok(used)
+    }
+
+    fn recode(&mut self, input: &[u8], plain: &mut Vec<u8>) -> Result<usize, Fault> {
         let had = plain.len();
         let used = match &mut self.change {
             Change::Open(decoder) => {
@@ -189,6 +238,11 @@ impl Recoder {
             Change::Pack(encoder) => {
                 let some = &input[..input.len().min(STEP)];
                 encoder.encode(some, plain).map_err(|_| Fault::Corrupt)?;
+                some.len()
+            }
+            Change::Keep => {
+                let some = &input[..input.len().min(STEP)];
+                plain.extend_from_slice(some);
                 some.len()
             }
         };
@@ -202,11 +256,14 @@ impl Recoder {
     }
 
     fn finish(&mut self, plain: &mut Vec<u8>) -> Result<(), Fault> {
-        match &mut self.change {
-            Change::Open(decoder) => decoder.finish().map_err(|_| Fault::Corrupt)?,
-            Change::Pack(encoder) => encoder.finish(plain).map_err(|_| Fault::Corrupt)?,
+        if !std::mem::replace(&mut self.finished, true) {
+            match &mut self.change {
+                Change::Open(decoder) => decoder.finish().map_err(|_| Fault::Corrupt)?,
+                Change::Pack(encoder) => encoder.finish(plain).map_err(|_| Fault::Corrupt)?,
+                Change::Keep => {}
+            }
         }
-        self.over = true;
+        self.over = !self.replacer.as_mut().is_some_and(|r| r.pull(plain, STEP, true));
         Ok(())
     }
 }

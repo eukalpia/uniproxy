@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use uniproxy_cache::disk::{Disk, DiskConfig, Host, Volume};
 use uniproxy_cache::{Cache, CacheConfig, Forgotten, fingerprint};
 use uniproxy_config::Config;
-use uniproxy_config::model::{Route, RuleText, Site, SiteCache};
+use uniproxy_config::model::{ReplaceUse, Route, RuleText, Site, SiteCache};
 use uniproxy_route::{RouteId, Router};
 use uniproxy_rt::file::OwnDir;
 use uniproxy_rt::{self as rt, note};
@@ -108,10 +108,16 @@ fn shape(site: &Site, route: &Route) -> String {
     let texts = |rules: &[RuleText]| rules.iter().map(|r| r.text.clone()).collect::<Vec<_>>();
     let acls: Vec<_> = site.acls.iter().map(|acl| (&acl.name, &acl.body.text)).collect();
     let matcher = &route.matcher;
+    let replaced = |r: &Option<ReplaceUse>| match r {
+        Some(ReplaceUse::On(r)) => Some((r.strings.iter().map(|s| (s.from.clone(), s.to.text.clone(), s.once)).collect::<Vec<_>>(), r.types.clone(), r.ignore_case)),
+        Some(ReplaceUse::Off) | None => None,
+    };
+    // (Without the key the shape is the one that it was before there was such a key.)
+    let replace = replaced(if route.replace.is_some() { &route.replace } else { &site.replace }).map(|r| format!("{r:?}")).unwrap_or_default();
     let of_site = (&site.host, acls, texts(&site.http_request), texts(&site.http_response), &site.response_headers, &site.compress, &site.decompress, texts(&site.spoe));
     let of_route = (texts(&route.http_request), texts(&route.http_response), &route.headers, &route.response_headers, texts(&route.spoe));
     let takes = (route.name.as_ref().map(|n| &n.name), &matcher.path, &matcher.methods, &matcher.headers, &matcher.query, matcher.cond.as_ref().map(|c| &c.text));
-    format!("{of_site:?}{of_route:?}{takes:?}")
+    format!("{of_site:?}{of_route:?}{takes:?}{replace}")
 }
 
 impl HttpService {

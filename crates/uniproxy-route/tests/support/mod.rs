@@ -71,6 +71,7 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         forward_auth: Default::default(),
         tracing: None,
         max_body: None,
+        replace: None,
         log: None,
         host: host.to_string(),
         tls: TlsMode::Off,

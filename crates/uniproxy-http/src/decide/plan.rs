@@ -18,6 +18,7 @@ use crate::exchange::{CompressReq, Recoded, for_server};
 use crate::fastcgi::Asked;
 use crate::files::{Ask, Quick};
 use crate::head::{self, Outgoing, method_bytes, own_response};
+use crate::replace::Replace;
 use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot, Shared};
 use crate::service::{HttpService, ProxyRoute, RouteRt};
 use crate::stick::Sticking;
@@ -183,7 +184,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     if received.method == Method::Connect {
         return Err(d.error(Some(route), 501)); // forward proxying is not a reverse proxy's job
     }
-    if d.quick && let Some(file) = quick(d, &decided, proxy) {
+    if d.quick && proxy.replace.is_none() && let Some(file) = quick(d, &decided, proxy) {
         return Err(Halt::Over(Over::File(file)));
     }
     let fastcgi = decided.fastcgi.take().map(Rc::new);
@@ -229,7 +230,10 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let onward = for_server(&d.w.svc, proxy, &req, d.body, max_body).map_err(|()| d.error(Some(route), 415))?;
     let sent_body = if onward.body.is_some() { BodyKind::Chunked } else { d.body };
     let files = proxy.files.as_deref();
-    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, &d.target.origin, received.method == Method::Head, d.body));
+    // (A file that is compressed already has no text to replace.)
+    let plain = proxy.replace.is_some().then(|| headers.iter().filter(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding")).copied().collect::<Vec<_>>());
+    let asked = Request { headers: plain.as_deref().unwrap_or(req.headers), ..req };
+    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &asked, &d.target.origin, received.method == Method::Head, d.body));
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
     let cached = match if upgrade || alone { Ok(Cached::default()) } else { cache(d, &req, host, route, edits) } {
@@ -268,7 +272,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         stored: cached.stored,
         cache_inval: cached.inval,
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req))),
-        snapshot: (rules_on_response(d, route) || proxy.pool.introduces()).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
+        snapshot: (rules_on_response(d, route) || proxy.pool.introduces() || proxy.replace.as_deref().is_some_and(Replace::asks)).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
         packets: edits.map(Edits::to_server).unwrap_or_default(),
         pace,

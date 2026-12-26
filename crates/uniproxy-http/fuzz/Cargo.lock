@@ -1359,6 +1359,7 @@ dependencies = [
  "uniproxy-log",
  "uniproxy-pace",
  "uniproxy-quic",
+ "uniproxy-replace",
  "uniproxy-route",
  "uniproxy-rt",
  "uniproxy-rules",
@@ -1414,6 +1415,13 @@ dependencies = [
  "uniproxy-addr",
  "uniproxy-io",
  "uniproxy-rt",
+]
+
+[[package]]
+name = "uniproxy-replace"
+version = "0.0.0"
+dependencies = [
+ "aho-corasick",
 ]
 
 [[package]]

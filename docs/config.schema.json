@@ -3145,6 +3145,101 @@
       ],
       "description": "option redispatch: true, false или целое (интервал). По умолчанию false."
     },
+    "replace": {
+      "anyOf": [
+        {
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "description": "Что искать, как есть: не регулярное выражение.",
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "once": {
+                "default": false,
+                "description": "Только первое вхождение в ответе.",
+                "type": "boolean"
+              },
+              "to": {
+                "description": "Что поставить вместо. С %[...] — формат журнала, который вычисляется один раз на ответ.",
+                "maxLength": 65536,
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ignore_case": {
+              "default": false,
+              "description": "Не различать регистр латинских букв.",
+              "type": "boolean"
+            },
+            "strings": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "from": {
+                    "description": "Что искать, как есть: не регулярное выражение.",
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "once": {
+                    "default": false,
+                    "description": "Только первое вхождение в ответе.",
+                    "type": "boolean"
+                  },
+                  "to": {
+                    "description": "Что поставить вместо. С %[...] — формат журнала, который вычисляется один раз на ответ.",
+                    "maxLength": 65536,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array"
+            },
+            "types": {
+              "description": "Типы содержимого. По умолчанию [text/html].",
+              "items": {
+                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "strings"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Замена строк в телах ответов."
+    },
     "retryOn": {
       "anyOf": [
         {
@@ -3690,6 +3785,9 @@
         },
         "redispatch": {
           "$ref": "#/$defs/redispatch"
+        },
+        "replace": {
+          "$ref": "#/$defs/replace"
         },
         "response_headers": {
           "$ref": "#/$defs/headerRules",
@@ -4758,6 +4856,9 @@
         "redispatch": {
           "$ref": "#/$defs/redispatch",
           "description": "Только вместе с to."
+        },
+        "replace": {
+          "$ref": "#/$defs/replace"
         },
         "response_headers": {
           "$ref": "#/$defs/headerRules",

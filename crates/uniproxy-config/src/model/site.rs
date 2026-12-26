@@ -64,6 +64,8 @@ pub struct Site {
     pub tracing: Option<super::tracing::TraceUse>,
     /// `max_body` маршрутов без своего: `None` — `limits.max_body`.
     pub max_body: Option<MaxBody>,
+    /// `replace` маршрутов без своего.
+    pub replace: Option<super::replace::ReplaceUse>,
 }
 
 /// Сжатие ответов (`compress: on` или блок).

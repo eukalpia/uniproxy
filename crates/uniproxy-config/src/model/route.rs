@@ -4,6 +4,7 @@ use super::forward_auth::AuthUse;
 use super::global::ByteSize;
 use super::mirror::Mirror;
 use super::proxy::Proxy;
+use super::replace::ReplaceUse;
 use super::stats_page::StatsPage;
 
 /// Строка правила в синтаксисе HAProxy и её место в файле (для сообщений об ошибках).
@@ -76,6 +77,8 @@ pub struct Route {
     pub max_body: Option<MaxBody>,
     /// `mirror`: who gets copies of the requests that go to the servers of this route.
     pub mirror: Option<Mirror>,
+    /// `replace`: `None` — как у сайта.
+    pub replace: Option<ReplaceUse>,
     /// The route stands for the servers of a `mirror`, and not in the file. Only copies come to it.
     pub for_copies: bool,
 }
@@ -98,6 +101,7 @@ impl Route {
             tracing: None,
             max_body: None,
             mirror: None,
+            replace: None,
             for_copies: false,
         }
     }

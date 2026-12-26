@@ -54,6 +54,7 @@ mod compress_schema;
 mod config_hardening;
 mod names;
 mod server_ids;
+mod replace;
 mod server_cookie;
 mod server_options;
 mod server_socket;

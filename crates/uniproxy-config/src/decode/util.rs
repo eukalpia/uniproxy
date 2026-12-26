@@ -295,6 +295,21 @@ pub(super) fn string_list(d: &mut Diags, node: &Node, what: &str) -> Option<Vec<
     Some(out)
 }
 
+/// `types`: types of content (`text/html`, `text/*`), in lower case.
+pub(super) fn content_types(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
+    let (mut out, mut ok) = (Vec::new(), true);
+    for (t, pos) in string_list(d, node, "types")? {
+        let valid = t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('/') && t.bytes().all(|c| c.is_ascii_graphic() && c != b';'));
+        if valid {
+            out.push(t.to_ascii_lowercase());
+        } else {
+            d.err(pos, format!("неверный тип содержимого \"{t}\""), Some("вида text/html, text/* или application/json".into()));
+            ok = false;
+        }
+    }
+    ok.then_some(out)
+}
+
 pub(super) fn plain_or_text_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
     typed(d, node, value::parse_balance)
 }

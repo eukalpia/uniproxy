@@ -79,6 +79,14 @@ pub(crate) fn for_server<'a>(svc: &HttpService, route: &'a ProxyRoute, req: &Req
         let headers = onward.headers.get_or_insert_with(|| req.headers.to_vec());
         headers.retain(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding"));
     }
+    if route.replace.is_some() {
+        // Its answers have to be read here.
+        let headers = onward.headers.get_or_insert_with(|| req.headers.to_vec());
+        headers.retain(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding"));
+        if route.openings.as_deref().is_none_or(|o| o.response.is_none()) {
+            headers.push(Header { name: b"accept-encoding", value: b"identity" });
+        }
+    }
     if let Some(openings) = route.openings.as_deref()
         && let Some(responses) = &openings.response
     {
@@ -103,7 +111,8 @@ fn takes_one_of(policy: &Policy, req: &Request<'_, '_>) -> bool {
 /// What becomes of the body of a response that the server has compressed, and the headers without what they
 /// say of that. `None`: it goes on as it is. `Err`: it must not.
 pub(crate) fn opened_response(svc: &HttpService, route: &ProxyRoute, resp: &Response<'_, '_>, body: BodyKind, asked_head: bool) -> Result<Option<(Recoder, Owned)>, ()> {
-    let Some(opening) = route.openings.as_deref().and_then(|o| o.response.as_ref()) else { return Ok(None) };
+    let own = route.openings.as_deref().and_then(|o| o.response.as_ref());
+    let Some(opening) = own.or_else(|| Some(&route.replace.as_deref().filter(|r| r.takes(resp))?.opening)) else { return Ok(None) };
     // (A 304 tells of the body that a cache has.)
     if body == BodyKind::None && !(asked_head && resp.status != 304) {
         return Ok(None);

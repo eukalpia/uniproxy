@@ -258,6 +258,26 @@ fn every_coding_is_stored_for_those_who_take_it() {
     });
 }
 
+/// What is stored has the new text (`replace`). A process that replaces something else fetches the page again.
+#[test]
+fn a_page_with_another_text_is_another_page() {
+    let place = Arc::new(Place::new("replaced"));
+    rt::block_on(async {
+        let page = [&b"OLD"[..], &letters(100_000)].concat();
+        let b = backend(move |_| answer("content-type: text/html\r\n", &page));
+        for (to, fetched) in [("one", 1), ("one", 1), ("two", 2), ("one", 2)] {
+            let (p, at) = (place.proxy(b.addr, &format!("    replace: [{{ from: OLD, to: {to} }}]\n")).await, place.clone());
+            client(move || {
+                let r = at.get(p, "/", "");
+                assert!(r.body == [to.as_bytes(), &letters(100_000)].concat(), "{to}: {}", r.head);
+            })
+            .await;
+            place.until(|now| now.files == fetched).await;
+            assert_eq!(asked(&b), fetched, "{to}");
+        }
+    });
+}
+
 #[test]
 fn an_answer_that_the_server_cuts_is_not_stored() {
     let place = Arc::new(Place::new("cut"));

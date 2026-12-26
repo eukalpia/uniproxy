@@ -1,0 +1,19 @@
+[package]
+autotests = false
+name = "uniproxy-replace"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Finds many strings in one pass. The regular expressions of the rules have brought it along already.
+aho-corasick = "1.1"
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

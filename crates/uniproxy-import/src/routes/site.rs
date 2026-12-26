@@ -80,6 +80,7 @@ pub(super) fn build_site(
         forward_auth: Default::default(),
         tracing: None,
         max_body: None,
+        replace: None,
     }
 }
 

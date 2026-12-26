@@ -40,6 +40,7 @@ mod mux;
 mod persist;
 mod place;
 mod pool;
+mod replace;
 mod reply;
 mod serve;
 mod server_conn;

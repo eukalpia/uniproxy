@@ -61,6 +61,7 @@ mod listen_opts;
 mod mail;
 mod max_body;
 mod mirror;
+mod replace;
 mod peers;
 mod proxy_from;
 mod vrrp;

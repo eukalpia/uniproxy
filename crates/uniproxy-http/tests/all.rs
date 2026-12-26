@@ -80,6 +80,7 @@ mod own_connections;
 mod pins;
 mod proxy;
 mod proxy_v2;
+mod replace;
 mod resting;
 mod response_body;
 mod rests;

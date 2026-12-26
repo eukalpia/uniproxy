@@ -1,4 +1,5 @@
-//! The body of a response that a server has compressed, opened as it comes.
+//! The body of a response that is another one for the client, made as it comes: one that a server has
+//! compressed is opened, and texts in it are replaced.
 
 use std::cell::RefCell;
 use std::io;
@@ -7,27 +8,42 @@ use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::recode::{Fault, Recoder};
+use crate::files::Reader;
 use crate::server_conn::ServerConn;
 
-/// Reads from a server and gives chunks, which is what becomes of the body.
+/// Where the bytes come from.
+pub(crate) enum Raw<'a> {
+    Server(&'a ServerConn),
+    Files(&'a Reader),
+}
+
+/// Reads them and gives what becomes of the body, framed as [`Recoder::gives`] says.
 pub(crate) struct Opened<'a> {
-    server: &'a ServerConn,
+    raw: Raw<'a>,
     state: RefCell<State>,
 }
 
 struct State {
     recoder: Recoder,
-    /// What has come from the server and is not used yet. Not here while more is being read.
+    /// What has come and is not used yet. Not here while more is being read.
     input: Option<Buf>,
     /// What has become of it, and how much of that is gone.
     out: Vec<u8>,
     gone: usize,
+    /// It is broken: nothing comes after that.
+    fault: Option<Fault>,
 }
 
 impl<'a> Opened<'a> {
     /// `input`: what has come behind the head.
-    pub fn new(server: &'a ServerConn, recoder: Recoder, input: Option<Buf>) -> Opened<'a> {
-        Opened { server, state: RefCell::new(State { recoder, input, out: Vec::new(), gone: 0 }) }
+    pub fn new(raw: Raw<'a>, recoder: Recoder, input: Option<Buf>) -> Opened<'a> {
+        Opened { raw, state: RefCell::new(State { recoder, input, out: Vec::new(), gone: 0, fault: None }) }
+    }
+
+    /// Puts into `buf` what can be had without reading, as far as there is room.
+    pub fn at_hand(&self, buf: &mut Buf) {
+        let mut state = self.state.borrow_mut();
+        while !buf.spare_mut().is_empty() && matches!(state.next(buf), Ok(Some(1..))) {}
     }
 
     /// The body has come to its end, and nothing behind it.
@@ -45,7 +61,10 @@ impl<'a> Opened<'a> {
             }
             let mut input = self.state.borrow_mut().input.take().unwrap_or_else(|| rt::buf_pool().get());
             input.compact();
-            let (got, input) = self.server.recv(input).await;
+            let (got, input) = match self.raw {
+                Raw::Server(server) => server.recv(input).await,
+                Raw::Files(file) => file.recv(input).await,
+            };
             let mut state = self.state.borrow_mut();
             state.input = Some(input);
             match got {
@@ -76,7 +95,10 @@ impl State {
             }
             (self.out, self.gone) = (Vec::new(), 0);
             let input = self.input.as_mut().expect("nobody reads now");
-            let step = self.recoder.step(input.as_slice(), &mut self.out)?;
+            if let Some(fault) = self.fault {
+                return Err(fault);
+            }
+            let step = self.recoder.step(input.as_slice(), &mut self.out).inspect_err(|fault| self.fault = Some(*fault))?;
             input.advance(step.used);
             if self.out.is_empty() && !step.again {
                 return Ok(None);

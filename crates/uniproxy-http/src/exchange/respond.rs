@@ -13,12 +13,14 @@ use uniproxy_core::sessions::Session;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, AsyncStream as _, Parting, note};
-use uniproxy_rules::{Bandwidth, Suspend, TimeoutKind, Verdict};
+use uniproxy_rules::logfmt::RuleInfo;
+use uniproxy_rules::{Bandwidth, LogFmt, Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
 use super::ahead::Ahead;
 use super::checkcache;
-use super::opened::Opened;
+use super::opened::{Opened, Raw};
+use super::recode::{Bounds, Change, Recoder};
 use super::{Answer, Body, Caller, Exchange, Fail, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
@@ -161,7 +163,27 @@ pub(super) async fn respond<O: Outlet>(
         Some(fields) => Response { headers: fields, ..resp },
         None => resp,
     };
-    let shown_kind = if recoder.is_some() && shown_kind != BodyKind::None { BodyKind::Chunked } else { shown_kind };
+    // So does everybody with its texts replaced.
+    let retold = match &route.replace {
+        Some(replace) if !upgrade => {
+            let value = |format: &LogFmt| rendered(format, &pages, &resp, Some((server, lease, *reused)), ex);
+            replace.retell(&resp, kind, plan.client_head || plan.server_head, value)
+        }
+        _ => None,
+    };
+    let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer));
+    let retold_fields = retold_fields.as_deref().map(borrowed);
+    let resp = match &retold_fields {
+        Some(fields) => Response { headers: fields, ..resp },
+        None => resp,
+    };
+    let recoder = match replacer {
+        Some(replacer) => Some(recoder.unwrap_or_else(|| Recoder::new(kind, Change::Keep, Bounds::default(), w.svc.limits)).with(replacer)),
+        None => recoder,
+    };
+    // (Who knows of interim responses knows of chunks: both came with HTTP/1.1.)
+    let recoder = if plan.interim { recoder } else { recoder.map(Recoder::bare) };
+    let shown_kind = recoder.as_ref().filter(|_| shown_kind != BodyKind::None).map_or(shown_kind, Recoder::gives);
 
     // (A copy of what has come behind the head: `resp` lies in the buffer.)
     let sees_body = w.svc.site_ext[plan.site].rules_see_response && !upgrade && shown_kind != BodyKind::None;
@@ -336,7 +358,7 @@ pub(super) async fn respond<O: Outlet>(
             buf = ahead.buf;
             ahead.opened
         }
-        _ => recoder.filter(|_| shown_kind != BodyKind::None).map(|recoder| Box::new(Opened::new(server, recoder, buf.replace(rt::buf_pool().get())))),
+        _ => recoder.filter(|_| shown_kind != BodyKind::None).map(|recoder| Box::new(Opened::new(Raw::Server(server), recoder, buf.replace(rt::buf_pool().get())))),
     };
     let relayed = {
         let relay = pin!(out.relay(Body {
@@ -407,6 +429,19 @@ fn stick_stores(pages: &Pages<'_>, plan: &mut Plan, resp: &Response<'_, '_>, ser
         });
     }
     st.commit(lease.server().stick_id(), crate::stick::clock(w.svc.epoch));
+}
+
+/// What `format` says of a response, as the rules on it would see it; `server` as in [`response_rules`].
+pub(super) fn rendered(format: &LogFmt, pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, ex: &Exchange) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(snap) = pages.snap {
+        snap.with_ctx(pages.w, pages.site, pages.route, |req| {
+            let backend = server.map(|(server, lease, reused)| backend_view(server, lease, reused));
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, body: None, backend, ex };
+            format.render_raw(&ctx, &RuleInfo(&ctx), &mut uniproxy_acl::conv::Scratch::default(), &mut out);
+        });
+    }
+    out
 }
 
 /// What the rules made of a response.

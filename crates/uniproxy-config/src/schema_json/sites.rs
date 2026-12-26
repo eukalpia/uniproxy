@@ -45,6 +45,28 @@ pub(super) fn mirror_schema() -> Value {
     block
 }
 
+/// `replace` of a site or of a route.
+pub(super) fn replace_schema() -> Value {
+    let one = object(
+        json!({
+            "from": { "type": "string", "minLength": 1, "maxLength": 1024, "description": "Что искать, как есть: не регулярное выражение." },
+            "to": { "type": "string", "maxLength": 65536, "description": "Что поставить вместо. С %[...] — формат журнала, который вычисляется один раз на ответ." },
+            "once": { "type": "boolean", "default": false, "description": "Только первое вхождение в ответе." }
+        }),
+        &["from", "to"],
+    );
+    let list = json!({ "type": "array", "minItems": 1, "maxItems": 100, "items": one });
+    let block = object(
+        json!({
+            "strings": list,
+            "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию [text/html]." },
+            "ignore_case": { "type": "boolean", "default": false, "description": "Не различать регистр латинских букв." }
+        }),
+        &["strings"],
+    );
+    json!({ "description": "Замена строк в телах ответов.", "anyOf": [{ "enum": ["off"] }, list, block] })
+}
+
 /// Rules that tie `files` to the other keys of a route, or of a site in short form. `strip` needs a
 /// route with a prefix, which a site in short form is not.
 fn files_conditions(route: bool) -> Vec<Value> {
@@ -166,6 +188,7 @@ pub(super) fn site_schema() -> Value {
             "forward_auth": { "$ref": "#/$defs/forwardAuth" },
             "tracing": { "$ref": "#/$defs/traceUse" },
             "max_body": { "$ref": "#/$defs/maxBody" },
+            "replace": { "$ref": "#/$defs/replace" },
             "mirror": { "$ref": "#/$defs/mirror", "description": "Только вместе с to. Копии запросов другим серверам." },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
@@ -278,6 +301,7 @@ pub(super) fn route_schema() -> Value {
             "forward_auth": { "$ref": "#/$defs/forwardAuth" },
             "tracing": { "$ref": "#/$defs/traceUse" },
             "max_body": { "$ref": "#/$defs/maxBody" },
+            "replace": { "$ref": "#/$defs/replace" },
             "mirror": { "$ref": "#/$defs/mirror" },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
