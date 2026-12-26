@@ -18,11 +18,12 @@ fn of_route(block: &str) -> Result<ServerSocket, String> {
 
 #[test]
 fn a_route_says_how_its_servers_are_reached() {
-    let s = of_route("{source: 10.0.0.5, interface: eth1, keepalive: {idle: 60s}, nolinger: true, tcp_user_timeout: 30s, tfo: true, congestion_control: bbr, tcp_md5: secret, socks4: \"127.0.0.1:1080\"}").unwrap();
+    let s = of_route("{source: 10.0.0.5, interface: eth1, namespace: blue, keepalive: {idle: 60s}, nolinger: true, tcp_user_timeout: 30s, tfo: true, congestion_control: bbr, tcp_md5: secret, socks4: \"127.0.0.1:1080\"}").unwrap();
     let want = ServerSocket {
         source: Some(Source { addr: "10.0.0.5:0".parse().unwrap(), ports: None }),
         transparent: None,
         interface: Some("eth1".into()),
+        namespace: Some("blue".into()),
         keepalive: Some(TcpKeepAlive { idle: Some(Duration::from_secs(60)), ..Default::default() }),
         nolinger: true,
         tcp_user_timeout: Some(Duration::from_secs(30)),

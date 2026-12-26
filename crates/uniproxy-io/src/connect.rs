@@ -17,6 +17,8 @@ pub struct ConnectOpts {
     pub source: Option<Source>,
     /// The interface that it goes through, whatever the routes say (Linux).
     pub interface: Option<Box<str>>,
+    /// The network namespace that it goes out of (Linux). `None`: that of the process.
+    pub namespace: Option<Box<str>>,
     /// TCP Fast Open (Linux): the first bytes go with the first packet. The system then waits for
     /// these bytes, so it is only for a connection on which this side begins to speak at once.
     pub tfo: bool,
@@ -58,6 +60,17 @@ pub fn socket_for(addr: Addr, opts: &ConnectOpts) -> io::Result<Sock> {
     made.map_err(of_its_kind)
 }
 
+/// The first half of [`socket_for`] where `opts` name a namespace: another thread makes the socket there, and
+/// this one waits for it.
+pub fn made_elsewhere(addr: &SocketAddr, namespace: &str) -> io::Result<Sock> {
+    sock::raw_tcp_in(namespace, addr).map_err(of_its_kind)
+}
+
+/// The second half: `s`, which is to connect to `addr`, gets the options.
+pub fn with_options(s: Sock, addr: &SocketAddr, opts: &ConnectOpts) -> io::Result<Sock> {
+    sock::prepare_stream(s.as_raw_fd()).and_then(|()| prepared(s, addr, opts)).map_err(of_its_kind)
+}
+
 /// (These have no kind of their own.)
 fn of_its_kind(e: io::Error) -> io::Error {
     match e.raw_os_error() {
@@ -86,7 +99,13 @@ pub fn failed_here(e: &io::Error) -> bool {
 }
 
 fn tcp_for(addr: &SocketAddr, opts: &ConnectOpts) -> io::Result<Sock> {
-    let s = sock::tcp_for(addr)?;
+    match &opts.namespace {
+        None => prepared(sock::tcp_for(addr)?, addr, opts),
+        Some(name) => with_options(made_elsewhere(addr, name)?, addr, opts),
+    }
+}
+
+fn prepared(s: Sock, addr: &SocketAddr, opts: &ConnectOpts) -> io::Result<Sock> {
     sock::apply_stream(&s, &opts.stream)?;
     let fd = s.as_raw_fd();
     sockbuf::apply_server(fd)?;

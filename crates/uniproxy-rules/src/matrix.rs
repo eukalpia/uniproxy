@@ -170,7 +170,7 @@ pub const IMPLEMENTED: &[&str] = &[
 pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("cache-store", "a route says what is cached (`cache`)"),
     ("cache-use", "a route says what is cached (`cache`)"),
-    ("set-nice", "request priority is not implemented"),
+    ("set-nice", "a thread serves its requests in turn, and none has a priority"),
     ("strict-mode", "strict-mode is not implemented"),
     ("use-service", "built-in services are not implemented"),
 ];
@@ -273,7 +273,7 @@ pub const TCP_IMPLEMENTED: &[&str] = &[
 pub const TCP_NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("attach-srv", "server attachment is not implemented"),
     ("expect-netscaler-cip", "the NetScaler Client IP protocol is not implemented"),
-    ("set-nice", "request priority is not implemented"),
+    ("set-nice", "a thread serves its requests in turn, and none has a priority"),
     ("set-retries", "L7 retries are not implemented"),
     ("switch-mode", "a TCP listener does not become a site"),
     ("use-service", "the metrics are at the admin address"),

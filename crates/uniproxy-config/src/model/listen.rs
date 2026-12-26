@@ -124,6 +124,8 @@ pub struct ListenOptions {
     pub proto: Option<HttpProto>,
     /// HAProxy `option socket-stats`: у каждого адреса слушателя своя строка в статистике.
     pub socket_stats: bool,
+    /// Сетевое пространство имён, в котором открыт порт (HAProxy `namespace`; Linux).
+    pub namespace: Option<String>,
     /// Права на файл unix-сокета. `None`: 0660.
     pub mode: Option<u32>,
     /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.

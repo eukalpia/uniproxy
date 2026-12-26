@@ -483,6 +483,9 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "monitor-uri" => monitor::uri(p, d, cx, inherited),
         "monitor" => monitor::fail(p, d, cx, inherited),
         "stats" => stats::directive(p, d, cx, inherited),
+        "http-request" | "http-response" | "http-after-response" | "tcp-request" | "tcp-response" if sets_nice(d) => {
+            cx.diags.warn(line, format!("{kw}: set-nice опущен: потоки не делят запросы на важные и неважные, каждый обслуживается по очереди"));
+        }
         "http-request" => http_request(p, d, cx, inherited),
         "http-response" => http_response(p, d, cx, inherited),
         "tcp-request" => tcp_request(p, d, cx, inherited),
@@ -692,4 +695,10 @@ fn one_number(args: &[Word], line: usize, name: &str, cx: &mut Ctx<'_>) -> Optio
             None
         }
     }
+}
+
+/// A rule that only says how often its task gets a turn: `http-request set-nice <n>`, `tcp-request content set-nice <n>`.
+fn sets_nice(d: &Directive) -> bool {
+    let of_tcp = d.words[0].text.starts_with("tcp-");
+    d.words.get(if of_tcp { 2 } else { 1 }).is_some_and(|action| action.is("set-nice"))
 }

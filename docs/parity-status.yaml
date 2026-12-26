@@ -1413,6 +1413,10 @@
   status: done
   ours: "crates/uniproxy-core/src/lb/ranks.rs, crates/uniproxy-core/src/lb/queue.rs; тесты an_offset_is_a_matter_of_time, a_rank_goes_by_class_then_by_time_then_by_turn, a_priority_is_an_expression_and_is_cut_to_its_limits"
   note: "время в очереди не переполняется: кто ждёт дольше 8 минут, не становится первым, как в HAProxy"
+"action/set-nice":
+  status: n/a
+  ours: "нет; импорт: предупреждение, crates/uniproxy-import/src/interp.rs (sets_nice); в правилах своей конфигурации — ошибка"
+  note: "поток обслуживает свои запросы по очереди, и важных среди них нет; порядок в очереди к серверам задают set-priority-class и set-priority-offset"
 "action/set-retries":
   status: done
   ours: "crates/uniproxy-rules/src/parse/timing.rs; crates/uniproxy-http/tests/timing_rules.rs: тест set_retries_replaces_the_route_count"
@@ -1477,6 +1481,18 @@
   status: replaced
   ours: "tls.curves -> crates/uniproxy-tls/src/params.rs (CURVES); тесты negotiated_suite_and_curve_are_the_configured_ones_in_tls12, npn_and_ecdhe_on_a_bind_are_refused"
   note: "одна кривая ecdhe — частный случай списка curves (HAProxy сам не смотрит на ecdhe, когда есть curves); импорт отвечает ошибкой и просит curves"
+"bind/namespace":
+  status: partial
+  ours: "namespace у listen и tcp[].listen -> crates/uniproxy-io/src/netns.rs; импорт: crates/uniproxy-import/src/interp/bind.rs; тесты as_root_sockets_are_made_in_a_namespace_also_after_root_is_gone, a_network_namespace_is_a_name, network_namespaces_go_with_the_listener_and_the_servers"
+  note: "один адрес с портом нельзя слушать сразу в двух пространствах; у HTTP/3 и UDP ключа нет"
+"bind/nice":
+  status: n/a
+  ours: "нет; импорт: предупреждение, crates/uniproxy-import/src/interp/bind.rs"
+  note: "поток обслуживает свои соединения по очереди, и важных среди них нет; порядок в очереди к серверам задают set-priority-class и set-priority-offset"
+"bind/thread":
+  status: n/a
+  ours: "нет; импорт: предупреждение, crates/uniproxy-import/src/interp/bind.rs"
+  note: "каждый адрес слушают все потоки, по одному на ядро; их число задаёт --threads"
 "bind/http-hardening":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер"
@@ -3590,6 +3606,10 @@
   status: done
   ours: "health.send_proxy (crates/uniproxy-core/src/health/target.rs header_for); тесты a_route_send_proxy_puts_a_local_header_on_a_moved_check, a_check_to_the_server_address_inherits_its_proxy_header, a_moved_check_has_no_proxy_header_unless_the_route_says_so"
   note: "заголовок проверки LOCAL; v1, если у сервера нет своего send-proxy"
+"server/namespace":
+  status: partial
+  ours: "server_socket.namespace и to[].socket.namespace -> crates/uniproxy-io/src/netns.rs, crates/uniproxy-rt/src/net.rs (connect_with); импорт: crates/uniproxy-import/src/interp/server_socket.rs; тесты as_root_sockets_are_made_in_a_namespace_also_after_root_is_gone, a_network_namespace_is_a_name, network_namespaces_go_with_the_listener_and_the_servers"
+  note: "namespace * (имя из заголовка PROXY) — ошибка импорта; у серверов UDP ключа нет"
 "server/track":
   status: done
   ours: "to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors; импорт: crates/uniproxy-import/src/routes/track.rs; тесты a_server_takes_the_state_of_one_in_its_backend_or_in_another, what_cannot_be_tracked_is_an_error_with_its_line; TCP: crates/uniproxy/src/tracks.rs; тесты a_server_of_a_listener_goes_with_one_of_a_site_and_the_other_way_round, servers_of_tcp_are_tracked_and_track"

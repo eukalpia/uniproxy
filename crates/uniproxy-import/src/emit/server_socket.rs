@@ -26,6 +26,9 @@ pub(super) fn server_socket(s: &ServerSocket) -> Option<String> {
     if let Some(name) = &s.interface {
         parts.push(format!("interface: {}", quote(name)));
     }
+    if let Some(name) = &s.namespace {
+        parts.push(format!("namespace: {}", quote(name)));
+    }
     if let Some(k) = &s.keepalive {
         parts.push(format!("keepalive: {}", keepalive(k)));
     }

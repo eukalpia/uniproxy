@@ -179,6 +179,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     uniproxy_rt::overload::warn_when_blocked(config.run.warn_blocked_after);
     // Every port is open and every key file read: drop root now, before serving.
     let rights = services.rights(&config);
+    sockopts::enter_namespaces(&config)?;
     services.before_drop(&config)?;
     services.make_storage(&config.run)?;
     lifecycle::drop_privileges(&config.run, rights)?;

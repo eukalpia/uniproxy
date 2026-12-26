@@ -22,6 +22,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "tfo",
     "mss",
     "interface",
+    "namespace",
     "v4v6",
     "v6only",
     "transparent",
@@ -46,6 +47,7 @@ const IP_KEYS: &[&str] = &[
     "tfo",
     "mss",
     "interface",
+    "namespace",
     "v4v6",
     "v6only",
     "transparent",
@@ -199,6 +201,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         plain_typed(d, n, INT_MSG, |s| count_in(s, "mss", 88, 65535)).map(Some)
     });
     let interface = field(d, entries, "interface", None, |d, n| typed(d, n, parse_interface).map(Some));
+    let namespace = field(d, entries, "namespace", None, |d, n| typed(d, n, parse_namespace).map(Some));
     let v4v6 = field(d, entries, "v4v6", false, bool_value);
     let v6only = field(d, entries, "v6only", false, bool_value);
     let transparent = field(d, entries, "transparent", false, bool_value);
@@ -233,6 +236,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         tfo: tfo?,
         mss: mss?,
         interface: interface?,
+        namespace: namespace?,
         v4v6,
         v6only,
         transparent: transparent?,
@@ -328,6 +332,14 @@ pub(super) fn parse_interface(s: &str) -> Result<String, ValueError> {
             message: format!("имя интерфейса должно быть до 15 символов без пробелов: \"{s}\""),
             hint: None,
         });
+    }
+    Ok(s.to_string())
+}
+
+/// Имя сетевого пространства имён, как у `ip netns`: это имя файла.
+pub(super) fn parse_namespace(s: &str) -> Result<String, ValueError> {
+    if s.is_empty() || s.len() > 255 || matches!(s, "." | "..") || s.contains(['/', '\0']) || s.contains(char::is_whitespace) {
+        return Err(ValueError { message: format!("namespace: имя, как его показывает ip netns list, а не \"{s}\""), hint: None });
     }
     Ok(s.to_string())
 }

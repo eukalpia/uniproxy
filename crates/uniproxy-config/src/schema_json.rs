@@ -54,6 +54,7 @@ fn listen_object(web: bool) -> Value {
         "tfo": { "type": "boolean", "description": "TCP Fast Open на слушающем сокете." },
         "mss": { "type": "integer", "minimum": 88, "maximum": 65535, "description": "TCP_MAXSEG слушающего сокета (Linux)." },
         "interface": { "type": "string", "maxLength": 15, "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права)." },
+        "namespace": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске)." },
         "v4v6": { "type": "boolean", "description": "IPv4 и IPv6 на одном сокете." },
         "v6only": { "type": "boolean", "description": "Только IPv6. По умолчанию для IPv6-адресов." },
         "transparent": { "type": "boolean", "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN)." },

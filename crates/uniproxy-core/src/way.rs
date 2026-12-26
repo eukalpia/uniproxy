@@ -57,6 +57,7 @@ pub fn options(s: &ServerSocket) -> Option<Arc<Way>> {
         },
         source: s.source.map(|s| Source { ports: s.ports, ..s.addr.into() }),
         interface: s.interface.as_deref().map(Into::into),
+        namespace: s.namespace.as_deref().map(Into::into),
         tfo: s.tfo,
         congestion: s.congestion_control.as_deref().map(Into::into),
         // (Its length has been checked with the configuration.)

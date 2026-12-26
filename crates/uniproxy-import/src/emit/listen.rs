@@ -43,6 +43,9 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     if let Some(i) = &o.interface {
         f.push(format!("interface: {}", quote(i)));
     }
+    if let Some(name) = &o.namespace {
+        f.push(format!("namespace: {}", quote(name)));
+    }
     if o.v4v6 {
         f.push("v4v6: true".into());
     }

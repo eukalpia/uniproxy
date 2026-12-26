@@ -74,6 +74,8 @@ pub struct ListenOpts {
     pub mss: Option<u32>,
     /// `SO_BINDTODEVICE` (Linux).
     pub interface: Option<String>,
+    /// The network namespace that it listens in (Linux). `None`: that of the process.
+    pub namespace: Option<String>,
     /// `IP_TRANSPARENT` / `IPV6_TRANSPARENT` (Linux, needs CAP_NET_ADMIN).
     pub transparent: bool,
     /// The address need not be one of this machine yet (`IP_FREEBIND`, Linux).
@@ -99,6 +101,7 @@ impl Default for ListenOpts {
             tfo_queue: None,
             mss: None,
             interface: None,
+            namespace: None,
             transparent: false,
             freebind: false,
             save_syn: None,
@@ -173,10 +176,19 @@ fn family(addr: &SocketAddr) -> libc::c_int {
 }
 
 pub(crate) fn new_socket(domain: libc::c_int) -> io::Result<Sock> {
-    new_socket_of(domain, libc::SOCK_STREAM)
+    new_socket_here(domain, libc::SOCK_STREAM)
 }
 
-fn new_socket_of(domain: libc::c_int, kind: libc::c_int) -> io::Result<Sock> {
+/// The same in the network namespace `name` ([`crate::netns`]), if there is one.
+fn new_socket_in(name: Option<&str>, domain: libc::c_int, kind: libc::c_int) -> io::Result<Sock> {
+    match name {
+        None => new_socket_here(domain, kind),
+        Some(name) => crate::netns::socket(name, domain, kind),
+    }
+}
+
+/// One in the namespace that this thread is in.
+pub(crate) fn new_socket_here(domain: libc::c_int, kind: libc::c_int) -> io::Result<Sock> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         let ty = kind | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
@@ -236,7 +248,7 @@ pub fn open(addr: Addr, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>
 
 /// Creates a bound, listening socket.
 pub fn listen(addr: SocketAddr, opts: ListenOpts) -> io::Result<Sock> {
-    let s = new_socket(family(&addr))?;
+    let s = new_socket_in(opts.namespace.as_deref(), family(&addr), libc::SOCK_STREAM)?;
     let fd = s.as_raw_fd();
     setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
     prepare_bind(fd, &addr, &opts)?;
@@ -298,9 +310,15 @@ pub fn tcp_for(addr: &SocketAddr) -> io::Result<Sock> {
     Ok(s)
 }
 
+/// The same in the network namespace `name`. Without the options, which take rights that the thread there may
+/// not have.
+pub(crate) fn raw_tcp_in(name: &str, addr: &SocketAddr) -> io::Result<Sock> {
+    new_socket_in(Some(name), family(addr), libc::SOCK_STREAM)
+}
+
 /// A UDP socket of `addr`'s family that is not bound to anything yet.
 pub(crate) fn for_datagrams(addr: &SocketAddr) -> io::Result<Sock> {
-    new_socket_of(family(addr), libc::SOCK_DGRAM)
+    new_socket_here(family(addr), libc::SOCK_DGRAM)
 }
 
 /// A UDP socket that exchanges datagrams with `addr` only: the kernel drops what others send.
@@ -335,7 +353,7 @@ pub fn udp_open(addr: SocketAddr, count: usize, opts: &ListenOpts) -> io::Result
 }
 
 fn udp_with(addr: &SocketAddr, opts: &ListenOpts) -> io::Result<Sock> {
-    let s = new_socket_of(family(addr), libc::SOCK_DGRAM)?;
+    let s = new_socket_in(opts.namespace.as_deref(), family(addr), libc::SOCK_DGRAM)?;
     let fd = s.as_raw_fd();
     prepare_bind(fd, addr, opts)?;
     crate::datagrams::tell_where_to(&s, addr.is_ipv6())?;

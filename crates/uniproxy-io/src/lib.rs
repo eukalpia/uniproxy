@@ -18,6 +18,7 @@ pub mod datagrams;
 pub mod ferry;
 pub mod file;
 pub mod mem;
+pub mod netns;
 pub mod nice;
 pub mod inbox;
 pub mod inherit;

@@ -205,3 +205,17 @@ fn socket_stats_and_independent_sides_are_asked_for_by_name() {
     let c = tcp_item("listen: \":5432\"\n    timeouts: {client_independent: true, server_independent: true}").unwrap();
     assert!(c.tcp[0].client_timeouts.client_independent && c.tcp[0].pool.timeouts.server_independent);
 }
+
+#[test]
+fn a_network_namespace_is_a_name() {
+    let c = http_listen("{address: \":8080\", namespace: blue}").unwrap();
+    assert_eq!(c.listen.http_opts.namespace.as_deref(), Some("blue"));
+    let c = load("sites:\n  a.test:\n    server_socket: {namespace: blue}\n    to: [\"10.0.0.1:80\", {addr: \"10.0.0.2:80\", socket: {namespace: red, tfo: true}}]\n").unwrap();
+    let Action::Proxy(p) = &c.sites[0].routes[0].action else { panic!("no proxy") };
+    let of: Vec<_> = p.backends.iter().map(|b| b.socket_as(&p.server_socket).namespace.clone()).collect();
+    assert_eq!(of, [Some("blue".to_owned()), Some("red".to_owned())]);
+    for name in ["../x", "a/b", "'..'", "''"] {
+        let e = http_listen(&format!("{{address: \":8080\", namespace: {name}}}")).unwrap_err();
+        assert!(e.contains("ip netns"), "{name}: {e}");
+    }
+}

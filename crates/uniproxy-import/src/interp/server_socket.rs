@@ -138,6 +138,11 @@ pub(super) fn option(p: &mut Proxy, name: &str, line: usize, cx: &mut Ctx<'_>, i
 pub(super) fn param(s: &mut ServerSocket, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) -> bool {
     match opt {
         "source" => source(s, args, i, line, cx),
+        "namespace" => match next_value(args, i).as_deref() {
+            Some("*") => cx.diags.error(line, "server: namespace *: пространство имён из заголовка PROXY не берётся, назовите его"),
+            Some(name) => s.namespace = Some(name.to_owned()),
+            None => cx.diags.error(line, "server: namespace: нужно имя"),
+        },
         "tfo" => s.tfo = true,
         "no-tfo" => s.tfo = false,
         "cc" => match value::parse_congestion(&next_value(args, i).unwrap_or_default()) {

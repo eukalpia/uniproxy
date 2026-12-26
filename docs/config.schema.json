@@ -2742,6 +2742,12 @@
                   },
                   "type": "array"
                 },
+                "namespace": {
+                  "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
@@ -2975,6 +2981,12 @@
                 },
                 "name": {
                   "description": "Имя слушателя в статистике (HAProxy bind name).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "namespace": {
+                  "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                  "maxLength": 255,
                   "minLength": 1,
                   "type": "string"
                 },
@@ -3282,6 +3294,12 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "namespace": {
+                  "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
@@ -3523,6 +3541,12 @@
                   },
                   "name": {
                     "description": "Имя слушателя в статистике (HAProxy bind name).",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "namespace": {
+                    "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                    "maxLength": 255,
                     "minLength": 1,
                     "type": "string"
                   },
@@ -4770,6 +4794,12 @@
             }
           ],
           "description": "Keep-alive TCP (option srvtcpka)."
+        },
+        "namespace": {
+          "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
         },
         "nolinger": {
           "default": false,
@@ -6605,6 +6635,12 @@
                 },
                 "name": {
                   "description": "Имя слушателя в статистике (HAProxy bind name).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "namespace": {
+                  "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                  "maxLength": 255,
                   "minLength": 1,
                   "type": "string"
                 },
@@ -9381,6 +9417,13 @@
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
+          "brates_factor": {
+            "default": 1,
+            "description": "В каких блоках скорости bytes_in_rate и bytes_out_rate уходят к peers, где на счётчик 32 бита (HAProxy brates-factor).",
+            "maximum": 1024,
+            "minimum": 1,
+            "type": "integer"
+          },
           "expire": {
             "$ref": "#/$defs/duration"
           },
@@ -9410,6 +9453,14 @@
             "type": [
               "string",
               "integer"
+            ]
+          },
+          "srvkey": {
+            "default": "name",
+            "description": "Чем запись называет сервер: его именем или его нынешним адресом с портом (HAProxy srvkey).",
+            "enum": [
+              "name",
+              "addr"
             ]
           },
           "store": {
