@@ -5,6 +5,7 @@
 //! record here; the record is then created by the operator or by a tool, and the client waits
 //! for the readiness that the configuration asks for before the CA is told to check.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use ring::digest::{SHA256, digest};
@@ -15,9 +16,15 @@ use crate::jws::b64;
 /// names.
 const MAX_ENTRIES: usize = 100;
 
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// One TXT record the operator has to create.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    /// Which one it is: orders that run at the same time may have records of the same name.
+    id: u64,
+    /// The certificate that is ordered.
+    pub cert: String,
     /// The identifier the record proves, without a wildcard: `example.com` for `*.example.com`.
     pub domain: String,
     /// The record's name: `_acme-challenge.<domain>`.
@@ -60,32 +67,32 @@ impl DnsChallenges {
         found
     }
 
-    /// `acme challenge_ready ... domain <identifier>`: marks the one record of `identifier`:
-    /// `example.com` selects the non-wildcard authorization, `*.example.com` the wildcard one.
-    /// Returns `false` if none is waiting for it.
-    pub fn set_ready_identifier(&self, identifier: &str) -> bool {
+    /// `acme challenge_ready <cert> domain <identifier>`: marks the one record of `identifier` for the
+    /// certificate `cert`: `example.com` selects the non-wildcard authorization, `*.example.com` the
+    /// wildcard one. Returns `false` if none is waiting for it.
+    pub fn set_ready_identifier(&self, cert: &str, identifier: &str) -> bool {
         let (domain, wildcard) = match identifier.strip_prefix("*.") {
             Some(rest) => (rest, true),
             None => (identifier, false),
         };
         let mut list = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let mut found = false;
-        for e in list.iter_mut().filter(|e| e.domain == domain && e.wildcard == wildcard) {
+        for e in list.iter_mut().filter(|e| e.cert == cert && e.domain == domain && e.wildcard == wildcard) {
             e.ready = true;
             found = true;
         }
         found
     }
 
-    /// How many records are still waiting for their readiness signal.
-    pub fn waiting(&self) -> usize {
-        self.read().iter().filter(|e| !e.ready).count()
+    /// How many records of the certificate `cert` are still waiting for their readiness signal.
+    pub fn waiting(&self, cert: &str) -> usize {
+        self.read().iter().filter(|e| e.cert == cert && !e.ready).count()
     }
 
-    /// Publishes the record of `identifier` (`example.com`, or `*.example.com`). A name and its
-    /// wildcard have two records at the same name: the second is added beside the first, since
-    /// the CA accepts a TXT RRset with either value.
-    pub(crate) fn insert(&self, identifier: &str, key_authorization: &str) -> Result<(), crate::error::Error> {
+    /// Publishes the record of `identifier` (`example.com`, or `*.example.com`) for the certificate
+    /// `cert`, and gives its number. A name and its wildcard have two records at the same name: the
+    /// second is added beside the first, since the CA accepts a TXT RRset with either value.
+    pub(crate) fn insert(&self, cert: &str, identifier: &str, key_authorization: &str) -> Result<u64, crate::error::Error> {
         let (domain, wildcard) = match identifier.strip_prefix("*.") {
             Some(rest) => (rest, true),
             None => (identifier, false),
@@ -94,23 +101,27 @@ impl DnsChallenges {
         if list.len() >= MAX_ENTRIES {
             return Err(crate::error::Error::Failed("too many DNS challenges waiting".into()));
         }
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         list.push(Entry {
+            id,
+            cert: cert.to_string(),
             domain: domain.to_string(),
             record: record_name(domain),
             value: txt_value(key_authorization),
             ready: false,
             wildcard,
         });
-        Ok(())
+        Ok(id)
     }
 
-    /// Whether every record waiting for `domain` has been marked.
-    pub(crate) fn is_ready(&self, domain: &str) -> bool {
-        self.read().iter().filter(|e| e.domain == domain).all(|e| e.ready)
+    /// Whether the record `id` has been marked. One that is not here has not.
+    pub(crate) fn is_ready(&self, id: u64) -> bool {
+        self.read().iter().any(|e| e.id == id && e.ready)
     }
 
-    pub(crate) fn remove(&self, domain: &str) {
-        self.inner.write().unwrap_or_else(|e| e.into_inner()).retain(|e| e.domain != domain);
+    /// Withdraws the record `id`, and no other of its name.
+    pub(crate) fn remove(&self, id: u64) {
+        self.inner.write().unwrap_or_else(|e| e.into_inner()).retain(|e| e.id != id);
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Vec<Entry>> {
@@ -151,35 +162,36 @@ mod tests {
     #[test]
     fn a_domain_is_waiting_until_its_readiness_is_set() {
         let store = DnsChallenges::new();
-        store.insert("example.com", "k1").unwrap();
-        assert!(!store.is_ready("example.com"));
+        let id = store.insert("a.pem", "example.com", "k1").unwrap();
+        assert!(!store.is_ready(id));
         assert!(store.set_ready("example.com"));
-        assert!(store.is_ready("example.com"));
+        assert!(store.is_ready(id));
         assert!(!store.set_ready("other.example"), "nothing waits for it");
         assert_eq!(store.entries()[0].record, "_acme-challenge.example.com");
-        store.remove("example.com");
+        store.remove(id);
         assert!(store.entries().is_empty());
+        assert!(!store.is_ready(id), "a record that is gone is not ready");
     }
 
     #[test]
     fn a_name_and_its_wildcard_have_two_records_and_both_wait() {
         let store = DnsChallenges::new();
-        store.insert("example.com", "k1").unwrap();
-        store.insert("*.example.com", "k2").unwrap();
+        let name = store.insert("a.pem", "example.com", "k1").unwrap();
+        let wildcard = store.insert("a.pem", "*.example.com", "k2").unwrap();
         let e = store.entries();
         assert_eq!(e.len(), 2);
         assert_eq!(e[0].record, e[1].record);
         assert_ne!(e[0].value, e[1].value);
-        assert!(!store.is_ready("example.com"));
-        // Each identifier is acknowledged on its own.
-        assert!(store.set_ready_identifier("*.example.com"));
-        assert!(!store.is_ready("example.com"));
-        assert_eq!(store.waiting(), 1);
-        assert!(store.set_ready_identifier("example.com"));
-        assert!(store.is_ready("example.com"));
-        assert_eq!(store.waiting(), 0);
-        assert!(!store.set_ready_identifier("other.example"));
-        store.remove("example.com");
-        assert!(store.entries().is_empty());
+        // Each identifier is acknowledged on its own, and for its certificate.
+        assert!(!store.set_ready_identifier("b.pem", "*.example.com"));
+        assert!(store.set_ready_identifier("a.pem", "*.example.com"));
+        assert!(!store.is_ready(name) && store.is_ready(wildcard));
+        assert_eq!((store.waiting("a.pem"), store.waiting("b.pem")), (1, 0));
+        assert!(store.set_ready_identifier("a.pem", "example.com"));
+        assert!(store.is_ready(name));
+        assert_eq!(store.waiting("a.pem"), 0);
+        assert!(!store.set_ready_identifier("a.pem", "other.example"));
+        store.remove(name);
+        assert_eq!(store.entries().len(), 1);
     }
 }

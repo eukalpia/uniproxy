@@ -12,6 +12,7 @@ use quinn_proto::{ClientConfig, Connection, ConnectionHandle, DatagramEvent, Dir
 use uniproxy_quic::{Event, Settings};
 use uniproxy_rt as rt;
 
+use crate::relay::relay;
 use crate::support::{NAME, Pair, ask, echo, everybody, some_bytes, tls};
 
 /// Sends without asking whether the other side has got anything.
@@ -156,6 +157,26 @@ fn whoever_waits_and_sends_without_end_costs_little_and_is_served_when_it_is_let
             rt::sleep(Duration::from_millis(5)).await;
         }
         flood.join().unwrap();
+    });
+}
+
+/// Its time to wait begins when it is ready to, however long it took to come so far.
+#[test]
+fn a_slow_handshake_does_not_use_up_the_patience() {
+    rt::block_on(async {
+        let settings = Settings { admission_timeout: Duration::from_millis(400), ..Settings::default() };
+        let pair = Pair::new(settings, Settings::default(), everybody);
+        let way = relay(pair.addr);
+        way.network.delays.store(500, std::sync::atomic::Ordering::Relaxed);
+        let begun = Instant::now();
+        let client = pair.dialer.connect(way.addr, NAME, &pair.tls).await.unwrap();
+        let server = pair.endpoint.accept().await.unwrap().unwrap();
+        assert!(begun.elapsed() > Duration::from_millis(900), "both flights of the client were on their way for long");
+        let left = server.patience();
+        assert!(left > Duration::from_millis(200), "{left:?}");
+        rt::sleep(Duration::from_millis(500)).await;
+        assert_eq!(server.patience(), Duration::ZERO);
+        drop(client);
     });
 }
 

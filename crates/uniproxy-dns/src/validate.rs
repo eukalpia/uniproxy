@@ -52,11 +52,8 @@ pub(crate) struct Answers {
     pub additional: Vec<(Name, IpAddr, u32)>,
 }
 
-/// Checks a fully decoded response against the outstanding question.
-pub(crate) fn check(msg: &Message, qname: &Name, qtype: u16) -> Result<Answers, Failure> {
-    // Follow the CNAME chain from the query name. Records that are not on the
-    // chain are ignored, so an attacker cannot slip an address for another
-    // name into a legitimate answer.
+/// The name that the CNAME chain of the answers leads to from `qname`.
+pub(crate) fn end_of_chain(msg: &Message, qname: &Name) -> Result<Name, Failure> {
     let mut current = qname.clone();
     let mut hops = 0usize;
     while let Some(target) = msg.answers.iter().find_map(|rr| match &rr.data {
@@ -69,7 +66,14 @@ pub(crate) fn check(msg: &Message, qname: &Name, qtype: u16) -> Result<Answers, 
         }
         current = target;
     }
+    Ok(current)
+}
 
+/// Checks a fully decoded response against the outstanding question.
+pub(crate) fn check(msg: &Message, qname: &Name, qtype: u16) -> Result<Answers, Failure> {
+    // Records that are not on the chain are ignored, so an attacker cannot slip an address for
+    // another name into a legitimate answer.
+    let current = end_of_chain(msg, qname)?;
     let mut out = Answers::default();
     // Records of another class are not about the Internet, whatever their owner says.
     for rr in msg

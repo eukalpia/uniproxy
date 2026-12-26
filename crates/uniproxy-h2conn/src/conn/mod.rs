@@ -20,7 +20,7 @@ use uniproxy_h2::frame::{
     self, DEFAULT_MAX_FRAME_SIZE, EncodeError, Frame, MAX_FRAME_SIZE_LIMIT, MAX_WINDOW_SIZE,
     setting_id,
 };
-use uniproxy_h2::headers::{MessageKind, validate_fields};
+use uniproxy_h2::headers::{MessageKind, is_secret, validate_fields};
 use uniproxy_h2::hpack::{DecodeLimits, Decoder, Encoder, Indexing};
 use uniproxy_h2::preface::{CLIENT_PREFACE, check_client_preface};
 
@@ -351,6 +351,10 @@ impl Connection {
                         if self.block.is_some() || self.phase == Phase::FirstSettings {
                             // Same rules as `dispatch`: nothing else may interleave.
                             return Err(self.fail(e.code, "malformed frame"));
+                        }
+                        if self.is_idle(sid) {
+                            // Nothing may be sent on it either (RFC 9113 sections 5.1 and 6.4).
+                            return Err(self.fail(e.code, "malformed frame on idle stream"));
                         }
                         self.stream_error(sid, e.code)?;
                         pos += frame::FRAME_HEADER_LEN + len as usize;

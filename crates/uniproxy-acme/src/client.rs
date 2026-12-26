@@ -219,8 +219,8 @@ impl AcmeClient {
                 "agree_to_terms must be true: the CA's terms of service are accepted on the account's behalf".into(),
             ));
         }
-        let http = HttpClient::new(config.roots, config.request_timeout)?;
         let url = parse_url(&config.directory_url)?;
+        let http = HttpClient::new(config.roots, config.request_timeout)?.of_ca(&url);
         let resp = http.request("GET", &url, &[], None).await?;
         if resp.status != 200 {
             return Err(status_error(&resp));
@@ -316,7 +316,7 @@ impl AcmeClient {
     }
 
     async fn issue_as(&mut self, cert: &str, names: Vec<String>) -> Result<Issued, Error> {
-        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new(), dns: self.dns.clone(), domains: Vec::new(), records: Vec::new(), alpn: Vec::new() };
+        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new(), cert: cert.to_string(), dns: self.dns.clone(), dns_ids: Vec::new(), records: Vec::new(), alpn: Vec::new() };
         let (chain, key_pem) = self.order_certificate(&names, &mut published).await?;
         drop(published);
 
@@ -458,7 +458,8 @@ impl AcmeClient {
             if let Some(n) = resp.header("replay-nonce") {
                 self.nonce = Some(n.to_string());
             }
-            if resp.status < 400 {
+            // (A redirect is none: nobody signs a request for where it leads.)
+            if (200..300).contains(&resp.status) {
                 return Ok(resp);
             }
             let problem = parse_problem(resp.status, &resp.body);
@@ -486,7 +487,7 @@ impl AcmeClient {
     async fn new_nonce(&mut self) -> Result<String, Error> {
         let url = parse_url(&self.directory.new_nonce)?;
         let resp = self.http.request("HEAD", &url, &[], None).await?;
-        if resp.status >= 400 {
+        if !(200..300).contains(&resp.status) {
             return Err(status_error(&resp));
         }
         resp.header("replay-nonce")

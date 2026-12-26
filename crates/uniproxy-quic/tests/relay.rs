@@ -3,13 +3,15 @@
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[derive(Default)]
 pub struct Network {
     /// One datagram of so many is lost; 0: none.
     pub loses_one_of: AtomicUsize,
+    /// So long is a datagram of the client on its way, in milliseconds.
+    pub delays: AtomicU64,
     /// Set it to give the client another address.
     pub moves: AtomicBool,
     pub over: AtomicBool,
@@ -55,6 +57,7 @@ pub fn relay(server: SocketAddr) -> Relay {
             while let Ok((n, from)) = inside.recv_from(&mut room) {
                 client = Some(from);
                 *state.last.lock().unwrap() = room[..n].to_vec();
+                std::thread::sleep(Duration::from_millis(state.delays.load(Ordering::Relaxed)));
                 if !lost() {
                     let _ = outside.send_to(&room[..n], server);
                 }

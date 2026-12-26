@@ -143,6 +143,7 @@ impl Link {
     fn take_events(self: &Rc<Self>) -> bool {
         while let Some(event) = self.quic.event() {
             match event {
+                quic::Event::Opened(id) => self.read_from(id, true),
                 quic::Event::Readable(id) => self.read(id),
                 quic::Event::Writable(id) => {
                     if self.send_rest(id)
@@ -194,6 +195,12 @@ impl Link {
 
     /// Reads what has come on a stream, as long as there is room for it.
     fn read(self: &Rc<Self>, id: u64) {
+        self.read_from(id, false);
+    }
+
+    /// The same. `unheard`: the protocol knows nothing of the stream yet, and hears of it here even if nothing has
+    /// come on it: it has to know those that are given up.
+    fn read_from(self: &Rc<Self>, id: u64, mut unheard: bool) {
         self.last_heard.set(rt::now());
         let mut pieces = Vec::new();
         loop {
@@ -218,9 +225,10 @@ impl Link {
             let next = self.quic.read(id, room, &mut pieces);
             let end = next == Read::End;
             let mut coming = pieces.drain(..).peekable();
-            if end && coming.peek().is_none() && !self.feed(id, Bytes::new(), true) {
+            if (end || unheard) && coming.peek().is_none() && !self.feed(id, Bytes::new(), end) {
                 return;
             }
+            unheard = false;
             while let Some(piece) = coming.next() {
                 // Most heads come with the end of their request, and are told with it: a request
                 // that may have a body goes to a server in another way.

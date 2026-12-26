@@ -119,7 +119,8 @@ pub(crate) struct Engine {
     expected: Cell<usize>,
     info: OnceCell<HandshakeInfo>,
     presented: Cell<Option<Presented>>,
-    /// Earliest `notAfter` (Unix seconds) of the peer's verified/resumed client certificate chain.
+    /// The last second (Unix) in which a full handshake would take the client certificate chain that the peer
+    /// has shown, now or in the session that it resumes.
     cert_expiry: Cell<Option<u64>>,
     /// Set before the handshake by whoever made the connection (see `with_hello`, `sending_sni`).
     hello: RefCell<Option<Vec<u8>>>,
@@ -192,7 +193,7 @@ impl Engine {
         self
     }
 
-    /// The resumed client certificate's expiry, if established during `Acceptor::into_connection`.
+    /// The end of the resumed client certificate, if established during `Acceptor::into_connection`.
     pub(crate) fn with_cert_expiry(self, until: Option<u64>) -> Engine {
         self.cert_expiry.set(until);
         self
@@ -208,12 +209,13 @@ impl Engine {
         self
     }
 
-    /// Whether a client has resumed a session with a certificate that is no longer valid.
+    /// Whether a client has resumed a session with a certificate that a full handshake would not take any more.
     fn has_resumed_expired(&self) -> bool {
         let conn = self.conn.borrow();
+        let is_over = || self.cert_expiry.get().is_some_and(|until| crate::tickets::now_secs_u64().is_none_or(|now| now > until));
         matches!(&*conn, rustls::Connection::Server(_))
             && negotiated_of(&conn).is_some_and(|n| n.resumed)
-            && conn.peer_certificates().is_some_and(|chain| !chain.is_empty() && !crate::tickets::chain_valid_now(chain))
+            && conn.peer_certificates().is_some_and(|chain| !chain.is_empty() && (is_over() || !crate::tickets::chain_valid_now(chain)))
     }
 
     /// Runs the handshake to completion. Sends our flights as they are produced.
@@ -245,7 +247,7 @@ impl Engine {
             sni,
             alpn: conn.alpn_protocol().map(<[u8]>::to_vec),
             peer_cert: peers.and_then(|c| c.first()).map(|c| c.clone().into_owned()),
-            chain: peers.filter(|_| kept.certs).map(|c| c.iter().flat_map(|d| d.as_ref().iter().copied()).collect()),
+            chain: peers.filter(|_| kept.certs).map(joined),
             hello: self.hello.borrow_mut().take(),
             negotiated,
             presented: self.presented.take(),
@@ -503,6 +505,13 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// The certificates one after the other. What is no element of DER (the verifier passes over it) is left out: nobody
+/// could tell where the next one begins.
+pub(crate) fn joined(chain: &[CertificateDer<'_>]) -> Vec<u8> {
+    let is_whole = |der: &&CertificateDer<'_>| crate::ocsp_der::whole(der, crate::ocsp_der::SEQUENCE).is_some();
+    chain.iter().filter(is_whole).flat_map(|der| der.iter().copied()).collect()
 }
 
 /// A buffer for a receive that is expected to bring `n` bytes. A connection that rests waits with

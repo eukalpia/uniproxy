@@ -8,6 +8,8 @@ use std::task::{Context, Poll, Waker};
 pub(crate) struct Notify {
     set: Cell<bool>,
     waker: RefCell<Option<Waker>>,
+    /// It is among those that wait for room in the socket (see [`crate::socket::Socket::send`]).
+    pub in_line: Cell<bool>,
 }
 
 impl Notify {

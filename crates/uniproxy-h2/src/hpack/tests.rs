@@ -533,6 +533,25 @@ fn encoder_size_update_above_limit_is_refused() {
     assert!(e.set_max_table_size(60).is_err());
 }
 
+/// A size that was asked for before the peer has lowered its limit is one that it does not take any more.
+#[test]
+fn a_size_that_waits_goes_down_with_the_limit() {
+    let mut e = Encoder::new(4096);
+    e.set_max_table_size(100).unwrap();
+    enc_block(&mut e, &[(":method", "GET", Indexing::Incremental)]);
+    e.set_max_table_size(1000).unwrap();
+    e.set_table_size_limit(200);
+    let mut d = Decoder::new(4096);
+    d.set_table_size_limit(200);
+    let block = enc_block(&mut e, &[("x-a", "1", Indexing::Incremental)]);
+    d.decode(&block, &DecodeLimits::default(), &mut |_, _, _| {}).expect("within the limit");
+    // One that is within the new limit stays as it is.
+    e.set_max_table_size(50).unwrap();
+    e.set_table_size_limit(150);
+    let block = enc_block(&mut e, &[(":method", "GET", Indexing::Incremental)]);
+    assert_eq!(block, [0x3f, 50 - 31, 0x82]);
+}
+
 #[test]
 fn encoder_huffman_when_not_longer() {
     // Name "cache-control" is static index 24, so only the value is a string literal.

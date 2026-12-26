@@ -221,6 +221,10 @@ fn content_length(fields: &Fields) -> Result<Option<u64>, ()> {
             .map_err(|_| ())?
             .parse()
             .map_err(|_| ())?;
+        // Others keep it in a signed number.
+        if i64::try_from(parsed).is_err() {
+            return Err(());
+        }
         match found {
             None => found = Some(parsed),
             Some(prev) if prev == parsed => {}

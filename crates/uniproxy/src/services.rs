@@ -230,7 +230,8 @@ impl Services {
             let said = h.svc.show_statistics(Arc::new(uniproxy_admin::StatsKeeper::new(proxies, threads)))?;
             said.iter().for_each(|s| note!("warning: {s}"));
         }
-        let ocsp = (config.tls.ocsp.update || certs.wants_ocsp_update()).then(|| uniproxy_tls::OcspUpdater::new(certs.clone(), ocsp_policy(&config.tls.ocsp)));
+        // (Who has the admin endpoint may ask for an update at any time.)
+        let ocsp = (config.tls.ocsp.update || certs.wants_ocsp_update() || config.listen.admin.is_some()).then(|| uniproxy_tls::OcspUpdater::new(certs.clone(), ocsp_policy(&config.tls.ocsp)));
         let admin = match &config.listen.admin {
             Some(address) => {
                 let shared = admin_listener(address, &config.listen.admin_opts)?;

@@ -22,6 +22,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rustls::SignatureScheme;
 use rustls::server::ProducesTickets;
 
+use crate::crl_info::Terms;
 use crate::error::Error;
 use crate::server::ClientAuthPem;
 
@@ -31,8 +32,8 @@ const VERSION: u8 = 2;
 pub(crate) const NO_CERT_EXPIRY: u64 = u64::MAX;
 
 thread_local! {
-    /// Earliest `notAfter` (Unix seconds) of the verified client certificate chain for the
-    /// handshake step currently running on this thread.
+    /// The last second (Unix) in which a full handshake would take the verified client certificate
+    /// chain, for the handshake step currently running on this thread.
     static CERT_EXPIRY: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
@@ -54,7 +55,7 @@ pub(crate) fn with_cert_expiry<T>(slot: &Cell<Option<u64>>, step: impl FnOnce() 
     step()
 }
 
-/// Records the client certificate chain's earliest `notAfter` for the active handshake.
+/// Records the end of the client certificate chain for the active handshake (see [`chain_until`]).
 pub(crate) fn note_cert_expiry(until: u64) {
     CERT_EXPIRY.with(|c| c.set(Some(until)));
 }
@@ -64,11 +65,13 @@ pub(crate) fn current_cert_expiry() -> u64 {
     CERT_EXPIRY.with(Cell::get).unwrap_or(NO_CERT_EXPIRY)
 }
 
-/// Earliest `notAfter` (Unix seconds) across a verified client certificate chain.
+/// The last second (Unix) in which a full handshake would take a verified client certificate chain:
+/// the earliest `notAfter`, or the end of a revocation list that one of them needs.
 /// Fails closed (`0`) if any certificate does not parse or predates the Unix epoch.
-pub(crate) fn chain_not_after(
+pub(crate) fn chain_until(
     end_entity: &rustls::pki_types::CertificateDer<'_>,
     intermediates: &[rustls::pki_types::CertificateDer<'_>],
+    lists: &Terms,
 ) -> u64 {
     let mut earliest = u64::MAX;
     for cert in std::iter::once(end_entity).chain(intermediates.iter()) {
@@ -76,7 +79,7 @@ pub(crate) fn chain_not_after(
             return 0;
         };
         let not_after = u64::try_from(parsed.validity().not_after.timestamp()).unwrap_or(0);
-        earliest = earliest.min(not_after);
+        earliest = earliest.min(not_after).min(lists.until(parsed.issuer().as_raw()));
     }
     earliest
 }
@@ -193,7 +196,7 @@ impl Key {
 }
 
 /// What is in `ticket`, if one of `keys` has sealed it under these rules less than `lifetime` ago
-/// and any client certificate bound to it has not expired.
+/// and a full handshake would still take the client certificate bound to it.
 fn open<'k>(mut keys: impl Iterator<Item = &'k Key>, ticket: &[u8], rules: &Rules, lifetime: Duration, now: u64) -> Option<Vec<u8>> {
     let (head, sealed) = ticket.split_at_checked(HEAD)?;
     let (version, rest) = head.split_first()?;

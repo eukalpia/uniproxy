@@ -232,3 +232,125 @@ fn heads_that_wait_for_their_end_are_bounded_together() {
     feed(&mut s, 12, begun, false, 0).unwrap();
     assert_eq!(drain_outputs(&mut s), []);
 }
+
+/// The trailers are the end of a request, also when the end of its stream does not come: the stream does not stay
+/// open for it, whichever of the two ways is over first.
+#[test]
+fn a_stream_does_not_wait_for_its_end_after_the_trailers() {
+    let bytes = request(&post(None), &[b"half"], true);
+    let trailers_at = request(&post(None), &[b"half"], false).len();
+    let answer = |s: &mut Connection| {
+        s.send_headers(0, &[(b":status", b"200")], true).unwrap();
+        drain_outputs(s)
+    };
+    let (mut s, events, _) = served(&bytes, false);
+    assert!(matches!(events.last(), Some(Event::Trailers { .. })), "{events:?}");
+    assert_eq!(s.open_streams(), 1, "the answer is still to come");
+    assert_eq!(answer(&mut s).last(), Some(&stop(ErrorCode::H3_NO_ERROR)));
+    assert_eq!(s.open_streams(), 0);
+    // The answer was first.
+    let (mut s, _, _) = served(&bytes[..trailers_at], false);
+    answer(&mut s);
+    assert_eq!(s.open_streams(), 1, "the body goes on");
+    feed(&mut s, 0, &bytes[trailers_at..], false, 0).unwrap();
+    assert!(matches!(s.poll_event(), Some(Event::Trailers { .. })));
+    assert_eq!(drain_outputs(&mut s), [stop(ErrorCode::H3_NO_ERROR)]);
+    assert_eq!((s.open_streams(), s.glitches()), (0, 0));
+    // The usual end, a moment later.
+    feed(&mut s, 0, &[], true, 0).unwrap();
+    assert_eq!((s.open_streams(), s.poll_event()), (0, None));
+    // With the end nothing has to be stopped.
+    let (mut s, _, _) = served(&bytes, true);
+    assert_eq!(answer(&mut s).iter().filter(|o| matches!(o, Output::StopSending { .. })).count(), 0);
+    assert_eq!(s.open_streams(), 0);
+}
+
+/// Others keep a length in a signed number: what does not fit there is no length, as with HTTP/1.1.
+#[test]
+fn a_length_that_no_signed_number_holds_is_refused() {
+    let (_, events, _) = served(&request(&post(Some(i64::MAX as u64)), &[], false), false);
+    assert!(matches!(events[..], [Event::Request { .. }]), "{events:?}");
+    for length in [1 << 63, 9_999_999_999_999_999_999] {
+        let (_, events, outputs) = served(&request(&post(Some(length)), &[], false), false);
+        assert_eq!(events, []);
+        assert!(outputs.contains(&reset(ErrorCode::H3_MESSAGE_ERROR)), "{length}");
+    }
+}
+
+/// A stream is known from its first moment: one that is given up before anything came on it counts as any other.
+#[test]
+fn a_stream_that_was_only_opened_can_be_given_up() {
+    let limit = u64::from(Settings::default().abuse.peer_resets_per_window);
+    for stopped in [true, false] {
+        let mut s = Connection::server(Settings::default());
+        drain_outputs(&mut s);
+        for n in 0..=limit {
+            feed(&mut s, 4 * n, &[], false, 0).unwrap();
+            assert_eq!(s.open_streams(), 1);
+            let gone = if stopped { s.on_stop_sending(4 * n, CANCELLED, 0) } else { s.on_reset(4 * n, CANCELLED, 0) };
+            assert_eq!(gone.is_err(), n == limit, "{n}");
+            assert!(s.poll_event().is_none() || n == limit, "nobody knew of it");
+        }
+        assert!(s.is_closed());
+    }
+}
+
+/// In both ways at once it is one that was given up, and one that is over cannot be given up.
+#[test]
+fn a_stream_counts_once() {
+    let limit = u64::from(Settings::default().abuse.peer_resets_per_window);
+    let bytes = request(&get_request(), &[], false);
+    let mut s = Connection::server(Settings::default());
+    for n in 0..limit {
+        feed(&mut s, 4 * n, &bytes, false, 0).unwrap();
+        s.on_reset(4 * n, CANCELLED, 0).unwrap();
+        s.on_stop_sending(4 * n, CANCELLED, 0).unwrap();
+        while s.poll_event().is_some() {}
+    }
+    for n in limit..20 * limit {
+        feed(&mut s, 4 * n, &bytes, true, 0).unwrap();
+        s.send_headers(4 * n, &[(b":status", b"200")], true).unwrap();
+        while s.poll_event().is_some() || s.poll_output().is_some() {}
+    }
+    for n in limit..20 * limit {
+        s.on_stop_sending(4 * n, ErrorCode::H3_NO_ERROR, 0).unwrap();
+    }
+    assert_eq!((s.is_closed(), s.glitches()), (false, 0));
+}
+
+/// The length of a response without content is that of the content it stands for, and has to be a length all the same.
+#[test]
+fn a_response_without_content_has_a_valid_length_too() {
+    for (method, status) in [("HEAD", "200"), ("GET", "204"), ("GET", "304")] {
+        for (lengths, fine) in [(&["5"][..], true), (&["5", "5"], true), (&["5x"], false), (&["5", "6"], false)] {
+            let mut server = Connection::server(Settings::default());
+            let mut client = Connection::client(Settings::client());
+            let head = fields(&[(":method", method), (":scheme", "https"), (":authority", "a.test"), (":path", "/")]);
+            let id = client.open(&pairs(&head), true).unwrap();
+            drain_outputs(&mut client);
+            feed(&mut server, id, &request(&head, &[], false), true, 0).unwrap();
+            drain_outputs(&mut server);
+            let mut answer = fields(&[(":status", status)]);
+            lengths.iter().for_each(|n| answer.push(b"content-length", n.as_bytes()));
+            server.send_headers(id, &pairs(&answer), true).unwrap();
+            let Some(Output::Data { data, .. }) = drain_outputs(&mut server).pop() else { panic!("a head") };
+            feed(&mut client, id, &data, true, 0).unwrap();
+            let event = client.poll_event();
+            assert_eq!(matches!(event, Some(Event::Response { end_stream: true, .. })), fine, "{method} {status} {lengths:?}: {event:?}");
+        }
+    }
+}
+
+/// There is no number after the last one: the GOAWAY names the largest that there is.
+#[test]
+fn the_last_stream_that_there_can_be_ends_no_shutdown() {
+    const LAST: u64 = (1 << 62) - 4;
+    let mut s = Connection::server(Settings::default());
+    feed(&mut s, LAST, &request(&get_request(), &[], false), true, 0).unwrap();
+    s.begin_shutdown();
+    drain_outputs(&mut s);
+    s.complete_shutdown();
+    let [Output::Data { stream: 3, data, fin: false }] = &drain_outputs(&mut s)[..] else { panic!("one GOAWAY") };
+    assert_eq!(data[..2], [GOAWAY_T as u8, 8]);
+    assert_eq!(data[2..], (LAST | 0b11 << 62).to_be_bytes());
+}

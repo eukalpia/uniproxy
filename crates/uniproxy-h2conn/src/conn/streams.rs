@@ -32,6 +32,11 @@ impl Connection {
         }
     }
 
+    /// Whether nobody has opened `sid`. The even ones are for servers that push, which none may here.
+    pub(super) fn is_idle(&self, sid: u32) -> bool {
+        sid.is_multiple_of(2) || sid > self.highest
+    }
+
     pub(super) fn set_state(&mut self, sid: u32, state: State) {
         if let Some(st) = self.streams.get_mut(&sid) {
             st.state = state;

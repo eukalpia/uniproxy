@@ -144,6 +144,54 @@ fn truncation_nxdomain_and_server_errors_are_reported_as_such() {
     assert_eq!(query().answer(&reply(ID, 0x0100, 2, &[])), Err(TxtError::Server(2)));
 }
 
+/// A record of `owner`, of this type and class.
+fn record(owner: &str, rtype: u16, class: u16, rdata: &[u8]) -> Vec<u8> {
+    let mut out = Name::parse(owner).unwrap().as_wire().to_vec();
+    for n in [rtype, class, 0, 60, rdata.len() as u16] {
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+    out.extend_from_slice(rdata);
+    out
+}
+
+fn cname(owner: &str, target: &str) -> Vec<u8> {
+    record(owner, 5, 1, Name::parse(target).unwrap().as_wire())
+}
+
+/// The record that a CA looks up is often an alias of one in a zone made for that (RFC 8555 section 8.4).
+#[test]
+fn the_values_of_an_alias_are_those_of_what_it_stands_for() {
+    let txt = |owner, value: &[u8]| record(owner, 16, 1, &strings(&[value]));
+    let ask = |answers: &[Vec<u8>]| query().answer(&reply(ID, 0x0100, 0, answers));
+    let alias = [cname(NAME, "a.zone.test"), cname("A.zone.test", "b.zone.test"), txt("b.zone.test", b"value")];
+    assert_eq!(ask(&alias), Ok(vec![b"value".to_vec()]));
+    // In whatever order they come, and nothing of a name that is not on the way.
+    let mixed = [txt("other.test", b"no"), txt("b.zone.test", b"value"), alias[1].clone(), txt(NAME, b"no"), alias[0].clone()];
+    assert_eq!(ask(&mixed), Ok(vec![b"value".to_vec()]));
+    let around = [cname(NAME, "a.zone.test"), cname("a.zone.test", NAME), txt(NAME, b"no")];
+    assert_eq!(ask(&around), Err(TxtError::Malformed));
+}
+
+#[test]
+fn only_what_is_of_the_internet_counts() {
+    let chaos = record(NAME, 16, 3, &strings(&[b"no"]));
+    assert_eq!(query().answer(&reply(ID, 0x0100, 0, &[chaos, record_of(&[b"yes"])])), Ok(vec![b"yes".to_vec()]));
+    let mut other_class = reply(ID, 0x0100, 0, &[]);
+    *other_class.last_mut().unwrap() = 3;
+    assert_eq!(query().answer(&other_class), Err(TxtError::Mismatch));
+    let notify = reply(ID, 0x2100, 0, &[record_of(&[b"no"])]);
+    assert_eq!(query().answer(&notify), Err(TxtError::Mismatch), "not the answer to a query");
+}
+
+/// The caller asks again over TCP, so it has to hear of it, wherever the reply was cut.
+#[test]
+fn a_reply_that_is_cut_within_a_record_is_truncated() {
+    let whole = reply(ID, 0x0200, 0, &[record_of(&[b"abcdef"])]);
+    for len in whole.len() - 20..=whole.len() {
+        assert_eq!(query().answer(&whole[..len]), Err(TxtError::Truncated), "{len}");
+    }
+}
+
 #[test]
 fn garbage_is_malformed_and_never_panics() {
     assert_eq!(query().answer(&[]), Err(TxtError::Malformed));

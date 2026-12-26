@@ -226,6 +226,16 @@ fn interim_responses_come_before_the_answer_and_do_not_end_the_stream() {
     assert_eq!(heads[2].1[0], (b":status".to_vec(), b"200".to_vec()));
 }
 
+/// RFC 9113 section 8.6: there is no other protocol to go on with.
+#[test]
+fn a_101_is_not_sent() {
+    let (mut conn, mut client) = server();
+    open_request(&mut conn, &mut client, 1);
+    assert_eq!(conn.send_headers(1, &[(b":status", b"101")], false), Err(SendError::InvalidFields));
+    assert_eq!(take_output(&mut conn), []);
+    conn.send_headers(1, RESPONSE_200, true).unwrap();
+}
+
 #[test]
 fn unknown_stream_cannot_be_sent_on() {
     let (mut conn, _client) = server();

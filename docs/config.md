@@ -584,7 +584,8 @@ sites:
   certS.pem [verify required ca-file clients.pem] secure.example.org
   ```
 - `ocsp` — обновление ответов OCSP, которые отдаются вместе с сертификатами (`ocsp-update` в HAProxy).
-  Выключено по умолчанию: без `update: true` ни один запрос к серверу OCSP не уходит. Ключи:
+  Выключено по умолчанию: без `update: true` сам UniProxy к серверу OCSP не обращается, а команда
+  `update ssl ocsp-response <файл>` в административном сокете делает один запрос. Ключи:
   `update` (`true`/`false`), `min_delay` (5m), `max_delay` (1h), `timeout` (10s, на весь запрос),
   `proxy` (`http://узел:порт`, через него идут запросы). Сервер OCSP берётся из AIA сертификата;
   только `http://` (`https://` не делается, такой сертификат не обновляется). Ответ проверяется как

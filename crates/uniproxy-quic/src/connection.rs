@@ -32,8 +32,10 @@ pub struct Connection {
 /// What has happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// There is something to read on a stream: bytes, its end, or that it was given up. A stream
-    /// that was not heard of before has just been opened by the peer.
+    /// The peer has opened a stream. Nothing is told of the stream before that. There may be something to read on
+    /// it already, for which no [`Event::Readable`] comes.
+    Opened(u64),
+    /// There is something to read on a stream: bytes, its end, or that it was given up.
     Readable(u64),
     /// A stream that took no more bytes takes some again.
     Writable(u64),
@@ -95,6 +97,12 @@ impl Connection {
         Connection { link, closed_by_us: Cell::new(false), accepted_from, accepted_to, ready: rt::now() }
     }
 
+    /// Its handshake is complete now.
+    pub(crate) fn complete(mut self) -> Connection {
+        self.ready = rt::now();
+        self
+    }
+
     /// Of a client that waits to be let in. Until somebody asks for its events, little of what it sends is
     /// kept, and it sends the rest again.
     pub(crate) fn waiting(mut self, from: SocketAddr, to: SocketAddr) -> Connection {
@@ -141,6 +149,14 @@ impl Connection {
     pub fn event(&self) -> Option<Event> {
         self.link.is_let_in();
         let mut quic = self.link.quic.borrow_mut();
+        // New streams come first: the library may have events of one that it has not told about. (When the
+        // connection is over, nobody needs them.)
+        if !quic.is_closed() {
+            let opened = quic.streams().accept(Dir::Uni).or_else(|| quic.streams().accept(Dir::Bi));
+            if let Some(id) = opened {
+                return Some(Event::Opened(id.into()));
+            }
+        }
         while let Some(event) = quic.poll() {
             return Some(match event {
                 quinn_proto::Event::Stream(StreamEvent::Readable { id }) => Event::Readable(id.into()),
@@ -151,14 +167,10 @@ impl Connection {
                 }
                 quinn_proto::Event::Stream(StreamEvent::Available { .. }) => Event::MayOpen,
                 quinn_proto::Event::ConnectionLost { reason } => Event::Lost(reason.into()),
-                _ => continue, // new streams are asked for below; datagrams are not taken
+                _ => continue, // new streams were asked for above; datagrams are not taken
             });
         }
-        if self.closed_by_us.replace(false) {
-            return Some(Event::Lost(Lost::ByUs));
-        }
-        let opened = quic.streams().accept(Dir::Uni).or_else(|| quic.streams().accept(Dir::Bi))?;
-        Some(Event::Readable(opened.into()))
+        self.closed_by_us.replace(false).then_some(Event::Lost(Lost::ByUs))
     }
 
     /// Adds the next bytes of a stream to `into`, at most `most`, and tells what comes after them.

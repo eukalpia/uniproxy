@@ -170,7 +170,9 @@ pub fn is_reply(query: &[u8], message: &[u8]) -> bool {
         return false;
     };
     message[..2] == query[..2]
-        && message[2] & 0x80 != 0
+        // A response (QR) to a standard query (OPCODE 0), with one question.
+        && message[2] & 0xf8 == 0x80
+        && message[4..6] == [0, 1]
         && answered_name.eq_ignore_ascii_case(asked_name)
         && answered_tc == asked_tc
 }

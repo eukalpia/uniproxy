@@ -50,14 +50,13 @@ impl Encoder {
         Ok(())
     }
 
-    /// Changes the peer's limit. If the current capacity exceeds it, capacity is reduced.
+    /// Changes the peer's limit. If the capacity exceeds it, or the one that waits for the next block,
+    /// it is reduced.
     pub fn set_table_size_limit(&mut self, limit: usize) {
         self.limit = limit;
-        if self.table.max_size() > limit {
-            self.pending = Some(match self.pending {
-                None => (limit, limit),
-                Some((min, _)) => (min.min(limit), limit),
-            });
+        let (min, last) = self.pending.unwrap_or((self.table.max_size(), self.table.max_size()));
+        if self.table.max_size() > limit || last > limit {
+            self.pending = Some((min.min(limit), last.min(limit)));
         }
     }
 

@@ -11,6 +11,7 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
 use rustls::{DigitallySignedStruct, DistinguishedName, PeerMisbehaved, SignatureAlgorithm, SignatureScheme};
 
+use crate::crl_info::Terms;
 use crate::error::Error;
 
 /// All that rustls has with `ring`: the name of OpenSSL and that of TLS.
@@ -122,11 +123,15 @@ pub trait Certs: std::fmt::Debug + Send + Sync {
 pub(crate) struct Presenter {
     certs: Arc<dyn Certs>,
     schemes: Arc<[SignatureScheme]>,
+    /// The listener agrees on `acme-tls/1`. Another one has no part in a validation (RFC 8737 section 3).
+    validates: bool,
 }
 
 impl Presenter {
-    pub fn new(certs: Arc<dyn Certs>, schemes: &[SignatureScheme]) -> Presenter {
-        Presenter { certs, schemes: schemes.into() }
+    /// `protocols`: the ALPN list of the listener.
+    pub fn new(certs: Arc<dyn Certs>, schemes: &[SignatureScheme], protocols: &[Vec<u8>]) -> Presenter {
+        let validates = protocols.iter().any(|p| p == crate::alpn_challenge::PROTOCOL);
+        Presenter { certs, schemes: schemes.into(), validates }
     }
 }
 
@@ -134,7 +139,7 @@ impl ResolvesServerCert for Presenter {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         // An ordinary handshake pays for one comparison here; a validation client gets only its
         // challenge certificate, or none.
-        if crate::alpn_challenge::only_acme(&hello) {
+        if self.validates && crate::alpn_challenge::only_acme(&hello) {
             return crate::alpn_challenge::certificate_for(&hello);
         }
         if self.schemes.is_empty() {
@@ -167,16 +172,17 @@ fn allowed(schemes: &[SignatureScheme], dss: &DigitallySignedStruct) -> Result<(
     }
 }
 
-/// Wraps a client certificate verifier so that every verified chain's earliest `notAfter` is
-/// recorded for the handshake's session ticket or cache entry.
+/// Wraps a client certificate verifier so that the end of every verified chain, and of the revocation
+/// lists that it needs, is recorded for the handshake's session ticket or cache entry.
 #[derive(Debug)]
 pub(crate) struct NotingExpiry {
     inner: Arc<dyn ClientCertVerifier>,
+    lists: Terms,
 }
 
 impl NotingExpiry {
-    pub fn new(inner: Arc<dyn ClientCertVerifier>) -> NotingExpiry {
-        NotingExpiry { inner }
+    pub fn new(inner: Arc<dyn ClientCertVerifier>, lists: Terms) -> NotingExpiry {
+        NotingExpiry { inner, lists }
     }
 }
 
@@ -200,7 +206,7 @@ impl ClientCertVerifier for NotingExpiry {
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
         let verified = self.inner.verify_client_cert(end_entity, intermediates, now)?;
-        crate::tickets::note_cert_expiry(crate::tickets::chain_not_after(end_entity, intermediates));
+        crate::tickets::note_cert_expiry(crate::tickets::chain_until(end_entity, intermediates, &self.lists));
         Ok(verified)
     }
 

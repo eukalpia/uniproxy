@@ -9,8 +9,9 @@
 //! Limits: `https` only, DNS host names only (no IP literals, no user info), bodies capped at
 //! 1 MiB, and one overall deadline per request.
 
+use std::cell::Cell;
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -163,12 +164,17 @@ pub(crate) fn build_request(
 /// delimited by close is complete then, but only if `clean`: the TLS connection ended with its
 /// close_notify. Without it the peer may have cut the body short. `method` is the request method,
 /// which decides whether the response can have a body at all (`HEAD` cannot).
-pub(crate) fn parse_message(acc: &[u8], method: &str, eof: bool, clean: bool) -> Result<Option<Response>, Error> {
+pub(crate) fn parse_message(mut acc: &[u8], method: &str, eof: bool, clean: bool) -> Result<Option<Response>, Error> {
     let limits = Limits::default();
-    let mut fields = vec![Header::default(); limits.max_headers];
-    let (head, head_len) = match parse_response(acc, &limits, &mut fields).map_err(h1_error)? {
-        Status::Partial => return Ok(None),
-        Status::Complete { value, head_len } => (value, head_len),
+    let mut fields;
+    let (head, head_len) = loop {
+        fields = vec![Header::default(); limits.max_headers];
+        match parse_response(acc, &limits, &mut fields).map_err(h1_error)? {
+            Status::Partial => return Ok(None),
+            // Interim responses come before the answer (RFC 9110 15.2). The one that ends HTTP is an answer.
+            Status::Complete { value, head_len } if matches!(value.status, 100 | 102..=199) => acc = &acc[head_len..],
+            Status::Complete { value, head_len } => break (value, head_len),
+        }
     };
     let status = head.status;
     let headers: Vec<(String, String)> = head
@@ -246,17 +252,41 @@ fn decode_chunked(input: &[u8]) -> Result<Option<Vec<u8>>, Error> {
     }
 }
 
-/// The HTTPS client. Cheap to clone; holds the TLS configuration and the timeout.
-#[derive(Clone)]
+/// The HTTPS client: the TLS configuration, the timeout, and where the CA is.
 pub(crate) struct HttpClient {
     tls: Arc<ClientConfig>,
     timeout: Duration,
+    /// The host that the operator has named, that of the directory. All other URLs come from there.
+    ca: Option<String>,
+    /// That host has an address inside of a network of the operator.
+    ca_is_inside: Cell<bool>,
 }
 
 impl HttpClient {
     pub(crate) fn new(roots: RootsChoice, timeout: Duration) -> Result<HttpClient, Error> {
         let tls = client_config(roots, &[]).map_err(|e| Error::Tls(e.to_string()))?;
-        Ok(HttpClient { tls, timeout })
+        Ok(HttpClient { tls, timeout, ca: None, ca_is_inside: Cell::new(false) })
+    }
+
+    /// For the CA whose directory is at `url`.
+    pub(crate) fn of_ca(self, url: &Url) -> HttpClient {
+        HttpClient { ca: Some(url.host.clone()), ..self }
+    }
+
+    /// Those of `addrs`, the addresses of `host`, that a request may go to. The URLs of the answers may name other
+    /// hosts than the operator has, and a CA of the Internet has none inside of the operator's networks: only one that
+    /// is there itself may name what is.
+    fn allowed(&self, host: &str, mut addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, Error> {
+        if self.ca.as_deref().is_none_or(|ca| ca == host) {
+            self.ca_is_inside.set(addrs.iter().any(|a| is_inside(a.ip())));
+        } else if !self.ca_is_inside.get() {
+            let found = !addrs.is_empty();
+            addrs.retain(|a| !is_inside(a.ip()));
+            if found && addrs.is_empty() {
+                return Err(Error::Protocol(format!("the CA names {host}, which is an address inside of a private network, and is not there itself")));
+            }
+        }
+        Ok(addrs)
     }
 
     /// Performs one request. The whole exchange (connect, handshake, send, receive) must finish
@@ -275,7 +305,7 @@ impl HttpClient {
     }
 
     async fn exchange(&self, method: &str, url: &Url, request: Vec<u8>) -> Result<Response, Error> {
-        let tcp = connect(&url.host, url.port).await?;
+        let tcp = connect(&url.host, self.allowed(&url.host, look_up(&url.host, url.port).await?)?).await?;
         let server = ServerName::try_from(url.host.clone())
             .map_err(|e| Error::Config(format!("host name {:?}: {e}", url.host)))?;
         let tls = TlsClientStream::connect(tcp, server, self.tls.clone()).await?;
@@ -285,14 +315,28 @@ impl HttpClient {
     }
 }
 
-/// Connects to the first address `host` resolves to that accepts the connection.
-///
-/// Resolution uses the system resolver (`getaddrinfo`), which waits for its answer: on another thread,
-/// for this one has clients.
-async fn connect(host: &str, port: u16) -> Result<TcpStream, Error> {
+/// Whether an address is of this machine or of a private network, and not of the Internet.
+fn is_inside(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(a) => {
+            let [first, second, ..] = a.octets();
+            // (100.64.0.0/10 is the inside of a provider: RFC 6598.)
+            a.is_loopback() || a.is_private() || a.is_link_local() || a.is_unspecified() || a.is_multicast() || a.is_broadcast() || (first == 100 && second & 0xc0 == 64)
+        }
+        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local() || a.is_unspecified() || a.is_multicast(),
+    }
+}
+
+/// The addresses of `host`, from the system resolver (`getaddrinfo`), which waits for its answer: on
+/// another thread, for this one has clients.
+async fn look_up(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let name = host.to_owned();
-    let looked = uniproxy_rt::aside(move || (name.as_str(), port).to_socket_addrs().map(|all| all.collect::<Vec<SocketAddr>>())).await;
-    let addrs = looked.unwrap_or_else(|| Err(io::Error::other("no thread to look up the name")))?;
+    let looked = uniproxy_rt::aside(move || (name.as_str(), port).to_socket_addrs().map(Iterator::collect)).await;
+    looked.unwrap_or_else(|| Err(io::Error::other("no thread to look up the name")))
+}
+
+/// Connects to the first of `addrs`, those of `host`, that accepts the connection.
+async fn connect(host: &str, addrs: Vec<SocketAddr>) -> Result<TcpStream, Error> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("no address for {host}"));
     for addr in addrs {
         match TcpStream::connect(addr).await {
@@ -429,6 +473,29 @@ mod tests {
         assert!(build_request("GET", &u, &[("", "1")], None).is_err());
     }
 
+    /// An authority of the Internet does not send this process to the inside of a network. One that is inside itself,
+    /// as the operator has said, may name its neighbours.
+    #[test]
+    fn a_ca_names_no_address_inside_of_a_network_that_it_is_not_in() {
+        let addrs = |ips: &[&str]| ips.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), 443)).collect::<Vec<_>>();
+        let client = || HttpClient::new(RootsChoice::WebPki, Duration::from_secs(1)).unwrap().of_ca(&url("https://ca.test/dir"));
+        let inside = ["127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1"];
+        let public = client();
+        assert_eq!(public.allowed("ca.test", addrs(&["203.0.113.1"])).unwrap(), addrs(&["203.0.113.1"]));
+        for ip in inside {
+            assert!(public.allowed("other.test", addrs(&[ip])).is_err(), "{ip}");
+            assert_eq!(public.allowed("other.test", addrs(&[ip, "203.0.113.2"])).unwrap(), addrs(&["203.0.113.2"]), "{ip}");
+            let private = client();
+            assert_eq!(private.allowed("ca.test", addrs(&[ip])).unwrap(), addrs(&[ip]));
+            assert_eq!(private.allowed("neighbour.test", addrs(&["10.0.0.2"])).unwrap(), addrs(&["10.0.0.2"]), "{ip}");
+        }
+        for ip in ["203.0.113.2", "2001:db8::1", "100.128.0.1", "172.32.0.1"] {
+            assert_eq!(public.allowed("other.test", addrs(&[ip])).unwrap(), addrs(&[ip]));
+        }
+        // A name without an address is another error.
+        assert_eq!(public.allowed("other.test", Vec::new()).unwrap(), []);
+    }
+
     fn parse(raw: &str, method: &str, eof: bool) -> Result<Option<Response>, Error> {
         parse_message(raw.as_bytes(), method, eof, eof)
     }
@@ -466,6 +533,16 @@ mod tests {
             }
             assert_eq!(parse(partial, "POST", false).unwrap(), None, "cut at {cut}");
         }
+    }
+
+    /// RFC 9110 section 15.2: interim responses may come before the answer, asked for or not.
+    #[test]
+    fn interim_responses_are_passed_over() {
+        let hints = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+        assert_eq!(parse(hints, "GET", false).unwrap(), None);
+        let r = parse(&format!("{hints}HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"), "GET", false).unwrap().unwrap();
+        assert_eq!((r.status, &r.body[..]), (200, &b"ok"[..]));
+        assert_eq!(parse("HTTP/1.1 101 Switching Protocols\r\n\r\n", "GET", false).unwrap().unwrap().status, 101);
     }
 
     #[test]

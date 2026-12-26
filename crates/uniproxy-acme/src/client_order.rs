@@ -34,9 +34,9 @@ impl AcmeClient {
             let authz = parse_authz(&self.fetch_json(authz_url).await?)?;
             // The CA's answer is not trusted: only an identifier we asked for (including whether
             // it is a wildcard) is ours to answer.
-            if !crate::parse::authorization_was_requested(names, &authz) {
+            let Some(asked) = crate::parse::requested_name(names, &authz) else {
                 return Err(Error::Protocol(format!("the CA sent an authorization for {}, which was not asked for", authz.identifier)));
-            }
+            };
             match authz.status.as_str() {
                 "valid" => continue,
                 "pending" => {}
@@ -60,14 +60,12 @@ impl AcmeClient {
                     published.alpn.push(guard);
                 }
                 ChallengeType::Dns01 => {
-                    let identifier = if authz.wildcard { format!("*.{}", authz.identifier) } else { authz.identifier.clone() };
-                    self.dns.insert(&identifier, &key_auth)?;
-                    published.domains.push(authz.identifier.clone());
+                    published.dns_ids.push(self.dns.insert(&published.cert, &asked, &key_auth)?);
                     published.records.push((crate::dns01::record_name(&authz.identifier), crate::dns01::txt_value(&key_auth)));
                     let provider = self.provider_name.as_deref().map(|p| format!(" provider-name \"{p}\"")).unwrap_or_default();
                     let vars = self.vars.as_deref().map(|v| format!(" acme-vars \"{v}\"")).unwrap_or_default();
                     uniproxy_rt::note!(
-                        "acme: {identifier}: create the TXT record _acme-challenge.{} with the value {} (when a name and its wildcard are both ordered, the second record is added beside the first, not instead of it){provider}{vars}",
+                        "acme: {asked}: create the TXT record _acme-challenge.{} with the value {} (when a name and its wildcard are both ordered, the second record is added beside the first, not instead of it){provider}{vars}",
                         authz.identifier,
                         crate::dns01::txt_value(&key_auth)
                     );
@@ -117,12 +115,12 @@ impl AcmeClient {
 
     /// The wait before a DNS-01 challenge is answered: the operator's signal, then the delay.
     async fn wait_for_records(&mut self, published: &Published) -> Result<(), Error> {
-        if published.domains.is_empty() {
+        if published.dns_ids.is_empty() {
             return Ok(());
         }
         if self.dns_cli {
             let limit = deadline_after(self.dns_timeout)?;
-            while !published.domains.iter().all(|d| self.dns.is_ready(d)) {
+            while !published.dns_ids.iter().all(|&id| self.dns.is_ready(id)) {
                 if Instant::now() >= limit {
                     return Err(Error::Failed(format!("the TXT records were not marked ready within {:?}", self.dns_timeout)));
                 }
@@ -177,8 +175,11 @@ fn deadline_after(duration: Duration) -> Result<Instant, Error> {
 pub(super) struct Published {
     pub(super) store: ChallengeStore,
     pub(super) tokens: Vec<String>,
+    /// The certificate that is ordered.
+    pub(super) cert: String,
     pub(super) dns: DnsChallenges,
-    pub(super) domains: Vec<String>,
+    /// The records of this order in `dns`, where those of other orders are, too.
+    pub(super) dns_ids: Vec<u64>,
     /// The TXT records of dns-01 as (name, value), for the lookup of `dns_check`.
     pub(super) records: Vec<(String, String)>,
     /// Open TLS-ALPN-01 challenges; they end when this is dropped.
@@ -190,8 +191,8 @@ impl Drop for Published {
         for token in &self.tokens {
             self.store.remove(token);
         }
-        for domain in &self.domains {
-            self.dns.remove(domain);
+        for id in &self.dns_ids {
+            self.dns.remove(*id);
         }
     }
 }

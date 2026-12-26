@@ -6,6 +6,7 @@
 //! while it is current (for `max_delay` at most), a failure for a moment, and who asks about the same
 //! certificate meanwhile waits for the same answer.
 
+use std::hash::{Hash, Hasher};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +22,7 @@ use crate::ocsp_update::OcspPolicy;
 const BOUNDS: Bounds = Bounds { at_once: 64, kept: 1024 };
 /// How long nobody is asked again after a failure.
 const AFTER_FAILURE: Duration = Duration::from_secs(5);
-/// More issuers than this in the chain of a client are not looked at.
+/// A chain with more issuers one above the other than this is not followed. (The handshake takes fewer.)
 const MOST_IN_CHAIN: usize = 10;
 
 /// What the `status-var` of `do-ocsp-request` says.
@@ -94,10 +95,25 @@ pub struct Revocations {
 
 /// What a client has shown: its certificate, which has been verified, and all that it has sent, one
 /// certificate after the other. All of it is DER.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 struct Shown {
     leaf: Vec<u8>,
     chain: Vec<u8>,
+}
+
+// The question is about the certificate: whatever is sent with it, its issuer is the same, and so is the answer.
+impl PartialEq for Shown {
+    fn eq(&self, other: &Shown) -> bool {
+        self.leaf == other.leaf
+    }
+}
+
+impl Eq for Shown {}
+
+impl Hash for Shown {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.leaf.hash(state);
+    }
 }
 
 /// A certificate that may be asked about.
@@ -144,46 +160,42 @@ pub(crate) fn signed_by(child: &der::Cert<'_>, parent: &[u8]) -> bool {
         && ocsp::verify(parent, child.sig_alg, child.tbs, child.sig)
 }
 
-/// True when `cand` chains via valid signatures (through `sent`, at most [`MOST_IN_CHAIN`] links)
-/// to a certificate in `trusted`.
-fn chains_to_trusted(cand: &[u8], sent: &[&[u8]], trusted: &[Vec<u8>]) -> bool {
-    let mut cur = cand;
-    let mut visited = [false; MOST_IN_CHAIN];
-    for _ in 0..=MOST_IN_CHAIN {
-        let Some(cert) = der::cert(cur) else { return false };
-        if trusted.iter().any(|root| signed_by(&cert, root)) {
-            return true;
-        }
-        let Some((idx, next)) = sent
-            .iter()
-            .enumerate()
-            .find(|&(i, c)| !visited[i] && signed_by(&cert, c))
-        else {
-            return false;
-        };
-        visited[idx] = true;
-        cur = next;
+/// The certificate that has issued `cert`: one of `trusted`, or one of those that the client has sent, wherever it
+/// stands among them, if a trusted one is above it. The search goes from the trusted ones down, so what they have not
+/// signed is looked at once, however much of it there is.
+fn issuer_of(cert: &der::Cert<'_>, sent: &[u8], trusted: &[Vec<u8>]) -> Option<Vec<u8>> {
+    if let Some(found) = trusted.iter().find(|c| signed_by(cert, c)) {
+        return Some(found.clone());
     }
-    false
+    let elements = der::elements(sent).unwrap_or_default();
+    let mut left: Vec<(&[u8], der::Cert<'_>)> = Vec::new();
+    for raw in elements.iter().skip(1).map(|c| c.raw) {
+        if let Some(cert) = der::cert(raw).filter(|_| left.iter().all(|(other, _)| *other != raw)) {
+            left.push((raw, cert));
+        }
+    }
+    // (Name and certificate. Most are told apart by their names.)
+    let mut known: Vec<(&[u8], &[u8])> = trusted.iter().filter_map(|c| Some((der::cert(c)?.subject, c.as_slice()))).collect();
+    for _ in 0..MOST_IN_CHAIN {
+        let is_known = |c: &der::Cert<'_>| known.iter().any(|(name, k)| *name == c.issuer && signed_by(c, k));
+        let (signed, others) = left.into_iter().partition::<Vec<_>, _>(|(_, c)| is_known(c));
+        if let Some((found, _)) = signed.iter().find(|(raw, _)| signed_by(cert, raw)) {
+            return Some(found.to_vec());
+        }
+        if signed.is_empty() {
+            return None;
+        }
+        known = signed.into_iter().map(|(raw, c)| (c.subject, raw)).collect();
+        left = others;
+    }
+    None
 }
 
 /// The issuer of what is shown and the address of its responder, or what is to be said without asking.
 fn question(shown: &Shown, issuers: &impl Fn() -> Vec<Vec<u8>>) -> Result<(Vec<u8>, Url), Checked> {
     let cert = der::cert(&shown.leaf).ok_or(Checked::unknown(INVALID))?;
     let url = der::aia_ocsp_uri(&cert).ok_or(Checked::INAPPLICABLE)?;
-    let trusted = issuers();
-    let issuer = if let Some(found) = trusted.iter().find(|c| signed_by(&cert, c)) {
-        found.clone()
-    } else {
-        // A client-sent intermediate is accepted only if it chains to a configured trust anchor.
-        let elements = der::elements(&shown.chain).unwrap_or_default();
-        let sent: Vec<&[u8]> = elements.iter().skip(1).take(MOST_IN_CHAIN).map(|c| c.raw).collect();
-        sent.iter()
-            .copied()
-            .find(|c| signed_by(&cert, c) && chains_to_trusted(c, &sent, &trusted))
-            .map(ToOwned::to_owned)
-            .ok_or(Checked::unknown(NO_ISSUER))?
-    };
+    let issuer = issuer_of(&cert, &shown.chain, &issuers()).ok_or(Checked::unknown(NO_ISSUER))?;
     Ok((issuer, ocsp_http::parse_http_url(&url).map_err(|_| Checked::unknown(NO_ANSWER))?))
 }
 

@@ -172,3 +172,21 @@ fn qpack_decoder_stream_flood_is_limited() {
     let err = feed(&mut s, 10, &payload, false, 0).expect_err("QPACK decoder stream flood must close");
     assert_eq!(err.code, ErrorCode::H3_EXCESSIVE_LOAD);
 }
+
+/// A stream that ends before its type is allowed, and costs as much as one of an unknown type.
+#[test]
+fn unidirectional_streams_without_a_type_are_counted() {
+    for reset in [true, false] {
+        let mut s = server_after_settings();
+        let last = (0..40u64).find(|k| {
+            let id = 10 + 4 * k;
+            let gone = if reset { s.on_reset(id, ErrorCode::H3_NO_ERROR, 0) } else { feed(&mut s, id, &[], true, 0).map(drop) };
+            gone.is_err()
+        });
+        assert_eq!(last, Some(16));
+        let mut s = server_after_settings();
+        for k in 0..40u64 {
+            s.on_reset(10 + 4 * k, ErrorCode::H3_NO_ERROR, k * 100).unwrap();
+        }
+    }
+}

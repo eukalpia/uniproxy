@@ -50,8 +50,18 @@ pub struct Ca {
 
 /// Creates a CA that signs test leaves.
 pub fn ca() -> Ca {
+    ca_of(CertificateParams::new(vec!["uniproxy test CA".to_string()]).expect("params"))
+}
+
+/// The same with a name of its own: the others have all the same one.
+pub fn ca_named(name: &str) -> Ca {
+    let mut params = CertificateParams::new(vec![name.to_string()]).expect("params");
+    params.distinguished_name.push(rcgen::DnType::CommonName, name);
+    ca_of(params)
+}
+
+fn ca_of(mut params: CertificateParams) -> Ca {
     let key = KeyPair::generate().expect("keygen");
-    let mut params = CertificateParams::new(vec!["uniproxy test CA".to_string()]).expect("params");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let issuer = CertifiedIssuer::self_signed(params, key).expect("self-sign CA");
     Ca {

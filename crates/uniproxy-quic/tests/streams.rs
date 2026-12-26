@@ -73,7 +73,7 @@ fn a_peer_that_is_not_read_sends_no_more_than_its_windows() {
             taken.push(client.write(*id, &mut [Bytes::from(vec![7; 1_000_000])]).unwrap());
         }
         assert_eq!(taken, [100_000, 100_000, 50_000, 0]);
-        until_with(&server, &client, |e| (e == Event::Readable(ids[0])).then_some(())).await;
+        until_with(&server, &client, |e| (e == Event::Opened(ids[0])).then_some(())).await;
         // What is read is given back.
         let mut read = 0;
         while read < 100_000 {
@@ -156,7 +156,7 @@ fn codes_reach_the_other_side() {
             hears.set(Some(until(&task, |e| if let Event::Stopped { stream, code } = e { Some((stream, code)) } else { None }).await));
             drop(until(&task, lost).await);
         });
-        let id = until(&server, |e| if let Event::Readable(id) = e { (id == given_up).then_some(id) } else { None }).await;
+        let id = until(&server, |e| if let Event::Opened(id) = e { (id == given_up).then_some(id) } else { None }).await;
         let read = loop {
             match server.read(id, usize::MAX, &mut Vec::new()) {
                 Read::Nothing => server.changed().await,
@@ -176,6 +176,41 @@ fn codes_reach_the_other_side() {
         assert_eq!(server.write(4000, &mut [Bytes::from_static(b"?")]), Err(NotWanted));
         server.reset(4000, 0);
         server.stop(4000, 0);
+    });
+}
+
+/// The library says that a stream was stopped before it says that there is one.
+#[test]
+fn nothing_is_told_of_a_stream_before_it_is_opened() {
+    rt::block_on(async {
+        let (client, server) = pair().connect().await;
+        let [whole, silent, reset] = [0; 3].map(|_| client.open(true).unwrap());
+        client.write(whole, &mut [Bytes::from_static(b"all of it")]).unwrap();
+        client.finish(whole).unwrap();
+        client.reset(reset, 1);
+        for id in [whole, silent, reset] {
+            client.stop(id, 0x10c);
+        }
+        let seen = std::cell::RefCell::new(Vec::new());
+        until_with(&server, &client, |e| {
+            seen.borrow_mut().push(e);
+            (seen.borrow().iter().filter(|e| matches!(e, Event::Stopped { .. })).count() == 3).then_some(())
+        })
+        .await;
+        for id in [whole, silent, reset] {
+            let of_it: Vec<_> = seen
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, Event::Opened(n) | Event::Readable(n) | Event::Stopped { stream: n, .. } if *n == id))
+                .cloned()
+                .collect();
+            assert_eq!(of_it, [Event::Opened(id), Event::Stopped { stream: id, code: 0x10c }]);
+        }
+        let mut got = Vec::new();
+        assert_eq!(server.read(whole, 100, &mut got), Read::End);
+        assert_eq!(got, ["all of it"]);
+        assert_eq!(server.read(silent, 100, &mut got), Read::Nothing);
+        assert_eq!(server.read(reset, 100, &mut got), Read::Reset(1));
     });
 }
 

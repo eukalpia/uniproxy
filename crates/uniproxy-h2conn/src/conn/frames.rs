@@ -102,7 +102,8 @@ impl Connection {
                     let delta = i64::from(value) - self.peer_initial_window;
                     self.peer_initial_window = i64::from(value);
                     let mut overflow = false;
-                    for st in self.streams.values_mut() {
+                    // (Those that we have ended have no window any more: RFC 9113 section 6.9.2.)
+                    for st in self.streams.values_mut().filter(|st| st.state != State::HalfClosedLocal) {
                         st.send_window += delta;
                         overflow |= st.send_window > i64::from(MAX_WINDOW_SIZE);
                     }
@@ -196,6 +197,9 @@ impl Connection {
             return Ok(());
         }
         if let Some(st) = self.streams.get_mut(&sid) {
+            if st.state == State::HalfClosedLocal {
+                return Ok(()); // nothing more is sent on it
+            }
             st.send_window += i64::from(increment);
             if st.send_window > i64::from(MAX_WINDOW_SIZE) {
                 return self.stream_error(sid, ErrorCode::FLOW_CONTROL_ERROR);
@@ -203,7 +207,7 @@ impl Connection {
             self.wake_stream(sid);
             return Ok(());
         }
-        if sid.is_multiple_of(2) || sid > self.highest {
+        if self.is_idle(sid) {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "WINDOW_UPDATE on idle stream"));
         }
         // It has crossed the end of the stream (RFC 9113 section 5.1). They are not counted: a proxy in
@@ -229,7 +233,7 @@ impl Connection {
             });
             return Ok(());
         }
-        if sid.is_multiple_of(2) || sid > self.highest {
+        if self.is_idle(sid) {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "RST_STREAM on idle stream"));
         }
         // It has crossed the end of the stream. (How many come is limited above.)
@@ -251,7 +255,7 @@ impl Connection {
         let state = match self.streams.get(&sid) {
             Some(st) => st.state,
             None => {
-                if sid > self.highest {
+                if self.is_idle(sid) {
                     return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "DATA on idle stream"));
                 }
                 // Closed or reset: the bytes are discarded, their credit returned.
@@ -273,7 +277,8 @@ impl Connection {
             return self.stream_error(sid, ErrorCode::PROTOCOL_ERROR);
         }
         st.recv_window -= flow;
-        let window_ok = st.recv_window >= 0;
+        // (An empty frame needs none: a smaller initial window may have left it below zero.)
+        let window_ok = flow == 0 || st.recv_window >= 0;
         st.received += data.len() as u64;
         let length_ok = match st.content_length {
             Some(n) => st.received <= n && (!end_stream || st.received == n),

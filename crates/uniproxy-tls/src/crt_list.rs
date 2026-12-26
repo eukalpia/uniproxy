@@ -165,6 +165,11 @@ impl CrtList {
         self.entries.is_empty()
     }
 
+    /// The line for the names that nobody has. `strict-sni`: there is none.
+    fn default_line(&self) -> Option<usize> {
+        self.defaults.first().copied().filter(|_| !self.strict)
+    }
+
     /// Whether `index` is a default line: it has `*`, or it is the first line when none has.
     pub fn is_default(&self, index: usize) -> bool {
         self.defaults.contains(&index)
@@ -183,7 +188,7 @@ impl CrtList {
                     if e.group == 0 {
                         continue;
                     }
-                    let takes = self.defaults.contains(&i)
+                    let takes = (!self.strict && self.defaults.contains(&i))
                         || e.positive.iter().any(|p| match p.strip_prefix("*.") {
                             Some(q) => q == parent,
                             None => p.split_once('.').is_some_and(|(_, rest)| rest == parent),
@@ -196,7 +201,7 @@ impl CrtList {
                 if let Some(i) = self.entries.iter().position(|e| e.group != 0) {
                     return Some((i, site.to_string()));
                 }
-            } else if let Some(i) = self.line_of(site).or(self.defaults.first().copied())
+            } else if let Some(i) = self.line_of(site).or(self.default_line())
                 && self.entries[i].group != 0
             {
                 return Some((i, site.to_string()));
@@ -251,8 +256,8 @@ impl CrtList {
                 return OWN;
             }
         }
-        match self.defaults.first() {
-            Some(&i) if !(self.implicit && store.has_default()) => of(i),
+        match self.default_line() {
+            Some(i) if !(self.implicit && store.has_default()) => of(i),
             _ => OWN,
         }
     }
@@ -413,6 +418,33 @@ mod tests {
         assert_eq!(of(&lines[..1], "x.a.test"), 0);
         assert_eq!(of(&lines[..1], "z.a.test"), 1);
         assert_eq!([of(&lines, "y.b.test"), of(&lines, "z.b.test"), of(&lines, "q.test")], [1, 0, 3]);
+    }
+
+    /// `strict-sni`: a name that nobody has goes to no line, so no line says anything of it.
+    #[test]
+    fn a_strict_list_has_no_default() {
+        let p = pem("a.test");
+        let list = |lines: &[ListedCert], strict| {
+            let lines = lines.iter().map(|l| LineCert { certified: certified_from_pem(&l.cert, &l.key).unwrap(), file: l.file.clone(), filters: l.filters.clone(), client: l.client, group: l.group });
+            CrtList::from_lines(lines.collect(), empty_store(), strict)
+        };
+        let lines = [line(&p, &["x.test", "*.w.test"], 1, ClientCert::Required), line(&p, &["*"], 2, ClientCert::Required)];
+        const OWN: Choice = Choice { group: 0, client: ClientCert::Never };
+        for lines in [&lines[..1], &lines] {
+            let strict = list(lines, true);
+            for name in [Some("q.test"), None] {
+                assert_eq!(strict.choice(name), OWN);
+                assert_ne!(list(lines, false).choice(name), OWN);
+            }
+            for name in ["x.test", "a.w.test"] {
+                assert_eq!(strict.choice(Some(name)), Choice { group: 1, client: ClientCert::Required });
+                assert_eq!(strict.client_conflict(&[name]), Some((0, name.into())));
+            }
+            assert_eq!(strict.client_conflict(&["q.test", "*.v.test"]), None);
+            assert_eq!(strict.client_conflict(&["*.w.test"]), Some((0, "*.w.test".into())));
+            assert!(list(lines, false).client_conflict(&["q.test"]).is_some());
+            assert!(list(lines, false).client_conflict(&["*.v.test"]).is_some());
+        }
     }
 
     /// 50 000 lines, compared with the rules applied by scanning every line in order. The lines

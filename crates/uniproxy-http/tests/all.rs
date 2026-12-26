@@ -59,6 +59,7 @@ mod hostile;
 mod http10;
 mod http2_limits;
 mod http3;
+mod http3_given_up;
 mod http_options;
 mod idle_ping;
 mod https;

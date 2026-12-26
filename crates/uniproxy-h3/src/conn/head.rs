@@ -55,6 +55,10 @@ pub(super) fn content_length(fields: &Fields) -> Result<Option<u64>, ()> {
         let n = value
             .iter()
             .fold(0u64, |acc, &d| acc * 10 + u64::from(d - b'0'));
+        // Others keep it in a signed number.
+        if i64::try_from(n).is_err() {
+            return Err(());
+        }
         match found {
             Some(prev) if prev != n => return Err(()),
             _ => found = Some(n),
@@ -151,11 +155,9 @@ impl Connection {
         if matches!(code, 204 | 304) {
             req.no_content = true;
         }
-        let length = if req.no_content {
-            Some(0)
-        } else {
-            content_length(&fields).map_err(|()| Fail::Stream(ErrorCode::H3_MESSAGE_ERROR))?
-        };
+        let length = content_length(&fields).map_err(|()| Fail::Stream(ErrorCode::H3_MESSAGE_ERROR))?;
+        // (That of a response without content tells of the content it stands for.)
+        let length = if req.no_content { Some(0) } else { length };
         if last && length.is_some_and(|n| n != 0) {
             return Err(Fail::Stream(ErrorCode::H3_MESSAGE_ERROR));
         }

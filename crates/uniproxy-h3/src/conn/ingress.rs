@@ -22,6 +22,10 @@ impl Connection {
     /// Bytes arrived on `stream`, which are taken out of `data`; `fin` says the stream ends after
     /// them. If some are left, the events are full: take these, and call again with the rest
     /// and the same `fin`.
+    ///
+    /// The first call for a stream opens it, also without bytes. It must come before
+    /// [`Connection::on_reset`] and [`Connection::on_stop_sending`] for that stream: what these name
+    /// and nobody has opened is taken for one that is over.
     pub fn recv(&mut self, stream: u64, data: &mut Bytes, fin: bool, now_ms: u64) -> Result<(), ConnError> {
         if let Some(e) = self.closed {
             return Err(e);
@@ -120,16 +124,22 @@ impl Connection {
         };
         match reader.read(data) {
             Some(stream_type) => self.start_uni(stream, stream_type, data, fin, now),
-            // Ended before its type: nothing to act on.
-            None if fin => {
-                self.tombstone(stream);
-                Ok(())
-            }
+            None if fin => self.ended_without_type(stream, now),
             None => {
                 self.streams.insert(stream, Slot::Pending(reader));
                 Ok(())
             }
         }
+    }
+
+    /// A unidirectional stream that ended before its type is allowed (RFC 9114 section 6.2). There is nothing to
+    /// act on, but it has cost as much as one of an unknown type.
+    fn ended_without_type(&mut self, stream: u64, now: u64) -> Result<(), ConnError> {
+        if !self.within(Counter::UnknownStreams, now) {
+            return Err(self.fail(ErrorCode::H3_EXCESSIVE_LOAD, "too many streams without a type"));
+        }
+        self.tombstone(stream);
+        Ok(())
     }
 
     /// Opens the state of a unidirectional stream of known type and passes it `rest`.
@@ -260,10 +270,8 @@ impl Connection {
                 return Ok(());
             }
             return match self.streams.remove(&stream) {
-                None | Some(Slot::Pending(_)) => {
-                    self.tombstone(stream);
-                    Ok(())
-                }
+                None if self.tombstones.contains(&stream) => Ok(()),
+                None | Some(Slot::Pending(_)) => self.ended_without_type(stream, now_ms),
                 Some(_) => Err(self.fail(
                     ErrorCode::H3_CLOSED_CRITICAL_STREAM,
                     "a critical stream was reset by the peer",

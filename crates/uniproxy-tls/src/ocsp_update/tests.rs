@@ -165,6 +165,32 @@ fn an_update_asked_for_at_once_is_made_then_and_only_once() {
     assert!(served.take_asked().is_empty(), "each ask is taken once");
 }
 
+/// `update: false` is about the updates that nobody asks for. One that is asked for is made, once.
+#[test]
+fn an_update_is_made_on_demand_also_when_none_are_made_by_themselves() {
+    let (url, mode) = responder();
+    let (pki, served, _) = setup(&url);
+    let mut up = OcspUpdater::new(served.clone(), OcspPolicy { update: false, ..policy() });
+    let body = window_good(&pki);
+    served.set_staple("a.pem", &body, now0()).unwrap();
+    *mode.lock().unwrap() = Mode::Answer(body);
+    let step = |up: &mut OcspUpdater, now| uniproxy_rt::block_on(up.step(now));
+    assert_eq!(step(&mut up, now0() + 7200), 60, "nothing is due");
+    assert_eq!(served.update_state("a.pem"), None);
+    served.ask_update("a.pem").unwrap();
+    step(&mut up, now0() + 7201);
+    let state = served.update_state("a.pem").expect("the update was made");
+    assert_eq!((state.status, state.successes, state.last_update), (UpdateStatus::Successful, 1, Some(now0() + 7201)));
+    // It is not planned again, nor tried again when it fails.
+    assert_eq!(step(&mut up, now0() + 80_000), 60);
+    *mode.lock().unwrap() = Mode::Gone;
+    served.ask_update("a.pem").unwrap();
+    step(&mut up, now0() + 80_001);
+    assert_eq!(served.update_state("a.pem").unwrap().failures, 1);
+    assert_eq!(step(&mut up, now0() + 90_000), 60);
+    assert_eq!(served.update_state("a.pem").unwrap().failures, 1);
+}
+
 /// The chain of the file is the leaf alone; the issuer is given beside it.
 fn served_with_issuer_beside(url: &str, issuer: bool, update: bool) -> (Pki, Arc<ServedCerts>) {
     let pki = Pki::new_with_url(url);

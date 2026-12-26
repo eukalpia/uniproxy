@@ -246,6 +246,62 @@ fn a_name_and_its_wildcard_publish_two_records_and_both_must_be_ready() {
     });
 }
 
+/// Waits until `is_so`.
+async fn until(what: &str, is_so: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if is_so() {
+            return;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    panic!("{what} does not come");
+}
+
+/// Several sections order at once, and the records of all of them are in one store: the end of one order takes away
+/// its own record only, and what the operator says of one certificate is not said of the others.
+#[test]
+fn orders_at_the_same_time_keep_their_own_records() {
+    block_on(async {
+        let control = crate::control::Control::new(
+            ["first.pem", "second.pem"]
+                .map(|name| crate::control::CertRow { name: name.into(), section: name.into(), running: true, expires: None, scheduled: None, dns01: true })
+                .into(),
+        );
+        let dns = control.dns();
+        let mut orders = Vec::new();
+        for (name, domain) in [("first.pem", "a.example.com"), ("second.pem", "*.a.example.com")] {
+            let (addr, ca, state) = acme_ca(dns_script());
+            let dir = state_dir(&format!("dns-two-{name}"));
+            let mut cfg = dns_config(&dir, &ca, addr, &dns);
+            cfg.dns_cli = true;
+            let mut client = AcmeClient::new(cfg).await.expect("account");
+            let ended = Rc::new(std::cell::Cell::new(false));
+            let tells = ended.clone();
+            spawn(async move {
+                let _ = client.issue_named(name, &[domain]).await;
+                tells.set(true);
+            });
+            orders.push((state, ended, dir));
+        }
+        until("two records", || dns.entries().len() == 2).await;
+        assert_eq!(control.challenge_ready("first.pem", "a.example.com"), Ok(0), "nothing more is awaited for this one");
+        until("the end of the first", || orders[0].1.get()).await;
+        let left = dns.entries();
+        assert_eq!(left.len(), 1, "the record of the other one stays: {left:?}");
+        assert!(!left[0].ready);
+        // It waits on: longer than it takes to look at the store again.
+        sleep(Duration::from_millis(1200)).await;
+        let answered = |state: &Script| state.seen.borrow().iter().any(|(path, _)| path == "/chall/1");
+        assert!(answered(&orders[0].0) && !answered(&orders[1].0));
+        assert!(control.challenge_ready("first.pem", "*.a.example.com").is_err(), "it is not the record of this one");
+        // (This CA does not say that its authorization is for a wildcard.)
+        assert_eq!(control.challenge_ready("second.pem", "*.a.example.com"), Ok(0));
+        until("the end of the second", || orders[1].1.get()).await;
+        assert!(answered(&orders[1].0) && dns.entries().is_empty());
+        orders.iter().for_each(|(_, _, dir)| drop(std::fs::remove_dir_all(dir)));
+    });
+}
+
 #[test]
 fn the_delay_is_not_counted_against_the_order_deadline() {
     block_on(async {

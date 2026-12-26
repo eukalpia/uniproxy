@@ -11,6 +11,7 @@ use uniproxy_buf::Buf;
 use uniproxy_rt::TcpStream;
 
 use crate::cert::CertStore;
+use crate::crl_info::Terms;
 use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
 use crate::params::{CipherOrder, TlsParams};
@@ -40,11 +41,12 @@ pub fn server_config_with(
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let protocols = crate::alpn_challenge::with_protocol(alpn);
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_no_client_auth()
-        .with_cert_resolver(Arc::new(Presenter::new(resolver, &[])));
-    cfg.alpn_protocols = crate::alpn_challenge::with_protocol(alpn);
+        .with_cert_resolver(Arc::new(Presenter::new(resolver, &[], &protocols)));
+    cfg.alpn_protocols = protocols;
     // Stateless tickets with randomly generated keys (rotated by process restart). Without a
     // ticketer rustls would not issue tickets; stateful session IDs are still cached.
     cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
@@ -65,11 +67,12 @@ pub fn server_config_client_auth(
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let auth = ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None };
     let verifier = client_verifier(provider.clone(), &auth, true)?;
+    let protocols = crate::alpn_challenge::with_protocol(alpn);
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_client_cert_verifier(verifier)
-        .with_cert_resolver(Arc::new(Presenter::new(resolver, &[])));
-    cfg.alpn_protocols = crate::alpn_challenge::with_protocol(alpn);
+        .with_cert_resolver(Arc::new(Presenter::new(resolver, &[], &protocols)));
+    cfg.alpn_protocols = protocols;
     let lifetime = Duration::from_secs(24 * 3600);
     cfg.ticketer = Arc::new(Random::new(Rules::of(Some(&auth), &[]), lifetime)?);
     cfg.session_storage = Arc::new(SessionCache::new(20_000, lifetime));
@@ -162,7 +165,8 @@ fn assemble(
     let versions = params.versions()?;
     let provider = Arc::new(params.provider()?);
     let verifier = client.map(|c| client_verifier(provider.clone(), &c, ca_names)).transpose()?;
-    let resolver = Arc::new(Presenter::new(resolver, &params.sigalgs));
+    let protocols = crate::alpn_challenge::with_protocol(alpn);
+    let resolver = Arc::new(Presenter::new(resolver, &params.sigalgs, &protocols));
     let verifier = match verifier {
         Some(v) if !params.client_sigalgs.is_empty() => Some(Arc::new(LimitedClients::new(v, &params.client_sigalgs)) as _),
         v => v,
@@ -172,7 +176,7 @@ fn assemble(
         None => builder.with_no_client_auth().with_cert_resolver(resolver),
         Some(verifier) => builder.with_client_cert_verifier(verifier).with_cert_resolver(resolver),
     };
-    cfg.alpn_protocols = crate::alpn_challenge::with_protocol(alpn);
+    cfg.alpn_protocols = protocols;
     crate::cert_compression::set(&mut cfg, params.cert_compression);
     cfg.max_fragment_size = params.max_record.map(|n| usize::from(n) + RECORD_HEADER);
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
@@ -218,9 +222,12 @@ pub(crate) fn client_verifier(
     if c.verify_pem.is_some() && ca_names {
         builder = builder.clear_root_hint_subjects().add_root_hint_subjects(named);
     }
+    let mut terms = Terms::default();
     if let Some(pem) = c.crl_pem {
+        let lists = crate::params::crls_from_pem(pem)?;
+        terms = Terms::of(&lists);
         // Expired lists are refused: rustls-webpki ignores nextUpdate unless asked.
-        builder = builder.with_crls(crate::params::crls_from_pem(pem)?).enforce_revocation_expiration();
+        builder = builder.with_crls(lists).enforce_revocation_expiration();
     }
     if !c.required {
         builder = builder.allow_unauthenticated();
@@ -229,7 +236,7 @@ pub(crate) fn client_verifier(
         builder = builder.clear_root_hint_subjects();
     }
     let verifier = builder.build().map_err(|e| Error::Roots(e.to_string()))?;
-    Ok(Arc::new(crate::sigalgs::NotingExpiry::new(verifier)))
+    Ok(Arc::new(crate::sigalgs::NotingExpiry::new(verifier, terms)))
 }
 
 /// A server-side TLS connection on top of an accepted [`TcpStream`].
