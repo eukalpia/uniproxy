@@ -14,7 +14,7 @@ use proptest::prelude::*;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{AgentCheck, ExpectOpts, HttpRule, HttpTest, InitState, ObserveMode, OnError, Pattern, PatternHow};
 use uniproxy_core::health::{Begun, CheckParams, Checks, HttpProbe, Probe, Want, failure_line, http_expect_ok, next_interval, step_state, success_line};
-use uniproxy_core::lb::{AdminState, Algo, Pool, RUNNING, STARTING, STOPPED, Saved, Server};
+use uniproxy_core::lb::{Addrs, AdminState, Algo, Pool, RUNNING, STARTING, STOPPED, Saved, Server, ServerSpec};
 use uniproxy_rt::{self as rt, TcpListener};
 
 fn base(every_ms: u64, probe: Probe) -> CheckParams {
@@ -431,6 +431,18 @@ fn a_server_that_a_404_has_drained_comes_back_after_a_reload() {
             wait_for(Duration::from_secs(2), || s.usable()).await.expect("a 200 must bring it back");
         }
     });
+}
+
+/// Until the name is known again: also of a server that is one of several of its name.
+#[test]
+fn a_restored_server_without_an_address_takes_the_one_it_had() {
+    for (name, port) in [("app.test:8080", 8080), ("app.test:8080/2", 8080), ("_http._tcp.app.test/1", 9090)] {
+        let spec = ServerSpec::new(Addrs::named(name, vec![]));
+        let s = Pool::with_limits(vec![spec], Algo::RoundRobin).servers()[0].clone();
+        assert!(!s.is_up(), "{name}: it has no address yet");
+        s.restore(&Saved { addr: "192.0.2.5".parse().ok(), port: 9090, ..saved(&s) }, None);
+        assert_eq!((s.is_up(), s.addr().inet()), (true, Some(SocketAddr::from(([192, 0, 2, 5], port)))), "{name}");
+    }
 }
 
 /// The state file keeps how far a server is on its way down or up.
