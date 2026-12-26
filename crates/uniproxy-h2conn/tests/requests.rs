@@ -466,3 +466,43 @@ fn a_length_that_no_signed_number_holds_is_refused() {
         assert_eq!(rst_code(&take_output(&mut conn), stream), Some(PROTOCOL_ERROR));
     }
 }
+
+/// RFC 9113 section 5.1: nothing but a head or a priority may come on a stream that nobody has opened, and
+/// nothing is sent on it (6.4). Clients open the odd ones only.
+#[test]
+fn a_malformed_frame_on_a_stream_that_was_never_opened_ends_the_connection() {
+    use uniproxy_h2::frame::frame_type::{DATA, PRIORITY, WINDOW_UPDATE};
+    let malformed = |stream| {
+        [
+            Client::raw(DATA, flags::PADDED, stream, &[]),
+            Client::raw(PRIORITY, 0, stream, &[0; 4]),
+            Client::raw(WINDOW_UPDATE, 0, stream, &[0; 4]),
+        ]
+    };
+    for stream in [2, 9] {
+        for frame in malformed(stream) {
+            let (mut conn, mut client) = server();
+            feed_all(&mut conn, &client.headers(3, GET, false)).unwrap();
+            conn.feed(&frame, 0).unwrap_err();
+            let out = take_output(&mut conn);
+            assert!(!out.iter().any(|o| matches!(o, Out::RstStream { .. })), "{out:?}");
+            assert!(goaway_code(&out).is_some());
+        }
+    }
+    // One that is open is reset, and the others go on.
+    for frame in &malformed(3)[1..] {
+        let (mut conn, mut client) = server();
+        feed_all(&mut conn, &client.headers(3, GET, false)).unwrap();
+        feed_all(&mut conn, frame).unwrap();
+        assert!(rst_code(&take_output(&mut conn), 3).is_some());
+        assert!(!conn.is_closed());
+    }
+}
+
+#[test]
+fn data_on_an_even_stream_is_a_protocol_error() {
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(5, GET, true)).unwrap();
+    let err = conn.feed(&Client::data(2, b"x", false), 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PROTOCOL_ERROR);
+}

@@ -352,6 +352,10 @@ impl Connection {
                             // Same rules as `dispatch`: nothing else may interleave.
                             return Err(self.fail(e.code, "malformed frame"));
                         }
+                        if self.is_idle(sid) {
+                            // Nothing may be sent on it either (RFC 9113 sections 5.1 and 6.4).
+                            return Err(self.fail(e.code, "malformed frame on idle stream"));
+                        }
                         self.stream_error(sid, e.code)?;
                         pos += frame::FRAME_HEADER_LEN + len as usize;
                     }

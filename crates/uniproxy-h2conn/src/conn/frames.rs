@@ -207,7 +207,7 @@ impl Connection {
             self.wake_stream(sid);
             return Ok(());
         }
-        if sid.is_multiple_of(2) || sid > self.highest {
+        if self.is_idle(sid) {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "WINDOW_UPDATE on idle stream"));
         }
         // It has crossed the end of the stream (RFC 9113 section 5.1). They are not counted: a proxy in
@@ -233,7 +233,7 @@ impl Connection {
             });
             return Ok(());
         }
-        if sid.is_multiple_of(2) || sid > self.highest {
+        if self.is_idle(sid) {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "RST_STREAM on idle stream"));
         }
         // It has crossed the end of the stream. (How many come is limited above.)
@@ -255,7 +255,7 @@ impl Connection {
         let state = match self.streams.get(&sid) {
             Some(st) => st.state,
             None => {
-                if sid > self.highest {
+                if self.is_idle(sid) {
                     return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "DATA on idle stream"));
                 }
                 // Closed or reset: the bytes are discarded, their credit returned.
