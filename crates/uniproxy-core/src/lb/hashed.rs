@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use uniproxy_config::model::{HashConfig, HashFunction, HashMethod as ConfigMethod};
 
-use crate::hashing::{ChashRing, HashFunc, MapTable};
+use crate::hashing::HashFunc;
 
 use super::server::Server;
 
@@ -52,94 +52,6 @@ pub struct HashOptions {
     /// HAProxy applies it to `consistent` only, we also apply it to rendezvous; `map-based`
     /// ignores it, as HAProxy does.
     pub balance_factor: Option<u32>,
-}
-
-/// The effective weight, which grows with `slowstart` at every moment, in 16 steps: each of them costs
-/// a new table on every thread.
-fn weight_in_steps(s: &Server) -> u16 {
-    let (now, full) = (s.effective_weight(), s.weight());
-    let step = (full / 16).max(1);
-    if now >= full { full } else { (now / step * step).max(1).min(now) }
-}
-
-/// The table of one picker for `map-based` or `consistent`. Built for the servers in use and
-/// rebuilt only when that set or a weight changes, so a request does not pay for a rebuild.
-pub(super) struct Table {
-    /// Per server: its effective weight (`slowstart` included) while in the tier in use, 0 otherwise.
-    /// Compared on every pick.
-    key: Vec<u16>,
-    built: Built,
-    /// Reused buffer for the servers a ring walk must skip.
-    skip: Vec<usize>,
-    rebuilds: usize,
-}
-
-enum Built {
-    None,
-    Map(MapTable),
-    Ring(ChashRing),
-}
-
-impl Table {
-    pub(super) fn new() -> Table {
-        Table { key: Vec::new(), built: Built::None, skip: Vec::new(), rebuilds: 0 }
-    }
-
-    /// The servers are others: the next pick builds it again.
-    pub(super) fn forget(&mut self) {
-        self.key.clear();
-        self.built = Built::None;
-    }
-
-    pub(super) fn rebuilds(&self) -> usize {
-        self.rebuilds
-    }
-
-    /// Brings the table in line with `tier` (the usable servers of the tier in use) and the
-    /// current weights. Allocates only when it rebuilds.
-    pub(super) fn sync(&mut self, method: HashMethod, servers: &[Arc<Server>], tier: &[bool]) {
-        let same = self.key.len() == servers.len()
-            && self.key.iter().zip(servers).zip(tier).all(|((&k, s), &t)| k == if t { weight_in_steps(s) } else { 0 });
-        if same {
-            return;
-        }
-        self.rebuilds += 1;
-        self.key.clear();
-        self.key.extend(servers.iter().zip(tier).map(|(s, &t)| if t { weight_in_steps(s) } else { 0 }));
-        // As HAProxy's chash, the ring is made of the effective weights: slowstart moves them.
-        let weights: Vec<u16> = servers.iter().map(|s| weight_in_steps(s)).collect();
-        self.built = match method {
-            HashMethod::MapBased => Built::Map(MapTable::build(&weights, tier)),
-            HashMethod::Consistent => {
-                // The key is the server address, not its position: a config reorder moves nothing.
-                let ring: Vec<(u64, u16)> = servers.iter().zip(&weights).map(|(s, &w)| (s.key, w)).collect();
-                Built::Ring(ChashRing::build(&ring, tier))
-            }
-            HashMethod::Rendezvous => Built::None,
-        };
-    }
-
-    /// The first eligible server at or after the slot (or ring point) of `hash`.
-    pub(super) fn pick(&mut self, elig: &[bool], hash: u32) -> Option<usize> {
-        match &self.built {
-            Built::None => None,
-            Built::Map(m) => {
-                let slots = m.slots();
-                let n = slots.len();
-                if n == 0 {
-                    return None;
-                }
-                // Stepping on in slot order keeps the second choice fixed for the same key.
-                let start = hash as usize % n;
-                (0..n).map(|k| slots[(start + k) % n]).find(|&s| elig[s])
-            }
-            Built::Ring(r) => {
-                self.skip.clear();
-                self.skip.extend((0..elig.len()).filter(|&i| !elig[i]));
-                r.pick(hash, &self.skip, &|_| 0, None)
-            }
-        }
-    }
 }
 
 /// Bounded load, HAProxy `chash_server_is_eligible`: a server takes a request only while it

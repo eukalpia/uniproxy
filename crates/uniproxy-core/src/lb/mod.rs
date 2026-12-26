@@ -25,6 +25,7 @@ mod restore;
 mod rooms;
 mod server;
 mod strategy;
+mod tables;
 mod track;
 
 pub use names::names;

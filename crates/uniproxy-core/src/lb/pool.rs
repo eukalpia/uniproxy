@@ -14,6 +14,7 @@ use super::picker::Picker;
 use super::place::Addrs;
 use super::queue::Line;
 use super::server::{Server, Shared, stick_id};
+use super::tables::Tables;
 use crate::cut::Why;
 use crate::announce::Introduction;
 use crate::upstream::ServerTls;
@@ -163,6 +164,8 @@ pub struct Pool {
     /// All backup servers are used, not only the first usable one.
     pub(super) allbackups: bool,
     pub(super) hash: HashOptions,
+    /// The hash table, if `hash` needs one.
+    pub(super) tables: Arc<Tables>,
     /// Some server gets a PROXY header that says something of the request.
     introduces: AtomicBool,
     /// What each server gets of the pool.
@@ -226,7 +229,7 @@ impl Pool {
     /// [`Pool::with_options`] for a backend with cookies.
     pub fn with_cookies(servers: Vec<ServerSpec>, balance: Algo, opts: PoolOptions, cookies: Option<Arc<DynamicCookies>>) -> Arc<Pool> {
         let names = super::names(servers.iter().map(ServerSpec::wanted_name));
-        Arc::new_cyclic(|pool: &Weak<Pool>| {
+        let pool = Arc::new_cyclic(|pool: &Weak<Pool>| {
             let shared = Shared::new(pool.clone(), opts.fullconn.unwrap_or(0), cookies);
             let introduces = servers.iter().any(|s| s.send_proxy.asks());
             servers.iter().for_each(|spec| shared.expect(spec));
@@ -239,10 +242,18 @@ impl Pool {
                 algo: balance,
                 allbackups: opts.allbackups,
                 hash: opts.hash,
+                tables: Arc::default(),
                 introduces: introduces.into(),
                 shared,
             }
-        })
+        });
+        pool.picker(0).prepare();
+        pool
+    }
+
+    /// How many hash tables the pool has had (`hash-type map-based` and `consistent`).
+    pub fn tables_built(&self) -> usize {
+        self.tables.built()
     }
 
     /// `None`: the backend has no cookies at all.

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::Algo;
-use super::hashed::{HashMethod, Table, bound};
+use super::hashed::{HashMethod, bound};
 use super::keys::{client_key, mix64};
 use super::lease::Lease;
 use super::list::Seat;
@@ -16,6 +16,7 @@ use super::pool::Pool;
 use super::queue::{Joined, Patience, Waiting};
 use super::server::Server;
 use super::strategy::RrState;
+use super::tables::Table;
 
 /// Почему не удалось получить сервер.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +74,7 @@ pub struct Picker {
     pub(super) lc_next: Cell<usize>,
     /// Состояние xorshift64 для `Random`. Никогда не ноль.
     pub(super) rng: Cell<u64>,
-    /// Hash table for `map-based` and `consistent`, kept per picker.
+    /// The hash table of the pool for `map-based` and `consistent`, as this thread knows it.
     pub(super) table: RefCell<Table>,
     _not_send: PhantomData<Rc<()>>,
 }
@@ -103,7 +104,7 @@ impl Picker {
             }),
             lc_next: Cell::new(thread_index % n.max(1)),
             rng: Cell::new(mix64(thread_index as u64 ^ RNG_SALT) | 1),
-            table: RefCell::new(Table::new()),
+            table: RefCell::default(),
             pool,
             _not_send: PhantomData,
         }
@@ -119,6 +120,18 @@ impl Picker {
             self.refresh();
         }
         self.servers.borrow().clone()
+    }
+
+    /// Has the first hash table of the pool made, if it needs one, before there are requests that would wait
+    /// for it.
+    pub(super) fn prepare(&self) {
+        let servers = self.servers();
+        let hashes = matches!(self.pool.algo, Algo::Source | Algo::Hash) && self.pool.hash.method != HashMethod::Rendezvous;
+        if hashes {
+            let (mut elig, mut tier) = (self.eligible.borrow_mut(), self.tier.borrow_mut());
+            self.snapshot(&servers, &mut tier, &mut elig, &[]);
+            self.table.borrow_mut().sync(&self.pool.tables, self.pool.hash.method, &servers, &tier);
+        }
     }
 
     /// Servers have come or gone: takes the new list, and begins anew with what is kept by place.
@@ -160,12 +173,6 @@ impl Picker {
         queue_timeout: Duration,
     ) -> Result<Lease, PickError> {
         self.pick_wait_keyed(client, None, avoid, queue_timeout).await
-    }
-
-    /// How many times this picker rebuilt its hash table (`map-based`, `consistent`). Tests use it
-    /// to check that a table is not rebuilt when nothing changed.
-    pub fn table_rebuilds(&self) -> usize {
-        self.table.borrow().rebuilds()
     }
 
     /// `prefer-last-server`: the server with this [`number`](Server::number), if the balancer could

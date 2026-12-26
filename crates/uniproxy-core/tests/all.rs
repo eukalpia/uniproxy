@@ -36,6 +36,7 @@ mod health_vars;
 mod health_word;
 mod lb;
 mod lb_hash;
+mod lb_tables;
 mod mail;
 mod meter;
 mod names;

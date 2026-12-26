@@ -185,8 +185,10 @@ impl Picker {
             HashMethod::Rendezvous => pick_hrw(servers, elig, key),
             method => {
                 let mut table = self.table.borrow_mut();
-                table.sync(method, servers, tier);
-                table.pick(elig, key as u32)
+                table.sync(&self.pool.tables, method, servers, tier);
+                // One that is out of date may have none of those who are left. Until the next one is there
+                // the key goes to the server that it would have without a table.
+                table.pick(elig, key as u32).or_else(|| pick_hrw(servers, elig, key))
             }
         }
     }
