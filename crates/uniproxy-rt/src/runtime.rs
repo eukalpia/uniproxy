@@ -400,8 +400,9 @@ impl LocalAccept {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
+    use std::io::{Read, Write as _};
     use std::net::TcpStream as Client;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     use super::*;
 
@@ -450,32 +451,48 @@ mod tests {
         threads.join().unwrap();
     }
 
+    /// Whether the other end of a silent connection is there. When a port closes, Linux drops connections
+    /// that are not quite open yet, and does not tell the client, who hears of it when he sends something.
+    fn is_there(client: &mut Client) -> bool {
+        client.write_all(&[0]).is_ok() && !matches!(client.read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::ConnectionReset)
+    }
+
     #[test]
     fn what_a_thread_has_been_given_is_served_when_the_listener_closes() {
         for _ in 0..5 {
             let (addr, close, threads) = serve_all_from_one();
+            let greeted = Arc::new(AtomicUsize::new(0));
             let clients: Vec<_> = (0..8)
                 .map(|_| {
+                    let greeted = Arc::clone(&greeted);
                     std::thread::spawn(move || {
-                        let mut greeted = 0;
                         // (Not without end: each takes a port of this machine for a while.)
                         for _ in 0..50 {
                             let Ok(mut client) = Client::connect(addr) else { break };
+                            client.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                             match client.read(&mut [0]) {
                                 Ok(0) => panic!("it was accepted, and nobody served it"),
-                                Ok(_) => greeted += 1,
+                                Ok(_) => _ = greeted.fetch_add(1, Relaxed),
+                                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                                    assert!(!is_there(&mut client), "it was accepted, and nobody says anything");
+                                    break;
+                                }
                                 // Nobody had accepted it.
                                 Err(_) => break,
                             }
                         }
-                        greeted
                     })
                 })
                 .collect();
+            let began = std::time::Instant::now();
+            while greeted.load(Relaxed) == 0 {
+                assert!(began.elapsed() < Duration::from_secs(10), "nobody is served");
+                std::thread::yield_now();
+            }
             std::thread::sleep(Duration::from_millis(3));
             close.close();
             threads.join().unwrap();
-            assert!(clients.into_iter().map(|c| c.join().unwrap()).sum::<usize>() > 0);
+            clients.into_iter().for_each(|c| c.join().unwrap());
         }
     }
 
