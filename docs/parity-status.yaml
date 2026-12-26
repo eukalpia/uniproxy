@@ -862,6 +862,10 @@
   status: done
   ours: "ssl-default-bind-options -> crates/uniproxy-import/src/interp/tls_defaults.rs (bind_options), interp/bind_opts.rs (take_defaults); тесты no_tlsv13_in_the_defaults_caps_every_listener_at_tls12, a_bind_line_keeps_its_own_version_setting_over_the_default, a_force_of_sslv3_or_tls11_in_the_defaults_is_an_error_with_its_line, default_bind_options_do_not_touch_a_plain_bind_without_ssl"
   note: "ssl-min-ver, ssl-max-ver, no-tlsv12/13, force-tlsv12/13, tls-tickets, no-tls-tickets, strict-sni, no-strict-sni, prefer-client-ciphers; force-sslv3/tlsv10/tlsv11 — ошибка: TLS ниже 1.2 нет"
+"proxy/monitor fail":
+  status: done
+  ours: "monitor fail -> return status 503 в http_request; тесты monitor_fail_answers_503_for_each_alternative_of_its_condition, monitor_fail_unless_answers_503_when_the_condition_does_not_hold"
+  note: "несколько строк unless не переносятся (ошибка)"
 "proxy/balance":
   status: partial
   ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb/algo.rs (Algo); uri [len|depth|whole|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend"
@@ -1099,9 +1103,9 @@
   ours: "crates/uniproxy-core/src/pipe.rs, crates/uniproxy-http/src/io.rs"
   note: "без копирования идёт всё, что для этого подходит, без опций; выключает limits.max_pipes: 0"
 "proxy/monitor-uri":
-  status: replaced
-  ours: "listen.admin -> /healthz в crates/uniproxy-admin/src/pages.rs"
-  note: "отдельный эндпоинт на admin-порту, а не на сайте"
+  status: done
+  ours: "импорт: первые правила http_request (crates/uniproxy-import/src/interp/monitor.rs); тест monitor_uri_is_answered_before_the_other_rules"
+  note: "ответ 200 раньше остальных правил фронтенда; действует на сайты фронтенда (для неизвестного Host без default_backend ответа нет); запрос пишется в журнал"
 "proxy/log":
   status: done
   ours: "sites[].log и tcp[].log -> crates/uniproxy-config/src/log_routes.rs (Config::log_routes), crates/uniproxy-http/src/log_line.rs, crates/uniproxy/src/services.rs (loggers); импорт: crates/uniproxy-import/src/routes/logs.rs (site_log); тесты log_routes.rs (11 случаев), sites_with_nothing_of_their_own_share_the_global_logger, no_log_writes_nothing_for_the_site, log_lines_of_a_frontend_are_its_own_targets_and_global_is_kept_apart"

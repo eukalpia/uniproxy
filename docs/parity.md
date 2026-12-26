@@ -11,7 +11,7 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 94 | 21 | 30 | 131 | 43 | 71.5% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 105 | 43 | 23 | 5 | 25 | 76.3% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 107 | 43 | 22 | 5 | 24 | 76.8% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
 | Опции server и default-server (5.2) | 129 | 94 | 16 | 2 | 5 | 12 | 83.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1371** | **220** | **78** | **228** | **138** | **86.3%** |
+| **Итого** | **2035** | **1373** | **220** | **77** | **228** | **137** | **86.3%** |
 
 ## Обозначения статусов
 
@@ -459,8 +459,8 @@
 | `max-session-srv-conns` | 4.1 (стр. 6620) | n/a | импорт: crates/uniproxy-import/src/interp.rs (предупреждение max-session-srv-conns) | не переносится: в TCP одно соединение с сервером на сессию, простаивающих соединений к серверам не держится; в HTTP пул соединений ограничен pool-max-conn, а не числом на сессию |
 | `maxconn` | 4.1 (стр. 6621) | done | limits.max_connections, listen.http.max_connections, tcp[].max_connections; тесты http_connection_limit_holds_excess_clients_until_a_slot_frees, limits_of_a_frontend_go_to_its_listener |  |
 | `mode` | 4.1 (стр. 6622) | partial | две секции: sites (HTTP) и tcp (TCP); mode spop -> бэкенд SPOE в crates/uniproxy-import/src/spoe.rs (тест spop_check_groups_options_and_healthcheck_section_import) | режим задаётся секцией (sites, tcp или spoe); mode spop переносится для бэкендов SPOE; mode log (бэкенд журнала, backend@) нет |
-| `monitor fail` | 4.1 (стр. 6623) | todo |  |  |
-| `monitor-uri` | 4.1 (стр. 6624) | replaced | listen.admin -> /healthz в crates/uniproxy-admin/src/pages.rs | отдельный эндпоинт на admin-порту, а не на сайте |
+| `monitor fail` | 4.1 (стр. 6623) | done | monitor fail -> return status 503 в http_request; тесты monitor_fail_answers_503_for_each_alternative_of_its_condition, monitor_fail_unless_answers_503_when_the_condition_does_not_hold | несколько строк unless не переносятся (ошибка) |
+| `monitor-uri` | 4.1 (стр. 6624) | done | импорт: первые правила http_request (crates/uniproxy-import/src/interp/monitor.rs); тест monitor_uri_is_answered_before_the_other_rules | ответ 200 раньше остальных правил фронтенда; действует на сайты фронтенда (для неизвестного Host без default_backend ответа нет); запрос пишется в журнал |
 | `option abortonclose` | 4.1 (стр. 6625) | done | abort_on_close -> crates/uniproxy-http/src/exchange/watch.rs, crates/uniproxy-core/src/tcp.rs (abort_on_close), crates/uniproxy-tls/src/server.rs (accept_with); тесты the_server_hears_that_the_client_has_left, a_request_in_the_queue_leaves_with_its_client, also_over_tls, a_client_that_leaves_the_queue, a_client_that_has_gone_gets_no_handshake | в HTTP включено, в TCP выключено, как в HAProxy; соединение с сервером закрывается целиком (HAProxy: NOLINGER делает то же), клиент получает 400 |
 | `option allbackups` | 4.1 (стр. 6626) | partial | allbackups -> crates/uniproxy-core/src/lb/pool.rs (PoolOptions, snapshot); тест allbackups_uses_every_backup_and_default_uses_the_first; конфиг options_are_read | HTTP и TCP: без неё только первый доступный резервный сервер, как в HAProxy; у TCP пул без этой опции раньше брал все резервные (исправлено: теперь берётся опция из конфига) |
 | `option checkcache` | 4.1 (стр. 6627) | done | checkcache -> crates/uniproxy-http/src/exchange/checkcache.rs; тесты: uniproxy/tests/checkcache.rs a_cookie_on_a_cacheable_response_is_not_sent_with_the_option, what_counts_is_the_response_as_the_rules_left_it; uniproxy-import tests/checkcache.rs | Проверка идёт и после http-after-response (HAProxy — перед ним): важно то, что увидит клиент |

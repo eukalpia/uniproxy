@@ -386,6 +386,12 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 - `challenge-ready dns` переносится как `dns_check`: TXT-запись ищут у серверов `dns`.
 - `acme.scheduler auto|off` в глобальной секции — `tls.acme_scheduler`.
 
+## `monitor-uri` и `monitor fail`
+
+Становятся первыми правилами `http_request` сайтов фронтенда: `return status 503`, пока держится
+условие `monitor fail`, и `return status 200` для `{ pathq -m str <uri> }`. Такие запросы, в
+отличие от HAProxy, попадают в журнал. Несколько строк `monitor fail unless` — ошибка.
+
 ## Приближения (с предупреждением)
 
 - `path_beg /x` (без `/` в конце): UniProxy сопоставляет по границе сегмента (`/x` и `/x/...`),

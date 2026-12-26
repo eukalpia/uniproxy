@@ -29,6 +29,7 @@ mod hash;
 mod healthcheck_section;
 pub(crate) mod http_rules;
 pub(crate) mod logging;
+mod monitor;
 mod option;
 mod own_table;
 mod persist;
@@ -221,6 +222,8 @@ pub struct Proxy {
     pub email_alert: email_alert::EmailAlertLines,
     /// `source`, keep-alive and linger (see server_socket.rs).
     pub sockets: SocketOpts,
+    /// `monitor-uri`, `monitor fail` (see monitor.rs).
+    pub monitor: monitor::Monitor,
 }
 
 impl Proxy {
@@ -260,6 +263,7 @@ impl Proxy {
             retries: None,
             stick_tables: Vec::new(),
             stick: Vec::new(),
+            monitor: Default::default(),
             bandwidth: Vec::new(),
             spoe_filters: Vec::new(),
             spoe_engines: Vec::new(),
@@ -340,6 +344,7 @@ pub fn interpret(
             http_request(&mut p, &http_rules::as_http_request(&d), cx, inherited);
         }
     }
+    monitor::rules(&mut p, cx);
     p
 }
 
@@ -440,6 +445,8 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
             }
         }
         "acl" => acl(p, d, cx),
+        "monitor-uri" => monitor::uri(p, d, cx, inherited),
+        "monitor" => monitor::fail(p, d, cx, inherited),
         "http-request" => http_request(p, d, cx, inherited),
         "http-response" => http_response(p, d, cx, inherited),
         "tcp-request" => tcp_request(p, d, cx, inherited),

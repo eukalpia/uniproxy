@@ -1,0 +1,57 @@
+//! `monitor-uri` and `monitor fail` become the first rules of the site.
+
+use crate::common;
+use common::*;
+
+fn web(extra: &str) -> String {
+    format!(
+        "frontend web\n\
+         \x20   bind :80\n\
+         \x20   mode http\n\
+         {extra}\
+         \x20   default_backend app\n\
+         backend app\n\
+         \x20   mode http\n\
+         \x20   server s1 10.0.0.1:8080\n"
+    )
+}
+
+fn rules(src: &str) -> Vec<String> {
+    let (cfg, _) = ok(src);
+    site(&cfg, "*").http_request.iter().map(|r| format!("{r:?}")).collect()
+}
+
+#[test]
+fn monitor_uri_is_answered_before_the_other_rules() {
+    let got = rules(&web("    http-request deny if { src 10.0.0.0/8 }\n    monitor-uri /health\n"));
+    assert_eq!(got.len(), 2, "{got:#?}");
+    assert!(got[0].contains("status 200") && got[0].contains("{ pathq -m str /health }"), "{got:#?}");
+    assert!(got[1].contains("deny"), "{got:#?}");
+}
+
+#[test]
+fn monitor_fail_answers_503_for_each_alternative_of_its_condition() {
+    let got = rules(&web("    acl dead nbsrv(app) lt 1\n    acl off path /off\n    monitor-uri /health\n    monitor fail if dead || off\n"));
+    assert_eq!(got.len(), 3, "{got:#?}");
+    assert!(got[0].contains("status 503") && got[0].contains("{ pathq -m str /health } dead"), "{got:#?}");
+    assert!(got[1].contains("status 503") && got[1].contains("{ pathq -m str /health } off"), "{got:#?}");
+    assert!(got[2].contains("status 200"), "{got:#?}");
+}
+
+#[test]
+fn monitor_fail_unless_answers_503_when_the_condition_does_not_hold() {
+    let got = rules(&web("    acl alive nbsrv(app) ge 1\n    monitor-uri /health\n    monitor fail unless alive\n"));
+    assert_eq!(got.len(), 2, "{got:#?}");
+    assert!(got[0].contains("status 200") && got[0].contains("alive"), "{got:#?}");
+    assert!(got[1].contains("status 503") && !got[1].contains("alive"), "{got:#?}");
+}
+
+#[test]
+fn what_cannot_be_said_about_a_monitor_is_told_with_its_line() {
+    let d = fail(&web("    monitor-uri \"/a b\"\n"));
+    assert!(has_error(&d, 4, "monitor-uri"), "{d:#?}");
+    let d = fail(&web("    monitor-uri /h\n    monitor fail unless TRUE\n    monitor fail unless FALSE\n"));
+    assert!(has_error(&d, 6, "monitor fail unless"), "{d:#?}");
+    let (_, d) = ok(&web("    monitor fail if TRUE\n"));
+    assert!(has_warning(&d, 4, "без monitor-uri"), "{d:#?}");
+}
