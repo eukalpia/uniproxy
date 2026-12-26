@@ -1399,6 +1399,10 @@
           "$ref": "#/$defs/certRef",
           "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}."
         },
+        "issuers": {
+          "description": "Каталог (или файл) с цепочками (issuers-chain-path в HAProxy): сертификат без промежуточных получает цепочку того, кто его подписал. В каждом файле сначала сам издатель, за ним те, кто выше.",
+          "type": "string"
+        },
         "key_del_ext": {
           "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy).",
           "type": "boolean"

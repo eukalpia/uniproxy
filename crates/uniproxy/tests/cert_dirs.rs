@@ -188,3 +188,47 @@ fn key_del_ext_finds_the_key_without_the_certificate_extension() {
     assert_eq!(seen(https, "ext.test"), Some(site.2.clone()));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `tls.issuers`: who has a certificate without a chain is shown with the chain of the one that signed
+/// it. A certificate of somebody else stays alone, and a file without a certificate ends the start.
+#[test]
+fn a_certificate_alone_is_shown_with_the_chain_of_its_issuer() {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cert-issuers-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("chains")).unwrap();
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca = CertificateParams::new(Vec::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.distinguished_name.push(rcgen::DnType::CommonName, "the authority");
+    let (above, own) = (cert(&["above.test"]), ca.self_signed(&ca_key).unwrap());
+    write(&dir.join("chains"), "ca.pem", &format!("{}{}", own.pem(), above.0));
+    let key = KeyPair::generate().unwrap();
+    let signed = CertificateParams::new(vec!["chain.test".to_string()]).unwrap().signed_by(&key, &Issuer::new(ca, ca_key)).unwrap();
+    write(&dir, "chain.pem", &format!("{}{}", signed.pem(), key.serialize_pem()));
+    let other = cert(&["other.test"]);
+    write(&dir, "other.pem", &format!("{}{}", other.0, other.1));
+
+    let (https, http) = (free_port(), free_port());
+    let text = format!(
+        "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\" }}\n\
+         tls: {{ certs: [chain.pem, other.pem], issuers: chains }}\n\
+         sites:\n  chain.test:\n    to: [\"127.0.0.1:9\"]\n  other.test:\n    to: [\"127.0.0.1:9\"]\n"
+    );
+    let config = write(&dir, "uniproxy.yaml", &text);
+    let running = start(&config);
+    assert_eq!(seen(https, "chain.test"), Some(signed.der().to_vec()));
+    let shown = |name: &str| {
+        let cfg = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[]).unwrap();
+        let mut sock = TcpStream::connect(("127.0.0.1", https)).unwrap();
+        let mut conn = rustls::ClientConnection::new(cfg, ServerName::try_from(name.to_string()).unwrap()).unwrap();
+        conn.complete_io(&mut sock).unwrap();
+        conn.peer_certificates().unwrap().iter().map(|c| c.to_vec()).collect::<Vec<_>>()
+    };
+    assert_eq!(shown("chain.test"), [signed.der().to_vec(), own.der().to_vec(), above.2]);
+    assert_eq!(shown("other.test"), [other.2]);
+    drop(running);
+    write(&dir.join("chains"), "broken.pem", "no certificate");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_uniproxy")).arg("-c").arg(&config).arg("--check").output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("tls.issuers: "), "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -33,6 +33,8 @@ pub struct Tune {
     pub max_checks: Option<u32>,
     /// `h1-accept-payload-with-any-method`: limits.http10_payload.
     pub http10_payload: Option<bool>,
+    /// `tune.comp.maxlevel`: the level of the compression of every site.
+    pub compress_level: Option<u32>,
     /// `tune.h2.log-errors`: limits.http2.log_errors.
     pub h2_log_errors: Option<String>,
     /// `tune.glitches.kill.cpu-usage`: limits.glitches_cpu.
@@ -125,6 +127,10 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
     }
     let t = &mut g.tune;
     match kw {
+        "tune.comp.maxlevel" => match args {
+            [n] if n.text.parse::<u32>().is_ok_and(|n| (1..=9).contains(&n)) => t.compress_level = n.text.parse().ok(),
+            _ => cx.diags.error(line, "tune.comp.maxlevel: нужно число от 1 до 9"),
+        },
         // Whatever `maxpipes` says.
         "nosplice" if args.is_empty() => {
             (t.pipes, t.no_pipes) = (Some(0), true);

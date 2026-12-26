@@ -139,7 +139,7 @@ impl Revocations {
 }
 
 /// True when `parent` (DER certificate) is the issuer of `child` and its signature verifies.
-fn signed_by(child: &der::Cert<'_>, parent: &[u8]) -> bool {
+pub(crate) fn signed_by(child: &der::Cert<'_>, parent: &[u8]) -> bool {
     der::cert(parent).is_some_and(|p| p.subject == child.issuer)
         && ocsp::verify(parent, child.sig_alg, child.tbs, child.sig)
 }

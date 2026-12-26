@@ -536,6 +536,7 @@ fn global_tls_schema() -> Value {
         "default_cert": { "$ref": "#/$defs/certRef", "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}." },
         "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке." },
         "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." },
+        "issuers": { "type": "string", "description": "Каталог (или файл) с цепочками (issuers-chain-path в HAProxy): сертификат без промежуточных получает цепочку того, кто его подписал. В каждом файле сначала сам издатель, за ним те, кто выше." },
         "key_del_ext": { "type": "boolean", "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy)." },
         "cert_options": { "type": "array", "items": object(json!({
             "cert": { "type": "string", "minLength": 1, "description": "Путь сертификата так, как он записан в certs, default_cert или у сайта." },

@@ -56,10 +56,10 @@ fn server_named(pool: &Pool, name: &str) -> Arc<Server> {
 fn config(pool: &Pool, use_server: &[(&str, Option<&str>)], force_persist: &[String], persist: bool, redispatch: Option<i32>) -> Result<TcpProxyConfig, String> {
     let tables: HashMap<String, Arc<uniproxy_stick::StickTable>> = HashMap::new();
     let set = AclSet::new();
-    let pins: Vec<(Arc<Server>, Option<&str>)> = use_server.iter().map(|(name, cond)| (server_named(pool, name), *cond)).collect();
     let hash = uniproxy_config::model::HashConfig::default();
     let servers = pool.servers();
-    let lines = PinLines { persist_rdp: None, servers: &servers, use_server: pins, force_persist, persist, redispatch, balance: &uniproxy_config::model::Balance::RoundRobin, hash: &hash };
+    let named = servers.iter().map(|s| (s.name().to_string(), s.clone())).collect();
+    let lines = PinLines { persist_rdp: None, servers: &servers, use_server: use_server.to_vec(), named, force_persist, persist, redispatch, balance: &uniproxy_config::model::Balance::RoundRobin, hash: &hash };
     let rules = TcpRules::compile_with(&[], &[], set, None, Some(lines))?;
     Ok(TcpProxyConfig {
         connect_timeout: Duration::from_secs(2),
@@ -250,4 +250,20 @@ fn redispatch_interval_counts_from_either_end() {
     assert_eq!(due(-2), [3]);
     assert!(due(0).is_empty());
     assert!(due(-9).is_empty());
+}
+
+/// A format may name the server. Who names nobody goes on to the next rule, then to the balancer.
+#[test]
+fn a_format_names_the_server_of_a_connection() {
+    let (a, b) = (named_server(b'A'), named_server(b'B'));
+    let pool = pool_of(&[("A", a), ("127.0.0.1", b)]);
+    let rules = [("%[str(nobody)]", None), ("%[src]", Some("if { src 127.0.0.1 }"))];
+    let cfg = config(&pool, &rules, &[], false, None).unwrap_or_else(|e| panic!("{e}"));
+    serving(pool, cfg, |addr| {
+        assert_eq!(who(addr), b'B');
+        assert_eq!(who(addr), b'B');
+    });
+    let pool = pool_of(&[("A", a), ("B", b)]);
+    assert!(config(&pool, &[("%[no_such_fetch]", None)], &[], false, None).is_err());
+    assert!(config(&pool, &[("C", None)], &[], false, None).is_err());
 }

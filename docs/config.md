@@ -483,6 +483,7 @@ listen:
   `<файл>.ocsp`; `issuer` — PEM издателя, когда в цепочке его нет (без него ответ OCSP не с чем
   сверить); `ocsp_update` — обновлять ответ этого сертификата. Названный файл должен читаться, иначе
   это ошибка старта. На строки crt-list `issuer` и `ocsp_update` не действуют.
+- `issuers: /etc/ssl/chains` — каталог с цепочками (HAProxy `issuers-chain-path`): файл, в котором сертификат один, без промежуточных, получает цепочку того, кто его подписал. В каждом файле каталога сначала сам издатель, за ним те, кто выше. Сертификат, который приходит на ходу (`set ssl cert`), должен нести цепочку сам;
 - `key_del_ext: true` — ключ файла `foo.crt` ищется как `foo.key`, а не `foo.crt.key` (HAProxy `ssl-load-extra-del-ext`);
   суффиксы `.rsa`, `.ecdsa`, `.dsa` не трогаются. Импорт переносит ключ из строки `ssl-load-extra-del-ext`.
 - Набор по типу ключа: `certs: [site.pem]`, когда файла `site.pem` нет, а есть `site.pem.rsa` и `site.pem.ecdsa`
@@ -978,7 +979,7 @@ HAProxy: для них ставьте `normalize-uri` первым правил�
 |---|---|---|
 | `balance` | `round-robin` | `round-robin`, `least-conn`, `random` (или `random draws N`), `source`, `uri` (с `len N`, `depth N`, `whole`, `path-only`), `url_param:<имя>`, `header:<имя>` или `hdr(<имя>) use_domain_only`, `first` |
 | `hash` | нет | блок `{method, function, avalanche, balance_factor, key, affinity}` для `source`, `uri`, `url_param`, `header`; см. «Выбор по хешу» |
-| `use_server` | нет | список `имя [if\|unless <условие>]`: направить запрос на бэкенд с этим `name:`; см. «Выбор сервера» |
+| `use_server` | нет | список `имя [if\|unless <условие>]`: направить запрос на бэкенд с этим `name:`; вместо имени может быть формат (`%[req.hdr(x-server)]`), который его даёт; см. «Выбор сервера» |
 | `force_persist` | нет | список `if\|unless <условие>`: слать на сервер cookie, даже если он недоступен |
 | `ignore_persist` | нет | список `if\|unless <условие>`: cookie в этом запросе игнорируется |
 | `be_unpublished` | `false` | `true`: маршрут стартует снятым с публикации, см. «Публикация бэкендов» |

@@ -14,6 +14,8 @@ use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 use uniproxy_config::model::{Balance, HashConfig};
+use uniproxy_rules::LogFmt;
+use uniproxy_rules::logfmt::RuleInfo;
 
 use crate::hashing::{HashFunc, gen_hash, rdp_cookie_key};
 use crate::lb::{Lease, Meant, PickError, Picker, Server, hash_func, redispatch_due};
@@ -51,12 +53,43 @@ impl ConnKey {
     }
 }
 
+/// The server of a `use_server` line.
+pub enum Used {
+    One(Arc<Server>),
+    /// The one that a format names (`%[req.ssl_sni]`), among those that have a name.
+    Named(Box<LogFmt>, Arc<[(String, Arc<Server>)]>),
+}
+
+impl Used {
+    /// `servers`: those with a name, for a line that has a format instead of one of them.
+    pub fn of(text: &str, servers: &Arc<[(String, Arc<Server>)]>, acls: &AclSet) -> Result<Used, String> {
+        if text.contains('%') {
+            let format = LogFmt::compile(text, acls, false).map_err(|e| format!("use_server: {text}: {e}"))?;
+            return Ok(Used::Named(Box::new(format), servers.clone()));
+        }
+        let server = servers.iter().find(|(name, _)| name == text);
+        server.map(|(_, s)| Used::One(s.clone())).ok_or_else(|| format!("use_server: нет бэкенда \"{text}\""))
+    }
+
+    /// `None`: the format names nobody, and the next line is asked.
+    pub fn server(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> Option<&Arc<Server>> {
+        match self {
+            Used::One(server) => Some(server),
+            Used::Named(format, servers) => {
+                let mut name = Vec::new();
+                format.render_raw(ctx, &RuleInfo(ctx), scratch, &mut name);
+                servers.iter().find(|(n, _)| n.as_bytes() == name).map(|(_, s)| s)
+            }
+        }
+    }
+}
+
 /// The pins of one listener, compiled: `use_server` with the server each names, the
 /// `force_persist` conditions, `persist rdp-cookie`, and the hash key.
 #[derive(Default)]
 pub struct TcpPins {
     /// In config order. `None` as the condition: unconditional.
-    pub use_server: Vec<(Arc<Server>, Option<Condition>)>,
+    pub use_server: Vec<(Used, Option<Condition>)>,
     pub force_persist: Vec<Condition>,
     /// `option persist`.
     pub persist: bool,
@@ -95,9 +128,11 @@ impl TcpPins {
     pub fn of(&self, ctx: &dyn Ctx, scratch: &mut Scratch, stick: Option<i32>) -> Persist {
         let by_rule = self.force_persist.iter().any(|c| c.eval(ctx, scratch));
         let forced = self.persist || by_rule;
-        let server = self.use_server.iter().find_map(|(server, cond)| {
-            let on = cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
-            (on && (forced || server.takes_its_own())).then(|| server.number())
+        let server = self.use_server.iter().find_map(|(used, cond)| {
+            if !cond.as_ref().is_none_or(|c| c.eval(ctx, scratch)) {
+                return None;
+            }
+            used.server(ctx, scratch).filter(|s| forced || s.takes_its_own()).map(|s| s.number())
         });
         let key = self.key.as_ref().and_then(|k| k.of(ctx, scratch));
         let rdp = self.rdp.as_ref().and_then(|(name, servers)| rdp_server(ctx, name, servers, forced));
@@ -177,7 +212,10 @@ pub struct PinInput<'a> {
     /// `persist rdp-cookie`: the cookie's name; and the listener's servers.
     pub persist_rdp: Option<&'a str>,
     pub servers: &'a [Arc<Server>],
-    pub use_server: Vec<(Arc<Server>, Option<&'a str>)>,
+    /// The name or the format, and the condition.
+    pub use_server: Vec<(&'a str, Option<&'a str>)>,
+    /// The servers that have a name.
+    pub named: Arc<[(String, Arc<Server>)]>,
     pub force_persist: &'a [String],
     pub persist: bool,
     pub redispatch: Option<i32>,
@@ -197,8 +235,9 @@ pub fn compile(input: PinInput<'_>, acls: &AclSet, errors: &mut Vec<String>) -> 
             None
         }
     };
+    let mut wrong = Vec::new();
     let mut pins = TcpPins { persist: input.persist, redispatch: input.redispatch, ..TcpPins::default() };
-    for (server, text) in input.use_server {
+    for (name, text) in input.use_server {
         let c = match text {
             Some(t) => match cond(t) {
                 Some(c) => Some(c),
@@ -206,13 +245,19 @@ pub fn compile(input: PinInput<'_>, acls: &AclSet, errors: &mut Vec<String>) -> 
             },
             None => None,
         };
-        pins.use_server.push((server, c));
+        match Used::of(name, &input.named, acls) {
+            Ok(used) => pins.use_server.push((used, c)),
+            Err(e) => wrong.push(e),
+        }
     }
+
     for t in input.force_persist {
         if let Some(c) = cond(t) {
             pins.force_persist.push(c);
         }
     }
+    ok &= wrong.is_empty();
+    errors.append(&mut wrong);
     if let Some(name) = input.persist_rdp {
         pins.rdp = Some((name.as_bytes().to_vec(), input.servers.to_vec()));
     }

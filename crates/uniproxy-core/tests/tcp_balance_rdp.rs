@@ -52,11 +52,16 @@ fn server_named(pool: &Pool, name: &str) -> Arc<Server> {
 /// The listener's configuration: `content` lines (the first bytes are read before a server is
 /// chosen), and the balance and the persistence it has.
 fn config(pool: &Pool, content: &[&str], balance: &Balance, persist_rdp: Option<&str>) -> Result<TcpProxyConfig, String> {
+    config_with(pool, content, balance, persist_rdp, false)
+}
+
+/// `persist`: `option persist`.
+fn config_with(pool: &Pool, content: &[&str], balance: &Balance, persist_rdp: Option<&str>, persist: bool) -> Result<TcpProxyConfig, String> {
     let lines: Vec<RuleText> = content.iter().map(|t| RuleText { text: t.to_string(), file: "t.yaml".into(), line: 1, col: 1 }).collect();
     let set = AclSet::new();
     let servers = pool.servers();
     let hash = HashConfig::default();
-    let pins = PinLines { persist_rdp, servers: &servers, use_server: Vec::new(), force_persist: &[], persist: false, redispatch: None, balance, hash: &hash };
+    let pins = PinLines { persist_rdp, servers: &servers, use_server: Vec::new(), named: Arc::default(), force_persist: &[], persist, redispatch: None, balance, hash: &hash };
     let rules = TcpRules::compile_with(&[], &lines, set, None, Some(pins))?;
     Ok(TcpProxyConfig {
         connect_timeout: Duration::from_secs(2),
@@ -188,6 +193,20 @@ fn persist_rdp_cookie_does_not_take_a_down_server() {
     let cfg = config(&pool, &["inspect-delay 2s", "content accept if { req.len ge 4 }"], &Balance::RoundRobin, Some("msts")).unwrap();
     serving(pool, cfg, move |addr| {
         assert_eq!(who_with(addr, &rdp_first_bytes(&cookie_for(port_b))), b'A');
+    });
+}
+
+/// `option persist`: the server that the cookie names is tried although its checks say it is down.
+#[test]
+fn persist_rdp_cookie_takes_a_down_server_with_option_persist() {
+    let (a, b) = (named_server(b'A'), named_server(b'B'));
+    let port_b = port_of(b);
+    let pool = pool_of(&[("A", a), ("B", b)], Algo::RoundRobin);
+    server_named(&pool, "B").set_up(false);
+    let lines = ["inspect-delay 2s", "content accept if { req.len ge 4 }"];
+    let cfg = config_with(&pool, &lines, &Balance::RoundRobin, Some("msts"), true).unwrap();
+    serving(pool, cfg, move |addr| {
+        assert_eq!(who_with(addr, &rdp_first_bytes(&cookie_for(port_b))), b'B');
     });
 }
 

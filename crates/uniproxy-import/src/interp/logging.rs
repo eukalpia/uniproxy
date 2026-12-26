@@ -50,6 +50,8 @@ pub struct GlobalOpts {
     pub stats_file: Option<(String, usize)>,
     /// `ssl-load-extra-del-ext`: the key of `foo.crt` is `foo.key`.
     pub key_del_ext: bool,
+    /// `issuers-chain-path`
+    pub issuers: Option<String>,
     /// `ca-base`, `key-base` and `default-path origin` of the global section and their lines.
     pub ca_base: Option<(String, usize)>,
     pub key_base: Option<(String, usize)>,

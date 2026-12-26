@@ -448,7 +448,10 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             return;
         }
         "issuers-chain-path" => {
-            cx.diags.error(d.line, "issuers-chain-path не переносится: UniProxy не достраивает цепочку сертификата, положите полную цепочку в файл");
+            match &d.words[1..] {
+                [dir] => globals.issuers = Some(dir.text.clone()),
+                _ => cx.diags.error(d.line, "issuers-chain-path: нужен один каталог"),
+            }
             return;
         }
         _ => {}

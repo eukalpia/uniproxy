@@ -391,21 +391,23 @@ impl Eval<'_> {
     fn persistence(&mut self, route: usize, proxy: &ProxyRoute) -> Persistence {
         let pins = &self.d.w.svc.route_pins[route];
         if pins.say_nothing() {
-            return Persistence { server: None, forced: proxy.persist, force_persist: false, ignored: false, cookie: None };
+            return Persistence { forced: proxy.persist, ..Persistence::default() };
         }
         self.seen(|ctx, scratch| {
             let by_rule = pins.force_persist.iter().any(|c| c.eval(ctx, scratch));
             let forced = proxy.persist || by_rule;
-            let server = pins.use_server.iter().find_map(|(server, cond)| {
-                let on = cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
-                (on && (forced || server.takes_its_own())).then(|| server.number())
+            let server = pins.use_server.iter().find_map(|(used, cond)| {
+                if !cond.as_ref().is_none_or(|c| c.eval(ctx, scratch)) {
+                    return None;
+                }
+                used.server(ctx, scratch).filter(|s| forced || s.takes_its_own()).map(|s| s.number())
             });
             Persistence {
                 server,
                 forced,
                 force_persist: by_rule,
                 ignored: pins.ignore_persist.iter().any(|c| c.eval(ctx, scratch)),
-                cookie: None,
+                ..Persistence::default()
             }
         })
     }

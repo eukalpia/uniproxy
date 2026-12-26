@@ -93,10 +93,11 @@ fn crl_file_without_verify_is_a_warning_and_not_an_error() {
 }
 
 #[test]
-fn issuers_chain_path_is_an_error_with_its_line() {
-    let src = format!("global\n    issuers-chain-path /etc/chains\n{}", https(":443 ssl crt /etc/a.pem"));
-    let d = fail(&src);
-    assert!(has_error(&d, 2, "issuers-chain-path не переносится"), "{d:#?}");
+fn issuers_chain_path_is_the_directory_of_the_chains() {
+    let src = |line: &str| format!("global\n    {line}\n{}", https(":443 ssl crt /etc/a.pem"));
+    let (cfg, _) = ok(&src("issuers-chain-path /etc/chains"));
+    assert_eq!(cfg.tls.issuers.as_deref(), Some(std::path::Path::new("/etc/chains")));
+    assert!(has_error(&fail(&src("issuers-chain-path")), 2, "нужен один каталог"));
 }
 
 #[test]

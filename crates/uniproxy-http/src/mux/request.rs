@@ -255,6 +255,9 @@ impl Request {
                 }
                 let head_only = head.line().0 == b"HEAD";
                 done.ex.answered(&bytes);
+                if delay.is_some() {
+                    done.ex.term = "PT";
+                }
                 if let Some(b) = &shared
                     && !head_only
                 {

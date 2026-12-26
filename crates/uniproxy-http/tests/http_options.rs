@@ -359,3 +359,15 @@ fn a_server_that_cannot_be_reached_is_named_in_the_log() {
     );
     assert!(text.contains("a.test/127.0.0.1:1 503"), "{text}");
 }
+
+/// A client that was held is told apart in the log from one that was refused at once.
+#[test]
+fn a_tarpit_has_its_own_termination_state() {
+    let rest = "    to: [\"127.0.0.1:1\"]\n    timeouts: { tarpit: 20ms }\n    http_request:\n      - tarpit if { path /t }\n      - deny\n";
+    let lines = log_lines("%ts %ST", rest, 2, |p| {
+        for path in ["/t", "/d"] {
+            one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        }
+    });
+    assert_eq!(lines, ["PT 500", "PR 403"]);
+}

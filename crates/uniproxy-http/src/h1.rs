@@ -240,6 +240,9 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
                 }
                 crate::head::adjust_case(&mut bytes, out.case);
                 ex.answered(&bytes);
+                if delay.is_some() {
+                    ex.term = "PT";
+                }
                 if let Some(b) = &shared
                     && !head_only
                 {

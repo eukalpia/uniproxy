@@ -4,6 +4,7 @@
 use uniproxy_config::model::{Backend, UnreliableRules, ByName, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, ServerCookie, Site};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_core::announce::Introduction;
+use uniproxy_core::tcp_pins::Used;
 use uniproxy_core::front_rules::FrontRules;
 use uniproxy_core::gate::{Frontend, Gate, Global};
 use uniproxy_core::health::ChecksBuilder;
@@ -536,16 +537,26 @@ fn pins_of_route(router: &Router, id: uniproxy_route::RouteId, routes: &[RouteRt
     let (Action::Proxy(p), RouteRt::Proxy(route)) = (&router.route_config(id).action, &routes[id.index()]) else { return pins };
     let servers = route.pool.servers();
     let acls = &site_rules[router.site_of(id).index()].acls;
+    // A backend before one may be several servers.
+    let mut at = 0;
+    let of_name = p.backends.iter().filter_map(|b| {
+        let first = &servers[at];
+        at += b.replicas.count();
+        Some((b.name.clone()?, first.clone()))
+    });
+    let named: Arc<[_]> = if p.use_server.is_empty() { Arc::default() } else { of_name.collect() };
     for u in &p.use_server {
-        let Some(at) = p.backends.iter().position(|b| b.name.as_deref() == Some(u.server.as_str())) else {
-            errors.push(format!("use_server: нет бэкенда \"{}\"", u.server));
-            continue;
-        };
-        if let Some(cond) = compile_condition(u.cond.as_deref(), acls, errors) {
-            // A backend before it may be several servers.
-            let server = &servers[p.backends[..at].iter().map(|b| b.replicas.count()).sum::<usize>()];
-            server.keep();
-            pins.use_server.push((server.clone(), cond));
+        let Some(cond) = compile_condition(u.cond.as_deref(), acls, errors) else { continue };
+        match Used::of(&u.server, &named, acls) {
+            Ok(Used::One(server)) => {
+                server.keep();
+                pins.use_server.push((Used::One(server), cond));
+            }
+            Ok(by_format) => {
+                named.iter().for_each(|(_, server)| server.keep());
+                pins.use_server.push((by_format, cond));
+            }
+            Err(e) => errors.push(e),
         }
     }
     let mut conditions = |texts: &[String]| texts.iter().filter_map(|t| compile_condition(Some(t), acls, errors).flatten()).collect();

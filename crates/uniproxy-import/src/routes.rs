@@ -22,7 +22,6 @@ mod host;
 mod http;
 mod http3;
 mod listen;
-pub use self::listen::SniPolicy;
 mod logs;
 mod persist;
 mod plain;
@@ -118,6 +117,8 @@ pub struct Built {
     pub stats_file: Option<String>,
     /// `ssl-load-extra-del-ext`: the global `tls` block says `key_del_ext`.
     pub key_del_ext: bool,
+    /// `issuers-chain-path`: `tls.issuers`.
+    pub issuers: Option<String>,
     pub stop: crate::interp::stop::Stop,
     /// `tune.h2.*` and `tune.http.maxhdr`: the limits block of the output.
     pub tune: crate::interp::Tune,
@@ -321,6 +322,9 @@ pub fn build(
         }
     }
     share::backends(&mut sites);
+    for compress in sites.iter_mut().filter_map(|s| s.compress.as_mut()) {
+        compress.level = globals.tune.compress_level;
+    }
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
     let dns = Dns { accept: globals.accept_family, ..dns::build(proxies, resolvers, globals.acme_dns_check, cx) };
@@ -365,6 +369,7 @@ pub fn build(
         server_state: crate::server_state::file_of(globals),
         stats_file: globals.stats_file.as_ref().map(|(f, _)| f.clone()),
         key_del_ext: globals.key_del_ext,
+        issuers: globals.issuers.clone(),
         stop: globals.stop,
         tune: globals.tune.clone(),
         set_vars: globals.set_vars.clone(),

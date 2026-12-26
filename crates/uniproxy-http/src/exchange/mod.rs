@@ -98,6 +98,8 @@ pub(crate) struct Exchange {
     /// closing it.
     pub fate: Option<Fate>,
     pub resets: Resets,
+    /// HAProxy's letters for the persistence cookie, of the client and of the response.
+    pub cookies: [u8; 2],
     /// The request was read to its end: the next one can follow on the same connection.
     pub request_read: bool,
 }
@@ -180,6 +182,7 @@ impl Exchange {
             term: "--",
             fate: None,
             resets: Resets::default(),
+            cookies: *b"--",
             request_read: false,
         }
     }
@@ -462,11 +465,26 @@ impl Request {
     }
 }
 
+/// The letter for the client's cookie, now that its server can be looked up: known and up, or not.
+fn cookie_letter(plan: &Plan, w: &Worker) -> u8 {
+    let p = &plan.persistence;
+    let (b'V', Some(cookie), Some(picker)) = (p.cookie_letter, &p.cookie, &w.pickers[plan.route]) else { return p.cookie_letter };
+    let named = |forced| picker.find(uniproxy_core::lb::Meant::Cookie(&cookie.server), &[], forced);
+    match (named(false), named(true)) {
+        (Some(_), _) => b'V',
+        (None, Some(_)) => b'D',
+        (None, None) => b'I',
+    }
+}
+
 /// Runs `plan` for a client. Returns whether the client connection can be used again. `leaving`
 /// tells when the client has left; without it the caller drops all this then.
 pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From<'_>, leaving: &mut Leaving, w: &Worker, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
     ex.times = Some(plan.times);
+    if plan.persistence.cookie_letter != 0 {
+        ex.cookies = [cookie_letter(&plan, w), b'N'];
+    }
     let snapshot = plan.snapshot.take();
     let pages = Pages { w, site: plan.site, route: plan.route, snap: snapshot.as_deref() };
 

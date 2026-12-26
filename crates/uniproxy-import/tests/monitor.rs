@@ -140,3 +140,11 @@ fn the_secret_of_a_cluster_and_bodies_of_http10_are_carried() {
     assert!(of("h1-accept-payload-with-any-method").limits.http10_payload);
     assert!(has_error(&fail(&format!("global\n    cluster-secret short\n{}", web(""))), 2, "16 символов"));
 }
+
+/// HAProxy compresses with this level wherever it compresses; without it our own stays.
+#[test]
+fn the_level_of_compression_goes_to_the_sites() {
+    let of = |line: &str| ok(&format!("global\n    nbthread 1\n{line}{}", web("    compression algo gzip\n"))).0.sites[0].compress.as_ref().unwrap().level;
+    assert_eq!((of(""), of("    tune.comp.maxlevel 3\n")), (None, Some(3)));
+    assert!(has_error(&fail(&format!("global\n    tune.comp.maxlevel 10\n{}", web(""))), 2, "от 1 до 9"));
+}

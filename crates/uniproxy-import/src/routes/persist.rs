@@ -98,6 +98,14 @@ pub(super) fn tcp_pins(back: &Proxy, enabled: &[&Server], backends: &mut [Backen
 fn use_servers(back: &Proxy, enabled: &[&Server], backends: &mut [Backend], cx: &mut Ctx<'_>) -> Option<Vec<UseServer>> {
     let mut out = Vec::new();
     for u in &back.persist.use_server {
+        if u.server.contains('%') {
+            // Any of them may be meant.
+            for (server, out) in enabled.iter().zip(backends.iter_mut()) {
+                out.name = Some(server.name.clone());
+            }
+            out.push(UseServer { server: u.server.clone(), cond: u.cond.as_ref().map(|c| c.text.clone()) });
+            continue;
+        }
         let Some(idx) = enabled.iter().position(|s| s.name == u.server) else {
             cx.diags.error(u.line, format!("use-server: сервер \"{}\" не найден в бэкенде или отключён", u.server));
             return None;

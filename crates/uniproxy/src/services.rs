@@ -146,8 +146,9 @@ impl Services {
         let stick = stick_tables(config, threads)?;
         let spoe = uniproxy_core::agents::compile_registry(config, &acls)?;
         let lookups = Arc::new(servers::lookups(config)?);
-        let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups, spoe: &spoe };
-        let files = Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options);
+        let issuers = Files::issuers(dir, &config.tls)?;
+        let files = Files::of_config(dir, &config.tls, &issuers);
+        let all = Common { files, config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups, spoe: &spoe };
         let mut certs = Arc::new(ServedCerts::default());
         let http = if config.sites.is_empty() { None } else { Some(http(&all, &certs)?) };
         if http.as_ref().is_none_or(|h| h.https.is_none()) {
@@ -441,7 +442,8 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
             TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
         }
     }
-    let (files, certs) = (Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options), Arc::new(ServedCerts::default()));
+    let issuers = Files::issuers(dir, &config.tls)?;
+    let (files, certs) = (Files::of_config(dir, &config.tls, &issuers), Arc::new(ServedCerts::default()));
     for t in &config.tcp {
         tcp_tls(t, config, &certs, files)?;
     }
@@ -527,6 +529,8 @@ pub(crate) fn alert_of(alerts: Option<&EmailAlerts>, mail: Option<&Arc<Mail>>, l
 
 /// What the sites and the TCP listeners are all built with.
 pub(crate) struct Common<'a> {
+    /// Where certificates are read from.
+    pub(crate) files: Files<'a>,
     pub(crate) config: &'a Config,
     pub(crate) runtime: &'a Runtime,
     pub(crate) threads: usize,
@@ -559,7 +563,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     svc.warnings.iter().for_each(|w| note!("warning: {w}"));
     let (mut https, mut http3, mut acme) = (None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
-    if let Some((h, address)) = certs::https(config, certs, Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options))?.zip(config.listen.https.as_ref()) {
+    if let Some((h, address)) = certs::https(config, certs, all.files)?.zip(config.listen.https.as_ref()) {
         if let Some(a) = &h.acme {
             svc = svc.with_acme_challenges(a.challenges.clone());
         }

@@ -9,7 +9,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{Action, Address, CloseSpread, RateKey};
 use uniproxy_core::greeting::Ends;
 use uniproxy_core::health::Checks;
-use uniproxy_core::lb::{Addrs, Algo, Picker, Pool, Server};
+use uniproxy_core::lb::{Addrs, Algo, Picker, Pool};
 use uniproxy_core::newcomer::{Newcomer, Wanted};
 use uniproxy_core::overview::{self, Overview};
 use uniproxy_core::pipe::Patience;
@@ -201,7 +201,7 @@ pub(crate) struct ProxyRoute {
 #[derive(Default)]
 pub(crate) struct RoutePins {
     /// In config order.
-    pub(crate) use_server: Vec<(Arc<Server>, Option<uniproxy_acl::cond::Condition>)>,
+    pub(crate) use_server: Vec<(uniproxy_core::tcp_pins::Used, Option<uniproxy_acl::cond::Condition>)>,
     pub(crate) force_persist: Vec<uniproxy_acl::cond::Condition>,
     pub(crate) ignore_persist: Vec<uniproxy_acl::cond::Condition>,
     /// While one holds, an unpublished route takes requests.

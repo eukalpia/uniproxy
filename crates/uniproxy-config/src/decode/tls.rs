@@ -28,6 +28,7 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "crt_lists",
     "strict_sni",
     "key_del_ext",
+    "issuers",
     "session_lifetime",
     "session_cache",
     "certificate_compression",
@@ -113,6 +114,10 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => bool_value(d, &e.value)?,
         None => false,
     };
+    let issuers = match get(entries, "issuers") {
+        Some(e) => Some(PathBuf::from(text(d, &e.value)?)),
+        None => None,
+    };
     let ocsp = match get(entries, "ocsp") {
         Some(e) => decode_ocsp(d, &e.value)?,
         None => OcspUpdate::default(),
@@ -139,6 +144,7 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
     };
     Some(GlobalTls {
         key_del_ext,
+        issuers,
         acme_email: acme.email,
         acme_ca: acme.ca,
         storage,
