@@ -26,6 +26,8 @@ struct Slot {
     expire_at: u64,
     /// Update id of this key in the log, `None` for values learned from a peer.
     change: Option<u32>,
+    /// The session that the values were learned in, 0 for a local write.
+    told_by: u64,
 }
 
 /// A table: its definition, entries, and the update log.
@@ -174,6 +176,7 @@ impl TableStore {
                 values: flat,
                 expire_at,
                 change: Some(id),
+                told_by: 0,
             },
         );
         Ok(id)
@@ -182,8 +185,10 @@ impl TableStore {
     /// Stores a value learned from a peer. Does not touch the update log. `incoming` lists
     /// `(data index, values)` pairs; each replaces the leading elements of that data type.
     /// Evicts the earliest-expiring entry when full; returns `false` only if `max_entries` is 0.
+    /// `session`: the number of the session with the peer.
     pub(crate) fn apply_remote(
         &mut self,
+        session: u64,
         now: u64,
         key: &[u8],
         incoming: &[(usize, Vec<Scalar>)],
@@ -203,7 +208,7 @@ impl TableStore {
             let owned = key.to_vec();
             let zero = self.def.zero_values().into_iter().flatten().collect();
             self.by_expire.insert((expire_at, owned.clone()));
-            self.slots.insert(owned, Slot { values: zero, expire_at, change: None });
+            self.slots.insert(owned, Slot { values: zero, expire_at, change: None, told_by: session });
         } else if let Some(prev) = old_expire
             && prev != expire_at
         {
@@ -221,8 +226,13 @@ impl TableStore {
                 }
             }
         }
-        slot.expire_at = expire_at;
+        (slot.expire_at, slot.told_by) = (expire_at, session);
         true
+    }
+
+    /// Whether the values of `key` are those that the peer of this session has told in it.
+    pub(crate) fn is_told_by(&self, session: u64, key: &[u8]) -> bool {
+        self.slots.get(key).is_some_and(|s| s.told_by == session)
     }
 
     /// Values of an entry, in definition order: one list per data type.
@@ -354,7 +364,7 @@ mod tests {
     fn an_entry_learned_from_a_peer_expires_when_it_is_due() {
         let def = TableDef::new("t", KeyType::Str, 4, 10_000, vec![DataSpec::new(DataType::Gpc0)]).unwrap();
         let mut s = TableStore::new(def);
-        assert!(s.apply_remote(0, b"a", &[(0, vec![Scalar::Uint(1)])], 10_000));
+        assert!(s.apply_remote(1, 0, b"a", &[(0, vec![Scalar::Uint(1)])], 10_000));
         assert_eq!(s.expire(9_999), 0);
         assert_eq!(s.expire(10_000), 1);
     }

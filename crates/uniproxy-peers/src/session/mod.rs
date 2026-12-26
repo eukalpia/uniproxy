@@ -13,6 +13,7 @@
 //! The clock used by `feed` and `poll_output` is the one from the last `on_tick`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::error::Error;
 use crate::store::TableStore;
@@ -36,6 +37,9 @@ pub const MAX_TABLES: usize = 256;
 /// incrementally without stalling the peers loop.
 const EXPIRE_PER_TICK: usize = 256;
 
+/// The number of the next session. 0 is none.
+static NUMBERS: AtomicU64 = AtomicU64::new(1);
+
 /// One peers session. See the module docs for the calling convention.
 #[derive(Debug)]
 pub struct Session {
@@ -47,6 +51,8 @@ pub struct Session {
     /// authenticated it. The peer named in the handshake must be one of them.
     certificate: Option<Vec<String>>,
     busy: bool,
+    /// No other session of the process has it.
+    number: u64,
     /// Peers whose sessions this connection may not replace.
     kept_peers: Vec<String>,
     pid: u32,
@@ -107,6 +113,7 @@ impl Session {
             known_peers: vec![remote_name.to_owned()],
             certificate: None,
             busy: false,
+            number: NUMBERS.fetch_add(1, Relaxed),
             kept_peers: Vec::new(),
             pid: 0,
             rel_pid: DEFAULT_RELATIVE_PID,

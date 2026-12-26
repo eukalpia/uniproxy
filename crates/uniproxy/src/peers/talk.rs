@@ -260,7 +260,7 @@ fn who_has_nobody_to_ask_for_a_while_has_what_there_is() {
             assert_eq!(node("a", others, age, reloading).hub.is_up_to_date(""), expected, "{age:?} {reloading} {others:?}");
         }
         // One that is asked and goes away has not answered.
-        let (a, b) = (node("a", &[("b", 0)], secs(6), false), node("b", &[("a", 0)], OLD, false));
+        let (a, b) = (node("a", &[("b", 0)], secs(3), false), node("b", &[("a", 0)], OLD, false));
         b.count(ENTRIES);
         let mut link = Link::new(&a, &b);
         for _ in 0..4 {
@@ -304,5 +304,57 @@ fn a_session_with_a_member_at_its_address_is_not_given_up_for_one_from_elsewhere
         let mut own = Link::new(&b, &a);
         own.turn();
         assert!(a.hub.superseded("b", second.0[1].2));
+    });
+}
+
+/// What the count of the first key is.
+fn first(node: &Node) -> Option<Value> {
+    let now = node.hub.now();
+    node.table.lookup(&Key::Ip(IpAddr::from([11, 0, 0, 0]))).unwrap().and_then(|e| e.get(DataType::Gpc0, now))
+}
+
+#[test]
+fn nobody_is_told_again_what_it_has_said_itself() {
+    rt::block_on(async {
+        // Both are new, so each asks the other for all that it knows.
+        let (a, b) = (node("a", &[("b", 0)], NEW, false), node("b", &[("a", 0)], NEW, false));
+        a.count(1);
+        let mut link = Link::new(&b, &a);
+        while first(&b).is_none() {
+            assert!(link.turn());
+        }
+        // `a` counts on, and the news of it are not on their way yet.
+        let now = a.hub.now();
+        let entry = a.table.lookup(&Key::Ip(IpAddr::from([11, 0, 0, 0]))).unwrap().unwrap();
+        entry.inc_gpc(0, now);
+        link.talk();
+        assert_eq!(first(&a), Some(Value::Uint(2)));
+        a.count(1);
+        link.talk();
+        assert_eq!((first(&a), first(&b)), (Some(Value::Uint(3)), Some(Value::Uint(3))));
+        link.close();
+
+        // One that has started again has forgotten what it said.
+        let a = node("a", &[("b", 0)], NEW, false);
+        let mut link = Link::new(&b, &a);
+        link.talk();
+        assert_eq!(first(&a), Some(Value::Uint(3)));
+    });
+}
+
+#[test]
+fn who_has_counted_for_long_is_not_told_what_others_remember_of_it() {
+    rt::block_on(async {
+        let (a, b) = (node("a", &[("b", 0)], OLD, false), node("b", &[("a", 0)], OLD, false));
+        a.count(1);
+        let mut link = Link::new(&b, &a);
+        link.talk();
+        link.close();
+        // They have lost each other for a while, and both go on.
+        let entry = a.table.lookup(&Key::Ip(IpAddr::from([11, 0, 0, 0]))).unwrap().unwrap();
+        entry.inc_gpc(0, a.hub.now());
+        let mut link = Link::new(&b, &a);
+        link.talk();
+        assert_eq!(first(&a), Some(Value::Uint(2)));
     });
 }

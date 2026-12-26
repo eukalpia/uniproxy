@@ -322,13 +322,16 @@ impl Hub {
     }
 
     /// Whether the member `name` may be asked for the table now: the hold is over, the table is
-    /// not complete, nobody else is asked, and the member has more to tell. A member of a shard that
+    /// not complete, nobody else is asked, and the member has more to tell. Once there was nobody to ask for
+    /// a while nobody is asked any more, as in HAProxy: from then on what is counted here is newer than what a
+    /// member remembers of it. A member of a shard that
     /// has answered is not asked (peers.c flags its shard as up to date). Nor is this machine: its old
     /// process teaches unasked, and its new one has nothing to teach.
     fn askable(&self, name: &str) -> bool {
         let shard = self.shard_of_member(name);
         name != self.local
             && !self.complete.get()
+            && !self.is_settled()
             && !self.asking.get()
             && self.may_ask()
             && (shard == 0 || !self.covered.borrow().contains(&shard))
@@ -338,8 +341,6 @@ impl Hub {
     /// Asks `s` for the whole table if it is askable.
     fn ask(&self, s: &mut Session, serial: u64) {
         if self.askable(s.remote_name()) && s.request_resync() {
-            // Seen now: nothing settles while a member is asked.
-            self.is_settled();
             self.asking.set(true);
             self.asker.set(serial);
             s.remote_name().clone_into(&mut self.asked.borrow_mut());

@@ -79,7 +79,7 @@ impl Session {
                 return Some(define_frame(&self.tables[i]));
             }
             self.rr = (i + 1) % n;
-            match update_frame(&mut self.tables[i], now, timed, self.member_shard) {
+            match update_frame(&mut self.tables[i], now, timed, (self.member_shard, self.number)) {
                 Step::Frame(f) => {
                     self.counts.updates_out += 1;
                     return Some(f);
@@ -130,9 +130,9 @@ enum Step {
 
 /// The next update of `t` for a member of `shard` (0: all). The cursor moves past one entry
 /// that is not sent, and reports it as `Passed`.
-fn update_frame(t: &mut LocalTable, now: u64, timed: bool, shard: u32) -> Step {
+fn update_frame(t: &mut LocalTable, now: u64, timed: bool, (shard, session): (u32, u64)) -> Step {
     if let Some(scan) = t.scan.clone() {
-        return scan_frame(t, scan, now, timed, shard);
+        return scan_frame(t, scan, now, timed, (shard, session));
     }
     let (id, key) = {
         let s = lock(&t.store);
@@ -179,12 +179,14 @@ fn update_frame(t: &mut LocalTable, now: u64, timed: bool, shard: u32) -> Step {
 /// One step of a full resync: the next entry of the table in key order, sent with an explicit id
 /// (the log id of the entry, or the walk's id for one learned from a peer). The walk ends at the
 /// last key; the log is then sent from the walk's id on.
-fn scan_frame(t: &mut LocalTable, scan: super::state::Scan, now: u64, timed: bool, shard: u32) -> Step {
+fn scan_frame(t: &mut LocalTable, scan: super::state::Scan, now: u64, timed: bool, (shard, session): (u32, u64)) -> Step {
     let next = {
         let s = lock(&t.store);
-        s.scan_after(scan.after.as_deref()).map(|(k, change)| (k.to_vec(), change.unwrap_or(scan.id), s.shard_of(k)))
+        // What this peer has told here it knows, and it may have counted on meanwhile.
+        let is_for_it = |k: &[u8]| (shard == 0 || s.shard_of(k) == shard) && !s.is_told_by(session, k);
+        s.scan_after(scan.after.as_deref()).map(|(k, change)| (k.to_vec(), change.unwrap_or(scan.id), is_for_it(k)))
     };
-    let Some((key, id, key_shard)) = next else {
+    let Some((key, id, is_for_it)) = next else {
         t.scan = None;
         t.last_pushed = scan.id;
         // The peer counts from the last entry of the walk, not from ours: the next log update
@@ -193,7 +195,7 @@ fn scan_frame(t: &mut LocalTable, scan: super::state::Scan, now: u64, timed: boo
         return Step::Passed;
     };
     t.scan = Some(super::state::Scan { after: Some(key.clone()), id: scan.id });
-    if shard != 0 && key_shard != shard {
+    if !is_for_it {
         return Step::Passed;
     }
     let entry = {

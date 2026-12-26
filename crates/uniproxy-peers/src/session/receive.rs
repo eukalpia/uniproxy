@@ -380,7 +380,7 @@ impl Session {
             let expire = up.expire_ms.map_or(def.expire_ms, |e| e.min(def.expire_ms));
             (incoming, expire)
         };
-        let applied = lock(&t.store).apply_remote(now, &up.key, &incoming, expire);
+        let applied = lock(&t.store).apply_remote(self.number, now, &up.key, &incoming, expire);
         if applied {
             self.counts.updates_in += 1;
             self.events.push(Event::EntryUpdated {
