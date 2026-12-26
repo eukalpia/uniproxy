@@ -165,8 +165,8 @@ pub(super) fn set_or_add(
     Ok(())
 }
 
-/// `del-headers-bin`: every field whose name matches one of the names of the block, by `kind`.
-/// A name that frames the message is not a pattern here either.
+/// `del-headers-bin`: every field whose name matches one of the names of the block, by `kind`, but those that a rule may
+/// not write: they stay whatever matches them.
 pub(super) fn delete(
     edits: &mut Edits,
     response: bool,
@@ -174,13 +174,9 @@ pub(super) fn delete(
     block: &[u8],
     kind: NameKind,
 ) -> Result<(), Malformed> {
-    let patterns: Vec<&[u8]> = fields(block)?
-        .into_iter()
-        .map(|(name, _)| name)
-        .filter(|name| !is_immutable(name))
-        .collect();
+    let patterns = fields(block)?;
     edits
         .headers_mut(response, ctx)
-        .retain(|(n, _)| !patterns.iter().any(|p| pattern_matches(kind, p, n)));
+        .retain(|(n, _)| is_immutable(n) || !patterns.iter().any(|(p, _)| pattern_matches(kind, p, n)));
     Ok(())
 }

@@ -275,7 +275,7 @@ pub(super) fn b64_std_decode(input: &[u8]) -> Option<Vec<u8>> {
     for &c in input {
         let b = value(c)?;
         // Padding is continuous and sits at the end of a quantum, never at its first two places.
-        if pad > 0 && (b != 64 || i < 2) {
+        if if b == 64 { i < 2 } else { pad > 0 } {
             return None;
         }
         if b == 64 {

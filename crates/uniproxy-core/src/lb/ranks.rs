@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use uniproxy_rules::Priority;
 
-use super::queue::Ticket;
+use super::queue::{Takes, Ticket};
 
 /// How long a request waits for a place, and before whom.
 #[derive(Debug, Clone, Copy)]
@@ -62,8 +62,8 @@ pub(super) struct Waiter {
     pub rank: Rank,
     /// It has a priority, and so its place may be before others.
     pub overtakes: bool,
-    /// It waits for its server whatever the state of that one is (`option persist`).
-    pub forced: bool,
+    /// Whether it still waits for a server that is in this state.
+    pub takes: Takes,
     pub ticket: Arc<Ticket>,
 }
 

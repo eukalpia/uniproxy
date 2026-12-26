@@ -28,6 +28,7 @@ use uniproxy_io::{Sock, sock};
 use uniproxy_rt::{self as rt, OwnCalls, Receiver, Sender};
 
 use super::live::{Guards, Live};
+use crate::gate::Open;
 use super::{Here, Key};
 
 /// The environment variable that tells a worker the descriptors of its lines: `12` or `12,13`, to the one
@@ -399,7 +400,9 @@ impl Here {
         let lease = self.picker.place_at(&moved.server, sock::peer_addr(&sock).ok()?)?;
         let connected = self.meter.connected();
         let guest = self.admit(moved.client, moved.to).ok()?;
-        let guards = Guards { _connected: connected, _seat: self.of.clients.enter(moved.client.ip())?, _place: self.of.settings.gate.try_enter()? };
+        let seat = self.of.clients.enter(moved.client.ip())?;
+        let place = self.place_for_moved(moved.answers > 0)?;
+        let guards = Guards { _connected: connected, _seat: seat, place: Some(place).into() };
         let mut visit = self.visit(guest, key);
         let ago = |ms| rt::now().checked_sub(Duration::from_millis(ms)).unwrap_or_else(rt::now);
         (visit.since, visit.datagrams, visit.server) = (ago(moved.age), Some(moved.datagrams), Some(lease.seat().clone()));
@@ -410,9 +413,23 @@ impl Here {
         live.tally.set(moved.asked, moved.answers);
         self.enlist(key, &live, ago(moved.silent));
         if live.is_answered() {
-            self.table.borrow_mut().answered(live.at.get(), ago(moved.silent));
+            self.answered(&live, ago(moved.silent));
         }
         Some(())
+    }
+}
+
+impl Here {
+    /// There may be fewer places here than the old worker had. Then those who talk go before those who were never
+    /// answered, and of those who talk the ones who did so last, whom the old worker sends last.
+    fn place_for_moved(&self, answered: bool) -> Option<Open> {
+        if let Some(place) = self.of.settings.gate.try_enter().or_else(|| self.make_room()) {
+            return Some(place);
+        }
+        let live = self.table.borrow().most_silent().filter(|_| answered).map(|(live, _)| live.clone())?;
+        let place = live.guards.place.take();
+        self.end(&live, "RD");
+        place
     }
 }
 
@@ -444,11 +461,12 @@ impl Here {
         }
     }
 
-    /// Takes as many sessions from the table as fit into `word`, the most silent ones first.
+    /// Takes as many sessions from the table as fit into `word`. Those who talk come first: the new worker may have
+    /// less time or fewer places than there are sessions.
     fn next_ones(&self, word: &mut Vec<u8>) -> Vec<Rc<Live>> {
         let mut few = Vec::new();
         while few.len() < ferry::MOST {
-            let Some((live, used)) = self.table.borrow().most_silent().map(|(live, used)| (live.clone(), used)) else { break };
+            let Some((live, used)) = self.table.borrow().next_to_move().map(|(live, used)| (live.clone(), used)) else { break };
             let mut one = Vec::new();
             Moved::of(&live, used).write(&mut one);
             if word.len() + 2 + one.len() > LONGEST {
@@ -467,7 +485,9 @@ impl Here {
     }
 
     pub(super) fn end_all(&self) {
-        while let Some(live) = self.table.borrow().most_silent().map(|(live, _)| live.clone()) {
+        loop {
+            // (Not in the head of the loop: the table would be borrowed to its end.)
+            let Some(live) = self.table.borrow().most_silent().map(|(live, _)| live.clone()) else { return };
             self.end(&live, "KD");
         }
     }
@@ -607,6 +627,42 @@ mod tests {
             assert!(matches!(rt::timeout(Duration::from_secs(5), desk.recv()).await, Ok(Some(Arrival::All))));
         });
         assert_eq!(old.hear().has, HashSet::from([place]));
+    }
+
+    /// Where there are fewer places than there were, those who talk have them, and of those the last ones.
+    #[test]
+    fn who_was_answered_last_has_the_first_claim_on_a_place() {
+        use crate::gate::{Gate, Global};
+        use crate::lb::{Algo, Pool, ServerSpec};
+        use crate::meter::Meter;
+        use crate::udp::{Listener, Settings};
+
+        let server: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let pool = Pool::with_limits(vec![ServerSpec::new(server)], Algo::RoundRobin);
+        let name = pool.servers()[0].name().to_owned();
+        rt::block_on(async {
+            let gate = Gate::new("udp:test", 3, Global::new(3));
+            let settings = Settings { gate: gate.clone(), rules: None, stick: None, timeout: WAIT, responses: None, per_client: 100, threads: 1, kin: None };
+            let sock = sock::udp_open("127.0.0.1:0".parse().unwrap(), 1, &sock::ListenOpts::default()).unwrap().remove(0);
+            let here = Here::new(sock, Listener::new(settings), 0, pool.picker(0), Meter::default(), None).unwrap();
+            let comes = |port: u16, answers: u64| {
+                let session = Moved { answers, server: name.clone(), ..moved(&format!("1.2.3.4:{port}"), None) };
+                let sock = uniproxy_io::connect::datagrams_to(&server, &Default::default()).unwrap();
+                here.adopt(session, sock).is_some()
+            };
+            let there = || (1..=20u16).filter(|port| here.table.borrow().get(&Key::of(SocketAddr::from(([1, 2, 3, 4], *port)), None)).is_some()).collect::<Vec<_>>();
+            assert!((1..=5).all(|port| comes(port, 1)));
+            assert_eq!((there(), gate.open()), (vec![3, 4, 5], 3));
+            assert!(!comes(6, 0), "nobody makes room for one who was never answered");
+            assert_eq!((there(), gate.open()), (vec![3, 4, 5], 3));
+            here.end_all();
+            assert!((7..=11).all(|port| comes(port, 0)));
+            assert_eq!(there(), [9, 10, 11]);
+            assert!(comes(12, 2) && comes(13, 1));
+            assert_eq!((there(), gate.open()), (vec![11, 12, 13], 3));
+            here.end_all();
+            assert_eq!(gate.open(), 0);
+        });
     }
 
     /// Until then the old one keeps its hold on them.

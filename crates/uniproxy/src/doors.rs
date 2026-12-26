@@ -50,9 +50,9 @@ impl Door {
         svc.attach_listener(self.front, self.shared.close_handle());
     }
 
-    /// Takes over a client that a TCP listener gives to its frontend.
-    pub(crate) fn take_over(&self, passed: Passed, worker: Rc<Worker>) {
-        take_over(self.front, passed, worker, self.tls.clone(), &self.own);
+    /// Takes over a client that a TCP listener gives to its frontend. False: the frontend takes nobody any more.
+    pub(crate) async fn take_over(&self, passed: Passed, worker: Rc<Worker>) -> bool {
+        take_over(self.front, passed, worker, self.tls.clone(), &self.own).await
     }
 
     /// The number of its frontend, by which `pass` of a TCP listener names it.

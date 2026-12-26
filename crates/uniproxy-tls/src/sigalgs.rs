@@ -13,6 +13,7 @@ use rustls::{DigitallySignedStruct, DistinguishedName, PeerMisbehaved, Signature
 
 use crate::crl_info::Terms;
 use crate::error::Error;
+use crate::way::Checks;
 
 /// All that rustls has with `ring`: the name of OpenSSL and that of TLS.
 const NAMES: &[(&str, &str, SignatureScheme)] = &[
@@ -125,13 +126,27 @@ pub(crate) struct Presenter {
     schemes: Arc<[SignatureScheme]>,
     /// The listener agrees on `acme-tls/1`. Another one has no part in a validation (RFC 8737 section 3).
     validates: bool,
+    /// What it checks the certificates of its clients with, if it asks for them.
+    checks: Option<Arc<Checks>>,
 }
 
 impl Presenter {
     /// `protocols`: the ALPN list of the listener.
     pub fn new(certs: Arc<dyn Certs>, schemes: &[SignatureScheme], protocols: &[Vec<u8>]) -> Presenter {
         let validates = protocols.iter().any(|p| p == crate::alpn_challenge::PROTOCOL);
-        Presenter { certs, schemes: schemes.into(), validates }
+        Presenter { certs, schemes: schemes.into(), validates, checks: None }
+    }
+
+    pub fn checking(self, checks: Option<Arc<Checks>>) -> Presenter {
+        Presenter { checks, ..self }
+    }
+
+    fn choose(&self, sni: Option<&str>, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        let key = self.certs.choose(sni, schemes);
+        if let Some(checks) = &self.checks {
+            crate::presented::checked_with(checks);
+        }
+        key
     }
 }
 
@@ -143,11 +158,11 @@ impl ResolvesServerCert for Presenter {
             return crate::alpn_challenge::certificate_for(&hello);
         }
         if self.schemes.is_empty() {
-            return self.certs.choose(hello.server_name(), hello.signature_schemes());
+            return self.choose(hello.server_name(), hello.signature_schemes());
         }
         // (With none in common any will do: its key says that it cannot sign.)
         let common: Vec<SignatureScheme> = hello.signature_schemes().iter().copied().filter(|s| self.schemes.contains(s)).collect();
-        let key = self.certs.choose(hello.server_name(), &common)?;
+        let key = self.choose(hello.server_name(), &common)?;
         Some(Arc::new(CertifiedKey {
             cert: key.cert.clone(),
             key: Arc::new(Limited { key: key.key.clone(), schemes: self.schemes.clone() }),

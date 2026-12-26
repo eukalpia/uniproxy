@@ -71,7 +71,7 @@ async fn serve_plain(front: FrontId, accept: LocalAccept, worker: Rc<Worker>, ow
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
-            let Some(met) = meet(&client, guest, has_header, front, &w).await else { return };
+            let Some(met) = meet(&client, None, guest, has_header, front, &w).await else { return };
             Newcomer { front, met, since, session, idle_ping, proto }.talk(client, &w).await
         });
     }
@@ -111,34 +111,47 @@ async fn serve_tls(front: FrontId, accept: LocalAccept, worker: Rc<Worker>, tls:
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _place = place;
-            let Some(met) = meet(&tcp, guest, has_header, front, &w).await else { return };
+            let Some(met) = meet(&tcp, None, guest, has_header, front, &w).await else { return };
             Newcomer { front, met, since, session, idle_ping, proto }.shake_hands(tcp, &tls, w).await
         });
     }
 }
 
 /// Takes over a client that a TCP listener gives on (`pass`), as if it had come to this address: its limits
-/// and its rules are for it as well.
-pub fn take_over(front: FrontId, passed: Passed, worker: Rc<Worker>, tls: Option<std::sync::Arc<TlsConfigs>>, own: &Entrance) {
-    let (idle_ping, proto, door) = (own.idle_ping, own.proto, Door::at(worker.svc.gate(front), own.socket.clone()));
+/// and its rules are for it as well, and who comes to it with a PROXY header has to send one here, if that
+/// listener has not read it. Until there is a place here the client keeps the one that it has there. False: this address
+/// takes nobody any more.
+pub async fn take_over(front: FrontId, passed: Passed, worker: Rc<Worker>, tls: Option<std::sync::Arc<TlsConfigs>>, own: &Entrance) -> bool {
+    let Passed { client, place, ends, announced, early } = passed;
+    let from = if announced.is_some() { &AcceptProxy::No } else { &own.proxy_protocol };
+    let (place, guest) = match worker.admit_from(front, Wire::New(&client), ends, from, place).await {
+        Ok(Some(admitted)) => admitted,
+        Ok(None) => return false,
+        Err(how) => {
+            client.handle().part(how);
+            return true;
+        }
+    };
+    let (has_header, idle_ping, proto) = (from.is_on(), own.idle_ping, own.proto);
+    let door = Door::at(worker.svc.gate(front), own.socket.clone());
+    let (since, session) = (rt::now(), Session::begin(&door, &client, guest.ends.client));
     rt::spawn(async move {
-        let Passed { client, ends, announced, early } = passed;
-        // (Its PROXY header is behind it: that listener has read it.)
-        let (_place, guest) = match worker.admit(front, Wire::New(&client), ends, &AcceptProxy::No).await {
-            Ok(admitted) => admitted,
-            Err(how) => {
-                client.handle().part(how);
-                return;
+        let _place = place;
+        let early = (!early.is_empty()).then(|| Buf::from_vec(early));
+        let met = match announced {
+            Some(_) => Met { guest, announced, early },
+            None => {
+                let Some(met) = meet(&client, early, guest, has_header, front, &worker).await else { return };
+                met
             }
         };
-        let session = Session::begin(&door, &client, guest.ends.client);
-        let early = (!early.is_empty()).then(|| Buf::from_vec(early));
-        let new = Newcomer { front, met: Met { guest, announced, early }, since: rt::now(), session, idle_ping, proto };
+        let new = Newcomer { front, met, since, session, idle_ping, proto };
         match tls {
             Some(tls) => new.shake_hands(client, &tls, worker).await,
             None => new.talk(client, &worker).await,
         }
     });
+    true
 }
 
 /// A client whose connection has a place, and that has introduced itself.
@@ -294,12 +307,12 @@ struct Met {
 
 /// Who is at the ends of a new connection: those of the socket, or with `proxy_protocol`, or if a
 /// rule expects it, what the PROXY header says that the client sent first (read within the head
-/// timeout). `None` closes the connection.
-async fn meet(client: &rt::TcpStream, guest: Guest, proxy_protocol: bool, front: FrontId, w: &Rc<Worker>) -> Option<Met> {
+/// timeout). `early`: what has been read from it already. `None` closes the connection.
+async fn meet(client: &rt::TcpStream, early: Option<Buf>, guest: Guest, proxy_protocol: bool, front: FrontId, w: &Rc<Worker>) -> Option<Met> {
     if !proxy_protocol && !guest.expects_proxy {
-        return Some(Met { guest, announced: None, early: None });
+        return Some(Met { guest, announced: None, early });
     }
-    match read_greeting(client, guest.ends, w.svc.opts.head_timeout).await {
+    match read_greeting(client, early, guest.ends, w.svc.opts.head_timeout).await {
         Ok(Greeting { ends, tlvs, rest }) => Some(Met { guest: Guest { ends: canonical_ends(ends), ..guest }, announced: Some(tlvs), early: rest }),
         Err(e) => {
             w.lost(guest.ends, front, e);

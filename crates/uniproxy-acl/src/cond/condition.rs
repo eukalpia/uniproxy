@@ -26,7 +26,7 @@ impl Condition {
     /// Whether the condition can hold because a pattern is met by something that has many equivalent
     /// forms: the fetch that gives it. A rule that refuses then is easy to get around.
     pub fn met_by_many_forms(&self) -> Option<&'static str> {
-        self.groups.iter().flatten().filter(|term| term.negated == self.unless).find_map(|term| term.acl.of_many_forms())
+        self.groups.iter().flatten().find_map(|term| term.acl.of_many_forms(term.negated == self.unless))
     }
 
     /// Tells `f` what the converters of this condition do besides their results.

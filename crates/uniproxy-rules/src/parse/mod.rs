@@ -197,11 +197,11 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
         end: text.len(),
         effects: RefCell::new(effects),
         asks: Cell::new(false),
+        no_warn: Cell::new(false),
     };
     let action = dispatch(&cx)?;
-    let asks = cx.asks.get();
+    let (asks, no_warn) = (cx.asks.get(), cx.no_warn.get());
     let effects = cx.effects.into_inner();
-    let no_warn = args_end > 1 && words[args_end - 1].text == "no-warn";
     Ok(Some(Rule { condition, action, pos: Arc::new(pos.clone()), asks, effects, no_warn }))
 }
 
@@ -252,6 +252,8 @@ struct Cx<'a> {
     effects: RefCell<Effects>,
     /// Whether any compiled expression or format in the action may ask for an off-thread answer.
     asks: Cell<bool>,
+    /// The action has the argument `no-warn`.
+    no_warn: Cell<bool>,
 }
 
 impl Cx<'_> {

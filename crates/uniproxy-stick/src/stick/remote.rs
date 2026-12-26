@@ -74,7 +74,8 @@ impl StickTable {
     /// Applies a peer's update to `key`. The entry is created if needed (`false` if the
     /// table is full and cannot make room). `expire` is the peer's remaining lifetime
     /// (relative to `now`), or the table's expiry when `None`. Peer updates are not logged,
-    /// so a node never relays what it received. `conn_cur` is never applied.
+    /// so a node never relays what it received, and a change of ours that is still in the log leaves it: the values of
+    /// the entry are the peer's from now on. `conn_cur` is never applied.
     pub fn set_remote(
         &self,
         key: &Key<'_>,
@@ -107,6 +108,7 @@ impl StickTable {
                 )
             }
         };
+        core.unrecord(shard.value(i));
         for u in updates {
             core.apply_remote(shard.value(i), u);
         }

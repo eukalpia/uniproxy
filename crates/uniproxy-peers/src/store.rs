@@ -3,7 +3,7 @@
 //! Each local write gets the next update id (`localupdate` in HAProxy). The log maps update
 //! id to key, and a key appears once, under its latest id, as HAProxy re-keys its `eb32`
 //! node. Peers push from this log. Values applied from a peer do not enter the log, so a
-//! node never relays what it learned, as in HAProxy (`stktable_touch_remote`).
+//! node never relays what it learned, as in HAProxy (`stktable_touch_remote`). An own write that they replace leaves it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -182,10 +182,13 @@ impl TableStore {
         Ok(id)
     }
 
-    /// Stores a value learned from a peer. Does not touch the update log. `incoming` lists
-    /// `(data index, values)` pairs; each replaces the leading elements of that data type.
-    /// Evicts the earliest-expiring entry when full; returns `false` only if `max_entries` is 0.
-    /// `session`: the number of the session with the peer.
+    /// Stores a value learned from a peer. `incoming` lists `(data index, values)` pairs; each replaces the
+    /// leading elements of that data type. Evicts the earliest-expiring entry when full.
+    /// `session`: the number of the session with the peer. Returns `false` if nothing was stored: `max_entries` is 0, or
+    /// the peer has said nothing that this table keeps.
+    ///
+    /// An own write that no peer has got yet is over when all of it is replaced: under its record they would get what the
+    /// peer has said, and that one may have counted on since.
     pub(crate) fn apply_remote(
         &mut self,
         session: u64,
@@ -194,9 +197,12 @@ impl TableStore {
         incoming: &[(usize, Vec<Scalar>)],
         expire_ms: u32,
     ) -> bool {
-        if self.max_entries == 0 {
+        let mut shared = self.def.data.iter().enumerate().filter(|(_, spec)| !spec.ty.is_local()).peekable();
+        // (A table may have no data: then the key is what it is about.)
+        if self.max_entries == 0 || incoming.is_empty() && shared.peek().is_some() {
             return false;
         }
+        let is_all = shared.all(|(at, spec)| incoming.iter().any(|(i, vals)| *i == at && vals.len() >= spec.nbelem as usize));
         let expire_at = now.saturating_add(u64::from(expire_ms));
         let old_expire = self.slots.get(key).map(|s| s.expire_at);
         if old_expire.is_none() {
@@ -227,6 +233,9 @@ impl TableStore {
             }
         }
         (slot.expire_at, slot.told_by) = (expire_at, session);
+        if is_all && let Some(id) = slot.change.take() {
+            self.changes.remove(&id);
+        }
         true
     }
 
@@ -330,6 +339,39 @@ mod tests {
     fn store() -> TableStore {
         let def = TableDef::new("t", KeyType::Str, 4, 10_000, vec![DataSpec::new(DataType::Gpc0)]).unwrap();
         TableStore::new(def)
+    }
+
+    #[test]
+    fn an_own_write_is_over_when_a_peer_has_replaced_all_of_it() {
+        let data = vec![DataSpec::new(DataType::Gpc0), DataSpec::new(DataType::ConnCur), DataSpec::new(DataType::HttpReqCnt)];
+        let def = TableDef::new("t", KeyType::Str, 4, 10_000, data).unwrap();
+        let at = |ty| def.data_index(ty).unwrap();
+        let (gpc, req) = (at(DataType::Gpc0), at(DataType::HttpReqCnt));
+        let one = |n| vec![Scalar::Uint(n)];
+        let mut s = TableStore::new(def);
+        s.upsert(0, b"a", vec![one(1), one(1), one(1)]).unwrap();
+        // It has said a part of what there is: the rest is still ours to tell, to the others.
+        assert!(s.apply_remote(7, 0, b"a", &[(gpc, one(5))], 10_000));
+        assert_eq!(s.next_change_after(0), Some((1, &b"a"[..])));
+        assert!(s.is_told_by(7, b"a") && !s.is_told_by(8, b"a"));
+        assert!(s.apply_remote(7, 0, b"a", &[(gpc, one(5)), (req, one(6))], 10_000));
+        assert_eq!((s.next_change_after(0), s.len()), (None, 1));
+        // The next write is told again.
+        s.upsert(0, b"a", vec![one(6), one(1), one(6)]).unwrap();
+        assert_eq!(s.next_change_after(0), Some((2, &b"a"[..])));
+        assert!(!s.is_told_by(7, b"a"));
+        // Who says nothing that is kept here changes nothing.
+        assert!(!s.apply_remote(7, 0, b"a", &[], 10_000) && !s.apply_remote(7, 0, b"b", &[], 10_000));
+        assert_eq!((s.next_change_after(0), s.len(), s.is_told_by(7, b"a")), (Some((2, &b"a"[..])), 1, false));
+    }
+
+    #[test]
+    fn a_table_without_data_learns_the_keys() {
+        for data in [vec![], vec![DataSpec::new(DataType::ConnCur)]] {
+            let mut s = TableStore::new(TableDef::new("t", KeyType::Str, 4, 10_000, data).unwrap());
+            assert!(s.apply_remote(1, 0, b"a", &[], 10_000));
+            assert_eq!(s.len(), 1);
+        }
     }
 
     fn put(s: &mut TableStore, key: &[u8]) -> u32 {

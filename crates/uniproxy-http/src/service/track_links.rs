@@ -29,12 +29,15 @@ pub(super) fn link_tracks(router: &Router, routes: &[RouteRt], firsts: &[Option<
         for (bi, b) in p.backends.iter().enumerate() {
             let Some(t) = &b.track else { continue };
             let first = |k: usize| firsts[k].as_ref().ok_or("track: нет серверов");
-            let tracker = route_server(&route.pool, first(k)?[bi])?;
+            // A backend with `replicas` is several servers, up to the first one of the next backend.
+            let (mine, servers) = (first(k)?, route.pool.servers());
+            let end = mine.get(bi + 1).copied().unwrap_or(servers.len());
+            let trackers = servers.get(mine[bi]..end).unwrap_or_default();
             let target_route = match &t.route {
                 Some(name) => match by_name.get(name.as_str()) {
                     Some(there) => *there,
                     None => {
-                        outside.push((tracker, t.clone()));
+                        outside.extend(trackers.iter().map(|tracker| (tracker.clone(), t.clone())));
                         continue;
                     }
                 },
@@ -49,7 +52,8 @@ pub(super) fn link_tracks(router: &Router, routes: &[RouteRt], firsts: &[Option<
                 .position(|x| x.name.as_deref() == Some(t.server.as_str()))
                 .ok_or_else(|| format!("track: нет сервера с name \"{}\"", t.server))?;
             let RouteRt::Proxy(target) = &routes[target_route] else { return Err("track: цель не прокси".into()) };
-            tracker.track(&route_server(&target.pool, first(target_route)?[target_bi])?);
+            let target = route_server(&target.pool, first(target_route)?[target_bi])?;
+            trackers.iter().for_each(|tracker| tracker.track(&target));
         }
     }
     Ok(outside)

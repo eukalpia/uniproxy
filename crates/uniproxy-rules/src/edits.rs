@@ -666,4 +666,7 @@ impl Ctx for EditedCtx<'_> {
     fn payload_may_change(&self) -> bool {
         self.may_change
     }
+    fn undecided(&self) -> bool {
+        self.base.undecided()
+    }
 }

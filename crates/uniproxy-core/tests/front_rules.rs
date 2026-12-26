@@ -12,7 +12,7 @@ use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_config::model::RuleText;
 use uniproxy_core::client_ctx::{Around, ClientCtx, Wire};
-use uniproxy_core::front_rules::FrontRules;
+use uniproxy_core::front_rules::{FrontRules, Guest};
 use uniproxy_core::greeting::Ends;
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig};
 use uniproxy_rt as rt;
@@ -118,6 +118,17 @@ impl Around for Nowhere {
     fn fact(&self, _: Fact) -> Option<Sample<'_>> {
         None
     }
+}
+
+/// Where a rule moves a client, it is known by the address of IPv4, however that is written.
+#[test]
+fn a_client_that_is_moved_has_one_address() {
+    let line = |text: &str| RuleText { text: text.into(), file: "t.yaml".into(), line: 1, col: 1 };
+    let lines = ["connection set-src str(::ffff:192.0.2.7)", "connection set-dst str(::ffff:198.51.100.8)"].map(line);
+    let front = FrontRules::compile(&[], &lines, &[], AclSet::new()).unwrap().unwrap();
+    let mut guest = Guest::new(Ends { client: "10.0.0.1:5".parse().unwrap(), local: "10.0.0.2:80".parse().ok() }, None);
+    front.on_connection(&Nowhere, Wire::Datagram, &mut guest).unwrap();
+    assert_eq!(guest.ends, Ends { client: "192.0.2.7:5".parse().unwrap(), local: "198.51.100.8:80".parse().ok() });
 }
 
 /// The requests of a client are streams of their own. What an agent says of a stream is for the rules on

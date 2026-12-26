@@ -97,8 +97,10 @@ pub enum Fact {
     WaitingEntity,
     /// `ssl_fc_*` hello fetches: the ClientHello as the client sent it (bytes, borrowed).
     ClientHello,
-    /// `ssl_c_chain_der`, `ssl_c_r_dn`: the client's certificate chain, DER, leaf first.
+    /// `ssl_c_chain_der`: the client's certificate and those above it that were sent and verified, DER, leaf first.
     ClientChain,
+    /// `ssl_c_r_dn`: the name of the root CA that they were verified up to, DER.
+    ClientRoot,
     /// `ssl_fc_crtname`: the configured name of the certificate shown.
     CrtName,
     /// `ssl_s_*`: the chain the backend server presented, DER, leaf first.

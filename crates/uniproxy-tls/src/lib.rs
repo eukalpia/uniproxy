@@ -65,6 +65,7 @@ mod session_cache;
 mod sigalgs;
 mod tickets;
 mod trust;
+mod way;
 
 pub use alpn_challenge::{Challenge as AlpnChallenge, PROTOCOL as ACME_TLS_ALPN, open as open_alpn_challenge};
 pub use book::{Listing, Status};
@@ -87,6 +88,7 @@ pub use sigalgs::{
 };
 pub use trust::ClientSetup;
 pub use trust::{CrlDetails, TrustFile, TrustItem, TrustKind, TrustListing};
+pub use way::ClientChain;
 pub use client::{ClientOptions, RootsChoice, TlsClientStream, alpn_probe_config, client_config, client_config_with};
 pub use conn::Conn;
 pub use crt_line::{Errors as CrtListErrors, Filter, Line as CrtListLine, LineTls, Parsed as CrtListParsed, Verify, parse as parse_crt_list};

@@ -78,6 +78,20 @@ fn field_examples_from_the_doc() {
     check(&format!("str('{full}'),rfc7239_field(by)"), None);
 }
 
+/// An address of IPv6 may end as one of IPv4.
+#[test]
+fn an_address_of_ipv4_within_one_of_ipv6_is_read() {
+    for node in ["[::ffff:192.0.2.1]", "[::ffff:192.0.2.1]:80", "[64:ff9b::192.0.2.33]"] {
+        check(&format!("str('for=\"{node}\"'),rfc7239_field(for)"), st(node));
+        check(&format!("str('for=\"{node}\"'),rfc7239_is_valid"), Some(Sample::Bool(true)));
+    }
+    check("str('for=\"[::ffff:192.0.2.1]:80\"'),rfc7239_field(for),rfc7239_n2nn", ip("::ffff:192.0.2.1"));
+    check("str('host=\"[::ffff:192.0.2.1]:80\"'),rfc7239_field(host)", st("[::ffff:192.0.2.1]:80"));
+    for bad in ["[::ffff:192.0.2]", "[::ffff:192.0.2.256]", "[192.0.2.1]", "[::ffff:192.0.2.1", "[::1.]", "[fe80::1%1]"] {
+        check(&format!("str('for=\"{bad}\"'),rfc7239_is_valid"), Some(Sample::Bool(false)));
+    }
+}
+
 #[test]
 fn is_valid_examples_from_the_doc() {
     check("str('for=127.0.0.1;proto=http'),rfc7239_is_valid", Some(Sample::Bool(true)));

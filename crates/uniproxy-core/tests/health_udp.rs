@@ -89,6 +89,18 @@ fn only_an_answer_that_looks_right_is_good() {
     assert!(!passes(kind(b"+", b"pang"), addr));
 }
 
+/// There are servers that answer to that (RFC 868).
+#[test]
+fn an_empty_datagram_is_a_question_too() {
+    let (addr, _on) = server(|q| q.is_empty().then(|| b"time".to_vec()));
+    let kind = |send: &[u8]| CheckKind::Udp { send: send.to_vec(), begins: Vec::new(), contains: b"time".to_vec() };
+    assert!(passes(kind(b""), addr));
+    assert!(!passes(kind(b"?"), addr));
+    // An empty answer is one as well, if any will do.
+    let (addr, _on) = server(|_| Some(Vec::new()));
+    assert!(passes(CheckKind::Udp { send: Vec::new(), begins: Vec::new(), contains: Vec::new() }, addr));
+}
+
 #[test]
 fn a_port_that_is_closed_fails() {
     // (The system gives this port to nobody.)

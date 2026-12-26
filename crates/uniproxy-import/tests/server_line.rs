@@ -196,3 +196,17 @@ fn redir_is_carried_to_an_http_route() {
     assert_eq!(cfg.tcp[0].pool.backends[0].redirect, None);
     assert!(told.iter().any(|d| d.message.contains("redir в TCP")), "{told:?}");
 }
+
+/// Without a directory nothing is read from disk, whatever the line names: what is there and what is not gives the same answer.
+#[test]
+fn a_line_without_a_directory_opens_no_file() {
+    let there = std::env::current_exe().unwrap().display().to_string();
+    for reading in ["str(a),map(FILE)", "src,mmdb(FILE,city)", "src,map_ip(FILE)", "str(a),jwt_verify(RS256,FILE)"] {
+        for line in ["10.0.0.1:443 ssl sni WHAT", "10.0.0.1:80 pool-conn-name WHAT"] {
+            let told = |file: &str| read(HTTP, &line.replace("WHAT", &reading.replace("FILE", file))).unwrap_err().replace(file, "FILE");
+            let answer = told(&there);
+            assert!(answer.contains("not allowed here"), "{line}, {reading}: {answer}");
+            assert_eq!(answer, told("/there/is/none"), "{line}, {reading}");
+        }
+    }
+}

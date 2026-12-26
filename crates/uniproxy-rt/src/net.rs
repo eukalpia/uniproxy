@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
@@ -23,6 +23,7 @@ use uniproxy_io::file::File;
 use uniproxy_io::flow::{Flow, Over, Stage};
 use uniproxy_io::splice::Pipe;
 use uniproxy_io::connect::{datagrams_to, made_elsewhere, socket_for, with_options};
+use uniproxy_io::datagrams;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Accepted, Datagram, Op, Parting, Sock, SockKey, Token};
 
@@ -675,8 +676,12 @@ impl UdpSocket {
         Ok(UdpSocket { sock: Registered::new(datagrams_to(&addr, opts)?) })
     }
 
-    /// Sends `buf.as_slice()` as one datagram.
+    /// Sends `buf.as_slice()` as one datagram, also if it is empty.
     pub async fn send(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+        if buf.is_empty() {
+            // (On a stream there would be nothing to do.)
+            return (datagrams::send(self.sock.get().as_fd(), None, &[], 0).map(|_| 0), buf);
+        }
         match OpFuture::new(self.sock.get(), Submit::Send(buf)).await {
             Op::Send(r, b) => (r, b),
             _ => unreachable!("send produced another op"),

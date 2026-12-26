@@ -8,8 +8,9 @@
 //! - Unlike there, a session with a member at its address of the configuration is not given up for a
 //!   connection from elsewhere that only says that it is this member. (Behind a NAT a member never comes from its
 //!   address: then each connection is as good as the other, and the last one stays.)
-//! - Our own name is accepted only from the machine itself: a loopback address, or the address we
-//!   listen on. Such a session is the old process of a reload teaching the new one. With TLS the
+//! - Our own name is accepted only from the address that a connection to our own port comes from: the one we
+//!   listen on, or loopback if we listen on all. Such a session is the old process of a reload teaching the new one, and
+//!   what it says counts for the whole only in a process that a reload has started. With TLS the
 //!   client certificate decides, as it names the holder: the name the handshake gives must be one
 //!   of the names of the certificate, and our own name needs a certificate with our name.
 //! - After a reload the new process waits a few seconds for its old teacher before it asks the
@@ -195,16 +196,12 @@ impl Hub {
         }
     }
 
-    /// Whether `from` may use our own name: the machine itself, which is a loopback address or the
-    /// address we listen on.
+    /// Whether `from` may use our own name: it is where a process of this machine comes from that connects to our port (see
+    /// [`super::link::handover`]).
     pub(super) fn is_self(&self, from: Option<IpAddr>) -> bool {
-        match from {
-            None => true,
-            Some(ip) => {
-                let canon = ip.to_canonical();
-                canon.is_loopback() || self.listen_ip.is_some_and(|l| l.to_canonical() == canon)
-            }
-        }
+        let (Some(from), Some(own)) = (from, self.listen_ip) else { return false };
+        let (from, own) = (from.to_canonical(), own.to_canonical());
+        if own.is_unspecified() || own.is_loopback() { from.is_loopback() } else { from == own }
     }
 
     /// A session with every table of the section, for the role and the remote name given. Our own
@@ -414,6 +411,10 @@ impl Hub {
                 // the remote members has answered (peers.c, `peer->srv->shard`).
                 Event::ResyncFinished { partial } => {
                     self.answered(serial, false);
+                    // Without a reload there is no old process of this machine: the other members are asked as ever.
+                    if s.remote_name() == self.local && self.hold_until.is_none() {
+                        continue;
+                    }
                     if partial {
                         self.told_in_part.borrow_mut().insert(s.remote_name().to_owned());
                     } else {

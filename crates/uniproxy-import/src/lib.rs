@@ -52,7 +52,8 @@ use sections::{Directive, Kind, Section};
 use uniproxy_acl::cond::AclSet;
 
 /// Конвертирует текст `haproxy.cfg`. `file_name` попадает в шапку YAML.
-/// `base_dir` — каталог, относительно которого ищутся map-файлы (если `None`, map — ошибка).
+/// `base_dir` — каталог, относительно которого ищутся файлы выражений (map, ключи, базы). `None`: файлов не
+/// открывает ни одно выражение, это ошибка.
 pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversion {
     let mut diags = Diags::new();
     let (sections, env) = sections::parse(src, &mut diags);
@@ -63,7 +64,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
         let mut cx = Ctx {
             diags: &mut diags,
             base_dir,
-            acls: base_dir.map_or_else(AclSet::new, |dir| AclSet::new().with_base_dir(dir)),
+            acls: base_dir.map_or_else(|| AclSet::new().without_file_reads(), |dir| AclSet::new().with_base_dir(dir)),
             unix_bind: interp::UnixBind::default(),
             tls_defaults: Default::default(),
             h1_case: Default::default(),

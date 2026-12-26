@@ -1,7 +1,7 @@
 //! L4 (TCP) proxying: accept, optional PROXY header in, pick a server with retries,
 //! optional PROXY header out, then forward bytes both ways.
 
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use uniproxy_rt::{self as rt, AsyncStream, Flow, Leaving, LocalAccept, TcpStream
 use uniproxy_tls::{Conn, TlsStream};
 
 use crate::announce::{Announce, Client};
-use crate::gate::Gate;
+use crate::gate::{Gate, Open};
 use crate::lb::{Lease, PickError, Picker, Stay, in_line};
 use crate::meter::Meter;
 use crate::pace::{Pace, Way};
@@ -129,6 +129,8 @@ pub async fn serve_pools(accept: LocalAccept, pickers: Vec<Picker>, cfg: Rc<TcpP
 /// answered yet.
 pub struct Passed {
     pub client: TcpStream,
+    /// Its place at the listener. It has it until it gets one where it goes.
+    pub place: Open,
     /// The client and the address it connected to, as its PROXY header or a rule says.
     pub ends: Ends,
     /// The fields of its PROXY header, if there was one.
@@ -137,9 +139,9 @@ pub struct Passed {
     pub early: Vec<u8>,
 }
 
-/// Takes a client over for the address with this number. It must not wait: the listener counts the client
-/// as gone afterwards.
-pub type PassOn = Rc<dyn Fn(usize, Passed)>;
+/// Takes a client over for the address with this number, once there is a place for it there: until then it is one of
+/// the clients of the listener, which gives up waiting by dropping this. False: that address takes nobody any more.
+pub type PassOn = Rc<dyn Fn(usize, Passed) -> Pin<Box<dyn Future<Output = bool>>>>;
 
 /// As [`serve_pools`], for a listener that may give clients on to `pass`.
 pub async fn serve_and_pass(accept: LocalAccept, pickers: Vec<Picker>, cfg: Rc<TcpProxyConfig>, meter: Meter, journal: Option<Journal>, pass: Option<PassOn>) {
@@ -172,22 +174,22 @@ pub async fn serve_and_pass(accept: LocalAccept, pickers: Vec<Picker>, cfg: Rc<T
         let session = Session::begin(&door, &client, guest.ends.client);
         let (pickers, cfg, meter, journal, pass) = (pickers.clone(), cfg.clone(), meter.clone(), journal.clone(), pass.clone());
         rt::spawn(async move {
-            let (_place, _connected) = (place, connected);
+            let (mut place, _connected) = (Some(place), connected);
             let expects_proxy = cfg.accept_proxy.is_on() || guest.expects_proxy;
             let visit = Reported::new(guest, session.clone(), journal);
             // Dropped where it is when the session is killed: that is logged as such.
-            session.unless_killed(pin!(handle(client, visit, expects_proxy, &pickers, &cfg, &meter, pass.as_ref()))).await;
+            session.unless_killed(pin!(handle(client, visit, expects_proxy, &pickers, &cfg, &meter, (&mut place, pass.as_ref())))).await;
         });
     }
 }
 
-async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pickers: &[Picker], cfg: &TcpProxyConfig, meter: &Meter, pass: Option<&PassOn>) {
+async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pickers: &[Picker], cfg: &TcpProxyConfig, meter: &Meter, (place, pass): (&mut Option<Open>, Option<&PassOn>)) {
     let stick = visit.stick.clone();
     let at = Place { gate: &cfg.gate, pool: pickers[0].pool(), meter };
     // 1. Who the client really is.
     let mut early = None;
     if expects_proxy {
-        let Greeting { ends, tlvs, rest } = match read_greeting(&client, visit.ends, cfg.proxy_header_timeout).await {
+        let Greeting { ends, tlvs, rest } = match read_greeting(&client, None, visit.ends, cfg.proxy_header_timeout).await {
             Ok(greeting) => greeting,
             Err(e) => {
                 visit.failed(e);
@@ -250,6 +252,10 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         _ => 0,
     };
     visit.pool = idx;
+    let tuning = match cfg.rules.as_ref().and_then(|r| r.pools[idx].tuning) {
+        Some(own) => own,
+        None => cfg.tuning(),
+    };
     match cfg.rules.as_ref().and_then(|r| r.pools[idx].instead.as_ref()) {
         None => {}
         Some(Then::Return(format)) => {
@@ -261,18 +267,26 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
             return Box::pin(tell(&client, &visit, text)).await;
         }
         Some(Then::Pass(to)) => {
-            // Whoever takes it over writes the lines about it. (The configuration has refused one with TLS.)
-            if let (Conn::Plain(client), Some(pass)) = (client, pass) {
-                visit.refused = true;
-                pass(*to, Passed { client, ends: visit.ends, announced: visit.announced.take(), early: data });
+            // (The configuration has refused one with TLS.)
+            let (Conn::Plain(client), Some(pass), Some(place)) = (client, pass, place.take()) else { return };
+            let mut leaving = client.leaving();
+            let passed = Passed { client, place, ends: visit.ends, announced: visit.announced.take(), early: data };
+            visit.end = "KQ";
+            // It waits there as it would for a server.
+            let taken = rt::timeout(tuning.queue_timeout, pin!(leaving.unless(pin!(pass(*to, passed))))).await;
+            match taken {
+                // Whoever has taken it over writes the lines about it.
+                Ok(Some(true)) => visit.refused = true,
+                Ok(Some(false)) => visit.end = "SC",
+                Ok(None) => {
+                    visit.end = "CQ";
+                    meter.abandoned(None);
+                }
+                Err(_) => visit.end = "sQ",
             }
             return;
         }
     }
-    let tuning = match cfg.rules.as_ref().and_then(|r| r.pools[idx].tuning) {
-        Some(own) => own,
-        None => cfg.tuning(),
-    };
     let picker = &pickers[idx];
     // The route's sessions are counted in the route's own backend.
     let meter = meter.pool(idx);

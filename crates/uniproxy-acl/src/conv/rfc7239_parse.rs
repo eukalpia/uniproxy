@@ -84,10 +84,11 @@ fn ipv4(s: &mut &[u8]) -> Option<Ipv4Addr> {
     std::str::from_utf8(t).ok()?.parse().ok()
 }
 
-/// An IPv6 address in brackets: the caller checks the `[`, this skips it and the `]`.
+/// An IPv6 address in brackets, whose last 32 bits may be written as those of IPv4 (RFC 3986 section 3.2.2, which RFC
+/// 7239 refers to): the caller checks the `[`, this skips it and the `]`.
 fn ipv6(s: &mut &[u8]) -> Option<Ipv6Addr> {
     eat(s, 1);
-    let t = take_while(s, IPV6_MAX, |c| c.is_ascii_alphanumeric() || c == b':');
+    let t = take_while(s, IPV6_MAX, |c| c.is_ascii_hexdigit() || matches!(c, b':' | b'.'));
     if s.first() != Some(&b']') {
         return None;
     }

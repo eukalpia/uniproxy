@@ -380,6 +380,7 @@ fn rules_that_another_form_of_the_request_gets_around_are_known() {
     let acls = || {
         let mut acls = uniproxy_acl::cond::AclSet::new();
         acls.add_line("acl admin path_beg /admin").unwrap();
+        acls.add_line("acl inside src 10.0.0.0/8").unwrap();
         acls
     };
     let found = |line: &str| {
@@ -391,7 +392,16 @@ fn rules_that_another_form_of_the_request_gets_around_are_known() {
     assert_eq!(found("auth if { url_param(x) 1 }"), Some("url_param"));
     assert_eq!(found("tarpit unless !admin"), Some("path"));
     assert_eq!(found("silent-drop if { query -m found }"), Some("query"));
-    for sound in ["deny unless admin", "deny if !admin", "deny if { src 10.0.0.0/8 }", "allow if admin", "deny", "return status 200 if admin", "deny no-warn if admin", "set-header x 1 if admin"] {
+    // The ACLs that others are made of, and pages that say no.
+    for line in ["deny if { acl(admin) }", "deny if { acl(!inside,admin) }", "deny if !{ acl(!admin) }", "deny unless { acl(!admin) }"] {
+        assert_eq!(found(line), Some("path"), "{line}");
+    }
+    assert_eq!(found("return status 403 if admin"), Some("path"));
+    assert_eq!(found("return status 401 hdr x no-warn if { url_param(x) 1 }"), Some("url_param"), "it is the value of a header");
+    assert_eq!(found("auth realm no-warn if admin"), Some("path"));
+    for sound in ["deny unless admin", "deny if !admin", "deny if { src 10.0.0.0/8 }", "allow if admin", "deny", "return status 200 if admin", "deny no-warn if admin", "set-header x 1 if admin", "return status 404 if admin",
+        "deny no-warn status 403 if admin", "deny status 403 no-warn hdr x y if admin", "auth no-warn realm x if admin", "silent-drop rst-ttl 3 no-warn if admin",
+        "deny if { acl(!admin) }", "deny unless { acl(admin) }", "deny if !{ acl(admin) }", "deny if { acl(inside) }"] {
         assert_eq!(found(sound), None, "{sound}");
     }
 }
