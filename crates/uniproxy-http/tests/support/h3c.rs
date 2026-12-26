@@ -114,6 +114,31 @@ impl Client {
         self.0.quic.write(id, &mut [Bytes::from_static(&[1, 0x40, 0x64, 0])]).unwrap(); // HEADERS, 100 bytes
     }
 
+    /// Opens a stream on which nothing is sent yet, past the protocol. (Not for a client that also sends whole requests.)
+    pub fn open_bare(&self) -> Option<u64> {
+        self.0.quic.open(true)
+    }
+
+    /// Sends all that comes on such a stream.
+    pub fn write_bare(&self, id: u64, data: &[u8]) {
+        self.leave_unread(id);
+        let _ = self.0.quic.write(id, &mut [Bytes::copy_from_slice(data)]);
+        let _ = self.0.quic.finish(id);
+        self.0.quic.wake();
+    }
+
+    /// Gives a stream up in both ways, past the protocol.
+    pub fn give_up(&self, id: u64) {
+        self.0.quic.reset(id, ErrorCode::H3_REQUEST_CANCELLED.0);
+        self.stop(id);
+    }
+
+    /// Sends trailers (`x-a: 1`), and not the end of the stream after them.
+    pub fn trailers_without_end(&self, id: u64) {
+        self.0.quic.write(id, &mut [Bytes::from_static(b"\x01\x08\0\0\x23x-a\x011")]).unwrap();
+        self.0.quic.wake();
+    }
+
     /// Closes the connection, as a client that is done does.
     pub fn close(&self) {
         self.0.quic.close(ErrorCode::H3_NO_ERROR.0, "");
@@ -202,7 +227,7 @@ async fn run(c: Rc<Inner>) {
     loop {
         while let Some(event) = c.quic.event() {
             match event {
-                quic::Event::Readable(id) => c.read(id),
+                quic::Event::Opened(id) | quic::Event::Readable(id) => c.read(id),
                 quic::Event::Writable(id) => c.flush(id),
                 quic::Event::Stopped { stream, code } => {
                     let _ = c.http.borrow_mut().on_stop_sending(stream, ErrorCode(code), 0);
@@ -260,8 +285,9 @@ impl Inner {
                 Event::Response { stream, headers, end_stream } => {
                     let mut headers = text(headers);
                     let status = headers.remove(0).1.parse().unwrap();
-                    let first_status = answers.get(&stream).map(|a| a.first_status).filter(|&s| s != 0).unwrap_or(status);
-                    *answers.entry(stream).or_default() = Answer { status, headers, ended: end_stream, first_status, ..Answer::default() };
+                    let a = answers.entry(stream).or_default();
+                    let first_status = if a.first_status != 0 { a.first_status } else { status };
+                    *a = Answer { status, headers, ended: end_stream, first_status, stopped: a.stopped, ..Answer::default() };
                 }
                 Event::Data { stream, data, end_stream } => {
                     let a = answers.entry(stream).or_default();

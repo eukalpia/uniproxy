@@ -82,7 +82,7 @@ pub async fn echo(c: Connection) -> Lost {
     loop {
         while let Some(event) = c.event() {
             match event {
-                Event::Readable(id) if !held.iter().any(|h| h.0 == id) => held.push((id, Vec::new(), false)),
+                Event::Opened(id) | Event::Readable(id) if !held.iter().any(|h| h.0 == id) => held.push((id, Vec::new(), false)),
                 Event::Lost(why) => return why,
                 _ => {}
             }

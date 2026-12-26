@@ -264,3 +264,44 @@ fn a_stream_does_not_wait_for_its_end_after_the_trailers() {
     assert_eq!(answer(&mut s).iter().filter(|o| matches!(o, Output::StopSending { .. })).count(), 0);
     assert_eq!(s.open_streams(), 0);
 }
+
+/// A stream is known from its first moment: one that is given up before anything came on it counts as any other.
+#[test]
+fn a_stream_that_was_only_opened_can_be_given_up() {
+    let limit = u64::from(Settings::default().abuse.peer_resets_per_window);
+    for stopped in [true, false] {
+        let mut s = Connection::server(Settings::default());
+        drain_outputs(&mut s);
+        for n in 0..=limit {
+            feed(&mut s, 4 * n, &[], false, 0).unwrap();
+            assert_eq!(s.open_streams(), 1);
+            let gone = if stopped { s.on_stop_sending(4 * n, CANCELLED, 0) } else { s.on_reset(4 * n, CANCELLED, 0) };
+            assert_eq!(gone.is_err(), n == limit, "{n}");
+            assert!(s.poll_event().is_none() || n == limit, "nobody knew of it");
+        }
+        assert!(s.is_closed());
+    }
+}
+
+/// In both ways at once it is one that was given up, and one that is over cannot be given up.
+#[test]
+fn a_stream_counts_once() {
+    let limit = u64::from(Settings::default().abuse.peer_resets_per_window);
+    let bytes = request(&get_request(), &[], false);
+    let mut s = Connection::server(Settings::default());
+    for n in 0..limit {
+        feed(&mut s, 4 * n, &bytes, false, 0).unwrap();
+        s.on_reset(4 * n, CANCELLED, 0).unwrap();
+        s.on_stop_sending(4 * n, CANCELLED, 0).unwrap();
+        while s.poll_event().is_some() {}
+    }
+    for n in limit..20 * limit {
+        feed(&mut s, 4 * n, &bytes, true, 0).unwrap();
+        s.send_headers(4 * n, &[(b":status", b"200")], true).unwrap();
+        while s.poll_event().is_some() || s.poll_output().is_some() {}
+    }
+    for n in limit..20 * limit {
+        s.on_stop_sending(4 * n, ErrorCode::H3_NO_ERROR, 0).unwrap();
+    }
+    assert_eq!((s.is_closed(), s.glitches()), (false, 0));
+}
