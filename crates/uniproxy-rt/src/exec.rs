@@ -360,10 +360,10 @@ impl JoinHandle {
             // Drop the future with no borrows held: its destructor may touch the runtime, and ask
             // what the task has cost.
             if meter.is_none() {
-                return drop(removed);
+                return discard(|| drop(removed));
             }
             let runs = cx.meter.replace(meter);
-            drop(removed);
+            discard(|| drop(removed));
             cx.meter.replace(runs);
         });
     }
@@ -417,6 +417,13 @@ pub fn flow() -> uniproxy_io::flow::Flow {
 /// anew](crate::keep_running), instead of taking the thread down). For diagnostics and metrics.
 pub fn panicked_tasks() -> u64 {
     PANICKED.with(Cell::get)
+}
+
+/// Drops what a task had. A destructor with a bug ends as a task with a bug does: nothing else ends with it.
+pub(crate) fn discard(drops: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(drops)).is_err() {
+        count_panic();
+    }
 }
 
 pub(crate) fn count_panic() {
@@ -491,7 +498,7 @@ fn run_task(cx: &Inner, id: TaskId) {
         _ => {
             tasks.release(id);
             drop(tasks);
-            drop(fut); // with no borrow held, as in `abort`
+            discard(|| drop(fut)); // with no borrow held, as in `abort`
         }
     }
 }
