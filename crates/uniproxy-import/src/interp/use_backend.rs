@@ -130,6 +130,9 @@ fn map_use(p: &mut Proxy, is_dom: bool, args: &str, line: usize, cx: &mut Ctx<'_
             );
             continue;
         }
+        if crate::cond::check_host(key, line, cx).is_none() {
+            continue;
+        }
         let dnf: Vec<Vec<crate::cond::Prim>> = if is_dom {
             vec![
                 vec![crate::cond::Prim::Host((*key).to_string())],
@@ -153,7 +156,10 @@ fn map_use(p: &mut Proxy, is_dom: bool, args: &str, line: usize, cx: &mut Ctx<'_
 
 fn map_expr(expr: &str) -> Option<(bool, &str)> {
     let inner = expr.strip_prefix("%[")?.strip_suffix(']')?;
-    let map = inner.strip_prefix("req.hdr(host),lower,").or_else(|| inner.strip_prefix("hdr(host),lower,"))?;
+    let (fetch, map) = inner.split_once(",lower,")?;
+    if !matches!(crate::cond::of_host(fetch), Some("req.hdr" | "hdr")) {
+        return None;
+    }
     let (is_dom, args) = match (map.strip_prefix("map("), map.strip_prefix("map_dom(")) {
         (Some(args), _) => (false, args),
         (_, Some(args)) => (true, args),

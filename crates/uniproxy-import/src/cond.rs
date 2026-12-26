@@ -382,7 +382,10 @@ fn merge(set: Vec<Prim>) -> Result<Option<Vec<Prim>>, String> {
                             out[idx] = Prim::Header(name.clone(), vm.clone());
                         }
                         (ValueMatch::Exact(_), ValueMatch::Present) => {}
-                        (ValueMatch::Exact(_), ValueMatch::Exact(_)) => return Ok(None),
+                        // A header may be there twice, or have a list for its value.
+                        (ValueMatch::Exact(_), ValueMatch::Exact(_)) => {
+                            return Err(format!("два значения заголовка {name} в одном условии матчером не переносятся"));
+                        }
                         (ValueMatch::Present, ValueMatch::Present) => {}
                     }
                 } else {
@@ -393,6 +396,12 @@ fn merge(set: Vec<Prim>) -> Result<Option<Vec<Prim>>, String> {
         }
     }
     Ok(Some(out))
+}
+
+/// `hdr`, if `fetch` is `hdr(Host)`: the name of a header has no case.
+pub(crate) fn of_host(fetch: &str) -> Option<&str> {
+    let (name, arg) = fetch.strip_suffix(')')?.split_once('(')?;
+    arg.eq_ignore_ascii_case("host").then_some(name)
 }
 
 /// Один критерий ACL (или inline `{ ... }`) с флагами и шаблонами.
@@ -426,9 +435,8 @@ fn atom(words: &[Word], cx: &mut Ctx<'_>, line: usize) -> Option<Vec<Prim>> {
                     return None;
                 }
             }
-        } else if w == "--" {
-            flags_done = true;
         } else {
+            // (Behind the first pattern, or behind `--`, a dash is a letter as any other.)
             flags_done = true;
             patterns.push(w.to_string());
         }
@@ -438,10 +446,10 @@ fn atom(words: &[Word], cx: &mut Ctx<'_>, line: usize) -> Option<Vec<Prim>> {
 
     // Only HTTP Host header criteria become site hosts; TLS SNI (`ssl_fc_sni`, `req.ssl_sni`,
     // `ssl_sni`) must stay a TLS condition so plaintext HTTP or no-SNI TLS cannot match it.
-    let host_kind = match crit {
-        "hdr(host)" | "req.hdr(host)" => Some("str"),
-        "hdr_dom(host)" | "req.hdr_dom(host)" => Some("dom"),
-        "hdr_end(host)" | "req.hdr_end(host)" => Some("end"),
+    let host_kind = match of_host(crit) {
+        Some("hdr" | "req.hdr") => Some("str"),
+        Some("hdr_dom" | "req.hdr_dom") => Some("dom"),
+        Some("hdr_end" | "req.hdr_end") => Some("end"),
         _ => None,
     };
     if let Some(default) = host_kind {

@@ -180,3 +180,33 @@ fn one_host_acl_with_several_patterns_creates_one_site_per_host() {
     assert_eq!(hosts(&cfg), ["a.com", "b.com"]);
     assert_eq!(site(&cfg, "b.com").routes.len(), 1);
 }
+
+/// The names of headers have no case.
+#[test]
+fn a_host_is_found_however_its_header_is_written() {
+    for (acl, hosts_of) in [
+        ("hdr(Host) -i a.example.com", vec!["a.example.com"]),
+        ("req.hdr(HOST) -i a.example.com", vec!["a.example.com"]),
+        ("hdr_dom(Host) -i example.com", vec!["example.com", "*.example.com"]),
+        ("hdr_end(Host) -i .example.com", vec!["*.example.com"]),
+    ] {
+        let (cfg, _) = ok(&format!("frontend web\n    bind :80\n    mode http\n    acl h {acl}\n    use_backend app if h\nbackend app\n    mode http\n    server s1 10.0.0.1:80\n"));
+        assert_eq!(hosts(&cfg), hosts_of, "{acl}");
+        assert!(cfg.sites[0].routes[0].matcher.cond.is_none(), "{acl}");
+    }
+}
+
+/// A header may be there twice, or be a list: both conditions can hold.
+#[test]
+fn two_values_of_one_header_stay_a_condition() {
+    let route = |cond: &str| {
+        let (cfg, _) = ok(&format!("frontend web\n    bind :80\n    mode http\n    use_backend app if {cond}\n    default_backend other\nbackend app\n    mode http\n    server s1 10.0.0.1:80\nbackend other\n    mode http\n    server s1 10.0.0.2:80\n"));
+        site(&cfg, "*").routes[0].matcher.clone()
+    };
+    assert_eq!(route("{ hdr(x-a) one } { hdr(x-a) two }").cond.unwrap().text, "if { hdr(x-a) one } { hdr(x-a) two }");
+    // Behind `--` everything is a pattern, also another `--`.
+    let m = route("{ hdr(x-a) -- -- }");
+    assert_eq!(m.headers, [("x-a".to_string(), uniproxy_config::model::ValueMatch::Exact("--".into()))]);
+    // In braces an `or` is a pattern as well.
+    assert_eq!(route("{ hdr(x-a) or }").headers, [("x-a".to_string(), uniproxy_config::model::ValueMatch::Exact("or".into()))]);
+}
