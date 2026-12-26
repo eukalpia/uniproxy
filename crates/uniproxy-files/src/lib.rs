@@ -27,3 +27,4 @@ pub use coding::{Coding, Codings, accepted};
 pub use listing::{Entry, listing};
 pub use mime::content_type;
 pub use name::{Named, Options, may_link_to, name};
+pub use ranges::{Wanted, wanted};

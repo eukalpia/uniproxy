@@ -32,8 +32,25 @@ impl Primary {
         Self { key, resource }
     }
 
+    /// The key in `bytes`, if they are nothing but one.
+    pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
+        let mut at = 0;
+        let mut skip = || {
+            let len = u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?);
+            at = (at + 4).checked_add(usize::try_from(len).ok()?)?;
+            (at <= bytes.len()).then_some(at)
+        };
+        // The method, the scheme, the host, the target; the scope.
+        let ends = [skip()?, skip()?, skip()?, skip()?, skip()?];
+        (ends[4] == bytes.len()).then(|| Self { key: bytes.to_vec(), resource: ends[3] })
+    }
+
     pub(crate) fn resource(&self) -> &[u8] {
         &self.key[..self.resource]
+    }
+
+    pub(crate) fn scope(&self) -> &[u8] {
+        &self.key[self.resource..]
     }
 }
 
@@ -144,6 +161,17 @@ mod tests {
             resource_key(b"http", b"ab", b"/c"),
             resource_key(b"http", b"a", b"b/c")
         );
+    }
+
+    #[test]
+    fn a_key_reads_back_and_nothing_else_does() {
+        let view = RequestView { method: b"GET", scheme: b"http", host: b"a.test", target: b"/x", scope: b"s", version_at_least_1_1: true, has_body: false, headers: &[] };
+        let primary = Primary::of(&view);
+        assert_eq!(Primary::read(&primary.key), Some(primary.clone()));
+        assert_eq!([primary.resource(), primary.scope()].concat(), primary.key);
+        for bad in [&primary.key[1..], &primary.key[..primary.key.len() - 1], &[&primary.key[..], b"x"].concat(), b"", &[0xff; 40]] {
+            assert_eq!(Primary::read(bad), None);
+        }
     }
 
     #[test]

@@ -166,6 +166,12 @@ impl File {
         Ok(Facts::of(&self.file.metadata()?) == self.facts)
     }
 
+    /// Whether no name leads to it any more. Then whoever closes it last waits until the disk has freed
+    /// what it took.
+    pub fn is_removed(&self) -> bool {
+        self.file.metadata().is_ok_and(|now| now.nlink() == 0)
+    }
+
     /// Reads from the position `at` on into `room`. It may be less than there is room for; 0 is the
     /// end of the file.
     pub fn read_at(&self, room: &mut [u8], at: u64, disk: Disk) -> io::Result<usize> {

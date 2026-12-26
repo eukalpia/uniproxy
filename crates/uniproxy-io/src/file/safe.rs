@@ -78,7 +78,7 @@ pub(super) fn unlink_at(dir: RawFd, name: &CStr) -> io::Result<()> {
     cvt(unsafe { libc::unlinkat(dir, name.as_ptr(), 0) }).map(drop)
 }
 
-fn unlink_dir_at(dir: RawFd, name: &CStr) -> io::Result<()> {
+pub(super) fn unlink_dir_at(dir: RawFd, name: &CStr) -> io::Result<()> {
     // SAFETY: `dir` is open; `name` is NUL-terminated.
     cvt(unsafe { libc::unlinkat(dir, name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop)
 }

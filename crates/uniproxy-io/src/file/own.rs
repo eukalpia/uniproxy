@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::list::Reading;
-use super::safe::{create_dir_all_no_follow, lstat_at, mkdir_at, open_parent, openat, openat_create, rename_at, trusted_link_owner, unlink_at};
+use super::safe::{create_dir_all_no_follow, lstat_at, mkdir_at, open_parent, openat, openat_create, rename_at, trusted_link_owner, unlink_at, unlink_dir_at};
 use super::{Dir, Disk, File, Links, Moment, Opened};
 use crate::sys::cvt;
 
@@ -169,6 +169,11 @@ impl OwnDir {
 
     pub fn remove(&self, name: &str) -> io::Result<()> {
         unlink_at(self.fd().as_raw_fd(), &checked(name)?)
+    }
+
+    /// Removes the directory `name` if it is empty.
+    pub fn remove_dir(&self, name: &str) -> io::Result<()> {
+        unlink_dir_at(self.fd().as_raw_fd(), &checked(name)?)
     }
 
     pub fn stat(&self, name: &str) -> io::Result<Stat> {

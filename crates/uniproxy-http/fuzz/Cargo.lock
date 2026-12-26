@@ -1236,6 +1236,9 @@ version = "0.0.0"
 name = "uniproxy-cache"
 version = "0.0.0"
 dependencies = [
+ "blake3",
+ "uniproxy-files",
+ "uniproxy-io",
  "uniproxy-time",
 ]
 
@@ -1276,6 +1279,7 @@ dependencies = [
  "uniproxy-pace",
  "uniproxy-rt",
  "uniproxy-rules",
+ "uniproxy-spoe",
  "uniproxy-stats",
  "uniproxy-stick",
  "uniproxy-tls",
@@ -1344,6 +1348,7 @@ dependencies = [
  "uniproxy-fcgi",
  "uniproxy-files",
  "uniproxy-h1",
+ "uniproxy-h2",
  "uniproxy-h2conn",
  "uniproxy-h3",
  "uniproxy-io",
@@ -1431,9 +1436,14 @@ dependencies = [
  "uniproxy-acl",
  "uniproxy-addr",
  "uniproxy-pace",
+ "uniproxy-spoe",
  "uniproxy-syslog",
  "uniproxy-time",
 ]
+
+[[package]]
+name = "uniproxy-spoe"
+version = "0.0.0"
 
 [[package]]
 name = "uniproxy-stats"

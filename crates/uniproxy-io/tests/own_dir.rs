@@ -99,11 +99,21 @@ fn files_come_and_go_below_it() {
 
     // Who has it open reads it to its end, whatever becomes of the name.
     let read = dir.read("ab/cd/x", Disk::Wait).unwrap();
+    assert!(!read.is_removed());
     dir.remove("ab/cd/x").unwrap();
+    assert!(read.is_removed());
     assert_eq!(dir.remove("ab/cd/x").unwrap_err().kind(), ErrorKind::NotFound);
     let mut room = [0; 16];
     assert_eq!((read.read_at(&mut room, 9_990, Disk::Wait).unwrap(), room[0]), (10, 7));
     assert!(dir.free().unwrap() > 0);
+
+    dir.create("ab/other").unwrap();
+    assert!(dir.remove_dir("ab").is_err(), "it is not empty");
+    dir.rename("ab", "moved").unwrap();
+    dir.remove("moved/other").unwrap();
+    dir.remove_dir("moved/cd").unwrap();
+    dir.remove_dir("moved").unwrap();
+    assert!(names(&dir, "").is_empty());
 }
 
 #[test]
