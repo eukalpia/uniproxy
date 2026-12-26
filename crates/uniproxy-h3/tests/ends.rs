@@ -265,6 +265,18 @@ fn a_stream_does_not_wait_for_its_end_after_the_trailers() {
     assert_eq!(s.open_streams(), 0);
 }
 
+/// Others keep a length in a signed number: what does not fit there is no length, as with HTTP/1.1.
+#[test]
+fn a_length_that_no_signed_number_holds_is_refused() {
+    let (_, events, _) = served(&request(&post(Some(i64::MAX as u64)), &[], false), false);
+    assert!(matches!(events[..], [Event::Request { .. }]), "{events:?}");
+    for length in [1 << 63, 9_999_999_999_999_999_999] {
+        let (_, events, outputs) = served(&request(&post(Some(length)), &[], false), false);
+        assert_eq!(events, []);
+        assert!(outputs.contains(&reset(ErrorCode::H3_MESSAGE_ERROR)), "{length}");
+    }
+}
+
 /// A stream is known from its first moment: one that is given up before anything came on it counts as any other.
 #[test]
 fn a_stream_that_was_only_opened_can_be_given_up() {

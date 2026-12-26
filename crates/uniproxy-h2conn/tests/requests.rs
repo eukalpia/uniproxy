@@ -453,3 +453,16 @@ fn header_list_over_our_limit_is_compression_error() {
     let err = conn.feed(&client.headers(1, fields, true), 0).unwrap_err();
     assert_eq!(err.code, ErrorCode::COMPRESSION_ERROR);
 }
+
+/// Others keep a length in a signed number: what does not fit there is no length, as with HTTP/1.1.
+#[test]
+fn a_length_that_no_signed_number_holds_is_refused() {
+    let head = |length: &'static [u8]| [POST, &[(b"content-length", length)]].concat();
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(1, &head(b"9223372036854775807"), false)).unwrap();
+    assert_eq!(rst_code(&take_output(&mut conn), 1), None);
+    for (stream, length) in [(3, &b"9223372036854775808"[..]), (5, b"18446744073709551615")] {
+        feed_all(&mut conn, &client.headers(stream, &head(length), false)).unwrap();
+        assert_eq!(rst_code(&take_output(&mut conn), stream), Some(PROTOCOL_ERROR));
+    }
+}

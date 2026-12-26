@@ -55,6 +55,10 @@ pub(super) fn content_length(fields: &Fields) -> Result<Option<u64>, ()> {
         let n = value
             .iter()
             .fold(0u64, |acc, &d| acc * 10 + u64::from(d - b'0'));
+        // Others keep it in a signed number.
+        if i64::try_from(n).is_err() {
+            return Err(());
+        }
         match found {
             Some(prev) if prev != n => return Err(()),
             _ => found = Some(n),
