@@ -125,7 +125,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     let sites_entry = get(entries, "sites");
     let mut sites = match sites_entry {
-        Some(e) => decode_sites(d, &e.value, &named),
+        Some(e) => decode_sites(d, &e.value, &named, &listen),
         None => Vec::new(),
     };
     let acme = match get(entries, "acme") {

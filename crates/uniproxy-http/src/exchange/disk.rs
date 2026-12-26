@@ -178,8 +178,10 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         }
     };
     // `http-after-response` over what goes out.
+    let (id, router) = (RouteId::from_index(plan.route), &w.svc.router);
+    let adds = [&router.sites()[plan.site].response_headers, &router.route_config(id).response_headers];
     let after = if after_rules_apply(&pages, plan) {
-        Box::pin(after_rules(&pages, &resp, None, plan, ex)).await
+        Box::pin(after_rules(&pages, (&resp, &adds), None, plan, ex)).await
     } else {
         Ruled::default()
     };
@@ -218,11 +220,9 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         resp.headers = fields;
     }
 
-    let id = RouteId::from_index(plan.route);
-    let router = &w.svc.router;
     let shown = Head {
         resp,
-        rules: [&router.sites()[plan.site].response_headers, &router.route_config(id).response_headers],
+        rules: adds,
         body: if coding.is_some() { BodyKind::Chunked } else { kind },
         keep_length: (kind == BodyKind::None && !bodyless && !is_retold && resp.status != 204 && resp.status >= 200).then_some(length.as_bytes()),
         close: close || session.stops(w.svc.opts.close_spread),

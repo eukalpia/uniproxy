@@ -104,7 +104,9 @@ pub(super) fn decode_visitor_id(d: &mut Diags, entry: Option<&Entry>, https: boo
     let rule = |text: String| RuleText { text, file: d.file().to_string(), line: node.pos.line, col: node.pos.col };
     Some(VisitorRules {
         request: vec![
-            rule(format!("set-var(txn.visitor_id) req.cook({name}) if {{ req.cook({name}) -m reg {VALUE} }}")),
+            // (A client may send more than one of that name: what is looked at is what was taken.)
+            rule(format!("set-var(txn.visitor_id) req.cook({name})")),
+            rule(format!("unset-var(txn.visitor_id) unless {{ var(txn.visitor_id) -m reg {VALUE} }}")),
             rule("set-var(txn.visitor_new) uuid unless { var(txn.visitor_id) -m found }".into()),
             rule("set-var(txn.visitor_id) var(txn.visitor_new) if { var(txn.visitor_new) -m found }".into()),
         ],

@@ -6,6 +6,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
+use uniproxy_config::model::HeaderRules;
 use uniproxy_core::lb::Lease;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
@@ -410,7 +411,7 @@ pub(super) async fn respond<O: Outlet>(
         let after = if upgrade || !after_rules_apply(&pages, plan) {
             Ruled::default()
         } else {
-            Box::pin(after_rules(&pages, &shown.resp, Some((server, lease, *reused)), plan, ex)).await
+            Box::pin(after_rules(&pages, (&shown.resp, &shown.rules), Some((server, lease, *reused)), plan, ex)).await
         };
         pace.follow(&after.bandwidth);
         (after.edited, idle.or(after.server.or(ruled.server), after.client.or(ruled.client)).at(pace, Way::Down))
@@ -653,9 +654,12 @@ pub(super) fn after_rules_apply(pages: &Pages<'_>, plan: &Plan) -> bool {
     pages.snap.is_some() && (!pages.w.svc.route_after[plan.route].is_empty() || !pages.w.svc.site_rules[plan.site].after.is_empty())
 }
 
-/// `http-after-response`: the route's rules, then the site's, over the response as it goes out.
-pub(super) async fn after_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
-    run_rules(pages, resp, server, None, plan, ex, true).await
+/// `http-after-response`: the route's rules, then the site's, over the response as it goes out, with the fields that the
+/// configuration adds (`own`: `response_headers`). Those are written once more at the end: no rule takes them back.
+pub(super) async fn after_rules(pages: &Pages<'_>, (resp, own): (&Response<'_, '_>, &[&HeaderRules]), server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
+    let fields = head::ruled(resp.headers, own);
+    let resp = Response { headers: fields.as_deref().unwrap_or(resp.headers), ..*resp };
+    run_rules(pages, &resp, server, None, plan, ex, true).await
 }
 
 async fn run_rules(

@@ -139,7 +139,8 @@ pub(super) async fn send<O: Outlet>(out: &mut O, ready: &Ready, plan: &mut Plan,
 
     let pace = std::mem::take(&mut plan.pace);
     let after = if after_rules_apply(&pages, plan) {
-        Box::pin(after_rules(&pages, &resp, None, plan, ex)).await
+        // (The fields of the site and of the route are in it already.)
+        Box::pin(after_rules(&pages, (&resp, &[]), None, plan, ex)).await
     } else {
         Ruled::default()
     };
