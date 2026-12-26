@@ -353,6 +353,11 @@ impl Gate {
         Ok(self.place().await)
     }
 
+    /// A place at once, or none: for datagrams, whose senders do not wait. Nobody is asked to make room.
+    pub fn try_enter(self: &Arc<Self>) -> Option<Open> {
+        self.take().ok()
+    }
+
     /// Everybody who comes costs something, also those who are turned away.
     async fn greet(&self) {
         let now_ms = || self.global.now_ms();

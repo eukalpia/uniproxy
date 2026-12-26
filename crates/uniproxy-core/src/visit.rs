@@ -56,6 +56,8 @@ pub struct Visit {
     /// Bytes from the client, and to it.
     pub up: Cell<u64>,
     pub down: Cell<u64>,
+    /// The same in datagrams, for a session of them. `None`: it is a connection.
+    pub datagrams: Option<[u64; 2]>,
     pub said: Said,
     /// What the rules want of the packets to the server.
     pub packets: Packets,
@@ -121,6 +123,7 @@ impl Reported {
             ahead: 0,
             up: Cell::new(0),
             down: Cell::new(0),
+            datagrams: None,
             said: Said::default(),
             packets: Packets::default(),
             vars,

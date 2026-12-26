@@ -14,16 +14,16 @@ const KEYS: &[&str] = &["bind", "dgram_bind", "log", "global", "maxconn", "timeo
 
 /// Адреса, которые открывает `log_forwards`: TCP делит порты с сайтами и `tcp`, у UDP они свои.
 #[derive(Default)]
-struct Opened {
-    tcp: Vec<(Listener, Pos)>,
-    udp: Vec<(Listener, Pos)>,
+pub(super) struct Opened {
+    pub tcp: Vec<(Listener, Pos)>,
+    pub udp: Vec<(Listener, Pos)>,
 }
 
 /// `log_forwards: { <имя>: { ... } }`, в порядке файла, и адреса TCP и UDP для проверки конфликтов.
-pub(super) fn decode_log_forwards(d: &mut Diags, node: &Node) -> (Vec<LogForwardDef>, Vec<(Listener, Pos)>, Vec<(Listener, Pos)>) {
+pub(super) fn decode_log_forwards(d: &mut Diags, node: &Node) -> (Vec<LogForwardDef>, Opened) {
     let mut opened = Opened::default();
     let forwards = block(d, node).unwrap_or(&[]).iter().filter_map(|e| decode_one(d, e, &mut opened)).collect();
-    (forwards, opened.tcp, opened.udp)
+    (forwards, opened)
 }
 
 fn decode_one(d: &mut Diags, e: &Entry, opened: &mut Opened) -> Option<LogForwardDef> {

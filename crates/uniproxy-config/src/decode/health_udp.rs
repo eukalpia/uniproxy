@@ -13,6 +13,8 @@ const LONGEST: usize = 1200;
 /// Чего у проверки одной датаграммой нет.
 const OF_CONNECTIONS: &[&str] = &["then", "tcp", "tls", "sni", "send_proxy", "socks4", "h2"];
 
+type Parse = fn(&str) -> Result<Vec<u8>, String>;
+
 /// `udp` и `dns`: каждый задаёт и вид проверки. Вид без своего ключа — ошибка.
 pub(super) fn decode_udp_keys(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck) {
     let (udp, dns) = (get(entries, "udp"), get(entries, "dns"));
@@ -44,7 +46,7 @@ pub(super) fn decode_udp_keys(d: &mut Diags, entries: &[Entry], hc: &mut HealthC
 fn decode_udp(d: &mut Diags, node: &Node) -> Option<CheckKind> {
     let entries = fields(d, node, KEYS)?;
     let mut bytes = |plain: &str, hex: &str| {
-        let (e, parse): (_, fn(&str) -> Result<Vec<u8>, String>) = match (get(entries, plain), get(entries, hex)) {
+        let (e, parse): (_, Parse) = match (get(entries, plain), get(entries, hex)) {
             (Some(_), Some(e)) => {
                 d.err(e.key_pos, format!("{plain} и {hex} вместе не задаются"), None);
                 return None;

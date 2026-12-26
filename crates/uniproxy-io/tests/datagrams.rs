@@ -11,8 +11,7 @@ use uniproxy_io::sock::{self, ListenOpts, Sock};
 fn listener(at: &str, v6only: bool) -> (Sock, SocketAddr) {
     let opts = ListenOpts { v6only: Some(v6only), ..ListenOpts::default() };
     let s = sock::udp_open(at.parse().unwrap(), 1, &opts).unwrap().remove(0);
-    datagrams::tell_where_to(&s).unwrap();
-    datagrams::take_in_pieces(&s);
+    datagrams::take_in_pieces(&s, true);
     let addr = sock::local_addr(&s).unwrap();
     (s, addr)
 }
@@ -105,7 +104,8 @@ fn several_datagrams_go_out_one_by_one_for_the_receiver() {
 
 #[test]
 fn nobody_there_is_an_error_of_the_socket_that_asks() {
-    let gone = client("127.0.0.1:0").local_addr().unwrap();
+    // (The system gives this port to nobody.)
+    let gone = SocketAddr::from(([127, 0, 0, 1], 1));
     let s = datagrams_to(&gone, &ConnectOpts::default()).unwrap();
     datagrams::send(s.as_fd(), None, b"hello", 5).unwrap();
     let (mut room, since) = (Room::default(), Instant::now());

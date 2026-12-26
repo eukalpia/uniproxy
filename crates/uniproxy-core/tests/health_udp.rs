@@ -91,7 +91,8 @@ fn only_an_answer_that_looks_right_is_good() {
 
 #[test]
 fn a_port_that_is_closed_fails() {
-    let gone = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    // (The system gives this port to nobody.)
+    let gone = SocketAddr::from(([127, 0, 0, 1], 1));
     assert!(!passes(CheckKind::Dns { name: "a.test".into() }, gone));
 }
 

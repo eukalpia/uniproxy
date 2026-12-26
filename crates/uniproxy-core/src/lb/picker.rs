@@ -158,7 +158,12 @@ impl Picker {
     /// (ждать места — [`Picker::pick_wait`]).
     /// Without an address (a client of a unix socket) [`Algo::Source`] takes the servers in turn.
     pub fn pick(&self, client: impl Into<Option<IpAddr>>, avoid: &[u64]) -> Option<Lease> {
-        match self.for_any(client.into(), None, avoid, Patience::None) {
+        self.pick_for(client, None, avoid)
+    }
+
+    /// The same with the key for [`Algo::Hash`].
+    pub fn pick_for(&self, client: impl Into<Option<IpAddr>>, key: Option<u64>, avoid: &[u64]) -> Option<Lease> {
+        match self.for_any(client.into(), key, avoid, Patience::None) {
             Joined::Has(lease) => Some(lease),
             Joined::Nothing | Joined::Waits(_) => None,
         }

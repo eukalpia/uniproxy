@@ -44,7 +44,7 @@ struct Piece {
 #[derive(Debug, Clone, Copy)]
 pub struct Datagrams<'a> {
     pub from: Option<SocketAddr>,
-    /// The address of this machine that they were sent to, if the socket [tells](tell_where_to) it.
+    /// The address of this machine that they were sent to, if the system has told it.
     pub to: Option<IpAddr>,
     pub bytes: &'a [u8],
     /// The length of each, but that the last one may be shorter.
@@ -75,9 +75,9 @@ impl Room {
     pub fn recv(&mut self, from: BorrowedFd<'_>) -> io::Result<(usize, bool)> {
         let mut names: [MaybeUninit<libc::sockaddr_storage>; PIECES] = [const { MaybeUninit::zeroed() }; PIECES];
         let mut notes: [Notes; PIECES] = [const { Notes([MaybeUninit::uninit(); NOTES]) }; PIECES];
-        let mut rooms = self.bytes.chunks_exact_mut(LONGEST);
+        let mut rooms = self.bytes.as_chunks_mut::<LONGEST>().0.iter_mut();
         let mut parts: [libc::iovec; PIECES] = array::from_fn(|_| {
-            let room = rooms.next().unwrap_or_default();
+            let room: &mut [u8] = rooms.next().map_or(&mut [], |room| room);
             libc::iovec { iov_base: room.as_mut_ptr().cast(), iov_len: room.len() }
         });
         // SAFETY: zero is valid for these structures of numbers and pointers.
@@ -199,10 +199,11 @@ unsafe fn read_notes(head: &libc::msghdr) -> (Option<IpAddr>, Option<usize>) {
     (to, each)
 }
 
-/// Has the system tell to which address of this machine each datagram was sent.
-pub fn tell_where_to(s: &Sock) -> io::Result<()> {
+/// Has the system tell to which address of this machine each datagram was sent. That is to be said before the
+/// socket is bound: of what comes earlier it is not known.
+pub(crate) fn tell_where_to(s: &Sock, is_ipv6: bool) -> io::Result<()> {
     let fd = s.as_raw_fd();
-    if crate::sock::local_addr(s)?.is_ipv6() {
+    if is_ipv6 {
         return setsockopt_int(fd, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, 1);
     }
     #[cfg(target_os = "freebsd")]
@@ -211,11 +212,25 @@ pub fn tell_where_to(s: &Sock) -> io::Result<()> {
     setsockopt_int(fd, libc::IPPROTO_IP, libc::IP_PKTINFO, 1)
 }
 
-/// Has the system give datagrams that follow each other in one piece, if it can. It is for a socket on
-/// which much comes.
-pub fn take_in_pieces(_s: &Sock) {
+/// Has the system give datagrams that follow each other in one piece, if it can: for a socket on which much
+/// comes, and which a [`Room`] reads. A socket that somebody else has read before may still be set so.
+pub fn take_in_pieces(_s: &Sock, _on: bool) {
     #[cfg(target_os = "linux")]
-    let _ = setsockopt_int(_s.as_raw_fd(), libc::SOL_UDP, libc::UDP_GRO, 1);
+    let _ = setsockopt_int(_s.as_raw_fd(), libc::SOL_UDP, libc::UDP_GRO, _on.into());
+}
+
+/// A datagram that is too long for the way is cut by the system, as usual: whoever has had this socket
+/// before may have wanted otherwise.
+pub fn may_be_cut(s: &Sock) {
+    let fd = s.as_raw_fd();
+    #[cfg(target_os = "linux")]
+    let options = [(libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, libc::IP_PMTUDISC_WANT), (libc::IPPROTO_IPV6, libc::IPV6_MTU_DISCOVER, libc::IPV6_PMTUDISC_WANT)];
+    #[cfg(not(target_os = "linux"))]
+    let options = [(libc::IPPROTO_IP, libc::IP_DONTFRAG, 0), (libc::IPPROTO_IPV6, libc::IPV6_DONTFRAG, 0)];
+    // (One of them fits the socket.)
+    for (level, option, value) in options {
+        let _ = setsockopt_int(fd, level, option, value);
+    }
 }
 
 /// Where datagrams go, on a socket that is not connected, and the address of this machine that they come
@@ -263,6 +278,25 @@ pub fn send(on: BorrowedFd<'_>, way: Option<Way>, bytes: &[u8], each: usize) -> 
     match failed {
         Some(e) if sent == 0 => Err(e),
         _ => Ok(sent),
+    }
+}
+
+/// Why a datagram was not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// There is no room at the moment.
+    Full,
+    /// It is longer than the system sends on this way.
+    TooLong,
+    Other,
+}
+
+pub fn why(e: &io::Error) -> Why {
+    match e.raw_os_error() {
+        Some(libc::ENOBUFS | libc::ENOMEM) => Why::Full,
+        Some(libc::EMSGSIZE) => Why::TooLong,
+        _ if would_block(e) => Why::Full,
+        _ => Why::Other,
     }
 }
 

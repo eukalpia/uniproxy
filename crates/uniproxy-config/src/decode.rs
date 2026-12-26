@@ -207,16 +207,16 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
 
     let forwards_entry = get(entries, "log_forwards");
-    let (log_forwards, forward_listeners, forward_datagrams) = match forwards_entry {
+    let (log_forwards, for_logs) = match forwards_entry {
         Some(e) => decode_log_forwards(d, &e.value),
-        None => (Vec::new(), Vec::new(), Vec::new()),
+        None => Default::default(),
     };
-    udp::check_ports(d, listen.http3.iter().map(http3::listener).chain(forward_datagrams).collect(), &udp);
+    udp::check_ports(d, listen.http3.iter().map(http3::listener).chain(for_logs.udp).collect(), &udp);
 
     let has_certs = tls.as_ref().is_some_and(|t| !t.certs.is_empty() || !t.crt_lists.is_empty() || t.default_cert.is_some());
     match_sites(d, &listen, sites_entry, &mut sites, has_certs);
     let web = [listen.http.listener().is_some(), listen.https.listener().is_some()];
-    check_listeners(d, listen_pos, &listen, &sites, &tcp, forward_listeners);
+    check_listeners(d, listen_pos, &listen, &sites, &tcp, for_logs.tcp);
     // Numbers, names and references are checked for the listeners of both kinds together.
     let only_tcp = tcp.len();
     tcp.extend(udp.iter().map(|(l, pos)| (l.base.clone(), *pos)));

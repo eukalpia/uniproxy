@@ -10,6 +10,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_config::model::{Address, ListenOptions, LogForwardDef, RuleText};
+use uniproxy_io::datagrams;
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{self, Sock};
 use uniproxy_log::{Around, Found, Framer, HostPolicy, LogTargets, MAX_MESSAGE, Received, Timestamp};
@@ -178,7 +179,11 @@ impl Forwarder {
         for address in &def.dgram_bind {
             let (addr, opts) = datagram_place(address)?;
             let sock = match inherit::take_udp(addr).and_then(|mut socks| socks.pop()) {
-                Some(sock) => sock,
+                Some(sock) => {
+                    // The master may have had it for something else before the reload.
+                    datagrams::take_in_pieces(&sock, false);
+                    sock
+                }
                 None => sock::udp_at(&addr, opts.v6only.unwrap_or(true)).map_err(|e| sockopts::listen_error(addr.into(), &e))?,
             };
             note!("log_forwards {} listens on {}", def.name, Place::Udp(addr));
