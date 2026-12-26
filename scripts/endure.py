@@ -177,6 +177,18 @@ def crowd(numbers, ports, until, out):
 
 # --- стенд ---
 
+def resident(pid):
+    """Мегабайты процесса в памяти. (Без `ps` там, где можно: его трубу унаследовали бы клиенты.)"""
+    try:
+        with open(f"/proc/{pid}/statm") as f:
+            return int(f.read().split()[1]) * resource.getpagesize() / 2**20
+    except (OSError, IndexError):
+        if os.path.exists("/proc/self"):
+            return None
+    seen = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return int(seen) / 1024 if seen else None
+
+
 def free_ports(n):
     held = [socket.socket() for _ in range(n)]
     for s in held:
@@ -242,9 +254,9 @@ class Stand:
 
     def weigh(self):
         while self.proxy.poll() is None:
-            seen = subprocess.run(["ps", "-o", "rss=", "-p", str(self.worker)], capture_output=True, text=True).stdout.strip()
+            seen = resident(self.worker)
             if seen:
-                self.memory.append(int(seen) / 1024)
+                self.memory.append(seen)
             time.sleep(0.5)
 
     def reload(self):

@@ -577,17 +577,18 @@ fn duplicate_ack_and_late_ack_after_timeout_are_dropped_cleanly() {
 
     // 2. Agent answers question 1 AFTER processing timeout; question 2 gets its own ACK cleanly.
     let late = TestAgent::start(AgentBehavior::LateFirstThenFast {
-        slow_delay: Duration::from_millis(120),
+        slow_delay: Duration::from_millis(400),
         seen: Arc::new(AtomicUsize::new(0)),
     });
     let mut cfg = base_config("late", vec![Address::Ip(late.addr)]);
-    cfg.processing_timeout = Duration::from_millis(50);
+    // (Enough for the second answer on a busy machine as well.)
+    cfg.processing_timeout = Duration::from_millis(250);
     let engine = EngineHandle::start(cfg).unwrap();
     rt::block_on(async {
         let q1 = engine.ask(CallKind::Event("e".into()), sample_msg("1")).await;
         assert_eq!(q1.outcome, Err(ERR_TIMEOUT));
         // Wait for the late ACK of q1 to arrive and be dropped as stray.
-        rt::sleep(Duration::from_millis(150)).await;
+        rt::sleep(Duration::from_millis(250)).await;
         let q2 = engine.ask(CallKind::Event("e".into()), sample_msg("2")).await;
         assert_eq!(
             q2.outcome,

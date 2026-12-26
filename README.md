@@ -62,25 +62,30 @@ gives completion in editors.
 ## Speed
 
 Thousands of requests per second on one ARM core of a GitHub runner, medians of three rounds
-(commit fc2db14, 2026-12-23):
+(commit b364a84, 2026-12-26). The best of a row is bold, also when the difference is within the noise:
 
-| | UniProxy | nginx 1.30 | HAProxy 3.5 |
-|---|---|---|---|
-| HTTP/1.1, 1 site | 45.2 | 42.5 | 35.7 |
-| HTTP/2, 1 site | 43.5 | 34.4 | 28.6 |
-| HTTP/1.1, 500 sites | 66.4 | 59.5 | 48.3 |
-| HTTP/2, 500 sites | 48.5 | 43.0 | 37.2 |
-| 64 KB files, 500 sites | 22.2 | **26.4** | 12.7 |
-| HTTP/1.1, 500 sites, access log | 68.0 | 55.3 | 47.3 |
-| TCP | 101.7 | 98.9 | 92.2 |
-| HTTPS, HTTP/1.1 | 30.9 | 22.2 | 19.0 |
-| HTTPS, HTTP/2 | 34.6 | 32.8 | 19.0 |
-| HTTPS, 64 KB files | 7.9 | 6.9 | 4.0 |
-| HTTPS, a connection for each request | 4.9 | 1.7 | 1.4 |
+| | UniProxy | nginx 1.30 | HAProxy 3.5 | Envoy | Traefik | Caddy |
+|---|---|---|---|---|---|---|
+| HTTP/1.1, 1 site | **49.5** | 48.3 | 38.6 | 11.5 | 10.3 | 8.5 |
+| HTTP/2, 1 site | **57.7** | 37.6 | 33.0 | 12.2 | 7.3 | 5.9 |
+| HTTP/3 | 58.0 | **61.4** | 38.5 | — | — | 7.0 |
+| HTTP/1.1, 500 sites | **49.1** | 45.1 | 37.5 | 9.4 | 8.0 | 4.8 |
+| HTTP/2, 500 sites | **63.3** | 40.2 | 31.9 | 12.3 | 6.1 | 3.6 |
+| 64 KB files of a server, 500 sites | **21.2** | 18.9 | 9.1 | 5.6 | 5.1 | 3.7 |
+| HTTP/1.1, 500 sites, access log | **46.5** | 25.7 | 28.2 | 7.8 | 5.3 | 0.8 |
+| TCP | **76.1** | 70.0 | 61.7 | 29.5 | 56.1 | — |
+| HTTPS, HTTP/1.1 | **47.8** | 27.4 | 26.3 | 10.6 | 9.3 | 7.8 |
+| HTTPS, HTTP/2 | **61.3** | 40.3 | 25.7 | 13.3 | 7.0 | 5.8 |
+| HTTPS, 64 KB files of a server | **12.3** | 7.0 | 5.5 | 4.1 | 4.7 | 4.1 |
+| HTTPS, a connection for each request | **6.1** | 1.9 | 1.6 | 2.7 | 2.1 | 1.9 |
+| 1 KB from the disk, HTTP/1.1 | **155.6** | 123.7 | — | — | — | 25.1 |
+| 64 KB from the disk, HTTP/1.1 | 78.5 | **80.9** | — | — | — | 15.0 |
+| 1 KB from the disk, HTTP/2 | **204.7** | 108.2 | — | — | — | 13.2 |
 
 Each group of rows ran on a machine of its own: compare within a row, not between rows.
-Differences of a few percent are within the noise of a shared runner. nginx passes on 64 KB files
-faster when they are not encrypted, and the slowest 1% of them arrive sooner (10 ms against 14 ms).
+Differences of a few percent are within the noise of a shared runner. The slowest 1% of the answers
+come sooner from nginx in some rows: 1 KB from the disk after 2.3 ms against 2.9 ms, TCP after 3.9 ms
+against 4.5 ms. A full TLS handshake costs all of them the same.
 
 The `bench` workflow repeats the comparison, also with Caddy, Traefik and Envoy; `bench/run.sh`
 runs it in Docker on your machine: measure on your own hardware before drawing conclusions.
