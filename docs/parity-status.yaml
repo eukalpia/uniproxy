@@ -1696,8 +1696,8 @@
   note: "на маршрут или на сервер (to[].tls)"
 "server/ssl-reuse":
   status: done
-  ours: "backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тест session_reuse_off_makes_every_handshake_a_full_one"
-  note: "по умолчанию возобновление включено; на маршрут или на сервер (to[].tls)"
+  ours: "backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse), client_sessions.rs; тесты session_reuse_off_makes_every_handshake_a_full_one, a_session_with_a_server_whose_certificate_has_ended_is_not_resumed"
+  note: "по умолчанию возобновление включено; на маршрут или на сервер (to[].tls); сессия не возобновляется, когда истёк сертификат сервера или устарел список отзыва"
 "server/no-ssl-reuse":
   status: done
   ours: "backend_tls.session_reuse: false -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тесты session_reuse_off_makes_every_handshake_a_full_one, session_reuse_is_a_backend_tls_switch_on_by_default"
@@ -5391,8 +5391,8 @@
   note: "на маршрут"
 "server/crl-file":
   status: done
-  ours: "backend_tls.crl -> crates/uniproxy-import/src/bases.rs (apply_ca); тест a_server_has_its_own_lists_versions_and_files"
-  note: "на маршрут; ca-base действует"
+  ours: "backend_tls.crl -> crates/uniproxy-import/src/bases.rs (apply_ca); тесты a_server_has_its_own_lists_versions_and_files, a_session_with_a_server_is_resumed_only_while_the_revocation_list_is_current"
+  note: "на маршрут; ca-base действует; просроченный список отказывает всем сертификатам своего CA, причина в stderr"
 "server/crt":
   status: done
   ours: "backend_tls.cert, key -> crates/uniproxy-import/src/certstore.rs (resolve); тесты a_server_has_its_own_lists_versions_and_files, the_certificate_of_a_server_may_be_one_of_a_store"

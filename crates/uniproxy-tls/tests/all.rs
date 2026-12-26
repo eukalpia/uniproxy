@@ -4,6 +4,7 @@
 mod alpn_challenge;
 mod bench;
 mod certificates;
+mod client_sessions;
 mod common;
 mod keep;
 mod params;

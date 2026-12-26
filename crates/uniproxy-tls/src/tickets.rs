@@ -28,41 +28,47 @@ use crate::server::ClientAuthPem;
 
 /// The first byte of a ticket.
 const VERSION: u8 = 2;
-/// Sentinel stored in a ticket or cached session when no client certificate was presented.
+/// Sentinel stored in a ticket or cached session when no certificate was presented or none was checked.
 pub(crate) const NO_CERT_EXPIRY: u64 = u64::MAX;
 
 thread_local! {
-    /// The last second (Unix) in which a full handshake would take the verified client certificate
-    /// chain, for the handshake step currently running on this thread.
-    static CERT_EXPIRY: Cell<Option<u64>> = const { Cell::new(None) };
+    /// The last second (Unix) in which a full handshake would take the verified certificate chain of
+    /// the peer, for the handshake step currently running on this thread. `None`: no step is running.
+    static CERT_EXPIRY: Cell<Option<Option<u64>>> = const { Cell::new(None) };
 }
 
-/// Runs `step` with `slot` as the active handshake's client-certificate expiry, saving any value
+/// Runs `step` with `slot` as the active handshake's expiry of the peer's certificate, saving any value
 /// recorded during `step` (by certificate verification or session resumption) back into `slot`.
 pub(crate) fn with_cert_expiry<T>(slot: &Cell<Option<u64>>, step: impl FnOnce() -> T) -> T {
     struct Guard<'a> {
         slot: &'a Cell<Option<u64>>,
-        prev: Option<u64>,
+        prev: Option<Option<u64>>,
     }
     impl Drop for Guard<'_> {
         fn drop(&mut self) {
             let current = CERT_EXPIRY.with(|c| c.replace(self.prev));
-            self.slot.set(current);
+            self.slot.set(current.flatten());
         }
     }
-    let prev = CERT_EXPIRY.with(|c| c.replace(slot.get()));
+    let prev = CERT_EXPIRY.with(|c| c.replace(Some(slot.get())));
     let _guard = Guard { slot, prev };
     step()
 }
 
-/// Records the end of the client certificate chain for the active handshake (see [`chain_until`]).
+/// Records the end of the peer's certificate chain for the active handshake (see [`chain_until`]). Outside of a
+/// step nothing is recorded: the next connection of the thread must not have it.
 pub(crate) fn note_cert_expiry(until: u64) {
-    CERT_EXPIRY.with(|c| c.set(Some(until)));
+    CERT_EXPIRY.with(|c| c.set(c.get().map(|_| Some(until))));
 }
 
-/// Client certificate expiry of the active handshake, or [`NO_CERT_EXPIRY`] when there is none.
+/// Certificate expiry of the active handshake, or [`NO_CERT_EXPIRY`] when there is none.
 pub(crate) fn current_cert_expiry() -> u64 {
-    CERT_EXPIRY.with(Cell::get).unwrap_or(NO_CERT_EXPIRY)
+    CERT_EXPIRY.with(Cell::get).flatten().unwrap_or(NO_CERT_EXPIRY)
+}
+
+/// The same for a session that is to be kept. `None`: no step is running, so nobody knows when it ends.
+pub(crate) fn term_of_step() -> Option<u64> {
+    CERT_EXPIRY.with(Cell::get).map(|until| until.unwrap_or(NO_CERT_EXPIRY))
 }
 
 /// The last second (Unix) in which a full handshake would take a verified client certificate chain:

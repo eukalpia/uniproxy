@@ -32,6 +32,7 @@ mod cert_compression;
 mod cipher_list;
 mod system_ca;
 mod client;
+mod client_sessions;
 mod crl_info;
 mod conn;
 mod crt_control;

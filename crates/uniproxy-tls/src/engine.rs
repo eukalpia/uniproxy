@@ -119,8 +119,8 @@ pub(crate) struct Engine {
     expected: Cell<usize>,
     info: OnceCell<HandshakeInfo>,
     presented: Cell<Option<Presented>>,
-    /// The last second (Unix) in which a full handshake would take the client certificate chain that the peer
-    /// has shown, now or in the session that it resumes.
+    /// The last second (Unix) in which a full handshake would take the certificate chain that the peer has
+    /// shown, now or in the session that is resumed.
     cert_expiry: Cell<Option<u64>>,
     /// Set before the handshake by whoever made the connection (see `with_hello`, `sending_sni`).
     hello: RefCell<Option<Vec<u8>>>,
@@ -193,7 +193,7 @@ impl Engine {
         self
     }
 
-    /// The end of the resumed client certificate, if established during `Acceptor::into_connection`.
+    /// The end of the certificate of a session that is being resumed, if `conn` was made with one.
     pub(crate) fn with_cert_expiry(self, until: Option<u64>) -> Engine {
         self.cert_expiry.set(until);
         self
