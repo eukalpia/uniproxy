@@ -30,7 +30,7 @@ pub(super) fn health(h: &HealthCheck, tcp: bool) -> String {
                 }
             }
             if h.method != "GET" {
-                let _ = write!(out, "method: {}, ", h.method);
+                let _ = write!(out, "method: {}, ", quote(&h.method));
             }
         }
         CheckKind::Tcp if !tcp => out.push_str("type: tcp, "),
@@ -161,7 +161,7 @@ fn link(l: &CheckLink) -> String {
         (None, None) => {}
     }
     if p.kind == CheckKind::Http && p.method != "GET" {
-        let _ = write!(out, ", method: {}", p.method);
+        let _ = write!(out, ", method: {}", quote(&p.method));
     }
     if p.h2 {
         out.push_str(", h2: true");

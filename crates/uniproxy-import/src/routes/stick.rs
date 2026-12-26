@@ -75,7 +75,7 @@ fn define(p: &Proxy, sticky: &HashSet<&str>) -> Result<StickTableDef, (usize, St
     }
     Ok(StickTableDef {
         name,
-        key_type: t.ttype.clone(),
+        key_type: t.ttype.to_owned(),
         len: t.len,
         size: t.size.ok_or_else(|| fail("нет size"))?,
         expire: t.expire.map_or(NEVER, Duration::from_millis),

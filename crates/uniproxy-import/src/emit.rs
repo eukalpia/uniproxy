@@ -501,7 +501,7 @@ fn site(out: &mut String, s: &Site) {
             let _ = writeln!(out, "    tls: auto");
         }
         TlsMode::Auto { section } => {
-            let _ = writeln!(out, "    tls: {{ acme: {section} }}");
+            let _ = writeln!(out, "    tls: {{ acme: {} }}", quote(section));
         }
         TlsMode::Manual { cert, key } => {
             let _ = writeln!(

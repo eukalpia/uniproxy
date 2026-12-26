@@ -213,7 +213,7 @@ fn acme_pairs(acme: &crate::acme::AcmeOut, prefix: &str) -> Vec<String> {
     }
     if let (Some(key_id), Some(mac_key)) = (&acme.eab_key_id_file, &acme.eab_mac_key_file) {
         let alg = acme.eab_mac_alg.as_deref().unwrap_or("HS256");
-        parts.push(format!("{}: {{key_id_file: {}, mac_key_file: {}, mac_alg: {alg}}}", key("eab"), quote(key_id), quote(mac_key)));
+        parts.push(format!("{}: {{key_id_file: {}, mac_key_file: {}, mac_alg: {}}}", key("eab"), quote(key_id), quote(mac_key), quote(alg)));
     }
     if let Some(name) = &acme.profile {
         parts.push(format!("{}: {}", key("profile"), quote(name)));
@@ -322,7 +322,7 @@ fn crt_store_item(e: &crate::certstore::CrtStoreOut) -> String {
     if let Some(alias) = &e.alias {
         parts.push(format!("alias: {}", quote(alias)));
     }
-    parts.push(format!("acme: {}", e.section));
+    parts.push(format!("acme: {}", quote(&e.section)));
     let domains: Vec<String> = e.domains.iter().map(|d| quote(d)).collect();
     parts.push(format!("domains: [{}]", domains.join(", ")));
     if e.generate_dummy {

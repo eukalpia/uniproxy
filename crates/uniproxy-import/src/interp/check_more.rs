@@ -98,7 +98,10 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                     return;
                 };
                 match opt {
-                    "meth" => req.method = Some(v.text.clone()),
+                    "meth" => match super::checks::method(&v.text) {
+                        Ok(method) => req.method = Some(method),
+                        Err(why) => return cx.diags.error(line, format!("http-check send meth: {why}")),
+                    },
                     "uri" => {
                         req.uri = Some(v.text.clone());
                         req.uri_fmt = None;

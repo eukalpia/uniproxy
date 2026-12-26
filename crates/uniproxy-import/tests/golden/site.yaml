@@ -24,7 +24,7 @@ run:
   group: "haproxy"
 stick_tables:
   "api_in":
-    type: ip
+    type: "ip"
     size: 1048576
     expire: "5m"
     store: ["http_req_rate(10s)"]

@@ -111,3 +111,15 @@ fn a_table_of_type_ipv4_is_one_of_type_ip_and_sizes_count_in_1024() {
     let t = &cfg.stick_tables[0];
     assert_eq!((t.key_type.as_str(), t.size), ("ip", 1 << 20));
 }
+
+/// More entries than a table of UniProxy can have.
+#[test]
+fn a_table_is_as_large_as_it_can_be() {
+    for size in ["1g", "100m"] {
+        let (cfg, d) = ok(&app(&format!("    stick-table type ip size {size}\n    stick on src\n"), TWO));
+        assert_eq!(cfg.stick_tables[0].size, 100_000_000);
+        assert!(has_warning(&d, 8, "size"), "{d:#?}");
+    }
+    let d = fail(&app("    stick-table type ip4 size 1k\n    stick on src\n", TWO));
+    assert!(has_error(&d, 8, "type"), "{d:#?}");
+}
