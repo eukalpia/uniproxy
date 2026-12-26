@@ -725,7 +725,9 @@ fn keep_length<'a>(resp: &Response<'a, '_>, body: BodyKind, emptied: bool) -> Op
     if emptied || body != BodyKind::None || resp.status == 204 || resp.status < 200 {
         return None;
     }
-    resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length")).map(|h| h.value)
+    let told = resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length")).map(|h| h.value);
+    // A rule may have written it: what is no number is left out, as in HAProxy.
+    told.filter(|v| (1..20).contains(&v.len()) && v.iter().all(u8::is_ascii_digit))
 }
 
 /// The header list the cache stores: what the client gets, with the length when it is known.
