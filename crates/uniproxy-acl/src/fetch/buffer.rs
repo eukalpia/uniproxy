@@ -87,6 +87,17 @@ pub(super) fn res_payload<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'
     Some(bytes_out(w))
 }
 
+/// `payload(<offset>,<length>)`: of the response where a response is judged, else of the request.
+pub(super) fn payload<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    if ctx.in_response() { res_payload(ctx, args) } else { req_payload(ctx, args) }
+}
+
+/// `payload_lv(...)`, likewise.
+pub(super) fn payload_lv_of_either<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let buf = if ctx.in_response() { ctx.res_payload() } else { ctx.req_payload() };
+    payload_lv(buf?, args).map(bytes_out)
+}
+
 /// `req.payload_lv(<offset1>,<length>[,<offset2>])`: a block whose size is the big-endian value of
 /// `<length>` bytes at `<offset1>`. The block starts at `<offset2>`, or just after the length
 /// field. A `+N` or `-N` second offset is relative to the end of the length field.

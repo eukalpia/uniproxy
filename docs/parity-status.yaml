@@ -4207,9 +4207,9 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_payload); тест payload_reads_a_window_at_an_offset"
 "fetch-l6/payload":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_payload); тест res_payload_lv_and_the_old_names_read_their_buffer"
-  note: "всегда читает запрос, как req.payload; в контексте ответа HAProxy читает ответ (res.payload), у нас нет"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs; тест payload_reads_the_response_where_a_response_is_judged"
+  note: "в правилах ответа читает ответ, иначе запрос, как в HAProxy"
 "fetch-l6/res.payload":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (res_payload); тест res_payload_reads_the_response_buffer"
@@ -4217,9 +4217,9 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_payload_lv); тест payload_lv_reads_a_length_prefixed_block"
 "fetch-l6/payload_lv":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_payload_lv); тест res_payload_lv_and_the_old_names_read_their_buffer"
-  note: "всегда читает запрос, как req.payload_lv; в контексте ответа HAProxy читает ответ (res.payload_lv), у нас нет"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs; тест payload_reads_the_response_where_a_response_is_judged"
+  note: "в правилах ответа читает ответ, иначе запрос, как в HAProxy"
 "fetch-l6/res.payload_lv":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (res_payload_lv); тест res_payload_lv_and_the_old_names_read_their_buffer"

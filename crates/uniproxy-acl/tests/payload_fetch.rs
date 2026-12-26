@@ -450,3 +450,14 @@ fn res_payload_lv_and_the_old_names_read_their_buffer() {
     assert_eq!(bin(run("payload", &c, &[i(1), i(2)])), Some(b"xy".to_vec()), "a request: req.payload");
     assert_eq!(bin(run("payload_lv", &c, &[i(0), i(1)])), Some(b"xy".to_vec()), "a request: req.payload_lv");
 }
+
+#[test]
+fn payload_reads_the_response_where_a_response_is_judged() {
+    let mut c = req(b"\x00\x02ab");
+    c.res_payload = Some(b"\x00\x02cd".to_vec());
+    assert_eq!(bin(run("payload", &c, &[i(2), i(2)])), Some(b"ab".to_vec()));
+    assert_eq!(bin(run("payload_lv", &c, &[i(0), i(2)])), Some(b"ab".to_vec()));
+    c.response = true;
+    assert_eq!(bin(run("payload", &c, &[i(2), i(2)])), Some(b"cd".to_vec()));
+    assert_eq!(bin(run("payload_lv", &c, &[i(0), i(2)])), Some(b"cd".to_vec()));
+}

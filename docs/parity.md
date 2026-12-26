@@ -23,7 +23,7 @@
 | Выборки: внутреннее состояние (7.3.2) | 62 | 53 | 2 | 0 | 1 | 6 | 88.5% |
 | Выборки: уровень 4 (7.3.3) | 239 | 224 | 14 | 0 | 1 | 0 | 97.1% |
 | Выборки: уровень 5 (7.3.4) | 116 | 74 | 4 | 0 | 29 | 9 | 87.4% |
-| Выборки: буфер, уровень 6 (7.3.5) | 32 | 28 | 2 | 0 | 0 | 2 | 90.6% |
+| Выборки: буфер, уровень 6 (7.3.5) | 32 | 30 | 0 | 0 | 0 | 2 | 93.8% |
 | Выборки: HTTP, уровень 7 (7.3.6) | 97 | 96 | 1 | 0 | 0 | 0 | 99.5% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 14 | 0 | — |
 | Предопределённые ACL (7.4) | 23 | 23 | 0 | 0 | 0 | 0 | 100.0% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1376** | **221** | **77** | **228** | **133** | **86.5%** |
+| **Итого** | **2035** | **1378** | **219** | **77** | **228** | **133** | **86.6%** |
 
 ## Обозначения статусов
 
@@ -1597,8 +1597,8 @@
 |---|---|---|---|---|
 | `distcc_body` | 7.3.5 (стр. 28622) | todo |  |  |
 | `distcc_param` | 7.3.5 (стр. 28623) | todo |  |  |
-| `payload` | 7.3.5 (стр. 28624) | partial | crates/uniproxy-acl/src/fetch/buffer.rs (req_payload); тест res_payload_lv_and_the_old_names_read_their_buffer | всегда читает запрос, как req.payload; в контексте ответа HAProxy читает ответ (res.payload), у нас нет |
-| `payload_lv` | 7.3.5 (стр. 28625) | partial | crates/uniproxy-acl/src/fetch/buffer.rs (req_payload_lv); тест res_payload_lv_and_the_old_names_read_their_buffer | всегда читает запрос, как req.payload_lv; в контексте ответа HAProxy читает ответ (res.payload_lv), у нас нет |
+| `payload` | 7.3.5 (стр. 28624) | done | crates/uniproxy-acl/src/fetch/buffer.rs; тест payload_reads_the_response_where_a_response_is_judged | в правилах ответа читает ответ, иначе запрос, как в HAProxy |
+| `payload_lv` | 7.3.5 (стр. 28625) | done | crates/uniproxy-acl/src/fetch/buffer.rs; тест payload_reads_the_response_where_a_response_is_judged | в правилах ответа читает ответ, иначе запрос, как в HAProxy |
 | `rdp_cookie` | 7.3.5 (стр. 28626) | done | crates/uniproxy-acl/src/rdp.rs, fetch/buffer.rs (req_rdp_cookie); тест fetch_with_a_name_matches_case_insensitively |  |
 | `rdp_cookie_cnt` | 7.3.5 (стр. 28627) | done | crates/uniproxy-acl/src/fetch/buffer.rs (req_rdp_cookie_cnt); тест cookie_count_is_one_when_the_cookie_is_there_and_zero_otherwise | синоним req.rdp_cookie_cnt, устаревший |
 | `rep_ssl_hello_type` | 7.3.5 (стр. 28628) | done | crates/uniproxy-acl/src/fetch/buffer.rs (res_ssl_hello_type); тест res_ssl_hello_type_reads_the_handshake_message_of_the_response | устаревший алиас res.ssl_hello_type, как в HAProxy |
