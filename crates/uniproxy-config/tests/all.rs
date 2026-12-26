@@ -61,3 +61,4 @@ mod stick;
 mod use_server;
 mod unix_sockets;
 mod values;
+mod vrrp;
