@@ -2559,7 +2559,7 @@
 "cli/disable agent":
   status: done
   ours: "те же, что enable agent; crates/uniproxy-core/src/health/agent_check.rs (agent_loop); тест a_disabled_agent_is_not_asked_until_it_is_enabled"
-  note: "новые проверки не начинаются, ответ уже идущей не применяется (HAProxy берёт из него up, down и maxconn); down, сказанный агентом раньше, перестаёт действовать"
+  note: "новые проверки не начинаются, ответ уже идущей не применяется, как в HAProxy; down, сказанный агентом раньше, перестаёт действовать"
 "cli/get var":
   status: done
   ours: "crates/uniproxy-api/src/exec.rs (get_var); crates/uniproxy-admin/src/api/mod.rs (process_var); crates/uniproxy-rules/src/vars.rs (process_value); тесты get_var_reads_process_variables_and_set_var_needs_experimental_mode_and_operator (uniproxy-api/tests/exec.rs); тест process_variables_are_set_in_experimental_mode_and_read_back (uniproxy-http/tests/api_next.rs)"

@@ -13,14 +13,26 @@ use crate::lb::Server;
 use crate::way::Way;
 
 /// Agent check loop: one connect, one line, every `inter`. Failures keep the last state. Ends when
-/// the server has been taken out of its pool.
+/// the server has been taken out of its pool. The log gets a line when something changes, not one for
+/// each check.
 pub(super) async fn agent_loop(server: &Server, a: &AgentCheck, timeout: Duration, way: &Way) {
+    let mut trouble: Option<String> = None;
     while !server.is_gone() {
         let started = rt::now();
         if server.is_placed() && server.agent_enabled() {
-            match agent_once(server, a, timeout, way).await {
-                Ok(reply) => agent::apply(server, &reply),
-                Err(why) => note!("agent check for server {} failed: {why}", server.name()),
+            let now = match agent_once(server, a, timeout, way).await {
+                Ok(reply) => {
+                    agent::apply(server, &reply);
+                    reply.problem.map(|word| format!("says something that is not understood: {word:?}"))
+                }
+                Err(why) => Some(format!("failed: {why}")),
+            };
+            if now != trouble {
+                match &now {
+                    Some(what) => note!("agent check for server {} {what}", server.name()),
+                    None => note!("agent check for server {} is well again", server.name()),
+                }
+                trouble = now;
             }
         }
         rt::sleep_until(started + a.inter).await;
