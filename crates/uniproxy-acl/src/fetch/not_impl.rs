@@ -11,7 +11,6 @@ pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("cpu_usage_grp", "needs ctx: scheduler statistics (not in Ctx)"),
     ("cpu_usage_proc", "needs ctx: scheduler statistics (not in Ctx)"),
     ("cpu_usage_thr", "needs ctx: scheduler statistics (not in Ctx)"),
-    ("last_entity", "needs ctx: rule engine, unique-id or stream wait state (not in Ctx)"),
     ("lat_ns_avg", "needs ctx: scheduler statistics (not in Ctx)"),
     ("lat_ns_tot", "needs ctx: scheduler statistics (not in Ctx)"),
     ("term_events", "needs ctx: rule engine, unique-id or stream wait state (not in Ctx)"),

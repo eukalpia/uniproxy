@@ -172,6 +172,7 @@ impl<'a> Known<'a> {
             Fact::ClientStream => Some(Sample::Int(self.came.stream as i64)),
             Fact::LastRuleFile => Some(Sample::Str(last_rule()?.file.clone().into_bytes().into())),
             Fact::LastRuleLine => Some(Sample::Int(i64::from(last_rule()?.line))),
+            Fact::LastEntity => last_rule().map(|r| Sample::Str(format!("{}:{}", r.file, r.line).into_bytes().into())),
             Fact::ServerName => {
                 let server = self.ex?.tried.as_ref()?;
                 Some(Sample::Str(server.name().as_bytes().into()))

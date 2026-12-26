@@ -20,7 +20,7 @@
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 172 | 4 | 0 | 5 | 0 | 98.9% |
-| Выборки: внутреннее состояние (7.3.2) | 62 | 52 | 2 | 0 | 1 | 7 | 86.9% |
+| Выборки: внутреннее состояние (7.3.2) | 62 | 53 | 2 | 0 | 1 | 6 | 88.5% |
 | Выборки: уровень 4 (7.3.3) | 239 | 224 | 14 | 0 | 1 | 0 | 97.1% |
 | Выборки: уровень 5 (7.3.4) | 116 | 74 | 4 | 0 | 29 | 9 | 87.4% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 28 | 2 | 0 | 0 | 2 | 90.6% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 70 | 47 | 1 | 15 | 21 | 68.0% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1363** | **220** | **78** | **228** | **146** | **85.8%** |
+| **Итого** | **2035** | **1364** | **220** | **78** | **228** | **145** | **85.9%** |
 
 ## Обозначения статусов
 
@@ -1182,7 +1182,7 @@
 | `int` | 7.3.2 (стр. 25191) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `ipv4` | 7.3.2 (стр. 25192) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `ipv6` | 7.3.2 (стр. 25193) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
-| `last_entity` | 7.3.2 (стр. 25194) | todo |  |  |
+| `last_entity` | 7.3.2 (стр. 25194) | done | crates/uniproxy-http/src/place.rs (LastEntity); тест the_log_names_the_last_rule_and_the_cache | file:line последнего окончательного правила; фильтров, которые прерывают запрос, нет |
 | `last_rule_file` | 7.3.2 (стр. 25195) | done | crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_names_the_last_rule_and_the_cache (crates/uniproxy-http/tests/facts.rs) |  |
 | `last_rule_line` | 7.3.2 (стр. 25196) | done | crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_names_the_last_rule_and_the_cache (crates/uniproxy-http/tests/facts.rs) |  |
 | `lat_ns_avg` | 7.3.2 (стр. 25197) | todo |  |  |

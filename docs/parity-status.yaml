@@ -3230,6 +3230,10 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors; тест xxh_seed_is_truncated_like_haproxy"
 
 # ---------------------------------------------------------------- fetch-internal (новые ключи)
+"fetch-internal/last_entity":
+  status: done
+  ours: "crates/uniproxy-http/src/place.rs (LastEntity); тест the_log_names_the_last_rule_and_the_cache"
+  note: "file:line последнего окончательного правила; фильтров, которые прерывают запрос, нет"
 "fetch-internal/acl":
   status: done
   ours: "acl() -> crates/uniproxy-acl/src/cond/expr.rs (named_acls); тест the_acl_fetch_is_true_when_every_named_acl_holds"
