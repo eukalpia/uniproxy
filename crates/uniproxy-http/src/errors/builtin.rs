@@ -17,6 +17,8 @@ pub(crate) const PAGES: &[(u16, &[u8])] = &[
     (414, b"HTTP/1.1 414 URI Too Long\r\nContent-length: 110\r\nCache-Control: no-cache\r\nContent-Type: text/html\r\n\r\n<html><body><h1>414 URI Too Long</h1>\nThe URI provided was too long for the server to process.\n</body></html>\n"),
     // (HAProxy has none for this one, which it never gives.)
     (415, b"HTTP/1.1 415 Unsupported Media Type\r\nContent-length: 115\r\nCache-Control: no-cache\r\nContent-Type: text/html\r\n\r\n<html><body><h1>415 Unsupported Media Type</h1>\nThe content coding of the request is not supported.\n</body></html>\n"),
+    // (Nor for this one.)
+    (416, b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-length: 98\r\nCache-Control: no-cache\r\nContent-Type: text/html\r\n\r\n<html><body><h1>416 Range Not Satisfiable</h1>\nThis content is not given in parts.\n</body></html>\n"),
     (421, b"HTTP/1.1 421 Misdirected Request\r\nContent-length: 104\r\nCache-Control: no-cache\r\nContent-Type: text/html\r\n\r\n<html><body><h1>421 Misdirected Request</h1>\nRequest sent to a non-authoritative server.\n</body></html>\n"),
     (422, b"HTTP/1.1 422 Unprocessable Content\r\nContent-length: 116\r\nCache-Control: no-cache\r\nContent-Type: text/html\r\n\r\n<html><body><h1>422 Unprocessable Content</h1>\nThe server cannot process the contained instructions.\n</body></html>\n"),
     (425, b"HTTP/1.1 425 Too Early\r\nContent-length: 80\r\nCache-Control: no-cache\r\nContent-Type: text/html\r\n\r\n<html><body><h1>425 Too Early</h1>\nYour browser sent early data.\n</body></html>\n"),

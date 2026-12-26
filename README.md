@@ -11,15 +11,17 @@ simpler configuration, memory safety, and more speed.
 ## What works
 
 - HTTP/1.1, HTTP/2 and HTTP/3 to clients, HTTP/1.1 and HTTP/2 to servers (gRPC with trailers and
-  streaming both ways), FastCGI servers, WebSocket, raw TCP, unix sockets
+  streaming both ways), FastCGI, uwsgi and SCGI servers, WebSocket, raw TCP, unix sockets
 - UDP (DNS, syslog, game servers, WireGuard, QUIC passed through): sessions that a flood of forged
   addresses cannot push out, and that go on over a reload
-- Files from the disk as a web server: ranges, conditions, precompressed files, listings
+- Files from the disk as a web server: ranges, conditions, precompressed files, listings, several names to try
+- Server-side includes, signed links that expire, a cookie that tells visitors apart
 - TLS with SNI, automatic certificates (ACME), certificates of its own for internal names, client
   certificates (mTLS), TLS to servers
 - Routing by host, path, method, header and query; several ports, each with sites, limits and rules of its own
 - HAProxy ACLs, sample fetches and converters; `http-request`, `http-response`,
   `http-after-response` and `tcp-request` rules; stick tables
+- Country, city or network of a client from a MaxMind database (`.mmdb`), in every rule and log line
 - Load balancing with queues, weights, slow start, backup servers, cookie persistence, retries
 - Health checks: TCP, UDP, DNS, HTTP/1.1, HTTP/2, gRPC, FastCGI, scripted sequences, agent, live traffic
 - Compression (Brotli, gzip), response cache in memory and on disk, error pages, rate and bandwidth limits
@@ -28,6 +30,7 @@ simpler configuration, memory safety, and more speed.
 - Distributed tracing with OpenTelemetry: W3C trace context, spans over OTLP/HTTP
 - Runtime API (HAProxy's commands; servers added and removed while running), Prometheus metrics,
   web UI; HAProxy's statistics page on a site, behind its login
+- Pieces of configuration that are written once and used in many places (`snippets`, `import`)
 - Access log in any format, syslog, log rings; receives syslog over UDP and TCP and passes it on
 - Master/worker process: reload without dropping connections, restart after a crash
 - One address for several machines (VRRP version 3, as keepalived): when one dies or is stopped, another

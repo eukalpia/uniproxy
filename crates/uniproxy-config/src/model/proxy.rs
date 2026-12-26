@@ -79,7 +79,7 @@ pub struct Proxy {
     /// `stick`), по порядку.
     pub stick: Vec<RuleText>,
     /// `fastcgi`: the route's servers speak FastCGI with this application (HAProxy `use-fcgi-app`
-    /// with `proto fcgi`). `None`: HTTP.
+    /// with `proto fcgi`), or uwsgi or SCGI, as the scheme of `to` says. `None`: HTTP.
     pub fastcgi: Option<FastcgiUse>,
     /// `files`: what is found on the disk is not asked of the servers. `None`: nothing is looked for.
     pub files: Option<Files>,

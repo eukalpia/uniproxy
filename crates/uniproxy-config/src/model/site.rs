@@ -69,6 +69,10 @@ pub struct Site {
     pub max_body: Option<MaxBody>,
     /// `replace` маршрутов без своего.
     pub replace: Option<super::replace::ReplaceUse>,
+    /// `signed` маршрутов без своего.
+    pub signed: Option<super::signed::SignedUse>,
+    /// `ssi` маршрутов без своего.
+    pub ssi: Option<super::ssi::SsiUse>,
 }
 
 impl Site {

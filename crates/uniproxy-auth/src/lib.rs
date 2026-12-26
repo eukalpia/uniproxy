@@ -27,6 +27,12 @@ pub use error::ConfigError;
 pub use realm::{Realm, www_authenticate};
 pub use userlist::{Options, Userlist};
 
+/// Whether `digest` is the MD5 of `text`, compared in constant time: for links that were signed for nginx.
+/// Nothing new should rely on MD5.
+pub fn is_md5_of(text: &[u8], digest: &[u8; 16]) -> bool {
+    hash::is_md5_of(text, digest)
+}
+
 /// Strict base64 decoder, exposed for fuzz targets.
 #[doc(hidden)]
 pub fn fuzz_decode_b64(input: &[u8]) -> Option<Vec<u8>> {

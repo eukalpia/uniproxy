@@ -65,3 +65,10 @@ path = "fuzz_targets/payload.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mmdb"
+path = "fuzz_targets/mmdb.rs"
+test = false
+doc = false
+bench = false

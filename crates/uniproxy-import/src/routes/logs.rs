@@ -15,6 +15,7 @@ pub(super) fn build(proxies: &[Proxy], g: &GlobalOpts) -> LogOut {
     let access = if targets.is_empty() { AccessLog::Stdout } else { AccessLog::Off };
     LogOut {
         log: LogConfig {
+            fields: Vec::new(),
             access,
             format: LogFormat::Default,
             tcp_format: LogFormat::Default,
@@ -53,6 +54,7 @@ pub(super) fn site_log(p: &Proxy, g: &GlobalOpts, cx: &mut Ctx<'_>) -> Option<Si
         text => LogFormat::Haproxy(text.to_string()),
     });
     Some(SiteLog {
+        fields: Vec::new(),
         off: false,
         global: l.global,
         targets: l.targets.iter().map(|(t, line)| rule_text(t, *line)).collect(),

@@ -209,24 +209,24 @@ fn agrees(d: &mut Diags, key: &Entry, value: bool, scheme: bool) -> Option<bool>
 fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
-            let Scheme { tls, http2, rest } = Scheme::of(text);
+            let Scheme { tls, http2, app, rest } = Scheme::of(text);
             let (addr, srv) = backend_addr(d, node, &rest)?;
             let replicas = if srv { Replicas::Records(SRV_SERVERS) } else { Replicas::One };
             if !leads_to(d, &around.socket, &addr, node.pos) {
                 return None;
             }
             Some((
-                Backend { tls, http2, replicas, send_proxy: around.send_proxy, ..Backend::new(addr) },
+                Backend { tls, http2, app, replicas, send_proxy: around.send_proxy, ..Backend::new(addr) },
                 text.clone(),
             ))
         }
         Kind::Map(_) => {
             let entries = fields(d, node, BACKEND_KEYS)?;
-            let (mut scheme_tls, mut scheme_http2) = (false, false);
+            let (mut scheme_tls, mut scheme_http2, mut scheme_app) = (false, false, None);
             let addr_found = required(d, entries, node.pos, "addr").and_then(|n| {
                 let t = text(d, n)?;
-                let Scheme { tls, http2, rest } = Scheme::of(t);
-                (scheme_tls, scheme_http2) = (tls, http2);
+                let Scheme { tls, http2, app, rest } = Scheme::of(t);
+                (scheme_tls, scheme_http2, scheme_app) = (tls, http2, app);
                 backend_addr(d, n, &rest).map(|a| (a, t.to_string()))
             });
             let tls = match get(entries, "tls") {
@@ -384,6 +384,7 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     own_tls,
                     own_socket,
                     http2: http2?,
+                    app: scheme_app,
                     websocket_h1: websocket_h1?,
                     slowstart: slowstart?,
                     cookie: cookie?,
@@ -440,24 +441,33 @@ fn leads_to(d: &mut Diags, socket: &ServerSocket, addr: &Address, pos: Pos) -> b
 struct Scheme {
     tls: bool,
     http2: bool,
+    app: Option<AppScheme>,
     /// The address, with the scheme's port where it names none.
     rest: String,
 }
 
 impl Scheme {
     /// `https://` and `h2://` are TLS, port 443 by default; `http://` and `h2c://` are in the
-    /// clear, port 80. Anything else is an address as it is.
+    /// clear, port 80. `uwsgi://` and `scgi://`, or `uwsgi+unix:/path`, name an application, which has no
+    /// port by default. Anything else is an address as it is.
     fn of(t: &str) -> Scheme {
+        for app in [AppScheme::Uwsgi, AppScheme::Scgi] {
+            let Some(rest) = t.strip_prefix(app.name()) else { continue };
+            let host = rest.strip_prefix("://").map(|rest| rest.strip_suffix('/').unwrap_or(rest));
+            if let Some(rest) = host.or_else(|| rest.strip_prefix('+').filter(|rest| rest.starts_with("unix:"))) {
+                return Scheme { tls: false, http2: false, app: Some(app), rest: rest.to_string() };
+            }
+        }
         const SCHEMES: [(&str, bool, bool); 4] =
             [("https://", true, false), ("http://", false, false), ("h2://", true, true), ("h2c://", false, true)];
         let known = SCHEMES.iter().find_map(|&(s, tls, http2)| t.strip_prefix(s).map(|rest| (tls, http2, rest)));
         let Some((tls, http2, rest)) = known else {
-            return Scheme { tls: false, http2: false, rest: t.to_string() };
+            return Scheme { tls: false, http2: false, app: None, rest: t.to_string() };
         };
         let rest = rest.strip_suffix('/').unwrap_or(rest);
         let has_port = if rest.starts_with('[') { rest.contains("]:") } else { rest.contains(':') };
         let port = if tls { 443 } else { 80 };
-        Scheme { tls, http2, rest: if has_port { rest.to_string() } else { format!("{rest}:{port}") } }
+        Scheme { tls, http2, app: None, rest: if has_port { rest.to_string() } else { format!("{rest}:{port}") } }
     }
 }
 

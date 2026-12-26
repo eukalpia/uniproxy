@@ -174,6 +174,7 @@ fn unlike_tcp() -> TcpPool {
         abort_on_close: false,
         server_socket: ServerSocket::default(),
         alerts: None,
+        instead: None,
     }
 }
 

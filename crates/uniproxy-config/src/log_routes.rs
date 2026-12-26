@@ -35,6 +35,8 @@ pub struct LineRoute {
     pub format: LogFormat,
     pub error_format: LogFormat,
     pub format_sd: Option<String>,
+    /// More fields of the lines in the format `json`.
+    pub fields: Vec<(String, RuleText)>,
 }
 
 /// The writers and handles of the configuration, and the route of each site and TCP listener.
@@ -128,6 +130,7 @@ impl Config {
             format: log.format.clone(),
             error_format: log.error_format.clone(),
             format_sd: log.format_sd.clone(),
+            fields: log.fields.clone(),
         });
         // The `loggers` handles that `do-log to` uses, under the global tag.
         let mut loggers = Vec::new();
@@ -164,6 +167,7 @@ impl Config {
                 format,
                 error_format: own.error_format.clone().unwrap_or_else(|| log.error_format.clone()),
                 format_sd: own.format_sd.clone().or_else(|| log.format_sd.clone()),
+                fields: log.fields.iter().filter(|(name, _)| !own.fields.iter().any(|(own, _)| own == name)).chain(&own.fields).cloned().collect(),
             }))
         };
         let sites = self.sites.iter().map(|s| route(s.log.as_ref(), false)).collect::<Result<Vec<_>, _>>()?;

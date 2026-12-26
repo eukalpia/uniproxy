@@ -16,7 +16,7 @@ use uniproxy_files::{Answer, Asked, Coding, Codings, answer, content_type, listi
 use uniproxy_rt::file::{Dir, Disk, Facts, File, Opened, is_absent, is_refused_link};
 use uniproxy_rt::{self as rt, aside, note};
 
-use uniproxy_config::model::is_program_source;
+use uniproxy_config::model::{Fallback, is_program_source};
 
 use super::quick::Heads;
 use super::{Files, Wanted, is_svgz};
@@ -95,6 +95,8 @@ pub(crate) enum Found {
     Dir,
     /// The page that lists a directory.
     List(String),
+    /// The page for this status.
+    Refused(u16),
     Nothing,
 }
 
@@ -160,6 +162,12 @@ impl Shelf {
                     return Ok(Found::File(sheaf.choose(wanted.codings)));
                 }
             }
+            if files.random_index
+                && let Some(name) = self.any_of(route, files, name).await?
+                && let Got::File(sheaf) = self.get(route, files, &name).await?
+            {
+                return Ok(Found::File(sheaf.choose(wanted.codings)));
+            }
             if files.listing
                 && let Some(page) = self.list(route, files, wanted).await?
             {
@@ -168,14 +176,25 @@ impl Shelf {
         } else {
             match self.get(route, files, name).await? {
                 Got::File(sheaf) => return Ok(Found::File(sheaf.choose(wanted.codings))),
-                Got::Dir if files.listing || self.has_index(route, files, name).await? => return Ok(Found::Dir),
+                Got::Dir if files.listing || files.random_index || self.has_index(route, files, name).await? => return Ok(Found::Dir),
                 Got::Dir | Got::Nothing => {}
             }
         }
-        if let Some(fallback) = files.fallback.as_deref().filter(|f| !is_program_source(f.as_bytes()))
-            && let Got::File(sheaf) = self.get(route, files, fallback.as_bytes()).await?
-        {
-            return Ok(Found::File(sheaf.choose(wanted.codings)));
+        for fallback in &files.fallback {
+            let candidate = match fallback {
+                Fallback::Status(status) => return Ok(Found::Refused(*status)),
+                Fallback::File(name) => name,
+            };
+            // (The root itself has no name.)
+            if name.is_empty() && fallback.is_of_path() {
+                continue;
+            }
+            let candidate = candidate.split(Fallback::PATH).map(str::as_bytes).collect::<Vec<_>>().join(name.as_slice());
+            if !is_program_source(&candidate)
+                && let Got::File(sheaf) = self.get(route, files, &candidate).await?
+            {
+                return Ok(Found::File(sheaf.choose(wanted.codings)));
+            }
         }
         Ok(Found::Nothing)
     }
@@ -262,6 +281,36 @@ impl Shelf {
         Ok(dir)
     }
 
+    /// Some file in the directory `name`, another one every time.
+    async fn any_of(&self, route: usize, files: &Arc<Files>, name: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        let dir = match self.root(route, files).await {
+            Err(e) if is_absent(&e) => return Ok(None),
+            dir => dir?,
+        };
+        let (files, name) = (files.clone(), name.to_vec());
+        elsewhere(move || {
+            let listed = match dir.list(&name, files.links, &|real| files.may_link_to(real), MOST_LISTED) {
+                Err(e) if is_absent(&e) => return Ok(None),
+                listed => listed?,
+            };
+            let mut names: Vec<Vec<u8>> = listed.entries.into_iter().filter(|e| !e.dir && files.shows(&e.name)).map(|e| e.name).collect();
+            names.sort_unstable();
+            // (A compressed neighbour is not a file of its own.)
+            let is_beside = |name: &[u8]| files.codings.iter().any(|c| name.strip_suffix(c.suffix().as_bytes()).is_some_and(|of| names.binary_search_by(|n| n.as_slice().cmp(of)).is_ok()));
+            let own: Vec<&Vec<u8>> = names.iter().filter(|n| !is_beside(n)).collect();
+            let mut random = [0; 8];
+            // (Without random numbers it is the first one, always.)
+            let _ = getrandom::fill(&mut random);
+            let chosen = own.get((u64::from_ne_bytes(random) % own.len().max(1) as u64) as usize);
+            Ok(chosen.map(|file| {
+                let mut all = Vec::with_capacity(name.len() + 1 + file.len());
+                push_below(&mut all, &name, file);
+                all
+            }))
+        })
+        .await
+    }
+
     /// The page for a directory, or `None` if it is not one.
     async fn list(&self, route: usize, files: &Arc<Files>, wanted: &Wanted) -> io::Result<Option<String>> {
         let dir = match self.root(route, files).await {
@@ -274,8 +323,7 @@ impl Shelf {
                 Err(e) if is_absent(&e) => return Ok(None),
                 listed => listed?,
             };
-            let shown = |name: &[u8]| (files.names.hidden || !name.starts_with(b".")) && !is_program_source(name);
-            let entries = listed.entries.into_iter().filter(|e| shown(&e.name));
+            let entries = listed.entries.into_iter().filter(|e| files.shows(&e.name));
             let mut entries: Vec<_> = entries.map(|e| uniproxy_files::Entry { name: e.name, dir: e.dir, len: e.len, modified: e.modified.secs }).collect();
             Ok(Some(listing(&path, &mut entries)))
         })
@@ -368,6 +416,11 @@ fn whole(file: &File, disk: Disk) -> io::Result<Option<Vec<u8>>> {
 }
 
 impl Files {
+    /// Whether an entry of a directory with this name is served.
+    fn shows(&self, name: &[u8]) -> bool {
+        (self.names.hidden || !name.starts_with(b".")) && !is_program_source(name)
+    }
+
     /// Whether a link may lead to the file of this name: not if the name itself is not served.
     fn may_link_to(&self, real: &[u8]) -> bool {
         uniproxy_files::may_link_to(real, self.names) && !is_program_source(real)

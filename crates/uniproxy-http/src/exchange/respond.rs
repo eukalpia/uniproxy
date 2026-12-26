@@ -163,6 +163,22 @@ pub(super) async fn respond<O: Outlet>(
         Some(fields) => Response { headers: fields, ..resp },
         None => resp,
     };
+    // Then a page is put together. What is put into it is no command, whatever it says.
+    let composed = match (&route.ssi, &plan.ssi) {
+        (Some(ssi), Some(host)) if !upgrade => ssi.compose(&resp, kind, plan.client_head || plan.server_head, (w, host)).map_err(|status| Fail::Answer(status, "PR"))?,
+        _ => None,
+    };
+    let (composed_fields, composer) = composed.map_or((None, None), |c| (Some(c.headers), c.composer));
+    let composed_fields = composed_fields.as_deref().map(borrowed);
+    let resp = match &composed_fields {
+        Some(fields) => Response { headers: fields, ..resp },
+        None => resp,
+    };
+    let kept = || Recoder::new(kind, Change::Keep, Bounds::default(), w.svc.limits);
+    let recoder = match composer {
+        Some(composer) => Some(recoder.unwrap_or_else(kept).composing(composer)),
+        None => recoder,
+    };
     // So does everybody with its texts replaced.
     let retold = match &route.replace {
         Some(replace) if !upgrade => {
@@ -178,14 +194,14 @@ pub(super) async fn respond<O: Outlet>(
         None => resp,
     };
     let recoder = match replacer {
-        Some(replacer) => Some(recoder.unwrap_or_else(|| Recoder::new(kind, Change::Keep, Bounds::default(), w.svc.limits)).with(replacer)),
+        Some(replacer) => Some(recoder.unwrap_or_else(kept).with(replacer)),
         None => recoder,
     };
     // A client of HTTP/1.0 gets the bytes without chunks, up to the end of the connection.
     let recoder = match plan.chunks || upgrade {
         true => recoder,
         false => {
-            let of_chunks = || (kind == BodyKind::Chunked).then(|| Recoder::new(kind, Change::Keep, Bounds::default(), w.svc.limits));
+            let of_chunks = || (kind == BodyKind::Chunked).then(kept);
             recoder.or_else(of_chunks).map(Recoder::bare)
         }
     };
@@ -398,7 +414,7 @@ pub(super) async fn respond<O: Outlet>(
             BodyError::Source | BodyError::Framing(_) | BodyError::Coding | BodyError::TooLarge => "SD",
         })
     })?;
-    if let Some(wr) = writer {
+    if let Some(wr) = writer.filter(|_| !opened.as_ref().is_some_and(|o| o.is_for_one())) {
         wr.finish(unix_now());
     }
 

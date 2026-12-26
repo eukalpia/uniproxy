@@ -70,6 +70,7 @@ async fn find(ask: Ask, route: usize, files: &Arc<Files>, pages: Pages<'_>) -> O
         }
         Ok(Found::Dir) => elsewhere(&with_slash(&wanted)),
         Ok(Found::List(list)) => Some(Own::Page(list_page(&list))),
+        Ok(Found::Refused(status)) => page(status, &[]),
         Ok(Found::Nothing) if files.alone => page(404, &[]),
         Ok(Found::Nothing) => None,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => page(403, &[]),
@@ -112,15 +113,34 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     );
     let resp = Response { version: Version::Http11, status, reason: line, headers: fields };
     let kind = if bodyless || plan.client_head { BodyKind::None } else { BodyKind::Length(len) };
+    let composed = match (&route.ssi, &plan.ssi) {
+        (Some(ssi), Some(host)) => ssi.compose(&resp, kind, plan.client_head, (w, host)).map_err(|status| Fail::Answer(status, "PR"))?,
+        _ => None,
+    };
+    let is_composed = composed.is_some();
+    let (composed_fields, composer) = composed.map_or((None, None), |c| (Some(c.headers), c.composer));
+    let composed_fields = composed_fields.as_deref().map(borrowed);
+    let resp = match &composed_fields {
+        Some(fields) => Response { headers: fields, ..resp },
+        None => resp,
+    };
     let retold = route.replace.as_ref().and_then(|r| r.retell(&resp, kind, plan.client_head, |format| rendered(format, &pages, &resp, None, ex)));
-    let is_retold = retold.is_some();
+    let is_retold = is_composed || retold.is_some();
     let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer));
     let retold_fields = retold_fields.as_deref().map(borrowed);
     let resp = match &retold_fields {
         Some(fields) => Response { headers: fields, ..resp },
         None => resp,
     };
-    let recoder = replacer.map(|r| Recoder::new(kind, Change::Keep, Bounds::default(), w.svc.limits).with(r));
+    let recoder = (composer.is_some() || replacer.is_some()).then(|| Recoder::new(kind, Change::Keep, Bounds::default(), w.svc.limits));
+    let recoder = match (recoder, composer) {
+        (Some(recoder), Some(composer)) => Some(recoder.composing(composer)),
+        (recoder, _) => recoder,
+    };
+    let recoder = match (recoder, replacer) {
+        (Some(recoder), Some(replacer)) => Some(recoder.with(replacer)),
+        (recoder, _) => recoder,
+    };
     let recoder = if plan.chunks { recoder } else { recoder.map(Recoder::bare) };
     let kind = recoder.as_ref().map_or(kind, Recoder::gives);
     ex.status = status;

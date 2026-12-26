@@ -172,7 +172,7 @@ impl Udp {
 pub(crate) fn check(config: &Config, names: &uniproxy_core::names::Names, acls: &AclSet, spoe: &uniproxy_rules::spoe::SpoeRegistry) -> Result<(), String> {
     for u in &config.udp {
         place(u).map_err(|e| format!("udp {}: {e}", u.base.listen))?;
-        tcpl::check_rules(names, acls, spoe, &u.base, &Default::default())?;
+        tcpl::check_rules(config, names, acls, spoe, &u.base, &Default::default())?;
         if let Balance::Hash(text) = &u.base.pool.balance {
             acls.expr(text).map_err(|e| format!("udp {}: balance hash {text}: {}", u.base.listen, e.message))?;
         }

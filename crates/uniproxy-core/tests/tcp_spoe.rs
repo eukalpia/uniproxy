@@ -176,10 +176,11 @@ fn start_tcp_listener(yaml: &str, pools: Vec<Arc<Pool>>) -> (SocketAddr, Arc<Age
     lookups.ask_agents(Arc::clone(&agents));
 
     let t = &cfg.tcp[0];
-    let mut pool_inputs = vec![PoolInput { name: None, by_name: false, tuning: None, sticks: None, pins: None }];
+    let mut pool_inputs = vec![PoolInput { name: None, by_name: false, tuning: None, sticks: None, pins: None, instead: None }];
     let mut entries = Vec::new();
     for (idx, r) in t.routes.iter().enumerate() {
         pool_inputs.push(PoolInput {
+            instead: None,
             name: r.name.as_deref(),
             by_name: false,
             tuning: None,

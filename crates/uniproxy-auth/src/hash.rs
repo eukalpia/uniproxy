@@ -143,6 +143,10 @@ pub(crate) fn plain_eq(candidate: &[u8], stored: &[u8]) -> bool {
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
+pub(crate) fn is_md5_of(text: &[u8], digest: &[u8; 16]) -> bool {
+    bool::from(Md5::digest(text).as_slice().ct_eq(digest))
+}
+
 fn is_crypt_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'.' || b == b'/'
 }

@@ -1,5 +1,5 @@
-//! The HTTP reverse proxy: clients over HTTP/1.1, HTTP/2 and HTTP/3, servers over HTTP/1.1, HTTP/2
-//! and FastCGI.
+//! The HTTP reverse proxy: clients over HTTP/1.1, HTTP/2 and HTTP/3, servers over HTTP/1.1, HTTP/2,
+//! FastCGI, uwsgi and SCGI.
 //!
 //! A request's way through the crate:
 //!
@@ -46,6 +46,8 @@ mod reply;
 mod serve;
 mod server_conn;
 mod service;
+mod signed;
+mod ssi;
 pub mod site_opts;
 #[cfg(test)]
 mod state_sizes;
@@ -59,6 +61,6 @@ mod websocket;
 pub use frontend::FrontId;
 pub use h3::serve_http3;
 pub use h3::settings::{Http3, transport as http3_transport};
-pub use serve::{Entrance, TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with, serve_more};
+pub use serve::{Entrance, TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with, serve_more, take_over};
 pub use service::{HttpOptions, HttpService, Worker};
 pub use stick::{Tables as StickTables, build_tables as build_stick_tables};

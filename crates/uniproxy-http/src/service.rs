@@ -174,6 +174,8 @@ pub(crate) struct ProxyRoute {
     pub(crate) openings: Option<Arc<crate::exchange::Openings>>,
     /// The texts that are replaced in its answers.
     pub(crate) replace: Option<Arc<crate::replace::Replace>>,
+    /// The pages in its answers that include others.
+    pub(crate) ssi: Option<Arc<crate::ssi::Ssi>>,
     /// What `balance: uri` / `header:<name>` hashes.
     pub(crate) hash_by: Option<HashKey>,
     pub(crate) checks: Checks,
@@ -402,6 +404,8 @@ pub struct HttpService {
     pub(crate) body_most: crate::body_most::BodyMost,
     /// Who is asked before a request goes on.
     pub(crate) forward_auth: crate::forward_auth::ForwardAuths,
+    /// Which requests need a signature.
+    pub(crate) signed: crate::signed::AllLinks,
     /// Per route: the FastCGI application of its servers.
     pub(crate) route_fastcgi: Vec<Option<Arc<crate::fastcgi::App>>>,
     /// Per route: its `stick:` rules, when it has any.

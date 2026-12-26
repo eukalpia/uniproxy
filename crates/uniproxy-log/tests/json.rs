@@ -57,3 +57,39 @@ fn json_lines_parse_back_with_correct_values() {
         }
     }
 }
+
+#[test]
+fn more_fields_come_at_the_end_and_cannot_break_out() {
+    let rec = AccessRecord {
+        ts: UNIX_EPOCH,
+        client: "192.0.2.1:1".parse().unwrap(),
+        frontend: "fe",
+        backend: "-",
+        server: None,
+        request: None,
+        bytes_in: 0,
+        bytes_out: 0,
+        duration: Duration::ZERO,
+        termination: "--",
+        datagrams: None,
+    };
+    let mut more = Vec::new();
+    uniproxy_log::push_json_field(&mut more, "agent", b"a \"b\"\\ \n\0,\"status\":1}");
+    uniproxy_log::push_json_field(&mut more, "raw", b"\xff\xc3\xa9");
+    let mut lb = LineBuf::new();
+    uniproxy_log::format_json_with(&rec, &more, &mut lb);
+    let line = std::str::from_utf8(lb.as_bytes()).unwrap();
+    let v: Value = serde_json::from_str(line).expect("valid JSON");
+    assert_eq!((v["agent"].as_str(), v["raw"].as_str()), (Some("a \"b\"\\ \n\0,\"status\":1}"), Some("\u{fffd}\u{e9}")));
+    assert!(v["status"].is_null() && v["termination"] == "--");
+    // Each of the names that a line has by itself is one that it has.
+    let request = AccessRecord { request: Some(Request { method: "GET", path: "/", status: 200 }), ..rec };
+    let mut lb = LineBuf::new();
+    format_json(&request, &mut lb);
+    let v: Value = serde_json::from_slice(lb.as_bytes()).unwrap();
+    let mut names: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    let mut known = uniproxy_log::JSON_FIELDS;
+    names.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(names, known);
+}

@@ -56,15 +56,42 @@ pub(super) fn replace_schema() -> Value {
         &["from", "to"],
     );
     let list = json!({ "type": "array", "minItems": 1, "maxItems": 100, "items": one });
-    let block = object(
+    let mut block = object(
         json!({
+            "before": { "type": "string", "maxLength": 65536, "description": "Текст перед телом. С %[...] — формат журнала." },
+            "after": { "type": "string", "maxLength": 65536, "description": "Текст после тела. С %[...] — формат журнала." },
             "strings": list,
             "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию [text/html]." },
             "ignore_case": { "type": "boolean", "default": false, "description": "Не различать регистр латинских букв." }
         }),
-        &["strings"],
+        &[],
     );
+    block["anyOf"] = json!([{ "required": ["strings"] }, { "required": ["before"] }, { "required": ["after"] }]);
     json!({ "description": "Замена строк в телах ответов.", "anyOf": [{ "enum": ["off"] }, list, block] })
+}
+
+/// `charset` of a site or of a route.
+pub(super) fn charset_schema() -> Value {
+    let name = json!({ "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,40}$", "description": "Имя кодировки, например utf-8; off — ничего не добавлять." });
+    let types = json!({ "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript." });
+    json!({ "description": "Добавить charset к Content-Type ответов, где его нет. Само тело не меняется.", "anyOf": [name, object(json!({ "name": name, "types": types }), &["name"])] })
+}
+
+/// `visitor_id` of a site.
+pub(super) fn visitor_id_schema() -> Value {
+    let block = object(
+        json!({
+            "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "default": "visitor", "description": "Имя cookie." },
+            "max_age": { "anyOf": [{ "enum": ["session"] }, { "type": "string", "pattern": "^[1-9][0-9]*d$" }, { "$ref": "#/$defs/duration" }], "default": "365d", "description": "Сколько живёт cookie; session — до закрытия браузера." },
+            "domain": { "type": "string", "minLength": 1, "description": "Домен cookie: example.com — и для поддоменов." },
+            "path": { "type": "string", "pattern": "^/[A-Za-z0-9/._~-]*$", "default": "/", "description": "Путь cookie." },
+            "same_site": { "enum": ["lax", "strict", "none", "off"], "default": "lax", "description": "Атрибут SameSite; off — без него." },
+            "http_only": { "type": "boolean", "default": true, "description": "Скрипты страницы cookie не видят." },
+            "secure": { "type": "boolean", "description": "Только по HTTPS. По умолчанию true, если у сайта есть TLS." }
+        }),
+        &[],
+    );
+    json!({ "description": "Случайный id посетителя в cookie. В журнале и правилах — var(txn.visitor_id).", "anyOf": [{ "enum": ["on", "off"] }, block] })
 }
 
 /// Rules that tie `files` to the other keys of a route, or of a site in short form. `strip` needs a
@@ -79,7 +106,7 @@ fn files_conditions(route: bool) -> Vec<Value> {
         }),
         json!({
             "if": { "anyOf": [{ "required": ["to"] }, { "required": ["fastcgi"] }] },
-            "then": { "properties": { "files": { "not": { "type": "object", "required": ["fallback"] } } } }
+            "then": { "properties": { "files": { "properties": { "fallback": { "anyOf": [{ "type": "string", "pattern": "\\{path\\}" }, { "type": "array", "items": { "pattern": "\\{path\\}" } }] } } } } }
         }),
         json!({
             "if": { "required": ["files"], "properties": { "files": { "type": "object", "required": ["strip"], "properties": { "strip": { "const": true } } } } },
@@ -98,6 +125,7 @@ pub(super) fn site_schema() -> Value {
         ],
         "allOf": files_conditions(false),
         "properties": {
+            "import": { "$ref": "#/$defs/import" },
             "to": { "$ref": "#/$defs/backends", "description": "Короткая форма: один маршрут /*." },
             "files": { "$ref": "#/$defs/files", "description": "Короткая форма: файлы с диска на всех путях. С to — то же, а что не найдено, идёт серверам." },
             "balance": { "$ref": "#/$defs/balance", "description": "Только вместе с to. По умолчанию round-robin." },
@@ -189,6 +217,9 @@ pub(super) fn site_schema() -> Value {
             "tracing": { "$ref": "#/$defs/traceUse" },
             "max_body": { "$ref": "#/$defs/maxBody" },
             "replace": { "$ref": "#/$defs/replace" },
+            "signed": { "$ref": "#/$defs/signed" },
+            "ssi": { "$ref": "#/$defs/ssi" },
+            "charset": { "$ref": "#/$defs/charset" },
             "mirror": { "$ref": "#/$defs/mirror", "description": "Только вместе с to. Копии запросов другим серверам." },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
@@ -198,15 +229,18 @@ pub(super) fn site_schema() -> Value {
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response: после http-response, на каждом ответе." },
             "errorfiles": { "type": "string", "minLength": 1, "description": "Имя секции http_errors, которую сайт импортирует." },
             "errors": { "description": "Страницы этого сайта; перекрывают импортированную секцию.", "type": "object",
-                "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
+                "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "416", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
                 "additionalProperties": { "anyOf": [ { "type": "string", "minLength": 1 }, object(json!({ "loc": { "type": "string", "minLength": 1 }, "code": { "enum": [302, 303], "default": 302 } }), &["loc"]), object(json!({ "text": { "type": "string" }, "content_type": { "type": "string", "minLength": 1 }, "headers": { "type": "object", "additionalProperties": { "type": "string" } } }), &["text", "content_type"]) ] }
             },
+            "visitor_id": { "$ref": "#/$defs/visitorId" },
             "unique_id": object(json!({
                 "format": { "type": "string", "minLength": 1, "description": "Строка log-format: id запроса." },
                 "header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Заголовок, в который уходит id на бэкенд." }
             }), &["format"]),
             "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, у каждого ключи перекрывают его." },
             "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." },
+            "uwsgi": { "$ref": "#/$defs/uwsgi" },
+            "scgi": { "$ref": "#/$defs/scgi" },
             "log": site_log_schema(),
             "captures": object(json!({
                 "request": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/captureSpec" } },
@@ -246,6 +280,7 @@ pub(super) fn route_schema() -> Value {
         ],
         "allOf": files_conditions(true),
         "properties": {
+            "import": { "$ref": "#/$defs/import" },
             "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя маршрута: по нему другой сервер ставит track. Уникально в конфиге." },
             "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
             "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
@@ -303,12 +338,17 @@ pub(super) fn route_schema() -> Value {
             "tracing": { "$ref": "#/$defs/traceUse" },
             "max_body": { "$ref": "#/$defs/maxBody" },
             "replace": { "$ref": "#/$defs/replace" },
+            "signed": { "$ref": "#/$defs/signed" },
+            "ssi": { "$ref": "#/$defs/ssi" },
+            "charset": { "$ref": "#/$defs/charset" },
             "mirror": { "$ref": "#/$defs/mirror" },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." },
             "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, ключи маршрута перекрывают его." },
-            "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." }
+            "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." },
+            "uwsgi": { "$ref": "#/$defs/uwsgi" },
+            "scgi": { "$ref": "#/$defs/scgi" }
         }
     })
 }
@@ -352,7 +392,10 @@ pub(super) fn files_schema() -> Value {
                         { "type": "array", "items": { "type": "string", "pattern": name, "not": { "enum": [".", ".."] } } }
                     ]
                 },
-                "fallback": { "type": "string", "minLength": 1, "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" }, "description": "Файл для пути, которого нет, со статусом 200: /index.html для одностраничных приложений. Только без to." },
+                "fallback": {
+                    "description": "Что получает путь, которого нет: /index.html для одностраничных приложений или список, где {path} — запрошенное имя, а последним может быть код: [\"{path}.html\", \"=404\"]. С to — только имена с {path}.",
+                    "anyOf": [{ "type": "string", "minLength": 1, "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" } }, { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "string", "minLength": 1, "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" } } }]
+                },
                 "strip": { "type": "boolean", "default": false, "description": "Префикс path маршрута не входит в имя на диске." },
                 "precompressed": {
                     "description": "a.css.br, a.css.zst, a.css.gz рядом с a.css отдаются тем, кто их берёт. true — все три; false или off — нет; список — в этом порядке.",
@@ -363,6 +406,7 @@ pub(super) fn files_schema() -> Value {
                     ]
                 },
                 "hidden": { "type": "boolean", "default": false, "description": "Имена с точкой в начале отдаются. /.well-known/ отдаётся всегда." },
+                "random_index": { "type": "boolean", "default": false, "description": "Для пути, оканчивающегося на /, — случайный файл каталога. Вместо index." },
                 "listing": { "type": "boolean", "default": false, "description": "Каталог без index показывается списком." },
                 "symlinks": { "enum": ["inside", "none", "any"], "default": "inside", "description": "inside: ссылки идут, пока остаются внутри root; none: ссылка не найдена; any: куда угодно." }
             }), &["root"])
@@ -497,6 +541,11 @@ pub(super) fn hash_schema() -> Value {
 
 /// The log settings of a site (`off`, `global`, or a block), and of a TCP listener (a boolean or
 /// the same block).
+/// `fields` of a log.
+pub(super) fn log_fields_schema() -> Value {
+    json!({ "type": "object", "maxProperties": 32, "propertyNames": { "pattern": "^[A-Za-z0-9_.-]{1,64}$" }, "additionalProperties": { "type": "string", "maxLength": 1024 }, "description": "Свои поля строк в формате json: имя и строка log-format, например %[req.hdr(user-agent)]." })
+}
+
 pub(super) fn site_log_schema() -> Value {
     json!({
         "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк.",
@@ -509,6 +558,7 @@ pub(super) fn site_log_schema() -> Value {
                 "tag": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$", "description": "Syslog-тег строк сайта." },
                 "format": { "type": "string", "minLength": 1, "description": "Вид строк: default, json, httplog, clf или строка log-format." },
                 "error_format": { "type": "string", "minLength": 1, "description": "Вид строк о соединениях, которые сорвались до запроса." },
+                "fields": log_fields_schema(),
                 "format_sd": { "type": "string", "pattern": "^\\[", "maxLength": 4096, "description": "Structured data RFC 5424, строка log-format, начинающаяся с [." }
             }), &[])
         ]

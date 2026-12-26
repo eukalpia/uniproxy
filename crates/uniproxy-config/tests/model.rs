@@ -142,6 +142,7 @@ fn minimal_config_has_visible_global_defaults() {
     assert_eq!(
         c.log,
         LogConfig {
+            fields: Vec::new(),
             access: AccessLog::Stdout,
             format: LogFormat::Default,
             tcp_format: LogFormat::Default,

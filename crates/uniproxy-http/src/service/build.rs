@@ -118,6 +118,7 @@ impl HttpService {
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let mut route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
+        crate::ssi::compile(&router, &mut routes);
         crate::replace::compile(&router, &mut routes, &site_rules, &mut errors);
         crate::mirror::compile(&router, &route_names, &mut routes, &mut errors);
         crate::stats_page::compile_admin(&router, &mut routes, &site_rules, &mut errors);
@@ -146,6 +147,7 @@ impl HttpService {
         let site_caches = caches::of_sites(config, opts.config_dir.as_deref(), &mut errors);
         let route_marks = caches::marks(&router);
         let forward_auth = crate::forward_auth::ForwardAuths::compile(config, &router, &route_names, &routes, &mut errors);
+        let signed = crate::signed::AllLinks::compile(config, &router, opts.config_dir.as_deref(), &mut errors);
         let pages = error_pages(config, &opts, &site_rules, &route_rules, &mut errors);
         // `debug` writes to the access log: without one, its lines would go nowhere.
         let uses_debug = site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::uses_debug)
@@ -265,6 +267,7 @@ impl HttpService {
             route_sticks,
             route_fastcgi,
             forward_auth,
+            signed,
             body_most,
         })
     }
@@ -396,6 +399,7 @@ fn proxy_route(
         files: None,
         mirror: None,
         replace: None,
+        ssi: None,
         published: Arc::new(std::sync::atomic::AtomicBool::new(!p.be_unpublished)),
     };
     Ok((route, first))

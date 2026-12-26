@@ -33,6 +33,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         },
         tls: GlobalTls::default(),
         log: LogConfig {
+            fields: Vec::new(),
             access: AccessLog::Off,
             format: LogFormat::Default,
             tcp_format: LogFormat::Default,
@@ -74,6 +75,8 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         tracing: None,
         max_body: None,
         replace: None,
+        signed: None,
+        ssi: None,
         log: None,
         host: host.to_string(),
         listener: None,

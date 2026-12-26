@@ -1,0 +1,20 @@
+[package]
+autotests = false
+name = "uniproxy-ssi"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+memchr = "2.8"
+# For `$name = /expression/`: linear time, whatever the page says.
+regex = "1.13"
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

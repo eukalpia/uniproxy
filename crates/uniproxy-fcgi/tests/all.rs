@@ -4,6 +4,7 @@
 mod cgi;
 mod common;
 mod decoder;
+mod gateway;
 mod params;
 mod path;
 mod proptests;

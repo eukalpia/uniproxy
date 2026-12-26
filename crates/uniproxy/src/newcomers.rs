@@ -64,7 +64,7 @@ impl ServerMaker for Maker {
                     http: true,
                     cookies: proxy.cookie.is_some(),
                     http_checks: matches!(proxy.health.kind, CheckKind::Http),
-                    fastcgi: proxy.fastcgi.is_some(),
+                    fastcgi: proxy.fastcgi.as_ref().is_some_and(|app| app.is_fastcgi()),
                     fullconn: proxy.fullconn,
                 })?;
                 (http.newcomer(backend, &wanted, addrs)?, track, warnings, written)

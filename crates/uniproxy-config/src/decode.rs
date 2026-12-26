@@ -10,6 +10,7 @@
 mod backend;
 mod cache;
 mod captures;
+mod charset;
 mod check_rules;
 mod compress;
 mod cookie;
@@ -32,6 +33,7 @@ mod health_udp;
 mod server_check;
 mod server_ids;
 mod server_socket;
+mod signed;
 mod sockets;
 mod listen;
 mod log;
@@ -45,6 +47,7 @@ mod route;
 mod rules;
 mod site;
 mod spoe;
+mod ssi;
 mod stats_page;
 mod stick;
 mod track;
@@ -67,6 +70,7 @@ mod mirror;
 mod replace;
 mod peers;
 mod proxy_from;
+mod visitor_id;
 mod vrrp;
 
 use std::collections::HashMap;
@@ -97,7 +101,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "vrrp", "set_vars", "http_err_codes", "http_fail_codes", "spoe", "tracing", "udp"];
+    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "vrrp", "set_vars", "http_err_codes", "http_fail_codes", "spoe", "tracing", "udp", "snippets"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -224,6 +228,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     listen_more::match_sites(d, &listen, sites_entry, &mut sites, has_certs);
     let web = [listen.http.listener().is_some(), listen.https.listener().is_some()];
     check_listeners(d, listen_pos, &listen, &sites, &tcp, for_logs.tcp);
+    tcp_pool::check_passes(d, &tcp, (web, &listen.more), !sites.is_empty());
     // Numbers, names and references are checked for the listeners of both kinds together.
     let only_tcp = tcp.len();
     tcp.extend(udp.iter().map(|(l, pos)| (l.base.clone(), *pos)));
@@ -264,6 +269,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             .chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.to))
             .chain(spoe.as_deref().unwrap_or(&[]).iter().flat_map(|e| &e.log.to)),
     );
+    if let Some(log) = &log {
+        self::log::check_fields(d, log, &sites, &tcp);
+    }
     let web = opened(&listen, &sites);
     let further: Vec<Listener> = listen.further(web.each_ref().map(Option::is_some)).collect();
     let mut active_listeners: Vec<&Address> = web.into_iter().flatten().chain(&further).map(|l| &l.addr).collect();
@@ -475,6 +483,7 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
             send_hostname: SendHostname::Default,
             format_sd: None,
             to: Vec::new(),
+            fields: Vec::new(),
         }),
     };
     let limits = match get(entries, "limits") {

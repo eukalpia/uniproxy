@@ -23,8 +23,8 @@ use uniproxy_core::client_ctx::front_conn;
 use uniproxy_core::tcp_rules::Place;
 use uniproxy_core::visit::{Journal, Visit};
 use uniproxy_http::failure_log::FailureLog;
-use uniproxy_http::log_line::Profiles;
-use uniproxy_log::{AccessRecord, Level, LogHandle, format_default, format_json, is_anomaly};
+use uniproxy_http::log_line::{JsonFields, Profiles};
+use uniproxy_log::{AccessRecord, Level, LogHandle, format_default, format_json_with, is_anomaly};
 use uniproxy_rules::{LogFmt, LogLevel};
 use uniproxy_rules::logfmt::{LogInfo, builtin};
 
@@ -39,7 +39,7 @@ pub(crate) struct TcpFormat {
 
 enum TcpLine {
     Default,
-    Json,
+    Json(JsonFields),
     Haproxy(LogFmt),
 }
 
@@ -48,7 +48,7 @@ impl TcpFormat {
     pub(crate) fn compile(route: &LineRoute, separate_errors: bool, acls: &AclSet) -> Result<TcpFormat, String> {
         let line = match &route.format {
             LogFormat::Default => TcpLine::Default,
-            LogFormat::Json => TcpLine::Json,
+            LogFormat::Json => TcpLine::Json(JsonFields::compile(route, acls)?),
             LogFormat::Haproxy(text) => {
                 let text = match text.as_str() {
                     "tcplog" => builtin::TCPLOG,
@@ -141,7 +141,8 @@ fn write_line(log: &LogHandle, listener: &Listener, format: &TcpFormat, over: Op
     match (over, &format.line) {
         (Some(line), _) => line.render_log(&seen, &seen, scratch, text),
         (None, TcpLine::Haproxy(line)) => line.render_log(&seen, &seen, scratch, text),
-        (None, _) => {}
+        (None, TcpLine::Json(fields)) => fields.render(&seen, &seen, scratch, text),
+        (None, TcpLine::Default) => {}
     }
     if let Some(sd) = format.sd.as_ref().filter(|_| log.wants_sd()) {
         sd.render_log(&seen, &seen, scratch, sd_text);
@@ -153,7 +154,7 @@ fn write_line(log: &LogHandle, listener: &Listener, format: &TcpFormat, over: Op
         |line| match (&format.line, custom) {
             (_, true) => line.push_logline(text),
             (TcpLine::Default, false) => format_default(&seen.record(), line),
-            (TcpLine::Json, false) => format_json(&seen.record(), line),
+            (TcpLine::Json(_), false) => format_json_with(&seen.record(), text, line),
             (TcpLine::Haproxy(_), false) => line.push_logline(text),
         },
     );

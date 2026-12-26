@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use uniproxy_config::model::{self, PathMatch, Precompressed, Symlinks, is_program_source};
+use uniproxy_config::model::{self, Fallback, PathMatch, Precompressed, Symlinks, is_program_source};
 use uniproxy_files::{Answer, Coding, Codings, Named, Options, accepted, name};
 use uniproxy_h1::{BodyKind, Method, Request};
 use uniproxy_rt::file::Links;
@@ -29,11 +29,13 @@ pub(crate) use shelf::{Content, Entry, Found, Shelf};
 pub(crate) struct Files {
     root: PathBuf,
     index: Vec<String>,
-    fallback: Option<String>,
+    fallback: Vec<Fallback>,
     /// Exact leading path segments belonging to the route prefix when `strip` is enabled.
     strip: Vec<Vec<u8>>,
     names: Options,
     listing: bool,
+    /// Any file of a directory may be its index.
+    random_index: bool,
     /// The compressed neighbours that are looked for, the best first.
     codings: Vec<Coding>,
     links: Links,
@@ -92,6 +94,7 @@ impl Files {
             strip,
             names: Options { hidden: of.hidden },
             listing: of.listing,
+            random_index: of.random_index,
             codings: of
                 .precompressed
                 .iter()

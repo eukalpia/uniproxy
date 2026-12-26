@@ -18,7 +18,7 @@ use uniproxy_route::{HeaderLookup, RequestView, RouteId, is_suspicious_path};
 use uniproxy_rules::logfmt::RuleInfo;
 use uniproxy_rules::{Pos, EditedCtx, Edits, RuleSet, Suspend, Verdict};
 
-use super::plan::Persistence;
+use super::plan::{Persistence, unix_now};
 use crate::stick::Sticking;
 use super::{BODY_SEEN, Deciding, Memo, Vouched, header};
 use crate::forward_auth::ForwardAuth;
@@ -27,6 +27,7 @@ use crate::fastcgi::{App, Asked};
 use crate::head::{method_bytes, method_from, split_target};
 use crate::reply::{self, Halt, Over, OwnReply, Resume, ResumeStage, Wait};
 use crate::service::{HttpService, ProxyRoute, RouteRt, UseRoute};
+use crate::signed::{Checked, Links, without_cookie};
 use crate::site_opts::Restricted;
 
 /// The request as the rules left it, and its route.
@@ -124,7 +125,13 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     }
     let route = match route {
         Some(route) => route,
-        None => e.route()?,
+        None => {
+            let route = e.route()?;
+            if let Some(links) = svc.signed.of(d.site.index(), route) {
+                e.check_signature(links, route)?;
+            }
+            route
+        }
     };
     let proxy = svc.routes[route].proxy();
     e.ctx.place.route = Some(route);
@@ -385,6 +392,47 @@ impl Eval<'_> {
             Some(route) => Ok(route),
             None => Err(d.error(None, if passed_over { 503 } else { 404 })),
         }
+    }
+
+    /// Lets a request go on, without its signature, if that is good for it.
+    fn check_signature(&mut self, links: &Links, route: usize) -> Result<(), Halt> {
+        let (d, edits) = (self.d, self.edits.as_ref());
+        let headers = edited_headers(edits, &d.parts.req);
+        let origin = split_target(edits.and_then(Edits::uri).unwrap_or(d.parts.req.target)).1;
+        // The client as the rules have left it (`set-src`).
+        let client = match edits {
+            Some(edits) => EditedCtx::new(&self.ctx, edits).src(),
+            None => self.ctx.src(),
+        };
+        let ruled_host = edits.and_then(Edits::request_headers).and(header(&headers, b"host"));
+        let host = ruled_host.unwrap_or(d.target.host);
+        let status = match links.check(&crate::signed::Asked { origin: &origin, host, headers: &headers, client: client.map(|c| c.ip()), now: unix_now() }) {
+            Checked::Good { origin, without } => {
+                drop(headers);
+                let edits = self.edits.get_or_insert_with(Edits::default);
+                edits.set_uri(origin);
+                if let Some(name) = without {
+                    edits.own_request_headers(&self.ctx);
+                    let left = edits.request_headers().unwrap_or_default().iter().filter(|(n, _)| n.eq_ignore_ascii_case(b"cookie"));
+                    let left = left.filter_map(|(n, value)| Some((n.clone(), without_cookie(value, &name)?))).collect();
+                    edits.replace_fields(&["cookie".to_owned()], left);
+                }
+                // The route was chosen by a path with the signature in it. The one without it must not be
+                // for a route that asks for more.
+                if !links.is_in_path() || self.route().is_ok_and(|same| same == route) {
+                    return Ok(());
+                }
+                403
+            }
+            Checked::Ended => 410,
+            Checked::Bad => 403,
+        };
+        self.keep();
+        let page = d.w.svc.errors.generated(Some(d.site.index()), status, &[], d.close);
+        Err(match d.answer(Some(route), page, d.close) {
+            Halt::Over(Over::Reply(own)) => Halt::Over(Over::Reply(OwnReply { denied: true, ..own })),
+            other => other,
+        })
     }
 
     /// What `app` is told about the request as the rules left it, of whose headers `kept` go on.

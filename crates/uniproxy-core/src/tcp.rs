@@ -25,7 +25,8 @@ use crate::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting}
 use crate::sessions::{Door, Session};
 use crate::stick::rules::{self, Sticking};
 use crate::tcp_pins::Persist;
-use crate::tcp_rules::{self, Place, TcpRules, Tuning};
+use crate::proxy_protocol::Tlvs;
+use crate::tcp_rules::{self, NoInfo, Place, TcpRules, Then, Tuning};
 use crate::visit::{Journal, Reported, Visit};
 
 /// PROXY protocol version sent to servers.
@@ -121,6 +122,27 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
 /// As [`serve`], for a listener with routes: `pickers` has the default pool first, then one for
 /// each route, in the order of the rules.
 pub async fn serve_pools(accept: LocalAccept, pickers: Vec<Picker>, cfg: Rc<TcpProxyConfig>, meter: Meter, journal: Option<Journal>) {
+    serve_and_pass(accept, pickers, cfg, meter, journal, None).await
+}
+
+/// A client that another part of the process takes over from a TCP listener (`pass`). Nothing has been
+/// answered yet.
+pub struct Passed {
+    pub client: TcpStream,
+    /// The client and the address it connected to, as its PROXY header or a rule says.
+    pub ends: Ends,
+    /// The fields of its PROXY header, if there was one.
+    pub announced: Option<Tlvs>,
+    /// The bytes that have been read from it already.
+    pub early: Vec<u8>,
+}
+
+/// Takes a client over for the address with this number. It must not wait: the listener counts the client
+/// as gone afterwards.
+pub type PassOn = Rc<dyn Fn(usize, Passed)>;
+
+/// As [`serve_pools`], for a listener that may give clients on to `pass`.
+pub async fn serve_and_pass(accept: LocalAccept, pickers: Vec<Picker>, cfg: Rc<TcpProxyConfig>, meter: Meter, journal: Option<Journal>, pass: Option<PassOn>) {
     let (pickers, door) = (Rc::new(pickers), Door::of(&cfg.gate));
     let _alive = rt::AcceptLoop::enter();
     while let Some((client, peer)) = accept.accept_until_shutdown().await {
@@ -148,18 +170,18 @@ pub async fn serve_pools(accept: LocalAccept, pickers: Vec<Picker>, cfg: Rc<TcpP
             }
         };
         let session = Session::begin(&door, &client, guest.ends.client);
-        let (pickers, cfg, meter, journal) = (pickers.clone(), cfg.clone(), meter.clone(), journal.clone());
+        let (pickers, cfg, meter, journal, pass) = (pickers.clone(), cfg.clone(), meter.clone(), journal.clone(), pass.clone());
         rt::spawn(async move {
             let (_place, _connected) = (place, connected);
             let expects_proxy = cfg.accept_proxy.is_on() || guest.expects_proxy;
             let visit = Reported::new(guest, session.clone(), journal);
             // Dropped where it is when the session is killed: that is logged as such.
-            session.unless_killed(pin!(handle(client, visit, expects_proxy, &pickers, &cfg, &meter))).await;
+            session.unless_killed(pin!(handle(client, visit, expects_proxy, &pickers, &cfg, &meter, pass.as_ref()))).await;
         });
     }
 }
 
-async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pickers: &[Picker], cfg: &TcpProxyConfig, meter: &Meter) {
+async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pickers: &[Picker], cfg: &TcpProxyConfig, meter: &Meter, pass: Option<&PassOn>) {
     let stick = visit.stick.clone();
     let at = Place { gate: &cfg.gate, pool: pickers[0].pool(), meter };
     // 1. Who the client really is.
@@ -227,12 +249,31 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         }
         _ => 0,
     };
+    visit.pool = idx;
+    match cfg.rules.as_ref().and_then(|r| r.pools[idx].instead.as_ref()) {
+        None => {}
+        Some(Then::Return(format)) => {
+            let mut text = Vec::new();
+            let ctx = ClientCtx { payload: Some(&data), ..tcp_rules::seen(&at, &visit) };
+            format.render_raw(&ctx, &NoInfo, &mut Scratch::default(), &mut text);
+            visit.end = "LR";
+            // Boxed: few listeners do that.
+            return Box::pin(tell(&client, &visit, text)).await;
+        }
+        Some(Then::Pass(to)) => {
+            // Whoever takes it over writes the lines about it. (The configuration has refused one with TLS.)
+            if let (Conn::Plain(client), Some(pass)) = (client, pass) {
+                visit.refused = true;
+                pass(*to, Passed { client, ends: visit.ends, announced: visit.announced.take(), early: data });
+            }
+            return;
+        }
+    }
     let tuning = match cfg.rules.as_ref().and_then(|r| r.pools[idx].tuning) {
         Some(own) => own,
         None => cfg.tuning(),
     };
     let picker = &pickers[idx];
-    visit.pool = idx;
     // The route's sessions are counted in the route's own backend.
     let meter = meter.pool(idx);
     let at = Place { gate: &cfg.gate, pool: picker.pool(), meter };
@@ -306,6 +347,38 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
         }
     };
     drop(visit); // while both connections are there
+}
+
+/// The time for a text to a client, and what it may still say while it leaves.
+const TO_TELL: Duration = Duration::from_secs(5);
+const TO_LEAVE: Duration = Duration::from_secs(1);
+const LAST_WORDS: usize = 64 * 1024;
+
+/// Sends `text` and ends the connection.
+async fn tell(client: &Conn, visit: &Visit, text: Vec<u8>) {
+    let len = text.len() as u64;
+    let told = async {
+        client.send_all(Buf::from_vec(text)).await.0?;
+        client.shutdown_write().await
+    };
+    if !matches!(rt::timeout(TO_TELL, pin!(told)).await, Ok(Ok(()))) {
+        return;
+    }
+    visit.down.set(len);
+    // A connection that is closed while bytes of the client wait in it is reset, and the text may be lost.
+    let leaves = async {
+        let (mut buf, mut said) = (rt::small_buf_pool().get(), 0);
+        while said < LAST_WORDS {
+            buf.clear();
+            let (got, back) = client.recv(buf).await;
+            buf = back;
+            match got {
+                Ok(n @ 1..) => said += n,
+                _ => return,
+            }
+        }
+    };
+    let _ = rt::timeout(TO_LEAVE, pin!(leaves)).await;
 }
 
 /// What the `stick` rules and the pins of a connection say before a server is chosen: its

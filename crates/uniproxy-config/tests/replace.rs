@@ -26,6 +26,9 @@ fn it_is_a_list_or_a_block() {
     assert_eq!((short.strings[1].to.line, short.strings[1].to.col > 40), (3, true));
 
     let block = read("{ types: [Text/CSS, text/*], ignore_case: true, strings: [{ from: \"100%\", to: \"%[src] 100%%\" }] }");
+    let around = read("{ before: \"<!-- %[src] -->\", after: \"\" }");
+    let texts = [&around.before, &around.after].map(|t| t.as_ref().map(|t| (t.text.as_str(), uniproxy_config::model::is_format(t))));
+    assert_eq!((texts, around.strings.len(), block.before.is_none()), ([Some(("<!-- %[src] -->", true)), Some(("", false))], 0, true));
     assert_eq!((block.types.as_slice(), block.ignore_case, block.strings[0].is_format()), (&["text/css".to_owned(), "text/*".to_owned()][..], true, true));
 }
 
@@ -46,6 +49,8 @@ fn what_it_cannot_be_is_an_error_at_its_place() {
         ("[{ from: a, to: b }, { from: a, to: c }]", "уже есть"),
         ("{ ignore_case: true, strings: [{ from: a, to: b }, { from: A, to: c }] }", "уже есть"),
         ("{ types: [text/html] }", "\"strings\""),
+        ("{ before: [a] }", "ожидалась строка"),
+        ("{ after: a, strings: [] }", "от 1 до 100"),
         ("{ types: [html], strings: [{ from: a, to: b }] }", "неверный тип"),
     ] {
         let errors = from_yaml(&config(value), "t.yaml").unwrap_err();

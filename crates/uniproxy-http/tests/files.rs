@@ -538,3 +538,49 @@ fn a_file_in_the_log() {
     let start = |line: &str| line.rsplit_once(' ').unwrap().0.to_owned();
     assert_eq!([start(&lines[0]), start(&lines[1])], ["/a.txt 200 LR -", "/none 404 LR -"]);
 }
+
+#[test]
+fn a_directory_may_give_any_of_its_files() {
+    let all = ["a.html", "b.html", "c.html"];
+    let mut files: Vec<(&str, &[u8])> = all.iter().map(|name| (*name, name.as_bytes())).collect();
+    files.extend([("a.html.gz", &b"packed"[..]), (".hidden", b"no"), ("x.php", b"no"), ("sub/d.html", b"no"), ("only/one.html", b"one")]);
+    let site = Site::new("random", &files);
+    std::fs::create_dir_all(site.root().join("empty")).unwrap();
+    rt::block_on(async {
+        let p = site.proxy(", random_index: true");
+        client(move || {
+            let mut seen = std::collections::BTreeSet::new();
+            // (Not all three after so many: once in 10^17 runs.)
+            for _ in 0..100 {
+                let r = get(p, "/");
+                assert_eq!((r.status, r.header("content-type").as_deref()), (200, Some("text/html; charset=utf-8")));
+                seen.insert(String::from_utf8(r.body).unwrap());
+            }
+            assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
+            assert_eq!(get(p, "/only/").body, b"one");
+            assert_eq!((get(p, "/only").status, get(p, "/empty/").status, get(p, "/none/").status), (308, 404, 404));
+        })
+        .await;
+    });
+}
+
+#[test]
+fn several_names_are_tried_for_a_path_that_is_not_there() {
+    let site = Site::new("tried", &[("about.html", b"about"), ("blog/post.html", b"post"), ("blog/index.html", b"blog"), ("old/x.txt", b"old x"), ("sub/a", b"a"), ("404.html", b"custom"), (".env.html", b"no")]);
+    let root = site.root();
+    rt::block_on(async move {
+        let p = site.proxy(", fallback: [\"{path}.html\", \"/old/{path}\", \"=410\"]");
+        let b = backend(|r| ok(r.head.lines().next().unwrap()));
+        let with_servers = proxy(&format!("sites:\n  a.test:\n    files: {{ root: {}, fallback: \"{{path}}.html\" }}\n    to: [\"{}\"]\n", root.display(), b.addr), HttpOptions::default());
+        client(move || {
+            for (path, status, body) in [("/about", 200, "about"), ("/blog/post", 200, "post"), ("/blog/", 200, "blog"), ("/x.txt", 200, "old x"), ("/%61bout", 308, ""), ("/none", 410, ""), ("/", 410, ""), ("/.env", 404, "")] {
+                let r = get(p, path);
+                assert_eq!((r.status, status == 200 && r.body != body.as_bytes()), (status, false), "{path}: {}", String::from_utf8_lossy(&r.body));
+            }
+            assert_eq!(get(p, "/about").header("content-type").as_deref(), Some("text/html; charset=utf-8"));
+            assert_eq!(get(with_servers, "/about").body, b"about");
+            assert_eq!(get(with_servers, "/api").body, b"GET /api HTTP/1.1");
+        })
+        .await;
+    });
+}

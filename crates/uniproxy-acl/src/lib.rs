@@ -27,6 +27,7 @@ pub mod ctx;
 pub mod fact;
 pub mod fetch;
 pub mod lists;
+pub mod mmdb;
 pub mod names;
 pub mod pattern;
 pub mod rdp;

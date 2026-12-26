@@ -11,6 +11,7 @@ use uniproxy_core::greeting::{ClientTls, Ends, Greeting, handshake_error, read_g
 use uniproxy_config::model::AcceptProxy;
 use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_core::sessions::{Door, Session};
+use uniproxy_core::tcp::Passed;
 use uniproxy_rt::{self as rt, LocalAccept};
 
 use crate::client_conn::{ClientConn, Speaks, canonical_ends};
@@ -67,12 +68,8 @@ async fn serve_plain(front: FrontId, accept: LocalAccept, worker: Rc<Worker>, ow
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
-            let Some(Met { guest, announced, early }) = meet(&client, guest, has_header, front, &w).await else { return };
-            session.is_of(guest.ends.client);
-            let mut conn = ClientConn { announced, ready: rt::now(), idle_ping, proto, ..ClientConn::of(front, guest, since, session) };
-            if w.welcomes(&mut conn).await {
-                serve_connection(client, early, conn, &w).await
-            }
+            let Some(met) = meet(&client, guest, has_header, front, &w).await else { return };
+            Newcomer { front, met, since, session, idle_ping, proto }.talk(client, &w).await
         });
     }
 }
@@ -111,41 +108,93 @@ async fn serve_tls(front: FrontId, accept: LocalAccept, worker: Rc<Worker>, tls:
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _place = place;
-            let Some(Met { guest, announced, early }) = meet(&tcp, guest, has_header, front, &w).await else { return };
-            session.is_of(guest.ends.client);
-            let limit = w.svc.opts.handshake_timeout;
-            // The group of the configuration the handshake used: a client certificate shown in another
-            // group does not count for the requests of this connection (see `admission`).
-            let group = std::cell::Cell::new(0);
-            let choose = |sni: Option<&str>| {
-                let (g, cfg) = tls.for_sni(sni);
-                group.set(g);
-                cfg
-            };
-            let client = match uniproxy_tls::TlsStream::accept_with(tcp, early, choose, limit).await {
-                Ok(client) => client,
-                Err(e) => return w.lost(guest.ends, front, handshake_error(&e)),
-            };
-            let h2 = client.alpn() == Some(b"h2");
-            let info = ClientTls { group: group.get(), ..ClientTls::of(&client) };
-            let mut conn = ClientConn {
-                tls: Some(Rc::new(info)),
-                speaks: if h2 { Speaks::Http2 } else { Speaks::Http1 },
-                announced,
-                ready: rt::now(),
-                idle_ping,
-                proto,
-                ..ClientConn::of(front, guest, since, session)
-            };
-            if !w.welcomes(&mut conn).await {
+            let Some(met) = meet(&tcp, guest, has_header, front, &w).await else { return };
+            Newcomer { front, met, since, session, idle_ping, proto }.shake_hands(tcp, &tls, w).await
+        });
+    }
+}
+
+/// Takes over a client that a TCP listener gives on (`pass`), as if it had come to this address: its limits
+/// and its rules are for it as well.
+pub fn take_over(front: FrontId, passed: Passed, worker: Rc<Worker>, tls: Option<std::sync::Arc<TlsConfigs>>, own: &Entrance) {
+    let (idle_ping, proto) = (own.idle_ping, own.proto);
+    rt::spawn(async move {
+        let Passed { client, ends, announced, early } = passed;
+        // (Its PROXY header is behind it: that listener has read it.)
+        let (_place, guest) = match worker.admit(front, Wire::New(&client), ends, &AcceptProxy::No).await {
+            Ok(admitted) => admitted,
+            Err(how) => {
+                client.handle().part(how);
                 return;
             }
-            if h2 && w.svc.opts.h2_enabled {
-                crate::h2::serve_h2(client, rt::small_buf_pool().get(), conn, w).await;
-            } else {
-                serve_connection(client, None, conn, &w).await;
-            }
-        });
+        };
+        let session = Session::begin(&Door::of(worker.svc.gate(front)), &client, guest.ends.client);
+        let early = (!early.is_empty()).then(|| Buf::from_vec(early));
+        let new = Newcomer { front, met: Met { guest, announced, early }, since: rt::now(), session, idle_ping, proto };
+        match tls {
+            Some(tls) => new.shake_hands(client, &tls, worker).await,
+            None => new.talk(client, &worker).await,
+        }
+    });
+}
+
+/// A client whose connection has a place, and that has introduced itself.
+struct Newcomer {
+    front: FrontId,
+    met: Met,
+    since: std::time::Instant,
+    session: Session,
+    idle_ping: Option<Duration>,
+    proto: Option<uniproxy_config::model::HttpProto>,
+}
+
+impl Newcomer {
+    /// Serves it over plain HTTP.
+    async fn talk(self, client: rt::TcpStream, w: &Rc<Worker>) {
+        let Newcomer { front, met: Met { guest, announced, early }, since, session, idle_ping, proto } = self;
+        session.is_of(guest.ends.client);
+        let mut conn = ClientConn { announced, ready: rt::now(), idle_ping, proto, ..ClientConn::of(front, guest, since, session) };
+        if w.welcomes(&mut conn).await {
+            serve_connection(client, early, conn, w).await
+        }
+    }
+
+    /// Serves it over TLS, with the configuration for the name that it asks for.
+    async fn shake_hands(self, tcp: rt::TcpStream, tls: &TlsConfigs, w: Rc<Worker>) {
+        let Newcomer { front, met: Met { guest, announced, early }, since, session, idle_ping, proto } = self;
+        session.is_of(guest.ends.client);
+        let limit = w.svc.opts.handshake_timeout;
+        // The group of the configuration the handshake used: a client certificate shown in another
+        // group does not count for the requests of this connection (see `admission`).
+        let group = std::cell::Cell::new(0);
+        let choose = |sni: Option<&str>| {
+            let (g, cfg) = tls.for_sni(sni);
+            group.set(g);
+            cfg
+        };
+        let client = match uniproxy_tls::TlsStream::accept_with(tcp, early, choose, limit).await {
+            Ok(client) => client,
+            Err(e) => return w.lost(guest.ends, front, handshake_error(&e)),
+        };
+        let h2 = client.alpn() == Some(b"h2");
+        let info = ClientTls { group: group.get(), ..ClientTls::of(&client) };
+        let mut conn = ClientConn {
+            tls: Some(Rc::new(info)),
+            speaks: if h2 { Speaks::Http2 } else { Speaks::Http1 },
+            announced,
+            ready: rt::now(),
+            idle_ping,
+            proto,
+            ..ClientConn::of(front, guest, since, session)
+        };
+        if !w.welcomes(&mut conn).await {
+            return;
+        }
+        if h2 && w.svc.opts.h2_enabled {
+            crate::h2::serve_h2(client, rt::small_buf_pool().get(), conn, w).await;
+        } else {
+            serve_connection(client, None, conn, &w).await;
+        }
     }
 }
 

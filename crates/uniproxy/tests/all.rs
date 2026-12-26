@@ -50,6 +50,7 @@ mod master;
 mod mirror;
 #[cfg(target_os = "linux")]
 mod marks;
+mod mmdb;
 mod peers;
 mod peers_bulk;
 mod peers_memory;
@@ -65,6 +66,7 @@ mod site_logs;
 mod stderr;
 mod support;
 mod tcp_checks;
+mod tcp_instead;
 mod tcp_log;
 mod stick_log;
 mod tcp_stick;

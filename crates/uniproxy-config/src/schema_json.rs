@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 mod dns;
+mod fastcgi;
 mod log_profile;
 mod health;
 mod http3;
@@ -14,6 +15,8 @@ mod log_forward;
 mod mail;
 mod rings;
 mod server_socket;
+mod signed;
+mod ssi;
 mod peers;
 mod sites;
 mod spoe;
@@ -111,7 +114,9 @@ fn keepalive_schema(desc: &str) -> Value {
     })
 }
 
-fn object(props: Value, required: &[&str]) -> Value {
+fn object(mut props: Value, required: &[&str]) -> Value {
+    // (Snippets fit into every block.)
+    props["import"] = json!({ "$ref": "#/$defs/import" });
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -154,7 +159,7 @@ fn schema() -> Value {
             "server_state": server_state_schema(),
             "stats_file": { "type": "string", "minLength": 1, "description": "Файл счётчиков (HAProxy stats-file): читается при старте и пишется при плавной остановке. Относительный путь — от каталога конфигурации." },
             "http_errors": http_errors_schema(),
-            "fastcgi_apps": fastcgi_apps_schema(),
+            "fastcgi_apps": fastcgi::apps_schema(),
             "stick_tables": stick_tables_schema(),
             "bandwidth": bandwidth_schema(),
             "rings": rings::rings_schema(),
@@ -178,6 +183,7 @@ fn schema() -> Value {
             "sites": sites::sites_schema(),
             "tcp": tcp_schema(),
             "udp": udp::udp_schema(),
+            "snippets": { "type": "object", "additionalProperties": { "type": ["object", "array"] }, "description": "Повторяющиеся части конфига: имя и блок или список. Вставляются ключом import, ${имя} в них — аргументы." },
         },
         "$defs": {
             "duration": { "type": "string", "pattern": DURATION },
@@ -208,6 +214,18 @@ fn schema() -> Value {
             "forwardAuth": sites::forward_auth_schema(),
             "mirror": sites::mirror_schema(),
             "replace": sites::replace_schema(),
+            "visitorId": sites::visitor_id_schema(),
+            "charset": sites::charset_schema(),
+            "import": {
+                "description": "Вставить сюда содержимое snippets: имя, { имя: { аргумент: значение } } или список.",
+                "anyOf": [
+                    { "type": "string" },
+                    { "type": "object", "additionalProperties": { "type": "object" } },
+                    { "type": "array", "minItems": 1, "items": { "anyOf": [{ "type": "string" }, { "type": "object", "additionalProperties": { "type": "object" } }] } }
+                ]
+            },
+            "signed": signed::signed_schema(),
+            "ssi": ssi::ssi_schema(),
             "traceUse": tracing::trace_use_schema(),
             "maxBody": { "description": "Наибольшее тело запроса вместо limits.max_body; off — без ограничения. Больше — ответ 413.", "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/size" }] },
             "balance": { "type": "string", "pattern": BALANCE },
@@ -221,7 +239,9 @@ fn schema() -> Value {
             "acls": acls_schema(),
             "site": sites::site_schema(),
             "route": sites::route_schema(),
-            "fastcgiApp": fastcgi_app_schema(),
+            "fastcgiApp": fastcgi::app_schema(),
+            "uwsgi": fastcgi::gateway_schema(true),
+            "scgi": fastcgi::gateway_schema(false),
             "files": sites::files_schema(),
             "fastcgiUse": {
                 "description": "Имя приложения из fastcgi_apps или блок приложения, объявленный здесь.",
@@ -275,63 +295,13 @@ fn server_state_schema() -> Value {
     }), &["file"])
 }
 
-/// Приложение FastCGI (HAProxy fcgi-app). docroot обязателен.
-fn fastcgi_app_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["docroot"],
-        "properties": {
-            "docroot": { "type": "string", "pattern": "^/", "description": "Корень документов на хосте приложения (DOCUMENT_ROOT). Обязателен." },
-            "index": { "type": "string", "pattern": "^[^/]+$", "description": "Имя, которое дописывается к пути, оканчивающемуся на «/» (index.php)." },
-            "path_info": { "type": "string", "description": "Регулярное выражение пути: группа 1 — имя скрипта, группа 2 — PATH_INFO (необязательна)." },
-            "log_stderr": { "type": "boolean", "default": false, "description": "Строки STDERR приложения — в журнал." },
-            "pass_header": {
-                "type": "array",
-                "description": "Заголовки, которые передаются, хотя по умолчанию скрыты (Authorization). Proxy не передаётся никогда.",
-                "items": { "oneOf": [
-                    { "type": "string" },
-                    { "type": "object", "additionalProperties": false, "required": ["name"], "properties": {
-                        "name": { "type": "string" },
-                        "if": { "type": "string", "description": "Условие: ACL приложения или { выражение }." },
-                        "unless": { "type": "string", "description": "Условие: ACL приложения или { выражение }." }
-                    } }
-                ] }
-            },
-            "set_param": {
-                "type": "array",
-                "description": "Параметры, которые задаются или заменяют переменные CGI. Значение — строка в формате журнала.",
-                "items": { "type": "object", "additionalProperties": false, "required": ["name", "value"], "properties": {
-                    "name": { "type": "string" },
-                    "value": { "type": "string" },
-                    "if": { "type": "string", "description": "Условие: ACL приложения или { выражение }." },
-                    "unless": { "type": "string", "description": "Условие: ACL приложения или { выражение }." }
-                } }
-            },
-            "acls": { "type": "object", "additionalProperties": { "oneOf": [
-                { "type": "string" }, { "type": "array", "items": { "type": "string" } }
-            ] }, "description": "ACL только этого приложения: имя → условие в синтаксисе HAProxy." },
-            "keep_conn": { "type": "boolean", "default": true, "description": "Соединение с приложением остаётся для следующих запросов." }
-        }
-    })
-}
-
-/// `fastcgi_apps`: имя → приложение. Приложение объявляет docroot и то, что уходит в PARAMS.
-fn fastcgi_apps_schema() -> Value {
-    json!({
-        "type": "object",
-        "description": "Приложения FastCGI (HAProxy fcgi-app): имя → приложение. Маршрут берёт его по имени: fastcgi: имя.",
-        "additionalProperties": { "$ref": "#/$defs/fastcgiApp" }
-    })
-}
-
 fn http_errors_schema() -> Value {
     json!({
         "type": "object",
         "description": "Секции страниц ошибок HAProxy (http-errors): имя → коды. Сайт импортирует секцию через errorfiles.",
         "additionalProperties": {
             "type": "object",
-            "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
+            "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "416", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
             "additionalProperties": {
                 "description": "Путь к файлу с полным HTTP-ответом (errorfile) или блок {loc, code} (errorloc, errorloc303).",
                 "anyOf": [
@@ -597,6 +567,7 @@ fn log_schema() -> Value {
         },
         "to": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" }, "description": "Имена секций loggers: строки журнала уходят и в них тоже." },
         "send_hostname": { "type": "string", "pattern": "^[!-~]{1,255}$", "description": "Имя узла в заголовке syslog: default (run.node или имя компьютера), off (без имени) или своё имя. По умолчанию default." },
+        "fields": sites::log_fields_schema(),
         "format_sd": { "type": "string", "pattern": "^\\[", "maxLength": 4096, "description": "Structured data RFC 5424 для строк в формате rfc5424, строка log-format, начинающаяся с [. Значения экранируются, клиент не может закрыть блок." }
     }), &[])
 }
@@ -780,6 +751,8 @@ fn tcp_listener_schema() -> Value {
         "listen": { "anyOf": [{ "$ref": "#/$defs/address" }, listen_object(false)] },
         "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов этого listener-а." },
         "to": { "$ref": "#/$defs/backends" },
+        "return": { "type": "string", "maxLength": 65536, "description": "Вместо to: каждый клиент получает этот текст, и соединение закрывается. С %[...] — формат журнала." },
+        "pass": { "type": "string", "minLength": 1, "description": "Вместо to: соединение получает свой же адрес HTTP: http, https или имя из listen.more." },
         "balance": { "$ref": "#/$defs/tcpBalance" },
         "health": { "$ref": "#/$defs/health", "description": "По умолчанию проверка соединением (type: tcp)." },
         "timeouts": object(json!({
@@ -821,14 +794,14 @@ fn tcp_listener_schema() -> Value {
         "dontlog_null": { "type": "boolean", "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull)." },
         "routes": { "type": "array", "items": { "$ref": "#/$defs/tcpRoute" }, "description": "Маршруты к своим пулам серверов: первый, чьё условие if выполнено, берёт соединение; без совпадения — пул листенера (to)." }
     }), &["listen"]);
-    v["anyOf"] = json!([{ "required": ["to"] }, { "required": ["routes"] }]);
+    v["anyOf"] = json!([{ "required": ["to"] }, { "required": ["return"] }, { "required": ["pass"] }, { "required": ["routes"] }]);
     v
 }
 
 /// A route: a condition and its own pool. The keys it does not set are the listener's.
 fn tcp_route_schema() -> Value {
     const POOL: &[&str] = &[
-        "to", "balance", "hash", "health", "backend_tls", "server_socket", "stick", "use_server", "force_persist", "persist", "redispatch",
+        "to", "return", "pass", "balance", "hash", "health", "backend_tls", "server_socket", "stick", "use_server", "force_persist", "persist", "redispatch",
         "allbackups", "fullconn", "persist_rdp_cookie", "send_proxy", "retries", "abort_on_close", "alerts", "server_state",
     ];
     let listener = tcp_listener_schema();
@@ -860,7 +833,7 @@ fn tcp_route_schema() -> Value {
         ),
     );
     let mut v = object(Value::Object(props), &[]);
-    v["oneOf"] = json!([{ "required": ["to"] }, { "required": ["use_route"] }]);
+    v["oneOf"] = json!([{ "required": ["to"] }, { "required": ["return"] }, { "required": ["pass"] }, { "required": ["use_route"] }]);
     v
 }
 

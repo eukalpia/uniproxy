@@ -204,6 +204,6 @@ pub(super) fn server_cookie_of(d: &mut Diags, node: &Node) -> Option<ServerCooki
 }
 
 /// A cookie name or server value: 1 to 64 of ASCII letters, digits, `_`, `-` and `.`.
-fn cookie_token(s: &str) -> bool {
+pub(super) fn cookie_token(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }

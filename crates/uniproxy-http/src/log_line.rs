@@ -7,18 +7,53 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use uniproxy_acl::cond::AclSet;
+use uniproxy_acl::conv::Scratch;
+use uniproxy_acl::ctx::Ctx;
 use uniproxy_config::log_routes::{LineRoute, LogRoutes};
-use uniproxy_config::model::{LogFormat, LogProfile, LogStep, ProfileLine};
+use uniproxy_config::model::{LogFormat, LogProfile, LogStep, ProfileLine, RuleText};
 use uniproxy_rules::{LogFmt, Phase};
-use uniproxy_rules::logfmt::builtin;
+use uniproxy_rules::logfmt::{LogInfo, builtin};
 
 use crate::failure_log::FailureLog;
 
 /// How an access line is written.
 pub(crate) enum Line {
     Default,
-    Json,
+    /// With more fields, mostly none.
+    Json(JsonFields),
     Format(LogFmt),
+}
+
+/// The fields that the configuration adds to the lines in JSON (`log.fields`).
+#[derive(Default)]
+pub struct JsonFields(Vec<(String, LogFmt)>);
+
+impl JsonFields {
+    pub fn compile(route: &LineRoute, acls: &AclSet) -> Result<JsonFields, String> {
+        let one = |(name, text): &(String, RuleText)| match LogFmt::compile_log(&text.text, acls) {
+            Ok(format) => Ok((name.clone(), format)),
+            Err(e) => Err(format!("{}:{}:{}: log.fields: {name}: {e}", text.file, text.line, text.col)),
+        };
+        route.fields.iter().map(one).collect::<Result<_, _>>().map(JsonFields)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Adds the fields to `out`, as [`uniproxy_log::format_json_with`] takes them.
+    pub fn render(&self, ctx: &dyn Ctx, info: &dyn LogInfo, scratch: &mut Scratch, out: &mut Vec<u8>) {
+        let mut value = Vec::new();
+        for (name, format) in &self.0 {
+            value.clear();
+            format.render_raw(ctx, info, scratch, &mut value);
+            uniproxy_log::push_json_field(out, name, &value);
+        }
+    }
+
+    fn formats(&self) -> impl Iterator<Item = &LogFmt> {
+        self.0.iter().map(|(_, format)| format)
+    }
 }
 
 /// One layout: the logger that writes it, the line, the structured data and the failure lines.
@@ -39,7 +74,7 @@ impl LineSpec {
     fn compile(route: &LineRoute, separate_errors: bool, acls: &AclSet) -> Result<LineSpec, String> {
         let line = match &route.format {
             LogFormat::Default => Line::Default,
-            LogFormat::Json => Line::Json,
+            LogFormat::Json => Line::Json(JsonFields::compile(route, acls)?),
             LogFormat::Haproxy(text) => {
                 let text = match text.as_str() {
                     "httplog" => builtin::HTTPLOG,
@@ -58,15 +93,21 @@ impl LineSpec {
 
     /// Whether the line or the structured data says something of the connection to the server.
     fn asks_of_server(&self) -> bool {
-        matches!(&self.line, Line::Format(f) if f.asks_of_server()) || self.sd.as_ref().is_some_and(LogFmt::asks_of_server)
+        let line = match &self.line {
+            Line::Default => false,
+            Line::Json(fields) => fields.formats().any(LogFmt::asks_of_server),
+            Line::Format(f) => f.asks_of_server(),
+        };
+        line || self.sd.as_ref().is_some_and(LogFmt::asks_of_server)
     }
 
     fn counts_lines(&self) -> bool {
         let line = match &self.line {
-            Line::Format(f) => Some(f),
-            Line::Default | Line::Json => None,
+            Line::Default => false,
+            Line::Json(fields) => fields.formats().any(LogFmt::counts_lines),
+            Line::Format(f) => f.counts_lines(),
         };
-        line.into_iter().chain(&self.sd).any(LogFmt::counts_lines)
+        line || self.sd.as_ref().is_some_and(LogFmt::counts_lines)
     }
 }
 

@@ -91,7 +91,7 @@ fn app_of(s: &Section, diags: &mut Diags) -> Option<FastcgiApp> {
     if !ok {
         return None;
     }
-    Some(FastcgiApp { docroot, index, path_info, log_stderr, pass_header, set_param, acls, keep_conn })
+    Some(FastcgiApp { docroot, index, path_info, log_stderr, pass_header, set_param, acls, keep_conn, ..FastcgiApp::default() })
 }
 
 /// The condition after a `pass-header` or `set-param` name: nothing, or `if ...` / `unless ...`.

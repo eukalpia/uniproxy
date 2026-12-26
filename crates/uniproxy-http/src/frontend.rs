@@ -33,7 +33,7 @@ impl FrontId {
         FrontId(u16::try_from(i + 2).expect("the build has refused so many addresses"))
     }
 
-    pub(crate) fn index(self) -> usize {
+    pub fn index(self) -> usize {
         self.0.into()
     }
 
