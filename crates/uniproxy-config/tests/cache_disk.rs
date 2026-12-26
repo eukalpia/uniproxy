@@ -49,7 +49,17 @@ fn two_sites_have_two_directories() {
         errs(&format!("sites:\n{}{}", site("a.com", a), site("b.com", b)))
     };
     assert!(sites("/var/cache/a", "/var/cache/b").is_empty());
-    for same in ["/var/cache/a", "/var//cache/a/", "/var/cache/./a"] {
+    // One beside the files of the other, or a name that only looks like one of its parts.
+    for (a, b) in [("/var/cache/a", "/var/cache/a/b"), ("/var/cache/a", "/var/cache/a/0x"), ("/var/cache/a", "/var/cache/ab"), ("a", "b"), ("a", "../a")] {
+        assert_eq!(sites(a, b), [""; 0], "{a} {b}");
+    }
+    let here = std::env::current_dir().unwrap().join("cache");
+    let here = here.to_str().unwrap();
+    for (a, b) in [("cache", "./cache/"), ("cache", "x/../cache"), ("cache", here), (here, "cache"), ("/var/cache/a/3f", "/var/cache/a"), ("/var/cache/a", "/var/cache/a/3f/00")] {
+        let errors = sites(a, b);
+        assert!(errors.len() == 1 && errors[0].contains("уже занят кешем сайта a.com"), "{a} {b}: {errors:?}");
+    }
+    for same in ["/var/cache/a", "/var//cache/a/", "/var/cache/./a", "/var/cache/b/../a"] {
         let errors = sites("/var/cache/a", same);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].starts_with("config.yaml:7:") && errors[0].contains("каталог /var/cache/a уже занят кешем сайта a.com"), "{errors:?}");

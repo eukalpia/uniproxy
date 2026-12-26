@@ -6,7 +6,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::exec::count_panic;
+use crate::exec::{count_panic, discard};
 use crate::time::sleep;
 
 /// Runs what `task` makes until it ends by itself. A panic in a task ends it (see
@@ -15,14 +15,19 @@ use crate::time::sleep;
 pub async fn keep_running<F: Future<Output = ()>>(what: &str, pause: Duration, mut task: impl FnMut() -> F) {
     loop {
         let ended = {
-            let mut running = pin!(task());
+            let mut running = pin!(Some(task()));
             // What the task shares with others it changes in single steps, as every task here that may
             // be dropped at any point.
-            poll_fn(|cx| match catch_unwind(AssertUnwindSafe(|| running.as_mut().poll(cx))) {
-                Ok(polled) => polled.map(|()| true),
-                Err(_) => Poll::Ready(false),
+            let ended = poll_fn(|cx| {
+                let poll = || running.as_mut().as_pin_mut().map_or(Poll::Ready(()), |running| running.poll(cx));
+                match catch_unwind(AssertUnwindSafe(poll)) {
+                    Ok(polled) => polled.map(|()| true),
+                    Err(_) => Poll::Ready(false),
+                }
             })
-            .await
+            .await;
+            discard(|| running.set(None));
+            ended
         };
         if ended {
             return;

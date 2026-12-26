@@ -50,6 +50,15 @@ fn a_later_version_is_read_by_the_fields_of_the_first() {
     assert_eq!(parse_traceparent(format!("{later}what").as_bytes()), None);
 }
 
+/// The list goes on to the server as it is: it is text, or nothing.
+#[test]
+fn a_tracestate_has_no_line_ends() {
+    assert_eq!(state(&["a=1 ,\tb=2\t", " c=3"]).as_deref(), Some("a=1 ,\tb=2\t, c=3"));
+    for bad in ["a=1\r\n", "\na=1", "a=1,\r", "a=1\x0c,b=2", "a=1\r\nx: y", "\r\n"] {
+        assert_eq!(state(&[bad]), None, "{bad:?}");
+    }
+}
+
 #[test]
 fn tracestate_lists() {
     assert_eq!(state(&["rojo=00f067aa0ba902b7,congo=t61rcWkgMzE"]).as_deref(), Some("rojo=00f067aa0ba902b7,congo=t61rcWkgMzE"));

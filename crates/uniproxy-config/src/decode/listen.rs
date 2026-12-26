@@ -1,5 +1,7 @@
 //! Блок `listen`, слушатели и проверка конфликтов портов.
 
+use std::collections::HashSet;
+
 use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
@@ -218,11 +220,30 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
     block
 }
 
+/// Откуда у сайта без своих файлов возьмётся сертификат.
+pub(super) struct CertSources<'a> {
+    /// У `tls` есть общие сертификаты. Есть ли среди них нужное имя, видно только при запуске, когда файлы
+    /// прочитаны.
+    pub(super) shared: bool,
+    pub(super) tls: Option<&'a GlobalTls>,
+    pub(super) acme: &'a [NamedAcme],
+}
+
+impl CertSources<'_> {
+    /// Нужен ли сайту с таким `tls` открытый `listen.http`. (О секции, которой нет, сказано раньше.)
+    pub(super) fn need_http(&self, tls: &TlsMode) -> bool {
+        let TlsMode::Auto { section } = tls else { return false };
+        let challenge = match self.acme.iter().find(|a| a.name == *section) {
+            Some(a) => Some(a.section.challenge),
+            None => self.tls.filter(|_| section == super::acme::DEFAULT).map(|t| t.acme_challenge),
+        };
+        !self.shared && challenge == Some(AcmeChallengeType::Http01)
+    }
+}
+
 /// Согласует `tls` сайтов с выключенными слушателями. При `https: off` сайт без своего `tls`
-/// работает по HTTP; всё, что просит недоступный порт явно, — ошибка. `has_certs`: у `tls` есть свои
-/// сертификаты, и сайту без `tls` может не понадобиться автоматический. Есть ли среди них нужное имя,
-/// видно только при запуске, когда файлы прочитаны. (Сайты `listen.more` — в `listen_more`.)
-pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site], has_certs: bool) {
+/// работает по HTTP; всё, что просит недоступный порт явно, — ошибка. (Сайты `listen.more` — в `listen_more`.)
+pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site], certs: &CertSources<'_>) {
     let (http_off, https_off) = (listen.http.is_off(), listen.https.is_off());
     if https_off {
         for s in sites.iter_mut().filter(|s| s.listener.is_none() && matches!(s.tls, TlsMode::Auto { .. })) {
@@ -230,19 +251,18 @@ pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Opti
         }
     }
     let Some(Entry { value: Node { kind: Kind::Map(entries), .. }, .. }) = sites_entry else { return };
+    let need_http: HashSet<&str> = sites.iter().filter(|s| s.listener.is_none() && certs.need_http(&s.tls)).map(|s| s.host.as_str()).collect();
     for site in entries.iter().filter(|site| split_key(&site.key).1.is_none()) {
         let Kind::Map(keys) = &site.value.kind else { continue };
         let tls = get(keys, "tls").map(|e| &e.value);
         let client_auth = get(keys, "client_auth");
         let pos = tls.map_or_else(|| client_auth.map_or(site.value.pos, |e| e.key_pos), |n| n.pos);
         let off = matches!(tls, Some(Node { kind: Kind::Scalar { text, .. }, .. }) if text == "off");
-        let internal = matches!(tls, Some(Node { kind: Kind::Scalar { text, .. }, .. }) if text == "internal");
-        let files = matches!(tls, Some(Node { kind: Kind::Map(_), .. }));
         let problem = match (http_off, https_off) {
             (true, true) => "сайт недоступен: listen.http и listen.https выключены",
             (_, true) if !off && (tls.is_some() || client_auth.is_some()) => "сайту нужен HTTPS, а listen.https выключен",
             (true, _) if off => "сайт работает только по HTTP (tls: off), а listen.http выключен",
-            (true, _) if !files && !has_certs && !internal => "автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
+            (true, _) if need_http.contains(site.key.to_ascii_lowercase().as_str()) => "автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
             _ => continue,
         };
         d.err(pos, problem, None);

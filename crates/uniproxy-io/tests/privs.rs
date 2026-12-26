@@ -10,6 +10,18 @@ fn lookups_by_name_and_number() {
     assert_eq!(lookup_group("4243").unwrap(), 4243);
 }
 
+/// The group and the name are those of the entry, however the user is named.
+#[test]
+fn a_user_is_the_same_by_name_and_by_number() {
+    for name in ["root", "daemon", "nobody"] {
+        let by_name = lookup_user(name).unwrap();
+        // (On macOS -2 is a number of 32 bits, too.)
+        assert_eq!(lookup_user(&by_name.uid.to_string()).unwrap(), by_name);
+    }
+    let nobody = lookup_user("4242").unwrap();
+    assert_eq!((nobody.gid, nobody.name.as_str()), (4242, "4242"), "a number without an entry");
+}
+
 #[test]
 fn an_empty_drop_does_nothing_and_an_unprivileged_drop_fails_loudly() {
     drop_privileges(&Drop::default()).unwrap();

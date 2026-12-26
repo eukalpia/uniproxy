@@ -5,6 +5,7 @@ use crate::model::*;
 use crate::syntax::Node;
 
 use crate::value;
+use super::listen::Listener;
 use super::util::{block, bool_value, fields, get, parse_count, path_text, plain_typed, required, text, typed, valid_ident};
 use std::net::IpAddr;
 
@@ -180,6 +181,18 @@ fn decode_members(d: &mut Diags, node: &Node) -> Option<Vec<PeerDef>> {
         }
     }
     ok.then_some(out)
+}
+
+/// Адреса, которые открывает эта машина: своего члена каждой секции, у которой есть таблицы. Чьё имя — имя
+/// хоста, видно только там, где прокси работает: секции без `localpeer` здесь нет.
+pub(super) fn opened(peers: &[PeersDef], tables: &[StickTableDef]) -> Vec<(Listener, Pos)> {
+    let has_tables = |p: &&PeersDef| tables.iter().any(|t| t.peers.as_ref().is_some_and(|r| r.name == p.name));
+    let own = |p: &PeersDef| {
+        let m = p.members.iter().find(|m| Some(&m.name) == p.localpeer.as_ref())?;
+        let pos = Pos { line: m.line, col: 1 };
+        Some((Listener { addr: m.address.clone(), pos: Some(pos), default_label: None }, pos))
+    };
+    peers.iter().filter(has_tables).filter_map(own).collect()
 }
 
 /// Checks that `localpeer` names a member, and that every `peers` reference of a stick table

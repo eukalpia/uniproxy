@@ -15,7 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::Mutex;
 
-use uniproxy_addr::Addr;
+use uniproxy_addr::{Addr, Kind, MOST};
 
 use crate::sock::{self, ListenOpts, Sock};
 
@@ -34,10 +34,13 @@ pub enum Place {
 }
 
 impl Place {
-    /// The place of `s`.
-    fn of(s: &Sock) -> Option<Place> {
-        let addr = sock::bound_to(s)?;
-        if sock::is_datagram(s) { addr.inet().map(Place::Udp) } else { Some(Place::Stream(addr)) }
+    /// Whether `s` is bound here.
+    fn has(self, s: &Sock) -> bool {
+        match (self, sock::bound_as(s)) {
+            (Place::Udp(here), Some(Addr::Ip(addr))) => here == addr && sock::is_datagram(s),
+            (Place::Stream(here), Some(addr)) => is_same(here, addr) && !sock::is_datagram(s),
+            _ => false,
+        }
     }
 
     fn parse(text: &str) -> Option<Place> {
@@ -46,6 +49,12 @@ impl Place {
             None => text.parse().ok().map(Place::Stream),
         }
     }
+}
+
+/// (A name of the longest kind leaves no room for the padding: with it and without it, it is one address.)
+fn is_same(a: Addr, b: Addr) -> bool {
+    let no_file = |a: Addr| a.unix().filter(|a| a.kind() != Kind::File && a.name().len() == MOST);
+    a == b || no_file(a).zip(no_file(b)).is_some_and(|(a, b)| a.name() == b.name())
 }
 
 /// `10.0.0.1:80`, `unix:/run/app.sock`, `udp:10.0.0.1:514`
@@ -134,7 +143,7 @@ fn parse_inherited(raw: &str) -> HashMap<Place, Vec<Sock>> {
             // SAFETY: `is_open_fd` confirmed `fd > 2` is open; we take ownership only after
             // checking it is a socket of that kind on that address, forgetting it otherwise.
             let s = unsafe { Sock::from_raw(fd) };
-            if Place::of(&s) == Some(place) {
+            if place.has(&s) {
                 seen.insert(fd);
                 let _ = set_cloexec(fd, true);
                 socks.push(s);
@@ -272,5 +281,45 @@ mod tests {
         let got2 = adopted.remove(&Place::Stream(addr2.into())).unwrap_or_default();
         assert_eq!(got2.len(), 1);
         assert_eq!(got2[0].as_raw_fd(), fd2);
+    }
+
+    /// A socket that a worker does not know again stays with the master, and nobody serves it.
+    fn is_known_again(place: Place, opts: &ListenOpts) {
+        let socks = open(place, 2, opts).unwrap_or_else(|e| panic!("{place}: {e}"));
+        // A port has been found for port 0.
+        let with_port = |addr: SocketAddr| SocketAddr::new(addr.ip(), sock::local_addr(&socks[0]).unwrap().port());
+        let place = match place {
+            Place::Udp(addr) => Place::Udp(with_port(addr)),
+            Place::Stream(Addr::Ip(addr)) => Place::Stream(with_port(addr).into()),
+            of_a_name => of_a_name,
+        };
+        let fds: Vec<RawFd> = socks.into_iter().map(|s| std::mem::ManuallyDrop::new(s).as_raw_fd()).collect();
+        let mut adopted = parse_inherited(&encode(&[(place, fds.clone())]));
+        let got = adopted.remove(&place).unwrap_or_default();
+        assert_eq!(got.iter().map(AsRawFd::as_raw_fd).collect::<Vec<_>>(), fds, "{place}");
+    }
+
+    #[test]
+    fn a_worker_knows_every_kind_of_address_again() {
+        let both = ListenOpts { v6only: Some(false), ..ListenOpts::default() };
+        for text in ["127.0.0.1:0", "[::1]:0", "[::ffff:127.0.0.1]:0", "0.0.0.0:0", "[::]:0"] {
+            let addr: SocketAddr = text.parse().unwrap();
+            is_known_again(Place::Stream(addr.into()), &both);
+            is_known_again(Place::Udp(addr), &both);
+        }
+        let file = std::env::temp_dir().join(format!("uniproxy-known-{}.sock", std::process::id()));
+        is_known_again(Place::parse(&format!("unix:{}", file.display())).unwrap(), &both);
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_worker_knows_names_without_a_file_again() {
+        for (i, kind) in ["abns", "abnsz"].into_iter().enumerate() {
+            for len in [20, MOST - 1, MOST] {
+                let name = format!("{kind}:{:x>len$}", format!("uniproxy-{i}-{}", std::process::id()));
+                is_known_again(Place::parse(&name).unwrap(), &ListenOpts::default());
+            }
+        }
     }
 }

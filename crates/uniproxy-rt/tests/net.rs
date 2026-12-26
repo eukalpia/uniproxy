@@ -351,6 +351,65 @@ fn what_must_go_on_goes_on_after_a_panic() {
     assert!(lines[0].contains("the check of a has stopped"), "{lines:?}");
 }
 
+/// Panics when it is dropped, once `armed`.
+struct Bad(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Drop for Bad {
+    fn drop(&mut self) {
+        assert!(!self.0.get(), "simulated bug in a destructor");
+    }
+}
+
+/// A future that holds its [`Bad`] until it is dropped itself.
+struct Holds {
+    _until: Bad,
+    says: std::task::Poll<()>,
+}
+
+impl Future for Holds {
+    type Output = ();
+    fn poll(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        self.says
+    }
+}
+
+#[test]
+fn a_destructor_that_panics_ends_its_task_alone() {
+    rt::block_on(async {
+        let armed = || std::rc::Rc::new(std::cell::Cell::new(true));
+        // At the end of the task, and when it is broken off.
+        rt::spawn(Holds { _until: Bad(armed()), says: std::task::Poll::Ready(()) });
+        let waits = rt::spawn(Holds { _until: Bad(armed()), says: std::task::Poll::Pending });
+        rt::sleep(Duration::from_millis(5)).await;
+        assert_eq!(rt::panicked_tasks(), 1);
+        waits.abort();
+        assert_eq!(rt::panicked_tasks(), 2);
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let tells = done.clone();
+        rt::spawn(async move { tells.set(true) });
+        rt::sleep(Duration::from_millis(5)).await;
+        assert!(done.get());
+    });
+}
+
+/// What has ended by itself is not begun again for the sake of its destructor.
+#[test]
+fn what_must_go_on_survives_a_destructor_that_panics() {
+    let ((), lines) = rt::note::capture(|| {
+        rt::block_on(async {
+            let armed = std::rc::Rc::new(std::cell::Cell::new(true));
+            let runs = std::cell::Cell::new(0);
+            let task = || {
+                runs.set(runs.get() + 1);
+                Holds { _until: Bad(armed.clone()), says: std::task::Poll::Ready(()) }
+            };
+            rt::keep_running("the check of a", Duration::from_millis(1), task).await;
+            assert_eq!((runs.get(), rt::panicked_tasks()), (1, 1));
+        });
+    });
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
 #[test]
 fn datagrams_come_one_by_one_and_only_from_the_peer() {
     rt::block_on(async {

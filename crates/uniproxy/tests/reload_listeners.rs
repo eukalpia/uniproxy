@@ -87,6 +87,28 @@ fn the_socket_of_http3_is_closed_as_well() {
     drop(connect(https));
 }
 
+/// A client of a port that nobody serves would wait for an answer that never comes.
+#[test]
+fn a_port_that_nobody_would_serve_is_not_opened() {
+    let (http, https, peer) = (free_port(), free_port(), free_port());
+    let pem = write_config("idle-ports-pem", &tls::leaf(&["b.test"]).both());
+    let list = write_config("idle-ports-list", &format!("{}\n", pem.display()));
+    let of = |site: &str, table: &str| {
+        let text = format!(
+            "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\" }}\nlog: {{ access: off }}\ntls: {{ crt_lists: [{list:?}] }}\n\
+             peers:\n  pp: {{ localpeer: here, members: {{ here: {{ address: \"127.0.0.1:{peer}\" }} }} }}\n{table}\
+             sites:\n  {site}:\n    routes:\n      - redirect: {{ to: \"https://b.test/\", code: 302 }}\n"
+        );
+        write_config("idle-ports", &text)
+    };
+    let m = Master::start(&of("a.test", ""));
+    drop(connect(http));
+    assert_eq!([is_refused(https), is_refused(peer)], [true; 2], "{:?}", m.said());
+    of("b.test", "stick_tables:\n  t: { type: ip, size: 1k, peers: pp }\n");
+    m.reload();
+    assert_eq!([is_refused(https), is_refused(peer)], [false; 2], "{:?}", m.said());
+}
+
 /// The old worker lives on for the clients that it has. A command that it took would be lost.
 #[test]
 fn commands_go_to_the_worker_that_serves() {
@@ -111,6 +133,23 @@ fn commands_go_to_the_worker_that_serves() {
         assert!(said.starts_with(&format!("{weight} ")), "{weight}: {said}");
     }
     assert!(echoes(&mut held, b"after"));
+}
+
+/// The address of a listener with a socket for each thread cannot become the one of a listener with one.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn a_reload_that_would_leave_sockets_without_a_reader_is_refused() {
+    use crate::support::BIN;
+    use std::process::Command;
+    let port = free_port();
+    let config = listen("fewer-sockets", &[port], echo());
+    let m = Master::run(Command::new(BIN).arg("-c").arg(&config).args(["--threads", "4"]));
+    m.hears("running worker ");
+    write_config("fewer-sockets", &format!("listen: {{ admin: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\ntcp:\n  - {{ listen: \"127.0.0.1:{}\", to: \"127.0.0.1:9\", health: off }}\n", free_port()));
+    kill("-HUP", m.pid());
+    m.hears("reload failed, the running worker keeps serving: 127.0.0.1:");
+    let served = (0..64).filter(|i: &u32| echoes(&mut connect(port), &i.to_be_bytes())).count();
+    assert_eq!(served, 64);
 }
 
 /// A container may get fewer processors while it runs. The sockets are as many as before, and the kernel

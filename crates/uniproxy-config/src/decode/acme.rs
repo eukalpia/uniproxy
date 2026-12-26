@@ -187,10 +187,18 @@ fn decode_crt_store_entry(d: &mut Diags, node: &Node) -> Option<CrtStoreAcme> {
             return None;
         }
     };
-    let domains: Vec<String> = match get(entries, "domains") {
-        Some(e) => string_list(d, &e.value, "domains")?.into_iter().map(|(name, _)| name.to_ascii_lowercase()).collect(),
-        None => Vec::new(),
-    };
+    let mut domains = Vec::new();
+    if let Some(e) = get(entries, "domains") {
+        for (name, pos) in string_list(d, &e.value, "domains")? {
+            let lower = name.to_ascii_lowercase();
+            // The first one is also the name of the directory where the certificate is kept.
+            if !value::is_host_name(lower.strip_prefix("*.").unwrap_or(&lower)) {
+                d.err(pos, format!("crt_store: неверное имя \"{name}\""), Some("допустимы буквы, цифры, дефис и точки; шаблон: \"*.example.com\"".into()));
+                return None;
+            }
+            domains.push(lower);
+        }
+    }
     let mut ips = Vec::new();
     if let Some(e) = get(entries, "ips") {
         d.err(e.key_pos, "crt_store: ips пока не поддерживается: сертификаты на IP-адреса не выдаются".to_string(), Some("задайте domains".into()));

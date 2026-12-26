@@ -42,6 +42,8 @@ pub struct System {
     pub refuses: bool,
     /// Calls that change an address.
     pub calls: usize,
+    /// The system takes all others away with this one, as it is the first one of their network.
+    pub first_of_all: Option<IpAddr>,
 }
 
 impl World for System {
@@ -70,7 +72,9 @@ impl World for System {
 
     fn remove(&mut self, _: &str, address: Shared) -> io::Result<()> {
         self.calls += 1;
-        self.addresses.remove(&address.ip);
+        if self.addresses.remove(&address.ip).is_some() && self.first_of_all == Some(address.ip) {
+            self.addresses.clear();
+        }
         Ok(())
     }
 
@@ -122,7 +126,7 @@ impl Lan {
         let mut lan = Lan { now, machines: Vec::new(), nowhere: Duration::ZERO, twice: Duration::ZERO, believed: usize::MAX };
         for (i, sections) in configurations.into_iter().enumerate() {
             let own = Some(IpAddr::from([10, 0, 0, i as u8 + 1]));
-            let system = System { now, own, up: true, addresses: HashMap::new(), out: Vec::new(), announced: Vec::new(), said: Vec::new(), refuses: false, calls: 0 };
+            let system = System { now, own, up: true, addresses: HashMap::new(), out: Vec::new(), announced: Vec::new(), said: Vec::new(), refuses: false, calls: 0, first_of_all: None };
             lan.machines.push(Machine { node: Node::default(), system, alive: true, part: 0 });
             lan.start(i, sections);
         }

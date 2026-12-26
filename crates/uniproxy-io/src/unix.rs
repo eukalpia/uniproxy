@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use uniproxy_addr::{Addr, UnixAddr};
 
-use crate::file::safe;
+use crate::file::socket::SocketName;
 use crate::sock::{ListenOpts, Sock, new_socket};
 use crate::sys::{self, cvt};
 
@@ -36,43 +36,36 @@ pub fn socket() -> io::Result<Sock> {
 /// Creates a listening socket called `at`. A file that a listener has left behind is replaced;
 /// one that somebody listens on, or that is something else, is not.
 pub(crate) fn listen(at: UnixAddr, opts: &ListenOpts) -> io::Result<Sock> {
-    if let Some(path) = at.path() {
-        safe::verify_parent_for_bind(path)?;
-        make_room(path, at)?;
+    let name = at.path().map(SocketName::at).transpose()?;
+    if let Some(name) = &name {
+        make_room(name, at)?;
     }
     let s = socket()?;
     let (storage, len) = sys::sockaddr_from(&at.into())?;
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
     cvt(unsafe { libc::bind(s.as_raw_fd(), (&raw const storage).cast(), len) })?;
     let listening = || {
-        if let Some(path) = at.path() {
+        if let Some(name) = &name {
             // Nobody can connect before `listen`: so nobody comes in before the rights are right.
-            safe::set_socket_access(path, opts.access.uid, opts.access.gid, opts.access.mode)?;
+            name.set_access(opts.access.uid, opts.access.gid, opts.access.mode)?;
         }
         // SAFETY: listen(2) has no memory preconditions.
         cvt(unsafe { libc::listen(s.as_raw_fd(), opts.backlog) }).map(drop)
     };
     if let Err(e) = listening() {
-        if let Some(path) = at.path() {
-            let _ = safe::unlink_socket_no_follow(path, None);
-        }
+        let _ = name.map(|name| name.remove(None));
         return Err(e);
     }
     Ok(s)
 }
 
-fn make_room(path: &Path, at: UnixAddr) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-        Ok(m) if !m.file_type().is_socket() => {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "there is a file of this name that is not a socket"));
-        }
-        Ok(_) => {}
+fn make_room(name: &SocketName, at: UnixAddr) -> io::Result<()> {
+    if !name.is_taken()? {
+        return Ok(());
     }
     match connect(&socket()?, at) {
         // Nobody listens there any more.
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && !is_full(&e) => safe::unlink_socket_no_follow(path, None),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && !is_full(&e) => name.remove(None),
         Ok(()) => Err(io::ErrorKind::AddrInUse.into()),
         Err(e) if is_full(&e) => Err(io::ErrorKind::AddrInUse.into()),
         Err(e) => Err(e),
@@ -134,6 +127,6 @@ fn id(path: &Path) -> Option<(u64, u64)> {
 impl Drop for SocketFile {
     fn drop(&mut self) {
         // What stays is replaced by the next listener.
-        let _ = safe::unlink_socket_no_follow(&self.path, Some(self.id));
+        let _ = SocketName::at(&self.path).and_then(|name| name.remove(Some(self.id)));
     }
 }

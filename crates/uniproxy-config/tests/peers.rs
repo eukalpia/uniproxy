@@ -205,3 +205,26 @@ fn a_member_shard_above_shards_is_one_error() {
     let e = errs("peers:\n  pp:\n    shards: 2\n    members:\n      pb: { address: \"10.0.0.2:1\", shard: 3 }\nsites:\n  a.com:\n    to: a:1\n");
     assert_eq!(e.len(), 1, "{e:?}");
 }
+
+/// The address of this machine is a port that is opened, like all others.
+#[test]
+fn the_port_of_the_local_member_is_no_other_listener_s() {
+    let text = |tables: &str, more: &str| format!("{PEERS}{tables}{more}sites:\n  a.com:\n    to: a:1\n");
+    let table = "stick_tables:\n  t: { type: ip, size: 1k, peers: pp }\n";
+    let taken = [
+        "listen: { http: \"127.0.0.1:10000\" }\n",
+        "listen: { admin: \":10000\" }\n",
+        "tcp:\n  - { listen: \"127.0.0.1:10000\", to: \"b:1\" }\n",
+        "log_forwards:\n  f: { bind: \"127.0.0.1:10000\", log: [\"stdout local0\"] }\n",
+    ];
+    for more in taken {
+        let e = errs(&text(table, more));
+        assert!(e.len() == 1 && e[0].starts_with("config.yaml:5:1: порт 10000 уже занят"), "{more}: {e:?}");
+        // A section that no table names opens nothing.
+        assert_eq!(errs(&text("", more)), [""; 0]);
+    }
+    // The other members are on other machines.
+    assert_eq!(errs(&text(table, "listen: { http: \"10.0.0.2:10000\" }\n")), [""; 0]);
+    let twice = format!("{}  qq:\n    localpeer: pa\n    members:\n      pa: {{ address: \":10000\" }}\nstick_tables:\n  t: {{ type: ip, size: 1k, peers: pp }}\n  u: {{ type: ip, size: 1k, peers: qq }}\nsites:\n  a.com:\n    to: a:1\n", PEERS);
+    assert!(errs(&twice).iter().any(|e| e.contains("порт 10000 уже занят")), "{:?}", errs(&twice));
+}

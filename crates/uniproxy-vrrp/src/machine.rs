@@ -207,13 +207,18 @@ impl Machine {
         }
     }
 
-    /// Other settings from now on. A master stays one until it hears a better one.
+    /// Other settings from now on. A master stays one until it hears a better one. Whom the addresses belong to
+    /// does not wait for them: it hears nobody any more.
     pub fn change(&mut self, settings: Settings, now: Instant) {
         if settings == self.settings {
             return;
         }
         self.settings = settings;
-        let patience = |theirs| self.patience(theirs);
+        let owner = self.settings.priority == OWNER;
+        if owner {
+            self.earliest = None;
+        }
+        let patience = |theirs| if owner { Duration::ZERO } else { self.patience(theirs) };
         self.state = match self.state {
             State::Backup { theirs, lower, left, .. } => State::Backup { down: now + patience(theirs), heard: now, theirs, lower, left },
             State::Master { answered, .. } => State::Master { next: now, answered },
@@ -286,6 +291,7 @@ impl Machine {
             State::Initialize => Vec::new(),
             State::Backup { heard, lower, left, .. } => {
                 let why = match lower {
+                    _ if self.settings.priority == OWNER => Why::Owner,
                     _ if left => Why::MasterLeft,
                     Some((_, from, priority)) => Why::Preempted(from, priority),
                     None => Why::Silence(now.saturating_duration_since(heard)),

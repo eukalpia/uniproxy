@@ -97,14 +97,26 @@ fn nameless() -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+/// A file that has a name for a moment: one that nobody can have made before, and that only its owner may read.
 #[cfg(not(target_os = "linux"))]
 fn nameless() -> io::Result<File> {
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    let path = std::env::temp_dir().join(format!("uniproxy-board-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-    let file = File::options().read(true).write(true).create_new(true).open(&path)?;
-    std::fs::remove_file(&path)?;
-    Ok(file)
+    nameless_in(&std::env::temp_dir())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn nameless_in(dir: &std::path::Path) -> io::Result<File> {
+    use std::hash::{BuildHasher, RandomState};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut tries = 0u32;
+    loop {
+        // (Every `RandomState` has keys of its own.)
+        let path = dir.join(format!("uniproxy-board-{:016x}", RandomState::new().hash_one(tries)));
+        match File::options().read(true).write(true).create_new(true).mode(0o600).open(&path) {
+            Ok(file) => return std::fs::remove_file(&path).map(|()| file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -137,6 +149,18 @@ mod tests {
             }
         });
         assert!(reader.read().is_some());
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn the_file_is_for_its_owner_alone_and_has_no_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("uniproxy-nameless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = nameless_in(&dir).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

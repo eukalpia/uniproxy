@@ -11,6 +11,7 @@ use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::{Admin, HostNames};
 use uniproxy_config::Config;
 use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, RunAs, SendHostname, TcpListener};
+use uniproxy_core::agents::{AgentSet, EngineConfig, LogCallback};
 use uniproxy_core::gate::Global;
 use uniproxy_core::health::Begun;
 use uniproxy_core::mail::{Alert, Mail};
@@ -75,6 +76,10 @@ pub(crate) struct Services {
     peers: Option<Peers>,
     /// Shared stick tables for periodic expiry purging on the checks background thread.
     stick: stick::Shared,
+    /// The engines of `spoe`, until [`Services::start_after_drop`]: they connect to their agents at once.
+    agents: Mutex<Vec<EngineConfig>>,
+    /// Who the rules ask.
+    lookups: Arc<LookupSet>,
 }
 
 /// The handles of one thread, one per logger, each taken once.
@@ -190,10 +195,7 @@ impl Services {
         let rings = Arc::new(rings::create(&config.rings)?);
         let around = Around { rings: rings.clone(), names: crate::log_servers::find(config)?, patient: lifecycle::after_crash() };
         let loggers = loggers(config, &routes, &around)?;
-        if !config.spoe.is_empty() {
-            let agents = start_spoe_agents(config, &around)?;
-            lookups.ask_agents(agents);
-        }
+        let agents = Mutex::new(spoe_engines(config, &around)?);
         let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &around, runtime)?;
         log_forwards.iter().for_each(|f| lifecycle::at_the_end(f.last_words()));
         // Each thread gets its own handle per handle spec: its ring, and the tag of the spec.
@@ -289,7 +291,7 @@ impl Services {
         }
         // Now, for the threads begin with their clients whenever each of them is ready.
         let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
-        Ok(Services { global, checks, http, tcp, udp, meters, _names: names, mail, peers, stick, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_forwards })
+        Ok(Services { global, checks, http, tcp, udp, meters, _names: names, mail, peers, stick, agents, lookups, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_forwards })
     }
 
     /// Before root becomes another user: makes the place where that one will write certificates. (Within a
@@ -311,6 +313,10 @@ impl Services {
     /// (after [`lifecycle::drop_privileges`]).
     pub(crate) fn start_after_drop(&self, config: &Config) -> Result<(), String> {
         rings::forward(&self.around, &config.rings)?;
+        let agents = std::mem::take(&mut *self.agents.lock().unwrap_or_else(|p| p.into_inner()));
+        if !agents.is_empty() {
+            self.lookups.ask_agents(Arc::new(AgentSet::start(agents)?));
+        }
         if let Some(http) = &self.http {
             lifecycle::unless_after_crash(http.svc.start_disk_caches())?;
             if let Some(internal) = http.internal.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
@@ -347,7 +353,7 @@ impl Services {
     /// What of the rights of root the rules and the servers of `config` need while it runs.
     pub(crate) fn rights(&self, config: &Config) -> Rights {
         let marks = self.http.as_ref().is_some_and(|h| h.svc.marks_packets()) || self.tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.marks_packets()));
-        Rights { net_admin: marks, ..sockopts::servers_need(config) }
+        sockopts::rights(config, marks)
     }
 
     /// Whether this process, as the user that it runs as from now on, has these rights.
@@ -716,14 +722,14 @@ fn loggers(config: &Config, routes: &LogRoutes, around: &Around) -> Result<Vec<L
         .collect()
 }
 
-/// Starts one background thread per configured SPOE engine and wires its activity logging
-/// (`SPOE.txt` section 4) to syslog targets or stderr when enabled.
-fn start_spoe_agents(config: &Config, around: &Around) -> Result<Arc<uniproxy_core::agents::AgentSet>, String> {
+/// The SPOE engines, each to have a thread of its own, with their activity logging (`SPOE.txt` section 4)
+/// wired to syslog targets or stderr when enabled.
+fn spoe_engines(config: &Config, around: &Around) -> Result<Vec<EngineConfig>, String> {
     let hostname = log_hostname(config);
     let mut spoe_loggers = Vec::new();
     let mut spoe_configs = Vec::with_capacity(config.spoe.len());
     for engine in &config.spoe {
-        let callback: Option<uniproxy_core::agents::LogCallback> = if engine.log.enabled {
+        let callback: Option<LogCallback> = if engine.log.enabled {
             let mut targets: Vec<&str> = engine.log.targets.iter().map(|t| t.text.as_str()).collect();
             if engine.log.global {
                 targets.extend(config.log.targets.iter().map(|t| t.text.as_str()));
@@ -759,12 +765,12 @@ fn start_spoe_agents(config: &Config, around: &Around) -> Result<Arc<uniproxy_co
         } else {
             None
         };
-        spoe_configs.push(uniproxy_core::agents::EngineConfig::from_model(engine, callback));
+        spoe_configs.push(EngineConfig::from_model(engine, callback));
     }
     if !spoe_loggers.is_empty() {
         lifecycle::at_the_end(move || drop(spoe_loggers));
     }
-    Ok(Arc::new(uniproxy_core::agents::AgentSet::start(spoe_configs)?))
+    Ok(spoe_configs)
 }
 
 /// Makes the servers that the runtime API adds.

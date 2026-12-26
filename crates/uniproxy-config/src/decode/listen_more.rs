@@ -1,11 +1,13 @@
 //! `listen.more`: адреса HTTP и HTTPS сверх главных. У каждого свои сайты, их ключи — `"host@имя"`.
 
+use std::collections::HashSet;
+
 use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value::ValueError;
 
-use super::listen::ListenBlock;
+use super::listen::{CertSources, ListenBlock};
 use super::listen_opts::{Role, decode_listener};
 use super::rules::{decode_acls, decode_rule_list};
 use super::util::{block, bool_value, get, nearest, valid_ident};
@@ -61,9 +63,8 @@ pub(super) fn listener_name(name: &str) -> Result<String, ValueError> {
 }
 
 /// Согласует сайты дополнительных адресов с их адресами: каждый сайт стоит на известном адресе, у
-/// каждого адреса есть сайты, и TLS есть либо у обоих, либо ни у кого. `has_certs` — как у главных
-/// адресов: сертификат может найтись в общем наборе.
-pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site], has_certs: bool) {
+/// каждого адреса есть сайты, и TLS есть либо у обоих, либо ни у кого.
+pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site], certs: &CertSources<'_>) {
     let known = |name: &str| listen.more.iter().map(|(l, _)| l).find(|l| l.name == name);
     for site in sites.iter_mut() {
         if let Some(listener) = site.listener.as_deref().and_then(known) {
@@ -76,13 +77,14 @@ pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Opti
     }
     // Открыт ли порт, на котором отвечают на проверки ACME: сам он открывается только для своих сайтов.
     let answers_acme = listen.http.listener().is_some_and(|l| l.pos.is_some() || sites.iter().any(|s| s.listener.is_none()));
+    let need_http: HashSet<String> = sites.iter().filter(|s| !answers_acme && certs.need_http(&s.tls)).map(|s| s.key().into_owned()).collect();
     let mut used: Vec<&str> = Vec::new();
     if let Some(Entry { value: Node { kind: Kind::Map(entries), .. }, .. }) = sites_entry {
         for site in entries {
-            let Some(name) = split_key(&site.key).1 else { continue };
+            let (host, Some(name)) = split_key(&site.key) else { continue };
             used.push(name);
             match known(name) {
-                Some(listener) => check_site(d, listener, site, answers_acme || has_certs),
+                Some(listener) => check_site(d, listener, site, !need_http.contains(&format!("{}@{name}", host.to_ascii_lowercase()))),
                 None if listener_name(name).is_err() || listen.more_is_bad => {} // сказано раньше
                 None => unknown(d, listen, site.key_pos, name),
             }
@@ -109,7 +111,6 @@ fn check_site(d: &mut Diags, listener: &MoreListen, site: &Entry, gets_cert: boo
     let name = &listener.name;
     let (tls, client_auth) = (get(keys, "tls"), get(keys, "client_auth"));
     let off = tls.is_some_and(|e| matches!(&e.value.kind, Kind::Scalar { text, .. } if text == "off"));
-    let files = tls.is_some_and(|e| matches!(&e.value.kind, Kind::Map(keys) if get(keys, "cert").is_some()));
     if let Some(e) = get(keys, "http").filter(|e| matches!(&e.value.kind, Kind::Scalar { text, .. } if text == "redirect")) {
         d.err(e.key_pos, "http: redirect — для сайтов на главных адресах: у дополнительного адреса один протокол", None);
     }
@@ -120,7 +121,7 @@ fn check_site(d: &mut Diags, listener: &MoreListen, site: &Entry, gets_cert: boo
             let pos = tls.map_or(site.key_pos, |e| e.value.pos);
             d.err(pos, format!("tls: off, а адрес listen.more.{name} принимает только TLS"), None);
         }
-        (true, _) if !files && !gets_cert => d.err(
+        (true, _) if !gets_cert => d.err(
             tls.map_or(site.key_pos, |e| e.value.pos),
             "автоматический сертификат выдаётся через listen.http, а он не открыт",
             Some("задайте сайту tls: {cert, key} или откройте порт: listen: { http: \":80\" }".into()),

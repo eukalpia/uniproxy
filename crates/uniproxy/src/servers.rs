@@ -21,7 +21,7 @@ const RESOLV_CONF: &str = "/etc/resolv.conf";
 pub(crate) fn names(config: &Config) -> Result<Names, String> {
     let of_sites = config.sites.iter().flat_map(|s| &s.routes).filter_map(|r| r.action.proxy()).map(|p| &p.backends);
     let backends = of_sites.chain(config.streams().flat_map(|t| t.pools()).map(|p| &p.backends)).flatten();
-    warn_of_files(config, backends.clone());
+    warn_of_files(config, backends.clone().map(|b| &b.addr).chain(config.spoe.iter().flat_map(|e| &e.to)));
     // The mail servers that are named are followed too: an alert is sent to what they are now.
     let mail = config.mailers.iter().flat_map(|m| &m.servers).filter_map(|a| match a {
         Address::Name { host, port } => Some(Target::One { host: host.clone(), port: *port }),
@@ -131,9 +131,9 @@ fn client(r: &Resolver, servers: &[std::net::SocketAddr]) -> DnsConfig {
 }
 
 /// The file of a unix socket is looked for again with every connection, from inside a chroot.
-fn warn_of_files<'a>(config: &Config, mut backends: impl Iterator<Item = &'a Backend>) {
+fn warn_of_files<'a>(config: &Config, mut servers: impl Iterator<Item = &'a Address>) {
     let Some(dir) = &config.run.chroot else { return };
-    let missing = backends.find_map(|b| match b.addr {
+    let missing = servers.find_map(|server| match server {
         Address::Unix(a) => a.path().filter(|p| !dir.join(p.strip_prefix("/").unwrap_or(p)).exists()),
         _ => None,
     });

@@ -96,13 +96,22 @@ fn is_value(value: &[u8]) -> bool {
     value.len() <= 256 && value.last().is_some_and(|&c| c != b' ') && value.iter().all(|&c| matches!(c, 0x20..=0x7e) && c != b',' && c != b'=')
 }
 
+/// Without the spaces and tabs around it.
+fn trim(mut member: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] | [rest @ .., b' ' | b'\t'] = member {
+        member = rest;
+    }
+    member
+}
+
 /// The `tracestate` of these fields, in their order: a single field as it is, several joined by
 /// commas. `None`: there is nothing in them, or something that is not a list of the recommendation.
 pub fn tracestate<'a>(fields: impl Iterator<Item = &'a [u8]>) -> Option<Vec<u8>> {
     let (mut out, mut keys) = (Vec::new(), Vec::<&[u8]>::new());
     for field in fields {
         for member in field.split(|&c| c == b',') {
-            let member = member.trim_ascii();
+            // (Whatever else is no text is in no member: the field goes on as it is.)
+            let member = trim(member);
             if member.is_empty() {
                 continue;
             }

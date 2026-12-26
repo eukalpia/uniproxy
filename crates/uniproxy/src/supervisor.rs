@@ -32,6 +32,7 @@ use uniproxy_core::udp::handover;
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{ListenOpts, Sock};
 use uniproxy_io::unix::SocketFile;
+use uniproxy_tls::Issuers;
 use uniproxy_quic::generation::{self, Generation, Generations};
 
 use crate::certs::{Files, wants_https};
@@ -133,7 +134,7 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     let threads = args.threads;
     let l = &config.listen;
     let mut wanted = Vec::new();
-    let https = !config.sites.is_empty() && wants_https(config, Files::of(args.source.dir()));
+    let https = !config.sites.is_empty() && wants_https(config, Files::of_config(args.source.dir(), &config.tls, &Issuers::default()));
     // (Without sites none of them is opened, and `listen.more` has none.)
     let main = [(l.http.as_ref(), &l.http_opts, !config.sites.is_empty()), (l.https.as_ref(), &l.https_opts, https)];
     let main = main.into_iter().filter_map(|(first, opts, open)| Some((first.filter(|_| open)?, opts)));
@@ -199,6 +200,10 @@ impl Listeners {
     /// left as it is, for the case that the worker they are meant for does not start.
     fn with(&self, config: &uniproxy_config::Config, args: &Args) -> Result<Listeners, String> {
         let open = |want: Want| match self.open.iter().find(|o| o.place == want.0) {
+            // The system would go on dealing clients to those that nobody reads. (Fewer than that can be shared.)
+            Some(o) if o.socks.len() > want.1 => {
+                Err(format!("{} was a listener of {} threads and would be one of {}: restart uniproxy to apply it, or use another port", o.place, o.socks.len(), want.1))
+            }
             // (Once it is open, it does not matter whether the address was here at that time.)
             Some(o) if o.opts == ListenOpts { freebind: o.opts.freebind, ..want.2.clone() } => Ok(o.clone()),
             Some(o) => Err(format!("the listener options of {} changed: restart uniproxy to apply them", o.place)),
@@ -216,6 +221,24 @@ impl Listeners {
     /// The sockets by their addresses, for the worker.
     fn fds(&self) -> Vec<(Place, Vec<RawFd>)> {
         self.open.iter().map(|o| (o.place, o.socks.iter().map(AsRawFd::as_raw_fd).collect())).collect()
+    }
+}
+
+/// What the next worker is to run with. Nothing of it is in use before that one serves, and what is only for
+/// it goes again if it does not.
+struct Next {
+    text: Arc<str>,
+    config: uniproxy_config::Config,
+    open: Listeners,
+    plan: vrrp::Plan,
+}
+
+impl Next {
+    fn of(text: String, args: &Args, listeners: &Listeners, vrrp: &mut Vrrp) -> Result<Next, String> {
+        let config = args.source.parse(&text)?;
+        let plan = vrrp.prepare(&config)?;
+        let open = listeners.with(&config, args)?;
+        Ok(Next { text: text.into(), config, open, plan })
     }
 }
 
@@ -453,14 +476,9 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             0 => {}
             libc::SIGHUP => {
                 note!("reloading {}", args.source.name());
-                let read = args.source.read().and_then(|t| {
-                    let config = args.source.parse(&t)?;
-                    let plan = vrrp.prepare(&config)?;
-                    listeners.with(&config, args).map(|open| (Arc::<str>::from(t), config, open, plan))
-                });
-                match read {
+                match args.source.read().and_then(|text| Next::of(text, args, &listeners, &mut vrrp)) {
                     Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
-                    Ok((new_text, config, open, plan)) => {
+                    Ok(Next { text: new_text, config, open, plan }) => {
                         // The old worker's state is written before the new one starts: it reads it.
                         keeper.save(&mut worker);
                         let before = std::mem::replace(&mut workers.vrrp, vrrp.env(&plan));
@@ -520,34 +538,37 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             }
             // Every second time that it does not work, with the file as it is now: what is wrong may have
             // been put right there.
-            let on_disk = || args.source.read().ok().filter(|t| failed && **t != *text && args.source.parse(t).is_ok());
-            let next = on_disk().map_or_else(|| Arc::clone(&text), Arc::from);
-            let config = args.source.parse(&next);
-            // The next one listens on what this one had closed, too.
-            if let Ok(open) = config.as_ref().map_err(String::clone).and_then(|c| listeners.with(c, args)) {
-                listeners = open;
-            }
-            let changed = config.as_ref().ok().filter(|_| !Arc::ptr_eq(&next, &text));
-            let plan = changed.and_then(|c| vrrp.prepare(c).map_err(|e| note!("{e}")).ok());
-            if let Some(plan) = &plan {
-                workers.vrrp = vrrp.env(plan);
-            }
-            match workers.start(&listeners, &next, Why::Crash) {
+            let on_disk = args.source.read().ok().filter(|now| failed && **now != *text);
+            let changed = on_disk.and_then(|now| Next::of(now, args, &listeners, &mut vrrp).ok());
+            // Otherwise as the one before, and it listens on what that one had closed, too.
+            let same = if changed.is_none() { args.source.parse(&text).and_then(|config| listeners.with(&config, args)).ok() } else { None };
+            let before = workers.vrrp;
+            let started = match &changed {
+                Some(next) => {
+                    workers.vrrp = vrrp.env(&next.plan);
+                    workers.start(&next.open, &next.text, Why::Crash)
+                }
+                None => workers.start(same.as_ref().unwrap_or(&listeners), &text, Why::Crash),
+            };
+            match started {
                 Ok(w) => {
                     note!("worker {} started", w.id());
-                    plan.into_iter().for_each(|plan| vrrp.apply(plan));
-                    vrrp.serves(w.id());
-                    if let Ok(config) = &config
-                        && !Arc::ptr_eq(&next, &text)
-                    {
+                    if let Some(next) = changed {
                         note!("it runs with {} as it is now", args.source.name());
-                        keeper = Keeper::of(config, args);
+                        vrrp.apply(next.plan);
+                        keeper = Keeper::of(&next.config, args);
+                        (text, listeners) = (next.text, next.open);
+                    } else if let Some(open) = same {
+                        listeners = open;
                     }
-                    (text, failed) = (next, false);
+                    vrrp.serves(w.id());
+                    failed = false;
                     worker = w;
                     pauses.started(Instant::now());
                 }
+                // The ports stay as they are, with whoever waits there.
                 Err(e) => {
+                    workers.vrrp = before;
                     failed = !failed;
                     note!("{e}; retrying");
                 }
@@ -576,6 +597,26 @@ mod tests {
         let all: Vec<_> = addresses(&config, &args).unwrap().iter().map(port_and_free).collect();
         let free: Vec<&str> = all.iter().filter(|(_, free)| *free).map(|(place, _)| place.as_str()).collect();
         assert_eq!((all.len(), free), (9, vec!["10.0.0.100:80", "10.0.0.101:81", "10.0.0.101:25", "udp:10.0.0.100:53"]), "{all:?}");
+    }
+
+    /// The system deals the clients out among all sockets of an address, also to those that nobody reads.
+    #[test]
+    fn an_address_with_many_sockets_is_not_given_to_a_listener_with_one() {
+        let text = "listen: { admin: \"127.0.0.1:2\" }\ntcp:\n  - {listen: \"127.0.0.1:1\", to: \"b:1\"}\n";
+        let config = uniproxy_config::from_yaml(text, "t.yaml").unwrap();
+        let args = Args { source: crate::cli::Source::Inline(text.into()), check: false, ca_cert: false, threads: 2, no_supervisor: false };
+        let opened = |count: usize| {
+            let open = addresses(&config, &args).unwrap().into_iter().map(|(place, n, opts)| {
+                let any = Place::Stream("127.0.0.1:0".parse().unwrap());
+                let sock = inherit::open(any, 1, &opts).unwrap().remove(0);
+                let socks = (0..if n == 1 { count } else { n }).map(|_| sock.try_clone().unwrap()).collect();
+                Rc::new(Open { place, opts, _file: None, socks })
+            });
+            Listeners { open: open.collect(), http3: false, udp: false }
+        };
+        assert_eq!(opened(1).with(&config, &args).unwrap().open.len(), 2);
+        let e = opened(2).with(&config, &args).err().unwrap();
+        assert!(e.contains("127.0.0.1:2") && e.contains("restart uniproxy"), "{e}");
     }
 
     #[test]
