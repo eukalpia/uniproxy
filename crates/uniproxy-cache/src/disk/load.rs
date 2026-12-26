@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use uniproxy_io::file::{Kind as FileKind, Stat};
 
-use super::index::{Gone, Known, Which};
+use super::index::{Gone, Known, Meant, Which};
 use super::name::{DirKind, Kind, Name, dir_kind, kind};
 use super::write::blocks;
 use super::{Handle, MOST_FILES, Shared};
@@ -167,7 +167,7 @@ impl Shared {
         if !is_good || !self.index.found(known, &self.rules(now)) {
             // (It may be known by now: it has just been written.)
             if !self.index.has(name) {
-                self.unlink(&[Gone { name, inode: Some(stat.inode) }]);
+                self.unlink(&[Gone { name, meant: Meant::Listed(*stat) }]);
             }
             return;
         }

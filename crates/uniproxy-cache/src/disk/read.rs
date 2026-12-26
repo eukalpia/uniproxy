@@ -8,7 +8,7 @@ use uniproxy_io::file::{Disk as Wait, File};
 
 use super::Disk;
 use super::head::{Head, TELLS_LENGTH};
-use super::index::{Gone, Known};
+use super::index::Known;
 use super::name::{Name, Place};
 use super::volume::Volume;
 use super::write::blocks;
@@ -74,6 +74,18 @@ impl From<io::Error> for Bad {
     }
 }
 
+/// Why a file is no answer, and the file itself, if it could be opened.
+pub(super) struct Refused {
+    pub why: Bad,
+    pub file: Option<File>,
+}
+
+impl From<io::Error> for Refused {
+    fn from(e: io::Error) -> Refused {
+        Refused { why: e.into(), file: None }
+    }
+}
+
 /// A file with what is known of it.
 pub(super) struct Opened {
     pub file: File,
@@ -87,7 +99,7 @@ pub(super) struct Opened {
 }
 
 /// Opens the file `name` and reads what it says of itself. `seen` is told of the file as soon as it is open.
-pub(super) fn open(volume: &dyn Volume, name: &Name, wait: Wait, seen: &mut dyn FnMut(&File)) -> Result<Opened, Bad> {
+pub(super) fn open(volume: &dyn Volume, name: &Name, wait: Wait, seen: &mut dyn FnMut(&File)) -> Result<Opened, Refused> {
     let (mut before, mut left) = (None, AGAIN);
     loop {
         let file = volume.read(&name.path(), wait)?;
@@ -95,15 +107,15 @@ pub(super) fn open(volume: &dyn Volume, name: &Name, wait: Wait, seen: &mut dyn 
         let modified = file.facts().modified;
         // The file was given its time when it was whole, and when it got another head: whoever has written to it
         // since has changed that.
-        let bad = match look(file, wait) {
-            Ok(opened) if modified.nanos == 0 && u64::try_from(modified.secs).ok() == Some(opened.head.kept_until()) => return Ok(opened),
+        let bad = match look(&file, wait) {
+            Ok(Looked { bytes, at, first, head }) if modified.nanos == 0 && u64::try_from(modified.secs).ok() == Some(head.kept_until()) => return Ok(Opened { file, bytes, at, first, head }),
             Ok(_) => Bad::Damaged,
             Err(bad) => bad,
         };
         // It may be getting a new head at this moment. Then its time is another one soon.
         let is_final = !matches!(bad, Bad::Damaged) || left == 0 || (before == Some(modified) && modified.nanos == 0);
         if is_final {
-            return Err(bad);
+            return Err(Refused { why: bad, file: Some(file) });
         }
         if wait == Wait::Never {
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
@@ -113,13 +125,21 @@ pub(super) fn open(volume: &dyn Volume, name: &Name, wait: Wait, seen: &mut dyn 
     }
 }
 
-fn look(file: File, wait: Wait) -> Result<Opened, Bad> {
+/// What the first look at a file has shown: the fields of [`Opened`].
+struct Looked {
+    bytes: Vec<u8>,
+    at: u64,
+    first: Head,
+    head: Head,
+}
+
+fn look(file: &File, wait: Wait) -> Result<Looked, Bad> {
     let len = file.facts().len;
     // A small file comes whole with the first look.
     let mut bytes = Vec::new();
-    fill(&file, &mut bytes, if len <= AT_HAND { len } else { FIRST }, wait)?;
+    fill(file, &mut bytes, if len <= AT_HAND { len } else { FIRST }, wait)?;
     let length = bytes.get(..TELLS_LENGTH).and_then(Head::length).ok_or(Bad::Damaged)?;
-    fill(&file, &mut bytes, (length as u64).min(len), wait)?;
+    fill(file, &mut bytes, (length as u64).min(len), wait)?;
     let first = Head::decode(&bytes).ok_or(Bad::Damaged)?;
     let at = length as u64;
     let end = at.checked_add(first.len).ok_or(Bad::Damaged)?;
@@ -127,12 +147,12 @@ fn look(file: File, wait: Wait) -> Result<Opened, Bad> {
         first.clone()
     } else if len.checked_sub(end) == Some(first.place()) {
         let mut later = vec![0; usize::try_from(first.place()).map_err(|_| Bad::Damaged)?];
-        read_all(&file, &mut later, end, wait)?;
+        read_all(file, &mut later, end, wait)?;
         Head::decode(&later).filter(|later| first.is_same(later)).ok_or(Bad::Damaged)?
     } else {
         return Err(Bad::Damaged);
     };
-    Ok(Opened { file, bytes, at, first, head })
+    Ok(Looked { bytes, at, first, head })
 }
 
 impl Question {
@@ -142,48 +162,58 @@ impl Question {
     pub fn read(&self, wait: Wait) -> io::Result<Option<Arc<Stored>>> {
         let shared = self.disk.shared();
         let (name, mut known, mut there) = (self.known.name, self.known, None);
-        let read = self.look(wait, &mut there);
+        let read = match self.look(wait, &mut there) {
+            // (It may be getting a new head: what was seen of it does not count.)
+            Err(Refused { why: Bad::Io(e), .. }) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
+            read => read,
+        };
         // Another process may have replaced it. (Or this one: then the index knows already.)
         if let Some(there) = there.filter(|there| there.which() != known.which())
             && let Some(now) = shared.index.replaced(known.which(), there)
         {
             known = now;
         }
-        let inode = there.map_or(known.inode, |there| there.inode);
-        match read {
+        let Refused { why, file } = match read {
             Ok(stored) => {
                 let stored = Arc::new(stored);
                 shared.index.opened(&known, &stored);
                 return Ok(Some(stored));
             }
-            Err(Bad::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
+            Err(refused) => refused,
+        };
+        match why {
             // Another process has removed it, or somebody by hand.
-            Err(Bad::Io(e)) if e.kind() == io::ErrorKind::NotFound => shared.index.remove(name, inode),
-            Err(Bad::Io(e)) => shared.tell(&format!("cannot read a file: {e}")),
-            Err(Bad::NotFor) => {}
-            Err(Bad::Damaged | Bad::Past) => {
-                shared.index.remove(name, inode);
-                self.disk.remove_all(vec![Gone { name, inode: Some(inode) }]);
-            }
+            Bad::Io(e) if e.kind() == io::ErrorKind::NotFound => shared.index.remove(name, |now| now.is_still(&known)),
+            Bad::Io(e) => shared.tell(&format!("cannot read a file: {e}")),
+            Bad::NotFor => {}
+            Bad::Damaged | Bad::Past => file.into_iter().for_each(|file| self.disk.remove_open(name, Arc::new(file))),
         }
         Ok(None)
     }
 
-    fn look(&self, wait: Wait, there: &mut Option<Known>) -> Result<Stored, Bad> {
+    fn look(&self, wait: Wait, there: &mut Option<Known>) -> Result<Stored, Refused> {
         let (shared, name) = (self.disk.shared(), self.known.name);
-        let Opened { file, mut bytes, at, head, .. } = open(&*shared.volume, &name, wait, &mut |file| {
+        let Opened { file, bytes, at, head, .. } = open(&*shared.volume, &name, wait, &mut |file| {
             let facts = file.facts();
             let kept_until = u64::try_from(facts.modified.secs).unwrap_or(0);
             *there = Some(Known { name, inode: facts.inode, len: facts.len, takes: file.takes().max(blocks(facts.len)), fresh_until: kept_until, keeps: 0, asked: 0, checked: false });
         })?;
-        let shown = self.check(&head)?;
+        match self.answer(&file, bytes, at, &head, wait) {
+            Ok((shown, body)) => Ok(Stored { head, shown: Arc::new(shown), file: Arc::new(file.that_stays()), at, body, name, disk: self.disk.clone() }),
+            Err(why) => Err(Refused { why, file: Some(file) }),
+        }
+    }
+
+    /// What the file says, and its body if that is small. `bytes`: what was read of it.
+    fn answer(&self, file: &File, mut bytes: Vec<u8>, at: u64, head: &Head, wait: Wait) -> Result<(Shown, Option<Vec<u8>>), Bad> {
+        let shown = self.check(head)?;
         let mut body = None;
         if head.len <= self.small {
             let end = at + head.len;
             if wait == Wait::Never && end > AT_HAND {
                 return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
             }
-            fill(&file, &mut bytes, end, wait)?;
+            fill(file, &mut bytes, end, wait)?;
             let mut read = bytes.split_off(usize::try_from(at).map_err(|_| Bad::Damaged)?);
             read.truncate(usize::try_from(head.len).map_err(|_| Bad::Damaged)?);
             if blake3::hash(&read).as_bytes()[..16] != head.sum {
@@ -191,7 +221,7 @@ impl Question {
             }
             body = Some(read);
         }
-        Ok(Stored { head, shown: Arc::new(shown), file: Arc::new(file.that_stays()), at, body, name, disk: self.disk.clone() })
+        Ok((shown, body))
     }
 
     /// What the file says, as far as it is for this request and the configuration allows it.

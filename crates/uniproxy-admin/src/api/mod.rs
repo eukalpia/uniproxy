@@ -104,14 +104,11 @@ pub(crate) fn append_bounded(out: &mut String, piece: &str, max_reply: usize, by
 /// runs over the following lines of the body. Yields between commands so timeouts fire and other
 /// tasks on the admin thread keep making progress.
 pub(crate) async fn run(admin: &Admin, body: &str, level: Level, bytes: &mut BytesGuard) -> String {
-    let limits = uniproxy_api::Limits { max_payload_len: crate::request::body_limit(), ..uniproxy_api::Limits::default() };
+    let limits = uniproxy_api::Limits { max_commands: MAX_COMMANDS, max_payload_len: crate::request::body_limit(), ..uniproxy_api::Limits::default() };
     let commands = match uniproxy_api::parse_text_with_limits(body, &limits) {
         Ok(c) => c,
         Err(e) => return format!("{e}\n"),
     };
-    if commands.len() > MAX_COMMANDS {
-        return format!("{} commands in one request: at most {MAX_COMMANDS}\n", commands.len());
-    }
     let max_reply = if level >= Level::Admin { MAX_ADMIN_REPLY } else { MAX_UNAUTH_API_REPLY };
     let mut session = Session::new(level);
     let mut api = Api::new(admin);

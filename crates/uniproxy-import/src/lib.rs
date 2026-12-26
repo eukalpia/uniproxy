@@ -162,21 +162,6 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
         }
     }
 
-    // Секции defaults разбираем сами по себе, чтобы ошибки в них не терялись,
-    // даже если их никто не наследует. Повторы схлопываются в накопителе.
-    for (i, s) in sections.iter().enumerate() {
-        if s.kind != Kind::Defaults {
-            continue;
-        }
-        let mut body = chain(i, sections, &named, &mut Vec::new(), cx);
-        // Of what it inherits only the server settings matter here: `from be:NAME` copies them.
-        let own = body.split_off(body.len() - s.body.len());
-        body.retain(|d| d.words[0].is("default-server"));
-        let own_from = body.len();
-        body.extend(own);
-        interp::interpret(Kind::Defaults, s.name.clone(), s.line, &body, own_from, cx);
-    }
-
     let caches = extras::caches(sections, cx.diags);
     let mut userlists = extras::userlists(sections, cx.diags);
     let pages = error_pages::error_pages(sections, cx);
@@ -193,7 +178,19 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
 
     let fastcgi_apps = fcgi::apps(sections, cx.diags);
     let mut proxies: Vec<Proxy> = Vec::new();
+    // In the order of the file: a server line may name the sections above its own.
     for (i, s) in sections.iter().enumerate() {
+        if s.kind == Kind::Defaults {
+            // Секции defaults разбираем сами по себе, чтобы ошибки в них не терялись,
+            // даже если их никто не наследует. Повторы схлопываются в накопителе.
+            let mut body = chain(i, sections, &named, &mut Vec::new(), cx);
+            // Of what it inherits only the server settings matter here: `from be:NAME` copies them.
+            let own = body.split_off(body.len() - s.body.len());
+            body.retain(|d| d.words[0].is("default-server"));
+            let own_from = body.len();
+            body.extend(own);
+            interp::interpret(Kind::Defaults, s.name.clone(), s.line, &body, own_from, cx);
+        }
         if !matches!(s.kind, Kind::Frontend | Kind::Backend | Kind::Listen) {
             continue;
         }

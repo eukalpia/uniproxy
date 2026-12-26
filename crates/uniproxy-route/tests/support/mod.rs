@@ -17,6 +17,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         loggers: Vec::new(),
         acme: Default::default(),
         listen: Listen {
+            command_sockets: Vec::new(),
             http: Some(Address::Any { port: 80 }),
             https: Some(Address::Any { port: 443 }),
             http3: None,

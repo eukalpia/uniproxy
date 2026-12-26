@@ -59,7 +59,7 @@ impl TableCtl {
             writes.push((ty, idx, value));
         }
         let now = self.now();
-        let entry = self.table.lookup_or_insert(&owned.as_key(), now).map_err(|_| "Invalid key".to_string())?;
+        let entry = self.table.lookup_or_insert(&owned.as_key(), now).map_err(stick_error)?;
         for (ty, idx, value) in writes {
             entry.set(ty, idx, value, now).map_err(stick_error)?;
         }
@@ -356,6 +356,18 @@ mod tests {
             assert_eq!(table.len(), 0);
             ctl.set("a", &pairs("gpc[1]")).unwrap();
             assert_eq!(table.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_table_that_is_full_says_so() {
+        let schema = TableSchema { nopurge: true, data: vec![(DataType::ConnCnt, None)], ..table().schema().clone() };
+        let table = Arc::new(uniproxy_stick::StickTable::new(schema, 1).unwrap());
+        let mut ctl = TableCtl::new(&table, Instant::now());
+        let pairs = [("conn_cnt".to_owned(), "5".to_owned())];
+        rt::block_on(async {
+            let why = (0..1000).find_map(|i| ctl.set(&format!("k{i}"), &pairs).err());
+            assert_eq!(why.as_deref(), Some("Unable to allocate a new entry"));
         });
     }
 

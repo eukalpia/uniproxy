@@ -17,7 +17,7 @@ pub struct Origin {
     by_name: HashMap<String, ServerParams>,
 }
 
-/// The sections that have been read: the backends first, then the `defaults` sections.
+/// The sections that have been read. Of a backend and a `defaults` with one name the backend is meant.
 #[derive(Debug, Clone, Default)]
 pub struct Origins {
     backends: HashMap<String, Origin>,

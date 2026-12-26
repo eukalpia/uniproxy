@@ -15,11 +15,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uniproxy_io::file::File;
 
 use super::head::Head;
-use super::index::{Gone, Known};
+use super::index::{Gone, Known, Meant};
 use super::name::{self, DirKind, Kind, Name, Place, kind};
-use super::read::{self, Bad, Opened};
+use super::read::{self, Bad, Opened, Refused};
 use super::volume::Target;
-use super::{Disk, MOST_FILES, Shared};
+use super::{Disk, MOST_FILES, Shared, lock};
 use crate::flight::{Flight, Lead};
 use crate::found::SMALL;
 use crate::policy;
@@ -313,7 +313,7 @@ impl Writer {
         let opened = read::open(&*shared.volume, name, uniproxy_io::file::Disk::Wait, &mut |_| {});
         let Opened { file, at, first, head, .. } = match opened {
             Ok(opened) => opened,
-            Err(Bad::Io(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            Err(Refused { why: Bad::Io(e), .. }) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             // Whoever asks for it sees that as well, and removes it.
             Err(_) => return Err(Why::NotWanted),
         };
@@ -330,7 +330,11 @@ impl Writer {
         let stat = target.finish(time(&next)?)?;
         let fresh_until = next.response_time.saturating_add(next.life.fresh.saturating_sub(next.initial_age));
         let known = Known { name: *name, inode: stat.inode, len: stat.len, takes: stat.takes.max(blocks(stat.len)), fresh_until, keeps: keeps(&next), asked: *asked, checked: false };
-        shared.index.renewed(known);
+        let facts = file.facts();
+        if !shared.index.renewed((facts.inode, facts.len), known) {
+            // It had to go meanwhile, and whoever was told so has looked for the one with the old head.
+            shared.unlink(&[Gone { name: *name, meant: Meant::Open(Arc::new(file)) }]);
+        }
         if shared.has_changed(name.place.resource, *asked) {
             shared.unlink(&shared.index.remove_all(name.place.resource, |asked| shared.has_changed(name.place.resource, asked)));
         }
@@ -354,13 +358,14 @@ impl Writer {
             }
             let stat = unfinished.file.finish(time(&draft.head)?)?;
             self.see_that_it_is_wanted(draft)?;
+            let naming = lock(&shared.naming);
             shared.volume.rename(&name, &draft.name.path())?;
-            Ok(stat)
+            Ok((stat, naming))
         });
         // (From here on the file counts with what it takes.)
         shared.index.release(unfinished.reserved);
-        let stat = match finished {
-            Ok(stat) => stat,
+        let (stat, naming) = match finished {
+            Ok(finished) => finished,
             Err(why) => {
                 let _ = shared.volume.remove(&name);
                 return Err(why);
@@ -377,6 +382,7 @@ impl Writer {
             checked: true,
         };
         let mut gone = shared.index.stored(known, &shared.rules((shared.host.now)()));
+        drop(naming);
         shared.counts.stored.fetch_add(1, Relaxed);
         let before = gone.len();
         shared.index.shrink(shared.limits.size, MOST_FILES, &mut gone);
@@ -425,7 +431,7 @@ impl Writer {
                     && let Kind::Stored(name) = kind(file)
                     && !self.shared.index.has(name)
                 {
-                    found.push(Gone { name, inode: Some(stat.inode) });
+                    found.push(Gone { name, meant: Meant::Listed(*stat) });
                 }
                 found.len() < 4096
             });
@@ -463,8 +469,13 @@ impl Shared {
     /// Removes files. One that has taken the name of the one that was meant stays.
     pub(super) fn unlink(&self, gone: &[Gone]) {
         for one in gone {
+            let _naming = lock(&self.naming);
+            // (The index has forgotten what was meant: if it knows one of this name, that has come since.)
+            if self.index.has(one.name) {
+                continue;
+            }
             let path = one.name.path();
-            if one.inode.is_none_or(|inode| self.volume.stat(&path).is_ok_and(|now| now.inode == inode)) {
+            if self.volume.stat(&path).is_ok_and(|now| one.meant.is(&now)) {
                 let _ = self.volume.remove(&path);
             }
         }

@@ -402,3 +402,19 @@ fn retry_budget_is_bounded() {
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
+
+/// Where the CA is, is known by its certificate and not by the look-up of its name.
+#[test]
+fn who_shows_no_good_certificate_does_not_say_where_the_ca_is() {
+    block_on(async {
+        let (wrong, ca) = serve(&["other.test"], |_| raw("200 OK", &[], b""));
+        let (right, ca_too) = serve(&["localhost"], |_| raw("200 OK", &[], b""));
+        let url = |addr: SocketAddr| parse_url(&format!("https://localhost:{}/dir", addr.port())).unwrap();
+        // (Each has roots of its own, and `localhost` stands for the CA and for what is here.)
+        for (addr, roots, is_known) in [(wrong, ca, false), (right, ca_too, true)] {
+            let http = http_client(&roots, Duration::from_secs(5)).of_ca(&url(addr));
+            assert_eq!(http.request("GET", &url(addr), &[], None).await.is_ok(), is_known);
+            assert_eq!(http.knows_the_ca(), is_known);
+        }
+    });
+}

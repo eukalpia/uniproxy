@@ -282,8 +282,9 @@ impl<S: Side> Link<S> {
             self.flush_soon();
             // On an error a GOAWAY is queued; `run` flushes it.
             let Ok(consumed) = fed else { return self.side.failed() };
+            // The same for what was well-formed, and refused once too often when somebody looked at it.
             if self.conn.borrow().is_closed() {
-                return;
+                return self.side.failed();
             }
             if !buf.is_empty() && (consumed > 0 || events > 0) {
                 continue; // more complete frames may follow (or the event queue had filled up)
@@ -483,6 +484,64 @@ mod tests {
             let link = Link::new(Connection::server(Settings::default()), CountingSide { heads: Cell::new(0) }, rt::now(), None);
             link.run(io, rt::buf_pool().get(), Duration::from_millis(200)).await;
             assert_eq!(link.side.heads.get(), 1, "reader stalled on partial frame instead of reading remaining bytes");
+        });
+    }
+
+    /// Refuses every request, and counts how often it hears that the connection had to end.
+    #[derive(Default)]
+    struct Refuses {
+        told: Cell<u32>,
+    }
+
+    impl Side for Refuses {
+        type Stream = Inbox;
+        fn inbox(stream: &Inbox) -> &Inbox {
+            stream
+        }
+        fn head(link: &Rc<Link<Self>>, id: u32, _: Fields, _: bool) {
+            link.conn.borrow_mut().reject_stream(id, ErrorCode::PROTOCOL_ERROR);
+        }
+        fn ended(_: &Inbox, _: End) {}
+        fn failed(&self) {
+            self.told.set(self.told.get() + 1);
+        }
+    }
+
+    /// Gives what it has at once, and then nothing more.
+    struct Speaks(RefCell<Vec<u8>>);
+
+    impl AsyncStream for Speaks {
+        async fn recv(&self, _: Buf) -> (io::Result<usize>, Buf) {
+            let bytes = self.0.take();
+            (Ok(bytes.len()), Buf::from_vec(bytes))
+        }
+
+        async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
+            (Ok(()), buf)
+        }
+
+        async fn shutdown_write(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Each request is refused on its own stream, and with one too many the connection ends: that is told once. A peer
+    /// that leaves before has done nothing that is worth telling.
+    #[test]
+    fn a_connection_that_ends_for_what_was_refused_on_its_streams_has_failed() {
+        rt::block_on(async {
+            for (requests, told) in [(3, 1), (2, 0)] {
+                let mut client = Connection::client(Settings::client());
+                for _ in 0..requests {
+                    client.open(&[(b":method", b"GET"), (b":scheme", b"http"), (b":path", b"/"), (b":authority", b"a.test")], true).unwrap();
+                }
+                let io = Rc::new(Speaks(RefCell::new(client.pending_output().to_vec())));
+                let mut settings = Settings::default();
+                settings.abuse.glitches_threshold = 3;
+                let link = Link::new(Connection::server(settings), Refuses::default(), rt::now(), None);
+                link.run(io, rt::buf_pool().get(), Duration::from_secs(1)).await;
+                assert_eq!((link.side.told.get(), link.conn.borrow().is_closed()), (told, told > 0), "{requests}");
+            }
         });
     }
 }
