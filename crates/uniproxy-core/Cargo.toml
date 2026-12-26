@@ -11,6 +11,7 @@ publish.workspace = true
 uniproxy-addr = { workspace = true }
 uniproxy-pace = { workspace = true }
 uniproxy-buf = { workspace = true }
+uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-h2conn = { path = "../uniproxy-h2conn" }
 uniproxy-fcgi = { path = "../uniproxy-fcgi" }
 uniproxy-io = { workspace = true }

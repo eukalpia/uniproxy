@@ -16,6 +16,7 @@ mod greeting;
 mod hashing;
 mod health;
 mod health_agent;
+mod health_body;
 mod health_checks;
 mod health_comments;
 mod health_expect;

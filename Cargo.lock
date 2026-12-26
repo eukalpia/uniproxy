@@ -1550,6 +1550,7 @@ dependencies = [
  "uniproxy-config",
  "uniproxy-dns",
  "uniproxy-fcgi",
+ "uniproxy-h1",
  "uniproxy-h2conn",
  "uniproxy-io",
  "uniproxy-pace",

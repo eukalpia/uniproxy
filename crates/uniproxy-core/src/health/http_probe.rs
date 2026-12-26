@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 use uniproxy_acl::conv::Scratch;
 use uniproxy_buf::Buf;
+use uniproxy_h1::{ChunkedDecoder, Limits};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::*;
@@ -183,7 +184,7 @@ fn render_raw(f: &Fmt, vars: &Vars, server: &str, scratch: &mut Scratch) -> Vec<
 
 /// Sends the request and reads the reply: the head always; the body only when an `expect`
 /// rule looks at it (up to 16 KiB, or Content-Length when smaller, or as much as the rules say
-/// is enough for them).
+/// is enough for them). The body is the content: what `Transfer-Encoding: chunked` adds is gone.
 pub(super) async fn http_exchange<S: AsyncStream>(
     conn: &S,
     req: Vec<u8>,
@@ -197,31 +198,79 @@ pub(super) async fn http_exchange<S: AsyncStream>(
         _ => None,
     };
     let need_body = p.rules.iter().filter_map(of_body).max();
-    let cap = HEAD_LIMIT + READ_LIMIT;
     let mut acc: Vec<u8> = Vec::new();
-    let head_end = loop {
-        if let Some(pos) = find(&acc, b"\r\n\r\n") {
-            break pos + 4;
+    let (status, headers, content_len) = loop {
+        let head = read_head(conn, &mut acc).await?;
+        // `103 Early Hints` and its like say something of the reply that is still to come. After 101
+        // there is none.
+        if !(100..200).contains(&head.0) || head.0 == 101 {
+            break head;
+        }
+    };
+    // What has come with the head is the beginning of the body.
+    let mut body = acc;
+    if let Some(enough) = need_body {
+        let enough = enough.min(READ_LIMIT);
+        if is_chunked(&headers) {
+            body = read_chunks(conn, body, enough).await?;
+        } else {
+            let want = content_len.unwrap_or(READ_LIMIT).min(enough);
+            while body.len() < want {
+                if recv_into(conn, &mut body, READ_LIMIT).await? == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    body.truncate(READ_LIMIT);
+    Ok((status, headers, body))
+}
+
+/// Reads up to the end of a head and takes it out of `acc`, which keeps what has come after it.
+async fn read_head<S: AsyncStream>(conn: &S, acc: &mut Vec<u8>) -> Result<Head, String> {
+    loop {
+        if let Some(pos) = find(acc, b"\r\n\r\n") {
+            let head = parse_head(&acc[..pos]);
+            acc.drain(..pos + 4);
+            return head;
         }
         if acc.len() >= HEAD_LIMIT {
             return Err("Layer7 invalid response: headers too large".into());
         }
-        if recv_into(conn, &mut acc, cap).await? == 0 {
+        // One read more at most, so nothing of it is cut off.
+        if recv_into(conn, acc, usize::MAX).await? == 0 {
             return Err("Layer4 closed before the end of the headers".into());
         }
-    };
-    let (status, headers, content_len) = parse_head(&acc[..head_end - 4])?;
-    if let Some(enough) = need_body {
-        let want = content_len.unwrap_or(READ_LIMIT).min(READ_LIMIT).min(enough);
-        // A full buffer takes no more, whatever is received: stop there, not at the timeout.
-        while acc.len() - head_end < want && acc.len() < cap {
-            if recv_into(conn, &mut acc, cap).await? == 0 {
-                break;
+    }
+}
+
+fn is_chunked(headers: &[(String, String)]) -> bool {
+    let coding = headers.iter().rev().find(|(name, _)| name == "transfer-encoding").and_then(|(_, value)| value.rsplit(',').next());
+    coding.is_some_and(|last| last.trim().eq_ignore_ascii_case("chunked"))
+}
+
+/// The content of a chunked body whose beginning is `raw`: `enough` of it, or what there is.
+async fn read_chunks<S: AsyncStream>(conn: &S, mut raw: Vec<u8>, enough: usize) -> Result<Vec<u8>, String> {
+    let mut chunks = ChunkedDecoder::new(Limits::default());
+    let mut body = Vec::new();
+    loop {
+        let mut rest = &raw[..];
+        while !rest.is_empty() && body.len() < enough {
+            let got = chunks.decode(rest).map_err(|_| "Layer7 invalid response: bad chunked body")?;
+            if let Some(data) = got.data {
+                body.extend_from_slice(&rest[data]);
             }
+            if got.done {
+                return Ok(body);
+            }
+            rest = &rest[got.consumed..];
+        }
+        raw.clear();
+        // One read at a time, so nothing of it is cut off.
+        if body.len() >= enough || recv_into(conn, &mut raw, usize::MAX).await? == 0 {
+            return Ok(body);
         }
     }
-    let body_end = acc.len().min(head_end + READ_LIMIT);
-    Ok((status, headers, acc[head_end.min(body_end)..body_end].to_vec()))
 }
 
 type Head = (u16, Vec<(String, String)>, Option<usize>);
