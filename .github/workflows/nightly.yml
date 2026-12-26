@@ -1,6 +1,6 @@
 # The slow hunts: every fuzz target, the same malformed requests to HAProxy and UniProxy, the tests on
-# macOS, what is lost when everything around the proxy breaks (scripts/endure.py), and two machines that
-# share an address (scripts/vrrp-netns.sh).
+# macOS, what is lost when everything around the proxy breaks (scripts/endure.py), two machines that
+# share an address (scripts/vrrp-netns.sh), and certificates of a strict authority (scripts/pebble.py).
 name: nightly
 on:
   schedule:
@@ -15,7 +15,7 @@ on:
         default: "120"
       jobs:
         description: Which of the hunts
-        default: fuzz difftest release macos endure vrrp
+        default: fuzz difftest release macos endure vrrp pebble
 
 permissions:
   contents: read
@@ -159,6 +159,22 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends keepalived && sudo systemctl disable --now keepalived
       - shell: bash
         run: sudo scripts/vrrp-netns.sh target/release/uniproxy | tee -a "$GITHUB_STEP_SUMMARY"
+
+  pebble:
+    if: contains(inputs.jobs || 'pebble', 'pebble')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - run: cargo build --release --locked -p uniproxy
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      - shell: bash
+        run: python3 scripts/pebble.py target/release/uniproxy | tee -a "$GITHUB_STEP_SUMMARY"
 
   macos:
     if: contains(inputs.jobs || 'macos', 'macos')
