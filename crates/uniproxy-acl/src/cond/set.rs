@@ -1,7 +1,7 @@
 //! The ACL set: declarations, predefined ACLs, and the parser for `acl`, `if` and `expr`.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::acl::Acl;
@@ -89,6 +89,11 @@ impl AclSet {
         self
     }
 
+    /// The directory of [`AclSet::with_base_dir`].
+    pub fn base_dir(&self) -> Option<&Path> {
+        self.base_dir.as_deref()
+    }
+
     /// Names the stick tables there are, so that a rule for another one is an error.
     pub fn with_tables(mut self, names: impl IntoIterator<Item = String>) -> Self {
         self.tables = Some(Arc::new(names.into_iter().collect()));
@@ -134,16 +139,16 @@ impl AclSet {
         self
     }
 
-    /// Whether compiling rules or expressions with this set may read new files from disk.
-    pub fn file_reads_allowed(&self) -> bool {
-        !self.no_file_reads
-    }
-
     /// Forbids `env` in what is compiled from now on: for expressions of those who may not see the
     /// whole environment of the process (`show env` hides the secrets in it).
     pub fn without_environment(mut self) -> Self {
         self.no_environment = true;
         self
+    }
+
+    /// Whether compiling rules or expressions with this set may read new files from disk.
+    pub fn file_reads_allowed(&self) -> bool {
+        !self.no_file_reads
     }
 
     fn env(&self) -> PrepEnv<'_> {

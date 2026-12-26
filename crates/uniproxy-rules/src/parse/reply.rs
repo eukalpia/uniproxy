@@ -188,6 +188,8 @@ pub(super) fn reply(cx: &Cx, kind: ReplyKind) -> PResult<Action> {
 /// Maximum bytes read for a `return file` / `return lf-file` payload.
 const MAX_REPLY_FILE: u64 = 16 * 1024 * 1024;
 
+/// A relative name begins where that of a map does, in the directory of the configuration. What is not
+/// there is looked for where the process was started.
 fn read_regular_file(path: &str, pos: usize, acls: &uniproxy_acl::cond::AclSet) -> PResult<Vec<u8>> {
     use std::io::Read as _;
     if !acls.file_reads_allowed() {
@@ -197,10 +199,12 @@ fn read_regular_file(path: &str, pos: usize, acls: &uniproxy_acl::cond::AclSet) 
         pos,
         message: format!("cannot read '{path}': {e}"),
     };
-    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+    let near = acls.base_dir().map(|dir| dir.join(path)).filter(|near| near.exists());
+    let place = near.unwrap_or_else(|| path.into());
+    if !std::fs::metadata(&place).map_err(unreadable)?.is_file() {
         return perr(pos, format!("'{path}' is not a regular file"));
     }
-    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let file = std::fs::File::open(&place).map_err(unreadable)?;
     if !file.metadata().map_err(unreadable)?.is_file() {
         return perr(pos, format!("'{path}' is not a regular file"));
     }
