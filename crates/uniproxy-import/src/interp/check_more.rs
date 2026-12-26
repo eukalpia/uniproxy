@@ -36,8 +36,7 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
 }
 
 fn wire(p: &mut Proxy, kind: CheckKind, rest: &[Word], line: usize, cx: &mut Ctx<'_>, name: &str) {
-    if !p.is_backend() {
-        cx.diags.error(line, format!("option {name} не допускается в секции frontend: проверки задаются в backend"));
+    if !super::option::takes_checks(p, name, line, cx, false) {
         return;
     }
     if !rest.is_empty() {
@@ -133,19 +132,19 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                 if !super::valid_header_name(&n.text.to_ascii_lowercase()) {
                     cx.diags.error(line, format!("http-check send hdr: имя заголовка \"{}\" недопустимо", n.text));
                     return;
+                }
                 if v.text.chars().any(char::is_control) {
                     cx.diags.error(line, format!("http-check send hdr {}: значение содержит управляющие символы", n.text));
                     return;
                 }
-                }
                 if n.text.eq_ignore_ascii_case("host") {
                     req.host = Some(v.text.clone());
-                } else {
-                    req.headers.push((n.text.clone(), v.text.clone()));
-                }
                 } else if super::errorpages::has_header(&req.headers, &n.text) {
                     cx.diags.error(line, format!("http-check send hdr {}: заголовок задан дважды, а у проверки UniProxy он один", n.text));
                     return;
+                } else {
+                    req.headers.push((n.text.clone(), v.text.clone()));
+                }
                 i += 3;
             }
             other => {

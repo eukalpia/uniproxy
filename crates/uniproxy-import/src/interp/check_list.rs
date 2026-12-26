@@ -104,6 +104,11 @@ impl CheckExtra {
         self.rules.insert(0, Item { line, http: true, kind: RuleKind::Send { req, implicit: true } });
     }
 
+    /// Without `option httpchk` there is no request of its own.
+    pub(super) fn drop_implicit(&mut self) {
+        self.rules.retain(|i| !matches!(i.kind, RuleKind::Send { implicit: true, .. }));
+    }
+
     /// An explicit send takes the implicit one that is the first send of the list: it overwrites
     /// its fields and moves to the end, as HAProxy does.
     fn add_send(&mut self, item: Item) {
