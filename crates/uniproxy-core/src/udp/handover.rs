@@ -9,6 +9,9 @@
 //! reads nothing more, sends its sessions and says that these are all; then the new one begins to read. If
 //! there is no word for a while, it begins without them, and every client gets a new session.
 //!
+//! The old one keeps its own hold on the sockets until the new one says that it has them. A socket that is
+//! nowhere but in a message is not safe on every system: macOS takes it for lost, and shuts it.
+//!
 //! The master makes the lines between them: it has a [`Line`], and every worker a [`Kin`].
 
 use std::collections::{HashMap, HashSet};
@@ -93,6 +96,8 @@ struct Heir {
     ours: Vec<SocketAddr>,
     /// Those that it reads now. `None`: nobody has come after this one.
     reads: Option<HashSet<SocketAddr>>,
+    /// The places whose sessions it has.
+    has: HashSet<Place>,
 }
 
 /// What becomes of a listener when its process ends.
@@ -125,6 +130,8 @@ const READS: u8 = 2;
 const SESSIONS: u8 = 3;
 /// There are no more of this place.
 const ALL: u8 = 4;
+/// The answer to it: they have arrived.
+const HAS: u8 = 5;
 /// How sessions are written. A worker of another version takes none that it cannot read.
 const VERSION: u8 = 1;
 /// Every thread.
@@ -163,8 +170,8 @@ impl Kin {
         lock(&self.heir).ours = ours;
     }
 
-    /// What becomes of the listener at `addr`. To be asked when this process is told to end.
-    pub(super) fn after(&self, addr: SocketAddr) -> After {
+    /// Reads what the worker after this one has said by now.
+    fn hear(&self) -> MutexGuard<'_, Heir> {
         let mut heir = lock(&self.heir);
         let mut room = [0; LONGEST];
         while let Ok((len, _)) = self.after.recv(&mut room) {
@@ -178,10 +185,19 @@ impl Kin {
                         let _ = self.after.send(&place_word(&[ALL], addr, EVERY), &[]);
                     }
                 }
+                Some((&HAS, place)) => {
+                    let Some((addr, thread, _)) = read_place(place) else { continue };
+                    heir.has.insert((addr, thread.into()));
+                }
                 _ => {}
             }
         }
-        match &heir.reads {
+        heir
+    }
+
+    /// What becomes of the listener at `addr`. To be asked when this process is told to end.
+    pub(super) fn after(&self, addr: SocketAddr) -> After {
+        match &self.hear().reads {
             None => After::Nobody,
             Some(reads) if reads.contains(&addr) => After::Followed,
             Some(_) => After::Closed,
@@ -203,6 +219,10 @@ impl Kin {
         let mut room = [0; LONGEST];
         // (When the last one has given up waiting, nobody wants any of it.)
         while let Ok(Ok((len, socks))) = rt::timeout(WAIT + LIMIT, calls.read(|_| before.recv(&mut room))).await {
+            if let Some((&ALL, place)) = room[..len].split_first() {
+                // Whatever was sent before it has been read before it.
+                let _ = before.send(&[&[HAS], place].concat(), &[]);
+            }
             self.sort(&room[..len], socks, threads);
         }
     }
@@ -379,6 +399,7 @@ impl Here {
     pub(super) async fn hand_over(&self, kin: &Kin) {
         let Ok(calls) = kin.after.sock().map(OwnCalls::from_sock) else { return self.end_all() };
         let (until, thread) = (rt::now() + LIMIT, self.thread as u16);
+        let mut kept = Vec::new();
         loop {
             let mut word = place_word(&[SESSIONS, VERSION], self.addr, thread);
             let few = self.next_ones(&mut word);
@@ -392,8 +413,12 @@ impl Here {
             if !sent {
                 return self.end_all();
             }
+            kept.extend(few);
         }
-        post(kin, &calls, &place_word(&[ALL], self.addr, thread), &[], until).await;
+        let told = post(kin, &calls, &place_word(&[ALL], self.addr, thread), &[], until).await;
+        while told && !kept.is_empty() && rt::now() < until && !kin.hear().has.contains(&(self.addr, self.thread)) {
+            rt::sleep(Duration::from_millis(1)).await;
+        }
     }
 
     /// Takes as many sessions from the table as fit into `word`, the most silent ones first.
@@ -509,6 +534,18 @@ mod tests {
                 assert!(matches!(desk.recv().await, Some(Arrival::All)));
             }
         });
+    }
+
+    /// Until then the old one keeps its hold on them.
+    #[test]
+    fn the_new_one_says_that_the_sessions_have_arrived() {
+        let (old, new) = two();
+        let place: Place = ("1.2.3.4:53".parse().unwrap(), 1);
+        old.after.send(&place_word(&[SESSIONS, VERSION], place.0, 1), &[]).unwrap();
+        assert!(old.hear().has.is_empty());
+        old.after.send(&place_word(&[ALL], place.0, 1), &[]).unwrap();
+        rt::block_on(async { rt::timeout(Duration::from_millis(50), new.receive(2)).await.unwrap_err() });
+        assert_eq!(old.hear().has, HashSet::from([place]));
     }
 
     #[test]

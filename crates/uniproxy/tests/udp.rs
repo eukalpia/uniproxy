@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::support::master::{Master, PATIENCE, wait_for};
@@ -36,9 +36,14 @@ fn server(name: &'static str) -> Server {
     Server { addr, seen }
 }
 
-/// A port that is free for connections and for datagrams.
+/// A port that is free for connections and for datagrams. They are looked for before the first program of a
+/// test starts: one that is started at that moment would get the socket that looks, and keep the port.
 fn free_port() -> u16 {
-    std::iter::repeat_with(crate::support::free_port).find(|port| UdpSocket::bind(("127.0.0.1", *port)).is_ok() && UdpSocket::bind(("::", *port)).is_ok()).unwrap()
+    static PORTS: LazyLock<Mutex<Vec<u16>>> = LazyLock::new(|| {
+        let is_free = |port: &u16| UdpSocket::bind(("127.0.0.1", *port)).is_ok() && UdpSocket::bind(("::", *port)).is_ok();
+        Mutex::new(std::iter::repeat_with(crate::support::free_port).filter(is_free).take(60).collect())
+    });
+    PORTS.lock().unwrap().pop().unwrap()
 }
 
 struct Client(UdpSocket);
