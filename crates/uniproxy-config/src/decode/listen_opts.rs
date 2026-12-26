@@ -35,6 +35,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "max_connections",
     "max_connections_per_second",
     "idle_ping",
+    "socket_stats",
     "mode",
     "user",
     "group",
@@ -209,6 +210,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     });
     let keepalive = field(d, entries, "keepalive", None, decode_keepalive);
     let nolinger = field(d, entries, "nolinger", false, bool_value);
+    let socket_stats = field(d, entries, "socket_stats", false, bool_value);
     let proxy_protocol = field(d, entries, "proxy_protocol", AcceptProxy::No, |d, n| {
         decode_accept_proxy(d, n, |d, n| typed(d, n, parse_accept).map(|()| true))
     });
@@ -245,6 +247,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         max_connections_per_second: per_second?,
         idle_ping: idle_ping?,
         proto: proto?,
+        socket_stats: socket_stats?,
         mode: mode?,
         user: user?,
         group: group?,

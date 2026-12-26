@@ -63,6 +63,7 @@ fn listen_object(web: bool) -> Value {
         "tcp_user_timeout": { "$ref": "#/$defs/duration" },
         "keepalive": keepalive_schema("Keep-alive принятых соединений."),
         "nolinger": { "type": "boolean", "description": "Принятые соединения закрываются сбросом." },
+        "socket_stats": { "type": "boolean", "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats)." },
         "mode": { "type": ["string", "integer"], "pattern": "^0?[0-7]{3}$", "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе." },
         "user": { "type": ["string", "integer"], "description": "Владелец файла unix-сокета." },
         "group": { "type": ["string", "integer"], "description": "Группа файла unix-сокета." }
@@ -731,7 +732,9 @@ fn http_timeouts_schema() -> Value {
         "client": { "$ref": "#/$defs/duration", "description": "Допустимое молчание клиента, пока передаются тела. По умолчанию как idle." },
         "tunnel": { "$ref": "#/$defs/duration", "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle и client." },
         "client_fin": { "$ref": "#/$defs/duration", "description": "То же для клиента, которому в туннеле больше ничего не пришлют. По умолчанию как до того." },
-        "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." }
+        "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+        "client_independent": { "type": "boolean", "default": false, "description": "Молчание клиента считается только по тому, что он прислал: отправленное ему ожидание не продлевает (option independent-streams)." },
+        "server_independent": { "type": "boolean", "default": false, "description": "То же для сервера. Долгая загрузка на молчащий сервер тогда обрывается." }
     }), &[])
 }
 
@@ -772,6 +775,8 @@ fn tcp_listener_schema() -> Value {
             "client": { "$ref": "#/$defs/duration", "description": "Допустимое молчание клиента." },
             "client_fin": { "$ref": "#/$defs/duration", "description": "То же для клиента, которому больше ничего не пришлют." },
             "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+            "client_independent": { "type": "boolean", "default": false, "description": "Молчание клиента считается только по тому, что он прислал (option independent-streams)." },
+            "server_independent": { "type": "boolean", "default": false, "description": "То же для сервера." },
             "queue": { "$ref": "#/$defs/duration" }
         }), &[]),
         "tls": tcp_tls_schema(),
@@ -838,7 +843,8 @@ fn tcp_route_schema() -> Value {
                 "connect": { "$ref": "#/$defs/duration" },
                 "idle": { "$ref": "#/$defs/duration", "description": "Допустимое молчание сервера этого маршрута." },
                 "queue": { "$ref": "#/$defs/duration" },
-                "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." }
+                "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+                "server_independent": { "type": "boolean", "default": false, "description": "Молчание сервера считается только по тому, что он прислал (option independent-streams)." }
             }),
             &[],
         ),

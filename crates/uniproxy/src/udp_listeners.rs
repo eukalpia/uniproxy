@@ -164,7 +164,7 @@ impl Udp {
 
     /// What the statistics show of it.
     fn metered(&self) -> meter::Listener {
-        meter::Listener { filters: Default::default(), name: self.name(), pool: self.pool.clone(), gate: self.gate.clone(), number: self.number, guid: self.guid.clone(), routes: Vec::new() }
+        meter::Listener { filters: Default::default(), name: self.name(), pool: self.pool.clone(), gate: self.gate.clone(), number: self.number, guid: self.guid.clone(), routes: Vec::new(), socket: None }
     }
 }
 

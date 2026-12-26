@@ -21,6 +21,8 @@ pub struct SocketOpts {
     client: KeepAlive,
     server: KeepAlive,
     nolinger: bool,
+    /// `option socket-stats`
+    stats: bool,
 }
 
 /// The option and its numbers, which do nothing without it.
@@ -48,6 +50,7 @@ impl SocketOpts {
             sock.keepalive = self.client.wanted();
             sock.nolinger = self.nolinger;
         }
+        sock.socket_stats = self.stats;
     }
 }
 
@@ -111,6 +114,10 @@ pub(super) fn option(p: &mut Proxy, name: &str, line: usize, cx: &mut Ctx<'_>, i
         "srvtcpka" => (false, true),
         "nolinger" => {
             p.sockets.nolinger = !negated;
+            return true;
+        }
+        "socket-stats" => {
+            p.sockets.stats = !negated;
             return true;
         }
         _ => return false,

@@ -30,6 +30,7 @@ use uniproxy_rt::{self as rt, Handle, Parting, PathState, TcpStream};
 use crate::errand;
 use crate::gate::{Full, Gate};
 use crate::lb::Server;
+use crate::sockets::Socket;
 
 pub use quic::{OpenRequest, QuicState, QuicView, QuicWhich};
 mod quic;
@@ -65,11 +66,19 @@ struct Listed {
 /// The gate of an accept loop, for the sessions of its connections. They share it on their
 /// thread: a counter that all threads change would cost each of them more.
 #[derive(Debug)]
-pub struct Door(Arc<Gate>);
+pub struct Door {
+    gate: Arc<Gate>,
+    /// The address that they come to, where it is counted by itself.
+    socket: Option<Arc<Socket>>,
+}
 
 impl Door {
     pub fn of(gate: &Arc<Gate>) -> Rc<Door> {
-        Rc::new(Door(gate.clone()))
+        Door::at(gate, None)
+    }
+
+    pub fn at(gate: &Arc<Gate>, socket: Option<Arc<Socket>>) -> Rc<Door> {
+        Rc::new(Door { gate: gate.clone(), socket })
     }
 }
 
@@ -192,6 +201,9 @@ impl Session {
     }
 
     fn through(door: &Rc<Door>, line: Line, client: Addr) -> Session {
+        if let Some(socket) = &door.socket {
+            socket.opened();
+        }
         let session = OPEN.with(|open| {
             let had = open.had.get() + 1;
             open.had.set(had);
@@ -220,6 +232,11 @@ impl Session {
         });
         errand::take_part();
         session
+    }
+
+    /// The address that it has come to, where that is counted by itself.
+    pub fn counted_at(&self) -> Option<&Socket> {
+        self.0.came.as_ref()?.through.socket.as_deref()
     }
 
     /// One that is on no list: for what the proxy asks in the name of a client who is not to notice it, and for
@@ -384,9 +401,9 @@ impl Listed {
     fn helps(&self, gate: &Arc<Gate>, full: Full) -> bool {
         let Some(Came { through, .. }) = &self.came else { return false };
         match full {
-            Full::Frontend => Arc::ptr_eq(&through.0, gate),
-            Full::Tls => through.0.is_tls() && Arc::ptr_eq(through.0.global(), gate.global()),
-            Full::Process => Arc::ptr_eq(through.0.global(), gate.global()),
+            Full::Frontend => Arc::ptr_eq(&through.gate, gate),
+            Full::Tls => through.gate.is_tls() && Arc::ptr_eq(through.gate.global(), gate.global()),
+            Full::Process => Arc::ptr_eq(through.gate.global(), gate.global()),
         }
     }
 
@@ -406,7 +423,10 @@ impl Listed {
 
 impl Drop for Listed {
     fn drop(&mut self) {
-        if self.came.is_some() {
+        if let Some(came) = &self.came {
+            if let Some(socket) = &came.through.socket {
+                socket.closed();
+            }
             // Without a list there is nothing to leave: the thread is ending.
             let _ = OPEN.try_with(|open| {
                 let mut list = open.list.borrow_mut();
@@ -433,7 +453,7 @@ pub struct Which {
 impl Which {
     fn has(&self, s: &Listed) -> bool {
         self.id.is_none_or(|id| id == s.id)
-            && self.frontend.as_deref().is_none_or(|name| s.came.as_ref().is_some_and(|came| came.through.0.name() == name))
+            && self.frontend.as_deref().is_none_or(|name| s.came.as_ref().is_some_and(|came| came.through.gate.name() == name))
             && self.servers.as_ref().is_none_or(|numbers| numbers.contains(&s.server.get()))
             && self.older.is_none_or(|age| s.since.elapsed() > age)
             && self.quic.is_none_or(|want| s.came.as_ref().and_then(|came| came.line.quic()).is_some_and(|state| want.takes(&state)))
@@ -466,7 +486,7 @@ impl View {
         });
         View {
             id: s.id,
-            frontend: s.came.as_ref().map_or_else(String::new, |came| came.through.0.name().to_string()),
+            frontend: s.came.as_ref().map_or_else(String::new, |came| came.through.gate.name().to_string()),
             client: s.client.get(),
             age: s.since.elapsed(),
             requests: s.requests.get(),

@@ -1187,6 +1187,13 @@
   status: done
   ours: "redispatch -> crates/uniproxy-config decode.rs, crates/uniproxy-http/src/exchange/acquire.rs (redispatch_due, Tries); тесты redispatch_true_moves_the_last_retry_to_another_server, redispatch_interval_one_moves_on_the_first_retry, without_redispatch_retries_stay_on_the_cookie_server, redispatch_true_uses_the_last_retry_interval_and_integer_sets_it"
   note: "интервал N как в stream.c (k % N, отрицательный N от конца); по умолчанию выключено, как в HAProxy"
+"proxy/option independent-streams":
+  status: done
+  ours: "timeouts.client_independent, timeouts.server_independent (маршрут, tcp[], tcp[].routes[]) -> crates/uniproxy-core/src/pipe.rs (Course::ends), crates/uniproxy-http/src/exchange/duplex.rs; импорт: crates/uniproxy-import/src/interp/persist.rs; тесты what_goes_to_an_end_is_no_word_of_it_where_that_is_said, a_slow_upload_is_no_silence_of_the_server_unless_that_is_said, a_long_answer_is_no_word_of_the_client_where_that_is_said, independent_streams_go_to_the_side_that_they_are_of"
+"proxy/option socket-stats":
+  status: done
+  ours: "socket_stats у слушателя (listen.http, https, more, tcp[].listen) -> crates/uniproxy-core/src/sockets.rs, crates/uniproxy-admin/src/api/stat.rs (socket); импорт: crates/uniproxy-import/src/interp/server_socket.rs; тесты each_address_has_its_own_row, socket_stats_go_with_the_addresses_of_the_frontend"
+  note: "строка с type 3 в show stat и на странице статистики: scur, smax, slim, stot, bin, bout, dreq, ereq, status, addr; в метриках Prometheus haproxy_listener_* нет"
 "proxy/option persist":
   status: done
   ours: "persist -> crates/uniproxy-config decode.rs, crates/uniproxy-core/src/lb/picker.rs (pick_by_cookie forced), conn.rs; тесты persist_keeps_sending_to_a_down_cookie_server, force_persist_takes_the_down_cookie_server_only_when_the_condition_holds, persist_is_a_boolean_on_the_route; persist_rdp_cookie_takes_a_down_server_with_option_persist (crates/uniproxy-core/tests/tcp_balance_rdp.rs)"

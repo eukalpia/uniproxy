@@ -656,6 +656,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     if let Some((h, address)) = main.zip(l.https.as_ref()) {
         doors = Door::open(runtime, FrontId::HTTPS, address, &l.https_opts, Some(h.tls))?;
         doors.iter().for_each(|d| note!("https {}", d.address()));
+        Door::count(&mut doors, "https", &l.https_opts, &mut svc);
         svc = svc.with_https(&h.hosts, doors.first().and_then(|d| d.address().port()).unwrap_or(443));
         if let Some(list) = &h.crt {
             svc = svc.with_crt_lists(list.clone());
@@ -670,14 +671,16 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         }
     }
     if let Some(address) = &l.http {
-        let plain = Door::open(runtime, FrontId::HTTP, address, &l.http_opts, None)?;
+        let mut plain = Door::open(runtime, FrontId::HTTP, address, &l.http_opts, None)?;
+        Door::count(&mut plain, "http", &l.http_opts, &mut svc);
         let sites = config.sites.iter().filter(|s| s.listener.is_none()).count();
         plain.iter().for_each(|d| note!("http {} -> {sites} site(s), {threads} thread(s)", d.address()));
         doors.extend(plain);
     }
     for ((i, m), tls) in l.more.iter().enumerate().zip(more) {
         let (scheme, sites) = (if m.tls { "https" } else { "http" }, config.sites.iter().filter(|s| s.listener.as_ref() == Some(&m.name)).count());
-        let own = Door::open(runtime, FrontId::more(i), &m.address, &m.opts, tls).map_err(|e| format!("listen.more.{}: {e}", m.name))?;
+        let mut own = Door::open(runtime, FrontId::more(i), &m.address, &m.opts, tls).map_err(|e| format!("listen.more.{}: {e}", m.name))?;
+        Door::count(&mut own, &m.name, &m.opts, &mut svc);
         own.iter().for_each(|d| note!("{}: {scheme} {} -> {sites} site(s)", m.name, d.address()));
         doors.extend(own);
     }

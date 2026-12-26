@@ -76,7 +76,7 @@ fn default_timeouts() -> Timeouts {
         tunnel: None,
         client: None,
         client_fin: None,
-        server_fin: None,
+        server_fin: None, client_independent: false, server_independent: false,
     }
 }
 
@@ -377,7 +377,7 @@ fn timeouts_override_partially() {
             tunnel: None,
             client: None,
             client_fin: None,
-            server_fin: None,
+            server_fin: None, client_independent: false, server_independent: false,
         }
     );
 }
@@ -495,7 +495,7 @@ fn tcp_listener_defaults() {
         TcpTimeouts {
             connect: Duration::from_secs(5),
             idle: Duration::from_secs(60),
-            server_fin: None,
+            server_fin: None, server_independent: false,
             queue: Duration::from_secs(5),
         }
     );

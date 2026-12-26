@@ -88,6 +88,8 @@ pub(super) fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {
         tunnel: ms(back, "tunnel").or_else(|| ms(front, "tunnel")),
         client_fin: ms(front, "client-fin"),
         server_fin: ms(back, "server-fin"),
+        client_independent: front.persist.independent,
+        server_independent: back.persist.independent,
     }
 }
 
@@ -101,9 +103,10 @@ pub(super) fn tcp_timeouts(front: &Proxy, back: &Proxy) -> (TcpTimeouts, TcpClie
         connect,
         idle: tunnel.or_else(|| ms(back, "server")).or(client).unwrap_or(Duration::from_secs(60)),
         server_fin: ms(back, "server-fin"),
+        server_independent: back.persist.independent,
         queue: ms(back, "queue").unwrap_or(connect),
     };
     let client_idle = tunnel.or(client).or_else(|| ms(back, "server")).unwrap_or(Duration::from_secs(60));
-    let listener = TcpClientTimeouts { idle: client_idle, client: Some(client_idle), client_fin: ms(front, "client-fin") };
+    let listener = TcpClientTimeouts { idle: client_idle, client: Some(client_idle), client_fin: ms(front, "client-fin"), client_independent: front.persist.independent };
     (pool, listener)
 }

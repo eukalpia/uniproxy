@@ -2030,6 +2030,11 @@
           "$ref": "#/$defs/duration",
           "description": "То же для клиента, которому в туннеле больше ничего не пришлют. По умолчанию как до того."
         },
+        "client_independent": {
+          "default": false,
+          "description": "Молчание клиента считается только по тому, что он прислал: отправленное ему ожидание не продлевает (option independent-streams).",
+          "type": "boolean"
+        },
         "connect": {
           "$ref": "#/$defs/duration",
           "description": "По умолчанию 5s."
@@ -2052,6 +2057,11 @@
         "server_fin": {
           "$ref": "#/$defs/duration",
           "description": "То же для сервера."
+        },
+        "server_independent": {
+          "default": false,
+          "description": "То же для сервера. Долгая загрузка на молчащий сервер тогда обрывается.",
+          "type": "boolean"
         },
         "tarpit": {
           "$ref": "#/$defs/duration",
@@ -2707,6 +2717,10 @@
                     "off"
                   ]
                 },
+                "socket_stats": {
+                  "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                  "type": "boolean"
+                },
                 "tcp_md5": {
                   "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
                   "maxLength": 80,
@@ -2966,6 +2980,10 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "socket_stats": {
+                  "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                  "type": "boolean"
                 },
                 "tcp_md5": {
                   "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
@@ -3267,6 +3285,10 @@
                     "off"
                   ]
                 },
+                "socket_stats": {
+                  "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                  "type": "boolean"
+                },
                 "tcp_md5": {
                   "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
                   "maxLength": 80,
@@ -3506,6 +3528,10 @@
                       "ethernet",
                       "off"
                     ]
+                  },
+                  "socket_stats": {
+                    "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                    "type": "boolean"
                   },
                   "tcp_md5": {
                     "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
@@ -6557,6 +6583,10 @@
                     "off"
                   ]
                 },
+                "socket_stats": {
+                  "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                  "type": "boolean"
+                },
                 "tcp_md5": {
                   "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
                   "maxLength": 80,
@@ -6785,6 +6815,11 @@
               "$ref": "#/$defs/duration",
               "description": "То же для клиента, которому больше ничего не пришлют."
             },
+            "client_independent": {
+              "default": false,
+              "description": "Молчание клиента считается только по тому, что он прислал (option independent-streams).",
+              "type": "boolean"
+            },
             "connect": {
               "$ref": "#/$defs/duration"
             },
@@ -6801,6 +6836,11 @@
             "server_fin": {
               "$ref": "#/$defs/duration",
               "description": "То же для сервера."
+            },
+            "server_independent": {
+              "default": false,
+              "description": "То же для сервера.",
+              "type": "boolean"
             }
           },
           "required": [],
@@ -7157,6 +7197,11 @@
             "server_fin": {
               "$ref": "#/$defs/duration",
               "description": "То же для сервера."
+            },
+            "server_independent": {
+              "default": false,
+              "description": "Молчание сервера считается только по тому, что он прислал (option independent-streams).",
+              "type": "boolean"
             }
           },
           "required": [],

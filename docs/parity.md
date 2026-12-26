@@ -11,7 +11,7 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 122 | 20 | 31 | 131 | 15 | 86.7% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 147 | 28 | 15 | 6 | 5 | 90.3% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 149 | 28 | 15 | 6 | 3 | 91.3% |
 | Действия правил (4.3 / 4.4) | 82 | 71 | 3 | 4 | 1 | 3 | 94.4% |
 | Опции bind (5.1) | 82 | 45 | 11 | 8 | 9 | 9 | 80.1% |
 | Опции server и default-server (5.2) | 129 | 100 | 12 | 4 | 5 | 8 | 88.7% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1486** | **182** | **73** | **226** | **68** | **91.2%** |
+| **Итого** | **2035** | **1488** | **182** | **73** | **226** | **66** | **91.3%** |
 
 ## Обозначения статусов
 
@@ -489,7 +489,7 @@
 | `option httplog` | 4.1 (стр. 6651) | done | log.format: httplog -> crates/uniproxy-rules/src/logfmt/builtin.rs; тест option_httplog_matches_the_example_of_8_2_3; the_log_tells_what_became_of_the_persistence_cookie | формат примера 8.2.3 совпадает байт в байт, у каждого фронтенда свой |
 | `option httpslog` | 4.1 (стр. 6652) | done | log.format: httpslog — общий или у сайта (crates/uniproxy-http/src/log_line.rs); тесты httpslog_is_the_format_of_the_site_that_asks_for_it, httpslog_format_is_selected_by_name, импорт option_httpslog_sets_httpslog_format |  |
 | `option idle-close-on-response` | 4.1 (стр. 6653) | done | всегда так: crates/uniproxy-http/src/h1.rs закрывает соединение только с ответом, при остановке тоже; тест a_stop_ends_the_connections_over_the_given_time (never) |  |
-| `option independent-streams` | 4.1 (стр. 6654) | todo |  |  |
+| `option independent-streams` | 4.1 (стр. 6654) | done | timeouts.client_independent, timeouts.server_independent (маршрут, tcp[], tcp[].routes[]) -> crates/uniproxy-core/src/pipe.rs (Course::ends), crates/uniproxy-http/src/exchange/duplex.rs; импорт: crates/uniproxy-import/src/interp/persist.rs; тесты what_goes_to_an_end_is_no_word_of_it_where_that_is_said, a_slow_upload_is_no_silence_of_the_server_unless_that_is_said, a_long_answer_is_no_word_of_the_client_where_that_is_said, independent_streams_go_to_the_side_that_they_are_of |  |
 | `option ldap-check` | 4.1 (стр. 6655) | done | health.type: ldap -> crates/uniproxy-core/src/health/protocols.rs (LDAP_BIND_REQUEST, ldap_bind_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты ldap_success_error_split_truncated_and_garbage, ldap_bind_request_is_the_anonymous_bind_of_tcpcheck_c, ldap_length_beyond_the_read_limit_fails_at_once, ldap_check_through_the_health_loop_marks_the_server_up | анонимный bind, проходит resultCode 0; длина сообщения ограничена 16 KiB |
 | `option log-health-checks` | 4.1 (стр. 6656) | done | health.log_checks -> crates/uniproxy-core/src/health.rs (check_loop); тест log_health_checks_tells_each_failure_and_the_state_change (crates/uniproxy-core/tests/health_target.rs) снимает строки цикла через uniproxy_rt::note::capture; без ключа тест without_log_health_checks_a_failure_is_not_told_as_a_check_line | как в HAProxy: одна строка на повторяющуюся причину; строки смены состояния пишутся всегда |
 | `option log-separate-errors` | 4.1 (стр. 6657) | done | log.separate_errors -> crates/uniproxy-rules/src/edits.rs (LogLevel::of_line); тест syslog_gets_the_level_of_each_connection; импорт: log_separate_errors_of_any_frontend_is_for_the_whole_log | одна настройка на процесс, как и сам журнал: при импорте включается, если включена хотя бы у одного фронтенда |
@@ -503,7 +503,7 @@
 | `option redispatch` | 4.1 (стр. 6665) | done | redispatch -> crates/uniproxy-config decode.rs, crates/uniproxy-http/src/exchange/acquire.rs (redispatch_due, Tries); тесты redispatch_true_moves_the_last_retry_to_another_server, redispatch_interval_one_moves_on_the_first_retry, without_redispatch_retries_stay_on_the_cookie_server, redispatch_true_uses_the_last_retry_interval_and_integer_sets_it | интервал N как в stream.c (k % N, отрицательный N от конца); по умолчанию выключено, как в HAProxy |
 | `option redis-check` | 4.1 (стр. 6666) | done | health.type: redis -> crates/uniproxy-core/src/health.rs (redis_steps); тест redis_check_passes_on_pong_and_fails_on_error | PING и ожидание +PONG, как в tcpcheck.c |
 | `option smtpchk` | 4.1 (стр. 6667) | done | health.type: smtp -> crates/uniproxy-core/src/health.rs (smtp_steps); тест smtp_check_needs_the_banner_and_a_two_xx_reply_to_helo | баннер, HELO localhost, 2xx; QUIT не посылается |
-| `option socket-stats` | 4.1 (стр. 6668) | todo |  |  |
+| `option socket-stats` | 4.1 (стр. 6668) | done | socket_stats у слушателя (listen.http, https, more, tcp[].listen) -> crates/uniproxy-core/src/sockets.rs, crates/uniproxy-admin/src/api/stat.rs (socket); импорт: crates/uniproxy-import/src/interp/server_socket.rs; тесты each_address_has_its_own_row, socket_stats_go_with_the_addresses_of_the_frontend | строка с type 3 в show stat и на странице статистики: scur, smax, slim, stot, bin, bout, dreq, ereq, status, addr; в метриках Prometheus haproxy_listener_* нет |
 | `option splice-auto` | 4.1 (стр. 6669) | replaced | crates/uniproxy-core/src/pipe.rs, crates/uniproxy-http/src/io.rs | без копирования идёт всё, что для этого подходит, без опций; выключает limits.max_pipes: 0 |
 | `option splice-request` | 4.1 (стр. 6670) | replaced | crates/uniproxy-core/src/pipe.rs, crates/uniproxy-http/src/io.rs | без копирования идёт всё, что для этого подходит, без опций; выключает limits.max_pipes: 0 |
 | `option splice-response` | 4.1 (стр. 6671) | replaced | crates/uniproxy-core/src/pipe.rs, crates/uniproxy-http/src/io.rs | без копирования идёт всё, что для этого подходит, без опций; выключает limits.max_pipes: 0 |

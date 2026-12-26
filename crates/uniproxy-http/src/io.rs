@@ -41,9 +41,9 @@ impl<'a> Idle<'a> {
         Idle { from, to, moved: None, pace: None }
     }
 
-    /// Counts from the last movement of any wait that shares `moved`.
-    pub fn sharing(self, moved: &'a Cell<Instant>) -> Idle<'a> {
-        Idle { moved: Some(moved), ..self }
+    /// Counts from the last movement of any wait that shares `moved`, unless it is to count `alone`.
+    pub fn sharing(self, moved: &'a Cell<Instant>, alone: bool) -> Idle<'a> {
+        Idle { moved: (!alone).then_some(moved), ..self }
     }
 
     /// The same, with other limits where there are any.

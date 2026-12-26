@@ -528,7 +528,7 @@ fn empty_pool() -> TcpPool {
         balance: Balance::RoundRobin,
         hash: HashConfig::default(),
         health: uniproxy_config::model::HealthCheck::default(),
-        timeouts: uniproxy_config::model::TcpTimeouts { connect: std::time::Duration::from_secs(5), idle: std::time::Duration::from_secs(60), queue: std::time::Duration::from_secs(5), server_fin: None },
+        timeouts: uniproxy_config::model::TcpTimeouts { connect: std::time::Duration::from_secs(5), idle: std::time::Duration::from_secs(60), queue: std::time::Duration::from_secs(5), server_fin: None, server_independent: false },
         backend_tls: Default::default(),
         allbackups: false,
         fullconn: None,

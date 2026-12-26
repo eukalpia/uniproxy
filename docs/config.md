@@ -308,6 +308,7 @@ listen:
     tcp_user_timeout: 30s         # Linux: TCP_USER_TIMEOUT принятых соединений
     keepalive: {idle: 2m, interval: 30s, count: 5}   # или true: SO_KEEPALIVE с настройками ОС
     nolinger: true                # закрытие сбросом, см. раздел «Сокеты»
+    socket_stats: true            # у каждого адреса своя строка в show stat (option socket-stats)
     proxy_protocol: accept        # только http и https: заголовок PROXY от клиента; {from: [10.0.0.0/8]} — только от этих прокси
     max_connections: 20000        # только http и https: соединений через этот слушатель
     max_connections_per_second: 500   # только http и https: новых за секунду
@@ -1166,7 +1167,7 @@ HAProxy: для них ставьте `normalize-uri` первым правил�
 | `max_keep_alive_queue` | `-1` | вместе с `prefer_last_server`: сколько запросов могут ждать прежний сервер, у которого нет места, остальные идут на другой; `0` — никто не ждёт, `-1` — без предела |
 | `checkcache` | `false` | ответ с `Set-Cookie`, который кеш по дороге мог бы сохранить и раздать другим, не отдаётся: 502 и запись в журнале. Смотрится ответ после правил `http_response` |
 | `health` | включено | `off` или блок с полями проверки (см. раздел «Проверки здоровья») |
-| `timeouts` | см. ниже | блок `{connect, request, idle, client, queue, tarpit, tunnel, client_fin, server_fin}`; см. «Таймауты маршрута» |
+| `timeouts` | см. ниже | блок `{connect, request, idle, client, queue, tarpit, tunnel, client_fin, server_fin, client_independent, server_independent}`; см. «Таймауты маршрута» |
 | `headers` | нет | блок `{set, remove}` |
 | `response_headers` | нет | блок `{set, remove}` для ответа клиенту, после правил сайта |
 | `server_socket` | нет | откуда и с какими параметрами сокета подключаться к серверам; см. «Соединения с серверами» |
@@ -1198,10 +1199,16 @@ HAProxy: для них ставьте `normalize-uri` первым правил�
 | `tunnel` | как `idle` и `client` | `timeout tunnel` | после смены протокола (WebSocket): любых байт от любой стороны |
 | `client_fin`, `server_fin` | как до того | `timeout client-fin`, `server-fin` | в туннеле: стороны, которой уже сказано, что больше ей ничего не пришлют |
 | `tarpit` | `5s` | `timeout tarpit` | сколько держать клиента, которого задержало правило `tarpit` |
+| `client_independent`, `server_independent` | `false` | `option independent-streams` | `true`: молчание этой стороны считается только по тому, что она прислала сама |
 
 Молчание считается по обеим сторонам вместе: пока байты идут хотя бы в одну сторону, никто не
 молчит. Срок берётся той стороны, от которой сейчас что-то нужно: клиент, который медленно
 читает, не расходует время сервера.
+
+С `server_independent: true` то, что уходит серверу, его молчание не прерывает. Это для протоколов, где на
+каждое слово есть ответ (telnet, эхо): сервер пропал, а система ещё принимает байты для него, и без
+ключа обрыв не виден. В HTTP долгая загрузка на сервер, который до её конца молчит, тогда получает 504
+по `request`, поэтому на маршруте с загрузками ключ не нужен. `client_independent` — то же для клиента.
 
 Балансировка: `round-robin` — взвешенный по кругу; `least-conn` — меньше всего активных
 соединений на единицу веса; `random` — взвешенный случайный; `source` — по IP клиента;
@@ -4365,7 +4372,7 @@ tcp:
 | `fullconn` | 10 % от `max_connections` | нагрузка, при которой серверы с `minconn` доходят до своего `max_connections` (как у HAProxy: 10 % от суммы maxconn фронтендов) |
 | `use_server`, `force_persist`, `persist`, `redispatch`, `stick` | нет | закрепление соединения: см. «Закрепление в TCP» в разделе `stick` |
 | `health` | включено | `off` или блок с полями проверки (см. раздел «Проверки здоровья»); `path` здесь не нужен |
-| `timeouts` | `connect: 5s`, `idle: 60s`, `queue: 5s` | блок `{connect, idle, client, queue, client_fin, server_fin}`; смысл тот же, что у маршрута (см. «Таймауты маршрута») |
+| `timeouts` | `connect: 5s`, `idle: 60s`, `queue: 5s` | блок `{connect, idle, client, queue, client_fin, server_fin, client_independent, server_independent}`; смысл тот же, что у маршрута (см. «Таймауты маршрута») |
 | `tls` | нет | слушатель сам заканчивает TLS; см. ниже |
 | `accept_proxy` | `false` | читать заголовок PROXY protocol (v1 или v2) от клиента до проксирования; `{from: [10.0.0.0/8]}` — только от этих прокси, остальные соединения закрываются |
 | `send_proxy` | `off` | `off`, `v1` или `v2`: отправить серверу заголовок PROXY protocol с адресом клиента. Для серверов, у которых нет своего `send_proxy`. С TLS заголовок идёт до рукопожатия |

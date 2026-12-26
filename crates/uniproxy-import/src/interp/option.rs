@@ -68,8 +68,6 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         | "splice-request"
         | "splice-response"
         | "contstats"
-        | "socket-stats"
-        | "independent-streams"
         | "http-no-delay"
         | "http-pretend-keepalive"
         | "http-ignore-probes" => cx.diags.warn(

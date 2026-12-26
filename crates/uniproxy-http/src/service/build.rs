@@ -216,6 +216,7 @@ impl HttpService {
         uniproxy_core::greeting::keep_what_rules_read();
         Ok(HttpService {
             frontends: frontend::build(config, &counters, front_rules),
+            sockets: Vec::new(),
             route_after,
             errors: pages,
             site_ext,

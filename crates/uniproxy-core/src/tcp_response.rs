@@ -83,8 +83,7 @@ async fn judge(r: &TcpRules, at: &Place<'_>, server: &impl AsyncStream, visit: &
         match arrived {
             Some((Ok(n), b)) if n > 0 => {
                 head.extend_from_slice(b.as_slice());
-                flow.came(n);
-                flow.moves(rt::now());
+                flow.came(n, rt::now());
             }
             Some(_) => eof = true,
             None => {} // the delay is over: the next round is final
