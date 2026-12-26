@@ -20,6 +20,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
 use uniproxy_acl::conv::Scratch;
@@ -79,6 +80,8 @@ pub struct Listener {
     settings: Settings,
     clients: Arc<Clients>,
     strangers: Strangers,
+    /// The threads that have taken in all who talk from the worker before this one (see `handover`).
+    moved_in: AtomicUsize,
     counts: Counts,
 }
 
@@ -86,7 +89,7 @@ impl Listener {
     pub fn new(settings: Settings) -> Arc<Listener> {
         let (clients, strangers) = (Clients::new(settings.per_client), Strangers::new(settings.threads));
         let counts = Counts::new(settings.threads);
-        Arc::new(Listener { settings, clients, strangers, counts })
+        Arc::new(Listener { settings, clients, strangers, moved_in: AtomicUsize::new(0), counts })
     }
 
     pub fn name(&self) -> &str {

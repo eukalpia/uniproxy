@@ -37,6 +37,8 @@ pub const ENV: &str = "UNIPROXY_UDP_SESSIONS";
 
 /// How long the clients of a new worker wait for the sessions of the old one, in the worst case.
 const WAIT: Duration = Duration::from_secs(2);
+/// So long a thread waits for the others to take in those who talk. They all begin at the same moment.
+const FOR_ALL: Duration = Duration::from_millis(250);
 /// How long the old one tries to get rid of them.
 const LIMIT: Duration = Duration::from_secs(5);
 /// How often the new one goes on after an error of the system.
@@ -381,13 +383,38 @@ fn read_addr(bytes: &[u8]) -> Option<(SocketAddr, &[u8])> {
 /// The side of the new worker.
 impl Here {
     /// Takes in the sessions of the worker before this one. The clients wait meanwhile.
+    ///
+    /// There may be fewer places than there were, and all threads share them. So first those who talk are taken in on all of
+    /// them, and only then the others, who were never answered.
     pub(super) async fn take_in(self: &Rc<Self>, kin: &Kin) {
-        let place = (self.addr, self.thread);
-        let Some(desk) = kin.replaces.then(|| kin.desk(place, |desk| desk.from.take())).flatten() else { return };
+        let others = self.take_in_who_talks(kin).await;
+        // (Whatever has come of it: nobody waits for a thread that has nothing to take in.)
+        self.of.moved_in.fetch_add(1, Ordering::SeqCst);
+        if others.is_empty() {
+            return;
+        }
+        let until = rt::now() + FOR_ALL;
+        while self.of.moved_in.load(Ordering::SeqCst) < self.of.settings.threads && rt::now() < until {
+            rt::sleep(Duration::from_millis(1)).await;
+        }
+        for (moved, sock) in others {
+            self.adopt(moved, sock);
+        }
+    }
+
+    /// What is left are those who were never answered.
+    async fn take_in_who_talks(self: &Rc<Self>, kin: &Kin) -> Vec<(Moved, Sock)> {
+        let (place, mut others) = ((self.addr, self.thread), Vec::new());
+        let Some(desk) = kin.replaces.then(|| kin.desk(place, |desk| desk.from.take())).flatten() else { return others };
         let until = rt::now() + WAIT;
         while let Ok(Some(Arrival::Session(moved, sock))) = rt::timeout(until.saturating_duration_since(rt::now()), desk.recv()).await {
-            self.adopt(*moved, sock);
+            if moved.answers > 0 {
+                self.adopt(*moved, sock);
+            } else {
+                others.push((*moved, sock));
+            }
         }
+        others
     }
 
     /// Goes on with a session, if its server is still one of the listener and the rules and limits let it in.

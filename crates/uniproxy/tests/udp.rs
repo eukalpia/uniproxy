@@ -80,6 +80,23 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Asks until it hears `answer`. What was on its way to a server at the moment in which that one was taken away is answered by
+    /// nobody, and whoever speaks UDP asks again.
+    fn asks_for(&self, what: &str, answer: &str) {
+        let since = Instant::now();
+        loop {
+            self.0.send(what.as_bytes()).unwrap();
+            if self.hears(Duration::from_millis(500)).as_deref() == Some(answer) {
+                break;
+            }
+            assert!(since.elapsed() < PATIENCE, "no {answer} to {what}");
+        }
+        // (An answer to an earlier try is none to what is asked next.)
+        while self.hears(Duration::from_millis(20)).is_some() {}
+    }
+}
+
 /// A configuration with an admin port.
 fn config(tag: &str, admin: u16, udp: &str) -> PathBuf {
     let text = format!("listen: {{ admin: \"127.0.0.1:{admin}\" }}\napi: {{ token: {TOKEN} }}\nrun: {{ hard_stop_after: 20s }}\nudp:\n{udp}");
@@ -120,7 +137,7 @@ fn the_operator_sees_and_steers_a_listener_like_the_others() {
 
     // Its sessions end with the server, and the client is at the other one with its next word.
     assert_eq!(api(admin, TOKEN, "set server udp:dns/s1 state maint").trim(), "");
-    assert_eq!(c.asks("z"), "bz");
+    c.asks_for("z", "bz");
     assert_eq!(api(admin, TOKEN, "set server udp:dns/s1 state ready").trim(), "");
     assert_eq!(client(port).asks("z"), "az");
 
@@ -323,7 +340,7 @@ fn a_reload_ends_the_sessions_of_what_is_gone() {
     // The one listener has another server now, and the other one is no more.
     of(&one(stays, b.addr, ""));
     m.reload();
-    assert_eq!(x.asks("2"), "b2");
+    x.asks_for("2", "b2");
     wait_for("the port is free", Duration::from_secs(3), || UdpSocket::bind(("127.0.0.1", goes)).is_ok());
 
     // A listener that is new does not wait for anybody.
