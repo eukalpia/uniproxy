@@ -301,6 +301,64 @@ struct Section {
     failures: Cell<u32>,
 }
 
+impl Section {
+    fn new(plan: Plan) -> Section {
+        Section { plan, busy: Cell::new(false), due: Cell::new(now_secs()), failures: Cell::new(0) }
+    }
+
+    /// A round of a section that is busy. If `moves`, the next one is due when it has ended, however that comes about.
+    fn begins(&self, moves: bool) -> Running<'_> {
+        Running { section: self, moves, ended: Round::Failed }
+    }
+}
+
+/// A round of a section, until this is dropped. One that breaks off by a bug has failed: the section is not
+/// left alone for good.
+struct Running<'a> {
+    section: &'a Section,
+    moves: bool,
+    ended: Round,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let s = self.section;
+        if self.moves {
+            let pause = match self.ended {
+                Round::Done => {
+                    s.failures.set(0);
+                    RECHECK
+                }
+                Round::Failed => {
+                    let n = s.failures.get();
+                    s.failures.set(n.saturating_add(1));
+                    retry_pause(n)
+                }
+                // The authority knows nothing of it.
+                Round::NoRoom => RETRY_BASE,
+            };
+            s.due.set(now_secs() + jittered(pause).as_secs() as i64);
+        }
+        s.busy.set(false);
+    }
+}
+
+/// `acme status` shows that a certificate is being issued, until this is dropped.
+struct Issuing<'a>(&'a Control, &'a str);
+
+impl<'a> Issuing<'a> {
+    fn of(control: &'a Control, name: &'a str) -> Issuing<'a> {
+        control.update(name, |r| r.running = true);
+        Issuing(control, name)
+    }
+}
+
+impl Drop for Issuing<'_> {
+    fn drop(&mut self) {
+        self.0.update(self.1, |r| r.running = false);
+    }
+}
+
 /// Everything the rounds share, on this thread.
 struct Runner {
     sections: Vec<Section>,
@@ -367,7 +425,7 @@ impl Acme {
     /// Schedules the rounds of every section. A round runs as a task of its own, one per section,
     /// so a slow CA does not wait for the others. Runs on one event-loop thread.
     pub(crate) async fn run(self) {
-        let sections = self.plans.into_iter().map(|plan| Section { plan, busy: Cell::new(false), due: Cell::new(now_secs()), failures: Cell::new(0) }).collect();
+        let sections = self.plans.into_iter().map(Section::new).collect();
         let runner = Rc::new(Runner {
             sections,
             challenges: self.challenges,
@@ -410,24 +468,8 @@ impl Runner {
     /// not push back the certificates that were due.
     async fn round(&self, i: usize, only: Option<Vec<String>>) {
         let section = &self.sections[i];
-        let ended = self.issue_orders(&section.plan, only.as_deref()).await;
-        if only.is_none() {
-            let pause = match ended {
-                Round::Done => {
-                    section.failures.set(0);
-                    RECHECK
-                }
-                Round::Failed => {
-                    let n = section.failures.get();
-                    section.failures.set(n.saturating_add(1));
-                    retry_pause(n)
-                }
-                // The authority knows nothing of it.
-                Round::NoRoom => RETRY_BASE,
-            };
-            section.due.set(now_secs() + jittered(pause).as_secs() as i64);
-        }
-        section.busy.set(false);
+        let mut running = section.begins(only.is_none());
+        running.ended = self.issue_orders(&section.plan, only.as_deref()).await;
     }
 
     /// Refreshes the rows of `acme status` of `plan` from the files on disk.
@@ -464,13 +506,12 @@ impl Runner {
                 no_room = true;
                 continue;
             }
-            self.control.update(name, |r| r.running = true);
+            let issuing = Issuing::of(&self.control, name);
             if client.is_none() {
                 match self.client(plan).await {
                     Ok(c) => client = Some(c),
                     Err(e) => {
                         note!("acme: section {}: account at {}: {e}", plan.name, plan.settings.ca.as_deref().unwrap_or(LETS_ENCRYPT));
-                        self.control.update(name, |r| r.running = false);
                         return Round::Failed;
                     }
                 }
@@ -488,7 +529,7 @@ impl Runner {
                     all_ok = false;
                 }
             }
-            self.control.update(name, |r| r.running = false);
+            drop(issuing);
             self.refresh_rows(plan);
         }
         if changed {
@@ -576,6 +617,37 @@ mod tests {
         assert_eq!(minutes, [10, 20, 40, 80, 160, 320, 360, 360, 360]);
         let j = jittered(Duration::from_secs(600));
         assert!(j >= Duration::from_secs(600) && j < Duration::from_secs(660));
+    }
+
+    /// Nobody would renew the certificates of a section that is thought to be busy.
+    #[test]
+    fn a_round_that_breaks_off_is_a_failed_one() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let row = CertRow { name: "a".into(), section: "x".into(), running: false, expires: None, scheduled: None, dns01: false };
+        let control = Control::new(vec![row]);
+        let is_running = || control.rows()[0].running;
+        let section = Section::new(Plan { name: "x".into(), orders: Vec::new(), storage: PathBuf::new(), settings: Default::default() });
+        let round = |moves: bool, end: &dyn Fn() -> Round| {
+            section.busy.set(true);
+            let broken = catch_unwind(AssertUnwindSafe(|| {
+                let mut running = section.begins(moves);
+                let _issuing = Issuing::of(&control, "a");
+                assert!(is_running());
+                running.ended = end();
+            }));
+            assert!(!section.busy.get() && !is_running());
+            (broken.is_err(), section.failures.get(), section.due.get() - now_secs())
+        };
+        let simulated = || -> Round { panic!("simulated bug") };
+        for n in 1..=2 {
+            let (broken, failures, due) = round(true, &simulated);
+            assert_eq!((broken, failures), (true, n));
+            assert!(due >= retry_pause(n - 1).as_secs() as i64 - 1, "{due}");
+        }
+        // One that somebody has asked for changes nothing of the plan.
+        let before = section.due.get();
+        assert_eq!((round(false, &simulated).1, section.due.get()), (2, before));
+        assert_eq!(round(true, &|| Round::Done).1, 0);
     }
 
     #[test]
