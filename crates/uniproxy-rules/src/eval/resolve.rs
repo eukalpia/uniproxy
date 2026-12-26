@@ -80,9 +80,14 @@ fn act(
     }
     let question = match action {
         Action::Resolve(arg) => {
-            let name = lookup_of(arg, ctx, scratch, edits);
+            let may_change = matches!(mode, spoe::SpoeMode::Tcp { may_change: true });
+            let (name, changing) = lookup_of(arg, ctx, scratch, edits, may_change);
             if ctx.undecided() {
                 edits.suspend(Suspend::Answer, index);
+                return Some(true);
+            }
+            // As for the other actions: the name is not all here yet, and `inspect-delay` is not over.
+            if changing {
                 return Some(true);
             }
             name.map(Question::Address)
@@ -114,15 +119,16 @@ fn act(
     Some(false)
 }
 
-/// What `do-resolve` looks up: the name that its expression gives. `None` when it gives none,
-/// and then nothing is set and nothing is waited for.
-fn lookup_of(arg: &ResolveArg, ctx: &dyn Ctx, scratch: &mut Scratch, edits: &Edits) -> Option<Lookup> {
-    let view = EditedCtx::new(ctx, edits);
-    let name = match arg.expr.eval(&view, scratch)? {
-        Sample::Str(text) => String::from_utf8(text.into_owned()).ok()?,
-        _ => return None,
+/// What `do-resolve` looks up: the name that its expression gives, and whether that may still change with the bytes that
+/// come. `None` when it gives none, and then nothing is set and nothing is waited for.
+fn lookup_of(arg: &ResolveArg, ctx: &dyn Ctx, scratch: &mut Scratch, edits: &Edits, may_change: bool) -> (Option<Lookup>, bool) {
+    let view = EditedCtx::new(ctx, edits).with_may_change(may_change);
+    let (sample, changing) = arg.expr.eval_with_change(&view, scratch);
+    let name = match sample {
+        Some(Sample::Str(text)) => String::from_utf8(text.into_owned()).ok(),
+        _ => None,
     };
-    Some(Lookup { resolvers: arg.resolvers.clone(), name, ipv4_first: arg.ipv4_first })
+    (name.map(|name| Lookup { resolvers: arg.resolvers.clone(), name, ipv4_first: arg.ipv4_first }), changing)
 }
 
 fn chain(ctx: &dyn Ctx) -> Option<Vec<u8>> {
