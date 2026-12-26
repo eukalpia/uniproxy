@@ -26,7 +26,20 @@ pub fn ok(src: &str) -> (Config, Vec<Diagnostic>, String) {
     assert!(errors.is_empty(), "{errors:#?}\n{src}");
     let yaml = c.yaml.expect("no errors, and no configuration");
     let cfg = uniproxy_config::from_yaml(&yaml, "uniproxy.yaml").unwrap_or_else(|e| panic!("{e:?}\n{yaml}"));
+    starts(&cfg, &yaml);
     (cfg, c.diagnostics, yaml)
+}
+
+/// What only the service sees: names that no route has, rules that do not go together. Names of servers are not
+/// looked up.
+pub fn starts(cfg: &Config, yaml: &str) {
+    let addr = |a: &Address| Ok(if let Address::Ip(addr) = a { *addr } else { "127.0.0.1:9".parse().unwrap() });
+    // (Certificates that a test names are nowhere.)
+    if let Err(e) = HttpService::build(cfg, HttpOptions::default(), addr)
+        && !e.to_string().contains("No such file")
+    {
+        panic!("{e}\n{yaml}");
+    }
 }
 
 pub fn yaml(src: &str) -> String {

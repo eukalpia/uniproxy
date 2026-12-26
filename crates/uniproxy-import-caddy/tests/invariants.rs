@@ -3,7 +3,7 @@
 use proptest::prelude::*;
 use uniproxy_import_caddy::{OWN_BUG, Severity};
 
-use crate::support::conv;
+use crate::support::{conv, starts};
 
 fn sound(src: &str) {
     let c = conv(src);
@@ -12,7 +12,8 @@ fn sound(src: &str) {
     let own = c.diagnostics.iter().find(|d| d.message.starts_with(OWN_BUG));
     assert!(own.is_none(), "{own:?}\n{src}");
     if let Some(yaml) = c.yaml {
-        uniproxy_config::from_yaml(&yaml, "uniproxy.yaml").unwrap_or_else(|e| panic!("{e:?}\n{yaml}"));
+        let cfg = uniproxy_config::from_yaml(&yaml, "uniproxy.yaml").unwrap_or_else(|e| panic!("{e:?}\n{yaml}"));
+        starts(&cfg, &yaml);
     }
 }
 
