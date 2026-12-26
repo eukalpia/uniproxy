@@ -29,6 +29,8 @@ pub enum HeaderEdit {
 /// * `Vary: Accept-Encoding` is appended unless `Vary` already lists it or is `*`.
 /// * `Accept-Ranges` is removed, if present. Range offsets refer to the uncoded body, and
 ///   the coded stream has different offsets, so advertising ranges would be wrong.
+/// * `Content-MD5`, `Content-Digest`, `Repr-Digest` and `Digest` are removed, if present. They are
+///   checksums of the uncoded body.
 pub fn response_header_edits(algo: Algo, headers: &[Header<'_>]) -> Vec<HeaderEdit> {
     let mut edits = vec![HeaderEdit::Set(
         "Content-Encoding",
@@ -50,6 +52,11 @@ pub fn response_header_edits(algo: Algo, headers: &[Header<'_>]) -> Vec<HeaderEd
     if values(headers, b"accept-ranges").next().is_some() {
         // Byte offsets of the origin's representation do not apply to the coded stream.
         edits.push(HeaderEdit::Remove("Accept-Ranges"));
+    }
+    for name in ["Content-MD5", "Content-Digest", "Repr-Digest", "Digest"] {
+        if values(headers, name.as_bytes()).next().is_some() {
+            edits.push(HeaderEdit::Remove(name));
+        }
     }
     if !vary_covers_accept_encoding(headers) {
         edits.push(HeaderEdit::Append("Vary", "Accept-Encoding"));

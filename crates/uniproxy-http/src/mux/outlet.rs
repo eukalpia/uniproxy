@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::pin::pin;
 use std::time::Duration;
 
+use uniproxy_compress::tells_of_the_coding;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{End, Patience, pipe_at};
 use uniproxy_h1::{BodyKind, Response, Status, is_forbidden_trailer, parse_response};
@@ -233,8 +234,9 @@ struct Outflow<'w, S> {
 }
 
 impl<S: Stream> Outflow<'_, S> {
-    /// Ends the body with those of `trailers` that may be passed on.
+    /// Ends the body with those of `trailers` that may be passed on. (A checksum may not if the bytes are others now.)
     async fn finish(&mut self, trailers: impl Iterator<Item = (&[u8], &[u8])>) -> Result<(), BodyError> {
+        let is_coded = self.coding.is_some();
         if let Some(c) = &mut self.coding {
             let mut rest = Vec::new();
             c.finish(&mut rest).map_err(|_| BodyError::Source)?;
@@ -242,7 +244,7 @@ impl<S: Stream> Outflow<'_, S> {
             self.push(&rest, false).await?;
         }
         let mut fields = Fields::new();
-        trailers.filter(|(n, _)| !is_forbidden_trailer(n)).for_each(|(n, v)| fields.push_lower(n, v));
+        trailers.filter(|(n, _)| !(is_forbidden_trailer(n) || is_coded && tells_of_the_coding(n))).for_each(|(n, v)| fields.push_lower(n, v));
         if fields.is_empty() {
             return send_data(self.stream, &[], true, self.idle).await;
         }
