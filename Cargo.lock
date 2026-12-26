@@ -1550,6 +1550,7 @@ dependencies = [
  "uniproxy-config",
  "uniproxy-dns",
  "uniproxy-fcgi",
+ "uniproxy-h1",
  "uniproxy-h2conn",
  "uniproxy-io",
  "uniproxy-pace",
@@ -1559,6 +1560,7 @@ dependencies = [
  "uniproxy-stats",
  "uniproxy-stick",
  "uniproxy-tls",
+ "uniproxy-trace",
 ]
 
 [[package]]
@@ -1658,6 +1660,7 @@ dependencies = [
  "uniproxy-stick",
  "uniproxy-time",
  "uniproxy-tls",
+ "uniproxy-trace",
 ]
 
 [[package]]
@@ -1809,6 +1812,14 @@ dependencies = [
  "uniproxy-time",
  "webpki-roots",
  "x509-parser",
+]
+
+[[package]]
+name = "uniproxy-trace"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "proptest",
 ]
 
 [[package]]

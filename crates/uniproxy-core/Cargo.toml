@@ -17,6 +17,8 @@ uniproxy-io = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-tls = { path = "../uniproxy-tls" }
+uniproxy-trace = { path = "../uniproxy-trace" }
+uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-dns = { path = "../uniproxy-dns" }
 uniproxy-acl = { path = "../uniproxy-acl" }
 uniproxy-rules = { path = "../uniproxy-rules" }

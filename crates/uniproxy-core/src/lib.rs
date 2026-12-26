@@ -34,6 +34,7 @@ pub mod tcp;
 pub mod tcp_pins;
 pub mod tcp_response;
 pub mod tcp_rules;
+pub mod traces;
 mod socks4;
 pub mod upstream;
 pub mod visit;
