@@ -198,7 +198,10 @@ fn a_full_pinned_server_is_queued_for_and_the_client_is_not_sent_elsewhere() {
         assert_eq!(tag[0], b'B');
         let waiter = std::thread::spawn(move || who(addr));
         std::thread::sleep(Duration::from_millis(100));
-        assert!(!waiter.is_finished(), "the second client waits for B");
+        // (Who has not waited says whom it got instead.)
+        if waiter.is_finished() {
+            panic!("the second client has to wait for B, and got {:?}", waiter.join().map(char::from));
+        }
         drop(held);
         assert_eq!(waiter.join().unwrap(), b'B', "and then it is B, not A");
     });

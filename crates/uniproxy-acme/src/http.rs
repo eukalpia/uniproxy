@@ -60,8 +60,9 @@ impl Response {
 pub(crate) fn parse_url(s: &str) -> Result<Url, Error> {
     let bad = |why: &str| Error::Config(format!("{why}: {s:?}"));
     let rest = s.strip_prefix("https://").ok_or_else(|| bad("not an https URL"))?;
-    if s.bytes().any(|b| b.is_ascii_control() || b == b' ' || b == b'#') {
-        return Err(bad("control character, space or fragment in URL"));
+    // It becomes the target of a request as it is, which has nothing but visible ASCII (RFC 9112 3.2).
+    if s.bytes().any(|b| !b.is_ascii_graphic() || b == b'#') {
+        return Err(bad("control character, space, letter outside of ASCII or fragment in URL"));
     }
     let (authority, target) = match rest.find(['/', '?']) {
         Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], rest[i..].to_string()),
@@ -377,6 +378,7 @@ mod tests {
             "https://example.com:x/",
             "https://exa mple.com/",
             "https://example.com/a b",
+            "https://example.com/caf\u{e9}",
             "https://example.com/a\r\nX: y",
             "https://example.com/#frag",
             "https://a..b/",
