@@ -234,6 +234,24 @@ pub(super) fn select_acls(texts: &[&str], sources: &[&[AclDef]], cx: &mut Ctx<'_
     out
 }
 
+/// Adds the ACLs that `texts` name to those of a site. They are rules of another section, whose ACLs are
+/// `source`: one that the site has with another meaning is an error.
+pub(super) fn add_acls(acls: &mut Vec<NamedText>, texts: &[&str], source: &[AclDef], cx: &mut Ctx<'_>) {
+    let more = select_acls(texts, &[source], cx);
+    for lines in more.chunk_by(|a, b| a.name == b.name) {
+        let name = &lines[0].name;
+        let there: Vec<&str> = acls.iter().filter(|a| a.name == *name).map(|a| a.body.text.as_str()).collect();
+        if there.is_empty() {
+            acls.extend_from_slice(lines);
+        } else if !there.iter().copied().eq(lines.iter().map(|a| a.body.text.as_str())) {
+            cx.diags.error(
+                lines[0].body.line,
+                format!("acl {name}: у фронтенда без TLS и у фронтенда с TLS это разные условия, а у сайта UniProxy они общие: переименуйте одно"),
+            );
+        }
+    }
+}
+
 pub(super) fn rule_dnf(cond: &CondSrc, p: &Proxy, cx: &mut Ctx<'_>) -> Option<Dnf> {
     match cond {
         CondSrc::Always => Some(vec![Vec::new()]),

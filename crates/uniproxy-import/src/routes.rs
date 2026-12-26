@@ -236,10 +236,13 @@ pub fn build(
             shelf.put(site, line, on, cx);
         }
     }
+    if let Some(redirect) = &to_https {
+        redirect.say_what_is_lost(cx);
+    }
     let Shelf { mut sites, transport } = shelf;
     let (http, https) = (listeners.main(false), listeners.main(true));
     if http.is_some() && https.is_some() {
-        plain::keep_apart(&mut sites, &transport, to_https.as_ref(), cx);
+        plain::keep_apart(&mut sites, &transport, to_https.as_ref(), &lists, cx);
     } else if to_https.as_ref().is_some_and(|r| r.always) && sites.is_empty() {
         cx.diags.warn(0, "фронтенд только перенаправляет на HTTPS, а фронтенда с TLS нет: переносить нечего");
     }

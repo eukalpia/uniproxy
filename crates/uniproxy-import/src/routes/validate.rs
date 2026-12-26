@@ -65,6 +65,21 @@ pub(super) fn validate_site(site: &Site, front: &Proxy, used: &[&Proxy], lists: 
     }
 }
 
+/// Rules that a finished site gets on top of its own.
+pub(super) fn validate_more(site: &Site, rules: &[RuleText], lists: &HashSet<String>, cx: &mut Ctx<'_>) {
+    let mut acls = cx.acls.clone();
+    for a in &site.acls {
+        if let Err(e) = acls.add_line(&format!("acl {} {}", a.name, a.body.text)) {
+            cx.diags.error(a.body.line, format!("acl {}: {}", a.name, e.message));
+        }
+        check_auth(&a.body.text, a.body.line, lists, cx);
+    }
+    check_rules(rules, Phase::Request, &acls, cx);
+    for r in rules {
+        check_auth(&r.text, r.line, lists, cx);
+    }
+}
+
 fn check_rules(texts: &[RuleText], phase: Phase, acls: &AclSet, cx: &mut Ctx<'_>) {
     report(texts, RuleSet::parse(&positions(texts), acls, phase).err(), cx);
 }
