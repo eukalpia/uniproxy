@@ -443,7 +443,7 @@ fn tcp_rejects_redirect_key() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    redirect: x\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: id, guid, listen, alerts, to, balance, hash, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, tcp_response, stick, use_server, force_persist, persist, redispatch, allbackups, server_state, fullconn, persist_rdp_cookie, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth, routes, spoe",
+        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: id, guid, listen, alerts, to, return, pass, balance, hash, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, tcp_response, stick, use_server, force_persist, persist, redispatch, allbackups, server_state, fullconn, persist_rdp_cookie, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth, routes, spoe",
     );
 }
 
@@ -606,7 +606,7 @@ fn tcp_listener_key_hint_lists_proxy_and_limit_keys() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    proxy: v2\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: id, guid, listen, alerts, to, balance, hash, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, tcp_response, stick, use_server, force_persist, persist, redispatch, allbackups, server_state, fullconn, persist_rdp_cookie, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth, routes, spoe",
+        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: id, guid, listen, alerts, to, return, pass, balance, hash, health, timeouts, tls, backend_tls, server_socket, acls, tcp_request, tcp_response, stick, use_server, force_persist, persist, redispatch, allbackups, server_state, fullconn, persist_rdp_cookie, accept_proxy, send_proxy, max_connections, max_connections_per_second, retries, abort_on_close, log, dontlog_normal, dontlog_null, bandwidth, routes, spoe",
     );
 }
 

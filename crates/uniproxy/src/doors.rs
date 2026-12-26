@@ -5,12 +5,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use uniproxy_config::model::{Address, ListenOptions};
-use uniproxy_http::{Entrance, FrontId, HttpService, TlsConfigs, Worker, serve_http_with, serve_https_with, serve_more};
+use uniproxy_core::tcp::Passed;
+use uniproxy_http::{Entrance, FrontId, HttpService, TlsConfigs, Worker, serve_http_with, serve_https_with, serve_more, take_over};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 
 use crate::tcp_listeners::listen;
 
 /// One address.
+#[derive(Clone)]
 pub(crate) struct Door {
     front: FrontId,
     shared: SharedListener,
@@ -35,6 +37,16 @@ impl Door {
     /// `shutdown frontend` closes it.
     pub(crate) fn attach_to(&self, svc: &HttpService) {
         svc.attach_listener(self.front, self.shared.close_handle());
+    }
+
+    /// Takes over a client that a TCP listener gives to its frontend.
+    pub(crate) fn take_over(&self, passed: Passed, worker: Rc<Worker>) {
+        take_over(self.front, passed, worker, self.tls.clone(), &self.own);
+    }
+
+    /// The number of its frontend, by which `pass` of a TCP listener names it.
+    pub(crate) fn number(&self) -> usize {
+        self.front.index()
     }
 
     /// Takes the share of this thread in its clients.

@@ -161,3 +161,41 @@ fn by_name_needs_a_name_and_a_format_is_kept_for_the_client() {
     assert_eq!(t.routes[0].by_name, uniproxy_config::model::ByName::Only);
     assert_eq!(t.routes[1].use_route.as_ref().map(|u| u.text.as_str()), Some("be_%[src]"));
 }
+
+#[test]
+fn a_listener_or_a_route_may_ask_no_server() {
+    use uniproxy_config::model::Instead;
+    let load = |listener: &str, rest: &str| from_yaml(&format!("{rest}tcp:\n  - listen: \"127.0.0.1:1\"\n{listener}"), "t.yaml");
+    let kinds = |listener: &str, rest: &str| {
+        let config = load(listener, rest).unwrap_or_else(|e| panic!("{listener}: {e:?}"));
+        config.tcp[0]
+            .pools()
+            .map(|p| match &p.instead {
+                None => format!("{} servers", p.backends.len()),
+                Some(Instead::Return(text)) => format!("return {}", text.text),
+                Some(Instead::Pass(to)) => format!("pass {}", to.text),
+            })
+            .collect::<Vec<_>>()
+    };
+    let site = "sites:\n  a.test:\n    to: 1.2.3.4:80\n";
+    let more = "listen:\n  http: off\n  more: { inside: \"127.0.0.1:2\" }\nsites:\n  a.test@inside:\n    to: 1.2.3.4:80\n";
+    assert_eq!(kinds("    return: \"hi %[src]\"\n", ""), ["return hi %[src]"]);
+    assert_eq!(kinds("    to: 1.2.3.4:5\n    routes:\n      - { if: \"{ src 10.0.0.1 }\", return: no }\n      - { pass: http }\n", site), ["1 servers", "return no", "pass http"]);
+    assert_eq!(kinds("    pass: inside\n", more), ["pass inside"]);
+    // What belongs to servers is for those of the routes.
+    assert_eq!(kinds("    return: no\n    balance: first\n    routes: [{ if: \"{ src 10.0.0.1 }\", to: 1.2.3.4:5 }]\n", ""), ["return no", "1 servers"]);
+    for (listener, rest, message) in [
+        ("    return: a\n    to: 1.2.3.4:5\n", "", "вместе с return"),
+        ("    return: a\n    balance: first\n", "", "вместе с return"),
+        ("    return: a\n    pass: http\n", site, "return и pass"),
+        ("    pass: http\n", "", "pass: нет адреса"),
+        ("    pass: inside\n", site, "pass: нет адреса"),
+        ("    pass: \"1.2.3.4:80\"\n", site, "pass: нет адреса"),
+        ("    pass: https\n    tls: { cert: /a.pem }\n", site, "pass: у этого слушателя свой tls"),
+        ("    routes: [{ name: a }]\n", "", "маршрут без to"),
+        ("    balance: first\n", "", "нет серверов"),
+    ] {
+        let errors = load(listener, rest).unwrap_err();
+        assert!(errors.iter().any(|e| e.to_string().contains(message)), "{listener}: {errors:?}");
+    }
+}

@@ -316,12 +316,12 @@ fn tcp_rules_checked(
 /// The pools of a frontend (the listener's own first, then its routes that have one, in order) and
 /// the entries of its routes, as the rules compile them.
 fn pools_and_entries(routes: &[RouteSpec]) -> (Vec<PoolInput<'_>>, Vec<EntryInput<'_>>) {
-    let mut pools = vec![PoolInput { name: None, by_name: false, tuning: None, sticks: None, pins: None }];
+    let mut pools = vec![PoolInput { name: None, by_name: false, tuning: None, sticks: None, pins: None, instead: None }];
     let mut entries = Vec::new();
     for r in routes {
         match &r.give {
             Give::Pool { backend, by_name } => {
-                pools.push(PoolInput { name: Some(backend.as_str()), by_name: *by_name != ByName::No, tuning: None, sticks: None, pins: None });
+                pools.push(PoolInput { name: Some(backend.as_str()), by_name: *by_name != ByName::No, tuning: None, sticks: None, pins: None, instead: None });
                 if *by_name != ByName::Only {
                     entries.push(EntryInput { cond: r.cond.as_ref(), target: EntryTarget::Pool(pools.len() - 1) });
                 }
@@ -389,6 +389,7 @@ fn pool_of(p: &Proxy, name: &str, line: usize, backends: &HashMap<&str, &Proxy>,
     warn_tcp_pool(&servers, cx);
     let (pool_timeouts, client) = tcp_timeouts(p, back);
     let pool = TcpPool {
+        instead: None,
         alerts: super::alerts::of(back, cx.diags),
         backends: backends_out,
         balance,
@@ -524,6 +525,7 @@ pub(super) fn tcp_frontend(
 /// takes is closed (as HAProxy does for a frontend without a backend).
 fn empty_pool() -> TcpPool {
     TcpPool {
+        instead: None,
         server_state: Default::default(),
         backends: Vec::new(),
         balance: Balance::RoundRobin,

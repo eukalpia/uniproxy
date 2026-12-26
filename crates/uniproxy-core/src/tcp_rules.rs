@@ -79,6 +79,16 @@ pub struct PoolRules {
     pub(crate) pins: Option<TcpPins>,
     /// `None` for the default pool, which uses the listener's [`Tuning`].
     pub(crate) tuning: Option<Tuning>,
+    /// The pool has no servers: this becomes of its clients.
+    pub(crate) instead: Option<Then>,
+}
+
+/// What becomes of a client without a server.
+pub(crate) enum Then {
+    /// It gets this text, and the connection ends.
+    Return(Box<LogFmt>),
+    /// An HTTP address of the process has it from here on: the caller knows its number.
+    Pass(usize),
 }
 
 /// One route of the listener, as a client meets it: when its condition holds, the pool it gives.
@@ -140,6 +150,14 @@ pub struct PoolInput<'a> {
     pub tuning: Option<Tuning>,
     pub sticks: Option<StickLines<'a>>,
     pub pins: Option<PinLines<'a>>,
+    pub instead: Option<ThenInput<'a>>,
+}
+
+/// What a pool without servers does with its clients, as the configuration says it.
+pub enum ThenInput<'a> {
+    Return(&'a RuleText),
+    /// The number of the address.
+    Pass(usize),
 }
 
 /// The `stick` lines of a listener, with what they are compiled against.
@@ -170,7 +188,7 @@ fn response_lines(c: &mut Compiler, lines: &[RuleText]) -> Vec<(String, Pos)> {
 }
 
 /// Nothing is known to a name that a format gives for a client: its fields read as absent.
-struct NoInfo;
+pub(crate) struct NoInfo;
 
 impl LogInfo for NoInfo {}
 
@@ -238,7 +256,7 @@ impl TcpRules {
     /// As [`TcpRules::compile_with`], and with the `tcp-response` lines of the listener: `content
     /// ...` and `inspect-delay`.
     pub fn compile_full(acls: &[NamedText], lines: &[RuleText], response: &[RuleText], set: AclSet, sticks: Option<StickLines<'_>>, pins: Option<PinLines<'_>>) -> Result<Option<TcpRules>, String> {
-        let pool = PoolInput { name: None, by_name: false, tuning: None, sticks, pins };
+        let pool = PoolInput { name: None, by_name: false, tuning: None, sticks, pins, instead: None };
         Self::compile_pools(acls, lines, response, set, vec![pool], Vec::new())
     }
 
@@ -267,7 +285,17 @@ impl TcpRules {
         for p in pools {
             let sticks = p.sticks.and_then(|s| crate::stick::rules::compile(s.lines, &set, s.tables, s.servers, Reads::Connection, &mut errors));
             let pins = p.pins.and_then(|x| crate::tcp_pins::compile(x, &set, &mut errors));
-            compiled.push(PoolRules { name: p.name.map(Arc::from), by_name: p.by_name, sticks, pins, tuning: p.tuning });
+            let instead = p.instead.and_then(|then| match then {
+                ThenInput::Pass(to) => Some(Then::Pass(to)),
+                ThenInput::Return(text) => match LogFmt::compile(&text.text, &set, false) {
+                    Ok(format) => Some(Then::Return(Box::new(format))),
+                    Err(e) => {
+                        errors.push(format!("{}:{}:{}: return: {e}", text.file, text.line, text.col));
+                        None
+                    }
+                },
+            });
+            compiled.push(PoolRules { name: p.name.map(Arc::from), by_name: p.by_name, sticks, pins, tuning: p.tuning, instead });
         }
         let mut routes = Vec::with_capacity(entries.len());
         for e in entries {
@@ -304,7 +332,7 @@ impl TcpRules {
             routes.push(Entry { cond, target });
         }
         let has_spoe = spoe.is_some_and(|(_, attached)| !attached.is_empty());
-        if !has_spoe && lines.is_empty() && response.is_empty() && routes.is_empty() && compiled[0].sticks.is_none() && compiled[0].pins.is_none() {
+        if !has_spoe && lines.is_empty() && response.is_empty() && routes.is_empty() && compiled[0].sticks.is_none() && compiled[0].pins.is_none() && compiled[0].instead.is_none() {
             return finish(c.done(None), errors);
         }
         let lines = c.sort(lines);

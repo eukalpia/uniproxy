@@ -12,11 +12,16 @@ use super::mail::{AlertsPatch, complete, decode_alerts};
 use super::proxy::{check_minconn, check_server_names};
 use super::server_check::check_server_checks;
 use super::server_socket;
-use super::util::{bool_value, get, plain_typed, typed};
+use super::util::{bool_value, get, plain_typed, text, typed};
+
+/// Of `return`.
+const MOST_TEXT: usize = 64 * 1024;
 
 /// Ключи, которые задают пул: у листенера они делают пул по умолчанию, у маршрута — его пул.
 pub(super) const POOL_KEYS: &[&str] = &[
     "to",
+    "return",
+    "pass",
     "server_state",
     "balance",
     "hash",
@@ -42,6 +47,52 @@ pub(super) fn decode_send_proxy(d: &mut Diags, entries: &[Entry], inherited: Pro
     match get(entries, "send_proxy") {
         Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
         None => Some(inherited),
+    }
+}
+
+/// `return` or `pass`, which take the place of `to` and of all that belongs to servers. `Some(None)`: neither.
+pub(super) fn decode_instead(d: &mut Diags, entries: &[Entry]) -> Option<Option<Instead>> {
+    let (key, e) = match (get(entries, "return"), get(entries, "pass")) {
+        (None, None) => return Some(None),
+        (Some(_), Some(e)) => {
+            d.err(e.key_pos, "return и pass нельзя использовать вместе", None);
+            return None;
+        }
+        (Some(e), None) => ("return", e),
+        (None, Some(e)) => ("pass", e),
+    };
+    // (The routes of a listener take from it what they do not say themselves.)
+    let for_routes = get(entries, "routes").is_some();
+    if let Some(other) = POOL_KEYS.iter().filter(|k| !["return", "pass"].contains(k) && (!for_routes || **k == "to")).find_map(|k| get(entries, k)) {
+        d.err(other.key_pos, format!("ключ \"{}\" нельзя использовать вместе с {key}: серверов здесь нет", other.key), None);
+        return None;
+    }
+    let given = text(d, &e.value)?;
+    if given.len() > MOST_TEXT {
+        d.err(e.value.pos, "return: текст не длиннее 64k", None);
+        return None;
+    }
+    let text = RuleText { text: given.to_owned(), file: d.file().to_string(), line: e.value.pos.line, col: e.value.pos.col };
+    Some(Some(if key == "return" { Instead::Return(text) } else { Instead::Pass(text) }))
+}
+
+/// Every `pass` names an HTTP address that there is, and gives it the bytes as they came. `web`: whether
+/// there is `listen.http`, and `listen.https`.
+pub(super) fn check_passes(d: &mut Diags, tcp: &[(TcpListener, Pos)], (web, more): ([bool; 2], &[(MoreListen, Pos)]), has_sites: bool) {
+    for (t, _) in tcp {
+        for to in t.pools().filter_map(|p| if let Some(Instead::Pass(to)) = &p.instead { Some(to) } else { None }) {
+            let pos = Pos { line: to.line, col: to.col };
+            let known = match to.text.as_str() {
+                "http" => web[0],
+                "https" => web[1],
+                name => more.iter().any(|(m, _)| m.name == name),
+            };
+            if !known || !has_sites {
+                d.err(pos, format!("pass: нет адреса \"{}\"", to.text), Some("http, https или имя из listen.more, и на нём должны быть сайты".into()));
+            } else if t.tls.is_some() {
+                d.err(pos, "pass: у этого слушателя свой tls, а адрес HTTP ждёт байты клиента", Some("уберите tls: рукопожатие проведёт тот адрес".into()));
+            }
+        }
     }
 }
 
@@ -71,6 +122,7 @@ pub(super) fn decode_pool(
         socket: server_socket.clone().unwrap_or_default(),
         named,
     };
+    let instead = decode_instead(d, entries);
     let backends = match to {
         Some(n) => decode_backends(d, n, &around).and_then(|list| {
             // What the TCP pools do not do is an error, not a key without effect. `maxqueue` is for
@@ -169,6 +221,7 @@ pub(super) fn decode_pool(
     };
     Some(TcpPool {
         backends,
+        instead: instead?,
         server_state,
         balance: balance?,
         hash: hash?,

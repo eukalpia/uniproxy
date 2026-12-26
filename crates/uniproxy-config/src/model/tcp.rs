@@ -59,6 +59,16 @@ impl TcpListener {
     }
 }
 
+/// What becomes of a client of a TCP listener without a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Instead {
+    /// `return`: a text, which may be a log format, and the end of the connection.
+    Return(RuleText),
+    /// `pass`: an HTTP address of this process has it from here on: `http`, `https` or the name of one of
+    /// `listen.more`.
+    Pass(RuleText),
+}
+
 /// Маршрут листенера: условие и свой пул серверов.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpRoute {
@@ -81,6 +91,8 @@ pub struct TcpRoute {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpPool {
     pub backends: Vec<Backend>,
+    /// What the clients get when no server is asked. `backends` is empty then.
+    pub instead: Option<Instead>,
     /// `server_state`: the file that the state of this pool's servers is read from at start.
     pub server_state: super::global::PoolState,
     /// Допустимы только `RoundRobin`, `LeastConn`, `Random`, `Source`, `First`.

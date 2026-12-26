@@ -18,7 +18,7 @@ use uniproxy_core::meter::Meters;
 use uniproxy_core::names::Names;
 use uniproxy_core::names::lookup::LookupSet;
 use uniproxy_core::stick;
-use uniproxy_core::tcp::{Handshake, serve_pools};
+use uniproxy_core::tcp::{Handshake, PassOn, serve_and_pass};
 use uniproxy_http::{FrontId, HttpOptions, HttpService, Worker, serve_http3};
 use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_io::privs::Rights;
@@ -358,11 +358,18 @@ impl Services {
             }
         }
         self.log_forwards.iter().for_each(|f| f.run_on(ctx));
+        let mut pass: Option<PassOn> = None;
         if let Some(h) = &self.http {
             let log = self.logs[ctx.index].lock().unwrap().take();
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
             h.doors.iter().for_each(|door| door.serve(ctx, worker.clone()));
+            let (doors, taker) = (h.doors.clone(), worker.clone());
+            pass = Some(Rc::new(move |to, passed| match doors.iter().find(|d| d.number() == to) {
+                Some(door) => door.take_over(passed, taker.clone()),
+                // (No site there has a certificate, so nobody listens. The client sees that it is closed.)
+                None => drop(passed),
+            }));
             if let Some(listener) = &h.http3 {
                 match serve_http3(listener, ctx, worker) {
                     Ok(serving) => drop(rt::spawn(serving)),
@@ -389,7 +396,7 @@ impl Services {
                 _ => None,
             };
             let pickers = std::iter::once(&l.pool).chain(l.routes.iter().map(|r| &r.pool)).map(|p| p.picker(ctx.index)).collect();
-            rt::spawn(serve_pools(l.shared.local(ctx), pickers, Rc::new(l.cfg.clone()), meter, journal));
+            rt::spawn(serve_and_pass(l.shared.local(ctx), pickers, Rc::new(l.cfg.clone()), meter, journal, pass.clone()));
         }
     }
 }
@@ -470,7 +477,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
     for t in &config.tcp {
         // The servers are not built here, so their stick ids are checked when the listener starts.
         let tables = stick_tables(config, 1)?;
-        tcpl::check_rules(&names, &acls, &spoe, t, &tables.tables)?;
+        tcpl::check_rules(config, &names, &acls, &spoe, t, &tables.tables)?;
         tcpl::warn_about_routes(t);
     }
     rings::create(&config.rings)?;

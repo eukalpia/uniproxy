@@ -88,7 +88,7 @@ fn decode_route(d: &mut Diags, node: &Node, keys: &[&str], named: &[Named], defa
             d.err(e.value.pos, "у маршрута use_route пула нет: он берёт пул названного маршрута", Some("уберите ключи пула или use_route".into()));
             return None;
         }
-    } else if to.is_none() {
+    } else if to.is_none() && get(entries, "return").is_none() && get(entries, "pass").is_none() {
         d.err(node.pos, "маршрут без to и без use_route", Some("to — серверы маршрута, use_route — имя маршрута, чей пул он берёт".into()));
         return None;
     }

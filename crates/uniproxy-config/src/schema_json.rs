@@ -737,6 +737,8 @@ fn tcp_listener_schema() -> Value {
         "listen": { "anyOf": [{ "$ref": "#/$defs/address" }, listen_object(false)] },
         "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов этого listener-а." },
         "to": { "$ref": "#/$defs/backends" },
+        "return": { "type": "string", "maxLength": 65536, "description": "Вместо to: каждый клиент получает этот текст, и соединение закрывается. С %[...] — формат журнала." },
+        "pass": { "type": "string", "minLength": 1, "description": "Вместо to: соединение получает свой же адрес HTTP: http, https или имя из listen.more." },
         "balance": { "$ref": "#/$defs/tcpBalance" },
         "health": { "$ref": "#/$defs/health", "description": "По умолчанию проверка соединением (type: tcp)." },
         "timeouts": object(json!({
@@ -778,14 +780,14 @@ fn tcp_listener_schema() -> Value {
         "dontlog_null": { "type": "boolean", "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull)." },
         "routes": { "type": "array", "items": { "$ref": "#/$defs/tcpRoute" }, "description": "Маршруты к своим пулам серверов: первый, чьё условие if выполнено, берёт соединение; без совпадения — пул листенера (to)." }
     }), &["listen"]);
-    v["anyOf"] = json!([{ "required": ["to"] }, { "required": ["routes"] }]);
+    v["anyOf"] = json!([{ "required": ["to"] }, { "required": ["return"] }, { "required": ["pass"] }, { "required": ["routes"] }]);
     v
 }
 
 /// A route: a condition and its own pool. The keys it does not set are the listener's.
 fn tcp_route_schema() -> Value {
     const POOL: &[&str] = &[
-        "to", "balance", "hash", "health", "backend_tls", "server_socket", "stick", "use_server", "force_persist", "persist", "redispatch",
+        "to", "return", "pass", "balance", "hash", "health", "backend_tls", "server_socket", "stick", "use_server", "force_persist", "persist", "redispatch",
         "allbackups", "fullconn", "persist_rdp_cookie", "send_proxy", "retries", "abort_on_close", "alerts", "server_state",
     ];
     let listener = tcp_listener_schema();
@@ -817,7 +819,7 @@ fn tcp_route_schema() -> Value {
         ),
     );
     let mut v = object(Value::Object(props), &[]);
-    v["oneOf"] = json!([{ "required": ["to"] }, { "required": ["use_route"] }]);
+    v["oneOf"] = json!([{ "required": ["to"] }, { "required": ["return"] }, { "required": ["pass"] }, { "required": ["use_route"] }]);
     v
 }
 

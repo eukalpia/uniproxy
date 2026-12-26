@@ -7,14 +7,15 @@ use std::time::Duration;
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_config::Config;
-use uniproxy_config::model::{Address, Balance, ByName, ListenOptions, TcpLogging, TcpPool, TcpListener, TcpRoute};
+use uniproxy_config::model::{Address, Balance, ByName, Instead, ListenOptions, TcpLogging, TcpPool, TcpListener, TcpRoute};
 use uniproxy_core::announce::Introduction;
 use uniproxy_core::health::{Checks, ChecksBuilder};
 use uniproxy_core::lb::{Addrs, Algo, Pool, PoolOptions, ServerSpec};
 use uniproxy_core::meter::{Listener, RouteListener};
 use uniproxy_core::pipe::Patience;
 use uniproxy_core::tcp::{Handshake, TcpProxyConfig};
-use uniproxy_core::tcp_rules::{EntryInput, EntryTarget, PoolInput, StickLines, TcpRules, Tuning};
+use uniproxy_core::tcp_rules::{EntryInput, EntryTarget, PoolInput, StickLines, TcpRules, ThenInput, Tuning};
+use uniproxy_http::FrontId;
 use uniproxy_rt::{Runtime, SharedListener, note};
 
 use crate::services::{Common, alert_of};
@@ -137,6 +138,19 @@ fn pin_lines<'a>(p: &'a TcpPool, starts: &[usize], servers: &'a [Arc<uniproxy_co
     })
 }
 
+/// What a pool without servers does with its clients.
+fn instead_of<'a>(config: &Config, p: &'a TcpPool) -> Option<ThenInput<'a>> {
+    Some(match p.instead.as_ref()? {
+        Instead::Return(text) => ThenInput::Return(text),
+        Instead::Pass(to) => ThenInput::Pass(match to.text.as_str() {
+            "http" => FrontId::HTTP,
+            "https" => FrontId::HTTPS,
+            // (Checked when the configuration was read.)
+            name => FrontId::more(config.listen.more.iter().position(|m| m.name == name)?),
+        }.index()),
+    })
+}
+
 /// A pool built from its configuration: its servers, its checks, and where each backend starts in
 /// its servers (`use_server` names a backend).
 struct Built {
@@ -217,6 +231,7 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
                 tuning: if i == 0 { None } else { Some(b.tuning) },
                 sticks,
                 pins: pin_lines(p, &b.starts, servers),
+                instead: instead_of(all.config, p),
             }
         })
         .collect();
@@ -304,6 +319,7 @@ pub(crate) fn warn_about_routes(t: &TcpListener) {
 /// `--check`: the rules of a listener compile as they do at start, with the names of its servers
 /// and without the servers themselves.
 pub(crate) fn check_rules(
+    config: &Config,
     names: &uniproxy_core::names::Names,
     acls: &AclSet,
     spoe: &uniproxy_rules::spoe::SpoeRegistry,
@@ -326,6 +342,7 @@ pub(crate) fn check_rules(
             tuning: None,
             sticks,
             pins: None,
+            instead: instead_of(config, p),
         });
     }
     let attached: Vec<&str> = t.spoe.iter().map(|e| e.text.as_str()).collect();

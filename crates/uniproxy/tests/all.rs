@@ -65,6 +65,7 @@ mod site_logs;
 mod stderr;
 mod support;
 mod tcp_checks;
+mod tcp_instead;
 mod tcp_log;
 mod stick_log;
 mod tcp_stick;

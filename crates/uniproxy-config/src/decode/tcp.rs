@@ -25,6 +25,8 @@ const TCP_KEYS: &[&str] = &[
     "listen",
     "alerts",
     "to",
+    "return",
+    "pass",
     "balance",
     "hash",
     "health",
@@ -144,7 +146,8 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     let (addr, listen_opts, listen_pos) = listen?;
     let send_proxy = send_proxy?;
     let (pool_timeouts, client_timeouts) = timeouts?;
-    if to_node.is_none() && routes_node.is_none() {
+    let has_other = ["return", "pass"].iter().any(|k| get(entries, k).is_some());
+    if to_node.is_none() && routes_node.is_none() && !has_other {
         d.err(node.pos, "у tcp-листенера нет серверов: задайте to или routes", Some("to — серверы листенера, routes — маршруты к своим пулам".into()));
         return None;
     }

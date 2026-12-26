@@ -219,6 +219,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     match_sites(d, &listen, sites_entry, &mut sites, has_certs);
     listen_more::match_sites(d, &listen, sites_entry, &mut sites, has_certs);
     let web = [listen.http.listener().is_some(), listen.https.listener().is_some()];
+    tcp_pool::check_passes(d, &tcp, (web, &listen.more), !sites.is_empty());
     server_ids::check_names(d, &mut sites, &mut tcp, &mut listen.sockets, web, &mut listen.more);
     check_listeners(d, listen_pos, &listen, &sites, &tcp, forward_listeners);
     if forwards_entry.is_none() {

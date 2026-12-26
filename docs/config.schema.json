@@ -5827,6 +5827,16 @@
         },
         {
           "required": [
+            "return"
+          ]
+        },
+        {
+          "required": [
+            "pass"
+          ]
+        },
+        {
+          "required": [
             "routes"
           ]
         }
@@ -6166,6 +6176,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "pass": {
+          "description": "Вместо to: соединение получает свой же адрес HTTP: http, https или имя из listen.more.",
+          "minLength": 1,
+          "type": "string"
+        },
         "persist": {
           "default": false,
           "description": "option persist: сервер из use_server и stick берётся даже если он недоступен.",
@@ -6192,6 +6207,11 @@
           "maximum": 10,
           "minimum": 0,
           "type": "integer"
+        },
+        "return": {
+          "description": "Вместо to: каждый клиент получает этот текст, и соединение закрывается. С %[...] — формат журнала.",
+          "maxLength": 65536,
+          "type": "string"
         },
         "routes": {
           "description": "Маршруты к своим пулам серверов: первый, чьё условие if выполнено, берёт соединение; без совпадения — пул листенера (to).",
@@ -6448,6 +6468,16 @@
         },
         {
           "required": [
+            "return"
+          ]
+        },
+        {
+          "required": [
+            "pass"
+          ]
+        },
+        {
+          "required": [
             "use_route"
           ]
         }
@@ -6525,6 +6555,11 @@
           "minLength": 1,
           "type": "string"
         },
+        "pass": {
+          "description": "Вместо to: соединение получает свой же адрес HTTP: http, https или имя из listen.more.",
+          "minLength": 1,
+          "type": "string"
+        },
         "persist": {
           "default": false,
           "description": "option persist: сервер из use_server и stick берётся даже если он недоступен.",
@@ -6551,6 +6586,11 @@
           "maximum": 10,
           "minimum": 0,
           "type": "integer"
+        },
+        "return": {
+          "description": "Вместо to: каждый клиент получает этот текст, и соединение закрывается. С %[...] — формат журнала.",
+          "maxLength": 65536,
+          "type": "string"
         },
         "send_proxy": {
           "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off.",
