@@ -45,6 +45,7 @@ mod route;
 mod rules;
 mod site;
 mod spoe;
+mod ssi;
 mod stats_page;
 mod stick;
 mod track;

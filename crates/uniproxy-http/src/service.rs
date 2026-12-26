@@ -174,6 +174,8 @@ pub(crate) struct ProxyRoute {
     pub(crate) openings: Option<Arc<crate::exchange::Openings>>,
     /// The texts that are replaced in its answers.
     pub(crate) replace: Option<Arc<crate::replace::Replace>>,
+    /// The pages in its answers that include others.
+    pub(crate) ssi: Option<Arc<crate::ssi::Ssi>>,
     /// What `balance: uri` / `header:<name>` hashes.
     pub(crate) hash_by: Option<HashKey>,
     pub(crate) checks: Checks,

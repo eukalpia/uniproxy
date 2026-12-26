@@ -1,5 +1,5 @@
 //! The body of a response that is another one for the client, made as it comes: one that a server has
-//! compressed is opened, and texts in it are replaced.
+//! compressed is opened, a page is put together with what it includes, and texts in it are replaced.
 
 use std::cell::RefCell;
 use std::io;
@@ -52,12 +52,23 @@ impl<'a> Opened<'a> {
         state.recoder.is_over() && state.input.as_ref().is_some_and(Buf::is_empty)
     }
 
+    /// What has come is for one visitor (`ssi`).
+    pub fn is_for_one(&self) -> bool {
+        self.state.borrow().recoder.is_for_one()
+    }
+
     pub async fn recv(&self, mut buf: Buf) -> (io::Result<usize>, Buf) {
         loop {
             match self.state.borrow_mut().next(&mut buf) {
                 Ok(Some(n)) => return (Ok(n), buf),
                 Ok(None) => {}
                 Err(_) => return (Err(io::ErrorKind::InvalidData.into()), buf),
+            }
+            let wanted = self.state.borrow_mut().recoder.wanted();
+            if let Some(include) = wanted {
+                let text = include.await;
+                self.state.borrow_mut().recoder.included(text);
+                continue;
             }
             let mut input = self.state.borrow_mut().input.take().unwrap_or_else(|| rt::buf_pool().get());
             input.compact();
@@ -78,7 +89,7 @@ impl<'a> Opened<'a> {
 
 impl State {
     /// Puts some of what there is into `buf`: how much, 0 at the end. `None`: more has to come from the
-    /// server.
+    /// server, or an include.
     fn next(&mut self, buf: &mut Buf) -> Result<Option<usize>, Fault> {
         loop {
             let ready = &self.out[self.gone..];
@@ -92,6 +103,9 @@ impl State {
             }
             if self.recoder.is_over() {
                 return Ok(Some(0));
+            }
+            if self.recoder.waits_for_include() {
+                return Ok(None);
             }
             (self.out, self.gone) = (Vec::new(), 0);
             let input = self.input.as_mut().expect("nobody reads now");

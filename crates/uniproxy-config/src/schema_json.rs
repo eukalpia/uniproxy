@@ -16,6 +16,7 @@ mod mail;
 mod rings;
 mod server_socket;
 mod signed;
+mod ssi;
 mod peers;
 mod sites;
 mod spoe;
@@ -209,6 +210,7 @@ fn schema() -> Value {
             "mirror": sites::mirror_schema(),
             "replace": sites::replace_schema(),
             "signed": signed::signed_schema(),
+            "ssi": ssi::ssi_schema(),
             "traceUse": tracing::trace_use_schema(),
             "maxBody": { "description": "Наибольшее тело запроса вместо limits.max_body; off — без ограничения. Больше — ответ 413.", "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/size" }] },
             "balance": { "type": "string", "pattern": BALANCE },
@@ -284,7 +286,7 @@ fn http_errors_schema() -> Value {
         "description": "Секции страниц ошибок HAProxy (http-errors): имя → коды. Сайт импортирует секцию через errorfiles.",
         "additionalProperties": {
             "type": "object",
-            "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
+            "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "416", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
             "additionalProperties": {
                 "description": "Путь к файлу с полным HTTP-ответом (errorfile) или блок {loc, code} (errorloc, errorloc303).",
                 "anyOf": [

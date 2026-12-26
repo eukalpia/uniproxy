@@ -199,7 +199,7 @@ pub(crate) async fn ask(w: &Rc<Worker>, question: Question) -> Result<Said, u16>
 }
 
 /// The body of a question: there is none.
-struct Nothing;
+pub(crate) struct Nothing;
 
 impl Intake for Nothing {
     fn check(&self, _: &Plan, _: &Limits) -> Result<(), u16> {

@@ -118,6 +118,7 @@ impl HttpService {
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let mut route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
+        crate::ssi::compile(&router, &mut routes);
         crate::replace::compile(&router, &mut routes, &site_rules, &mut errors);
         crate::mirror::compile(&router, &route_names, &mut routes, &mut errors);
         crate::stats_page::compile_admin(&router, &mut routes, &site_rules, &mut errors);
@@ -398,6 +399,7 @@ fn proxy_route(
         files: None,
         mirror: None,
         replace: None,
+        ssi: None,
         published: Arc::new(std::sync::atomic::AtomicBool::new(!p.be_unpublished)),
     };
     Ok((route, first))

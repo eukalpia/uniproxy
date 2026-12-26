@@ -4195,6 +4195,9 @@
         "spoe": {
           "$ref": "#/$defs/spoeNames"
         },
+        "ssi": {
+          "$ref": "#/$defs/ssi"
+        },
         "stats": {
           "$ref": "#/$defs/statsPage"
         },
@@ -5173,6 +5176,7 @@
               "413",
               "414",
               "415",
+              "416",
               "421",
               "422",
               "425",
@@ -5482,6 +5486,9 @@
         "spoe": {
           "$ref": "#/$defs/spoeNames"
         },
+        "ssi": {
+          "$ref": "#/$defs/ssi"
+        },
         "stick": {
           "description": "Только вместе с to. Строки stick match|on|store-request|store-response без слова stick.",
           "items": {
@@ -5601,6 +5608,53 @@
         }
       ],
       "description": "Имена SPOE-движков из верхнего блока spoe (HAProxy filter spoe)."
+    },
+    "ssi": {
+      "anyOf": [
+        {
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "max_includes": {
+              "default": 100,
+              "description": "Сколько вставок может быть в одном ответе, вместе с вложенными.",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_size": {
+              "$ref": "#/$defs/size",
+              "description": "Наибольшая вставка, до 16m. По умолчанию 1m."
+            },
+            "silent": {
+              "default": false,
+              "description": "Команда с ошибкой не оставляет в странице ничего.",
+              "type": "boolean"
+            },
+            "timeout": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько могут занять все вставки одного ответа. По умолчанию 10s."
+            },
+            "types": {
+              "description": "Типы содержимого. По умолчанию [text/html].",
+              "items": {
+                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      ],
+      "description": "Команды SSI в страницах: <!--#include virtual=\"/menu.html\" -->, echo, set, if."
     },
     "statsPage": {
       "additionalProperties": false,
@@ -7135,6 +7189,7 @@
             "413",
             "414",
             "415",
+            "416",
             "421",
             "422",
             "425",

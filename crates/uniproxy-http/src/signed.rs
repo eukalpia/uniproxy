@@ -155,7 +155,7 @@ fn take_out<'a, const N: usize>(origin: &'a [u8], names: [&str; N]) -> Option<(V
 }
 
 /// The values of the cookies `name`.
-fn cookies<'a>(headers: &[Header<'a>], name: &str) -> impl Iterator<Item = &'a [u8]> {
+pub(crate) fn cookies<'a>(headers: &[Header<'a>], name: &str) -> impl Iterator<Item = &'a [u8]> {
     let of = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"cookie")).flat_map(|h| h.value.split(|b| *b == b';'));
     of.filter_map(move |one| one.trim_ascii().strip_prefix(name.as_bytes())?.strip_prefix(b"="))
 }
@@ -175,7 +175,7 @@ fn first_segments(path: &[u8], n: usize) -> Option<&[u8]> {
 
 /// `$uri` of nginx: every `%XX` is its byte, and several slashes are one. (Dots are not resolved: a path with
 /// `/../` does not get this far.)
-fn as_nginx_reads(path: &[u8]) -> Vec<u8> {
+pub(crate) fn as_nginx_reads(path: &[u8]) -> Vec<u8> {
     let hex = |b: Option<&u8>| (*b? as char).to_digit(16).map(|d| d as u8);
     let mut out: Vec<u8> = Vec::with_capacity(path.len());
     let mut at = 0;

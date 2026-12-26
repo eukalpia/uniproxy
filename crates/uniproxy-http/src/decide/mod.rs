@@ -29,6 +29,7 @@ use crate::head::split_target;
 use crate::place::Place;
 use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume};
 use crate::service::Worker;
+use crate::ssi::Inner;
 use crate::stats_page::Answer;
 use crate::timeline::Arrival;
 use crate::trace::Traced;
@@ -85,6 +86,8 @@ pub(crate) struct Memo {
     pub(crate) vouched: Vouched,
     /// The statistics page that was asked for, or what has become of an action.
     pub(crate) statistics: Option<Answer>,
+    /// The request is for an include (`ssi`).
+    inner: Option<Inner>,
 }
 
 /// Whether a request may go on, as far as `forward_auth` goes.
@@ -117,7 +120,12 @@ impl Memo {
             refused: None,
             vouched: Vouched::NotAsked,
             statistics: None,
+            inner: None,
         }
+    }
+
+    pub(crate) fn for_include(came: Arrival, inner: Inner) -> Memo {
+        Memo { inner: Some(inner), ..Memo::new(came) }
     }
 
     /// More rounds than any sane rule set needs; past it every check fails.
@@ -247,6 +255,8 @@ struct Deciding<'a> {
     quick: bool,
     /// See [`Memo::sent_continue`].
     sent_continue: bool,
+    /// See [`Memo::inner`].
+    inner: Option<&'a Inner>,
     /// Of the fields as received.
     seen: Glance,
     parts: ReqParts<'a>,
@@ -334,14 +344,16 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
             asked.close
         });
     let close = close || ends_as_proxy || ext.options.connection == uniproxy_config::model::ConnMode::Close;
-    let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, sent_continue: memo.sent_continue, seen, parts };
+    let inner = memo.inner.clone();
+    let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, sent_continue: memo.sent_continue, inner: inner.as_ref(), seen, parts };
     if let Some(status) = memo.refused {
         return Err(d.error(memo.resume.as_ref().and_then(|r| r.route()), status));
     }
     if let Vouched::No(refusal) = &memo.vouched {
         return Err(d.refuse(memo.resume.as_ref().and_then(|r| r.route()), refusal));
     }
-    admission::admit(&d, memo.first_round())?;
+    // (The client has sent one request, however much there is in the page.)
+    admission::admit(&d, memo.first_round() && d.inner.is_none())?;
     if body != BodyKind::None
         && memo.sought < BODY_SEEN
         && let Some(why) = ext.body.wait(w.svc.opts.head_timeout)

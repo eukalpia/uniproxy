@@ -215,7 +215,7 @@ impl ReqSnapshot {
 /// snapshot that `http-after-response` needs.
 #[derive(Clone, Copy)]
 pub(crate) struct Pages<'a> {
-    pub w: &'a Worker,
+    pub w: &'a Rc<Worker>,
     pub site: usize,
     pub route: usize,
     pub snap: Option<&'a ReqSnapshot>,

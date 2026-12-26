@@ -82,6 +82,8 @@ pub struct Route {
     pub replace: Option<ReplaceUse>,
     /// `signed`: `None` — как у сайта.
     pub signed: Option<SignedUse>,
+    /// `ssi`: `None` — как у сайта.
+    pub ssi: Option<super::ssi::SsiUse>,
     /// The route stands for the servers of a `mirror`, and not in the file. Only copies come to it.
     pub for_copies: bool,
 }
@@ -106,6 +108,7 @@ impl Route {
             mirror: None,
             replace: None,
             signed: None,
+            ssi: None,
             for_copies: false,
         }
     }

@@ -5,9 +5,11 @@
 //! it takes the bytes as they are framed (a length, chunks) and gives chunks. A thousand bytes may become
 //! a million, so it gives a measured piece at a time, and it stops one that grows beyond all reason.
 //!
-//! The texts in an answer that others take the place of (`replace`) are changed here too, once it is open.
+//! Once it is open, a page is put together here too (`ssi`), and the texts in it that others take the place
+//! of are changed (`replace`).
 
 use std::cell::{Cell, RefCell};
+use std::future::Future;
 use std::io;
 use std::pin::pin;
 
@@ -16,9 +18,11 @@ use uniproxy_compress::{Decoder, STEP, tells_of_the_coding};
 use uniproxy_h1::{BodyKind, ChunkedDecoder, Limits};
 use uniproxy_replace::Replacer;
 use uniproxy_rt::AsyncStream;
+use uniproxy_ssi::Pull;
 
 use super::Coding;
 use crate::io::{BodyError, Idle, last_chunk};
+use crate::ssi::Composer;
 
 /// What a body may become without a look at how much it grows.
 const FREE: u64 = 1024 * 1024;
@@ -77,7 +81,8 @@ enum Framing {
 pub(crate) struct Recoder {
     framing: Framing,
     change: Change,
-    /// What it is given to then.
+    /// What it is given to then, and then.
+    composer: Option<Box<Composer>>,
     replacer: Option<Box<Replacer>>,
     /// It gives the bytes without chunks around them.
     bare: bool,
@@ -87,8 +92,10 @@ pub(crate) struct Recoder {
     behind: usize,
     /// There is more to come out of `change` before more has to go in.
     full: bool,
-    /// And out of `replacer`.
+    /// And out of `composer` and `replacer`.
     waits: bool,
+    /// The address of an include, without which nothing goes on.
+    wanted: Option<String>,
     /// Nothing of the body comes behind `held`.
     last: bool,
     /// `change` has said all.
@@ -107,7 +114,33 @@ impl Recoder {
             BodyKind::Chunked => Framing::Chunked(Box::new(ChunkedDecoder::keeping_trailers(limits))),
             BodyKind::UntilClose => Framing::Endless,
         };
-        Recoder { framing, change, replacer: None, bare: false, bounds, held: 0, behind: 0, full: false, waits: false, last: false, finished: false, over: false, came: 0, made: 0 }
+        Recoder { framing, change, composer: None, replacer: None, wanted: None, bare: false, bounds, held: 0, behind: 0, full: false, waits: false, last: false, finished: false, over: false, came: 0, made: 0 }
+    }
+
+    /// What comes out goes through `composer`, and through a replacer afterwards.
+    pub fn composing(self, composer: Box<Composer>) -> Recoder {
+        Recoder { composer: Some(composer), ..self }
+    }
+
+    /// The include that is wanted now, if one is: [`Self::included`] has to be told what came of it.
+    pub fn wanted(&mut self) -> Option<impl Future<Output = Option<Vec<u8>>> + use<>> {
+        let address = self.wanted.take()?;
+        self.composer.as_ref().map(|c| c.include(address))
+    }
+
+    /// The body is put together for one visitor.
+    pub fn is_for_one(&self) -> bool {
+        self.composer.as_ref().is_some_and(|c| c.had_command())
+    }
+
+    pub fn waits_for_include(&self) -> bool {
+        self.wanted.is_some()
+    }
+
+    pub fn included(&mut self, text: Option<Vec<u8>>) {
+        if let Some(composer) = &mut self.composer {
+            composer.included(text);
+        }
     }
 
     /// What comes out goes through `replacer`.
@@ -141,8 +174,8 @@ impl Recoder {
     /// it to `out`, in chunks: about [`STEP`] bytes at most.
     pub fn step(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Step, Fault> {
         let (mut used, mut plain, mut fed) = (0, Vec::new(), false);
-        let mut again = false;
-        while !self.over {
+        let mut again = self.wanted.is_some();
+        while !self.over && self.wanted.is_none() {
             if self.held > 0 || self.full || self.waits {
                 let n = self.change(&input[used..used + self.held], &mut plain)?;
                 (used, self.held, fed) = (used + n, self.held - n, true);
@@ -214,17 +247,44 @@ impl Recoder {
 
     /// Returns how much of `input` is used up.
     fn change(&mut self, input: &[u8], plain: &mut Vec<u8>) -> Result<usize, Fault> {
-        let Some(mut replacer) = self.replacer.take() else { return self.recode(input, plain) };
+        if self.composer.is_none() && self.replacer.is_none() {
+            return self.recode(input, plain);
+        }
         let mut used = 0;
         // (What is there goes on before more comes to it.)
         if !self.waits {
             let mut text = Vec::new();
             used = self.recode(input, &mut text)?;
-            replacer.push(&text);
+            match (&mut self.composer, &mut self.replacer) {
+                (Some(composer), _) => composer.push(&text),
+                (None, Some(replacer)) => replacer.push(&text),
+                (None, None) => {}
+            }
         }
-        self.waits = replacer.pull(plain, STEP, false);
-        self.replacer = Some(replacer);
+        self.waits = self.drain(plain, false);
         Ok(used)
+    }
+
+    /// Adds to `plain` what the composer and the replacer have to say, about [`STEP`] bytes at most. `true`: there
+    /// is more without anything that comes from the peer. `last`: nothing comes.
+    fn drain(&mut self, plain: &mut Vec<u8>, last: bool) -> bool {
+        let Some(composer) = &mut self.composer else { return self.replacer.as_mut().is_some_and(|r| r.pull(plain, STEP, last)) };
+        let mut compose = |out: &mut Vec<u8>| match composer.pull(out, STEP, last) {
+            Pull::More => true,
+            Pull::Wants => false,
+            Pull::Include(address) => {
+                self.wanted = Some(address);
+                true
+            }
+        };
+        let Some(replacer) = &mut self.replacer else { return compose(plain) };
+        if replacer.pull(plain, STEP, false) {
+            return true;
+        }
+        let mut text = Vec::new();
+        let more = compose(&mut text);
+        replacer.push(&text);
+        replacer.pull(plain, STEP, last && !more) || more
     }
 
     fn recode(&mut self, input: &[u8], plain: &mut Vec<u8>) -> Result<usize, Fault> {
@@ -263,7 +323,7 @@ impl Recoder {
                 Change::Keep => {}
             }
         }
-        self.over = !self.replacer.as_mut().is_some_and(|r| r.pull(plain, STEP, true));
+        self.over = !self.drain(plain, true);
         Ok(())
     }
 }

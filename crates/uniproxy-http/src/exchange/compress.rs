@@ -80,7 +80,7 @@ pub(crate) fn for_server<'a>(svc: &HttpService, route: &'a ProxyRoute, req: &Req
         let headers = onward.headers.get_or_insert_with(|| req.headers.to_vec());
         headers.retain(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding"));
     }
-    if route.replace.is_some() {
+    if route.replace.is_some() || route.ssi.is_some() {
         // Its answers have to be read here.
         let headers = onward.headers.get_or_insert_with(|| req.headers.to_vec());
         headers.retain(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding"));
@@ -113,7 +113,9 @@ fn takes_one_of(policy: &Policy, req: &Request<'_, '_>) -> bool {
 /// say of that. `None`: it goes on as it is. `Err`: it must not.
 pub(crate) fn opened_response(svc: &HttpService, route: &ProxyRoute, resp: &Response<'_, '_>, body: BodyKind, asked_head: bool) -> Result<Option<(Recoder, Owned)>, ()> {
     let own = route.openings.as_deref().and_then(|o| o.response.as_ref());
-    let Some(opening) = own.or_else(|| Some(&route.replace.as_deref().filter(|r| r.takes(resp))?.opening)) else { return Ok(None) };
+    let of_replace = || Some(&route.replace.as_deref().filter(|r| r.takes(resp))?.opening);
+    let of_ssi = || Some(&route.ssi.as_deref().filter(|s| s.takes(resp))?.opening);
+    let Some(opening) = own.or_else(of_replace).or_else(of_ssi) else { return Ok(None) };
     // (A 304 tells of the body that a cache has.)
     if body == BodyKind::None && !(asked_head && resp.status != 304) {
         return Ok(None);

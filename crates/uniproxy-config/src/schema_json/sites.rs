@@ -190,6 +190,7 @@ pub(super) fn site_schema() -> Value {
             "max_body": { "$ref": "#/$defs/maxBody" },
             "replace": { "$ref": "#/$defs/replace" },
             "signed": { "$ref": "#/$defs/signed" },
+            "ssi": { "$ref": "#/$defs/ssi" },
             "mirror": { "$ref": "#/$defs/mirror", "description": "Только вместе с to. Копии запросов другим серверам." },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
@@ -199,7 +200,7 @@ pub(super) fn site_schema() -> Value {
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response: после http-response, на каждом ответе." },
             "errorfiles": { "type": "string", "minLength": 1, "description": "Имя секции http_errors, которую сайт импортирует." },
             "errors": { "description": "Страницы этого сайта; перекрывают импортированную секцию.", "type": "object",
-                "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
+                "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "416", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
                 "additionalProperties": { "anyOf": [ { "type": "string", "minLength": 1 }, object(json!({ "loc": { "type": "string", "minLength": 1 }, "code": { "enum": [302, 303], "default": 302 } }), &["loc"]), object(json!({ "text": { "type": "string" }, "content_type": { "type": "string", "minLength": 1 }, "headers": { "type": "object", "additionalProperties": { "type": "string" } } }), &["text", "content_type"]) ] }
             },
             "unique_id": object(json!({
@@ -307,6 +308,7 @@ pub(super) fn route_schema() -> Value {
             "max_body": { "$ref": "#/$defs/maxBody" },
             "replace": { "$ref": "#/$defs/replace" },
             "signed": { "$ref": "#/$defs/signed" },
+            "ssi": { "$ref": "#/$defs/ssi" },
             "mirror": { "$ref": "#/$defs/mirror" },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },

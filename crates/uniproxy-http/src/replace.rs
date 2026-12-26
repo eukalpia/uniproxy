@@ -95,14 +95,7 @@ impl Replace {
     }
 
     fn is_meant(&self, headers: &[Header<'_>]) -> bool {
-        let mut types = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"content-type"));
-        let (Some(only), None) = (types.next(), types.next()) else { return false };
-        let essence = only.value.split(|&b| b == b';').next().unwrap_or_default().trim_ascii();
-        self.types.iter().any(|t| match t.strip_suffix("/*") {
-            Some("*") => true,
-            Some(kind) => essence.get(..kind.len()).is_some_and(|k| k.eq_ignore_ascii_case(kind.as_bytes())) && essence.get(kind.len()) == Some(&b'/'),
-            None => essence.eq_ignore_ascii_case(t.as_bytes()),
-        })
+        is_one_of(&self.types, headers)
     }
 
     /// What becomes of an answer whose body follows as `body` says; `head`: that is to a HEAD, whose head tells
@@ -128,15 +121,27 @@ impl Replace {
     }
 }
 
+/// Whether the type of the content is one of `types` (`text/html`, `text/*`).
+pub(crate) fn is_one_of(types: &[String], headers: &[Header<'_>]) -> bool {
+    let mut said = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"content-type"));
+    let (Some(only), None) = (said.next(), said.next()) else { return false };
+    let essence = only.value.split(|&b| b == b';').next().unwrap_or_default().trim_ascii();
+    types.iter().any(|t| match t.strip_suffix("/*") {
+        Some("*") => true,
+        Some(kind) => essence.get(..kind.len()).is_some_and(|k| k.eq_ignore_ascii_case(kind.as_bytes())) && essence.get(kind.len()) == Some(&b'/'),
+        None => essence.eq_ignore_ascii_case(t.as_bytes()),
+    })
+}
+
 /// Whether the body is compressed.
-fn is_coded(headers: &[Header<'_>]) -> bool {
+pub(crate) fn is_coded(headers: &[Header<'_>]) -> bool {
     headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"content-encoding") && !matches!(h.value.trim_ascii(), b"") && !h.value.trim_ascii().eq_ignore_ascii_case(b"identity"))
 }
 
 /// The fields without what they say of bytes that are others now: their length and checksums, and when they
 /// were last changed, which the server cannot know. There are no parts of them to ask for, and the tag only
 /// says that the page means the same.
-fn retold(headers: &[Header<'_>], has_body: bool) -> Owned {
+pub(crate) fn retold(headers: &[Header<'_>], has_body: bool) -> Owned {
     let gone = |name: &[u8]| tells_of_the_coding(name) || name.eq_ignore_ascii_case(b"last-modified") || name.eq_ignore_ascii_case(b"accept-ranges");
     let kept = headers.iter().filter(|h| !gone(h.name)).map(|h| {
         let is_strong_tag = h.name.eq_ignore_ascii_case(b"etag") && h.value.first() == Some(&b'"');

@@ -1664,6 +1664,7 @@ dependencies = [
  "uniproxy-rt",
  "uniproxy-rules",
  "uniproxy-spoe",
+ "uniproxy-ssi",
  "uniproxy-stats",
  "uniproxy-stick",
  "uniproxy-time",
@@ -1780,6 +1781,15 @@ name = "uniproxy-spoe"
 version = "0.0.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "uniproxy-ssi"
+version = "0.0.0"
+dependencies = [
+ "memchr",
+ "proptest",
+ "regex",
 ]
 
 [[package]]

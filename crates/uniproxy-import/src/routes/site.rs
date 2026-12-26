@@ -83,6 +83,7 @@ pub(super) fn build_site(
         max_body: None,
         replace: None,
         signed: None,
+        ssi: None,
     }
 }
 

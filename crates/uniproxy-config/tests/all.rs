@@ -59,6 +59,7 @@ mod names;
 mod server_ids;
 mod replace;
 mod signed;
+mod ssi;
 mod server_cookie;
 mod server_options;
 mod server_socket;

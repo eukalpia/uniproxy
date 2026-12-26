@@ -47,6 +47,7 @@ mod serve;
 mod server_conn;
 mod service;
 mod signed;
+mod ssi;
 pub mod site_opts;
 #[cfg(test)]
 mod state_sizes;
