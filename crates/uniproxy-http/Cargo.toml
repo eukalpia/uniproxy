@@ -29,6 +29,7 @@ uniproxy-compress = { path = "../uniproxy-compress" }
 uniproxy-cache = { path = "../uniproxy-cache" }
 uniproxy-auth = { path = "../uniproxy-auth" }
 uniproxy-io = { workspace = true }
+uniproxy-h2 = { path = "../uniproxy-h2" }
 uniproxy-h2conn = { path = "../uniproxy-h2conn" }
 uniproxy-h3 = { path = "../uniproxy-h3" }
 uniproxy-quic = { path = "../uniproxy-quic" }
@@ -47,7 +48,6 @@ uniproxy-admin = { path = "../uniproxy-admin" }
 libc = { workspace = true }
 proptest = { workspace = true }
 rcgen = "0.14.10"
-uniproxy-h2 = { path = "../uniproxy-h2" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 brotli = "9"
 

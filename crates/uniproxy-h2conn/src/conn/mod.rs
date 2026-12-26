@@ -12,9 +12,9 @@
 //! - Every conn-level failure goes through `fail`, which queues one GOAWAY and
 //!   marks the connection closed.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
-use uniproxy_h2::ErrorCode;
+use uniproxy_h2::{ByStream, ErrorCode};
 use uniproxy_h2::error::ErrorKind;
 use uniproxy_h2::frame::{
     self, DEFAULT_MAX_FRAME_SIZE, EncodeError, Frame, MAX_FRAME_SIZE_LIMIT, MAX_WINDOW_SIZE,
@@ -76,7 +76,7 @@ pub struct Connection {
     out_start: usize,
     events: VecDeque<Event>,
 
-    streams: HashMap<u32, Stream>,
+    streams: ByStream<u32, Stream>,
     /// Highest stream id in use (only clients open streams). Ids above it are idle.
     highest: u32,
     /// Streams the peer has opened on this connection (for `max_total_streams`).
@@ -236,7 +236,7 @@ impl Connection {
             out: Vec::new(),
             out_start: 0,
             events: VecDeque::new(),
-            streams: HashMap::new(),
+            streams: ByStream::default(),
             highest: 0,
             opened: 0,
             tombstones: VecDeque::new(),

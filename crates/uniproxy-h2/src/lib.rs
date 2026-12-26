@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod by_stream;
 pub mod error;
 mod fields;
 pub mod frame;
@@ -13,5 +14,6 @@ pub mod hpack;
 pub mod preface;
 pub mod window;
 
+pub use by_stream::{ByStream, StreamHasher};
 pub use error::{ErrorCode, ErrorKind, H2Error, StreamId};
 pub use fields::Fields;

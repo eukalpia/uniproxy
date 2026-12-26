@@ -12,13 +12,14 @@
 //! - Output is queued per call and never merged: each queued `Output::Data` is one whole
 //!   frame, so the transport takes it without a copy.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use crate::config::Settings;
 use crate::error::{ConnError, ErrorCode, SendError};
 use crate::event::{Event, Output};
 use crate::settings::Peer;
 use crate::varint;
+use uniproxy_h2::ByStream;
 use uniproxy_h2::window::WindowCounter;
 
 mod control;
@@ -65,7 +66,7 @@ pub struct Connection {
     /// Bytes of `Output::Data` waiting in `out`.
     out_bytes: usize,
 
-    streams: HashMap<u64, Slot>,
+    streams: ByStream<u64, Slot>,
     tombstones: VecDeque<u64>,
     /// Request streams in `streams`.
     open_requests: u32,
@@ -122,7 +123,7 @@ impl Connection {
             events: VecDeque::new(),
             out: VecDeque::new(),
             out_bytes: 0,
-            streams: HashMap::new(),
+            streams: ByStream::default(),
             tombstones: VecDeque::new(),
             open_requests: 0,
             collecting: 0,

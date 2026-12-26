@@ -10,10 +10,11 @@
 //! only heads wait here ([`Link::unsent`]), at most one for each stream the client has open.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use uniproxy_h2::ByStream;
 use uniproxy_h3::{Connection, ErrorCode, Event, Fields, Output};
 use uniproxy_quic::{self as quic, Bytes, Read};
 use uniproxy_rt::{self as rt, JoinHandle};
@@ -59,8 +60,8 @@ pub(super) struct Link {
     client: Client,
     quic: Rc<quic::Connection>,
     http: RefCell<Connection>,
-    streams: RefCell<HashMap<u64, Rc<Served>>>,
-    unsent: RefCell<HashMap<u64, Unsent>>,
+    streams: RefCell<ByStream<u64, Rc<Served>>>,
+    unsent: RefCell<ByStream<u64, Unsent>>,
     /// Streams that were held back and have room again.
     resumed: RefCell<VecDeque<u64>>,
     /// Bytes of all requests that nobody has taken yet, and how many there may be.

@@ -11,7 +11,6 @@
 //! output, which is bounded too (`max_pending_output`), whatever windows the peer grants.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::rc::Rc;
@@ -19,6 +18,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
+use uniproxy_h2::ByStream;
 use uniproxy_h2conn::{Connection, ErrorCode, Event, Fields};
 use uniproxy_rt::{self as rt, AsyncStream};
 
@@ -58,7 +58,7 @@ pub(super) trait Side: Sized + 'static {
 pub(super) struct Link<S: Side> {
     pub side: S,
     pub conn: RefCell<Connection>,
-    streams: RefCell<HashMap<u32, Rc<S::Stream>>>,
+    streams: RefCell<ByStream<u32, Rc<S::Stream>>>,
     /// Output is pending.
     out: Notify,
     /// The flusher wrote some output (the reader may feed held-back input again).
