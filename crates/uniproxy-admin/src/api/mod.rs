@@ -360,7 +360,7 @@ impl Backend for Api<'_> {
         let ways = || whole.match_indices('/').map(|(at, _)| (&whole[..at], &whole[at + 1..]));
         let found = ways().find(|(backend, server)| self.found(backend, server).is_some());
         // Without such a server, the backend at least is told right.
-        let (backend, server) = found.or_else(|| ways().filter(|(backend, _)| self.has_backend(backend)).next_back()).unwrap_or((&target.backend, &target.server));
+        let (backend, server) = found.or_else(|| ways().rfind(|(backend, _)| self.has_backend(backend))).unwrap_or((&target.backend, &target.server));
         ServerRef { backend: backend.to_owned(), server: server.to_owned() }
     }
 
