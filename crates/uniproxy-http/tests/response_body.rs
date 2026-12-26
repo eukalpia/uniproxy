@@ -160,3 +160,69 @@ fn a_request_whose_body_does_not_come_may_go_on_as_well() {
         assert_eq!(b.seen.borrow()[0].header("x-begin").as_deref(), Some("abc"));
     });
 }
+
+/// A server that sends the pieces of the answer for a path, each after a pause.
+fn in_pieces(pieces: impl Fn(&str) -> Vec<(u64, Vec<u8>)> + Send + Sync + 'static) -> SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (at, pieces) = (l.local_addr().unwrap(), std::sync::Arc::new(pieces));
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = l.accept() {
+            let pieces = pieces.clone();
+            std::thread::spawn(move || {
+                let mut head = [0; 4096];
+                while let Ok(n @ 1..) = std::io::Read::read(&mut s, &mut head) {
+                    let path = String::from_utf8_lossy(&head[..n]).split(' ').nth(1).unwrap().to_owned();
+                    for (pause, piece) in pieces(&path) {
+                        std::thread::sleep(Duration::from_millis(pause));
+                        let _ = s.write_all(&piece);
+                    }
+                }
+            });
+        }
+    });
+    at
+}
+
+/// The wait is over in the middle of a compressed body, and nothing of what has come of it is lost.
+#[test]
+fn a_compressed_body_goes_on_after_a_wait_that_was_in_vain() {
+    rt::block_on(async {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(&numbered(30_000)).unwrap();
+        let packed = e.finish().unwrap();
+        let at = in_pieces(move |path| {
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-encoding: gzip\r\n";
+            let (some, rest) = packed.split_at(1000);
+            match path {
+                "/length" => vec![(0, [format!("{head}content-length: {}\r\n\r\n", packed.len()).as_bytes(), some].concat()), (500, rest.to_vec())],
+                // The silence falls into the size of a chunk.
+                _ => {
+                    let size = format!("{:x}\r\n", rest.len());
+                    let (begin, end) = size.split_at(1);
+                    let first = [format!("{head}transfer-encoding: chunked\r\n\r\n3e8\r\n").as_bytes(), some, b"\r\n", begin.as_bytes()].concat();
+                    vec![(0, first), (500, [end.as_bytes(), rest, b"\r\n0\r\n\r\n"].concat())]
+                }
+            }
+        });
+        let p = site_with(at, &["wait-for-body time 150ms at-least 30000 no-fail", SEEN], "    decompress: { response: auto }\n");
+        for path in ["/length", "/chunked"] {
+            let r = client(move || get(p, path)).await;
+            assert!(r.status == 200 && r.body == numbered(30_000), "{path}: {} {} bytes", r.status, r.body.len());
+        }
+    });
+}
+
+/// The wait is over while the page waits for one that it includes.
+#[test]
+fn an_include_is_not_lost_when_the_wait_is_over() {
+    rt::block_on(async {
+        let at = in_pieces(|path| {
+            let html = |body: &str| format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\n\r\n{body}", body.len()).into_bytes();
+            if path == "/slow" { vec![(400, html("included"))] } else { vec![(0, html("<b><!--#include virtual=\"/slow\" --></b>"))] }
+        });
+        let rules = ["wait-for-body time 100ms no-fail if { path / }", SEEN];
+        let p = site_with(at, &rules, "    ssi: on\n");
+        let r = client(move || get(p, "/")).await;
+        assert_eq!((r.status, String::from_utf8_lossy(&r.body).as_ref()), (200, "<b>included</b>"));
+    });
+}

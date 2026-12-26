@@ -781,7 +781,7 @@ pub async fn peek_body<S: AsyncStream>(
 }
 
 /// Puts `bytes` behind what `buf` holds, which grows for them.
-fn add(buf: &mut Option<Buf>, bytes: &[u8]) {
+pub(crate) fn add(buf: &mut Option<Buf>, bytes: &[u8]) {
     let mut b = buf.take().expect("buffer");
     if b.spare_mut().len() < bytes.len() {
         let bigger = b.capacity().max(1024).saturating_mul(2).max(b.len() + bytes.len());

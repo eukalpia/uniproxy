@@ -210,13 +210,15 @@ impl Composer {
     }
 
     /// Gets the text of an include. `None`: it cannot be had.
-    pub(crate) fn include(&self, address: String) -> impl Future<Output = Option<Vec<u8>>> + use<> {
+    pub(crate) fn include(&self, address: String) -> Include {
         include(self.w.clone(), self.host.clone(), address)
     }
 }
 
-/// (In a box: a page in a page is the same future again.)
-fn include(w: Rc<Worker>, host: Rc<Host>, address: String) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>>>> {
+/// The text of an include, on its way. (In a box: a page in a page is the same future again.)
+pub(crate) type Include = Pin<Box<dyn Future<Output = Option<Vec<u8>>>>>;
+
+fn include(w: Rc<Worker>, host: Rc<Host>, address: String) -> Include {
     Box::pin(async move {
         let allowance = &host.of.allowance;
         let what = |why: &str| allowance.told.tell(|| format!("{address}, in {}: {why}", String::from_utf8_lossy(&host.origin).escape_debug()));
