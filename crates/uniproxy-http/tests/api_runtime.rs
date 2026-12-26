@@ -479,3 +479,64 @@ fn set_rate_limit_and_disable_frontend_are_refused_for_users() {
     assert!(rate.contains("Permission denied"), "{rate}");
     assert!(frontend.contains("Permission denied"), "{frontend}");
 }
+
+/// Servers that get no new requests are none that a backend can count on: every kind of the statistics
+/// says so, or nobody is warned while clients get 503.
+#[test]
+fn a_backend_whose_servers_are_all_taken_out_is_down_in_every_statistic() {
+    rt::block_on(async move {
+        let (a, b) = (backend(|_| ok("A")), backend(|_| ok("B")));
+        let yaml = format!(
+            "api: {{ token: \"{TOKEN}\" }}\nsites:\n  a.test:\n    health: off\n    to:\n      \
+             - {{ addr: \"{}\", name: s1, weight: 100 }}\n      - {{ addr: \"{}\", name: s2, weight: 50 }}\n",
+            a.addr, b.addr
+        );
+        let svc = service(&yaml, HttpOptions::default());
+        let admin = admin_of(&svc, Some(TOKEN));
+        client(move || {
+            let page = |path: &str| String::from_utf8(one(admin, format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).unwrap().body).unwrap();
+            // Of the backend: whether it is up, its active servers and its weight, by `show stat`, the
+            // metrics, and (without the last two) the JSON and the CSV of the statistics.
+            let state = || {
+                let stat = api(admin, "show stat", None);
+                let header: Vec<&str> = stat.lines().next().unwrap().trim_start_matches("# ").split(',').collect();
+                let row: Vec<&str> = stat.lines().find(|l| l.starts_with("a.test,BACKEND,")).unwrap().split(',').collect();
+                let of = |name: &str| row[header.iter().position(|h| *h == name).unwrap()].to_owned();
+                let by_stat = (of("status") == "UP", of("act"), of("weight"));
+
+                let metrics = page("/metrics");
+                let value = |start: &str| metrics.lines().find(|l| l.starts_with(start)).unwrap_or_else(|| panic!("{start} in {metrics}")).rsplit(' ').next().unwrap().to_owned();
+                let by_metrics = (
+                    value("haproxy_backend_status{proxy=\"a.test\",state=\"UP\"}") == "1",
+                    value("haproxy_backend_active_servers{proxy=\"a.test\"}"),
+                    value("haproxy_backend_weight{proxy=\"a.test\"}"),
+                );
+                assert_eq!(by_stat, by_metrics);
+
+                let json: String = page("/stats.json").split_whitespace().collect();
+                let backends = json.split("\"backends\":").nth(1).unwrap().split("\"servers\":[").next().unwrap();
+                assert_eq!(backends.contains("\"status\":\"UP\""), by_stat.0, "{backends}");
+                let csv = page("/stats.csv");
+                let row = csv.lines().find(|l| l.starts_with("a.test,BACKEND,")).unwrap_or_else(|| panic!("{csv}"));
+                assert_eq!(row.contains(",UP,"), by_stat.0, "{row}");
+                by_stat
+            };
+            let set = |server: &str, what: &str| assert_eq!(api(admin, &format!("set server a.test/{server} {what}"), Some(TOKEN)), "");
+            assert_eq!(state(), (true, "2".into(), "150".into()));
+            for (out, back) in [("state maint", "state ready"), ("state drain", "state ready"), ("health stopping", "health up"), ("weight 0", "weight 50"), ("health down", "health up")] {
+                set("s2", out);
+                assert_eq!(state(), (true, "1".into(), "100".into()), "{out}");
+                set("s1", out);
+                assert_eq!(state(), (false, "0".into(), "0".into()), "{out}");
+                set("s2", back);
+                assert_eq!(state(), (true, "1".into(), "50".into()), "{back}");
+                set("s1", back.replace("50", "100").as_str());
+            }
+            set("s1", "health stopping");
+            assert!(api(admin, "show stat", None).lines().any(|l| l.starts_with("a.test,s1,") && l.contains(",NOLB,")));
+            assert!(page("/metrics").contains("haproxy_server_status{proxy=\"a.test\",server=\"s1\",state=\"NOLB\"} 1"));
+            assert!(page("/stats.json").contains("\"NOLB\""));
+        })
+        .await;
+    });
+}

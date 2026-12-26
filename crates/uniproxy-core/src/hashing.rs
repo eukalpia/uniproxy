@@ -366,7 +366,7 @@ impl MapTable {
     }
 }
 
-fn gcd(mut a: u32, mut b: u32) -> u32 {
+pub(crate) fn gcd(mut a: u32, mut b: u32) -> u32 {
     while b != 0 {
         (a, b) = (b, a % b);
     }
@@ -377,7 +377,8 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Node {
     key: u32,
-    server: usize,
+    /// Serves as an index; there are never more servers than that.
+    server: u32,
 }
 
 /// Consistent hashing кольцо, `lb_chash.c`.
@@ -415,7 +416,7 @@ impl ChashRing {
             for j in 0..u32::from(weight) * BE_WEIGHT_SCALE {
                 nodes.push(Node {
                     key: full_hash(base.wrapping_add(j)),
-                    server: i,
+                    server: i as u32,
                 });
             }
         }
@@ -449,16 +450,7 @@ impl ChashRing {
         balance_factor: Option<u32>,
     ) -> Option<usize> {
         let len = self.nodes.len();
-        if len == 0 {
-            return None;
-        }
-        // lb_chash.c, chash_get_server_hash: next = первая точка >= hash (или первая),
-        // prev = её предшественник (или последняя). Ближе из двух, ничья у prev.
-        let next = self.nodes.partition_point(|n| n.key < hash) % len;
-        let prev = (next + len - 1) % len;
-        let dp = hash.wrapping_sub(self.nodes[prev].key);
-        let dn = self.nodes[next].key.wrapping_sub(hash);
-        let start = if dp <= dn { prev } else { next };
+        let start = self.nearest(hash)?;
 
         let cap = match balance_factor {
             Some(f) if f > 0 => Some(self.load_cap(f.max(100), loads)),
@@ -467,7 +459,7 @@ impl ChashRing {
 
         // Обход по кольцу не дольше одного полного круга.
         for step in 0..len {
-            let server = self.nodes[(start + step) % len].server;
+            let server = self.nodes[(start + step) % len].server as usize;
             if avoid.contains(&server) {
                 continue;
             }
@@ -479,6 +471,27 @@ impl ChashRing {
             return Some(server);
         }
         None
+    }
+
+    /// Как `pick` без ограничения нагрузки: первый по кольцу сервер, для которого `may` верно.
+    pub fn pick_where(&self, hash: u32, may: impl Fn(usize) -> bool) -> Option<usize> {
+        let start = self.nearest(hash)?;
+        let (before, after) = self.nodes.split_at(start);
+        after.iter().chain(before).map(|n| n.server as usize).find(|&server| may(server))
+    }
+
+    /// Точка, ближайшая к хешу. lb_chash.c, chash_get_server_hash: next = первая точка >= hash (или
+    /// первая), prev = её предшественник (или последняя). Ближе из двух, ничья у prev.
+    fn nearest(&self, hash: u32) -> Option<usize> {
+        let len = self.nodes.len();
+        if len == 0 {
+            return None;
+        }
+        let next = self.nodes.partition_point(|n| n.key < hash) % len;
+        let prev = (next + len - 1) % len;
+        let dp = hash.wrapping_sub(self.nodes[prev].key);
+        let dn = self.nodes[next].key.wrapping_sub(hash);
+        Some(if dp <= dn { prev } else { next })
     }
 
     /// `ceil(avg * factor / 100)`, avg — средняя нагрузка по серверам кольца.

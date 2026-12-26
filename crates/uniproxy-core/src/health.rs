@@ -9,9 +9,10 @@
 //!
 //! State follows HAProxy's health counter: it runs from 0 to `rise + fall - 1`; a server is UP
 //! while the counter is at least `rise`. A failure takes it down one step; reaching the bottom
-//! sets DOWN and the counter to 0. Successes count up the same way. `init-state` sets the
-//! counter and the state before the first check. Intervals: `every` when stable, `fastinter`
-//! while a transition is pending, `downinter` while DOWN at 0.
+//! sets DOWN and the counter to 0. Successes count up the same way. The counter is on the server
+//! (`lb/checked.rs`), where the operator's word moves it too. `init-state` sets the counter and
+//! the state before the first check. Intervals: `every` when stable, `fastinter` while a transition
+//! is pending, `downinter` while DOWN at 0.
 //!
 //! Every read is bounded in bytes ([`READ_LIMIT`]) and time (the check timeout).
 
@@ -24,7 +25,7 @@ use uniproxy_config::model::{
 };
 use uniproxy_rt::{self as rt};
 
-use crate::lb::{AdminState, Pool, Server};
+use crate::lb::{AdminState, Finding, Pool, Server};
 use crate::mail::Alert;
 use crate::upstream::ServerTls;
 
@@ -237,7 +238,7 @@ pub struct HttpProbe {
     /// The FastCGI application the check runs (see `fcgi_exchange`), when the route has one.
     pub fcgi: Option<uniproxy_config::model::FcgiCheck>,
     rules: Vec<Rule>,
-    /// HAProxy `disable-on-404`: a 404 drains the server instead of failing the check.
+    /// HAProxy `disable-on-404`: after a 404 the server is stopping, not down.
     pub disable_on_404: bool,
 }
 
@@ -342,10 +343,8 @@ fn begin(server: &Server, params: &CheckParams) {
     if server.is_tracking() {
         return; // its state comes from the other one: no check, no agent
     }
-    let (init_up, init_health) = initial_state(params.init_state, params.rise, params.fall);
     server.watch(params.rise, params.fall, params.addr, params.port.unwrap_or(0));
-    server.start_health(init_health);
-    server.begin(init_up, CheckLayer::of(&params.probe));
+    server.begin(initial_state(params.init_state, params.rise, params.fall), params.init_state, CheckLayer::of(&params.probe));
     server.passive().configure(params.observe, params.error_limit, params.on_error);
     if params.agent.is_some() {
         server.set_agent_configured();
@@ -362,23 +361,28 @@ fn go_on(server: &Arc<Server>, params: &CheckParams, delay: Duration, alert: Opt
         let (timeout, way) = (params.timeout, target::way_to(&server, params.socks4 == Some(false)));
         rt::spawn(async move {
             rt::sleep(delay).await;
-            agent_loop(server, agent, timeout, way).await;
+            let what = format!("the agent check of server {}", server.name());
+            rt::keep_running(&what, pause_after(agent.inter), || agent_loop(&server, &agent, timeout, &way)).await;
         });
     }
     rt::spawn(async move {
-        rt::sleep(delay).await;
-        check_loop(server, params, alert).await;
+        server.check_is_due(rt::now() + delay).await;
+        let what = format!("the health check of server {}", server.name());
+        rt::keep_running(&what, pause_after(params.every), || check_loop(&server, &params, alert.as_ref())).await;
     });
 }
 
-async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
-    let (mut up, mut health) = server.resume(initial_state(p.init_state, p.rise, p.fall));
+/// How long checks rest that have run into a bug of ours: until they would be due, and not less than
+/// a second, for the log gets a line each time.
+pub(crate) fn pause_after(every: Duration) -> Duration {
+    every.max(Duration::from_secs(1))
+}
+
+async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
     let mut last_failure: Option<String> = None;
-    // Set when a 404 drained the server, so only that drain is undone (not an operator's).
-    let mut drained_by_check = false;
     let mut due = rt::now();
     loop {
-        sleep_until_or_passive(&server, due).await;
+        sleep_until_or_passive(server, due).await;
         if server.is_gone() {
             return;
         }
@@ -389,28 +393,20 @@ async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
             due = started + p.every;
             continue;
         }
+        let era = server.era();
         // Passive errors from live traffic, queued by the proxy (HAProxy on-error). They bring
         // the next check nearer, to `fastinter`, and never put it off.
         if let Some(action) = action {
             match action {
                 OnError::FastInter => {}
                 OnError::FailCheck => {
-                    apply_result(&server, &p, &mut up, &mut health, false, "passive error", alert.as_ref());
+                    apply_result(server, p, era, Finding::Bad, "passive error", alert);
                 }
-                OnError::SuddenDeath => {
-                    // One more failed check marks the server down.
-                    if up {
-                        server.check_failed();
-                        health = p.rise;
-                    }
-                }
+                OnError::SuddenDeath => server.weaken(),
                 OnError::MarkDown => {
-                    if up {
-                        up = false;
-                        health = 0;
-                        server.check_failed();
-                        server.set_up(false);
-                        announce(&server, alert.as_ref(), false, "passive error (mark-down)");
+                    let was_leaving = is_leaving(server);
+                    if server.mark_down() {
+                        announce(server, alert, false, was_leaving, "passive error (mark-down)");
                     }
                 }
             }
@@ -419,51 +415,42 @@ async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
         }
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
-        let result = Box::pin(check_once(&server, &p, (up, health))).await;
+        let result = Box::pin(check_once(server, p, server.health())).await;
         let took = rt::now().saturating_duration_since(started);
-        match &result {
-            Ok(Outcome::Drain) if server.admin_state() == AdminState::Ready => {
-                server.set_admin_state(AdminState::Drain);
-                drained_by_check = true;
-            }
-            Ok(Outcome::Pass) if drained_by_check => {
-                if server.admin_state() == AdminState::Drain {
-                    server.set_admin_state(AdminState::Ready);
-                }
-                drained_by_check = false;
-            }
-            _ => {}
-        }
-        let (ok, why) = match &result {
-            Ok(_) => (true, "passed"),
-            Err(why) => (false, why.as_str()),
+        let (found, why) = match &result {
+            Ok(Outcome::Pass) => (Finding::Good, "passed"),
+            Ok(Outcome::Drain) => (Finding::Leaving, "passed"),
+            Err(why) => (Finding::Bad, why.as_str()),
         };
-        apply_result(&server, &p, &mut up, &mut health, ok, why, alert.as_ref());
+        let Some((up, health)) = apply_result(server, p, era, found, why, alert) else {
+            due = started + p.every; // or at once, if it is back already
+            continue;
+        };
         if p.log_checks {
             match &result {
                 Err(why) if last_failure.as_deref() != Some(why.as_str()) => {
                     note!("{}", failure_line(server.name(), why, took, health, p.rise, p.fall));
-                    report_check(alert.as_ref(), &server, |name| failure_line(name, why, took, health, p.rise, p.fall));
+                    report_check(alert, server, |name| failure_line(name, why, took, health, p.rise, p.fall));
                     last_failure = Some(why.clone());
                 }
                 Ok(_) if last_failure.is_some() => {
                     note!("{}", success_line(server.name(), took, health, p.rise, p.fall));
-                    report_check(alert.as_ref(), &server, |name| success_line(name, took, health, p.rise, p.fall));
+                    report_check(alert, server, |name| success_line(name, took, health, p.rise, p.fall));
                     last_failure = None;
                 }
                 _ => {}
             }
         }
         // Fixed cadence from the start of the check: a slow check does not push the next one later.
-        due = started + spread::jitter(next_interval(&p, up, health));
+        due = started + spread::jitter(next_interval(p, up, health));
     }
 }
 
-/// Sleeps until `until`, or earlier when live traffic queues a passive action (polled every
-/// 25 ms, only for servers that are observed).
+/// Sleeps until `until`, or earlier when the server has come back, or when live traffic queues a passive
+/// action (polled every 25 ms, only for servers that are observed).
 async fn sleep_until_or_passive(server: &Server, until: std::time::Instant) {
     if !server.passive().enabled() {
-        return rt::sleep_until(until).await;
+        return server.check_is_due(until).await;
     }
     loop {
         if server.passive().has_pending() {
@@ -473,25 +460,25 @@ async fn sleep_until_or_passive(server: &Server, until: std::time::Instant) {
         if now >= until {
             return;
         }
-        rt::sleep_until(until.min(now + Duration::from_millis(25))).await;
+        let nap = until.min(now + Duration::from_millis(25));
+        server.check_is_due(nap).await;
+        if rt::now() < nap {
+            return; // asked for, not slept through
+        }
     }
 }
 
-/// Feeds one result (a check, or a passive failure) into the counter and logs a state change.
-fn apply_result(server: &Server, p: &CheckParams, up: &mut bool, health: &mut u32, ok: bool, why: &str, alert: Option<&Alert>) {
-    if !ok && *health > 0 {
-        server.check_failed();
-    }
-    let (new_up, new_health, changed) = step_state(*up, *health, p.rise, p.fall, ok);
-    *up = new_up;
-    *health = new_health;
-    server.record_health(new_health);
-    let (status, result) = check_codes(&p.probe, ok);
+/// Feeds one result (a check that began in `era`, or a passive failure) into the counter and logs a state
+/// change. Returns the state after it; `None` if it does not count.
+fn apply_result(server: &Server, p: &CheckParams, era: u32, found: Finding, why: &str, alert: Option<&Alert>) -> Option<(bool, u32)> {
+    let was_leaving = is_leaving(server);
+    let counted = server.count(found, era)?;
+    let (status, result) = check_codes(&p.probe, found != Finding::Bad);
     server.record_check(status, result);
-    if changed {
-        server.set_up(new_up);
-        announce(server, alert, new_up, why);
+    if counted.changed {
+        announce(server, alert, counted.up, was_leaving, why);
     }
+    Some((counted.up, counted.health))
 }
 
 /// The `HCHK_STATUS_*` and `CHK_RES_*` codes HAProxy shows for a check that passed or failed, from
@@ -511,18 +498,23 @@ fn check_codes(probe: &Probe, ok: bool) -> (u8, u8) {
     }
 }
 
+/// Whether it takes no new clients, by the operator's word or by its own.
+fn is_leaving(server: &Server) -> bool {
+    server.is_stopping() || server.admin_state() == AdminState::Drain
+}
+
 /// Says that a server changed its state: a note for the operator, and a mail when its route has
-/// alerts. HAProxy's levels: a server that goes down is an alert, unless it was draining; a server
+/// alerts. HAProxy's levels: a server that goes down is an alert, unless it was leaving; a server
 /// that comes up is a notice.
-fn announce(server: &Server, alert: Option<&Alert>, up: bool, why: &str) {
+fn announce(server: &Server, alert: Option<&Alert>, up: bool, was_leaving: bool, why: &str) {
     if up {
         note!("Server {} is UP", server.name());
     } else {
         note!("Server {} is DOWN, reason: {why}", server.name());
     }
     let Some(alert) = alert else { return };
-    let level = if up || server.admin_state() == AdminState::Drain { SyslogLevel::Notice } else { SyslogLevel::Alert };
-    let live: Vec<bool> = server.pool().map(|pool| pool.servers().iter().filter(|s| s.is_up()).map(|s| s.backup).collect()).unwrap_or_default();
+    let level = if up || was_leaving { SyslogLevel::Notice } else { SyslogLevel::Alert };
+    let live: Vec<bool> = server.pool().map(|pool| pool.servers().iter().filter(|s| s.usable()).map(|s| s.backup).collect()).unwrap_or_default();
     let active = live.iter().filter(|backup| !**backup).count();
     let backup = live.len() - active;
     let state = if up { "UP" } else { "DOWN" };
@@ -549,6 +541,6 @@ pub(super) fn with_comment(reason: String, comment: Option<&str>) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Pass,
-    /// It passes, but the server is drained: a 404 with `disable-on-404`, or a rule that says so.
+    /// It passes, but the server gets no new clients: a 404 with `disable-on-404`, or a rule that says so.
     Drain,
 }

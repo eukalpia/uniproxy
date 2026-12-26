@@ -456,8 +456,8 @@ fn allbackups_uses_every_backup_and_default_uses_the_first() {
 fn minconn_ramps_the_limit_with_the_pool_load() {
     use uniproxy_core::lb::PoolOptions;
     let spec = uniproxy_core::lb::ServerSpec { max_connections: Some(4), minconn: Some(1), ..uniproxy_core::lb::ServerSpec::new(sa(3001)) };
-    // fullconn 4: an idle pool takes one connection (minconn), the second waits.
-    let p = Pool::with_options(vec![spec.clone()], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(4), ..Default::default() });
+    // fullconn 8: a pool with two requests has a quarter of its load, and the limit is a quarter of 4.
+    let p = Pool::with_options(vec![spec.clone()], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(8), ..Default::default() });
     let picker = p.picker(0);
     let first = picker.pick(client(4), &[]).expect("first");
     assert!(picker.pick(client(4), &[]).is_none(), "limit is minconn while the pool is nearly idle");
@@ -488,4 +488,17 @@ fn tracking_cycles_and_self_tracking_are_refused() {
     // Propagating a state change through the acyclic chain completes without deadlock.
     c.set_up(false);
     assert!(!a.is_up() && !b.is_up() && !c.is_up());
+}
+
+/// While nothing is held all are equally loaded, and the weights still say who gets how much.
+#[test]
+fn random_draws_go_by_the_weights_when_nobody_is_busy() {
+    let p = pool(&[(1001, 1, false), (1002, 99, false)], Algo::RandomDraws(2));
+    let picker = p.picker(0);
+    let canary = (0..10_000).filter(|_| picker.pick(client(1), &[]).unwrap().index() == 0).count();
+    assert!((20..300).contains(&canary), "one of a hundred: {canary}");
+    // And under load it gets no more than its share either.
+    let held: Vec<_> = (0..1000).map(|_| picker.pick(client(1), &[]).unwrap()).collect();
+    let canary = held.iter().filter(|l| l.index() == 0).count();
+    assert!((1..40).contains(&canary), "about ten of a thousand: {canary}");
 }

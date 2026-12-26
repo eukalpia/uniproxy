@@ -3,7 +3,7 @@
 
 use crate::interp::{Ctx, Proxy, Server};
 use std::time::Duration;
-use uniproxy_config::model::{Backend, CookiePersist, Proxy as ProxyOut, RetryOn, ServerCookie, UseServer};
+use uniproxy_config::model::{Backend, Balance, CookiePersist, Proxy as ProxyOut, RetryOn, ServerCookie, UseServer};
 
 pub(super) fn apply_http(
     out: &mut ProxyOut,
@@ -159,6 +159,25 @@ pub(super) fn minconns(backends: &mut [Backend], enabled: &[&Server]) {
                 Some(_) => b.minconn = Some(m),
             }
         }
+    }
+}
+
+/// HAProxy keeps a request for the server that its hash has chosen, also when that one is full. UniProxy
+/// gives it to the next one, and clients whose sessions are in the memory of their server lose them.
+pub(super) fn check_hash(back: &Proxy, balance: &Balance, backends: &[Backend], cx: &mut Ctx<'_>) {
+    let by_hash = !matches!(
+        balance,
+        Balance::RoundRobin | Balance::StaticRr | Balance::LeastConn | Balance::Random | Balance::RandomDraws(_) | Balance::First
+    );
+    if by_hash
+        && backends.len() > 1
+        && backends.iter().any(|b| b.max_connections.is_some())
+        && let Some((_, line)) = &back.balance
+    {
+        cx.diags.warn(
+            *line,
+            "balance по хешу вместе с maxconn серверов: HAProxy ждёт место на своём сервере, UniProxy отдаёт запрос следующему по хешу. Если сервер держит сессии клиентов у себя, закрепите их через cookie или stick",
+        );
     }
 }
 

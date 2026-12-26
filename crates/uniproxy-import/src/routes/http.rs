@@ -400,6 +400,7 @@ fn proxy_route(
         cx.diags.error(*line, "balance rdp-cookie и hash <выражение> только в tcp: у HTTP-маршрута нет RDP-cookie и выражений TCP");
         return None;
     }
+    super::persist::check_hash(back, &balance, &backends_out, cx);
     let hash = hash_of(back, cx);
     let headers = headers_from(front_headers, &backend_header_rules(back));
     let back_rules: Vec<&HttpRule> = back.http_rules.iter().filter(|r| !r.frontend).collect();

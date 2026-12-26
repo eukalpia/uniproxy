@@ -97,11 +97,11 @@ pub(super) async fn connection<'a>(
 }
 
 /// What a server is called by a check that does not say it: the name in its TLS (servers with
-/// virtual hosts look at both), else its address.
+/// virtual hosts look at both), else its [host and port](Server::authority).
 fn known_as(server: &Server, plan: &target::Plan) -> String {
     match plan.tls.as_ref().map(|t| &t.name) {
         Some(uniproxy_tls::ServerName::DnsName(n)) => n.as_ref().to_string(),
-        _ => server.name().to_string(),
+        _ => server.authority(),
     }
 }
 

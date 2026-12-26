@@ -7,7 +7,7 @@ use std::sync::Arc;
 use uniproxy_config::model::{HashConfig, HashFunction, HashMethod as ConfigMethod, NodeKey};
 use xxhash_rust::xxh32::xxh32;
 
-use crate::hashing::{ChashRing, HashFunc, MapTable, full_hash};
+use crate::hashing::{HashFunc, full_hash};
 
 use super::server::Server;
 
@@ -58,17 +58,9 @@ pub struct HashOptions {
     pub key: NodeKey,
 }
 
-/// The effective weight, which grows with `slowstart` at every moment, in 16 steps: each of them costs
-/// a new table on every thread.
-fn weight_in_steps(s: &Server) -> u16 {
-    let (now, full) = (s.effective_weight(), s.weight());
-    let step = (full / 16).max(1);
-    if now >= full { full } else { (now / step * step).max(1).min(now) }
-}
-
 /// The seed of a server's points, as `chash_compute_server_key` of HAProxy makes it. With `name`
 /// it is the address as written, not the position: a reordered configuration moves nothing.
-fn node_key(s: &Server, by: NodeKey) -> u64 {
+pub(super) fn node_key(s: &Server, by: NodeKey) -> u64 {
     // SRV_EWGHT_RANGE of HAProxy.
     let by_id = || u64::from(s.id().wrapping_mul(4096));
     let ip = |port: u32| match s.addr().ip().filter(|ip| !ip.is_unspecified()) {
@@ -83,86 +75,6 @@ fn node_key(s: &Server, by: NodeKey) -> u64 {
         NodeKey::Guid => s.guid().map_or_else(by_id, |guid| u64::from(xxh32(guid.as_bytes(), 0))),
         NodeKey::Addr => ip(0).unwrap_or_else(by_id),
         NodeKey::AddrPort => s.addr().port().and_then(|port| ip(full_hash(u32::from(port)))).unwrap_or_else(by_id),
-    }
-}
-
-/// The table of one picker for `map-based` or `consistent`. Built for the servers in use and
-/// rebuilt only when that set or a weight changes, so a request does not pay for a rebuild.
-pub(super) struct Table {
-    /// Per server: its effective weight (`slowstart` included) while in the tier in use, 0 otherwise.
-    /// Compared on every pick.
-    key: Vec<u16>,
-    built: Built,
-    /// Reused buffer for the servers a ring walk must skip.
-    skip: Vec<usize>,
-    rebuilds: usize,
-}
-
-enum Built {
-    None,
-    Map(MapTable),
-    Ring(ChashRing),
-}
-
-impl Table {
-    pub(super) fn new() -> Table {
-        Table { key: Vec::new(), built: Built::None, skip: Vec::new(), rebuilds: 0 }
-    }
-
-    /// The servers are others: the next pick builds it again.
-    pub(super) fn forget(&mut self) {
-        self.key.clear();
-        self.built = Built::None;
-    }
-
-    pub(super) fn rebuilds(&self) -> usize {
-        self.rebuilds
-    }
-
-    /// Brings the table in line with `tier` (the usable servers of the tier in use) and the
-    /// current weights. Allocates only when it rebuilds.
-    pub(super) fn sync(&mut self, options: HashOptions, servers: &[Arc<Server>], tier: &[bool]) {
-        let method = options.method;
-        let same = self.key.len() == servers.len()
-            && self.key.iter().zip(servers).zip(tier).all(|((&k, s), &t)| k == if t { weight_in_steps(s) } else { 0 });
-        if same {
-            return;
-        }
-        self.rebuilds += 1;
-        self.key.clear();
-        self.key.extend(servers.iter().zip(tier).map(|(s, &t)| if t { weight_in_steps(s) } else { 0 }));
-        // As HAProxy's chash, the ring is made of the effective weights: slowstart moves them.
-        let weights: Vec<u16> = servers.iter().map(|s| weight_in_steps(s)).collect();
-        self.built = match method {
-            HashMethod::MapBased => Built::Map(MapTable::build(&weights, tier)),
-            HashMethod::Consistent => {
-                let ring: Vec<(u64, u16)> = servers.iter().zip(&weights).map(|(s, &w)| (node_key(s, options.key), w)).collect();
-                Built::Ring(ChashRing::build(&ring, tier))
-            }
-            HashMethod::Rendezvous => Built::None,
-        };
-    }
-
-    /// The first eligible server at or after the slot (or ring point) of `hash`.
-    pub(super) fn pick(&mut self, elig: &[bool], hash: u32) -> Option<usize> {
-        match &self.built {
-            Built::None => None,
-            Built::Map(m) => {
-                let slots = m.slots();
-                let n = slots.len();
-                if n == 0 {
-                    return None;
-                }
-                // Stepping on in slot order keeps the second choice fixed for the same key.
-                let start = hash as usize % n;
-                (0..n).map(|k| slots[(start + k) % n]).find(|&s| elig[s])
-            }
-            Built::Ring(r) => {
-                self.skip.clear();
-                self.skip.extend((0..elig.len()).filter(|&i| !elig[i]));
-                r.pick(hash, &self.skip, &|_| 0, None)
-            }
-        }
     }
 }
 

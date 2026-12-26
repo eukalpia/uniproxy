@@ -596,3 +596,41 @@ fn a_moved_address_survives_a_reload_only_while_the_configuration_keeps_its_addr
     assert_eq!(kept(&api(admin, TOKEN, "show servers state app"), "a").3, other.to_string(), "the configuration names another address now");
     assert_eq!(who(port), names(&["other"]));
 }
+
+/// What an agent has said last holds in the new process until the agent answers there: the checks of the
+/// server do not know why it is down.
+#[test]
+fn a_server_that_its_agent_has_taken_down_stays_down_after_a_reload() {
+    let (a, b) = (says("a"), says("b"));
+    let agent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let agent_port = agent.local_addr().unwrap().port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        // It answers once. The second time it takes its time.
+        let mut open = Vec::new();
+        for mut s in agent.incoming().flatten() {
+            if count.fetch_add(1, SeqCst) == 0 {
+                let _ = s.write_all(b"down\n");
+            }
+            open.push(s);
+        }
+    });
+    let (port, admin, state) = (free_port(), free_port(), file_of("agent-down"));
+    let config = format!(
+        "{}\napi: {{token: {TOKEN}}}\nserver_state: {{file: \"{}\"}}\nsites:\n  \"*\":\n    tls: off\n    routes:\n      - name: app\n        \
+         path: \"/*\"\n        health: {{path: /check, every: 20ms}}\n        to:\n          \
+         - {{addr: \"127.0.0.1:{a}\", name: a, check: {{agent: {{port: {agent_port}, inter: 1s}}}}}}\n          \
+         - {{addr: \"127.0.0.1:{b}\", name: b}}\n",
+        ADDR_LINE.replace("{port}", &port.to_string()).replace("{admin}", &admin.to_string()),
+        state.display()
+    );
+    let p = start(&write_config("agent-down", &config));
+    until("the agent takes it down", || who(port) == names(&["b"]));
+    reload(&p);
+    let before = asked.load(SeqCst);
+    until("the new process asks", || asked.load(SeqCst) > before);
+    assert_eq!(who(port), names(&["b"]));
+    let line = std::fs::read_to_string(&state).unwrap();
+    assert!(line.contains("# agent-down app a\n"), "{line}");
+}

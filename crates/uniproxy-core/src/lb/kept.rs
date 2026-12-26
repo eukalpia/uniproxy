@@ -6,6 +6,8 @@ use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering::Relaxed};
 
+use uniproxy_config::model::InitState;
+
 #[derive(Default)]
 pub(super) struct Kept {
     /// `disabled` in the configuration.
@@ -23,6 +25,10 @@ pub(super) struct Kept {
     /// Where the checks go, as configured (`health.addr`, `health.port`); 0: the server's port.
     check_port: AtomicU16,
     check_addr: OnceLock<IpAddr>,
+    /// `init_state` of its health check.
+    init: OnceLock<InitState>,
+    /// How often it has come back or moved: see [`Server::era`](super::Server::era).
+    era: AtomicU32,
 }
 
 impl Kept {
@@ -49,6 +55,22 @@ impl Kept {
 
     pub(super) fn set_health(&self, health: u32) {
         self.health.store(health, Relaxed);
+    }
+
+    pub(super) fn init(&self) -> Option<InitState> {
+        self.init.get().copied()
+    }
+
+    pub(super) fn set_init(&self, init: InitState) {
+        let _ = self.init.set(init);
+    }
+
+    pub(super) fn era(&self) -> u32 {
+        self.era.load(Relaxed)
+    }
+
+    pub(super) fn next_era(&self) {
+        self.era.fetch_add(1, Relaxed);
     }
 
     pub(super) fn status(&self) -> u8 {

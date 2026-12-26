@@ -5,18 +5,18 @@ use std::marker::PhantomData;
 use std::net::IpAddr;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 
 use super::Algo;
-use super::hashed::{HashMethod, Table, bound};
+use super::hashed::{HashMethod, bound};
 use super::keys::{client_key, mix64};
 use super::lease::Lease;
 use super::list::Seat;
 use super::pool::Pool;
-use super::queue::{WaitQueue, Waiting};
+use super::queue::{Joined, Patience, Waiting};
 use super::server::Server;
 use super::strategy::RrState;
+use super::tables::Table;
 
 /// Почему не удалось получить сервер.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,7 @@ impl Meant<'_> {
 }
 
 /// Результат одной попытки выбора.
-enum Attempt {
+pub(super) enum Attempt {
     Got(Lease),
     /// Доступные серверы есть, но все заняты.
     Full,
@@ -74,7 +74,7 @@ pub struct Picker {
     pub(super) lc_next: Cell<usize>,
     /// Состояние xorshift64 для `Random`. Никогда не ноль.
     pub(super) rng: Cell<u64>,
-    /// Hash table for `map-based` and `consistent`, kept per picker.
+    /// The hash table of the pool for `map-based` and `consistent`, as this thread knows it.
     pub(super) table: RefCell<Table>,
     _not_send: PhantomData<Rc<()>>,
 }
@@ -104,7 +104,7 @@ impl Picker {
             }),
             lc_next: Cell::new(thread_index % n.max(1)),
             rng: Cell::new(mix64(thread_index as u64 ^ RNG_SALT) | 1),
-            table: RefCell::new(Table::new()),
+            table: RefCell::default(),
             pool,
             _not_send: PhantomData,
         }
@@ -120,6 +120,18 @@ impl Picker {
             self.refresh();
         }
         self.servers.borrow().clone()
+    }
+
+    /// Has the first hash table of the pool made, if it needs one, before there are requests that would wait
+    /// for it.
+    pub(super) fn prepare(&self) {
+        let servers = self.servers();
+        let hashes = matches!(self.pool.algo, Algo::Source | Algo::Hash) && self.pool.hash.method != HashMethod::Rendezvous;
+        if hashes {
+            let (mut elig, mut tier) = (self.eligible.borrow_mut(), self.tier.borrow_mut());
+            self.snapshot(&servers, &mut tier, &mut elig, &[]);
+            self.table.borrow_mut().sync(&self.pool.tables, self.pool.hash, &servers, &tier);
+        }
     }
 
     /// Servers have come or gone: takes the new list, and begins anew with what is kept by place.
@@ -146,14 +158,14 @@ impl Picker {
     /// (ждать места — [`Picker::pick_wait`]).
     /// Without an address (a client of a unix socket) [`Algo::Source`] takes the servers in turn.
     pub fn pick(&self, client: impl Into<Option<IpAddr>>, avoid: &[u64]) -> Option<Lease> {
-        match self.attempt(client.into(), None, avoid) {
-            Attempt::Got(l) => Some(l),
-            Attempt::Full | Attempt::None => None,
+        match self.for_any(client.into(), None, avoid, Patience::None) {
+            Joined::Has(lease) => Some(lease),
+            Joined::Nothing | Joined::Waits(_) => None,
         }
     }
 
-    /// Как [`Picker::pick`], но если все доступные серверы заняты, ждёт в общей FIFO-очереди
-    /// пула до `queue_timeout`. Ожидание отменяется вместе с future.
+    /// Как [`Picker::pick`], но если все доступные серверы заняты, ждёт в очереди пула, общей для всех
+    /// потоков, до `queue_timeout`. Ожидание отменяется вместе с future.
     pub async fn pick_wait(
         &self,
         client: impl Into<Option<IpAddr>>,
@@ -163,18 +175,15 @@ impl Picker {
         self.pick_wait_keyed(client, None, avoid, queue_timeout).await
     }
 
-    /// How many times this picker rebuilt its hash table (`map-based`, `consistent`). Tests use it
-    /// to check that a table is not rebuilt when nothing changed.
-    pub fn table_rebuilds(&self) -> usize {
-        self.table.borrow().rebuilds()
-    }
-
     /// `prefer-last-server`: the server with this [`number`](Server::number), if the balancer could
     /// choose it as well.
     pub fn pick_again(&self, number: u64, avoid: &[u64]) -> Option<Lease> {
         let servers = self.servers();
         let at = servers.iter().position(|s| s.number() == number && s.usable() && !avoid.contains(&number))?;
-        Lease::try_new(Seat::new(&servers, at))
+        match self.for_one(&Seat::new(&servers, at), false, |s| s.usable(), Patience::None) {
+            Joined::Has(lease) => Some(lease),
+            Joined::Nothing | Joined::Waits(_) => None,
+        }
     }
 
     /// The server with this [`number`](Server::number), for a client that has been there: if it is
@@ -199,17 +208,11 @@ impl Picker {
     /// for one up to `limit`. `None`: the balancer is to choose, because the server has gone away
     /// meanwhile or as many wait for it as may (`maxqueue`).
     pub async fn wait_for(&self, server: &Seat, forced: bool, limit: Duration) -> Result<Option<Lease>, PickError> {
-        let attempt = || match !server.is_gone() && (forced || server.takes_its_own()) {
-            true => Lease::try_new(server.clone()).map(Some),
-            false => Some(None),
-        };
-        if let Some(answer) = attempt() {
-            return Ok(answer);
+        match self.for_one(server, forced, |s| forced || s.takes_its_own(), Patience::Waits) {
+            Joined::Has(lease) => Ok(Some(lease)),
+            Joined::Nothing | Joined::Waits(None) => Ok(None),
+            Joined::Waits(Some(waiting)) => self.wait(waiting, limit).await,
         }
-        if server.queue_is_full() {
-            return Ok(None);
-        }
-        self.wait_in(&server.own_queue, limit, attempt).await
     }
 
     /// Как [`Picker::pick_wait`], с ключом запроса для [`Algo::Hash`] (хеш пути, заголовка).
@@ -220,26 +223,62 @@ impl Picker {
         avoid: &[u64],
         limit: Duration,
     ) -> Result<Lease, PickError> {
-        let client = client.into();
-        let attempt = || match self.attempt(client, key, avoid) {
-            Attempt::Got(l) => Some(Ok(l)),
-            Attempt::None => Some(Err(PickError::NoServer)),
-            Attempt::Full => None,
+        let got = match self.for_any(client.into(), key, avoid, Patience::Waits) {
+            Joined::Has(lease) => Some(lease),
+            Joined::Nothing | Joined::Waits(None) => None,
+            Joined::Waits(Some(waiting)) => self.wait(waiting, limit).await?,
         };
-        match attempt() {
-            Some(answer) => answer,
-            None => self.wait_in(self.pool.queue(), limit, attempt).await?,
-        }
+        got.ok_or(PickError::NoServer)
     }
 
-    /// Repeats `attempt` whenever `queue` wakes this request, until there is an answer.
-    async fn wait_in<T>(&self, queue: &WaitQueue, limit: Duration, mut attempt: impl FnMut() -> Option<T>) -> Result<T, PickError> {
-        let waiting = Waiting::new(&self.pool, queue);
-        let answer = std::future::poll_fn(|cx| {
-            waiting.register(cx.waker());
-            attempt().map_or(Poll::Pending, Poll::Ready)
-        });
-        uniproxy_rt::timeout(limit, answer).await.map_err(|_| PickError::QueueTimeout)
+    /// Waits until the line has a place for this request, or none any more (`None`).
+    async fn wait(&self, waiting: Waiting<'_>, limit: Duration) -> Result<Option<Lease>, PickError> {
+        let given = uniproxy_rt::timeout(limit, waiting.place()).await.map_err(|_| PickError::QueueTimeout)?;
+        Ok(given.map(|(server, held)| {
+            let servers = self.servers();
+            let seat = match servers.iter().position(|s| Arc::ptr_eq(s, &server)) {
+                Some(at) => Seat::new(&servers, at),
+                None => Seat::alone(&server), // it is being taken out of the pool
+            };
+            Lease::of(seat, held)
+        }))
+    }
+
+    /// A place on any server, for one who is new.
+    fn for_any(&self, client: Option<IpAddr>, key: Option<u64>, avoid: &[u64], patience: Patience) -> Joined<'_> {
+        if self.pool.queued_for_any() == 0 {
+            match self.attempt(client, key, avoid) {
+                Attempt::Got(lease) if lease.server().queued() == 0 => return Joined::Has(self.has(lease)),
+                // Somebody waits for this server and no other: the place is for him.
+                Attempt::Got(lease) => drop(lease),
+                Attempt::None => return Joined::Nothing,
+                Attempt::Full => {}
+            }
+        }
+        self.pool.join_any(avoid, patience, || self.attempt(client, key, avoid))
+    }
+
+    /// A place on the server of `seat`, for one who is new. `takes`: whether that one may have it.
+    fn for_one(&self, seat: &Seat, forced: bool, takes: impl Fn(&Server) -> bool, patience: Patience) -> Joined<'_> {
+        let takes = || !seat.is_gone() && takes(seat);
+        if !takes() {
+            return Joined::Nothing;
+        }
+        if self.pool.queued_for_any() == 0
+            && seat.queued() == 0
+            && let Some(lease) = Lease::try_new(seat.clone())
+        {
+            return Joined::Has(self.has(lease));
+        }
+        self.pool.join_one(seat, forced, takes, patience)
+    }
+
+    /// One place more is held.
+    fn has(&self, lease: Lease) -> Lease {
+        if lease.is_counted() {
+            self.pool.offer_more();
+        }
+        lease
     }
 
     fn attempt(&self, client: Option<IpAddr>, key: Option<u64>, avoid: &[u64]) -> Attempt {

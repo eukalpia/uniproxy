@@ -281,3 +281,58 @@ fn ldap_check_through_the_health_loop_marks_the_server_up() {
         panic!("an LDAP bind reply with resultCode 0 must mark the server UP");
     });
 }
+
+/// A server that says `reads`, one for each time that it is asked, and closes.
+struct Says(std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>);
+
+impl rt::AsyncStream for Says {
+    async fn recv(&self, mut buf: Buf) -> (std::io::Result<usize>, Buf) {
+        let next = self.0.borrow_mut().pop_front().unwrap_or_default();
+        assert_eq!(buf.append(&next), next.len(), "one read brings what a buffer takes at most");
+        (Ok(next.len()), buf)
+    }
+
+    async fn send_all(&self, buf: Buf) -> (std::io::Result<()>, Buf) {
+        (Ok(()), buf)
+    }
+
+    async fn shutdown_write(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One read may bring more than a check keeps of a reply.
+#[test]
+fn a_reply_that_is_longer_than_what_is_kept_fails_the_check() {
+    let ask = |proto: Protocol, reads: &[usize]| {
+        let says = Says(std::cell::RefCell::new(reads.iter().map(|&n| vec![0x01; n]).collect()));
+        rt::block_on(async move { protocols::run(&says, &proto).await })
+    };
+    for proto in [Protocol::Spop, Protocol::Ldap, Protocol::SslHello, mysql_user(), Protocol::Pgsql { user: "u".into() }] {
+        for reads in [&[20_480][..], &[10_000, 20_480], &[1, 16_383, 20_480], &[16_384, 5]] {
+            assert!(ask(proto.clone(), reads).is_err(), "{proto:?} {reads:?}");
+        }
+    }
+}
+
+/// An AGENT-HELLO in two reads is read once, not from the start again.
+#[test]
+fn a_hello_in_pieces_is_taken_as_it_comes() {
+    use uniproxy_spoe::{ClientConfig, ClientSession, Event};
+    let hello = {
+        // 4 bytes of length, then: type 101, flags FIN, stream 0, frame 0, and three pairs of a name and a value.
+        let mut frame = vec![101, 0, 0, 0, 1, 0, 0];
+        for (name, value) in [("version", &b"\x08\x032.0"[..]), ("max-frame-size", b"\x03\xf0\x33"), ("capabilities", b"\x08\x00")] {
+            frame.push(name.len() as u8);
+            frame.extend_from_slice(name.as_bytes());
+            frame.extend_from_slice(value);
+        }
+        [&(frame.len() as u32).to_be_bytes()[..], &frame].concat()
+    };
+    let mut session = ClientSession::new(ClientConfig { healthcheck: true, pipelining: false, ..ClientConfig::default() }).unwrap();
+    session.take_outbound();
+    assert!(matches!(session.feed(&hello)[..], [Event::Ready(_)]), "the frame itself is right");
+    let (a, b) = hello.split_at(9);
+    let says = Says(std::cell::RefCell::new([a.to_vec(), b.to_vec()].into()));
+    assert_eq!(rt::block_on(async move { protocols::run(&says, &Protocol::Spop).await }), Ok(()));
+}

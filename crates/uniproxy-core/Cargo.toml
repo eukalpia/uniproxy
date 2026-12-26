@@ -11,6 +11,7 @@ publish.workspace = true
 uniproxy-addr = { workspace = true }
 uniproxy-pace = { workspace = true }
 uniproxy-buf = { workspace = true }
+uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-h2conn = { path = "../uniproxy-h2conn" }
 uniproxy-fcgi = { path = "../uniproxy-fcgi" }
 uniproxy-io = { workspace = true }
@@ -18,7 +19,6 @@ uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-trace = { path = "../uniproxy-trace" }
-uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-dns = { path = "../uniproxy-dns" }
 uniproxy-acl = { path = "../uniproxy-acl" }
 # XXH32, for `hash-key guid` and IPv6 addresses (as HAProxy); uniproxy-acl has the crate already.

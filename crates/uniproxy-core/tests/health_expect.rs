@@ -104,8 +104,8 @@ async fn settle(limit: Duration, cond: impl Fn() -> bool, what: &str) {
     }
 }
 
-/// What becomes of a server that answers `PING` with `reply` and closes, by the step `expect`.
-fn after(reply: &'static [u8], expect: &str) -> (bool, AdminState) {
+/// What becomes of a server that answers `PING` with `reply` and closes, by the step `expect`: whether it is up, and stopping.
+fn after(reply: &'static [u8], expect: &str) -> (bool, bool) {
     let mut state = None;
     rt::block_on(async {
         let (addr, rx) = once(reply, b"\r\n");
@@ -113,17 +113,18 @@ fn after(reply: &'static [u8], expect: &str) -> (bool, AdminState) {
         let _ = got(&rx).await;
         let s = pool.servers()[0].clone();
         let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(300) && s.is_up() && s.admin_state() == AdminState::Ready {
+        while started.elapsed() < Duration::from_millis(300) && s.is_up() && !s.is_stopping() {
             rt::sleep(Duration::from_millis(5)).await;
         }
-        state = Some((s.is_up(), s.admin_state()));
+        assert_eq!(s.admin_state(), AdminState::Ready, "that is for the operator to say");
+        state = Some((s.is_up(), s.is_stopping()));
     });
     state.unwrap()
 }
 
-const WELL: (bool, AdminState) = (true, AdminState::Ready);
-const DRAINED: (bool, AdminState) = (true, AdminState::Drain);
-const DOWN: (bool, AdminState) = (false, AdminState::Ready);
+const WELL: (bool, bool) = (true, false);
+const DRAINED: (bool, bool) = (true, true);
+const DOWN: (bool, bool) = (false, false);
 
 /// As in HAProxy, the end of the reply judges it too.
 #[test]

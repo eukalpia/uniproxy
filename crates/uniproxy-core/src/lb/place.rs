@@ -79,6 +79,24 @@ impl Place {
         &self.name
     }
 
+    /// What a request calls it that nobody has given a `Host`: its name and port as the configuration has
+    /// them, without the number that each of several servers of one name has. The name of SRV records
+    /// has no port and tells a server nothing, so there it is the address in use; and a server at a
+    /// unix socket is on this machine.
+    pub fn authority(&self) -> String {
+        if self.is_unix() {
+            return "localhost".into();
+        }
+        let name = match self.name.rsplit_once('/') {
+            Some((name, number)) if number.parse::<u32>().is_ok() => name,
+            _ => &self.name,
+        };
+        match name.rsplit_once(':') {
+            Some((_, port)) if port.parse::<u16>().is_ok() => name.into(),
+            _ => self.current.get().to_string(),
+        }
+    }
+
     pub fn is_known(&self) -> bool {
         // Whoever sees that there is an address sees the address too.
         self.unix.is_some() || self.count.load(Ordering::Acquire) > 0

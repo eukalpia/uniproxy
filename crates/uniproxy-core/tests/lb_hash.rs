@@ -202,26 +202,26 @@ fn table_is_rebuilt_only_when_the_set_or_a_weight_changes() {
     for i in 0..1_000 {
         index(&picker, key_of(i), &[]);
     }
-    assert_eq!(picker.table_rebuilds(), 1);
+    assert_eq!(p.tables_built(), 1);
 
     // A retry changes only `avoid`, which is not part of the table.
     for i in 0..1_000 {
         index(&picker, key_of(i), &numbers(&p, [1]));
     }
-    assert_eq!(picker.table_rebuilds(), 1);
+    assert_eq!(p.tables_built(), 1);
 
     p.servers()[1].set_weight(3);
     index(&picker, key_of(0), &[]);
-    assert_eq!(picker.table_rebuilds(), 2);
+    assert_eq!(p.tables_built(), 2);
 
     p.servers()[2].set_up(false);
     index(&picker, key_of(0), &[]);
-    assert_eq!(picker.table_rebuilds(), 3);
+    assert_eq!(p.tables_built(), 3);
 
     // Rendezvous keeps no table.
-    let r = pool(&[1, 1], HashMethod::Rendezvous, None).picker(0);
-    index(&r, key_of(0), &[]);
-    assert_eq!(r.table_rebuilds(), 0);
+    let p = pool(&[1, 1], HashMethod::Rendezvous, None);
+    index(&p.picker(0), key_of(0), &[]);
+    assert_eq!(p.tables_built(), 0);
 }
 
 /// The bound is a preference: a request that was refused by the only server within it takes

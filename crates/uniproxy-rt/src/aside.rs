@@ -67,11 +67,30 @@ pub async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static)
     result.recv().await
 }
 
+struct Errand<F>(F);
+
+impl<F: FnOnce() + Send> Task for Errand<F> {
+    fn is_wanted(&self) -> bool {
+        true
+    }
+
+    fn run(self: Box<Self>) {
+        (self.0)();
+    }
+}
+
+/// Has `work` done on another thread, and does not wait for it. Work that cannot be done, for the reasons
+/// that [`aside`] has, is dropped.
+pub fn in_background(work: impl FnOnce() + Send + 'static) {
+    submit(Box::new(Errand(work)));
+}
+
 fn submit(job: Job) {
     let mut all = helpers();
     if all.jobs.len() >= MAX_QUEUED {
         all.jobs.retain(|j| j.is_wanted());
         if all.jobs.len() >= MAX_QUEUED {
+            drop(all); // the job may do something when it is dropped
             return;
         }
     }
@@ -144,6 +163,15 @@ mod tests {
             }
         });
         assert!(helpers().threads <= MOST);
+    }
+
+    #[test]
+    fn work_that_nobody_waits_for_is_done_all_the_same() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let (done, results) = std::sync::mpsc::channel();
+        in_background(|| panic!("on purpose"));
+        in_background(move || done.send(std::thread::current().id()).unwrap());
+        assert_ne!(results.recv_timeout(Duration::from_secs(10)).unwrap(), std::thread::current().id());
     }
 
     #[test]

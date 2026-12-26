@@ -206,20 +206,7 @@ impl ServerControl for ServerCtl {
             return Err("cannot change health on a tracking server.".into());
         }
         // Stopping is up for those that are meant for the server, and takes no new clients.
-        match st {
-            HealthState::Up => {
-                self.0.set_stopping(false);
-                self.0.set_up(true);
-            }
-            HealthState::Stopping => {
-                self.0.set_stopping(true);
-                self.0.set_up(true);
-            }
-            HealthState::Down => {
-                self.0.set_stopping(false);
-                self.0.set_up(false);
-            }
-        }
+        self.0.set_health(st != HealthState::Down, st == HealthState::Stopping);
         Ok(())
     }
     /// `set server <b>/<s> agent up|down`: what the agent's next reply says wins again.

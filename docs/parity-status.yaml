@@ -900,7 +900,7 @@
 "proxy/balance":
   status: partial
   ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb/algo.rs (Algo); uri [len|depth|whole|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend"
-  note: "round-robin, least-conn, random [draws N], source, first, uri (len, depth, whole, path-only), url_param, hdr (use_domain_only); static-rr (как round-robin: веса не меняются во время работы, поэтому различия нет только пока их не меняют через API); TCP: hash <выражение> (src, payload, SNI …) и rdp-cookie[(имя)] с hash-type и hash-balance-factor — тесты tests/tcp_balance_rdp.rs. Нет: url_param check_post; uri, url_param и hdr только для HTTP; hash <выражение> в HTTP — ошибка загрузки"
+  note: "round-robin, least-conn, random [draws N], source, first, uri (len, depth, whole, path-only), url_param, hdr (use_domain_only); static-rr (как round-robin: веса не меняются во время работы, поэтому различия нет только пока их не меняют через API); TCP: hash <выражение> (src, payload, SNI …) и rdp-cookie[(имя)] с hash-type и hash-balance-factor — тесты tests/tcp_balance_rdp.rs. Нет: url_param check_post; uri, url_param и hdr только для HTTP; hash <выражение> в HTTP — ошибка загрузки. Отличие: полный сервер (maxconn) при хеше пропускается, HAProxy ждёт его; импорт предупреждает"
 "proxy/load-server-state-from-file":
   status: done
   ours: "server_state маршрута и TCP-пула: crates/uniproxy-config/src/decode/proxy.rs (decode_pool_state), decode/tcp_pool.rs; импорт: crates/uniproxy-import/src/server_state.rs (pool_state, join_bases); запуск: crates/uniproxy/src/server_state.rs (start_pools), crates/uniproxy-http/src/service/build.rs; тесты: crates/uniproxy/tests/route_server_state.rs (a_route_with_a_state_file_takes_the_state_of_its_servers_from_it, a_route_without_a_state_file_keeps_all_its_servers), crates/uniproxy-import/tests/server_state_pool.rs, crates/uniproxy-config/tests/server_state_key.rs"
@@ -2617,12 +2617,12 @@
   note: "профилирования задач и памяти нет (set profiling не поддержан). Команда отвечает 'not implemented'."
 "cli/enable agent":
   status: done
-  ours: "crates/uniproxy-core/src/lb/server.rs (agent_configured, agent_enabled); crates/uniproxy-core/src/agent.rs (apply); crates/uniproxy-admin/src/api/servers.rs (set_agent_check); тесты a_disabled_agent_changes_neither_weight_nor_drain_but_its_maxconn_and_state_apply, enable_agent_needs_an_agent_check_and_disable_agent_always_works, a_disabled_agent_is_not_asked_until_it_is_enabled"
+  ours: "crates/uniproxy-core/src/lb/server.rs (agent_configured, agent_enabled); crates/uniproxy-core/src/agent.rs (apply); crates/uniproxy-admin/src/api/servers.rs (set_agent_check); тесты a_disabled_agent_has_no_say, enable_agent_needs_an_agent_check_and_disable_agent_always_works, a_disabled_agent_is_not_asked_until_it_is_enabled"
   note: "без настроенной проверки агента отвечает Agent was not configured on this server, cannot enable."
 "cli/disable agent":
   status: done
   ours: "те же, что enable agent; crates/uniproxy-core/src/health/agent_check.rs (agent_loop); тест a_disabled_agent_is_not_asked_until_it_is_enabled"
-  note: "новые проверки не начинаются; вес и drain из уже идущей не применяются, остальное действует"
+  note: "новые проверки не начинаются, ответ уже идущей не применяется, как в HAProxy; down, сказанный агентом раньше, перестаёт действовать"
 "cli/get var":
   status: done
   ours: "crates/uniproxy-api/src/exec.rs (get_var); crates/uniproxy-admin/src/api/mod.rs (process_var); crates/uniproxy-rules/src/vars.rs (process_value); тесты get_var_reads_process_variables_and_set_var_needs_experimental_mode_and_operator (uniproxy-api/tests/exec.rs); тест process_variables_are_set_in_experimental_mode_and_read_back (uniproxy-http/tests/api_next.rs)"

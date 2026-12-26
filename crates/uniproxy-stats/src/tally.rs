@@ -33,7 +33,10 @@ pub struct ServerState {
     pub id: u32,
     /// Gets traffic, as far as the health checks are concerned.
     pub up: bool,
-    /// Effective weight.
+    /// It is up, and takes no new clients: it says so itself, or `set server ... health stopping` does.
+    /// The status is NOLB.
+    pub stopping: bool,
+    /// Effective weight: during `slowstart` a part of the one that is set.
     pub weight: u32,
     /// Failed health checks.
     pub check_failures: u64,
@@ -45,7 +48,7 @@ pub struct ServerState {
 
 impl Default for ServerState {
     fn default() -> Self {
-        ServerState { id: 0, up: true, weight: 1, check_failures: 0, down_transitions: 0, last_change_ms: 0, admin: Admin::Ready }
+        ServerState { id: 0, up: true, stopping: false, weight: 1, check_failures: 0, down_transitions: 0, last_change_ms: 0, admin: Admin::Ready }
     }
 }
 

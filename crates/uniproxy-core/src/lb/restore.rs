@@ -36,6 +36,8 @@ pub struct Saved {
     pub check_health: u32,
     pub check_state: u8,
     pub agent_state: u8,
+    /// Its agent, which it still has, has said that it is down.
+    pub agent_down: bool,
     /// The address, when the file has one, and the port (0: none).
     pub addr: Option<IpAddr>,
     pub port: u16,
@@ -51,6 +53,8 @@ impl Server {
             kept.set_thresholds(rise, fall);
             let (up, health) = health_from(saved, rise, fall);
             self.up.store(up, Relaxed);
+            // Until its next check that passes, as before.
+            self.stopping.store(up && saved.op_state == STOPPING, Relaxed);
             kept.set_health(health);
             kept.set_restored();
         }
@@ -65,8 +69,11 @@ impl Server {
         }
         if saved.agent_state & CONFIGURED != 0 && saved.agent_state & ENABLED == 0 {
             self.set_agent_enabled(false);
+        } else {
+            self.agent_down.store(saved.agent_down, Relaxed);
         }
         self.restore_address(saved);
+        self.pass_on_quietly();
     }
 
     /// The admin state, as HAProxy's order of rules gives it: the configuration wins when it
@@ -104,7 +111,8 @@ impl Server {
         if port == 0 {
             return;
         }
-        self.move_to(vec![SocketAddr::new(ip, port)]);
+        self.place.set(vec![SocketAddr::new(ip, port)]);
+        self.refresh_cookie();
     }
 
     /// The operational state, as HAProxy's `srv_op_state` shows it.
@@ -112,15 +120,12 @@ impl Server {
         if self.admin_state() == AdminState::Maint {
             return STOPPED;
         }
-        let Some((rise, fall)) = self.kept.thresholds() else {
-            return if self.is_up() { RUNNING } else { STOPPED };
-        };
-        let full = rise + fall.max(1) - 1;
-        match (self.is_up(), self.kept.health()) {
-            (true, h) if h >= full => RUNNING,
-            (true, _) => STOPPING,
-            (false, 0) => STOPPED,
-            (false, _) => STARTING,
+        let coming = self.kept.thresholds().is_some_and(|(rise, _)| (1..rise).contains(&self.kept.health()));
+        match self.is_up() {
+            true if self.is_stopping() => STOPPING,
+            true => RUNNING,
+            false if coming => STARTING,
+            false => STOPPED,
         }
     }
 
@@ -143,7 +148,9 @@ fn port_of(host: &str) -> u16 {
 }
 
 /// `up` and the health counter that `srv_state_srv_update()` gives a server by its operational
-/// state. A counter that does not fit the thresholds is set to the nearest value that fits.
+/// state. A counter that does not fit the thresholds is set to the nearest value that fits. Unlike
+/// HAProxy, a server that was up keeps a counter that is not full, and one that was stopping is up
+/// also when one failure is enough to take it down: its own clients go on coming to it.
 fn health_from(saved: &Saved, rise: u32, fall: u32) -> (bool, u32) {
     let full = rise + fall.max(1) - 1;
     let h = saved.check_health;
@@ -152,75 +159,8 @@ fn health_from(saved: &Saved, rise: u32, fall: u32) -> (bool, u32) {
         STARTING if rise == 1 => (true, full),
         STARTING if h < 1 || h >= rise => (false, rise.saturating_sub(1)),
         STARTING => (false, h),
-        STOPPING if fall == 1 => (false, 0),
-        STOPPING if h < rise || h > (rise + fall).saturating_sub(2) => (true, rise),
-        STOPPING => (true, h),
+        _ if (rise..=full).contains(&h) => (true, h),
+        STOPPING => (true, rise),
         _ => (true, full),
-    }
-}
-
-/// What a check that has run leaves on the server, for the state file and `show servers state`.
-impl Server {
-    /// The health check of this server runs with these thresholds, to these addresses.
-    pub fn watch(&self, rise: u32, fall: u32, addr: Option<IpAddr>, port: u16) {
-        self.kept.set_thresholds(rise, fall);
-        self.kept.set_check_place(addr, port);
-    }
-
-    /// The health counter a server starts with, unless a state file gave it one.
-    pub(crate) fn start_health(&self, from_config: u32) {
-        if !self.kept.restored() {
-            self.kept.set_health(from_config);
-        }
-    }
-
-    /// The health counter and the state a check starts from: a restored one, else `from_config`.
-    pub(crate) fn resume(&self, from_config: (bool, u32)) -> (bool, u32) {
-        if self.kept.restored() { (self.is_up_raw(), self.kept.health()) } else { from_config }
-    }
-
-    fn is_up_raw(&self) -> bool {
-        self.up.load(Relaxed)
-    }
-
-    /// The health counter after a check.
-    pub(crate) fn record_health(&self, health: u32) {
-        self.kept.set_health(health);
-    }
-
-    /// The `HCHK_STATUS_*` and `CHK_RES_*` codes of the last check.
-    pub(crate) fn record_check(&self, status: u8, result: u8) {
-        self.kept.record(status, result);
-    }
-
-    /// `srv_check_health`: the counter, 0 when nothing checks the server.
-    pub fn check_health(&self) -> u32 {
-        if self.kept.thresholds().is_some() { self.kept.health() } else { 0 }
-    }
-
-    pub fn check_status(&self) -> u8 {
-        self.kept.status()
-    }
-
-    pub fn check_result(&self) -> u8 {
-        self.kept.result()
-    }
-
-    /// The `(rise, fall)` of the check, `None` when nothing checks the server.
-    pub fn check_thresholds(&self) -> Option<(u32, u32)> {
-        self.kept.thresholds()
-    }
-
-    /// `srv_check_addr` and `srv_check_port`: where the checks go, as configured.
-    pub fn check_place(&self) -> (Option<IpAddr>, u16) {
-        self.kept.check_place()
-    }
-}
-
-impl Server {
-    /// `srv_check_state` ENABLED: the health checks are switched on (`enable health`), whether or
-    /// not the server is in maintenance now.
-    pub fn health_switched_on(&self) -> bool {
-        self.checks.load(Relaxed) && !self.is_tracking()
     }
 }

@@ -76,12 +76,12 @@ async fn run_spop_check<S: AsyncStream>(conn: &S) -> Result<(), String> {
         if acc.len() >= READ_LIMIT {
             return Err("Layer7 SPOP check: AGENT-HELLO larger than 16 KiB".into());
         }
-        let n = recv_into(conn, &mut acc, READ_LIMIT).await?;
-        if n == 0 {
+        let before = acc.len();
+        if recv_into(conn, &mut acc, READ_LIMIT).await? == 0 {
             return Err("Layer4 closed before AGENT-HELLO".into());
         }
-        let chunk_start = acc.len() - n;
-        if let Some(event) = session.feed(&acc[chunk_start..]).into_iter().next() {
+        // Not by the length of the read: what is beyond the limit was not kept.
+        if let Some(event) = session.feed(&acc[before..]).into_iter().next() {
             match event {
                 uniproxy_spoe::Event::Ready(_) => return Ok(()),
                 uniproxy_spoe::Event::Disconnect { status, message } => {

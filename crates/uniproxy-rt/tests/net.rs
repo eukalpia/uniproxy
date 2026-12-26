@@ -329,6 +329,28 @@ fn a_panicking_task_is_isolated_and_the_runtime_keeps_serving() {
     });
 }
 
+/// Work that nobody would begin again begins again by itself, after a pause, until it is done.
+#[test]
+fn what_must_go_on_goes_on_after_a_panic() {
+    let ((), lines) = rt::note::capture(|| {
+        rt::block_on(async {
+            let runs = std::cell::RefCell::new(Vec::new());
+            let task = || async {
+                runs.borrow_mut().push(rt::now());
+                rt::sleep(Duration::from_millis(1)).await;
+                assert!(runs.borrow().len() >= 3, "simulated bug");
+            };
+            rt::keep_running("the check of a", Duration::from_millis(20), task).await;
+            let runs = runs.into_inner();
+            assert_eq!(runs.len(), 3);
+            assert!(runs.windows(2).all(|w| w[1] - w[0] >= Duration::from_millis(20)), "{runs:?}");
+            assert_eq!(rt::panicked_tasks(), 2);
+        });
+    });
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("the check of a has stopped"), "{lines:?}");
+}
+
 #[test]
 fn datagrams_come_one_by_one_and_only_from_the_peer() {
     rt::block_on(async {

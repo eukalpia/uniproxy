@@ -554,7 +554,7 @@ pub struct Worker {
     pub(crate) sessions: Rc<crate::h2::Sessions>,
     /// This thread's handles, by logger index; `None` when there is no logger at all.
     pub(crate) log: Option<Vec<uniproxy_log::LogHandle>>,
-    pub(crate) stats: uniproxy_stats::ThreadStats,
+    pub(crate) stats: Rc<uniproxy_stats::ThreadStats>,
     pub(crate) thread_index: usize,
     /// Requests that this thread has seen.
     requests: std::cell::Cell<u64>,
@@ -586,7 +586,7 @@ impl Worker {
             .map(|r| r.proxy().map(|p| p.pool.picker(thread_index)))
             .collect();
         let idle = IdlePool::new(svc.opts.max_idle_per_server);
-        let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
+        let stats = Rc::new(svc.stats.thread(thread_index).expect("one HTTP worker per thread index"));
         let caches: Vec<Option<uniproxy_cache::Cache>> = svc.site_caches.iter().map(|c| c.as_ref()?.of_thread()).collect();
         uniproxy_cache::register(svc.site_hosts.iter().zip(&caches).filter_map(|(host, cache)| Some((host.clone(), cache.clone()?))).collect());
         let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));

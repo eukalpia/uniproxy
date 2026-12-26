@@ -117,3 +117,33 @@ fn a_tracker_is_never_left_behind() {
         assert_eq!(k.is_up(), t.is_up(), "round {round}");
     }
 }
+
+/// A tracked server changes while somebody asks to have it removed. (It is not: another one tracks it.)
+#[test]
+fn a_change_of_a_tracked_server_and_its_removal_do_not_wait_for_each_other() {
+    let spec = |i, cut_backups_when_back| ServerSpec { cut_backups_when_back, ..ServerSpec::new(addr(i)) };
+    let p = Pool::with_limits(vec![spec(1, false), spec(2, true)], Algo::RoundRobin);
+    let (tracked, follower) = (p.servers()[0].clone(), p.servers()[1].clone());
+    follower.track(&tracked);
+    let (done, over) = std::sync::mpsc::channel();
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let changes = { let (t, done) = (tracked.clone(), done.clone()); move || {
+        while std::time::Instant::now() < until {
+            t.set_up(false);
+            t.set_up(true);
+        }
+        let _ = done.send(());
+    } };
+    let removes = move || {
+        while std::time::Instant::now() < until {
+            assert!(p.remove(&tracked).is_err());
+        }
+        let _ = done.send(());
+    };
+    // Not joined: if they hang, they hang for ever.
+    std::thread::spawn(changes);
+    std::thread::spawn(removes);
+    for _ in 0..2 {
+        over.recv_timeout(std::time::Duration::from_secs(10)).expect("both have come to an end");
+    }
+}

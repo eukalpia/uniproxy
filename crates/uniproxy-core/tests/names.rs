@@ -100,6 +100,21 @@ fn a_server_follows_its_name() {
     assert!(s.is_up());
 }
 
+/// An address that the operator sets lasts until the next answer, also when that is the same as before.
+#[test]
+fn the_next_answer_replaces_an_address_set_by_hand() {
+    let hosts = Arc::new(Hosts::default());
+    hosts.set("app", &["10.0.0.1:80", "10.0.0.2:80"]);
+    let (_names, pool) = follow(one("app", 80), &hosts.sources(OFTEN));
+    let s = &pool.servers()[0];
+    s.move_to(vec![addr("10.9.9.9:80")]);
+    until("the address of the name", || s.addr() == addr("10.0.0.1:80").into());
+    // One of the addresses of the name is as good as another.
+    s.move_to(vec![addr("10.0.0.2:80")]);
+    hosts.settle();
+    assert_eq!(s.addr(), addr("10.0.0.2:80").into());
+}
+
 #[test]
 fn a_name_that_is_not_there_yet_gets_requests_once_it_is() {
     let hosts = Arc::new(Hosts::default());

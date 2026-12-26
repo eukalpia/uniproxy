@@ -267,10 +267,11 @@ fn backends(snap: &Snapshot, out: &mut String) {
 }
 
 /// The index in [`SERVER_STATES`] of the status of a server, matching HAProxy's
-/// `promex_srv_status`: MAINT wins over health checks; DRAIN applies only while up.
+/// `promex_srv_status`: MAINT wins over health checks; NOLB and DRAIN apply only while up.
 fn server_state_index(s: &ServerStats) -> usize {
     match s.admin {
         Admin::Maint => 2,
+        _ if s.up && s.stopping => 4,
         Admin::Drain if s.up => 3,
         _ if s.up => 1,
         _ => 0,

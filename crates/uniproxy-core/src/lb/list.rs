@@ -59,6 +59,11 @@ impl Seat {
         Seat { servers: servers.clone(), at }
     }
 
+    /// One in no list.
+    pub(super) fn alone(server: &Arc<Server>) -> Seat {
+        Seat { servers: Rc::from([server.clone()]), at: 0 }
+    }
+
     pub fn server(&self) -> &Arc<Server> {
         &self.servers[self.at]
     }

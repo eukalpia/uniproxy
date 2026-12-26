@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use uniproxy_config::model::{Address, SpoeHealth};
 use uniproxy_rt as rt;
 
+use crate::health::pause_after;
 use crate::health::protocols::{self, Protocol};
 
 use super::conn::resolve_address;
@@ -24,17 +25,18 @@ pub(crate) fn spawn_health_checks(
         let tx = engine_tx.clone();
         let stopped = Arc::clone(&stopped);
         rt::spawn(async move {
-            loop {
-                if stopped.load(Ordering::Acquire) {
-                    break;
+            let what = format!("the health check of SPOE agent {addr}");
+            let check = || async {
+                while !stopped.load(Ordering::Acquire) {
+                    let ok = probe_once(&addr, health.timeout).await;
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    tx.send(EngineMsg::Health { server: idx, ok });
+                    rt::sleep(health.every).await;
                 }
-                let ok = probe_once(&addr, health.timeout).await;
-                if stopped.load(Ordering::Acquire) {
-                    break;
-                }
-                tx.send(EngineMsg::Health { server: idx, ok });
-                rt::sleep(health.every).await;
-            }
+            };
+            rt::keep_running(&what, pause_after(health.every), check).await;
         });
     }
 }

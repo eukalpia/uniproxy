@@ -1,8 +1,9 @@
 //! Sends one mail to one mail server: connect, then the dialogue of [`smtp::Dialogue`], all of it
 //! inside one timeout.
 
+use std::io;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_config::model::Address;
@@ -19,7 +20,7 @@ pub async fn send(names: &Names, server: &Address, timeout: Duration, mail: &Out
         if addrs.is_empty() {
             return Err("no address for the server yet".to_string());
         }
-        let stream = connect_any(&addrs).await?;
+        let stream = connect_any(&addrs, timeout, rt::TcpStream::connect).await?;
         let bytes = message::build(mail);
         let mut dialogue = Dialogue::new(&mail.hostname, &mail.from, &mail.to, &bytes)?;
         converse(&stream, &mut dialogue).await
@@ -42,13 +43,17 @@ fn addresses(names: &Names, server: &Address) -> Vec<SocketAddr> {
     }
 }
 
-/// The first address that accepts the connection; the error of the last one otherwise.
-async fn connect_any(addrs: &[SocketAddr]) -> Result<rt::TcpStream, String> {
+/// The first address that accepts the connection; the error of the last one otherwise. Each in turn has
+/// an equal share of what is left of `limit`: one that says nothing leaves time for the others.
+async fn connect_any<T>(addrs: &[SocketAddr], limit: Duration, connect: impl AsyncFn(SocketAddr) -> io::Result<T>) -> Result<T, String> {
+    let by = Instant::now() + limit;
     let mut last = String::from("no address");
-    for &addr in addrs {
-        match rt::TcpStream::connect(addr).await {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last = format!("connect {addr}: {e}"),
+    for (i, &addr) in addrs.iter().enumerate() {
+        let share = by.saturating_duration_since(Instant::now()) / (addrs.len() - i) as u32;
+        match rt::timeout(share, connect(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => last = format!("connect {addr}: {e}"),
+            Err(_) => last = format!("connect {addr}: no answer within {share:.1?}"),
         }
     }
     Err(last)
@@ -79,5 +84,29 @@ async fn converse(stream: &rt::TcpStream, dialogue: &mut Dialogue) -> Result<(),
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two of three addresses take no notice, or refuse: the third gets the mail, within the time.
+    #[test]
+    fn an_address_that_says_nothing_leaves_time_for_the_others() {
+        let addrs: Vec<SocketAddr> = (1..=3).map(|i| SocketAddr::from(([192, 0, 2, i], 25))).collect();
+        rt::block_on(async {
+            let started = Instant::now();
+            let connect = async |addr: SocketAddr| match addr {
+                a if a == addrs[0] => std::future::pending().await,
+                a if a == addrs[1] => Err(io::ErrorKind::ConnectionRefused.into()),
+                a => Ok(a),
+            };
+            assert_eq!(connect_any(&addrs, Duration::from_millis(300), connect).await, Ok(addrs[2]));
+            assert!(started.elapsed() < Duration::from_millis(280), "{:?}", started.elapsed());
+            let nobody = async |_| std::future::pending::<io::Result<()>>().await;
+            let why = connect_any(&addrs, Duration::from_millis(30), nobody).await.unwrap_err();
+            assert!(why.starts_with("connect 192.0.2.3:25: no answer"), "{why}");
+        });
     }
 }

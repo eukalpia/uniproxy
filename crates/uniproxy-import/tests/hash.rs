@@ -92,3 +92,22 @@ fn hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried(
     assert!(has_warning(&d, 9, "check-reuse-pool"), "{d:#?}");
     assert_eq!(only_proxy(&cfg, "*").hash.key, uniproxy_config::model::NodeKey::Name);
 }
+
+/// HAProxy waits for the server that the hash has chosen; here a full one is stepped over. Who relies on it
+/// is told.
+#[test]
+fn a_hash_with_servers_that_can_be_full_is_warned_about() {
+    let warned = |balance: &str, servers: &str, mode: &str| {
+        let front = if mode == "http" { "bind :8080\n    acl h hdr(host) -i a.example.com\n    use_backend b if h" } else { "bind :5432\n    default_backend b" };
+        let (_, all) = ok(&format!("backend b\n    mode {mode}\n    balance {balance}\n{servers}frontend f\n    mode {mode}\n    {front}\n"));
+        all.iter().filter(|d| d.message.contains("следующему по хешу")).map(|d| d.line).collect::<Vec<_>>()
+    };
+    let limited = "    server a 10.0.0.1:80 maxconn 10\n    server b 10.0.0.2:80\n";
+    let free = "    server a 10.0.0.1:80\n    server b 10.0.0.2:80\n";
+    for (balance, mode) in [("source", "http"), ("uri", "http"), ("hdr(host)", "http"), ("url_param id", "http"), ("source", "tcp")] {
+        assert_eq!(warned(balance, limited, mode), [3], "{balance}, {mode}");
+        assert_eq!(warned(balance, free, mode), [0usize; 0], "{balance}, {mode}: nothing can be full");
+        assert_eq!(warned(balance, "    server a 10.0.0.1:80 maxconn 10\n", mode), [0usize; 0], "{balance}, {mode}: there is one server");
+    }
+    assert_eq!(warned("leastconn", limited, "http"), [0usize; 0]);
+}
