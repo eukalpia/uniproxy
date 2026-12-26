@@ -63,6 +63,9 @@ const PROBES: &[(&str, &str)] = &[
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    log:\n      KEY: 1\n", "p:sites/*/p:log"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    alerts:\n      KEY: 1\n", "d:alerts"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    forward_auth:\n      KEY: 1\n", "d:forwardAuth"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    mirror:\n      KEY: 1\n", "d:mirror"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    replace:\n      KEY: 1\n", "d:replace"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    replace:\n      strings:\n        - KEY: 1\n", "d:replace/p:strings/[]"),
     ("sites:\n  a.com:\n    routes:\n      - KEY: 1\n", "p:sites/*/p:routes/[]"),
     ("sites:\n  a.com:\n    routes:\n      - stats:\n          KEY: 1\n", "d:statsPage"),
     (

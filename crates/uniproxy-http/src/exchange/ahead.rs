@@ -7,7 +7,7 @@ use uniproxy_h1::{BodyKind, Limits};
 use uniproxy_rt as rt;
 
 use super::Source;
-use super::opened::Opened;
+use super::opened::{Opened, Raw};
 use super::recode::Recoder;
 use crate::io::{BodyError, peek_body};
 use crate::server_conn::ServerConn;
@@ -32,7 +32,13 @@ impl<'a> Ahead<'a> {
             buf = Buf::from_vec(rest.to_vec());
         }
         let (opened, buf, kind) = match recoder {
-            Some(r) => (Some(Box::new(Opened::new(server, r, Some(buf)))), rt::buf_pool().get(), BodyKind::Chunked),
+            Some(r) => {
+                let gives = r.gives();
+                let opened = Box::new(Opened::new(Raw::Server(server), r, Some(buf)));
+                let mut buf = rt::buf_pool().get();
+                opened.at_hand(&mut buf);
+                (Some(opened), buf, gives)
+            }
             None => (None, buf, kind),
         };
         Ahead { server, opened, kind, buf: Some(buf), limits, seen: Vec::new() }

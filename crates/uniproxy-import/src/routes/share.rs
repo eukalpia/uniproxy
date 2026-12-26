@@ -5,24 +5,11 @@
 use std::collections::{HashMap, HashSet};
 
 use super::rules::rule_text;
-use uniproxy_config::model::{Action, ByName, HeaderRules, Ident, Matcher, Route, Site};
+use uniproxy_config::model::{Action, ByName, Ident, Matcher, Route, Site};
 
 /// A route that sends its requests to the one called `name`, or by the name that this format gives.
 pub(super) fn reference(matcher: Matcher, name: &str, line: usize) -> Route {
-    Route {
-        name: None,
-        by_name: ByName::No,
-        matcher,
-        action: Action::Use(rule_text(name, line)),
-        headers: HeaderRules::default(),
-        response_headers: HeaderRules::default(),
-        http_request: Vec::new(),
-        http_response: Vec::new(),
-        http_after_response: Vec::new(),
-        spoe: Vec::new(),
-        forward_auth: Default::default(),
-        tracing: None,
-    }
+    Route { matcher, ..Route::of(Action::Use(rule_text(name, line))) }
 }
 
 /// What a route is, apart from when it is chosen. (The number and the guid of a backend are on the first

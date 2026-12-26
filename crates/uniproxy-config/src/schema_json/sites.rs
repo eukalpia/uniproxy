@@ -26,6 +26,47 @@ pub(super) fn forward_auth_schema() -> Value {
     json!({ "anyOf": [{ "enum": ["off"] }, block] })
 }
 
+/// `mirror` of a route, or of a site in the short form.
+pub(super) fn mirror_schema() -> Value {
+    let mut block = object(
+        json!({
+            "to": { "$ref": "#/$defs/backends", "description": "Серверы, которым идут копии." },
+            "route": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Вместо to: имя маршрута (name), серверам которого идут копии." },
+            "sample": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?%$", "default": "100%", "description": "Доля запросов, у которых есть копия." },
+            "body": { "type": "boolean", "default": true, "description": "Копировать и тело. false — копия без тела." },
+            "max_body": { "$ref": "#/$defs/size", "description": "У запроса с телом больше этого копии нет. По умолчанию 64k, до 64m." },
+            "timeout": { "$ref": "#/$defs/duration", "description": "Сколько может длиться копия вместе с ответом. По умолчанию 5s." },
+            "max_copies": { "type": "integer", "minimum": 1, "maximum": 100000, "default": 1000, "description": "Сколько копий может быть в пути одновременно. Лишние не делаются и считаются." }
+        }),
+        &[],
+    );
+    block["oneOf"] = json!([{ "required": ["to"] }, { "required": ["route"] }]);
+    block["description"] = json!("Копии запросов другим серверам. Их ответ выбрасывается, клиент их не ждёт.");
+    block
+}
+
+/// `replace` of a site or of a route.
+pub(super) fn replace_schema() -> Value {
+    let one = object(
+        json!({
+            "from": { "type": "string", "minLength": 1, "maxLength": 1024, "description": "Что искать, как есть: не регулярное выражение." },
+            "to": { "type": "string", "maxLength": 65536, "description": "Что поставить вместо. С %[...] — формат журнала, который вычисляется один раз на ответ." },
+            "once": { "type": "boolean", "default": false, "description": "Только первое вхождение в ответе." }
+        }),
+        &["from", "to"],
+    );
+    let list = json!({ "type": "array", "minItems": 1, "maxItems": 100, "items": one });
+    let block = object(
+        json!({
+            "strings": list,
+            "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию [text/html]." },
+            "ignore_case": { "type": "boolean", "default": false, "description": "Не различать регистр латинских букв." }
+        }),
+        &["strings"],
+    );
+    json!({ "description": "Замена строк в телах ответов.", "anyOf": [{ "enum": ["off"] }, list, block] })
+}
+
 /// Rules that tie `files` to the other keys of a route, or of a site in short form. `strip` needs a
 /// route with a prefix, which a site in short form is not.
 fn files_conditions(route: bool) -> Vec<Value> {
@@ -129,9 +170,9 @@ pub(super) fn site_schema() -> Value {
             }), &["size"]),
             "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
             "tls": {
-                "description": "auto (по умолчанию), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
+                "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
                 "anyOf": [
-                    { "enum": ["auto", "off"] },
+                    { "enum": ["auto", "internal", "off"] },
                     object(json!({
                         "cert": { "type": "string", "minLength": 1 },
                         "key": { "type": "string", "minLength": 1 }
@@ -146,6 +187,9 @@ pub(super) fn site_schema() -> Value {
             "spoe": { "$ref": "#/$defs/spoeNames" },
             "forward_auth": { "$ref": "#/$defs/forwardAuth" },
             "tracing": { "$ref": "#/$defs/traceUse" },
+            "max_body": { "$ref": "#/$defs/maxBody" },
+            "replace": { "$ref": "#/$defs/replace" },
+            "mirror": { "$ref": "#/$defs/mirror", "description": "Только вместе с to. Копии запросов другим серверам." },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
             "acls": { "$ref": "#/$defs/acls" },
@@ -257,6 +301,9 @@ pub(super) fn route_schema() -> Value {
             "spoe": { "$ref": "#/$defs/spoeNames" },
             "forward_auth": { "$ref": "#/$defs/forwardAuth" },
             "tracing": { "$ref": "#/$defs/traceUse" },
+            "max_body": { "$ref": "#/$defs/maxBody" },
+            "replace": { "$ref": "#/$defs/replace" },
+            "mirror": { "$ref": "#/$defs/mirror" },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." },

@@ -18,11 +18,13 @@ mod crt_lists;
 mod dns_txt;
 mod eab;
 mod files;
+mod internal;
 mod more;
 
 pub(crate) use acme::{Acme, AcmeRuntime};
 use acme::{Auto, publicly_certifiable};
 pub(crate) use files::Files;
+pub(crate) use internal::{Internal, root_of};
 
 /// The TLS of the sites.
 pub(crate) struct Https {
@@ -32,6 +34,17 @@ pub(crate) struct Https {
     pub(crate) more: Vec<Option<TlsConfigs>>,
     /// `None`: no site is `auto`.
     pub(crate) acme: Option<Acme>,
+    /// `None`: no site is `internal`.
+    pub(crate) internal: Option<Internal>,
+}
+
+/// The certificates that are not there yet.
+#[derive(Default)]
+struct Wanted {
+    /// Those that an authority has to issue.
+    auto: Vec<Auto>,
+    /// Those of `tls: internal`: the host, and where its site is (as [`Auto::on`]).
+    own: Vec<(String, usize)>,
 }
 
 /// The TLS of the main addresses.
@@ -39,7 +52,7 @@ pub(crate) struct Main {
     pub(crate) tls: TlsConfigs,
     /// For HTTP/3, which asks nobody for a certificate. `None`: there is none.
     pub(crate) http3: Option<Arc<ServerConfig>>,
-    /// Sites served over HTTPS (certificate files, or ACME-eligible names).
+    /// Sites served over HTTPS (certificate files, our own certificates, or ACME-eligible names).
     pub(crate) hosts: Vec<String>,
     /// The crt-list lines of the listener, for the checks of the requests.
     pub(crate) crt: Option<Arc<uniproxy_tls::CrtShared>>,
@@ -88,20 +101,21 @@ fn main_sites(config: &Config) -> impl Iterator<Item = &Site> + Clone {
 /// Reads what the sites serve over HTTPS.
 pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<Https, String> {
     let params = params(&config.tls.policy, files, "tls")?;
-    let mut auto = Vec::new();
-    let main = of_sites(config, &params, all, files, &mut auto)?;
+    let mut wanted = Wanted::default();
+    let main = of_sites(config, &params, all, files, &mut wanted)?;
     let mut more = Vec::with_capacity(config.listen.more.len());
     for (i, l) in config.listen.more.iter().enumerate() {
-        more.push(l.tls.then(|| more::certs(config, l, i + 1, all, files, &mut auto)).transpose()?);
+        more.push(l.tls.then(|| more::certs(config, l, i + 1, all, files, &mut wanted)).transpose()?);
     }
     let shelves: Vec<Option<&ListenerCerts>> = std::iter::once(main.as_ref().map(|m| &m.certs)).chain(more.iter().map(Option::as_ref)).collect();
-    let plans = acme::plans(config, &auto, &shelves, files);
+    let plans = acme::plans(config, &wanted.auto, &shelves, files);
     let scheduler = config.tls.acme_scheduler == AcmeScheduler::Auto;
     let dns = config.dns.main.servers.clone().unwrap_or_default();
     let acme = (!plans.is_empty()).then(|| Acme::new(plans, all.clone(), scheduler, dns));
+    let internal = (!wanted.own.is_empty()).then(|| Internal::new(config, &wanted.own, &shelves, all.clone(), files));
     all.publish();
     let of_more = config.listen.more.iter().zip(&more).map(|(l, certs)| certs.as_ref().map(|certs| more::tls(config, l, certs, &params, all, files)).transpose());
-    Ok(Https { more: of_more.collect::<Result<_, _>>()?, main: main.map(|m| main_tls(config, m, &params, all, files)).transpose()?, acme })
+    Ok(Https { more: of_more.collect::<Result<_, _>>()?, main: main.map(|m| main_tls(config, m, &params, all, files)).transpose()?, acme, internal })
 }
 
 /// The configurations of `listen.https` and `listen.http3`.
@@ -173,8 +187,8 @@ struct OfSites {
     crt: Option<crt_lists::Loaded>,
 }
 
-/// The certificates of the sites on the main addresses. Those that an authority has to issue go to `auto`.
-fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>, auto: &mut Vec<Auto>) -> Result<Option<OfSites>, String> {
+/// The certificates of the sites on the main addresses. Those that are still to be made go to `wanted`.
+fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>, wanted: &mut Wanted) -> Result<Option<OfSites>, String> {
     let certs = all.listener();
     fill(&certs, &config.tls, files)?;
     certs.publish();
@@ -226,7 +240,11 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
             ),
             TlsMode::Auto { section } => {
                 hosts.push(site.host.clone());
-                auto.push(Auto { section: section.clone(), host: site.host.clone(), on: 0 });
+                wanted.auto.push(Auto { section: section.clone(), host: site.host.clone(), on: 0 });
+            }
+            TlsMode::Internal => {
+                hosts.push(site.host.clone());
+                wanted.own.push((site.host.clone(), 0));
             }
             TlsMode::Off => {}
         }
@@ -277,7 +295,7 @@ pub(crate) fn wants_https(config: &Config, files: Files<'_>) -> bool {
     }
     certs.publish();
     main_sites(config).any(|s| match &s.tls {
-        TlsMode::Manual { .. } => true,
+        TlsMode::Manual { .. } | TlsMode::Internal => true,
         TlsMode::Auto { section } => {
             set_covers(&certs, &s.host)
                 || (publicly_certifiable(&s.host) && (!s.host.starts_with('*') || acme::proves_wildcards(config, section)))

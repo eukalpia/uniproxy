@@ -64,6 +64,8 @@ fn main() -> ExitCode {
     let worker = std::env::var_os(supervisor::WORKER_ENV).is_some();
     let done = if args.check {
         check(&args)
+    } else if args.ca_cert {
+        ca_cert(&args)
     } else if !worker && !args.no_supervisor {
         supervisor::run(&args)
     } else {
@@ -108,6 +110,12 @@ fn no_warnings(config: &Config) -> Result<(), String> {
         n @ 1.. if config.run.zero_warning => Err(format!("run.zero_warning: {n} warning(s), see above or in the same configuration without `quiet`")),
         _ => Ok(()),
     }
+}
+
+/// `--ca-cert`: what clients have to trust.
+fn ca_cert(args: &Args) -> Result<(), String> {
+    say(&certs::root_of(&args.source.load()?, args.source.dir())?);
+    Ok(())
 }
 
 /// Prints an answer to the command line. (Nobody has to read it to the end.)

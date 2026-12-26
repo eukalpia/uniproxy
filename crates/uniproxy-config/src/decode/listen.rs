@@ -236,12 +236,13 @@ pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Opti
         let client_auth = get(keys, "client_auth");
         let pos = tls.map_or_else(|| client_auth.map_or(site.value.pos, |e| e.key_pos), |n| n.pos);
         let off = matches!(tls, Some(Node { kind: Kind::Scalar { text, .. }, .. }) if text == "off");
+        let internal = matches!(tls, Some(Node { kind: Kind::Scalar { text, .. }, .. }) if text == "internal");
         let files = matches!(tls, Some(Node { kind: Kind::Map(_), .. }));
         let problem = match (http_off, https_off) {
             (true, true) => "сайт недоступен: listen.http и listen.https выключены",
             (_, true) if !off && (tls.is_some() || client_auth.is_some()) => "сайту нужен HTTPS, а listen.https выключен",
             (true, _) if off => "сайт работает только по HTTP (tls: off), а listen.http выключен",
-            (true, _) if !files && !has_certs => "автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
+            (true, _) if !files && !has_certs && !internal => "автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
             _ => continue,
         };
         d.err(pos, problem, None);

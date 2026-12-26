@@ -8,7 +8,7 @@ use super::errors::ErrorEntry;
 use super::global::ByteSize;
 use super::log::SiteLog;
 use super::options::{Captures, SiteOptions, UniqueId};
-use super::route::{HeaderRules, HttpMode, NamedText, RateLimit, Route, RuleText};
+use super::route::{HeaderRules, HttpMode, MaxBody, NamedText, RateLimit, Route, RuleText};
 use super::tls::{ClientAuth, TlsMode};
 
 /// Сайт: хост (возможно, с `*.`) и его маршруты.
@@ -65,6 +65,10 @@ pub struct Site {
     pub forward_auth: super::forward_auth::AuthUse,
     /// `tracing` маршрутов без своего: `None` — как у всех.
     pub tracing: Option<super::tracing::TraceUse>,
+    /// `max_body` маршрутов без своего: `None` — `limits.max_body`.
+    pub max_body: Option<MaxBody>,
+    /// `replace` маршрутов без своего.
+    pub replace: Option<super::replace::ReplaceUse>,
 }
 
 impl Site {

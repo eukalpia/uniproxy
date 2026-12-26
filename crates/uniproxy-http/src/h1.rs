@@ -305,7 +305,7 @@ impl<C: AsyncStream> Waiting for Asked<'_, C> {
         self.leaving.unless(work.as_mut()).await.ok_or(Broken::Gone)
     }
 
-    async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken> {
+    async fn body(&mut self, enough: usize, most: Option<u64>, time: Duration) -> Result<Vec<u8>, Broken> {
         let limits = &self.w.svc.limits;
         let mut fields = Room::within(self.head(), limits);
         let Ok(Status::Complete { value: req, .. }) = parse_request(self.head(), limits, fields.get()) else { return Err(Broken::Refused(400)) };
@@ -320,7 +320,7 @@ impl<C: AsyncStream> Waiting for Asked<'_, C> {
             send_bytes(self.client, go_on, self.w.svc.opts.head_timeout).await.map_err(|_| Broken::Gone)?;
             self.sent_continue = true;
         }
-        io::peek_body(self.client, self.buf, self.head_len, body, enough, self.w.svc.opts.max_body, limits, time).await.map_err(|e| match e {
+        io::peek_body(self.client, self.buf, self.head_len, body, enough, most, limits, time).await.map_err(|e| match e {
             BodyError::TooLarge => Broken::Refused(413),
             BodyError::Framing(_) | BodyError::Coding => Broken::Refused(400),
             BodyError::Timeout => Broken::Refused(408),

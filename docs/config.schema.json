@@ -3405,6 +3405,74 @@
       "required": [],
       "type": "object"
     },
+    "maxBody": {
+      "anyOf": [
+        {
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "$ref": "#/$defs/size"
+        }
+      ],
+      "description": "Наибольшее тело запроса вместо limits.max_body; off — без ограничения. Больше — ответ 413."
+    },
+    "mirror": {
+      "additionalProperties": false,
+      "description": "Копии запросов другим серверам. Их ответ выбрасывается, клиент их не ждёт.",
+      "oneOf": [
+        {
+          "required": [
+            "to"
+          ]
+        },
+        {
+          "required": [
+            "route"
+          ]
+        }
+      ],
+      "properties": {
+        "body": {
+          "default": true,
+          "description": "Копировать и тело. false — копия без тела.",
+          "type": "boolean"
+        },
+        "max_body": {
+          "$ref": "#/$defs/size",
+          "description": "У запроса с телом больше этого копии нет. По умолчанию 64k, до 64m."
+        },
+        "max_copies": {
+          "default": 1000,
+          "description": "Сколько копий может быть в пути одновременно. Лишние не делаются и считаются.",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "route": {
+          "description": "Вместо to: имя маршрута (name), серверам которого идут копии.",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
+        "sample": {
+          "default": "100%",
+          "description": "Доля запросов, у которых есть копия.",
+          "pattern": "^[0-9]+(\\.[0-9]+)?%$",
+          "type": "string"
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Сколько может длиться копия вместе с ответом. По умолчанию 5s."
+        },
+        "to": {
+          "$ref": "#/$defs/backends",
+          "description": "Серверы, которым идут копии."
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
     "rate": {
       "pattern": "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$",
       "type": "string"
@@ -3442,6 +3510,101 @@
         }
       ],
       "description": "option redispatch: true, false или целое (интервал). По умолчанию false."
+    },
+    "replace": {
+      "anyOf": [
+        {
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "description": "Что искать, как есть: не регулярное выражение.",
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "once": {
+                "default": false,
+                "description": "Только первое вхождение в ответе.",
+                "type": "boolean"
+              },
+              "to": {
+                "description": "Что поставить вместо. С %[...] — формат журнала, который вычисляется один раз на ответ.",
+                "maxLength": 65536,
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ignore_case": {
+              "default": false,
+              "description": "Не различать регистр латинских букв.",
+              "type": "boolean"
+            },
+            "strings": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "from": {
+                    "description": "Что искать, как есть: не регулярное выражение.",
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "once": {
+                    "default": false,
+                    "description": "Только первое вхождение в ответе.",
+                    "type": "boolean"
+                  },
+                  "to": {
+                    "description": "Что поставить вместо. С %[...] — формат журнала, который вычисляется один раз на ответ.",
+                    "maxLength": 65536,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array"
+            },
+            "types": {
+              "description": "Типы содержимого. По умолчанию [text/html].",
+              "items": {
+                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "strings"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Замена строк в телах ответов."
     },
     "retryOn": {
       "anyOf": [
@@ -3656,6 +3819,11 @@
                 {
                   "required": [
                     "server_state"
+                  ]
+                },
+                {
+                  "required": [
+                    "mirror"
                   ]
                 }
               ]
@@ -3928,6 +4096,9 @@
           },
           "type": "array"
         },
+        "max_body": {
+          "$ref": "#/$defs/maxBody"
+        },
         "max_keep_alive_queue": {
           "minimum": -1,
           "type": "integer"
@@ -3938,6 +4109,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "mirror": {
+          "$ref": "#/$defs/mirror"
         },
         "name": {
           "description": "Имя маршрута: по нему другой сервер ставит track. Уникально в конфиге.",
@@ -3977,6 +4151,9 @@
         },
         "redispatch": {
           "$ref": "#/$defs/redispatch"
+        },
+        "replace": {
+          "$ref": "#/$defs/replace"
         },
         "response_headers": {
           "$ref": "#/$defs/headerRules",
@@ -4274,6 +4451,11 @@
                 {
                   "required": [
                     "server_state"
+                  ]
+                },
+                {
+                  "required": [
+                    "mirror"
                   ]
                 }
               ]
@@ -4928,10 +5110,17 @@
           ],
           "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк."
         },
+        "max_body": {
+          "$ref": "#/$defs/maxBody"
+        },
         "max_keep_alive_queue": {
           "description": "Только вместе с to. -1 — без лимита.",
           "minimum": -1,
           "type": "integer"
+        },
+        "mirror": {
+          "$ref": "#/$defs/mirror",
+          "description": "Только вместе с to. Копии запросов другим серверам."
         },
         "options": {
           "additionalProperties": false,
@@ -5039,6 +5228,9 @@
           "$ref": "#/$defs/redispatch",
           "description": "Только вместе с to."
         },
+        "replace": {
+          "$ref": "#/$defs/replace"
+        },
         "response_headers": {
           "$ref": "#/$defs/headerRules",
           "description": "Заголовки ответа для всех маршрутов сайта."
@@ -5087,6 +5279,7 @@
             {
               "enum": [
                 "auto",
+                "internal",
                 "off"
               ]
             },
@@ -5123,7 +5316,7 @@
               "type": "object"
             }
           ],
-          "description": "auto (по умолчанию), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
+          "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
         },
         "to": {
           "$ref": "#/$defs/backends",

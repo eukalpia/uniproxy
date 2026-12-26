@@ -426,11 +426,12 @@ pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
         Kind::Scalar { text, .. } => match text.as_str() {
             "auto" => Some(TlsMode::Auto { section: DEFAULT_SECTION.into() }),
             "off" => Some(TlsMode::Off),
+            "internal" => Some(TlsMode::Internal),
             other => {
                 d.err(
                     node.pos,
                     format!("недопустимое значение \"{other}\""),
-                    Some("допустимо: auto, off или блок с полями cert и key".into()),
+                    Some("допустимо: auto, internal, off или блок с полями cert и key".into()),
                 );
                 None
             }
@@ -466,7 +467,7 @@ pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
             d.err(
                 node.pos,
                 "недопустимое значение",
-                Some("допустимо: auto, off или блок с полями cert и key".into()),
+                Some("допустимо: auto, internal, off или блок с полями cert и key".into()),
             );
             None
         }

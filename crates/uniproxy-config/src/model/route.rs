@@ -1,7 +1,10 @@
 //! Маршруты: условия, действия, перенаправления, правила заголовков и частоты.
 
 use super::forward_auth::AuthUse;
+use super::global::ByteSize;
+use super::mirror::Mirror;
 use super::proxy::Proxy;
+use super::replace::ReplaceUse;
 use super::stats_page::StatsPage;
 
 /// Строка правила в синтаксисе HAProxy и её место в файле (для сообщений об ошибках).
@@ -26,6 +29,14 @@ pub struct RouteName {
 pub struct NamedText {
     pub name: String,
     pub body: RuleText,
+}
+
+/// `max_body` of a site or a route: the largest body of a request, in the place of `limits.max_body`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaxBody {
+    /// `off`: however large.
+    Off,
+    Of(ByteSize),
 }
 
 /// Обработка обычного HTTP для сайта с HTTPS.
@@ -62,6 +73,38 @@ pub struct Route {
     pub forward_auth: AuthUse,
     /// `tracing`: `None` — как у сайта.
     pub tracing: Option<super::tracing::TraceUse>,
+    /// `max_body`: `None` — как у сайта.
+    pub max_body: Option<MaxBody>,
+    /// `mirror`: who gets copies of the requests that go to the servers of this route.
+    pub mirror: Option<Mirror>,
+    /// `replace`: `None` — как у сайта.
+    pub replace: Option<ReplaceUse>,
+    /// The route stands for the servers of a `mirror`, and not in the file. Only copies come to it.
+    pub for_copies: bool,
+}
+
+impl Route {
+    /// A route for every request, with nothing but what it does.
+    pub fn of(action: Action) -> Route {
+        Route {
+            name: None,
+            by_name: ByName::No,
+            matcher: Matcher::default(),
+            action,
+            headers: HeaderRules::default(),
+            response_headers: HeaderRules::default(),
+            http_request: Vec::new(),
+            http_response: Vec::new(),
+            http_after_response: Vec::new(),
+            spoe: Vec::new(),
+            forward_auth: AuthUse::Unset,
+            tracing: None,
+            max_body: None,
+            mirror: None,
+            replace: None,
+            for_copies: false,
+        }
+    }
 }
 
 /// `by_name`: может ли формат `use_route` другого маршрута назвать этот.

@@ -50,7 +50,6 @@ impl HttpService {
     /// many as its `replicas`.
     pub fn build_with(config: &Config, mut opts: HttpOptions, servers: Servers<'_>) -> Result<HttpService, String> {
         opts.max_head = (config.limits.max_header.0 as usize).max(1024);
-        opts.max_body = config.limits.max_body.map(|b| b.0);
         opts.max_compressions = config.limits.max_compressions;
         opts.max_compression_cpu = config.limits.max_compression_cpu;
         opts.head_timeout = config.limits.header_timeout;
@@ -119,6 +118,8 @@ impl HttpService {
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let mut route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
+        crate::replace::compile(&router, &mut routes, &site_rules, &mut errors);
+        crate::mirror::compile(&router, &route_names, &mut routes, &mut errors);
         crate::stats_page::compile_admin(&router, &mut routes, &site_rules, &mut errors);
         let route_on_server = agents::attach(config, &router, &spoe_registry, &mut site_rules, &mut route_rules, &mut errors);
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &routes, &site_rules, &mut errors)).collect();
@@ -138,7 +139,8 @@ impl HttpService {
             ext.default_route = taken_by.filter(|_| route.matcher.takes_all());
         }
         let nameable = router.route_ids().map(|id| router.route_config(id)).zip(0..).filter(|(r, _)| r.by_name != ByName::No);
-        let routes_for_requests = nameable.filter_map(|(r, i)| Some((r.name.as_ref()?.name.clone(), i))).collect();
+        let routes_for_requests: std::collections::HashMap<String, usize> = nameable.filter_map(|(r, i)| Some((r.name.as_ref()?.name.clone(), i))).collect();
+        let body_most = crate::body_most::BodyMost::of(config, &router, &routes, routes_for_requests.values().copied());
         let route_conds = router.route_ids().map(|id| cond_of_route(&router, id, &site_rules, &mut errors)).collect();
         let route_body = router.route_ids().zip(&route_rules).map(|(id, r)| BodyWatch::of(agents::with_messages(config, &router.route_config(id).spoe, &router.route_config(id).http_request).into_iter(), &r.req)).collect();
         let site_caches = caches::of_sites(config, opts.config_dir.as_deref(), &mut errors);
@@ -263,6 +265,7 @@ impl HttpService {
             route_sticks,
             route_fastcgi,
             forward_auth,
+            body_most,
         })
     }
 }
@@ -391,6 +394,8 @@ fn proxy_route(
         checkcache: p.checkcache,
         pool_purge_delay: p.pool_purge_delay,
         files: None,
+        mirror: None,
+        replace: None,
         published: Arc::new(std::sync::atomic::AtomicBool::new(!p.be_unpublished)),
     };
     Ok((route, first))

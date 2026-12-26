@@ -13,16 +13,16 @@ use uniproxy_tls::{ListenerCerts, ServedCerts, TlsParams};
 
 use super::acme::{Auto, proves_wildcards, publicly_certifiable};
 use super::files::Pair;
-use super::{Files, add, add_own, alpn, configs};
+use super::{Files, Wanted, add, add_own, alpn, configs};
 
 fn sites_of<'a>(config: &'a Config, l: &'a MoreListen) -> impl Iterator<Item = &'a Site> + Clone {
     config.sites.iter().filter(|s| s.listener.as_ref() == Some(&l.name))
 }
 
 /// The certificates of `l`, the address with the number `on` (see [`Auto`]). Its sites have one each, or
-/// will get it from an authority: those go to `auto`. One that cannot get any is shown behind the default
+/// will get it from an authority or from our own: those go to `wanted`. One that cannot get any is shown behind the default
 /// certificate, and without that it is an error, for nobody would ever reach it.
-pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<ServedCerts>, files: Files<'_>, auto: &mut Vec<Auto>) -> Result<ListenerCerts, String> {
+pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<ServedCerts>, files: Files<'_>, wanted: &mut Wanted) -> Result<ListenerCerts, String> {
     let certs = all.listener();
     let strict = config.tls.strict_sni;
     let mut set = OfSet { certs: &certs, hosts: Vec::new(), found: HashSet::new() };
@@ -43,6 +43,7 @@ pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<Served
         }
     }
     let found = set.found;
+    wanted.own.extend(sites_of(config, l).filter(|s| matches!(s.tls, TlsMode::Internal)).map(|s| (s.host.clone(), on)));
     let has_default = !strict && (config.tls.default_cert.is_some() || sites_of(config, l).any(|s| s.host == "*" && matches!(s.tls, TlsMode::Manual { .. })));
     // Whatever name a client asks for is the business of `*`, and so is one that asks for none.
     add_own(&certs, sites_of(config, l), files, |pair, hosts| {
@@ -61,7 +62,7 @@ pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<Served
         } else if config.listen.http.is_none() {
             "ACME спрашивает через listen.http, а он выключен"
         } else {
-            auto.push(Auto { section: section.clone(), host: site.host.clone(), on });
+            wanted.auto.push(Auto { section: section.clone(), host: site.host.clone(), on });
             continue;
         };
         if has_default {

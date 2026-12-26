@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Node};
 use crate::value::{self, ValueError};
 use super::log::decode_site_log;
+use super::max_body::decode_max_body;
 use super::mail::{AlertsPatch, decode_alerts};
 
 use super::cache::decode_cache;
@@ -18,6 +19,7 @@ use super::errors_pages::decode_error_entries;
 use super::files::{check_context, decode_files, file_only};
 use super::options::decode_site_options;
 use super::proxy::decode_proxy;
+use super::replace::decode_replace;
 use super::health::Named;
 use super::listen_more::{listener_name, repeated, split_key};
 use super::route::decode_routes;
@@ -31,7 +33,7 @@ use super::util::{block, fields, get, text, typed, valid_ident};
 const SITE_KEYS: &[&str] = &[
     "to", "files", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
     "http_request", "http_response", "http_after_response", "compress", "decompress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options", "fastcgi", "log", "alerts", "spoe", "forward_auth", "tracing",
+    "unique_id", "captures", "options", "fastcgi", "log", "alerts", "spoe", "forward_auth", "tracing", "max_body", "mirror", "replace",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -155,7 +157,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         (Some(_), Some(e)) => decode_alerts(d, &e.value),
         _ => Some(AlertsPatch::default()),
     };
-    let routes = decode_site_routes(d, entries, to, routes_entry, named, &site_alerts?, files);
+    let routes = decode_site_routes(d, &host, entries, to, routes_entry, named, &site_alerts?, files);
     let compress = match get(entries, "compress") {
         Some(e) => decode_compress(d, &e.value),
         None => Some(None),
@@ -205,6 +207,14 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_trace_use(d, &e.value).map(Some),
         None => Some(None),
     };
+    let max_body = match get(entries, "max_body") {
+        Some(e) => decode_max_body(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let replace = match get(entries, "replace") {
+        Some(e) => decode_replace(d, &e.value).map(Some),
+        None => Some(None),
+    };
     let site_tarpit = decode_site_tarpit(d, entries, routes_entry, &routes);
     if !files_ok {
         return None;
@@ -212,11 +222,22 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
     if let (Some(e), Some(TlsMode::Off)) = (get(entries, "client_auth"), &tls) {
         d.err(e.key_pos, "client_auth вместе с tls: off: без TLS сертификат клиента не показать", None);
     }
+    if let (Some(e), Some(TlsMode::Internal)) = (get(entries, "tls"), &tls)
+    {
+        // (A client that asks for an address names nothing in its handshake.)
+        if host == "*" || host.parse::<std::net::IpAddr>().is_ok() {
+            d.err(e.value.pos, format!("tls: internal: сертификат выдаётся на имя, а у сайта \"{host}\" его нет"), Some("дайте сайту имя, например app.internal, или tls: { cert, key }".into()));
+        } else if host.strip_prefix("*.").is_some_and(|rest| !rest.contains('.')) {
+            d.err(e.value.pos, format!("tls: internal: сертификат на \"{host}\" клиенты не примут: за звёздочкой нужно хотя бы два имени"), Some("например \"*.apps.internal\", или отдельный сайт на каждое имя".into()));
+        }
+    }
     Some(Site {
         log: log?,
         spoe: spoe?,
         forward_auth: forward_auth?,
         tracing: tracing?,
+        max_body: max_body?,
+        replace: replace?,
         tarpit: site_tarpit,
         errorfiles: errorfiles?,
         errors: errors?,
@@ -265,7 +286,7 @@ fn check_site_targets(
         d.err(f.key_pos, "files и routes нельзя использовать вместе", None);
     }
     if routes_entry.is_some() {
-        for key in ["balance", "hash", "health", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache", "fastcgi"] {
+        for key in ["balance", "hash", "health", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache", "fastcgi", "mirror"] {
             if let Some(e) = get(entries, key) {
                 d.err(e.key_pos, format!("ключ \"{key}\" задаётся в маршруте, когда у сайта есть routes"), None);
             }
@@ -274,8 +295,10 @@ fn check_site_targets(
 }
 
 /// Маршруты сайта: `to` и/или `files` дают один маршрут на все пути, `routes` — список.
+#[allow(clippy::too_many_arguments)]
 fn decode_site_routes(
     d: &mut Diags,
+    host: &str,
     entries: &[Entry],
     to: Option<&Entry>,
     routes_entry: Option<&Entry>,
@@ -284,33 +307,16 @@ fn decode_site_routes(
     files: Option<Files>,
 ) -> Option<Vec<Route>> {
     if let Some(r) = routes_entry {
-        return decode_routes(d, &r.value, named, site_alerts);
+        return decode_routes(d, host, &r.value, named, site_alerts);
     }
     // Shorthand: `to` (with `balance`, `health`, `timeouts`) is one route for every path.
     let action = match to {
         Some(t) => decode_proxy(d, entries, t, named, &AlertsPatch::default(), files),
         None => files.and_then(|f| file_only(d, entries, f)),
     }?;
-    Some(vec![Route {
-        name: None,
-        by_name: Default::default(),
-        matcher: Matcher {
-            path: PathMatch::Prefix(String::new()),
-            methods: Vec::new(),
-            headers: Vec::new(),
-            query: Vec::new(),
-            cond: None,
-        },
-        action,
-        headers: HeaderRules::default(),
-        response_headers: HeaderRules::default(),
-        http_request: Vec::new(),
-        http_response: Vec::new(),
-        http_after_response: Vec::new(),
-        spoe: Vec::new(),
-        forward_auth: AuthUse::Unset,
-        tracing: None,
-    }])
+    let mut route = Route::of(action);
+    let copies = super::mirror::attach(d, entries, named, &mut route, (host, 0))?;
+    Some(std::iter::once(route).chain(copies).collect())
 }
 
 /// `errorfiles`: имя секции `http_errors` или ничего.

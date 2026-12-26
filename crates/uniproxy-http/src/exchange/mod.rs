@@ -30,7 +30,8 @@ mod source;
 mod stored;
 mod watch;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use uniproxy_acl::ctx::BackConn;
 use uniproxy_addr::Addr;
@@ -46,6 +47,7 @@ use uniproxy_rt::{AsyncStream, Leaving};
 use crate::ctx::Usage;
 use crate::decide::{Plan, Times};
 use crate::io::{BodyError, BodyLimits, Idle, Tap};
+use crate::mirror::Duplicate;
 use crate::reply::Pages;
 use crate::server_conn::ServerConn;
 use crate::service::{RouteRt, Worker};
@@ -423,13 +425,15 @@ struct Request {
     whole: bool,
     /// The bandwidth limits of its body, and of the response.
     pace: Pace,
+    /// A copy for a `mirror`, which waits for the rest of the body.
+    copy: RefCell<Option<Box<Duplicate>>>,
 }
 
 impl Request {
     /// Takes the head out of `plan`, and what has already arrived of the body.
-    fn of(plan: &mut Plan, inn: &mut impl Intake, w: &Worker) -> Result<Request, Fail> {
+    fn of(plan: &mut Plan, inn: &mut impl Intake) -> Result<Request, Fail> {
         let mut head = std::mem::take(&mut plan.head);
-        let most = match (plan.body, w.svc.opts.max_body) {
+        let most = match (plan.body, plan.max_body) {
             // Its size is checked on the way (a declared length has been already).
             (BodyKind::Chunked, Some(max)) => INLINE_BODY.min(usize::try_from(max).unwrap_or(usize::MAX)),
             _ => INLINE_BODY,
@@ -444,7 +448,7 @@ impl Request {
         if let Some(r) = &mut recoded {
             whole &= r.begin(early, &mut head).map_err(|fault| duplex::clients_fault(&fault.into(), false))?;
         }
-        Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace) })
+        Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace), copy: RefCell::new(None) })
     }
 
     /// The bytes for the server of `conn`, with the field that tells it its own address
@@ -480,7 +484,7 @@ fn cookie_letter(plan: &Plan, w: &Worker) -> u8 {
 
 /// Runs `plan` for a client. Returns whether the client connection can be used again. `leaving`
 /// tells when the client has left; without it the caller drops all this then.
-pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From<'_>, leaving: &mut Leaving, w: &Worker, ex: &mut Exchange) -> bool {
+pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From<'_>, leaving: &mut Leaving, w: &Rc<Worker>, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
     ex.times = Some(plan.times);
     if plan.persistence.cookie_letter != 0 {
@@ -513,10 +517,16 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 }
                 ex.times = Some(plan.times);
             }
-            let mut request = match Request::of(&mut plan, inn, w) {
+            let mut request = match Request::of(&mut plan, inn) {
                 Ok(request) => request,
                 Err(fail) => break 'done Err(fail),
             };
+            if let Some(mirror) = &route.mirror
+                && !(plan.ours || plan.upgrade)
+            {
+                let framing = if request.recoded.is_some() { BodyKind::Chunked } else { request.body };
+                request.copy = RefCell::new(mirror.begin(&request.head, (framing, request.whole), &plan, &from, w));
+            }
             ex.request_read = request.whole;
             ex.bytes_in += request.sent;
             if plan.fastcgi.is_some() && (request.body == BodyKind::Chunked || request.recoded.is_some()) && !request.whole {

@@ -222,7 +222,8 @@ impl Session {
         session
     }
 
-    /// One that is on no list, for tests.
+    /// One that is on no list: for what the proxy asks in the name of a client who is not to notice it, and for
+    /// tests.
     pub fn unlisted(client: Addr) -> Session {
         Session(Rc::new(Listed {
             id: 0,

@@ -10,11 +10,14 @@ uniproxy - reverse proxy and load balancer
 Usage:
   uniproxy [-c FILE] [--threads N]           run the proxy
   uniproxy [-c FILE] --check                 check the configuration and exit
+  uniproxy [-c FILE] --ca-cert               print the root certificate of `tls: internal` and exit
   uniproxy --to ADDR[,ADDR] [--listen ADDR]  proxy everything to these servers, no file needed
 
 Options:
   -c, --config FILE   configuration (default: ./uniproxy.yaml, then /etc/uniproxy/uniproxy.yaml)
       --check         check the configuration, its rules and files, and exit
+      --ca-cert       print the certificate that clients have to trust for sites with
+                      `tls: internal` (PEM, without its key), and exit
       --to ADDR       servers for all requests: 127.0.0.1:3000, https://10.0.0.5, ...
       --listen ADDR   address for --to (default: :8080)
       --threads N     event-loop threads (default: one per CPU)
@@ -42,6 +45,8 @@ pub(crate) enum Command {
 pub(crate) struct Args {
     pub source: Source,
     pub check: bool,
+    /// Print the root certificate of `tls: internal`.
+    pub ca_cert: bool,
     pub threads: usize,
     /// Run a single process (no master): for containers whose runtime restarts it, or debugging.
     pub no_supervisor: bool,
@@ -104,7 +109,7 @@ pub(crate) fn of_worker(own: impl Iterator<Item = String>, threads: usize) -> Ve
 /// Parses the arguments (without the program name). `exists` tells whether a file is there.
 pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -> bool) -> Result<Command, String> {
     let (mut config, mut to, mut listen) = (None, None, None);
-    let (mut check, mut no_supervisor, mut threads) = (false, false, None);
+    let (mut check, mut ca_cert, mut no_supervisor, mut threads) = (false, false, false, None);
     let mut args = args;
     while let Some(arg) = args.next() {
         // `--key value` and `--key=value`.
@@ -124,6 +129,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -
                 threads = Some(v.parse().ok().filter(|&n| n > 0).ok_or(format!("bad --threads value: {v}"))?);
             }
             "--check" => check = true,
+            "--ca-cert" => ca_cert = true,
             "--no-supervisor" => no_supervisor = true,
             _ => return Err(format!("unknown argument: {key} (see uniproxy --help)")),
         }
@@ -149,7 +155,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -
         return Err("--listen goes with --to; with a file, set listen: in it".into());
     }
     let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
-    Ok(Command::Run(Args { source, check, threads, no_supervisor }))
+    Ok(Command::Run(Args { source, check, ca_cert, threads, no_supervisor }))
 }
 
 /// The configuration of `--to`: every request, whatever its host, goes to these servers.
@@ -181,6 +187,7 @@ mod tests {
         assert_eq!(args("--config=a.yaml").source, Source::File("a.yaml".into()));
         assert_eq!(args("--threads 3").source, Source::File("/etc/uniproxy/uniproxy.yaml".into()));
         assert_eq!(args("--threads=3").threads, 3);
+        assert_eq!((args("-c a.yaml --ca-cert").ca_cert, args("-c a.yaml --check").ca_cert), (true, false));
         let none = parse(std::iter::empty(), |_| false).unwrap_err();
         assert!(none.contains("-c FILE") && none.contains("--to 127.0.0.1:3000"), "{none}");
     }

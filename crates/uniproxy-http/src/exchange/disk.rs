@@ -13,7 +13,9 @@ use uniproxy_h1::{BodyKind, Header, Response, Status, Version, parse_response};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, note};
 
-use super::respond::{Edited, Ruled, after_rules, after_rules_apply, borrowed, kind_after, response_rules};
+use super::opened::{Opened, Raw};
+use super::recode::{Bounds, Change, Recoder};
+use super::respond::{Edited, Ruled, after_rules, after_rules_apply, borrowed, kind_after, rendered, response_rules};
 use super::{Body, Exchange, Fail, Head, Outlet, Source, compress};
 use crate::decide::Plan;
 use crate::fields::Room;
@@ -110,6 +112,17 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     );
     let resp = Response { version: Version::Http11, status, reason: line, headers: fields };
     let kind = if bodyless || plan.client_head { BodyKind::None } else { BodyKind::Length(len) };
+    let retold = route.replace.as_ref().and_then(|r| r.retell(&resp, kind, plan.client_head, |format| rendered(format, &pages, &resp, None, ex)));
+    let is_retold = retold.is_some();
+    let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer));
+    let retold_fields = retold_fields.as_deref().map(borrowed);
+    let resp = match &retold_fields {
+        Some(fields) => Response { headers: fields, ..resp },
+        None => resp,
+    };
+    let recoder = replacer.map(|r| Recoder::new(kind, Change::Keep, Bounds::default(), w.svc.limits).with(r));
+    let recoder = if plan.chunks { recoder } else { recoder.map(Recoder::bare) };
+    let kind = recoder.as_ref().map_or(kind, Recoder::gives);
     ex.status = status;
     if let Some(txn) = &plan.txn {
         txn.stick.answered(status);
@@ -185,7 +198,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         resp,
         rules: [&router.sites()[plan.site].response_headers, &router.route_config(id).response_headers],
         body: if coding.is_some() { BodyKind::Chunked } else { kind },
-        keep_length: (kind == BodyKind::None && !bodyless && resp.status != 204 && resp.status >= 200).then_some(length.as_bytes()),
+        keep_length: (kind == BodyKind::None && !bodyless && !is_retold && resp.status != 204 && resp.status >= 200).then_some(length.as_bytes()),
         close: close || session.stops(w.svc.opts.close_spread),
         upgrade: false,
         alt_svc: plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten(),
@@ -193,9 +206,10 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     };
     let open = !shown.close;
     out.start(&shown).map_err(|()| Fail::Answer(500, "ID"))?;
+    let retold = recoder.filter(|_| kind != BodyKind::None).map(|recoder| Opened::new(Raw::Files(&body), recoder, Some(rt::buf_pool().get())));
     let relayed = out
         .relay(Body {
-            source: Source::Files(&body),
+            source: retold.as_ref().map_or(Source::Files(&body), Source::Opened),
             buf: &mut Some(rt::small_buf_pool().get()),
             kind,
             limits: &w.svc.limits,

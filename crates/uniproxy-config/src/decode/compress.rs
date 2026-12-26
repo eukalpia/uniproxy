@@ -5,7 +5,7 @@ use crate::model::*;
 use crate::syntax::{Kind, Node};
 use crate::value;
 
-use super::util::{bool_value, fields, get, parse_count, plain_typed, string_list, text, typed};
+use super::util::{bool_value, content_types, fields, get, parse_count, plain_typed, string_list, text, typed};
 
 const COMPRESS_KEYS: &[&str] = &["algorithms", "types", "min_size", "level", "offload", "requests"];
 const DECOMPRESS_KEYS: &[&str] = &["request", "response", "algorithms", "max_ratio"];
@@ -132,20 +132,8 @@ pub(super) fn decode_compress(d: &mut Diags, node: &Node) -> Option<Option<Compr
                 }
             }
             if let Some(e) = get(entries, "types") {
-                match string_list(d, &e.value, "types") {
-                    Some(list) => {
-                        for (t, pos) in list {
-                            let valid = t.split_once('/').is_some_and(|(a, b)| {
-                                !a.is_empty() && !b.is_empty() && !b.contains('/') && t.bytes().all(|c| c.is_ascii_graphic() && c != b';')
-                            });
-                            if valid {
-                                c.types.push(t.to_ascii_lowercase());
-                            } else {
-                                d.err(pos, format!("неверный тип содержимого \"{t}\""), Some("вида text/html, text/* или application/json".into()));
-                                ok = false;
-                            }
-                        }
-                    }
+                match content_types(d, &e.value) {
+                    Some(list) => c.types = list,
                     None => ok = false,
                 }
             }

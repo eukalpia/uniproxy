@@ -13,13 +13,16 @@ simpler configuration, memory safety, and more speed.
 - HTTP/1.1, HTTP/2 and HTTP/3 to clients, HTTP/1.1 and HTTP/2 to servers (gRPC with trailers and
   streaming both ways), FastCGI servers, WebSocket, raw TCP, unix sockets
 - Files from the disk as a web server: ranges, conditions, precompressed files, listings
-- TLS with SNI, automatic certificates (ACME), client certificates (mTLS), TLS to servers
+- TLS with SNI, automatic certificates (ACME), certificates of its own for internal names, client
+  certificates (mTLS), TLS to servers
 - Routing by host, path, method, header and query; several ports, each with sites, limits and rules of its own
 - HAProxy ACLs, sample fetches and converters; `http-request`, `http-response`,
   `http-after-response` and `tcp-request` rules; stick tables
 - Load balancing with queues, weights, slow start, backup servers, cookie persistence, retries
 - Health checks: TCP, HTTP/1.1, HTTP/2, gRPC, FastCGI, scripted sequences, agent, live traffic
 - Compression (Brotli, gzip), response cache in memory and on disk, error pages, rate and bandwidth limits
+- Texts replaced in the bodies of answers, as they pass
+- Mirroring: copies of the requests, or of a share of them, for other servers; the client never waits for them
 - Distributed tracing with OpenTelemetry: W3C trace context, spans over OTLP/HTTP
 - Runtime API (HAProxy's commands; servers added and removed while running), Prometheus metrics,
   web UI; HAProxy's statistics page on a site, behind its login

@@ -18,6 +18,7 @@ use crate::exchange::{CompressReq, Recoded, for_server};
 use crate::fastcgi::Asked;
 use crate::files::{Ask, Quick};
 use crate::head::{self, Outgoing, method_bytes, own_response};
+use crate::replace::Replace;
 use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot, Shared};
 use crate::service::{HttpService, ProxyRoute, RouteRt};
 use crate::stick::Sticking;
@@ -30,6 +31,8 @@ pub(crate) struct Plan {
     /// The serialized request head.
     pub head: Vec<u8>,
     pub body: BodyKind,
+    /// The largest body that may come (`max_body`).
+    pub max_body: Option<u64>,
     /// What becomes of the body, if the server gets it in another coding.
     pub recoded: Option<Box<Recoded>>,
     /// The client sent HEAD: it gets no body.
@@ -56,6 +59,8 @@ pub(crate) struct Plan {
     pub upgrade_info: Option<Box<Upgrade>>,
     /// The client knows of interim responses.
     pub interim: bool,
+    /// It takes a body in chunks (RFC 9112 6.1: only who speaks HTTP/1.1 or later).
+    pub chunks: bool,
     /// The 103 responses of `early-hint` rules, sent before the answer. Empty for most sites.
     pub early_hints: Vec<Vec<(Vec<u8>, Vec<u8>)>>,
     /// The answer tells the client of HTTP/3.
@@ -90,6 +95,8 @@ pub(crate) struct Plan {
     pub packets: Packets,
     /// The bandwidth limits of the request and its response.
     pub pace: Pace,
+    /// The proxy asks by itself: a question of `forward_auth`, or a copy for a `mirror`.
+    pub ours: bool,
 }
 
 /// What a protocol switch asked for, kept only for requests that ask for one.
@@ -183,7 +190,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     if received.method == Method::Connect {
         return Err(d.error(Some(route), 501)); // forward proxying is not a reverse proxy's job
     }
-    if d.quick && let Some(file) = quick(d, &decided, proxy) {
+    if d.quick && proxy.replace.is_none() && let Some(file) = quick(d, &decided, proxy) {
         return Err(Halt::Over(Over::File(file)));
     }
     let fastcgi = decided.fastcgi.take().map(Rc::new);
@@ -230,10 +237,14 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     };
     let pace = edits.map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
     // The rules have seen the body as the client sends it. What the server gets may be another one.
-    let onward = for_server(&d.w.svc, proxy, &req, d.body).map_err(|()| d.error(Some(route), 415))?;
+    let max_body = if d.body == BodyKind::None { None } else { d.w.svc.body_most.most(d.site.index(), Some(route)) };
+    let onward = for_server(&d.w.svc, proxy, &req, d.body, max_body).map_err(|()| d.error(Some(route), 415))?;
     let sent_body = if onward.body.is_some() { BodyKind::Chunked } else { d.body };
     let files = proxy.files.as_deref();
-    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, &d.target.origin, received.method == Method::Head, d.body));
+    // (A file that is compressed already has no text to replace.)
+    let plain = proxy.replace.is_some().then(|| headers.iter().filter(|h| !h.name.eq_ignore_ascii_case(b"accept-encoding")).copied().collect::<Vec<_>>());
+    let asked = Request { headers: plain.as_deref().unwrap_or(req.headers), ..req };
+    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &asked, &d.target.origin, received.method == Method::Head, d.body));
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
     let cached = match if upgrade || alone { Ok(Cached::default()) } else { cache(d, &req, host, route, edits) } {
@@ -245,6 +256,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         site: d.site.index(),
         head: if alone { Vec::new() } else { request_head(d, route, &Request { headers: onward.headers.as_deref().unwrap_or(req.headers), ..req }, (host, sent_body), upgrade, edits) },
         body: d.body,
+        max_body,
         recoded: onward.body,
         client_head: received.method == Method::Head,
         server_head: req.method == Method::Head,
@@ -259,6 +271,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         websocket,
         upgrade_info: upgrade.then(|| Box::new(Upgrade { offers, ws_accept })),
         interim: received.version != Version::Http10,
+        chunks: received.version != Version::Http10,
         early_hints: hints_for(edits, received.version != Version::Http10),
         ask,
         fastcgi,
@@ -272,10 +285,11 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         stored: cached.stored,
         cache_inval: cached.inval,
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req))),
-        snapshot: (rules_on_response(d, route) || proxy.pool.introduces()).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
+        snapshot: (rules_on_response(d, route) || proxy.pool.introduces() || proxy.replace.as_deref().is_some_and(Replace::asks)).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
         packets: edits.map(Edits::to_server).unwrap_or_default(),
         pace,
+        ours: false,
     })
 }
 
@@ -289,6 +303,7 @@ impl Plan {
             site,
             head,
             body: BodyKind::None,
+            max_body: None,
             recoded: None,
             client_head: false,
             server_head: false,
@@ -302,6 +317,7 @@ impl Plan {
             upgrade: false,
             upgrade_info: None,
             interim: false,
+            chunks: true,
             early_hints: Vec::new(),
             alt_svc: false,
             websocket: false,
@@ -321,6 +337,7 @@ impl Plan {
             times: Times::of(proxy, None),
             packets: Packets::default(),
             pace: Pace::default(),
+            ours: true,
         })
     }
 }
@@ -465,10 +482,11 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
     } else {
         Cow::Owned(rules.set.iter().cloned().chain(extra).filter(|(n, _)| !collides(n)).collect())
     };
-    // This one we write ourselves: what a client says there is not for the server.
-    let remove: Cow<'_, [String]> = match send_name {
-        None => Cow::Borrowed(&rules.remove),
-        Some(name) => Cow::Owned(rules.remove.iter().map(String::as_str).chain([name]).map(str::to_owned).collect()),
+    // These we write ourselves: what a client says there is not for the server.
+    let mark = svc.routes[route].proxy().and_then(|p| p.mirror.as_ref()).map(|_| crate::mirror::MARK);
+    let remove: Cow<'_, [String]> = match (send_name, mark) {
+        (None, None) => Cow::Borrowed(&rules.remove),
+        ours => Cow::Owned(rules.remove.iter().map(String::as_str).chain(ours.0).chain(ours.1).map(str::to_owned).collect()),
     };
     let trace = d.parts.txn.as_deref().and_then(|t| t.trace.as_deref());
     let mut out = Vec::with_capacity(512);

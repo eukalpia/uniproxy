@@ -95,6 +95,17 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
                      uniproxy_trace_spans_total{{outcome=\"sent\"}} {sent}\nuniproxy_trace_spans_total{{outcome=\"dropped\"}} {dropped}\n"
                 );
             }
+            if let Some(read) = &admin.mirrors {
+                out.push_str(
+                    "# HELP uniproxy_mirror_requests_total Copies of requests for a mirror: answered, without an answer in time, and never sent.\n\
+                     # TYPE uniproxy_mirror_requests_total counter\n",
+                );
+                for (route, ended) in read() {
+                    for (outcome, n) in ["sent", "failed", "dropped"].into_iter().zip(ended) {
+                        let _ = writeln!(out, "uniproxy_mirror_requests_total{{route=\"{route}\",outcome=\"{outcome}\"}} {n}");
+                    }
+                }
+            }
             if let Some(read) = &admin.vrrp {
                 uniproxy_api::vrrp::prometheus(&read(), &mut out);
             }
@@ -104,6 +115,12 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
         b"/stats.json" => Reply::ok("application/json", admin.snapshot().to_json()),
         b"/peers.json" => Reply::ok("application/json", uniproxy_api::peers::json(&peers_state(admin))),
         b"/stats.csv" => Reply::ok("text/csv; charset=utf-8", admin.snapshot().csv()),
+        // Nothing secret: clients get it to trust the sites.
+        b"/ca.pem" => match admin.internal_ca.as_ref().map(|root| root.get()) {
+            Some(Some(root)) => Reply::ok("application/x-pem-file", root.clone()),
+            Some(None) => Reply::text("503 Service Unavailable", "there is no root certificate yet\n"),
+            None => Reply::text("404 Not Found", "no site has tls: internal\n"),
+        },
         b"/healthz" => Reply::text("200 OK", "ok\n"),
         _ => Reply::text("404 Not Found", "not found\n"),
     }

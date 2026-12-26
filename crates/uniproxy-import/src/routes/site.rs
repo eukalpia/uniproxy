@@ -80,6 +80,8 @@ pub(super) fn build_site(
         spoe: p.spoe_engines.clone(),
         forward_auth: Default::default(),
         tracing: None,
+        max_body: None,
+        replace: None,
     }
 }
 

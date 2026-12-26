@@ -47,6 +47,7 @@ mod lists;
 mod log_forward;
 mod mail_alerts;
 mod master;
+mod mirror;
 #[cfg(target_os = "linux")]
 mod marks;
 mod peers;
@@ -76,6 +77,7 @@ mod crt_lists_https;
 mod tcp_crt_lists;
 mod tcp_tls;
 mod tcp_tls_facts;
+mod tls_internal;
 mod tracing;
 mod reload_listeners;
 mod server_state;
