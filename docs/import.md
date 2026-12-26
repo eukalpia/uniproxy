@@ -399,8 +399,9 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 
 `load crt FILE ocsp R issuer I ocsp-update on` даёт `tls.cert_options: [{cert: FILE, ocsp: R,
 issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут от `crt-base`, как сам файл.
-`ocsp FILE.ocsp` не пишется: такой файл читается и без настройки. `jwt on` принимается с
-предупреждением: конвертеры `jwt_verify*` берут сертификат по пути из выражения, а не по `alias`.
+`ocsp FILE.ocsp` не пишется: такой файл читается и без настройки. `jwt on` даёт
+запись `tls.jwt_certs` под тем именем, под которым сертификат знает HAProxy: `@STORE/ALIAS`, без `alias` — `@STORE/FILE`,
+а в безымянном хранилище без `alias` — путь. Выражения `jwt_verify_cert(...)` поэтому не меняются.
 
 ## ACME (`acme NAME`, `crt-store` с `acme`)
 

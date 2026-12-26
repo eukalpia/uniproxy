@@ -19,6 +19,7 @@ mod list;
 #[cfg(test)]
 mod tests;
 
+use crate::conv::TokenKeys;
 use crate::mmdb::Database;
 
 pub use content::{Entry, EntryId};
@@ -34,6 +35,8 @@ pub struct Lists {
     wanted: Mutex<Vec<String>>,
     /// The databases that `mmdb` reads, by their names. No rule changes them.
     databases: Mutex<Vec<(String, Arc<Database>)>>,
+    /// What tokens are checked with. No rule changes them.
+    token_keys: TokenKeys,
 }
 
 /// A list that a rule changes. What reads the list may stand after the rule in the
@@ -81,6 +84,11 @@ impl Lists {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// The certificates and public keys for tokens.
+    pub fn token_keys(&self) -> &TokenKeys {
+        &self.token_keys
     }
 
     pub fn all(&self) -> Vec<Arc<List>> {

@@ -8,7 +8,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
 use super::acme::{decode_acme_keys, decode_crt_store};
-use super::util::{bool_value, fields, get, null_error, path_text, required, string_list, text, typed};
+use super::util::{block, bool_value, fields, get, null_error, path_text, required, string_list, text, typed};
 
 const TLS_GLOBAL_KEYS: &[&str] = &[
     "acme_email",
@@ -49,6 +49,7 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "acme_scheduler",
     "crt_store",
     "keylog",
+    "jwt_certs",
 ];
 
 const OCSP_KEYS: &[&str] = &["update", "min_delay", "max_delay", "timeout", "proxy"];
@@ -115,6 +116,10 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => bool_value(d, &e.value)?,
         None => false,
     };
+    let jwt_certs = match get(entries, "jwt_certs") {
+        Some(e) => decode_jwt_certs(d, &e.value)?,
+        None => Vec::new(),
+    };
     let keylog = match get(entries, "keylog") {
         Some(e) => bool_value(d, &e.value)?,
         None => false,
@@ -149,6 +154,7 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
     };
     Some(GlobalTls {
         key_del_ext,
+        jwt_certs,
         keylog,
         issuers,
         acme_email: acme.email,
@@ -333,6 +339,15 @@ fn decode_cert_ref(d: &mut Diags, node: &Node) -> Option<CertRef> {
     let cert = required(d, entries, node.pos, "cert").and_then(|n| path_text(d, n));
     let key = required(d, entries, node.pos, "key").and_then(|n| path_text(d, n));
     Some(CertRef::Pair { cert: cert?, key: key? })
+}
+
+/// `jwt_certs: {name: file}`.
+fn decode_jwt_certs(d: &mut Diags, node: &Node) -> Option<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    for e in block(d, node)? {
+        out.push((e.key.clone(), path_text(d, &e.value)?));
+    }
+    Some(out)
 }
 
 /// `cert_options: [{cert, ocsp, issuer, ocsp_update}]`.

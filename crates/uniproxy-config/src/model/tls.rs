@@ -53,6 +53,9 @@ pub struct GlobalTls {
     /// `key_del_ext`: the key of `foo.crt` is `foo.key`, not `foo.crt.key` (HAProxy
     /// `ssl-load-extra-del-ext`). Only the key file beside a certificate is looked up this way.
     pub key_del_ext: bool,
+    /// `jwt_certs`: сертификаты и открытые ключи для `jwt_verify_cert`: имя, которое может стоять в правиле или в
+    /// переменной, и файл (HAProxy `load ... jwt on` в crt-store).
+    pub jwt_certs: Vec<(String, PathBuf)>,
     /// Правила и журнал видят ключи TLS-сессий (`keylog`, HAProxy `tune.ssl.keylog`): кто их прочтёт, расшифрует
     /// запись трафика.
     pub keylog: bool,

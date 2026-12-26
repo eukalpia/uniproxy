@@ -458,6 +458,13 @@ pub enum Command {
     UpdateSslOcspResponse {
         file: String,
     },
+    /// `show ssl jwt`: the certificates that tokens are checked with.
+    ShowSslJwt,
+    /// `add ssl jwt <file>`, and with `on: false` `del ssl jwt <file>`.
+    SetSslJwt {
+        file: String,
+        on: bool,
+    },
     /// `new ssl cert <file>`: an empty store entry, not served until it has a certificate.
     NewSslCert {
         file: String,
@@ -591,6 +598,9 @@ impl Command {
             Command::ShutdownSession { .. } => "shutdown session",
             Command::ShowSslCert { .. } => "show ssl cert",
             Command::ShowSslCrtList { .. } => "show ssl crt-list",
+            Command::ShowSslJwt => "show ssl jwt",
+            Command::SetSslJwt { on: true, .. } => "add ssl jwt",
+            Command::SetSslJwt { on: false, .. } => "del ssl jwt",
             Command::AddSslCrtList { .. } => "add ssl crt-list",
             Command::DelSslCrtList { .. } => "del ssl crt-list",
             Command::ShowSslSni => "show ssl sni",

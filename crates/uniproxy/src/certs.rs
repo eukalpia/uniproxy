@@ -371,20 +371,21 @@ fn add(certs: &ListenerCerts, pair: &files::Pair, sites: &[String], what: &str) 
         Some(key) => format!("{}, ключ {key}", pair.name),
         None => pair.name.clone(),
     };
+    stapled(pair, |staple, now| certs.add_with(&pair.name, &pair.cert, &pair.key, sites, staple, now)).map_err(|e| format!("{what}: {named}: {e}"))
+}
+
+/// Runs `add` with the OCSP of `pair`, and without its response if that is no good: a response gets old by itself, and
+/// that must not keep the proxy from starting.
+fn stapled<T>(pair: &files::Pair, add: impl Fn(uniproxy_tls::Staple<'_>, i64) -> Result<T, uniproxy_tls::Error>) -> Result<T, uniproxy_tls::Error> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let add = |response| {
-        let staple = uniproxy_tls::Staple { response, issuer: pair.issuer.as_deref(), update: pair.ocsp_update };
-        certs.add_with(&pair.name, &pair.cert, &pair.key, sites, staple, now)
-    };
-    // A response gets old by itself: that must not keep the proxy from starting.
-    let added = match add(pair.ocsp.as_deref()) {
+    let staple = uniproxy_tls::Staple { response: pair.ocsp.as_deref(), issuer: pair.issuer.as_deref(), update: pair.ocsp_update };
+    match add(staple, now) {
         Err(e @ uniproxy_tls::Error::Ocsp(_)) => {
             note!("{}.ocsp: {e}: the certificate is served without it", pair.name);
-            add(None)
+            add(uniproxy_tls::Staple { response: None, ..staple }, now)
         }
         added => added,
-    };
-    added.map_err(|e| format!("{what}: {named}: {e}"))
+    }
 }
 
 /// The TLS of a TCP listener: its certificates, its crt-list lines (`crt_lists`, with the router of

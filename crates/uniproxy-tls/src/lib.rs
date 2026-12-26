@@ -94,7 +94,7 @@ pub use trust::ClientSetup;
 pub use trust::{CrlDetails, TrustFile, TrustItem, TrustKind, TrustListing};
 pub use client::{ClientOptions, RootsChoice, TlsClientStream, alpn_probe_config, client_config, client_config_with};
 pub use conn::Conn;
-pub use crt_line::{Errors as CrtListErrors, Filter, Line as CrtListLine, LineTls, Parsed as CrtListParsed, Verify, parse as parse_crt_list};
+pub use crt_line::{Errors as CrtListErrors, Filter, CertWords, Line as CrtListLine, LineTls, Parsed as CrtListParsed, Verify, parse as parse_crt_list};
 pub use crt_list::{Choice, ClientCert, CrtList, ListedCert};
 pub use crt_registry::LineInput;
 pub use crt_control::{CrtControl, SniRow};

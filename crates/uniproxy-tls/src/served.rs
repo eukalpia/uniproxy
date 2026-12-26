@@ -111,6 +111,22 @@ pub struct Staple<'a> {
     pub update: bool,
 }
 
+impl Staple<'_> {
+    /// The certificate in PEM `cert` with its key, and all this.
+    pub(crate) fn on(&self, cert: &[u8], key: &[u8], now: i64) -> Result<crate::cert::Certified, Error> {
+        let mut certified = crate::cert::certified_from_pem(cert, key)?;
+        certified.ocsp_update = self.update;
+        if let Some(issuer) = self.issuer {
+            let issuer = CertificateDer::from_pem_slice(issuer).map_err(|e| Error::Pem(format!("issuer: {e}")))?;
+            certified.issuer = Some(issuer);
+        }
+        match self.response {
+            Some(response) => certified.staple(response, now).map_err(|r| Error::Ocsp(r.to_string())),
+            None => Ok(certified),
+        }
+    }
+}
+
 /// The certificate files of the process. The admin endpoint shows and changes them.
 #[derive(Default)]
 pub struct ServedCerts {
@@ -124,6 +140,8 @@ pub struct ServedCerts {
     pub(crate) changes: Mutex<()>,
     /// The crt-list lines of each listener that has some, in the order they were registered.
     crt: std::sync::RwLock<Vec<std::sync::Arc<dyn crate::crt_control::CrtControl>>>,
+    /// The files that a crt-list says are for tokens too (`jwt on`).
+    for_tokens: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl ServedCerts {
@@ -182,15 +200,7 @@ impl ListenerCerts {
 
     /// As [`add_stapled`](Self::add_stapled), with what the configuration says of this file's OCSP.
     pub fn add_with(&self, name: &str, cert: &[u8], key: &[u8], sites: &[String], staple: Staple<'_>, now: i64) -> Result<Vec<String>, Error> {
-        let mut certified = crate::cert::certified_from_pem(cert, key)?;
-        certified.ocsp_update = staple.update;
-        if let Some(issuer) = staple.issuer {
-            let issuer = CertificateDer::from_pem_slice(issuer).map_err(|e| Error::Pem(format!("issuer: {e}")))?;
-            certified.issuer = Some(issuer);
-        }
-        if let Some(response) = staple.response {
-            certified = certified.staple(response, now).map_err(|r| Error::Ocsp(r.to_string()))?;
-        }
+        let certified = staple.on(cert, key, now)?;
         let others = sites.iter().filter(|s| !certified.covers(s)).cloned().collect();
         self.all.state().book.put(self.shelf, name, certified, sites);
         Ok(others)
@@ -438,6 +448,22 @@ impl ServedCerts {
         // A line may be between its two halves in `crt_add`: the file goes after they are done.
         let _changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
         self.state().book.del(name)
+    }
+
+    /// The certificate itself of the file `name`, without its chain.
+    pub fn leaf(&self, name: &str) -> Option<Vec<u8>> {
+        Some(self.state().book.cert_of(name)?.key.cert.first()?.to_vec())
+    }
+
+    /// Tokens may be checked with the file `name`.
+    pub fn is_for_tokens(&self, name: &str) {
+        self.for_tokens.lock().unwrap_or_else(|p| p.into_inner()).insert(name.to_owned());
+    }
+
+    /// Those files, with their certificates.
+    pub fn for_tokens(&self) -> Vec<(String, Vec<u8>)> {
+        let names = self.for_tokens.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        names.into_iter().filter_map(|name| self.leaf(&name).map(|der| (name, der))).collect()
     }
 
     /// Whether the book has the file `name` with a certificate (`Some(true)`), or as an empty file

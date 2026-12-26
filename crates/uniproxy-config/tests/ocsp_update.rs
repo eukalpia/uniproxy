@@ -59,3 +59,14 @@ fn the_ocsp_of_one_certificate_is_read_and_a_second_entry_of_it_is_an_error() {
     assert!(errors(&format!("tls:\n  cert_options: [{{ocsp: a.der}}]\n{SITE}")).contains("cert"));
     assert!(errors(&format!("tls:\n  cert_options: [{{cert: a.pem, oscp: a.der}}]\n{SITE}")).contains("oscp"));
 }
+
+/// `load ... jwt on` of HAProxy: the names that a rule or a variable may say, and their files.
+#[test]
+fn the_certificates_for_tokens_have_names() {
+    let c = load(&format!("tls:\n  jwt_certs: {{\"@web/api\": certs/api.pem, partner: /etc/partner.pem}}\n{SITE}"));
+    let said: Vec<(&str, &str)> = c.tls.jwt_certs.iter().map(|(name, file)| (name.as_str(), file.to_str().unwrap())).collect();
+    assert_eq!(said, [("@web/api", "certs/api.pem"), ("partner", "/etc/partner.pem")]);
+    assert!(load(SITE).tls.jwt_certs.is_empty());
+    assert!(errors(&format!("tls:\n  jwt_certs: [a.pem]\n{SITE}")).contains('2'), "with its line");
+    assert!(!errors(&format!("tls:\n  jwt_certs: {{a: \"\"}}\n{SITE}")).is_empty());
+}

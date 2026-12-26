@@ -291,6 +291,10 @@ pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
         let items: Vec<String> = crt_store.iter().map(crt_store_item).collect();
         parts.push(format!("crt_store: [{}]", items.join(", ")));
     }
+    if !built.jwt_certs.is_empty() {
+        let items: Vec<String> = built.jwt_certs.iter().map(|(name, path)| format!("{}: {}", quote(name), quote(&path.display().to_string()))).collect();
+        parts.push(format!("jwt_certs: {{{}}}", items.join(", ")));
+    }
     if !built.cert_options.is_empty() {
         let items: Vec<String> = built.cert_options.iter().map(cert_options_item).collect();
         parts.push(format!("cert_options: [{}]", items.join(", ")));

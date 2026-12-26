@@ -119,10 +119,23 @@ fn ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate(
 }
 
 #[test]
-fn jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default() {
+fn jwt_on_names_the_certificate_for_tokens_as_haproxy_does() {
+    let src = format!(
+        "global\n    crt-base /etc/ssl\ncrt-store web\n    load crt a.pem alias api jwt on\n    load crt b.pem jwt on\n    load crt c.pem jwt off\n\
+         crt-store\n    load crt d.pem jwt on\n    load crt /e.pem alias e jwt on\n{}",
+        https(":443 ssl crt \"@web/c.pem\"")
+    );
+    let (cfg, _) = ok(&src);
+    let said: Vec<(&str, &str)> = cfg.tls.jwt_certs.iter().map(|(name, path)| (name.as_str(), path.to_str().unwrap())).collect();
+    assert_eq!(said, [("/etc/ssl/d.pem", "/etc/ssl/d.pem"), ("@/e", "/e.pem"), ("@web/api", "/etc/ssl/a.pem"), ("@web/b.pem", "/etc/ssl/b.pem")]);
+    let d = fail(&format!("crt-store\n    load crt a.pem jwt maybe\n{}", https(":443 ssl crt /c.pem")));
+    assert!(has_error(&d, 2, "нужно on или off"), "{d:#?}");
+}
+
+#[test]
+fn generate_dummy_off_is_the_default() {
     let src = format!("crt-store\n    load crt \"/a.pem\" jwt on generate-dummy off\n{}", https(":443 ssl crt \"@//a.pem\""));
-    let (cfg, d) = ok(&src);
-    assert!(has_warning(&d, 2, "jwt on"), "{d:#?}");
+    let (cfg, _) = ok(&src);
     assert!(cfg.tls.cert_options.is_empty());
     let d = fail(&format!("crt-store\n    load crt \"/a.pem\" ocsp-update yes\n{}", https(":443 ssl crt \"@//a.pem\"")));
     assert!(has_error(&d, 2, "нужно on или off"), "{d:#?}");

@@ -57,10 +57,7 @@ pub fn read(path: &Path) -> Result<PublicKey, String> {
         let block = block.map_err(|_| format!("'{shown}' is not a PEM file"))?;
         let der = &block.contents;
         let key = match block.label.as_str() {
-            "CERTIFICATE" => match parse_x509_certificate(der) {
-                Ok((_, cert)) => of_info(cert.public_key()),
-                Err(_) => Err("the certificate cannot be read".into()),
-            },
+            "CERTIFICATE" => of_certificate(der),
             "PUBLIC KEY" => match SubjectPublicKeyInfo::from_der(der) {
                 Ok((_, info)) => of_info(&info),
                 Err(_) => Err("the public key cannot be read".into()),
@@ -71,6 +68,14 @@ pub fn read(path: &Path) -> Result<PublicKey, String> {
         return key.map_err(|e| format!("'{shown}': {e}"));
     }
     Err(format!("'{shown}' has neither a certificate nor a public key"))
+}
+
+/// The key of the certificate `der`.
+pub fn of_certificate(der: &[u8]) -> Result<PublicKey, String> {
+    match parse_x509_certificate(der) {
+        Ok((_, cert)) => of_info(cert.public_key()),
+        Err(_) => Err("the certificate cannot be read".into()),
+    }
 }
 
 fn of_info(info: &SubjectPublicKeyInfo<'_>) -> Result<PublicKey, String> {

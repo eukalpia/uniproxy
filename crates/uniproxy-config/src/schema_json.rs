@@ -532,6 +532,7 @@ fn global_tls_schema() -> Value {
         "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке." },
         "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." },
         "issuers": { "type": "string", "description": "Каталог (или файл) с цепочками (issuers-chain-path в HAProxy): сертификат без промежуточных получает цепочку того, кто его подписал. В каждом файле сначала сам издатель, за ним те, кто выше." },
+        "jwt_certs": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 }, "description": "Сертификаты и открытые ключи (PEM) для jwt_verify_cert: имя, которое может стоять в правиле или в переменной, и файл (load ... jwt on в crt-store HAProxy)." },
         "keylog": { "type": "boolean", "default": false, "description": "Правила и журнал видят ключи TLS-сессий (tune.ssl.keylog, ssl_fc_client_random, ssl_fc_session_key, ssl_fc_*_secret, ssl_bc_*): кто их прочтёт, расшифрует запись трафика. Только для отладки." },
         "key_del_ext": { "type": "boolean", "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy)." },
         "cert_options": { "type": "array", "items": object(json!({

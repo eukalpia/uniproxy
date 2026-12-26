@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use uniproxy_tls::{CrtControl, CrtRouter, CrtShared, LineInput, ServedCerts, SniRow, TrustKind};
+use uniproxy_tls::{CrtControl, CrtRouter, CrtShared, CertWords, LineInput, ServedCerts, SniRow, TrustKind};
 
 use super::{Effective, HTTP3_OPTIONS, Inherit, build, effective};
 
@@ -48,15 +48,17 @@ impl CrtControl for Control {
         let [parsed] = parsed.lines.as_slice() else {
             return Err("only one line of payload is supported!".into());
         };
-        if parsed.key.is_some() {
-            return Err("'key' is not supported here: the certificate must be loaded already (new ssl cert, set, commit)".into());
+        if parsed.own != CertWords::default() {
+            return Err("key, ocsp, issuer, ocsp-update and jwt are not supported here: the certificate must be loaded already \
+                 (new ssl cert, set, commit; then set ssl ocsp-response, add ssl jwt)"
+                .into());
         }
         match self.all.crt_cert_status(&parsed.file) {
             None => return Err(format!("certificate '{}' does not exist!", parsed.file)),
             Some(false) => return Err(format!("certificate '{}' is empty!", parsed.file)),
             Some(true) => {}
         }
-        for (kind, name) in [(TrustKind::Ca, parsed.tls.ca_file.as_deref()), (TrustKind::Crl, parsed.tls.crl_file.as_deref())] {
+        for (kind, name) in [(TrustKind::Ca, parsed.tls.ca_file.as_deref()), (TrustKind::Ca, parsed.tls.ca_verify.as_deref()), (TrustKind::Crl, parsed.tls.crl_file.as_deref())] {
             if let Some(name) = name
                 && self.all.trust_pem(kind, name).is_none()
             {

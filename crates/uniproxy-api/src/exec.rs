@@ -342,6 +342,8 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         },
 
         Command::ShowSslCert { file } => ssl::show(file.as_deref(), backend),
+        Command::ShowSslJwt => ssl::show_jwt(backend),
+        Command::SetSslJwt { file, on } => ssl::change(backend, if *on { "add ssl jwt" } else { "del ssl jwt" }, |c| c.set_jwt(file, *on)),
         Command::NewSslCert { file } => ssl::change(backend, "new ssl cert", |c| c.new_file(file)),
         Command::SetSslCert { file, payload } => {
             ssl::change(backend, "set ssl cert", |c| c.set(file, &payload.0))

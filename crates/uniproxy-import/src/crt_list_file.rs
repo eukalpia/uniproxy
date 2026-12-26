@@ -58,7 +58,7 @@ pub(crate) fn refuse_relative_names(file: &str, bind_line: usize, base: Option<&
             );
         }
         if bases.key.is_some()
-            && let Some(key) = &line.key
+            && let Some(key) = &line.own.key
             && !key.starts_with('/')
         {
             cx.diags.error(
@@ -69,15 +69,29 @@ pub(crate) fn refuse_relative_names(file: &str, bind_line: usize, base: Option<&
                 ),
             );
         }
-        if bases.ca.is_some()
-            && let Some(ca) = &line.tls.ca_file
-            && !ca.starts_with('/')
-            && !ca.starts_with('@')
-        {
+        for (word, name) in [("ocsp", &line.own.ocsp), ("issuer", &line.own.issuer)] {
+            if bases.crt.is_some()
+                && let Some(name) = name
+                && !name.starts_with('/')
+            {
+                cx.diags.error(
+                    bind_line,
+                    format!(
+                        "crt-list \"{file}\", строка {}: {word} {name} относительный, а crt-base задан: UniProxy берёт его от каталога конфига, HAProxy — от crt-base; запишите полный путь",
+                        line.number
+                    ),
+                );
+            }
+        }
+        for (word, name) in [("ca-file", &line.tls.ca_file), ("ca-verify-file", &line.tls.ca_verify)] {
+            if bases.ca.is_none() {
+                continue;
+            }
+            let Some(ca) = name.as_ref().filter(|ca| !ca.starts_with('/') && !ca.starts_with('@')) else { continue };
             cx.diags.error(
                 bind_line,
                 format!(
-                    "crt-list \"{file}\", строка {}: ca-file {ca} относительный, а ca-base задан: UniProxy берёт его от каталога конфига, HAProxy — от ca-base; запишите полный путь",
+                    "crt-list \"{file}\", строка {}: {word} {ca} относительный, а ca-base задан: UniProxy берёт его от каталога конфига, HAProxy — от ca-base; запишите полный путь",
                     line.number
                 ),
             );

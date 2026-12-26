@@ -99,3 +99,4 @@ mod vrrp;
 #[allow(dead_code)]
 #[path = "../../uniproxy-http/tests/support/h3c.rs"]
 mod h3c;
+mod jwt_certs;

@@ -1429,8 +1429,8 @@
   note: "каталог и файлы как в HAProxy (точечные, .key, .issuer, .ocsp, .sctl пропускаются; порядок по имени); ключ из файла или <файл>.key; bundle: `crt cert.pem` без файла берёт cert.pem.dsa, .ecdsa, .rsa (тесты a_missing_file_names_a_bundle_of_its_key_types в crates/uniproxy/tests/cert_dirs.rs, a_missing_file_is_the_bundle_of_its_key_types_in_haproxy_order); в каталоге файлы .rsa и т.п. грузятся по одному, не как набор; .issuer, .ocsp, .sctl не читаются; сертификат виден по своим SAN; сайт с tls: auto, чьё имя покрыто набором, не идёт в ACME; явный tls сайта побеждает набор"
 "bind/crt-list":
   status: partial
-  ours: "uniproxy-import/src/interp/bind.rs (CertSource::CrtList; crt_list_file.rs: разбор файла при импорте, относительные имена при crt-base); uniproxy-tls/src/crt_line.rs (разбор строк), crt_list.rs (правила, client_conflict), crt_resolver.rs (резолвер, маршрутизатор), crt_registry.rs (строки листенеров в книге сертификатов); uniproxy/src/certs/crt_lists.rs (загрузка), crt_lists/control.rs (add: только то, что в памяти); uniproxy-http/src/decide/crt_identity.rs (421); тесты: uniproxy-tls crt_list::tests::a_line_of_another_group_may_not_take_a_site_with_client_certificates, crt_registry::tests::*; uniproxy-http/tests/crt_lists.rs (a_certificate_of_another_ca_does_not_open_a_site_with_client_certificates, every_spelling_of_the_host_is_the_name_the_line_asks_for); uniproxy/tests/crt_lists_https.rs, uniproxy/tests/tcp_crt_lists.rs"
-  note: "строки читает процесс (tls.crt_lists для HTTPS, tcp[].tls.crt_lists для TCP): имя, подстановка, !исключение, * по умолчанию, параметры alpn, no-alpn, verify, ca-file, crl-file, no-ca-names, ssl-min-ver, ssl-max-ver, ciphers, ciphersuites, curves, sigalgs, client-sigalgs, key. Не сделано, ошибка с файлом и строкой: ocsp, ocsp-update, issuer, sctl, jwt, crt, ca-verify-file, ecdhe, npn, ktls, allow-0rtt. Нет с listen.http3, если строка задаёт параметры TLS (ошибка старта и add). Отличия: параметры задаёт первая строка, которая называет имя (HAProxy — та, чей сертификат выбран по виду ключа, ECDSA раньше RSA); строки с одним именем и разными параметрами — выигрывает первая; строка другой группы не может взять имя сайта с client_auth"
+  ours: "uniproxy-import/src/interp/bind.rs (CertSource::CrtList; crt_list_file.rs: разбор файла при импорте, относительные имена при crt-base); uniproxy-tls/src/crt_line.rs (разбор строк), crt_list.rs (правила, client_conflict), crt_resolver.rs (резолвер, маршрутизатор), crt_registry.rs (строки листенеров в книге сертификатов); uniproxy/src/certs/crt_lists.rs (загрузка), crt_lists/control.rs (add: только то, что в памяти); uniproxy-http/src/decide/crt_identity.rs (421); тесты: uniproxy-tls crt_list::tests::a_line_of_another_group_may_not_take_a_site_with_client_certificates, crt_registry::tests::*; uniproxy-http/tests/crt_lists.rs (a_certificate_of_another_ca_does_not_open_a_site_with_client_certificates, every_spelling_of_the_host_is_the_name_the_line_asks_for); uniproxy/tests/crt_lists_https.rs, uniproxy/tests/tcp_crt_lists.rs, what_a_line_says_of_its_certificate_goes_to_the_process, the_cas_of_ca_verify_file_are_for_the_chains_only"
+  note: "строки читает процесс (tls.crt_lists для HTTPS, tcp[].tls.crt_lists для TCP): имя, подстановка, !исключение, * по умолчанию, параметры alpn, no-alpn, verify, ca-file, crl-file, no-ca-names, ssl-min-ver, ssl-max-ver, ciphers, ciphersuites, curves, sigalgs, client-sigalgs, ca-verify-file, allow-0rtt (только HTTPS), key, ocsp, issuer, ocsp-update, jwt; ktls — предупреждение. Ошибка с файлом и строкой: sctl (rustls не отдаёт SCT расширением), npn и ecdhe (вместо них alpn и curves), параметры сертификатов ACME. При add на ходу key, ocsp, issuer, ocsp-update и jwt не принимаются. Нет с listen.http3, если строка задаёт параметры TLS (ошибка старта и add). Отличия: параметры задаёт первая строка, которая называет имя (HAProxy — та, чей сертификат выбран по виду ключа, ECDSA раньше RSA); строки с одним именем и разными параметрами — выигрывает первая; строка другой группы не может взять имя сайта с client_auth"
 "bind/alpn":
   status: replaced
   ours: "listen.https.alpn, listen.more.*.alpn, tcp[].tls.alpn, строки crt-list -> crates/uniproxy/src/certs.rs (alpn); тесты the_order_of_alpn_is_that_of_the_listener, alpn_of_a_bind_for_sites_is_that_of_its_listener, alpn_of_a_listener_for_sites_is_a_list_or_off, a_line_with_a_protocol_that_the_sites_do_not_speak_is_refused, ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener"
@@ -5057,8 +5057,8 @@
   note: "алгоритм может быть в переменной, но какие алгоритмы возможны, решает ключ: файл ключа никогда не служит секретом HMAC (в HAProxy от этого защищает отдельное правило). none и ES512 (кривой P-521 нет) — ошибка конфигурации; alg в заголовке токена должен совпадать, crit не принимается; сравнивать результат как логическое значение нельзя"
 "converter/jwt_verify_cert":
   status: done
-  ours: "crates/uniproxy-acl/src/conv/jwt.rs, crates/uniproxy-acl/src/conv/jwt_key.rs; тесты a_token_is_good_with_the_key_that_signed_it, a_public_key_is_never_a_secret, no_token_is_good_without_a_signature, a_configuration_that_can_never_work_is_an_error"
-  note: "сертификат или открытый ключ из файла; имя файла в переменной не принимается"
+  ours: "crates/uniproxy-acl/src/conv/jwt.rs, jwt_key.rs, token_keys.rs; тесты a_token_is_good_with_the_key_that_signed_it, a_public_key_is_never_a_secret, no_token_is_good_without_a_signature, a_configuration_that_can_never_work_is_an_error, a_variable_names_only_a_certificate_that_is_for_tokens"
+  note: "имя в переменной находит только сертификаты из tls.jwt_certs, jwt on в crt-list и add ssl jwt"
 "converter/hdng_rej_name":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест hdng_rej_name_picks_the_lowest_reject_flag"
@@ -5449,7 +5449,7 @@
 "crt-store/crt-store":
   status: partial
   ours: "crates/uniproxy-import/src/certstore.rs (build, apply); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
-  note: "записи переносятся в tls.certs, в сертификат сайта, в tls.cert_options и tls.crt_store. Нет: sctl, ips, bits и keytype RSA, generate-dummy без acme; bind на запись ACME получает сайт через tls: {acme: NAME}"
+  note: "записи переносятся в tls.certs, в сертификат сайта, в tls.cert_options, tls.jwt_certs и tls.crt_store. Нет: sctl, ips, bits и keytype RSA, generate-dummy без acme; bind на запись ACME получает сайт через tls: {acme: NAME}"
 "crt-store/key-base":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (store_line, load); тесты uniproxy-import tests/store_acme.rs a_store_key_base_is_the_directory_of_a_relative_key, tests/cert_files.rs"
@@ -5460,8 +5460,8 @@
   note: "отменяет глобальный crt-base для своих записей, как в HAProxy; относительный путь — от каталога конфига UniProxy"
 "crt-store/load":
   status: partial
-  ours: "certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate"
-  note: "crt, key, alias, ocsp, issuer, ocsp-update, jwt, acme, domains, generate-dummy, keytype ECDSA, curves; нет ips, sctl, bits, keytype RSA"
+  ours: "certstore.rs (load, jwt_certs); тесты a_store_load_option_that_is_not_supported_is_an_error, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate, jwt_on_names_the_certificate_for_tokens_as_haproxy_does"
+  note: "crt, key, alias, ocsp, issuer, ocsp-update, jwt, acme, domains, generate-dummy, keytype ECDSA, curves; нет ips (сертификаты ACME на адреса, RFC 8738), sctl (rustls не отдаёт SCT расширением), bits, keytype RSA (ring не создаёт ключи RSA)"
 "crt-store/crt":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load), crates/uniproxy/src/certs/files.rs (pair); тесты crt_store_entries_are_referenced_by_alias_and_start_from_their_base, a_store_key_that_is_not_the_file_key_is_a_pair_of_the_site, a_key_in_another_file_is_served_with_its_certificate"
@@ -5480,7 +5480,7 @@
   note: "первое имя — CN, как в HAProxy"
 "crt-store/generate-dummy":
   status: partial
-  ours: "tls.crt_store[].generate_dummy; тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section, jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
+  ours: "tls.crt_store[].generate_dummy; тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section, generate_dummy_off_is_the_default"
   note: "только вместе с acme (временный сертификат с заданным ключом); без acme — ошибка"
 "crt-store/keytype":
   status: partial
@@ -5503,9 +5503,9 @@
   ours: "tls.cert_options[].ocsp_update -> crates/uniproxy-tls/src/ocsp_update.rs; тест with_the_process_switch_off_only_a_certificate_that_asks_is_updated"
   note: "off при общем tls.ocsp.update: true не исключает сертификат из обновления"
 "crt-store/jwt":
-  status: partial
-  ours: "certstore.rs (load); тест jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
-  note: "отметка не нужна: jwt_verify* читает PEM по пути; имя записи (alias, crt-base) в выражении не подставляется"
+  status: done
+  ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs; тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, jwt_on_names_the_certificate_for_tokens_as_haproxy_does"
+  note: "имена как в HAProxy: @STORE/ALIAS, @STORE/FILE, путь; вместе с acme — ошибка. Отличие: файл, который правило называет само, годится этому правилу и без jwt on, но не переменной"
 "crt-store/key":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load, apply) -> crates/uniproxy/src/certs/files.rs (pair); тесты tests/cert_files.rs a_crt_store_key_elsewhere_becomes_a_site_certificate_with_its_key, the_convention_key_next_to_the_file_is_not_a_pair; uniproxy/tests/cert_pairs.rs"
@@ -6649,14 +6649,26 @@
   status: partial
   ours: "uniproxy-admin/src/api/crt_lists.rs (заголовок # файл), uniproxy-api/src/exec/ssl.rs; тест parse: uniproxy-api/tests/parse.rs; uniproxy/src/certs/crt_lists.rs (runtime_lines_are_added_shown_and_deleted_and_a_refused_one_changes_nothing)"
   note: "файлы, строки и -n как в HAProxy; строки выводятся как в файле; не хватает: каталоги (crt DIR/) не входят в список и не являются crt-list"
+"cli/show ssl jwt":
+  status: done
+  ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-api/src/exec/ssl.rs (show_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens"
+  note: "показывает и файлы, которые правила называют сами"
 "cli/add ssl crt-list":
   status: partial
   ours: "uniproxy/src/certs/crt_lists/control.rs (add), uniproxy-admin/src/api/crt_lists.rs (по всем листенерам, откат); тесты: uniproxy/src/certs/crt_lists.rs (runtime_lines_are_added_shown_and_deleted_and_a_refused_one_changes_nothing, add_takes_no_file_from_the_disk), uniproxy/tests/tcp_crt_lists.rs (a_runtime_line_reaches_every_tcp_listener_that_uses_the_file)"
   note: "берёт только то, что процесс держит (сертификат, CA, CRL в памяти; key не принимается); номер строки возвращается; ответы как HAProxy; проверка имён сайтов с client_auth; изменения только в памяти; payload — одна строка; разбор строки при ошибке — русские сообщения парсера; не хватает: добавление в каталог (crt DIR/)"
+"cli/add ssl jwt":
+  status: done
+  ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-admin/src/api/certs.rs (set_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, a_key_that_is_taken_away_is_good_for_no_token"
+  note: "берёт сертификат, который процесс держит; снятый del ssl jwt возвращается с прежним ключом"
 "cli/del ssl crt-list":
   status: partial
   ours: "uniproxy-tls/src/crt_registry.rs (crt_del, plan_del); uniproxy/src/certs/crt_lists.rs (тест deleting_the_default_line_is_refused_unless_strict); тест a_runtime_line_reaches_every_tcp_listener_that_uses_the_file (crates/uniproxy/tests/tcp_crt_lists.rs)"
   note: "строки сертификата; при нескольких строках нужен номер; строка по умолчанию (не strict) не удаляется, как в HAProxy; группа остаётся, даже если строк в ней не осталось; не хватает: удаление из каталога (crt DIR/)"
+"cli/del ssl jwt":
+  status: done
+  ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-admin/src/api/certs.rs (set_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, a_key_that_is_taken_away_is_good_for_no_token"
+  note: "jwt_verify_cert отвечает -7, как HAProxy; del ssl cert такого сертификата отказывает, пока он нужен токенам"
 "cli/set ssl ocsp-response":
   status: partial
   ours: "crates/uniproxy-api/src/parse/ocsp.rs, crates/uniproxy-api/src/exec/ocsp.rs, crates/uniproxy-tls/src/served.rs (set_staple_by_id, set_staple_base64); тест a_response_set_at_run_time_is_served_to_new_handshakes_and_listed (uniproxy-tls ocsp::tests)"

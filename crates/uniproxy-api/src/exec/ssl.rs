@@ -40,6 +40,12 @@ pub(super) fn change(
     }
 }
 
+/// `show ssl jwt`: the names, under a header, as HAProxy prints them.
+pub(super) fn show_jwt(backend: &mut dyn Backend) -> Response {
+    let names = backend.certs().map(|c| c.jwt()).unwrap_or_default();
+    Response::ok(std::iter::once("# filename".to_owned()).chain(names).map(|name| name + "\n").collect::<String>())
+}
+
 /// `show ssl crt-list [-n] [<file>]`: the files, or the lines of one.
 pub(super) fn show_crt_list(backend: &mut dyn Backend, file: Option<&str>, numbered: bool) -> Response {
     let Some(lines) = backend.crt_lists() else {

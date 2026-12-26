@@ -14,7 +14,9 @@ use uniproxy_tls::{CertStore, Secret, SessionKeys, TlsClientStream, TlsParams, T
 
 /// What rustls itself says of the keys of a client, by their labels.
 #[derive(Debug, Default)]
-struct Told(Mutex<HashMap<String, (Vec<u8>, Vec<u8>)>>);
+struct Told(Mutex<HashMap<String, RandomAndSecret>>);
+
+type RandomAndSecret = (Vec<u8>, Vec<u8>);
 
 impl rustls::KeyLog for Told {
     fn log(&self, label: &str, random: &[u8], secret: &[u8]) {

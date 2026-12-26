@@ -187,6 +187,7 @@ impl Services {
             .collect::<Result<Vec<_>, _>>()?;
         let udp = Udps::build(&all)?;
         unread_lists(&acls)?;
+        jwt_of_lines(&certs, &acls)?;
         let front = http.as_ref().is_some_and(|h| h.svc.checks_certs());
         if front || tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.checks_certs())) {
             let issuers = certs.clone();
@@ -543,6 +544,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
         certs::https(config, &certs, files)?;
     }
     unread_lists(&acls)?;
+    jwt_of_lines(&certs, &acls)?;
     Ok(said)
 }
 
@@ -578,8 +580,21 @@ fn acls(config: &Config, dir: Option<&Path>) -> Result<AclSet, String> {
         None => AclSet::new(),
     };
     let acls = acls.with_tables(config.stick_tables.iter().map(|t| t.name.clone()));
+    // Before a rule names one of them.
+    for (name, file) in &config.tls.jwt_certs {
+        let path = dir.map_or_else(|| file.clone(), |dir| dir.join(file));
+        acls.lists().token_keys().load(name, &path).map_err(|e| format!("tls.jwt_certs: {name}: {e}"))?;
+    }
     let limits = uniproxy_core::pace::limits(&config.bandwidth, &acls)?;
     Ok(acls.with_bandwidth(limits))
+}
+
+/// The certificates that a crt-list says are for tokens too (`jwt on`).
+fn jwt_of_lines(certs: &ServedCerts, acls: &AclSet) -> Result<(), String> {
+    for (name, der) in certs.for_tokens() {
+        acls.lists().token_keys().add(&name, &der).map_err(|e| format!("crt_lists: {name}: jwt: {e}"))?;
+    }
+    Ok(())
 }
 
 /// The sites find the lists and the bandwidth limits where the TCP listeners do.

@@ -15,11 +15,24 @@ pub struct Line {
     pub number: usize,
     /// The certificate file (a PEM chain), as the line writes it.
     pub file: String,
-    /// The key, when it is not in `file` or beside it (`key` option).
-    pub key: Option<String>,
+    pub own: CertWords,
     pub tls: LineTls,
     /// Empty: the line serves the names of the certificate itself.
     pub filters: Vec<Filter>,
+}
+
+/// What a line says of its certificate, wherever that is served. Lines for one file must agree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CertWords {
+    /// The key, when it is not in the file or beside it.
+    pub key: Option<String>,
+    /// `ocsp`: the file of the response, when it is not `<file>.ocsp`.
+    pub ocsp: Option<String>,
+    /// `issuer`: the PEM of the issuer, when the chain does not have it.
+    pub issuer: Option<String>,
+    pub ocsp_update: Option<bool>,
+    /// `jwt on`: tokens may be checked with it.
+    pub jwt: bool,
 }
 
 /// What a line changes for its clients. Lines with equal values share one TLS configuration.
@@ -32,6 +45,8 @@ pub struct LineTls {
     pub verify: Verify,
     /// `ca-file`: the CA certificates that sign the client certificates. Required by `verify`.
     pub ca_file: Option<String>,
+    /// `ca-verify-file`: more CAs for the chains, which the request does not name.
+    pub ca_verify: Option<String>,
     /// `crl-file`.
     pub crl_file: Option<String>,
     /// `no-ca-names`: the request does not name the CAs.
@@ -128,7 +143,7 @@ fn parse_line(number: usize, body: &str, notes: &mut Vec<(usize, String)>) -> Re
     }
     let file = words[0];
     let mut rest = &words[1..];
-    let mut line = Line { number, file: file.to_owned(), key: None, tls: LineTls::default(), filters: Vec::new() };
+    let mut line = Line { number, file: file.to_owned(), own: CertWords::default(), tls: LineTls::default(), filters: Vec::new() };
     if rest.first().is_some_and(|w| w.starts_with('[')) {
         let end = rest.iter().position(|w| w.ends_with(']')).ok_or("параметры в скобках не закрыты: нужна ']'")?;
         let mut options: Vec<&str> = rest[..=end].to_vec();
@@ -164,7 +179,11 @@ fn read_options(line: &mut Line, words: &[&str], notes: &mut Vec<(usize, String)
             Ok(v)
         };
         match kw {
-            "key" => line.key = Some(value(&mut i)?.to_owned()),
+            "key" => line.own.key = Some(value(&mut i)?.to_owned()),
+            "ocsp" => line.own.ocsp = Some(value(&mut i)?.to_owned()),
+            "issuer" => line.own.issuer = Some(value(&mut i)?.to_owned()),
+            "ocsp-update" => line.own.ocsp_update = Some(on_off(kw, value(&mut i)?)?),
+            "jwt" => line.own.jwt = on_off(kw, value(&mut i)?)?,
             "alpn" => {
                 let mut protocols = Vec::new();
                 for p in value(&mut i)?.split(',').filter(|p| !p.is_empty()) {
@@ -186,6 +205,7 @@ fn read_options(line: &mut Line, words: &[&str], notes: &mut Vec<(usize, String)
                 }
             }
             "ca-file" => line.tls.ca_file = Some(value(&mut i)?.to_owned()),
+            "ca-verify-file" => line.tls.ca_verify = Some(value(&mut i)?.to_owned()),
             "crl-file" => line.tls.crl_file = Some(value(&mut i)?.to_owned()),
             "no-ca-names" => line.tls.no_ca_names = true,
             "ssl-min-ver" => line.tls.min_version = Some(version(value(&mut i)?)?),
@@ -212,13 +232,31 @@ fn read_options(line: &mut Line, words: &[&str], notes: &mut Vec<(usize, String)
                 *(if kw == "sigalgs" { &mut line.tls.sigalgs } else { &mut line.tls.client_sigalgs }) = Some(list);
             }
             "allow-0rtt" => line.tls.early_data = true,
-            "ca-verify-file" | "ecdhe" | "ktls" | "npn" | "crt" | "ocsp" | "issuer" | "sctl" | "ocsp-update" | "jwt" => {
-                return Err(format!("параметр \"{kw}\" в crt-list пока не поддерживается"));
+            // The records are the same with and without it, and HAProxy goes on without it where the kernel has none.
+            "ktls" => {
+                if on_off(kw, value(&mut i)?)? {
+                    notes.push((line.number, "ktls on: UniProxy шифрует сам, без ядра; для клиента разницы нет".into()));
+                }
+            }
+            "ecdhe" => return Err(format!("ecdhe: одну кривую задаёт и curves: напишите curves {}", value(&mut i)?)),
+            "npn" => return Err("npn: NPN отменён, вместо него alpn".into()),
+            "sctl" => return Err("sctl не поддерживается: TLS-библиотека не умеет отдавать метки SCT расширением (метки внутри сертификата работают)".into()),
+            "crt" => return Err("crt: файл сертификата назван в начале строки".into()),
+            "acme" | "domains" | "ips" | "generate-dummy" | "keytype" | "bits" => {
+                return Err(format!("параметр \"{kw}\" в crt-list не поддерживается: сертификат, который выдаёт ACME, описывают в tls.crt_store"));
             }
             other => return Err(format!("неизвестный параметр в скобках: \"{other}\"")),
         }
     }
     Ok(())
+}
+
+fn on_off(kw: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("{kw}: \"{other}\" — нужно on или off")),
+    }
 }
 
 /// The names of a list; the words that this build lacks are a note, and nothing left is an error.
@@ -329,7 +367,7 @@ mod tests {
         assert_eq!(l.tls.ca_file.as_deref(), Some("ca.pem"));
         assert!(l.tls.no_ca_names);
         assert_eq!(l.tls.min_version, Some(TlsVersion::Tls13));
-        assert_eq!(l.key.as_deref(), Some("k.pem"));
+        assert_eq!(l.own.key.as_deref(), Some("k.pem"));
         assert_eq!(one("c.pem [no-alpn]").tls.alpn, Some(Vec::new()));
 
         let e = errors("c.pem [frobnicate 1]\n");
@@ -345,9 +383,23 @@ mod tests {
 
     #[test]
     fn options_not_done_yet_are_errors_and_every_bad_line_is_reported() {
-        let e = errors("a.pem [ocsp-update on]\nb.pem [verify none]\nc.pem [sigalgs RSA+PSS]\nd.pem [client-sigalgs ed25519]\n");
+        let e = errors("a.pem [sctl a.sctl]\nb.pem [verify none]\nc.pem [sigalgs RSA+PSS]\nd.pem [client-sigalgs ed25519]\n");
         assert_eq!(e.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1, 3]);
-        assert!(e[0].1.contains("ocsp-update") && e[1].1.contains("sigalgs") && e[1].1.contains("RSA+PSS"));
+        assert!(e[0].1.contains("sctl") && e[1].1.contains("sigalgs") && e[1].1.contains("RSA+PSS"));
+    }
+
+    #[test]
+    fn a_line_says_how_its_certificate_is_stapled_and_whether_it_is_for_tokens() {
+        let parsed = parse("a.pem [key a.key ocsp a.der issuer ca.pem ocsp-update on jwt on ca-verify-file more.pem] a.test\nb.pem [ocsp-update off jwt off ktls off]\n").unwrap();
+        let own = CertWords { key: Some("a.key".into()), ocsp: Some("a.der".into()), issuer: Some("ca.pem".into()), ocsp_update: Some(true), jwt: true };
+        assert_eq!((&parsed.lines[0].own, parsed.lines[0].tls.ca_verify.as_deref()), (&own, Some("more.pem")));
+        assert_eq!(parsed.lines[1].own, CertWords { ocsp_update: Some(false), ..CertWords::default() });
+        assert!(parsed.notes.is_empty());
+        assert_eq!(parse("a.pem [ktls on]\n").unwrap().notes.len(), 1);
+        for (bad, says) in [("ocsp-update yes", "on или off"), ("jwt 1", "on или off"), ("ocsp", "без значения"), ("ecdhe secp384r1", "curves secp384r1"), ("npn h2", "alpn"), ("acme LE", "crt_store")] {
+            let e = errors(&format!("a.pem [{bad}]\n"));
+            assert!(e[0].1.contains(says), "{bad}: {e:?}");
+        }
     }
 
     /// Brackets only right after the file; a filter is a host name, never a word of an option.

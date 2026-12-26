@@ -74,6 +74,8 @@ pub struct Built {
     pub acme: Vec<crate::acme::Named>,
     /// `tls.cert_options`: the OCSP of single certificates of the crt-store sections.
     pub cert_options: Vec<uniproxy_config::model::CertOptions>,
+    /// `tls.jwt_certs`: name and file.
+    pub jwt_certs: Vec<(String, std::path::PathBuf)>,
     /// The `load ... acme` entries of the crt-store sections, for tls.crt_store.
     pub crt_store: Vec<crate::certstore::CrtStoreOut>,
     /// `acme.scheduler` of the global section, as written: `auto` or `off`.
@@ -297,6 +299,7 @@ pub fn build(
         sni: tls.sni.map(|(policy, _)| policy).unwrap_or_default(),
         acme: Vec::new(),
         cert_options: Vec::new(),
+        jwt_certs: Vec::new(),
         crt_store: Vec::new(),
         acme_scheduler: None,
         max_connections: logs.max_connections,

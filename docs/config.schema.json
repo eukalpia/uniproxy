@@ -1541,6 +1541,14 @@
           "description": "Каталог (или файл) с цепочками (issuers-chain-path в HAProxy): сертификат без промежуточных получает цепочку того, кто его подписал. В каждом файле сначала сам издатель, за ним те, кто выше.",
           "type": "string"
         },
+        "jwt_certs": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": "Сертификаты и открытые ключи (PEM) для jwt_verify_cert: имя, которое может стоять в правиле или в переменной, и файл (load ... jwt on в crt-store HAProxy).",
+          "type": "object"
+        },
         "key_del_ext": {
           "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy).",
           "type": "boolean"

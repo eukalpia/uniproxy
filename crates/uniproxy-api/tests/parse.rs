@@ -249,6 +249,10 @@ fn show_ssl_commands() {
         }
     );
     assert_eq!(one("show ssl sni"), Command::ShowSslSni);
+    assert_eq!(one("show ssl jwt"), Command::ShowSslJwt);
+    assert_eq!(one("add ssl jwt a.pem"), Command::SetSslJwt { file: "a.pem".into(), on: true });
+    assert_eq!(one("del ssl jwt @web/a"), Command::SetSslJwt { file: "@web/a".into(), on: false });
+    assert!(matches!(one("add ssl jwt"), Command::Invalid { .. }) && matches!(one("del ssl jwt a b"), Command::Invalid { .. }));
     assert_eq!(
         one("add ssl crt-list list.txt a.pem"),
         Command::AddSslCrtList { file: "list.txt".into(), line: "a.pem".into() }
