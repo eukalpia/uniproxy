@@ -83,12 +83,14 @@ fn ciphers(text: &str) -> ListRead {
 
 /// Whether the TLS 1.2 suite with this IANA name is what the word of a cipher list names. All of
 /// them have ECDHE for the keys, and AES in GCM or ChaCha20 for the data.
+/// `SHA256` and `SHA384` are not among the words: to OpenSSL they are the MAC of the data, which these
+/// suites do not have, whatever their names end in. `!SHA256` takes none of them away.
 fn is(suite: &str, word: &str) -> bool {
     match word {
-        "ALL" | "DEFAULT" | "HIGH" | "TLSv1.2" | "ECDHE" | "EECDH" | "kECDHE" | "kEECDH" => true,
+        "ALL" | "DEFAULT" | "HIGH" | "TLSv1.2" | "ECDH" | "ECDHE" | "EECDH" | "kECDHE" | "kEECDH" => true,
         "ECDSA" | "aECDSA" => suite.contains("_ECDSA_"),
         "aRSA" => suite.contains("_RSA_"),
-        "AES" | "AESGCM" => suite.contains("_AES_"),
+        "AES" | "AESGCM" | "FIPS" => suite.contains("_AES_"),
         "AES128" => suite.contains("_AES_128_"),
         "AES256" => suite.contains("_AES_256_"),
         "CHACHA20" => suite.contains("_CHACHA20_"),
@@ -106,5 +108,29 @@ mod tests {
             assert!(!read.unknown.is_empty(), "{read:?}");
         }
         assert!(!read_ciphers("шифр:HIGH").names.is_empty());
+    }
+
+    /// What `openssl ciphers -tls1_2 -s` of OpenSSL 4.1.1 leaves of our suites.
+    #[test]
+    fn words_mean_what_they_mean_to_openssl() {
+        let count = |text: &str| read_ciphers(text).names.len();
+        let all = suites_of_version(TlsVersion::Tls12).len();
+        let aes = suites_of_version(TlsVersion::Tls12).iter().filter(|n| n.contains("_AES_")).count();
+        assert!(all > aes && aes == 4);
+        for word in ["ALL", "HIGH", "ECDH", "ECDHE", "EECDH", "kECDHE", "kEECDH", "TLSv1.2"] {
+            assert_eq!(count(word), all, "{word}");
+        }
+        for word in ["AESGCM", "FIPS", "ECDH+AESGCM", "EECDH+AESGCM"] {
+            assert_eq!(count(word), aes, "{word}");
+        }
+        for word in ["!SHA256", "!SHA384", "!SHA1", "!MD5", "!aNULL", "!eNULL", "!RSA", "!kRSA", "!DSS", "!3DES", "!CBC"] {
+            assert_eq!(count(&format!("HIGH:{word}")), all, "{word}");
+        }
+        for word in ["SHA256", "SHA384", "RSA", "kRSA", "kECDH", "aECDH", "DHE", "AESCCM"] {
+            assert_eq!(count(word), 0, "{word}");
+        }
+        assert_eq!(count("HIGH:!AESGCM"), all - aes);
+        assert_eq!(count("HIGH:!ECDH"), 0);
+        assert_eq!(count("EECDH+AES256:!SHA384"), aes / 2);
     }
 }

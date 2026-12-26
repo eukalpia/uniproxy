@@ -485,26 +485,24 @@ fn check_ssl_and_named_healthcheck_and_cipher_exclusions_do_not_downgrade_tls() 
     let d = fail(named_hc);
     assert!(has_error(&d, 11, "ssl"), "{d:#?}");
 
-    // `!SHA256` cipher exclusion must exclude *_SHA256 TLS 1.2 suites.
-    let ciphers = "global\n\
-               \x20   ssl-default-bind-ciphers HIGH:!SHA256\n\
-               frontend web\n\
-               \x20   mode http\n\
-               \x20   bind :443 ssl crt /etc/ssl/a.pem\n\
-               \x20   default_backend app\n\
-               backend app\n\
-               \x20   mode http\n\
-               \x20   server s1 127.0.0.1:8080\n";
-    let (cfg, _) = ok(ciphers);
-    assert!(
-        !cfg.tls
-            .policy
-            .cipher_suites
-            .iter()
-            .any(|s| s.starts_with("TLS_ECDHE_") && s.ends_with("_SHA256")),
-        "TLS 1.2 SHA256 suites must be excluded by !SHA256: {:?}",
-        cfg.tls.policy.cipher_suites
-    );
+    // `!SHA256` is about the MAC, which suites with GCM and ChaCha20 do not have: OpenSSL keeps them, and
+    // so does the importer. `ECDH` is a name for all of them.
+    for (list, left) in [("HIGH:!SHA256:!SHA384", 6), ("ECDH+AESGCM:DH+AESGCM:!aNULL:!MD5", 4), ("HIGH:!AESGCM", 2)] {
+        let ciphers = format!(
+            "global\n\
+             \x20   ssl-default-bind-ciphers {list}\n\
+             frontend web\n\
+             \x20   mode http\n\
+             \x20   bind :443 ssl crt /etc/ssl/a.pem\n\
+             \x20   default_backend app\n\
+             backend app\n\
+             \x20   mode http\n\
+             \x20   server s1 127.0.0.1:8080\n"
+        );
+        let (cfg, _) = ok(&ciphers);
+        let suites = &cfg.tls.policy.cipher_suites;
+        assert_eq!(suites.iter().filter(|s| s.starts_with("TLS_ECDHE_")).count(), left, "{list}: {suites:?}");
+    }
 }
 
 #[test]
