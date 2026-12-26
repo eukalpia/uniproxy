@@ -131,6 +131,11 @@ impl Machine {
         matches!(self.state, State::Leaving { .. })
     }
 
+    /// Whatever the others say, the addresses are here.
+    pub fn is_deaf(&self) -> bool {
+        self.settings.priority == OWNER && !self.is_leaving()
+    }
+
     /// When [`tick`](Machine::tick) has something to do.
     pub fn next(&self) -> Option<Instant> {
         match self.state {
@@ -218,8 +223,7 @@ impl Machine {
 
     /// Another router has said `advert`. `own` is the address that this machine speaks from.
     pub fn hear(&mut self, now: Instant, own: IpAddr, from: IpAddr, advert: &Advert<'_>) -> Vec<Step> {
-        if self.settings.priority == OWNER {
-            // Whatever the others say, the addresses are here.
+        if self.is_deaf() {
             return Vec::new();
         }
         let theirs = advert.every;

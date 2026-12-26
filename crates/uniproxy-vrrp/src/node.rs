@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use crate::limit::{Few, Seldom};
-use crate::machine::{Machine, OWNER, Phase, Settings, Step, Why};
+use crate::machine::{Machine, Phase, Settings, Step, Why};
 use crate::neighbour::{AGAIN, ROUNDS};
 use crate::packet::{self, Envelope, Sum};
 
@@ -434,7 +434,7 @@ impl Router {
             }
         };
         self.received += 1;
-        if self.section.settings.priority == OWNER {
+        if self.machine.is_deaf() {
             self.trouble(now, world, Trouble::SecondOwner, || format!("{from} (priority {}) wants to be the master of addresses that belong to this machine (priority 255)", advert.priority));
             return false;
         }

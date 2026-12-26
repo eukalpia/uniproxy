@@ -91,6 +91,22 @@ fn a_machine_that_is_stopped_serves_until_the_other_one_has_the_address() {
     assert_eq!((lan.nowhere, lan.twice), (Duration::ZERO, Duration::ZERO));
 }
 
+/// The addresses are its own, but not when it leaves.
+#[test]
+fn an_owner_hears_nobody_until_it_leaves() {
+    let mut lan = Lan::new(vec![vec![section(255)], vec![section(254)]]);
+    lan.pass(ms(100));
+    assert_eq!(lan.machines[0].phase(), MASTER, "at once");
+    lan.pass(secs(60));
+    assert_eq!((lan.phases(), lan.twice), (vec![MASTER, BACKUP], Duration::ZERO));
+    let now = lan.now;
+    let m = &mut lan.machines[0];
+    m.node.leave(now, &mut m.system, secs(5));
+    lan.pass(ms(300));
+    assert_eq!(lan.phases(), [OUT, MASTER], "{:?}", lan.machines[0].system.said);
+    assert_eq!(lan.nowhere, Duration::ZERO);
+}
+
 #[test]
 fn whoever_is_stopped_alone_does_not_wait_for_ever() {
     let mut lan = Lan::new(vec![vec![section(100)]]);
