@@ -723,11 +723,7 @@ fn build_userlists(
                 UserPassword::Hash(h) => ("password", h),
                 UserPassword::Insecure(p) => ("insecure-password", p),
             };
-            if pw.bytes().any(|b| b.is_ascii_whitespace() || b == b'#' || b == b'\\') {
-                errors.push(format!("{}:{}: userlist {}: password of {} contains whitespace, # or \\", u.file, u.line, list.name, u.name));
-                continue;
-            }
-            let mut l = format!("user {} {kw} {pw}", u.name);
+            let mut l = format!("user {} {kw} {}", u.name, uniproxy_auth::quoted(pw));
             if !u.groups.is_empty() {
                 l.push_str(&format!(" groups {}", u.groups.join(",")));
             }

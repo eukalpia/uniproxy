@@ -206,3 +206,31 @@ fn a_client_of_a_proxy_shows_its_password_in_the_headers_of_proxies() {
         .await;
     });
 }
+
+/// A password is what is written, whatever characters are in it.
+#[test]
+fn a_password_in_the_clear_is_taken_as_it_is() {
+    rt::block_on(async {
+        let b = backend(|_| ok("in"));
+        for password in ["a\"b\"c", "it's", "'quoted'", "\"quoted\"", "back\\slash", "back\\", "sh#arp", "#", "two words", "tab\there", "groups", "%C3 é"] {
+            let yaml = format!(
+                "userlists:\n  staff:\n    bob: {{ insecure_password: {}, groups: [admins] }}\nsites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"auth if !{{ http_auth_group(staff) admins }}\"\n",
+                serde_like(password), b.addr
+            );
+            let p = proxy(&yaml, HttpOptions::default());
+            let ask = move |password: String| {
+                client(move || {
+                    let shown = base64::engine::general_purpose::STANDARD.encode(format!("bob:{password}"));
+                    one(p, format!("GET / HTTP/1.1\r\nHost: a.test\r\nAuthorization: Basic {shown}\r\n\r\n").as_bytes()).unwrap().status
+                })
+            };
+            assert_eq!(ask(password.to_owned()).await, 200, "{password}");
+            assert_eq!(ask(password.replace(['"', '\''], "") + "x").await, 401, "{password}");
+        }
+    });
+}
+
+/// As a string of YAML in double quotes.
+fn serde_like(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('\t', "\\t"))
+}
