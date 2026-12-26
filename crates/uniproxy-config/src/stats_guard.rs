@@ -1,13 +1,17 @@
 //! Whether anything stands between a statistics page and whoever asks for it. This looks at what is
 //! written, for the one who has forgotten it. It proves nothing about a condition that is wrong.
 
-use crate::model::{AuthUse, NamedText, Route, RuleText, Site, StatsPage};
+use std::ops::Not;
+
+use crate::model::{Action, AuthUse, NamedText, PathMatch, Route, RuleText, Site, StatsPage};
 
 /// What tells who a client is: its address, its password or its certificate.
 const IDENTITY: &[&str] = &["src", "fc_src", "src_is_local", "fc_src_is_local", "http_auth", "http_auth_group", "http_auth_bearer", "ssl_fc_has_crt"];
 
 /// Actions that let nobody through.
 const REFUSALS: &[&str] = &["auth", "deny", "reject", "silent-drop", "tarpit"];
+/// Those after which the rest of the list is not asked.
+const PASSES: &[&str] = &["accept", "allow"];
 
 /// Whether the page of `route` asks who the client is: by a rule of the site, of the route or of the
 /// listener (`front`, with its ACLs), by the condition of the route, a certificate or a service.
@@ -17,71 +21,210 @@ pub fn is_guarded(site: &Site, route: &Route, front: &[RuleText], front_acls: &[
         AuthUse::Off => false,
         AuthUse::Unset => matches!(site.forward_auth, AuthUse::On(_)),
     };
+    let own = Of { acls: &site.acls, page: Page::of(route) };
+    // (The first word says when, and each time has its own list.)
+    let of_front = |when: &str| {
+        let rules = front.iter().filter_map(|r| r.text.trim_start().split_once(char::is_whitespace)).filter(|(first, _)| *first == when);
+        Of { acls: front_acls, page: own.page }.turns_away(rules.map(|(_, rule)| rule))
+    };
     asks_service
         || site.client_auth.as_ref().is_some_and(|c| c.required)
-        || route.matcher.cond.as_ref().is_some_and(|c| admits_known(&c.text, &site.acls))
-        || site.http_request.iter().chain(&route.http_request).any(|r| refuses_unknown(&r.text, &site.acls))
-        // (The first word says when: `connection`, `session`.)
-        || front.iter().any(|r| refuses_unknown(r.text.trim_start().split_once(char::is_whitespace).map_or("", |(_, rule)| rule), front_acls))
+        || route.matcher.cond.as_ref().is_some_and(|c| own.admits_only_known(&c.text))
+        || [&site.http_request, &route.http_request].iter().any(|rules| own.turns_away(rules.iter().map(|r| r.text.as_str())))
+        || ["connection", "session", "content"].into_iter().any(of_front)
 }
 
-/// Whether one of the conditions of `admin` asks who the client is.
+/// Whether each of the conditions of `admin` asks who the client is: one that is met is enough.
 pub fn admin_is_guarded(page: &StatsPage, acls: &[NamedText]) -> bool {
-    page.admin.iter().any(|c| admits_known(&c.text, acls))
+    let own = Of { acls, page: Page { uri: &page.uri, path: None } };
+    !page.admin.is_empty() && page.admin.iter().all(|c| own.admits_only_known(&c.text))
 }
 
-/// `if <known>` or `unless <not known>`.
-fn admits_known(cond: &str, acls: &[NamedText]) -> bool {
-    match cond.trim_start().split_once(char::is_whitespace) {
-        Some(("if", cond)) => names_client(cond, false, acls),
-        Some(("unless", cond)) => names_client(cond, true, acls),
-        _ => false,
+/// Which requests get to the page.
+#[derive(Clone, Copy)]
+struct Page<'a> {
+    /// The path and the query begin with this.
+    uri: &'a str,
+    /// The whole path, if there is only one.
+    path: Option<&'a str>,
+}
+
+impl Page<'_> {
+    fn of(route: &Route) -> Page<'_> {
+        let Action::Stats(page) = &route.action else { return Page { uri: "", path: None } };
+        let of_route = if let PathMatch::Exact(path) = &route.matcher.path { Some(path.as_str()) } else { None };
+        Page { uri: &page.uri, path: page.uri.split_once('?').map(|(path, _)| path).or(of_route) }
     }
 }
 
-/// A rule that turns away everybody but those it knows.
-fn refuses_unknown(rule: &str, acls: &[NamedText]) -> bool {
-    let mut words = rule.split_whitespace();
-    if !words.next().is_some_and(|action| REFUSALS.contains(&action)) {
-        return false;
-    }
-    let mut rest = words.skip_while(|w| !matches!(*w, "if" | "unless"));
-    match rest.next() {
-        None => true,
-        Some(word) => names_client(&rest.collect::<Vec<_>>().join(" "), word == "if", acls),
-    }
+/// When a term of a condition is met by a request for the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Met {
+    /// If it is clear who asks.
+    Known,
+    /// If it is not.
+    Strangers,
+    Always,
+    Never,
+    /// Nobody can tell from here.
+    Sometimes,
 }
 
-/// Whether a term of the condition, negated or not, asks who the client is.
-fn names_client(cond: &str, negated: bool, acls: &[NamedText]) -> bool {
-    let mut words = cond.split_whitespace();
-    let mut not = false;
-    while let Some(word) = words.next() {
-        let bare = word.trim_start_matches('!');
-        not ^= (word.len() - bare.len()) % 2 == 1;
-        let known = match bare {
-            "" => continue,
-            "||" | "or" => false,
-            "{" => {
-                let known = words.next().is_some_and(asks_who);
-                words.by_ref().take_while(|w| *w != "}").for_each(drop);
-                known
-            }
-            "LOCALHOST" => true,
-            name => acls.iter().filter(|a| a.name == name).any(|a| a.body.text.split_whitespace().next().is_some_and(asks_who)),
-        };
-        if known && not == negated {
-            return true;
+impl Not for Met {
+    type Output = Met;
+    fn not(self) -> Met {
+        match self {
+            Met::Known => Met::Strangers,
+            Met::Strangers => Met::Known,
+            Met::Always => Met::Never,
+            Met::Never => Met::Always,
+            Met::Sometimes => Met::Sometimes,
         }
-        not = false;
     }
-    false
 }
 
-/// `src`, `src,ipmask(24)`, `http_auth(list)`, `ssl_c_s_dn(cn)`...
-fn asks_who(fetch: &str) -> bool {
-    let name = fetch.split(['(', ',']).next().unwrap_or("");
-    IDENTITY.contains(&name) || name.starts_with("ssl_c_")
+/// A condition: groups of terms, of which one has to be met with all of its terms.
+struct Cond(Vec<Vec<Met>>);
+
+impl Cond {
+    /// Whether it asks who the client is.
+    fn asks(&self) -> bool {
+        self.0.iter().flatten().any(|t| matches!(t, Met::Known | Met::Strangers))
+    }
+
+    /// Whether everybody meets it who is not known.
+    fn all_strangers(&self) -> bool {
+        self.0.iter().any(|terms| terms.iter().all(|t| matches!(t, Met::Strangers | Met::Always)))
+    }
+
+    /// Whether nobody does.
+    fn no_stranger(&self) -> bool {
+        self.0.iter().all(|terms| terms.iter().any(|t| matches!(t, Met::Known | Met::Never)))
+    }
+}
+
+/// What the names in a condition mean, and what it is about.
+#[derive(Clone, Copy)]
+struct Of<'a> {
+    acls: &'a [NamedText],
+    page: Page<'a>,
+}
+
+impl Of<'_> {
+    /// `if <known>` or `unless <not known>`.
+    fn admits_only_known(self, cond: &str) -> bool {
+        let Some((word, cond)) = cond.trim_start().split_once(char::is_whitespace) else { return false };
+        let cond = self.cond(cond);
+        cond.asks() && if word == "if" { cond.no_stranger() } else { cond.all_strangers() }
+    }
+
+    /// Whether these rules, one after the other, leave nobody but those they know.
+    fn turns_away<'r>(self, rules: impl Iterator<Item = &'r str>) -> bool {
+        for rule in rules {
+            let mut words = rule.split_whitespace();
+            let Some(action) = words.next() else { continue };
+            let mut rest = words.skip_while(|w| !matches!(*w, "if" | "unless"));
+            let when = rest.next().map(|word| (word == "if", self.cond(&rest.collect::<Vec<_>>().join(" "))));
+            if PASSES.contains(&action) && when.as_ref().is_none_or(|(holds, c)| if *holds { c.all_strangers() } else { c.no_stranger() }) {
+                return false;
+            }
+            if REFUSALS.contains(&action) && when.is_none_or(|(holds, c)| c.asks() && if holds { c.all_strangers() } else { c.no_stranger() }) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn cond(self, text: &str) -> Cond {
+        let mut words = text.split_whitespace();
+        let (mut groups, mut not) = (vec![Vec::new()], false);
+        while let Some(word) = words.next() {
+            let bare = word.trim_start_matches('!');
+            not ^= (word.len() - bare.len()) % 2 == 1;
+            let met = match bare {
+                "" => continue,
+                "||" | "or" => {
+                    groups.push(Vec::new());
+                    not = false;
+                    continue;
+                }
+                "{" => self.met(&words.by_ref().take_while(|w| *w != "}").collect::<Vec<_>>()),
+                name => self.named(name),
+            };
+            if let Some(group) = groups.last_mut() {
+                group.push(if not { !met } else { met });
+            }
+            not = false;
+        }
+        Cond(groups)
+    }
+
+    /// An ACL with several bodies is met by any of them.
+    fn named(self, name: &str) -> Met {
+        let mut bodies = self.acls.iter().filter(|a| a.name == name).map(|a| self.met(&a.body.text.split_whitespace().collect::<Vec<_>>())).peekable();
+        if bodies.peek().is_none() {
+            return match name {
+                "LOCALHOST" => Met::Known,
+                "TRUE" => Met::Always,
+                "FALSE" => Met::Never,
+                _ => Met::Sometimes,
+            };
+        }
+        bodies.fold(Met::Never, |one, other| match (one, other) {
+            (Met::Always, _) | (_, Met::Always) => Met::Always,
+            (Met::Never, met) | (met, Met::Never) => met,
+            (Met::Known, Met::Known) => Met::Known,
+            _ => Met::Sometimes,
+        })
+    }
+
+    /// `src 10.0.0.0/8`, `src,ipmask(24) 10.0.0.0`, `http_auth(list)`, `ssl_c_s_dn(cn) -m str x`, `path_beg /stats`...
+    fn met(self, words: &[&str]) -> Met {
+        let Some((fetch, rest)) = words.split_first() else { return Met::Sometimes };
+        let name = fetch.split(['(', ',']).next().unwrap_or("");
+        if IDENTITY.contains(&name) || name.starts_with("ssl_c_") {
+            return Met::Known;
+        }
+        match *fetch {
+            "always_true" => Met::Always,
+            "always_false" => Met::Never,
+            "path" => self.at(rest, false, self.page.path),
+            "path_beg" => self.at(rest, true, self.page.path),
+            "url_beg" => self.at(rest, true, None),
+            _ => Met::Sometimes,
+        }
+    }
+
+    /// Whether what is asked for is one of the values of `words`, or begins with one. `whole`: all of it, if
+    /// that is known.
+    fn at(self, words: &[&str], mut begins: bool, whole: Option<&str>) -> Met {
+        let (mut any_case, mut values) = (false, Vec::new());
+        let mut words = words.iter();
+        while let Some(word) = words.next() {
+            match *word {
+                "-i" if values.is_empty() => any_case = true,
+                "-m" if values.is_empty() => match words.next() {
+                    Some(&"beg") => begins = true,
+                    Some(&"str") => begins = false,
+                    _ => return Met::Sometimes,
+                },
+                "--" if values.is_empty() => {}
+                flag if values.is_empty() && flag.starts_with('-') => return Met::Sometimes,
+                value => values.push(value.trim_matches(['"', '\''])),
+            }
+        }
+        let same = |text: &str| if any_case { text.to_ascii_lowercase() } else { text.to_owned() };
+        let (is, open) = (same(whole.unwrap_or(self.page.uri)), whole.is_none());
+        let values: Vec<String> = values.into_iter().map(same).collect();
+        // What it may go on with is not known: it is certain what it begins with, and what it does not begin with.
+        if values.iter().any(|v| if begins { is.starts_with(v.as_str()) } else { !open && is == *v }) {
+            Met::Always
+        } else if open && values.iter().any(|v| v.starts_with(is.as_str())) {
+            Met::Sometimes
+        } else {
+            Met::Never
+        }
+    }
 }
 
 #[cfg(test)]
@@ -92,9 +235,15 @@ mod tests {
         NamedText { name: name.into(), body: RuleText { text: body.into(), file: String::new(), line: 1, col: 1 } }
     }
 
+    const PAGE: Page<'_> = Page { uri: "/stats", path: None };
+
+    fn of(acls: &[NamedText]) -> Of<'_> {
+        Of { acls, page: PAGE }
+    }
+
     #[test]
     fn a_rule_that_lets_in_only_those_it_knows_is_a_guard() {
-        let acls = [acl("office", "src 10.0.0.0/8"), acl("page", "path /stats")];
+        let acls = [acl("office", "src 10.0.0.0/8"), acl("page", "path_beg /stats"), acl("other", "path /x"), acl("two", "src 10.0.0.0/8"), acl("two", "path_beg /stats")];
         for (rule, guards) in [
             ("auth realm Stats unless { http_auth(ops) }", true),
             ("auth", true),
@@ -104,6 +253,15 @@ mod tests {
             ("deny if ! { src 10.0.0.0/8 }", true),
             ("deny status 404 unless office", true),
             ("deny if page !office", true),
+            ("deny if !other !office", true),
+            ("deny if !office !{ http_auth(ops) }", true),
+            ("deny if { always_true } !office", true),
+            ("deny if other || !office", true),
+            ("deny unless other || office", true),
+            ("deny unless office || { http_auth(ops) }", true),
+            ("deny if { path_beg -i /STATS } !office", true),
+            ("deny if { path -m beg /s /t } !office", true),
+            ("deny if { url_beg /stat } !office", true),
             ("reject unless { ssl_c_used }", true),
             // These turn away a few and let everybody else in.
             ("deny if { src 192.0.2.7 }", false),
@@ -113,8 +271,45 @@ mod tests {
             ("deny if { src_conn_rate gt 100 }", false),
             ("set-header x-src unless { src 10.0.0.0/8 }", false),
             ("", false),
+            // These are about something else, or let others in as well.
+            ("deny if { path_beg /internal } !office", false),
+            ("deny if { dst_port 8443 } !office", false),
+            ("deny if { method POST } !office", false),
+            ("deny if { path_beg -f list } !office", false),
+            ("deny if office !{ http_auth(ops) }", false),
+            ("deny unless office || { always_true }", false),
+            ("deny unless office or page", false),
+            ("deny unless two", false),
+            // The page is at /stats;csv as well.
+            ("deny if { path /stats } !office", false),
         ] {
-            assert_eq!(refuses_unknown(rule, &acls), guards, "{rule}");
+            assert_eq!(of(&acls).turns_away([rule].into_iter()), guards, "{rule}");
+        }
+    }
+
+    #[test]
+    fn a_page_with_one_path_is_guarded_by_a_rule_for_that_path() {
+        for (uri, path) in [("/haproxy?stats", "/haproxy"), ("/stats", "/stats")] {
+            let of = Of { acls: &[], page: Page { uri, path: Some(path) } };
+            assert!(of.turns_away([format!("deny if {{ path {path} }} !{{ src 10.0.0.0/8 }}").as_str()].into_iter()));
+            assert!(!of.turns_away(["deny if { path /x } !{ src 10.0.0.0/8 }"].into_iter()));
+        }
+    }
+
+    #[test]
+    fn what_is_let_through_before_is_not_asked() {
+        let acls = [acl("office", "src 10.0.0.0/8")];
+        for (first, guards) in [
+            ("allow", false),
+            ("allow if { path_beg /stats }", false),
+            ("allow unless { path_beg /admin }", false),
+            ("allow if !office", false),
+            ("allow if office", true),
+            ("allow if { path /health }", true),
+            ("allow if { path_beg /stats } office", true),
+            ("set-var(txn.x) int(1)", true),
+        ] {
+            assert_eq!(of(&acls).turns_away([first, "deny unless office"].into_iter()), guards, "{first}");
         }
     }
 
@@ -125,13 +320,18 @@ mod tests {
             ("if { src 10.0.0.0/8 }", true),
             ("if { path /x } office", true),
             ("if LOCALHOST", true),
+            ("if LOCALHOST || office", true),
             ("unless !office", true),
+            ("unless !office || { path /x }", true),
             ("if !office", false),
             ("unless office", false),
             ("if { always_true }", false),
+            ("if office || { path /stats }", false),
+            ("if office or { always_true }", false),
+            ("unless !office { method POST }", false),
             ("if", false),
         ] {
-            assert_eq!(admits_known(cond, &acls), guards, "{cond}");
+            assert_eq!(of(&acls).admits_only_known(cond), guards, "{cond}");
         }
     }
 }

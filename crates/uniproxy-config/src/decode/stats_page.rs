@@ -130,7 +130,7 @@ pub(super) fn check(d: &mut Diags, sites: &[Site], listen: &ListenBlock) {
                 continue;
             }
             if !page.public {
-                d.err(at, "страница статистики открыта всем: ни входа, ни условия по адресу", Some("http_request: [\"auth realm Statistics unless { http_auth(<userlist>) }\"], или if: \"{ src 10.0.0.0/8 }\", или public: true, если так и надо".into()));
+                d.err(at, "страница статистики открыта всем: ни входа, ни условия по адресу", Some("http_request: [\"auth realm Statistics unless { http_auth(<userlist>) }\"], или if: \"{ src 10.0.0.0/8 }\", или public: true, если так и надо. Правило должно касаться самой страницы: { path_beg /stats }, а не { path /stats }, иначе открыт /stats;csv".into()));
             }
             if !page.admin.is_empty() && !stats_guard::admin_is_guarded(page, &site.acls) {
                 d.err(at, "stats: admin без входа: менять серверы мог бы кто угодно", Some("поставьте вход на страницу или условие по адресу в admin".into()));

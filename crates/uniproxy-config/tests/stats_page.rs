@@ -45,7 +45,7 @@ fn a_page_for_everybody_has_to_say_so() {
     let open = errors(&site("{ stats: { uri: /s } }"));
     assert!(open.contains("t.yaml:6:18") && open.contains("открыта всем") && open.contains("public: true"), "{open}");
     // A rule that turns away a few lets everybody else see it, and so does one about something else.
-    for rule in ["deny if office", "deny unless page", "set-header x 1"] {
+    for rule in ["deny if office", "deny unless page", "set-header x 1", "deny if { path_beg /internal } !office", "deny unless office || { always_true }"] {
         let e = errors(&site(&format!("{{ http_request: [\"{rule}\"], stats: {{ uri: /s }} }}")));
         assert!(e.contains("открыта всем"), "{rule}: {e}");
     }
@@ -61,12 +61,19 @@ fn a_page_for_everybody_has_to_say_so() {
     for yaml in guarded {
         from_yaml(yaml, "t.yaml").unwrap_or_else(|e| panic!("{yaml}: {e:?}"));
     }
+    // A rule of the site or of the listener for something else is none.
+    for (yaml, whole, part) in [(guarded[0], "deny unless", "deny if { path_beg /internal } !"), (guarded[1], "connection reject unless", "connection reject if { dst_port 8443 } !")] {
+        assert!(errors(&yaml.replace(whole, part).replace("! {", "!{")).contains("открыта всем"), "{yaml}");
+    }
     assert!(errors(&guarded[2].replace("ca.pem", "ca.pem, verify: optional")).contains("открыта всем"));
 }
 
 #[test]
 fn nobody_changes_servers_without_a_login() {
     let e = errors(&site("{ stats: { uri: /s, public: true, admin: [\"if { always_true }\"] } }"));
+    assert!(e.contains("admin без входа"), "{e}");
+    // One of the conditions is enough to get in.
+    let e = errors(&site("{ stats: { uri: /s, public: true, admin: [\"if office\", \"if { path /s }\"] } }"));
     assert!(e.contains("admin без входа"), "{e}");
     for guard in ["stats: { uri: /s, public: true, admin: [\"if office\"] }", "if: office, stats: { uri: /s, admin: [\"if { always_true }\"] }"] {
         from_yaml(&site(&format!("{{ {guard} }}")), "t.yaml").unwrap_or_else(|e| panic!("{guard}: {e:?}"));
