@@ -22,6 +22,7 @@ use crate::headers::HeadOp;
 use crate::matcher::{self, Named, Set};
 use crate::options::Options;
 use crate::order::{Order, canonical};
+use crate::secret::Secrets;
 use crate::source::Place;
 use crate::tree::{Spot, Stmt, Word};
 use crate::values::Sample;
@@ -51,6 +52,7 @@ pub struct Cx<'a> {
     pub reached: HashSet<(String, Spot)>,
     /// What is to be said once has been said.
     pub said: Vec<&'static str>,
+    pub secrets: Secrets,
 }
 
 impl Cx<'_> {
@@ -600,8 +602,7 @@ fn item(cx: &mut Cx<'_>, stmt: &Stmt, known: &Rc<Named>, inside: usize) -> Optio
                 return None;
             };
             let prefix = path.trim_end_matches('*').to_owned();
-            let word = |text: &str| Word { text: text.to_owned(), plain: true };
-            let strip = Item { name: "uri".into(), set: None, args: vec![word("strip_prefix"), word(&prefix)], stmt: stmt.clone(), inner: Vec::new() };
+            let strip = Item { name: "uri".into(), set: None, args: vec![Word::of("strip_prefix"), Word::of(&prefix)], stmt: stmt.clone(), inner: Vec::new() };
             item.inner = vec![strip];
             item.inner.extend(items(cx, stmt.body(), known, true, inside));
         }

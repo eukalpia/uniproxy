@@ -1,9 +1,13 @@
 //! The global options.
 
+use crate::acme::{self, Acme};
+use crate::dns;
 use crate::duration::millis;
 use crate::flow::Cx;
 use crate::test::ranges;
+use crate::tls;
 use crate::tree::Stmt;
+use crate::values::has_placeholder;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -14,9 +18,15 @@ pub struct Options {
     pub certs: bool,
     pub redirects: bool,
     pub local_certs: bool,
-    pub email: Option<String>,
-    pub acme_ca: Option<String>,
-    pub key_curve: Option<&'static str>,
+    /// What a site has that says nothing else.
+    pub acme: Acme,
+    /// `dns`: the provider for those that name none.
+    pub dns: Option<Stmt>,
+    pub dns_is_used: bool,
+    /// A provider is not there because of an error: whoever needs it tells of nothing new.
+    pub dns_is_wrong: bool,
+    /// Who is asked about a name before it gets a certificate on demand.
+    pub ask: Option<String>,
     pub trusted: Vec<String>,
     /// Some of them are trusted by a proxy of a site alone.
     pub trusted_by_some: bool,
@@ -42,9 +52,11 @@ impl Default for Options {
             certs: true,
             redirects: true,
             local_certs: false,
-            email: None,
-            acme_ca: None,
-            key_curve: None,
+            acme: Acme::default(),
+            dns: None,
+            dns_is_used: false,
+            dns_is_wrong: false,
+            ask: None,
             trusted: Vec::new(),
             trusted_by_some: false,
             ip_headers: Vec::new(),
@@ -60,7 +72,7 @@ impl Default for Options {
 }
 
 /// What has no counterpart, with what to do instead. None of it lets anybody in.
-const NOT_THERE: [(&str, &str); 21] = [
+const NOT_THERE: [(&str, &str); 19] = [
     ("debug", "сообщения прокси одни и те же"),
     ("log", "журнал самого прокси идёт в stderr, а журнал доступа задают сайты"),
     ("storage", "сертификаты UniProxy хранит в tls.storage и по-своему: при первом запуске он выпустит их заново"),
@@ -77,10 +89,8 @@ const NOT_THERE: [(&str, &str); 21] = [
     ("default_sni", "сертификат для клиента без SNI — tls.default_cert"),
     ("fallback_sni", "сертификат для незнакомого имени — tls.default_cert"),
     ("ech", "Encrypted ClientHello нет"),
-    ("on_demand_tls", "сертификатов по первому запросу нет"),
     ("filesystem", "файлы отдаются только с диска"),
     ("frankenphp", "PHP — отдельный сервер FastCGI"),
-    ("dns", "DNS-провайдеров нет"),
     ("ocsp_interval", "обновление OCSP задаёт tls.ocsp"),
 ];
 
@@ -88,6 +98,9 @@ const NOT_THERE: [(&str, &str); 21] = [
 const SAME: [&str; 3] = ["skip_install_trust", "persist_config", "ocsp_stapling"];
 
 pub fn read(cx: &mut Cx<'_>, all: &[Stmt]) {
+    cx.options.dns = all.iter().find(|s| s.name() == "dns").cloned();
+    let issuers: Vec<&Stmt> = all.iter().filter(|s| s.name() == "cert_issuer").collect();
+    let issuer = tls::one_of(cx, &issuers);
     for stmt in all {
         let (name, args, spot) = (stmt.name(), stmt.args(), &stmt.spot);
         match (name, args.as_slice()) {
@@ -102,14 +115,26 @@ pub fn read(cx: &mut Cx<'_>, all: &[Stmt]) {
                 _ => spot.error(cx.diags, format!("https_port: порт \"{port}\"")),
             },
             ("default_bind", addrs) => cx.options.default_bind = addrs.iter().map(|a| (*a).to_owned()).collect(),
-            ("email", [email]) => cx.options.email = Some((*email).to_owned()),
-            ("acme_ca", [ca]) => cx.options.acme_ca = Some((*ca).to_owned()),
-            ("acme_dns", _) => spot.error(cx.diags, "acme_dns: провайдеров DNS в UniProxy нет. Сертификаты без порта 80: tls.acme_challenge: tls-alpn-01, а запись в DNS для dns-01 ставите вы (tls.acme_dns_cli)"),
-            ("acme_eab" | "eab", _) => spot.error(cx.diags, "acme_eab: ключи привязки UniProxy читает из файлов, в конфигурации им не место: tls.acme_eab {key_id_file, mac_key_file}"),
-            ("cert_issuer", ["internal", ..]) => cx.options.local_certs = true,
-            ("cert_issuer", _) => spot.warn(cx.diags, "cert_issuer не переносится: центр сертификации задаёт acme_ca (tls.acme_ca)"),
+            ("email", [email]) => cx.options.acme.email = Some((*email).to_owned()),
+            ("acme_ca", [ca]) => cx.options.acme.ca = Some((*ca).to_owned()),
+            // (It has told of its errors.)
+            ("acme_dns", _) => cx.options.acme.dns = dns::provider(cx, stmt),
+            ("acme_eab" | "eab", _) => cx.options.acme.eab = acme::common_eab(cx, stmt),
+            ("acme_ca_root", _) => acme::own_root(cx, spot),
+            ("dns", _) => {}
+            ("on_demand_tls", _) => cx.options.ask = asked(cx, stmt),
+            ("cert_issuer", _) if issuer.is_some_and(|i| std::ptr::eq(i, stmt)) => {
+                if args.first() == Some(&"internal") {
+                    cx.options.local_certs = true;
+                } else {
+                    let mut acme = cx.options.acme.clone();
+                    tls::issuer_acme(cx, stmt, &mut acme);
+                    cx.options.acme = acme;
+                }
+            }
+            ("cert_issuer", _) => {}
             ("local_certs", []) => cx.options.local_certs = true,
-            ("key_type", [kind]) => cx.options.key_curve = curve(cx, kind, stmt),
+            ("key_type", [kind]) => cx.options.acme.curve = curve(cx, kind, stmt),
             ("auto_https", modes) if !modes.is_empty() => {
                 for mode in modes {
                     match *mode {
@@ -140,6 +165,43 @@ pub fn read(cx: &mut Cx<'_>, all: &[Stmt]) {
             },
         }
     }
+}
+
+/// `on_demand_tls`: the address that is asked about a name.
+fn asked(cx: &mut Cx<'_>, stmt: &Stmt) -> Option<String> {
+    let mut found = None;
+    for sub in stmt.body() {
+        let (args, spot) = (sub.args(), &sub.spot);
+        let url = match (sub.name(), args.as_slice()) {
+            ("ask", [url]) | ("permission", ["http", url]) => (*url).to_owned(),
+            ("permission", ["http"]) => match sub.body() {
+                [only] if only.name() == "endpoint" && only.words.len() == 2 => only.words[1].text.clone(),
+                _ => {
+                    spot.error(cx.diags, "permission http: нужен адрес");
+                    return None;
+                }
+            },
+            ("permission", _) => {
+                spot.error(cx.diags, "permission: UniProxy спрашивает об имени только по HTTP (ask, permission http). Без этого сертификат получал бы любой");
+                return None;
+            }
+            ("interval" | "burst", _) => {
+                spot.warn(cx.diags, format!("on_demand_tls: {} не переносится: новых имён в час — не больше tls.on_demand.per_hour (90)", sub.name()));
+                continue;
+            }
+            _ => {
+                spot.error(cx.diags, "on_demand_tls: переносятся ask и permission http");
+                return None;
+            }
+        };
+        if has_placeholder(&url) {
+            spot.error(cx.diags, "on_demand_tls: подстановки в адресе не переносятся, нужен сам адрес или {$ИМЯ}");
+            return None;
+        }
+        spot.warn(cx.diags, "on_demand_tls: «да» для UniProxy — только ответ 200, а не любой 2xx, как в Caddy");
+        found = Some(url);
+    }
+    found
 }
 
 /// The curve of the keys of certificates.

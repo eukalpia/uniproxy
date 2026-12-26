@@ -33,8 +33,6 @@ fn options_without_one() {
     warned(&global("\tdebug"), 2, "debug");
     warned(&global("\tstorage file_system /data"), 2, "tls.storage");
     warned(&global("\tadmin :2019"), 2, "listen.admin");
-    refused(&global("\tacme_dns cloudflare x"), 2, "acme_dns");
-    refused(&global("\tacme_eab {\n\t\tkey_id a\n\t}"), 2, "acme_eab");
 }
 
 #[test]

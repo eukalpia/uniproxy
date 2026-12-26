@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use uniproxy_import_base::diag::Diags;
 
-use crate::lexer::{Bad, Token};
+use crate::lexer::{Bad, FromEnv, Token};
 
 /// Blocks in blocks: deeper than any file goes, and no more than the stack can take.
 const DEEPEST: usize = 48;
@@ -38,6 +38,16 @@ pub struct Word {
     pub text: String,
     /// It stood in no quotes.
     pub plain: bool,
+    pub env: FromEnv,
+    /// The `import` that has given it to a snippet.
+    pub given: Option<Spot>,
+}
+
+impl Word {
+    /// One that the importer puts in.
+    pub fn of(text: &str) -> Word {
+        Word { text: text.to_owned(), plain: true, env: FromEnv::default(), given: None }
+    }
 }
 
 /// One line: its words, and the block that it opens.
@@ -135,7 +145,7 @@ impl Tree<'_> {
                 return Err(Bad(end, "перед } нужна новая строка".into()));
             }
             end = token.end;
-            words.push(Word { text: token.text, plain: token.plain });
+            words.push(Word { text: token.text, plain: token.plain, env: token.env, given: None });
         }
         Ok(Stmt { words, block: None, spot: (self.at)(line) })
     }
