@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use uniproxy_import_base::diag::Diags;
 
-use crate::lexer::{self, Bad};
+use crate::lexer::{self, Bad, FromEnv, Value};
 use crate::tree::{self, Spot, Stmt, Word};
 
 /// Where the importer runs: the environment and the files that a Caddyfile names. The library touches nothing
@@ -59,6 +59,23 @@ impl Place for Here {
     }
 }
 
+/// Whether the tokens of DNS providers or the keys of accounts stand in `stmt`, which is in a block of `parent`: the
+/// global options have no name. `None`: the lines are yet to be put in their places.
+fn has_secrets(stmt: &Stmt, parent: Option<&str>) -> bool {
+    matches!(stmt.name(), "dns" | "acme_dns" | "eab" | "acme_eab") && parent.is_none_or(|name| matches!(name, "" | "tls" | "issuer" | "cert_issuer"))
+}
+
+/// What the blocks of a file are in.
+const FILE: Option<&str> = Some("Caddyfile");
+
+pub fn not_set(name: &str) -> String {
+    format!("переменная {name} не задана: Caddy поставил бы здесь пустую строку. Задайте её для импорта")
+}
+
+pub fn copied(name: &str) -> String {
+    format!("значение {{${name}}} взято из окружения импорта и записано в YAML как есть: если на сервере оно другое, импортируйте там")
+}
+
 /// Imports in imports.
 const DEEPEST: usize = 24;
 
@@ -83,6 +100,8 @@ pub fn read(src: &str, place: &dyn Place, diags: &mut Diags) -> Option<Source> {
     let mut out = Source::default();
     let mut first = true;
     let all = reader.expand(all, &Scope { dir: PathBuf::new(), depth: 0, args: None }, true)?;
+    reader.missing(&all, FILE);
+    reader.used(&all, FILE);
     let mut rest = all.into_iter();
     while let Some(stmt) = rest.next() {
         let name = stmt.name().to_owned();
@@ -116,7 +135,7 @@ struct Reader<'a> {
     diags: &'a mut Diags,
     snippets: HashMap<String, Rc<Vec<Stmt>>>,
     /// The variables that have been told of.
-    told: BTreeSet<String>,
+    told: BTreeSet<Rc<str>>,
     lines: usize,
     files: usize,
 }
@@ -134,6 +153,14 @@ struct Scope<'a> {
 struct Args<'a> {
     words: &'a [Word],
     block: Option<&'a [Stmt]>,
+    spot: &'a Spot,
+}
+
+impl Args<'_> {
+    /// The line that has the argument in the file: that of the first `import` that it goes through.
+    fn origin(&self, word: &Word) -> Option<Spot> {
+        word.given.clone().or_else(|| Some(self.spot.clone()))
+    }
 }
 
 impl Reader<'_> {
@@ -143,36 +170,47 @@ impl Reader<'_> {
             None => Spot { line, inner: None },
             Some((spot, name)) => Spot { line: spot.line, inner: Some(format!("{name}:{line}").into()) },
         };
-        let mut missing = Vec::new();
-        let (place, told) = (self.place, &mut self.told);
-        let mut used = Vec::new();
-        let text = lexer::substitute(src, |name, default, line| match (place.env(name), default) {
+        let place = self.place;
+        let text = lexer::substitute(src, |name, default| match (place.env(name), default) {
             // (Caddy takes the default for an empty one as well.)
-            (Some(value), _) if !value.is_empty() || default.is_none() => {
-                if told.insert(name.to_owned()) {
-                    used.push((line, name.to_owned()));
-                }
-                value
-            }
-            (_, Some(default)) => default.to_owned(),
-            _ => {
-                missing.push((line, name.to_owned()));
-                String::new()
-            }
+            (Some(value), _) if !value.is_empty() || default.is_none() => Value::Set(value),
+            (_, Some(default)) => Value::Default(default.to_owned()),
+            _ => Value::Missing,
         });
-        for (line, name) in used {
-            at(line).warn(self.diags, format!("значение {{${name}}} взято из окружения импорта и записано в YAML как есть: если на сервере оно другое, импортируйте там"));
-        }
-        for (line, name) in missing {
-            at(line).error(self.diags, format!("переменная {name} не задана: Caddy поставил бы здесь пустую строку. Задайте её для импорта"));
-        }
         let built = text.and_then(|text| lexer::tokens(&text)).and_then(|tokens| tree::build(tokens, &at));
         match built {
-            Ok(all) => Some(all),
+            Ok(all) => {
+                self.missing(&all, None);
+                Some(all)
+            }
             Err(Bad(line, text)) => {
                 at(line).error(self.diags, text);
                 None
             }
+        }
+    }
+
+    /// Tells of the variables that nobody has set. A secret need not be set here: only its name goes on. What is
+    /// given to a snippet may be one, which shows when it has its place.
+    fn missing(&mut self, all: &[Stmt], parent: Option<&str>) {
+        for stmt in all.iter().filter(|s| !has_secrets(s, parent)) {
+            let given = if stmt.name() == "import" { 2 } else { stmt.words.len() };
+            for word in stmt.words.iter().take(given) {
+                word.env.missing.iter().for_each(|name| word.given.as_ref().unwrap_or(&stmt.spot).error(self.diags, not_set(name)));
+            }
+            self.missing(stmt.body(), parent.map(|_| stmt.name()));
+        }
+    }
+
+    /// Tells once of each variable whose value goes into the configuration.
+    fn used(&mut self, all: &[Stmt], parent: Option<&str>) {
+        for stmt in all.iter().filter(|s| !has_secrets(s, parent)) {
+            for word in &stmt.words {
+                for name in word.env.names.iter().filter(|name| self.told.insert(Rc::clone(name))) {
+                    word.given.as_ref().unwrap_or(&stmt.spot).warn(self.diags, copied(name));
+                }
+            }
+            self.used(stmt.body(), Some(stmt.name()));
         }
     }
 
@@ -225,7 +263,7 @@ impl Reader<'_> {
             Some(block) => Some(self.expand(block.clone(), scope, false)?),
             None => None,
         };
-        let args = Some(Args { words: &stmt.words[2..], block: block.as_deref() });
+        let args = Some(Args { words: &stmt.words[2..], block: block.as_deref(), spot });
         if let Some(lines) = self.snippets.get(&what.text).cloned() {
             let inner = Scope { dir: scope.dir.clone(), depth: scope.depth + 1, args };
             out.extend(self.expand(lines.as_ref().clone(), &inner, top)?);
@@ -318,11 +356,23 @@ impl Reader<'_> {
         let mut words = Vec::with_capacity(stmt.words.len());
         for word in stmt.words {
             if let Some(range) = whole_range(&word.text, args.words.len()) {
-                words.extend(args.words[range].iter().cloned());
+                words.extend(args.words[range].iter().map(|w| Word { given: args.origin(w), ..w.clone() }));
                 continue;
             }
             match filled(&word.text, args.words) {
-                Ok(text) => words.push(Word { text, ..word }),
+                Ok((text, parts)) => {
+                    let given = parts.first().map_or(word.given, |part| args.origin(part));
+                    let env = match parts.as_slice() {
+                        [] => word.env,
+                        // The argument and nothing else is what it was.
+                        [only] if word.text.starts_with('{') && word.text.find('}') == Some(word.text.len() - 1) => only.env.clone(),
+                        parts => {
+                            let all = |of: fn(&FromEnv) -> &Vec<Rc<str>>| of(&word.env).iter().chain(parts.iter().flat_map(|p| of(&p.env))).cloned().collect();
+                            FromEnv { names: all(|e| &e.names), missing: all(|e| &e.missing), whole: false }
+                        }
+                    };
+                    words.push(Word { text, plain: word.plain, env, given });
+                }
                 Err(index) => {
                     stmt.spot.error(self.diags, format!("{{args[{index}]}}: у import нет такого аргумента"));
                     return None;
@@ -347,10 +397,10 @@ fn whole_range(text: &str, count: usize) -> Option<std::ops::Range<usize>> {
     Some(from.min(to)..to)
 }
 
-/// The text with `{args[0]}`, and `{args.0}` as it was once written, replaced. An argument that is not there is
-/// the error.
-fn filled(text: &str, args: &[Word]) -> Result<String, String> {
-    let mut out = String::new();
+/// The text with `{args[0]}`, and `{args.0}` as it was once written, replaced, and the arguments that it has. One
+/// that is not there is the error.
+fn filled<'a>(text: &str, args: &'a [Word]) -> Result<(String, Vec<&'a Word>), String> {
+    let (mut out, mut parts) = (String::new(), Vec::new());
     let mut rest = text;
     while let Some(at) = rest.find("{args") {
         let (before, found) = rest.split_at(at);
@@ -361,6 +411,7 @@ fn filled(text: &str, args: &[Word]) -> Result<String, String> {
             Some((index, after)) if index.bytes().all(|b| b.is_ascii_digit()) && !index.is_empty() => {
                 let arg = index.parse::<usize>().ok().and_then(|i| args.get(i)).ok_or_else(|| index.to_owned())?;
                 out.push_str(&arg.text);
+                parts.push(arg);
                 rest = after;
             }
             _ => {
@@ -370,5 +421,5 @@ fn filled(text: &str, args: &[Word]) -> Result<String, String> {
         }
     }
     out.push_str(rest);
-    Ok(out)
+    Ok((out, parts))
 }

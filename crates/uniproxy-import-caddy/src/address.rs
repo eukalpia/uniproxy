@@ -73,6 +73,14 @@ pub fn is_ip(host: &str) -> bool {
     host.parse::<std::net::Ipv4Addr>().is_ok()
 }
 
+/// Addresses that mean something else to everybody, or nothing.
+pub fn is_private(host: &str) -> bool {
+    host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| {
+        let [a, b, ..] = ip.octets();
+        ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || a == 0 || a >= 240 || (a == 100 && b & 0xc0 == 64)
+    })
+}
+
 /// Names for which no public authority gives a certificate.
 pub fn is_local(host: &str) -> bool {
     host == "localhost" || [".localhost", ".local", ".internal", ".home.arpa"].iter().any(|end| host.ends_with(end))

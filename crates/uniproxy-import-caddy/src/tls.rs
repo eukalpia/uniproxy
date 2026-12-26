@@ -3,6 +3,7 @@
 
 use uniproxy_import_base::text::quote;
 
+use crate::acme::{self, Acme};
 use crate::flow::Cx;
 use crate::options::curve;
 use crate::tree::{Spot, Stmt};
@@ -18,19 +19,12 @@ pub enum Cert {
     Files(String, String),
 }
 
-/// An account with a certificate authority.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Acme {
-    pub email: Option<String>,
-    pub ca: Option<String>,
-    pub profile: Option<String>,
-    pub curve: Option<&'static str>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Tls {
     pub cert: Cert,
     pub acme: Acme,
+    /// Where it is said that a certificate is ordered when a client asks for the name.
+    pub on_demand: Option<Spot>,
     /// The value of `client_auth`.
     pub clients: Option<String>,
 }
@@ -59,9 +53,12 @@ const TLS13: [&str; 3] = ["TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "T
 
 pub fn read(cx: &mut Cx<'_>, stmt: &Stmt, tls: &mut Tls, shared: &mut Shared) {
     let (args, spot) = (stmt.args(), &stmt.spot);
+    // Whoever says something of an authority here wants it, and not the common `local_certs`.
+    let (common, mut internal) = (tls.acme.clone(), false);
+    let mut wants_acme = false;
     match args.as_slice() {
         [] => {}
-        ["internal"] => tls.cert = Cert::Internal,
+        ["internal"] => internal = true,
         ["force_automate"] => {}
         [email] if email.contains('@') => tls.acme.email = Some((*email).to_owned()),
         [cert, key] => {
@@ -75,7 +72,16 @@ pub fn read(cx: &mut Cx<'_>, stmt: &Stmt, tls: &mut Tls, shared: &mut Shared) {
         }
         _ => return spot.error(cx.diags, format!("tls {}: нужно internal, почта или сертификат и ключ", args.join(" "))),
     }
-    for sub in stmt.body() {
+    let issuers: Vec<&Stmt> = stmt.body().iter().filter(|s| s.name() == "issuer").collect();
+    if let Some(issuer) = one_of(cx, &issuers) {
+        if issuer.args().first() == Some(&"internal") {
+            internal = true;
+        } else {
+            wants_acme = true;
+            issuer_acme(cx, issuer, &mut tls.acme);
+        }
+    }
+    for sub in stmt.body().iter().filter(|s| s.name() != "issuer") {
         let (args, spot) = (sub.args(), &sub.spot);
         match (sub.name(), args.as_slice()) {
             ("protocols", versions @ ([_] | [_, _])) => {
@@ -121,29 +127,59 @@ pub fn read(cx: &mut Cx<'_>, stmt: &Stmt, tls: &mut Tls, shared: &mut Shared) {
             ("load", dirs) => shared.certs.extend(dirs.iter().map(|d| quote(d))),
             ("ca", [ca]) => tls.acme.ca = Some((*ca).to_owned()),
             ("key_type", [kind]) => tls.acme.curve = curve(cx, kind, sub),
-            ("issuer", ["internal"]) => tls.cert = Cert::Internal,
-            ("issuer", ["acme"]) => {
-                for line in sub.body() {
-                    match (line.name(), line.args().as_slice()) {
-                        ("dir", [ca]) => tls.acme.ca = Some((*ca).to_owned()),
-                        ("email", [email]) => tls.acme.email = Some((*email).to_owned()),
-                        ("profile", [profile]) => tls.acme.profile = Some((*profile).to_owned()),
-                        ("disable_http_challenge", []) => shared.set(cx, "acme_challenge", "tls-alpn-01".into(), &line.spot),
-                        ("disable_tlsalpn_challenge" | "test_dir" | "timeout" | "preferred_chains", _) => line.spot.warn(cx.diags, format!("issuer acme: {} не переносится", line.name())),
-                        (name, _) => line.spot.error(cx.diags, format!("issuer acme: \"{name}\" не переносится")),
-                    }
-                }
-            }
-            ("issuer", _) => spot.error(cx.diags, "issuer: переносятся acme и internal"),
-            ("dns", _) => spot.error(cx.diags, "tls dns: провайдеров DNS в UniProxy нет, сертификат сам не выпустится. Свой сертификат: tls <файл> <ключ>; или dns-01, где запись ставите вы (tls.acme_challenge: dns-01, acme_dns_cli)"),
-            ("on_demand", _) | ("get_certificate", _) => spot.error(cx.diags, format!("tls {}: сертификатов во время рукопожатия UniProxy не выпускает, нужны имена сайтов", sub.name())),
-            ("eab", _) => spot.error(cx.diags, "tls eab: ключи привязки UniProxy читает из файлов: acme.<имя>.eab {key_id_file, mac_key_file}"),
+            ("reuse_private_keys", []) => tls.acme.reuse_key = true,
+            ("on_demand", []) => tls.on_demand = Some(spot.clone()),
+            ("get_certificate", _) => spot.error(cx.diags, "get_certificate: сертификатов у других программ UniProxy не берёт. Сертификаты на имена по первому обращению — tls { on_demand }"),
             ("client_auth", _) => tls.clients = clients(cx, sub),
             ("insecure_secrets_log", _) => spot.error(cx.diags, "insecure_secrets_log: ключи соединений UniProxy не выдаёт"),
-            ("reuse_private_keys" | "force_automate" | "renewal_window_ratio" | "ca_root" | "propagation_timeout" | "propagation_delay" | "dns_ttl" | "dns_challenge_override_domain" | "resolvers", _) => {
-                spot.warn(cx.diags, format!("tls {} не переносится", sub.name()));
-            }
+            ("force_automate" | "renewal_window_ratio", _) => spot.warn(cx.diags, format!("tls {} не переносится", sub.name())),
+            _ if acme::setting(cx, &mut tls.acme, sub) => {}
             (name, _) => spot.error(cx.diags, format!("tls: \"{name}\" не переносится")),
+        }
+    }
+    if tls.acme.dns.is_none() && (tls.acme.delay.is_some() || tls.acme.timeout.is_some()) {
+        spot.warn(cx.diags, "tls: propagation_delay и propagation_timeout без dns ничего не значат");
+        (tls.acme.delay, tls.acme.timeout) = (None, None);
+    }
+    if internal {
+        tls.cert = Cert::Internal;
+    } else if tls.cert == Cert::Internal && (wants_acme || tls.acme != common) {
+        tls.cert = Cert::Unsaid;
+    }
+}
+
+/// The authority that is taken of several: the first. Of the others Caddy asks one when those before it have refused.
+pub fn one_of<'a>(cx: &mut Cx<'_>, all: &[&'a Stmt]) -> Option<&'a Stmt> {
+    let is = |s: &Stmt, kinds: &[&str]| s.args().first().is_some_and(|kind| kinds.contains(kind));
+    let first = *all.first()?;
+    // An authority that UniProxy cannot ask is no reason to do without the next one, but our own is no such.
+    let taken = if is(first, &["acme", "internal"]) { Some(first) } else { all.iter().copied().find(|s| is(s, &["acme"])) };
+    let Some(taken) = taken else {
+        first.spot.error(cx.diags, "центр сертификации: переносятся acme и internal. У ZeroSSL есть и ACME: issuer acme https://acme.zerossl.com/v2/DV90 с eab");
+        return None;
+    };
+    for other in all.iter().filter(|s| !std::ptr::eq(**s, taken)) {
+        other.spot.warn(cx.diags, format!("центр сертификации у имени в UniProxy один, взят тот, что в строке {}", taken.spot.line));
+    }
+    Some(taken)
+}
+
+/// `issuer acme [<address>] {...}`.
+pub fn issuer_acme(cx: &mut Cx<'_>, stmt: &Stmt, acme: &mut Acme) {
+    match stmt.args().as_slice() {
+        [_] => {}
+        [_, ca] => acme.ca = Some((*ca).to_owned()),
+        _ => stmt.spot.error(cx.diags, "issuer acme: лишние слова после адреса"),
+    }
+    for line in stmt.body() {
+        match (line.name(), line.args().as_slice()) {
+            ("dir", [ca]) => acme.ca = Some((*ca).to_owned()),
+            ("email", [email]) => acme.email = Some((*email).to_owned()),
+            ("profile", [profile]) => acme.profile = Some((*profile).to_owned()),
+            ("disable_http_challenge", _) => acme.alpn = true,
+            ("disable_tlsalpn_challenge" | "test_dir" | "timeout" | "preferred_chains" | "alt_http_port" | "alt_tlsalpn_port", _) => line.spot.warn(cx.diags, format!("issuer acme: {} не переносится", line.name())),
+            _ if acme::setting(cx, acme, line) => {}
+            _ => line.spot.error(cx.diags, "issuer acme: такая настройка не переносится"),
         }
     }
 }

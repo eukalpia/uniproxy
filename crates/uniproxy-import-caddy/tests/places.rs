@@ -48,10 +48,8 @@ fn certificates_of_files_and_accounts() {
 fn a_site_without_a_certificate_is_an_error_and_not_a_site_without_tls() {
     refused("*.a.test {\n\trespond a\n}\n", 1, "запись в DNS");
     refused("https:// {\n\trespond a\n}\n", 1, "нужен свой сертификат");
-    refused("1.2.3.4 {\n\trespond a\n}\n", 1, "только на имена");
     refused("{\n\tauto_https off\n}\na.test {\n\trespond a\n}\n", 4, "auto_https");
-    refused("a.test {\n\ttls {\n\t\tdns cloudflare token\n\t}\n\trespond a\n}\n", 3, "провайдеров DNS");
-    refused("a.test {\n\ttls {\n\t\ton_demand\n\t}\n\trespond a\n}\n", 3, "рукопожатия");
+    refused("a.test {\n\ttls {\n\t\tget_certificate tailscale\n\t}\n\trespond a\n}\n", 3, "get_certificate");
     ok("*.a.test {\n\ttls /c.pem /c.key\n\trespond a\n}\n");
 }
 

@@ -14,7 +14,8 @@ use crate::errors;
 use crate::flow::{Cx, Flow, Item, Rule, State, items};
 use crate::log::{self, Log, Output};
 use crate::matcher::{Named, Part, Set, definitions};
-use crate::tls::{self, Acme, Cert, Shared, Tls};
+use crate::acme::Acme;
+use crate::tls::{self, Cert, Shared, Tls};
 use crate::tree::{Spot, Stmt, Word};
 
 /// The parts of a block that are not handlers.
@@ -68,6 +69,8 @@ struct Made {
     tls: Option<usize>,
     /// Clients without TLS are not sent to HTTPS, and there is nothing for them.
     alone: bool,
+    /// They are sent there by a rule: the host is an address, whose certificate is none of its site.
+    address: bool,
 }
 
 /// The rule that keeps the address of a connection before the request says who it is for.
@@ -80,8 +83,9 @@ pub struct Out {
     pub sites: String,
     pub snippets: String,
     /// Keys of the block `tls`.
-    pub tls: Vec<(&'static str, String)>,
-    pub acme: Vec<(String, Acme)>,
+    pub tls: Vec<(String, String)>,
+    /// The sections of `acme`, with their keys.
+    pub acme: Vec<(String, String)>,
     pub log: String,
 }
 
@@ -105,7 +109,7 @@ pub fn read(cx: &mut Cx<'_>, all: &[Stmt]) -> Option<Out> {
             here.push((address.host.clone(), i));
         }
     }
-    let mut site = Sites { cx, blocks, hosts, shared, out: Out::default(), made: Vec::new(), fields: Vec::new() };
+    let mut site = Sites { cx, blocks, hosts, shared, out: Out::default(), made: Vec::new(), fields: Vec::new(), https: None, sections: Vec::new(), uses_common: false, ips: Vec::new() };
     site.write();
     Some(site.out)
 }
@@ -126,7 +130,7 @@ fn block(cx: &mut Cx<'_>, stmt: &Stmt, shared: &mut Shared) -> Option<Block> {
         return None;
     }
     let mut out = Block { addresses, binds: cx.options.default_bind.clone(), tls: Tls::default(), has_tls: false, log: None, errors: Vec::new(), items: Vec::new(), spot: stmt.spot.clone() };
-    out.tls.acme = Acme { email: cx.options.email.clone(), ca: cx.options.acme_ca.clone(), profile: None, curve: cx.options.key_curve };
+    out.tls.acme = cx.options.acme.clone();
     if cx.options.local_certs {
         out.tls.cert = Cert::Internal;
     }
@@ -184,6 +188,13 @@ struct Sites<'a, 'b> {
     made: Vec<(Made, String, String)>,
     /// The fields of `log_append`, as YAML.
     fields: Vec<(Made, String)>,
+    /// The main address with TLS.
+    https: Option<Place>,
+    /// The accounts of the sites that have not the common one, by name.
+    sections: Vec<(String, Acme)>,
+    uses_common: bool,
+    /// The entries of `crt_store`.
+    ips: Vec<String>,
 }
 
 impl Sites<'_, '_> {
@@ -199,12 +210,12 @@ impl Sites<'_, '_> {
         if https.is_some() {
             // Another port without TLS would send clients on to HTTPS.
             http = http.filter(|p| p.port == options.http_port);
-            let has_names = self.hosts.iter().any(|(place, hosts)| place.tls && hosts.iter().any(|(h, _)| h != "*"));
-            if http.is_none() && options.redirects && has_names {
+            if http.is_none() && options.redirects {
                 let binds = https.as_ref().map(|p| p.binds.iter().filter(|b| !b.starts_with("unix")).cloned().collect()).unwrap_or_default();
                 http = Some(Place { port: options.http_port, tls: false, binds });
             }
         }
+        self.https = https.clone();
         let main: Vec<(String, Made)> = self.main_sites(http.as_ref(), https.as_ref());
         let more: Vec<More> = self
             .hosts
@@ -290,12 +301,18 @@ impl Sites<'_, '_> {
                 continue;
             }
             let (plain, tls) = (find(&plain, host), find(&tls, host));
-            let alone = tls.is_some() && plain.is_none() && http.is_some() && (!self.cx.options.redirects || host == "*");
-            out.push((host.clone(), Made { plain, tls, alone }));
+            let only_tls = tls.filter(|_| plain.is_none() && http.is_some());
+            let alone = only_tls.is_some() && !self.cx.options.redirects;
+            let address = !alone && only_tls.is_some_and(|i| address::is_ip(host) && !self.has_files(i));
+            out.push((host.clone(), Made { plain, tls, alone, address }));
         }
         // In the order of the file.
         out.sort_by_key(|(_, m)| m.tls.or(m.plain));
         out
+    }
+
+    fn has_files(&self, block: usize) -> bool {
+        matches!(self.blocks[block].tls.cert, Cert::Files(..))
     }
 
     fn listen(&mut self, http: Option<&Place>, https: Option<&Place>, more: &[More]) {
@@ -341,12 +358,10 @@ impl Sites<'_, '_> {
             None => lines.push_str("    tls: off\n"),
             Some(i) => {
                 let (tls, spot) = (self.blocks[i].tls.clone(), self.blocks[i].spot.clone());
-                match self.certificate(&host, &tls, &spot) {
-                    Some(value) => _ = writeln!(lines, "    tls: {value}"),
-                    None => return,
-                }
+                let Some(value) = self.certificate(&host, &tls, is_more, &spot) else { return };
+                let _ = writeln!(lines, "    tls: {value}");
                 // (`redirect` is what a site does without being told.)
-                if has_http && !is_more && (made.plain.is_some() || made.alone) {
+                if has_http && !is_more && value != "off" && (made.plain.is_some() || made.alone) {
                     lines.push_str("    http: serve\n");
                 }
                 if let Some(clients) = &tls.clients {
@@ -358,40 +373,89 @@ impl Sites<'_, '_> {
         self.out.sites.push_str(&lines);
     }
 
-    fn certificate(&mut self, host: &str, tls: &Tls, spot: &Spot) -> Option<String> {
+    /// The value of `tls` of a site.
+    fn certificate(&mut self, host: &str, tls: &Tls, is_more: bool, spot: &Spot) -> Option<String> {
         let has_set = !self.shared.certs.is_empty();
-        let is_named = host != "*" && !address::is_ip(host);
-        let internal = tls.cert == Cert::Internal || tls.cert == Cert::Unsaid && self.cx.options.certs && (address::is_local(host.trim_start_matches("*.")) || address::is_ip(host));
+        let internal = tls.cert == Cert::Internal || tls.cert == Cert::Unsaid && self.cx.options.certs && address::is_local(host.trim_start_matches("*."));
         let fail = |cx: &mut Cx<'_>, text: String| {
             spot.error(cx.diags, text);
             None
         };
         match &tls.cert {
             Cert::Files(cert, key) => Some(format!("{{cert: {}, key: {}}}", quote(cert), quote(key))),
-            _ if internal && !is_named => fail(self.cx, format!("{host}: UniProxy выпускает свои сертификаты только на имена, а не на адреса и не на все сайты сразу. Нужны имя или tls <файл> <ключ>")),
+            _ if internal && (host == "*" || address::is_ip(host)) => fail(self.cx, format!("{host}: UniProxy выпускает свои сертификаты только на имена, а не на адреса и не на все сайты сразу. Нужны имя или tls <файл> <ключ>")),
             _ if internal && host.starts_with("*.") && host.matches('.').count() < 2 => fail(self.cx, format!("{host}: сертификат на такой шаблон клиенты не принимают, перечислите имена")),
             _ if internal => {
                 self.cx.once(spot, "tls internal: корневой сертификат у UniProxy свой, клиентам нужно установить его вместо корня Caddy (uniproxy --ca-cert)");
                 Some("internal".into())
             }
-            _ if has_set => Some("auto".into()),
-            _ if !self.cx.options.certs => fail(self.cx, format!("{host}: auto_https выключает автоматические сертификаты, а своего у сайта нет. Допишите tls <файл> <ключ>, или http:// перед адресом, если TLS здесь не нужен")),
-            _ if !is_named => fail(self.cx, format!("сайту {host} по HTTPS нужен свой сертификат: tls <файл> <ключ>")),
-            _ if host.starts_with("*.") => fail(self.cx, format!("{host}: публичный сертификат на шаблон выдают только через запись в DNS, а провайдеров DNS в UniProxy нет. Допишите tls <файл> <ключ>, или после импорта tls.acme_challenge: dns-01")),
-            _ => {
-                let global = Acme { email: self.cx.options.email.clone(), ca: self.cx.options.acme_ca.clone(), profile: None, curve: self.cx.options.key_curve };
-                if tls.acme == global {
-                    return Some("auto".into());
-                }
-                let known = self.out.acme.iter().find(|(_, a)| *a == tls.acme).map(|(name, _)| name.clone());
-                let name = known.unwrap_or_else(|| {
-                    let name = format!("acme_{}", self.out.acme.len() + 1);
-                    self.out.acme.push((name.clone(), tls.acme.clone()));
-                    name
-                });
-                Some(format!("{{acme: {name}}}"))
+            _ if has_set && !address::is_ip(host) && tls.on_demand.is_none() => {
+                // Those that no certificate of the set is for are ordered there.
+                self.uses_common = true;
+                Some("auto".into())
             }
+            _ if !self.cx.options.certs => fail(self.cx, format!("{host}: auto_https выключает автоматические сертификаты, а своего у сайта нет. Допишите tls <файл> <ключ>, или http:// перед адресом, если TLS здесь не нужен")),
+            _ if address::is_ip(host) => self.certificate_of_address(host, tls, is_more, spot),
+            _ => match &tls.on_demand {
+                Some(line) if self.cx.options.ask.is_none() => {
+                    line.error(self.cx.diags, "on_demand: не сказано, кого спросить об имени: без этого сертификат получал бы любой, кто направит сюда своё имя. Допишите в глобальные настройки on_demand_tls { ask <адрес> }");
+                    None
+                }
+                Some(_) => Some(match self.section(&tls.acme) {
+                    Some(name) => format!("{{acme: {name}, on_demand: true}}"),
+                    None => "on_demand".into(),
+                }),
+                None if host == "*" => fail(self.cx, format!("сайту {host} по HTTPS нужен свой сертификат: tls <файл> <ключ>, или tls {{ on_demand }}")),
+                None if host.starts_with("*.") && tls.acme.dns.is_none() && self.cx.options.dns_is_wrong => None,
+                None if host.starts_with("*.") && tls.acme.dns.is_none() => fail(self.cx, format!("{host}: публичный сертификат на шаблон выдают только через запись в DNS. Допишите tls {{ dns <провайдер> … }}, глобальную настройку acme_dns или tls <файл> <ключ>")),
+                None => Some(match self.section(&tls.acme) {
+                    Some(name) => format!("{{acme: {name}}}"),
+                    None => "auto".into(),
+                }),
+            },
         }
+    }
+
+    /// The certificate of an address is an entry of `crt_store`, which clients get that ask for no name. The port of
+    /// HTTPS is open only if a site there has a certificate of its own.
+    fn certificate_of_address(&mut self, host: &str, tls: &Tls, is_more: bool, spot: &Spot) -> Option<String> {
+        let own = "Нужен tls <файл> <ключ>";
+        let fail = |cx: &mut Cx<'_>, text: String| {
+            spot.error(cx.diags, text);
+            None
+        };
+        if tls.on_demand.is_some() {
+            return fail(self.cx, format!("{host}: по первому обращению сертификаты выпускаются на имена, а не на адреса"));
+        }
+        if address::is_private(host) {
+            return fail(self.cx, format!("{host}: на такой адрес публичный центр сертификата не выдаст, а свои UniProxy выпускает только на имена. {own}"));
+        }
+        if tls.clients.is_some() {
+            return fail(self.cx, format!("{host}: client_auth у адреса без своего сертификата не переносится. {own}"));
+        }
+        let main = self.https.as_ref().and_then(|place| self.hosts.get(place));
+        let is_open = main.is_some_and(|hosts| hosts.iter().any(|(other, i)| !address::is_ip(other) || self.has_files(*i)));
+        if is_more || !is_open {
+            return fail(self.cx, format!("{host}: сертификат на адрес UniProxy отдаёт только на главном порту HTTPS и только рядом с сайтом, у которого есть имя. {own}"));
+        }
+        spot.warn(self.cx.diags, format!("{host}: сертификат на адрес выдаст публичный центр (tls.crt_store), клиентам без SNI. Caddy без issuer acme взял бы свой центр"));
+        let section = self.section(&tls.acme.of_address()).unwrap_or_else(|| "default".into());
+        self.ips.push(format!("{{acme: {section}, ips: [{}]}}", quote(host)));
+        Some("off".into())
+    }
+
+    /// The name of the section with this account. `None`: it is the common one.
+    fn section(&mut self, acme: &Acme) -> Option<String> {
+        if *acme == self.cx.options.acme {
+            self.uses_common = true;
+            return None;
+        }
+        let known = self.sections.iter().find(|(_, a)| a == acme).map(|(name, _)| name.clone());
+        Some(known.unwrap_or_else(|| {
+            let name = format!("acme_{}", self.sections.len() + 1);
+            self.sections.push((name.clone(), acme.clone()));
+            name
+        }))
     }
 
     /// The handlers of a site, as YAML without an indent, and the routes that others ask.
@@ -443,7 +507,7 @@ impl Sites<'_, '_> {
         let mut done: Vec<String> = Vec::new();
         for More { place, hosts, .. } in more.iter().filter(|m| m.place.tls) {
             for (host, _) in hosts {
-                if host == "*" || done.contains(host) || all.iter().any(|(key, _)| key == host) {
+                if done.contains(host) || all.iter().any(|(key, _)| key == host) {
                     continue;
                 }
                 done.push(host.clone());
@@ -454,20 +518,24 @@ impl Sites<'_, '_> {
     }
 
     fn tls_keys(&mut self, has_http: bool) {
-        let options = &self.cx.options;
-        let mut keys: Vec<(&'static str, String)> = Vec::new();
-        keys.extend(options.email.iter().map(|e| ("acme_email", quote(e))));
-        keys.extend(options.acme_ca.iter().map(|ca| ("acme_ca", quote(ca))));
-        keys.extend(options.key_curve.map(|c| ("acme_key_curve", c.to_owned())));
-        keys.extend(self.shared.keys.iter().map(|(k, v, _)| (*k, v.clone())));
-        // Nobody can ask on port 80 then.
-        if !has_http && self.out.sites.contains("tls: auto") && !keys.iter().any(|(k, _)| *k == "acme_challenge") {
-            keys.push(("acme_challenge", "tls-alpn-01".into()));
-        }
+        // (Without a site that has it, nobody has to ask for the common one.)
+        let common = self.cx.options.acme.keys(has_http || !self.uses_common);
+        let mut keys: Vec<(String, String)> = common.into_iter().map(|(key, value)| (format!("acme_{key}"), value)).collect();
+        keys.extend(self.shared.keys.iter().map(|(k, v, _)| ((*k).to_owned(), v.clone())));
         if !self.shared.certs.is_empty() {
-            keys.push(("certs", format!("[{}]", self.shared.certs.join(", "))));
+            keys.push(("certs".into(), format!("[{}]", self.shared.certs.join(", "))));
         }
+        if !self.ips.is_empty() {
+            keys.push(("crt_store".into(), format!("[{}]", self.ips.join(", "))));
+        }
+        keys.extend(self.cx.options.ask.iter().map(|url| ("on_demand".to_owned(), format!("{{ask: {}}}", quote(url)))));
         self.out.tls = keys;
+        let line = |acme: &Acme| {
+            let keys: Vec<String> = acme.keys(has_http).into_iter().map(|(key, value)| format!("{key}: {value}")).collect();
+            // (A section that has nothing of the common one still has to say something.)
+            if keys.is_empty() { "challenge: http-01".to_owned() } else { keys.join(", ") }
+        };
+        self.out.acme = self.sections.iter().map(|(name, acme)| (name.clone(), line(acme))).collect();
     }
 
     /// The log of the proxy: that of the first site that has a file, or else of the first that has one.
@@ -538,6 +606,10 @@ fn first_rules(cx: &mut Cx<'_>, site: &crate::flow::SiteOut, made: Made, spot: &
     if made.alone {
         push("return status 404".into(), Cond::of(Atom::new("ssl_fc", []).not()));
     }
+    if made.address {
+        let port = if cx.options.https_port == 443 { String::new() } else { format!(":{}", cx.options.https_port) };
+        push(format!("redirect location https://%[req.hdr(host),host_only]{port}%[pathq] code 308"), Cond::of(Atom::new("ssl_fc", []).not()));
+    }
     if site.wants_original {
         push("set-var(txn.orig_uri) pathq".into(), Cond::always());
     }
@@ -559,9 +631,8 @@ fn both(plain: &[Item], tls: &[Item], spot: &Spot) -> Vec<Item> {
         out.extend(tls.iter().cloned());
         return out;
     }
-    let word = |text: &str| Word { text: text.to_owned(), plain: true };
-    let stmt = Stmt { words: vec![word("route")], block: None, spot: spot.clone() };
-    let end = Item { name: "respond".into(), set: None, args: vec![word("200")], stmt: Stmt { words: vec![word("respond"), word("200")], ..stmt.clone() }, inner: Vec::new() };
+    let stmt = Stmt { words: vec![Word::of("route")], block: None, spot: spot.clone() };
+    let end = Item { name: "respond".into(), set: None, args: vec![Word::of("200")], stmt: Stmt { words: vec![Word::of("respond"), Word::of("200")], ..stmt.clone() }, inner: Vec::new() };
     let mut inner = plain.to_vec();
     inner.push(end);
     let mut out = vec![Item { name: "route".into(), set: Some(http), args: Vec::new(), stmt, inner }];

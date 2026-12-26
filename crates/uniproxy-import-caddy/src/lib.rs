@@ -7,10 +7,12 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod acme;
 mod address;
 mod auth;
 mod cel;
 mod cond;
+mod dns;
 mod duration;
 mod emit;
 mod errors;
@@ -26,6 +28,7 @@ mod options;
 mod order;
 mod php;
 mod proxy;
+mod secret;
 mod sites;
 mod source;
 mod steps;
@@ -54,7 +57,8 @@ use tree::Stmt;
 pub fn convert(src: &str, file_name: &str, place: &dyn Place) -> Conversion {
     let mut diags = Diags::new();
     let Some(source) = source::read(src, place, &mut diags) else { return output::failed(diags) };
-    let body = body(&source, place, &mut diags);
+    let mut secrets = secret::Secrets::default();
+    let body = body(&source, place, &mut diags, &mut secrets);
     let Some(body) = body.filter(|_| !diags.has_errors()) else {
         if !diags.has_errors() {
             diags.error(0, "сайтов нет: переносить нечего");
@@ -68,7 +72,9 @@ pub fn convert(src: &str, file_name: &str, place: &dyn Place) -> Conversion {
         lines_of(site.body(), &mut lines);
     }
     source.named_routes.values().for_each(|route| lines_of(route.body(), &mut lines));
-    output::finish(file_name, &body, diags, &lines)
+    let mut done = output::finish(file_name, &body, diags, &lines);
+    done.yaml = done.yaml.map(|yaml| secrets.settle(yaml));
+    done
 }
 
 fn lines_of<'a>(all: &'a [Stmt], out: &mut Vec<Line<'a>>) {
@@ -78,14 +84,18 @@ fn lines_of<'a>(all: &'a [Stmt], out: &mut Vec<Line<'a>>) {
     }
 }
 
-fn body(source: &source::Source, place: &dyn Place, diags: &mut Diags) -> Option<String> {
-    let mut cx = Cx { diags, place, options: Default::default(), order: Default::default(), named_routes: source.named_routes.clone(), lists: Vec::new(), steps: 0, names: 0, wants_peer: false, reached: Default::default(), said: Vec::new() };
+fn body(source: &source::Source, place: &dyn Place, diags: &mut Diags, secrets: &mut secret::Secrets) -> Option<String> {
+    let mut cx = Cx { diags, place, options: Default::default(), order: Default::default(), named_routes: source.named_routes.clone(), lists: Vec::new(), steps: 0, names: 0, wants_peer: false, reached: Default::default(), said: Vec::new(), secrets: Default::default() };
     options::read(&mut cx, &source.options);
     options::trust_of_proxies(&mut cx, &source.sites);
     if source.sites.is_empty() {
         return None;
     }
     let sites = sites::read(&mut cx, &source.sites)?;
+    if let Some(dns) = cx.options.dns.clone().filter(|_| !cx.options.dns_is_used) {
+        dns.spot.warn(cx.diags, "dns: этого провайдера никто не берёт: нужен acme_dns или tls { dns }");
+    }
+    *secrets = std::mem::take(&mut cx.secrets);
     let options = &cx.options;
     let mut out = sites.listen;
     if !options.trusted.is_empty() {
@@ -98,12 +108,7 @@ fn body(source: &source::Source, place: &dyn Place, diags: &mut Diags) -> Option
     if !sites.acme.is_empty() {
         out.push_str("acme:\n");
         for (name, acme) in &sites.acme {
-            let mut keys = Vec::new();
-            keys.extend(acme.ca.iter().map(|ca| format!("ca: {}", quote(ca))));
-            keys.extend(acme.email.iter().map(|e| format!("email: {}", quote(e))));
-            keys.extend(acme.profile.iter().map(|p| format!("profile: {}", quote(p))));
-            keys.extend(acme.curve.map(|c| format!("key_curve: {c}")));
-            let _ = writeln!(out, "  {name}: {{{}}}", keys.join(", "));
+            let _ = writeln!(out, "  {name}: {{{acme}}}");
         }
     }
     let mut limits = Vec::new();
