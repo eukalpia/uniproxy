@@ -167,6 +167,13 @@ fn life_of(cfg: &CacheConfig, cc: &CacheControl, status: u16, fresh: u64, can_be
     Life { fresh, updating, error, kept: updating.max(error).max(renewed) }
 }
 
+/// The same for an answer that was stored a while ago with these `headers`, and is fresh up to the age `fresh`.
+pub(crate) fn life_again(cfg: &CacheConfig, headers: &[Header], status: u16, fresh: u64, can_be_renewed: bool) -> Life {
+    let mut cc = CacheControl::default();
+    headers.iter().filter(|h| is(&h.name, "cache-control")).for_each(|h| cc.absorb(&h.value));
+    life_of(cfg, &cc, if status == 206 { 200 } else { status }, fresh.min(cfg.max_age), can_be_renewed)
+}
+
 /// Decides whether a response to a GET may be stored, and how long it lives. `most` is the
 /// largest object, headers and body, for which there is a place in memory or on the disk. `origin`: how the
 /// server names the version.

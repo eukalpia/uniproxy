@@ -12,7 +12,6 @@ use super::index::{Gone, Known};
 use super::name::{Name, Place};
 use super::volume::Volume;
 use super::write::blocks;
-use crate::config::CacheConfig;
 use crate::key::Primary;
 use crate::policy::{self, RequestInfo};
 use crate::shown::{Life, Shown};
@@ -206,21 +205,11 @@ impl Question {
         if (head.vary != 0 && !rules.process_vary) || !(rules.valid.takes(head.status) || head.status == 206) {
             return Err(Bad::NotFor);
         }
-        let shown = head.shown(allowed(rules, head.life));
+        // (The configuration may be another one than when it was stored.)
+        let life = policy::life_again(rules, &head.headers, head.status, head.life.fresh, head.origin.is_any());
+        let shown = head.shown(life);
         if shown.age(self.now) < shown.life.kept { Ok(shown) } else { Err(Bad::Past) }
     }
-}
-
-/// What the configuration allows of `told`: it may be less than when the answer was stored.
-fn allowed(rules: &CacheConfig, told: Life) -> Life {
-    let fresh = told.fresh.min(rules.max_age);
-    let window = |until: u64, own: u64| match rules.stale.on {
-        true => fresh.saturating_add((until - told.fresh).min(rules.stale.most.max(own))),
-        false => fresh,
-    };
-    let (updating, error) = (window(told.updating, rules.stale.while_revalidate), window(told.error, rules.stale.if_error));
-    let kept = fresh.saturating_add((told.kept - told.fresh).min(rules.keep));
-    Life { fresh, updating, error, kept: kept.max(updating).max(error) }
 }
 
 impl Head {

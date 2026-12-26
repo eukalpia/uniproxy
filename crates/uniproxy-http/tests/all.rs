@@ -19,6 +19,7 @@ mod balance_keys;
 mod bandwidth;
 mod cache;
 mod cache_disk;
+mod cache_far;
 mod cache_slices;
 mod cache_stale;
 mod cache_status;

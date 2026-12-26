@@ -18,17 +18,18 @@ const MB: usize = 1024 * 1024;
 /// Ten pieces and a half.
 const LEN: usize = 10 * MB + MB / 2;
 
-struct Place(PathBuf, String);
+/// A directory of the test's own, removed at its end, for a site of the same name.
+pub struct Place(PathBuf, String);
 
 impl Place {
-    fn new(name: &str) -> Place {
+    pub fn new(name: &str) -> Place {
         let top = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("uniproxy-slices-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&top);
         fs::create_dir_all(&top).unwrap();
         Place(top, format!("{name}.test"))
     }
 
-    fn start(&self, b: SocketAddr, cache: &str) -> Arc<HttpService> {
+    pub fn start(&self, b: SocketAddr, cache: &str) -> Arc<HttpService> {
         let (path, host) = (self.0.join("cache"), &self.1);
         let yaml = format!(
             "sites:\n  {host}:\n    routes:\n      - to: [\"{b}\"]\n        retries: 0\n        timeouts: {{ request: 3s, idle: 3s }}\n    cache: {{ size: 4m, max_age: 1h, slice: 1m{cache}, disk: {{ path: {}, size: 200m, max_object: 100m, min_free: 1b }} }}\n    http_after_response:\n      - \"set-header x-cache %[res.cache_status]\"\n",
@@ -40,8 +41,13 @@ impl Place {
         svc
     }
 
-    async fn stored(&self, n: usize) {
-        let disk = uniproxy_cache::disk::all().into_iter().rfind(|disk| disk.name() == self.1).unwrap();
+    pub fn disk(&self) -> uniproxy_cache::disk::Disk {
+        uniproxy_cache::disk::all().into_iter().rfind(|disk| disk.name() == self.1).unwrap()
+    }
+
+    /// Waits until there are so many files.
+    pub async fn stored(&self, n: usize) {
+        let disk = self.disk();
         for _ in 0..5000 {
             if disk.stats().files == n {
                 return;
@@ -51,7 +57,7 @@ impl Place {
         panic!("{:?}, not {n} files", disk.stats());
     }
 
-    fn asker(&self) -> Asker {
+    pub fn asker(&self) -> Asker {
         Asker(self.1.clone())
     }
 }
@@ -63,14 +69,14 @@ impl Drop for Place {
 }
 
 #[derive(Clone)]
-struct Asker(String);
+pub struct Asker(String);
 
 impl Asker {
-    fn get(&self, p: SocketAddr, path: &str, fields: &str) -> Resp {
+    pub fn get(&self, p: SocketAddr, path: &str, fields: &str) -> Resp {
         one(p, format!("GET {path} HTTP/1.1\r\nHost: {}\r\n{fields}\r\n", self.0).as_bytes()).unwrap_or_else(|| panic!("no answer for {path} {fields}"))
     }
 
-    fn part(&self, p: SocketAddr, path: &str, range: &str) -> Resp {
+    pub fn part(&self, p: SocketAddr, path: &str, range: &str) -> Resp {
         self.get(p, path, &format!("Range: bytes={range}\r\n"))
     }
 }

@@ -85,6 +85,17 @@ fn a_process_without_the_key_has_no_old_answers() {
     let disk = disk_at(&dir, &memory(), now);
     assert!(ask_at(&disk, 0).unwrap().is_ok());
     assert!(ask_at(&disk, 601).is_none());
+    drop(disk);
+
+    // Or something else: what the operator says now counts, and what the server has said then.
+    let dir = Temp::new("stale-other");
+    let disk = disk_at(&dir, &rules(), now);
+    store_on(&disk, &tagged(), &letters(50_000));
+    drop(disk);
+    let less = CacheConfig { stale: Stale { while_revalidate: 0, if_error: 1000, ..rules().stale }, ..rules() };
+    let disk = disk_at(&dir, &less, now);
+    let good = |how, later| ask_at(&disk, later).unwrap().unwrap_err().old_is_good(how, now() + later);
+    assert!(!good(Use::Updating, 610) && good(Use::Error, 1590) && !good(Use::Error, 1610));
 }
 
 #[test]
