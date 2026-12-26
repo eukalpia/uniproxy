@@ -43,7 +43,7 @@ pub(super) fn build_reply(
             push_content_type(&mut headers, spec);
         }
         Payload::Fmt(fmt) => {
-            fmt.render(view, &RuleInfo(view), scratch, &mut body);
+            fmt.render_raw(view, &RuleInfo(view), scratch, &mut body);
             push_content_type(&mut headers, spec);
         }
         Payload::Error(page) => error_page = Some(page.clone()),

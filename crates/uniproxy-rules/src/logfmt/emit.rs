@@ -23,7 +23,7 @@ pub(crate) enum Style {
     Log,
     /// Names of the configuration in an access log: only control bytes are escaped, as `#XX`.
     Name,
-    /// Bytes of a check that is sent as it is: nothing is escaped.
+    /// Bytes that are sent or kept as they are: only what `Q` and `E` ask for is escaped.
     Raw,
 }
 
@@ -569,16 +569,15 @@ fn put_hex_byte(out: &mut Vec<u8>, prefix: u8, b: u8) {
 fn put_escaped(out: &mut Vec<u8>, style: Style, flags: u16, hdr: bool, bytes: &[u8]) {
     let quote = flags & QUOTE != 0;
     let esc = flags & ESC != 0;
-    if style == Style::Raw {
+    if style == Style::Raw && !quote && !esc {
         out.extend_from_slice(bytes);
         return;
     }
     for &b in bytes {
         match style {
-            Style::Raw => {}
-            Style::Header | Style::Name => {
+            Style::Header | Style::Name | Style::Raw => {
                 let tab = style == Style::Header && b == b'\t';
-                if (b < 0x20 && !tab) || b == 0x7f {
+                if style != Style::Raw && ((b < 0x20 && !tab) || b == 0x7f) {
                     put_hex_byte(out, if style == Style::Header { b'%' } else { b'#' }, b);
                 } else if (b == b'"' || b == b'\\') && (quote || esc) {
                     out.push(b'\\');
