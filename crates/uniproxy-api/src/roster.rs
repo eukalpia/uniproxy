@@ -76,6 +76,10 @@ pub(crate) fn parse(verb: &str, words: &[&str]) -> Command {
 }
 
 pub(crate) fn run(cmd: &RosterCmd, backend: &mut dyn Backend) -> Response {
+    let resolved = match cmd {
+        RosterCmd::Del(server) | RosterCmd::Purge(server) => Some(backend.resolve(server)),
+        _ => None,
+    };
     let Some(roster) = backend.roster() else { return Response::err(not_implemented(cmd.keyword())) };
     let done = match cmd {
         RosterCmd::Help => Ok(std::iter::once("List of keywords supported for dynamic server:\n".to_owned()).chain(roster.keywords().iter().map(|k| format!("{k}\n"))).collect()),
@@ -83,9 +87,9 @@ pub(crate) fn run(cmd: &RosterCmd, backend: &mut dyn Backend) -> Response {
             let told: String = warnings.iter().map(|w| format!("warning: {w}\n")).collect();
             format!("{told}New server registered.\n")
         }),
-        RosterCmd::Del(server) => roster.del(server).map(|()| "Server deleted.\n".into()),
+        RosterCmd::Del(server) => roster.del(resolved.as_ref().unwrap_or(server)).map(|()| "Server deleted.\n".into()),
         RosterCmd::Purge(server) => {
-            roster.purge(server).map(|gone| if gone { "Server deleted.\n".into() } else { "Server scheduled for purge.\n".into() })
+            roster.purge(resolved.as_ref().unwrap_or(server)).map(|gone| if gone { "Server deleted.\n".into() } else { "Server scheduled for purge.\n".into() })
         }
         RosterCmd::PurgeAll { backend } => roster.purge_all(backend).map(|p| {
             format!("Servers backend iteration performed: {} removed, {} scheduled, {} skipped.\n", p.removed, p.scheduled, p.skipped)

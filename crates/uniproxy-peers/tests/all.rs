@@ -5,6 +5,7 @@ mod handshake;
 mod identity;
 mod malformed;
 mod proptests;
+mod resync;
 mod session;
 mod shard_send;
 mod store_table;

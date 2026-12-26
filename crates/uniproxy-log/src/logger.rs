@@ -292,7 +292,7 @@ impl Writer {
             if dirty && (idle || stopping || last_flush.elapsed() >= self.flush_every) {
                 self.report_drops();
                 self.out.flush();
-                dirty = false;
+                dirty = self.out.is_behind();
                 last_flush = Instant::now();
             }
             if idle && stopping {
@@ -308,7 +308,7 @@ impl Writer {
             m.ring.closed.store(true, Release);
         }
         self.report_drops();
-        self.out.flush();
+        self.out.finish();
     }
 
     fn report_drops(&mut self) {

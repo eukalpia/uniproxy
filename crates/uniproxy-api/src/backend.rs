@@ -8,7 +8,7 @@ use crate::certs::CertFiles;
 use crate::ocsp::OcspFiles;
 use crate::crt_lists::CrtListFiles;
 use crate::trust::TrustFiles;
-use crate::command::{AdminState, BackendCmd, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
+use crate::command::{AdminState, BackendCmd, CounterScope, HealthState, MapEntry, MapKind, RateLimit, ServerRef, Weight};
 use crate::level::Level;
 use crate::quic::QuicQuery;
 use crate::sess::{SessQuery, SessionRows};
@@ -36,6 +36,18 @@ pub trait Backend {
     /// Whether a backend is called `name`. As in HAProxy, `#<id>` names a backend by its number.
     fn has_backend(&self, name: &str) -> bool {
         self.backend_names().iter().any(|n| n == name)
+    }
+
+    /// The name of the backend that `name` names (see [`Backend::has_backend`]).
+    fn backend_name(&self, name: &str) -> Option<String> {
+        self.backend_names().into_iter().find(|n| n == name)
+    }
+
+    /// Where the name of the backend ends in `<backend>/<server>`. The parser ends it at the last `/`, but a server
+    /// that is called by its address may have more of them (`unix:/run/app.sock`, `app.internal:80/2`), and only
+    /// the backend knows its servers.
+    fn resolve(&self, target: &ServerRef) -> ServerRef {
+        target.clone()
     }
 
     /// A server to control, or `None` when the backend or server does not exist.
@@ -187,6 +199,12 @@ pub trait Backend {
         Err("'wait' conditions are not supported here.".into())
     }
 
+    /// How the `wait` that runs now has ended: whoever drives the commands waits before it has this one
+    /// executed.
+    fn waited(&mut self) -> Result<String, String> {
+        Err("'wait' is run by the runtime API's driver, which waits between checks.".into())
+    }
+
     /// The rings of the log, for `show events` without a name.
     fn event_rings(&self) -> Vec<EventRing> {
         Vec::new()
@@ -310,8 +328,7 @@ pub trait StickTable {
     fn entries(&self) -> Vec<TableEntry>;
     /// Looks up one entry by the key as typed on the command line.
     fn entry(&self, key: &str) -> Option<TableEntry> {
-        let wanted = self.printed_key(key);
-        self.entries().into_iter().find(|e| e.key == wanted)
+        self.entries().into_iter().find(|e| e.key == key)
     }
     /// Streams entries to `f` until exhausted or `f` returns `false`, so bounded commands do not
     /// have to allocate the whole table at once.
@@ -327,9 +344,13 @@ pub trait StickTable {
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String>;
     /// Removes the entry for `key`, as `entries` prints it. Returns false when there was none.
     fn remove(&mut self, key: &str) -> bool;
-    /// The key a typed one stands for, as `entries` prints it: `clear table` compares these.
-    fn printed_key(&self, typed: &str) -> String {
-        typed.to_owned()
+    /// Removes the entries that `is_doomed` names. A table that is large does it while it looks at them,
+    /// and does not copy them first.
+    fn remove_those(&mut self, is_doomed: &mut dyn FnMut(&TableEntry) -> bool) {
+        let doomed: Vec<TableEntry> = self.entries().into_iter().filter(|e| is_doomed(e)).collect();
+        for e in doomed {
+            self.remove(&e.key);
+        }
     }
     /// Removes every entry. Returns how many there were.
     fn clear(&mut self) -> usize;

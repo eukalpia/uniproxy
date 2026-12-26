@@ -257,15 +257,28 @@ fn lock(m: &Mutex<QueueState>) -> MutexGuard<'_, QueueState> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Opens a fresh byte sink. Called again after every failure.
+/// Where the frames of a queue go.
+pub(crate) trait Sink {
+    /// Whether the frame has been sent. `false`: it is lost and counted, and the next one may do better. An error:
+    /// the sink is of no use any more.
+    fn send(&mut self, frame: &[u8]) -> io::Result<bool>;
+}
+
+impl<W: Write> Sink for W {
+    fn send(&mut self, frame: &[u8]) -> io::Result<bool> {
+        self.write_all(frame).and_then(|()| self.flush()).map(|()| true)
+    }
+}
+
+/// Opens a fresh sink. Called again after every failure.
 pub(crate) trait Connect: Send {
-    fn connect(&mut self) -> io::Result<Box<dyn Write + Send>>;
+    fn connect(&mut self) -> io::Result<Box<dyn Sink + Send>>;
 }
 
 pub(crate) struct TcpConnect(pub Addresses);
 
 impl Connect for TcpConnect {
-    fn connect(&mut self) -> io::Result<Box<dyn Write + Send>> {
+    fn connect(&mut self) -> io::Result<Box<dyn Sink + Send>> {
         let mut last = io::Error::new(io::ErrorKind::NotFound, "no address to connect to");
         for addr in self.0.get().map_err(io::Error::other)? {
             match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
@@ -288,7 +301,7 @@ pub(crate) struct UdpConnect {
 }
 
 impl Connect for UdpConnect {
-    fn connect(&mut self) -> io::Result<Box<dyn Write + Send>> {
+    fn connect(&mut self) -> io::Result<Box<dyn Sink + Send>> {
         let dest = *self.addrs.get().map_err(io::Error::other)?.first().ok_or(io::ErrorKind::NotFound)?;
         Ok(Box::new(Datagrams { socket: udp_socket(&dest)?, dest, counters: self.counters.clone() }))
     }
@@ -305,25 +318,22 @@ struct Datagrams {
     counters: Arc<Counters>,
 }
 
-impl Write for Datagrams {
+impl Sink for Datagrams {
     /// One that the system does not take is lost, as it is with a server that is known: the next one may
     /// be shorter.
-    fn write(&mut self, frame: &[u8]) -> io::Result<usize> {
-        if self.socket.send_to(frame, self.dest).is_err() {
+    fn send(&mut self, frame: &[u8]) -> io::Result<bool> {
+        let is_sent = self.socket.send_to(frame, self.dest).is_ok();
+        if !is_sent {
             self.counters.error();
         }
-        Ok(frame.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        Ok(is_sent)
     }
 }
 
 pub(crate) struct StdoutConnect;
 
 impl Connect for StdoutConnect {
-    fn connect(&mut self) -> io::Result<Box<dyn Write + Send>> {
+    fn connect(&mut self) -> io::Result<Box<dyn Sink + Send>> {
         Ok(Box::new(io::stdout()))
     }
 }
@@ -331,13 +341,13 @@ impl Connect for StdoutConnect {
 pub(crate) struct StderrConnect;
 
 impl Connect for StderrConnect {
-    fn connect(&mut self) -> io::Result<Box<dyn Write + Send>> {
+    fn connect(&mut self) -> io::Result<Box<dyn Sink + Send>> {
         Ok(Box::new(io::stderr()))
     }
 }
 
 fn run_worker(shared: &Shared, counters: &Counters, mut connect: Box<dyn Connect>) {
-    let mut conn: Option<Box<dyn Write + Send>> = None;
+    let mut conn: Option<Box<dyn Sink + Send>> = None;
     let mut backoff = BACKOFF_MIN;
     while let Some(frame) = next_frame(shared) {
         let mut failed_writes = 0;
@@ -356,9 +366,11 @@ fn run_worker(shared: &Shared, counters: &Counters, mut connect: Box<dyn Connect
                 }
             }
             let Some(sink) = conn.as_mut() else { continue };
-            match sink.write_all(&frame).and_then(|()| sink.flush()) {
-                Ok(()) => {
-                    counters.sent();
+            match sink.send(&frame) {
+                Ok(is_sent) => {
+                    if is_sent {
+                        counters.sent();
+                    }
                     backoff = BACKOFF_MIN;
                     break;
                 }
@@ -441,9 +453,9 @@ mod tests {
     /// Writes into a shared log. A write of a frame that contains "poison" fails.
     struct Fake(Arc<Mutex<Vec<u8>>>);
 
-    struct Sink(Arc<Mutex<Vec<u8>>>);
+    struct Written(Arc<Mutex<Vec<u8>>>);
 
-    impl Write for Sink {
+    impl Write for Written {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             if buf.windows(6).any(|w| w == b"poison") {
                 return Err(io::Error::other("refused"));
@@ -462,8 +474,8 @@ mod tests {
     }
 
     impl Connect for Fake {
-        fn connect(&mut self) -> io::Result<Box<dyn Write + Send>> {
-            Ok(Box::new(Sink(self.0.clone())))
+        fn connect(&mut self) -> io::Result<Box<dyn Sink + Send>> {
+            Ok(Box::new(Written(self.0.clone())))
         }
     }
 

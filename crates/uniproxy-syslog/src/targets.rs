@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::directive::{Destination, LogDirective};
 use crate::error::Error;
-use crate::format::{render_line, render_received, strip_trailing_lf_nul};
+use crate::format::{is_worth_sending, render_line, render_received, strip_trailing_lf_nul};
 use crate::ident::Ident;
 use crate::message::Received;
 use crate::ring::RingSet;
@@ -213,17 +213,21 @@ impl LogTargets {
     /// Order of checks, as in HAProxy's `process_send_log`: the level filter first, then
     /// the sampler (so filtered messages do not use up sample slots), then the empty check.
     pub fn send(&self, rec: &LogRecord<'_>) -> usize {
-        self.emit(Some(rec.level), rec.message, |directive| render_line(directive, &self.ident, rec))
+        let is_empty = strip_trailing_lf_nul(rec.message).is_empty();
+        self.emit(Some(rec.level), |directive| (!is_empty).then(|| render_line(directive, &self.ident, rec)))
     }
 
     /// Passes a received message on to every target that accepts it, as [`LogTargets::send`]
     /// does with one of our own; one without a priority passes every level filter. `host` takes
     /// the place of its host name; `now` is the time that is written if the message has none.
     pub fn relay(&self, got: &Received<'_>, host: &[u8], now: Timestamp) -> usize {
-        self.emit(got.priority.map(|(_, level)| level), got.text, |directive| render_received(directive, &self.ident, got, host, now))
+        self.emit(got.priority.map(|(_, level)| level), |directive| {
+            is_worth_sending(directive, got, host).then(|| render_received(directive, &self.ident, got, host, now))
+        })
     }
 
-    fn emit(&self, level: Option<Level>, message: &[u8], line: impl Fn(&LogDirective) -> Vec<u8>) -> usize {
+    /// `line` gives `None` for a message that says nothing.
+    fn emit(&self, level: Option<Level>, line: impl Fn(&LogDirective) -> Option<Vec<u8>>) -> usize {
         let mut accepted = 0;
         for target in &self.targets {
             if level.is_some_and(|l| l > target.directive.level) {
@@ -232,10 +236,7 @@ impl LogTargets {
             if target.sampler.as_ref().is_some_and(|s| !s.admit()) {
                 continue;
             }
-            if strip_trailing_lf_nul(message).is_empty() {
-                continue;
-            }
-            let line = line(&target.directive);
+            let Some(line) = line(&target.directive) else { continue };
             if target.transport.emit(&line, &target.counters) {
                 accepted += 1;
             }

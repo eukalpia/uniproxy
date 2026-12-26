@@ -9,6 +9,8 @@ mod link;
 mod mirror;
 mod seats;
 mod tls;
+#[cfg(test)]
+mod talk;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;

@@ -16,7 +16,7 @@ pub(crate) struct LogFile {
     path: PathBuf,
     /// `None`: it could not be opened, and is tried again with every write.
     file: Option<File>,
-    /// Device and number of a regular file. The others stay what they are.
+    /// Device and number of a regular file with a name of its own. The others stay what they are.
     id: Option<(u64, u64)>,
     looked: Instant,
     /// What was written last ends a line: a line is not divided between two files.
@@ -39,7 +39,8 @@ impl LogFile {
 
     fn reopen(&mut self) -> io::Result<()> {
         let file = open(&self.path)?;
-        self.id = id(&file)?;
+        // Another name for what the process has already is never moved away.
+        self.id = if is_linked(&self.path) { None } else { id(&file)? };
         (self.file, self.is_told) = (Some(file), false);
         Ok(())
     }
@@ -85,11 +86,15 @@ impl Write for LogFile {
 /// `/dev/stdout` is a link to the descriptor of the process. Nobody but root can put them there.
 const LINKED_NAMES: [&str; 3] = ["/dev/stdout", "/dev/stderr", "/dev/null"];
 
+fn is_linked(path: &Path) -> bool {
+    LINKED_NAMES.iter().any(|name| path == Path::new(name))
+}
+
 /// Opens `path` for appending, and creates it with mode 0640. Parent links owned by another user
 /// are refused when running as root; the last name is not followed when it is a link, unless it is
 /// one of [`LINKED_NAMES`]. What opens must be a regular file, a character device or a pipe.
 fn open(path: &Path) -> io::Result<File> {
-    let linked = LINKED_NAMES.iter().any(|name| path == Path::new(name));
+    let linked = is_linked(path);
     let file = uniproxy_io::file::open_append_no_follow(path, 0o640, linked).map_err(|e| match e.raw_os_error() {
         Some(libc::ELOOP) if !linked => io::Error::other(format!("{}: this is a link: name the file itself", path.display())),
         _ => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
@@ -100,4 +105,34 @@ fn open(path: &Path) -> io::Result<File> {
         return Ok(file);
     }
     Err(io::Error::other(format!("{}: not a regular file, a character device or a pipe", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This test starts itself again with its output in a file.
+    #[test]
+    fn standard_output_in_a_file_is_opened_once() {
+        const CHILD: &str = "UNIPROXY_LOG_TEST_STDOUT";
+        if std::env::var_os(CHILD).is_some() {
+            let mut log = LogFile::open(Path::new("/dev/stdout")).unwrap();
+            let is_file = log.file.as_ref().unwrap().metadata().unwrap().is_file();
+            let number = |log: &LogFile| std::os::fd::AsRawFd::as_raw_fd(log.file.as_ref().unwrap());
+            let before = number(&log);
+            log.looked = Instant::now().checked_sub(2 * LOOK).unwrap();
+            let kept = File::open("/dev/null").unwrap();
+            log.write_all(b"a line of the log\n").unwrap();
+            drop(kept);
+            assert!(is_file && number(&log) == before && log.id.is_none());
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("uniproxy-log-stdout-{}", std::process::id()));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "file::tests::standard_output_in_a_file_is_opened_once", "--nocapture"]).env(CHILD, "1");
+        let status = child.stdout(File::create(&path).unwrap()).status().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(status.success() && text.contains("a line of the log"), "{text}");
+    }
 }

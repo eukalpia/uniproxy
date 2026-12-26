@@ -55,6 +55,12 @@ pub enum CloseReason {
         /// The names of the certificate.
         names: Vec<String>,
     },
+    /// The peer that the handshake names has a session which this connection may not replace (see
+    /// [`super::Session::set_kept_peers`]). Nothing was answered.
+    KeptPeer {
+        /// The name in the handshake.
+        claimed: String,
+    },
     /// The peer answered our hello with this status.
     RejectedHandshake(u16),
     /// The peer sent something we could not accept. A protocol error was sent back.

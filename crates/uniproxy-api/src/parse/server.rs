@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use super::invalid;
+use super::{invalid, server_ref};
 use crate::command::{AdminState, Command, HealthState, ServerCmd, ServerRef, Weight};
 
 pub(super) fn parse_set_server(target: &str, attr: &str, rest: &[&str]) -> Command {
@@ -114,16 +114,9 @@ pub(super) fn server_weight(target: &str, weight: &str) -> Command {
     }
 }
 
-/// `<backend>/<server>`, both parts non-empty. A route's backend is `<listener>/<route>`, so the
-/// server is what follows the last `/`: a server name has no `/` (the configuration refuses one).
+/// `<backend>/<server>`, both parts non-empty.
 pub(super) fn parse_target(s: &str) -> Result<ServerRef, Command> {
-    match s.rsplit_once('/') {
-        Some((be, srv)) if !be.is_empty() && !srv.is_empty() => Ok(ServerRef {
-            backend: be.to_string(),
-            server: srv.to_string(),
-        }),
-        _ => Err(invalid("Require 'backend/server'.")),
-    }
+    server_ref(s).ok_or_else(|| invalid("Require 'backend/server'."))
 }
 
 /// Weight syntax of `server.c` (`server_parse_weight_change_request`): an optional sign and digits

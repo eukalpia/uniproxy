@@ -204,7 +204,10 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         },
         Command::ShowStartupLogs => Response::ok(backend.startup_logs()),
         Command::WaitHelp => Response::ok(WAIT_USAGE),
-        Command::Wait { .. } => Response::err("'wait' is run by the runtime API's driver, which waits between checks.\n"),
+        Command::Wait { .. } => match backend.waited() {
+            Ok(text) => Response::ok(with_newline(text)),
+            Err(why) => Response::err(with_newline(why)),
+        },
         Command::ShowSchemaJson => Response::ok(crate::schema::SCHEMA),
         Command::ShowErrors { proxy, side } => {
             let shown: Vec<_> = backend
@@ -216,11 +219,9 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         }
         Command::ShowEvents(opts) => crate::events::run(opts, session.level(), backend),
         Command::ShowServersState { backend: be } => {
-            if let Some(name) = be
-                && !backend.backend_names().iter().any(|n| n == name)
-            {
+            let Ok(be) = be.as_ref().map(|name| backend.backend_name(name).ok_or(())).transpose() else {
                 return Response::err("No such backend.\n");
-            }
+            };
             let rows: Vec<_> = backend
                 .servers()
                 .into_iter()
@@ -230,11 +231,9 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         }
         Command::ShowBackend => Response::ok(render::render_backends(&backend.backend_names())),
         Command::ShowServersConn { backend: be } => {
-            if let Some(name) = be
-                && !backend.backend_names().iter().any(|n| n == name)
-            {
+            let Ok(be) = be.as_ref().map(|name| backend.backend_name(name).ok_or(())).transpose() else {
                 return Response::err("No such backend.\n");
-            }
+            };
             let mut all = backend.server_conns();
             all.rows.retain(|c| be.as_ref().is_none_or(|name| &c.be_name == name));
             Response::ok(render::render_servers_conn(&all))
@@ -385,6 +384,7 @@ fn lookup_server<'a>(
     backend: &'a mut dyn Backend,
     target: &ServerRef,
 ) -> Result<&'a mut dyn crate::backend::ServerControl, String> {
+    let target = backend.resolve(target);
     if !backend.has_backend(&target.backend) {
         return Err("No such backend.\n".to_string());
     }
@@ -611,16 +611,12 @@ fn clear_table(name: &str, filters: &[DataFilter], key: Option<&str>, backend: &
         table.clear();
         return Response::ok("");
     }
-    let wanted = key.map(|k| table.printed_key(k));
-    let victims: Vec<String> = table
-        .entries()
-        .into_iter()
-        .filter(|e| wanted.as_deref().is_none_or(|w| w == e.key))
-        .filter(|e| filters_match(&e.data, filters))
-        .map(|e| e.key)
-        .collect();
-    for k in victims {
-        table.remove(&k);
+    let Some(key) = key else {
+        table.remove_those(&mut |e| filters_match(&e.data, filters));
+        return Response::ok("");
+    };
+    if let Some(e) = table.entry(key).filter(|e| filters_match(&e.data, filters)) {
+        table.remove(&e.key);
     }
     Response::ok("")
 }

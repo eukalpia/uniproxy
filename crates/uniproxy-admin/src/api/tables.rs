@@ -125,7 +125,8 @@ fn key_text(kt: KeyType, bytes: &[u8]) -> String {
 enum OwnedKey {
     Ip(IpAddr),
     Int(i32),
-    Bytes(Vec<u8>),
+    Str(Vec<u8>),
+    Bin(Vec<u8>),
 }
 
 impl OwnedKey {
@@ -138,7 +139,7 @@ impl OwnedKey {
             },
             KeyType::Ipv6 => OwnedKey::Ip(text.parse::<IpAddr>().map_err(|_| bad())?),
             KeyType::Integer => OwnedKey::Int(text.parse::<i32>().map_err(|_| bad())?),
-            KeyType::String => OwnedKey::Bytes(text.as_bytes().to_vec()),
+            KeyType::String => OwnedKey::Str(text.as_bytes().to_vec()),
             KeyType::Binary => {
                 if text.is_empty() || !text.len().is_multiple_of(2) {
                     return Err(bad());
@@ -147,20 +148,9 @@ impl OwnedKey {
                     .step_by(2)
                     .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
                     .collect();
-                OwnedKey::Bytes(bytes.ok_or_else(bad)?)
+                OwnedKey::Bin(bytes.ok_or_else(bad)?)
             }
         })
-    }
-
-    /// The bytes the table stores for this key, before its length is fitted.
-    fn bytes(&self, kt: KeyType) -> Vec<u8> {
-        match self {
-            OwnedKey::Ip(IpAddr::V4(a)) if kt == KeyType::Ipv6 => a.to_ipv6_mapped().octets().to_vec(),
-            OwnedKey::Ip(IpAddr::V4(a)) => a.octets().to_vec(),
-            OwnedKey::Ip(IpAddr::V6(a)) => a.octets().to_vec(),
-            OwnedKey::Int(i) => i.to_be_bytes().to_vec(),
-            OwnedKey::Bytes(b) => b.clone(),
-        }
     }
 
     /// A key as `entries` prints it (see [`key_text`]); the text of a key that does not parse is
@@ -192,23 +182,16 @@ impl OwnedKey {
                 _ => return Err(bad()),
             }
         }
-        Ok(OwnedKey::Bytes(out))
+        Ok(OwnedKey::Str(out))
     }
 
     fn as_key(&self) -> Key<'_> {
         match self {
             OwnedKey::Ip(a) => Key::Ip(*a),
             OwnedKey::Int(i) => Key::Int(*i),
-            OwnedKey::Bytes(b) => Key::Str(b),
+            OwnedKey::Str(b) => Key::Str(b),
+            OwnedKey::Bin(b) => Key::Bin(b),
         }
-    }
-}
-
-/// The key of a typed `clear table` command as `entries` prints it.
-fn printed_key(kt: KeyType, typed: &str) -> String {
-    match OwnedKey::parse(kt, typed) {
-        Ok(key) => key_text(kt, &key.bytes(kt)),
-        Err(_) => typed.to_owned(),
     }
 }
 
@@ -230,6 +213,11 @@ fn stick_error(e: StickError) -> String {
         StickError::BadValue(_) => "Require a valid integer value to store".into(),
         StickError::BadIndex(_) => "index out of range in this data array".into(),
     }
+}
+
+/// Removes the entry whose key `show table` prints as `key`.
+fn remove(table: &uniproxy_stick::StickTable, key: &str) -> bool {
+    OwnedKey::parse_printed(table.schema().key_type, key).is_ok_and(|key| table.clear_key(&key.as_key()).unwrap_or(false))
 }
 
 impl uniproxy_api::StickTable for TableCtl {
@@ -292,15 +280,17 @@ impl uniproxy_api::StickTable for TableCtl {
         Ok(())
     }
 
-    fn printed_key(&self, typed: &str) -> String {
-        printed_key(self.table.schema().key_type, typed)
+    fn remove(&mut self, key: &str) -> bool {
+        remove(&self.table, key)
     }
 
-    fn remove(&mut self, key: &str) -> bool {
-        let Ok(owned) = OwnedKey::parse_printed(self.table.schema().key_type, key) else {
-            return false;
-        };
-        self.table.clear_key(&owned.as_key()).unwrap_or(false)
+    fn remove_those(&mut self, is_doomed: &mut dyn FnMut(&TableEntry) -> bool) {
+        self.for_each_entry(&mut |e| {
+            if is_doomed(&e) {
+                remove(&self.table, &e.key);
+            }
+            true
+        });
     }
 
     fn clear(&mut self) -> usize {
@@ -339,7 +329,6 @@ mod tests {
         let mut ctl = TableCtl::new(&table, Instant::now());
         // `show table` prints the key `a b` as `a\ b`. Looking up or removing by the typed/printed
         // text must target the exact entry without touching `a\ b`.
-        assert_eq!(ctl.printed_key("a b"), "a\\ b");
         rt::block_on(async {
             assert_eq!(ctl.entry("a b").map(|e| e.key), Some("a\\ b".to_string()));
             assert_eq!(ctl.entry("a\\ b").map(|e| e.key), Some("a\\\\\\ b".to_string()));
@@ -392,5 +381,85 @@ mod tests {
             assert_eq!(seen, vec!["pinned"]);
             assert_eq!(ctl.entries().len(), 1);
         });
+    }
+
+    fn of(key_type: KeyType, key_len: usize) -> Arc<uniproxy_stick::StickTable> {
+        let schema = TableSchema { key_type, key_len, size: 10_000, data: vec![(DataType::ConnCnt, None)], ..table().schema().clone() };
+        Arc::new(uniproxy_stick::StickTable::new(schema, 1).unwrap())
+    }
+
+    /// What the endpoint does with `command` for the table `t`.
+    fn command(table: &Arc<uniproxy_stick::StickTable>, command: &str) -> String {
+        struct One(TableCtl);
+        impl uniproxy_api::Backend for One {
+            fn info(&self) -> uniproxy_api::Info {
+                Default::default()
+            }
+            fn stats(&self) -> Vec<uniproxy_api::StatRow> {
+                Vec::new()
+            }
+            fn servers(&self) -> Vec<uniproxy_api::ServerState> {
+                Vec::new()
+            }
+            fn backend_names(&self) -> Vec<String> {
+                Vec::new()
+            }
+            fn server(&mut self, _: &str, _: &str) -> Option<&mut dyn uniproxy_api::ServerControl> {
+                None
+            }
+            fn frontend(&mut self, _: &str) -> Option<&mut dyn uniproxy_api::FrontendControl> {
+                None
+            }
+            fn table(&mut self, _: &str) -> Option<&mut dyn uniproxy_api::StickTable> {
+                Some(&mut self.0)
+            }
+        }
+        let mut one = One(TableCtl::new(table, Instant::now()));
+        let command = uniproxy_api::parse_line(command).unwrap().remove(0);
+        rt::block_on(async { uniproxy_api::execute(&command, &mut uniproxy_api::Session::new(uniproxy_api::Level::Admin), &mut one).text })
+    }
+
+    #[test]
+    fn a_binary_key_is_typed_as_it_is_printed() {
+        let table = of(KeyType::Binary, 4);
+        for key in ["00ff1020", "0a", "0b0c0d0e0f"] {
+            assert_eq!(command(&table, &format!("set table t key {key} data.conn_cnt 7")), "", "{key}");
+            assert!(command(&table, &format!("show table t key {key}")).contains(" conn_cnt=7\n"), "{key}");
+        }
+        // They are filled up and cut to the length of the table's keys.
+        let shown = command(&table, "show table t");
+        assert!(["00ff1020", "0a000000", "0b0c0d0e"].iter().all(|k| shown.contains(&format!(" key={k} "))), "{shown}");
+        command(&table, "clear table t key 0b0c0d0e0f");
+        command(&table, "clear table t key 0a");
+        assert_eq!(table.len(), 1);
+        assert!(command(&table, "set table t key 0g data.conn_cnt 7").contains("Invalid key"));
+        command(&table, "clear table t data.conn_cnt eq 6");
+        assert_eq!(table.len(), 1);
+        command(&table, "clear table t data.conn_cnt eq 7");
+        assert_eq!(table.len(), 0);
+    }
+
+    #[test]
+    fn a_string_that_is_longer_than_the_keys_names_the_entry_it_was_cut_to() {
+        let table = of(KeyType::String, 5);
+        for key in ["alphabet", "beta"] {
+            command(&table, &format!("set table t key {key} data.conn_cnt 1"));
+        }
+        assert!(command(&table, "show table t").contains(" key=alph "));
+        command(&table, "clear table t key alphabet data.conn_cnt gt 1");
+        assert_eq!(table.len(), 2, "the filter keeps it");
+        command(&table, "clear table t key alphabet");
+        assert!(table.lookup(&Key::Str(b"alph")).unwrap().is_none() && table.len() == 1);
+    }
+
+    #[test]
+    fn a_filter_clears_all_that_match_in_a_table_of_many_pages() {
+        let table = of(KeyType::Integer, 0);
+        for i in 0..5_000 {
+            table.lookup_or_insert(&Key::Int(i), 0).unwrap().set(DataType::ConnCnt, 0, Value::Uint(i as u32 % 5), 0).unwrap();
+        }
+        command(&table, "clear table t data.conn_cnt ne 3");
+        assert_eq!(table.len(), 1_000);
+        assert!(table.lookup(&Key::Int(3)).unwrap().is_some() && table.lookup(&Key::Int(4)).unwrap().is_none());
     }
 }

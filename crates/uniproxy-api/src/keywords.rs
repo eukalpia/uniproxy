@@ -114,7 +114,7 @@ pub const DOCUMENTED: &[(&str, Level)] = &[
     ("show activity", O),
     ("show anon", U),
     ("show backend", U),
-    ("show cache", U),
+    ("show cache", A),
     ("show cli level", U),
     ("show cli sockets", U),
     ("show default-server", U),

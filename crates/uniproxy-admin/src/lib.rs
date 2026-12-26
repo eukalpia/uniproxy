@@ -16,6 +16,7 @@ mod guard;
 mod pages;
 mod request;
 mod stats_page;
+mod waiting;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use budget::{Budget, SMALL_REPLY_EXEMPT};
 use pages::Reply;
+use request::Request;
 use uniproxy_acl::lists::Lists;
 use uniproxy_api::Level;
 use uniproxy_buf::Buf;
@@ -37,6 +39,7 @@ use uniproxy_rt::{self as rt, AsyncStream, LocalAccept, TcpStream};
 use uniproxy_stats::Snapshot;
 use uniproxy_stick::StickTable;
 use uniproxy_tls::ServedCerts;
+use waiting::Waiting;
 
 /// Makes servers for `add server`, as the configuration would have them.
 pub trait ServerMaker: Send {
@@ -177,8 +180,8 @@ impl Admin {
     }
 }
 
-/// Clients served at once. Whoever keeps connections open here must not use up the descriptors
-/// that the proxy needs.
+/// Requests answered at once. Whoever keeps connections open here must not use up the descriptors
+/// that the proxy needs. (Those that have not sent their request are counted in [`waiting`].)
 const MAX_CLIENTS: usize = 256;
 
 /// How long a client may take to receive its answer.
@@ -198,18 +201,42 @@ where
     F: Fn(TcpStream) -> Fut + 'static,
     Fut: Future<Output = Option<S>> + 'static,
 {
-    let (accept, admin, clients) = (accept.into(), Rc::new(admin), Rc::new(Cell::new(0)));
+    serve_at_most(waiting::MAX_WAITING, accept.into(), admin, handshake).await;
+}
+
+/// [`serve`], with room for `waiting` connections that have not sent their request.
+async fn serve_at_most<S, F, Fut>(waiting: usize, accept: LocalAccept, admin: Admin, handshake: F)
+where
+    S: AsyncStream + 'static,
+    F: Fn(TcpStream) -> Fut + 'static,
+    Fut: Future<Output = Option<S>> + 'static,
+{
+    let (admin, clients, waiting) = (Rc::new(admin), Rc::new(Cell::new(0)), Waiting::new(waiting));
     let budget = Budget::default();
     let handshake = Rc::new(handshake);
-    while let Some((tcp, _)) = accept.accept_until_shutdown().await {
-        if let Some(place) = Place::take(&clients) {
-            let (admin, budget, handshake) = (admin.clone(), budget.clone(), handshake.clone());
-            rt::spawn(async move {
-                if let Some(s) = handshake(tcp).await {
-                    answer(&s, &admin, &budget).await;
+    while let Some((tcp, peer)) = accept.accept_until_shutdown().await {
+        let (place, is_full) = waiting.enter(peer.ip());
+        let (admin, clients, budget, handshake) = (admin.clone(), clients.clone(), budget.clone(), handshake.clone());
+        let unanswered = Unanswered::new();
+        rt::spawn(async move {
+            let request = async {
+                let s = handshake(tcp).await?;
+                let request = request::read(&s).await;
+                Some((s, request))
+            };
+            let read = place.hold(request).await;
+            drop(place);
+            if let Some(Some((s, request))) = read {
+                match Place::take(&clients) {
+                    Some(_place) => answer(&s, request, &admin, &budget).await,
+                    None => send_reply(&s, Reply::busy("too many requests at once\n").into_bytes()).await,
                 }
-                drop(place);
-            });
+            }
+            drop(unanswered);
+        });
+        if is_full {
+            // The one that had to go closes its connection before the next one is taken.
+            rt::yield_now().await;
         }
     }
 }
@@ -225,6 +252,21 @@ pub fn finish() {
     }
 }
 
+struct Unanswered;
+
+impl Unanswered {
+    fn new() -> Unanswered {
+        UNANSWERED.fetch_add(1, SeqCst);
+        Unanswered
+    }
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        UNANSWERED.fetch_sub(1, SeqCst);
+    }
+}
+
 /// One of the [`MAX_CLIENTS`] places.
 struct Place(Rc<Cell<usize>>);
 
@@ -233,7 +275,6 @@ impl Place {
         let free = clients.get() < MAX_CLIENTS;
         free.then(|| {
             clients.set(clients.get() + 1);
-            UNANSWERED.fetch_add(1, SeqCst);
             Place(clients.clone())
         })
     }
@@ -242,12 +283,11 @@ impl Place {
 impl Drop for Place {
     fn drop(&mut self) {
         self.0.set(self.0.get() - 1);
-        UNANSWERED.fetch_sub(1, SeqCst);
     }
 }
 
-async fn answer<S: AsyncStream>(s: &S, admin: &Admin, budget: &Budget) {
-    let request = match request::read(s).await {
+async fn answer<S: AsyncStream>(s: &S, request: Result<Request, request::Unread>, admin: &Admin, budget: &Budget) {
+    let request = match request {
         Ok(request) => request,
         Err(request::Unread::Gone) => return,
         Err(request::Unread::Bad(why)) => {
@@ -348,6 +388,11 @@ mod tests {
         }
     }
 
+    async fn read_and_answer(s: &MockStream, admin: &Admin, budget: &Budget) {
+        let request = request::read(s).await;
+        answer(s, request, admin, budget).await;
+    }
+
     struct MockStream {
         rx: RefCell<Vec<u8>>,
         pos: Cell<usize>,
@@ -420,7 +465,7 @@ mod tests {
                 outputs.push(tx);
                 let (admin, budget, finished) = (admin.clone(), budget.clone(), finished.clone());
                 rt::spawn(async move {
-                    answer(&stream, &admin, &budget).await;
+                    read_and_answer(&stream, &admin, &budget).await;
                     finished.set(finished.get() + 1);
                 });
             }
@@ -450,7 +495,7 @@ mod tests {
                 "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
                 None,
             );
-            answer(&health_s, &admin, &budget).await;
+            read_and_answer(&health_s, &admin, &budget).await;
             assert!(health_tx.borrow().starts_with(b"HTTP/1.1 200 "));
 
             // An authenticated operator bypasses the unauthenticated cap and gets 200 immediately.
@@ -458,7 +503,7 @@ mod tests {
                 "POST /api HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nContent-Length: 9\r\n\r\nshow info",
                 None,
             );
-            answer(&adm_s, &admin, &budget).await;
+            read_and_answer(&adm_s, &admin, &budget).await;
             let adm_text = String::from_utf8_lossy(&adm_tx.borrow()).into_owned();
             assert!(adm_text.starts_with("HTTP/1.1 200 "), "{adm_text}");
             assert!(adm_text.contains("Name: UniProxy"), "{adm_text}");
@@ -483,6 +528,86 @@ mod tests {
         });
     }
 
+    /// The endpoint on a port of its own, with room for `waiting` connections without a request.
+    fn endpoint(waiting: usize) -> std::net::SocketAddr {
+        let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = listener.local_addr().unwrap();
+        rt::spawn(serve_at_most(waiting, listener.into(), test_admin(Some("secret-token")), |tcp| async move { Some(tcp) }));
+        addr
+    }
+
+    /// Runs what blocks on a thread of its own while the endpoint serves.
+    async fn beside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let thread = std::thread::spawn(work);
+        while !thread.is_finished() {
+            rt::sleep(Duration::from_millis(2)).await;
+        }
+        thread.join().unwrap()
+    }
+
+    fn connect(addr: std::net::SocketAddr) -> std::net::TcpStream {
+        let s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s
+    }
+
+    fn ask(mut s: std::net::TcpStream, text: &str) -> String {
+        use std::io::{Read, Write};
+        s.write_all(text.as_bytes()).unwrap();
+        let mut got = String::new();
+        s.read_to_string(&mut got).unwrap();
+        got
+    }
+
+    const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    const INFO: &str = "POST /api HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nContent-Length: 14\r\n\r\nshow cli level";
+
+    #[test]
+    fn connections_that_say_nothing_do_not_keep_others_from_an_answer() {
+        use std::io::{Read, Write};
+        rt::block_on(async {
+            let addr = endpoint(4);
+            beside(move || {
+                let mut silent: Vec<_> = (0..4).map(|_| connect(addr)).collect();
+                // Some have begun their request, and do not go on.
+                silent[1].write_all(b"GET /healthz HT").unwrap();
+                silent[2].write_all(&INFO.as_bytes()[..INFO.len() - 5]).unwrap();
+                for _ in 0..3 {
+                    assert!(ask(connect(addr), HEALTH).starts_with("HTTP/1.1 200 "));
+                    assert!(ask(connect(addr), INFO).ends_with("\r\n\r\nadmin\n"));
+                    silent.push(connect(addr));
+                }
+                // Those that have waited longest had to go; the last ones are still there.
+                assert_eq!(silent[0].read(&mut [0; 16]).unwrap(), 0);
+                assert!(ask(silent.pop().unwrap(), HEALTH).starts_with("HTTP/1.1 200 "));
+            })
+            .await;
+        });
+    }
+
+    #[test]
+    fn who_asks_all_the_time_and_all_at_once_is_answered_each_time() {
+        rt::block_on(async {
+            // There is room for exactly as many as there are.
+            let addr = endpoint(32);
+            beside(move || {
+                // Many jobs that begin at the same moment, each with several requests.
+                let jobs: Vec<_> = (0..32)
+                    .map(|n| {
+                        std::thread::spawn(move || {
+                            for _ in 0..20 {
+                                let text = if n % 2 == 0 { HEALTH } else { INFO };
+                                assert!(ask(connect(addr), text).starts_with("HTTP/1.1 200 "));
+                            }
+                        })
+                    })
+                    .collect();
+                jobs.into_iter().for_each(|job| job.join().unwrap());
+            })
+            .await;
+        });
+    }
+
     #[test]
     fn honest_concurrent_unauthenticated_monitoring_requests_all_succeed() {
         rt::block_on(async {
@@ -501,7 +626,7 @@ mod tests {
                 outputs.push(tx);
                 let (admin, budget, done) = (admin.clone(), budget.clone(), done.clone());
                 rt::spawn(async move {
-                    answer(&stream, &admin, &budget).await;
+                    read_and_answer(&stream, &admin, &budget).await;
                     done.set(done.get() + 1);
                 });
             }

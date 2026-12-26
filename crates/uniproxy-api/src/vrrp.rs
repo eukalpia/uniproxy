@@ -5,6 +5,8 @@
 
 use std::fmt::Write;
 
+use crate::peers::prom_label;
+
 /// The sections of the configuration, in its order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VrrpState {
@@ -133,8 +135,7 @@ pub fn show(state: &VrrpState, only: Option<&str>, now: u64) -> Option<String> {
     found.then_some(out)
 }
 
-/// The state as Prometheus text; nothing without sections. (The names of sections and interfaces have no
-/// letters that would have to be escaped.)
+/// The state as Prometheus text; nothing without sections.
 pub fn prometheus(state: &VrrpState, out: &mut String) {
     if state.sections.is_empty() {
         return;
@@ -142,7 +143,7 @@ pub fn prometheus(state: &VrrpState, out: &mut String) {
     let mut family = |name: &str, kind: &str, help: &str, rows: &dyn Fn(&VrrpSection, &str, &mut String)| {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
         for s in &state.sections {
-            rows(s, &format!("section=\"{}\",interface=\"{}\",id=\"{}\"", s.name, s.interface, s.id), out);
+            rows(s, &format!("section=\"{}\",interface=\"{}\",id=\"{}\"", prom_label(&s.name), prom_label(&s.interface), s.id), out);
         }
     };
     family("uniproxy_vrrp_state", "gauge", "What this machine is for the shared addresses: 1 for the current state.", &|s, labels, out| {

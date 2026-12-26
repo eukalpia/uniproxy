@@ -47,6 +47,8 @@ pub struct Session {
     /// authenticated it. The peer named in the handshake must be one of them.
     certificate: Option<Vec<String>>,
     busy: bool,
+    /// Peers whose sessions this connection may not replace.
+    kept_peers: Vec<String>,
     pid: u32,
     rel_pid: u32,
     downgraded: bool,
@@ -105,6 +107,7 @@ impl Session {
             known_peers: vec![remote_name.to_owned()],
             certificate: None,
             busy: false,
+            kept_peers: Vec::new(),
             pid: 0,
             rel_pid: DEFAULT_RELATIVE_PID,
             downgraded: false,
@@ -171,6 +174,13 @@ impl Session {
         self
     }
 
+    /// Accepting side, while the handshake lasts: peers that have a session already which this
+    /// connection may not replace. One that names such a peer is closed without an answer: a HAProxy
+    /// tries again after that, but never after a 300.
+    pub fn set_kept_peers(&mut self, names: Vec<String>) {
+        self.kept_peers = names;
+    }
+
     /// Speak protocol minor 0. Used after the peer refused 2.1 with 502. Updates then go out
     /// untimed.
     pub fn with_downgrade(mut self) -> Self {
@@ -178,10 +188,17 @@ impl Session {
         self
     }
 
-    /// Whether we are not up to date. Sets FINISHED (true) or PARTIAL (false) in the resync.
+    /// See [`Session::set_up_to_date`].
     pub fn with_up_to_date(mut self, up_to_date: bool) -> Self {
         self.up_to_date = up_to_date;
         self
+    }
+
+    /// Whether we have everything there is, which is what the peer is told at the end of a full
+    /// answer: FINISHED, or PARTIAL, and then it asks another one too. What counts is the moment
+    /// when the end is sent, so the host says it whenever it may have changed.
+    pub fn set_up_to_date(&mut self, up_to_date: bool) {
+        self.up_to_date = up_to_date;
     }
 
     /// The shard of the member: only the entries of this shard are sent to it. 0 (the default)
@@ -261,12 +278,6 @@ impl Session {
         self.learning = true;
         self.out.push_back(control_frame(CTRL_RESYNC_REQUEST));
         true
-    }
-
-    /// Marks this session as learning from the peer without sending a request. The new
-    /// process uses this when the old one teaches on connect.
-    pub fn expect_resync(&mut self) {
-        self.learning = true;
     }
 
     /// Acknowledged update per table name. Store it, then pass it to

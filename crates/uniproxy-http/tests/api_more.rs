@@ -402,3 +402,23 @@ fn show_stat_selects_by_the_proxy_id_and_the_server_number() {
     assert_eq!(rows.len(), 1, "{only_backend}");
     assert_eq!(cell(&rows[0], "type"), "1", "{only_backend}");
 }
+
+#[test]
+fn every_command_for_a_backend_takes_its_number() {
+    with_numbered(9, 5, |r| {
+        let run = |command: &str| api(r.admin, command, Some(TOKEN));
+        for command in ["unpublish backend #9", "publish backend #9"] {
+            assert_eq!(run(command).trim(), "", "{command}");
+        }
+        assert!(run("enable dynamic-cookie backend #9").contains("This backend has no cookie."));
+        for command in ["show servers conn #9", "show sess backend #9", "show sess server #9/#5"] {
+            assert!(!run(command).contains("No such"), "{command}: {}", run(command));
+        }
+        assert!(run("show servers state #9").contains(" a.test 5 "));
+        assert!(run("wait 1ms be-unknown #9").starts_with("Failed. "));
+        for command in ["unpublish backend #8", "show servers state #8", "show sess backend #8", "wait 1ms srv-removable #8/#5"] {
+            assert!(run(command).contains("No such backend."), "{command}: {}", run(command));
+        }
+        assert!(run("wait 1ms be-unknown #8").starts_with("Done."));
+    });
+}

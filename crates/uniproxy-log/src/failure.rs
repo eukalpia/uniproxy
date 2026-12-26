@@ -29,6 +29,8 @@ pub struct FailRecord<'a> {
 /// ```
 ///
 /// Example: `2023-11-14T22:13:20.123Z 192.0.2.7:40000 https-in Connection error during SSL handshake`
+///
+/// A control byte of the message is written as `#XX`.
 pub fn format_failure_default(rec: &FailRecord<'_>, lb: &mut LineBuf<'_>) {
     lb.push_timestamp(rec.ts);
     lb.push_str(" ");
@@ -36,7 +38,7 @@ pub fn format_failure_default(rec: &FailRecord<'_>, lb: &mut LineBuf<'_>) {
     lb.push_str(" ");
     lb.push_escaped(rec.frontend);
     lb.push_str(" ");
-    lb.push_str(rec.message);
+    lb.push_logline(rec.message.as_bytes());
 }
 
 /// Writes one JSON object (without a trailing newline):

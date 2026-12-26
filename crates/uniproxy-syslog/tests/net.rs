@@ -325,7 +325,7 @@ fn a_server_whose_name_nobody_has_looked_up_gets_its_lines() {
     let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
     rx.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let port = rx.local_addr().unwrap().port();
-    let named = targets_with(&[&format!("udp4@localhost:{port} format raw local0 info")]);
+    let named = targets_with(&[&format!("udp4@localhost:{port} len 65535 format raw local0 info")]);
     // Longer than a datagram may be: it is lost, and the next one is not.
     let long = vec![b'x'; 65_534];
     let _ = named.send(&LogRecord { message: &long, ..rec(Level::Info, b"") });
@@ -340,4 +340,11 @@ fn a_server_whose_name_nobody_has_looked_up_gets_its_lines() {
         };
         assert_eq!(&got[..n], [line, b"\n"].concat());
     }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while named.stats()[0].sent < 2 {
+        assert!(Instant::now() < deadline, "{:?}", named.stats());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stats = &named.stats()[0];
+    assert!(stats.sent == 2 && stats.errors > 0, "the lost one is an error and nothing else: {stats:?}");
 }

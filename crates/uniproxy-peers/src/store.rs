@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use crate::error::Error;
-use crate::table::{KeyType, Scalar, TableDef};
+use crate::table::{KeyType, Scalar, TableDef, string_key};
 
 /// Default entry bound of a store. Peers can create entries, so the bound keeps a hostile
 /// peer from exhausting memory.
@@ -92,7 +92,7 @@ impl TableStore {
                 Ok(be) => i32::from_be_bytes(be).to_ne_bytes().to_vec(),
                 Err(_) => key.to_vec(),
             },
-            KeyType::Str => key[..key.iter().position(|&b| b == 0).unwrap_or(key.len())].to_vec(),
+            KeyType::Str => string_key(key, self.def.key_len).to_vec(),
             KeyType::Ipv4 | KeyType::Ipv6 | KeyType::Bin => key.to_vec(),
         };
         crate::shard::shard_with_seed(&hashed, self.seed, self.shards)
@@ -139,6 +139,7 @@ impl TableStore {
     pub fn upsert(&mut self, now: u64, key: &[u8], values: Vec<Vec<Scalar>>) -> Result<u32, Error> {
         self.def.validate_key(key)?;
         self.def.validate_values(&values)?;
+        let key = if self.def.key_type == KeyType::Str { string_key(key, self.def.key_len) } else { key };
         if self.max_entries == 0 {
             return Err(Error::Full);
         }

@@ -106,12 +106,11 @@ pub(super) async fn accept(hub: Rc<Hub>, from: LocalAccept) {
             if let Some((s, serial)) = hub.session(Role::Accept, &hub.local, allow_self, false) {
                 let mut s = match names {
                     Some(n) => s.with_certificate_names(n),
-                    None => s,
+                    None => {
+                        peer.ip().into_iter().for_each(|ip| hub.comes_from(serial, ip));
+                        s
+                    }
                 };
-                // Our own name is the old process of a reload teaching us: we learn from it.
-                if allow_self {
-                    s.expect_resync();
-                }
                 run(&hub, &conn, &mut s, serial, None).await;
             }
         });
@@ -239,7 +238,7 @@ async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach: Option
             break;
         }
         if sending.is_none() {
-            let batch = frames(s, hub.max_frames);
+            let batch = frames(hub, s);
             if batch.is_empty() && s.more_work() {
                 // The sender passed over its budget of entries: the others get the thread, and
                 // the next frames go out without waiting for anything from the network.
@@ -270,8 +269,7 @@ async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach: Option
         if let Some((r, buf)) = got {
             receiving = None;
             if matches!(r, Ok(n) if n > 0) {
-                let events = s.feed(buf.as_slice());
-                hub.handle(s, serial, events);
+                receive(hub, s, serial, buf.as_slice());
             } else {
                 s.close();
             }
@@ -287,10 +285,20 @@ async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach: Option
     hub.ended(s.remote_name(), serial);
 }
 
-/// The next frames of the session, about [`BATCH`] bytes and at most `most` of them.
-fn frames(s: &mut Session, most: usize) -> Vec<u8> {
+/// What has come from the peer.
+pub(super) fn receive(hub: &Hub, s: &mut Session, serial: u64, data: &[u8]) {
+    if !s.is_established() {
+        s.set_kept_peers(hub.kept_from(serial));
+    }
+    let events = s.feed(data);
+    hub.handle(s, serial, events);
+}
+
+/// The next frames of the session: about [`BATCH`] bytes, and no more frames than the section sends at once.
+pub(super) fn frames(hub: &Hub, s: &mut Session) -> Vec<u8> {
+    s.set_up_to_date(hub.is_up_to_date(s.remote_name()));
     let mut batch = Vec::new();
-    for _ in 0..most.max(1) {
+    for _ in 0..hub.max_frames.max(1) {
         let Some(frame) = s.poll_output() else { break };
         batch.extend_from_slice(&frame);
         if batch.len() >= BATCH {

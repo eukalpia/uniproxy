@@ -245,3 +245,42 @@ fn a_server_added_with_an_id_and_a_guid_keeps_them() {
     assert_eq!(site.api("del server app/c"), "Server deleted.\n");
     assert_eq!(site.api(&format!("add server app/d 127.0.0.1:{a} guid srv-c")), "New server registered.\n");
 }
+
+/// The number of a backend stands for its name.
+#[test]
+fn a_server_is_added_to_a_backend_by_its_number() {
+    let (a, b) = (says("a"), says("b"));
+    let site = Site::new("add-by-number", a, "        id: 7\n");
+    let said = site.api(&format!("add server #7/b 127.0.0.1:{b}"));
+    assert!(said.contains("New server registered."), "{said}");
+    site.api("set server #7/b state ready");
+    assert_eq!(who(site.port), names(&["a", "b"]));
+    site.api("set server #7/b state maint");
+    let said = site.api("wait 5s srv-removable #7/b; del server #7/b");
+    assert_eq!(said.trim(), "Done.\nServer deleted.");
+}
+
+/// A server that has no name is called by its address, and that may have a `/`, as may the name of a route's backend.
+#[test]
+fn a_server_without_a_name_is_found_by_its_address_with_a_slash() {
+    let (port, stream, admin) = (free_port(), free_port(), free_port());
+    let text = format!(
+        "listen: {{http: \"127.0.0.1:{port}\", https: off, admin: \"127.0.0.1:{admin}\"}}\napi: {{token: {TOKEN}}}\nsites:\n  \"*\":\n    tls: off\n    \
+         routes:\n      - name: app\n        path: \"/*\"\n        id: 9\n        to: [\"unix:/run/none/a.sock\", \"unix:/run/none/b.sock\"]\n\
+         tcp:\n  - listen: \"127.0.0.1:{stream}\"\n    to: [\"127.0.0.1:1\"]\n    routes:\n      - name: own\n        if: \"{{ src 10.0.0.0/8 }}\"\n        to: [\"unix:/run/none/c.sock\"]\n"
+    );
+    let _running = start(&write_config("unnamed-unix", &text));
+    let run = |command: &str| api(admin, TOKEN, command).trim().to_owned();
+    let own = format!("tcp:127.0.0.1:{stream}/own/unix:/run/none/c.sock");
+    for server in ["app/unix:/run/none/a.sock", "#9/unix:/run/none/b.sock", &own] {
+        assert_eq!(run(&format!("set weight {server} 7")), "", "{server}");
+        assert_eq!(run(&format!("get weight {server}")), "7 (initial 1)", "{server}");
+        assert_eq!(run(&format!("clear counters server {server}")), "Server counters cleared.", "{server}");
+        for command in [format!("show sess server {server}"), format!("wait 1ms srv-removable {server}"), format!("del server {server}")] {
+            assert!(!run(&command).contains("No such"), "{command}: {}", run(&command));
+        }
+    }
+    assert!(run("wait 1ms srv-unknown app/unix:/run/none/x.sock").starts_with("Done."));
+    assert_eq!(run("get weight app/unix:/run/none/x.sock"), "No such server.");
+    assert_eq!(run("get weight none/unix:/run/none/a.sock"), "No such backend.");
+}

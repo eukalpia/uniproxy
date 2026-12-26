@@ -180,6 +180,21 @@ fn dashboard_script_has_no_unsafe_sinks() {
     });
 }
 
+/// The buttons of a server work when its name and that of its backend may go into a command as they are.
+#[test]
+fn dashboard_commands_take_the_names_of_routes_and_of_sockets() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let admin = admin_for(&b, None);
+        let js = client(move || text(&get(admin, "/ui/app.js"))).await;
+        let class = js.split("SAFE_NAME = /^[").nth(1).and_then(|s| s.split("]{1,200}$/").next()).expect("the names it takes");
+        // Without a class like \s, a negation, and what splits, ends or quotes a command.
+        let letters = class.replace("\\/", "/").replace("\\[", "[").replace("\\]", "]");
+        assert!(letters.contains('/') && !letters.starts_with('^'), "{class}");
+        assert!(letters.chars().all(|c| c.is_ascii_alphanumeric() || "._:#/[]-".contains(c)), "{class}");
+    });
+}
+
 #[test]
 fn dashboard_reads_the_fields_it_needs_and_its_commands_work_with_the_names_stats_report() {
     rt::block_on(async {
