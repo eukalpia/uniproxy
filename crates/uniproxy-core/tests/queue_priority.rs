@@ -17,7 +17,7 @@ fn of(class: i64, offset_ms: i64) -> Priority {
 
 /// Gives the one place back again and again, and returns the names of those who have got it, in their
 /// order.
-fn served<'a>(held: uniproxy_core::lb::Lease, mut waiting: Vec<(&'a str, Asks)>) -> Vec<&'a str> {
+fn served(held: uniproxy_core::lb::Lease, mut waiting: Vec<(&'static str, Asks)>) -> Vec<&'static str> {
     let (mut held, mut order) = (Some(held), Vec::new());
     while !waiting.is_empty() {
         drop(held.take());
