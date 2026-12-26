@@ -10,8 +10,12 @@ use crate::name::{MAX_NAME_WIRE, Name};
 
 /// Type A (RFC 1035).
 pub const TYPE_A: u16 = 1;
+/// Type NS (RFC 1035).
+pub const TYPE_NS: u16 = 2;
 /// Type CNAME (RFC 1035).
 pub const TYPE_CNAME: u16 = 5;
+/// Type SOA (RFC 1035).
+pub const TYPE_SOA: u16 = 6;
 /// Type AAAA (RFC 3596).
 pub const TYPE_AAAA: u16 = 28;
 /// TXT (RFC 1035 section 3.3.14): one or more character strings.
@@ -32,6 +36,8 @@ pub const RCODE_SERVFAIL: u8 = 2;
 pub const RCODE_NXDOMAIN: u8 = 3;
 /// RCODE REFUSED.
 pub const RCODE_REFUSED: u8 = 5;
+/// The bit of the header that asks a server to look further than its own zones.
+const RECURSION_DESIRED: u16 = 0x0100;
 
 /// Most compression pointers followed while decoding one name.
 pub const MAX_POINTER_JUMPS: usize = 128;
@@ -85,6 +91,10 @@ pub enum RData {
     Aaaa(Ipv6Addr),
     /// CNAME record.
     Cname(Name),
+    /// NS record: a server of the zone.
+    Ns(Name),
+    /// SOA record: the first name in it, the primary server of the zone. The rest is not kept.
+    Soa(Name),
     /// TXT record: its character strings, in order (at most [`MAX_TXT_STRINGS`]).
     Txt(Vec<Vec<u8>>),
     /// SRV record (RFC 2782).
@@ -186,9 +196,18 @@ pub fn is_truncated(message: &[u8]) -> bool {
 ///
 /// `udp_payload_size` is announced in the OPT class field (RFC 6891).
 pub fn encode_query(id: u16, name: &Name, qtype: u16, udp_payload_size: u16) -> Vec<u8> {
+    query(id, RECURSION_DESIRED, name, qtype, udp_payload_size)
+}
+
+/// [`encode_query`] for a server of the zone itself: it is asked for what it has, not to look further.
+pub fn encode_direct_query(id: u16, name: &Name, qtype: u16, udp_payload_size: u16) -> Vec<u8> {
+    query(id, 0, name, qtype, udp_payload_size)
+}
+
+fn query(id: u16, flags: u16, name: &Name, qtype: u16, udp_payload_size: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(12 + name.as_wire().len() + 4 + 11);
     out.extend_from_slice(&id.to_be_bytes());
-    out.extend_from_slice(&0x0100u16.to_be_bytes()); // RD
+    out.extend_from_slice(&flags.to_be_bytes());
     out.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
     out.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
     out.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
@@ -234,6 +253,26 @@ impl Message {
             authority,
             additional,
         })
+    }
+
+    /// The last additional record of a message and where it begins: a signature (TSIG) is there, and is of
+    /// all that is before it.
+    pub fn decode_last_additional(buf: &[u8]) -> Result<Option<(usize, Record)>, DecodeError> {
+        let mut r = Reader { buf, pos: 0 };
+        let header = r.header()?;
+        for _ in 0..header.qdcount {
+            r.question()?;
+        }
+        for _ in 0..u32::from(header.ancount) + u32::from(header.nscount) {
+            r.record()?;
+        }
+        let mut last = None;
+        for _ in 0..header.arcount {
+            let at = r.pos;
+            last = Some((at, r.record()?));
+        }
+        // What comes after it is of no signature.
+        Ok(last.filter(|_| r.pos == buf.len()))
     }
 
     /// Decodes the header and the question section only.
@@ -384,6 +423,21 @@ impl Reader<'_> {
                 RData::Aaaa(Ipv6Addr::from(octets))
             }
             TYPE_CNAME => RData::Cname(self.name()?),
+            // (A broken one is no reason to refuse a message that was asked for something else.)
+            TYPE_NS | TYPE_SOA => {
+                let read = self.name();
+                match (read, rtype) {
+                    (Ok(name), TYPE_NS) if self.pos == end => RData::Ns(name),
+                    (Ok(name), TYPE_SOA) if self.pos < end => {
+                        self.pos = end;
+                        RData::Soa(name)
+                    }
+                    _ => {
+                        self.pos = start;
+                        RData::Other(self.bytes(rdlen)?.to_vec())
+                    }
+                }
+            }
             TYPE_TXT => {
                 // Each string is a length byte and that many bytes, all inside RDLENGTH. A record with
                 // more strings than the reader takes is not an error of the message: it is ignored.
