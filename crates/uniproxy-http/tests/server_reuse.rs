@@ -92,7 +92,7 @@ fn what_may_follow_an_answer_without_a_body_is_nobodys_answer() {
             for _ in 0..5 {
                 let none = one(p, b"GET /none HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
                 assert_eq!((none.status, none.header("transfer-encoding")), (204, None));
-                std::thread::sleep(Duration::from_millis(60));
+                // (At once: the rest of the first answer is still on its way.)
                 assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").map(|r| r.body), Some(b"page".to_vec()));
             }
         })
