@@ -255,6 +255,56 @@ fn clients_of_http2_and_http3_are_asked_about_as_well() {
     });
 }
 
+/// A service may take credentials for those of the whole connection (Negotiate, NTLM). A question about
+/// somebody else must not go over it.
+#[test]
+fn who_has_signed_in_vouches_for_nobody_else() {
+    rt::block_on(async {
+        let app = backend(|_| ok("secret"));
+        let p = proxy(&sites(ALL, app.addr, crate::own_connections::signs_connections_in()), HttpOptions::default());
+        let ask = move |fields: &'static str| client(move || one(p, &get("/", fields)).unwrap().status);
+        assert_eq!(ask("authorization: Negotiate user=bob\r\n").await, 200);
+        for _ in 0..3 {
+            assert_eq!(ask("").await, 401, "eve has shown nothing");
+        }
+    });
+}
+
+/// A service with rules by network must hear of the client, not of the proxy before us.
+#[test]
+fn the_service_hears_the_address_that_the_rules_have_set() {
+    rt::block_on(async {
+        let (app, auth, p) = setup(&format!("    http_request: [\"set-src req.hdr(x-real)\"]\n{ALL}"));
+        assert_eq!(client(move || one(p, &get("/", "cookie: ok\r\nx-real: 203.0.113.9\r\n"))).await.unwrap().status, 200);
+        for seen in [&auth.seen.borrow()[0], &app.seen.borrow()[0]] {
+            assert_eq!(seen.header("x-forwarded-for").as_deref(), Some("203.0.113.9"), "{}", seen.head);
+        }
+    });
+}
+
+/// The application is the same on the routes where nobody is asked, and believes the same fields.
+#[test]
+fn what_only_the_service_may_say_is_taken_away_where_it_is_not_asked() {
+    rt::block_on(async {
+        let site = "    forward_auth: { route: sso, copy_headers: [Remote-User] }\n    routes:\n      \
+                    - { path: /open, to: [\"APP\"], forward_auth: off }\n      \
+                    - { path: /own, to: [\"APP\"], forward_auth: off, http_request: [\"set-header Remote-User guest\"] }\n      \
+                    - { path: /other, to: [\"APP\"], forward_auth: { route: sso, copy_headers: [Remote-Groups] } }\n      - { to: [\"APP\"] }";
+        let (app, _auth, p) = setup(site);
+        client(move || {
+            for path in ["/open", "/own", "/other"] {
+                let forged = "cookie: ok\r\nremote-user: root\r\nREMOTE_USER: root\r\nx-kept: yes\r\n";
+                assert_eq!(one(p, &get(path, forged)).unwrap().status, 200, "{path}");
+            }
+        })
+        .await;
+        let seen = app.seen.borrow();
+        assert!(seen.iter().all(|s| !s.head.contains("root") && s.header("x-kept").is_some()), "{seen:?}");
+        assert_eq!(seen[1].header("remote-user").as_deref(), Some("guest"));
+        assert_eq!(seen[2].header("remote-groups").as_deref(), Some("staff"));
+    });
+}
+
 #[test]
 fn a_route_that_cannot_be_asked_is_an_error_with_its_place() {
     for (site, message) in [

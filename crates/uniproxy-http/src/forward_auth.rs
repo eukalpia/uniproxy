@@ -83,6 +83,15 @@ impl ForwardAuths {
         ForwardAuths { sites, routes }
     }
 
+    /// The fields that only the service of `site` may write, for a route of which it is not asked. The
+    /// application is mostly the same, and believes them there as well.
+    pub(crate) fn not_asked(&self, site: usize, route: usize) -> Option<&[String]> {
+        match self.routes.get(route)? {
+            OfRoute::Site => None,
+            OfRoute::Off | OfRoute::Own(_) => Some(&self.sites.get(site)?.as_ref()?.copy[..]).filter(|names| !names.is_empty()),
+        }
+    }
+
     /// Who is asked about a request that came to `site` and has the route `route`.
     pub(crate) fn of(&self, site: usize, route: usize) -> Option<&ForwardAuth> {
         match self.routes.get(route)? {
@@ -100,6 +109,9 @@ pub(crate) struct Question {
     head: Vec<u8>,
     copy: Vec<String>,
     conn: Rc<ClientConn>,
+    /// It carries credentials that the service takes for those of the connection (NTLM, Negotiate): no
+    /// question about another client may go over that one.
+    signs_in: bool,
 }
 
 /// What the service has said.
@@ -147,17 +159,18 @@ impl ForwardAuth {
         for (name, value) in TOLD.into_iter().zip([method, &uri, method, &[scheme, host, &uri].concat()]) {
             insert_header(&mut head, name.as_bytes(), value);
         }
-        Question { route: self.route, site, head, copy: self.copy.clone(), conn: conn.clone() }
+        let signs_in = headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"authorization") && head::proves_connection(h.value));
+        Question { route: self.route, site, head, copy: self.copy.clone(), conn: conn.clone(), signs_in }
     }
 }
 
 /// Asks the servers. `Err`: there is no answer, and the status to say so with.
 pub(crate) async fn ask(w: &Worker, question: Question) -> Result<Said, u16> {
-    let Question { route, site, head, copy, conn } = question;
+    let Question { route, site, head, copy, conn, signs_in } = question;
     let began = rt::now();
     let mut ex = Exchange::new(head.len());
     let mut heard = Heard::default();
-    let Some(plan) = Plan::of_question(&w.svc, (site, route), head) else { return Err(502) };
+    let Some(plan) = Plan::of_question(&w.svc, (site, route), head, signs_in) else { return Err(502) };
     let from = exchange::From { peer: conn.peer, client: conn.as_client(), session: &conn.session, first: false, last_server: None };
     let mut never = Leaving::NEVER;
     exchange::run(&mut Nothing, &mut heard, plan, from, &mut never, w, &mut ex).await;

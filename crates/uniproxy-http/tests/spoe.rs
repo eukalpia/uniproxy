@@ -397,3 +397,87 @@ fn listen_tcp_request_session_send_spoe_group_works_on_http() {
         assert_eq!(resp.body, b"yes");
     });
 }
+
+/// The value of the first argument of every message, by its name.
+type Heard = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+fn listening() -> (SocketAgent, Heard) {
+    let heard = Heard::default();
+    let all = Arc::clone(&heard);
+    let agent = SocketAgent::start(Duration::ZERO, move |msgs| {
+        for m in msgs {
+            let first = m.args.first().map(|a| match &a.value {
+                Data::String(b) | Data::Binary(b) => b.clone(),
+                _ => Vec::new(),
+            });
+            all.lock().unwrap().push((m.name.clone(), first.unwrap_or_default()));
+        }
+        vec![Action::SetVar { scope: Scope::Txn, name: "seen".into(), value: Data::Int32(1) }]
+    });
+    (agent, heard)
+}
+
+/// The rule that has asked takes the answer, whatever its arguments have become while it waited.
+#[test]
+fn a_question_that_changes_is_asked_once() {
+    let (agent, heard) = listening();
+    rt::block_on(async {
+        let b = backend(|_| ok("hi"));
+        let yaml = format!(
+            "spoe:\n  bot:\n    to: [\"{}\"]\n    messages:\n      front: {{ event: on-frontend-http-request, args: [\"id=uuid()\", \"n=rand()\"] }}\n      server: {{ event: on-server-session, args: [\"id=uuid()\"] }}\n      back: {{ event: on-http-response, args: [\"id=uuid()\", \"at=date_us()\"] }}\n      more: {{ args: [\"id=uuid()\"] }}\n    groups: {{ g: [more] }}\nsites:\n  a.test:\n    spoe: [bot]\n    to: [\"{}\"]\n    http_request: [\"send-spoe-group bot g\", \"deny unless {{ var(txn.bot.seen) -m int 1 }}\"]\n    http_response: [\"send-spoe-group bot g\"]\n",
+            agent.addr, b.addr
+        );
+        let (p, _svc) = proxy_spoe(&yaml);
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n").unwrap()).await;
+        assert_eq!((r.status, r.body.as_slice()), (200, &b"hi"[..]));
+        let names: Vec<String> = heard.lock().unwrap().iter().map(|(name, _)| name.clone()).collect();
+        assert_eq!(names, ["front", "more", "server", "back", "more"]);
+    });
+}
+
+/// As the rules of a site: they are about what comes to it, whichever route takes it.
+#[test]
+fn the_engines_of_a_site_go_with_its_requests_and_not_with_its_routes() {
+    let (agent, heard) = listening();
+    rt::block_on(async {
+        let b = backend(|_| ok("hi"));
+        let yaml = format!(
+            "spoe:\n  waf:\n    to: [\"{}\"]\n    messages:\n      back: {{ event: on-backend-http-request, args: [\"h=req.hdr(host)\"] }}\n      server: {{ event: on-server-session, args: [\"h=req.hdr(host)\"] }}\n      answer: {{ event: on-http-response, args: [\"s=res.hdr(content-length)\"] }}\nsites:\n  inner.test:\n    routes:\n      - {{ name: app, to: [\"{}\"] }}\n  public.test:\n    spoe: [waf]\n    routes:\n      - {{ path: /never, to: [\"127.0.0.1:1\"] }}\n      - {{ use_route: app }}\n",
+            agent.addr, b.addr
+        );
+        let (p, _svc) = proxy_spoe(&yaml);
+        for (host, asked) in [("inner.test", 0), ("public.test", 3)] {
+            let r = client(move || one(p, format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap()).await;
+            assert_eq!(r.status, 200);
+            assert_eq!(heard.lock().unwrap().len(), asked, "{host}: {:?}", heard.lock().unwrap());
+        }
+    });
+}
+
+/// As for a rule that looks at the body.
+#[test]
+fn an_agent_that_is_asked_about_the_body_gets_it() {
+    let (agent, heard) = listening();
+    rt::block_on(async {
+        let b = backend(|_| ok("hi"));
+        for (engine, rules) in [("    spoe: [waf]\n", ""), ("", "    http_request: [\"send-spoe-group waf g\"]\n")] {
+            heard.lock().unwrap().clear();
+            let event = if rules.is_empty() { "event: on-frontend-http-request, " } else { "" };
+            let yaml = format!(
+                "spoe:\n  waf:\n    to: [\"{}\"]\n    messages:\n      look: {{ {event}args: [\"b=req.body\"] }}\n    groups: {{ g: [look] }}\nsites:\n  a.test:\n{engine}    to: [\"{}\"]\n{rules}",
+                agent.addr, b.addr
+            );
+            let (p, _svc) = proxy_spoe(&yaml);
+            let r = client(move || {
+                let mut s = connect(p);
+                s.write_all(b"POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 6\r\n\r\n").unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                s.write_all(b"attack").unwrap();
+                read_resp(&mut s, &mut Vec::new(), false).unwrap()
+            })
+            .await;
+            assert_eq!(r.status, 200);
+            assert_eq!(*heard.lock().unwrap(), [("look".to_owned(), b"attack".to_vec())]);
+        }
+    });
+}

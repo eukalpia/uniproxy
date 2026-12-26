@@ -430,23 +430,40 @@ pub(super) struct Ruled {
     pub bandwidth: Vec<Bandwidth>,
 }
 
+/// Whether agents are asked between the choice of a connection and the request on it. That a kept connection
+/// was open before says nothing then.
+pub(super) fn asks_on_connect(pages: &Pages<'_>, plan: &Plan) -> bool {
+    !pages.w.svc.site_rules[plan.site].on_server.is_empty() || !pages.w.svc.route_on_server[plan.route].is_empty()
+}
+
 /// Runs implicit SPOE `on-server-session` rules once a backend connection is established.
-/// Zero cost when no `on-server-session` event is attached to the route.
+/// Zero cost when no `on-server-session` event is attached to the site or the route.
 pub(super) async fn on_server_session(pages: &Pages<'_>, plan: &Plan, conn: &Acquired, ex: &Exchange) {
     let w = pages.w;
-    let set = &w.svc.route_on_server[plan.route];
-    if set.is_empty() {
+    if !asks_on_connect(pages, plan) {
         return;
     }
+    let sets = [&w.svc.site_rules[plan.site].on_server, &w.svc.route_on_server[plan.route]];
     let Some(snap) = pages.snap else { return };
     let mut edits = uniproxy_rules::Edits::default();
+    for set in sets {
+        ask_all(set, snap, pages, plan, conn, ex, &mut edits).await;
+    }
+    if let Some(txn) = &plan.txn {
+        txn.keep(&edits);
+    }
+}
+
+/// Asks what the rules of `set` ask about the connection `conn`, one after the other.
+async fn ask_all(set: &uniproxy_rules::RuleSet, snap: &crate::reply::ReqSnapshot, pages: &Pages<'_>, plan: &Plan, conn: &Acquired, ex: &Exchange, edits: &mut uniproxy_rules::Edits) {
+    let w = pages.w;
     let mut rule = 0;
     loop {
         snap.with_ctx(w, plan.site, plan.route, |req| {
             let backend = Some(backend_view(&conn.server, &conn.lease, conn.reused));
             let ctx = ResCtx { req, status: 0, headers: &[], body: None, backend, ex };
             let mut scratch = uniproxy_acl::conv::Scratch::default();
-            let _ = set.eval_from(&ctx, &mut scratch, &mut edits, rule);
+            let _ = set.eval_from(&ctx, &mut scratch, edits, rule);
         });
         if edits.suspended() == Some(Suspend::Lookup)
             && let Some(question) = edits.wanted().cloned()
@@ -457,9 +474,6 @@ pub(super) async fn on_server_session(pages: &Pages<'_>, plan: &Plan, conn: &Acq
             continue;
         }
         break;
-    }
-    if let Some(txn) = &plan.txn {
-        txn.keep(&edits);
     }
 }
 
@@ -500,10 +514,13 @@ async fn run_rules(
     let w = pages.w;
     let Some(snap) = pages.snap else { return Ruled::default() };
     let site = &w.svc.site_rules[plan.site];
-    let sets: [&uniproxy_rules::RuleSet; 2] = if after {
-        [&w.svc.route_after[plan.route], &site.after]
+    let (rules, afters);
+    let sets: &[&uniproxy_rules::RuleSet] = if after {
+        afters = [&w.svc.route_after[plan.route], &site.after];
+        &afters
     } else {
-        [&w.svc.route_rules[plan.route].1, &site.resp]
+        rules = [&site.on_response, &w.svc.route_rules[plan.route].1, &site.resp];
+        &rules
     };
     if sets.iter().all(|s| s.is_empty()) {
         return Ruled::default();

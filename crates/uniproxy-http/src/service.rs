@@ -213,6 +213,11 @@ pub(crate) struct SiteRules {
     /// Implicit SPOE `on-switching-rules` event rules, evaluated after `req` and before routing.
     /// Empty when unused.
     pub switching: uniproxy_rules::RuleSet,
+    /// What the engines of the site are asked when the route is known, before the rules of the route; when
+    /// there is a connection to a server; and before the rules on a response. Mostly empty.
+    pub backend: uniproxy_rules::RuleSet,
+    pub on_server: uniproxy_rules::RuleSet,
+    pub on_response: uniproxy_rules::RuleSet,
     pub resp: uniproxy_rules::RuleSet,
     /// `http-after-response`: after `resp`, on every response (the proxy's own too).
     pub after: uniproxy_rules::RuleSet,

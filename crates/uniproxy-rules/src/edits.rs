@@ -189,6 +189,12 @@ impl fmt::Debug for Edits {
     }
 }
 
+/// Whether an application may take both names for the same field: many read `Remote_User` as `Remote-User`.
+pub fn same_field(a: &[u8], b: &[u8]) -> bool {
+    let plain = |c: &u8| if *c == b'_' { b'-' } else { c.to_ascii_lowercase() };
+    a.len() == b.len() && a.iter().map(plain).eq(b.iter().map(plain))
+}
+
 impl Edits {
     /// The request header list after the edits, or `None` when no header action changed it.
     pub fn request_headers(&self) -> Option<&[Header]> {
@@ -216,12 +222,8 @@ impl Edits {
     /// Puts `fields` in the place of all fields of the request called `names`, however these are spelled:
     /// many an application takes `Remote_User` for `Remote-User`. They count as written by a rule.
     pub fn replace_fields(&mut self, names: &[String], fields: Vec<Header>) {
-        let same = |a: &[u8], b: &[u8]| {
-            let plain = |c: &u8| if *c == b'_' { b'-' } else { c.to_ascii_lowercase() };
-            a.len() == b.len() && a.iter().map(plain).eq(b.iter().map(plain))
-        };
         let list = self.req_headers.get_or_insert_with(Vec::new);
-        list.retain(|(name, _)| !names.iter().any(|n| same(name, n.as_bytes())));
+        list.retain(|(name, _)| !names.iter().any(|n| same_field(name, n.as_bytes())));
         list.extend(fields);
         names.iter().for_each(|n| self.note_written(n.as_bytes()));
     }

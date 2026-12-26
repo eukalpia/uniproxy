@@ -105,14 +105,15 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     };
     let mut e = Eval { d, memo, ctx, auth: &auth, edits: None, scratch: Scratch::default() };
     // A request that waited in a rule goes on from that rule, with the edits made so far.
-    let (site_from, switching_from, route, route_from) = match &memo.resume {
-        None => (Some(0), Some(0), None, 0),
+    let (site_from, switching_from, route, backend_from, route_from) = match &memo.resume {
+        None => (Some(0), Some(0), None, Some(0), 0),
         Some(r) => {
             e.edits = Some(r.edits.clone());
             match r.stage {
-                ResumeStage::SiteReq => (Some(r.next), Some(0), None, 0),
-                ResumeStage::Switching => (None, Some(r.next), None, 0),
-                ResumeStage::RouteReq(route) => (None, None, Some(route), r.next),
+                ResumeStage::SiteReq => (Some(r.next), Some(0), None, Some(0), 0),
+                ResumeStage::Switching => (None, Some(r.next), None, Some(0), 0),
+                ResumeStage::Backend(route) => (None, None, Some(route), Some(r.next), 0),
+                ResumeStage::RouteReq(route) => (None, None, Some(route), None, r.next),
             }
         }
     };
@@ -133,13 +134,18 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     {
         return Err(e.ask(auth, route));
     }
-    if d.body != BodyKind::None
-        && memo.sought < BODY_SEEN
-        && route_from == 0
-        && let Some(why) = svc.route_body[route].wait(svc.opts.head_timeout)
-    {
-        return Err(e.wait(why, ResumeStage::RouteReq(route), 0));
+    if backend_from == Some(0) {
+        if let Some(names) = svc.forward_auth.not_asked(d.site.index(), route) {
+            e.forget(names);
+        }
+        if d.body != BodyKind::None
+            && memo.sought < BODY_SEEN
+            && let Some(why) = svc.route_body[route].wait(svc.opts.head_timeout)
+        {
+            return Err(e.wait(why, ResumeStage::Backend(route), 0));
+        }
     }
+    e.rules(&svc.site_rules[d.site.index()].backend, ResumeStage::Backend(route), backend_from)?;
     e.rules(&svc.route_rules[route].0, ResumeStage::RouteReq(route), Some(route_from))?;
     e.keep();
     // The rules of the route may have made a confusing path out of a clear one.
@@ -204,7 +210,7 @@ impl Eval<'_> {
             t.stick.refused();
         }
         let route = match stage {
-            ResumeStage::RouteReq(r) => Some(r),
+            ResumeStage::Backend(r) | ResumeStage::RouteReq(r) => Some(r),
             ResumeStage::SiteReq | ResumeStage::Switching => None,
         };
         let pace = self.edits.as_ref().map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
@@ -257,9 +263,25 @@ impl Eval<'_> {
             headers: &headers,
         };
         let host = header(&headers, b"host").unwrap_or(d.target.host);
-        let question = auth.question(d.w, d.conn, d.site.index(), &req, host, edits);
+        // The client as the rules have left it (`set-src`).
+        let moved = edits.and_then(|e| d.conn.moved(e.client()));
+        let question = auth.question(d.w, moved.as_ref().unwrap_or(d.conn), d.site.index(), &req, host, edits);
         drop(headers);
-        self.wait(Wait::Vouch(Box::new(question)), ResumeStage::RouteReq(route), 0)
+        self.wait(Wait::Vouch(Box::new(question)), ResumeStage::Backend(route), 0)
+    }
+
+    /// Takes away what a client has sent under `names`, which only a service may say. What a rule has
+    /// written stays.
+    fn forget(&mut self, names: &[String]) {
+        let said = |name: &[u8]| self.edits.as_ref().is_some_and(|e| e.wrote(name));
+        let forged: Vec<String> = names.iter().filter(|n| !said(n.as_bytes())).cloned().collect();
+        let headers = edited_headers(self.edits.as_ref(), &self.d.parts.req);
+        if headers.iter().any(|h| forged.iter().any(|n| uniproxy_rules::same_field(h.name, n.as_bytes()))) {
+            drop(headers);
+            let edits = self.edits.get_or_insert_with(Edits::default);
+            edits.own_request_headers(&self.ctx);
+            edits.replace_fields(&forged, Vec::new());
+        }
     }
 
     /// Stops here until `why` is over. The rules go on with rule `next` of `stage`.

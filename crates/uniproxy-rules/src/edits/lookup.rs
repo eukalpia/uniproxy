@@ -75,6 +75,19 @@ impl Edits {
         found.map(|(_, answer)| answer)
     }
 
+    /// The question that the evaluation stopped for and its answer, once that is there. The rule that has
+    /// asked takes it: asked again it might ask something else (`uuid()`, `rand()`, a rate), and would so
+    /// never come to an end.
+    pub(crate) fn take_answered(&mut self, is_mine: impl Fn(&Question) -> bool) -> Option<Answer> {
+        let lookups = self.lookups.as_mut()?;
+        let question = lookups.wanted.take_if(|q| is_mine(q))?;
+        let found = lookups.answers.iter().find(|(q, _)| *q == question).map(|(_, answer)| answer.clone());
+        if found.is_none() {
+            lookups.wanted = Some(question);
+        }
+        found
+    }
+
     /// Keeps the answer to a question that the evaluation waited for.
     pub fn learn(&mut self, question: Question, answer: Answer) {
         if self.answer_to(&question).is_none() {

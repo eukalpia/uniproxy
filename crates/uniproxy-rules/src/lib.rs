@@ -27,7 +27,7 @@ pub mod sticking;
 mod uri;
 pub mod vars;
 
-pub use edits::DoLog;
+pub use edits::{DoLog, same_field};
 pub use edits::{AgentCall, AgentOutcome, Answer, Bandwidth, ClientEdits, EditedCtx, Edits, Header, LogLevel, Lookup, MOST_BODY, Moved, Packets, Question, SpoeEdits, StickOp, Suspend, TimeoutKind};
 pub use eval::{Reply, TcpVerdict, Verdict};
 pub use logfmt::{LogFmt, LogFmtError};

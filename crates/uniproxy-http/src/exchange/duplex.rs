@@ -18,7 +18,7 @@ use uniproxy_rt::{self as rt, AsyncStream as _};
 
 use super::acquire::{Choice, Kept, Tries};
 use super::attempt::{LEFT, Interims};
-use super::respond::{Answered, Asked, on_server_session, respond};
+use super::respond::{Answered, Asked, asks_on_connect, on_server_session, respond};
 use super::recode::{Onward, Recoded};
 use super::{Caller, Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
@@ -60,7 +60,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let times = plan.times;
     let conn = {
         // A dead kept connection would lose the request; see `attempt` for the first one.
-        let kept = if from.first { Kept::No } else { Kept::Checked };
+        let kept = if from.first || asks_on_connect(&pages, plan) { Kept::No } else { Kept::Checked };
         let mut tries = Tries::new(times.retries, route.redispatch.filter(|_| !plan.persistence.force_persist));
         Choice::of(plan, route, from, pages).connection_for(&mut to.watch, &mut tries, kept, ex).await?
     };

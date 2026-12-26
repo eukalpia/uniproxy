@@ -73,11 +73,11 @@ impl BodyWatch {
     }
 }
 
-/// The same for the body of the response.
-pub(crate) fn rules_see_response(site: &uniproxy_config::model::Site) -> bool {
+/// The same for the body of the response. `texts`: the response rules of the site and its routes, and what
+/// they ask agents.
+pub(crate) fn rules_see_response<'t>(site: &uniproxy_config::model::Site, mut texts: impl Iterator<Item = &'t RuleText>) -> bool {
     let acls = site.acls.iter().map(|a| &a.body).any(|t| t.text.contains("res.body"));
-    let routes = site.routes.iter().flat_map(|r| &r.http_response);
-    acls || site.http_response.iter().chain(routes).any(|t| t.text.contains("res.body") || t.text.contains("wait-for-body"))
+    acls || texts.any(|t| t.text.contains("res.body") || t.text.contains("wait-for-body"))
 }
 
 /// `http-restrict-req-hdr-names`: may a request header name be forwarded? Only the characters
