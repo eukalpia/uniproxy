@@ -60,6 +60,12 @@ fn a_frontend_name_cannot_break_the_short_line() {
 }
 
 #[test]
+fn a_message_cannot_end_the_short_line() {
+    let rec = FailRecord { ts: at_epoch_plus(0), client: client(), frontend: "in", message: "it said\n\x1b[2J \"no\"" };
+    assert!(short(&rec).ends_with(" in it said#0a#1b[2J \"no\""), "{:?}", short(&rec));
+}
+
+#[test]
 fn json_line_is_one_object_with_escaped_strings() {
     let rec = FailRecord {
         ts: at_epoch_plus(1_700_000_000),
