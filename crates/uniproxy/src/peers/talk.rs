@@ -342,6 +342,83 @@ fn nobody_is_told_again_what_it_has_said_itself() {
     });
 }
 
+/// Both count for one key, and what the one says replaces what the other has not told yet, in the copy for the peers or
+/// before it is there. That does not go back as news.
+#[test]
+fn news_that_were_replaced_before_they_were_told_are_none() {
+    rt::block_on(async {
+        for in_the_copy in [true, false] {
+            let (a, b) = (node("a", &[("b", 0)], OLD, false), node("b", &[("a", 0)], OLD, false));
+            let mut link = Link::new(&b, &a);
+            link.talk();
+            let count = |node: &Node, times: u32| {
+                let key = Key::Ip(IpAddr::from([11, 0, 0, 0]));
+                (0..times).for_each(|_| _ = node.table.lookup_or_insert(&key, node.hub.now()).unwrap().inc_gpc(0, node.hub.now()));
+            };
+            let push = |node: &Node| while node.hub.mirrors[0].push_local(node.hub.now(), node.hub.now(), 256) {};
+            count(&b, 3);
+            push(&b);
+            count(&a, 1);
+            if in_the_copy {
+                push(&a);
+            }
+            // `b` counts on after it has told what it had.
+            count(&b, 4);
+            link.turn();
+            push(&a);
+            link.talk();
+            assert_eq!(first(&b), Some(Value::Uint(7)), "in the copy: {in_the_copy}");
+            push(&b);
+            link.talk();
+            assert_eq!((first(&a), first(&b)), (Some(Value::Uint(7)), Some(Value::Uint(7))));
+            // The next one of `a` is told as ever.
+            count(&a, 1);
+            push(&a);
+            link.talk();
+            assert_eq!(first(&b), Some(Value::Uint(8)));
+        }
+    });
+}
+
+#[test]
+fn our_own_name_is_for_whom_the_port_is_near() {
+    rt::block_on(async {
+        let ip = |text: &str| text.parse::<IpAddr>().ok();
+        let mut a = node("a", &[("b", 0)], NEW, false);
+        for (listens, own, others) in [
+            ("10.0.0.97", &["10.0.0.97", "::ffff:10.0.0.97"][..], &["127.0.0.1", "10.0.0.98", "::1"][..]),
+            ("0.0.0.0", &["127.0.0.1"], &["10.0.0.97", "0.0.0.0"]),
+            ("::", &["::1", "127.0.0.1", "::ffff:127.0.0.1"], &["::", "10.0.0.97"]),
+            ("127.0.0.1", &["127.0.0.1"], &["10.0.0.97"]),
+        ] {
+            a.hub.listen_ip = ip(listens);
+            assert!(own.iter().all(|o| a.hub.is_self(ip(o))), "{listens}");
+            assert!(!others.iter().any(|o| a.hub.is_self(ip(o))), "{listens}");
+        }
+        a.hub.listen_ip = None;
+        assert!(!a.hub.is_self(ip("127.0.0.1")) && !a.hub.is_self(None), "it listens nowhere");
+    });
+}
+
+/// Somebody of this machine teaches a process that no reload has started: what it says is taken, and the others are
+/// asked all the same.
+#[test]
+fn without_a_reload_our_own_name_does_not_answer_for_the_others() {
+    rt::block_on(async {
+        let others = [("b", 0)];
+        let (old, new) = (node("a", &others, OLD, false), node("a", &others, NEW, false));
+        old.count(1);
+        let mut link = Link::handover(&old, &new);
+        link.talk();
+        assert!(first(&new).is_some() && !new.hub.is_up_to_date(""));
+        let b = node("b", &[("a", 0)], OLD, false);
+        b.count(ENTRIES);
+        let mut link = Link::new(&new, &b);
+        link.talk();
+        assert!(new.hub.is_up_to_date("") && new.knows(ENTRIES) == ENTRIES as usize);
+    });
+}
+
 #[test]
 fn who_has_counted_for_long_is_not_told_what_others_remember_of_it() {
     rt::block_on(async {

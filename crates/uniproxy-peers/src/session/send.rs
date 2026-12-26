@@ -139,7 +139,8 @@ fn update_frame(t: &mut LocalTable, now: u64, timed: bool, (shard, session): (u3
         let Some((id, key)) = s.next_change_after(t.last_pushed) else {
             return Step::Passed;
         };
-        if shard != 0 && s.shard_of(key) != shard {
+        // What this peer has told here it knows, as in a full resync.
+        if shard != 0 && s.shard_of(key) != shard || s.is_told_by(session, key) {
             drop(s);
             t.pass_over(id);
             return Step::Passed;
@@ -182,7 +183,7 @@ fn update_frame(t: &mut LocalTable, now: u64, timed: bool, (shard, session): (u3
 fn scan_frame(t: &mut LocalTable, scan: super::state::Scan, now: u64, timed: bool, (shard, session): (u32, u64)) -> Step {
     let next = {
         let s = lock(&t.store);
-        // What this peer has told here it knows, and it may have counted on meanwhile.
+        // (And it may have counted on meanwhile.)
         let is_for_it = |k: &[u8]| (shard == 0 || s.shard_of(k) == shard) && !s.is_told_by(session, k);
         s.scan_after(scan.after.as_deref()).map(|(k, change)| (k.to_vec(), change.unwrap_or(scan.id), is_for_it(k)))
     };
