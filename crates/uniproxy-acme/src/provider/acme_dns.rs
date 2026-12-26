@@ -82,9 +82,7 @@ impl Drop for Taken {
 
 impl AcmeDns {
     pub fn new(url: Url, accounts: Accounts, roots: RootsChoice) -> Result<AcmeDns, Error> {
-        // (Every password: which one is repeated in an answer is not known.)
-        let secrets = if accounts.0.len() > 100 { Vec::new() } else { accounts.0.values().map(|a| a.password.clone()).collect() };
-        Ok(AcmeDns { api: Api::new("acme-dns", roots, secrets)?, url, accounts, taken: Rc::default() })
+        Ok(AcmeDns { api: Api::new("acme-dns", roots, Vec::new())?, url, accounts, taken: Rc::default() })
     }
 
     /// Waits until no other order writes to the names of `domains`: there is no room for its values too.
@@ -114,10 +112,11 @@ impl AcmeDns {
 
     pub async fn add(&self, domain: &str, record: &Record, limit: Instant) -> Result<(), Error> {
         let Account { user, password, subdomain } = self.accounts.of(domain)?;
+        let api = self.api.with(password);
         let headers = [("X-Api-User", user.as_str()), ("X-Api-Key", password.0.as_str())];
         let body = json!({ "subdomain": subdomain, "txt": record.value });
-        let resp = self.api.call("POST", &self.url.below("/update"), &headers, Some(&body), limit).await?;
-        if (200..300).contains(&resp.status) { Ok(()) } else { Err(self.api.refusal(&resp)) }
+        let resp = api.call("POST", &self.url.below("/update"), &headers, Some(&body), limit).await?;
+        if (200..300).contains(&resp.status) { Ok(()) } else { Err(api.refusal(&resp)) }
     }
 }
 

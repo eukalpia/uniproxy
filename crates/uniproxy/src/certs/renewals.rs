@@ -1,7 +1,7 @@
 //! When the certificates of a section are renewed: as their CA asks (ARI, RFC 9773), or without that when a third of
 //! their time is left. A CA that does not know ARI, or does not answer, changes nothing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,6 +17,8 @@ const LOOK_AGAIN: i64 = 24 * 3600;
 const PATIENCE: Duration = Duration::from_secs(30);
 /// After a failure: from the first, doubled, up to [`ASK_AGAIN`].
 const AFTER_FAILURE: i64 = 5 * 60;
+/// A certificate that is newer is not asked about: whatever a CA says, it does not get an order every minute.
+pub(super) const TOO_NEW: Duration = Duration::from_secs(6 * 3600);
 /// Certificates that are remembered. (Those that are renewed leave theirs behind.)
 const MOST: usize = 50_000;
 
@@ -44,6 +46,8 @@ pub(super) struct Renewals {
     source: RefCell<Source>,
     /// By [`certificate_id`].
     known: RefCell<HashMap<String, Known>>,
+    /// When the operator last heard that the CA does not answer.
+    told: Cell<i64>,
 }
 
 fn pause_after(failures: u32) -> i64 {
@@ -52,7 +56,7 @@ fn pause_after(failures: u32) -> i64 {
 
 impl Renewals {
     pub fn new(directory: String) -> Renewals {
-        Renewals { directory, source: RefCell::default(), known: RefCell::default() }
+        Renewals { directory, source: RefCell::default(), known: RefCell::default(), told: Cell::new(0) }
     }
 
     /// When the certificate `pem` is due, by what is known now. `None`: it cannot be read, so it is due at once.
@@ -99,7 +103,8 @@ impl Renewals {
                 (k.failures, k.again) = (0, now + window.ask_again.as_secs() as i64);
             }
             Err(e) => {
-                if k.failures == 0 {
+                if now - self.told.get() >= 3600 {
+                    self.told.set(now);
                     note!("acme: {name}: the authority does not say when to renew it, so that is when a third of its time is left: {e}");
                 }
                 k.again = now + pause_after(k.failures);

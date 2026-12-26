@@ -21,7 +21,7 @@ use super::files::Files;
 use super::on_demand::Shared;
 use super::on_demand::engine::Engine;
 use super::providers::{self, Providers};
-use super::renewals::Renewals;
+use super::renewals::{Renewals, TOO_NEW};
 
 const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 /// The section of the `tls.acme_*` keys, as `acme status` shows it.
@@ -294,6 +294,12 @@ const MAX_PEM_FILE: u64 = 64 << 20;
 
 pub(super) fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
     uniproxy_io::file::read_whole(path, MAX_PEM_FILE)
+}
+
+/// How long ago the file `path` was written. One of the future, or that cannot be seen, is old.
+pub(super) fn age(path: &Path) -> Duration {
+    let written = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    written.and_then(|at| at.elapsed().ok()).unwrap_or(Duration::MAX)
 }
 
 /// Takes the ACME certificates already on disk, and the temporary ones for the orders that have
@@ -612,9 +618,9 @@ impl Runner {
         use std::sync::atomic::Ordering::Relaxed;
         let Ok(roots) = roots() else { return };
         let renewals = self.renewals(plan);
-        let again = renewals.ask(&kept.chain, name, &roots).await;
+        let again = renewals.ask(&kept.leaf, name, &roots).await;
         kept.ask_again.store(again.unwrap_or(i64::MAX), Relaxed);
-        if let Some(due) = renewals.due(&kept.chain) {
+        if let Some(due) = renewals.due(&kept.leaf) {
             kept.due.store(due, Relaxed);
         }
     }
@@ -679,6 +685,11 @@ impl Runner {
         {
             for order in &plan.orders {
                 let Some(pem) = stored(order).filter(|pem| !needs_renewal(pem, SystemTime::now())) else { continue };
+                if let Some(rest) = TOO_NEW.checked_sub(age(&cert_files(&plan.storage, &order.cert).0)) {
+                    let then = now_secs() + rest.as_secs() as i64 + 1;
+                    next = next.into_iter().chain([then]).chain(renewals.due(&pem)).min();
+                    continue;
+                }
                 let again = renewals.ask(&pem, &order.cert, &roots).await;
                 let due = renewals.due(&pem);
                 if due.is_some_and(|at| at <= now_secs()) {

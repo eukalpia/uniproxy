@@ -20,7 +20,8 @@ use uniproxy_io::file;
 use uniproxy_rt::{self as rt, note};
 use uniproxy_tls::CertStore;
 
-use super::super::acme::{Plan, Runner, now_secs, read_pem, retry_pause, roots};
+use super::super::acme::{Plan, Runner, age, now_secs, read_pem, retry_pause, roots};
+use super::super::renewals::TOO_NEW;
 use super::{Kept, Shared, Wanted};
 
 /// Below the storage of a section: no certificate and no section has a name that begins like this.
@@ -134,8 +135,8 @@ impl Drop for UnderWay<'_> {
 
 /// What a look at the disk has found.
 enum Stored {
-    /// The chain and the key, PEM.
-    Pair(Vec<u8>, Vec<u8>),
+    /// The chain and the key, PEM, and how old they are.
+    Pair(Vec<u8>, Vec<u8>, Duration),
     Nothing,
     Trouble(String),
 }
@@ -143,7 +144,7 @@ enum Stored {
 fn read_stored(dir: &Path) -> Stored {
     let (cert, key) = pair_paths(dir);
     match (read_pem(&cert), read_pem(&key)) {
-        (Ok(chain), Ok(key)) => Stored::Pair(chain, key),
+        (Ok(chain), Ok(key)) => Stored::Pair(chain, key, age(&cert)),
         (Err(e), _) | (_, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Stored::Nothing,
         (Err(e), _) | (_, Err(e)) => Stored::Trouble(format!("{}: {e}", cert.display())),
     }
@@ -175,7 +176,22 @@ fn remove(dir: &Path, name: &str) -> bool {
     file::remove_subdir_files_no_follow(dir, name, &["current", LOCK]).is_ok()
 }
 
+/// How many certificates there are in `dirs`, and how many of them are of the last hour.
+fn count(dirs: &BTreeSet<PathBuf>) -> (u32, u32) {
+    let hour = Duration::from_secs(3600);
+    let entries = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten();
+    entries.filter_map(|e| std::fs::symlink_metadata(e.path().join("current")).ok()).fold((0u32, 0u32), |(all, new), m| {
+        let is_new = m.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age < hour);
+        (all.saturating_add(1), new.saturating_add(u32::from(is_new)))
+    })
+}
+
 impl Work {
+    /// The service of the operator, for a message: there may be a key behind the question mark.
+    fn panel(&self) -> &str {
+        self.shared.settings.ask.split('?').next().unwrap_or_default()
+    }
+
     fn dir(&self, source: usize) -> PathBuf {
         self.plans[source].storage.join(DIR)
     }
@@ -193,19 +209,15 @@ impl Work {
     /// How many certificates there are on the disk, and how many orders the last hour has seen: a restart does not give
     /// a new hour.
     async fn look_around(&self) {
-        let dirs: BTreeSet<PathBuf> = (0..self.plans.len()).map(|i| self.dir(i)).collect();
-        let counted = rt::aside(move || {
-            let hour = Duration::from_secs(3600);
-            let entries = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten();
-            entries.filter_map(|e| std::fs::symlink_metadata(e.path().join("current")).ok()).fold((0u32, 0u32), |(all, new), m| {
-                let is_new = m.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age < hour);
-                (all.saturating_add(1), new.saturating_add(u32::from(is_new)))
-            })
-        });
-        if let Some((all, new)) = counted.await {
+        let dirs = self.dirs();
+        if let Some((all, new)) = rt::aside(move || count(&dirs)).await {
             self.count.set(all);
             self.budget.is_spent(new);
         }
+    }
+
+    fn dirs(&self) -> BTreeSet<PathBuf> {
+        (0..self.plans.len()).map(|i| self.dir(i)).collect()
     }
 
     /// Takes names out of the line, as many as may be asked about.
@@ -251,15 +263,18 @@ impl Work {
     async fn load(&self, name: &str, source: usize, used: i64) -> Result<bool, String> {
         let dir = self.dir(source).join(name);
         let stored = rt::aside(move || read_stored(&dir)).await.ok_or("no thread to read a certificate")?;
-        let (chain, key) = match stored {
-            Stored::Pair(chain, key) => (chain, key),
+        let (chain, key, age) = match stored {
+            Stored::Pair(chain, key, age) => (chain, key, age),
             Stored::Nothing => return Ok(false),
             Stored::Trouble(e) => return Err(e),
         };
         let Some((expires, _)) = expiry_and_renewal(&chain).filter(|(expires, _)| *expires > now_secs()) else { return Ok(false) };
         let Ok(certs) = CertStore::from_pem(&chain, &key) else { return Ok(false) };
-        let kept = Kept::new(certs, chain, expires, used, source);
-        kept.due.store(self.runner.renewals(&self.plans[source]).due(&kept.chain).unwrap_or(0), Ordering::Relaxed);
+        let kept = Kept::new(certs, &chain, expires, used, source);
+        kept.due.store(self.runner.renewals(&self.plans[source]).due(&kept.leaf).unwrap_or(0), Ordering::Relaxed);
+        if let Some(rest) = TOO_NEW.checked_sub(age) {
+            kept.ask_again.store(now_secs() + rest.as_secs() as i64 + 1, Ordering::Relaxed);
+        }
         self.shared.keep(name, kept);
         Ok(true)
     }
@@ -270,7 +285,7 @@ impl Work {
             Answer::Yes => return true,
             Answer::No => self.shared.refuse(name, self.shared.settings.refused),
             Answer::Unknown(why) => {
-                self.tell("ask", &format!("{} does not say whether {name} may have a certificate, so it gets none: {why}", self.shared.settings.ask));
+                self.tell("ask", &format!("{} does not say whether {name} may have a certificate, so it gets none: {why}", self.panel()));
                 self.shared.refuse(name, SOON.min(self.shared.settings.refused));
             }
         }
@@ -313,7 +328,7 @@ impl Work {
         }
         let plan = &self.plans[source];
         let provider = self.shared.sources[source].provider.clone();
-        let replaces = old.and_then(|k| self.runner.renewals(plan).replaced(&k.chain));
+        let replaces = old.and_then(|k| self.runner.renewals(plan).replaced(&k.leaf));
         let request = Request { cert: name.to_owned(), names: vec![name.to_owned()], provider: None, replaces };
         let is_asked_here = provider.is_none() && plan.settings.challenge != AcmeChallengeType::Dns01;
         let order = self.runner.order(plan, request, provider.as_deref(), Some(self.dir(source)));
@@ -377,11 +392,11 @@ impl Work {
         match self.ask.about(&name).await {
             Answer::Yes => self.order(&name, kept.source, Some(&kept)).await,
             Answer::No => {
-                note!("acme: {name} may not have a certificate any more ({}): the last one is not renewed", self.shared.settings.ask);
+                note!("acme: {name} may not have a certificate any more ({}): the last one is not renewed", self.panel());
                 kept.due.store(i64::MAX, Ordering::Relaxed);
             }
             Answer::Unknown(why) => {
-                self.tell("ask", &format!("{} does not say whether {name} may still have a certificate: {why}", self.shared.settings.ask));
+                self.tell("ask", &format!("{} does not say whether {name} may still have a certificate: {why}", self.panel()));
                 kept.due.store(now_secs() + 600, Ordering::Relaxed);
             }
         }
@@ -432,22 +447,27 @@ impl Work {
 
     /// Removes the certificates that have ended from the disk. (Those that are used have been renewed long before.)
     async fn clean(&self) {
-        for source in 0..self.plans.len() {
-            let dir = self.dir(source);
-            let removed = rt::aside(move || {
-                let names = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
-                let has_ended = |name: &String| match read_stored(&dir.join(name)) {
-                    Stored::Pair(chain, _) => expiry_and_renewal(&chain).is_none_or(|(expires, _)| expires <= now_secs()),
-                    Stored::Nothing => false,
-                    Stored::Trouble(_) => false,
-                };
-                names.filter(has_ended).filter(|name| remove(&dir, name)).count()
-            });
-            let n = removed.await.and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
-            if n > 0 {
-                note!("acme: {n} certificate(s) on demand have ended unused, and are removed");
-                self.count.set(self.count.get().saturating_sub(n));
+        let dirs = self.dirs();
+        let cleaned = rt::aside(move || {
+            let mut removed = 0;
+            for dir in &dirs {
+                let names = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+                for name in names {
+                    let has_ended = match read_stored(&dir.join(&name)) {
+                        Stored::Pair(chain, ..) => expiry_and_renewal(&chain).is_none_or(|(expires, _)| expires <= now_secs()),
+                        // An order that a crash has ended.
+                        Stored::Nothing => true,
+                        Stored::Trouble(_) => false,
+                    };
+                    removed += u32::from(has_ended && remove(dir, &name));
+                }
             }
+            (removed, count(&dirs).0)
+        });
+        let Some((removed, left)) = cleaned.await else { return };
+        self.count.set(left);
+        if removed > 0 {
+            note!("acme: {removed} certificate(s) on demand have ended unused, and are removed");
         }
     }
 }
@@ -600,9 +620,10 @@ mod tests {
             rt::sleep(Duration::from_millis(100)).await;
             assert_eq!(asked.lock().unwrap().len(), 1);
 
-            w.count.set(5);
+            std::fs::create_dir_all(dir.0.join(DIR).join("crashed.example.org")).unwrap();
             w.clean().await;
             assert!(!dir.has("ended.example.org") && dir.has("unused.example.org") && dir.has("used.example.org"));
+            assert!(!dir.has("crashed.example.org"));
             assert_eq!(w.count.get(), 4);
 
             // In the year 3138.

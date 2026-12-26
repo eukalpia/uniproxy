@@ -151,6 +151,8 @@ fn secret(d: &mut Diags, entries: &[Entry], parent: Pos, key: &str) -> Option<Se
 /// An address over HTTP. `plain`: also without TLS, wherever it is; else only on this machine, for a secret goes there.
 fn decode_url(d: &mut Diags, node: &Node, key: &str, plain: bool) -> Option<String> {
     let url = text(d, node)?;
+    // (There may be a password in it, or a key behind the question mark.)
+    let shown = if url.contains('@') { "..." } else { url.split('?').next().unwrap_or_default() };
     let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
         (Some(rest), _) => (true, rest),
         (None, Some(rest)) => (false, rest),
@@ -158,7 +160,7 @@ fn decode_url(d: &mut Diags, node: &Node, key: &str, plain: bool) -> Option<Stri
     };
     let authority = rest.split(['/', '?']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains('@') || !url.bytes().all(|b| b.is_ascii_graphic() && b != b'#') {
-        d.err(node.pos, format!("{key} \"{url}\": нужен адрес https:// или http://, без имени и пароля"), None);
+        d.err(node.pos, format!("{key} \"{shown}\": нужен адрес https:// или http://, без имени и пароля"), None);
         return None;
     }
     let host = match authority.strip_prefix('[') {
@@ -167,7 +169,7 @@ fn decode_url(d: &mut Diags, node: &Node, key: &str, plain: bool) -> Option<Stri
     };
     let is_local = host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
     if !secure && !plain && !is_local {
-        d.err(node.pos, format!("{key} \"{url}\": туда уходит секрет, поэтому нужен https://"), Some("http:// годится только для этой машины: localhost, 127.0.0.1, [::1]".into()));
+        d.err(node.pos, format!("{key} \"{shown}\": туда уходит секрет, поэтому нужен https://"), Some("http:// годится только для этой машины: localhost, 127.0.0.1, [::1]".into()));
         return None;
     }
     Some(url.to_owned())

@@ -30,7 +30,7 @@ fn pair(name: &str) -> (Vec<u8>, Vec<u8>) {
 
 fn kept(name: &str, expires: i64) -> Kept {
     let (cert, key) = pair(name);
-    Kept::new(CertStore::from_pem(&cert, &key).unwrap(), cert, expires, 0, 0)
+    Kept::new(CertStore::from_pem(&cert, &key).unwrap(), &[&cert[..], &cert].concat(), expires, 0, 0)
 }
 
 fn ip(text: &str) -> Option<IpAddr> {

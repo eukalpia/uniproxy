@@ -1,6 +1,7 @@
 //! Requests to an API that has limits, is slow or is out of order for a while: they are repeated as long as
 //! that makes sense, and what is told of a failure has no secret in it.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -18,8 +19,9 @@ const MAX_RETRIES: u32 = 4;
 /// What of a message of the other side goes into ours.
 const MOST_SAID: usize = 200;
 
+#[derive(Clone)]
 pub(super) struct Api {
-    http: HttpClient,
+    http: Rc<HttpClient>,
     /// For the messages.
     who: &'static str,
     secrets: Vec<Hidden>,
@@ -27,7 +29,14 @@ pub(super) struct Api {
 
 impl Api {
     pub fn new(who: &'static str, roots: RootsChoice, secrets: Vec<Hidden>) -> Result<Api, Error> {
-        Ok(Api { http: HttpClient::new(roots, REQUEST)?, who, secrets })
+        Ok(Api { http: Rc::new(HttpClient::new(roots, REQUEST)?), who, secrets })
+    }
+
+    /// The same, for requests with one more secret.
+    pub fn with(&self, secret: &Hidden) -> Api {
+        let mut api = self.clone();
+        api.secrets.push(secret.clone());
+        api
     }
 
     /// Sends a request until there is an answer that is not "later" (429) or "I am broken" (5xx), or `limit`
@@ -76,7 +85,7 @@ impl Api {
 
     /// The error for an answer that is no success.
     pub fn refusal(&self, resp: &Response) -> Error {
-        let text = String::from_utf8_lossy(&resp.body[..resp.body.len().min(4 * MOST_SAID)]).into_owned();
+        let text = String::from_utf8_lossy(&resp.body);
         self.failed(&format!("HTTP {}: {text}", resp.status))
     }
 
@@ -90,8 +99,6 @@ impl Api {
         }
         let line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         match line.char_indices().nth(MOST_SAID) {
-            // (Where it is cut there may be the beginning of a secret that the line above did not see whole: it was
-            // cut out of a longer text before.)
             Some((at, _)) => format!("{}...", &line[..at]),
             None => line,
         }
@@ -107,6 +114,11 @@ mod tests {
         let api = Api::new("api", RootsChoice::WebPki, vec![Hidden::new("s3cret"), Hidden::new("")]).unwrap();
         let said = |status, body: &str| api.refusal(&Response { status, headers: Vec::new(), body: body.as_bytes().to_vec() }).to_string();
         assert_eq!(said(403, "no: s3cret\r\nx s3cret"), "ACME failure: api: HTTP 403: no: ***  x ***");
+        // (However often it is repeated, no beginning of one is left at the end.)
+        for n in 1..400 {
+            let text = said(400, &"s3cret".repeat(n));
+            assert!(!text.contains("s3"), "{n}: {text}");
+        }
         assert!(said(400, &"я".repeat(5000)).chars().count() < 300);
         assert!(!format!("{:?}", Hidden::new("s3cret")).contains("s3cret"));
     }

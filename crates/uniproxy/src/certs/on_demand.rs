@@ -60,8 +60,8 @@ pub(super) struct Shared {
 /// A certificate that is served.
 pub(super) struct Kept {
     pub certs: CertStore,
-    /// The chain, PEM: when it is to be renewed is asked with it.
-    pub chain: Vec<u8>,
+    /// The certificate itself, PEM, without its chain: when it is to be renewed is asked with it.
+    pub leaf: Vec<u8>,
     /// Seconds since the epoch.
     pub expires: i64,
     /// When a client has last asked for it, to the minute.
@@ -74,8 +74,11 @@ pub(super) struct Kept {
 }
 
 impl Kept {
-    pub fn new(certs: CertStore, chain: Vec<u8>, expires: i64, used: i64, source: usize) -> Kept {
-        Kept { certs, chain, expires, used: AtomicI64::new(used), due: AtomicI64::new(i64::MAX), ask_again: AtomicI64::new(0), source }
+    pub fn new(certs: CertStore, chain: &[u8], expires: i64, used: i64, source: usize) -> Kept {
+        const END: &[u8] = b"-----END CERTIFICATE-----";
+        let end = chain.windows(END.len()).position(|w| w == END).map_or(chain.len(), |at| at + END.len());
+        let leaf = [&chain[..end], b"\n"].concat();
+        Kept { certs, leaf, expires, used: AtomicI64::new(used), due: AtomicI64::new(i64::MAX), ask_again: AtomicI64::new(0), source }
     }
 
     pub fn last_used(&self) -> i64 {

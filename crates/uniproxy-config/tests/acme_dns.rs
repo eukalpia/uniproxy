@@ -79,7 +79,7 @@ fn a_provider_that_cannot_work_is_told_at_its_place() {
     ] {
         let e = errors(&with_provider(provider));
         assert!(e.contains(says) && e.contains("config.yaml:3:"), "{provider}: {e}");
-        assert!(!e.contains("s3cret"), "{e}");
+        assert!(!e.contains("s3cret") && !e.contains("me:pass"), "{e}");
     }
 }
 
