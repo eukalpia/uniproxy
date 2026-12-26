@@ -298,6 +298,11 @@ pub fn tcp_for(addr: &SocketAddr) -> io::Result<Sock> {
     Ok(s)
 }
 
+/// A UDP socket of `addr`'s family that is not bound to anything yet.
+pub(crate) fn for_datagrams(addr: &SocketAddr) -> io::Result<Sock> {
+    new_socket_of(family(addr), libc::SOCK_DGRAM)
+}
+
 /// A UDP socket that exchanges datagrams with `addr` only: the kernel drops what others send.
 /// Its port is new and picked by the system.
 pub fn udp_to(addr: &SocketAddr) -> io::Result<Sock> {

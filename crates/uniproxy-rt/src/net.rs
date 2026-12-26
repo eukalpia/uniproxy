@@ -595,6 +595,16 @@ impl OwnCalls {
         }
     }
 
+    /// Like [`OwnCalls::read`], with a `read` that knows whether it has left something: that is the second
+    /// of what it gives, and it saves the call that would find nothing.
+    pub async fn read_all<R>(&self, mut read: impl FnMut(BorrowedFd<'_>) -> io::Result<(R, bool)>) -> io::Result<R> {
+        let (got, drained) = self.read(&mut read).await?;
+        if drained {
+            with(|rt| rt.driver.borrow_mut().is_drained(self.sock.get()));
+        }
+        Ok(got)
+    }
+
     /// Writes with `write` at once, or not at all: `None`, and [`OwnCalls::writable`] waits.
     pub fn write_now<R>(&self, write: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
         with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), write))

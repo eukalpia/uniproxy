@@ -274,6 +274,13 @@ impl Driver {
         attempt(&mut st.readable, s, read)
     }
 
+    /// Who has read from `s` with [`Driver::read_now`] has left nothing: it is read again after the next
+    /// event, without a system call only to learn that there is nothing.
+    pub fn is_drained(&mut self, s: &Sock) {
+        let st = self.registered(s.as_raw_fd());
+        st.readable = st.more;
+    }
+
     /// Receives from a stream into `buf.spare_mut()` at once. `None`: nothing is there;
     /// [`Driver::readable`] waits until something may be.
     pub fn recv_now(&mut self, s: &Sock, buf: Buf) -> (Option<io::Result<usize>>, Buf) {

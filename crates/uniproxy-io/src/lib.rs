@@ -14,6 +14,7 @@ mod sys;
 pub mod board;
 mod sockopt;
 pub mod connect;
+pub mod datagrams;
 pub mod file;
 pub mod mem;
 pub mod inbox;
