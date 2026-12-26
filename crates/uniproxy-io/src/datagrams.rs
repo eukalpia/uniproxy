@@ -7,13 +7,14 @@
 
 use std::array;
 use std::io;
-use std::mem::{self, MaybeUninit};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::mem::{self, MaybeUninit, offset_of};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::ptr;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::notes::Notes;
 use crate::sock::Sock;
 use crate::sys::{self, cvt, setsockopt_int, uninterrupted, would_block};
 
@@ -21,13 +22,16 @@ use crate::sys::{self, cvt, setsockopt_int, uninterrupted, would_block};
 const PIECES: usize = 32;
 /// No piece is longer, nor is a datagram.
 const LONGEST: usize = 64 * 1024;
-/// Bytes for what the system says beside a piece: an address of each family and a length.
+/// Bytes for what the system says beside a piece: an address of each family and a length. (Should there be more one
+/// day, the length comes first on Linux.)
 const NOTES: usize = 128;
 
 /// Room for what one call receives. The system gives the memory page by page as it is used.
 pub struct Room {
     bytes: Vec<u8>,
     pieces: [Piece; PIECES],
+    /// What was said beside each. (They stay, so that nothing has to be cleared for a call.)
+    notes: Box<[Notes<NOTES>; PIECES]>,
 }
 
 /// One datagram, or several of one sender.
@@ -59,14 +63,10 @@ impl Datagrams<'_> {
     }
 }
 
-/// Aligned as the system wants it.
-#[repr(align(8))]
-struct Notes([MaybeUninit<u8>; NOTES]);
-
 impl Default for Room {
     fn default() -> Room {
         let empty = Piece { len: 0, each: 0, from: None, to: None, whole: true };
-        Room { bytes: vec![0; PIECES * LONGEST], pieces: [empty; PIECES] }
+        Room { bytes: vec![0; PIECES * LONGEST], pieces: [empty; PIECES], notes: Box::new([Notes::EMPTY; PIECES]) }
     }
 }
 
@@ -74,7 +74,6 @@ impl Room {
     /// Receives what is there. Tells how many pieces that is, at least one, and whether all has been taken.
     pub fn recv(&mut self, from: BorrowedFd<'_>) -> io::Result<(usize, bool)> {
         let mut names: [MaybeUninit<libc::sockaddr_storage>; PIECES] = [const { MaybeUninit::zeroed() }; PIECES];
-        let mut notes: [Notes; PIECES] = [const { Notes([MaybeUninit::uninit(); NOTES]) }; PIECES];
         let mut rooms = self.bytes.as_chunks_mut::<LONGEST>().0.iter_mut();
         let mut parts: [libc::iovec; PIECES] = array::from_fn(|_| {
             let room: &mut [u8] = rooms.next().map_or(&mut [], |room| room);
@@ -88,11 +87,11 @@ impl Room {
             head.msg_namelen = mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
             head.msg_iov = &mut parts[i];
             head.msg_iovlen = 1;
-            head.msg_control = notes[i].0.as_mut_ptr().cast();
+            head.msg_control = self.notes[i].0.as_mut_ptr().cast();
             head.msg_controllen = NOTES as _;
         }
         // SAFETY: every head points to a name, a part and notes of the lengths it says, all of which live
-        // until the end of this function; the parts are disjoint and belong to `self.bytes`.
+        // until the end of this function; the parts are disjoint and belong to `self.bytes`, the notes to `self.notes`.
         let got = unsafe { receive(from.as_raw_fd(), &mut heads) }?;
         for (i, head) in heads.iter_mut().enumerate().take(got) {
             let len = len_of(head);
@@ -100,8 +99,7 @@ impl Room {
             // SAFETY: the storage was zero, which is valid, and the system may have written an address to it.
             let name = unsafe { names[i].assume_init_ref() };
             let from = if head.msg_namelen == 0 { None } else { sys::sockaddr_to(name).ok() };
-            // SAFETY: the system has filled the head and the notes it points to.
-            let (to, each) = unsafe { read_notes(head) };
+            let (to, each) = read_notes(&self.notes[i], head);
             self.pieces[i] = Piece { len, each: each.unwrap_or(len), from, to, whole: head.msg_flags & libc::MSG_TRUNC == 0 };
         }
         Ok((got, got < PIECES))
@@ -157,42 +155,30 @@ unsafe fn receive(fd: RawFd, heads: &mut [Head]) -> io::Result<usize> {
     Ok(heads.len())
 }
 
-/// The address that a piece was sent to, and the length of each datagram in it.
-///
-/// # Safety
-/// `head` must have been filled by the system.
-unsafe fn read_notes(head: &libc::msghdr) -> (Option<IpAddr>, Option<usize>) {
+/// The address that a piece was sent to, and the length of each datagram in it. `None`: the system has not said it,
+/// or not all of it.
+fn read_notes(notes: &Notes<NOTES>, head: &libc::msghdr) -> (Option<IpAddr>, Option<usize>) {
     let (mut to, mut each) = (None, None);
-    // SAFETY: the notes that `head` points to are whole ones of the system, and the macros stay within them.
-    let mut note = unsafe { libc::CMSG_FIRSTHDR(head) };
-    while !note.is_null() {
-        // SAFETY: `note` is one of the notes, and its data are as long as its kind says; they need not be aligned.
-        unsafe {
-            let data = libc::CMSG_DATA(note);
-            match ((*note).cmsg_level, (*note).cmsg_type) {
-                #[cfg(not(target_os = "freebsd"))]
-                (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
-                    let info: libc::in_pktinfo = ptr::read_unaligned(data.cast());
-                    let [asked, ours] = [info.ipi_addr, info.ipi_spec_dst].map(|a| Ipv4Addr::from(u32::from_be(a.s_addr)));
-                    to = Some(if is_for_many(asked.into()) { ours } else { asked }.into()).filter(|ip: &IpAddr| !ip.is_unspecified());
-                }
-                #[cfg(target_os = "freebsd")]
-                (libc::IPPROTO_IP, libc::IP_RECVDSTADDR) => {
-                    let addr: libc::in_addr = ptr::read_unaligned(data.cast());
-                    to = Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(addr.s_addr)))).filter(|ip| !is_for_many(*ip));
-                }
-                (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
-                    let info: libc::in6_pktinfo = ptr::read_unaligned(data.cast());
-                    to = Some(IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr))).filter(|ip| !is_for_many(*ip));
-                }
-                #[cfg(target_os = "linux")]
-                (libc::SOL_UDP, libc::UDP_GRO) => {
-                    let len: libc::c_int = ptr::read_unaligned(data.cast());
-                    each = usize::try_from(len).ok().filter(|n| *n > 0);
-                }
-                _ => {}
+    for note in notes.of(head) {
+        match note.kind {
+            #[cfg(not(target_os = "freebsd"))]
+            (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
+                let ip = |at| note.part(at).map(|ip: [u8; 4]| Ipv4Addr::from(ip));
+                let (asked, ours) = (ip(offset_of!(libc::in_pktinfo, ipi_addr)), ip(offset_of!(libc::in_pktinfo, ipi_spec_dst)));
+                to = if asked.is_some_and(|ip| is_for_many(ip.into())) { ours } else { asked }.filter(|ip| !ip.is_unspecified()).map(IpAddr::V4);
             }
-            note = libc::CMSG_NXTHDR(head, note);
+            #[cfg(target_os = "freebsd")]
+            (libc::IPPROTO_IP, libc::IP_RECVDSTADDR) => {
+                to = note.part(0).map(|ip: [u8; 4]| IpAddr::from(ip)).filter(|ip| !is_for_many(*ip));
+            }
+            (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
+                to = note.part(offset_of!(libc::in6_pktinfo, ipi6_addr)).map(|ip: [u8; 16]| IpAddr::from(ip)).filter(|ip| !is_for_many(*ip));
+            }
+            #[cfg(target_os = "linux")]
+            (libc::SOL_UDP, libc::UDP_GRO) => {
+                each = note.part(0).and_then(|len| usize::try_from(libc::c_int::from_ne_bytes(len)).ok()).filter(|len| *len > 0);
+            }
+            _ => {}
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -330,7 +316,7 @@ fn send_at_once(fd: RawFd, way: Option<Way>, bytes: &[u8], each: usize) -> Optio
 /// One call. `each`: the piece is to be cut into datagrams of so many bytes.
 fn send_piece(fd: RawFd, way: Option<Way>, bytes: &[u8], each: Option<u16>) -> io::Result<()> {
     let mut part = libc::iovec { iov_base: bytes.as_ptr().cast_mut().cast(), iov_len: bytes.len() };
-    let mut notes = Notes([MaybeUninit::zeroed(); NOTES]);
+    let mut notes = Notes::<NOTES>::EMPTY;
     // SAFETY: zero is valid for this structure of numbers and pointers.
     let mut head: libc::msghdr = unsafe { mem::zeroed() };
     (head.msg_iov, head.msg_iovlen) = (&mut part, 1);
@@ -416,4 +402,67 @@ pub(crate) fn connect(s: &Sock, addr: &SocketAddr) -> io::Result<()> {
     let (storage, len) = sys::inet_from(addr);
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
     cvt(unsafe { libc::connect(s.as_raw_fd(), ptr::from_ref(&storage).cast(), len) }).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Notes for this machine's own address, as they are written for the system: it says it in the same way.
+    fn with_origin(ip: IpAddr) -> (Notes<NOTES>, libc::msghdr) {
+        let mut notes = Notes::EMPTY;
+        // SAFETY: zero is valid for this structure of numbers and pointers.
+        let mut head: libc::msghdr = unsafe { mem::zeroed() };
+        head.msg_control = notes.0.as_mut_ptr().cast();
+        head.msg_controllen = NOTES as _;
+        let mut to = Writer { head: &head, next: ptr::null_mut(), used: 0 };
+        // SAFETY: `head` points to notes that are all zero, with room for one.
+        unsafe {
+            match ip {
+                IpAddr::V4(ip) => {
+                    let addr = libc::in_addr { s_addr: u32::from(ip).to_be() };
+                    #[cfg(not(target_os = "freebsd"))]
+                    to.write(libc::IPPROTO_IP, libc::IP_PKTINFO, libc::in_pktinfo { ipi_ifindex: 1, ipi_spec_dst: libc::in_addr { s_addr: 0 }, ipi_addr: addr });
+                    #[cfg(target_os = "freebsd")]
+                    to.write(libc::IPPROTO_IP, libc::IP_RECVDSTADDR, addr);
+                }
+                IpAddr::V6(ip) => {
+                    to.write(libc::IPPROTO_IPV6, libc::IPV6_PKTINFO, libc::in6_pktinfo { ipi6_addr: libc::in6_addr { s6_addr: ip.octets() }, ipi6_ifindex: 1 });
+                }
+            }
+        }
+        let used = to.used;
+        head.msg_controllen = used as _;
+        (notes, head)
+    }
+
+    #[test]
+    fn an_address_is_told_if_all_of_it_has_come() {
+        for ip in ["10.1.2.3", "2001:db8::7", "::ffff:10.1.2.3"].map(|ip| ip.parse::<IpAddr>().unwrap()) {
+            let (notes, mut head) = with_origin(ip);
+            assert_eq!(read_notes(&notes, &head), (Some(ip), None));
+            // As on systems that cut a note off and leave its length as it was.
+            // SAFETY: it only computes a length.
+            let before = unsafe { libc::CMSG_LEN(0) } as usize;
+            for len in 0..before + if ip.is_ipv4() { 4 } else { 16 } {
+                head.msg_controllen = len as _;
+                assert_eq!(read_notes(&notes, &head), (None, None), "{ip} {len}");
+            }
+        }
+        for nobody in ["255.255.255.255", "224.0.0.1", "ff02::1"] {
+            let (notes, head) = with_origin(nobody.parse().unwrap());
+            assert_eq!(read_notes(&notes, &head).0, None, "{nobody}");
+        }
+    }
+
+    /// A note says itself how long it is, too.
+    #[test]
+    fn a_note_that_is_shorter_than_its_kind_says_nothing() {
+        let (mut notes, head) = with_origin("2001:db8::7".parse().unwrap());
+        for len in 0..16 {
+            // SAFETY: there is a header in the notes, which are aligned for it.
+            unsafe { (*notes.0.as_mut_ptr().cast::<libc::cmsghdr>()).cmsg_len = libc::CMSG_LEN(len) as _ };
+            assert_eq!(read_notes(&notes, &head), (None, None), "{len}");
+        }
+    }
 }

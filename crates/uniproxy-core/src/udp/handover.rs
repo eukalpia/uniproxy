@@ -510,9 +510,24 @@ mod tests {
 
     fn adopted(next: &Next) -> Kin {
         // As if it were another process: there each number has one owner.
-        let own = |f: &Ferry| std::mem::ManuallyDrop::new(f.try_clone().unwrap()).as_raw_fd().to_string();
+        let own = |f: &Ferry| {
+            let fd = std::mem::ManuallyDrop::new(f.try_clone().unwrap()).as_raw_fd();
+            uniproxy_io::inherit::as_if_inherited(fd).unwrap();
+            fd.to_string()
+        };
         let text: Vec<String> = std::iter::once(&next.its).chain(&next.before).map(own).collect();
         Kin::adopt(&text.join(",")).unwrap()
+    }
+
+    /// Each end has one owner, whatever the text says.
+    #[test]
+    fn the_same_number_twice_is_one_line() {
+        let first = Line::default().next(true, true).unwrap().unwrap();
+        let fd = std::mem::ManuallyDrop::new(first.its.try_clone().unwrap()).as_raw_fd();
+        uniproxy_io::inherit::as_if_inherited(fd).unwrap();
+        let kin = Kin::adopt(&format!("{fd},{fd}")).unwrap();
+        assert!(!kin.replaces && lock(&kin.before).is_none());
+        assert!(Kin::adopt(&fd.to_string()).is_none());
     }
 
     #[test]

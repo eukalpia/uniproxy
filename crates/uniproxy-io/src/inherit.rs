@@ -10,10 +10,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use uniproxy_addr::{Addr, Kind, MOST};
 
@@ -99,6 +99,31 @@ pub(crate) fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Takes `fd` for this process, if it was open at its start, nobody here has taken it yet, and `is_it` says that it
+/// is what is meant. All that is opened here has the mark that it closes with `exec`; what has come through one
+/// has not, until it is taken. (0 to 2 are not passed on.)
+pub(crate) fn claim(fd: RawFd, is_it: impl FnOnce(BorrowedFd<'_>) -> bool) -> Option<OwnedFd> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: F_GETFD reads the flags of the number, or says that nothing is open there.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if fd <= 2 || flags < 0 || flags & libc::FD_CLOEXEC != 0 {
+        return None;
+    }
+    // SAFETY: it is open, and stays so: nobody here has it, so nobody closes it.
+    if !is_it(unsafe { BorrowedFd::borrow_raw(fd) }) || set_cloexec(fd, true).is_err() {
+        return None;
+    }
+    // SAFETY: nobody else here has it, and with its mark nobody will get it again.
+    Some(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Has a descriptor of this process look as if it had been open at its start, for tests.
+#[doc(hidden)]
+pub fn as_if_inherited(fd: RawFd) -> io::Result<()> {
+    set_cloexec(fd, false)
 }
 
 /// The value of [`ENV`] for `listeners`.

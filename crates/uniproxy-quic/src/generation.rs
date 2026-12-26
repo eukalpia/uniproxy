@@ -328,6 +328,7 @@ mod tests {
         let (first, second) = (master.of_next_worker().unwrap(), master.of_next_worker().unwrap());
         let (text, fds) = second.pass_on().unwrap();
         assert_eq!(fds.len(), 2);
+        fds.iter().for_each(|fd| uniproxy_io::inherit::as_if_inherited(*fd).unwrap());
         let (inbox, older) = (second.take_inbox().unwrap(), second.older);
         // As if it were another process: the numbers have one owner.
         std::mem::forget((inbox, older));

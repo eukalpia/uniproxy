@@ -5,7 +5,9 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::fs::FileExt;
 
 /// Before the text: its length and its [`sum`], 8 bytes each.
@@ -45,16 +47,9 @@ impl Board {
 pub struct Reader(File);
 
 impl Reader {
-    /// The one with this number, if the master has given it. Call it once: the number is no longer
-    /// valid when the reader is dropped.
+    /// The one with this number, if the master has given it and nobody has taken it yet.
     pub fn inherited(number: &str) -> Option<Reader> {
-        let fd = number.parse::<RawFd>().ok()?;
-        if !is_file(fd) {
-            return None;
-        }
-        crate::inherit::set_cloexec(fd, true).ok()?;
-        // SAFETY: an open file that the master has left to this process, and nobody else here knows of.
-        Some(Reader(unsafe { File::from_raw_fd(fd) }))
+        crate::inherit::claim(number.parse().ok()?, is_file).map(|fd| Reader(fd.into()))
     }
 
     /// The text as it is now. `None`: there is none yet.
@@ -79,14 +74,11 @@ fn sum(text: &[u8]) -> u64 {
     text.iter().fold(0xcbf2_9ce4_8422_2325, |sum, b| (sum ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
 }
 
-fn is_file(fd: RawFd) -> bool {
-    if fd <= 2 {
-        return false;
-    }
+fn is_file(fd: BorrowedFd<'_>) -> bool {
     // SAFETY: a structure of numbers, for which zero is valid.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `st` is writable; whether `fd` is open is what the call finds out.
-    unsafe { libc::fstat(fd, &raw mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG }
+    // SAFETY: `fd` is open, and `st` is writable.
+    unsafe { libc::fstat(fd.as_raw_fd(), &raw mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG }
 }
 
 #[cfg(target_os = "linux")]
@@ -169,5 +161,16 @@ mod tests {
         for bad in ["", "x", "-1", "0", "2", "999999", &pipe.as_raw_fd().to_string()] {
             assert!(Reader::inherited(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_number_has_one_reader() {
+        let board = Board::new().unwrap();
+        board.write("text").unwrap();
+        let fd = std::os::fd::IntoRawFd::into_raw_fd(board.0.try_clone().unwrap());
+        crate::inherit::as_if_inherited(fd).unwrap();
+        let reader = Reader::inherited(&fd.to_string()).unwrap();
+        assert!(Reader::inherited(&fd.to_string()).is_none());
+        assert_eq!(reader.read().as_deref(), Some("text"));
     }
 }
