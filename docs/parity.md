@@ -43,9 +43,9 @@
 | Секция acme (12.8) | 19 | 8 | 9 | 1 | 0 | 1 | 71.1% |
 | Секция healthcheck (12.9) | 21 | 17 | 4 | 0 | 0 | 0 | 90.5% |
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
-| Команды runtime API (management 9.3) | 154 | 70 | 47 | 1 | 15 | 21 | 68.0% |
+| Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1364** | **220** | **78** | **228** | **145** | **85.9%** |
+| **Итого** | **2035** | **1367** | **220** | **78** | **228** | **142** | **86.1%** |
 
 ## Обозначения статусов
 
@@ -2166,9 +2166,9 @@
 | `abort ssl ca-file` | 9.3 (стр. 1729) | partial | crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open (crates/uniproxy/tests/client_ca.rs) | транзакция отбрасывается, ничего не меняется для клиентских файлов; не хватает: ca-file серверов не меняется на ходу, поэтому и транзакции для него нет |
 | `abort ssl cert` | 9.3 (стр. 1734) | done | crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/book.rs; тесты a_transaction_changes_what_clients_see_only_when_committed, one_transaction_at_a_time_and_only_for_existing_files |  |
 | `abort ssl crl-file` | 9.3 (стр. 1739) | partial | crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | транзакция отбрасывается, ничего не меняется для клиентских файлов; не хватает: crl-file серверов не меняется на ходу, поэтому и транзакции для него нет |
-| `acme challenge_ready` | 9.3 (стр. 1744) | todo |  |  |
-| `acme renew` | 9.3 (стр. 1759) | todo |  |  |
-| `acme status` | 9.3 (стр. 1764) | todo |  |  |
+| `acme challenge_ready` | 9.3 (стр. 1744) | done | acme challenge_ready -> crates/uniproxy-acme/src/control.rs; тесты challenge_ready_marks_the_identifier_and_counts_what_waits, renew_and_challenge_ready_report_what_the_backend_says |  |
+| `acme renew` | 9.3 (стр. 1759) | done | acme renew -> crates/uniproxy/src/certs/acme.rs; тест tls_auto_site_gets_a_certificate_and_renew_replaces_it_without_restart |  |
+| `acme status` | 9.3 (стр. 1764) | done | acme status -> crates/uniproxy-api/src/exec/acme.rs; тест status_prints_a_header_and_the_columns_in_order |  |
 | `add acl` | 9.3 (стр. 1782) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs |  |
 | `add backend` | 9.3 (стр. 1795) | todo |  |  |
 | `add map` | 9.3 (стр. 1817) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs |  |

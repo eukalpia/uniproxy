@@ -2456,6 +2456,15 @@
   note: "файл, отображённый в память, не переносится: нужен unsafe вне uniproxy-io. Буфер живёт в памяти процесса"
 
 # ---------------------------------------------------------------- cli (management 9.3)
+"cli/acme challenge_ready":
+  status: done
+  ours: "acme challenge_ready -> crates/uniproxy-acme/src/control.rs; тесты challenge_ready_marks_the_identifier_and_counts_what_waits, renew_and_challenge_ready_report_what_the_backend_says"
+"cli/acme renew":
+  status: done
+  ours: "acme renew -> crates/uniproxy/src/certs/acme.rs; тест tls_auto_site_gets_a_certificate_and_renew_replaces_it_without_restart"
+"cli/acme status":
+  status: done
+  ours: "acme status -> crates/uniproxy-api/src/exec/acme.rs; тест status_prints_a_header_and_the_columns_in_order"
 "cli/show stat":
   status: partial
   ours: "crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-admin/src/api/stat.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks; TCP-листенеры: crates/uniproxy-core/src/meter.rs, тест tcp_listeners_are_in_the_statistics_and_the_runtime_api_without_any_site"
