@@ -198,6 +198,10 @@ fn decode_peers(d: &mut Diags, node: &Node, addresses: Option<&[(Net, Pos)]>) ->
             Some(ip) if shared.first().is_some_and(|(a, _)| a.addr.is_ipv6() != ip.is_ipv6()) => refuse(format!("peers: {ip} и addresses разного вида"), "либо IPv4, либо IPv6"),
             Some(ip) if shared.iter().any(|(a, _)| a.addr == ip) => refuse(format!("peers: {ip} — общий адрес, а нужен собственный адрес другой машины"), ""),
             Some(ip) if out.contains(&ip) => refuse(format!("peers: {ip} указан дважды"), ""),
+            // The machines speak from these, and listen to nobody else.
+            Some(IpAddr::V6(ip)) if !ip.is_unicast_link_local() => {
+                refuse(format!("peers: {ip}: машины говорят со своих адресов link-local, и другую не услышат"), "адрес fe80::… этой машины на том же интерфейсе (ip -6 addr)")
+            }
             Some(ip) => out.push(ip),
         }
     }

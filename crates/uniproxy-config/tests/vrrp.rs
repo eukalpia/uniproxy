@@ -126,6 +126,11 @@ fn peers_are_other_machines() {
         let e = error(&format!("{LEAST}\npeers: [\"{bad}\"]"));
         assert!(e.starts_with("c.yaml:6:13: ") && e.contains(why), "{e}");
     }
+    let of_v6 = |peers: &str| format!("interface: eth0\nid: 51\naddresses: [\"2001:db8::100/64\"]\npeers: [{peers}]");
+    for global in ["\"2001:db8::2\"", "\"fe80::2\", \"fd00::3\""] {
+        assert!(error(&of_v6(global)).contains("link-local"), "{global}");
+    }
+    assert_eq!(load(&of_v6("\"fe80::2\", \"fe80::3\"")).peers.len(), 2);
     let e = error(&format!("{LEAST}\npeers: [10.0.0.2, 10.0.0.2]"));
     assert!(e.starts_with("c.yaml:6:23: ") && e.contains("дважды"), "{e}");
 }
