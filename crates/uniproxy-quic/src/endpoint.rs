@@ -79,11 +79,12 @@ impl Shared {
         while socks.len() < threads {
             socks.push(socks[0].try_clone()?); // to send with
         }
+        let of = threads;
         let threads = socks.into_iter().enumerate().map(|(i, sock)| {
             let (pass, passed) = rt::channel();
             let own = Mutex::new(Some((sock, passed)));
             let keeper = Keeper { generation: generation.number(), thread: i };
-            Thread { config: settings.endpoint(keys, &cids, keeper), own, pass, passed: AtomicUsize::new(0) }
+            Thread { config: settings.endpoint(keys, &cids, keeper, of), own, pass, passed: AtomicUsize::new(0) }
         });
         let threads: Vec<_> = threads.collect();
         let busy = AtomicUsize::new(threads.len());

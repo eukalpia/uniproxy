@@ -138,6 +138,8 @@ fn the_secret_of_a_cluster_and_bodies_of_http10_are_carried() {
     let of = |lines: &str| ok(&format!("global\n    {lines}\n{}", web(""))).0;
     assert_eq!(of("cluster-secret 0123456789abcdef").run.cluster_secret.unwrap().0, "0123456789abcdef");
     assert!(of("h1-accept-payload-with-any-method").limits.http10_payload);
+    assert_eq!(of("tune.streams-elasticity 1000").limits.streams_elasticity, 1000);
+    assert!(has_error(&fail(&format!("global\n    tune.streams-elasticity 50\n{}", web(""))), 2, "от 100"));
     assert!(has_error(&fail(&format!("global\n    cluster-secret short\n{}", web(""))), 2, "16 символов"));
 }
 

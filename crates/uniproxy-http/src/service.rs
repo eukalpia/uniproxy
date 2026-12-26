@@ -76,6 +76,8 @@ pub struct HttpOptions {
     /// `tune.glitches.kill.cpu-usage`: a connection with too many glitches ends only when its thread is as
     /// busy as that, in percent. 0: always.
     pub glitches_cpu: u8,
+    /// `limits.streams_elasticity`, in percent. 0: off.
+    pub streams_elasticity: u32,
     /// GET, HEAD and DELETE of HTTP/1.0 may have a body (`limits.http10_payload`).
     pub http10_payload: bool,
     /// HTTP/3 of our side of a client connection (`limits.http3`).
@@ -113,6 +115,7 @@ impl Default for HttpOptions {
             h2_enabled: true,
             h2_log_errors: Default::default(),
             glitches_cpu: 0,
+            streams_elasticity: 0,
             http10_payload: false,
             h3: Default::default(),
             mail: None,

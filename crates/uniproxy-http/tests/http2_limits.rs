@@ -96,3 +96,65 @@ fn with_http2_disabled_a_client_that_starts_with_the_preface_gets_no_http2() {
         assert!(line.starts_with("HTTP/1.1 4") || line.starts_with("HTTP/1.1 5"), "{line}");
     });
 }
+
+/// The settings that an end sends first, as (identifier, value). `skips`: what comes before them.
+fn first_settings(s: &mut TcpStream, skips: usize) -> Vec<(u16, u32)> {
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut head = vec![0; skips + 9];
+    s.read_exact(&mut head).unwrap();
+    let head = &head[skips..];
+    assert_eq!(head[3], 4, "a SETTINGS frame");
+    let mut body = vec![0; usize::from(u16::from_be_bytes([head[1], head[2]]))];
+    s.read_exact(&mut body).unwrap();
+    body.chunks(6).map(|c| (u16::from_be_bytes([c[0], c[1]]), u32::from_be_bytes([c[2], c[3], c[4], c[5]]))).collect()
+}
+
+const MAX_STREAMS: u16 = 3;
+const MAX_FRAME: u16 = 5;
+
+fn told(p: std::net::SocketAddr, what: u16) -> (Option<u32>, TcpStream) {
+    let mut c = TcpStream::connect(p).unwrap();
+    c.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0").unwrap();
+    (first_settings(&mut c, 0).into_iter().find(|(id, _)| *id == what).map(|(_, v)| v), c)
+}
+
+#[test]
+fn the_largest_frame_is_told_to_clients_and_to_servers() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let b = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || first_settings(&mut listener.accept().unwrap().0, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".len()));
+    rt::block_on(async move {
+        let cfg = format!("limits:\n  http2: {{ max_frame_size: 32k }}\n  http2_upstream: {{ max_frame_size: 64k }}\nsites:\n  a.test:\n    to: \"h2c://{b}\"\n");
+        let p = proxy(&cfg, HttpOptions::default());
+        client(move || {
+            assert_eq!(told(p, MAX_FRAME).0, Some(32 << 10));
+            assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n").unwrap().status / 100, 5, "it hangs up");
+        })
+        .await;
+    });
+    assert!(server.join().unwrap().contains(&(MAX_FRAME, 64 << 10)));
+}
+
+/// `limits.streams_elasticity`: the first clients may have as many requests at once as usual, the later
+/// ones fewer, and what one had is given to others when it has left.
+#[test]
+fn connections_share_the_streams_of_the_process() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let of = |more: &str| format!("limits:\n  max_connections: 10\n  http2: {{ max_streams: 9 }}\n{more}sites:\n{}", site("a.test", b.addr));
+        let usual = proxy(&of(""), HttpOptions::default());
+        let p = proxy(&of("  streams_elasticity: 200\n"), HttpOptions::default());
+        client(move || {
+            assert_eq!([usual; 4].map(|p| told(p, MAX_STREAMS)).map(|t| t.0), [Some(9); 4]);
+            let open = [p; 4].map(|p| told(p, MAX_STREAMS));
+            assert_eq!(open.each_ref().map(|t| t.0), [Some(9), Some(2), Some(2), Some(1)], "ten beyond the first of each");
+            drop(open);
+            let started = std::time::Instant::now();
+            while told(p, MAX_STREAMS).0 != Some(9) {
+                assert!(started.elapsed() < Duration::from_secs(5), "what is over gives its streams back");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+        .await;
+    });
+}

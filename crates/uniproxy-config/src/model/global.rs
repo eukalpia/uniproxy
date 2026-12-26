@@ -210,6 +210,9 @@ pub struct Limits {
     pub peers_max_updates: u32,
     /// HAProxy `h1-accept-payload-with-any-method`: GET, HEAD and DELETE of HTTP/1.0 may have a body.
     pub http10_payload: bool,
+    /// HAProxy `tune.streams-elasticity`: requests at once of all HTTP/2 connections together, in
+    /// percent of `max_connections`. 0: every connection has `http2.max_streams`.
+    pub streams_elasticity: u32,
     /// `tune.glitches.kill.cpu-usage`: 0 to 100 percent.
     pub glitches_cpu: u8,
     /// За сколько клиент должен прислать заголовки запроса (HAProxy `timeout http-request`).
@@ -292,6 +295,7 @@ impl Default for Limits {
             spread_connections: SpreadConnections::default(),
             peers_max_updates: 200,
             http10_payload: false,
+            streams_elasticity: 0,
             glitches_cpu: 0,
             header_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),

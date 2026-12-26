@@ -36,6 +36,7 @@ pub fn transport(limits: &Limits) -> quic::Settings {
         migration: c.migration,
         retry_from: c.retry_from as usize,
         handshakes: c.max_handshakes as usize,
+        resets_per_second: c.stateless_resets_per_second,
         ..quic::Settings::default()
     }
 }

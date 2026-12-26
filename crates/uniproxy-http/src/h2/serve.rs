@@ -9,6 +9,7 @@ use uniproxy_config::model::H2Errors;
 use uniproxy_h2conn::{Connection, ErrorCode, Fields};
 use uniproxy_rt::{self as rt, AsyncStream, JoinHandle};
 
+use super::elastic::Share;
 use super::link::{End, Link, Side};
 use crate::client_conn::ClientConn;
 use crate::h1::Counted;
@@ -172,7 +173,12 @@ impl Held for Link<Client> {
 pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, conn: ClientConn, w: Rc<Worker>) {
     let _counted = Counted::open(&w, &conn);
     let (epoch, write_timeout) = (w.svc.epoch, w.svc.opts.write_timeout);
-    let engine = Connection::server(w.svc.opts.h2.clone());
+    let mut settings = w.svc.opts.h2.clone();
+    let share = Share::of(&w, settings.max_concurrent_streams);
+    if let Some(share) = &share {
+        settings.max_concurrent_streams = share.streams;
+    }
+    let engine = Connection::server(settings);
     let ping_every = conn.idle_ping;
     let link = Link::new(engine, Client::new(w, conn), epoch, ping_every);
     let timers = attend(&link);

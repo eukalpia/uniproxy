@@ -79,3 +79,10 @@ fn the_secret_of_a_cluster_is_long_and_is_not_shown() {
     let e = from_yaml(&format!("run: {{ cluster_secret: short }}\n{SITE}"), "t.yaml").unwrap_err();
     assert!(e[0].to_string().contains("16"), "{e:?}");
 }
+
+#[test]
+fn streams_elasticity_is_off_or_at_least_one_stream_for_each() {
+    let of = |n: &str| from_yaml(&format!("limits: {{ streams_elasticity: {n} }}\n{SITE}"), "t.yaml");
+    assert_eq!([of("0"), of("100"), of("1500")].map(|c| c.unwrap().limits.streams_elasticity), [0, 100, 1500]);
+    assert!(of("99").is_err() && of("-1").is_err());
+}

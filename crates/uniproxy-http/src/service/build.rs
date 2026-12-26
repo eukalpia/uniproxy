@@ -64,6 +64,7 @@ impl HttpService {
         opts.h2_enabled = config.limits.http2.enabled;
         opts.h2_log_errors = config.limits.http2.log_errors;
         opts.glitches_cpu = config.limits.glitches_cpu;
+        opts.streams_elasticity = config.limits.streams_elasticity;
         opts.http10_payload = config.limits.http10_payload;
         opts.h3 = crate::h3::settings::Http3::of(&config.limits);
         let router = Router::build(config);

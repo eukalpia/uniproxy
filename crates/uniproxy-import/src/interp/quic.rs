@@ -26,6 +26,8 @@ pub struct QuicTune {
     /// `tune.quic.fe.stream.max-concurrent`.
     pub max_streams: Option<u32>,
     /// `tune.quic.fe.stream.rxbuf`: what all streams of a connection may receive ahead.
+    /// `tune.quic.sec.stateless-reset-rate`
+    pub stateless_resets: Option<u32>,
     pub connection_window: Option<u32>,
     /// `tune.quic.fe.stream.data-ratio`
     pub stream_part: Option<u32>,
@@ -71,6 +73,8 @@ pub struct Http3Limits {
     pub max_streams: Option<u32>,
     pub max_total_streams: Option<u32>,
     pub glitches: Option<u32>,
+    /// `tune.quic.sec.stateless-reset-rate`
+    pub stateless_resets: Option<u32>,
     pub connection_window: Option<u32>,
     /// `tune.quic.fe.stream.data-ratio`: the part of it that one stream may have, in percent.
     pub stream_part: Option<u32>,
@@ -98,7 +102,6 @@ const NOT_TAKEN: &[(&str, &str)] = &[
     ("fe.cc.reorder-ratio", "порог переупорядочивания пакетов UniProxy задаёт сам"),
     ("fe.tx.pacing", "темп отправки UniProxy задаёт сам"),
     ("mem.tx-max", "память передачи QUIC у HAProxy общая для всех соединений, UniProxy ограничивает каждое (send_window)"),
-    ("sec.stateless-reset-rate", "ограничения Stateless Reset UniProxy не задаёт отдельно"),
     ("interop", "тестов совместимости QUIC в UniProxy нет"),
     ("zero-copy-fwd-send", "копирование при передаче UniProxy выбирает сам"),
 ];
@@ -287,6 +290,7 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "fe.stream.rxbuf",
         "fe.stream.data-ratio",
         "fe.sec.retry-threshold",
+        "sec.stateless-reset-rate",
         "fe.sec.glitches-threshold",
         "fe.tx.udp-gso",
         "fe.cc.max-win-size",
@@ -348,6 +352,10 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             Some(n) => q.connection_window = Some(take(n, 64 << 10, 16 << 20, kw, line, cx) as u32),
             None => cx.diags.error(line, format!("{kw}: \"{text}\" — не размер (1m, 64k)")),
         },
+        "sec.stateless-reset-rate" => {
+            let Some(n) = count(text, kw, line, cx) else { return true };
+            q.stateless_resets = Some(take(n, 1, 1_000_000, kw, line, cx) as u32);
+        }
         "fe.stream.data-ratio" => match text.parse::<u32>() {
             Ok(n) if n <= 100 => q.stream_part = Some(n),
             _ => cx.diags.error(line, format!("{kw}: нужно число от 0 до 100")),
@@ -409,6 +417,7 @@ fn network(o: &ListenOptions) -> ListenOptions {
 pub(crate) fn limits(q: &QuicTune, keys: &QuicKeys) -> Http3Limits {
     Http3Limits {
         stream_part: q.stream_part,
+        stateless_resets: q.stateless_resets,
         max_streams: q.max_streams,
         max_total_streams: q.max_total_streams,
         glitches: q.glitches,

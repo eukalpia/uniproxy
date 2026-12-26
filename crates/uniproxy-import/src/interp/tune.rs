@@ -33,6 +33,8 @@ pub struct Tune {
     pub max_checks: Option<u32>,
     /// `h1-accept-payload-with-any-method`: limits.http10_payload.
     pub http10_payload: Option<bool>,
+    /// `tune.streams-elasticity`: limits.streams_elasticity.
+    pub streams_elasticity: Option<u32>,
     /// `tune.comp.maxlevel`: the level of the compression of every site.
     pub compress_level: Option<u32>,
     /// `tune.h2.log-errors`: limits.http2.log_errors.
@@ -127,6 +129,10 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
     }
     let t = &mut g.tune;
     match kw {
+        "tune.streams-elasticity" => match args {
+            [n] if n.text.parse::<u32>().is_ok_and(|n| n == 0 || (100..=1_000_000).contains(&n)) => t.streams_elasticity = n.text.parse().ok(),
+            _ => cx.diags.error(line, "tune.streams-elasticity: нужно число процентов, 0 или от 100 до 1000000"),
+        },
         "tune.comp.maxlevel" => match args {
             [n] if n.text.parse::<u32>().is_ok_and(|n| (1..=9).contains(&n)) => t.compress_level = n.text.parse().ok(),
             _ => cx.diags.error(line, "tune.comp.maxlevel: нужно число от 1 до 9"),

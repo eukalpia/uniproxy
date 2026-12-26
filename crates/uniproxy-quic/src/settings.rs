@@ -49,6 +49,9 @@ pub struct Settings {
     pub retry_from: usize,
     /// Handshakes of a thread that may be under way at once. More are not answered.
     pub handshakes: usize,
+    /// How often in a second a listener tells one that it knows no connection of theirs (RFC 9000,
+    /// section 10.3), on all of its threads together. `None`: 50 times on each.
+    pub resets_per_second: Option<u32>,
     /// What several machines behind one address have in common.
     pub cluster: Option<ClusterSecret>,
 }
@@ -85,6 +88,7 @@ impl Default for Settings {
             migration: true,
             retry_from: 100,
             handshakes: 1000,
+            resets_per_second: None,
             cluster: None,
         }
     }
@@ -168,11 +172,15 @@ impl Settings {
         Ok(t)
     }
 
-    /// For the endpoint of one thread.
-    pub(crate) fn endpoint(&self, keys: &Keys, cids: &Cids, keeper: Keeper) -> Arc<EndpointConfig> {
+    /// For the endpoint of one thread, of `threads`.
+    pub(crate) fn endpoint(&self, keys: &Keys, cids: &Cids, keeper: Keeper, threads: usize) -> Arc<EndpointConfig> {
         let reset = hmac::Key::new(hmac::HMAC_SHA256, &self.derive(keys, "stateless reset"));
         let mut config = EndpointConfig::new(Arc::new(reset));
         config.cid_generator(cids.of(keeper));
+        if let Some(n) = self.resets_per_second {
+            // Each thread has the same share.
+            config.min_reset_interval(Duration::from_secs(threads as u64) / n.max(1));
+        }
         Arc::new(config)
     }
 }

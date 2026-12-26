@@ -13,6 +13,8 @@ pub struct Network {
     /// Set it to give the client another address.
     pub moves: AtomicBool,
     pub over: AtomicBool,
+    /// The last datagram of the client.
+    pub last: std::sync::Mutex<Vec<u8>>,
 }
 
 /// The network ends with this.
@@ -52,6 +54,7 @@ pub fn relay(server: SocketAddr) -> Relay {
             }
             while let Ok((n, from)) = inside.recv_from(&mut room) {
                 client = Some(from);
+                *state.last.lock().unwrap() = room[..n].to_vec();
                 if !lost() {
                     let _ = outside.send_to(&room[..n], server);
                 }

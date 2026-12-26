@@ -62,6 +62,7 @@ const LIMITS_KEYS: &[&str] = &[
     "spread_connections",
     "peers_max_updates",
     "http10_payload",
+    "streams_elasticity",
     "glitches_cpu",
     "header_timeout",
     "keepalive_timeout",
@@ -388,6 +389,16 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "spread_checks", 0, 50).map(|v| v as u8)),
         None => Some(base.spread_checks),
     };
+    let streams_elasticity = match get(entries, "streams_elasticity") {
+        Some(e) => match typed(d, &e.value, |s| value::parse_count_in(s, "streams_elasticity", 0, 1_000_000)) {
+            Some(1..=99) => {
+                d.err(e.value.pos, "streams_elasticity: 0 или не меньше 100: у каждого соединения есть хотя бы один запрос", None);
+                None
+            }
+            n => n,
+        },
+        None => Some(base.streams_elasticity),
+    };
     let http10_payload = match get(entries, "http10_payload") {
         Some(e) => bool_value(d, &e.value),
         None => Some(base.http10_payload),
@@ -451,6 +462,7 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         spread_connections: spread_connections?,
         peers_max_updates: peers_max_updates?,
         http10_payload: http10_payload?,
+        streams_elasticity: streams_elasticity?,
         glitches_cpu: glitches_cpu?,
         max_connections: max_connections?,
         max_tls_connections,

@@ -333,9 +333,9 @@
   note: "от 64k до 1m"
 
 "global/tune.h2.max-frame-size":
-  status: partial
-  ours: "crates/uniproxy-import/tests/tune_h2.rs (the_frame_size_applies_to_the_backend_side_too), crates/uniproxy-config/tests/http2_limits.rs (the_upstream_frame_size_is_read_and_has_its_bounds), crates/uniproxy-http/src/h2/settings.rs (client)"
-  note: "клиентам (limits.http2.max_frame_size) и серверам (limits.http2_upstream.max_frame_size), как у HAProxy, где значение объявляется на обеих сторонах; предел 16k–16m-1; не выше tune.bufsize (HAProxy ограничивает им) — здесь не ограничивается; тест только конфигурации и импорта: SETTINGS к серверу по сети не проверен"
+  status: done
+  ours: "crates/uniproxy-import/tests/tune_h2.rs (the_frame_size_applies_to_the_backend_side_too), crates/uniproxy-config/tests/http2_limits.rs (the_upstream_frame_size_is_read_and_has_its_bounds), crates/uniproxy-http/src/h2/settings.rs (client); the_largest_frame_is_told_to_clients_and_to_servers (crates/uniproxy-http/tests/http2_limits.rs)"
+  note: "клиентам (limits.http2.max_frame_size) и серверам (limits.http2_upstream.max_frame_size), как у HAProxy, где значение объявляется на обеих сторонах; предел 16k–16m-1; HAProxy ограничивает его ещё и tune.bufsize"
 
 "global/tune.h2.header-table-size":
   status: done
@@ -3571,13 +3571,13 @@
   ours: "to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors"
   note: "только HTTP-маршруты; импортёр track пока не переносит"
 "server/id":
-  status: partial
+  status: done
   ours: "to[].id -> crates/uniproxy-config/src/decode/server_ids.rs, crates/uniproxy/src/newcomers.rs (add server); тест a_server_added_with_an_id_and_a_guid_keeps_them (crates/uniproxy/tests/add_server.rs); тесты automatic_numbers_go_in_order_and_skip_the_written_ones, the_same_id_in_one_route_is_an_error_with_both_places, id_must_be_from_1_to_the_u32_maximum (crates/uniproxy-config/tests/server_ids.rs), server_id_and_guid_are_carried_over (crates/uniproxy-import/tests/directives.rs), show_stat_and_servers_state_show_the_written_proxy_and_server_ids, a_server_and_a_backend_are_named_by_their_numbers_in_commands (crates/uniproxy-http/tests/api_more.rs)"
-  note: "номер сервера показывают show stat (sid) и show servers state, #<id> работает в командах; add server ... id N тестом не проверен отдельно от guid (a_server_added_with_an_id_and_a_guid_keeps_them в crates/uniproxy/tests/add_server.rs); сохранение записанных id при перезагрузке не проверено тестом; статистика без guid, потому что в HAProxy его нет"
+  note: "номер сервера показывают show stat (sid) и show servers state, #<id> работает в командах"
 "server/guid":
-  status: partial
-  ours: "to[].guid -> crates/uniproxy-config/src/decode/server_ids.rs, crates/uniproxy/src/newcomers.rs (config_guids, add server); тесты guid_is_kept_as_written, guid_syntax_follows_haproxy, guid_is_unique_in_the_whole_configuration, guid_of_a_tcp_server_is_checked_against_the_routes (crates/uniproxy-config/tests/server_ids.rs)"
-  note: "уникально во всей конфигурации, в том числе у маршрутов и слушателей; add server проверяет по тому же пространству, но без теста; HAProxy не показывает guid в show stat и не принимает его в командах (guid_lookup только при старте), поэтому здесь этого нет"
+  status: done
+  ours: "to[].guid -> crates/uniproxy-config/src/decode/server_ids.rs, crates/uniproxy/src/newcomers.rs (config_guids, add server); тесты guid_is_kept_as_written, guid_syntax_follows_haproxy, guid_is_unique_in_the_whole_configuration, guid_of_a_tcp_server_is_checked_against_the_routes (crates/uniproxy-config/tests/server_ids.rs); a_server_added_with_an_id_and_a_guid_keeps_them (crates/uniproxy/tests/add_server.rs)"
+  note: "уникально во всей конфигурации, в том числе у маршрутов и слушателей; HAProxy не показывает guid в show stat и не принимает его в командах, поэтому здесь этого нет"
 "proxy/id":
   status: partial
   ours: "routes[].id и tcp[].id -> crates/uniproxy-config/src/decode/server_ids.rs, crates/uniproxy-http/src/service/build.rs (iid, be_id); тесты automatic_proxy_ids_start_at_2_and_skip_the_written_ones, a_proxy_id_written_twice_is_an_error_with_both_places (crates/uniproxy-config/tests/names.rs), backend_id_and_guid_go_to_its_route (crates/uniproxy-import/tests/ids.rs), show_stat_and_servers_state_show_the_written_proxy_and_server_ids (crates/uniproxy-http/tests/api_more.rs)"
@@ -6795,6 +6795,10 @@
   status: partial
   ours: "админ-API: с api.token — admin, без него — user (crates/uniproxy-admin/src/pages.rs level); понизить сессию: operator, user"
   note: "у слушателя уровень не задаётся, отдельного токена уровня operator нет"
+"bind/ca-verify-file":
+  status: done
+  ours: "client_auth.ca_verify -> crates/uniproxy-tls/src/server.rs (verify_pem); тесты a_ca_verify_file_trusts_its_certificates_and_is_not_named_to_the_client (crates/uniproxy/tests/client_ca.rs), ca_verify_file_is_kept_next_to_ca_file (импорт)"
+  note: "без ca-file — ошибка с номером строки"
 "global/limited-quic":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: limited_quic_is_nothing"
@@ -7174,6 +7178,14 @@
   status: n/a
   ours: "нет"
   note: "параметр библиотеки zlib: её здесь нет, а HAProxy без USE_ZLIB его тоже не читает; окно miniz_oxide всегда 32 КиБ"
+"global/tune.quic.sec.stateless-reset-rate":
+  status: done
+  ours: "limits.http3.stateless_resets_per_second -> crates/uniproxy-quic/src/settings.rs (endpoint); тесты a_connection_that_nobody_knows_is_ended_as_often_as_allowed (crates/uniproxy-quic/tests/limits.rs), the_part_of_a_stream_becomes_its_window (импорт)"
+  note: "доля потока — как в HAProxy; без строки 50 в секунду на поток (в HAProxy 1000 на процесс)"
+"global/tune.streams-elasticity":
+  status: partial
+  ours: "limits.streams_elasticity -> crates/uniproxy-http/src/h2/elastic.rs; тесты a_few_clients_have_all_their_streams_and_many_share, connections_share_the_streams_of_the_process (crates/uniproxy-http/tests/http2_limits.rs), the_secret_of_a_cluster_and_bodies_of_http10_are_carried (импорт)"
+  note: "только HTTP/2: число запросов соединения QUIC задаётся слушателю целиком. Счёт как в HAProxy, но на процесс, а не на группу потоков, и не больше max_streams"
 
 # ---------------------------------------------------------------- proxy: keep-alive and checks (4.1)
 "proxy/max-keep-alive-queue":

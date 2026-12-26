@@ -267,3 +267,33 @@ fn one_address_cannot_fill_all_handshake_slots() {
         drop(endpoint);
     });
 }
+
+/// Who goes on with a connection that is over is told so, as often as the setting says.
+#[test]
+fn a_connection_that_nobody_knows_is_ended_as_often_as_allowed() {
+    let told = |often: Option<u32>| {
+        rt::block_on(async move {
+            let pair = Pair::new(Settings { resets_per_second: often, ..Settings::default() }, Settings::default(), everybody);
+            let network = relay(pair.addr);
+            let client = pair.dialer.connect(network.addr, NAME, &pair.tls).await.unwrap();
+            let server = pair.endpoint.accept().await.expect("not closed").expect("a whole handshake");
+            rt::spawn(async { drop(echo(server).await) });
+            assert_eq!(ask(&client, some_bytes(1000)).await.len(), 1000);
+            rt::sleep(Duration::from_millis(100)).await;
+            let of_client = network.network.last.lock().unwrap().clone();
+            client.close(0, "");
+            // The server remembers it for a few round trips.
+            rt::sleep(Duration::from_millis(500)).await;
+            let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+            stranger.set_nonblocking(true).unwrap();
+            let mut count = 0;
+            for _ in 0..5 {
+                stranger.send_to(&of_client, pair.addr).unwrap();
+                rt::sleep(Duration::from_millis(30)).await;
+                count += usize::from(stranger.recv_from(&mut [0; 2000]).is_ok());
+            }
+            count
+        })
+    };
+    assert_eq!((told(None), told(Some(1)), told(Some(1000))), (5, 1, 5));
+}

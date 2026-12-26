@@ -2034,6 +2034,12 @@
               "$ref": "#/$defs/size",
               "description": "Отправленных байт, получение которых клиент ещё не подтвердил, от 64k до 16m. По умолчанию 1m."
             },
+            "stateless_resets_per_second": {
+              "description": "Сколько раз в секунду ответить, что соединения здесь уже нет (Stateless Reset), на все потоки вместе (tune.quic.sec.stateless-reset-rate в HAProxy). По умолчанию 50 на поток.",
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            },
             "stream_window": {
               "$ref": "#/$defs/size",
               "description": "Непрочитанных байт одного запроса, от 64k до 4m. По умолчанию 512k."
@@ -2189,6 +2195,13 @@
             "even",
             "off"
           ]
+        },
+        "streams_elasticity": {
+          "default": 0,
+          "description": "Запросов одновременно у всех соединений HTTP/2 вместе, в процентах от max_connections (tune.streams-elasticity в HAProxy): чем больше клиентов, тем меньше запросов сразу разрешено новому соединению. 0: каждому http2.max_streams; иначе не меньше 100.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
         },
         "vars": {
           "additionalProperties": false,
