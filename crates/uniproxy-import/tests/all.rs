@@ -19,6 +19,7 @@ mod check_links_order;
 mod cli;
 mod common;
 mod compress_cache;
+mod command_sockets;
 mod decompression;
 mod defaults;
 mod directives;

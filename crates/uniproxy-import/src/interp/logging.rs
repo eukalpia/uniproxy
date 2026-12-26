@@ -73,6 +73,8 @@ pub struct GlobalOpts {
     pub worker_id: Option<(String, usize)>,
     /// `anonkey`
     pub anon_key: Option<u32>,
+    /// `stats socket` and `stats timeout`
+    pub stats: super::command_sockets::Stats,
     /// `tune.cli.max-payload-size`
     pub max_payload: Option<u64>,
     /// `dns-accept-family`

@@ -108,6 +108,8 @@ pub struct Built {
     pub description: Option<String>,
     /// run.anon_key, from `anonkey`.
     pub anon_key: Option<u32>,
+    /// `listen.command_sockets` and `api.session_timeout`
+    pub stats: crate::interp::command_sockets::Stats,
     /// `api.max_payload`
     pub max_payload: Option<u64>,
     /// More lines of `run`, key and value.
@@ -314,6 +316,7 @@ pub fn build(
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
         anon_key: globals.anon_key,
+        stats: globals.stats.clone(),
         max_payload: globals.max_payload,
         run_lines: globals.run_lines.clone(),
         worker_id: globals.worker_id.as_ref().map(|(id, _)| id.clone()),

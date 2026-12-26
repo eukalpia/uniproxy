@@ -147,6 +147,8 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `maxsslconn`, `maxconnrate`, `maxsessrate`, `maxsslrate` | `limits.max_tls_connections`, `max_connections_per_second`, `max_sessions_per_second`, `max_tls_per_second` | `0` — без предела |
 | `maxcomprate`, `maxcompcpuusage`, `maxzlibmem` | `limits.max_compression_rate`, `max_compression_cpu`, `max_compressions` | память переводится в число ответов, по 300 КиБ на каждый |
 | `maxconn N` в `global` | `limits.max_connections` | диапазон 1..10 000 000 |
+| `stats socket` в `global` | `listen.command_sockets` | `level`, `mode`, `user`/`uid`, `group`/`gid`, `severity-output`, `backlog` и параметры `unix-bind`; `expose-fd listeners` не нужен: порты держит мастер. Адрес, до которого доходят другие машины, — `insecure: true` и предупреждение; `ssl` и `accept-proxy` — ошибка |
+| `stats timeout` | `api.session_timeout` | `stats maxconn` — предупреждение: предел свой, 64 |
 | `log <цель>` в `global` | `log.targets` и `log.access: off` | цели, в порядке объявления; `ring@` — ошибка; `log` в секции — предупреждение |
 | `loggers NAME` с `log <цель>` | `loggers: {NAME: [цели]}` | именованный список; цели проверяются как `log.targets` |
 | `log to NAME[,NAME]` в `global`, `frontend` и `listen` | `log.to` и `log.to` сайта / TCP-слушателя | имя без секции `loggers` — ошибка на строке импорта |

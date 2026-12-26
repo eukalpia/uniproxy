@@ -9,8 +9,11 @@ use crate::routes::Built;
 use crate::time::format_ms;
 
 pub(super) fn run(out: &mut String, built: &Built) {
-    if let Some(bytes) = built.max_payload {
-        let _ = writeln!(out, "api: {{ max_payload: {bytes}b }}");
+    let payload = built.max_payload.map(|bytes| format!("max_payload: {bytes}b"));
+    let timeout = built.stats.timeout.map(|ms| format!("session_timeout: {}", quote(&format_ms(ms))));
+    let api: Vec<String> = payload.into_iter().chain(timeout).collect();
+    if !api.is_empty() {
+        let _ = writeln!(out, "api: {{ {} }}", api.join(", "));
     }
     let p = &built.process;
     let mut lines: Vec<String> = Vec::new();
