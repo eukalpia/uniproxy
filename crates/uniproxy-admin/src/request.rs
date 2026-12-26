@@ -49,11 +49,13 @@ pub(crate) enum Unread {
     Bad(&'static str),
 }
 
-pub(crate) async fn read<S: AsyncStream>(s: &S) -> Result<Request, Unread> {
-    rt::timeout(TIMEOUT, read_all(s)).await.unwrap_or(Err(Unread::Gone))
+/// `is_operator` says by the head whether the request is of one: a body that is longer than usual is read
+/// for nobody else.
+pub(crate) async fn read<S: AsyncStream>(s: &S, is_operator: impl Fn(&Request) -> bool) -> Result<Request, Unread> {
+    rt::timeout(TIMEOUT, read_all(s, is_operator)).await.unwrap_or(Err(Unread::Gone))
 }
 
-async fn read_all<S: AsyncStream>(s: &S) -> Result<Request, Unread> {
+async fn read_all<S: AsyncStream>(s: &S, is_operator: impl Fn(&Request) -> bool) -> Result<Request, Unread> {
     let mut data = Vec::new();
     let (request, head, body) = loop {
         receive(s, &mut data).await?;
@@ -65,6 +67,9 @@ async fn read_all<S: AsyncStream>(s: &S) -> Result<Request, Unread> {
         }
     };
     let Some(body) = body else { return Ok(request) };
+    if body > MAX_BODY && !is_operator(&request) {
+        return Err(Unread::Bad("more than 64 KiB of commands need the token\n"));
+    }
     while data.len() < head + body {
         receive(s, &mut data).await?;
     }

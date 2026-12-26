@@ -216,12 +216,12 @@ where
     let handshake = Rc::new(handshake);
     while let Some((tcp, peer)) = accept.accept_until_shutdown().await {
         let (place, is_full) = waiting.enter(peer.ip());
-        let (admin, clients, budget, handshake) = (admin.clone(), clients.clone(), budget.clone(), handshake.clone());
+        let (admin, asked, clients, budget, handshake) = (admin.clone(), admin.clone(), clients.clone(), budget.clone(), handshake.clone());
         let unanswered = Unanswered::new();
         rt::spawn(async move {
             let request = async {
                 let s = handshake(tcp).await?;
-                let request = request::read(&s).await;
+                let request = request::read(&s, |r| pages::level(&asked, r) >= Level::Admin).await;
                 Some((s, request))
             };
             let read = place.hold(request).await;
@@ -389,7 +389,7 @@ mod tests {
     }
 
     async fn read_and_answer(s: &MockStream, admin: &Admin, budget: &Budget) {
-        let request = request::read(s).await;
+        let request = request::read(s, |r| pages::level(admin, r) >= Level::Admin).await;
         answer(s, request, admin, budget).await;
     }
 
@@ -580,6 +580,23 @@ mod tests {
                 // Those that have waited longest had to go; the last ones are still there.
                 assert_eq!(silent[0].read(&mut [0; 16]).unwrap(), 0);
                 assert!(ask(silent.pop().unwrap(), HEALTH).starts_with("HTTP/1.1 200 "));
+            })
+            .await;
+        });
+    }
+
+    #[test]
+    fn long_commands_are_read_for_the_operator_only() {
+        rt::block_on(async {
+            let addr = endpoint(4);
+            request::limit_body(1 << 20);
+            beside(move || {
+                let long = |token: &str| format!("POST /api HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: 100000\r\n\r\n");
+                // The answer comes before any of the body is there.
+                let refused = ask(connect(addr), &long("guess"));
+                assert!(refused.starts_with("HTTP/1.1 400 ") && refused.contains("need the token"), "{refused}");
+                let text = long("secret-token") + "show cli level" + &"\n".repeat(100_000 - 14);
+                assert!(ask(connect(addr), &text).ends_with("\r\n\r\nadmin\n"));
             })
             .await;
         });
