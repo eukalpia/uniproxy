@@ -34,6 +34,8 @@ pub struct StickState {
     more: RefCell<Vec<Slot>>,
     /// The status of the response has been counted.
     answered: Cell<bool>,
+    /// The bytes of the request that have been counted, from the client and to it.
+    told: [Cell<u64>; 2],
     /// An HTTP request: `track-sc` counts it as one (HAProxy counts it on HTTP rules only).
     http: bool,
     /// What the connection of a request tracks (`tcp-request`). These entries are the request's
@@ -43,7 +45,7 @@ pub struct StickState {
 
 impl StickState {
     pub fn new(tables: Arc<Tables>, epoch: Instant) -> Self {
-        StickState { tables, epoch, slots: RefCell::new([None, None, None]), more: RefCell::default(), answered: Cell::new(false), http: true, session: None }
+        StickState { tables, epoch, slots: RefCell::new([None, None, None]), more: RefCell::default(), answered: Cell::new(false), told: Default::default(), http: true, session: None }
     }
 
     /// The state of a request on a connection that tracks the entries of `session`: they count the
@@ -145,7 +147,26 @@ impl StickState {
         }
     }
 
-    /// The request is over, and this is what went over the client connection for it.
+    /// Whether an entry that is tracked counts bytes: such a one is told of a long transfer while that goes on.
+    pub fn counts_bytes(&self) -> bool {
+        use DataType::{BytesInCnt, BytesInRate, BytesOutCnt, BytesOutRate};
+        let does = |table: &Arc<StickTable>| table.schema().data.iter().any(|(ty, _)| matches!(ty, BytesInCnt | BytesInRate | BytesOutCnt | BytesOutRate));
+        (0..self.counters()).any(|counter| self.slot(counter, |table, _| does(table)) == Some(true))
+    }
+
+    /// So much has gone over the client connection for the request until now, from the client and to it
+    /// (`None`: as before). The entries count what is new of it.
+    pub fn moved_so_far(&self, up: Option<u64>, down: Option<u64>) {
+        let [up, down] = [(&self.told[0], up), (&self.told[1], down)].map(|(told, all)| {
+            let before = told.get();
+            let all = all.unwrap_or(0).max(before);
+            told.set(all);
+            all - before
+        });
+        self.count_bytes(up, down);
+    }
+
+    /// These bytes went over the client connection.
     pub fn count_bytes(&self, bytes_in: u64, bytes_out: u64) {
         let now = self.now();
         self.each(|e| {

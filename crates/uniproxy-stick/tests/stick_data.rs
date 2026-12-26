@@ -4,9 +4,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
-use uniproxy_stick::{
-    Condition, DataType, Filter, Key, KeyType, Op, StickError, StickTable, TableSchema, Value,
-};
+use uniproxy_stick::{Condition, DataType, Filter, Key, KeyType, Op, RemoteUpdate, RemoteValue, StickError, StickTable, TableOptions, TableSchema, Value};
 
 const P: u32 = 1000;
 
@@ -114,13 +112,13 @@ fn byte_counters_are_64_bit_and_rates_count_bytes() {
     let e = t.lookup_or_insert(&ip(4), 0).unwrap();
     e.on_bytes_in(0, 1500);
     assert_eq!(e.get(DataType::BytesInRate, 0), Some(Value::Uint(1500)));
-    // The count keeps all 64 bits; the rate is a u32 and saturates.
+    // Both keep all 64 bits.
     e.on_bytes_in(0, 1 << 33);
     assert_eq!(
         e.get(DataType::BytesInCnt, 0),
         Some(Value::Ull(1500 + (1 << 33)))
     );
-    assert_eq!(e.get(DataType::BytesInRate, 0), Some(Value::Uint(u32::MAX)));
+    assert_eq!(e.get(DataType::BytesInRate, 0), Some(Value::Ull(1500 + (1 << 33))));
     e.on_bytes_out(0, 700);
     assert_eq!(e.get(DataType::BytesOutCnt, 0), Some(Value::Ull(700)));
     assert_eq!(e.get(DataType::BytesOutRate, 0), Some(Value::Uint(700)));
@@ -304,4 +302,27 @@ fn op_parse_uses_haproxy_names() {
     assert_eq!(Op::parse("gt"), Some(Op::Gt));
     assert_eq!(Op::parse("ge"), Some(Op::Ge));
     assert_eq!(Op::parse("=="), None);
+}
+
+/// A peer has 32 bits for a rate: blocks of bytes fit where the bytes do not. Nothing else is counted in blocks.
+#[test]
+fn rates_of_bytes_go_to_peers_in_blocks() {
+    let options = TableOptions { byte_block: 1024, ..TableOptions::default() };
+    let [here, there] = [(); 2].map(|()| full_table().with_options(options));
+    let sent = 5 << 33;
+    let e = here.lookup_or_insert(&ip(4), 0).unwrap();
+    e.on_bytes_out(0, sent);
+    e.on_http_req(0);
+    let (bytes, requests) = (e.freq(DataType::BytesOutRate, 0).unwrap(), e.freq(DataType::HttpReqRate, 0).unwrap());
+    assert_eq!((bytes.curr, requests.curr), ((sent / 1024) as u32, 1));
+    let update = |ty, freq| RemoteUpdate { ty, index: 0, value: RemoteValue::Freq(freq) };
+    assert!(there.set_remote(&ip(4), 0, None, &[update(DataType::BytesOutRate, bytes), update(DataType::HttpReqRate, requests)]).unwrap());
+    let got = there.lookup(&ip(4)).unwrap().unwrap();
+    assert_eq!(got.get(DataType::BytesOutRate, 0), Some(Value::Ull(sent)));
+    assert_eq!(got.get(DataType::HttpReqRate, 0), Some(Value::Uint(1)));
+    // Without blocks the peer hears of no more than its 32 bits hold.
+    let plain = full_table();
+    let e = plain.lookup_or_insert(&ip(4), 0).unwrap();
+    e.on_bytes_out(0, sent);
+    assert_eq!(e.freq(DataType::BytesOutRate, 0).unwrap().curr, u32::MAX);
 }

@@ -229,7 +229,7 @@ impl<'a> Choice<'a> {
         }
         // These also on retries, unless this retry redispatches.
         let of_cookie = self.persistence.cookie.as_ref().and_then(|c| find(Meant::Cookie(&c.server)));
-        of_cookie.or_else(|| self.sticking?.hits().iter().find_map(|&id| find(Meant::Stick(id))))
+        of_cookie.or_else(|| self.sticking?.hits().iter().find_map(|&named| find(Meant::Stick(named))))
     }
 
     /// A server for the next attempt: the one this request is [meant for](Self::meant), then the
@@ -390,7 +390,7 @@ impl<'a> Choice<'a> {
     /// found. Such a server stays the target of the retries, unless one of them redispatches.
     pub(super) fn is_pinned(&self, lease: &Lease) -> bool {
         self.persistence.cookie.as_ref().is_some_and(|c| lease.server().cookie_id().is_some_and(|id| *id == *c.server))
-            || self.sticking.is_some_and(|st| st.found(lease.server().stick_id()))
+            || self.sticking.is_some_and(|st| st.found(lease.server()))
     }
 }
 

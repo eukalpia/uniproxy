@@ -16,6 +16,7 @@ use uniproxy_config::model::{Balance, HashConfig};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
 
+use crate::stick::rules::Named as Hit;
 use crate::hashing::{HashFunc, gen_hash, rdp_cookie_key};
 use crate::lb::{Lease, Meant, PickError, Picker, Server, Stay, hash_func, redispatch_due};
 
@@ -112,7 +113,7 @@ pub struct Persist {
     /// The number of the `use_server` server that holds.
     server: Option<u64>,
     /// The stick id of the entry's server, if the entry has one.
-    stick: Option<i32>,
+    stick: Option<Hit>,
     /// Whether the server may be taken while it is down.
     forced: bool,
     redispatch: Option<i32>,
@@ -124,7 +125,7 @@ pub struct Persist {
 
 impl TcpPins {
     /// The persistence of one connection. `stick`: the server the entry of the client names.
-    pub fn of(&self, ctx: &dyn Ctx, scratch: &mut Scratch, stick: Option<i32>) -> Persist {
+    pub fn of(&self, ctx: &dyn Ctx, scratch: &mut Scratch, stick: Option<Hit>) -> Persist {
         let by_rule = self.force_persist.iter().any(|c| c.eval(ctx, scratch));
         let forced = self.persist || by_rule;
         let server = self.use_server.iter().find_map(|(used, cond)| {
@@ -141,7 +142,7 @@ impl TcpPins {
 
 impl Persist {
     /// The persistence of a connection that has no pins: only its stick entry, if it has one.
-    pub fn of_stick(stick: Option<i32>) -> Persist {
+    pub fn of_stick(stick: Option<Hit>) -> Persist {
         Persist { stick, ..Persist::default() }
     }
 

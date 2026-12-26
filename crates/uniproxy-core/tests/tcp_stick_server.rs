@@ -18,7 +18,7 @@ use uniproxy_core::stick::Shared;
 use uniproxy_core::tcp::{TcpProxyConfig, serve};
 use uniproxy_core::tcp_rules::{StickLines, TcpRules};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
-use uniproxy_stick::{DataType, Key, KeyType, StickTable, TableSchema, Value};
+use uniproxy_stick::{DataType, Key, KeyType, StickTable, TableOptions, TableSchema, Value};
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -252,5 +252,25 @@ fn an_expired_entry_does_not_match_or_get_refreshed_by_stick_match() {
         assert_eq!(who(addr), b'A', "expired stick match entry must fall back to round robin");
         let after_expire = t2.lookup(&Key::Ip(LOOPBACK)).unwrap().map(|e| e.expire_at());
         assert_eq!(after_expire, Some(original_expire), "stick match must not refresh an expired entry");
+    });
+}
+
+/// `srvkey: addr`: the entry is of the address, whatever the server there is called.
+#[test]
+fn an_entry_may_name_a_server_by_its_address() {
+    let (a, b) = (named_server(b'A'), named_server(b'B'));
+    let t = Arc::new(StickTable::new(table().schema().clone(), 2).unwrap().with_options(TableOptions { servers_by_address: true, ..TableOptions::default() }));
+    let pool = pool_of(&[("A", a), ("B", b)]);
+    pool.servers()[0].set_admin_state(uniproxy_core::lb::AdminState::Maint);
+    let cfg = config(&pool, &t, &["on src table t"]).unwrap();
+    serving(pool, cfg, move |addr| assert_eq!(who(addr), b'B'));
+    assert_eq!(stored(&t), Some(stick_id_of(&b.to_string())), "the address of the server, and not its name");
+
+    // The same servers under other names: another proxy, or this one after a change.
+    let pool = pool_of(&[("one", a), ("two", b)]);
+    let cfg = config(&pool, &t, &["on src table t"]).unwrap();
+    serving(pool, cfg, move |addr| {
+        assert_eq!(who(addr), b'B', "round robin would have taken the first");
+        assert_eq!(who(addr), b'B');
     });
 }

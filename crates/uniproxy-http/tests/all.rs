@@ -79,6 +79,7 @@ mod lists;
 mod log_counter;
 mod log_fields;
 mod independent;
+mod live_bytes;
 mod log_times;
 mod many_sizes;
 mod marked_down;

@@ -83,6 +83,8 @@ fn define(p: &Proxy, sticky: &HashSet<&str>) -> Result<StickTableDef, (usize, St
         peers: t.peers.as_ref().map(|n| PeersRef { name: n.clone(), line: t.line, col: 1 }),
         recv_only: t.recv_only,
         nopurge: t.nopurge,
+        brates_factor: t.brates_factor,
+        servers_by_address: t.servers_by_address,
         file: String::new(),
         line: t.line,
     })

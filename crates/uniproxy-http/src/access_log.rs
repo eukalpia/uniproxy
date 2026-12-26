@@ -79,7 +79,7 @@ pub(crate) fn finished(
     if let Some(t) = txn {
         // Nobody has failed a client that left before there was a response.
         t.stick.answered(if ex.left_early() { 0 } else { ex.status });
-        t.stick.count_bytes(ex.bytes_in, ex.bytes_out.get());
+        t.stick.moved_so_far(Some(ex.bytes_in), Some(ex.bytes_out.get()));
     } else if let Some(stick) = &conn.stick {
         // A client that was too slow has made no mistake (as in HAProxy).
         stick.refused_request(if ex.status == 408 { 0 } else { ex.status });

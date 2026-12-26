@@ -1224,7 +1224,7 @@
 "proxy/stick-table":
   status: partial
   ours: "stick_tables: (type, len, size, expire, store, peers, recv_only, nopurge) -> crates/uniproxy-config/src/decode/stick.rs, crates/uniproxy-core/src/stick/build.rs, crates/uniproxy-stick/src/table.rs; тесты stick_tables_track_and_limit_like_haproxy, a_table_of_type_ipv4_is_one_of_type_ip_and_sizes_count_in_1024"
-  note: "таблицы объявляются общим списком stick_tables (импорт называет их по секции); нет srvkey, write-to, brates-factor; тип ipv4 в родном конфиге пишется ip"
+  note: "таблицы объявляются общим списком stick_tables (импорт называет их по секции); нет write-to; тип ipv4 в родном конфиге пишется ip"
 "proxy/quic-initial":
   status: done
   ours: "listen.quic_initial -> crates/uniproxy-core/src/front_rules.rs (on_first_datagram), crates/uniproxy-http/src/front.rs (judge); тесты crates/uniproxy-http/tests/front_rules.rs: a_client_of_http3_is_judged_by_its_first_datagram; crates/uniproxy-import/tests/quic.rs: the_rules_on_the_first_packet_go_to_the_listener"
@@ -4764,37 +4764,37 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
 "fetch-l4/sc_bytes_in_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc1_bytes_in_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc2_bytes_in_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc0_bytes_in_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc_bytes_out_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc1_bytes_out_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc2_bytes_out_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc0_bytes_out_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l5/ssl_c_s_dn":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
@@ -6925,13 +6925,13 @@
   ours: "импорт: interp/stick_table.rs — ошибка; загрузка: неизвестный ключ"
   note: "не переносится: нужна вторая таблица для записи"
 "stick-table/srvkey":
-  status: partial
-  ours: "импорт: interp/stick_table.rs — ошибка; загрузка: неизвестный ключ"
-  note: "server_key не поддержан"
+  status: done
+  ours: "stick_tables.<имя>.srvkey -> crates/uniproxy-core/src/stick/rules.rs (Named), crates/uniproxy-stick/src/stick/mod.rs (TableOptions); тесты an_entry_may_name_a_server_by_its_address, a_table_says_how_it_names_servers_and_in_what_blocks_bytes_go_to_peers, the_key_of_servers_and_the_blocks_of_bytes_go_with_the_table"
+  note: "запись хранит число от имени или адреса (server_id), и peers получают его; server_key словарём не передаётся"
 "stick-table/brates-factor":
-  status: partial
-  ours: "загрузка: неизвестный ключ; импорт: interp/stick_table.rs — ошибка"
-  note: "не переносится"
+  status: done
+  ours: "stick_tables.<имя>.brates_factor -> crates/uniproxy-stick/src/freq.rs (snapshot_in, set_snapshot_of); тесты rates_of_bytes_go_to_peers_in_blocks, byte_counters_are_64_bit_and_rates_count_bytes, the_key_of_servers_and_the_blocks_of_bytes_go_with_the_table"
+  note: "здесь скорости считаются до байта в 64 битах, и предела в 4 ГБ за период нет; блоками они уходят только к peers, где на счётчик 32 бита"
 "cli/show peers":
   status: partial
   ours: "uniproxy-api: command.rs (ShowPeers), parse.rs (parse_show_peers), exec.rs, peers.rs (show, json, prometheus); uniproxy: peers/hub.rs (snapshot, report), link.rs; uniproxy-admin pages.rs (/peers.json, /metrics); тест show_peers_metrics_and_json_show_a_session_up_and_down (crates/uniproxy/tests/peers_show.rs)"

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use uniproxy_stick::{DataType, KeyType, StickTable, TableSchema};
+use uniproxy_stick::{DataType, KeyType, StickTable, TableOptions, TableSchema};
 
 use super::Tables;
 
@@ -59,7 +59,8 @@ pub fn build_tables(config: &uniproxy_config::Config, threads: usize, errors: &m
         };
         match StickTable::new(schema, threads.max(1)) {
             Ok(table) => {
-                out.insert(t.name.clone(), Arc::new(table));
+                let options = TableOptions { byte_block: t.brates_factor, servers_by_address: t.servers_by_address };
+                out.insert(t.name.clone(), Arc::new(table.with_options(options)));
             }
             Err(e) => errors.push(format!("{at}: {e}")),
         }

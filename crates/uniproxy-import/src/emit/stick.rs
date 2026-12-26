@@ -25,5 +25,11 @@ pub(super) fn tables(out: &mut String, defs: &[StickTableDef]) {
         if t.nopurge {
             let _ = writeln!(out, "    nopurge: true");
         }
+        if t.brates_factor != 1 {
+            let _ = writeln!(out, "    brates_factor: {}", t.brates_factor);
+        }
+        if t.servers_by_address {
+            let _ = writeln!(out, "    srvkey: addr");
+        }
     }
 }

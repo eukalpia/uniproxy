@@ -172,10 +172,15 @@ impl Core {
     pub(super) fn read_freq(&self, row: &Row, ty: DataType, idx: u32) -> Option<FreqSnapshot> {
         let (ty, idx) = self.resolve(ty, idx)?;
         match self.cell(row, ty)? {
-            Cell::Rate(f) if idx == 0 => Some(f.snapshot()),
+            Cell::Rate(f) if idx == 0 => Some(f.snapshot_in(self.block_of(ty))),
             Cell::RateArray(arr) => arr.get(idx as usize).map(|f| f.snapshot()),
             _ => None,
         }
+    }
+
+    /// How many of `ty` a peer takes for one ([`TableOptions::byte_block`]).
+    pub(super) fn block_of(&self, ty: DataType) -> u32 {
+        if matches!(ty, DataType::BytesInRate | DataType::BytesOutRate) { self.options.byte_block } else { 1 }
     }
 
     pub(super) fn read(&self, row: &Row, ty: DataType, idx: u32, now: u64) -> Option<Value> {
@@ -188,7 +193,10 @@ impl Core {
         let std = ty.std_type();
         match cell {
             Cell::Counter(a) if idx == 0 => Some(encode(std, a.load(Ordering::Relaxed))),
-            Cell::Rate(f) if idx == 0 => Some(Value::Uint(f.read_rate(now))),
+            Cell::Rate(f) if idx == 0 => {
+                let rate = f.read_wide_rate(now);
+                Some(u32::try_from(rate).map_or(Value::Ull(rate), Value::Uint))
+            }
             Cell::Array(arr) => arr
                 .get(idx as usize)
                 .map(|a| encode(std, a.load(Ordering::Relaxed))),

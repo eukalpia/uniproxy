@@ -334,7 +334,9 @@ fn stick_tables_schema() -> Value {
             "store": { "type": "array", "items": { "type": "string" }, "description": "conn_cur, http_req_rate(10s), gpc0, ..." },
             "peers": { "type": "string", "minLength": 1, "description": "Имя секции peers, с которой таблица синхронизируется." },
             "recv_only": { "type": "boolean", "description": "Таблица только получает данные от peers: локальные изменения не отправляются (HAProxy recv-only). Нужен peers." },
-            "nopurge": { "type": "boolean", "description": "Полная таблица не принимает новые ключи вместо вытеснения старых (HAProxy nopurge)." }
+            "nopurge": { "type": "boolean", "description": "Полная таблица не принимает новые ключи вместо вытеснения старых (HAProxy nopurge)." },
+            "brates_factor": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 1, "description": "В каких блоках скорости bytes_in_rate и bytes_out_rate уходят к peers, где на счётчик 32 бита (HAProxy brates-factor)." },
+            "srvkey": { "enum": ["name", "addr"], "default": "name", "description": "Чем запись называет сервер: его именем или его нынешним адресом с портом (HAProxy srvkey)." }
         }), &["type", "size"])
     })
 }

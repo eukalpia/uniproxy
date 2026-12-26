@@ -54,7 +54,7 @@ impl Core {
         let idx = u.index as usize;
         match (&row.cells[usize::from(c)], u.value) {
             (Cell::Counter(a), RemoteValue::Scalar(v)) if idx == 0 => a.store(v, Ordering::Relaxed),
-            (Cell::Rate(f), RemoteValue::Freq(s)) if idx == 0 => f.set_snapshot(s),
+            (Cell::Rate(f), RemoteValue::Freq(s)) if idx == 0 => f.set_snapshot_of(s, self.block_of(u.ty)),
             (Cell::Array(arr), RemoteValue::Scalar(v)) => {
                 if let Some(a) = arr.get(idx) {
                     a.store(v, Ordering::Relaxed);

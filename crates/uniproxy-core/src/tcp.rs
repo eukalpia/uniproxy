@@ -294,7 +294,7 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
     };
     let Some((server, lease, took)) = found else { return };
     if let Some((_, stores, now)) = persistence.filter(|_| !lease.server().non_stick()) {
-        stores.commit(lease.server().stick_id(), now);
+        stores.commit(lease.server(), now);
     }
     visit.to_server = Some(server.tcp().handle());
     if let Some(r) = &cfg.rules

@@ -489,6 +489,11 @@ impl Server {
         self.stick_id
     }
 
+    /// The same, or that of the address that it has now.
+    pub fn stick_id_as(&self, by_address: bool) -> i32 {
+        if by_address { stick_id(&self.addr().to_string()) } else { self.stick_id }
+    }
+
     /// Меняет лимит соединений; 0 — без лимита. Новые места достаются тем, кто ждёт.
     pub fn set_max_connections(&self, n: u32) {
         self.max_connections.store(n, Relaxed);

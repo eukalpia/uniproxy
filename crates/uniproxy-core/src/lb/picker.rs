@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use uniproxy_config::model::Affinity;
 
+use crate::stick::rules::Named;
 use super::Algo;
 use super::hashed::{HashMethod, bound};
 use super::keys::{client_key, mix64};
@@ -40,7 +41,7 @@ pub enum Meant<'a> {
     /// The value of a persistence cookie.
     Cookie(&'a [u8]),
     /// What a stick table keeps ([`Server::stick_id`]).
-    Stick(i32),
+    Stick(Named),
 }
 
 impl Meant<'_> {
@@ -48,7 +49,7 @@ impl Meant<'_> {
         match self {
             Meant::Number(n) => server.number() == n,
             Meant::Cookie(value) => !value.is_empty() && server.cookie_id().is_some_and(|id| *id == *value),
-            Meant::Stick(id) => server.stick_id() == id,
+            Meant::Stick(named) => named.is(server),
         }
     }
 }

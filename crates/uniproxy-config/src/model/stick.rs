@@ -24,6 +24,10 @@ pub struct StickTableDef {
     pub recv_only: bool,
     /// A full table refuses new keys instead of dropping old ones (HAProxy `nopurge`).
     pub nopurge: bool,
+    /// Peers get the rates of bytes in blocks of so many, 1 to 1024 (HAProxy `brates-factor`).
+    pub brates_factor: u32,
+    /// `srvkey: addr`: an entry names its server by address and port, and not by its name.
+    pub servers_by_address: bool,
     pub file: String,
     pub line: usize,
 }

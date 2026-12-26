@@ -56,6 +56,7 @@ type RowShard = Mutex<Shard<Arc<[u8]>, Row>>;
 pub(crate) struct Core {
     schema: TableSchema,
     layout: Layout,
+    options: TableOptions,
     key_len: usize,
     expire_ms: u64,
     per_shard_cap: usize,
@@ -68,6 +69,22 @@ pub(crate) struct Core {
     log: Option<Mutex<UpdateLog>>,
     /// Shard where the next incremental purge starts.
     purge_cursor: AtomicUsize,
+}
+
+/// What a table does beside its [`TableSchema`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableOptions {
+    /// Peers carry the rates of bytes in blocks of so many (HAProxy `brates-factor`). Here every byte is counted,
+    /// in 64 bits; on the way to a peer a count has 32.
+    pub byte_block: u32,
+    /// An entry names its server by the address that it has, and not by its name (HAProxy `srvkey addr`).
+    pub servers_by_address: bool,
+}
+
+impl Default for TableOptions {
+    fn default() -> TableOptions {
+        TableOptions { byte_block: 1, servers_by_address: false }
+    }
 }
 
 /// A stick table: a schema plus shards of entries, shared by every thread.
@@ -115,11 +132,25 @@ impl StickTable {
             log,
             purge_cursor: AtomicUsize::new(0),
             layout,
+            options: TableOptions::default(),
             schema,
         };
         Ok(Self {
             core: Arc::new(core),
         })
+    }
+
+    /// The same table with `options`, before anybody shares it.
+    pub fn with_options(mut self, options: TableOptions) -> Self {
+        if let Some(core) = Arc::get_mut(&mut self.core) {
+            core.options = TableOptions { byte_block: options.byte_block.max(1), ..options };
+        }
+        self
+    }
+
+    /// What it does beside its schema.
+    pub fn options(&self) -> TableOptions {
+        self.core.options
     }
 
     /// Whether `ty[idx]` of an entry can be set to `value` ([`StickEntry::set`]).
