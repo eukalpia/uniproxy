@@ -250,11 +250,6 @@ fn acme_pairs(acme: &crate::acme::AcmeOut, prefix: &str) -> Vec<String> {
     parts
 }
 
-/// One section stays in the keys of `tls` when no crt-store entry names it and it is the only one.
-fn in_tls(named: &[crate::acme::Named], crt_store: &[crate::certstore::CrtStoreOut]) -> bool {
-    named.len() == 1 && !crt_store.iter().any(|e| e.section == named[0].name)
-}
-
 /// The global `tls` block: what the HTTPS listener speaks, and the set of `certs`.
 pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
     let (policy, sni, named, crt_store) = (&built.tls, &built.sni, &built.acme, &built.crt_store);
@@ -278,7 +273,7 @@ pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
     if built.key_del_ext {
         parts.push("key_del_ext: true".to_string());
     }
-    if in_tls(named, crt_store) {
+    if crate::acme::is_in_tls(built) {
         parts.extend(acme_pairs(&named[0].out, "acme_"));
     }
     if !crt_store.is_empty() {
@@ -308,11 +303,11 @@ fn cert_options_item(o: &uniproxy_config::model::CertOptions) -> String {
 }
 
 /// `acme: {NAME: {...}}` for the sections that are not in `tls`.
-pub(super) fn acme_sections(named: &[crate::acme::Named], crt_store: &[crate::certstore::CrtStoreOut]) -> Option<String> {
-    if named.is_empty() || in_tls(named, crt_store) {
+pub(super) fn acme_sections(built: &crate::routes::Built) -> Option<String> {
+    if built.acme.is_empty() || crate::acme::is_in_tls(built) {
         return None;
     }
-    let items: Vec<String> = named.iter().map(|n| format!("{}: {{{}}}", n.name, acme_pairs(&n.out, "").join(", "))).collect();
+    let items: Vec<String> = built.acme.iter().map(|n| format!("{}: {{{}}}", quote(&n.name), acme_pairs(&n.out, "").join(", "))).collect();
     Some(format!("acme: {{{}}}\n", items.join(", ")))
 }
 

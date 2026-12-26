@@ -684,7 +684,7 @@ pub fn render(built: &Built) -> String {
     if let Some(t) = listen::tls(built) {
         out.push_str(&t);
     }
-    if let Some(a) = listen::acme_sections(&built.acme, &built.crt_store) {
+    if let Some(a) = listen::acme_sections(built) {
         out.push_str(&a);
     }
     if let Some(l) = limits::limits(built) {

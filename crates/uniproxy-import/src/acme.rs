@@ -5,9 +5,10 @@
 //! the default differs only in strength), never a silent no-op.
 
 use crate::diag::Diags;
+use crate::routes::Built;
 use crate::sections::{Directive, Kind, Section};
-
 use crate::time::in_seconds;
+
 /// One `acme NAME` section, with the line it starts at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
@@ -76,6 +77,24 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<Named> {
         }
     }
     named
+}
+
+/// One section stays in the keys of `tls` when no crt-store entry names it and it is the only one.
+pub fn is_in_tls(built: &Built) -> bool {
+    built.acme.len() == 1 && !built.crt_store.iter().any(|e| e.section == built.acme[0].name)
+}
+
+/// A section that keeps its name is a directory of UniProxy, and `default` is that of `tls`.
+pub fn check_names(built: &Built, diags: &mut Diags) {
+    if is_in_tls(built) {
+        return;
+    }
+    let is_word = |name: &str| {
+        name.len() <= 32 && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    for n in built.acme.iter().filter(|n| n.name == "default" || !is_word(&n.name)) {
+        diags.error(n.line, format!("секция acme {}: в UniProxy имя секции — до 32 букв, цифр, - и _, и не default: переименуйте её", n.name));
+    }
 }
 
 fn section_out(section: &Section, diags: &mut Diags) -> Option<AcmeOut> {

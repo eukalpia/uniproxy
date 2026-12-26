@@ -403,3 +403,27 @@ fn challenge_ready_dns_with_a_timeout_is_carried_as_the_dns_check() {
     let d = fail(&format!("acme LE\n    directory https://ca.example/dir\n    challenge-ready dns\n{}", https(":443 ssl crt /etc/a.pem")));
     assert!(d.iter().any(|x| x.message.contains("challenge-ready")), "{d:?}");
 }
+
+/// Sections that keep their names are directories of UniProxy.
+#[test]
+fn the_name_of_an_acme_section_is_a_plain_word() {
+    let acme = |name: &str| format!("acme {name}\n    directory https://ca.example/dir\n    contact mailto:a@example.com\n");
+    let site = "frontend web\n    bind :80\n    mode http\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:80\n";
+    let long = "a".repeat(33);
+    for name in ["my.ca", "my:ca", "default", "-ca", long.as_str()] {
+        let d = crate::common::fail(&format!("{}{}{site}", acme("one"), acme(name)));
+        assert!(crate::common::has_error(&d, 4, "acme"), "{name}: {d:#?}");
+        // The only one is a part of `tls` and needs no name.
+        crate::common::ok(&format!("{}{site}", acme(name)));
+    }
+    let (cfg, _) = crate::common::ok(&format!("{}{}{site}", acme("one"), acme("null")));
+    assert_eq!(cfg.acme.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["one", "null"]);
+}
+
+/// A number without a unit is seconds.
+#[test]
+fn the_wait_for_a_record_may_have_no_unit() {
+    let src = "acme one\n    directory https://ca.example/dir\n    challenge dns-01\n    challenge-ready delay\n    dns-delay 45\nfrontend web\n    bind :80\n    mode http\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:80\n";
+    let yaml = crate::common::conv(src).yaml.unwrap();
+    assert!(yaml.contains("acme_dns_delay: \"45s\""), "{yaml}");
+}
