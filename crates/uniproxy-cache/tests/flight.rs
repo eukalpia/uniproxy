@@ -275,6 +275,7 @@ fn a_large_answer_is_read_from_the_disk_while_it_comes() {
     let large = letters(10_000_000);
     let ticket = expect_miss(page().lookup(&a, now()));
     let (lead, mut mine) = leads(&ticket);
+    let watch = lead.watch();
     let mut writer = accept(ticket, &fresh().h("content-length", large.len().to_string()), lead, now()).unwrap();
     let far = expect_miss(page().h("range", "bytes=9900000-").lookup(&b, now()));
     let seat = waits(&far);
@@ -286,9 +287,9 @@ fn a_large_answer_is_read_from_the_disk_while_it_comes() {
         assert!(writer.body(piece));
         if n % 7 == 0 {
             got.extend(read(&mut mine).0);
-            // (The disk is faster than any server.)
-            std::thread::sleep(Duration::from_millis(1));
         }
+        // (Whoever fetches it waits for a disk that is slower than the server.)
+        wait_for("the disk", || watch.poll_room(&bell().1).is_ready());
     }
     let far = expect_miss(page().h("range", "bytes=9900000-").lookup(&b, now()));
     let seat = waits(&far);

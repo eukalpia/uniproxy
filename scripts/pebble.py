@@ -97,13 +97,14 @@ def visit(name, roots, timeout):
     """The certificate that the site `name` shows, after it has been checked, and an answer over it."""
     context = ssl.create_default_context(cadata=roots)
     with socket.create_connection(("127.0.0.1", TLS), timeout=timeout) as raw, context.wrap_socket(raw, server_hostname=name) as s:
+        cert = s.getpeercert()
         s.sendall(f"GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n".encode())
         answer = b""
         while piece := s.recv(4096):
             answer += piece
         if b" 200 " not in answer.split(b"\r\n", 1)[0] or not answer.endswith(b"the site"):
             raise ValueError(f"{name}: {answer[:200]}")
-        return s.getpeercert()
+        return cert
 
 
 def until(what, attempt):
@@ -134,7 +135,7 @@ def main():
             path = os.path.join(dir, "uniproxy.yaml")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(config(os.path.join(dir, "state")))
-            proxy = subprocess.Popen([program, "-c", path], env={**os.environ, "UNIPROXY_ACME_CA_ROOT": ca})
+            proxy = subprocess.Popen([program, "-c", path], stdout=subprocess.DEVNULL, env={**os.environ, "UNIPROXY_ACME_CA_ROOT": ca})
             print("| Проверка | Имя | Результат |\n|---|---|---|")
             for name, way in [*WAYS.items(), ("a.wild.pebble-check.net", "dns-01, `*.`")]:
                 cert = until(f"{way}: {name}", lambda name=name: visit(name, roots, 5))

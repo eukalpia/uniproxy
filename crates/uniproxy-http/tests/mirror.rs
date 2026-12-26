@@ -142,7 +142,8 @@ fn a_mirror_that_is_dead_silent_slow_or_wrong_changes_nothing() {
             assert_eq!((app.seen.borrow().len(), app.connections.get()), (20, 1), "{what}");
         }
         // Nobody is there, one takes connections and says nothing, and one does not even take the bytes.
-        let gone = StdListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        // (Not a port that was free a moment ago: another test may have it by now.)
+        let gone = SocketAddr::from(([127, 0, 0, 1], 1));
         let silent = StdListener::bind("127.0.0.1:0").unwrap();
         for addr in [gone, silent.local_addr().unwrap()] {
             let app = backend(|_| ok("app"));

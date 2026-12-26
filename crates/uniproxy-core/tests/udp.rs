@@ -528,7 +528,7 @@ fn a_server_may_say_much_for_one_question() {
     for i in 0..200u8 {
         assert_eq!(c.hears(), [i; 300]);
     }
-    assert_eq!(p.listener.counts().passed(), (1, 200));
+    until("all are counted", || p.listener.counts().passed() == (1, 200));
 }
 
 #[test]
