@@ -209,13 +209,15 @@ pub(super) struct Index {
     shards: [Mutex<Shard>; SHARDS],
     /// What the files take, and what is kept for those that are being written.
     bytes: AtomicU64,
+    /// That for those which are being written.
+    reserved: AtomicU64,
     files: AtomicUsize,
     uses: AtomicU64,
 }
 
 impl Index {
     pub fn new() -> Index {
-        Index { shards: Default::default(), bytes: AtomicU64::new(0), files: AtomicUsize::new(0), uses: AtomicU64::new(0) }
+        Index { shards: Default::default(), bytes: AtomicU64::new(0), reserved: AtomicU64::new(0), files: AtomicUsize::new(0), uses: AtomicU64::new(0) }
     }
 
     fn shard(&self, resource: u128) -> MutexGuard<'_, Shard> {
@@ -425,10 +427,11 @@ impl Index {
     }
 
     /// Keeps `n` bytes for a file that is being written, so that all of them stay within `size`: the
-    /// files that have to go for it are put to `gone`. False: there is no such room.
+    /// files that have to go for it are put to `gone`. False: there is no such room, whatever goes, and nothing does.
     pub fn reserve(&self, n: u64, size: u64, gone: &mut Vec<Gone>) -> bool {
         self.bytes.fetch_add(n, Relaxed);
-        if self.shrink(size, usize::MAX, gone) {
+        let reserved = self.reserved.fetch_add(n, Relaxed).saturating_add(n);
+        if reserved <= size && self.shrink(size, usize::MAX, gone) {
             return true;
         }
         self.release(n);
@@ -436,6 +439,7 @@ impl Index {
     }
 
     pub fn release(&self, n: u64) {
+        self.reserved.fetch_sub(n, Relaxed);
         self.bytes.fetch_sub(n, Relaxed);
     }
 
@@ -603,7 +607,16 @@ mod tests {
         assert_eq!((index.files(), index.bytes()), (61, 645));
         index.release(35);
         assert!(!index.reserve(651, 650, &mut gone), "more than there is");
-        assert_eq!((index.files(), index.bytes()), (0, 0));
+        assert_eq!((gone.len(), index.files(), index.bytes()), (4, 61, 610), "and nothing goes for it");
+        // What is kept for others is not to be had either, whatever else goes.
+        assert!(index.reserve(400, 650, &mut gone) && index.bytes() <= 650);
+        let (files, before) = (index.files(), gone.len());
+        assert!(!index.reserve(251, 650, &mut gone));
+        assert_eq!((index.files(), gone.len()), (files, before));
+        assert!(index.reserve(250, 650, &mut gone));
+        assert_eq!((index.files(), index.bytes()), (0, 650));
+        index.release(650);
+        assert_eq!(index.bytes(), 0);
     }
 
     #[test]

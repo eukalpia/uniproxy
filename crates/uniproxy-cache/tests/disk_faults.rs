@@ -283,3 +283,29 @@ fn a_burst_of_many_answers_at_once_is_stored() {
     assert_eq!((stats.given_up, stats.files), (0, 3000));
     assert!(targets.iter().all(|t| ask(&disk, &page(t)).is_some()));
 }
+
+/// Large answers come at once, and there is room for two of them: the third one is not stored, and nothing goes for it.
+#[test]
+fn an_answer_that_has_no_room_makes_nothing_go() {
+    let dir = Temp::new("no-room");
+    let disk = dir.disk(config(2 * MB));
+    let small: Vec<&'static str> = (0..10).map(|i| &*Box::leak(format!("/small/{i}").into_boxed_str())).collect();
+    for target in &small {
+        put_on(&disk, &Req::get("a.test", target), &fresh(), &letters(9000));
+    }
+    let c = cache_on(&disk);
+    let begin = |target| fresh().accept(expect_miss(Req::get("a.test", target).lookup(&c, now())), now()).unwrap();
+    let (mut one, mut two) = (begin("/one"), begin("/two"));
+    let half = letters(900 * 1024);
+    assert!(one.body(&half) && two.body(&half));
+    until(&disk, |now| now.bytes > 1800 * KB);
+    let before = disk.stats();
+    let mut three = begin("/three");
+    three.body(&letters(400 * 1024));
+    three.finish(now());
+    until(&disk, |now| now.given_up > before.given_up);
+    assert_eq!((disk.stats().files, disk.stats().evicted), (before.files, before.evicted));
+    assert!(small.iter().all(|target| ask(&disk, &Req::get("a.test", target)).is_some()));
+    assert!(one.finish(now()) && two.finish(now()));
+    until(&disk, |now| now.stored == 12);
+}
