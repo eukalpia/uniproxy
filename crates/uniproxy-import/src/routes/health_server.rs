@@ -67,6 +67,7 @@ pub(super) fn share(route: &mut HealthCheck, back: &Proxy, servers: &[&Server], 
     route.send_proxy = common(&mut each, |c| &mut c.send_proxy);
     route.socks4 = common(&mut each, |c| &mut c.socks4);
     route.sni = common(&mut each, |c| &mut c.sni);
+    route.alpn = common(&mut each, |c| &mut c.alpn);
     store(each, out);
     Some(())
 }
@@ -116,6 +117,7 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
         tls: m.check_ssl,
         send_proxy: m.check_send_proxy,
         socks4: past_socks4(s, back),
+        alpn: m.check_alpn.clone(),
         sni: m.check_sni.clone().or_else(|| own_name(s).filter(|_| m.no_check_sni_auto)),
         ..of_time
     }
@@ -177,6 +179,8 @@ pub(super) fn warn_unchecked(servers: &[&Server], cx: &mut Ctx<'_>) {
             ("on-error", m.on_error.is_some()),
             ("agent-check", m.agent_check),
             ("check-proto", m.check_h2.is_some()),
+            ("check-alpn", m.check_alpn.is_some()),
+            ("check-reuse-pool", m.check_reuse),
         ];
         let named: Vec<&str> = named.iter().filter(|(_, given)| *given).map(|(name, _)| *name).collect();
         if !named.is_empty() {

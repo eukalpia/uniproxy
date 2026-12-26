@@ -266,7 +266,7 @@ fn a_tcp_check_comment_is_for_the_expects_up_to_the_next_send() {
     let (cfg, diags) = ok(src);
     let comments: Vec<_> = cfg.tcp[0].pool.health.tcp_steps.iter().filter_map(|s| match s {
         TcpStep::Expect(_, comment, _) => Some(comment.as_deref()),
-        TcpStep::Send(_) | TcpStep::SendFmt(_) | TcpStep::SendBinaryFmt(_) | TcpStep::Var(_) => None,
+        TcpStep::Send(_) | TcpStep::SendFmt(_) | TcpStep::SendBinaryFmt(_) | TcpStep::Var(_) | TcpStep::Comment(_) => None,
     }).collect();
     assert_eq!(comments, [Some("pong-wait"), Some("last-word"), Some("pong-wait"), None]);
     assert!(!diags.iter().any(|d| d.message.contains("comment не переносится")), "{diags:#?}");

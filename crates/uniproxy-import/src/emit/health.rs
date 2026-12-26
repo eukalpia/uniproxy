@@ -91,10 +91,13 @@ fn extras(out: &mut String, h: &HealthCheck) {
     if h.h2 {
         out.push_str(", h2: true");
     }
+    if let Some(e) = &h.port_expr {
+        let _ = write!(out, ", port_expr: {}", quote(e));
+    }
     if let Some(c) = &h.comment {
         let _ = write!(out, ", comment: {}", quote(c));
     }
-    let target = ServerCheck { port: h.port, addr: h.addr, tls: h.tls, send_proxy: h.send_proxy, socks4: h.socks4, sni: h.sni.clone(), ..ServerCheck::default() };
+    let target = ServerCheck { port: h.port, addr: h.addr, tls: h.tls, send_proxy: h.send_proxy, socks4: h.socks4, sni: h.sni.clone(), alpn: h.alpn.clone(), reuse: h.reuse.then_some(true), ..ServerCheck::default() };
     for part in check_parts(&target) {
         let _ = write!(out, ", {part}");
     }
@@ -125,6 +128,9 @@ fn request_keys(out: &mut String, h: &HealthCheck) {
     if let Some(v) = &h.version {
         let _ = write!(out, ", version: {}", quote(v));
     }
+    if let Some(c) = &h.send_comment {
+        let _ = write!(out, ", send_comment: {}", quote(c));
+    }
     match &h.body {
         Some(HttpBody::Text(t)) => {
             let _ = write!(out, ", body: {}", quote(t));
@@ -147,7 +153,7 @@ fn request_keys(out: &mut String, h: &HealthCheck) {
         let _ = write!(out, ", expect: [{}]", items.join(", "));
     }
     if !h.tcp_steps.is_empty() {
-        let items: Vec<String> = h.tcp_steps.iter().map(step).collect();
+        let items = steps(&h.tcp_steps);
         let _ = write!(out, ", tcp: [{}]", items.join(", "));
     }
 }
@@ -184,6 +190,7 @@ fn connect(c: &LinkConnect) -> String {
     }
     let parts = [
         c.port.map(|v| format!("port: {v}")),
+        c.port_expr.as_ref().map(|v| format!("port_expr: {}", quote(v))),
         c.addr.map(|v| format!("addr: {}", quote(&v.to_string()))),
         c.tls.map(|v| format!("ssl: {v}")),
         c.sni.as_ref().map(|v| format!("sni: {}", quote(v))),
@@ -258,6 +265,8 @@ fn check_parts(c: &ServerCheck) -> Vec<String> {
         c.send_proxy.map(|v| format!("send_proxy: {v}")),
         c.socks4.map(|v| format!("socks4: {v}")),
         c.sni.as_ref().map(|v| format!("sni: {}", quote(v))),
+        c.alpn.as_ref().map(|v| format!("alpn: {}", quote(v))),
+        c.reuse.map(|v| format!("reuse: {v}")),
         c.every.map(|v| format!("every: {}", ms(v))),
         c.timeout.map(|v| format!("timeout: {}", ms(v))),
         c.fastinter.map(|v| format!("fastinter: {}", ms(v))),
@@ -348,8 +357,27 @@ fn ranges(list: &[(u16, u16)]) -> String {
         .join(", ")
 }
 
+/// The steps of a TCP check, the comment of a `send` beside it.
+fn steps(all: &[TcpStep]) -> Vec<String> {
+    let mut said = None;
+    let mut out = Vec::new();
+    for s in all {
+        if let TcpStep::Comment(text) = s {
+            said = Some(text);
+            continue;
+        }
+        let written = step(s);
+        out.push(match said.take() {
+            Some(text) => format!("{}, comment: {}}}", written.trim_end_matches('}'), quote(text)),
+            None => written,
+        });
+    }
+    out
+}
+
 fn step(s: &TcpStep) -> String {
     match s {
+        TcpStep::Comment(_) => String::new(),
         TcpStep::Send(bytes) => format!("{{send: {}}}", quote(&escape(bytes))),
         // The decoder reads the escapes of send_fmt, as those of send.
         TcpStep::SendFmt(f) => format!("{{send_fmt: {}}}", quote(&escape(f.as_bytes()))),

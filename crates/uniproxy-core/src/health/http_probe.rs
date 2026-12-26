@@ -94,24 +94,27 @@ pub(super) async fn run_steps<'a, S: AsyncStream>(
 ) -> Result<Outcome, String> {
     let mut window: Vec<u8> = Vec::new();
     let mut scratch = Scratch::default();
+    // Of the `send` that comes next.
+    let mut said: Option<&'a str> = None;
     for step in steps {
-        comment.set(None);
+        comment.set(said);
         match step {
             Step::Send(bytes) => {
                 window.clear();
-                send(conn, bytes.clone()).await?;
+                send(conn, bytes.clone(), said.take()).await?;
             }
             Step::SendFmt(f) => {
                 window.clear();
-                send(conn, render_raw(f, vars, server, &mut scratch)).await?;
+                send(conn, render_raw(f, vars, server, &mut scratch), said.take()).await?;
             }
             Step::SendBinaryFmt(f) => {
                 window.clear();
                 let text = String::from_utf8_lossy(&render_raw(f, vars, server, &mut scratch)).into_owned();
                 let bytes = uniproxy_config::health_parse::parse_hex(&text).map_err(|e| format!("send-binary-lf: {e}"))?;
-                send(conn, bytes).await?;
+                send(conn, bytes, said.take()).await?;
             }
             Step::Var(action) => action.run(vars, server, &mut scratch),
+            Step::Comment(text) => said = Some(text),
             Step::Expect(want, said, opts) => {
                 comment.set(said.as_deref());
                 let rendered = render_want(want, vars, server, &mut scratch).map_err(|e| with_comment(e, said.as_deref()))?;
@@ -170,9 +173,10 @@ async fn expect<S: AsyncStream>(conn: &S, window: &mut Vec<u8>, want: &Want, min
     }
 }
 
-async fn send<S: AsyncStream>(conn: &S, bytes: Vec<u8>) -> Result<(), String> {
+/// `comment`: for the reason, if it cannot be sent.
+async fn send<S: AsyncStream>(conn: &S, bytes: Vec<u8>, comment: Option<&str>) -> Result<(), String> {
     let (r, _) = conn.send_all(Buf::from_vec(bytes)).await;
-    r.map_err(|e| format!("Layer4 write error: {e}"))
+    r.map_err(|e| with_comment(format!("Layer4 write error: {e}"), comment))
 }
 
 /// The bytes of a format, as they render, with the variables of the run.
@@ -182,37 +186,46 @@ fn render_raw(f: &Fmt, vars: &Vars, server: &str, scratch: &mut Scratch) -> Vec<
     out
 }
 
+/// What a server has said to an HTTP check.
+pub(super) struct Answer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
 /// Sends the request and reads the reply: the head always; the body only when an `expect`
 /// rule looks at it (up to 16 KiB, or Content-Length when smaller, or as much as the rules say
 /// is enough for them). The body is the content: what `Transfer-Encoding: chunked` adds is gone.
-pub(super) async fn http_exchange<S: AsyncStream>(
-    conn: &S,
-    req: Vec<u8>,
-    p: &HttpProbe,
-) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
-    let (r, _) = conn.send_all(Buf::from_vec(req)).await;
-    r.map_err(|e| format!("Layer4 write error: {e}"))?;
+///
+/// With `keep` all of the body is read, for the connection to be used again, and the second value says
+/// whether it can be.
+pub(super) async fn http_exchange<S: AsyncStream>(conn: &S, req: Vec<u8>, p: &HttpProbe, keep: bool) -> Result<(Answer, bool), String> {
+    send(conn, req, p.send_comment.as_deref()).await?;
     let of_body = |r: &Rule| match &r.test {
         Test::Bytes(needle) => Some(r.opts.min_recv.map_or(READ_LIMIT, |n| needle.len().max(n as usize))),
         Test::RString(_) => Some(r.opts.min_recv.map_or(READ_LIMIT, |n| n as usize)),
         _ => None,
     };
-    let need_body = p.rules.iter().filter_map(of_body).max();
+    let need_body = p.rules.iter().filter_map(of_body).max().or(keep.then_some(0)).map(|n| if keep { READ_LIMIT } else { n });
     let mut acc: Vec<u8> = Vec::new();
-    let (status, headers, content_len) = loop {
+    let (http11, (status, headers, content_len)) = loop {
         let head = read_head(conn, &mut acc).await?;
         // `103 Early Hints` and its like say something of the reply that is still to come. After 101
         // there is none.
-        if !(100..200).contains(&head.0) || head.0 == 101 {
+        if !(100..200).contains(&head.1.0) || head.1.0 == 101 {
             break head;
         }
     };
+    let none = p.method == "HEAD" || matches!(status, 101 | 204 | 304);
+    let ends = headers.iter().any(|(name, value)| name == "connection" && value.split(',').any(|v| v.trim().eq_ignore_ascii_case("close")));
+    // Only what is known to be the whole of the reply leaves the connection as it was.
+    let mut whole = none && acc.is_empty();
     // What has come with the head is the beginning of the body.
     let mut body = acc;
-    if let Some(enough) = need_body {
+    if let Some(enough) = need_body.filter(|_| !(keep && none)) {
         let enough = enough.min(READ_LIMIT);
         if is_chunked(&headers) {
-            body = read_chunks(conn, body, enough).await?;
+            (body, whole) = read_chunks(conn, body, enough).await?;
         } else {
             let want = content_len.unwrap_or(READ_LIMIT).min(enough);
             while body.len() < want {
@@ -220,19 +233,21 @@ pub(super) async fn http_exchange<S: AsyncStream>(
                     break;
                 }
             }
+            whole = content_len == Some(body.len());
         }
     }
     body.truncate(READ_LIMIT);
-    Ok((status, headers, body))
+    Ok((Answer { status, headers, body }, keep && whole && http11 && !ends && status != 101))
 }
 
 /// Reads up to the end of a head and takes it out of `acc`, which keeps what has come after it.
-async fn read_head<S: AsyncStream>(conn: &S, acc: &mut Vec<u8>) -> Result<Head, String> {
+/// Also whether it is one of HTTP/1.1.
+async fn read_head<S: AsyncStream>(conn: &S, acc: &mut Vec<u8>) -> Result<(bool, Head), String> {
     loop {
         if let Some(pos) = find(acc, b"\r\n\r\n") {
-            let head = parse_head(&acc[..pos]);
+            let (http11, head) = (acc.starts_with(b"HTTP/1.1"), parse_head(&acc[..pos]));
             acc.drain(..pos + 4);
-            return head;
+            return Ok((http11, head?));
         }
         if acc.len() >= HEAD_LIMIT {
             return Err("Layer7 invalid response: headers too large".into());
@@ -249,8 +264,9 @@ fn is_chunked(headers: &[(String, String)]) -> bool {
     coding.is_some_and(|last| last.trim().eq_ignore_ascii_case("chunked"))
 }
 
-/// The content of a chunked body whose beginning is `raw`: `enough` of it, or what there is.
-async fn read_chunks<S: AsyncStream>(conn: &S, mut raw: Vec<u8>, enough: usize) -> Result<Vec<u8>, String> {
+/// The content of a chunked body whose beginning is `raw`: `enough` of it, or what there is; and whether
+/// that was all, with nothing after it.
+async fn read_chunks<S: AsyncStream>(conn: &S, mut raw: Vec<u8>, enough: usize) -> Result<(Vec<u8>, bool), String> {
     let mut chunks = ChunkedDecoder::new(Limits::default());
     let mut body = Vec::new();
     loop {
@@ -260,15 +276,15 @@ async fn read_chunks<S: AsyncStream>(conn: &S, mut raw: Vec<u8>, enough: usize) 
             if let Some(data) = got.data {
                 body.extend_from_slice(&rest[data]);
             }
-            if got.done {
-                return Ok(body);
-            }
             rest = &rest[got.consumed..];
+            if got.done {
+                return Ok((body, rest.is_empty()));
+            }
         }
         raw.clear();
         // One read at a time, so nothing of it is cut off.
         if body.len() >= enough || recv_into(conn, &mut raw, usize::MAX).await? == 0 {
-            return Ok(body);
+            return Ok((body, false));
         }
     }
 }

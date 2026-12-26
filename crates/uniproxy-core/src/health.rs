@@ -49,6 +49,7 @@ pub use uniproxy_rules::Vars;
 pub use vars::{Action, CheckCtx};
 use compile::compile_rule;
 mod http_probe;
+mod kept;
 mod per_server;
 mod target;
 mod turns;
@@ -134,8 +135,13 @@ pub struct CheckParams {
     pub links: Vec<CheckParams>,
     /// The `comment` of this connection when it is a link: added to the reason of its failure.
     pub comment: Option<String>,
-    /// The TLS of this connection offers h2 (`alpn h2` of a link), as a probe over HTTP/2 does.
-    pub alpn_h2: bool,
+    /// What the TLS of this connection offers (`alpn`). Empty: HTTP/2 if the probe speaks it, else
+    /// HTTP/1.1.
+    pub alpn: Arc<[Vec<u8>]>,
+    /// The port as an expression (`connect port <expr>`), if it gives one.
+    pub port_expr: Option<Sexpr>,
+    /// An HTTP check leaves its connection open for the next one (`check-reuse-pool`).
+    pub reuse: bool,
     /// The backend's name in `X-Haproxy-Server-State` (`name=<backend>/<server>`). `None`: the
     /// server's name alone.
     pub backend: Option<String>,
@@ -144,7 +150,7 @@ pub struct CheckParams {
 impl CheckParams {
     /// Whether the checks go to another address or port than the traffic.
     pub fn is_moved(&self) -> bool {
-        self.port.is_some() || self.addr.is_some()
+        self.port.is_some() || self.port_expr.is_some() || self.addr.is_some()
     }
 }
 
@@ -182,6 +188,8 @@ pub enum Step {
     Expect(Want, Option<String>, ExpectOpts),
     /// `set-var` and `unset-var`.
     Var(Action),
+    /// The comment of the `Send` after it, for the reason if that fails.
+    Comment(String),
 }
 
 /// The body of an HTTP check request.
@@ -249,6 +257,8 @@ pub struct HttpProbe {
     pub http10: bool,
     /// `health.host` is empty: the request has no Host header (HAProxy sends none unless `host` is set).
     pub no_host: bool,
+    /// For the reason, when the request cannot be sent (`http-check send comment`).
+    pub send_comment: Option<String>,
     /// The FastCGI application the check runs (see `fcgi_exchange`), when the route has one.
     pub fcgi: Option<uniproxy_config::model::FcgiCheck>,
     rules: Vec<Rule>,
@@ -295,6 +305,7 @@ impl HttpProbe {
             h2: false,
             http10: false,
             no_host: false,
+            send_comment: None,
             fcgi: None,
             rules: rules.iter().map(compile_rule).collect(),
             disable_on_404,
@@ -394,6 +405,7 @@ pub(crate) fn pause_after(every: Duration) -> Duration {
 
 async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
     let mut last_failure: Option<String> = None;
+    let mut kept: Option<Box<kept::Kept>> = None;
     let mut due = rt::now();
     loop {
         sleep_until_or_passive(server, due).await;
@@ -404,6 +416,7 @@ async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
         let action = server.passive().take_pending();
         if !server.checks_enabled() || !server.is_placed() {
             // Disabled checks (runtime API), maintenance, or no address yet: keep the last state.
+            kept = None;
             due = started + p.every;
             continue;
         }
@@ -430,7 +443,7 @@ async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
         let place = crowd::place().await;
-        let result = Box::pin(check_once(server, p, server.health())).await;
+        let result = Box::pin(check_once(server, p, server.health(), &mut kept)).await;
         drop(place);
         let took = rt::now().saturating_duration_since(started);
         let (found, why) = match &result {

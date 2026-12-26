@@ -8,7 +8,7 @@ use crate::value;
 use super::util::{fields, get, text, typed};
 
 /// Чего у проверки программой нет: соединяется, если надо, сама программа.
-const OF_CONNECTIONS: &[&str] = &["then", "tcp", "udp", "dns", "tls", "sni", "send_proxy", "socks4", "h2", "port", "addr"];
+const OF_CONNECTIONS: &[&str] = &["then", "tcp", "udp", "dns", "tls", "sni", "send_proxy", "socks4", "h2", "port", "port_expr", "addr", "alpn"];
 const PROGRAM_KEYS: &[&str] = &["command", "path"];
 const HINT: &str = "пример: health: {external: /usr/local/bin/check-db}";
 

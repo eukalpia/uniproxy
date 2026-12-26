@@ -60,6 +60,7 @@ mod h2_h3_head_size;
 mod h2_origin_idle;
 mod h2_trailers;
 mod h3_full_gate;
+mod health_connection;
 mod health_tls;
 mod head_end;
 mod hostile;

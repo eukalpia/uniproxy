@@ -60,13 +60,17 @@ pub(super) fn health_schema() -> Value {
                     "method": { "type": "string", "pattern": "^[A-Z]+$", "description": "HTTP-метод проверки. По умолчанию GET." },
                     "host": { "type": "string", "description": "Заголовок Host проверки, log-format." },
                     "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Дополнительные заголовки запроса проверки." },
-                    "tcp": { "type": "array", "minItems": 1, "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt, expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var." },
+                    "tcp": { "type": "array", "minItems": 1, "items": { "type": "object", "minProperties": 1, "maxProperties": 2 }, "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt (рядом может стоять comment), expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var." },
                     "path_fmt": { "type": "string", "description": "Путь запроса как формат (uri-lf). Вместо path." },
                     "body": { "type": "string", "description": "Тело запроса проверки как текст." },
                     "body_fmt": { "type": "string", "description": "Тело запроса как формат (body-lf)." },
                     "send_state": { "type": "boolean", "description": "Заголовок X-Haproxy-Server-State с состоянием сервера (http-check send-state)." },
                     "version": { "enum": ["HTTP/1.0", "HTTP/1.1"], "description": "Версия HTTP в строке запроса проверки (option httpchk ... <версия>, http-check send ver). Без ключа: HTTP/1.1." },
                     "vars": { "type": "array", "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "set_var и unset_var до запроса, по порядку." },
+                    "send_comment": { "type": "string", "description": "Текст к причине сбоя, если запрос не отправить (http-check send comment)." },
+                    "alpn": { "type": "string", "minLength": 1, "description": "Протоколы в ALPN проверки по TLS, через запятую (check-alpn). HTTP-проверка идёт по HTTP/2, если сервер выбрал h2." },
+                    "port_expr": { "type": "string", "minLength": 1, "description": "Порт как выражение, например var(check.port) (connect port <expr>). Вместо port." },
+                    "reuse": { "type": "boolean", "default": false, "description": "HTTP-проверка не закрывает соединение и пользуется им в следующий раз (check-reuse-pool)." },
                     "comment": { "type": "string", "description": "Текст первого соединения в причине сбоя проверки (comment у http-check connect или tcp-check connect)." },
                     "then": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/checkLink" }, "description": "Следующие соединения проверки по порядку (tcp-check connect). Каждое — блок connect и ключи запроса или шаги tcp того же вида." }
                 }
@@ -80,7 +84,7 @@ pub(super) fn check_link_schema() -> Value {
     let health = health_schema();
     let all = &health["anyOf"][2]["properties"];
     let mut props = serde_json::Map::new();
-    for key in ["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp", "version"] {
+    for key in ["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp", "version", "send_comment"] {
         if let Some(schema) = all.get(key) {
             props.insert(key.to_string(), schema.clone());
         }
@@ -94,10 +98,11 @@ pub(super) fn check_link_schema() -> Value {
             "properties": {
                 "default": { "type": "boolean", "description": "Параметры самой проверки. Без других ключей connect." },
                 "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "port_expr": { "type": "string", "minLength": 1, "description": "Порт как выражение. Вместо port." },
                 "addr": { "type": "string", "description": "IP-адрес этого соединения." },
                 "ssl": { "type": "boolean", "description": "TLS на этом соединении." },
                 "sni": { "type": "string", "description": "SNI для TLS этого соединения." },
-                "alpn": { "enum": ["h2", "http/1.1"], "description": "Протоколы в ALPN этого соединения. Только с ssl: true." },
+                "alpn": { "type": "string", "minLength": 1, "description": "Протоколы в ALPN этого соединения, через запятую. Только с ssl: true." },
                 "send_proxy": { "type": "boolean", "description": "Заголовок PROXY на этом соединении." },
                 "socks4": { "type": "boolean", "description": "false — это соединение мимо прокси SOCKS4 трафика." },
                 "comment": { "type": "string", "description": "Текст к причине сбоя этого соединения." }
@@ -151,6 +156,8 @@ pub(super) fn server_check_schema() -> Value {
                     "tls": { "type": "boolean" },
                     "send_proxy": { "type": "boolean" },
                     "socks4": { "type": "boolean" },
+                    "alpn": { "type": "string", "minLength": 1 },
+                    "reuse": { "type": "boolean" },
                     "sni": { "type": "string" },
                     "every": { "$ref": "#/$defs/duration" },
                     "timeout": { "$ref": "#/$defs/duration" },

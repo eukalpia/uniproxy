@@ -87,9 +87,8 @@ fn add(p: &mut Proxy, item: Item, cx: &mut Ctx<'_>) {
 }
 
 fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
-    // A comment before it was for it, and we say nothing of a request that was not sent.
-    p.checks.comment = None;
-    let mut req = Request::default();
+    // The comment before it is for it, unless it has its own.
+    let mut req = Request { comment: p.checks.comment.take(), ..Request::default() };
     let mut i = 0;
     while i < args.len() {
         let opt = args[i].text.as_str();
@@ -124,9 +123,10 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                 }
                 i += 2;
             }
-            // HAProxy keeps the comment of a send and has nothing to say it with: what fails a
-            // check is an expect or a connect.
-            "comment" if args.get(i + 1).is_some() => i += 2,
+            "comment" if args.get(i + 1).is_some() => {
+                req.comment = Some(args[i + 1].text.clone());
+                i += 2;
+            }
             "hdr" => {
                 let (Some(n), Some(v)) = (args.get(i + 1), args.get(i + 2)) else {
                     cx.diags.error(line, "http-check send hdr: нужны имя и значение");
@@ -172,15 +172,21 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
         return;
     };
     let rest = &args[1..];
-    if matches!(kw, "send" | "send-binary" | "send-lf" | "send-binary-lf") {
-        p.checks.comment = None;
-    }
     let tcp = |s: TcpStep| RuleKind::Tcp(s);
-    // The comment of a send is dropped, as for `http-check send`.
-    let rest = match rest {
-        [data, word, _] if word.is("comment") && matches!(kw, "send" | "send-binary" | "send-lf" | "send-binary-lf") => std::slice::from_ref(data),
-        all => all,
-    };
+    let mut rest = rest;
+    if matches!(kw, "send" | "send-binary" | "send-lf" | "send-binary-lf") {
+        let before = p.checks.comment.take();
+        let own = match rest {
+            [data, word, text] if word.is("comment") => {
+                rest = std::slice::from_ref(data);
+                Some(text.text.clone())
+            }
+            _ => None,
+        };
+        if let Some(text) = own.or(before) {
+            add(p, Item { line, http: false, kind: tcp(TcpStep::Comment(text)) }, cx);
+        }
+    }
     match (kw, rest) {
         ("send-lf", [fmt]) => add(p, Item { line, http: false, kind: tcp(TcpStep::SendFmt(fmt.text.clone())) }, cx),
         ("send-binary-lf", [fmt]) => add(p, Item { line, http: false, kind: tcp(TcpStep::SendBinaryFmt(fmt.text.clone())) }, cx),

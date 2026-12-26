@@ -131,7 +131,7 @@ fn send_proxy_of_a_tcp_listener_is_the_default_of_its_servers() {
 
 #[test]
 fn a_server_says_what_is_different_in_its_checks() {
-    let check = "check: { port: 8008, addr: \"[::1]\", tls: true, send_proxy: false, socks4: false, sni: a.b, every: 1s, timeout: 2s, fastinter: 3s, downinter: 4s, rise: 5, fall: 6 }";
+    let check = "check: { port: 8008, addr: \"[::1]\", tls: true, send_proxy: false, socks4: false, sni: a.b, alpn: \"h2,imap\", reuse: true, every: 1s, timeout: 2s, fastinter: 3s, downinter: 4s, rise: 5, fall: 6 }";
     let of = |src: &str| from_yaml(src, "config.yaml").unwrap().tcp[0].pool.backends[0].check.clone();
     let secs = |n| Some(std::time::Duration::from_secs(n));
     let want = ServerCheck {
@@ -150,6 +150,8 @@ fn a_server_says_what_is_different_in_its_checks() {
         send_proxy: Some(false),
         socks4: Some(false),
         sni: Some("a.b".into()),
+        alpn: Some("h2,imap".into()),
+        reuse: Some(true),
         every: secs(1),
         timeout: secs(2),
         fastinter: secs(3),

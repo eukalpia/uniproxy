@@ -156,6 +156,10 @@
                       ],
                       "description": "Проверка агентом этого сервера; off — без агента (no-agent-check)."
                     },
+                    "alpn": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
                     "downinter": {
                       "$ref": "#/$defs/duration"
                     },
@@ -207,6 +211,9 @@
                       "maximum": 65535,
                       "minimum": 1,
                       "type": "integer"
+                    },
+                    "reuse": {
+                      "type": "boolean"
                     },
                     "rise": {
                       "minimum": 1,
@@ -676,11 +683,9 @@
               "type": "string"
             },
             "alpn": {
-              "description": "Протоколы в ALPN этого соединения. Только с ssl: true.",
-              "enum": [
-                "h2",
-                "http/1.1"
-              ]
+              "description": "Протоколы в ALPN этого соединения, через запятую. Только с ssl: true.",
+              "minLength": 1,
+              "type": "string"
             },
             "comment": {
               "description": "Текст к причине сбоя этого соединения.",
@@ -694,6 +699,11 @@
               "maximum": 65535,
               "minimum": 1,
               "type": "integer"
+            },
+            "port_expr": {
+              "description": "Порт как выражение. Вместо port.",
+              "minLength": 1,
+              "type": "string"
             },
             "send_proxy": {
               "description": "Заголовок PROXY на этом соединении.",
@@ -755,14 +765,18 @@
           "description": "Путь запроса как формат (uri-lf). Вместо path.",
           "type": "string"
         },
+        "send_comment": {
+          "description": "Текст к причине сбоя, если запрос не отправить (http-check send comment).",
+          "type": "string"
+        },
         "send_state": {
           "description": "Заголовок X-Haproxy-Server-State с состоянием сервера (http-check send-state).",
           "type": "boolean"
         },
         "tcp": {
-          "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt, expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
+          "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt (рядом может стоять comment), expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
           "items": {
-            "maxProperties": 1,
+            "maxProperties": 2,
             "minProperties": 1,
             "type": "object"
           },
@@ -1704,6 +1718,11 @@
             "agent": {
               "$ref": "#/$defs/agent"
             },
+            "alpn": {
+              "description": "Протоколы в ALPN проверки по TLS, через запятую (check-alpn). HTTP-проверка идёт по HTTP/2, если сервер выбрал h2.",
+              "minLength": 1,
+              "type": "string"
+            },
             "body": {
               "description": "Тело запроса проверки как текст.",
               "type": "string"
@@ -1857,9 +1876,23 @@
               "minimum": 1,
               "type": "integer"
             },
+            "port_expr": {
+              "description": "Порт как выражение, например var(check.port) (connect port <expr>). Вместо port.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "reuse": {
+              "default": false,
+              "description": "HTTP-проверка не закрывает соединение и пользуется им в следующий раз (check-reuse-pool).",
+              "type": "boolean"
+            },
             "rise": {
               "minimum": 1,
               "type": "integer"
+            },
+            "send_comment": {
+              "description": "Текст к причине сбоя, если запрос не отправить (http-check send comment).",
+              "type": "string"
             },
             "send_proxy": {
               "description": "Заголовок PROXY в проверке (true, check-send-proxy) или без него (false). Без ключа: как трафик, если проверка идёт на адрес сервера.",
@@ -1883,9 +1916,9 @@
               "type": "boolean"
             },
             "tcp": {
-              "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt, expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
+              "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt (рядом может стоять comment), expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
               "items": {
-                "maxProperties": 1,
+                "maxProperties": 2,
                 "minProperties": 1,
                 "type": "object"
               },

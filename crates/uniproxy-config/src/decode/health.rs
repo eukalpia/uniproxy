@@ -52,9 +52,13 @@ const KEYS: &[&str] = &[
     "udp",
     "dns",
     "external",
+    "port_expr",
+    "alpn",
+    "send_comment",
+    "reuse",
 ];
 /// What only an HTTP check has: any of them makes it one, unless `type` says something else.
-pub(super) const HTTP_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "version"];
+pub(super) const HTTP_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "version", "send_comment", "reuse"];
 
 pub(super) fn default_http_health() -> HealthCheck {
     HealthCheck::default()
@@ -125,6 +129,19 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
             }
             if let Some(e) = get(entries, "version") {
                 hc.version = http_version(d, &e.value);
+            }
+            if let Some(e) = get(entries, "send_comment") {
+                hc.send_comment = text(d, &e.value).map(str::to_string);
+            }
+            if let Some(e) = get(entries, "alpn") {
+                hc.alpn = super::health_links::alpn(d, &e.value);
+            }
+            hc.port_expr = super::health_links::port_expr(d, entries);
+            if let Some(e) = get(entries, "reuse") {
+                hc.reuse = bool_value(d, &e.value).unwrap_or(false);
+                if hc.reuse && !hc.then.is_empty() {
+                    d.err(e.key_pos, "reuse и then вместе не задаются: у такой проверки несколько соединений", None);
+                }
             }
             if hc.path.as_deref() == Some("*") && hc.method != "OPTIONS" {
                 d.err(node.pos, "path: \"*\" бывает только с method: OPTIONS", None);

@@ -2567,6 +2567,10 @@ sites:
 | `port` | нет | проверки идут на этот порт, а не на порт сервера (`port`). Адрес сервера при этом остаётся текущим, и он следит за DNS |
 | `addr` | нет | проверки идут на этот IP-адрес (`addr`) |
 | `tls` | как трафик | `true`: проверка по TLS (`check-ssl`), `false`: открытым текстом (`no-check-ssl`) |
+| `port_expr` | нет | порт как выражение, вместо `port`: `var(check.port)` (`connect port <expr>`). `vars` и `set_var` в начале `tcp` выполняются до соединения. Если выходит не порт, проверка идёт на порт сервера |
+| `alpn` | `http/1.1`, а с `h2: true` — `h2,http/1.1` | что проверка по TLS предлагает в ALPN: имена через запятую (`check-alpn`). HTTP-проверка идёт по HTTP/2, если сервер выбрал `h2` |
+| `reuse` | `false` | HTTP-проверка не закрывает соединение, и следующая идёт по нему же (`check-reuse-pool`). Если сервер его закрыл или ответ не дошёл, та же проверка сразу повторяется на новом: сбой старого соединения сервер не роняет. Пока соединение живо, проверка не видит, принимает ли сервер новые. Не для проверок с `then`, `port` и `addr` |
+| `send_comment` | нет | текст к причине сбоя, если запрос не отправить (`http-check send comment`) |
 | `send_proxy` | как трафик | `true`: заголовок PROXY в проверке (`check-send-proxy`), `false`: без него |
 | `socks4` | как трафик | `false`: проверки и агент идут мимо прокси SOCKS4 из `server_socket.socks4` (в HAProxy так всегда, пока нет `check-via-socks4`) |
 | `agent` | нет | проверка агентом: `{addr, port, inter, send}` (`addr` — `agent-addr`, по умолчанию адрес сервера) |
@@ -2581,7 +2585,7 @@ sites:
 Заголовок PROXY в проверке — LOCAL (без адресов клиента).
 
 **Свои проверки у сервера.** `check` у сервера меняет то, что у него иначе, чем в `health` (у
-HAProxy это параметры `server`): `port`, `addr`, `tls`, `send_proxy`, `sni`, `every`, `timeout`,
+HAProxy это параметры `server`): `port`, `addr`, `tls`, `send_proxy`, `sni`, `alpn`, `reuse`, `every`, `timeout`,
 `fastinter`, `downinter`, `rise`, `fall`. `check: off` — сервер не проверяется и считается живым
 (`server` без `check`). `check` при `health: off` или вместе с `track` — ошибка при загрузке.
 
@@ -2745,7 +2749,7 @@ tcp:
 - Ключей соединения (`port`, `addr`, `tls`, `then`…) у такой проверки нет: с сервером говорит программа.
 
 **Комментарий к правилу** (`comment`) попадает в причину сбоя проверки: `comment: ...` после
-причины. Он пишется рядом с правилом, и в `expect`, и в шагах `tcp`:
+причины. Он пишется внутри правила в `expect`, а в шагах `tcp` ещё и рядом с `send`:
 
 ```yaml
 health:
@@ -2757,7 +2761,7 @@ health:
 ```yaml
 health:
   tcp:
-    - send: "PING\r\n"
+    - {send: "PING\r\n", comment: "redis не принимает запрос"}
     - expect: {string: "+PONG", comment: "redis не отвечает"}
 ```
 
@@ -2822,7 +2826,7 @@ sites:
 или с пустым `connect: {}` — соединение с параметрами по умолчанию; `default: true` берёт параметры
 самой проверки и не сочетается с другими ключами `connect`.
 
-Ключи `connect`: `port`, `addr`, `ssl` (TLS), `sni`, `alpn` (`h2` или `http/1.1`, только с `ssl`),
+Ключи `connect`: `port`, `port_expr`, `addr`, `ssl` (TLS), `sni`, `alpn` (протоколы через запятую, только с `ssl`),
 `send_proxy`, `socks4`, `comment`. Текст `comment` соединения попадает в причину его сбоя; первое
 соединение берёт его из ключа `comment` самой проверки (`health: {comment: "..."}`, у HAProxy это
 `comment` перед `connect` или `connect ... comment`). Ключи всей проверки (`every`, `timeout`, `rise`, `fall`, `tls`, `observe`…)

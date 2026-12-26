@@ -176,9 +176,14 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
             "no-check" => params.check = Some(false),
             "non-stick" => params.non_stick = Some(true),
             "stick" => params.non_stick = Some(false),
-            // A check has a connection of its own here, which is what `no-check-reuse-pool` asks.
-            "no-check-reuse-pool" => {}
-            "check-reuse-pool" => cx.diags.warn(line, "server: check-reuse-pool не переносится: проверка всегда идёт по своему соединению"),
+            "check-reuse-pool" => params.more.check_reuse = true,
+            "no-check-reuse-pool" => params.more.check_reuse = false,
+            // The checks keep a connection of their own, and need no name to find it.
+            "check-pool-conn-name" => {
+                if next_value(args, &mut i).is_none() {
+                    cx.diags.error(line, "server: check-pool-conn-name: нужно имя");
+                }
+            }
             "hash-key" => match next_value(args, &mut i).as_deref().map(uniproxy_config::value::parse_node_key) {
                 // `name` is ours, not a word of HAProxy.
                 Some(Ok(key)) if key != NodeKey::Name => params.hash_key = Some(key),

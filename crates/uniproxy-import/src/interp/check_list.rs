@@ -39,6 +39,8 @@ pub struct Request {
     pub body: Option<HttpBody>,
     /// `ver`: the HTTP version of the request line, `HTTP/1.0` or `HTTP/1.1`.
     pub version: Option<String>,
+    /// For the reason, when it cannot be sent.
+    pub comment: Option<String>,
 }
 
 /// What a rule may be after: the kinds of HTTP rules, in tcpcheck_add_http_rule's words.
@@ -180,6 +182,9 @@ fn last_real(rules: &[Item], http: bool) -> Option<&Item> {
 fn overwrite(old: &mut Request, new: &Request) {
     if new.method.is_some() {
         old.method = new.method.clone();
+    }
+    if new.comment.is_some() {
+        old.comment = new.comment.clone();
     }
     if new.version.is_some() {
         old.version = new.version.clone();

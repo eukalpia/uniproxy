@@ -15,6 +15,7 @@ struct Own {
     init_state: InitState,
     agent: Option<AgentCheck>,
     h2: bool,
+    reuse: bool,
 }
 
 /// Sets the values of `route` and the overrides of each server in `each` (one per server, as
@@ -31,6 +32,8 @@ pub(super) fn share(route: &mut HealthCheck, servers: &[&Server], each: &mut [Se
     let http = route.kind == CheckKind::Http;
     if !plain.is_empty() {
         route.h2 = most_common(plain.iter().map(|o| o.h2).collect()).unwrap_or(false) && http;
+        // As in HAProxy it is for HTTP checks of one connection, and the others take no notice of it.
+        route.reuse = most_common(plain.iter().map(|o| o.reuse).collect()).unwrap_or(false) && http;
         route.observe = most_common(plain.iter().map(|o| o.observe).collect()).flatten();
         route.error_limit = most_common(plain.iter().map(|o| o.error_limit).collect()).unwrap_or(10);
         route.on_error = most_common(plain.iter().map(|o| o.on_error).collect()).unwrap_or(OnError::FailCheck);
@@ -46,6 +49,7 @@ pub(super) fn share(route: &mut HealthCheck, servers: &[&Server], each: &mut [Se
         c.init_state = pick(named, o.init_state, route.init_state);
         c.agent = pick(named, o.agent, route.agent.clone());
         c.h2 = if http { pick(named, o.h2, route.h2) } else { None };
+        c.reuse = if http { pick(false, o.reuse, route.reuse) } else { None };
         if !http && o.h2 {
             cx.diags.warn(servers[i].line, "check-proto h2 действует только для HTTP-проверки: здесь не переносится");
         }
@@ -82,6 +86,7 @@ fn own_of(s: &Server, cx: &mut Ctx<'_>) -> Option<Own> {
         init_state: m.init_state.unwrap_or_default(),
         agent,
         h2: m.check_h2.unwrap_or(false),
+        reuse: m.check_reuse,
     })
 }
 

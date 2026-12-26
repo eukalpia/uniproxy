@@ -78,6 +78,7 @@ fn a_later_connect_is_a_link_with_its_options() {
         LinkConnect {
             default: false,
             port: Some(8443),
+            port_expr: None,
             addr: None,
             tls: Some(true),
             sni: Some("a.example.net".into()),
@@ -258,7 +259,7 @@ fn proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway() {
     let connect = |options: &str| tcp_health(&format!("    option tcp-check\n    tcp-check connect{options}\n    tcp-check send PING\n"));
     assert_eq!(connect(" linger"), connect(""));
     let proto = fail(&tcp_app("    option tcp-check\n    tcp-check connect proto h2\n"));
-    assert!(proto.iter().any(|d| d.message.contains("'proto' is not supported in tcp-check")), "{proto:#?}");
+    assert!(proto.iter().any(|d| d.message.contains("is not supported in tcp-check connect")), "{proto:#?}");
 }
 
 #[test]
@@ -276,10 +277,12 @@ fn proto_h2_on_an_http_connect_is_the_link_check_over_h2() {
 }
 
 #[test]
-fn connect_port_as_a_sample_expression_is_an_error() {
-    let src = tcp_app("    option tcp-check\n    tcp-check connect port %[var(check.p)]\n");
-    let d = fail(&src);
-    assert!(has_error(&d, line_of(&src, "    tcp-check connect"), "only a number is supported"), "{d:#?}");
+fn a_connect_port_that_is_no_port_and_no_expression_is_an_error() {
+    for port in ["%[var(check.p)]", "http", "0", "65536"] {
+        let src = tcp_app(&format!("    option tcp-check\n    tcp-check connect port {port}\n"));
+        let d = fail(&src);
+        assert!(has_error(&d, line_of(&src, "    tcp-check connect"), "'port'"), "{port}: {d:#?}");
+    }
 }
 
 #[test]
@@ -311,11 +314,34 @@ fn a_connect_key_that_the_server_sets_too_is_an_error_at_the_connect() {
 }
 
 #[test]
-fn a_comment_of_a_send_is_taken_and_changes_nothing() {
-    let with = tcp_health("    option tcp-check\n    tcp-check send PING comment hello\n    tcp-check send-binary 0d0a comment bye\n    tcp-check expect string +PONG\n");
+fn a_comment_of_a_send_changes_nothing_else() {
+    let mut with = tcp_health("    option tcp-check\n    tcp-check send PING comment hello\n    tcp-check send-binary 0d0a comment bye\n    tcp-check expect string +PONG\n");
     let without = tcp_health("    option tcp-check\n    tcp-check send PING\n    tcp-check send-binary 0d0a\n    tcp-check expect string +PONG\n");
+    with.tcp_steps.retain(|s| !matches!(s, TcpStep::Comment(_)));
     assert_eq!(with.tcp_steps, without.tcp_steps);
     let with = http_health("    option httpchk\n    http-check send meth GET uri /up comment hello\n");
     let without = http_health("    option httpchk\n    http-check send meth GET uri /up\n");
-    assert_eq!(with, without);
+    assert_eq!(HealthCheck { send_comment: None, ..with }, without);
+}
+
+/// configuration.txt, `tcp-check connect port <expr>`: a number or a sample expression.
+#[test]
+fn the_port_of_a_connect_may_be_an_expression_and_that_of_its_address_counts() {
+    let h = tcp_health("    option tcp-check\n    tcp-check set-var(check.port) int(1234)\n    tcp-check connect port var(check.port)\n    tcp-check connect addr 10.9.9.9:81\n    tcp-check connect addr 10.9.9.9:81 port 82 ssl alpn imap,pop3 proto none\n");
+    assert_eq!((h.port, h.port_expr.as_deref()), (None, Some("var(check.port)")));
+    let at: Vec<_> = h.then.iter().map(|l| (l.connect.addr.map(|a| a.to_string()), l.connect.port)).collect();
+    assert_eq!(at, [(Some("10.9.9.9".into()), Some(81)), (Some("10.9.9.9".into()), Some(82))]);
+    assert_eq!(h.then[1].connect.alpn.as_deref(), Some("imap,pop3"));
+}
+
+/// The comment of what is sent, its own or the one before it, comes with it.
+#[test]
+fn a_send_has_its_comment() {
+    let h = tcp_health("    option tcp-check\n    tcp-check connect\n    tcp-check send PING comment ping\n    tcp-check expect string PONG\n    tcp-check comment bye\n    tcp-check send-binary 0a\n");
+    let steps = &h.tcp_steps;
+    assert_eq!(steps[..2], [TcpStep::Comment("ping".into()), TcpStep::Send(b"PING".to_vec())]);
+    assert_eq!(steps[3..], [TcpStep::Comment("bye".into()), TcpStep::Send(vec![10])]);
+    let h = http_health("    http-check connect\n    http-check send uri /a comment first\n    http-check expect status 200\n    http-check connect\n    http-check comment second\n    http-check send uri /b\n");
+    assert_eq!(h.send_comment.as_deref(), Some("first"));
+    assert_eq!(h.then[0].probe.send_comment.as_deref(), Some("second"));
 }

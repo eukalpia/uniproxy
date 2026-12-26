@@ -85,6 +85,17 @@ pub struct HealthCheck {
     /// `health.comment`: the text of the first connection in the log of a failed check (HAProxy:
     /// `comment` before `connect`, or `connect ... comment`). Empty: the reason has none.
     pub comment: Option<String>,
+    /// `health.port_expr`: an expression for the port (HAProxy `connect port <expr>`). Without a
+    /// port in its value it is as if there were none.
+    pub port_expr: Option<String>,
+    /// `health.alpn`: the protocols that the TLS of the check offers, with commas between them (HAProxy
+    /// `check-alpn`, `connect alpn`). An HTTP check speaks HTTP/2 if the server chooses `h2`.
+    pub alpn: Option<String>,
+    /// `health.send_comment`: the text for a request that could not be sent (`http-check send comment`).
+    pub send_comment: Option<String>,
+    /// `health.reuse`: an HTTP check leaves its connection open for the next one (HAProxy
+    /// `check-reuse-pool`, whose checks take one of the connections of the traffic).
+    pub reuse: bool,
 }
 
 /// One of the following connections of a check (`health.then`). The check's first connection is
@@ -106,15 +117,17 @@ pub struct LinkConnect {
     /// `default`: the check's own parameters, as written at the top of `health`; the other fields
     /// then stay unset.
     pub default: bool,
-    /// `port`: where this connection goes (HAProxy `port <expr>`, a number here).
+    /// `port`: where this connection goes.
     pub port: Option<u16>,
+    /// `port_expr`: the same as an expression (HAProxy `port <expr>`).
+    pub port_expr: Option<String>,
     /// `addr`: the address of this connection.
     pub addr: Option<std::net::IpAddr>,
     /// `ssl`: TLS for this connection (`true`), plain text (`false`); unset: as the check.
     pub tls: Option<bool>,
     /// `sni`: the TLS name of this connection.
     pub sni: Option<String>,
-    /// `alpn`: `h2` or `http/1.1`, the protocols offered on this connection's TLS.
+    /// `alpn`: the protocols offered on this connection's TLS, with commas between them.
     pub alpn: Option<String>,
     /// `send_proxy`: a PROXY header on this connection; unset: as the check.
     pub send_proxy: Option<bool>,
@@ -152,6 +165,9 @@ pub struct ServerCheck {
     pub observe: Option<Option<ObserveMode>>,
     /// `check-proto h2` of this server: `Some(true)` HTTP/2, `Some(false)` HTTP/1.1.
     pub h2: Option<bool>,
+    /// `check-alpn` and `check-reuse-pool` of this server.
+    pub alpn: Option<String>,
+    pub reuse: Option<bool>,
     pub error_limit: Option<u32>,
     pub on_error: Option<OnError>,
     pub init_state: Option<InitState>,
@@ -199,6 +215,10 @@ impl Default for HealthCheck {
             then: Vec::new(),
             comment: None,
             version: None,
+            port_expr: None,
+            alpn: None,
+            send_comment: None,
+            reuse: false,
         }
     }
 }
@@ -424,6 +444,8 @@ pub enum TcpStep {
     Expect(TcpExpect, Option<String>, ExpectOpts),
     /// `set_var` и `unset_var`: переменная проверки.
     Var(VarAction),
+    /// `comment` у `send`: стоит перед ним и говорит, что было не так, если его не отправить.
+    Comment(String),
 }
 
 /// `body` of an HTTP check: text as it is, or a log-format string (`body-lf`).

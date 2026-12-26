@@ -33,7 +33,9 @@ pub(crate) fn fast_params() -> CheckParams {
         on_error: OnError::FailCheck,
         links: Vec::new(),
         comment: None,
-        alpn_h2: false,
+        alpn: Arc::default(),
+        port_expr: None,
+        reuse: false,
         backend: None,
     }
 }

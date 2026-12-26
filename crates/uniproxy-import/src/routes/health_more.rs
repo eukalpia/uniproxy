@@ -77,8 +77,9 @@ fn set_links(base: &mut HealthCheck, links: Vec<Link>, servers: &[&Server], cx: 
     if let Some(socks4) = c.socks4 {
         base.socks4 = Some(socks4);
     }
-    if let Some(alpn) = &c.alpn {
-        base.h2 = alpn == "h2";
+    base.port_expr = c.port_expr.clone();
+    if c.alpn.is_some() {
+        base.alpn = c.alpn.clone();
     }
     if let Some(h2) = first.h2 {
         base.h2 = h2;
@@ -91,6 +92,7 @@ fn set_links(base: &mut HealthCheck, links: Vec<Link>, servers: &[&Server], cx: 
     base.vars = first.vars.clone();
     base.tcp_steps = first.steps.clone();
     base.then = links.map(|link| check_link(&kind, &link)).collect();
+    base.reuse &= base.then.is_empty();
 }
 
 /// A server's own `check port|addr|ssl|send-proxy|sni` is kept with the server and wins over the
@@ -99,11 +101,12 @@ fn server_conflict(c: &LinkConnect, line: usize, servers: &[&Server], cx: &mut C
     for s in servers.iter().filter(|s| super::health_server::is_checked(s)) {
         let m = &s.params.more;
         let own = [
-            (c.port.is_some() && m.check_port.is_some(), "port"),
+            ((c.port.is_some() || c.port_expr.is_some()) && m.check_port.is_some(), "port"),
             (c.addr.is_some() && m.check_addr.is_some(), "addr"),
             (c.tls.is_some() && m.check_ssl.is_some(), "ssl"),
             (c.send_proxy.is_some() && m.check_send_proxy.is_some(), "send-proxy"),
             (c.sni.is_some() && m.check_sni.is_some(), "sni"),
+            (c.alpn.is_some() && m.check_alpn.is_some(), "alpn"),
         ];
         if let Some((_, key)) = own.iter().find(|(both, _)| *both) {
             cx.diags.error(line, format!("connect {key} и check {key} у сервера \"{}\" заданы оба: в UniProxy побеждает значение сервера, а не connect", s.name));
@@ -123,6 +126,7 @@ fn set_request(base: &mut HealthCheck, r: &crate::interp::Request) {
     base.headers = r.headers.iter().map(|(n, v)| (n.clone(), v.clone())).collect();
     base.body = r.body.clone();
     base.version = Some(r.version.clone().unwrap_or_else(|| "HTTP/1.0".to_string()));
+    base.send_comment = r.comment.clone();
 }
 
 /// One later connection: what it connects with, and what it does there.
@@ -136,6 +140,7 @@ fn check_link(kind: &CheckKind, link: &Link) -> CheckLink {
         probe.version = Some(r.version.clone().unwrap_or_else(|| "HTTP/1.0".to_string()));
         probe.headers = r.headers.clone();
         probe.body = r.body.clone();
+        probe.send_comment = r.comment.clone();
     }
     probe.expect = link.expects.clone();
     probe.vars = link.vars.clone();

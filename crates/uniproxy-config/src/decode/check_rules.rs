@@ -133,10 +133,19 @@ pub(super) fn decode_tcp_steps(d: &mut Diags, node: &Node) -> Option<Vec<TcpStep
     let mut out = Vec::new();
     for item in items {
         let entries = block(d, item)?;
-        let [entry] = entries else {
+        // A comment stands beside what is sent. (An `expect` has its own inside.)
+        let (said, step): (Vec<&Entry>, Vec<&Entry>) = entries.iter().partition(|e| e.key == "comment");
+        let [entry] = step[..] else {
             d.err(item.pos, "шаг tcp задаётся одним ключом", Some("send, send_binary или expect".into()));
             return None;
         };
+        if let Some(e) = said.first() {
+            if !entry.key.starts_with("send") {
+                d.err(e.key_pos, "comment рядом с шагом бывает только у send", Some("у expect он внутри: expect: {string: …, comment: …}".into()));
+                return None;
+            }
+            out.push(TcpStep::Comment(text(d, &e.value)?.to_string()));
+        }
         let step = match entry.key.as_str() {
             "send" => {
                 let t = text(d, &entry.value)?;

@@ -38,7 +38,9 @@ fn params(probe: Probe) -> CheckParams {
         on_error: OnError::FailCheck,
         links: Vec::new(),
         comment: None,
-        alpn_h2: false,
+        alpn: Arc::default(),
+        port_expr: None,
+        reuse: false,
         backend: None,
     }
 }
@@ -129,4 +131,18 @@ fn the_comment_of_a_failed_http_rule_is_in_the_reason() {
         lines.iter().any(|l| l.contains("wrong status or expectation (status 500) comment: need 200")),
         "{lines:?}"
     );
+}
+
+/// Of a `send` as well: the server is gone in the middle of it.
+#[test]
+fn the_comment_of_what_could_not_be_sent_is_in_the_reason() {
+    let much = || vec![b'x'; 32 << 20];
+    let sent = Arc::from(vec![Step::Comment("first".into()), Step::Send(b"PING".to_vec()), Step::Comment("the rest".into()), Step::Send(much())]);
+    let lines = failing_lines(greet, b"HELLO", params(Probe::Sequence(sent)));
+    assert!(lines.iter().any(|l| l.contains("Layer4 write error") && l.contains("comment: the rest,")), "{lines:?}");
+    let mut probe = HttpProbe::new("/", &[], false);
+    probe.body = Some(uniproxy_core::health::Body::Text(much()));
+    probe.send_comment = Some("the request".into());
+    let lines = failing_lines(greet, b"HELLO", params(Probe::Http(Arc::new(probe))));
+    assert!(lines.iter().any(|l| l.contains("Layer4 write error") && l.contains("comment: the request,")), "{lines:?}");
 }
