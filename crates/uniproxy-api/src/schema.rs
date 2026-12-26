@@ -12,7 +12,7 @@ pub const SCHEMA: &str = concat!(
     r##""$defs":{"##,
     r##""field":{"type":"object","required":["pos","name"],"properties":{"pos":{"type":"integer","minimum":0},"name":{"type":"string"}}},"##,
     r##""tags":{"type":"object","required":["origin","nature","scope"],"properties":{"origin":{"type":"string"},"nature":{"type":"string"},"scope":{"type":"string"}}},"##,
-    r##""value":{"type":"object","required":["type","value"],"properties":{"type":{"enum":["str","u32"]},"value":{"anyOf":[{"type":"string"},{"type":"integer","minimum":0}]}}},"##,
+    r##""value":{"type":"object","required":["type","value"],"properties":{"type":{"enum":["str","u32","u64","s32","flt"]},"value":{"type":["string","number"]}}},"##,
     r##""info":{"type":"object","required":["field","processNum","tags","value"],"additionalProperties":false,"properties":{"##,
     r##""field":{"$ref":"#/$defs/field"},"processNum":{"type":"integer","minimum":1},"tags":{"$ref":"#/$defs/tags"},"value":{"$ref":"#/$defs/value"}}},"##,
     r##""stat":{"type":"object","required":["objType","proxyId","id","field","processNum","tags","value"],"additionalProperties":false,"properties":{"##,

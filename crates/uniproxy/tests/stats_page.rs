@@ -4,6 +4,8 @@
 use crate::support;
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -24,10 +26,10 @@ fn token_of(page: &str) -> String {
     page.split_once("name=\"token\" value=\"").unwrap().1.split_once('"').unwrap().0.to_owned()
 }
 
-fn haproxy(page: u16, db: u16, [one, two]: [u16; 2]) -> String {
+fn haproxy(socket: &Path, page: u16, db: u16, [one, two]: [u16; 2]) -> String {
     format!(
         "global\n\
-        \x20   stats socket /run/haproxy.sock mode 600 level admin\n\
+        \x20   stats socket {} mode 600 level admin\n\
         \x20   node lb-1\n\
         listen stats\n\
         \x20   bind 127.0.0.1:{page}\n\
@@ -42,14 +44,16 @@ fn haproxy(page: u16, db: u16, [one, two]: [u16; 2]) -> String {
         \x20   bind 127.0.0.1:{db}\n\
         \x20   mode tcp\n\
         \x20   server d1 127.0.0.1:{one}\n\
-        \x20   server d2 127.0.0.1:{two}\n"
+        \x20   server d2 127.0.0.1:{two}\n",
+        socket.display()
     )
 }
 
 #[test]
 fn an_imported_listen_stats_is_a_page_that_works() {
     let (page, db, to) = (free_port(), free_port(), [free_port(), free_port()]);
-    let converted = uniproxy_import::convert(&haproxy(page, db, to), "haproxy.cfg", None);
+    let socket = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("stats-page-{}.sock", std::process::id()));
+    let converted = uniproxy_import::convert(&haproxy(&socket, page, db, to), "haproxy.cfg", None);
     let yaml = converted.yaml.unwrap_or_else(|| panic!("does not convert: {:?}", converted.diagnostics));
     let config = write_config("stats-page", &yaml);
     let mut child = Command::new(BIN).arg("-c").arg(&config).args(["--threads", "2"]).stderr(Stdio::piped()).spawn().unwrap();
@@ -81,9 +85,16 @@ fn an_imported_listen_stats_is_a_page_that_works() {
         row.split(',').nth(17).unwrap().to_owned()
     };
     let (status, said) = act("0123");
-    assert!(status == 303 && said.contains("location: /;st=DENY") && state() == "UP", "{said}");
+    assert!(status == 303 && said.contains("location: /;st=DENY") && state() == "no check", "{said}");
     let (status, said) = act(&token);
     assert!(status == 303 && said.contains("location: /;st=DONE") && state() == "MAINT", "{said}");
+
+    // The scripts for its stats socket go on as well.
+    let mut s = UnixStream::connect(&socket).unwrap();
+    s.write_all(format!("set server {listener}/d2 state ready;show stat {listener} 4 2\n").as_bytes()).unwrap();
+    let mut said = String::new();
+    s.read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("\n# pxname,") && said.contains(&format!("\n{listener},d2,")) && said.contains(",no check,"), "{said}");
 
     let until = Instant::now() + Duration::from_secs(5);
     let mut seen = Vec::new();

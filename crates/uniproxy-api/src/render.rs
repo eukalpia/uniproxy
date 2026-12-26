@@ -1,286 +1,11 @@
-//! Output rendering. Byte layout follows HAProxy where tools parse it: the `show stat` CSV
-//! header and rows, `show info` "Name: value" lines, `show servers state` version 1, and the
-//! `typed` and `json` shapes of management.txt 9.2 and `stats-json.c`.
-//!
-//! Typed and JSON tags (origin, nature, scope) are only filled in for the `show info` fields in
-//! the management.txt 9.2 examples. Other fields carry the placeholder tag `----`, which
-//! JSON reports as `Unknown`. Consumers must not treat those tags as authoritative.
+//! Output rendering. Byte layout follows HAProxy where tools parse it: `show servers state` version 1, the `show stat`
+//! and `show info` forms (in [`numbers`]).
 
-use crate::command::Format;
-use crate::model::{Activity, Info, Resolver, STAT_FIELDS, ServerState, StatRow};
+mod numbers;
 
-/// Tags for the fields shown with tags in management.txt 9.2.
-fn info_tags(name: &str) -> &'static str {
-    match name {
-        "Name" | "Version" | "Release_date" => "POSV",
-        "Nbthread" | "Nbproc" => "CGSV",
-        "Process_num" => "KGPV",
-        "Pid" => "SGPV",
-        "Uptime" | "Uptime_sec" => "MDPV",
-        "Memmax_MB" => "CLPV",
-        "PoolAlloc_MB" | "PoolUsed_MB" => "MGPV",
-        "PoolFailed" => "MCPV",
-        _ => "----",
-    }
-}
+pub use numbers::{render_info, render_stat, stat_begin, stat_end, stat_row};
 
-/// Typed `str` for the fields that hold text; everything else is numeric when it parses.
-fn info_type(name: &str, value: &str) -> &'static str {
-    const TEXT: &[&str] = &[
-        "Name",
-        "Version",
-        "Release_date",
-        "Uptime",
-        "node",
-        "description",
-        "Build info",
-    ];
-    if TEXT.contains(&name) || value.parse::<u64>().is_err() {
-        "str"
-    } else {
-        "u32"
-    }
-}
-
-fn origin_name(c: char) -> &'static str {
-    match c {
-        'M' => "Metric",
-        'S' => "Status",
-        'K' => "Key",
-        'C' => "Config",
-        'P' => "Product",
-        _ => "Unknown",
-    }
-}
-
-fn nature_name(c: char) -> &'static str {
-    match c {
-        'A' => "Age",
-        'a' => "Average",
-        'C' => "Counter",
-        'D' => "Duration",
-        'G' => "Gauge",
-        'L' => "Limit",
-        'M' => "Maximum",
-        'm' => "Minimum",
-        'N' => "Name",
-        'O' => "Output",
-        'R' => "Rate",
-        'T' => "Time",
-        _ => "Unknown",
-    }
-}
-
-fn scope_name(c: char) -> &'static str {
-    match c {
-        'C' => "Cluster",
-        'P' => "Process",
-        'S' => "Service",
-        's' => "System",
-        _ => "Unknown",
-    }
-}
-
-/// `(origin, nature, scope)` names for a 4-character tag such as `POSV`.
-fn tag_names(tags: &str) -> (&'static str, &'static str, &'static str) {
-    let mut chars = tags.chars();
-    let o = chars.next().map_or("Unknown", origin_name);
-    let n = chars.next().map_or("Unknown", nature_name);
-    let s = chars.next().map_or("Unknown", scope_name);
-    (o, n, s)
-}
-
-/// JSON string body with the escapes a JSON parser needs.
-fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn json_tags(tags: &str) -> String {
-    let (o, n, s) = tag_names(tags);
-    format!("{{\"origin\":\"{o}\",\"nature\":\"{n}\",\"scope\":\"{s}\"}}")
-}
-
-/// Renders `show info` in the requested format.
-pub fn render_info(info: &Info, format: Format) -> String {
-    match format {
-        Format::Default => {
-            let mut out = String::new();
-            for (_, name, value) in info.ordered() {
-                out.push_str(&format!("{name}: {value}\n"));
-            }
-            out
-        }
-        Format::Typed => {
-            let mut out = String::new();
-            for (pos, name, value) in info.ordered() {
-                out.push_str(&format!(
-                    "{pos}.{name}.1:{}:{}:{value}\n",
-                    info_tags(name),
-                    info_type(name, value)
-                ));
-            }
-            out
-        }
-        Format::Json => {
-            let items: Vec<String> = info
-                .ordered()
-                .map(|(pos, name, value)| {
-                    let ty = info_type(name, value);
-                    let v = if ty == "u32" { value.to_string() } else { json_str(value) };
-                    format!(
-                        "{{\"field\":{{\"pos\":{pos},\"name\":{}}},\"processNum\":1,\"tags\":{},\"value\":{{\"type\":\"{ty}\",\"value\":{v}}}}}",
-                        json_str(name),
-                        json_tags(info_tags(name)),
-                    )
-                })
-                .collect();
-            format!("[{}]\n", items.join(","))
-        }
-    }
-}
-
-/// CSV cell: quoted when it holds a comma, a quote or a line break, with quotes doubled.
-fn csv_cell(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
-/// The `# pxname,svname,...,` header line of `show stat`.
-pub fn stat_csv_header() -> String {
-    let mut out = String::from("# ");
-    for f in STAT_FIELDS {
-        out.push_str(f);
-        out.push(',');
-    }
-    out.push('\n');
-    out
-}
-
-/// Renders `show stat` rows.
-pub fn render_stat(rows: &[StatRow], format: Format) -> String {
-    let mut out = stat_begin(format);
-    for (i, row) in rows.iter().enumerate() {
-        stat_row(&mut out, row, i == 0, format);
-    }
-    out.push_str(stat_end(format));
-    out
-}
-
-/// What comes before the rows of `show stat`.
-pub fn stat_begin(format: Format) -> String {
-    match format {
-        Format::Default => stat_csv_header(),
-        Format::Typed => String::new(),
-        Format::Json => "[".into(),
-    }
-}
-
-/// What comes after them.
-pub fn stat_end(format: Format) -> &'static str {
-    if format == Format::Json { "]\n" } else { "" }
-}
-
-/// One row of `show stat`.
-pub fn stat_row(out: &mut String, row: &StatRow, first: bool, format: Format) {
-    match format {
-        Format::Default => {
-            for f in STAT_FIELDS {
-                out.push_str(&csv_cell(row.cell(f)));
-                out.push(',');
-            }
-            out.push('\n');
-        }
-        Format::Typed => {
-            for (pos, name) in STAT_FIELDS.iter().enumerate() {
-                let Some(value) = row.get(name) else { continue };
-                // (A line is a field: a name must not begin another one.)
-                let value = &value.replace(['\n', '\r'], " ");
-                out.push_str(&format!(
-                    "{}.{}.{}.{pos}.1:----:{}:{value}\n",
-                    row.kind.letter(),
-                    row.iid(),
-                    row.sid(),
-                    stat_type(name, value),
-                ));
-            }
-        }
-        Format::Json => {
-            // As `stats-json.c`: a list of objects (frontend, server, backend), each the list
-            // of its fields.
-            let mut items = Vec::new();
-            for (pos, name) in STAT_FIELDS.iter().enumerate() {
-                let Some(value) = row.get(name) else { continue };
-                let ty = stat_type(name, value);
-                let v = if ty == "u32" {
-                    value.to_string()
-                } else {
-                    json_str(value)
-                };
-                items.push(format!(
-                    "{{\"objType\":\"{}\",\"proxyId\":{},\"id\":{},\"field\":{{\"pos\":{pos},\"name\":{}}},\"processNum\":1,\"tags\":{},\"value\":{{\"type\":\"{ty}\",\"value\":{v}}}}}",
-                    row.kind.json_name(),
-                    row.iid(),
-                    row.sid(),
-                    json_str(name),
-                    json_tags("----"),
-                ));
-            }
-            if !first {
-                out.push(',');
-            }
-            out.push_str(&format!("[{}]", items.join(",")));
-        }
-    }
-}
-
-/// Typed value kind for a stat column.
-fn stat_type(name: &str, value: &str) -> &'static str {
-    const TEXT: &[&str] = &[
-        "pxname",
-        "svname",
-        "status",
-        "check_status",
-        "check_code",
-        "check_desc",
-        "agent_status",
-        "agent_desc",
-        "last_chk",
-        "last_agt",
-        "addr",
-        "cookie",
-        "mode",
-        "algo",
-        "proto",
-        "hanafail",
-        "agent_code",
-        "tracked",
-        "agg_server_status",
-        "agg_server_status_check",
-        "agg_check_status",
-    ];
-    if TEXT.contains(&name) || value.parse::<u64>().is_err() {
-        "str"
-    } else {
-        "u32"
-    }
-}
+use crate::model::{Activity, Resolver, ServerState, ThreadActivity};
 
 /// The `show servers state` version 1 dump (`proxy.c`, `cli_io_handler_servers_state`).
 pub fn render_servers_state(servers: &[ServerState]) -> String {
@@ -397,18 +122,47 @@ pub(crate) fn render_resolvers(resolvers: &[Resolver]) -> String {
     out
 }
 
-/// `show activity`. HAProxy's counters have no equivalent here, so this is the loop lag of the
-/// worst thread and the overload level, one `name: value` line each. Not parsed by tools: its
-/// field names and layout are not HAProxy's.
-pub fn render_activity(a: &Activity) -> String {
-    format!("loop_lag_max_ms: {}\noverload_level: {}\n", a.loop_lag_max_ms, a.overload)
+/// `show activity`: a line for each figure, with its total (or its average, or the worst) and the value of each
+/// thread between brackets. `thread`: that one alone, 0 for the total alone, -1 for all. The lines that HAProxy has too
+/// are called as there.
+pub fn render_activity(a: &Activity, thread: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let mut out = format!(
+        "date_now: {}.{:06}\nuptime_now: {}.{:06}\n",
+        now.as_secs(),
+        now.subsec_micros(),
+        a.up.as_secs(),
+        a.up.subsec_micros()
+    );
+    let mut line = |name: &str, of: fn(&ThreadActivity) -> u64, total: fn(&[u64]) -> u64| {
+        let each: Vec<u64> = a.threads.iter().map(of).collect();
+        let is_one = each.len() < 2;
+        let texts: Vec<String> = each.iter().map(u64::to_string).collect();
+        let text = match thread {
+            1.. => texts.get(thread as usize - 1).cloned().unwrap_or_default(),
+            _ if is_one => texts.concat(),
+            0 => total(&each).to_string(),
+            _ => format!("{} [ {} ]", total(&each), texts.join(" ")),
+        };
+        out.push_str(&format!("{name}: {text}\n"));
+    };
+    let sum = |all: &[u64]| all.iter().sum();
+    let most = |all: &[u64]| all.iter().copied().max().unwrap_or(0);
+    let average = |all: &[u64]| (all.iter().sum::<u64>() + all.len() as u64 / 2) / (all.len() as u64).max(1);
+    line("tasksw", |t| t.ran, sum);
+    line("curr_rq", |t| t.ready as u64, sum);
+    line("loops", |t| t.loops, sum);
+    line("avg_cpu_pct", |t| t.busy.into(), average);
+    line("tasks", |t| t.tasks as u64, sum);
+    line("loop_lag_ms", |t| t.lag_ms, most);
+    out.push_str(&format!("overload_level: {}\n", a.overload));
+    out
 }
 
-/// `show threads`. HAProxy dumps each thread's internal state; this runtime exports only the
-/// worst loop lag, so the output says so. Not parsed by tools.
+/// `show threads`: how each thread is doing. HAProxy dumps the insides of its scheduler there, for its developers.
 pub fn render_threads(a: &Activity) -> String {
-    format!(
-        "# threads: {}\n# per-thread loop lag is not exported; the worst thread is reported\nloop_lag_max_ms: {}\noverload_level: {}\n",
-        a.threads, a.loop_lag_max_ms, a.overload
-    )
+    let line = |(n, t): (usize, &ThreadActivity)| {
+        format!("  Thread {:<2}: act={} rq={} tasks={} loops={} tasksw={} cpu={}% lag={}ms\n", n + 1, u8::from(t.busy > 0), t.ready, t.tasks, t.loops, t.ran, t.busy, t.lag_ms)
+    };
+    a.threads.iter().enumerate().map(line).collect()
 }

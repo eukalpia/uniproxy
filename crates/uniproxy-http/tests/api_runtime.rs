@@ -329,7 +329,7 @@ fn set_server_agent_forces_the_state_the_agent_gives() {
             // The first round of the agent is over before the state is forced.
             std::thread::sleep(Duration::from_millis(200));
             assert_eq!(api(admin, "set server a.test/s1 agent down", Some(TOKEN)), "");
-            assert_eq!(status(), "DOWN");
+            assert_eq!(status(), "DOWN (agent)");
             assert_eq!(api(admin, "set server a.test/s1 agent up", Some(TOKEN)), "");
             assert!(status().starts_with("UP"), "{}", status());
             let none = api(admin, "set server b.test/s2 agent down", Some(TOKEN));

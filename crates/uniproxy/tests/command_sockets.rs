@@ -67,6 +67,17 @@ fn tools_of_haproxy_find_what_they_know() {
     assert!(parts[2].starts_with("\n# pxname,svname,") && parts[2].contains("app,s1,") && parts[2].contains(",MAINT,"), "{said}");
     assert_eq!(socat(&few, "disable server app/s1\n").unwrap(), "[3]: Permission denied\n\n");
 
+    // Each thread writes down ten times a second how it does.
+    let threads = || socat(&all, "show threads\n").unwrap();
+    wait_for("both threads have counted", PATIENCE, || threads().lines().filter(|l| l.contains(" act=") && !l.contains(" loops=0 ")).count() == 2);
+    let said = socat(&all, "show activity;show info\n").unwrap();
+    assert!(said.contains("\nloops: ") && said.contains(" [ ") && said.contains("\noverload_level: "), "{said}");
+    // What hatop wants to know, or it gives up.
+    for name in ["Name", "Version", "Release_date", "Nbproc", "Process_num", "Pid", "Uptime", "Maxconn", "CurrConns", "Maxpipes", "PipesUsed", "Tasks", "Run_queue", "node"] {
+        assert!(said.contains(&format!("\n{name}: ")), "{name}: {said}");
+    }
+    assert!(!said.contains("\nTasks: 0\n") && said.contains("\nWorker_id: "), "{said}");
+
     let mut s = connect(port);
     s.write_all(b"show info;auth 0123456789abcdef01234567;show cli level\n").unwrap();
     let mut said = String::new();

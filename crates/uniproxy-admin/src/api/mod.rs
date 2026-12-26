@@ -9,10 +9,12 @@ mod crt_lists;
 mod errors;
 mod events;
 mod frontends;
+mod info;
 mod libs;
 mod ocsp;
 mod lists;
 mod roster;
+mod server_status;
 mod servers;
 
 pub(crate) use servers::{ServerCtl, server_states};
@@ -26,11 +28,9 @@ mod wait;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, Response, ServerConns, ServerControl, ServerRef, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
 use uniproxy_acl::sample::Sample;
-use uniproxy_core::gate::Fast;
 use uniproxy_core::lb::{Pool, Server};
 use uniproxy_core::overview;
 use uniproxy_core::sessions;
@@ -191,46 +191,7 @@ impl<'a> Api<'a> {
 
 impl Backend for Api<'_> {
     fn info(&self) -> Info {
-        let mut i = Info::default();
-        i.set("Name", "UniProxy");
-        i.set("Version", env!("CARGO_PKG_VERSION"));
-        i.set("Nbproc", "1");
-        i.set("Process_num", "1");
-        i.set("Pid", std::process::id().to_string());
-        i.set("Nbthread", self.admin.threads.to_string());
-        let up = self.admin.started.elapsed().as_secs();
-        i.set("Uptime_sec", up.to_string());
-        i.set("Uptime", format!("{}d {}h{:02}m{:02}s", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60));
-        let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(up);
-        i.set("Start_time_sec", start.to_string());
-        i.set("Maxconn", self.admin.global.max_connections().to_string());
-        i.set("Hard_maxconn", self.admin.hard_maxconn.to_string());
-        // As the open-files sizing reckons it: two descriptors per connection and room for the rest.
-        i.set("Maxsock", (2 * u64::from(self.admin.hard_maxconn) + 1024).to_string());
-        if let Some(soft) = self.admin.open_files {
-            i.set("Ulimit-n", soft.to_string());
-        }
-        let g = &self.admin.global;
-        i.set("ConnRateLimit", g.max_per_second(Fast::Connections).to_string());
-        i.set("SessRateLimit", g.max_per_second(Fast::Sessions).to_string());
-        i.set("SslRateLimit", g.max_per_second(Fast::Tls).to_string());
-        i.set("CurrSslConns", g.open_tls().to_string());
-        i.set("MaxSslConns", g.max_tls_connections().unwrap_or(0).to_string());
-        i.set("MaxconnReached", g.was_full().to_string());
-        // Not HAProxy's: those that rested and were ended because all places were taken.
-        i.set("CumIdleConnsEvicted", g.evicted().to_string());
-        i.set("Idle_pct", overload::idle().to_string());
-        // Not set: Run_queue (no runnable-task count), Memmax_MB and PoolAlloc_MB (no allocator).
-        let all = self.admin.snapshot().frontends;
-        i.set("CurrConns", all.iter().map(|f| f.connections_current).sum::<i64>().max(0).to_string());
-        i.set("CumConns", all.iter().map(|f| f.connections_total).sum::<u64>().to_string());
-        i.set("ConnRate", all.iter().map(|f| f.connections_rate).sum::<u64>().to_string());
-        i.set("CumReq", all.iter().map(|f| f.requests_total).sum::<u64>().to_string());
-        i.set("node", self.admin.node.clone());
-        if let Some(d) = &self.admin.description {
-            i.set("description", d.clone());
-        }
-        i
+        info::of(self.admin)
     }
 
     fn stats(&self) -> Vec<StatRow> {
@@ -512,7 +473,15 @@ impl Backend for Api<'_> {
             overload::Level::Pressure => "pressure",
             overload::Level::Overload => "overload",
         };
-        Some(Activity { threads: self.admin.threads, loop_lag_max_ms: overload::max_lag().as_millis() as u64, overload })
+        let of = |t: uniproxy_rt::figures::Thread| uniproxy_api::ThreadActivity {
+            loops: t.work.turns,
+            ran: t.work.ran,
+            tasks: t.work.tasks,
+            ready: t.work.ready,
+            busy: 100 - t.idle.min(100),
+            lag_ms: t.lag.as_millis() as u64,
+        };
+        Some(Activity { up: self.admin.started.elapsed(), overload, threads: uniproxy_rt::figures::threads().into_iter().map(of).collect() })
     }
 }
 
@@ -541,6 +510,7 @@ mod tests {
             open_files: None,
             sockets: Vec::new(),
             started: Instant::now(),
+            released: "2026/12/26".into(),
             node: "test".into(),
             description: None,
             events: Arc::new(crate::NoEvents),

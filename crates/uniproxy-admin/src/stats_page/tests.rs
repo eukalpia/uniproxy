@@ -53,7 +53,7 @@ fn a_name_is_only_text_in_every_form() {
         }
     }
     assert!(rows == 4 && !quoted && cells.windows(2).all(|two| two[0] == two[1]), "{cells:?} {csv}");
-    assert!(form(Form::Typed).lines().all(|l| l.split('.').count() >= 5 && l.contains(":----:")));
+    assert!(form(Form::Typed).lines().all(|l| l.split('.').count() >= 6 && l.contains(".1:")));
     let json = form(Form::Json);
     assert!(json.contains("</td><script>x</script>\\\"',\\nf.1.1,x") && json.lines().count() == 1);
     // It is found by that name all the same.

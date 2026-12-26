@@ -1,7 +1,8 @@
 //! Output-format tests: the `show stat` CSV header must equal the field list of management.txt
 //! 9.1, field order included, and `show info` keeps HAProxy's names and line format.
 
-use uniproxy_api::{Format, Info, ProxyKind, STAT_FIELDS, StatRow, render_info, render_stat};
+use uniproxy_api::fields::{INFO, STAT};
+use uniproxy_api::{Format, Info, InfoOpts, ProxyKind, StatRow};
 
 /// management.txt section 9.1, static fields 0..=118, in order.
 const DOC_9_1_FIELDS: &[&str] = &[
@@ -106,13 +107,13 @@ const DOC_9_1_FIELDS: &[&str] = &[
     "need_conn_est",
     "uweight",
     "agg_server_status",
-    "agg_server_status_check",
+    "agg_server_check_status",
     "agg_check_status",
     "srid",
     "sess_other",
-    "h1_sess",
-    "h2_sess",
-    "h3_sess",
+    "h1sess",
+    "h2sess",
+    "h3sess",
     "req_other",
     "h1req",
     "h2req",
@@ -126,130 +127,99 @@ const DOC_9_1_FIELDS: &[&str] = &[
     "cache_hint_hits",
 ];
 
+/// The names that HAProxy prints. (The manual calls some of them otherwise: `h1_sess`, `agg_server_status_check`.)
 #[test]
-fn stat_fields_match_management_9_1_exactly() {
-    assert_eq!(STAT_FIELDS.len(), 119);
-    assert_eq!(STAT_FIELDS, DOC_9_1_FIELDS);
+fn the_columns_of_show_stat_are_those_of_haproxy() {
+    assert_eq!(STAT.iter().map(|f| f.name).collect::<Vec<_>>(), DOC_9_1_FIELDS);
+    // The numbers in the examples of the manual (9.2), and some of `stats-t.h`.
+    for (pos, name) in [(0, "Name"), (6, "Pid"), (9, "Memmax_MB"), (19, "CumReq"), (50, "node"), (70, "Start_time_sec"), (84, "FipsMode")] {
+        assert_eq!(INFO[pos].name, name);
+    }
 }
 
-#[test]
-fn csv_header_is_hash_then_names_each_followed_by_comma() {
-    let header = render_stat(&[], Format::Default);
-    let line = header.lines().next().unwrap();
-    let expected: String = DOC_9_1_FIELDS.iter().map(|f| format!("{f},")).collect();
-    assert_eq!(line, format!("# {expected}"));
-}
-
-#[test]
-fn csv_row_is_emitted_in_header_order_with_empty_unknown_fields() {
-    let mut row = StatRow::new(ProxyKind::Frontend);
-    row.set("pxname", "fe");
-    row.set("svname", "FRONTEND");
-    row.set("scur", "3");
-    let out = render_stat(&[row], Format::Default);
-    let data = out.lines().nth(1).unwrap();
-    let cells: Vec<&str> = data.strip_suffix(',').unwrap().split(',').collect();
-    assert_eq!(cells.len(), 119);
-    assert_eq!(cells[0], "fe");
-    assert_eq!(cells[1], "FRONTEND");
-    assert_eq!(cells[4], "3", "scur is field 4");
-    assert_eq!(cells[5], "", "unset smax renders empty");
-    assert!(data.ends_with(','));
-}
-
-#[test]
-fn csv_quotes_values_with_commas_and_quotes() {
-    let mut row = StatRow::new(ProxyKind::Server);
-    row.set("pxname", "be");
-    row.set("svname", "s,1");
-    row.set("last_chk", "say \"hi\"");
-    let out = render_stat(&[row], Format::Default);
-    let data = out.lines().nth(1).unwrap();
-    assert!(data.starts_with("be,\"s,1\","), "{data}");
-    assert!(data.contains("\"say \"\"hi\"\"\""), "{data}");
-}
-
-#[test]
-fn show_info_text_uses_name_colon_value_and_skips_unset_fields() {
+fn info(format: Format, opts: InfoOpts, set: &[(&'static str, &str)]) -> String {
     let mut info = Info::default();
-    info.set("Version", "3.0-test");
-    info.set("Name", "UniProxy");
-    let out = render_info(&info, Format::Default);
-    assert_eq!(out, "Name: UniProxy\nVersion: 3.0-test\n");
+    set.iter().for_each(|(name, value)| info.set(name, *value));
+    info.set_fraction("Uptime_sec", 12.25);
+    uniproxy_api::render_info(&info, &InfoOpts { format, ..opts })
 }
 
+/// Tools find a field by its name, its number, or its type: `stats_dump_info_fields` and the others.
 #[test]
-fn show_info_text_follows_haproxy_field_order_not_insertion_order() {
-    let mut info = Info::default();
-    info.set("Pid", "42");
-    info.set("Name", "UniProxy");
-    let out = render_info(&info, Format::Default);
-    assert_eq!(out, "Name: UniProxy\nPid: 42\n");
+fn show_info_has_the_order_the_types_and_the_tags_of_haproxy() {
+    let set = [("Memmax_bytes", "0"), ("node", "a"), ("ConnRate", "7"), ("Name", "UniProxy"), ("PoolUsed_bytes", "5000000000"), ("CumReq", "4294967297"), ("MaxSslConns", "3")];
+    let plain = info(Format::Default, InfoOpts::default(), &set);
+    assert_eq!(plain, "Name: UniProxy\nUptime_sec: 12\nCumReq: 1\nMaxSslConns: 3\nConnRate: 7\nnode: a\nMemmax_bytes: 0\nPoolUsed_bytes: 5000000000\n");
+    assert_eq!(
+        info(Format::Typed, InfoOpts::default(), &set),
+        "0.Name.1:POSV:str:UniProxy\n8.Uptime_sec.1:MDPV:u32:12\n19.CumReq.1:MCPV:u32:1\n20.MaxSslConns.1:MMPV:u32:3\n26.ConnRate.1:MRPV:u32:7\n\
+         50.node.1:COSV:str:a\n67.Memmax_bytes.1:CLPV:u32:0\n69.PoolUsed_bytes.1:MGPV:u64:5000000000\n"
+    );
+    let float = InfoOpts { float: true, desc: true, ..InfoOpts::default() };
+    let typed = info(Format::Typed, float.clone(), &set[2..4]);
+    assert!(typed.contains("\n8.Uptime_sec.1:MDPV:flt:12.25:\"How long ago this worker process was started (seconds)\"\n"), "{typed}");
+    assert!(typed.contains("\n26.ConnRate.1:MRPV:flt:7:\"Number of front connections"), "{typed}");
+    assert!(info(Format::Default, float, &set[3..4]).starts_with("Name: UniProxy:\"Product name\"\nUptime_sec: 12.25:\"How long"));
+    assert_eq!(
+        info(Format::Json, InfoOpts::default(), &set[3..4]),
+        concat!(
+            r#"[{"field":{"pos":0,"name":"Name"},"processNum":1,"tags":{"origin":"Product","nature":"Output","scope":"Service"},"value":{"type":"str","value":"UniProxy"}},"#,
+            r#"{"field":{"pos":8,"name":"Uptime_sec"},"processNum":1,"tags":{"origin":"Metric","nature":"Duration","scope":"Process"},"value":{"type":"u32","value":12}}]"#,
+            "\n"
+        )
+    );
 }
 
+fn row(kind: ProxyKind, set: &[(&'static str, &str)]) -> StatRow {
+    let mut row = StatRow::new(kind);
+    set.iter().for_each(|(name, value)| row.set(name, *value));
+    row
+}
+
+fn stat(rows: &[StatRow], format: Format) -> String {
+    uniproxy_api::render_stat(rows, format, false)
+}
+
+/// `stats_dump_csv_header` and `stats_dump_fields_csv`: a `-` ends the columns that every version has.
 #[test]
-fn show_info_typed_has_position_name_process_tags_type_value() {
-    let mut info = Info::default();
-    info.set("Name", "UniProxy");
-    info.set("Nbproc", "1");
-    let out = render_info(&info, Format::Typed);
+fn the_csv_of_show_stat_is_that_of_haproxy() {
+    let names: String = DOC_9_1_FIELDS.iter().map(|f| format!("{f},")).collect();
+    assert_eq!(stat(&[], Format::Default), format!("# {names}-,\n"));
+    let rows = [
+        row(ProxyKind::Frontend, &[("pxname", "fe"), ("svname", "FRONTEND"), ("scur", "3")]),
+        row(ProxyKind::Server, &[("pxname", "be"), ("svname", "s,1"), ("last_chk", "say \"hi\"\r\n"), ("addr", "a b ")]),
+    ];
+    let out = stat(&rows, Format::Default);
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 2);
-    assert!(lines[0].starts_with("0.Name.1:"), "{}", lines[0]);
-    assert!(lines[0].ends_with(":str:UniProxy"), "{}", lines[0]);
-    assert!(lines[1].starts_with("4.Nbproc.1:"), "{}", lines[1]);
-    assert!(lines[1].ends_with(":u32:1"), "{}", lines[1]);
+    assert_eq!(lines[1], format!("fe,FRONTEND,,,3{}-,", ",".repeat(119 - 4)));
+    assert!(lines[2].starts_with("be,\"s,1\",,") && lines[2].contains(",\"say \"\"hi\"\"\",") && lines[2].contains(",a b,"), "{out}");
 }
 
+/// `stats_dump_fields_typed`: the object, the number and the name of the field, the process, the tags.
 #[test]
-fn show_info_json_is_a_list_of_field_objects() {
-    let mut info = Info::default();
-    info.set("Name", "UniProxy");
-    info.set("Pid", "42");
-    let out = render_info(&info, Format::Json);
-    assert!(out.starts_with('['), "{out}");
-    assert!(
-        out.contains("\"field\":{\"pos\":0,\"name\":\"Name\"}"),
-        "{out}"
-    );
-    assert!(
-        out.contains("\"value\":{\"type\":\"str\",\"value\":\"UniProxy\"}"),
-        "{out}"
-    );
-    assert!(
-        out.contains("\"value\":{\"type\":\"u32\",\"value\":42}"),
-        "{out}"
-    );
-}
-
-#[test]
-fn show_stat_typed_line_has_five_part_object_column() {
-    let mut row = StatRow::new(ProxyKind::Backend);
-    row.set("pxname", "be");
-    row.set("svname", "BACKEND");
-    row.set("iid", "2");
-    row.set("scur", "5");
-    let out = render_stat(&[row], Format::Typed);
-    assert!(out.lines().any(|l| l.starts_with("B.2.0.0.1:")), "{out}");
-    assert!(
-        out.lines()
-            .any(|l| l.starts_with("B.2.0.4.1:") && l.ends_with(":u32:5")),
-        "{out}"
-    );
+fn the_typed_form_of_show_stat_is_that_of_haproxy() {
+    let set = [("pxname", "be"), ("iid", "2"), ("sid", "4"), ("scur", "5"), ("stot", "6"), ("act", "1"), ("rate_max", "9"), ("lastsess", "-1")];
+    let lines = "0.pxname.1:KNSV:str:be\n4.scur.1:MGPV:u32:5\n7.stot.1:MCPP:u64:6\n19.act.1:SGPV:u32:1\n27.iid.1:KGSV:u32:2\n28.sid.1:KGSV:u32:4\n35.rate_max.1:MMPV:u32:9\n55.lastsess.1:MAPP:s32:-1\n";
+    let of = |object: &str| lines.lines().map(|l| format!("{object}.2.4.{l}\n")).collect::<String>();
+    assert_eq!(stat(&[row(ProxyKind::Server, &set)], Format::Typed), of("S"));
+    // Some are another thing for a backend.
+    assert_eq!(stat(&[row(ProxyKind::Backend, &set)], Format::Typed), of("B").replace("SGPV", "MGPV").replace("MMPV", "MGPV"));
+    let desc = uniproxy_api::render_stat(&[row(ProxyKind::Backend, &set[..1])], Format::Typed, true);
+    assert_eq!(desc, "B.0.0.0.pxname.1:KNSV:str:be:\"Proxy name\"\n");
 }
 
 /// `show stat json`, as `stats-json.c` nests it: one list for each object.
 #[test]
-fn show_stat_json_is_a_list_of_objects_that_are_lists_of_fields() {
-    let row = |kind, name: &str| {
-        let mut r = StatRow::new(kind);
-        r.set("pxname", "p");
-        r.set("svname", name);
-        r
-    };
-    let out = render_stat(&[row(ProxyKind::Frontend, "FRONTEND"), row(ProxyKind::Backend, "BACKEND")], Format::Json);
-    assert!(out.starts_with("[[{\"objType\":\"Frontend\""), "{out}");
-    assert!(out.contains("}],[{\"objType\":\"Backend\""), "{out}");
-    assert!(out.ends_with("}]]\n"), "{out}");
-    assert_eq!(render_stat(&[], Format::Json), "[]\n");
+fn the_json_of_show_stat_is_that_of_haproxy() {
+    let rows = [row(ProxyKind::Frontend, &[("pxname", "p"), ("iid", "3")]), row(ProxyKind::Backend, &[("bin", "7")])];
+    assert_eq!(
+        stat(&rows, Format::Json),
+        concat!(
+            r#"[[{"objType":"Frontend","proxyId":3,"id":0,"field":{"pos":0,"name":"pxname"},"processNum":1,"tags":{"origin":"Key","nature":"Name","scope":"Service"},"value":{"type":"str","value":"p"}},"#,
+            r#"{"objType":"Frontend","proxyId":3,"id":0,"field":{"pos":27,"name":"iid"},"processNum":1,"tags":{"origin":"Key","nature":"Gauge","scope":"Service"},"value":{"type":"u32","value":3}}],"#,
+            r#"[{"objType":"Backend","proxyId":0,"id":0,"field":{"pos":8,"name":"bin"},"processNum":1,"tags":{"origin":"Metric","nature":"Counter","scope":"Process"},"value":{"type":"u64","value":7}}]]"#,
+            "\n"
+        )
+    );
+    assert_eq!(stat(&[], Format::Json), "[]\n");
 }

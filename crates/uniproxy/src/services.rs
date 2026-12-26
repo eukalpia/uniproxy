@@ -794,6 +794,7 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
         open_files: uniproxy_io::rlimit::open_files().ok().map(|(soft, _)| soft),
         sockets: Vec::new(),
         started: Instant::now(),
+        released: uniproxy_admin::program_date(),
         node: config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()),
         description: config.run.description.clone(),
         events: Arc::new(uniproxy_admin::NoEvents),

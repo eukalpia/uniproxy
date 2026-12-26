@@ -17,6 +17,7 @@ mod trust;
 
 pub use session::Session;
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::backend::{Backend, TableEntry, TableValue, not_implemented};
@@ -209,13 +210,8 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             Response::ok("")
         }
 
-        Command::ShowInfo(opts) => {
-            if opts.desc {
-                return Response::err(not_implemented("show info desc"));
-            }
-            Response::ok(render::render_info(&backend.info(), opts.format))
-        }
-        Command::ShowStat(opts) => show_stat(opts, backend),
+        Command::ShowInfo(opts) => Response::ok(render::render_info(&backend.info(), opts)),
+        Command::ShowStat(opts) => show_stat(opts, session.socket_level(), backend),
         Command::DumpStatsFile => match backend.dump_stats_file() {
             Some(text) => Response::ok(text),
             None => Response::err(not_implemented("dump stats-file")),
@@ -258,10 +254,10 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         }
         Command::ShowActivity { thread } => match backend.activity() {
             None => Response::err(not_implemented("show activity")),
-            Some(_) if thread.is_some_and(|t| t > 0) => {
-                Response::err("Per-thread activity is not available.\n")
-            }
-            Some(a) => Response::ok(render::render_activity(&a)),
+            Some(a) => match thread.unwrap_or(-1) {
+                n if n < -1 || n > a.threads.len() as i64 => Response::err("Thread ID number must be between -1 and nbthread\n"),
+                n => Response::ok(render::render_activity(&a, n)),
+            },
         },
         Command::ShowCache => Response::ok(backend.show_cache()),
         Command::ClearCache { site } => match backend.clear_cache(site.as_deref()) {
@@ -485,43 +481,61 @@ fn frontend_command(cmd: &FrontendCmd, backend: &mut dyn Backend) -> Response {
 }
 
 /// `show stat` with its selector and filters.
-fn show_stat(opts: &StatOpts, backend: &mut dyn Backend) -> Response {
-    if let Some(domain) = &opts.domain {
-        return Response::err(not_implemented(&format!("show stat domain {domain}")));
+fn show_stat(opts: &StatOpts, socket_level: Level, backend: &mut dyn Backend) -> Response {
+    match opts.domain.as_deref() {
+        None | Some("proxy") => {}
+        Some("resolvers") => return Response::err(not_implemented("show stat domain resolvers")),
+        Some(_) => return Response::err("Invalid statistics domain.\n"),
     }
-    if opts.desc {
-        return Response::err(not_implemented("show stat desc"));
+    let mut rows = backend.stats();
+    if opts.up || opts.no_maint {
+        say_how_many_are_up(&mut rows);
     }
-    let rows: Vec<StatRow> = backend
-        .stats()
-        .into_iter()
-        .filter(|row| selects(row, opts))
-        .collect();
-    Response::ok(render::render_stat(&rows, opts.format))
+    if let Some(t) = &opts.target {
+        // (A frontend and a backend may have the same name.)
+        let named = |row: &StatRow| row.cell("pxname") == t.proxy;
+        let number = if rows.iter().any(named) { None } else { t.proxy.parse::<i64>().ok().filter(|iid| *iid != 0) };
+        if number.is_none() && !rows.iter().any(named) {
+            return Response::err("No such proxy.\n");
+        }
+        let is_meant = |row: &StatRow| {
+            // (Only servers and listeners have a number of their own.)
+            let is_one = matches!(row.kind, ProxyKind::Server | ProxyKind::Listener);
+            number.map_or_else(|| named(row), |iid| iid == -1 || iid == row.iid()) && t.kind_mask & row.kind.selector_bit() != 0 && (!is_one || t.sid == -1 || t.sid == row.sid())
+        };
+        rows.retain(is_meant);
+    }
+    rows.retain(|row| !is_left_out(row, opts));
+    if socket_level < Level::Operator {
+        rows.iter_mut().for_each(|row| OF_OPERATORS.iter().for_each(|name| row.unset(name)));
+    }
+    Response::ok(render::render_stat(&rows, opts.format, opts.desc))
 }
 
-fn selects(row: &StatRow, opts: &StatOpts) -> bool {
-    if let Some(t) = &opts.target {
-        let proxy_ok = t.proxy == "-1"
-            || t.proxy
-                .parse::<i64>()
-                .map_or_else(|_| row.cell("pxname") == t.proxy, |iid| iid == row.iid());
-        let kind_ok = t.kind_mask == -1 || (t.kind_mask & row.kind.selector_bit()) != 0;
-        let sid_ok = t.sid == -1 || t.sid == row.sid();
-        if !(proxy_ok && kind_ok && sid_ok) {
-            return false;
-        }
+/// The columns that only a socket of level operator shows: where the servers are, and what names them to a client.
+pub const OF_OPERATORS: [&str; 3] = ["addr", "cookie", "algo"];
+
+/// A server that `up` or `no-maint` leaves out. One that is down and coming up is shown.
+pub fn is_left_out(row: &StatRow, opts: &StatOpts) -> bool {
+    let status = row.cell("status");
+    row.kind == ProxyKind::Server
+        && ((opts.up || opts.no_maint) && status.starts_with("MAINT") || opts.up && matches!(status, "DOWN" | "DOWN (agent)"))
+}
+
+/// Where servers are left out, the row of the backend says how many of them are up.
+fn say_how_many_are_up(rows: &mut [StatRow]) {
+    let mut counts: HashMap<i64, (u32, u32)> = HashMap::new();
+    for server in rows.iter().filter(|row| row.kind == ProxyKind::Server) {
+        let (up, all) = counts.entry(server.iid()).or_default();
+        let status = server.cell("status");
+        *up += u32::from(!status.starts_with("DOWN") && !status.starts_with("MAINT"));
+        *all += 1;
     }
-    if row.kind == ProxyKind::Server {
-        let status = row.cell("status");
-        if opts.up && !status.starts_with("UP") {
-            return false;
-        }
-        if opts.no_maint && status.starts_with("MAINT") {
-            return false;
-        }
+    for row in rows.iter_mut().filter(|row| row.kind == ProxyKind::Backend) {
+        let (up, all) = counts.get(&row.iid()).copied().unwrap_or_default();
+        let status = format!("{} ({up}/{all})", row.cell("status"));
+        row.set("status", status);
     }
-    true
 }
 
 /// `show table`: the table list, or one table's header and entries. Users see the header and
@@ -576,9 +590,10 @@ fn table_head(t: &TableSummary) -> String {
     format!("# table: {}, type: {}, size:{}, used:{}\n", t.name, t.key_type, t.size, t.used)
 }
 
-/// `<ptr>: key=<key> use=<n> exp=<ms> <type>=<value>...`, as HAProxy's dump prints it.
+/// `<ptr>: key=<key> use=<n> exp=<ms> shard=<n> <type>=<value>...`, as HAProxy's dump prints it. (A table is in one
+/// piece here: the shard of `peers` is always 0.)
 fn entry_line(e: &TableEntry) -> String {
-    let mut line = format!("{}: key={} use={} exp={}", e.ptr, e.key, e.use_count, e.expire_ms);
+    let mut line = format!("{}: key={} use={} exp={} shard=0", e.ptr, e.key, e.use_count, e.expire_ms);
     for v in &e.data {
         line.push_str(&format!(" {}={}", v.label, v.value));
     }

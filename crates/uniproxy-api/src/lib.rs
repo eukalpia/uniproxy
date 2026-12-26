@@ -22,6 +22,7 @@ pub use acme::AcmeControl;
 pub mod backend;
 pub mod errors;
 pub mod events;
+pub mod fields;
 pub mod filters;
 pub mod certs;
 pub mod crt_lists;
@@ -57,7 +58,7 @@ pub use command::{
     StatOpts, StatTarget, TableQuery, TrustOp, Weight,
 };
 pub use talk::{Step, Talk};
-pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, Response, Session, WAIT_USAGE, execute};
+pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, OF_OPERATORS, Response, Session, WAIT_USAGE, execute, is_left_out};
 pub use level::Level;
 pub use roster::{Purged, Roster, RosterCmd};
 pub use errors::render_errors;
@@ -65,8 +66,8 @@ pub use quic::{QuicFilter, QuicFormat, QuicQuery, QuicRequest, QuicRow};
 pub use sess::{SessOf, SessQuery, SessionRow, SessionRows};
 pub use model::{
     ErrorReport,
-    Activity, DATA_TYPES, INFO_FIELDS, Info, MapSummary, ProxyKind, Resolver, STAT_FIELDS,
-    ServerConn, ServerConns, ServerState, StatRow, TableSummary,
+    Activity, DATA_TYPES, Info, MapSummary, ProxyKind, Resolver,
+    ServerConn, ServerConns, ServerState, StatRow, TableSummary, ThreadActivity,
 };
 pub use parse::{
     Limits, ParseError, parse_line, parse_line_with_payload, parse_text, parse_text_with_limits, parse_with_limits,

@@ -7,29 +7,12 @@ use uniproxy_addr::Addr;
 use uniproxy_api::{AdminState as ApiAdmin, HealthState, ServerConn, ServerConns, ServerControl, ServerState, Weight};
 use uniproxy_core::cut::Why;
 use uniproxy_core::lb::{AdminState, Server};
-use uniproxy_core::health::CheckLayer;
 use uniproxy_core::overview::{Backend, Overview};
 
-/// HAProxy's check codes for the states a server can show here (`check.c`, `HCHK_STATUS_*`):
-/// L4OK is 6, L7OK (a layer-7 check that passed) is 15.
-const HCHK_L4OK: u32 = 6;
-const HCHK_L7OKD: u32 = 15;
 /// `CHK_ST_CONFIGURED`, `CHK_ST_ENABLED` and `CHK_ST_PAUSED`.
 const CHK_CONFIGURED: u32 = 2;
 const CHK_ENABLED: u32 = 4;
 const CHK_PAUSED: u32 = 8;
-
-/// The check status of a server whose proxy runs health checks, whose checks are enabled, and
-/// which is up: `L4OK` for a connection, `L7OK` for a check with an answer. The runtime keeps no
-/// record of the last probe's result, so this reports the state the probes maintain, not one
-/// probe's outcome. Down servers and proxies without checks report no status.
-pub(super) fn check_of(srv: &Server) -> Option<(&'static str, u32)> {
-    let layer = srv.check_layer().filter(|_| srv.checks_enabled() && srv.is_up())?;
-    Some(match layer {
-        CheckLayer::Four => ("L4OK", HCHK_L4OK),
-        CheckLayer::Seven => ("L7OK", HCHK_L7OKD),
-    })
-}
 
 /// Backends have the numbers they have in `show stat`: the `id` of their proxy.
 pub(crate) fn server_states(proxies: &[Overview]) -> Vec<ServerState> {

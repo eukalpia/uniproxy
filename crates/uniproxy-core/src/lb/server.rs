@@ -741,6 +741,11 @@ impl Server {
         self.own_queue.now()
     }
 
+    /// The most that may wait for it (`maxqueue`); 0: any number.
+    pub fn max_queued(&self) -> u32 {
+        self.maxqueue
+    }
+
     /// Whether as many wait for it as may (`maxqueue`).
     pub(super) fn queue_is_full(&self) -> bool {
         self.maxqueue > 0 && self.queued() >= self.maxqueue as usize

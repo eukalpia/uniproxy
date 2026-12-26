@@ -101,6 +101,8 @@ pub struct Admin {
     /// Where commands are taken, for `show cli sockets`.
     pub sockets: Vec<CliSocket>,
     pub started: Instant,
+    /// `Release_date` of `show info`: see [`program_date`].
+    pub released: String,
     /// `run.node`: the name of this node in `show info` and the statistics.
     pub node: String,
     /// `run.description`, shown next to the node.
@@ -160,6 +162,17 @@ pub use uniproxy_api::events::MAX_EVENT_LINES;
 /// `api.max_payload`: the most bytes that the commands of one request may have.
 pub fn set_max_payload(bytes: usize) {
     request::limit_body(bytes);
+}
+
+/// The day of the program's file, `2026/12/26`: that of its build, or of its installation. Empty if it cannot be
+/// read, as within a chroot.
+pub fn program_date() -> String {
+    let changed = std::env::current_exe().and_then(|p| p.metadata()).and_then(|m| m.modified()).ok();
+    let secs = changed.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    secs.map_or_else(String::new, |s| {
+        let day = uniproxy_time::Civil::at(s as i64);
+        format!("{}/{:02}/{:02}", day.year, day.month, day.day)
+    })
 }
 
 /// `run.anon_key`: the key of `set anon on` when a session gives none.
@@ -416,6 +429,7 @@ pub(crate) mod tests {
             open_files: None,
             sockets: Vec::new(),
             started: Instant::now(),
+            released: String::new(),
             node: "test".into(),
             description: None,
             events: Arc::new(NoEvents),
