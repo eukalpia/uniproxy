@@ -57,6 +57,16 @@ pub struct LogRoutes {
 }
 
 impl Config {
+    /// Every `log` target of the configuration, whoever writes to it.
+    pub fn log_targets(&self) -> impl Iterator<Item = &RuleText> {
+        let lists = self.loggers.iter().flat_map(|(_, targets)| targets);
+        let sites = self.sites.iter().filter_map(|s| s.log.as_ref()).flat_map(|l| &l.targets);
+        let tcp = self.tcp.iter().filter_map(|t| t.log.as_ref()).flat_map(|l| &l.targets);
+        let spoe = self.spoe.iter().flat_map(|e| &e.log.targets);
+        let forwards = self.log_forwards.iter().flat_map(|f| &f.targets);
+        self.log.targets.iter().chain(lists).chain(sites).chain(tcp).chain(spoe).chain(forwards)
+    }
+
     /// The writers and routes of the configuration. Equal writers are one writer, and equal
     /// handles are one handle. Fails with the reason when there are more than
     /// [`MAX_LOG_HANDLES`] handles.

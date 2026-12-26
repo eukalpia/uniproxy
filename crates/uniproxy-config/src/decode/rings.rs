@@ -132,8 +132,8 @@ fn decode_server(d: &mut Diags, e: &Entry) -> Option<RingServer> {
     let f = fields(d, &e.value, SERVER_KEYS)?;
     let addr = required(d, f, e.value.pos, "address")?;
     let host = text(d, addr)?;
-    let addrs = match LogDirective::parse(&format!("tcp@{host} local0")) {
-        Ok(LogDirective { destination: Destination::Tcp(addrs), .. }) => addrs,
+    let server = match LogDirective::parse(&format!("tcp@{host} local0")) {
+        Ok(LogDirective { destination: Destination::Tcp(server), .. }) => server,
         Ok(_) => {
             d.err(addr.pos, format!("адрес \"{host}\" не TCP-адрес"), Some("например 127.0.0.1:6514".into()));
             return None;
@@ -154,7 +154,7 @@ fn decode_server(d: &mut Diags, e: &Entry) -> Option<RingServer> {
         },
         None => LogProto::Legacy,
     };
-    Some(RingServer { name: e.key.clone(), addrs, proto, file: d.file().to_string(), line: e.key_pos.line })
+    Some(RingServer { name: e.key.clone(), server, proto, file: d.file().to_string(), line: e.key_pos.line })
 }
 
 /// A `ring@<имя>` target must name a declared `rings` entry. `targets` are the `log` targets of

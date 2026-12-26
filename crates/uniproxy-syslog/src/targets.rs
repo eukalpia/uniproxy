@@ -1,6 +1,5 @@
 //! `LogTargets`: several `log` directives that all receive the same record.
 
-use std::net::UdpSocket;
 use std::sync::Arc;
 
 use crate::directive::{Destination, LogDirective};
@@ -10,8 +9,9 @@ use crate::ident::Ident;
 use crate::message::Received;
 use crate::ring::RingSet;
 use crate::sample::Sampler;
+use crate::server::{Addresses, Found};
 use crate::transport::{
-    Connect, Counters, Framing, Queue, StderrConnect, StdoutConnect, TcpConnect, Transport,
+    Connect, Counters, Framing, Queue, StderrConnect, StdoutConnect, TcpConnect, Transport, UdpConnect, udp_socket,
 };
 use crate::types::{Level, Timestamp};
 
@@ -58,6 +58,9 @@ pub struct LogTargets {
     ident: Ident,
     queue_limit: usize,
     targets: Vec<Target>,
+    found: Arc<Found>,
+    /// A socket that cannot be opened now is opened later.
+    patient: bool,
 }
 
 impl LogTargets {
@@ -76,7 +79,22 @@ impl LogTargets {
             ident,
             queue_limit: DEFAULT_QUEUE_BYTES,
             targets: Vec::new(),
+            found: Arc::default(),
+            patient: false,
         }
+    }
+
+    /// The names that were looked up already. A target with another name looks it up on a thread of its
+    /// own, again and again until it is found; until then its lines wait in its queue.
+    pub fn with_names(mut self, found: Arc<Found>) -> LogTargets {
+        self.found = found;
+        self
+    }
+
+    /// A target that the system does not let us open now is no error: it is tried again.
+    pub fn patient(mut self, patient: bool) -> LogTargets {
+        self.patient = patient;
+        self
     }
 
     /// Byte bound for the queues of targets added after this call.
@@ -114,17 +132,17 @@ impl LogTargets {
         }
         let counters = Arc::new(Counters::default());
         let transport = match &directive.destination {
-            Destination::Udp(dest) => {
-                let bind = if dest.is_ipv4() {
-                    "0.0.0.0:0"
-                } else {
-                    "[::]:0"
-                };
-                let socket = UdpSocket::bind(bind)?;
-                socket.set_nonblocking(true)?;
-                Transport::Udp {
-                    socket,
-                    dest: *dest,
+            Destination::Udp(server) => {
+                let known = self.found.of(server).unwrap_or_default();
+                let open = |dest| udp_socket(&dest).and_then(|socket| socket.set_nonblocking(true).map(|()| Transport::Udp { socket, dest }));
+                match known.first().map(|dest| open(*dest)) {
+                    Some(Ok(transport)) => transport,
+                    Some(Err(e)) if !self.patient => return Err(e.into()),
+                    _ => {
+                        let addrs = Addresses::new(server.clone(), known);
+                        let connect: Box<dyn Connect> = Box::new(UdpConnect { addrs, counters: counters.clone() });
+                        stream_transport(&directive, self.queue_limit, connect, &counters, Framing::Lf)?
+                    }
                 }
             }
             #[cfg(unix)]
@@ -142,10 +160,9 @@ impl LogTargets {
                     "unix sockets are not supported on this platform".into(),
                 ));
             }
-            Destination::Tcp(addrs) => {
-                let connect: Box<dyn Connect> = Box::new(TcpConnect {
-                    addrs: addrs.clone(),
-                });
+            Destination::Tcp(server) => {
+                let known = self.found.of(server).unwrap_or_default();
+                let connect: Box<dyn Connect> = Box::new(TcpConnect(Addresses::new(server.clone(), known)));
                 stream_transport(
                     &directive,
                     self.queue_limit,

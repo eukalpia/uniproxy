@@ -169,7 +169,12 @@ impl Names {
 
     /// Waits until every name has been looked up once, `limit` at most.
     pub fn settle(&self, limit: Duration) {
-        self.table.settle(limit);
+        self.settle_for(limit, |_| true);
+    }
+
+    /// The same for those that `matters` says yes to.
+    pub fn settle_for(&self, limit: Duration, matters: impl Fn(&Target) -> bool) {
+        self.table.settle(limit, matters);
     }
 
     /// The servers of `target`, with the addresses that are known by now.

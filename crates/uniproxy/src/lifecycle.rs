@@ -92,17 +92,26 @@ static ANSWER: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>> = std::sy
 
 type LastWord = Box<dyn FnOnce() + Send>;
 
-/// What has to be done before the process ends: lines of the logs are on their way.
-static LAST_WORDS: Mutex<Vec<LastWord>> = Mutex::new(Vec::new());
+/// What has to be done before the process ends: lines of the logs are on their way. First and after it.
+static LAST_WORDS: Mutex<[Vec<LastWord>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
 
 /// `word` is done when the process ends in good order. It may take a second or two, not more.
 pub(crate) fn at_the_end(word: impl FnOnce() + Send + 'static) {
-    LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner).push(Box::new(word));
+    LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner)[0].push(Box::new(word));
+}
+
+/// The same when all of [`at_the_end`] is done: for what the logs write to with their last words.
+pub(crate) fn after_the_logs(word: impl FnOnce() + Send + 'static) {
+    LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner)[1].push(Box::new(word));
+}
+
+fn say_last_words() {
+    let words = std::mem::take(&mut *LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner));
+    words.into_iter().filter(|words| !words.is_empty()).for_each(say);
 }
 
 /// Nobody waits for long: a disk or a server that takes nothing does not keep the process.
-fn say_last_words() {
-    let words = std::mem::take(&mut *LAST_WORDS.lock().unwrap_or_else(PoisonError::into_inner));
+fn say(words: Vec<LastWord>) {
     let (done, all_done) = std::sync::mpsc::channel::<()>();
     for word in words {
         let done = done.clone();
@@ -193,6 +202,29 @@ fn spawn_grace_watch() {
             std::thread::sleep(Duration::from_millis(50));
         }
     });
+}
+
+/// Set by the master for a worker that takes the place of one that has crashed.
+pub(crate) const CRASH_ENV: &str = "UNIPROXY_AFTER_CRASH";
+
+/// Whether this worker takes the place of one that has crashed. Nobody is there then who could put
+/// something right, and the clients wait. So what a worker only writes to or tells others of (logs,
+/// statistics) does not keep it from serving if it is not there: it says so and tries again. At a start and
+/// at a reload the same thing is an error.
+pub(crate) fn after_crash() -> bool {
+    static IS: OnceLock<bool> = OnceLock::new();
+    *IS.get_or_init(|| std::env::var_os(CRASH_ENV).is_some())
+}
+
+/// What `after_crash` lets pass.
+pub(crate) fn unless_after_crash(done: Result<(), String>) -> Result<(), String> {
+    match done {
+        Err(e) if after_crash() => {
+            note!("warning: {e}; going on without it");
+            Ok(())
+        }
+        done => done,
+    }
 }
 
 /// The master tells every worker its pid. By the time that a worker asks for its parent the master may be

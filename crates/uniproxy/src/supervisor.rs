@@ -222,6 +222,16 @@ impl Worker {
     }
 }
 
+/// Why a worker is started.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+    Start,
+    /// It replaces one that runs.
+    Reload,
+    /// The one before it has ended by itself.
+    Crash,
+}
+
 /// Starts the workers.
 struct Workers {
     args: Vec<String>,
@@ -232,10 +242,10 @@ struct Workers {
 impl Workers {
     /// Starts one with the configuration `text`; waits (up to 30 s) until it reports ready. `Err` if it
     /// exits first.
-    fn start(&mut self, listeners: &Listeners, text: &Arc<str>, reload: bool) -> Result<Worker, String> {
+    fn start(&mut self, listeners: &Listeners, text: &Arc<str>, why: Why) -> Result<Worker, String> {
         let place = listeners.http3.then(|| self.generations.of_next_worker()).transpose().map_err(|e| format!("http3: {e}"))?;
         let generation = place.as_ref().map(Generation::number);
-        let started = start_worker(&self.args, &listeners.fds(), text, place, reload, &self.master_id);
+        let started = start_worker(&self.args, &listeners.fds(), text, place, why, &self.master_id);
         if started.is_err() {
             self.forget(generation);
         }
@@ -252,14 +262,16 @@ impl Workers {
 }
 
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
-fn start_worker(args: &[String], listeners: &[(Place, Vec<RawFd>)], text: &Arc<str>, place: Option<Generation>, reload: bool, master_id: &str) -> Result<(Child, File), String> {
+fn start_worker(args: &[String], listeners: &[(Place, Vec<RawFd>)], text: &Arc<str>, place: Option<Generation>, why: Why, master_id: &str) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let mut fds: Vec<RawFd> = listeners.iter().flat_map(|(_, fds)| fds).copied().chain([wfd.as_raw_fd()]).collect();
     let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
     command.args(args).env(WORKER_ENV, "1").env(MASTER_ENV, master_id).env(crate::lifecycle::MASTER_PID_ENV, std::process::id().to_string());
     notify::ENV.iter().for_each(|name| _ = command.env_remove(name));
-    if reload {
-        command.env(RELOAD_ENV, "1");
+    match why {
+        Why::Start => {}
+        Why::Reload => _ = command.env(RELOAD_ENV, "1"),
+        Why::Crash => _ = command.env(crate::lifecycle::CRASH_ENV, "1"),
     }
     if let Some(place) = &place {
         let (env, ends) = place.pass_on().map_err(|e| format!("http3: {e}"))?;
@@ -378,7 +390,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     keeper.check()?;
     let mut listeners = Listeners::default().with(&config, args)?;
     drop(config);
-    let mut worker = workers.start(&listeners, &text, false)?;
+    let mut worker = workers.start(&listeners, &text, Why::Start)?;
     // Not before: a second start by mistake does not come so far, and leaves the file of the first alone.
     if let Some(Err(e)) = pidfile.as_deref().map(crate::lifecycle::write_pidfile) {
         worker.signal(libc::SIGTERM);
@@ -416,7 +428,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                     Ok((new_text, config, open)) => {
                         // The old worker's state is written before the new one starts: it reads it.
                         keeper.save(&mut worker);
-                        match workers.start(&open, &new_text, true) {
+                        match workers.start(&open, &new_text, Why::Reload) {
                             Ok(new) => {
                                 (text, failed) = (new_text, false);
                                 listeners = open; // addresses no longer wanted close with the old worker
@@ -472,7 +484,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             if let Ok(open) = config.as_ref().map_err(String::clone).and_then(|c| listeners.with(c, args)) {
                 listeners = open;
             }
-            match workers.start(&listeners, &next, false) {
+            match workers.start(&listeners, &next, Why::Crash) {
                 Ok(w) => {
                     note!("worker {} started", w.id());
                     if let Ok(config) = &config

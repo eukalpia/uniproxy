@@ -2,10 +2,17 @@
 //! and each of its `servers` gets a thread that sends the lines of the ring.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use uniproxy_config::model::{LogProto, RingDef};
-use uniproxy_log::{ForwardSpec, Proto, RingSet, RingSpec};
+use uniproxy_log::{Around, ForwardSpec, Proto, RingSet, RingSpec};
 use uniproxy_rt::note;
+
+use crate::lifecycle;
+
+/// How long the end of the process waits for a server that has not got all lines: enough for one more try
+/// to connect.
+const LAST_LINES: Duration = Duration::from_millis(1500);
 
 /// The rings, empty of servers, by name. Checks the names and sizes the same way at load time and
 /// when the configuration is only checked.
@@ -19,12 +26,13 @@ pub(crate) fn create(defs: &[RingDef]) -> Result<RingSet, String> {
 }
 
 /// Starts the forwarding threads of the rings: one per `server` line.
-pub(crate) fn forward(set: &RingSet, defs: &[RingDef]) -> Result<(), String> {
+pub(crate) fn forward(around: &Around, defs: &[RingDef]) -> Result<(), String> {
     for d in defs {
-        let Some(ring) = set.get(&d.name) else { continue };
+        let Some(ring) = around.rings.get(&d.name) else { continue };
         for s in &d.servers {
             let spec = ForwardSpec {
-                addrs: s.addrs.clone(),
+                server: s.server.clone(),
+                addrs: around.names.of(&s.server).unwrap_or_default(),
                 proto: match s.proto {
                     LogProto::Legacy => Proto::Legacy,
                     LogProto::OctetCount => Proto::OctetCount,
@@ -32,8 +40,9 @@ pub(crate) fn forward(set: &RingSet, defs: &[RingDef]) -> Result<(), String> {
                 connect_timeout: d.connect,
                 write_timeout: d.server,
             };
-            uniproxy_log::forward(Arc::clone(&ring), spec).map_err(|e| format!("ring {} server {}: {e}", d.name, s.name))?;
-            note!("ring {} -> {} ({})", d.name, s.name, s.addrs.first().map_or(String::new(), |a| a.to_string()));
+            let forwarding = uniproxy_log::forward(Arc::clone(&ring), spec).map_err(|e| format!("ring {} server {}: {e}", d.name, s.name))?;
+            lifecycle::after_the_logs(move || forwarding.finish(LAST_LINES));
+            note!("ring {} -> {} ({})", d.name, s.name, s.server);
         }
     }
     Ok(())

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use uniproxy_config::model::{Address, ListenOptions, LogForwardDef, RuleText};
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{self, Sock};
-use uniproxy_log::{Framer, HostPolicy, LogTargets, MAX_MESSAGE, Received, RingSet, Timestamp};
+use uniproxy_log::{Around, Found, Framer, HostPolicy, LogTargets, MAX_MESSAGE, Received, Timestamp};
 use uniproxy_rt::{self as rt, KeepAlive, ListenOpts, LocalAccept, Runtime, SharedListener, StreamOpts, TcpStream, ThreadCtx, UdpListener, note};
 
 use crate::sockopts;
@@ -43,13 +43,13 @@ pub(crate) fn datagram_place(address: &Address) -> Result<(SocketAddr, ListenOpt
 }
 
 /// Opens the ports and the targets of every forwarder.
-pub(crate) fn open(defs: &[LogForwardDef], global: &[RuleText], tag: &str, hostname: Option<&str>, rings: &RingSet, runtime: &Runtime) -> Result<Vec<Forwarder>, String> {
-    check_loops(defs, global)?;
+pub(crate) fn open(defs: &[LogForwardDef], global: &[RuleText], tag: &str, hostname: Option<&str>, around: &Around, runtime: &Runtime) -> Result<Vec<Forwarder>, String> {
+    check_loops(defs, global, &around.names)?;
     defs.iter()
         .map(|def| {
             let own = if def.global { global } else { &[] };
             let texts = own.iter().chain(&def.targets).map(|t| t.text.as_str());
-            let targets = uniproxy_log::syslog_targets_in(tag, hostname.map(str::to_string), rings, texts).map_err(|e| format!("log_forwards {}: log: {e}", def.name))?;
+            let targets = uniproxy_log::syslog_targets_in(tag, hostname.map(str::to_string), around, texts).map_err(|e| format!("log_forwards {}: log: {e}", def.name))?;
             let relay = Arc::new(Relay {
                 name: def.name.clone(),
                 targets,
@@ -76,7 +76,7 @@ enum Endpoint {
 /// Stops a configuration in which messages go round: a target that is the port or unix path of a
 /// listener of the same forwarder, or a chain of forwarders that leads back to the first. A loop
 /// through another machine is not seen here.
-fn check_loops(defs: &[LogForwardDef], global: &[RuleText]) -> Result<(), String> {
+fn check_loops(defs: &[LogForwardDef], global: &[RuleText], names: &Found) -> Result<(), String> {
     let outs: Vec<Vec<Endpoint>> = defs
         .iter()
         .map(|def| {
@@ -84,10 +84,9 @@ fn check_loops(defs: &[LogForwardDef], global: &[RuleText]) -> Result<(), String
             own.iter()
                 .chain(&def.targets)
                 .filter_map(|t| uniproxy_log::LogDirective::parse(&t.text).ok())
-                .flat_map(|d| match d.destination {
-                    uniproxy_log::Destination::Udp(addr) => vec![Endpoint::Ip(addr)],
-                    uniproxy_log::Destination::Tcp(addrs) => addrs.into_iter().map(Endpoint::Ip).collect(),
-                    uniproxy_log::Destination::Unix(path) => vec![Endpoint::Unix(path)],
+                .flat_map(|d| match (d.destination.server(), &d.destination) {
+                    (Some(server), _) => names.of(server).unwrap_or_default().into_iter().map(Endpoint::Ip).collect(),
+                    (None, uniproxy_log::Destination::Unix(path)) => vec![Endpoint::Unix(path.clone())],
                     _ => Vec::new(),
                 })
                 .collect()
@@ -390,7 +389,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            super::check_loops(&cfg.log_forwards, &[]).is_err(),
+            super::check_loops(&cfg.log_forwards, &[], &uniproxy_log::Found::default()).is_err(),
             "a forwarder targeting its own unix listener must be refused"
         );
     }

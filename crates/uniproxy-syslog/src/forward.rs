@@ -8,10 +8,12 @@
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ring::{Ring, RingReader};
+use crate::server::{Addresses, Server};
 
 /// How lines are framed on the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +27,8 @@ pub enum Proto {
 /// Where and how a ring forwards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardSpec {
-    /// The addresses tried in order.
+    pub server: Server,
+    /// Its addresses, tried in order. If none is known, the thread looks the name up until it has one.
     pub addrs: Vec<SocketAddr>,
     pub proto: Proto,
     /// `timeout connect`.
@@ -43,27 +46,46 @@ const IDLE_WAIT: Duration = Duration::from_secs(1);
 /// A connection that was looked at so recently is taken to be open.
 const FRESH: Duration = Duration::from_millis(100);
 
-/// Starts the forwarding thread of `ring`. It runs until the process ends.
-pub fn forward(ring: Arc<Ring>, spec: ForwardSpec) -> io::Result<JoinHandle<()>> {
-    thread::Builder::new()
-        .name(format!("ring-{}", ring.name()))
-        .spawn(move || run(&ring, &spec))
+/// A ring on its way to a server.
+pub struct Forwarding {
+    ring: Arc<Ring>,
+    /// How far the server has got the lines.
+    sent: Arc<AtomicU64>,
 }
 
-fn run(ring: &Arc<Ring>, spec: &ForwardSpec) {
+impl Forwarding {
+    /// Before the process ends: waits until the server has all lines, `within` at most.
+    pub fn finish(&self, within: Duration) {
+        let since = Instant::now();
+        while self.sent.load(Ordering::Acquire) < self.ring.end() && since.elapsed() < within {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// Starts the forwarding thread of `ring`. It runs until the process ends.
+pub fn forward(ring: Arc<Ring>, spec: ForwardSpec) -> io::Result<Forwarding> {
+    let forwarding = Forwarding { ring: ring.clone(), sent: Arc::default() };
+    let sent = forwarding.sent.clone();
+    thread::Builder::new().name(format!("ring-{}", ring.name())).spawn(move || run(&ring, &spec, &sent))?;
+    Ok(forwarding)
+}
+
+fn run(ring: &Arc<Ring>, spec: &ForwardSpec, sent: &AtomicU64) {
     let mut reader = ring.reader();
     let mut batch = Batch::default();
+    let mut addrs = Addresses::new(spec.server.clone(), spec.addrs.clone());
     loop {
-        if let Some(mut stream) = connect(spec) {
+        if let Some(mut stream) = connect(&mut addrs, spec) {
             // The error only means the connection is gone; the next one is made after the pause.
-            let _ = serve(&mut reader, &mut batch, &mut stream, spec.proto);
+            let _ = serve(&mut reader, &mut batch, &mut stream, spec.proto, sent);
         }
         thread::sleep(RECONNECT_PAUSE);
     }
 }
 
-fn connect(spec: &ForwardSpec) -> Option<TcpStream> {
-    for addr in &spec.addrs {
+fn connect(addrs: &mut Addresses, spec: &ForwardSpec) -> Option<TcpStream> {
+    for addr in addrs.get().ok()? {
         let Ok(stream) = TcpStream::connect_timeout(addr, spec.connect_timeout) else {
             continue;
         };
@@ -78,7 +100,7 @@ fn connect(spec: &ForwardSpec) -> Option<TcpStream> {
 
 /// Writes the lines of the ring to `stream` until the connection ends. What is left in `batch`
 /// then goes first on the next one.
-fn serve(reader: &mut RingReader, batch: &mut Batch, stream: &mut TcpStream, proto: Proto) -> io::Result<()> {
+fn serve(reader: &mut RingReader, batch: &mut Batch, stream: &mut TcpStream, proto: Proto, sent: &AtomicU64) -> io::Result<()> {
     let mut seen_open = Instant::now();
     loop {
         if batch.is_empty() && reader.wait(IDLE_WAIT) {
@@ -92,6 +114,7 @@ fn serve(reader: &mut RingReader, batch: &mut Batch, stream: &mut TcpStream, pro
             seen_open = Instant::now();
         }
         batch.send(stream)?;
+        sent.store(reader.position(), Ordering::Release);
     }
 }
 

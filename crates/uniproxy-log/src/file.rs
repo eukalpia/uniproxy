@@ -14,18 +14,34 @@ const LOOK: Duration = Duration::from_secs(1);
 /// new one, and nobody has to say so.
 pub(crate) struct LogFile {
     path: PathBuf,
-    file: File,
+    /// `None`: it could not be opened, and is tried again with every write.
+    file: Option<File>,
     /// Device and number of a regular file. The others stay what they are.
     id: Option<(u64, u64)>,
     looked: Instant,
     /// What was written last ends a line: a line is not divided between two files.
     is_whole: bool,
+    /// The operator knows that the new file with the name cannot be opened.
+    is_told: bool,
 }
 
 impl LogFile {
     pub(crate) fn open(path: &Path) -> io::Result<LogFile> {
-        let file = open(path)?;
-        Ok(LogFile { path: path.to_owned(), id: id(&file)?, file, looked: Instant::now(), is_whole: true })
+        let mut log = LogFile::closed(path);
+        log.reopen()?;
+        Ok(log)
+    }
+
+    /// One that is opened when something is written.
+    pub(crate) fn closed(path: &Path) -> LogFile {
+        LogFile { path: path.to_owned(), id: None, file: None, looked: Instant::now(), is_whole: true, is_told: false }
+    }
+
+    fn reopen(&mut self) -> io::Result<()> {
+        let file = open(&self.path)?;
+        self.id = id(&file)?;
+        (self.file, self.is_told) = (Some(file), false);
+        Ok(())
     }
 
     fn follow(&mut self) {
@@ -36,10 +52,10 @@ impl LogFile {
         let there = std::fs::symlink_metadata(&self.path).ok().map(|m| (m.dev(), m.ino()));
         // Without the right to open a new one the old one is better than nothing.
         if there != self.id
-            && let Ok(file) = open(&self.path)
-            && let Ok(id) = id(&file)
+            && let Err(e) = self.reopen()
+            && !std::mem::replace(&mut self.is_told, true)
         {
-            (self.file, self.id) = (file, id);
+            let _ = io::stderr().write_all(format!("uniproxy: the log goes on in the old file, for a new one cannot be opened: {e}\n").as_bytes());
         }
     }
 }
@@ -52,13 +68,16 @@ fn id(file: &File) -> io::Result<Option<(u64, u64)>> {
 impl Write for LogFile {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.follow();
-        let n = self.file.write(bytes)?;
+        if self.file.is_none() {
+            self.reopen()?;
+        }
+        let n = self.file.as_mut().ok_or(io::ErrorKind::NotFound)?.write(bytes)?;
         self.is_whole = bytes[..n].last().map_or(self.is_whole, |b| *b == b'\n');
         Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.file.as_mut().map_or(Ok(()), File::flush)
     }
 }
 

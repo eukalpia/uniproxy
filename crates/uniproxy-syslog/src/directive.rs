@@ -1,11 +1,11 @@
 //! Parsing of the `log` directive: `log <target> [len <length>] [format <format>]
 //! [sample <ranges>:<size>] <facility> [<level> [<minlevel>]]`.
 
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
 use crate::error::{Error, config};
 use crate::sample::SampleSpec;
+use crate::server::{Family, Server};
 use crate::types::{Facility, Format, Level};
 
 /// Default syslog UDP port, used when a target has no port.
@@ -19,9 +19,9 @@ pub const MAX_LEN: usize = 65535;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destination {
     /// UDP datagram to one address (the `udp@`, `udp4@`, `udp6@` and bare `ip:port` forms).
-    Udp(SocketAddr),
-    /// TCP stream with RFC 6587 octet-counting framing. The addresses are tried in order.
-    Tcp(Vec<SocketAddr>),
+    Udp(Server),
+    /// TCP stream with RFC 6587 octet-counting framing. The addresses of a name are tried in order.
+    Tcp(Server),
     /// Unix datagram socket path (`unix:/path` or an absolute path such as `/dev/log`).
     Unix(PathBuf),
     /// Standard output, written as LF-terminated lines (`stdout` or `fd@1`).
@@ -51,9 +51,19 @@ pub struct LogDirective {
     pub minlevel: Level,
 }
 
+impl Destination {
+    /// The server that is written to over the network.
+    pub fn server(&self) -> Option<&Server> {
+        match self {
+            Destination::Udp(server) | Destination::Tcp(server) => Some(server),
+            _ => None,
+        }
+    }
+}
+
 impl LogDirective {
     /// Parses the arguments after the `log` keyword, e.g.
-    /// `"udp@127.0.0.1:514 len 2048 format rfc5424 local0 info notice"`.
+    /// `"udp@127.0.0.1:514 len 2048 format rfc5424 local0 info notice"`. A name is not looked up here.
     pub fn parse(line: &str) -> Result<LogDirective, Error> {
         let mut tokens = line.split_whitespace();
         let target = tokens.next().ok_or_else(|| config("missing log target"))?;
@@ -162,37 +172,19 @@ fn parse_destination(target: &str) -> Result<Destination, Error> {
     if target.starts_with('/') {
         return unix_path(target);
     }
-    for (prefix, family) in [
-        ("udp@", Family::Any),
-        ("udp4@", Family::V4),
-        ("udp6@", Family::V6),
-    ] {
-        if let Some(spec) = target.strip_prefix(prefix) {
-            return Ok(Destination::Udp(first_addr(
-                &resolve(spec, family)?,
-                target,
-            )?));
-        }
-    }
-    for (prefix, family) in [
-        ("tcp@", Family::Any),
-        ("tcp4@", Family::V4),
-        ("tcp6@", Family::V6),
-    ] {
-        if let Some(spec) = target.strip_prefix(prefix) {
-            let addrs = resolve(spec, family)?;
-            first_addr(&addrs, target)?;
-            return Ok(Destination::Tcp(addrs));
+    type Make = fn(Server) -> Destination;
+    for (prefix, make) in [("udp", Destination::Udp as Make), ("tcp", Destination::Tcp)] {
+        for (at, family) in [("@", Family::Any), ("4@", Family::V4), ("6@", Family::V6)] {
+            if let Some(spec) = target.strip_prefix(prefix).and_then(|rest| rest.strip_prefix(at)) {
+                return Server::parse(spec, family).map(make);
+            }
         }
     }
     // A bare address: UDP, with port 514 when none is given.
     if target.contains("://") || target.contains('@') {
         return Err(config(format!("unsupported log target '{target}'")));
     }
-    Ok(Destination::Udp(first_addr(
-        &resolve(target, Family::Any)?,
-        target,
-    )?))
+    Server::parse(target, Family::Any).map(Destination::Udp)
 }
 
 fn unix_path(path: &str) -> Result<Destination, Error> {
@@ -202,68 +194,4 @@ fn unix_path(path: &str) -> Result<Destination, Error> {
         )));
     }
     Ok(Destination::Unix(PathBuf::from(path)))
-}
-
-#[derive(Clone, Copy)]
-enum Family {
-    Any,
-    V4,
-    V6,
-}
-
-fn first_addr(addrs: &[SocketAddr], target: &str) -> Result<SocketAddr, Error> {
-    addrs
-        .first()
-        .copied()
-        .ok_or_else(|| config(format!("'{target}' does not resolve to an address")))
-}
-
-/// Resolves `host[:port]`, `ip`, `[ip]:port` to socket addresses of the requested family.
-/// The port defaults to 514. Name lookups happen here, at configuration time only.
-fn resolve(spec: &str, family: Family) -> Result<Vec<SocketAddr>, Error> {
-    let addrs: Vec<SocketAddr> = if let Ok(addr) = spec.parse::<SocketAddr>() {
-        vec![addr]
-    } else if let Ok(ip) = spec.parse::<IpAddr>() {
-        vec![SocketAddr::new(ip, DEFAULT_PORT)]
-    } else {
-        let with_port = if has_port(spec) {
-            spec.to_string()
-        } else {
-            format!("{spec}:{DEFAULT_PORT}")
-        };
-        with_port
-            .to_socket_addrs()
-            .map_err(|e| config(format!("cannot resolve '{spec}': {e}")))?
-            .collect()
-    };
-    let addrs: Vec<SocketAddr> = addrs
-        .into_iter()
-        .filter(|a| match family {
-            Family::Any => true,
-            Family::V4 => a.is_ipv4(),
-            Family::V6 => a.is_ipv6(),
-        })
-        .collect();
-    if addrs.is_empty() {
-        return Err(config(format!(
-            "'{spec}' has no address of the requested family"
-        )));
-    }
-    Ok(addrs)
-}
-
-/// True when `host:port` or `[v6]:port` already carries a port.
-fn has_port(spec: &str) -> bool {
-    if let Some(rest) = spec.strip_prefix('[') {
-        return rest.contains("]:");
-    }
-    match spec.rsplit_once(':') {
-        Some((host, port)) => {
-            !host.is_empty()
-                && !host.contains(':')
-                && !port.is_empty()
-                && port.bytes().all(|b| b.is_ascii_digit())
-        }
-        None => false,
-    }
 }

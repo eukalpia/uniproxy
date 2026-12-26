@@ -162,6 +162,11 @@ impl Ring {
         }
     }
 
+    /// Where a reader is that has taken everything.
+    pub(crate) fn end(&self) -> u64 {
+        lock(&self.inner).next_seq
+    }
+
     pub fn stats(&self) -> RingStats {
         let inner = lock(&self.inner);
         RingStats {
@@ -179,6 +184,11 @@ pub struct RingReader {
 }
 
 impl RingReader {
+    /// How many lines are behind it: those that it has taken, and those that were overwritten before.
+    pub(crate) fn position(&self) -> u64 {
+        self.next
+    }
+
     /// The next item, or `None` when the reader has caught up with the writers.
     pub fn next_item(&mut self) -> Option<ReadItem> {
         let inner = lock(&self.ring.inner);

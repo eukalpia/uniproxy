@@ -8,6 +8,14 @@ fn parse(s: &str) -> LogDirective {
     LogDirective::parse(s).unwrap_or_else(|e| panic!("{s:?} should parse: {e}"))
 }
 
+/// The address that datagrams go to.
+fn udp_to(s: &str) -> String {
+    match parse(s).destination {
+        Destination::Udp(server) => server.addr().expect("an address").to_string(),
+        other => panic!("expected udp destination, got {other:?}"),
+    }
+}
+
 fn parse_err(s: &str) {
     assert!(LogDirective::parse(s).is_err(), "{s:?} should be rejected");
 }
@@ -24,54 +32,45 @@ fn defaults_are_len_1024_rfc3164_debug_and_minlevel_emerg() {
 
 #[test]
 fn bare_ip_defaults_to_udp_port_514() {
-    let d = parse("192.0.2.10 local0");
-    assert_eq!(
-        d.destination,
-        Destination::Udp("192.0.2.10:514".parse().unwrap())
-    );
+    assert_eq!(udp_to("192.0.2.10 local0"), "192.0.2.10:514");
 }
 
 #[test]
 fn bare_ip_with_port_and_bracketed_ipv6() {
-    assert_eq!(
-        parse("127.0.0.1:10514 daemon").destination,
-        Destination::Udp("127.0.0.1:10514".parse().unwrap())
-    );
-    assert_eq!(
-        parse("[::1]:1514 daemon").destination,
-        Destination::Udp("[::1]:1514".parse().unwrap())
-    );
-    assert_eq!(
-        parse("::1 daemon").destination,
-        Destination::Udp("[::1]:514".parse().unwrap())
-    );
+    assert_eq!(udp_to("127.0.0.1:10514 daemon"), "127.0.0.1:10514");
+    assert_eq!(udp_to("[::1]:1514 daemon"), "[::1]:1514");
+    assert_eq!(udp_to("::1 daemon"), "[::1]:514");
 }
 
 #[test]
 fn udp_prefixes_parse_to_udp() {
     for spec in ["udp@127.0.0.1:514 daemon", "udp4@127.0.0.1:514 daemon"] {
-        assert_eq!(
-            parse(spec).destination,
-            Destination::Udp("127.0.0.1:514".parse().unwrap())
-        );
+        assert_eq!(udp_to(spec), "127.0.0.1:514");
     }
-    assert_eq!(
-        parse("udp6@[::1]:514 daemon").destination,
-        Destination::Udp("[::1]:514".parse().unwrap())
-    );
+    assert_eq!(udp_to("udp6@[::1]:514 daemon"), "[::1]:514");
     parse_err("udp6@127.0.0.1:514 daemon");
 }
 
 #[test]
-fn tcp_prefix_resolves_addresses() {
+fn tcp_prefix_parses_to_tcp() {
     let d = parse("tcp@127.0.0.1:6514 daemon");
     match d.destination {
-        Destination::Tcp(addrs) => {
-            assert_eq!(addrs, vec!["127.0.0.1:6514".parse::<SocketAddr>().unwrap()]);
-        }
+        Destination::Tcp(server) => assert_eq!(server.addr(), Some("127.0.0.1:6514".parse::<SocketAddr>().unwrap())),
         other => panic!("expected tcp destination, got {other:?}"),
     }
     parse_err("tcp4@[::1]:6514 daemon");
+}
+
+/// Whether the system knows the name is seen when the target is opened.
+#[test]
+fn a_name_is_kept_as_it_is_written() {
+    for (spec, is) in [("udp@logs.invalid daemon", "logs.invalid:514"), ("tcp@logs.invalid:6514 daemon", "logs.invalid:6514"), ("logs.invalid daemon", "logs.invalid:514")] {
+        let of = parse(spec).destination;
+        let server = of.server().unwrap();
+        assert_eq!((server.to_string().as_str(), server.addr()), (is, None));
+    }
+    parse_err("udp@logs.invalid:x daemon");
+    parse_err("udp@:514 daemon");
 }
 
 #[test]

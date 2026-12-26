@@ -8,6 +8,7 @@ mod acme_ca;
 mod add_server;
 mod admin;
 mod admin_tls;
+mod after_crash;
 mod cert_dirs;
 mod cert_pairs;
 mod certs;

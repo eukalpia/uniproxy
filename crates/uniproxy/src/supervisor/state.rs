@@ -107,7 +107,7 @@ impl Keeper {
 
     /// Refuses the start when the file could not be written.
     pub(super) fn check(&self) -> Result<(), String> {
-        self.path.as_deref().map_or(Ok(()), server_state::check_dir)
+        self.path.as_deref().map_or(Ok(()), |path| server_state::check_dir("server_state.file", path))
     }
 
     /// Asks from time to time.

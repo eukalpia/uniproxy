@@ -135,7 +135,10 @@ impl Peers {
                 None
             } else {
                 let names = Names::watch(named, &servers::sources(config)).map_err(|e| format!("peers {}: {e}", def.name))?;
-                names.settle(Duration::from_secs(2));
+                // (After a crash the clients wait; a member that is found later is connected to then.)
+                if !crate::lifecycle::after_crash() {
+                    names.settle(Duration::from_secs(2));
+                }
                 Some(Arc::new(names))
             };
             if listen.is_none() {
