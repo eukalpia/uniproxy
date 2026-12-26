@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use serde_json::{Value, json};
 use uniproxy_rt::{block_on, sleep, spawn};
 use uniproxy_tls::RootsChoice;
@@ -20,7 +21,7 @@ use crate::fake_dns::{FakeDns, State};
 use crate::leftovers;
 use crate::net_dns_tests::{dns_script, dns_script_for, wildcard_pair_script};
 use crate::net_tests::{Req, Script, acme_ca, raw, serve, state_dir};
-use crate::provider::{Accounts, Hidden, HookAuth, Provider, ProviderConfig};
+use crate::provider::{Accounts, Hidden, HookAuth, Provider, ProviderConfig, TsigSecret};
 use crate::tsig::{Tsig, TsigAlg};
 
 const TOKEN: &str = "cf-token-that-nobody-may-see";
@@ -362,7 +363,7 @@ fn what_an_order_leaves_behind_is_removed_later_and_what_runs_is_not() {
 }
 
 fn rfc2136(server: std::net::SocketAddr, secret: &[u8], zone: Option<&str>, net: DnsNet) -> Provider {
-    let config = ProviderConfig::Rfc2136 { server, key: "uniproxy.".into(), algorithm: TsigAlg::HmacSha512, secret: secret.to_vec(), zone: zone.map(str::to_owned) };
+    let config = ProviderConfig::Rfc2136 { server, key: "uniproxy.".into(), algorithm: TsigAlg::HmacSha512, secret: TsigSecret::from_base64(&base64::engine::general_purpose::STANDARD.encode(secret)).unwrap(), zone: zone.map(str::to_owned) };
     Provider::new("p", config, net).unwrap()
 }
 
@@ -398,7 +399,7 @@ fn an_update_that_the_server_does_not_confirm_is_a_failure() {
                 assert!(e.contains(says) && !e.contains("0123456789abcdef"), "{says}: {e}");
             }
         };
-        fails(rfc2136(dns.addr, b"another secret", None, dns.net()), "NOTAUTH").await;
+        fails(rfc2136(dns.addr, b"another secret altogether", None, dns.net()), "NOTAUTH").await;
         assert!(dns.txt(&record.name).is_empty());
         fails(rfc2136(dns.addr, SECRET, Some("example.net"), dns.net()), "not in the zone").await;
         fails(rfc2136(dns.addr, SECRET, Some("com"), dns.net()), "NOTAUTH").await;
@@ -511,6 +512,15 @@ fn a_webhook_hears_what_is_to_be_written_and_removed() {
             let _ = std::fs::remove_dir_all(&dir);
         }
     });
+}
+
+#[test]
+fn a_tsig_key_is_base64_and_not_shown() {
+    let secret = TsigSecret::from_base64(" MDEyMzQ1Njc4OWFiY2RlZg==\n").unwrap();
+    assert_eq!(format!("{secret:?}"), "<hidden>");
+    for bad in ["", "not base64!", "c2hvcnQ="] {
+        assert!(TsigSecret::from_base64(bad).unwrap_err().contains("TSIG"), "{bad}");
+    }
 }
 
 #[test]

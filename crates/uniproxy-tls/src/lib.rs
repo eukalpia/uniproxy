@@ -44,6 +44,7 @@ mod error;
 mod info;
 mod issuers;
 mod ocsp;
+pub mod on_demand;
 mod ocsp_der;
 mod ocsp_http;
 #[cfg(test)]

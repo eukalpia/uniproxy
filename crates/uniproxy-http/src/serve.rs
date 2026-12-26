@@ -172,7 +172,18 @@ impl Newcomer {
             group.set(g);
             cfg
         };
-        let client = match uniproxy_tls::TlsStream::accept_with(tcp, early, choose, limit).await {
+        let accepted = match &tls.gate {
+            None => uniproxy_tls::TlsStream::accept_with(tcp, early, choose, limit).await,
+            Some(gate) => {
+                let ready = async |name: &str| {
+                    if let Some(wait) = gate.wait_for(name, guest.ends.client.ip()) {
+                        wait.await
+                    }
+                };
+                uniproxy_tls::TlsStream::accept_after(tcp, early, ready, choose, limit).await
+            }
+        };
+        let client = match accepted {
             Ok(client) => client,
             Err(e) => return w.lost(guest.ends, front, handshake_error(&e)),
         };
@@ -209,6 +220,8 @@ pub struct TlsConfigs {
     wildcard: std::collections::HashMap<String, uniproxy_tls::ListenerTls>,
     /// The crt-list lines of the listener: a name that one of them takes uses its group.
     crt: Option<std::sync::Arc<uniproxy_tls::CrtRouter>>,
+    /// Who gets certificates for clients that ask for a name without one. `None`: nobody does.
+    gate: Option<std::sync::Arc<dyn uniproxy_tls::on_demand::Gate>>,
 }
 
 impl TlsConfigs {
@@ -218,7 +231,14 @@ impl TlsConfigs {
             exact: Default::default(),
             wildcard: Default::default(),
             crt: None,
+            gate: None,
         }
+    }
+
+    /// Clients wait for the certificates that `gate` gets for them.
+    pub fn with_gate(mut self, gate: std::sync::Arc<dyn uniproxy_tls::on_demand::Gate>) -> TlsConfigs {
+        self.gate = Some(gate);
+        self
     }
 
     /// The crt-list lines: a name that one of them takes uses its group before the sites' ones.

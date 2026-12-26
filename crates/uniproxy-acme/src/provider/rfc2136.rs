@@ -33,9 +33,6 @@ enum Trouble {
 
 impl Rfc2136 {
     pub fn new(server: SocketAddr, key: &str, alg: TsigAlg, secret: &[u8], zone: Option<&str>, net: DnsNet) -> Result<Rfc2136, Error> {
-        if secret.is_empty() {
-            return Err(Error::Config("rfc2136: the secret is empty".into()));
-        }
         Ok(Rfc2136 { server, tsig: Tsig::new(parse(key)?, alg, secret), zone: zone.map(parse).transpose()?, net })
     }
 

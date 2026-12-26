@@ -76,7 +76,7 @@ pub use error::{Error, Problem};
 pub use parse::check_dns_name;
 pub use internal::{Authority, Leaf, root_in};
 pub use leftovers::sweep;
-pub use provider::{Accounts, Hidden, HookAuth, Provider, ProviderConfig};
+pub use provider::{Accounts, Hidden, HookAuth, Provider, ProviderConfig, TsigSecret};
 pub use renewal::{expiry_and_renewal, needs_renewal, renewal_as_asked};
 pub use storage::pair_paths;
 pub use temp::temporary;

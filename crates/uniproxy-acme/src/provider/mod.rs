@@ -44,6 +44,32 @@ impl fmt::Debug for Hidden {
     }
 }
 
+/// The bytes of a TSIG key, which are shown to nobody.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TsigSecret(Vec<u8>);
+
+impl TsigSecret {
+    /// From base64, as `tsig-keygen` and `keymgr` write it.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong, without the text.
+    pub fn from_base64(text: &str) -> Result<TsigSecret, String> {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(text.trim()).map_err(|_| "the secret of a TSIG key is base64, and this is not".to_string())?;
+        if bytes.len() < 16 {
+            return Err("the secret of a TSIG key has 16 bytes or more".into());
+        }
+        Ok(TsigSecret(bytes))
+    }
+}
+
+impl fmt::Debug for TsigSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<hidden>")
+    }
+}
+
 /// How a webhook knows us.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookAuth {
@@ -57,9 +83,8 @@ pub enum HookAuth {
 pub enum ProviderConfig {
     /// The API of Cloudflare. `zone_id`: the one zone that is written to, for a token that may not list them.
     Cloudflare { token: Hidden, zone_id: Option<String> },
-    /// Updates of a zone by RFC 2136, signed with TSIG. `secret`: the bytes of the key. `zone`: `None`: the
-    /// server is asked.
-    Rfc2136 { server: SocketAddr, key: String, algorithm: TsigAlg, secret: Vec<u8>, zone: Option<String> },
+    /// Updates of a zone by RFC 2136, signed with TSIG. `zone`: `None`: the server is asked.
+    Rfc2136 { server: SocketAddr, key: String, algorithm: TsigAlg, secret: TsigSecret, zone: Option<String> },
     /// A server with the protocol of acme-dns. `roots`: whom to trust when it speaks HTTPS.
     AcmeDns { url: String, accounts: Accounts, roots: RootsChoice },
     /// `POST <url>/present` and `POST <url>/cleanup` with `{"fqdn": ..., "value": ...}`.
@@ -111,7 +136,7 @@ impl Provider {
         let kind = match config {
             ProviderConfig::Cloudflare { token, zone_id } => Kind::Cloudflare(cloudflare::Cloudflare::new(token, zone_id)?),
             ProviderConfig::Rfc2136 { server, key, algorithm, secret, zone } => {
-                Kind::Rfc2136(Box::new(rfc2136::Rfc2136::new(server, &key, algorithm, &secret, zone.as_deref(), net.clone())?))
+                Kind::Rfc2136(Box::new(rfc2136::Rfc2136::new(server, &key, algorithm, &secret.0, zone.as_deref(), net.clone())?))
             }
             ProviderConfig::AcmeDns { url, accounts, roots } => Kind::AcmeDns(acme_dns::AcmeDns::new(safe_url(&url)?, accounts, roots)?),
             ProviderConfig::Webhook { url, auth, roots } => Kind::Webhook(webhook::Webhook::new(safe_url(&url)?, auth, roots)?),
