@@ -3094,7 +3094,8 @@ run: { node: edge-eu-1, description: "Edge, Рим", worker_id: "edge-eu-1.a" }
 отдают с диска, и запас на остальное):
 
 - `max_open_files` — мягкий предел процесса (HAProxy `ulimit-n`). Обычно не нужен: без него
-  UniProxy поднимает предел сам, насколько требует `limits.max_connections` и позволяет система.
+  UniProxy поднимает мягкий предел до жёсткого, а под root и жёсткий, если его не хватает для
+  `limits.max_connections`. Одному клиенту HTTP/2 или HTTP/3 может понадобиться много соединений с серверами.
 - `open_files_hard` — жёсткий предел (HAProxy `fd-hard-limit`): выше него UniProxy не поднимется.
   Увеличить его может только root.
 - `strict_limits` — `true`: предел, который система не дала, — ошибка запуска (HAProxy

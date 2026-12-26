@@ -94,3 +94,21 @@ fn connections_that_have_no_room_under_the_limit_on_open_files_are_not_taken() {
     assert!(!out.status.success());
     assert!(said.contains("512 open files are allowed") && said.contains("limits.max_connections: 5000"), "{said}");
 }
+
+/// One client may ask for a hundred things at once, each from a server of its own: what the system allows is taken,
+/// and not only what the clients themselves need.
+#[test]
+fn the_process_takes_all_the_open_files_that_the_system_allows() {
+    let (admin, http) = (free_port(), free_port());
+    let text = |run: &str| {
+        format!("listen: {{http: \"127.0.0.1:{http}\", https: off, admin: \"127.0.0.1:{admin}\"}}\napi: {{token: {TOKEN}}}\n{run}limits: {{max_connections: 100}}\nsites:\n  a.com:\n    to: 127.0.0.1:1\n")
+    };
+    for (run, limit) in [("", 9000), ("run: {open_files_hard: 5000}\n", 5000), ("run: {max_open_files: 4000}\n", 4000)] {
+        let mut shell = std::process::Command::new("sh");
+        shell.args(["-c", "ulimit -Sn 300 && ulimit -Hn 9000 && exec \"$0\" \"$@\"", crate::support::BIN, "--threads", "1", "--no-supervisor", "-c"]);
+        let running = crate::support::Proc(shell.arg(write_config("open-files-all", &text(run))).spawn().unwrap());
+        let info = api(admin, TOKEN, "show info");
+        drop(running);
+        assert!(info.contains(&format!("Ulimit-n: {limit}\n")) && info.contains("Maxconn: 100\n"), "{run}: {info}");
+    }
+}
