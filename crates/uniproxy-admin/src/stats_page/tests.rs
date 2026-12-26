@@ -61,6 +61,18 @@ fn a_name_is_only_text_in_every_form() {
 }
 
 #[test]
+fn a_backend_without_servers_has_no_form() {
+    let admin = View { token: Some("t".into()), ..View::default() };
+    let forms = |servers: &[&str]| {
+        let (keeper, _) = keeper("api", servers.iter().map(|s| (*s).to_owned()), 1);
+        let html = keeper.write(&Page { uri: "/s".into(), ..Page::default() }, &admin, 1 << 20).unwrap();
+        ["<form method=\"post\"", "</form>", "name=\"b\"", "name=\"action\""].map(|part| html.matches(part).count())
+    };
+    // (The other `</form>` is that of the search.)
+    assert_eq!((forms(&[]), forms(&["a", "b"])), ([0, 1, 0, 0], [1, 2, 1, 1]));
+}
+
+#[test]
 fn deeds_that_are_not_for_a_server_change_nothing() {
     let (keeper, pool) = keeper("api", ["a".to_owned()].into_iter(), 1);
     let server = pool.servers()[0].clone();

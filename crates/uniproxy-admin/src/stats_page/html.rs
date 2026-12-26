@@ -180,7 +180,8 @@ impl<'a> Tables<'a> {
         if self.open.is_some() {
             return;
         }
-        let token = self.token().filter(|_| kind == "backend");
+        // (Without servers there is nothing to choose.)
+        let token = self.token().filter(|_| row.kind == ProxyKind::Server);
         self.open = Some(token.is_some());
         put!(out, "<section><h2>{} <small>{kind}", Text(row.cell("pxname")));
         if self.page.legends {
@@ -213,8 +214,8 @@ impl<'a> Tables<'a> {
         put!(out, "<tr class=\"{class}\"><td class=\"n\">");
         match (row.kind, self.token()) {
             (ProxyKind::Server, Some(_)) => put!(out, "<label><input type=\"checkbox\" name=\"s\" value=\"{0}\"> {0}</label>", Text(name)),
-            // (After the servers: a script that reads the form from its end finds the backend first.)
-            (ProxyKind::Backend, Some(_)) => put!(out, "{}<input type=\"hidden\" name=\"b\" value=\"{}\">", Text(name), Text(row.cell("pxname"))),
+            // (Where HAProxy has it: after the servers.)
+            (ProxyKind::Backend, _) if self.open == Some(true) => put!(out, "{}<input type=\"hidden\" name=\"b\" value=\"{}\">", Text(name), Text(row.cell("pxname"))),
             _ => put!(out, "{}", Text(name)),
         }
         if self.page.legends && row.kind == ProxyKind::Server {

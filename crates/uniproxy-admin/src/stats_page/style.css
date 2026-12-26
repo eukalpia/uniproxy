@@ -13,6 +13,7 @@ table { border-collapse: collapse; margin: .3rem 0; font-variant-numeric: tabula
 th, td { border: 1px solid var(--line); padding: .15rem .4rem; text-align: right; white-space: nowrap; }
 th { background: var(--head); font-weight: 600; }
 th.n, td.n { text-align: left; }
+th[colspan] { text-align: center; }
 tr.sum { font-weight: 600; background: var(--head); }
 tr.up { background: var(--up); }
 tr.down { background: var(--down); }
