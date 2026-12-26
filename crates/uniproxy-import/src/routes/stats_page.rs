@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use uniproxy_config::model::{Action, ByName, HeaderRules, Matcher, Route, Site, StatsPage, TcpListener};
+use uniproxy_config::model::{Action, Matcher, Route, Site, StatsPage, TcpListener};
 use uniproxy_config::stats_guard;
 
 use super::front_rules::FrontRules;
@@ -71,21 +71,7 @@ pub(super) fn route_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Route> {
         line,
         col: 1,
     };
-    Some(Route {
-        name: None,
-        by_name: ByName::No,
-        matcher: Matcher::default(),
-        action: Action::Stats(page),
-        headers: HeaderRules::default(),
-        response_headers: HeaderRules::default(),
-        http_request,
-        http_response: Vec::new(),
-        http_after_response: Vec::new(),
-        spoe: Vec::new(),
-        forward_auth: Default::default(),
-        tracing: None,
-        max_body: None,
-    })
+    Some(Route { http_request, ..Route::of(Action::Stats(page)) })
 }
 
 /// The page of the backend `back` where `front` sends the requests that fit `matcher`. `None`: it has

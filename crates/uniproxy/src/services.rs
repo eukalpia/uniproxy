@@ -760,6 +760,10 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
             let svc = h.svc.clone();
             Box::new(move || svc.trace_counts()) as _
         }),
+        mirrors: http.filter(|h| !h.svc.mirrors().is_empty()).map(|h| {
+            let svc = h.svc.clone();
+            Box::new(move || svc.mirrors()) as _
+        }),
         vrrp: crate::vrrp::reader().map(|read| Box::new(read) as _),
     }
 }

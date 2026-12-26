@@ -39,6 +39,7 @@ mod peers;
 mod publish;
 mod manual;
 mod max_body;
+mod mirror;
 mod model;
 mod rates;
 mod retry_on;

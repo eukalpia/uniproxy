@@ -514,6 +514,7 @@ mod tests {
             events: Arc::new(crate::NoEvents),
             peers: None,
             traces: None,
+            mirrors: None,
             vrrp: None,
             acme: None,
         }

@@ -2,6 +2,7 @@
 //! because a rule says so (`pause`). The protocols differ only in how they wait ([`Waiting`]).
 
 use std::future::Future;
+use std::rc::Rc;
 use std::time::Duration;
 
 use super::{Memo, Plan, Vouched, own_error};
@@ -35,7 +36,7 @@ pub(crate) trait Waiting {
 
 /// Goes on with a request that `halt` has stopped, until it is decided. `None`: the client has
 /// gone meanwhile.
-pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mut Memo, w: &Worker) -> Option<Result<Plan, Over>> {
+pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mut Memo, w: &Rc<Worker>) -> Option<Result<Plan, Over>> {
     loop {
         let (why, resume) = match halt {
             Halt::Over(over) => return Some(Err(over)),

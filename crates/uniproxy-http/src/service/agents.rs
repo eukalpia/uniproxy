@@ -37,7 +37,7 @@ pub(super) fn attach(
     };
     for (site, rules) in config.sites.iter().zip(site_rules) {
         // In the short form the rules of the site are those of its only route.
-        let short = matches!(&site.routes[..], [r] if r.name.is_none() && r.http_request.is_empty() && r.spoe.is_empty());
+        let short = matches!(&site.routes[..], [r, rest @ ..] if rest.iter().all(|r| r.for_copies) && r.name.is_none() && r.http_request.is_empty() && r.spoe.is_empty());
         let mut first = asked(&site.spoe, "on-client-session", true);
         first.extend(asked(&site.spoe, "on-frontend-http-request", false));
         let backend = asked(&site.spoe, "on-backend-http-request", false);

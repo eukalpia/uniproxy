@@ -224,6 +224,7 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         description: None,
         events: std::sync::Arc::new(uniproxy_admin::NoEvents),
         traces: None,
+        mirrors: None,
         vrrp: None,
     };
     rt::spawn(uniproxy_admin::serve(l, admin, |tcp| async move { Some(tcp) }));

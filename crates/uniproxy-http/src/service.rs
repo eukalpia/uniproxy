@@ -184,6 +184,8 @@ pub(crate) struct ProxyRoute {
     pub(crate) max_keep_alive_queue: Option<u32>,
     /// `pool_purge_delay`: how long an idle connection may wait (`None`: the default).
     pub(crate) pool_purge_delay: Option<Duration>,
+    /// `mirror`: who gets copies of the requests.
+    pub(crate) mirror: Option<Arc<crate::mirror::Mirror>>,
     /// `files`: looked for before a server is asked.
     pub(crate) files: Option<Arc<crate::files::Files>>,
     /// Whether requests are routed here. Read on every request that matches the route; set by

@@ -2,6 +2,7 @@
 
 use super::forward_auth::AuthUse;
 use super::global::ByteSize;
+use super::mirror::Mirror;
 use super::proxy::Proxy;
 use super::stats_page::StatsPage;
 
@@ -73,6 +74,33 @@ pub struct Route {
     pub tracing: Option<super::tracing::TraceUse>,
     /// `max_body`: `None` — как у сайта.
     pub max_body: Option<MaxBody>,
+    /// `mirror`: who gets copies of the requests that go to the servers of this route.
+    pub mirror: Option<Mirror>,
+    /// The route stands for the servers of a `mirror`, and not in the file. Only copies come to it.
+    pub for_copies: bool,
+}
+
+impl Route {
+    /// A route for every request, with nothing but what it does.
+    pub fn of(action: Action) -> Route {
+        Route {
+            name: None,
+            by_name: ByName::No,
+            matcher: Matcher::default(),
+            action,
+            headers: HeaderRules::default(),
+            response_headers: HeaderRules::default(),
+            http_request: Vec::new(),
+            http_response: Vec::new(),
+            http_after_response: Vec::new(),
+            spoe: Vec::new(),
+            forward_auth: AuthUse::Unset,
+            tracing: None,
+            max_body: None,
+            mirror: None,
+            for_copies: false,
+        }
+    }
 }
 
 /// `by_name`: может ли формат `use_route` другого маршрута назвать этот.

@@ -21,7 +21,7 @@ use super::util::{LIST_MSG, bool_value, fields, get, null_error, parse_count, pl
 
 const ROUTE_KEYS: &[&str] = &[
     "name", "id", "guid", "path", "methods", "header", "query", "if", "unless", "by_name", "use_route", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "server_state", "checkcache",
-    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts", "spoe", "forward_auth", "tracing", "stats", "max_body",
+    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts", "spoe", "forward_auth", "tracing", "stats", "max_body", "mirror",
 ];
 
 /// What goes with `use_route`.
@@ -29,7 +29,7 @@ const USE_KEYS: &[&str] = &["name", "path", "methods", "header", "query", "if", 
 
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
 
-pub(super) fn decode_routes(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &AlertsPatch) -> Option<Vec<Route>> {
+pub(super) fn decode_routes(d: &mut Diags, host: &str, node: &Node, named: &[Named], site_alerts: &AlertsPatch) -> Option<Vec<Route>> {
     let items = match &node.kind {
         Kind::Seq(items) => items,
         Kind::Invalid => return None,
@@ -47,8 +47,9 @@ pub(super) fn decode_routes(d: &mut Diags, node: &Node, named: &[Named], site_al
         return None;
     }
     let mut routes: Vec<(Route, Pos)> = Vec::new();
+    let mut copies = Vec::new();
     for item in items {
-        let Some((route, pos)) = decode_route(d, item, named, site_alerts) else {
+        let Some((mut route, pos)) = decode_route(d, item, named, site_alerts) else {
             continue;
         };
         if let Some((_, first)) = routes.iter().find(|(r, _)| *r == route) {
@@ -59,9 +60,12 @@ pub(super) fn decode_routes(d: &mut Diags, node: &Node, named: &[Named], site_al
             );
             continue;
         }
+        if let Kind::Map(entries) = &item.kind {
+            copies.extend(super::mirror::attach(d, entries, named, &mut route, (host, routes.len())).flatten());
+        }
         routes.push((route, pos));
     }
-    Some(routes.into_iter().map(|(r, _)| r).collect())
+    Some(routes.into_iter().map(|(r, _)| r).chain(copies).collect())
 }
 
 /// `use_route: <имя>` или `use_route: "%[...]"`.
@@ -149,7 +153,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
         _ if used.is_some() => used.and_then(|e| decode_use_route(d, &e.value)),
         _ if stats.is_some() => stats.and_then(|e| decode_stats_page(d, &e.value)).map(Action::Stats),
         Some(r) => {
-            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "server_state", "checkcache", "fastcgi", "bandwidth", "alerts"] {
+            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "server_state", "checkcache", "fastcgi", "bandwidth", "alerts", "mirror"] {
                 if let Some(e) = get(entries, key) {
                     d.err(
                         e.key_pos,
@@ -230,6 +234,8 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
             forward_auth: forward_auth?,
             tracing: tracing?,
             max_body: max_body?,
+            mirror: None,
+            for_copies: false,
         },
         pos,
     ))

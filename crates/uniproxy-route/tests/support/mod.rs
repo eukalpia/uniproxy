@@ -107,27 +107,7 @@ pub fn route(
     query: Vec<(String, ValueMatch)>,
     action: Action,
 ) -> Route {
-    Route {
-        spoe: Vec::new(),
-        forward_auth: Default::default(),
-        tracing: None,
-        max_body: None,
-        name: None,
-        by_name: Default::default(),
-        matcher: Matcher {
-            path,
-            methods,
-            headers,
-            query,
-            cond: None,
-        },
-        action,
-        headers: HeaderRules::default(),
-        response_headers: HeaderRules::default(),
-        http_request: Vec::new(),
-        http_response: Vec::new(),
-        http_after_response: Vec::new(),
-    }
+    Route { matcher: Matcher { path, methods, headers, query, cond: None }, ..Route::of(action) }
 }
 
 pub fn proxy_action(backend: &str) -> Action {

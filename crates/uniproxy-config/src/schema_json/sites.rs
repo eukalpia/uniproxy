@@ -26,6 +26,25 @@ pub(super) fn forward_auth_schema() -> Value {
     json!({ "anyOf": [{ "enum": ["off"] }, block] })
 }
 
+/// `mirror` of a route, or of a site in the short form.
+pub(super) fn mirror_schema() -> Value {
+    let mut block = object(
+        json!({
+            "to": { "$ref": "#/$defs/backends", "description": "Серверы, которым идут копии." },
+            "route": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Вместо to: имя маршрута (name), серверам которого идут копии." },
+            "sample": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?%$", "default": "100%", "description": "Доля запросов, у которых есть копия." },
+            "body": { "type": "boolean", "default": true, "description": "Копировать и тело. false — копия без тела." },
+            "max_body": { "$ref": "#/$defs/size", "description": "У запроса с телом больше этого копии нет. По умолчанию 64k, до 64m." },
+            "timeout": { "$ref": "#/$defs/duration", "description": "Сколько может длиться копия вместе с ответом. По умолчанию 5s." },
+            "max_copies": { "type": "integer", "minimum": 1, "maximum": 100000, "default": 1000, "description": "Сколько копий может быть в пути одновременно. Лишние не делаются и считаются." }
+        }),
+        &[],
+    );
+    block["oneOf"] = json!([{ "required": ["to"] }, { "required": ["route"] }]);
+    block["description"] = json!("Копии запросов другим серверам. Их ответ выбрасывается, клиент их не ждёт.");
+    block
+}
+
 /// Rules that tie `files` to the other keys of a route, or of a site in short form. `strip` needs a
 /// route with a prefix, which a site in short form is not.
 fn files_conditions(route: bool) -> Vec<Value> {
@@ -147,6 +166,7 @@ pub(super) fn site_schema() -> Value {
             "forward_auth": { "$ref": "#/$defs/forwardAuth" },
             "tracing": { "$ref": "#/$defs/traceUse" },
             "max_body": { "$ref": "#/$defs/maxBody" },
+            "mirror": { "$ref": "#/$defs/mirror", "description": "Только вместе с to. Копии запросов другим серверам." },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
             "acls": { "$ref": "#/$defs/acls" },
@@ -258,6 +278,7 @@ pub(super) fn route_schema() -> Value {
             "forward_auth": { "$ref": "#/$defs/forwardAuth" },
             "tracing": { "$ref": "#/$defs/traceUse" },
             "max_body": { "$ref": "#/$defs/maxBody" },
+            "mirror": { "$ref": "#/$defs/mirror" },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." },

@@ -90,6 +90,8 @@ pub(crate) struct Plan {
     pub packets: Packets,
     /// The bandwidth limits of the request and its response.
     pub pace: Pace,
+    /// The proxy asks by itself: a question of `forward_auth`, or a copy for a `mirror`.
+    pub ours: bool,
 }
 
 /// What a protocol switch asked for, kept only for requests that ask for one.
@@ -270,6 +272,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         times: Times::of(proxy, edits),
         packets: edits.map(Edits::to_server).unwrap_or_default(),
         pace,
+        ours: false,
     })
 }
 
@@ -315,6 +318,7 @@ impl Plan {
             times: Times::of(proxy, None),
             packets: Packets::default(),
             pace: Pace::default(),
+            ours: true,
         })
     }
 }
@@ -459,10 +463,11 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
     } else {
         Cow::Owned(rules.set.iter().cloned().chain(extra).filter(|(n, _)| !collides(n)).collect())
     };
-    // This one we write ourselves: what a client says there is not for the server.
-    let remove: Cow<'_, [String]> = match send_name {
-        None => Cow::Borrowed(&rules.remove),
-        Some(name) => Cow::Owned(rules.remove.iter().map(String::as_str).chain([name]).map(str::to_owned).collect()),
+    // These we write ourselves: what a client says there is not for the server.
+    let mark = svc.routes[route].proxy().and_then(|p| p.mirror.as_ref()).map(|_| crate::mirror::MARK);
+    let remove: Cow<'_, [String]> = match (send_name, mark) {
+        (None, None) => Cow::Borrowed(&rules.remove),
+        ours => Cow::Owned(rules.remove.iter().map(String::as_str).chain(ours.0).chain(ours.1).map(str::to_owned).collect()),
     };
     let trace = d.parts.txn.as_deref().and_then(|t| t.trace.as_deref());
     let mut out = Vec::with_capacity(512);

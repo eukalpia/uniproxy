@@ -20,6 +20,7 @@ simpler configuration, memory safety, and more speed.
 - Load balancing with queues, weights, slow start, backup servers, cookie persistence, retries
 - Health checks: TCP, HTTP/1.1, HTTP/2, gRPC, FastCGI, scripted sequences, agent, live traffic
 - Compression (Brotli, gzip), response cache in memory and on disk, error pages, rate and bandwidth limits
+- Mirroring: copies of the requests, or of a share of them, for other servers; the client never waits for them
 - Distributed tracing with OpenTelemetry: W3C trace context, spans over OTLP/HTTP
 - Runtime API (HAProxy's commands; servers added and removed while running), Prometheus metrics,
   web UI; HAProxy's statistics page on a site, behind its login

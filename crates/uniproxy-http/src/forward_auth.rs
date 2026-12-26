@@ -169,7 +169,7 @@ impl ForwardAuth {
 }
 
 /// Asks the servers. `Err`: there is no answer, and the status to say so with.
-pub(crate) async fn ask(w: &Worker, question: Question) -> Result<Said, u16> {
+pub(crate) async fn ask(w: &Rc<Worker>, question: Question) -> Result<Said, u16> {
     let Question { route, site, head, copy, conn, signs_in } = question;
     let began = rt::now();
     let mut ex = Exchange::new(head.len());

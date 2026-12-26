@@ -124,6 +124,7 @@ impl HttpService {
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let mut route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
+        crate::mirror::compile(&router, &route_names, &mut routes, &mut errors);
         crate::stats_page::compile_admin(&router, &mut routes, &site_rules, &mut errors);
         let route_on_server = agents::attach(config, &router, &spoe_registry, &mut site_rules, &mut route_rules, &mut errors);
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &routes, &site_rules, &mut errors)).collect();
@@ -411,6 +412,7 @@ fn proxy_route(
         checkcache: p.checkcache,
         pool_purge_delay: p.pool_purge_delay,
         files: None,
+        mirror: None,
         published: Arc::new(std::sync::atomic::AtomicBool::new(!p.be_unpublished)),
     };
     Ok((route, first))

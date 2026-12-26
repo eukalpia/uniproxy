@@ -29,7 +29,8 @@ mod source;
 mod stored;
 mod watch;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use uniproxy_acl::ctx::BackConn;
 use uniproxy_addr::Addr;
@@ -45,6 +46,7 @@ use uniproxy_rt::{AsyncStream, Leaving};
 use crate::ctx::Usage;
 use crate::decide::{Plan, Times};
 use crate::io::{BodyError, BodyLimits, Idle, Tap};
+use crate::mirror::Duplicate;
 use crate::reply::Pages;
 use crate::server_conn::ServerConn;
 use crate::service::{RouteRt, Worker};
@@ -402,6 +404,8 @@ struct Request {
     whole: bool,
     /// The bandwidth limits of its body, and of the response.
     pace: Pace,
+    /// A copy for a `mirror`, which waits for the rest of the body.
+    copy: RefCell<Option<Box<Duplicate>>>,
 }
 
 impl Request {
@@ -423,7 +427,7 @@ impl Request {
         if let Some(r) = &mut recoded {
             whole &= r.begin(early, &mut head).map_err(|fault| duplex::clients_fault(&fault.into(), false))?;
         }
-        Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace) })
+        Ok(Request { head, sent, body: plan.body, recoded, arrived, whole, pace: std::mem::take(&mut plan.pace), copy: RefCell::new(None) })
     }
 
     /// The bytes for the server of `conn`, with the field that tells it its own address
@@ -447,7 +451,7 @@ impl Request {
 
 /// Runs `plan` for a client. Returns whether the client connection can be used again. `leaving`
 /// tells when the client has left; without it the caller drops all this then.
-pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From<'_>, leaving: &mut Leaving, w: &Worker, ex: &mut Exchange) -> bool {
+pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From<'_>, leaving: &mut Leaving, w: &Rc<Worker>, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
     ex.times = Some(plan.times);
     let snapshot = plan.snapshot.take();
@@ -481,6 +485,12 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 Ok(request) => request,
                 Err(fail) => break 'done Err(fail),
             };
+            if let Some(mirror) = &route.mirror
+                && !(plan.ours || plan.upgrade)
+            {
+                let framing = if request.recoded.is_some() { BodyKind::Chunked } else { request.body };
+                request.copy = RefCell::new(mirror.begin(&request.head, (framing, request.whole), &plan, &from, w));
+            }
             ex.request_read = request.whole;
             ex.bytes_in += request.sent;
             if plan.fastcgi.is_some() && (request.body == BodyKind::Chunked || request.recoded.is_some()) && !request.whole {

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::pace::Way;
-use uniproxy_rt::{self as rt, AsyncStream as _};
+use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::acquire::{Choice, Kept, Tries};
 use super::attempt::{LEFT, Interims};
@@ -23,6 +23,7 @@ use super::recode::{Onward, Recoded};
 use super::{Caller, Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, send};
+use crate::mirror::Copying;
 use crate::reply::{Pages, status_of};
 use crate::server_conn::{ServerConn, is_refusal};
 use crate::service::ProxyRoute;
@@ -86,14 +87,14 @@ pub(super) async fn run<I: Intake, O: Outlet>(
 
     let ended = {
         let mut upload = pin!(async {
-            let Some(mut recoded) = recoded else {
-                return inn.send_body(&conn.server, request.body, request.sent, &limits, arrived).await;
-            };
-            let rest = async |to: &Onward<'_, ServerConn>| match request.arrived {
-                true => Ok(()),
-                false => inn.send_body(to, request.body, request.sent, &limits, arrived).await,
-            };
-            Box::pin(recoded.send(&conn.server, limits.idle, rest)).await
+            if request.copy.borrow().is_none() {
+                return send_rest(inn, &conn.server, (request, recoded), &limits, arrived).await;
+            }
+            // Boxed: few requests are copied on their way.
+            let to = Copying { to: &conn.server, copy: &request.copy };
+            Box::pin(send_rest(inn, &to, (request, recoded), &limits, arrived)).await?;
+            request.copy.take().into_iter().for_each(|copy| copy.send());
+            Ok(())
         });
         let mut download = pin!(async {
             let mut buf = Some(w.sizes[plan.route].buf(to.out.takes_pipes() && conn.server.takes_pipes()));
@@ -157,6 +158,18 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         conn.keep(route, w);
     }
     Ok(ex.request_read && passed.client_open)
+}
+
+/// Sends the rest of the body of `request`.
+async fn send_rest<I: Intake, T: AsyncStream>(inn: &mut I, to: &T, (request, recoded): (&Request, Option<Box<Recoded>>), limits: &BodyLimits<'_>, arrived: &Cell<u64>) -> Result<(), BodyError> {
+    let Some(mut recoded) = recoded else {
+        return inn.send_body(to, request.body, request.sent, limits, arrived).await;
+    };
+    let rest = async |to: &Onward<'_, T>| match request.arrived {
+        true => Ok(()),
+        false => inn.send_body(to, request.body, request.sent, limits, arrived).await,
+    };
+    Box::pin(recoded.send(to, limits.idle, rest)).await
 }
 
 /// The response to a request body that the client did not deliver.

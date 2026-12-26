@@ -61,6 +61,9 @@ pub struct Made {
     pub warnings: Vec<String>,
 }
 
+/// The routes with a `mirror`, and how many copies were sent, have failed and were dropped.
+pub type Copies = Vec<(String, [u64; 3])>;
+
 /// What the endpoint shows and controls.
 pub struct Admin {
     /// The sites and the TCP listeners.
@@ -101,6 +104,8 @@ pub struct Admin {
     pub peers: Option<uniproxy_api::peers::PeersShared>,
     /// The spans that the collector of `tracing` has taken, and those that were dropped; `None` without it.
     pub traces: Option<Box<dyn Fn() -> (u64, u64) + Send>>,
+    /// How the copies of the routes with a `mirror` have ended; `None`: there is no such route.
+    pub mirrors: Option<Box<dyn Fn() -> Copies + Send>>,
     /// Reads the state of the addresses that are shared with other machines (`vrrp`); `None` without them.
     pub vrrp: Option<Box<dyn Fn() -> uniproxy_api::vrrp::VrrpState + Send>>,
     /// The ACME certificates for `acme status`, `acme renew` and `acme challenge_ready`; `None`
@@ -323,6 +328,7 @@ mod tests {
             events: Arc::new(NoEvents),
             peers: None,
             traces: None,
+            mirrors: None,
             vrrp: None,
             acme: None,
         }

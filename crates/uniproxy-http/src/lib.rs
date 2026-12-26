@@ -35,6 +35,7 @@ mod h3;
 pub mod head;
 pub mod io;
 pub mod log_line;
+mod mirror;
 mod mux;
 mod persist;
 mod place;

@@ -61,18 +61,13 @@ impl Parts {
     fn route(self, name: &str, matcher: Matcher) -> Route {
         Route {
             name: Some(RouteName { name: name.to_string(), line: 0, col: 0 }),
-            by_name: ByName::No,
             matcher,
-            action: Action::Proxy(self.proxy),
             headers: self.headers,
-            response_headers: HeaderRules::default(),
             http_request: self.req,
             http_response: self.resp,
             http_after_response: self.after,
             spoe: self.spoe,
-            forward_auth: Default::default(),
-            tracing: None,
-            max_body: None,
+            ..Route::of(Action::Proxy(self.proxy))
         }
     }
 }
@@ -345,24 +340,7 @@ fn host_routes<'a>(
             let route = match &alt.action {
                 AltAction::Stats(page) => Some(Route { matcher, ..(**page).clone() }),
                 AltAction::Named(format) => Some(share::reference(matcher, format, alt.line)),
-                AltAction::Redirect { to, code } => Some(Route {
-                    name: None,
-                    by_name: ByName::No,
-                    matcher,
-                    action: Action::Redirect(Redirect {
-                        to: to.clone(),
-                        code: *code,
-                    }),
-                    headers: HeaderRules::default(),
-                    response_headers: HeaderRules::default(),
-                    http_request: Vec::new(),
-                    http_response: Vec::new(),
-                    http_after_response: Vec::new(),
-                    spoe: Vec::new(),
-                    forward_auth: Default::default(),
-                    tracing: None,
-                    max_body: None,
-                }),
+                AltAction::Redirect { to, code } => Some(Route { matcher, ..Route::of(Action::Redirect(Redirect { to: to.clone(), code: *code })) }),
                 AltAction::Use(name) => {
                     proxy_route(p, name, alt.line, backends, front_headers, cx).map(|mut parts| {
                         // One backend is one proxy: only its first route carries the id and guid.
