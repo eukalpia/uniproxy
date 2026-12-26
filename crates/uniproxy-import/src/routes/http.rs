@@ -77,10 +77,7 @@ fn nameable<'a>(p: &Proxy, alts: &[Alt], backends: &HashMap<&str, &'a Proxy>, fr
     let formats: Vec<(&str, &str)> = alts
         .iter()
         .filter_map(|a| match &a.action {
-            AltAction::Named(f) => {
-                let end = if f.contains(']') { f.rsplit(']').next().unwrap_or("") } else { "" };
-                Some((f.split('%').next().unwrap_or(""), end))
-            }
+            AltAction::Named(f) => Some(share::around(f)),
             _ => None,
         })
         .collect();
@@ -159,15 +156,12 @@ pub(super) fn http_frontend(
             continue;
         }
         let uses_named = routes.iter().any(|r| matches!(&r.action, Action::Use(_)));
-        // One site holds the `by_name: only` routes for all; every site that actually invokes a
-        // dynamic `use_route` still inherits site-level options from the target backends.
-        for (route, back) in named.drain(..) {
-            routes.insert(routes.len() - 1, route);
-            if !used.iter().any(|u| std::ptr::eq(*u, back)) {
-                used.push(back);
-            }
-        }
+        // The first site that names a route by a format holds the `by_name: only` routes for all, and each
+        // of them inherits site-level options from the target backends.
         if uses_named {
+            for (route, _) in named.drain(..) {
+                routes.insert(routes.len() - 1, route);
+            }
             for &back in &named_backs {
                 if !used.iter().any(|u| std::ptr::eq(*u, back)) {
                     used.push(back);

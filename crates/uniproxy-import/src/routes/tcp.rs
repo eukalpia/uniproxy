@@ -194,10 +194,7 @@ fn add_nameable(routes: &mut Vec<RouteSpec>, backends: &HashMap<&str, &Proxy>) {
     let formats: Vec<(&str, &str)> = routes
         .iter()
         .filter_map(|r| match &r.give {
-            Give::Use(t) if t.text.contains("%[") => {
-                let end = if t.text.contains(']') { t.text.rsplit(']').next().unwrap_or("") } else { "" };
-                Some((t.text.split('%').next().unwrap_or(""), end))
-            }
+            Give::Use(t) if t.text.contains("%[") => Some(super::share::around(&t.text)),
             _ => None,
         })
         .collect();

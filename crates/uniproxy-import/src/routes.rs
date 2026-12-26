@@ -270,7 +270,7 @@ pub fn build(
             }
         }
     }
-    share::backends(&mut sites);
+    share::backends(&mut sites, proxies, cx);
     let names: HashMap<String, Vec<String>> = fronts.iter().enumerate().filter_map(|(i, f)| Some((f.p.name.clone()?, listeners.names_of(i)))).collect();
     stats_page::scopes(&mut sites, &tcp, proxies, &names, cx);
     track::check(&sites, cx);
