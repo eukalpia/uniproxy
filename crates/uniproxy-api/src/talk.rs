@@ -33,6 +33,43 @@ pub enum Step {
     End(&'static str),
 }
 
+/// [`Step`] for whoever does not execute the commands, but passes them on: see [`Talk::next_raw`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum RawStep {
+    More,
+    Say(&'static str),
+    Pass(Raw),
+    End(&'static str),
+}
+
+/// A command as it was written.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Raw {
+    /// Without `;`, without the end of the line, and without the `<<` of a payload.
+    pub text: String,
+    pub payload: Option<RawPayload>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawPayload {
+    /// The line that ends it. None of its own lines is equal to it.
+    pub pattern: String,
+    pub text: String,
+}
+
+impl Raw {
+    /// The bytes that say the same to another connection, also behind other commands and a `;`: this one command and
+    /// nothing else.
+    pub fn written(&self) -> String {
+        match &self.payload {
+            // Before a `;` it was a word like any other, and at the end of a line it would not be.
+            None if let Some((before, pattern)) = payload_of(&self.text) => format!("{before}\\<<{pattern}\n"),
+            None => format!("{}\n", self.text),
+            Some(p) => format!("{}<<{pattern}\n{}{pattern}\n", self.text, p.text, pattern = p.pattern),
+        }
+    }
+}
+
 /// See the head of this file.
 #[derive(Debug)]
 pub struct Talk {
@@ -84,40 +121,82 @@ impl Talk {
     }
 
     pub fn next(&mut self, session: &Session) -> Step {
+        let raw = match self.next_raw(session.prompt().0) {
+            RawStep::More => return Step::More,
+            RawStep::Say(text) => return Step::Say(text),
+            RawStep::End(why) => return Step::End(why),
+            RawStep::Pass(raw) => raw,
+        };
+        match parse_command(&raw.text, raw.payload.as_ref().map(|p| p.text.as_str()), &self.limits) {
+            Ok(command) => Step::Run(command),
+            Err(_) => Step::End(TOO_MANY),
+        }
+    }
+
+    /// The next command as it was written, when all of its payload has come. `prompts`: the client is asked for
+    /// the lines of a payload.
+    pub fn next_raw(&mut self, prompts: bool) -> RawStep {
         loop {
             if self.payload.as_ref().is_some_and(|p| !p.is_whole) {
                 if let Err(why) = self.gather() {
-                    return Step::End(why);
+                    return RawStep::End(why);
                 }
                 if self.payload.as_ref().is_some_and(|p| !p.is_whole) {
                     // Once for all that has come together.
-                    let asks = session.prompt().0 && std::mem::take(&mut self.is_news);
-                    return if asks { Step::Say("+ ") } else { Step::More };
+                    let asks = prompts && std::mem::take(&mut self.is_news);
+                    return if asks { RawStep::Say("+ ") } else { RawStep::More };
                 }
             }
             if let Some(text) = self.line.pop_front() {
                 self.is_last = self.line.is_empty();
-                return self.command(&text);
+                return self.pass(text);
             }
             match self.take_line(self.limits.max_line_len) {
-                Err(()) => return Step::End(LINE_TOO_LONG),
-                Ok(None) => return Step::More,
+                Err(()) => return RawStep::End(LINE_TOO_LONG),
+                Ok(None) => return RawStep::More,
                 Ok(Some(line)) => {
                     if let Err(why) = self.begin(line) {
-                        return Step::End(why);
+                        return RawStep::End(why);
                     }
                 }
             }
         }
     }
 
-    fn command(&mut self, text: &str) -> Step {
+    fn pass(&mut self, text: String) -> RawStep {
         let payload = if self.is_last { self.payload.take() } else { None };
-        let Ok(payload) = payload.map(|p| String::from_utf8(p.text)).transpose() else { return Step::End(NO_TEXT) };
-        match parse_command(text, payload.as_deref(), &self.limits) {
-            Ok(command) => Step::Run(command),
-            Err(_) => Step::End(TOO_MANY),
+        let as_text = |p: Payload| Ok(RawPayload { pattern: String::from_utf8(p.pattern)?, text: String::from_utf8(p.text)? });
+        match payload.map(as_text).transpose() {
+            Ok(payload) => RawStep::Pass(Raw { text, payload }),
+            Err::<_, std::string::FromUtf8Error>(_) => RawStep::End(NO_TEXT),
         }
+    }
+
+    /// `first`, a command that was just given, with all that follows it on its line.
+    pub fn whole_line(&mut self, first: Raw) -> RawStep {
+        if self.is_last {
+            return RawStep::Pass(first);
+        }
+        let text = std::iter::once(first.text).chain(self.line.drain(..)).collect::<Vec<_>>().join(";");
+        self.is_last = true;
+        self.pass(text)
+    }
+
+    /// The rest of the line is not executed.
+    pub fn skip_line(&mut self) {
+        self.line.clear();
+        self.payload = None;
+        self.is_last = true;
+    }
+
+    /// What has come and was not looked at yet. The conversation goes on elsewhere.
+    pub fn into_rest(self) -> Vec<u8> {
+        self.input[self.at..].to_vec()
+    }
+
+    /// The command that was given last was the last one of its line.
+    pub fn is_last(&self) -> bool {
+        self.is_last
     }
 
     /// Cuts a line into its commands, and finds out whether a payload follows.
@@ -199,7 +278,7 @@ impl Talk {
 }
 
 /// An answer that ends with one line feed and has no empty line: such a line says that it is over.
-fn as_lines(text: String) -> String {
+pub fn as_lines(text: String) -> String {
     let mut text = text;
     if text.is_empty() {
         return text;

@@ -15,8 +15,8 @@ const SILENCE: Duration = Duration::from_secs(5);
 fn socket(admin: Admin, level: Level, token: Option<&str>, silence: Duration) -> SocketAddr {
     let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
-    let socket = CommandSocket { accept: listener.into(), level, severity: Severity::None, token: token.map(str::to_owned) };
-    Endpoint::new(admin).take_commands(vec![socket], silence);
+    let socket = CommandSocket { accept: listener.into(), rules: SocketRules { level, severity: Severity::None, token: token.map(str::to_owned) } };
+    Endpoint::new(admin).take_commands(vec![socket], None, silence);
     addr
 }
 
@@ -166,7 +166,7 @@ impl Events for Lines {
         Vec::new()
     }
     fn lines(&self, ring: &str) -> Option<Vec<Vec<u8>>> {
-        (ring == "buf0").then(|| self.0.lock().unwrap().clone())
+        (ring == "ops").then(|| self.0.lock().unwrap().clone())
     }
     fn follow(&self, ring: &str, _: bool) -> Option<Follower> {
         let all = RefCell::new(self.lines(ring)?.into_iter());
@@ -183,14 +183,14 @@ fn who_does_not_read_the_answer_loses_the_connection_and_the_others_do_not_wait_
     let lines = vec![vec![b'x'; 1 << 20]; 8];
     beside(|| socket(with_lines(lines), Level::Admin, Some(TOKEN), Duration::from_millis(500)), |addr| {
         let mut slow = connect(addr);
-        slow.write_all(format!("auth {TOKEN};show events buf0;show cli level\n").as_bytes()).unwrap();
+        slow.write_all(format!("auth {TOKEN};show events ops;show cli level\n").as_bytes()).unwrap();
         assert_eq!(socat(addr, &format!("auth {TOKEN};show cli level\n")), "\nadmin\n\n");
         std::thread::sleep(Duration::from_millis(1500));
         let mut got = Vec::new();
         let _ = slow.read_to_end(&mut got);
         assert!(got.len() < 8 << 20 && !got.ends_with(b"admin\n\n"), "{}", got.len());
         // Who reads gets all of it.
-        let whole = socat(addr, &format!("auth {TOKEN};show events buf0;show cli level\n"));
+        let whole = socat(addr, &format!("auth {TOKEN};show events ops;show cli level\n"));
         assert_eq!((whole.len(), whole.ends_with("\n\nadmin\n\n")), (1 + (8 << 20) + 8 + 1 + 7, true));
     });
 }
@@ -199,7 +199,7 @@ fn who_does_not_read_the_answer_loses_the_connection_and_the_others_do_not_wait_
 fn who_is_not_known_gets_no_more_than_a_reader_over_http() {
     let lines = vec![vec![b'x'; 1 << 20]; 8];
     beside(|| socket(with_lines(lines), Level::Admin, None, SILENCE), |addr| {
-        let said = socat(addr, "show events buf0;show cli level\n");
+        let said = socat(addr, "show events ops;show cli level\n");
         assert!(said.len() <= MAX_UNAUTH_API_REPLY + 200, "{}", said.len());
         assert!(said.ends_with("the rest is not run\n\n"), "{}", &said[said.len() - 200..]);
     });
@@ -212,16 +212,16 @@ fn a_ring_is_followed_until_a_key_is_pressed() {
         let mut s = connect(addr);
         s.write_all(b"prompt i\n").unwrap();
         until(&mut s, "\n");
-        s.write_all(b"show events buf0 -w\n").unwrap();
+        s.write_all(b"show events ops -w\n").unwrap();
         assert_eq!(until(&mut s, "line 4\n"), "line 0\nline 1\nline 2\nline 3\nline 4\n");
         s.write_all(b"\n").unwrap();
         assert_eq!(until(&mut s, "\n"), "\n");
         s.write_all(b"show cli level\n").unwrap();
         assert_eq!(until(&mut s, "\n\n"), "operator\n\n");
         // The end of the client's side stops it, too: nobody would ever know that it has gone.
-        assert_eq!(socat(addr, "show events buf0 -w\n").lines().count(), 5);
+        assert_eq!(socat(addr, "show events ops -w\n").lines().count(), 5);
         assert_eq!(socat(addr, "show events nope -w\n"), "No such event sink\n\n");
-        assert_eq!(socat(addr, "user;show events buf0 -w\n"), "\nPermission denied\n\n");
+        assert_eq!(socat(addr, "user;show events ops -w\n"), "\nPermission denied\n\n");
     });
 }
 

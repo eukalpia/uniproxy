@@ -33,6 +33,7 @@ mod udp_listeners;
 mod http3;
 mod log_forward;
 mod log_servers;
+mod master_cli;
 mod peers;
 mod rings;
 mod vrrp;
@@ -68,6 +69,8 @@ fn main() -> ExitCode {
         check(&args)
     } else if args.ca_cert {
         ca_cert(&args)
+    } else if !worker && args.no_supervisor && args.master.is_some() {
+        Err("-S is the command socket of the master process: start without --no-supervisor".into())
     } else if !worker && !args.no_supervisor {
         supervisor::run(&args)
     } else {
@@ -81,6 +84,9 @@ fn main() -> ExitCode {
         Err(e) => {
             note::quiet(false);
             note!("{e}");
+            if worker {
+                master_cli::line::report();
+            }
             ExitCode::FAILURE
         }
     };
@@ -197,6 +203,9 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     uniproxy_io::mem::release_free_memory();
     // Tell the workers before this one (if any), and the master, that this one serves.
     services.take_over();
+    if worker {
+        master_cli::line::report();
+    }
     uniproxy_io::inherit::signal_ready();
     if !worker {
         let systemd = notify::Systemd::from_env();

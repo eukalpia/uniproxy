@@ -1,7 +1,8 @@
 //! The state of one connection on the runtime API: its level, and the modes and settings that the
 //! client switched on.
 
-use crate::command::{PromptChange, PromptMode, Severity};
+use super::{PROMPT_USAGE, Response};
+use crate::command::{Command, PromptChange, PromptMode, Severity};
 use crate::level::Level;
 
 /// Per-connection state: the level the socket was opened with, the level the session has
@@ -109,4 +110,31 @@ impl Session {
         self.expert = false;
         self.experimental = false;
     }
+
+    /// Executes a command that is about nothing but the session, if `cmd` is one. Its level has been looked at.
+    pub(super) fn run(&mut self, cmd: &Command) -> Option<Response> {
+        match cmd {
+            Command::Quit => return Some(Response { close: true, ..Response::default() }),
+            Command::Echo(text) => return Some(Response::ok(format!("{text}\n"))),
+            Command::PromptHelp => return Some(Response::ok(PROMPT_USAGE)),
+            Command::ShowCliLevel => return Some(Response::ok(format!("{}\n", self.level.as_str()))),
+            Command::ExpertMode(v) => return Some(mode("expert-mode", *v, &mut self.expert)),
+            Command::ExperimentalMode(v) => return Some(mode("experimental-mode", *v, &mut self.experimental)),
+            Command::Prompt(change) => self.change_prompt(*change),
+            // Lowering is always allowed; raising has been refused by whoever looked at the level.
+            Command::SetLevel(target) => self.lower_to(*target),
+            Command::SetTimeoutCli(secs) => self.timeout_cli = Some(*secs),
+            Command::SetSeverity(s) => self.severity = *s,
+            _ => return None,
+        }
+        Some(Response::ok(""))
+    }
+}
+
+fn mode(name: &str, set: Option<bool>, on: &mut bool) -> Response {
+    let Some(set) = set else {
+        return Response::ok(format!("{name} is {}\n", if *on { "ON" } else { "OFF" }));
+    };
+    *on = set;
+    Response::ok("")
 }

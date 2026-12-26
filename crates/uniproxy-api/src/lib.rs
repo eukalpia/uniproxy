@@ -59,8 +59,8 @@ pub use command::{
     MapCmd, MapEntry, MapKind, PromptChange, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
     StatOpts, StatTarget, TableQuery, TrustOp, Weight,
 };
-pub use talk::{Step, Talk};
-pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, OF_OPERATORS, Response, Session, WAIT_USAGE, execute, is_left_out};
+pub use talk::{Raw, RawPayload, RawStep, Step, Talk};
+pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, OF_OPERATORS, Response, Session, WAIT_USAGE, execute, execute_alone, is_left_out};
 pub use level::Level;
 pub use roster::{Purged, Roster, RosterCmd};
 pub use errors::render_errors;

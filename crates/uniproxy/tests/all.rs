@@ -48,6 +48,7 @@ mod lists;
 mod log_forward;
 mod mail_alerts;
 mod master;
+mod master_cli;
 mod mirror;
 #[cfg(target_os = "linux")]
 mod marks;

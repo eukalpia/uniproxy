@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use uniproxy_api::{Command, EventsOptions, Level, Limits, Response, Session, Severity, Step, Talk};
 use uniproxy_buf::Buf;
-use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
+use uniproxy_io::ferry::Ferry;
+use uniproxy_rt::{self as rt, LocalAccept, OwnCalls, TcpStream};
 
 use crate::api::{self, Api};
 use crate::budget::{BytesGuard, MAX_ADMIN_REPLY, MAX_UNAUTH_API_REPLY};
@@ -47,6 +48,11 @@ const BUSY: &str = "Too many commands run at once, try again later.\n";
 /// A command socket, for the thread that serves it.
 pub struct CommandSocket {
     pub accept: LocalAccept,
+    pub rules: SocketRules,
+}
+
+/// What holds for the connections of a socket.
+pub struct SocketRules {
     /// What a connection may do.
     pub level: Level,
     /// The format of what is said about a command, until the connection sets another one.
@@ -64,15 +70,21 @@ struct Shared {
     silence: Duration,
 }
 
-/// Serves `sockets` until the process is told to stop.
-pub(crate) fn serve(endpoint: Endpoint, sockets: Vec<CommandSocket>, silence: Duration) {
+/// The first byte that the master gets on a connection that it has sent: from then on it is the worker's.
+pub const HELLO: u8 = b'1';
+
+/// Serves `sockets`, and the connections that the master sends on `line`, until the process is told to stop.
+pub(crate) fn serve(endpoint: Endpoint, sockets: Vec<CommandSocket>, line: Option<Ferry>, silence: Duration) {
     let shared = Rc::new(Shared { endpoint, waiting: Waiting::new(MOST), running: Rc::default(), silence });
-    for socket in sockets {
+    if let Some(line) = line {
+        rt::spawn(serve_master(shared.clone(), line));
+    }
+    for CommandSocket { accept, rules } in sockets {
         let shared = shared.clone();
         rt::spawn(async move {
-            let socket = Rc::new(socket);
-            while let Some((s, peer)) = socket.accept.accept_until_shutdown().await {
-                let talk = Connection::new(shared.clone(), socket.clone(), s, peer.ip());
+            let rules = Rc::new(rules);
+            while let Some((s, peer)) = accept.accept_until_shutdown().await {
+                let talk = Connection::new(shared.clone(), rules.clone(), s, peer.ip());
                 rt::spawn(talk.serve());
                 // One that has to go for it closes its connection first.
                 rt::yield_now().await;
@@ -81,9 +93,36 @@ pub(crate) fn serve(endpoint: Endpoint, sockets: Vec<CommandSocket>, silence: Du
     }
 }
 
+/// The master has looked at who gives the commands, and lowers the level of a connection itself.
+async fn serve_master(shared: Rc<Shared>, line: Ferry) {
+    let Ok(calls) = line.sock().map(OwnCalls::from_sock) else { return };
+    let rules = Rc::new(SocketRules { level: Level::Admin, severity: Severity::None, token: None });
+    let mut room = [0; 64];
+    loop {
+        let next = std::pin::pin!(calls.read(|_| line.recv(&mut room)));
+        let Some(got) = rt::until_shutdown(next).await else { return };
+        let socks = match got {
+            // There is no master any more.
+            Ok((0, _)) => return,
+            Ok((_, socks)) => socks,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+            Err(_) => return,
+        };
+        for sock in socks {
+            let talk = Connection::new(shared.clone(), rules.clone(), TcpStream::from_sock(sock), None);
+            rt::spawn(async move {
+                if talk.send_bytes(vec![HELLO]).await.is_ok() {
+                    talk.serve().await;
+                }
+            });
+        }
+        rt::yield_now().await;
+    }
+}
+
 struct Connection {
     shared: Rc<Shared>,
-    socket: Rc<CommandSocket>,
+    socket: Rc<SocketRules>,
     s: TcpStream,
     /// `None`: a program of this machine, through a unix socket.
     from: Option<IpAddr>,
@@ -99,7 +138,7 @@ struct Connection {
 struct Over;
 
 impl Connection {
-    fn new(shared: Rc<Shared>, socket: Rc<CommandSocket>, s: TcpStream, from: Option<IpAddr>) -> Connection {
+    fn new(shared: Rc<Shared>, socket: Rc<SocketRules>, s: TcpStream, from: Option<IpAddr>) -> Connection {
         let session = Session::new(socket.level).with_severity(socket.severity);
         let is_locked = socket.token.is_some();
         let mut new = Connection { shared, socket, s, from, talk: Talk::new(Limits::default()), session, is_locked, fresh: Some(Unanswered::new()) };
@@ -166,7 +205,11 @@ impl Connection {
 
     /// Sends `text`, as long as there is somebody who reads it.
     async fn send(&self, text: String) -> Result<(), Over> {
-        for piece in text.as_bytes().chunks(PIECE) {
+        self.send_bytes(text.into_bytes()).await
+    }
+
+    async fn send_bytes(&self, bytes: Vec<u8>) -> Result<(), Over> {
+        for piece in bytes.chunks(PIECE) {
             let sent = rt::timeout(self.silence(), self.s.send_all(Buf::from_vec(piece.to_vec()))).await;
             if !matches!(sent, Ok((Ok(()), _))) {
                 return Err(Over);

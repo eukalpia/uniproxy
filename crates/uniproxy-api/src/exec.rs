@@ -121,6 +121,13 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
     reply
 }
 
+/// Executes a command that is about the session alone, for whoever has no [`Backend`]. `None`: `cmd` is none of these.
+pub fn execute_alone(cmd: &Command, session: &mut Session) -> Option<Response> {
+    let mut reply = if session.level < cmd.required_level() { Response::err(PERMISSION_DENIED) } else { session.run(cmd)? };
+    feedback::prefix(cmd, session, &mut reply);
+    Some(reply)
+}
+
 fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Response {
     match cmd {
         Command::Invalid { message } => return Response::err(message.clone()),
@@ -133,29 +140,17 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         return Response::err(PERMISSION_DENIED);
     }
 
+    if let Some(reply) = session.run(cmd) {
+        return reply;
+    }
     match cmd {
         Command::Help(topic) => {
             let topic: Vec<&str> = topic.iter().flat_map(|t| t.split(' ')).collect();
             Response::ok(help::help(session.level, &topic))
         }
-        Command::Quit => Response { close: true, ..Response::default() },
         // Whoever keeps the connection looks at the token before it has anything executed.
         Command::Auth(_) => Response::err("No token is needed here.\n"),
         Command::Glued(of) => Response { glued: true, ..run(of, session, backend) },
-        Command::Echo(text) => Response::ok(format!("{text}\n")),
-        Command::Prompt(change) => {
-            session.change_prompt(*change);
-            Response::ok("")
-        }
-        Command::PromptHelp => Response::ok(PROMPT_USAGE),
-        Command::ExpertMode(v) => mode("expert-mode", *v, &mut session.expert),
-        Command::ExperimentalMode(v) => mode("experimental-mode", *v, &mut session.experimental),
-        Command::SetLevel(target) => {
-            // Lowering is always allowed; raising is refused by the permission check above.
-            session.lower_to(*target);
-            Response::ok("")
-        }
-        Command::ShowCliLevel => Response::ok(format!("{}\n", session.level.as_str())),
         Command::ShowAnon => Response::ok(match session.anon {
             None => "Anonymized mode disabled\n".to_string(),
             // The key is for operators, as in HAProxy: users see that the mode is on.
@@ -201,15 +196,6 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             let version = backend.info().get("Version").unwrap_or_default().to_string();
             Response::ok(format!("{version}\n"))
         }
-        Command::SetTimeoutCli(secs) => {
-            session.timeout_cli = Some(*secs);
-            Response::ok("")
-        }
-        Command::SetSeverity(s) => {
-            session.severity = *s;
-            Response::ok("")
-        }
-
         Command::ShowInfo(opts) => Response::ok(render::render_info(&backend.info(), opts)),
         Command::ShowStat(opts) => show_stat(opts, session.socket_level(), backend),
         Command::DumpStatsFile => match backend.dump_stats_file() {
@@ -394,6 +380,8 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::Unsupported { name } => Response::err(not_here(name)),
 
         Command::Invalid { .. } | Command::Unknown { .. } => unreachable!("handled above"),
+        Command::Quit | Command::Echo(_) | Command::Prompt(_) | Command::PromptHelp | Command::ExpertMode(_) | Command::ExperimentalMode(_) => Response::default(),
+        Command::SetLevel(_) | Command::ShowCliLevel | Command::SetTimeoutCli(_) | Command::SetSeverity(_) => Response::default(),
     }
 }
 
@@ -433,14 +421,6 @@ fn lookup_server<'a>(
 }
 
 /// `expert-mode [on|off]`: without an argument it tells whether the mode is on.
-fn mode(name: &str, set: Option<bool>, on: &mut bool) -> Response {
-    let Some(set) = set else {
-        return Response::ok(format!("{name} is {}\n", if *on { "ON" } else { "OFF" }));
-    };
-    *on = set;
-    Response::ok("")
-}
-
 fn server_command(cmd: &ServerCmd, backend: &mut dyn Backend) -> Response {
     let target = match cmd {
         ServerCmd::State { target, .. }

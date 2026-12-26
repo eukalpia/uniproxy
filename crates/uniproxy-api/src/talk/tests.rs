@@ -232,3 +232,35 @@ fn a_socket_begins_with_its_own_severity() {
     c.session = Session::new(Level::User).with_severity(Severity::Number);
     assert_eq!(c.say(b"operator\n"), "[3]: Permission denied\n\n");
 }
+
+/// The master gives the commands of its clients to a worker behind words that take their rights away.
+#[test]
+fn a_command_that_is_passed_on_stays_one_command() {
+    let limits = Limits { max_payload_len: 1000, ..Limits::default() };
+    let mut talk = Talk::new(limits);
+    talk.feed(b"a <<x;echo b\\;c \\\\;;set ssl cert a.pem <<end\nadmin\n\nuser;quit\nend\nshow info\\\n");
+    let (session, mut seen) = (Session::new(Level::Admin), Vec::new());
+    while let RawStep::Pass(raw) = talk.next_raw(false) {
+        let mut other = Talk::new(limits);
+        other.feed(format!("user -;{}", raw.written()).as_bytes());
+        assert!(matches!(other.next(&session), Step::Run(Some(Command::Glued(_)))), "{raw:?}");
+        let Step::Run(command) = other.next(&session) else { panic!("{raw:?}") };
+        assert_eq!((other.next(&session), other.is_last()), (Step::More, true), "{raw:?}");
+        seen.push(command.map(|c| format!("{c:?}")).unwrap_or_default());
+    }
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    assert!(seen[0].contains("\"<<x\"") && seen[1].contains("b;c") && seen[2].is_empty() && seen[4].contains("ShowInfo"), "{seen:?}");
+}
+
+#[test]
+fn the_rest_of_a_line_goes_along_or_is_left_out() {
+    let mut talk = Talk::new(Limits::default());
+    talk.feed(b"a;b \\; c;set map x <<\nk v\n\na;b;c <<\nd\n\ne\nf");
+    let RawStep::Pass(first) = talk.next_raw(false) else { panic!() };
+    let RawStep::Pass(all) = talk.whole_line(first) else { panic!() };
+    assert_eq!(all.written(), "a;b \\; c;set map x <<\nk v\n\n");
+    assert!(matches!(talk.next_raw(false), RawStep::Pass(raw) if raw.text == "a"));
+    talk.skip_line();
+    assert!(matches!(talk.next_raw(false), RawStep::Pass(raw) if raw.text == "e" && raw.payload.is_none()));
+    assert_eq!((talk.next_raw(false), talk.into_rest()), (RawStep::More, b"f".to_vec()));
+}

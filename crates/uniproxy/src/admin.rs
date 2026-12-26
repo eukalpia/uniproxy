@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_addr::Addr;
-use uniproxy_admin::{Admin, CliSocket, CommandSocket, Endpoint, Level, Severity};
+use uniproxy_admin::{Admin, CliSocket, CommandSocket, Endpoint, Level, Severity, SocketRules};
 use uniproxy_config::Config;
 use uniproxy_config::model::{self, AccessLevel, Address, ListenOptions, SeverityOutput, TcpKeepAlive};
 use uniproxy_rt::{Runtime, SharedListener, ThreadCtx, note};
 use uniproxy_tls::ServedCerts;
 
 use crate::certs::{self, Files};
+use crate::master_cli::line;
 use crate::tcp_listeners::listen;
 
 /// How long a client of the admin endpoint may take for its TLS handshake: as the head timeout
@@ -20,7 +21,7 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// Whether the configuration lets anybody give commands.
 pub(crate) fn is_wanted(config: &Config) -> bool {
-    config.listen.admin.is_some() || !config.listen.command_sockets.is_empty()
+    config.listen.admin.is_some() || !config.listen.command_sockets.is_empty() || line::is_here()
 }
 
 /// Every address that the thread of the admin endpoint listens on, with the options that count.
@@ -72,15 +73,17 @@ impl AdminSlot {
         let endpoint = Endpoint::new(admin);
         let sockets = doors.commands.into_iter().map(|(l, s)| CommandSocket {
             accept: l.local(&alone),
-            level: level(s.level),
-            severity: match s.severity_output {
-                SeverityOutput::None => Severity::None,
-                SeverityOutput::Number => Severity::Number,
-                SeverityOutput::String => Severity::String,
+            rules: SocketRules {
+                level: level(s.level),
+                severity: match s.severity_output {
+                    SeverityOutput::None => Severity::None,
+                    SeverityOutput::Number => Severity::Number,
+                    SeverityOutput::String => Severity::String,
+                },
+                token: s.token.map(|t| t.0),
             },
-            token: s.token.map(|t| t.0),
         });
-        endpoint.take_commands(sockets.collect(), doors.silence);
+        endpoint.take_commands(sockets.collect(), line::take(), doors.silence);
         let Some((l, tls)) = doors.http else { return };
         let accept = l.local(&alone);
         match tls {
@@ -105,7 +108,7 @@ fn level(level: AccessLevel) -> Level {
 }
 
 /// An address as HAProxy writes it in `show cli sockets`.
-fn as_haproxy(addr: Addr) -> String {
+pub(crate) fn as_haproxy(addr: Addr) -> String {
     match addr {
         Addr::Ip(a) if a.is_ipv4() => format!("ipv4@{a}"),
         Addr::Ip(a) => format!("ipv6@{a}"),

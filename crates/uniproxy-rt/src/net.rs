@@ -240,7 +240,8 @@ pub struct TcpStream {
 }
 
 impl TcpStream {
-    pub(crate) fn from_sock(s: Sock) -> TcpStream {
+    /// A connection that was made elsewhere, and does not block.
+    pub fn from_sock(s: Sock) -> TcpStream {
         TcpStream { sock: Registered::new(s), _place: None }
     }
 

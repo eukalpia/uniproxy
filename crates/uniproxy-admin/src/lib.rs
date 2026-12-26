@@ -190,7 +190,7 @@ pub fn server_state_text(proxies: &[Overview]) -> String {
     uniproxy_api::render_servers_state(&server_states(proxies))
 }
 
-pub use commands::CommandSocket;
+pub use commands::{CommandSocket, HELLO, SocketRules};
 pub use uniproxy_api::{CliSocket, Level, ServerState, Severity, state_file};
 
 impl Admin {
@@ -228,10 +228,10 @@ impl Endpoint {
         Endpoint { admin: Rc::new(admin), budget: Budget::default() }
     }
 
-    /// Serves these command sockets on this thread until the process is told to stop. `silence`: how long a
-    /// connection may say nothing, or not read its answer.
-    pub fn take_commands(&self, sockets: Vec<CommandSocket>, silence: Duration) {
-        commands::serve(self.clone(), sockets, silence);
+    /// Serves these command sockets on this thread until the process is told to stop, and the connections that the
+    /// master sends on `line`. `silence`: how long a connection may say nothing, or not read its answer.
+    pub fn take_commands(&self, sockets: Vec<CommandSocket>, line: Option<uniproxy_io::ferry::Ferry>, silence: Duration) {
+        commands::serve(self.clone(), sockets, line, silence);
     }
 
     /// Serves HTTP until the process is told to stop: a worker that a reload has replaced has the same socket as
