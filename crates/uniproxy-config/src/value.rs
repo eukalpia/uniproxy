@@ -71,6 +71,14 @@ pub fn parse_close_spread(s: &str) -> Result<CloseSpread, ValueError> {
 /// operational timeout or TTL, and small enough that `Instant::now() + d` cannot overflow.
 const MAX_DURATION_MS: u64 = 100 * 365 * 86_400_000;
 
+/// A duration that may be long, as that of a cookie: also `30d`.
+pub fn parse_long_duration(s: &str) -> Result<Duration, ValueError> {
+    match s.strip_suffix('d').and_then(|days| days.parse::<u64>().ok()).and_then(|days| days.checked_mul(24)) {
+        Some(hours) if !s.starts_with('0') && !s.starts_with('+') => parse_duration(&format!("{hours}h")),
+        _ => parse_duration(s),
+    }
+}
+
 pub fn parse_duration(s: &str) -> Result<Duration, ValueError> {
     let Some((digits, suffix)) = split_digits(s) else {
         return Err(ValueError::with_hint(

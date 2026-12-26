@@ -67,6 +67,7 @@ mod mirror;
 mod replace;
 mod peers;
 mod proxy_from;
+mod visitor_id;
 mod vrrp;
 
 use std::collections::HashMap;

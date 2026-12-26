@@ -111,5 +111,6 @@ mod timing_rules;
 mod ui;
 mod upgrade_connection;
 mod variables;
+mod visitor_id;
 mod upload_silence;
 mod websocket;

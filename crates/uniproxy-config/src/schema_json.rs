@@ -209,6 +209,7 @@ fn schema() -> Value {
             "forwardAuth": sites::forward_auth_schema(),
             "mirror": sites::mirror_schema(),
             "replace": sites::replace_schema(),
+            "visitorId": sites::visitor_id_schema(),
             "signed": signed::signed_schema(),
             "ssi": ssi::ssi_schema(),
             "traceUse": tracing::trace_use_schema(),

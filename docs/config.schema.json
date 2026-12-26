@@ -5579,6 +5579,9 @@
         },
         "uwsgi": {
           "$ref": "#/$defs/uwsgi"
+        },
+        "visitor_id": {
+          "$ref": "#/$defs/visitorId"
         }
       },
       "type": "object"
@@ -6653,6 +6656,78 @@
       },
       "required": [],
       "type": "object"
+    },
+    "visitorId": {
+      "anyOf": [
+        {
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "description": "Домен cookie: example.com — и для поддоменов.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "http_only": {
+              "default": true,
+              "description": "Скрипты страницы cookie не видят.",
+              "type": "boolean"
+            },
+            "max_age": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "session"
+                  ]
+                },
+                {
+                  "pattern": "^[1-9][0-9]*d$",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/duration"
+                }
+              ],
+              "default": "365d",
+              "description": "Сколько живёт cookie; session — до закрытия браузера."
+            },
+            "name": {
+              "default": "visitor",
+              "description": "Имя cookie.",
+              "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+              "type": "string"
+            },
+            "path": {
+              "default": "/",
+              "description": "Путь cookie.",
+              "pattern": "^/[A-Za-z0-9/._~-]*$",
+              "type": "string"
+            },
+            "same_site": {
+              "default": "lax",
+              "description": "Атрибут SameSite; off — без него.",
+              "enum": [
+                "lax",
+                "strict",
+                "none",
+                "off"
+              ]
+            },
+            "secure": {
+              "description": "Только по HTTPS. По умолчанию true, если у сайта есть TLS.",
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      ],
+      "description": "Случайный id посетителя в cookie. В журнале и правилах — var(txn.visitor_id)."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

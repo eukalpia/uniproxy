@@ -172,16 +172,43 @@ pub(super) fn uuid<'c>(_ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     Some(Sample::Str(uuid_text(version as u8)?.into_bytes().into()))
 }
 
-/// A UUID version 7 (time-ordered, RFC 9562) as text, for the identifier of a process. Not
-/// cryptographic, as all of this module.
+/// A UUID version 7 (time-ordered, RFC 9562) as text, for the identifier of a process.
 pub fn uuid_v7() -> Option<String> {
     uuid_text(7)
 }
 
+/// Random bytes of the system, which nobody can guess from others that they have seen: an identifier may
+/// open something (a session, a cart). They come for several at once, so that few cost a system call.
+fn random_bytes() -> [u8; 16] {
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::cell::RefCell;
+    thread_local! {
+        /// Those that are left are at the front.
+        static READY: RefCell<([u8; 256], usize)> = const { RefCell::new(([0; 256], 0)) };
+    }
+    READY.with_borrow_mut(|(ready, left)| {
+        if *left == 0 && SystemRandom::new().fill(ready).is_ok() {
+            *left = ready.len();
+        }
+        let mut b = [0u8; 16];
+        match left.checked_sub(b.len()) {
+            Some(rest) => {
+                b.copy_from_slice(&ready[rest..*left]);
+                ready[rest..*left].fill(0);
+                *left = rest;
+            }
+            // (The system has none, which does not happen: unique still.)
+            None => {
+                b[..8].copy_from_slice(&next_u64().to_be_bytes());
+                b[8..].copy_from_slice(&next_u64().to_be_bytes());
+            }
+        }
+        b
+    })
+}
+
 fn uuid_text(version: u8) -> Option<String> {
-    let mut b = [0u8; 16];
-    b[..8].copy_from_slice(&next_u64().to_be_bytes());
-    b[8..].copy_from_slice(&next_u64().to_be_bytes());
+    let mut b = random_bytes();
     if version == 7 {
         let millis = now()?.as_millis() as u64;
         b[..6].copy_from_slice(&millis.to_be_bytes()[2..]);

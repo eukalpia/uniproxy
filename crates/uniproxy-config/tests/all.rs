@@ -74,4 +74,5 @@ mod use_server;
 mod unix_sockets;
 mod values;
 mod tracing;
+mod visitor_id;
 mod vrrp;

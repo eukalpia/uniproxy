@@ -31,11 +31,12 @@ use super::spoe::decode_spoe_refs;
 use super::tls::{decode_client_auth, decode_tls};
 use super::tracing::decode_trace_use;
 use super::util::{block, fields, get, text, typed, valid_ident};
+use super::visitor_id::decode_visitor_id;
 
 const SITE_KEYS: &[&str] = &[
     "to", "files", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
     "http_request", "http_response", "http_after_response", "compress", "decompress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options", "fastcgi", "uwsgi", "scgi", "log", "alerts", "spoe", "forward_auth", "tracing", "max_body", "mirror", "replace", "signed", "ssi",
+    "unique_id", "captures", "options", "fastcgi", "uwsgi", "scgi", "log", "alerts", "spoe", "forward_auth", "tracing", "max_body", "mirror", "replace", "signed", "ssi", "visitor_id",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -153,6 +154,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
+    let visitor = decode_visitor_id(d, get(entries, "visitor_id"), !matches!(tls, Some(TlsMode::Off)));
     // With `to` the site's alerts are read by the one route, as its own keys; with `routes` they
     // are inherited by each route that has none of its own.
     let site_alerts = match (routes_entry, get(entries, "alerts")) {
@@ -229,6 +231,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
     if !files_ok {
         return None;
     }
+    let visitor = visitor?;
     if let (Some(e), Some(TlsMode::Off)) = (get(entries, "client_auth"), &tls) {
         d.err(e.key_pos, "client_auth вместе с tls: off: без TLS сертификат клиента не показать", None);
     }
@@ -268,9 +271,9 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         http: http?,
         response_headers: site_response?,
         acls: acls?,
-        http_request: site_req?,
+        http_request: visitor.request.into_iter().chain(site_req?).collect(),
         http_response: site_resp?,
-        http_after_response: site_after?,
+        http_after_response: site_after?.into_iter().chain(visitor.after).collect(),
     })
 }
 

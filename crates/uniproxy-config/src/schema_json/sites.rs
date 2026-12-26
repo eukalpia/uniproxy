@@ -67,6 +67,23 @@ pub(super) fn replace_schema() -> Value {
     json!({ "description": "Замена строк в телах ответов.", "anyOf": [{ "enum": ["off"] }, list, block] })
 }
 
+/// `visitor_id` of a site.
+pub(super) fn visitor_id_schema() -> Value {
+    let block = object(
+        json!({
+            "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "default": "visitor", "description": "Имя cookie." },
+            "max_age": { "anyOf": [{ "enum": ["session"] }, { "type": "string", "pattern": "^[1-9][0-9]*d$" }, { "$ref": "#/$defs/duration" }], "default": "365d", "description": "Сколько живёт cookie; session — до закрытия браузера." },
+            "domain": { "type": "string", "minLength": 1, "description": "Домен cookie: example.com — и для поддоменов." },
+            "path": { "type": "string", "pattern": "^/[A-Za-z0-9/._~-]*$", "default": "/", "description": "Путь cookie." },
+            "same_site": { "enum": ["lax", "strict", "none", "off"], "default": "lax", "description": "Атрибут SameSite; off — без него." },
+            "http_only": { "type": "boolean", "default": true, "description": "Скрипты страницы cookie не видят." },
+            "secure": { "type": "boolean", "description": "Только по HTTPS. По умолчанию true, если у сайта есть TLS." }
+        }),
+        &[],
+    );
+    json!({ "description": "Случайный id посетителя в cookie. В журнале и правилах — var(txn.visitor_id).", "anyOf": [{ "enum": ["on", "off"] }, block] })
+}
+
 /// Rules that tie `files` to the other keys of a route, or of a site in short form. `strip` needs a
 /// route with a prefix, which a site in short form is not.
 fn files_conditions(route: bool) -> Vec<Value> {
@@ -203,6 +220,7 @@ pub(super) fn site_schema() -> Value {
                 "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "415", "416", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
                 "additionalProperties": { "anyOf": [ { "type": "string", "minLength": 1 }, object(json!({ "loc": { "type": "string", "minLength": 1 }, "code": { "enum": [302, 303], "default": 302 } }), &["loc"]), object(json!({ "text": { "type": "string" }, "content_type": { "type": "string", "minLength": 1 }, "headers": { "type": "object", "additionalProperties": { "type": "string" } } }), &["text", "content_type"]) ] }
             },
+            "visitor_id": { "$ref": "#/$defs/visitorId" },
             "unique_id": object(json!({
                 "format": { "type": "string", "minLength": 1, "description": "Строка log-format: id запроса." },
                 "header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Заголовок, в который уходит id на бэкенд." }
