@@ -60,6 +60,44 @@ fn a_tracking_server_is_down_when_the_server_it_tracks_is_down() {
     });
 }
 
+/// A name with several addresses is several servers, and each of them takes the state of the one that it tracks. The one
+/// after them has a state of its own.
+#[test]
+fn every_replica_of_a_server_tracks_the_other_one() {
+    use uniproxy_config::model::Address;
+    rt::block_on(async {
+        let replicas: Vec<_> = (0..3).map(|_| backend(|_| ok("replica"))).collect();
+        let addrs: Vec<SocketAddr> = replicas.iter().map(|b| b.addr).collect();
+        let healthy = backend(|_| ok("tracked"));
+        let start = |target: SocketAddr, also: &str| {
+            let yaml = format!(
+                "sites:\n  a.test:\n    routes:\n      - name: ra\n        health: {{path: /up, every: 50ms, fall: 1, rise: 1}}\n        to:\n          - {{ addr: \"app.test:80\", replicas: 3, track: rb/s2 }}\n{also}  b.test:\n    routes:\n      - name: rb\n        health: {{path: /up, every: 50ms, fall: 1, rise: 1}}\n        to:\n          - {{ addr: \"{target}\", name: s2 }}\n"
+            );
+            let cfg = uniproxy_config::from_yaml(&yaml, "test.yaml").unwrap_or_else(|e| panic!("{e:?}"));
+            let svc = uniproxy_http::HttpService::build_with(&cfg, HttpOptions::default(), &|b| match &b.addr {
+                Address::Ip(addr) => Ok(vec![(*addr).into()]),
+                _ => Ok(addrs.iter().map(|a| (*a).into()).collect()),
+            });
+            let svc = std::sync::Arc::new(svc.unwrap());
+            check_servers(&svc);
+            front(&svc, None)
+        };
+        let own = backend(|_| ok("own"));
+        let (down, up, beside) = (start(dead(), ""), start(healthy.addr, ""), start(dead(), &format!("          - \"{}\"\n", own.addr)));
+        client(move || {
+            assert!(until_status(down, "a.test", 503), "all of them are down");
+            assert!(until_status(up, "a.test", 200));
+            (0..9).for_each(|_| assert_eq!(get_host(up, "a.test"), Some(200)));
+            assert!(until_status(beside, "a.test", 200), "the next server is no replica");
+        })
+        .await;
+        for b in &replicas {
+            let seen = b.seen.borrow();
+            assert!(!seen.is_empty() && seen.iter().all(|s| !s.head.starts_with("GET /up")), "each one is used, and none is checked");
+        }
+    });
+}
+
 /// Three clients of the server `s0`, which takes one request at a time, come at once. Returns how
 /// many of them it has served, and how many `s1`, which is idle.
 async fn three_clients_of_a_full_server(options: &str) -> (usize, usize) {

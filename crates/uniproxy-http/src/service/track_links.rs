@@ -40,8 +40,12 @@ pub(super) fn link_tracks(router: &Router, routes: &[RouteRt], firsts: &[Option<
                 return Err("track: нет серверов".into());
             };
             let target_server = route_server(&target.pool, tf[target_bi])?;
-            let tracker = route_server(&route.pool, mine[bi])?;
-            tracker.track(&target_server);
+            // A backend with `replicas` is several servers, up to the first one of the next backend.
+            let servers = route.pool.servers();
+            let end = mine.get(bi + 1).copied().unwrap_or(servers.len());
+            for tracker in servers.get(mine[bi]..end).unwrap_or_default() {
+                tracker.track(&target_server);
+            }
         }
     }
     Ok(())
