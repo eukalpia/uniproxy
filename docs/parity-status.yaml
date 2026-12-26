@@ -4813,11 +4813,11 @@
 "fetch-l5/ssl_c_chain_der":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert/chain.rs; тесты uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
-  note: "сертификат клиента и присланные сертификаты над ним, через которые он проверен, DER подряд, лист первым; HAProxy отдаёт всё, что клиент прислал, и на стороне сервера без листа (SSL_get_peer_cert_chain)"
+  note: "сертификат клиента и присланные сертификаты над ним, через которые он проверен, DER подряд, лист первым; HAProxy отдаёт всё, что клиент прислал"
 "fetch-l5/ssl_c_r_dn":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert/chain.rs (root_dn), crates/uniproxy-tls/src/way.rs; тесты uniproxy-tls/src/way/tests.rs, uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
-  note: "корень проверенной цепочки, как SSL_get0_verified_chain в HAProxy: последний из доверенных CA над сертификатом клиента"
+  note: "корень проверенной цепочки: последний из доверенных CA над сертификатом клиента"
 "fetch-l5/ssl_s_der":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тесты uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
