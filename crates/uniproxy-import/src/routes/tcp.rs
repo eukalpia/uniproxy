@@ -367,6 +367,7 @@ fn pool_of(p: &Proxy, name: &str, line: usize, backends: &HashMap<&str, &Proxy>,
     backends_out.iter_mut().for_each(|b| (b.maxqueue, b.pool_name) = (0, None));
     let health = health_of(back, &servers, &mut backends_out, true, cx)?;
     let balance = tcp_balance(back, cx)?;
+    super::persist::check_hash(back, &balance, &backends_out, cx);
     let stick = tcp_stick(back, cx)?;
     let retries = tcp_retries(back, cx)?;
     let backend_tls = share_tls(&servers, &mut backends_out, false, &health, cx)?;
