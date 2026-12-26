@@ -232,6 +232,27 @@ fn del_headers_bin_never_removes_a_framing_field() {
     assert_eq!(list(edits.request_headers()), pairs(&[("Content-Length", "5"), ("X-A", "1")]));
 }
 
+/// A part of such a name may be a part of others as well.
+#[test]
+fn del_headers_bin_with_a_method_never_removes_a_framing_field_either() {
+    let sent = [("Content-Length", "5"), ("Transfer-Encoding", "gzip"), ("Connection", "close"), ("Upgrade", "x"), ("Proxy-Authorization", "x")];
+    let others = [("Content-Type", "text/plain"), ("Proxy-Id", "1"), ("X-Upgrade-To", "2"), ("X-Encoding", "3")];
+    for (method, names, stays) in [
+        ("beg", &[&b"Content-"[..], b"Transfer", b"Conn", b"Up", b"Proxy-"][..], &others[2..]),
+        ("end", &[b"-Type", b"-Length", b"coding", b"tion", b"grade"], &others[1..3]),
+        ("sub", &[b"n", b"ox"], &others[2..3]),
+    ] {
+        let block: Vec<(&[u8], &[u8])> = names.iter().map(|n| (*n, &b""[..])).collect();
+        let mut ctx = with_block(self::block(&block));
+        for (name, value) in sent.iter().chain(&others) {
+            ctx = ctx.header(name, value);
+        }
+        let rs = parse(Phase::Request, &[&format!("del-headers-bin var(txn.blk) -m {method}")]).expect("parses");
+        let (_, edits) = run(&rs, &ctx);
+        assert_eq!(list(edits.request_headers()), pairs(&[&sent[..], stays].concat()), "{method}");
+    }
+}
+
 #[test]
 fn del_headers_bin_with_a_bad_block_answers_500() {
     let ctx = with_block(vec![3, b'a']).header("X-A", "1");
