@@ -28,5 +28,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "talk"
+path = "fuzz_targets/talk.rs"
+test = false
+doc = false
+bench = false
+
 # Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
 [workspace]

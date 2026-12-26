@@ -3,7 +3,7 @@
 
 use uniproxy_api::{
     AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, Level,
-    ParseError, PromptMode, RateLimit, ServerCmd, ServerRef, SessOf, SessQuery, StatTarget, Weight,
+    ParseError, PromptChange, PromptMode, RateLimit, ServerCmd, ServerRef, SessOf, SessQuery, StatTarget, Weight,
     parse_line, parse_line_with_payload, payload_pattern,
 };
 
@@ -38,20 +38,15 @@ fn session_commands() {
         Command::Help(Some("show info".into()))
     );
     assert_eq!(one("quit"), Command::Quit);
-    assert_eq!(one("prompt"), Command::Prompt(None));
-    assert_eq!(
-        one("prompt i"),
-        Command::Prompt(Some(PromptMode::Interactive))
-    );
-    assert_eq!(
-        one("prompt n"),
-        Command::Prompt(Some(PromptMode::NonInteractive))
-    );
-    assert_eq!(one("prompt p"), Command::Prompt(Some(PromptMode::Prompt)));
-    assert_eq!(
-        one("prompt timed"),
-        Command::Prompt(Some(PromptMode::Timed))
-    );
+    let prompt = |mode, timed| Command::Prompt(PromptChange { mode, timed });
+    assert_eq!(one("prompt"), prompt(None, false));
+    assert_eq!(one("prompt i"), prompt(Some(PromptMode::Interactive), false));
+    assert_eq!(one("prompt n"), prompt(Some(PromptMode::NonInteractive), false));
+    assert_eq!(one("prompt p"), prompt(Some(PromptMode::Prompt), false));
+    assert_eq!(one("prompt timed"), prompt(None, true));
+    assert_eq!(one("prompt timed i"), prompt(Some(PromptMode::Interactive), true));
+    assert_eq!(one("prompt i help"), Command::PromptHelp);
+    assert!(matches!(one("prompt x"), Command::Invalid { message } if message.starts_with("Usage: prompt ")));
     assert_eq!(one("echo hello world"), Command::Echo("hello world".into()));
     assert_eq!(one("expert-mode on"), Command::ExpertMode(Some(true)));
     assert_eq!(one("expert-mode off"), Command::ExpertMode(Some(false)));
@@ -663,11 +658,6 @@ fn level_names_round_trip() {
     assert_eq!(Level::parse("user"), Some(Level::User));
     assert_eq!(Level::parse("root"), None);
     assert!(Level::User < Level::Operator && Level::Operator < Level::Admin);
-}
-
-#[test]
-fn prompt_is_only_recorded_not_a_permission_change() {
-    assert_eq!(one("prompt p"), Command::Prompt(Some(PromptMode::Prompt)));
 }
 
 #[test]

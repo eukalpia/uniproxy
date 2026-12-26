@@ -280,17 +280,23 @@ pub enum Severity {
     String,
 }
 
-/// Prompt / interactive mode selector of `prompt`.
+/// How a connection goes on after a line of commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptMode {
-    /// `n`: one command, then the connection closes.
+    /// `n`: it ends.
     NonInteractive,
-    /// `i`: many commands, no prompt.
+    /// `i`: more lines may come, and there is no prompt.
     Interactive,
-    /// `p`: many commands with a prompt.
+    /// `p`: more lines may come, each after a prompt.
     Prompt,
-    /// `timed`: prompt with the uptime.
-    Timed,
+}
+
+/// `prompt [n|i|p|timed]*`. Without a mode it switches between `n` and `p`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PromptChange {
+    pub mode: Option<PromptMode>,
+    /// Shows the uptime in the prompt, or no more.
+    pub timed: bool,
 }
 
 /// One parsed command. Anything that is not understood is still a `Command`: documented but
@@ -299,8 +305,11 @@ pub enum PromptMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help(Option<String>),
-    Prompt(Option<PromptMode>),
+    Prompt(PromptChange),
+    PromptHelp,
     Quit,
+    /// `auth <token>`: opens a command socket that has a token. (HAProxy has none.)
+    Auth(Secret),
     Echo(String),
     /// `expert-mode [on|off]`; `None` means no argument was given.
     ExpertMode(Option<bool>),
@@ -308,6 +317,8 @@ pub enum Command {
     ExperimentalMode(Option<bool>),
     /// `operator` or `user`: lowers the session level.
     SetLevel(Level),
+    /// One of those that change the session, with `-` at its end: no empty line follows its (empty) answer.
+    Glued(Box<Command>),
     ShowCliLevel,
     /// `show anon`: the anonymized mode of the session, and its key to operators.
     ShowAnon,
@@ -498,12 +509,14 @@ pub enum Command {
 
 impl Command {
     /// The documented keyword this command is an instance of, used for permission checks.
-    /// `None` for `Unknown` and `Invalid`, which need no permission.
+    /// `None` for `Unknown`, `Invalid` and `Auth`, which need no permission.
     pub fn keyword(&self) -> Option<String> {
         use MapKind::{Acl, Map};
         let k = match self {
             Command::Help(_) => "help",
-            Command::Prompt(_) => "prompt",
+            Command::Prompt(_) | Command::PromptHelp => "prompt",
+            Command::Auth(_) => return None,
+            Command::Glued(of) => return of.keyword(),
             Command::Quit => "quit",
             Command::Echo(_) => "echo",
             Command::ExpertMode(_) => "expert-mode",

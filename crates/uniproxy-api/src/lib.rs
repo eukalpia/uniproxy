@@ -37,6 +37,7 @@ pub mod render;
 pub mod roster;
 pub mod sess;
 pub mod state_file;
+pub mod talk;
 pub mod trust;
 pub mod peers;
 pub mod vrrp;
@@ -52,9 +53,10 @@ pub use backend::{
 };
 pub use command::{
     AdminState, BackendCmd, Command, CounterScope, DataFilter, ErrorSide, Format, WaitCondition, FrontendCmd, HealthState, InfoOpts,
-    MapCmd, MapEntry, MapKind, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
+    MapCmd, MapEntry, MapKind, PromptChange, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
     StatOpts, StatTarget, TableQuery, TrustOp, Weight,
 };
+pub use talk::{Step, Talk};
 pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, Response, Session, WAIT_USAGE, execute};
 pub use level::Level;
 pub use roster::{Purged, Roster, RosterCmd};
@@ -71,6 +73,6 @@ pub use parse::{
     payload_pattern,
 };
 pub use render::{
-    render_activity, render_backends, render_cli_sockets, render_help, render_info,
+    render_activity, render_backends, render_cli_sockets, render_info,
     render_libs, render_servers_conn, render_servers_state, render_stat, render_threads, stat_begin, stat_end, stat_row,
 };

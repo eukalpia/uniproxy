@@ -7,6 +7,7 @@
 mod anon;
 mod env;
 mod feedback;
+mod help;
 mod maps;
 mod session;
 mod ocsp;
@@ -36,14 +37,15 @@ pub struct Response {
     /// True when the connection must be closed after this reply (`quit`, or a non-interactive
     /// session that has finished its command).
     pub close: bool,
+    /// Where an empty line follows every answer, none follows this one.
+    pub glued: bool,
 }
 
 impl Response {
     pub(crate) fn ok(text: impl Into<String>) -> Self {
         Response {
             text: text.into(),
-            error: false,
-            close: false,
+            ..Response::default()
         }
     }
 
@@ -51,7 +53,7 @@ impl Response {
         Response {
             text: text.into(),
             error: true,
-            close: false,
+            ..Response::default()
         }
     }
 }
@@ -79,6 +81,17 @@ fn get_var(name: &str, backend: &mut dyn Backend) -> Response {
     let shown: String = text.chars().take(SHOWN).map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '.' }).collect();
     Response::ok(format!("{name}: type={kind} value=<{shown}>\n"))
 }
+
+/// `prompt help`, as HAProxy prints it.
+pub(crate) const PROMPT_USAGE: &str = "Usage: prompt [help | n | i | p | timed]*
+Changes the default prompt and interactive mode. Available options:
+  help    display this help
+  n       set to single-command mode (no prompt, single command)
+  i       set to interactive mode only (no prompt, multi-command)
+  p       set to prompt+interactive mode (prompt + multi-command)
+  timed   toggle displaying the current date in the prompt
+Without any argument, toggles between n/i->p, p->n.
+";
 
 /// `wait -h`, as HAProxy prints it.
 pub const WAIT_USAGE: &str = "Usage: wait {-h|[-u] <duration>} [condition [args...]]
@@ -110,7 +123,9 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
 fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Response {
     match cmd {
         Command::Invalid { message } => return Response::err(message.clone()),
-        Command::Unknown { words } => return Response::err(render::unknown_command(words)),
+        Command::Unknown { words } => {
+            return Response::err(help::unknown(&words.iter().map(String::as_str).collect::<Vec<_>>()));
+        }
         _ => {}
     }
     if session.level < cmd.required_level() {
@@ -118,22 +133,25 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
     }
 
     match cmd {
-        Command::Help(topic) => Response::ok(render::render_help(session.level, topic.as_deref())),
-        Command::Quit => Response {
-            text: String::new(),
-            error: false,
-            close: true,
-        },
+        Command::Help(topic) => {
+            let topic: Vec<&str> = topic.iter().flat_map(|t| t.split(' ')).collect();
+            Response::ok(help::help(session.level, &topic))
+        }
+        Command::Quit => Response { close: true, ..Response::default() },
+        // Whoever keeps the connection looks at the token before it has anything executed.
+        Command::Auth(_) => Response::err("No token is needed here.\n"),
+        Command::Glued(of) => Response { glued: true, ..run(of, session, backend) },
         Command::Echo(text) => Response::ok(format!("{text}\n")),
-        Command::Prompt(mode) => {
-            session.prompt = *mode;
+        Command::Prompt(change) => {
+            session.change_prompt(*change);
             Response::ok("")
         }
+        Command::PromptHelp => Response::ok(PROMPT_USAGE),
         Command::ExpertMode(v) => mode("expert-mode", *v, &mut session.expert),
         Command::ExperimentalMode(v) => mode("experimental-mode", *v, &mut session.experimental),
         Command::SetLevel(target) => {
             // Lowering is always allowed; raising is refused by the permission check above.
-            session.level = *target;
+            session.lower_to(*target);
             Response::ok("")
         }
         Command::ShowCliLevel => Response::ok(format!("{}\n", session.level.as_str())),
