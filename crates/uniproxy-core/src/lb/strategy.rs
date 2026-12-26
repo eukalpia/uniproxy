@@ -60,6 +60,11 @@ fn pick_hrw(servers: &[Arc<Server>], elig: &[bool], key: u64) -> Option<usize> {
     best.map(|(_, i)| i)
 }
 
+/// The weight of the eligible servers together.
+fn weight_of(servers: &[Arc<Server>], elig: &[bool]) -> u64 {
+    servers.iter().zip(elig).filter(|(_, e)| **e).map(|(s, _)| u64::from(s.effective_weight())).sum()
+}
+
 impl Picker {
     /// Smooth WRR over the tier. Avoided servers are stepped over without resetting
     /// the state, so retries do not disturb the rotation.
@@ -128,37 +133,30 @@ impl Picker {
         Some(b)
     }
 
-    /// Power of N choices: N servers drawn at random among the eligible (with replacement); the
-    /// one with the lowest `active / weight` wins.
+    /// Power of N choices: N servers drawn at random by weight among the eligible (with replacement); the
+    /// one with the lowest `active / weight` wins, and of equals the first. So the weights count also
+    /// while nobody is busy.
     pub(super) fn pick_random_draws(&self, servers: &[Arc<Server>], elig: &[bool], draws: u32) -> Option<usize> {
-        let count = elig.iter().filter(|&&e| e).count();
-        if count == 0 {
-            return None;
+        let total = weight_of(servers, elig);
+        let mut best = self.draw(servers, elig, total)?;
+        for _ in 1..draws {
+            let i = self.draw(servers, elig, total)?;
+            let (si, sb) = (&servers[i], &servers[best]);
+            let lhs = u64::from(si.active()) * u64::from(sb.effective_weight());
+            let rhs = u64::from(sb.active()) * u64::from(si.effective_weight());
+            if lhs < rhs {
+                best = i;
+            }
         }
-        let mut best: Option<usize> = None;
-        for _ in 0..draws.max(1) {
-            let r = ((u128::from(self.next_random()) * count as u128) >> 64) as usize;
-            let i = elig.iter().enumerate().filter(|(_, e)| **e).nth(r).map(|(i, _)| i)?;
-            best = Some(match best {
-                None => i,
-                Some(b) => {
-                    let (si, sb) = (&servers[i], &servers[b]);
-                    let lhs = u64::from(si.active()) * u64::from(sb.effective_weight());
-                    let rhs = u64::from(sb.active()) * u64::from(si.effective_weight());
-                    if lhs < rhs { i } else { b }
-                }
-            });
-        }
-        best
+        Some(best)
     }
 
     pub(super) fn pick_random(&self, servers: &[Arc<Server>], elig: &[bool]) -> Option<usize> {
-        let total: u64 = servers
-            .iter()
-            .zip(elig)
-            .filter(|(_, e)| **e)
-            .map(|(s, _)| u64::from(s.effective_weight()))
-            .sum();
+        self.draw(servers, elig, weight_of(servers, elig))
+    }
+
+    /// One of the eligible servers at random, by weight; `total` is the weight of them all.
+    fn draw(&self, servers: &[Arc<Server>], elig: &[bool], total: u64) -> Option<usize> {
         if total == 0 {
             return None;
         }

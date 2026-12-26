@@ -489,3 +489,16 @@ fn tracking_cycles_and_self_tracking_are_refused() {
     c.set_up(false);
     assert!(!a.is_up() && !b.is_up() && !c.is_up());
 }
+
+/// While nothing is held all are equally loaded, and the weights still say who gets how much.
+#[test]
+fn random_draws_go_by_the_weights_when_nobody_is_busy() {
+    let p = pool(&[(1001, 1, false), (1002, 99, false)], Algo::RandomDraws(2));
+    let picker = p.picker(0);
+    let canary = (0..10_000).filter(|_| picker.pick(client(1), &[]).unwrap().index() == 0).count();
+    assert!((20..300).contains(&canary), "one of a hundred: {canary}");
+    // And under load it gets no more than its share either.
+    let held: Vec<_> = (0..1000).map(|_| picker.pick(client(1), &[]).unwrap()).collect();
+    let canary = held.iter().filter(|l| l.index() == 0).count();
+    assert!((1..40).contains(&canary), "about ten of a thousand: {canary}");
+}
