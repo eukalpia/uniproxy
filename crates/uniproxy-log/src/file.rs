@@ -130,7 +130,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("uniproxy-log-stdout-{}", std::process::id()));
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "file::tests::standard_output_in_a_file_is_opened_once", "--nocapture"]).env(CHILD, "1");
-        let status = child.stdout(File::create(&path).unwrap()).status().unwrap();
+        // (To the end of it, as a shell does with `>>`: the child has two ways to the file on Linux.)
+        let output = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        let status = child.stdout(output).status().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(status.success() && text.contains("a line of the log"), "{text}");
