@@ -21,7 +21,7 @@ use crate::routes::Built;
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    NodeKey,
+    Affinity, NodeKey,
     Action, Address, Balance, ByName, Compress, CompressAlgo, Decompress, Dns, EmailAlerts, Opening, FastcgiAppDef, FastcgiSource, FastcgiUse,
     HashConfig, HashFunction, HashMethod, MailersDef, PathMatch, Route, Site, SiteCache,
     SyslogLevel, TcpClientTimeouts, TcpListener, TcpPool, TcpRoute, TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
@@ -79,6 +79,11 @@ fn hash(h: &HashConfig) -> String {
         NodeKey::AddrPort => Some("addr-port"),
     };
     factor.extend(key.map(|key| format!(", key: {key}")));
+    factor.push_str(match h.affinity {
+        Affinity::MaxConn => "",
+        Affinity::Always => ", affinity: always",
+        Affinity::MaxQueue => ", affinity: maxqueue",
+    });
     format!("{{method: {method}, function: {function}, avalanche: {}{factor}}}", h.avalanche)
 }
 

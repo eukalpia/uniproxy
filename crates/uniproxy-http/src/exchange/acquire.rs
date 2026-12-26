@@ -187,6 +187,7 @@ impl<'a> Choice<'a> {
         let picker = self.picker;
         let failure = |e| match e {
             PickError::QueueTimeout => Fail::Answer(503, "sQ"),
+            PickError::QueueFull => Fail::Answer(503, "SQ"),
             PickError::NoServer => Fail::Answer(503, "SC"),
         };
         if let Some(server) = self.meant(tries)

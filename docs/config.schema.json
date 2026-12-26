@@ -1496,6 +1496,16 @@
     "hash": {
       "additionalProperties": false,
       "properties": {
+        "affinity": {
+          "default": "maxconn",
+          "description": "Что делать, когда сервер ключа занят (hash-preserve-affinity в HAProxy). maxconn: взять следующий для этого ключа; always: ждать в очереди своего сервера; maxqueue: ждать, пока его очередь не полна (maxqueue сервера).",
+          "enum": [
+            "maxconn",
+            "always",
+            "maxqueue"
+          ],
+          "type": "string"
+        },
         "avalanche": {
           "description": "Дополнительно перемешать результат функции. По умолчанию true, при function: none — false.",
           "type": "boolean"

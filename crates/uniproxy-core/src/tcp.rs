@@ -363,7 +363,11 @@ async fn connect_with_retries(
         let lease = match picked {
             Ok(lease) => lease,
             Err(e) => {
-                visit.end = if e == PickError::QueueTimeout { "sQ" } else { "SC" };
+                visit.end = match e {
+                    PickError::QueueTimeout => "sQ",
+                    PickError::QueueFull => "SQ",
+                    PickError::NoServer => "SC",
+                };
                 return None;
             }
         };

@@ -11,7 +11,7 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 98 | 22 | 30 | 131 | 38 | 73.9% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 111 | 42 | 22 | 5 | 21 | 78.6% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 112 | 42 | 22 | 5 | 20 | 79.1% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
 | Опции server и default-server (5.2) | 129 | 96 | 16 | 2 | 5 | 10 | 85.5% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1398** | **218** | **77** | **228** | **114** | **87.7%** |
+| **Итого** | **2035** | **1399** | **218** | **77** | **228** | **113** | **87.7%** |
 
 ## Обозначения статусов
 
@@ -431,7 +431,7 @@
 | `fullconn` | 4.1 (стр. 6592) | partial | fullconn -> crates/uniproxy-core/src/lb/pool.rs (Server::limit); тест minconn_ramps_the_limit_with_the_pool_load; конфиг options_are_read | HTTP и TCP; без fullconn берётся автоматическое значение: 10 % от maxconn слушателя (HAProxy: суммы maxconn всех фронтендов, которые ведут на бэкенд; импорт переносит только один фронтенд, поэтому при общем бэкенде значение меньше) |
 | `guid` | 4.1 (стр. 6593) | partial | routes[].guid и tcp[].guid -> crates/uniproxy-config/src/decode/server_ids.rs; тесты a_route_guid_and_a_server_guid_share_one_namespace, a_bad_guid_on_a_route_is_an_error (crates/uniproxy-config/tests/names.rs), guid_is_unique_in_the_whole_configuration (crates/uniproxy-config/tests/server_ids.rs), a_guid_repeated_in_haproxy_cfg_names_the_earlier_line (crates/uniproxy-import/tests/ids.rs) | одно пространство имён со всеми объектами; HAProxy не показывает guid в show stat и не принимает его в командах, поэтому здесь тоже нет; HTTP-фронтенды guid не имеют |
 | `hash-balance-factor` | 4.1 (стр. 6594) | done | hash.balance_factor -> crates/uniproxy-core/src/lb/hashed.rs (bound); импорт: crates/uniproxy-import/src/interp/hash.rs; тесты a_popular_key_spills_over_when_its_server_has_more_than_its_share, balance_factor_is_never_exceeded_while_leases_are_held | для consistent и rendezvous; map-based не учитывает, как HAProxy; для random и TCP нет |
-| `hash-preserve-affinity` | 4.1 (стр. 6595) | todo |  |  |
+| `hash-preserve-affinity` | 4.1 (стр. 6595) | done | hash: { affinity: maxconn, always, maxqueue } -> crates/uniproxy-core/src/lb/picker.rs (wait_for_own); тесты a_key_waits_for_its_own_server_or_goes_on_as_affinity_says, who_waits_for_a_server_that_goes_away_gets_another, affinity_is_one_of_three_words, hash_preserve_affinity_is_carried_with_its_default | действует с любым hash-type (в HAProxy только с consistent). По умолчанию у нас maxconn; импорт пишет always, как по умолчанию в HAProxy, если у сервера есть maxconn. Когда заняты все, maxconn ждёт в общей очереди, а не у последнего сервера кольца |
 | `hash-type` | 4.1 (стр. 6596) | done | hash.method/function/avalanche -> crates/uniproxy-core/src/lb/hashed.rs, crates/uniproxy-http/src/service.rs (HashKey); импорт: crates/uniproxy-import/src/interp/hash.rs; тесты hash_method_and_function_decide_the_server, map_based_picks_the_slot_of_hash_mod_len, consistent_moves_only_the_keys_of_a_server_that_goes_down, table_is_rebuilt_only_when_the_set_or_a_weight_changes | по умолчанию у нас rendezvous и wt6 с avalanche, у HAProxy map-based и sdbm; для source функция не используется; в TCP блока hash нет |
 | `http-after-response` | 4.1 (стр. 6597) | done | crates/uniproxy-http/src/exchange/respond.rs (response_rules, after_reply); тесты a_cache_hit_gets_the_after_response_rules, the_cache_keeps_the_response_from_before_the_after_response_rules, after_response_edits_the_404_of_a_route_miss, after_response_edits_the_503_of_a_dead_backend, after_response_edits_proxied_responses_after_http_response, route_after_response_rules_run_for_that_route_only, after_response_also_edits_the_replies_of_deny_rules | правила выполняются на ответах бэкенда, файлов и кеша и на ответах самого прокси (deny, return, 403, 404, 413, 503). Кеш хранит ответ до них. Запрос, который не удалось разобрать, получает 400 без правил, как в HAProxy. Сжатие решается до этих правил, а в HAProxy после них |
 | `http-check comment` | 4.1 (стр. 6598) | partial | health.expect[].comment -> crates/uniproxy-core/src/health/http_probe.rs (http_verdict), crates/uniproxy-import/src/interp/check_expect.rs; тест the_comment_of_a_failed_http_rule_is_in_the_reason (crates/uniproxy-core/tests/health_comments.rs) | относится к следующим expect и попадает в причину сбоя; перед http-check connect — текст этого соединения (health.comment для первого, link comment для следующих); comment у send не выводится (HAProxy выводит его при сбое send; формат причины без кавычек: `comment: X`, как у expect) |

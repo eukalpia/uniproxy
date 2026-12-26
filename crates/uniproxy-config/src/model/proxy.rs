@@ -222,6 +222,20 @@ pub struct HashConfig {
     pub balance_factor: Option<u32>,
     /// `key`: what a server's points of the `consistent` ring are made of (HAProxy `hash-key`).
     pub key: NodeKey,
+    /// `affinity` (HAProxy `hash-preserve-affinity`).
+    pub affinity: Affinity,
+}
+
+/// Whether a key stays with its server while that one is full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Affinity {
+    /// No: a server that is full is passed over. Our default.
+    #[default]
+    MaxConn,
+    /// It waits in the queue of its server, whatever the length of that. HAProxy's default.
+    Always,
+    /// It does, unless as many wait there as may (`maxqueue` of the server).
+    MaxQueue,
 }
 
 /// `hash.key` of `method: consistent`.
@@ -241,7 +255,7 @@ pub enum NodeKey {
 
 impl Default for HashConfig {
     fn default() -> Self {
-        HashConfig { method: HashMethod::default(), function: HashFunction::default(), avalanche: true, balance_factor: None, key: NodeKey::Name }
+        HashConfig { method: HashMethod::default(), function: HashFunction::default(), avalanche: true, balance_factor: None, key: NodeKey::Name, affinity: Affinity::MaxConn }
     }
 }
 

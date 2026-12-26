@@ -94,3 +94,11 @@ fn hash_is_refused_with_redirect() {
     let e = errors(src);
     assert!(e.iter().any(|m| m.contains("\"hash\"") && m.contains("redirect")), "{e:?}");
 }
+
+#[test]
+fn affinity_is_one_of_three_words() {
+    let of = |body: &str| proxy(&load(&with_hash(body))).hash.affinity;
+    assert_eq!(of("      method: consistent\n"), Affinity::MaxConn);
+    assert_eq!((of("      affinity: always\n"), of("      affinity: maxqueue\n")), (Affinity::Always, Affinity::MaxQueue));
+    assert!(errors(&with_hash("      affinity: never\n")).iter().any(|m| m.contains("affinity")));
+}

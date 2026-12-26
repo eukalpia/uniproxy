@@ -969,7 +969,7 @@ HAProxy: для них ставьте `normalize-uri` первым правил�
 | Ключ | По умолчанию | Значения |
 |---|---|---|
 | `balance` | `round-robin` | `round-robin`, `least-conn`, `random` (или `random draws N`), `source`, `uri` (с `len N`, `depth N`, `whole`, `path-only`), `url_param:<имя>`, `header:<имя>` или `hdr(<имя>) use_domain_only`, `first` |
-| `hash` | нет | блок `{method, function, avalanche, balance_factor, key}` для `source`, `uri`, `url_param`, `header`; см. «Выбор по хешу» |
+| `hash` | нет | блок `{method, function, avalanche, balance_factor, key, affinity}` для `source`, `uri`, `url_param`, `header`; см. «Выбор по хешу» |
 | `use_server` | нет | список `имя [if\|unless <условие>]`: направить запрос на бэкенд с этим `name:`; см. «Выбор сервера» |
 | `force_persist` | нет | список `if\|unless <условие>`: слать на сервер cookie, даже если он недоступен |
 | `ignore_persist` | нет | список `if\|unless <условие>`: cookie в этом запросе игнорируется |
@@ -1805,6 +1805,7 @@ HTTP/2 — получит HTTP/1.1. Соединение к бэкенду об�
 | `function` | `wt6` | `sdbm`, `djb2`, `wt6`, `crc32` или `none` (ключ — десятичное число). Для `source` не используется |
 | `avalanche` | `true` | перемешать биты результата; при `function: none` — `false` |
 | `balance_factor` | `0` | предел нагрузки сервера в процентах от средней (больше 100): `150` — не больше полутора средних, лишнее уходит на следующий сервер для этого ключа. Защищает от одного популярного ключа. `map-based` его не учитывает |
+| `affinity` | `maxconn` | сервер ключа занят (`max_connections`): `maxconn` — запрос идёт на следующий сервер для этого ключа; `always` — ждёт в очереди своего сервера (так по умолчанию в HAProxy), а когда она полна (`maxqueue` сервера) — `503`; `maxqueue` — ждёт, пока очередь не полна, потом берёт следующий сервер. Для кешей и сессий в памяти сервера, где чужой сервер хуже ожидания |
 | `key` | `name` | из чего точки сервера на кольце `consistent`: `name` — адрес, как записан (перестановка серверов ничего не сдвигает); `id`, `id32`, `guid`, `addr`, `addr-port` — как `hash-key` HAProxy, ключи клиентов ложатся на те же серверы, что и там. Для `addr` и `addr-port` у сервера по имени берётся адрес на момент постройки кольца, и смена адреса в DNS кольцо не перестраивает |
 
 **TLS к бэкендам** включается `https://` или `tls: true`. Сертификат бэкенда проверяется всегда —
@@ -3311,7 +3312,7 @@ tcp:
 | `to` | — | серверы пула по умолчанию: его берут соединения, которые не подошли ни к одному маршруту. Обязательно, если нет `routes` |
 | `routes` | нет | маршруты к своим пулам серверов, см. «Маршруты TCP» ниже |
 | `balance` | `round-robin` | `round-robin`, `static-rr`, `least-conn`, `random`, `source`, `first`, `hash <выражение>` (`src`, `req.payload(0,4)`, `req.ssl_sni` …), `rdp-cookie[(<имя>)]`. Выражение, которое читает HTTP (`req.hdr`, `path` …), — ошибка загрузки |
-| `hash` | нет | блок `{method, function, avalanche, balance_factor, key}` для `hash` и `rdp-cookie` |
+| `hash` | нет | блок `{method, function, avalanche, balance_factor, key, affinity}` для `hash` и `rdp-cookie` |
 | `persist_rdp_cookie` | нет | `true` или `<имя>` (по умолчанию `msts`): сервер, названный RDP-cookie клиента (адрес и порт), берётся даже недоступный; см. ниже |
 | `allbackups` | `false` | все резервные серверы принимают клиентов, а не только первый свободный |
 | `fullconn` | 10 % от `max_connections` | нагрузка, при которой серверы с `minconn` доходят до своего `max_connections` (как у HAProxy: 10 % от суммы maxconn фронтендов) |

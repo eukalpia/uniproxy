@@ -705,6 +705,16 @@ pub fn parse_hash_function(s: &str) -> Result<HashFunction, ValueError> {
     }
 }
 
+/// `hash.affinity`: the words of HAProxy's `hash-preserve-affinity`.
+pub fn parse_affinity(s: &str) -> Result<Affinity, ValueError> {
+    match s {
+        "maxconn" => Ok(Affinity::MaxConn),
+        "always" => Ok(Affinity::Always),
+        "maxqueue" => Ok(Affinity::MaxQueue),
+        _ => Err(ValueError::with_hint(format!("affinity: неизвестное значение \"{s}\""), "maxconn, always или maxqueue")),
+    }
+}
+
 /// `hash.balance_factor`: `0` выключает ограничение. Как в HAProxy (`cfgparse-listen.c`), иначе
 /// значение должно быть больше 100: 1..=100 отвергается.
 pub fn parse_hash_balance_factor(s: &str) -> Result<Option<u32>, ValueError> {

@@ -7158,6 +7158,10 @@
   status: replaced
   ours: "кнопки ready/drain/maint в /ui, права по api.token; тест dashboard_reads_the_fields_it_needs_and_its_commands_work_with_the_names_stats_report"
   note: "вместо ACL-условия — токен"
+"proxy/hash-preserve-affinity":
+  status: done
+  ours: "hash: { affinity: maxconn, always, maxqueue } -> crates/uniproxy-core/src/lb/picker.rs (wait_for_own); тесты a_key_waits_for_its_own_server_or_goes_on_as_affinity_says, who_waits_for_a_server_that_goes_away_gets_another, affinity_is_one_of_three_words, hash_preserve_affinity_is_carried_with_its_default"
+  note: "действует с любым hash-type (в HAProxy только с consistent). По умолчанию у нас maxconn; импорт пишет always, как по умолчанию в HAProxy, если у сервера есть maxconn. Когда заняты все, maxconn ждёт в общей очереди, а не у последнего сервера кольца"
 
 # ---------------------------------------------------------------- fetch-dev
 "fetch-dev/internal.htx.data":

@@ -88,7 +88,7 @@ pub(crate) use self::use_backend::CondSrc;
 
 use self::acl::acl;
 use self::balance::balance_directive;
-use self::hash::{hash_factor_directive, hash_type_directive};
+use self::hash::{affinity_directive, hash_factor_directive, hash_type_directive};
 pub(crate) use self::bind::Bind;
 use self::bind::bind;
 use self::check_more::{http_check, tcp_check};
@@ -195,6 +195,8 @@ pub struct Proxy {
     pub hash_type: Option<(uniproxy_config::model::HashConfig, usize)>,
     /// `hash-balance-factor`: `None` — 0 (выключено); и строка.
     pub hash_factor: Option<(Option<u32>, usize)>,
+    /// `hash-preserve-affinity`
+    pub hash_affinity: Option<uniproxy_config::model::Affinity>,
     pub check: Option<Check>,
     /// Таймауты в миллисекундах: ключ — имя директивы (`connect`, `server`, ...), значение и строка.
     pub timeouts: HashMap<String, (u64, usize)>,
@@ -265,6 +267,7 @@ impl Proxy {
             balance: None,
             hash_type: None,
             hash_factor: None,
+            hash_affinity: None,
             check: None,
             timeouts: HashMap::new(),
             maxconn: None,
@@ -443,6 +446,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "default-server" => default_server(p, d, cx, inherited),
         "balance" => balance_directive(p, d, cx, inherited),
         "hash-type" => hash_type_directive(p, d, cx, inherited),
+        "hash-preserve-affinity" => affinity_directive(p, d, cx, inherited),
         "hash-balance-factor" => hash_factor_directive(p, d, cx, inherited),
         "default_backend" => default_backend(p, d, cx, inherited),
         "use_backend" => {

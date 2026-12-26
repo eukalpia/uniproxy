@@ -411,6 +411,7 @@ pub(super) fn hash_schema() -> Value {
         "function": { "enum": ["sdbm", "djb2", "wt6", "crc32", "none"], "default": "wt6", "description": "Хеш-функция ключа запроса (balance uri, header, url_param). none: ключ — десятичное число." },
         "avalanche": { "type": "boolean", "description": "Дополнительно перемешать результат функции. По умолчанию true, при function: none — false." },
         "key": { "type": "string", "enum": ["name", "id", "id32", "guid", "addr", "addr-port"], "default": "name", "description": "Из чего точки сервера на кольце consistent (hash-key в HAProxy)." },
+        "affinity": { "type": "string", "enum": ["maxconn", "always", "maxqueue"], "default": "maxconn", "description": "Что делать, когда сервер ключа занят (hash-preserve-affinity в HAProxy). maxconn: взять следующий для этого ключа; always: ждать в очереди своего сервера; maxqueue: ждать, пока его очередь не полна (maxqueue сервера)." },
         "balance_factor": { "type": "integer", "minimum": 0, "maximum": 4294967295u32, "description": "Ограничение нагрузки сервера в процентах от средней (HAProxy hash-balance-factor). 0 — выключено; 1..100 отвергается, как в HAProxy. Для consistent и rendezvous; map-based игнорирует." }
     }), &[])
 }

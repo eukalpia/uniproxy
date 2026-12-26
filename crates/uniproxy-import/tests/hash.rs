@@ -92,3 +92,19 @@ fn hash_key_of_the_servers_becomes_the_key_of_the_ring_and_non_stick_is_carried(
     assert!(has_warning(&d, 9, "check-reuse-pool"), "{d:#?}");
     assert_eq!(only_proxy(&cfg, "*").hash.key, uniproxy_config::model::NodeKey::Name);
 }
+
+/// HAProxy lets a key wait for its server unless told otherwise. It is said where a server can be full.
+#[test]
+fn hash_preserve_affinity_is_carried_with_its_default() {
+    use uniproxy_config::model::Affinity;
+    let of = |lines: &str, server: &str| {
+        let src = format!("defaults\n    mode http\nfrontend web\n    bind :8080\n    acl a hdr(host) -i a.example.com\n    use_backend app if a\nbackend app\n    {lines}\n    server s1 10.0.0.1:80 {server}\n");
+        only_proxy(&ok(&src).0, "a.example.com").hash.affinity
+    };
+    assert_eq!(of("balance uri", "maxconn 5"), Affinity::Always);
+    assert_eq!(of("balance uri\n    hash-preserve-affinity maxconn", "maxconn 5"), Affinity::MaxConn);
+    assert_eq!(of("balance source\n    hash-preserve-affinity maxqueue", "maxconn 5 maxqueue 2"), Affinity::MaxQueue);
+    assert_eq!((of("balance uri", ""), of("balance roundrobin", "maxconn 5")), (Affinity::MaxConn, Affinity::MaxConn));
+    let bad = "listen web\n    mode http\n    bind :8080\n    balance source\n    hash-preserve-affinity never\n    server s1 10.0.0.1:80\n";
+    assert!(fail(bad).iter().any(|d| d.message.contains("hash-preserve-affinity")));
+}
