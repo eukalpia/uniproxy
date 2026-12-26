@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -194,6 +194,24 @@ pub struct Faults {
     pub flushed: AtomicUsize,
     pub no_read: AtomicBool,
     pub created: AtomicUsize,
+    /// Happens once, when a file has been opened and nobody has read it yet.
+    pub after_open: Hook,
+    /// Happens once, when the system has told of the files of a directory and nobody has heard it yet.
+    pub after_listing: Hook,
+}
+
+pub type Hook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+pub fn set(hook: &Hook, what: impl FnOnce() + Send + 'static) {
+    *hook.lock().unwrap() = Some(Box::new(what));
+}
+
+fn happens(hook: &Hook) {
+    // (It is let go of before: what happens may open files itself.)
+    let what = hook.lock().unwrap().take();
+    if let Some(what) = what {
+        what();
+    }
 }
 
 pub struct Faulty(pub OwnDir, pub Arc<Faults>);
@@ -249,7 +267,12 @@ impl Volume for Faulty {
     }
 
     fn read(&self, name: &str, wait: Wait) -> io::Result<File> {
-        if self.1.no_read.load(SeqCst) { Err(io::Error::other("bad sector")) } else { self.0.read(name, wait) }
+        if self.1.no_read.load(SeqCst) {
+            return Err(io::Error::other("bad sector"));
+        }
+        let file = self.0.read(name, wait)?;
+        happens(&self.1.after_open);
+        Ok(file)
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
@@ -269,7 +292,16 @@ impl Volume for Faulty {
     }
 
     fn each(&self, name: &str, each: &mut dyn FnMut(&[u8], &Stat) -> bool) -> io::Result<()> {
-        self.0.each(name, each)
+        let mut all = Vec::new();
+        self.0.each(name, &mut |name, stat| {
+            all.push((name.to_vec(), *stat));
+            true
+        })?;
+        if all.iter().any(|(_, stat)| stat.kind == uniproxy_io::file::Kind::File) {
+            happens(&self.1.after_listing);
+        }
+        let _ = all.iter().all(|(name, stat)| each(name, stat));
+        Ok(())
     }
 
     fn free(&self) -> io::Result<u64> {

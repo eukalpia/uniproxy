@@ -48,9 +48,8 @@ impl Drop for Stored {
 /// Which file is to be read, for whom. It may go to another thread.
 pub struct Question {
     pub(super) disk: Disk,
-    pub(super) name: Name,
-    /// The file that is known under this name.
-    pub(super) inode: u64,
+    /// The file, as it was known when it was found.
+    pub(super) known: Known,
     pub(super) primary: Vec<u8>,
     pub(super) variant: Vec<u8>,
     /// Bodies up to this size are read, too.
@@ -142,38 +141,40 @@ impl Question {
     /// that it must not.
     pub fn read(&self, wait: Wait) -> io::Result<Option<Arc<Stored>>> {
         let shared = self.disk.shared();
-        let mut there = None;
+        let (name, mut known, mut there) = (self.known.name, self.known, None);
         let read = self.look(wait, &mut there);
-        // Another process may have replaced it.
-        if let Some(there) = there {
-            shared.index.seen(there);
+        // Another process may have replaced it. (Or this one: then the index knows already.)
+        if let Some(there) = there.filter(|there| there.inode != known.inode)
+            && let Some(now) = shared.index.replaced(known.inode, there)
+        {
+            known = now;
         }
-        let inode = there.map_or(self.inode, |there| there.inode);
+        let inode = there.map_or(known.inode, |there| there.inode);
         match read {
             Ok(stored) => {
                 let stored = Arc::new(stored);
-                shared.index.opened(self.name, &stored);
+                shared.index.opened(&known, &stored);
                 return Ok(Some(stored));
             }
             Err(Bad::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
             // Another process has removed it, or somebody by hand.
-            Err(Bad::Io(e)) if e.kind() == io::ErrorKind::NotFound => shared.index.remove(self.name, inode),
+            Err(Bad::Io(e)) if e.kind() == io::ErrorKind::NotFound => shared.index.remove(name, inode),
             Err(Bad::Io(e)) => shared.tell(&format!("cannot read a file: {e}")),
             Err(Bad::NotFor) => {}
             Err(Bad::Damaged | Bad::Past) => {
-                shared.index.remove(self.name, inode);
-                self.disk.remove_all(vec![Gone { name: self.name, inode: Some(inode) }]);
+                shared.index.remove(name, inode);
+                self.disk.remove_all(vec![Gone { name, inode: Some(inode) }]);
             }
         }
         Ok(None)
     }
 
     fn look(&self, wait: Wait, there: &mut Option<Known>) -> Result<Stored, Bad> {
-        let shared = self.disk.shared();
-        let Opened { file, mut bytes, at, head, .. } = open(&*shared.volume, &self.name, wait, &mut |file| {
+        let (shared, name) = (self.disk.shared(), self.known.name);
+        let Opened { file, mut bytes, at, head, .. } = open(&*shared.volume, &name, wait, &mut |file| {
             let facts = file.facts();
             let kept_until = u64::try_from(facts.modified.secs).unwrap_or(0);
-            *there = Some(Known { name: self.name, inode: facts.inode, takes: blocks(facts.len), fresh_until: kept_until, keeps: 0, asked: 0, checked: false });
+            *there = Some(Known { name, inode: facts.inode, takes: blocks(facts.len), fresh_until: kept_until, keeps: 0, asked: 0, checked: false });
         })?;
         let shown = self.check(&head)?;
         let mut body = None;
@@ -190,15 +191,15 @@ impl Question {
             }
             body = Some(read);
         }
-        Ok(Stored { head, shown: Arc::new(shown), file: Arc::new(file.that_stays()), at, body, name: self.name, disk: self.disk.clone() })
+        Ok(Stored { head, shown: Arc::new(shown), file: Arc::new(file.that_stays()), at, body, name, disk: self.disk.clone() })
     }
 
     /// What the file says, as far as it is for this request and the configuration allows it.
     fn check(&self, head: &Head) -> Result<Shown, Bad> {
-        if head.primary != self.primary || head.vary != self.name.vary || head.variant != self.variant {
+        if head.primary != self.primary || head.vary != self.known.name.vary || head.variant != self.variant {
             // Two keys may have one name. But a file whose key has another name was put here.
             let own = Primary::read(&head.primary).map(|primary| Name::new(Place::of(&primary), head.vary, &head.variant));
-            return Err(if own == Some(self.name) { Bad::NotFor } else { Bad::Damaged });
+            return Err(if own == Some(self.known.name) { Bad::NotFor } else { Bad::Damaged });
         }
         let rules = &self.disk.shared().limits.rules;
         // (A part is under the key of a part, and only who asks for that finds it.)

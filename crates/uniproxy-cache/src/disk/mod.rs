@@ -36,7 +36,7 @@ use crate::key::Primary;
 use crate::old::Old;
 use crate::policy::RequestInfo;
 use crate::shown::{Life, Shown, Validators};
-use index::{Gone, Index, Rules, change_of};
+use index::{Gone, Index, Known, Rules, change_of};
 use name::{Name, Place, variant_hash};
 use write::{Job, Renewal, Writer};
 
@@ -193,10 +193,7 @@ pub(crate) struct Asked {
 /// A file that may be the answer.
 #[derive(Debug)]
 pub(crate) struct Candidate {
-    name: Name,
-    inode: u64,
-    /// See [`Known::checked`](index::Known::checked).
-    checked: bool,
+    known: Known,
     /// Somebody else is being sent it.
     pub open: Option<Arc<Stored>>,
 }
@@ -356,7 +353,7 @@ impl Asked {
         if found.is_none() {
             self.missed();
         }
-        found.map(|(known, open)| Candidate { name: known.name, inode: known.inode, checked: known.checked, open: open.filter(|open| open.is_for(info, now)) })
+        found.map(|(known, open)| Candidate { known, open: open.filter(|open| open.is_for(info, now)) })
     }
 
     pub fn missed(&self) {
@@ -371,9 +368,9 @@ impl Asked {
     /// process are read once in any case, as long as they are not too long for it, to compare them with
     /// their checksum.
     pub fn question(&self, candidate: &Candidate, info: &RequestInfo, small: u64, now: u64) -> Question {
-        let &Candidate { name, inode, checked, .. } = candidate;
-        let small = if small == 0 || checked { small } else { SMALL };
-        Question { disk: self.disk.clone(), name, inode, primary: info.primary.key.clone(), variant: info.variants.encode(name.vary), small, now }
+        let known = candidate.known;
+        let small = if small == 0 || known.checked { small } else { SMALL };
+        Question { disk: self.disk.clone(), known, primary: info.primary.key.clone(), variant: info.variants.encode(known.name.vary), small, now }
     }
 
     /// Begins to store an answer that may be stored. `None`: another one is being stored for the same

@@ -8,6 +8,7 @@ mod concurrency;
 mod disk;
 mod disk_faults;
 mod disk_head;
+mod disk_replaced;
 mod disk_shared;
 mod disk_stale;
 mod dump;
