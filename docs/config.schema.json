@@ -7467,6 +7467,78 @@
       },
       "description": "Списки пользователей для http_auth(<имя>) и http-request auth.",
       "type": "object"
+    },
+    "vrrp": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "addresses": {
+            "description": "Общие адреса с длиной префикса: 10.0.0.100/24. Все одного вида, IPv4 или IPv6. В системе их настраивать не нужно.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          "down_after": {
+            "$ref": "#/$defs/duration",
+            "description": "Сколько может не быть рабочего процесса, прежде чем адреса отдаются. По умолчанию 3s."
+          },
+          "every": {
+            "$ref": "#/$defs/duration",
+            "description": "Как часто машина с адресами говорит, что она жива: от 10ms до 40950ms, шаг 10ms. По умолчанию 1s."
+          },
+          "id": {
+            "description": "Номер, одинаковый у всех машин секции (virtual_router_id в keepalived).",
+            "maximum": 255,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "interface": {
+            "description": "Интерфейс, на котором будут адреса и на котором машины слышат друг друга.",
+            "maxLength": 15,
+            "minLength": 1,
+            "type": "string"
+          },
+          "peers": {
+            "description": "Собственные адреса других машин, если в сети нет multicast. По умолчанию — всем в сети.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "preempt": {
+            "default": true,
+            "description": "Забирать адреса у машины с меньшим priority.",
+            "type": "boolean"
+          },
+          "preempt_delay": {
+            "$ref": "#/$defs/duration",
+            "description": "Сколько ждать, прежде чем забрать их у неё. По умолчанию сразу."
+          },
+          "priority": {
+            "default": 100,
+            "description": "У кого больше, у того и адреса. 255 — забирает их сразу и всегда.",
+            "maximum": 255,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interface",
+          "id",
+          "addresses"
+        ],
+        "type": "object"
+      },
+      "description": "Общие адреса нескольких машин (VRRP версии 3, RFC 9568): когда машина с адресами умирает, их забирает другая. Только Linux.",
+      "maxProperties": 255,
+      "type": "object"
     }
   },
   "title": "Конфиг UniProxy, схема v1",

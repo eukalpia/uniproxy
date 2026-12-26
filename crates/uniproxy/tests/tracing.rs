@@ -70,3 +70,36 @@ fn a_stop_sends_the_spans_that_wait() {
     assert!(export.windows(7).any(|w| w == b"/marked"), "the span of the request");
     assert!(began.elapsed() < Duration::from_secs(5));
 }
+
+/// A collector that takes nothing is seen in the metrics.
+#[test]
+fn the_metrics_say_how_many_spans_were_dropped() {
+    let (backend, _requests) = server(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+    let (collector, exports) = server(b"HTTP/1.1 503 Busy\r\ncontent-length: 0\r\n\r\n");
+    let (port, admin) = (free_port(), free_port());
+    let config = write_config(
+        "traced-metrics",
+        &format!("listen: {{http: \"127.0.0.1:{port}\", https: off, admin: \"127.0.0.1:{admin}\"}}\ntracing: {{ endpoint: \"http://127.0.0.1:{collector}\" }}\nsites:\n  \"*\":\n    tls: off\n    to: [\"127.0.0.1:{backend}\"]\n    health: off\n"),
+    );
+    let _proxy = start_on_one(&config);
+    let get = |port: u16, path: &str| {
+        let mut s = connect(port);
+        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut said = String::new();
+        s.read_to_string(&mut said).unwrap();
+        said
+    };
+    assert!(get(port, "/").starts_with("HTTP/1.1 200"));
+    exports.recv_timeout(Duration::from_secs(20)).expect("an export");
+    let began = Instant::now();
+    loop {
+        let said = get(admin, "/metrics");
+        assert!(said.contains("uniproxy_trace_spans_total{outcome=\"sent\"} 0\n"), "{said}");
+        // One of the site, one of the attempt.
+        if said.contains("uniproxy_trace_spans_total{outcome=\"dropped\"} 2\n") {
+            return;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "{said}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

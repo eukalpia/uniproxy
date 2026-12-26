@@ -25,6 +25,8 @@ simpler configuration, memory safety, and more speed.
   web UI
 - Access log in any format, syslog, log rings; receives syslog over UDP and TCP and passes it on
 - Master/worker process: reload without dropping connections, restart after a crash
+- One address for several machines (VRRP version 3, as keepalived): when one dies or is stopped, another
+  one has the address after a few seconds
 - Overload protection: exact connection limits; when all places are taken, idle connections make
   room for new clients
 - `uniproxy-import`: translates an `haproxy.cfg`

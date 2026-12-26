@@ -26,6 +26,7 @@ uniproxy-acme = { path = "../uniproxy-acme" }
 uniproxy-api = { path = "../uniproxy-api" }
 uniproxy-peers = { path = "../uniproxy-peers" }
 uniproxy-quic = { path = "../uniproxy-quic" }
+uniproxy-vrrp = { path = "../uniproxy-vrrp" }
 uniproxy-stick = { path = "../uniproxy-stick" }
 uniproxy-addr = { workspace = true }
 uniproxy-buf = { workspace = true }

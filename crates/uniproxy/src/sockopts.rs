@@ -91,6 +91,8 @@ fn listen_opts(o: &ListenOptions) -> ListenOpts {
         mss: o.mss,
         interface: o.interface.clone(),
         transparent: o.transparent,
+        // (The master sets it for the addresses of `vrrp`.)
+        freebind: false,
         save_syn: o.save_syn.map(|from| match from {
             SaveSyn::Ip => SynFrom::Ip,
             SaveSyn::Ethernet => SynFrom::Ethernet,

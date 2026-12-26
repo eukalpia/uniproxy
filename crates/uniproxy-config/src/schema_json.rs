@@ -17,6 +17,7 @@ mod peers;
 mod sites;
 mod spoe;
 mod tracing;
+mod vrrp;
 
 const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
 const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
@@ -157,6 +158,7 @@ fn schema() -> Value {
             "log_forwards": log_forward::log_forwards_schema(),
             "mailers": mail::mailers_schema(),
             "peers": peers::peers_schema(),
+            "vrrp": vrrp::vrrp_schema(),
             "run": run_schema(),
             "userlists": userlists_schema(),
             "checks": {

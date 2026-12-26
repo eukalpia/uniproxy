@@ -34,6 +34,7 @@ const PROBES: &[(&str, &str)] = &[
     ("peers:\n  p:\n    KEY: 1\n", "p:peers/*"),
     ("peers:\n  p:\n    tls:\n      KEY: 1\n", "p:peers/*/p:tls"),
     ("rings:\n  r:\n    KEY: 1\n", "p:rings/*"),
+    ("vrrp:\n  v:\n    KEY: 1\n", "p:vrrp/*"),
     ("spoe:\n  e:\n    KEY: 1\n", "p:spoe/*"),
     ("spoe:\n  e:\n    timeouts:\n      KEY: 1\n", "p:spoe/*/p:timeouts"),
     ("spoe:\n  e:\n    messages:\n      m:\n        KEY: 1\n", "p:spoe/*/p:messages/*"),

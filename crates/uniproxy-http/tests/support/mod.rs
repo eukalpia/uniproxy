@@ -223,6 +223,8 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         node: "uniproxy".to_string(),
         description: None,
         events: std::sync::Arc::new(uniproxy_admin::NoEvents),
+        traces: None,
+        vrrp: None,
     };
     rt::spawn(uniproxy_admin::serve(l, admin, |tcp| async move { Some(tcp) }));
     addr

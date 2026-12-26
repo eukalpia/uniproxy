@@ -1412,6 +1412,7 @@ dependencies = [
  "uniproxy-spoe",
  "uniproxy-stick",
  "uniproxy-tls",
+ "uniproxy-vrrp",
 ]
 
 [[package]]
@@ -1821,6 +1822,13 @@ name = "uniproxy-trace"
 version = "0.0.0"
 dependencies = [
  "getrandom 0.3.4",
+ "proptest",
+]
+
+[[package]]
+name = "uniproxy-vrrp"
+version = "0.0.0"
+dependencies = [
  "proptest",
 ]
 

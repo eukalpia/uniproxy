@@ -60,6 +60,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         peers: Vec::new(),
         global_vars: Vec::new(),
         tracing: None,
+        vrrp: Vec::new(),
         http_codes: Default::default(),
     }
 }

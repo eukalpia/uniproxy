@@ -16,6 +16,8 @@ mod trust;
 
 pub use session::Session;
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use crate::backend::{Backend, TableEntry, TableValue, not_implemented};
 use crate::command::{
     Command, CounterScope, DataFilter, FrontendCmd, ServerCmd, ServerRef, StatOpts,
@@ -275,6 +277,13 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             match crate::peers::show(&backend.peers(), section.as_deref()) {
                 Some(text) => Response::ok(text),
                 None => Response::err("No such peers section\n"),
+            }
+        }
+        Command::ShowVrrp { section } => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            match crate::vrrp::show(&backend.vrrp(), section.as_deref(), now) {
+                Some(text) => Response::ok(text),
+                None => Response::err("No such vrrp section\n"),
             }
         }
         Command::ClearTable { name, filters, key } => {

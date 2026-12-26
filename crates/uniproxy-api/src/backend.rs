@@ -159,6 +159,11 @@ pub trait Backend {
         crate::peers::PeersState::default()
     }
 
+    /// The addresses that are shared with other machines, for `show vrrp` and the metrics.
+    fn vrrp(&self) -> crate::vrrp::VrrpState {
+        crate::vrrp::VrrpState::default()
+    }
+
     /// A stick table by name.
     fn table(&mut self, _name: &str) -> Option<&mut dyn StickTable> {
         None

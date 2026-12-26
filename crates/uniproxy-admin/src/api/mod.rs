@@ -436,6 +436,10 @@ impl Backend for Api<'_> {
         crate::pages::peers_state(self.admin)
     }
 
+    fn vrrp(&self) -> uniproxy_api::vrrp::VrrpState {
+        self.admin.vrrp.as_ref().map(|read| read()).unwrap_or_default()
+    }
+
     fn tables(&self) -> Vec<TableSummary> {
         let mut all: Vec<_> = self.admin.tables.iter().collect();
         all.sort_by_key(|(name, _)| *name);
@@ -503,6 +507,8 @@ mod tests {
             description: None,
             events: Arc::new(crate::NoEvents),
             peers: None,
+            traces: None,
+            vrrp: None,
             acme: None,
         }
     }

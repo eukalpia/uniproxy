@@ -60,6 +60,7 @@ mod listen_opts;
 mod mail;
 mod peers;
 mod proxy_from;
+mod vrrp;
 
 use std::collections::HashMap;
 
@@ -89,7 +90,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes", "spoe", "tracing"];
+    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "vrrp", "set_vars", "http_err_codes", "http_fail_codes", "spoe", "tracing"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -268,6 +269,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Vec::new(),
     };
     check_peer_refs(d, &peers, &stick_tables);
+    let vrrp = match get(entries, "vrrp") {
+        Some(e) => vrrp::decode_vrrp(d, &e.value),
+        None => Vec::new(),
+    };
     let used_alerts = sites
         .iter()
         .flat_map(|s| &s.routes)
@@ -334,6 +339,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         log_forwards,
         mailers,
         peers,
+        vrrp,
     })
 }
 

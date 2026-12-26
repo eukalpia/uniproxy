@@ -156,6 +156,7 @@ pub const DOCUMENTED: &[(&str, Level)] = &[
     ("show tls-keys", A),
     ("show trace", U),
     ("show version", U),
+    ("show vrrp", U), // of UniProxy, not of the manual
     ("trace", A),
     ("unpublish backend", O),
     ("update ssl ocsp-response", A),

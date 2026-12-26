@@ -39,6 +39,7 @@ mod timeouts;
 mod tls;
 mod tracing;
 mod userlists;
+mod vrrp;
 
 pub use self::backend::*;
 pub use self::ident::*;
@@ -75,6 +76,7 @@ pub use self::timeouts::*;
 pub use self::tls::*;
 pub use self::tracing::*;
 pub use self::userlists::*;
+pub use self::vrrp::*;
 
 /// Полный конфиг после разбора и проверки.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +130,8 @@ pub struct Config {
     pub mailers: Vec<MailersDef>,
     /// Секции `peers` (HAProxy `peers`), в порядке объявления.
     pub peers: Vec<PeersDef>,
+    /// `vrrp`: addresses that this machine shares with others, in the order of the file.
+    pub vrrp: Vec<VrrpDef>,
     /// `set_vars`: the `proc.` variables that have a value before the first request (HAProxy
     /// global `set-var`, `set-var-fmt`), in order.
     pub global_vars: Vec<GlobalVar>,

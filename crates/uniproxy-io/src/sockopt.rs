@@ -181,6 +181,21 @@ pub(crate) fn set_transparent(fd: RawFd, v6: bool) -> io::Result<()> {
     }
 }
 
+/// `IP_FREEBIND` or `IPV6_FREEBIND` (Linux only): the socket may be bound to an address that this machine
+/// does not have. Connections come when it has it.
+pub(crate) fn set_freebind(fd: RawFd, v6: bool) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return match v6 {
+        true => setsockopt_int(fd, libc::IPPROTO_IPV6, libc::IPV6_FREEBIND, 1),
+        false => setsockopt_int(fd, libc::IPPROTO_IP, libc::IP_FREEBIND, 1),
+    };
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (fd, v6);
+        Err(unsupported("an address that this machine does not have"))
+    }
+}
+
 /// `IP_LOCAL_PORT_RANGE` (Linux 6.3): the ports that the system chooses from for this socket.
 pub(crate) fn set_port_range(fd: RawFd, first: u16, last: u16) -> io::Result<()> {
     #[cfg(target_os = "linux")]
@@ -405,6 +420,27 @@ mod tests {
     fn interface_is_unsupported_elsewhere() {
         let e = sock::listen(v4(), ListenOpts { interface: Some("lo0".into()), ..ListenOpts::default() }).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
+    }
+
+    /// 192.0.2.0/24 and 2001:db8::/32 are for examples: no machine has them.
+    #[test]
+    fn an_address_that_is_not_here_can_be_listened_on_with_freebind_only() {
+        for addr in ["192.0.2.1:0", "[2001:db8::1]:0"] {
+            let addr: SocketAddr = addr.parse().unwrap();
+            if addr.is_ipv6() && !sock::has_ipv6() {
+                continue;
+            }
+            let open = |freebind| (sock::open(addr.into(), 2, &ListenOpts { freebind, ..ListenOpts::default() }), sock::udp_open(addr, 2, &ListenOpts { freebind, ..ListenOpts::default() }));
+            let (tcp, udp) = open(false);
+            assert_eq!(tcp.unwrap_err().kind(), std::io::ErrorKind::AddrNotAvailable);
+            assert_eq!(udp.unwrap_err().kind(), std::io::ErrorKind::AddrNotAvailable);
+            let (tcp, udp) = open(true);
+            if cfg!(target_os = "linux") {
+                assert_eq!((tcp.unwrap().len(), udp.unwrap().len()), (2, 2));
+            } else {
+                assert_eq!(tcp.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]

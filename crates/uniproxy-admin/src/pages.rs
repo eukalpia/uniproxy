@@ -1,5 +1,7 @@
 //! What the endpoint answers.
 
+use std::fmt::Write as _;
+
 use uniproxy_api::Level;
 
 use crate::Admin;
@@ -85,6 +87,17 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
             let mut out = String::new();
             admin.snapshot().prometheus(&mut out);
             uniproxy_api::peers::prometheus(&peers_state(admin), &mut out);
+            if let Some((sent, dropped)) = admin.traces.as_ref().map(|read| read()) {
+                let _ = write!(
+                    out,
+                    "# HELP uniproxy_trace_spans_total Spans that the collector has taken, and those that were dropped.\n\
+                     # TYPE uniproxy_trace_spans_total counter\n\
+                     uniproxy_trace_spans_total{{outcome=\"sent\"}} {sent}\nuniproxy_trace_spans_total{{outcome=\"dropped\"}} {dropped}\n"
+                );
+            }
+            if let Some(read) = &admin.vrrp {
+                uniproxy_api::vrrp::prometheus(&read(), &mut out);
+            }
             Reply::ok("text/plain; version=0.0.4; charset=utf-8", out)
         }
         b"/stats.json" => Reply::ok("application/json", admin.snapshot().to_json()),

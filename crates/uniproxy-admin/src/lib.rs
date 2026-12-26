@@ -98,6 +98,10 @@ pub struct Admin {
     pub events: std::sync::Arc<dyn Events>,
     /// The `peers` sections as the runtime last published them; `None` without peers.
     pub peers: Option<uniproxy_api::peers::PeersShared>,
+    /// The spans that the collector of `tracing` has taken, and those that were dropped; `None` without it.
+    pub traces: Option<Box<dyn Fn() -> (u64, u64) + Send>>,
+    /// Reads the state of the addresses that are shared with other machines (`vrrp`); `None` without them.
+    pub vrrp: Option<Box<dyn Fn() -> uniproxy_api::vrrp::VrrpState + Send>>,
     /// The ACME certificates for `acme status`, `acme renew` and `acme challenge_ready`; `None`
     /// without ACME.
     pub acme: Option<Box<dyn uniproxy_api::AcmeControl + Send>>,
@@ -315,6 +319,8 @@ mod tests {
             description: None,
             events: Arc::new(NoEvents),
             peers: None,
+            traces: None,
+            vrrp: None,
             acme: None,
         }
     }
