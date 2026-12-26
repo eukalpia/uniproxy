@@ -415,7 +415,8 @@ impl Ctx for ResCtx<'_> {
         self.req.req_header(i)
     }
     fn status(&self) -> Option<u16> {
-        Some(self.status)
+        // (Without an answer the rules are about the connection to a server, and the request on it.)
+        (self.status != 0).then_some(self.status)
     }
     fn res_header_count(&self) -> usize {
         self.headers.len()

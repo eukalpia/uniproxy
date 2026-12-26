@@ -481,3 +481,21 @@ fn an_agent_that_is_asked_about_the_body_gets_it() {
         }
     });
 }
+
+/// When a connection to a server is chosen there is no answer yet: a cookie is the client's.
+#[test]
+fn a_question_about_a_server_reads_the_cookies_of_the_client() {
+    let (agent, heard) = listening();
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\nset-cookie: sid=theirs\r\ncontent-length: 2\r\n\r\nhi".to_vec());
+        let yaml = format!(
+            "spoe:\n  bot:\n    to: [\"{}\"]\n    messages:\n      server: {{ event: on-server-session, args: [\"c=cookie(sid)\"] }}\n      back: {{ event: on-http-response, args: [\"c=cookie(sid)\"] }}\nsites:\n  a.test:\n    spoe: [bot]\n    to: [\"{}\"]\n",
+            agent.addr, b.addr
+        );
+        let (p, _svc) = proxy_spoe(&yaml);
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\nCookie: sid=mine\r\nConnection: close\r\n\r\n").unwrap()).await;
+        assert_eq!(r.status, 200);
+        let heard = heard.lock().unwrap().clone();
+        assert_eq!(heard, [("server".to_string(), b"mine".to_vec()), ("back".to_string(), b"theirs".to_vec())]);
+    });
+}
