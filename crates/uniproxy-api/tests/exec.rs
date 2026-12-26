@@ -530,7 +530,7 @@ fn set_server_moves_the_checks_and_the_agent() {
         assert_eq!(say(words), format!("{says}\n"), "{words}");
     }
     assert!(say("colour red").starts_with("usage: set server <backend>/<server> addr | "));
-    assert_eq!(say("fqdn a.test"), "'set server fqdn' is not implemented.\n");
+    assert!(say("fqdn a.test").starts_with("'set server fqdn' is not implemented. Change it in the configuration"));
 }
 
 #[test]
@@ -541,6 +541,11 @@ fn unsupported_commands_say_not_implemented() {
         out.starts_with("'show threads' is not implemented"),
         "{out}"
     );
+    for (line, why) in [("add backend x from y", "and reload"), ("httpclient GET http://10.0.0.1/", "it may reach what they may not"), ("dump ssl cert a.pem", "Private keys")] {
+        let out = text(&mut be, Level::Admin, line);
+        assert!(out.contains("' is not implemented. ") && out.contains(why), "{out}");
+    }
+    assert_eq!(text(&mut be, Level::Operator, "purge backend x"), "Permission denied\n");
 }
 
 #[test]

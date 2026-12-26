@@ -381,7 +381,7 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::DelSslCrtList { file, spec } => {
             ssl::crt_list_change(backend, "del ssl crt-list", |c| c.del(file, spec))
         }
-        Command::ShowSslSni => ssl::show_sni(backend),
+        Command::ShowSslSni { frontend, expired } => ssl::show_sni(backend, frontend.as_deref(), *expired),
         Command::ShowSslOcspResponse { format, target } => ocsp::show(backend, *format, target.as_deref()),
         Command::ShowSslOcspUpdates => ocsp::updates(backend),
         Command::AcmeStatus => acme::status(backend),
@@ -391,10 +391,24 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::UpdateSslOcspResponse { file } => ocsp::update(backend, file),
         Command::TrustFile { kind, op } => trust::run(backend, *kind, op),
 
-        Command::Unsupported { name } => Response::err(not_implemented(name)),
+        Command::Unsupported { name } => Response::err(not_here(name)),
 
         Command::Invalid { .. } | Command::Unknown { .. } => unreachable!("handled above"),
     }
+}
+
+/// The answer to a command of HAProxy that is not here, with what to do instead, or why it is not.
+fn not_here(name: &str) -> String {
+    let why = match name {
+        "add backend" | "del backend" | "purge backend" => "A backend belongs to a route of the configuration: change it there and reload, which loses no connection.",
+        "set server fqdn" | "set server name" | "set server ssl" => "Change it in the configuration and reload, or put another server in its place with 'add server'.",
+        "httpclient" => "The proxy asks nobody in the name of whoever gives commands: it may reach what they may not.",
+        "dump ssl cert" => "Private keys do not leave the process.",
+        "kill" => "Every command has a limit of time here.",
+        "show pools" => "There are no pools of memory here.",
+        _ => return not_implemented(name),
+    };
+    format!("'{name}' is not implemented. {why}\n")
 }
 
 fn with_newline(mut s: String) -> String {

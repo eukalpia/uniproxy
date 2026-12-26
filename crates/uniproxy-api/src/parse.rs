@@ -362,7 +362,7 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
             maps::parse(verb, MapKind::Acl, rest, payload)
         }
         ["show", "ssl", "crt-list", rest @ ..] => parse_crt_list(rest),
-        ["show", "ssl", "sni"] => Command::ShowSslSni,
+        ["show", "ssl", "sni", rest @ ..] => ssl::parse_sni(rest),
         ["show", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_show(rest),
         ["show", "ssl", "ocsp-updates"] => Command::ShowSslOcspUpdates,
         ["acme", "status"] => Command::AcmeStatus,
@@ -372,7 +372,6 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         }
         ["set", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_set(rest, payload),
         ["update", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_update(rest),
-        ["show", "ssl", "sni", ..] => invalid("'show ssl sni': -f, -A and -t are not supported yet\n"),
         ["add", "ssl", "crt-list", rest @ ..] => parse_crt_list_add(rest, payload),
         ["del", "ssl", "crt-list", rest @ ..] => parse_crt_list_del(rest),
         ["show" | "new" | "set" | "commit" | "abort" | "del", "ssl", "cert", rest @ ..] => {

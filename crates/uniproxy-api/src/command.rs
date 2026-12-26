@@ -457,8 +457,9 @@ pub enum Command {
         file: String,
         spec: String,
     },
-    /// `show ssl sni`: every name that the crt-list lines give.
-    ShowSslSni,
+    /// `show ssl sni [-f <frontend>] [-A] [-t <offset>]`: every name that the crt-list lines give; with `expired`
+    /// only those whose certificate is, or will be after that time.
+    ShowSslSni { frontend: Option<String>, expired: Option<std::time::Duration> },
     /// `show ssl ocsp-response [text|base64] [<id|path>]`.
     ShowSslOcspResponse {
         format: crate::ocsp::OcspFormat,
@@ -622,7 +623,7 @@ impl Command {
             Command::ShowSslCrtList { .. } => "show ssl crt-list",
             Command::AddSslCrtList { .. } => "add ssl crt-list",
             Command::DelSslCrtList { .. } => "del ssl crt-list",
-            Command::ShowSslSni => "show ssl sni",
+            Command::ShowSslSni { .. } => "show ssl sni",
             Command::ShowSslOcspResponse { .. } => "show ssl ocsp-response",
             Command::ShowSslOcspUpdates => "show ssl ocsp-updates",
             Command::AcmeStatus => "acme status",

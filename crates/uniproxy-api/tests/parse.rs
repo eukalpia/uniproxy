@@ -1,6 +1,8 @@
 //! Parser tests: every command named in the runtime API design, `;` separation, backslash
 //! escaping (management.txt 9.3), payload markers and the hardening limits.
 
+use std::time::Duration;
+
 use uniproxy_api::{
     AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, Level,
     ParseError, PromptChange, PromptMode, RateLimit, ServerCmd, ServerRef, SessOf, SessQuery, StatTarget, Weight,
@@ -243,7 +245,15 @@ fn show_ssl_commands() {
             names_only: true
         }
     );
-    assert_eq!(one("show ssl sni"), Command::ShowSslSni);
+    let sni = |frontend: Option<&str>, expired| Command::ShowSslSni { frontend: frontend.map(str::to_owned), expired };
+    assert_eq!(one("show ssl sni"), sni(None, None));
+    // The one of the manual.
+    assert_eq!(one("show ssl sni -A -t 30d"), sni(None, Some(Duration::from_secs(30 * 86_400))));
+    assert_eq!(one("show ssl sni -f https -A"), sni(Some("https"), Some(Duration::ZERO)));
+    assert_eq!(one("show ssl sni -t 60"), sni(None, None));
+    for (line, says) in [("-f", "'-f' requires a frontend name!"), ("-t", "'-t' requires an offset"), ("-t 0", "expects a positive"), ("-x", "only supports '-f', '-A' or '-t'")] {
+        assert!(matches!(one(&format!("show ssl sni {line}")), Command::Invalid { message } if message.contains(says)), "{line}");
+    }
     assert_eq!(
         one("add ssl crt-list list.txt a.pem"),
         Command::AddSslCrtList { file: "list.txt".into(), line: "a.pem".into() }

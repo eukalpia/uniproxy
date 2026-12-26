@@ -82,7 +82,8 @@ impl CrtListFiles for Api<'_> {
             .iter()
             .flat_map(|c| c.sni())
             .map(|r| SniLine {
-                frontend: r.place,
+                // As the frontend is called in the statistics.
+                frontend: r.place.strip_prefix("tcp ").map(|rest| format!("tcp:{rest}")).unwrap_or(r.place),
                 sni: r.sni,
                 negative: r.negative,
                 kind: r.kind.to_string(),
