@@ -25,6 +25,7 @@ use uniproxy_core::pipe::Patience;
 use uniproxy_core::sessions::Session;
 use uniproxy_h1::{BodyKind, Response};
 use uniproxy_rt::{self as rt, AsyncStream as _, Leaving};
+use uniproxy_rules::Packets;
 
 use super::acquire::Acquired;
 use super::attempt::{self, GotHead, LEFT};
@@ -33,12 +34,12 @@ use super::opened::{Opened, Raw};
 use super::respond::{Answered, Asked, Kept, Storing, respond};
 use super::stored::{Bytes, Ready, send, tell};
 use super::watch::{Caller, Watch};
-use super::{Body, Exchange, Fail, From, Gone, Head, Outlet, Request, Source, read_body};
+use super::{Body, CompressReq, Exchange, Fail, From, Gone, Head, Outlet, Request, Source, read_body};
 use crate::access_log;
-use crate::decide::{Plan, unix_now};
+use crate::decide::{Plan, Times, unix_now};
 use crate::head::insert_header;
 use crate::io::BodyError;
-use crate::reply::{Pages, status_of};
+use crate::reply::{Pages, ReqSnapshot, status_of};
 use crate::server_conn::ServerConn;
 use crate::service::{ProxyRoute, RouteRt, SiteCaches, Worker};
 
@@ -46,6 +47,9 @@ use crate::service::{ProxyRoute, RouteRt, SiteCaches, Worker};
 const ALONE: Duration = Duration::from_secs(10);
 /// So long it waits for a client that reads too slowly an answer which cannot be stored.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// So long it waits for a disk that is slower than the server, once. After that the disk keeps up, or the answer is not
+/// stored.
+const DISK: Duration = Duration::from_millis(300);
 /// So often a request that has waited in vain begins again.
 const ROUNDS: u32 = 4;
 
@@ -57,24 +61,50 @@ pub(super) enum Served {
 }
 
 /// The client of a fetch, with what it takes to answer it.
-struct Asker<'a, 'c, O> {
-    to: &'a mut Caller<'c, O>,
-    plan: &'a mut Plan,
-    from: From<'a>,
-    pages: Pages<'a>,
-    w: &'a Rc<Worker>,
-    caches: &'a SiteCaches,
-    ex: &'a mut Exchange,
+pub(super) struct Asker<'a, 'c, O> {
+    pub to: &'a mut Caller<'c, O>,
+    pub plan: &'a mut Plan,
+    pub from: From<'a>,
+    pub pages: Pages<'a>,
+    pub w: &'a Rc<Worker>,
+    pub caches: &'a SiteCaches,
+    pub ex: &'a mut Exchange,
     /// How long the client may be silent, if the rules on the answer have changed it.
-    silence: Option<Duration>,
+    pub silence: Option<Duration>,
 }
 
-/// Whether the request is one that others can ask in the same way: not for a certain server, and all of the answer. With
-/// an old answer that does not matter: the server is only asked whether that is still good.
-pub(super) fn is_shared(plan: &Plan, ticket: &StoreTicket) -> bool {
-    let p = &plan.persistence;
-    let is_bound = plan.sticking.is_some() || p.server.is_some() || p.cookie.is_some();
-    ticket.may_share(unix_now()) && (ticket.has_old() || !(is_bound || ticket.wants_part()))
+/// How a request gets an answer that is not in the cache.
+pub(super) enum How {
+    Alone,
+    /// Together with all who want the same.
+    Shared,
+    /// From the piece with this number on.
+    InPieces(u64),
+}
+
+pub(super) fn how(ticket: Box<StoreTicket>, plan: &Plan, route: &ProxyRoute) -> (Box<StoreTicket>, How) {
+    let (now, p) = (unix_now(), &plan.persistence);
+    // With an old answer it does not matter who is asked: the question is only whether that is still good.
+    let is_bound = !ticket.has_old() && (plan.sticking.is_some() || p.server.is_some() || p.cookie.is_some());
+    // (Nothing can be replaced in a part of a body, nor can that be opened.)
+    let can_be_cut = !is_bound && route.replace.is_none() && route.openings.is_none();
+    let how = match ticket.first_piece(now).filter(|_| can_be_cut) {
+        Some(first) => How::InPieces(first),
+        None if can_be_cut && ticket.begins_in_pieces(now) => How::InPieces(0),
+        None if !is_bound && ticket.may_share(now) && (ticket.has_old() || !ticket.wants_part()) => How::Shared,
+        None => How::Alone,
+    };
+    (ticket, how)
+}
+
+/// What has come of a request for an answer.
+pub(super) enum Obtained {
+    /// The old answer in the ticket is to be given, for this reason.
+    Old(Box<StoreTicket>, Status),
+    Comes { ticket: Box<StoreTicket>, coming: Arc<Coming>, seat: Seat, follows: Follows, status: Status },
+    /// The client has its answer, or there is none for it.
+    Done(Result<bool, Fail>),
+    Alone(Box<StoreTicket>),
 }
 
 /// Answers the request with what is in the cache, or what comes there.
@@ -84,15 +114,24 @@ pub(super) async fn serve<O: Outlet>(to: &mut Caller<'_, O>, ticket: Box<StoreTi
 }
 
 impl<O: Outlet> Asker<'_, '_, O> {
-    async fn serve(mut self, mut ticket: Box<StoreTicket>) -> Served {
+    async fn serve(mut self, ticket: Box<StoreTicket>) -> Served {
+        match self.obtain(ticket).await {
+            Obtained::Old(ticket, status) => self.old(&ticket, status).await,
+            Obtained::Comes { ticket, coming, seat, follows, status } => self.follow(ticket, coming, seat, follows, status).await,
+            Obtained::Done(done) => Served::Done(done),
+            Obtained::Alone(ticket) => Served::Alone(ticket),
+        }
+    }
+
+    pub async fn obtain(&mut self, mut ticket: Box<StoreTicket>) -> Obtained {
         let now = unix_now();
         if ticket.old_is_good(Use::Updating, now) {
             self.renew_behind(&ticket);
-            return self.old(&ticket, Status::Updating).await;
+            return Obtained::Old(ticket, Status::Updating);
         }
         let has_spare = |ticket: &StoreTicket| ticket.old_is_good(Use::Error, unix_now());
         if ticket.has_just_failed(now) && has_spare(&ticket) {
-            return self.old(&ticket, Status::Stale).await;
+            return Obtained::Old(ticket, Status::Stale);
         }
         let limit = if has_spare(&ticket) { self.caches.after } else { self.caches.wait };
         let end = rt::now() + limit;
@@ -102,17 +141,19 @@ impl<O: Outlet> Asker<'_, '_, O> {
             let is_mine = lead.is_some();
             let mut handed = None;
             if let Some(lead) = lead {
+                self.mirror();
                 let (give, take) = hand_over();
                 // (The answer to a HEAD is not for the others: a GET is sent, and nothing of it is for this client alone.)
                 let give = (!ticket.is_for_head()).then_some(give);
                 handed = give.is_some().then_some(take);
-                self.order(&ticket, lead, false).go(give);
+                self.template().order(&ticket, lead, false).go(give);
             }
             if let Some(take) = handed {
                 match self.first(&mut ticket, take, end).await {
-                    First::Served(served) => return served,
                     First::Hears => {}
                     First::Asks => break,
+                    First::Old(status) => return Obtained::Old(ticket, status),
+                    First::Done(done) => return Obtained::Done(done),
                 }
             }
             // (The first one waits as long as the server may take, unless there is something else to give.)
@@ -123,8 +164,8 @@ impl<O: Outlet> Asker<'_, '_, O> {
                 self.to.watch.during(wait).await
             };
             let heard = match heard {
-                None => return Served::Done(Err(LEFT)),
-                Some(None) if has_spare(&ticket) => return self.old(&ticket, Status::Stale).await,
+                None => return Obtained::Done(Err(LEFT)),
+                Some(None) if has_spare(&ticket) => return Obtained::Old(ticket, Status::Stale),
                 Some(None) => break,
                 Some(Some(heard)) => heard,
             };
@@ -132,27 +173,26 @@ impl<O: Outlet> Asker<'_, '_, O> {
                 Heard::Comes(coming) => match ticket.follow(&coming, &seat, unix_now()) {
                     Ok(follows) => {
                         let status = if is_mine { ticket.status() } else { Status::Hit };
-                        return self.follow(ticket, coming, seat, follows, status).await;
+                        return Obtained::Comes { ticket, coming, seat, follows, status };
                     }
                     Err(Unfit::OtherVariant) => after = Some(Heard::Comes(coming)),
                     Err(Unfit::Far) => break,
                 },
                 Heard::Renewed(news) if ticket.renew_as(&news) => {
-                    let status = if is_mine { Status::Revalidated } else { Status::Hit };
-                    return self.old(&ticket, status).await;
+                    return Obtained::Old(ticket, if is_mine { Status::Revalidated } else { Status::Hit });
                 }
-                Heard::Failed(_) if has_spare(&ticket) => return self.old(&ticket, Status::Stale).await,
+                Heard::Failed(_) if has_spare(&ticket) => return Obtained::Old(ticket, Status::Stale),
                 Heard::Failed(status) => {
                     tell(self.ex, self.plan, self.pages, ticket.status());
                     // (Of those who have only waited nobody has seen the server.)
                     let term = if self.ex.tried.is_some() { self.ex.term } else { "SC" };
-                    return Served::Done(Err(Fail::Answer(status, term)));
+                    return Obtained::Done(Err(Fail::Answer(status, term)));
                 }
                 Heard::Unshared => break,
                 Heard::Renewed(_) | Heard::Gone => {}
             }
         }
-        Served::Alone(ticket)
+        Obtained::Alone(ticket)
     }
 
     /// The old answer for the client.
@@ -172,7 +212,7 @@ impl<O: Outlet> Asker<'_, '_, O> {
             && let Some(alone) = lead.watch().go_on()
         {
             drop(seat);
-            let order = self.order(ticket, lead, true);
+            let order = self.template().order(ticket, lead, true);
             rt::spawn(async move {
                 let _alone = alone;
                 order.run(None).await;
@@ -180,21 +220,13 @@ impl<O: Outlet> Asker<'_, '_, O> {
         }
     }
 
-    /// What it takes to ask the server for all.
-    fn order(&self, ticket: &StoreTicket, lead: Lead, is_behind: bool) -> Order {
+    pub fn template(&self) -> Template {
         let plan = &*self.plan;
-        let conditions = ticket.conditions();
-        let head = head_for_all(&plan.head, &conditions);
-        if let RouteRt::Proxy(route) = &self.w.svc.routes[plan.route]
-            && let Some(mirror) = route.mirror.as_ref().filter(|_| !is_behind)
-        {
-            // (All of the request is here: nothing of the copy waits.)
-            let _ = mirror.begin(&head, (BodyKind::None, true), plan, &self.from, self.w);
-        }
-        let renews = !conditions.is_empty();
-        let question = Plan::of_question(&self.w.svc, (plan.site, plan.route), Vec::new(), false);
-        let for_all = question.map(|question| Plan {
-            reads: true,
+        Template {
+            w: self.w.clone(),
+            site: plan.site,
+            route: plan.route,
+            head: plan.head.clone(),
             hash_key: plan.hash_key,
             fastcgi: plan.fastcgi.clone(),
             txn: plan.txn.clone(),
@@ -202,19 +234,19 @@ impl<O: Outlet> Asker<'_, '_, O> {
             snapshot: plan.snapshot.clone(),
             times: plan.times,
             packets: plan.packets,
-            ..question
-        });
-        Order {
-            w: self.w.clone(),
-            plan: for_all,
-            head,
-            renews,
-            ticket: Box::new(ticket.clone()),
-            lead,
-            is_behind,
             peer: self.from.peer,
             client: self.from.client.map(|c| (c.src, c.dst, c.alpn.map(<[u8]>::to_vec))),
             last_server: self.from.last_server,
+        }
+    }
+
+    /// The servers of `mirror` see what the servers of the route see.
+    fn mirror(&self) {
+        if let RouteRt::Proxy(route) = &self.w.svc.routes[self.plan.route]
+            && let Some(mirror) = route.mirror.as_ref().filter(|_| !self.plan.ours)
+        {
+            // (All of the request is here: nothing of the copy waits.)
+            let _ = mirror.begin(&head_for_all(&self.plan.head, &[]), (BodyKind::None, true), self.plan, &self.from, self.w);
         }
     }
 
@@ -227,9 +259,9 @@ impl<O: Outlet> Asker<'_, '_, O> {
             self.to.watch.during(wait).await
         };
         let fetched = match got {
-            None => return First::Served(Served::Done(Err(LEFT))),
+            None => return First::Done(Err(LEFT)),
             // The fetch goes on, and renews the old answer for the next one.
-            Some(None) => return First::Served(self.old(ticket, Status::Stale).await),
+            Some(None) => return First::Old(Status::Stale),
             // It has told everybody what has come of it.
             Some(Some(None)) => return First::Hears,
             Some(Some(Some(Err(ex)))) => {
@@ -246,17 +278,17 @@ impl<O: Outlet> Asker<'_, '_, O> {
         match settle(self.to, self.plan, route, fetched, (self.from.peer, self.from.session), self.pages, self.w, self.ex).await {
             Settled::Failed(status) => {
                 if has_spare(ticket) {
-                    return First::Served(self.old(ticket, Status::Stale).await);
+                    return First::Old(Status::Stale);
                 }
                 tell(self.ex, self.plan, self.pages, ticket.status());
-                First::Served(Served::Done(Err(Fail::Answer(status, "SH"))))
+                First::Done(Err(Fail::Answer(status, "SH")))
             }
             Settled::Passed(done) => {
                 if matches!(done, Err(Fail::Answer(..))) && has_spare(ticket) {
-                    return First::Served(self.old(ticket, Status::Stale).await);
+                    return First::Old(Status::Stale);
                 }
                 tell(self.ex, self.plan, self.pages, ticket.status());
-                First::Served(Served::Done(done))
+                First::Done(done)
             }
             Settled::Stores(silence) => {
                 self.silence = silence;
@@ -294,7 +326,9 @@ impl<O: Outlet> Asker<'_, '_, O> {
 
 /// What has come of the request of the first client.
 enum First {
-    Served(Served),
+    Done(Result<bool, Fail>),
+    /// It gets the old answer, for this reason.
+    Old(Status),
     /// What has come of it is for all, and is heard like the others hear it.
     Hears,
     /// The client asks by itself.
@@ -328,8 +362,73 @@ fn head_for_all(head: &[u8], conditions: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
+/// What it takes to ask the server for all, whatever becomes of the client.
+pub(super) struct Template {
+    pub w: Rc<Worker>,
+    pub site: usize,
+    pub route: usize,
+    /// The request as this client has sent it.
+    head: Vec<u8>,
+    hash_key: Option<u64>,
+    fastcgi: Option<Rc<crate::fastcgi::Asked>>,
+    txn: Option<Rc<crate::txn::Txn>>,
+    compress: Option<Rc<CompressReq>>,
+    snapshot: Option<Rc<ReqSnapshot>>,
+    times: Times,
+    packets: Packets,
+    pub peer: Addr,
+    /// For a server that wants the PROXY header: the addresses of the client connection, and its protocol.
+    client: Option<(Addr, Addr, Option<Vec<u8>>)>,
+    last_server: Option<u64>,
+}
+
+impl Template {
+    /// The plan to ask the server with `head`. `None`: there is no server to ask.
+    pub fn plan(&self, head: Vec<u8>) -> Option<Plan> {
+        Some(Plan {
+            reads: true,
+            hash_key: self.hash_key,
+            fastcgi: self.fastcgi.clone(),
+            txn: self.txn.clone(),
+            compress: self.compress.clone(),
+            snapshot: self.snapshot.clone(),
+            times: self.times,
+            packets: self.packets,
+            ..Plan::of_question(&self.w.svc, (self.site, self.route), head, false)?
+        })
+    }
+
+    /// The same for the next piece of a file.
+    pub fn plan_again(&self) -> Option<Plan> {
+        self.plan(self.head.clone())
+    }
+
+    pub fn from<'a>(&'a self, session: &'a Session) -> From<'a> {
+        let client = self.client.as_ref().map(|(src, dst, alpn)| Client { src: *src, dst: *dst, alpn: alpn.as_deref() });
+        From { peer: self.peer, client, session, first: false, last_server: self.last_server }
+    }
+
+    pub fn order(&self, ticket: &StoreTicket, lead: Lead, is_behind: bool) -> Order {
+        let (mut fields, range) = (ticket.conditions(), ticket.range());
+        let renews = !fields.is_empty();
+        fields.extend(range.as_ref().map(|range| ("range", range.as_bytes())));
+        Order {
+            w: self.w.clone(),
+            plan: self.plan(Vec::new()),
+            head: head_for_all(&self.head, &fields),
+            renews,
+            ticket: Box::new(ticket.clone()),
+            lead,
+            is_behind,
+            peer: self.peer,
+            client: self.client.clone(),
+            last_server: self.last_server,
+        }
+    }
+}
+
 /// A question to the server for all who want its answer.
-struct Order {
+pub(super) struct Order {
     w: Rc<Worker>,
     /// `None`: there is no server to ask.
     plan: Option<Plan>,
@@ -357,6 +456,11 @@ struct Fetched {
 }
 
 impl Order {
+    /// Asks for all, and gives the answer to nobody else.
+    pub fn begin(self) {
+        self.go(None);
+    }
+
     fn go(self, give: Option<Giver<Result<Fetched, Box<Exchange>>>>) {
         rt::spawn(self.run(give));
     }
@@ -485,6 +589,7 @@ async fn settle<O: Outlet>(to: &mut Caller<'_, O>, plan: &mut Plan, route: &Prox
         lead.failed(status, unix_now());
         return Settled::Failed(status);
     }
+    plan.in_pieces = ticket.range().is_some();
     (plan.cache_ticket, plan.lead, plan.renews) = (Some(ticket), Some(lead), renews);
     let pace = std::mem::take(&mut plan.pace);
     let answered = Answered { conn: &conn, client: peer, session, buf, head_len: len, asked: Asked::Whole, idle: plan.times.towards_client(), pace: &pace };
@@ -498,7 +603,7 @@ async fn settle<O: Outlet>(to: &mut Caller<'_, O>, plan: &mut Plan, route: &Prox
         (Some(lead), _) => lead.unshared(false, unix_now()),
         (None, _) => {}
     }
-    (plan.cache_ticket, plan.renews) = (None, false);
+    (plan.cache_ticket, plan.renews, plan.in_pieces) = (None, false, false);
     let passed = match passed {
         Ok(passed) => passed,
         Err(fail) => return Settled::Passed(Err(fail)),
@@ -509,6 +614,10 @@ async fn settle<O: Outlet>(to: &mut Caller<'_, O>, plan: &mut Plan, route: &Prox
                 conn.keep(route, w);
             }
             Settled::Passed(Ok(passed.client_open))
+        }
+        Some(Kept::Useless) => {
+            plan.pace = pace;
+            Settled::Again
         }
         Some(Kept::Stores(storing)) => {
             plan.pace = pace;
@@ -548,6 +657,7 @@ async fn keep(w: Rc<Worker>, route: usize, conn: Acquired, storing: Storing, is_
     let source = opened.as_ref().map_or(Source::Server(&conn.server), Source::Opened);
     // What comes bit by bit goes on bit by bit, also through a coding.
     let flushes = !matches!(kind, BodyKind::Length(_));
+    let mut disk_is_late = false;
     let read = {
         let mut take = async |bytes: &[u8]| {
             let coded = match &mut coding {
@@ -564,9 +674,17 @@ async fn keep(w: Rc<Worker>, route: usize, conn: Acquired, storing: Storing, is_
             if !writer.body(coded.as_deref().unwrap_or(bytes)) {
                 return Err(BodyError::TooLarge);
             }
-            // Who is much slower than the others does not hold them up for ever.
-            if rt::timeout(PATIENCE, poll_fn(|cx| seats.poll_room(cx.waker()))).await.is_err() {
-                seats.outrun();
+            let is_for_disk = seats.is_for_disk();
+            if is_for_disk && disk_is_late {
+                return Ok(());
+            }
+            let limit = if is_for_disk { DISK } else { PATIENCE };
+            if rt::timeout(limit, poll_fn(|cx| seats.poll_room(cx.waker()))).await.is_err() {
+                // Who is much slower than the others does not hold them up for ever.
+                match is_for_disk {
+                    true => disk_is_late = true,
+                    false => seats.outrun(),
+                }
             }
             Ok(())
         };
@@ -598,7 +716,7 @@ async fn keep(w: Rc<Worker>, route: usize, conn: Acquired, storing: Storing, is_
 }
 
 /// Nobody: what is not for others is thrown away.
-struct NoClient;
+pub(super) struct NoClient;
 
 impl Outlet for NoClient {
     async fn interim(&mut self, _: &Response<'_, '_>) -> Result<(), Gone> {

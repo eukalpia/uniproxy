@@ -81,6 +81,8 @@ pub(super) enum Kept {
     Stores(Box<Storing>),
     /// These fields say that the old one is still good.
     Renews(Owned, Box<uniproxy_cache::StoreTicket>, Option<uniproxy_cache::Lead>),
+    /// It is a piece that cannot be stored, and not what the client has asked for.
+    Useless,
 }
 
 /// The body of an answer for the cache.
@@ -134,7 +136,7 @@ pub(super) async fn respond<O: Outlet>(
         Ok(Status::Partial) => return Err(BAD),
         Err(e) => return Err(refused(e)),
     };
-    let renews = plan.renews && resp.status == 304;
+    let (renews, is_piece) = (plan.renews && resp.status == 304, plan.in_pieces && resp.status == 206);
     if let Some(ticket) = &mut plan.cache_ticket {
         ticket.comes_as(resp.headers.iter().map(|h| (h.name, h.value)));
     }
@@ -356,11 +358,17 @@ pub(super) async fn respond<O: Outlet>(
                     let storing = Storing { writer, watch, kind: shown_kind, opened: opened.flatten(), recoder, coding, buf, limits, silence, client: ruled.client, reusable };
                     return Ok(Passed { kept: Some(Kept::Stores(Box::new(storing))), ..Passed::on(true, false, false) });
                 }
-                Err(refused) => refused.lead.unshared(refused.lasts, unix_now()),
+                Err(refused) => {
+                    refused.lead.unshared(refused.lasts, unix_now());
+                    writer = refused.whole.map(|writer| *writer);
+                }
             }
         }
         (None, Some(lead)) => lead.unshared(shown.resp.status < 500, unix_now()),
         (None, None) => {}
+    }
+    if is_piece {
+        return Ok(Passed { kept: Some(Kept::Useless), ..Passed::on(true, false, false) });
     }
     if let Some(key) = plan.cache_inval.take()
         && (200..400).contains(&ex.status)

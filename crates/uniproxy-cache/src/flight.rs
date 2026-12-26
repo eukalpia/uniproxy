@@ -32,6 +32,8 @@ const UNSHARED: u64 = 10;
 const REST: u64 = 5;
 /// What is read ahead of the slowest reader of an answer that is not kept.
 const WINDOW: u64 = 256 * 1024;
+/// So much may wait for the disk before the fetch does.
+const UNWRITTEN: u64 = 4 * 1024 * 1024;
 /// Pieces that are shorter are put together.
 const PIECE: usize = 16 * 1024;
 /// Fetches that go on without anybody who waits for them.
@@ -134,6 +136,11 @@ impl Flights {
     /// Whether the answer to this was not for others a moment ago.
     pub(crate) fn is_unshared(&self, key: &PendingKey, now: u64) -> bool {
         self.unshared.has(self.hash(key), now)
+    }
+
+    /// For a while nobody waits for this.
+    pub(crate) fn keep_apart(&self, key: &PendingKey, now: u64) {
+        self.unshared.set(self.hash(key), now + UNSHARED);
     }
 
     /// Whether the server has just failed to answer this.
@@ -357,11 +364,15 @@ impl Flight {
             state.tape.keeps != Keeps::All && state.tape.file.is_none()
         };
         let file = if wants_file { open() } else { None };
-        let mut state = lock(&self.state);
-        if wants_file {
-            state.tape.file = file;
-        }
-        state.trim();
+        let waker = {
+            let mut state = lock(&self.state);
+            if wants_file {
+                state.tape.file = file;
+            }
+            state.trim();
+            state.fetch.take()
+        };
+        waker.into_iter().for_each(Waker::wake);
     }
 
     /// The disk does not take any more of it.
@@ -509,14 +520,21 @@ impl Watch {
         (before < MOST_ALONE).then_some(alone)
     }
 
-    /// Waits until there is room for more of an answer that is not kept: at once for all others.
+    /// Whether it is the disk that sets the pace, and not those who read it.
+    pub fn is_for_disk(&self) -> bool {
+        lock(&self.flight.state).tape.keeps == Keeps::Unwritten
+    }
+
+    /// Waits until there is room for more: the disk has to come after, or, if the answer is not kept, those who read it.
     pub fn poll_room(&self, waker: &Waker) -> Poll<()> {
         let mut state = lock(&self.flight.state);
-        if state.tape.keeps != Keeps::Window {
-            return Poll::Ready(());
-        }
         state.trim();
-        if state.tape.held() < WINDOW {
+        let has_room = match state.tape.keeps {
+            Keeps::All => true,
+            Keeps::Unwritten => state.tape.len - state.tape.on_disk < UNWRITTEN,
+            Keeps::Window => state.tape.held() < WINDOW,
+        };
+        if has_room {
             return Poll::Ready(());
         }
         state.fetch = Some(waker.clone());

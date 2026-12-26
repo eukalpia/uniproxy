@@ -25,6 +25,10 @@ impl Found {
         Found { ticket, candidate }
     }
 
+    pub(crate) fn ticket(&self) -> &StoreTicket {
+        &self.ticket
+    }
+
     /// It is open already, for somebody else. (Another process may have heard of a change, and removed it.)
     pub fn open(&self) -> Option<Arc<Stored>> {
         self.candidate.open.clone().filter(|open| !open.file.is_removed())

@@ -338,6 +338,11 @@ impl Disk {
 }
 
 impl Asked {
+    /// The same moment for another part of the resource.
+    pub fn about(&self, primary: &Primary) -> Asked {
+        Asked { place: Place::of(primary), ..self.clone() }
+    }
+
     /// The file that may be the answer to the request. `only_fresh`: nothing else would help. This looks at no
     /// disk.
     pub fn find(&self, info: &RequestInfo, now: u64, only_fresh: bool) -> Option<Candidate> {

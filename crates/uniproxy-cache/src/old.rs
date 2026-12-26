@@ -209,7 +209,7 @@ impl StoreTicket {
     }
 
     /// `vary`: what the answer varies on, as far as that is known.
-    fn key(&self, vary: u8) -> PendingKey {
+    pub(crate) fn key(&self, vary: u8) -> PendingKey {
         PendingKey { primary: self.info.primary.key.clone().into(), vary, variant: self.info.variants.encode(vary).into() }
     }
 

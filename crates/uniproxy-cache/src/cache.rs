@@ -20,6 +20,7 @@ use crate::forgotten::Forgotten;
 use crate::key::Primary;
 use crate::old::{Body, Old};
 use crate::policy::RequestInfo;
+use crate::slice::Slice;
 use crate::store::{Entry, Store};
 use crate::view::{CachedResponse, RequestView};
 use crate::writer::StoreTicket;
@@ -113,7 +114,7 @@ pub enum Lookup {
 /// A per-thread response cache. Cloning gives another handle to the same cache.
 #[derive(Clone)]
 pub struct Cache {
-    inner: Rc<RefCell<Inner>>,
+    pub(crate) inner: Rc<RefCell<Inner>>,
 }
 
 impl fmt::Debug for Cache {
@@ -222,28 +223,27 @@ impl Cache {
 
     /// Looks up `req`. `now` is the current UNIX time in seconds.
     pub fn lookup(&self, req: &RequestView<'_>, now: u64) -> Lookup {
-        let Some(info) = RequestInfo::parse(req) else {
-            return Lookup::Bypass;
-        };
+        let Some(info) = RequestInfo::parse(req) else { return Lookup::Bypass };
         let mut inner = self.inner.borrow_mut();
-        let bucket = inner.bucket(&info.primary);
-
-        let mut old = None;
-        if info.may_lookup {
-            match find_usable(&mut inner, bucket, &info, now) {
-                Usable::Now(response) => return response,
-                Usable::Once(past) => old = Some(past),
-                Usable::Nothing => {}
+        match find_usable(&mut inner, &info, now) {
+            Usable::Now(id) => hit(&mut inner, id, &info, now),
+            usable => {
+                drop(inner);
+                self.look_further(info, None, usable.old(), now)
             }
-            inner.counters.misses += 1;
         }
+    }
 
+    /// There is nothing fresh in memory. `slice`: which piece of the answer the request is for, if it is for one.
+    pub(crate) fn look_further(&self, info: RequestInfo, slice: Option<Slice>, old: Option<Old>, now: u64) -> Lookup {
+        let mut inner = self.inner.borrow_mut();
+        inner.counters.misses += u64::from(info.may_lookup);
         // HEAD is answered from GET entries but never stored.
         let may_store = info.may_store && !info.head;
         // What is asked for with credentials never comes to the disk.
         let is_for_disk = !info.authorization && (info.may_lookup || may_store);
         let disk = inner.disk.as_ref().filter(|_| is_for_disk).map(|disk| disk.asked(&info.primary));
-        let ticket = StoreTicket { inner: Rc::clone(&self.inner), asked: inner.forgotten.now(), info, disk, old, origin: None, slice: None };
+        let ticket = StoreTicket { inner: Rc::clone(&self.inner), asked: inner.forgotten.now(), info, disk, old, origin: None, slice };
         drop(inner);
         match ticket.on_disk(now) {
             Some(candidate) => Lookup::OnDisk(Box::new(Found::new(ticket, candidate))),
@@ -340,17 +340,31 @@ impl StoreTicket {
     }
 }
 
-/// What there is for a request.
-enum Usable {
-    Now(Lookup),
+/// What there is for a request in memory.
+pub(crate) enum Usable {
+    /// The entry with this number is fresh.
+    Now(u32),
     /// It is not fresh any more.
     Once(Old),
     Nothing,
 }
 
+impl Usable {
+    pub fn old(self) -> Option<Old> {
+        match self {
+            Usable::Once(old) => Some(old),
+            Usable::Now(_) | Usable::Nothing => None,
+        }
+    }
+}
+
 /// Finds an entry for the request, a fresh one if there is any. Entries met on the way that are of no use
 /// any more are removed.
-fn find_usable(inner: &mut Inner, bucket: u64, info: &RequestInfo, now: u64) -> Usable {
+pub(crate) fn find_usable(inner: &mut Inner, info: &RequestInfo, now: u64) -> Usable {
+    if !info.may_lookup {
+        return Usable::Nothing;
+    }
+    let bucket = inner.bucket(&info.primary);
     let (mut chosen, mut past) = (None, None);
     let mut gone = Vec::new();
     for id in inner.store.find(bucket, &info.primary.key) {
@@ -371,21 +385,27 @@ fn find_usable(inner: &mut Inner, bucket: u64, info: &RequestInfo, now: u64) -> 
     for id in gone {
         inner.store.remove(id);
     }
-    let Some(id) = chosen.or(past) else { return Usable::Nothing };
-    inner.store.touch(id);
-    let entry = inner.store.get(id);
-    if chosen.is_none() {
-        let Entry { shown, vary, variant, body, .. } = entry;
-        return Usable::Once(Old { shown: shown.clone(), vary: *vary, variant: variant.clone(), body: Body::Memory(Rc::clone(body)) });
+    if let Some(id) = chosen {
+        inner.store.touch(id);
+        return Usable::Now(id);
     }
-    Usable::Now(if entry.shown.is_current(info) {
+    let Some(id) = past else { return Usable::Nothing };
+    inner.store.touch(id);
+    let Entry { shown, vary, variant, body, .. } = inner.store.get(id);
+    Usable::Once(Old { shown: shown.clone(), vary: *vary, variant: variant.clone(), body: Body::Memory(Rc::clone(body)) })
+}
+
+/// The answer from the fresh entry `id`.
+fn hit(inner: &mut Inner, id: u32, info: &RequestInfo, now: u64) -> Lookup {
+    let entry = inner.store.get(id);
+    if entry.shown.is_current(info) {
         inner.counters.not_modified += 1;
         Lookup::NotModified(entry.shown.not_modified(now))
     } else {
         inner.counters.hits += 1;
         let body = (!info.head).then(|| Rc::clone(&entry.body));
         Lookup::Hit(CachedResponse { body, ..entry.shown.whole(Some(entry.body.len() as u64), now) })
-    })
+    }
 }
 
 fn variant_matches(info: &RequestInfo, entry: &Entry) -> bool {

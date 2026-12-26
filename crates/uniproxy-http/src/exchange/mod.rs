@@ -25,6 +25,7 @@ mod fetch;
 mod flow;
 mod moved;
 mod opened;
+mod pieces;
 mod recode;
 mod respond;
 mod sizes;
@@ -534,12 +535,15 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 }
                 ex.times = Some(plan.times);
             }
-            if plan.cache_ticket.as_ref().is_some_and(|ticket| fetch::is_shared(&plan, ticket))
-                && let Some(ticket) = plan.cache_ticket.take()
-            {
+            if let Some((ticket, how)) = plan.cache_ticket.take().map(|ticket| fetch::how(ticket, &plan, route)) {
                 let to = &mut Caller { out: &mut *out, watch: Watch::new(&mut *leaving, route.abort_on_close) };
-                // Boxed, for the same reason as below.
-                match Box::pin(fetch::serve(to, ticket, &mut plan, from, w, pages, ex)).await {
+                let served = match how {
+                    fetch::How::Alone => fetch::Served::Alone(ticket),
+                    // Boxed, for the same reason as below.
+                    fetch::How::Shared => Box::pin(fetch::serve(to, ticket, &mut plan, from, w, pages, ex)).await,
+                    fetch::How::InPieces(first) => Box::pin(pieces::serve(to, (ticket, first), &mut plan, from, w, pages, ex)).await,
+                };
+                match served {
                     fetch::Served::Done(served) => {
                         ex.request_read = !stored::has_body(&plan);
                         break 'done served;

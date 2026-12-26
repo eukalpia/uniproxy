@@ -44,6 +44,9 @@ pub struct Refused {
     pub lead: Lead,
     /// The next one will not be, either.
     pub lasts: bool,
+    /// A piece was asked for, and the server has sent the whole answer: this one is stored, without any help for the
+    /// others.
+    pub whole: Option<Box<Writer>>,
 }
 
 impl StoreTicket {
@@ -70,17 +73,20 @@ impl StoreTicket {
     /// The same for an answer that others wait for: they are told what has come of it.
     pub fn accept_for_all(mut self, resp: &ResponseView<'_>, now: u64, lead: Lead) -> Result<Writer, Refused> {
         if let Some(decision) = self.decide(resp, now) {
-            return self.begin(decision, now, Some(lead)).map_err(|lead| Refused { lead: lead.expect("it was given"), lasts: false });
+            return self.begin(decision, now, Some(lead)).map_err(|lead| Refused { lead: lead.expect("it was given"), lasts: false, whole: None });
+        }
+        if self.slice.is_some() && resp.status != 206 {
+            return Err(self.not_in_pieces(resp, now, lead));
         }
         // (An error says nothing about the next answer, nor about the one before.)
         let lasts = resp.status < 500;
         if lasts {
             self.forget_old();
         }
-        Err(Refused { lead, lasts })
+        Err(Refused { lead, lasts, whole: None })
     }
 
-    fn decide(&self, resp: &ResponseView<'_>, now: u64) -> Option<Decision> {
+    pub(crate) fn decide(&self, resp: &ResponseView<'_>, now: u64) -> Option<Decision> {
         let cfg = self.inner.borrow().cfg;
         let of_disk = self.disk.as_ref().map_or(0, |asked| asked.disk.max_object());
         let most = of_disk.max(cfg.max_object_size as u64);

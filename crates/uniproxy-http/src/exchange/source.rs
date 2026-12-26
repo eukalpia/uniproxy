@@ -9,6 +9,7 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::flow::Flow;
 use super::opened::Opened;
+use super::pieces::Sliced;
 use crate::files::Reader;
 use crate::io::{BodyError, BodyLimits, Idle, is_full, widen};
 use crate::server_conn::ServerConn;
@@ -20,6 +21,8 @@ pub(crate) enum Source<'a> {
     Opened(&'a Opened<'a>),
     /// Of an answer that somebody else fetches.
     Flow(&'a Flow),
+    /// Of a file in pieces.
+    Sliced(&'a Sliced),
 }
 
 /// Only to be read.
@@ -31,6 +34,7 @@ impl AsyncStream for Source<'_> {
             // Boxed: few bodies are opened.
             Source::Opened(body) => Box::pin(body.recv(buf)).await,
             Source::Flow(body) => Box::pin(body.recv(buf)).await,
+            Source::Sliced(body) => Box::pin(body.recv(buf)).await,
         }
     }
 
@@ -41,7 +45,7 @@ impl AsyncStream for Source<'_> {
     async fn fill(&self, pipe: &mut uniproxy_rt::Pipe, most: usize) -> io::Result<usize> {
         match self {
             Source::Server(server) => server.fill(pipe, most).await,
-            Source::Files(_) | Source::Opened(_) | Source::Flow(_) => Err(io::ErrorKind::Unsupported.into()),
+            Source::Files(_) | Source::Opened(_) | Source::Flow(_) | Source::Sliced(_) => Err(io::ErrorKind::Unsupported.into()),
         }
     }
 

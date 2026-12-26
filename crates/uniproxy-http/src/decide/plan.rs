@@ -90,6 +90,8 @@ pub(crate) struct Plan {
     pub lead: Option<uniproxy_cache::Lead>,
     /// The server is asked whether an old answer is still good: a 304 is for us.
     pub renews: bool,
+    /// It is asked for a piece of the answer: so is a 206.
+    pub in_pieces: bool,
     /// An unsafe request to a cached site: forget this URL after a 2xx/3xx answer.
     pub cache_inval: Option<Box<CacheKey>>,
     /// Accept-Encoding and friends, kept only when the route compresses.
@@ -292,6 +294,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         cache: cached.status,
         lead: None,
         renews: false,
+        in_pieces: false,
         cache_inval: cached.inval,
         compress: proxy.compress.is_some().then(|| Rc::new(CompressReq::of(&req))),
         snapshot: (rules_on_response(d, route) || proxy.pool.introduces() || proxy.replace.as_deref().is_some_and(Replace::asks)).then(|| Rc::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
@@ -343,6 +346,7 @@ impl Plan {
             cache: None,
             lead: None,
             renews: false,
+            in_pieces: false,
             cache_inval: None,
             compress: None,
             snapshot: None,

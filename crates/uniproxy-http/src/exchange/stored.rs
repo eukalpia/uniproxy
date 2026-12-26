@@ -16,6 +16,7 @@ use uniproxy_rt::file::Disk;
 use uniproxy_rt::{self as rt, aside};
 
 use super::flow::Flow;
+use super::pieces::Sliced;
 use super::respond::{Edited, Ruled, after_rules, after_rules_apply, borrowed, kind_after};
 use super::{Body, Exchange, Fail, Head, Outlet, Source};
 use crate::decide::{Plan, unix_now};
@@ -51,7 +52,7 @@ pub(super) async fn look(found: Box<Found>) -> Looked {
 
 /// Opens the file: at once if somebody has it open or the kernel has it in memory, else on another
 /// thread.
-async fn open(found: &Found) -> Option<Arc<Stored>> {
+pub(super) async fn open(found: &Found) -> Option<Arc<Stored>> {
     if let Some(open) = found.open() {
         return Some(open);
     }
@@ -84,6 +85,8 @@ pub(super) enum Bytes {
     Here { reader: Reader, len: u64, _stored: Option<Arc<Stored>> },
     /// On their way.
     Flow(Box<Flow>),
+    /// In pieces, some here and some not.
+    Sliced(Box<Sliced>),
 }
 
 impl Ready {
@@ -123,6 +126,7 @@ pub(super) async fn send<O: Outlet>(out: &mut O, ready: &Ready, plan: &mut Plan,
     let (source, kind) = match body {
         Bytes::Here { reader, len, .. } => (Source::Files(reader), BodyKind::Length(*len)),
         Bytes::Flow(flow) => (Source::Flow(flow), flow.kind()),
+        Bytes::Sliced(pieces) => (Source::Sliced(pieces), BodyKind::Length(pieces.left())),
     };
     let fields: Vec<Header<'_>> = head.headers.iter().map(|h| Header { name: &h.name, value: &h.value }).collect();
     let resp = Response { version: Version::Http11, status: head.status, reason: reason(head.status).as_bytes(), headers: &fields };
