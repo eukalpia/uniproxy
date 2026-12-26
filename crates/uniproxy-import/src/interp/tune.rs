@@ -130,12 +130,24 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
     let t = &mut g.tune;
     match kw {
         "tune.streams-elasticity" => match args {
-            [n] if n.text.parse::<u32>().is_ok_and(|n| n == 0 || (100..=1_000_000).contains(&n)) => t.streams_elasticity = n.text.parse().ok(),
-            _ => cx.diags.error(line, "tune.streams-elasticity: нужно число процентов, 0 или от 100 до 1000000"),
+            [n] if n.text.parse::<u32>().is_ok_and(|n| n == 0 || (100..=1_000_000).contains(&n)) => {
+                t.streams_elasticity = n.text.parse().ok();
+                return true;
+            }
+            _ => {
+                cx.diags.error(line, "tune.streams-elasticity: нужно число процентов, 0 или от 100 до 1000000");
+                return true;
+            }
         },
         "tune.comp.maxlevel" => match args {
-            [n] if n.text.parse::<u32>().is_ok_and(|n| (1..=9).contains(&n)) => t.compress_level = n.text.parse().ok(),
-            _ => cx.diags.error(line, "tune.comp.maxlevel: нужно число от 1 до 9"),
+            [n] if n.text.parse::<u32>().is_ok_and(|n| (1..=9).contains(&n)) => {
+                t.compress_level = n.text.parse().ok();
+                return true;
+            }
+            _ => {
+                cx.diags.error(line, "tune.comp.maxlevel: нужно число от 1 до 9");
+                return true;
+            }
         },
         // Whatever `maxpipes` says.
         "nosplice" if args.is_empty() => {
