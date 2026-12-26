@@ -44,6 +44,8 @@ pub use crate::kqueue::Notifier;
 #[cfg(target_os = "linux")]
 pub use crate::epoll::Notifier;
 
+mod refused;
+
 /// Identifies one submitted operation. Chosen by the caller; must never be reused.
 pub type Token = u64;
 
@@ -100,6 +102,8 @@ pub(crate) struct Event {
     /// The peer sends nothing any more: it has ended its side, or the connection is broken. There
     /// may still be something to read.
     pub left: bool,
+    /// The number of the error with which the system has refused to watch the socket, or 0.
+    pub refused: i32,
 }
 
 /// Event key reserved for the cross-thread notifier.
@@ -150,6 +154,8 @@ struct FdState {
     left: bool,
     /// and who wants to know.
     leaving: Option<Token>,
+    /// See [`Event::refused`]: for the next one who asks.
+    refused: i32,
     read: Option<ReadOp>,
     write: Option<WriteOp>,
 }
@@ -256,7 +262,10 @@ impl Driver {
     /// Like [`Driver::send_now`], for data that lies in several places.
     pub fn send_parts_now(&mut self, s: &Sock, parts: &[IoSlice<'_>]) -> Option<io::Result<usize>> {
         let fd = s.as_raw_fd();
-        let st = self.registered(fd);
+        let st = match self.registered(fd) {
+            Ok(st) => st,
+            Err(e) => return Some(Err(e)),
+        };
         debug_assert!(!st.writes(), "second write-side op on fd {fd}");
         if !st.writable || st.write.is_some() {
             return None;
@@ -269,7 +278,10 @@ impl Driver {
     /// Reads from `s` with a system call of the caller, at once. `None`: nothing is there;
     /// [`Driver::readable`] waits until something may be.
     pub fn read_now<R>(&mut self, s: &Sock, read: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
-        let st = self.registered(s.as_raw_fd());
+        let st = match self.registered(s.as_raw_fd()) {
+            Ok(st) => st,
+            Err(e) => return Some(Err(e)),
+        };
         debug_assert!(st.read.is_none(), "second read-side op on {s:?}");
         attempt(&mut st.readable, s, read)
     }
@@ -277,15 +289,19 @@ impl Driver {
     /// Who has read from `s` with [`Driver::read_now`] has left nothing: it is read again after the next
     /// event, without a system call only to learn that there is nothing.
     pub fn is_drained(&mut self, s: &Sock) {
-        let st = self.registered(s.as_raw_fd());
-        st.readable = st.more;
+        if let Ok(st) = self.registered(s.as_raw_fd()) {
+            st.readable = st.more;
+        }
     }
 
     /// Receives from a stream into `buf.spare_mut()` at once. `None`: nothing is there;
     /// [`Driver::readable`] waits until something may be.
     pub fn recv_now(&mut self, s: &Sock, buf: Buf) -> (Option<io::Result<usize>>, Buf) {
         let fd = s.as_raw_fd();
-        let st = self.registered(fd);
+        let st = match self.registered(fd) {
+            Ok(st) => st,
+            Err(e) => return (Some(Err(e)), buf),
+        };
         debug_assert!(st.read.is_none(), "second read-side op on fd {fd}");
         if st.ended {
             return (Some(Err(ended())), buf);
@@ -301,13 +317,16 @@ impl Driver {
     /// Whether something may have come on `s` since it was read to its end, as far as the events tell
     /// that have been seen. This asks nobody.
     pub fn may_read(&mut self, s: &Sock) -> bool {
-        self.registered(s.as_raw_fd()).readable
+        self.registered(s.as_raw_fd()).map_or(true, |st| st.readable)
     }
 
     /// Writes to `s` with a system call of the caller, at once. `None`: the socket does not take
     /// anything now; [`Driver::writable`] waits until it may.
     pub fn write_now<R>(&mut self, s: &Sock, write: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
-        let st = self.registered(s.as_raw_fd());
+        let st = match self.registered(s.as_raw_fd()) {
+            Ok(st) => st,
+            Err(e) => return Some(Err(e)),
+        };
         debug_assert!(!st.writes(), "second write-side op on {s:?}");
         if st.write.is_some() { None } else { attempt(&mut st.writable, s, write) }
     }
@@ -327,8 +346,7 @@ impl Driver {
 
     /// Whether [`Driver::post`] takes something now.
     pub fn may_post(&mut self, s: &Sock) -> bool {
-        let st = self.registered(s.as_raw_fd());
-        st.write.is_none() && st.writable && !st.left && !st.ended
+        self.registered(s.as_raw_fd()).is_ok_and(|st| st.write.is_none() && st.writable && !st.left && !st.ended)
     }
 
     /// Whether something [posted](Self::post) to `s` is still to be sent.
@@ -353,7 +371,9 @@ impl Driver {
             Addr::Unix(a) => return self.ready.push(Completion { token, op: Op::Connect(unix::connect(s, a)) }),
         };
         let fd = s.as_raw_fd();
-        self.registered(fd);
+        if let Err(e) = self.registered(fd) {
+            return self.ready.push(Completion { token, op: Op::Connect(Err(e)) });
+        }
         let (storage, len) = sys::inet_from(&addr);
         // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
         let r = cvt(unsafe { libc::connect(fd, &storage as *const _ as *const libc::sockaddr, len) });
@@ -409,7 +429,9 @@ impl Driver {
     /// The name of `s` for [`Driver::end`].
     pub fn key_of(&mut self, s: &Sock) -> SockKey {
         let fd = s.as_raw_fd();
-        SockKey { fd, gen_: self.registered(fd).gen_ }
+        // (One that the system does not watch has no name yet: see `slot`.)
+        let _ = self.registered(fd);
+        SockKey { fd, gen_: self.fds[fd as usize].gen_ }
     }
 
     /// Breaks off the connection of the socket that `key` names: what is being received, and all
@@ -493,6 +515,7 @@ impl Driver {
         st.ended = false;
         st.left = false;
         st.leaving = None;
+        st.refused = 0;
     }
 
     /// Runs ready operations, waits up to `timeout` (`None` = forever) for events, and
@@ -525,6 +548,10 @@ impl Driver {
             if !st.registered || st.gen_ != gen_ {
                 continue; // stale: the fd was deregistered (and maybe reused) since
             }
+            if ev.refused != 0 {
+                self.is_refused(fd, ev.refused);
+                continue;
+            }
             st.readable |= ev.readable;
             st.writable |= ev.writable;
             st.more |= ev.more;
@@ -548,28 +575,22 @@ impl Driver {
         self.fds.get_mut(key.fd as usize).filter(|st| st.registered && st.gen_ == key.gen_)
     }
 
-    /// The slot of `fd`, which the poller knows from now on.
-    fn registered(&mut self, fd: RawFd) -> &mut FdState {
+    /// The slot of `fd`, which the poller knows from now on. An error: it does not (the system has no room to
+    /// watch another one), and nothing may wait for this socket, for nobody would tell. The next operation
+    /// asks again.
+    fn registered(&mut self, fd: RawFd) -> io::Result<&mut FdState> {
         let i = fd as usize;
-        if i >= self.fds.len() {
-            self.fds.resize_with(i + 1, FdState::default);
+        if !self.fds.get(i).is_some_and(|st| st.registered) {
+            self.register(fd)?;
         }
-        let st = &mut self.fds[i];
-        if !st.registered {
-            st.registered = true;
-            // Optimistic: try the syscall first; EAGAIN will clear the flag.
-            st.readable = true;
-            st.writable = true;
-            if let Err(e) = self.poller.register(fd, key(fd, st.gen_)) {
-                // Leave it to the operation itself to surface a meaningful error.
-                debug_assert!(false, "register fd {fd}: {e}");
-            }
-        }
-        st
+        Ok(&mut self.fds[i])
     }
 
     fn submit_read(&mut self, fd: RawFd, op: ReadOp) {
-        let st = self.registered(fd);
+        let st = match self.registered(fd) {
+            Ok(st) => st,
+            Err(e) => return self.refuse_read(op, e),
+        };
         debug_assert!(st.read.is_none(), "second read-side op on fd {fd}");
         st.read = Some(op);
         if st.readable {
@@ -578,7 +599,10 @@ impl Driver {
     }
 
     fn submit_write(&mut self, fd: RawFd, op: WriteOp) {
-        let st = self.registered(fd);
+        let st = match self.registered(fd) {
+            Ok(st) => st,
+            Err(e) => return self.refuse_write(op, e),
+        };
         debug_assert!(!st.writes(), "second write-side op on fd {fd}");
         st.waits_to_write(op);
         if st.writable {

@@ -25,6 +25,9 @@ pub(crate) struct Poller {
     ep: OwnedFd,
     shared: Arc<Shared>,
     out: Vec<libc::epoll_event>,
+    /// For tests: as if the system had no room for another one.
+    #[cfg(test)]
+    pub(crate) is_full: bool,
 }
 
 fn ctl(ep: RawFd, op: libc::c_int, fd: RawFd, events: u32, key: u64) -> io::Result<()> {
@@ -48,6 +51,8 @@ impl Poller {
             ep,
             shared: Arc::new(Shared { efd, pending: AtomicBool::new(false) }),
             out: Vec::with_capacity(MAX_EVENTS),
+            #[cfg(test)]
+            is_full: false,
         })
     }
 
@@ -56,6 +61,10 @@ impl Poller {
     }
 
     pub(crate) fn register(&mut self, fd: RawFd, key: u64) -> io::Result<()> {
+        #[cfg(test)]
+        if self.is_full {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
         let ev = libc::EPOLLIN | libc::EPOLLPRI | libc::EPOLLOUT | libc::EPOLLRDHUP | libc::EPOLLET;
         ctl(self.ep.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, ev as u32, key)
     }
@@ -98,7 +107,7 @@ impl Poller {
             let readable = more || e & libc::EPOLLIN != 0;
             let writable = err || e & libc::EPOLLOUT != 0;
             let left = err || e & libc::EPOLLRDHUP != 0;
-            events.push(Event { key, readable, writable, more, left });
+            events.push(Event { key, readable, writable, more, left, refused: 0 });
         }
         Ok(())
     }

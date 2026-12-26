@@ -27,6 +27,9 @@ pub(crate) struct Poller {
     shared: Arc<Shared>,
     changes: Vec<libc::kevent>,
     out: Vec<libc::kevent>,
+    /// For tests: the system refuses what is registered.
+    #[cfg(test)]
+    pub(crate) is_full: bool,
 }
 
 fn kev(ident: libc::uintptr_t, filter: i16, flags: u16, fflags: u32, udata: u64) -> libc::kevent {
@@ -55,6 +58,8 @@ impl Poller {
             shared: Arc::new(Shared { kq, pending: AtomicBool::new(false) }),
             changes: Vec::with_capacity(64),
             out: Vec::with_capacity(MAX_EVENTS),
+            #[cfg(test)]
+            is_full: false,
         })
     }
 
@@ -65,6 +70,12 @@ impl Poller {
     /// Queues the registration; it is submitted with the next `wait`.
     pub(crate) fn register(&mut self, fd: RawFd, key: u64) -> io::Result<()> {
         let flags = libc::EV_ADD | libc::EV_CLEAR;
+        #[cfg(test)]
+        if self.is_full {
+            // (There is no such filter.)
+            self.changes.push(kev(fd as libc::uintptr_t, -99, flags, 0, key));
+            return Ok(());
+        }
         self.changes.push(kev(fd as libc::uintptr_t, libc::EVFILT_READ, flags, 0, key));
         self.changes.push(kev(fd as libc::uintptr_t, libc::EVFILT_WRITE, flags, 0, key));
         Ok(())
@@ -143,8 +154,7 @@ impl Poller {
                 continue;
             }
             if k.flags & libc::EV_ERROR != 0 {
-                // A failed registration: let the ops run and hit the real error.
-                events.push(Event { key, readable: true, writable: true, more: true, left: false });
+                events.push(Event { key, readable: false, writable: false, more: false, left: false, refused: k.data as i32 });
                 continue;
             }
             let readable = k.filter == libc::EVFILT_READ;
@@ -153,7 +163,7 @@ impl Poller {
             // has to be followed by another.
             // (The end of the write side may be our own doing.)
             let left = readable && k.flags & libc::EV_EOF != 0;
-            events.push(Event { key, readable, writable, more: true, left });
+            events.push(Event { key, readable, writable, more: true, left, refused: 0 });
         }
         Ok(())
     }
