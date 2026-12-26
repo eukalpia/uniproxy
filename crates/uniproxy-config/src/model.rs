@@ -37,6 +37,7 @@ mod stick;
 mod tcp;
 mod timeouts;
 mod tls;
+mod tracing;
 mod userlists;
 
 pub use self::backend::*;
@@ -72,6 +73,7 @@ pub use self::stick::*;
 pub use self::tcp::*;
 pub use self::timeouts::*;
 pub use self::tls::*;
+pub use self::tracing::*;
 pub use self::userlists::*;
 
 /// Полный конфиг после разбора и проверки.
@@ -131,6 +133,8 @@ pub struct Config {
     pub global_vars: Vec<GlobalVar>,
     /// `http_err_codes` and `http_fail_codes`: which responses count as errors and failures.
     pub http_codes: HttpCodes,
+    /// `tracing`: distributed tracing to an OpenTelemetry collector.
+    pub tracing: Option<Tracing>,
     /// Top-level `spoe` engines (external agents spoken to over SPOP), in declaration order.
     pub spoe: Vec<SpoeEngine>,
 }

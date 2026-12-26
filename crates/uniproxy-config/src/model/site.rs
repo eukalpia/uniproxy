@@ -59,6 +59,8 @@ pub struct Site {
     pub spoe: Vec<RuleText>,
     /// `forward_auth` of the routes that say nothing of their own.
     pub forward_auth: super::forward_auth::AuthUse,
+    /// `tracing` маршрутов без своего: `None` — как у всех.
+    pub tracing: Option<super::tracing::TraceUse>,
 }
 
 /// Сжатие ответов (`compress: on` или блок).

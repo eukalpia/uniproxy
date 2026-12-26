@@ -16,6 +16,7 @@ mod server_socket;
 mod peers;
 mod sites;
 mod spoe;
+mod tracing;
 
 const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
 const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
@@ -168,6 +169,7 @@ fn schema() -> Value {
             "http_err_codes": codes_schema("Какие ответы — ошибки клиента для счётчиков: \"400-499 -404 +503\" (HAProxy http-err-codes)."),
             "http_fail_codes": codes_schema("Какие ответы — сбои сервера для счётчиков: \"+501\" (HAProxy http-fail-codes)."),
             "spoe": spoe::spoe_schema(),
+            "tracing": tracing::tracing_schema(),
             "sites": sites::sites_schema(),
             "tcp": tcp_schema(),
         },
@@ -198,6 +200,7 @@ fn schema() -> Value {
             },
             "spoeNames": spoe::spoe_names_schema(),
             "forwardAuth": sites::forward_auth_schema(),
+            "traceUse": tracing::trace_use_schema(),
             "balance": { "type": "string", "pattern": BALANCE },
             "tcpBalance": { "type": "string", "pattern": TCP_BALANCE },
             "address": address("Адрес: :порт, host:порт, [v6]:порт или unix:/путь."),

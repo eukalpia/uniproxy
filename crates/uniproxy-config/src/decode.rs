@@ -52,6 +52,7 @@ mod tcp_pool;
 mod tcp_routes;
 mod timeouts;
 mod tls;
+mod tracing;
 mod acme;
 mod userlists;
 mod util;
@@ -86,7 +87,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes", "spoe"];
+    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes", "spoe", "tracing"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -178,6 +179,15 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => spoe::decode_spoe(d, &e.value),
         None => Some(Vec::new()),
     };
+    let tracing = match get(entries, "tracing") {
+        Some(e) => tracing::decode_tracing(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    if get(entries, "tracing").is_none()
+        && let Some(e) = sites_entry
+    {
+        tracing::check_uses(d, &e.value);
+    }
     let tcp_entry = get(entries, "tcp");
     let mut tcp = match tcp_entry {
         Some(e) => decode_tcp_list(d, &e.value, &named, &tls.as_ref().map(|t| t.policy.clone()).unwrap_or_default()),
@@ -284,6 +294,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         global_vars,
         http_codes,
         spoe: spoe?,
+        tracing: tracing?,
         http_errors,
         listen: Listen {
             http: listen.http.listener().map(|l| l.addr.clone()),

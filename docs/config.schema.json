@@ -3564,6 +3564,9 @@
         "to": {
           "$ref": "#/$defs/backends"
         },
+        "tracing": {
+          "$ref": "#/$defs/traceUse"
+        },
         "unless": {
           "description": "То же условие наоборот: маршрут подходит, если оно не выполняется. Вместе с if нельзя.",
           "minLength": 1,
@@ -4617,6 +4620,9 @@
           "$ref": "#/$defs/backends",
           "description": "Короткая форма: один маршрут /*."
         },
+        "tracing": {
+          "$ref": "#/$defs/traceUse"
+        },
         "unique_id": {
           "additionalProperties": false,
           "properties": {
@@ -5477,6 +5483,41 @@
       },
       "required": [],
       "type": "object"
+    },
+    "traceUse": {
+      "anyOf": [
+        {
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "description": "off — не трассировать (заголовки клиента идут как есть) или своя доля.",
+          "properties": {
+            "sample": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "always",
+                    "off"
+                  ]
+                },
+                {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                }
+              ],
+              "description": "Доля записываемых трасс: always (по умолчанию), off или число от 0 до 1."
+            }
+          },
+          "required": [
+            "sample"
+          ],
+          "type": "object"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7217,6 +7258,85 @@
     },
     "tls": {
       "$ref": "#/$defs/globalTls"
+    },
+    "tracing": {
+      "additionalProperties": false,
+      "description": "Распределённая трассировка OpenTelemetry.",
+      "properties": {
+        "attributes": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": "Атрибуты ресурса, например deployment.environment: prod.",
+          "maxProperties": 64,
+          "type": "object"
+        },
+        "ca": {
+          "description": "PEM с корнями для https вместо общеизвестных.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "endpoint": {
+          "description": "Адрес коллектора OTLP/HTTP, например http://127.0.0.1:4318/v1/traces. Без пути — /v1/traces.",
+          "pattern": "^https?://[!-~]+$",
+          "type": "string"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Заголовки запросов к коллектору; значение или env:ИМЯ.",
+          "maxProperties": 64,
+          "type": "object"
+        },
+        "queue": {
+          "default": 32768,
+          "description": "Сколько спанов может ждать отправки; лишние отбрасываются и считаются.",
+          "maximum": 1000000,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "sample": {
+          "anyOf": [
+            {
+              "enum": [
+                "always",
+                "off"
+              ]
+            },
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            }
+          ],
+          "description": "Доля записываемых трасс: always (по умолчанию), off или число от 0 до 1."
+        },
+        "service": {
+          "default": "uniproxy",
+          "description": "service.name.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration"
+        },
+        "trust_parent": {
+          "default": "trusted",
+          "description": "Кому верить в traceparent: trusted — от trusted_proxies всё, от остальных только id трассы; always — всем всё; never — никому.",
+          "enum": [
+            "trusted",
+            "always",
+            "never"
+          ]
+        }
+      },
+      "required": [
+        "endpoint"
+      ],
+      "type": "object"
     },
     "trusted_proxies": {
       "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса, диапазоны и unix — все, кто подключается через unix-сокет.",

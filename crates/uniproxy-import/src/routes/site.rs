@@ -74,6 +74,7 @@ pub(super) fn build_site(
         client_auth: None,
         spoe: p.spoe_engines.clone(),
         forward_auth: Default::default(),
+        tracing: None,
     }
 }
 

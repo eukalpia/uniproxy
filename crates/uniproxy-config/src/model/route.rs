@@ -59,6 +59,8 @@ pub struct Route {
     pub spoe: Vec<RuleText>,
     /// `forward_auth`: who is asked before the rules of the route run.
     pub forward_auth: AuthUse,
+    /// `tracing`: `None` — как у сайта.
+    pub tracing: Option<super::tracing::TraceUse>,
 }
 
 /// `by_name`: может ли формат `use_route` другого маршрута назвать этот.
