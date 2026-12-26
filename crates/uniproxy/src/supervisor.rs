@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_config::model::ListenOptions;
+use uniproxy_core::udp::handover;
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{ListenOpts, Sock};
 use uniproxy_io::unix::SocketFile;
@@ -190,6 +191,8 @@ struct Listeners {
     open: Vec<Rc<Open>>,
     /// Some of them are for HTTP/3.
     http3: bool,
+    /// ... and some for `udp`.
+    udp: bool,
 }
 
 impl Listeners {
@@ -203,7 +206,7 @@ impl Listeners {
             None => Open::new(want).map(Rc::new),
         };
         let open = addresses(config, args)?.into_iter().map(open).collect::<Result<_, _>>()?;
-        Ok(Listeners { open, http3: config.listen.http3.is_some() })
+        Ok(Listeners { open, http3: config.listen.http3.is_some(), udp: !config.udp.is_empty() })
     }
 
     /// These are closed for good in the worker.
@@ -251,6 +254,8 @@ enum Why {
 struct Workers {
     args: Vec<String>,
     generations: Generations,
+    /// The line to the worker that runs, for the sessions of `udp`.
+    sessions: handover::Line,
     master_id: String,
     /// Where a worker reads the state of the shared addresses.
     vrrp: Option<(&'static str, RawFd)>,
@@ -264,11 +269,16 @@ impl Workers {
         command.args(&self.args).env(MASTER_ENV, &self.master_id).envs(self.vrrp.map(|(name, fd)| (name, fd.to_string())));
         let place = listeners.http3.then(|| self.generations.of_next_worker()).transpose().map_err(|e| format!("http3: {e}"))?;
         let generation = place.as_ref().map(Generation::number);
-        let started = start_worker(command, &listeners.fds(), self.vrrp.map(|(_, fd)| fd), text, place, why);
+        let next = self.sessions.next(listeners.udp, why == Why::Reload).map_err(|e| format!("udp: {e}"))?;
+        let (of_sessions, mut more) = next.as_ref().map(handover::Next::pass_on).unzip();
+        command.env_remove(handover::ENV).envs(of_sessions.map(|text| (handover::ENV, text)));
+        more.get_or_insert_default().extend(self.vrrp.map(|(_, fd)| fd));
+        let started = start_worker(command, &listeners.fds(), more.unwrap_or_default(), text, place, why);
         if started.is_err() {
             self.forget(generation);
         }
         let (process, link) = started?;
+        self.sessions.is_of(next);
         Ok(Worker { process, generation, link: Link::new(link), reloads: 0 })
     }
 
@@ -281,8 +291,8 @@ impl Workers {
 }
 
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
-/// `more`: a descriptor that it gets beside its sockets.
-fn start_worker(mut command: Command, listeners: &[(Place, Vec<RawFd>)], more: Option<RawFd>, text: &Arc<str>, place: Option<Generation>, why: Why) -> Result<(Child, File), String> {
+/// `more`: descriptors that it gets beside its sockets.
+fn start_worker(mut command: Command, listeners: &[(Place, Vec<RawFd>)], more: Vec<RawFd>, text: &Arc<str>, place: Option<Generation>, why: Why) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let mut fds: Vec<RawFd> = listeners.iter().flat_map(|(_, fds)| fds).copied().chain([wfd.as_raw_fd()]).chain(more).collect();
     command.env(WORKER_ENV, "1").env(crate::lifecycle::MASTER_PID_ENV, std::process::id().to_string());
@@ -397,7 +407,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     // addresses from it, and the file of the state.
     let args_of_worker = cli::of_worker(std::env::args().skip(1), args.threads);
     let master_id = uniproxy_acl::fetch::uuid_v7().ok_or("master_id: the clock is before 1970")?;
-    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), master_id, vrrp: None };
+    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), sessions: handover::Line::default(), master_id, vrrp: None };
     // The text that the worker runs with.
     let mut text: Arc<str> = args.source.read()?.into();
     let config = args.source.parse(&text)?;

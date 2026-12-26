@@ -209,6 +209,17 @@ impl Picker {
         Some(Seat::new(&servers, at))
     }
 
+    /// A place on the server of this name for somebody who is there already, if it is still at `addr`: whether
+    /// it takes others does not matter.
+    pub fn place_at(&self, name: &str, addr: std::net::SocketAddr) -> Option<Lease> {
+        let servers = self.servers();
+        let at = servers.iter().position(|s| s.name() == name && s.addr().inet() == Some(addr))?;
+        match self.for_one(&Seat::new(&servers, at), true, |_| true, Patience::None) {
+            Joined::Has(lease) => Some(lease),
+            Joined::Nothing | Joined::Waits(_) => None,
+        }
+    }
+
     /// A place on a server which [`Picker::find`] has found. If it has none, waits
     /// for one up to `limit`. `None`: the balancer is to choose, because the server has gone away
     /// meanwhile or as many wait for it as may (`maxqueue`).

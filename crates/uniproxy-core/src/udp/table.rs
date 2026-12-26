@@ -78,12 +78,12 @@ impl<T> Table<T> {
         slot.entry.as_ref().map(|(_, item)| item)
     }
 
-    /// Adds one that was used just now, and says where it is. What had this key is gone.
-    pub fn insert(&mut self, key: Key, item: T, now: Instant) -> u32 {
+    /// Adds one that was last used at `used`, and says where it is. What had this key is gone.
+    pub fn insert(&mut self, key: Key, item: T, used: Instant) -> u32 {
         if let Some(&at) = self.by_key.get(&key) {
             self.remove(at);
         }
-        let slot = Slot { entry: Some((key, item)), used: now, answered: false, before: NONE, after: NONE };
+        let slot = Slot { entry: Some((key, item)), used, answered: false, before: NONE, after: NONE };
         let at = match self.free.pop() {
             Some(at) => {
                 self.slots[at as usize] = slot;
@@ -138,7 +138,7 @@ impl<T> Table<T> {
         self.slots.get(at as usize)?.entry.as_ref().map(|(_, item)| item)
     }
 
-    /// Puts `at` at the end of its order.
+    /// Puts `at` at the end of its order. (Whoever comes later was not used earlier: the order counts.)
     fn link(&mut self, at: u32) {
         let answered = self.slots[at as usize].answered;
         let order = &mut self.orders[usize::from(answered)];
@@ -146,7 +146,10 @@ impl<T> Table<T> {
         if last == NONE {
             order.first = at;
         } else {
-            self.slots[last as usize].after = at;
+            let earlier = &mut self.slots[last as usize];
+            earlier.after = at;
+            let used = earlier.used;
+            self.slots[at as usize].used = self.slots[at as usize].used.max(used);
         }
         let slot = &mut self.slots[at as usize];
         (slot.before, slot.after) = (last, NONE);

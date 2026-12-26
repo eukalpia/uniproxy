@@ -14,6 +14,7 @@ use uniproxy_core::lb::Pool;
 use uniproxy_core::meter::{self, Meter, Meters};
 use uniproxy_core::overview::Overview;
 use uniproxy_core::tcp_rules::TcpRules;
+use uniproxy_core::udp::handover::Kin;
 use uniproxy_core::udp::{self, Listener, Settings};
 use uniproxy_core::upstream::TlsBuilder;
 use uniproxy_core::visit::Journal;
@@ -27,6 +28,7 @@ use crate::{sockopts, tcp_listeners as tcpl};
 /// One UDP listener, ready to run on every thread.
 pub(crate) struct Udp {
     listener: Arc<Listener>,
+    addr: SocketAddr,
     /// One for each thread if the system spreads the clients over them, or else one. Each thread takes its
     /// own.
     socks: Vec<Mutex<Option<Sock>>>,
@@ -44,6 +46,8 @@ pub(crate) struct Udp {
 pub(crate) struct Udps {
     pub(crate) each: Vec<Udp>,
     meters: Meters,
+    /// The workers before and after this one.
+    kin: Option<Arc<Kin>>,
 }
 
 /// Where a listener takes its datagrams, and how the sockets are opened.
@@ -55,9 +59,18 @@ pub(crate) fn place(u: &UdpListener) -> Result<(SocketAddr, ListenOpts), String>
 
 impl Udps {
     pub(crate) fn build(all: &Common<'_>) -> Result<Udps, String> {
-        let each = all.config.udp.iter().map(|u| Udp::build(all, u)).collect::<Result<Vec<_>, _>>()?;
+        // (Also without listeners: the worker before this one may have some, and is to hear that they are gone.)
+        let kin = Kin::inherited().map(Arc::new);
+        let each = all.config.udp.iter().map(|u| Udp::build(all, u, kin.clone())).collect::<Result<Vec<_>, _>>()?;
         let meters = Meters::new(each.iter().map(Udp::metered).collect(), all.threads)?;
-        Ok(Udps { each, meters })
+        Ok(Udps { each, meters, kin })
+    }
+
+    /// Tells the worker before this one whose sessions it takes. Nothing may fail after it.
+    pub(crate) fn take_over(&self) {
+        if let Some(kin) = &self.kin {
+            kin.take_over(self.each.iter().map(|u| u.addr).collect());
+        }
     }
 
     /// `None`: there are none.
@@ -66,7 +79,7 @@ impl Udps {
     }
 
     /// What `/metrics` says of them beside the statistics of all listeners.
-    pub(crate) fn prometheus(&self) -> Option<Box<dyn Fn(&mut String) + Send>> {
+    pub(crate) fn prometheus(&self) -> Option<uniproxy_admin::Saying> {
         let all: Vec<Arc<Listener>> = self.each.iter().map(|u| u.listener.clone()).collect();
         (!all.is_empty()).then(|| Box::new(move |out: &mut String| udp::prometheus(all.iter().map(|l| (l.name(), l.counts())), out)) as _)
     }
@@ -75,6 +88,12 @@ impl Udps {
     pub(crate) fn run_on(&self, ctx: &ThreadCtx, journal: impl Fn(usize, &Udp, &Meter) -> Option<Journal>) {
         if self.each.is_empty() {
             return;
+        }
+        if ctx.index == 0
+            && let Some(kin) = self.kin.clone()
+        {
+            let threads = ctx.threads;
+            rt::spawn(async move { kin.receive(threads).await });
         }
         for (i, (u, meter)) in self.each.iter().zip(self.meters.of_thread(ctx.index)).enumerate() {
             let mine = u.socks.get(ctx.index).and_then(|s| s.lock().unwrap_or_else(|p| p.into_inner()).take());
@@ -92,7 +111,7 @@ impl Udps {
 }
 
 impl Udp {
-    fn build(all: &Common<'_>, u: &UdpListener) -> Result<Udp, String> {
+    fn build(all: &Common<'_>, u: &UdpListener, kin: Option<Arc<Kin>>) -> Result<Udp, String> {
         let base = &u.base;
         let (addr, opts) = place(u)?;
         let socks = match inherit::take_udp(addr) {
@@ -117,6 +136,7 @@ impl Udp {
             responses: u.responses,
             per_client: u.per_client(sessions),
             threads: all.threads,
+            kin,
         });
         let at = if u.name.is_some() { format!(" {addr}") } else { String::new() };
         note!("{name}{at} -> {} server(s), {} socket(s), at most {sessions} sessions", servers.len(), socks.len());
@@ -126,6 +146,7 @@ impl Udp {
         };
         Ok(Udp {
             listener,
+            addr,
             socks: socks.into_iter().map(|s| Mutex::new(Some(s))).collect(),
             pool: built.pool,
             checks: built.checks,

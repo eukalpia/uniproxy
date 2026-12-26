@@ -61,6 +61,9 @@ pub struct Made {
     pub warnings: Vec<String>,
 }
 
+/// Adds something to a text.
+pub type Saying = Box<dyn Fn(&mut String) + Send>;
+
 /// What the endpoint shows and controls.
 pub struct Admin {
     /// The sites and the TCP listeners.
@@ -102,7 +105,7 @@ pub struct Admin {
     /// The spans that the collector of `tracing` has taken, and those that were dropped; `None` without it.
     pub traces: Option<Box<dyn Fn() -> (u64, u64) + Send>>,
     /// What `/metrics` says of the UDP listeners beside their statistics; `None` without them.
-    pub udp: Option<Box<dyn Fn(&mut String) + Send>>,
+    pub udp: Option<Saying>,
     /// Reads the state of the addresses that are shared with other machines (`vrrp`); `None` without them.
     pub vrrp: Option<Box<dyn Fn() -> uniproxy_api::vrrp::VrrpState + Send>>,
     /// The ACME certificates for `acme status`, `acme renew` and `acme challenge_ready`; `None`

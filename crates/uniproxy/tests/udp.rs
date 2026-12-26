@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::support::master::{Master, PATIENCE, wait_for};
-use crate::support::{BIN, api, free_port, get, start_on_one, write_config};
+use crate::support::{BIN, api, get, start_on_one, write_config};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -34,6 +34,11 @@ fn server(name: &'static str) -> Server {
         }
     });
     Server { addr, seen }
+}
+
+/// A port that is free for connections and for datagrams.
+fn free_port() -> u16 {
+    std::iter::repeat_with(crate::support::free_port).find(|port| UdpSocket::bind(("127.0.0.1", *port)).is_ok()).unwrap()
 }
 
 struct Client(UdpSocket);
@@ -219,4 +224,120 @@ fn many_clients_on_all_threads_have_their_own_answers() {
     assert_eq!(a.seen.lock().unwrap().len(), 60);
     assert_eq!(stat(admin, "udp:all", "FRONTEND", &["scur", "stot"]), ["60", "60"]);
     drop(m);
+}
+
+/// The server goes on talking to the same port, so it does not even notice.
+#[test]
+fn a_reload_keeps_every_session_with_its_socket() {
+    let (port, admin, a, b) = (free_port(), free_port(), server("a"), server("b"));
+    let of = |more: &str| {
+        let udp = format!("  - listen: \"127.0.0.1:{port}\"\n    log: false\n    name: all\n    to: [{{addr: \"{}\", name: s1}}, {{addr: \"{}\", name: s2}}]\n{more}", a.addr, b.addr);
+        config("udp-reload", admin, &udp)
+    };
+    let m = Master::start(&of(""));
+    // More than one message between the workers takes.
+    let clients: Vec<Client> = (0..150).map(|_| client(port)).collect();
+    let first: Vec<String> = clients.iter().map(|c| c.asks("")).collect();
+    let ports = || a.seen.lock().unwrap().len() + b.seen.lock().unwrap().len();
+    assert_eq!(ports(), 150);
+    for round in 1..=3 {
+        // With another order of the servers, too: they go by their names.
+        of(if round == 2 { "    timeout: 50s\n    balance: source\n" } else { "" });
+        m.reload();
+        for (c, server) in clients.iter().zip(&first) {
+            assert_eq!(c.asks("again"), format!("{server}again"), "{round}");
+        }
+        assert_eq!(ports(), 150, "{round}: nobody has a new port");
+    }
+    assert_eq!(stat(admin, "udp:all", "FRONTEND", &["scur"]), ["150"]);
+    wait_for("the old workers have ended", PATIENCE, || m.times("all connections finished; exiting") == 3);
+}
+
+/// While clients talk without a pause.
+#[test]
+fn a_reload_loses_no_datagram() {
+    let (port, admin, a) = (free_port(), free_port(), server(""));
+    let m = Master::start(&config("udp-lossless", admin, &format!("  - {{ listen: \"127.0.0.1:{port}\", log: false, to: \"{}\" }}\n", a.addr)));
+    let talk = |id: usize| {
+        std::thread::spawn(move || {
+            let (c, since, mut n) = (client(port), Instant::now(), 0);
+            while since.elapsed() < Duration::from_secs(4) {
+                let what = format!("{id}/{n}");
+                assert_eq!(c.asks(&what), what);
+                n += 1;
+            }
+            n
+        })
+    };
+    let talks: Vec<_> = (0..8).map(talk).collect();
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(500));
+        m.reload();
+    }
+    let all: usize = talks.into_iter().map(|t| t.join().unwrap()).sum();
+    assert!(all > 100, "{all}");
+    assert_eq!(a.seen.lock().unwrap().len(), 8);
+}
+
+#[test]
+fn a_reload_ends_the_sessions_of_what_is_gone() {
+    let (stays, goes, admin, a, b) = (free_port(), free_port(), free_port(), server("a"), server("b"));
+    let of = |udp: &str| config("udp-gone", admin, udp);
+    let one = |port: u16, to: SocketAddr, more: &str| format!("  - {{ listen: \"127.0.0.1:{port}\", log: false, to: \"{to}\"{more} }}\n");
+    let m = Master::start(&of(&(one(stays, a.addr, "") + &one(goes, a.addr, ""))));
+    let (x, y) = (client(stays), client(goes));
+    assert_eq!((x.asks("1"), y.asks("1")), ("a1".into(), "a1".into()));
+
+    // The one listener has another server now, and the other one is no more.
+    of(&one(stays, b.addr, ""));
+    m.reload();
+    assert_eq!(x.asks("2"), "b2");
+    wait_for("the port is free", Duration::from_secs(3), || UdpSocket::bind(("127.0.0.1", goes)).is_ok());
+
+    // A listener that is new does not wait for anybody.
+    of(&(one(stays, b.addr, ", tcp_request: [\"connection reject if { src 127.0.0.1 }\"]") + &one(goes, b.addr, "")));
+    m.reload();
+    let since = Instant::now();
+    assert_eq!(client(goes).asks("3"), "b3");
+    assert!(since.elapsed() < Duration::from_secs(1), "{:?}", since.elapsed());
+    x.0.send(b"3").unwrap();
+    assert_eq!(x.hears(Duration::from_millis(300)), None, "the new rules are for those who were there as well");
+}
+
+/// A configuration that is wrong changes nothing, also not for the next reload.
+#[test]
+fn sessions_survive_a_reload_that_fails() {
+    let (port, taken, admin, a) = (free_port(), free_port(), free_port(), server(""));
+    let good = format!("  - {{ listen: \"127.0.0.1:{port}\", log: false, to: \"{}\" }}\n", a.addr);
+    let m = Master::start(&config("udp-fails", admin, &good));
+    let c = client(port);
+    assert_eq!(c.asks("1"), "1");
+    let _other = UdpSocket::bind(("127.0.0.1", taken)).unwrap();
+    config("udp-fails", admin, &format!("{good}  - {{ listen: \"127.0.0.1:{taken}\", to: \"{}\" }}\n", a.addr));
+    super::support::master::kill("-HUP", m.pid());
+    m.hears("reload failed");
+    assert_eq!(c.asks("2"), "2");
+    config("udp-fails", admin, &good);
+    m.reload();
+    assert_eq!(c.asks("3"), "3");
+    assert_eq!(a.seen.lock().unwrap().len(), 1);
+}
+
+/// Also when nothing of UDP is left: who takes the port next must not share it.
+#[test]
+fn the_last_listener_that_a_reload_removes_gives_its_port_back() {
+    let (port, admin, a) = (free_port(), free_port(), server(""));
+    let udp = format!("  - {{ listen: \"127.0.0.1:{port}\", log: false, to: \"{}\" }}\n", a.addr);
+    let m = Master::start(&config("udp-last", admin, &udp));
+    let c = client(port);
+    assert_eq!(c.asks("1"), "1");
+    write_config("udp-last", &format!("listen: {{ admin: \"127.0.0.1:{admin}\" }}\nlog: {{ access: off }}\ntcp:\n  - {{ listen: \"127.0.0.1:{}\", to: \"127.0.0.1:1\", health: off }}\n", free_port()));
+    m.reload();
+    let since = Instant::now();
+    // (It talks on, which would keep the old worker for 20 s.)
+    wait_for("the port is free", Duration::from_secs(5), || {
+        let _ = c.0.send(b"x");
+        UdpSocket::bind(("127.0.0.1", port)).is_ok()
+    });
+    assert!(since.elapsed() < Duration::from_secs(3), "{:?}", since.elapsed());
 }

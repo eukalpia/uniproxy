@@ -15,6 +15,7 @@ pub mod board;
 mod sockopt;
 pub mod connect;
 pub mod datagrams;
+pub mod ferry;
 pub mod file;
 pub mod mem;
 pub mod inbox;

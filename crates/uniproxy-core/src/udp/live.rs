@@ -45,6 +45,11 @@ pub(super) struct Live {
     /// Waits for what the server says.
     pub task: RefCell<Option<JoinHandle>>,
     pub here: Home,
+    _guards: Guards,
+}
+
+/// What a session holds of what is counted, until it is over.
+pub(super) struct Guards {
     pub _connected: meter::Client,
     pub _seat: super::clients::Seat,
     pub _place: Open,
@@ -61,7 +66,41 @@ pub(super) struct Tally {
     in_pieces: Cell<bool>,
 }
 
+impl Tally {
+    /// The datagrams of the client, and those of the server.
+    pub fn both(&self) -> (u64, u64) {
+        (self.asked.get(), self.answers.get())
+    }
+
+    pub fn set(&self, asked: u64, answers: u64) {
+        self.asked.set(asked);
+        self.answers.set(answers);
+    }
+}
+
 impl Live {
+    /// A session of `here` for a client and the address it talks to, that is in no table yet.
+    pub fn new(here: &Rc<Here>, (client, to): (SocketAddr, Option<IpAddr>), io: OwnCalls, lease: Lease, mut visit: Reported, guards: Guards) -> Rc<Live> {
+        (visit.end, visit.connect) = ("--", Some(Duration::ZERO));
+        if let Some(stick) = &visit.stick {
+            stick.session_started();
+        }
+        Rc::new(Live {
+            at: Cell::new(NOWHERE),
+            client,
+            to,
+            io,
+            meter: here.meter.session(lease.seat(), Duration::ZERO),
+            lease,
+            fate: Fate::default(),
+            tally: Tally::default(),
+            visit: RefCell::new(visit),
+            task: RefCell::default(),
+            here: Rc::downgrade(here),
+            _guards: guards,
+        })
+    }
+
     /// Sends datagrams to the server.
     pub fn send(&self, bytes: &[u8], each: usize) -> io::Result<usize> {
         self.io.write_now(|fd| datagrams::send(fd, None, bytes, each)).unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()))

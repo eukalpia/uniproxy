@@ -324,6 +324,7 @@ impl Services {
         if let Some(listener) = self.http.as_ref().and_then(|h| h.http3.as_ref()) {
             listener.take_over();
         }
+        self.udp.take_over();
     }
 
     /// What of the rights of root the rules and the servers of `config` need while it runs.

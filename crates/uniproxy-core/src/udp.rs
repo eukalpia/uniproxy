@@ -13,7 +13,7 @@
 //! client, and when there is no place left, only those that no server has ever answered make room. A
 //! client never gets more than its server has said.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
@@ -41,12 +41,14 @@ use bell::Bell;
 use clients::Clients;
 use counts::Mine;
 pub use counts::{Counts, Lost, prometheus};
-use live::Live;
+use handover::{After, Kin};
+use live::{Guards, Live};
 use table::{Key, Table};
 
 mod bell;
 mod clients;
 mod counts;
+pub mod handover;
 mod live;
 mod table;
 
@@ -65,6 +67,8 @@ pub struct Settings {
     /// Sessions that one client may have.
     pub per_client: u32,
     pub threads: usize,
+    /// The processes before and after this one. `None`: there are none.
+    pub kin: Option<Arc<Kin>>,
 }
 
 /// A UDP listener, as all threads see it.
@@ -107,12 +111,24 @@ thread_local! {
 /// `journal` is told about every session.
 pub async fn serve(sock: Sock, listener: Arc<Listener>, thread: usize, picker: Picker, meter: Meter, journal: Option<Journal>) -> io::Result<()> {
     let _alive = rt::AcceptLoop::enter();
-    let here = Here::new(sock, listener, thread, picker, meter, journal)?;
+    let here = Here::new(sock, listener.clone(), thread, picker, meter, journal)?;
+    let kin = listener.settings.kin.as_deref();
+    if let Some(kin) = kin {
+        here.take_in(kin).await;
+    }
     let sweeper = rt::spawn(here.clone().sweep());
     while rt::until_shutdown(pin!(here.take())).await.is_some() {}
-    // New clients are for the next process. Those that talk may end what they have begun.
-    while here.table.borrow().len() > 0 {
-        here.gone.or(pin!(here.take())).await;
+    match kin.map(|kin| (kin.after(here.addr), kin)) {
+        Some((After::Followed, kin)) => {
+            sweeper.abort();
+            here.hand_over(kin).await;
+        }
+        // The port is to be free soon: somebody else may want it.
+        Some((After::Closed, _)) => {
+            let _ = rt::timeout(LAST_WORDS, here.finish()).await;
+            here.end_all();
+        }
+        Some((After::Nobody, _)) | None => here.finish().await,
     }
     sweeper.abort();
     Ok(())
@@ -160,6 +176,13 @@ impl Here {
 
     fn counts(&self) -> Mine<'_> {
         self.of.counts.of(self.thread)
+    }
+
+    /// New clients are for the next process. Those that talk may end what they have begun.
+    async fn finish(self: &Rc<Self>) {
+        while self.table.borrow().len() > 0 {
+            self.gone.or(pin!(self.take())).await;
+        }
     }
 
     /// Waits for datagrams of clients, and passes on what has come.
@@ -260,19 +283,25 @@ impl Here {
 
     /// The end of a session, once. `how`: in the two letters of HAProxy.
     fn end(&self, live: &Rc<Live>, how: &'static str) {
-        let at = live.at.replace(live::NOWHERE);
-        let Some(ended) = self.table.borrow_mut().remove(at) else { return };
-        {
+        if self.detach(live) {
             let mut visit = live.visit.borrow_mut();
             visit.end = live.fate.end(visit.session.end(how));
+        }
+    }
+
+    /// Takes a session out of the table, and nobody listens to its server any more. False: it is out already.
+    fn detach(&self, live: &Rc<Live>) -> bool {
+        let at = live.at.replace(live::NOWHERE);
+        if self.table.borrow_mut().remove(at).is_none() {
+            return false;
         }
         if let Some(task) = live.task.take() {
             task.abort();
         }
-        drop(ended);
         if self.table.borrow().len() == 0 {
             self.gone.ring();
         }
+        true
     }
 
     /// Ends those that are silent for too long.
@@ -302,7 +331,7 @@ impl Here {
     /// `refused_by`: the server that this client has just lost.
     #[cold]
     fn begin(self: &Rc<Self>, key: Key, from: SocketAddr, d: &Datagrams<'_>, refused_by: Option<u64>) {
-        let Settings { gate, rules, stick, .. } = &self.of.settings;
+        let gate = &self.of.settings.gate;
         let lost = |why| self.counts().lost(why, d.count());
         if rt::shutdown_requested() || !gate.enabled() {
             return lost(Lost::Closed);
@@ -313,53 +342,20 @@ impl Here {
             return lost(Lost::Sessions);
         }
         let connected = self.meter.connected();
-        let to = SocketAddr::new(d.to.unwrap_or(self.addr.ip()).to_canonical(), self.addr.port());
-        let mut guest = Guest::new(Ends { client: from.into(), local: Some(to.into()) }, stick.as_ref());
-        let at = Place { gate, pool: self.picker.pool(), meter: &self.meter };
-        if let Some(rules) = rules
-            && rules.front.on_connection(&at, Wire::Datagram, &mut guest).is_err()
-        {
-            if !guest.asked.is_empty() {
-                // Only the lines that the rules have asked for are written.
-                let session = Session::unlisted(guest.ends.client);
-                Reported::new(guest, session, self.journal.clone()).refused = true;
-            }
-            self.meter.denied();
-            return lost(Lost::Rules);
-        }
+        let guest = match self.admit(from, d.to) {
+            Ok(guest) => guest,
+            Err(why) => return lost(why),
+        };
         let Some(seat) = self.of.clients.enter(from.ip()) else { return lost(Lost::Client) };
         let Some(place) = place.or_else(|| self.make_room()) else { return lost(Lost::Sessions) };
-        let way = live::Line { here: Rc::downgrade(self), key };
-        let session = Session::begin_with(&self.door, guest.ends.client, way);
-        session.works();
-        let mut visit = Reported::new(guest, session, self.journal.clone());
-        (visit.end, visit.queued, visit.datagrams) = ("SC", Some(Duration::ZERO), Some([0; 2]));
-        let (lease, io, header) = match self.find_server(&at, &mut visit, d, refused_by) {
+        let mut visit = self.visit(guest, key);
+        let (lease, io, header) = match self.find_server(&mut visit, d, refused_by) {
             Ok(found) => found,
             Err(why) => return lost(why),
         };
-        (visit.end, visit.connect) = ("--", Some(Duration::ZERO));
-        if let Some(stick) = &visit.stick {
-            stick.session_started();
-        }
         let cuts = lease.server().cuts();
-        let live = Rc::new(Live {
-            at: Cell::new(live::NOWHERE),
-            client: from,
-            to: d.to,
-            io,
-            meter: self.meter.session(lease.seat(), Duration::ZERO),
-            lease,
-            fate: Default::default(),
-            tally: Default::default(),
-            visit: RefCell::new(visit),
-            task: RefCell::default(),
-            here: Rc::downgrade(self),
-            _connected: connected,
-            _seat: seat,
-            _place: place,
-        });
-        self.enlist(key, &live);
+        let live = Live::new(self, (from, d.to), io, lease, visit, Guards { _connected: connected, _seat: seat, _place: place });
+        self.enlist(key, &live, rt::now());
         // On the list first, and then the look: an order that comes from now on finds it there.
         if live.lease.server().cuts() != cuts {
             return self.end(&live, "SC");
@@ -368,12 +364,43 @@ impl Here {
         self.asked(&live, d, sent);
     }
 
-    /// Puts a session on the lists, and has its task wait for the server.
-    fn enlist(self: &Rc<Self>, key: Key, live: &Rc<Live>) {
+    fn place(&self) -> Place<'_> {
+        Place { gate: &self.of.settings.gate, pool: self.picker.pool(), meter: &self.meter }
+    }
+
+    /// The rules, on a client that talks to the address `to`.
+    fn admit(&self, from: SocketAddr, to: Option<IpAddr>) -> Result<Guest, Lost> {
+        let to = SocketAddr::new(to.unwrap_or(self.addr.ip()).to_canonical(), self.addr.port());
+        let mut guest = Guest::new(Ends { client: from.into(), local: Some(to.into()) }, self.of.settings.stick.as_ref());
+        let Some(rules) = &self.of.settings.rules else { return Ok(guest) };
+        if rules.front.on_connection(&self.place(), Wire::Datagram, &mut guest).is_ok() {
+            return Ok(guest);
+        }
+        if !guest.asked.is_empty() {
+            // Only the lines that the rules have asked for are written.
+            let session = Session::unlisted(guest.ends.client);
+            Reported::new(guest, session, self.journal.clone()).refused = true;
+        }
+        self.meter.denied();
+        Err(Lost::Rules)
+    }
+
+    /// The session of a client, for the lists and for the log. It has no server yet.
+    fn visit(self: &Rc<Self>, guest: Guest, key: Key) -> Reported {
+        let way = live::Line { here: Rc::downgrade(self), key };
+        let session = Session::begin_with(&self.door, guest.ends.client, way);
+        session.works();
+        let mut visit = Reported::new(guest, session, self.journal.clone());
+        (visit.end, visit.queued, visit.datagrams) = ("SC", Some(Duration::ZERO), Some([0; 2]));
+        visit
+    }
+
+    /// Puts a session that was last used at `used` on the lists, and has its task wait for the server.
+    fn enlist(self: &Rc<Self>, key: Key, live: &Rc<Live>, used: Instant) {
         crate::cut::remember(live);
         let was_empty = {
             let mut table = self.table.borrow_mut();
-            live.at.set(table.insert(key, live.clone(), rt::now()));
+            live.at.set(table.insert(key, live.clone(), used));
             table.len() == 1
         };
         if was_empty {
@@ -394,7 +421,8 @@ impl Here {
 
     /// A server for the client of `visit`, with a socket that is connected to it, and what goes before the
     /// first datagram.
-    fn find_server(&self, at: &Place<'_>, visit: &mut Reported, first: &Datagrams<'_>, refused_by: Option<u64>) -> Result<(Lease, OwnCalls, Vec<u8>), Lost> {
+    fn find_server(&self, visit: &mut Reported, first: &Datagrams<'_>, refused_by: Option<u64>) -> Result<(Lease, OwnCalls, Vec<u8>), Lost> {
+        let at = &self.place();
         let key = self.of.settings.rules.as_ref().and_then(|rules| {
             let pins = rules.pools.first()?.pins.as_ref()?;
             let one = &first.bytes[..first.each.min(first.bytes.len())];

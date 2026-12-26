@@ -140,6 +140,13 @@ impl Reported {
     }
 }
 
+impl Reported {
+    /// Somebody else reports it.
+    pub fn forget(&mut self) {
+        self.journal = None;
+    }
+}
+
 impl std::ops::Deref for Reported {
     type Target = Visit;
     fn deref(&self) -> &Visit {

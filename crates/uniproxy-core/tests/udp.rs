@@ -39,7 +39,7 @@ struct Proxy {
 
 fn settings(sessions: u32) -> Settings {
     let gate = Gate::new("udp:test", sessions, Global::new(sessions));
-    Settings { gate, rules: None, stick: None, timeout: PATIENCE, responses: None, per_client: sessions, threads: 1 }
+    Settings { gate, rules: None, stick: None, timeout: PATIENCE, responses: None, per_client: sessions, threads: 1, kin: None }
 }
 
 fn start(at: &str, pool: Arc<Pool>, settings: Settings) -> Proxy {

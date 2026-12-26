@@ -44,7 +44,7 @@ struct Piece {
 #[derive(Debug, Clone, Copy)]
 pub struct Datagrams<'a> {
     pub from: Option<SocketAddr>,
-    /// The address of this machine that they were sent to, if the system has told it.
+    /// The address of this machine that they were sent to, if the system has told it: answers come from there.
     pub to: Option<IpAddr>,
     pub bytes: &'a [u8],
     /// The length of each, but that the last one may be shorter.
@@ -173,16 +173,17 @@ unsafe fn read_notes(head: &libc::msghdr) -> (Option<IpAddr>, Option<usize>) {
                 #[cfg(not(target_os = "freebsd"))]
                 (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
                     let info: libc::in_pktinfo = ptr::read_unaligned(data.cast());
-                    to = Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(info.ipi_addr.s_addr))));
+                    let [asked, ours] = [info.ipi_addr, info.ipi_spec_dst].map(|a| Ipv4Addr::from(u32::from_be(a.s_addr)));
+                    to = Some(if is_for_many(asked.into()) { ours } else { asked }.into()).filter(|ip: &IpAddr| !ip.is_unspecified());
                 }
                 #[cfg(target_os = "freebsd")]
                 (libc::IPPROTO_IP, libc::IP_RECVDSTADDR) => {
                     let addr: libc::in_addr = ptr::read_unaligned(data.cast());
-                    to = Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(addr.s_addr))));
+                    to = Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(addr.s_addr)))).filter(|ip| !is_for_many(*ip));
                 }
                 (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
                     let info: libc::in6_pktinfo = ptr::read_unaligned(data.cast());
-                    to = Some(IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr)));
+                    to = Some(IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr))).filter(|ip| !is_for_many(*ip));
                 }
                 #[cfg(target_os = "linux")]
                 (libc::SOL_UDP, libc::UDP_GRO) => {
@@ -197,6 +198,12 @@ unsafe fn read_notes(head: &libc::msghdr) -> (Option<IpAddr>, Option<usize>) {
     #[cfg(not(target_os = "linux"))]
     let _ = &mut each;
     (to, each)
+}
+
+/// Whether several machines have taken what was sent to `ip`: no answer can come from there.
+fn is_for_many(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_multicast() || ip == IpAddr::V4(Ipv4Addr::BROADCAST)
 }
 
 /// Has the system tell to which address of this machine each datagram was sent. That is to be said before the
