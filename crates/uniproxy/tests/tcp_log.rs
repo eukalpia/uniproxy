@@ -207,3 +207,9 @@ fn syslog_gets_the_level_of_each_connection() {
     says(chosen, "a");
     assert_eq!(told(), is("<133>", "--"));
 }
+
+#[test]
+fn json_may_have_fields_of_our_own() {
+    let (seen, ..) = lines("tcp-log-fields", "access: stdout, format: json, fields: { who: \"%[src]\", b: \"%B\" }", "    log: { fields: { b: \"in %U\" } }\n", &["hello"], 1);
+    assert!(seen[0].ends_with(",\"who\":\"127.0.0.1\",\"b\":\"in 5\"}"), "{seen:?}");
+}

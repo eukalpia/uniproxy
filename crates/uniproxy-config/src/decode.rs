@@ -258,6 +258,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             .chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.to))
             .chain(spoe.as_deref().unwrap_or(&[]).iter().flat_map(|e| &e.log.to)),
     );
+    if let Some(log) = &log {
+        self::log::check_fields(d, log, &sites, &tcp);
+    }
     let web = opened(&listen, &sites);
     let further: Vec<Listener> = listen.further(web.each_ref().map(Option::is_some)).collect();
     let mut active_listeners: Vec<&Address> = web.into_iter().flatten().chain(&further).map(|l| &l.addr).collect();
@@ -466,6 +469,7 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
             send_hostname: SendHostname::Default,
             format_sd: None,
             to: Vec::new(),
+            fields: Vec::new(),
         }),
     };
     let limits = match get(entries, "limits") {

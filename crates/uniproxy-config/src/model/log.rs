@@ -31,6 +31,8 @@ pub struct LogConfig {
     pub format_sd: Option<String>,
     /// `to`: the named `loggers` that every line goes to, beside `targets`.
     pub to: Vec<RuleText>,
+    /// `fields`: more fields of the lines in the format `json`: a name, and a log format for the value.
+    pub fields: Vec<(String, RuleText)>,
 }
 
 /// The hostname field of the syslog header (HAProxy `log-send-hostname`).
@@ -114,6 +116,8 @@ pub struct SiteLog {
     /// `to`: the named `loggers` that the lines go to, beside (or, without `global`, instead of)
     /// the `targets`.
     pub to: Vec<RuleText>,
+    /// `fields`: beside those of the whole configuration, and instead of those with the same names.
+    pub fields: Vec<(String, RuleText)>,
 }
 
 /// `log_profiles`: a named set of lines for `do-log profile <name>`, one for each rule set that

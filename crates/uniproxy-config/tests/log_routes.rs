@@ -139,3 +139,33 @@ fn tcp_listener_keeps_a_custom_log_format_as_written() {
     let r = routes("log:\n  access: stdout\ntcp:\n  - listen: \":5432\"\n    to: [\"10.0.5.1:5432\"]\n    log:\n      format: \"%ci %B\"\n");
     assert_eq!(r.tcp[0].as_ref().unwrap().format, LogFormat::Haproxy("%ci %B".into()));
 }
+
+#[test]
+fn fields_of_a_site_come_to_those_of_all() {
+    let load = |log: &str, site: &str| uniproxy_config::from_yaml(&format!("log: {{ {log} }}\nsites:\n  a.test:\n    to: 1.2.3.4:80\n{site}  b.test:\n    to: 1.2.3.4:80\n"), "t.yaml");
+    let names = |log: &str, site: &str| {
+        let config = load(log, site).unwrap_or_else(|e| panic!("{log} {site}: {e:?}"));
+        let routes = config.log_routes().unwrap();
+        routes.sites.iter().map(|r| r.as_ref().unwrap().fields.iter().map(|(name, text)| format!("{name}={}", text.text)).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
+    };
+    assert_eq!(names("format: json, fields: { a: \"%[src]\", b: x }", "    log: { fields: { b: y, c: \"%ST\" } }\n"), ["a=%[src] b=y c=%ST", "a=%[src] b=x"]);
+    assert_eq!(names("fields: { a: x }", "    log: { format: json }\n"), ["a=x", "a=x"]);
+    for (log, site, message) in [
+        ("fields: { a: x }", "", "ни одна строка"),
+        ("format: json", "    log: { format: default, fields: { a: x } }\n", "ни одна строка"),
+        ("format: json, fields: { status: x }", "", "уже есть"),
+        ("format: json, fields: { \"a b\": x }", "", "fields: имя"),
+        ("format: json, fields: { a: [x] }", "", "ожидалась строка"),
+    ] {
+        let errors = load(log, site).unwrap_err();
+        assert!(errors.iter().any(|e| e.to_string().contains(message)), "{log} {site}: {errors:?}");
+    }
+    // The fields of a line and those that nobody may take are the same.
+    for name in uniproxy_log_fields() {
+        assert!(load(&format!("format: json, fields: {{ {name}: x }}"), "").is_err(), "{name}");
+    }
+}
+
+fn uniproxy_log_fields() -> [&'static str; 12] {
+    ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "duration_us", "termination"]
+}

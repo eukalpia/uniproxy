@@ -538,6 +538,11 @@ pub(super) fn hash_schema() -> Value {
 
 /// The log settings of a site (`off`, `global`, or a block), and of a TCP listener (a boolean or
 /// the same block).
+/// `fields` of a log.
+pub(super) fn log_fields_schema() -> Value {
+    json!({ "type": "object", "maxProperties": 32, "propertyNames": { "pattern": "^[A-Za-z0-9_.-]{1,64}$" }, "additionalProperties": { "type": "string", "maxLength": 1024 }, "description": "Свои поля строк в формате json: имя и строка log-format, например %[req.hdr(user-agent)]." })
+}
+
 pub(super) fn site_log_schema() -> Value {
     json!({
         "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк.",
@@ -550,6 +555,7 @@ pub(super) fn site_log_schema() -> Value {
                 "tag": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$", "description": "Syslog-тег строк сайта." },
                 "format": { "type": "string", "minLength": 1, "description": "Вид строк: default, json, httplog, clf или строка log-format." },
                 "error_format": { "type": "string", "minLength": 1, "description": "Вид строк о соединениях, которые сорвались до запроса." },
+                "fields": log_fields_schema(),
                 "format_sd": { "type": "string", "pattern": "^\\[", "maxLength": 4096, "description": "Structured data RFC 5424, строка log-format, начинающаяся с [." }
             }), &[])
         ]

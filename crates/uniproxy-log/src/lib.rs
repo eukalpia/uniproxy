@@ -45,7 +45,7 @@ mod logger;
 mod out;
 mod ring;
 
-pub use access::{AccessRecord, Request, format_default, format_json, is_anomaly};
+pub use access::{AccessRecord, JSON_FIELDS, Request, format_default, format_json, format_json_with, is_anomaly, push_json_field};
 pub use failure::{FailRecord, format_failure_default, format_failure_json, log_failure};
 pub use line::LineBuf;
 pub use logger::{LogOptions, Logger, Sink};

@@ -565,6 +565,7 @@ fn log_schema() -> Value {
         },
         "to": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" }, "description": "Имена секций loggers: строки журнала уходят и в них тоже." },
         "send_hostname": { "type": "string", "pattern": "^[!-~]{1,255}$", "description": "Имя узла в заголовке syslog: default (run.node или имя компьютера), off (без имени) или своё имя. По умолчанию default." },
+        "fields": sites::log_fields_schema(),
         "format_sd": { "type": "string", "pattern": "^\\[", "maxLength": 4096, "description": "Structured data RFC 5424 для строк в формате rfc5424, строка log-format, начинающаяся с [. Значения экранируются, клиент не может закрыть блок." }
     }), &[])
 }

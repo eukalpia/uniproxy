@@ -228,9 +228,13 @@ fn write_log(
     let fmt = match (over, &spec.line) {
         (Some(f), _) => Some(f),
         (None, Line::Format(f)) => Some(f),
-        (None, Line::Default | Line::Json) => None,
+        (None, Line::Default | Line::Json(_)) => None,
     };
-    let info = (fmt.is_some() || sd.is_some()).then(|| AccessInfo {
+    let more = match &spec.line {
+        Line::Json(fields) if fmt.is_none() && !fields.is_empty() => Some(fields),
+        _ => None,
+    };
+    let info = (fmt.is_some() || sd.is_some() || more.is_some()).then(|| AccessInfo {
         place,
         method,
         target,
@@ -248,6 +252,9 @@ fn write_log(
         sd_text.clear();
         if let (Some(f), Some(i)) = (fmt, info.as_ref()) {
             f.render_log(&LogCtx(i), i, scratch, text);
+        }
+        if let (Some(fields), Some(i)) = (more, info.as_ref()) {
+            fields.render(&LogCtx(i), i, scratch, text);
         }
         if let (Some(f), Some(i)) = (sd, info.as_ref()) {
             f.render_log(&LogCtx(i), i, scratch, sd_text);
@@ -269,7 +276,7 @@ fn write_log(
                 termination: ex.term,
             };
             match spec.line {
-                Line::Json => uniproxy_log::format_json(&rec, lb),
+                Line::Json(_) => uniproxy_log::format_json_with(&rec, text, lb),
                 Line::Default | Line::Format(_) => uniproxy_log::format_default(&rec, lb),
             }
         });

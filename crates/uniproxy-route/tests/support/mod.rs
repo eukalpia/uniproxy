@@ -32,6 +32,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         },
         tls: GlobalTls::default(),
         log: LogConfig {
+            fields: Vec::new(),
             access: AccessLog::Off,
             format: LogFormat::Default,
             tcp_format: LogFormat::Default,

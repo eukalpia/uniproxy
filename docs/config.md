@@ -755,6 +755,24 @@ HTTP-listener должен быть доступен из интернета н�
   `option tcplog` HAProxy), `clf` (`option tcplog clf`) или своя строка `log-format`. Если не
   задан — как `format`, а при формате HAProxy — `tcplog`. Строка пишется, когда соединение
   закончилось: клиент, слушатель, выбранный бэкенд, байты в обе стороны, время и чем кончилось.
+- `fields` — свои поля строк в формате `json`, после обычных (`log_append` в Caddy): имя и формат, до 32. Значение — всегда
+  строка. Заголовков к концу запроса уже нет: сохраните их правилом `set-var(txn....)` или в `captures`. Поля сайта
+  добавляются к общим, а с тем же именем — вместо них. Работает и у TCP-слушателей.
+
+  ```yaml
+  log:
+    format: json
+    fields: { agent: "%[var(txn.agent)]", tls: "%sslv", visitor: "%[var(txn.visitor_id)]" }
+  sites:
+    example.com:
+      to: app:8080
+      visitor_id: on
+      http_request: ["set-var(txn.agent) req.fhdr(user-agent)"]
+      log: { fields: { team: shop } }
+  ```
+
+  Целиком свой JSON: `format: "%{+json}o %(client)ci %(uri)HU %(status:sint)ST"`. Отдельный журнал для сайта, как `log_name` в
+  Caddy, — это `log: { to: [имя] }` и [`loggers`](#именованные-журналы-loggers).
 - `error_format` — строка о соединении, которое сорвалось до запроса: в заголовке PROXY или в
   TLS-рукопожатии. По умолчанию короткая строка HAProxy: `<время> <клиент> <слушатель> <причина>`,
   например `SSL handshake failure` или `Timeout while waiting for PROXY protocol header`. Клиенты
@@ -842,7 +860,8 @@ sites:
 - `global: true` — общие цели и общий вывод журнала (`log global`) остаются, `targets` добавляются.
 - `targets` без `global` — только свои цели: общий вывод (`access`) и общие цели сюда не попадают,
   как у `log <цель>` во frontend HAProxy.
-- `tag`, `format`, `error_format`, `format_sd` — свои значения; что не задано, берётся из общего `log`.
+- `tag`, `format`, `error_format`, `format_sd` — свои значения; что не задано, берётся из общего `log`. `fields` добавляются
+  к общим.
 - `to: [имя, ...]` — названные секции `loggers` (см. ниже): строки уходят и в них, рядом с `targets`
   или, без `global`, вместо общих. Имени, которого нет в `loggers`, — ошибка на его строке.
 - Сайт без своего `log` пишет туда же, куда раньше: общий писатель, без лишней работы.

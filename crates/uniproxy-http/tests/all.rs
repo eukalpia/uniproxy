@@ -68,6 +68,7 @@ mod large;
 mod listen_more;
 mod lists;
 mod log_counter;
+mod log_fields;
 mod log_times;
 mod many_sizes;
 mod marked_down;

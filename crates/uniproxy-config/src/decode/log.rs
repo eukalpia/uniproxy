@@ -5,13 +5,13 @@ use uniproxy_syslog::{Format, LogDirective};
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
-use crate::syntax::{Kind, Node};
+use crate::syntax::{Entry, Kind, Node};
 
 use super::loggers::decode_logger_names;
 use super::rules::decode_rule_list;
-use super::util::{bool_value, fields, get, text};
+use super::util::{block, bool_value, fields, get, text, valid_ident};
 
-const LOG_KEYS: &[&str] = &["access", "format", "tcp_format", "error_format", "separate_errors", "tag", "targets", "to", "send_hostname", "format_sd"];
+const LOG_KEYS: &[&str] = &["access", "format", "tcp_format", "error_format", "separate_errors", "tag", "targets", "to", "send_hostname", "format_sd", "fields"];
 
 pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
     let entries = fields(d, node, LOG_KEYS)?;
@@ -84,6 +84,7 @@ pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
         to: to?,
         send_hostname: send_hostname?,
         format_sd: format_sd?,
+        fields: fields_of(d, entries)?,
     })
 }
 
@@ -226,7 +227,7 @@ pub(super) fn decode_log_targets(d: &mut Diags, node: &Node) -> Option<Vec<RuleT
     Some(out)
 }
 
-const SITE_LOG_KEYS: &[&str] = &["targets", "to", "global", "tag", "format", "error_format", "format_sd"];
+const SITE_LOG_KEYS: &[&str] = &["targets", "to", "global", "tag", "format", "error_format", "format_sd", "fields"];
 
 /// The `log` key of a site or TCP listener: `off`, `global`, or a block with the keys of `SiteLog`.
 pub(super) fn decode_site_log(d: &mut Diags, node: &Node) -> Option<SiteLog> {
@@ -285,5 +286,54 @@ pub(super) fn decode_site_log(d: &mut Diags, node: &Node) -> Option<SiteLog> {
         error_format: error_format?,
         format_sd: format_sd?,
         to: to?,
+        fields: fields_of(d, entries)?,
     })
+}
+
+/// The fields that the lines have by themselves (`uniproxy_log::JSON_FIELDS`).
+const TAKEN: [&str; 12] = ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "duration_us", "termination"];
+const MOST_FIELDS: usize = 32;
+const LONGEST_FIELD: usize = 1024;
+
+/// `fields: { name: format }`.
+fn fields_of(d: &mut Diags, entries: &[Entry]) -> Option<Vec<(String, RuleText)>> {
+    let Some(e) = get(entries, "fields") else { return Some(Vec::new()) };
+    let fields = block(d, &e.value)?;
+    if fields.len() > MOST_FIELDS {
+        d.err(e.value.pos, format!("fields: не больше {MOST_FIELDS} полей"), None);
+        return None;
+    }
+    let (mut out, mut ok) = (Vec::with_capacity(fields.len()), true);
+    for f in fields {
+        if !valid_ident(&f.key) || TAKEN.contains(&f.key.as_str()) {
+            let hint = if TAKEN.contains(&f.key.as_str()) { "такое поле у строки уже есть" } else { "допустимы буквы, цифры, _, - и точка, до 64 символов" };
+            d.err(f.key_pos, format!("fields: имя \"{}\"", f.key), Some(hint.into()));
+            ok = false;
+        }
+        match text(d, &f.value) {
+            Some(t) if t.len() <= LONGEST_FIELD => out.push((f.key.clone(), RuleText { text: t.to_owned(), file: d.file().to_string(), line: f.value.pos.line, col: f.value.pos.col })),
+            Some(_) => {
+                d.err(f.value.pos, format!("fields: формат длиннее {LONGEST_FIELD} байт"), None);
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    ok.then_some(out)
+}
+
+/// `fields` are for lines in the format `json`: where there are none, they would be lost without a word.
+pub(super) fn check_fields(d: &mut Diags, log: &LogConfig, sites: &[Site], tcp: &[(TcpListener, Pos)]) {
+    let mut lost = |fields: &[(String, RuleText)]| {
+        if let Some((_, first)) = fields.first() {
+            d.err(Pos { line: first.line, col: first.col }, "fields: ни одна строка этого журнала не пишется в формате json", Some("добавьте format: json; в своём формате поле пишется прямо в нём: %{+json}o %(имя)[...]".into()));
+        }
+    };
+    let own = sites.iter().filter_map(|s| Some((s.log.as_ref()?, &log.format)));
+    let own: Vec<_> = own.chain(tcp.iter().filter_map(|(t, _)| Some((t.log.as_ref()?, &log.tcp_format)))).collect();
+    let is_json = |(own, global): &(&SiteLog, &LogFormat)| *own.format.as_ref().unwrap_or(global) == LogFormat::Json;
+    own.iter().filter(|own| !is_json(own)).for_each(|(own, _)| lost(&own.fields));
+    if log.format != LogFormat::Json && log.tcp_format != LogFormat::Json && !own.iter().any(is_json) {
+        lost(&log.fields);
+    }
 }

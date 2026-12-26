@@ -3491,6 +3491,18 @@
           ],
           "description": "Вид строк о соединениях, которые сорвались до запроса: ошибка TLS-рукопожатия или заголовка PROXY. По умолчанию короткая строка HAProxy."
         },
+        "fields": {
+          "additionalProperties": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "description": "Свои поля строк в формате json: имя и строка log-format, например %[req.hdr(user-agent)].",
+          "maxProperties": 32,
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          },
+          "type": "object"
+        },
         "format": {
           "anyOf": [
             {
@@ -5537,6 +5549,18 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "fields": {
+                  "additionalProperties": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "description": "Свои поля строк в формате json: имя и строка log-format, например %[req.hdr(user-agent)].",
+                  "maxProperties": 32,
+                  "propertyNames": {
+                    "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+                  },
+                  "type": "object"
+                },
                 "format": {
                   "description": "Вид строк: default, json, httplog, clf или строка log-format.",
                   "minLength": 1,
@@ -6328,6 +6352,18 @@
                       "description": "Вид строк о соединениях, которые сорвались до запроса.",
                       "minLength": 1,
                       "type": "string"
+                    },
+                    "fields": {
+                      "additionalProperties": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "description": "Свои поля строк в формате json: имя и строка log-format, например %[req.hdr(user-agent)].",
+                      "maxProperties": 32,
+                      "propertyNames": {
+                        "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+                      },
+                      "type": "object"
                     },
                     "format": {
                       "description": "Вид строк: default, json, httplog, clf или строка log-format.",

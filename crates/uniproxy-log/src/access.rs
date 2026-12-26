@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use uniproxy_addr::Addr;
 
-use crate::line::LineBuf;
+use crate::line::{LineBuf, Target};
 
 /// One finished request, or connection of a TCP listener, as the proxy knows it at the end.
 #[derive(Debug, Clone, Copy)]
@@ -107,6 +107,11 @@ pub fn format_default(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
 /// other control characters, DEL and the C1 range (U+0080..U+009F) as `\u00XX`.
 /// All other text is written as UTF-8.
 pub fn format_json(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
+    format_json_with(rec, &[], lb);
+}
+
+/// The same with more fields at its end, as [`push_json_field`] writes them.
+pub fn format_json_with(rec: &AccessRecord<'_>, more: &[u8], lb: &mut LineBuf<'_>) {
     lb.push_str("{\"ts\":\"");
     lb.push_timestamp(rec.ts);
     lb.push_str("\",\"client\":\"");
@@ -140,7 +145,24 @@ pub fn format_json(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
     lb.push_u64(rec.duration.as_micros().min(u128::from(u64::MAX)) as u64);
     lb.push_str(",\"termination\":");
     push_json_str(lb, rec.termination);
+    lb.put(more);
     lb.push_str("}");
+}
+
+/// The names of the fields that a line may have by itself.
+pub const JSON_FIELDS: [&str; 12] = ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "duration_us", "termination"];
+
+/// Appends `,"name":"value"` to `out`, escaped as [`format_json`] escapes. What is not UTF-8 in the value is
+/// shown as U+FFFD.
+pub fn push_json_field(out: &mut Vec<u8>, name: &str, value: &[u8]) {
+    let mut lb = LineBuf { target: Target::Mem(std::mem::take(out)) };
+    lb.push_str(",");
+    push_json_str(&mut lb, name);
+    lb.push_str(":");
+    push_json_str(&mut lb, &String::from_utf8_lossy(value));
+    if let Target::Mem(done) = lb.target {
+        *out = done;
+    }
 }
 
 pub(crate) fn push_json_str(lb: &mut LineBuf<'_>, s: &str) {
