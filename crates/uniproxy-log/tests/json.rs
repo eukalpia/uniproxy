@@ -83,7 +83,7 @@ fn more_fields_come_at_the_end_and_cannot_break_out() {
     assert_eq!((v["agent"].as_str(), v["raw"].as_str()), (Some("a \"b\"\\ \n\0,\"status\":1}"), Some("\u{fffd}\u{e9}")));
     assert!(v["status"].is_null() && v["termination"] == "--");
     // Each of the names that a line has by itself is one that it has.
-    let request = AccessRecord { request: Some(Request { method: "GET", path: "/", status: 200 }), ..rec };
+    let request = AccessRecord { request: Some(Request { method: "GET", path: "/", status: 200 }), datagrams: Some((1, 2)), ..rec };
     let mut lb = LineBuf::new();
     format_json(&request, &mut lb);
     let v: Value = serde_json::from_slice(lb.as_bytes()).unwrap();

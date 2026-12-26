@@ -166,6 +166,6 @@ fn fields_of_a_site_come_to_those_of_all() {
     }
 }
 
-fn uniproxy_log_fields() -> [&'static str; 12] {
-    ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "duration_us", "termination"]
+fn uniproxy_log_fields() -> [&'static str; 14] {
+    ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "datagrams_in", "datagrams_out", "duration_us", "termination"]
 }
