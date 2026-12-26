@@ -66,7 +66,7 @@ pub use model::{
     ServerConn, ServerConns, ServerState, StatRow, TableSummary,
 };
 pub use parse::{
-    Limits, ParseError, parse_line, parse_line_with_payload, parse_text, parse_with_limits,
+    Limits, ParseError, parse_line, parse_line_with_payload, parse_text, parse_text_with_limits, parse_with_limits,
     payload_pattern,
 };
 pub use render::{

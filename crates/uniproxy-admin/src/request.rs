@@ -17,6 +17,10 @@ pub(crate) fn limit_body(bytes: usize) {
     BODY_LIMIT.store(bytes, Relaxed);
 }
 
+pub(crate) fn body_limit() -> usize {
+    BODY_LIMIT.load(Relaxed)
+}
+
 /// For the whole request, so that a client which sends it by the byte does not stay.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -100,7 +104,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Option<(Request, usize, Option<usize>
         Method::Get => What::Get(path.to_vec()),
         Method::Post if path == b"/api" => {
             commands = match request_body(&request) {
-                Ok(BodyKind::Length(n)) if n <= BODY_LIMIT.load(Relaxed) as u64 => Some(n as usize),
+                Ok(BodyKind::Length(n)) if n <= body_limit() as u64 => Some(n as usize),
                 _ => return Err(Unread::Bad("the commands need a Content-Length, up to 64 KiB or `api.max_payload`\n")),
             };
             What::Commands(String::new())

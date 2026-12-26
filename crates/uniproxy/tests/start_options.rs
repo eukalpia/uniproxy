@@ -103,7 +103,7 @@ fn the_payload_of_a_command_may_be_as_large_as_is_said() {
         c.write_all(format!("POST /api HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 100000\r\n\r\n").as_bytes()).unwrap();
         // (Who is refused hears it before the body.)
         if !more.is_empty() {
-            c.write_all(format!("show version\n{:49986}\n{:50000}", "echo a", "echo b").as_bytes()).unwrap();
+            c.write_all(format!("show version\nset ssl ocsp-response <<\n{}\n\n", "A".repeat(100_000 - 40)).as_bytes()).unwrap();
         }
         let mut said = String::new();
         c.read_to_string(&mut said).unwrap();
@@ -111,5 +111,5 @@ fn the_payload_of_a_command_may_be_as_large_as_is_said() {
     };
     assert!(answer("").contains("Content-Length, up to"), "100 KB is too much by default");
     let taken = answer(", max_payload: 128k");
-    assert!(taken.contains(env!("CARGO_PKG_VERSION")), "{taken}");
+    assert!(taken.contains(env!("CARGO_PKG_VERSION")) && !taken.contains("too long"), "{taken}");
 }

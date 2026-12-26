@@ -29,7 +29,7 @@ use crate::keywords;
 use crate::trust::FileKind;
 use crate::level::Level;
 
-pub use text::parse_text;
+pub use text::{parse_text, parse_text_with_limits};
 
 use server::{agent_toggle, health_toggle, parse_set_server, parse_target, server_toggle_state, server_weight};
 use session::{parse_severity, parse_timeout_cli};
