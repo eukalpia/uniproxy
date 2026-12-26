@@ -274,17 +274,20 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
         buf.extend_from_slice(b"connection: upgrade\r\n");
     }
     let via = out.client.via.as_ref();
-    if !ruled(b"x-forwarded-for") {
+    // The configuration may have another word about the client, or none.
+    let of_route = |name: &[u8]| out.set.iter().map(|(n, _)| n).chain(out.remove).any(|n| name.eq_ignore_ascii_case(n.as_bytes()));
+    let ours = |name: &[u8]| !ruled(name) && !of_route(name);
+    if ours(b"x-forwarded-for") {
         match (via, out.client.peer.ip()) {
             (Some(via), _) if !via.chain.is_empty() => header(buf, b"x-forwarded-for", via.chain.as_bytes()),
             (_, Some(ip)) => header(buf, b"x-forwarded-for", fmt_ip(ip, &mut [0u8; 45])),
             (_, None) => {}
         }
     }
-    if !ruled(b"x-forwarded-proto") {
+    if ours(b"x-forwarded-proto") {
         header(buf, b"x-forwarded-proto", if out.client.https() { b"https" } else { b"http" });
     }
-    if !ruled(b"x-forwarded-host") {
+    if ours(b"x-forwarded-host") {
         header(buf, b"x-forwarded-host", via.and_then(|v| v.host.as_deref()).unwrap_or(out.host));
     }
     // An upgrade keeps its own `Connection` field: `close` from a site option would end it.

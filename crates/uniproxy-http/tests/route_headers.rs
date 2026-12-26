@@ -28,3 +28,25 @@ fn a_route_by_header_value_is_chosen_whichever_field_carries_it() {
         assert_eq!(plain.body, b"open");
     });
 }
+
+/// What the configuration says of the fields that the proxy writes itself counts, and there is one of each.
+#[test]
+fn a_route_may_set_or_remove_the_fields_about_the_client() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let of = |s: &Seen, name: &str| s.head.lines().filter_map(|l| l.split_once(": ")).filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_owned()).collect::<Vec<_>>();
+        let names = ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host"];
+        for (headers, want) in [
+            ("", [vec!["127.0.0.1"], vec!["http"], vec!["a.test"]]),
+            ("{ set: { X-Forwarded-Proto: https, x-forwarded-host: www.test } }", [vec!["127.0.0.1"], vec!["https"], vec!["www.test"]]),
+            ("{ remove: [X-Forwarded-For, X-Forwarded-Host] }", [vec![], vec!["http"], vec![]]),
+            ("{ set: { X-Forwarded-For: 192.0.2.1 }, remove: [x-forwarded-for] }", [vec!["192.0.2.1"], vec!["http"], vec!["a.test"]]),
+        ] {
+            let headers = if headers.is_empty() { String::new() } else { format!("        headers: {headers}\n") };
+            let p = proxy(&format!("sites:\n  a.test:\n    routes:\n      - to: [\"{}\"]\n{headers}", b.addr), HttpOptions::default());
+            client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-For: 6.6.6.6\r\nX-Forwarded-Proto: gopher\r\n\r\n").unwrap()).await;
+            let seen = b.seen.borrow().last().unwrap().clone();
+            assert_eq!(names.map(|n| of(&seen, n)), want.map(|w| w.into_iter().map(str::to_owned).collect::<Vec<_>>()), "{headers}{}", seen.head);
+        }
+    });
+}
