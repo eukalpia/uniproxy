@@ -123,11 +123,15 @@ pub trait Certs: std::fmt::Debug + Send + Sync {
 pub(crate) struct Presenter {
     certs: Arc<dyn Certs>,
     schemes: Arc<[SignatureScheme]>,
+    /// The listener agrees on `acme-tls/1`. Another one has no part in a validation (RFC 8737 section 3).
+    validates: bool,
 }
 
 impl Presenter {
-    pub fn new(certs: Arc<dyn Certs>, schemes: &[SignatureScheme]) -> Presenter {
-        Presenter { certs, schemes: schemes.into() }
+    /// `protocols`: the ALPN list of the listener.
+    pub fn new(certs: Arc<dyn Certs>, schemes: &[SignatureScheme], protocols: &[Vec<u8>]) -> Presenter {
+        let validates = protocols.iter().any(|p| p == crate::alpn_challenge::PROTOCOL);
+        Presenter { certs, schemes: schemes.into(), validates }
     }
 }
 
@@ -135,7 +139,7 @@ impl ResolvesServerCert for Presenter {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         // An ordinary handshake pays for one comparison here; a validation client gets only its
         // challenge certificate, or none.
-        if crate::alpn_challenge::only_acme(&hello) {
+        if self.validates && crate::alpn_challenge::only_acme(&hello) {
             return crate::alpn_challenge::certificate_for(&hello);
         }
         if self.schemes.is_empty() {

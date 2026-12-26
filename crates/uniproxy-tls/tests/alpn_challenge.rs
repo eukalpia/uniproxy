@@ -65,13 +65,17 @@ struct Env {
 /// A listener on loopback with a normal certificate for [`NAME`], offering `h2` and `http/1.1`
 /// (so it also offers `acme-tls/1`, last).
 fn env() -> Env {
+    env_with(&[b"h2", b"http/1.1"])
+}
+
+fn env_with(alpn: &[&[u8]]) -> Env {
     let ca = ca();
     let srv = leaf(&ca, &[NAME]);
     let served: Arc<ServedCerts> = Arc::new(ServedCerts::default());
     let certs = served.listener();
     assert!(certs.add("normal.pem", srv.cert_pem.as_bytes(), srv.key_pem.as_bytes(), &[]).unwrap().is_empty());
     certs.publish();
-    let cfg = server_config_with(certs.resolver(), &[b"h2", b"http/1.1"], TLS_1_2_AND_UP).unwrap();
+    let cfg = server_config_with(certs.resolver(), alpn, TLS_1_2_AND_UP).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     Env { listener, addr, cfg, ca, normal_der: srv.cert_der.clone(), _served: served }
@@ -124,6 +128,22 @@ fn a_validation_handshake_without_an_open_challenge_is_refused() {
         let (server, client) = handshake(&e, NAME, validator()).await;
         assert!(client.is_err(), "no challenge, no certificate, no handshake");
         assert!(server.is_err());
+    });
+}
+
+/// RFC 8737 section 3: the challenge is answered only where its protocol is agreed on. A listener without ALPN has
+/// nothing to do with it: whoever comes there is an ordinary client.
+#[test]
+fn a_listener_without_alpn_shows_no_challenge_certificate() {
+    alone(async {
+        let e = env_with(&[]);
+        let (cert_pem, key_pem, _) = challenge_cert(NAME, KEY_AUTHORIZATION);
+        let _challenge = open_alpn_challenge(NAME, cert_pem.as_bytes(), key_pem.as_bytes()).unwrap();
+        let (server, client) = handshake(&e, NAME, validator()).await;
+        let client = client.expect("an ordinary handshake");
+        assert_eq!(client.alpn(), None);
+        assert_eq!(client.peer_cert_der().unwrap().as_ref(), &e.normal_der[..]);
+        assert!(server.is_ok());
     });
 }
 
