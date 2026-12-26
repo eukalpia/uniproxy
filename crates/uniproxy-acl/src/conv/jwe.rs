@@ -22,6 +22,8 @@ use crate::sample::{Arg, Sample};
 
 /// A token longer than this is refused before anything is decoded.
 const MAX_TOKEN: usize = 64 * 1024;
+/// The tag of AES-GCM has this many bytes, and no others (RFC 7518, 4.7.1.2 and 5.3).
+const GCM_TAG: usize = 16;
 
 /// Where the key comes from: a base64 secret (`jwt_decrypt_secret`), or an `oct` JWK.
 #[derive(Debug, Clone)]
@@ -52,20 +54,36 @@ pub fn prep_jwk(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
     Ok(Data::Jwe(Box::new(Spec { source: Source::Jwk(text) })))
 }
 
-/// The key bytes of the converter at evaluation time.
-fn key_of(source: &Source, ctx: &dyn Ctx) -> Option<Vec<u8>> {
+/// A key, and the algorithm that it is for, when the JWK says one.
+struct Secret {
+    bytes: Vec<u8>,
+    only: Option<String>,
+}
+
+/// Whether a JWK is for decryption (RFC 7517, 4.2 and 4.3). One that says nothing of it is.
+fn is_to_decrypt(jwk: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let may = |op: &serde_json::Value| matches!(op.as_str(), Some("decrypt" | "unwrapKey"));
+    jwk.get("use").is_none_or(|u| u.as_str() == Some("enc")) && jwk.get("key_ops").is_none_or(|ops| ops.as_array().is_some_and(|ops| ops.iter().any(may)))
+}
+
+/// The key of the converter at evaluation time.
+fn key_of(source: &Source, ctx: &dyn Ctx) -> Option<Secret> {
     match source {
-        Source::Secret(op) => operand_bytes(op, ctx),
+        Source::Secret(op) => Some(Secret { bytes: operand_bytes(op, ctx)?, only: None }),
         Source::Jwk(text) => {
             let text = match text {
                 Text::Lit(v) => Cow::Borrowed(v.as_slice()),
                 Text::Var(name) => bytes_of(ctx.var(name)?)?,
             };
             let serde_json::Value::Object(fields) = serde_json::from_slice(&text).ok()? else { return None };
-            if fields.get("kty")?.as_str()? != "oct" {
+            if fields.get("kty")?.as_str()? != "oct" || !is_to_decrypt(&fields) {
                 return None;
             }
-            canonical(fields.get("k")?.as_str()?.as_bytes())
+            let only = match fields.get("alg") {
+                Some(alg) => Some(alg.as_str()?.to_owned()),
+                None => None,
+            };
+            Some(Secret { bytes: canonical(fields.get("k")?.as_str()?.as_bytes())?, only })
         }
     }
 }
@@ -161,10 +179,10 @@ struct Header {
     tag: Option<Vec<u8>>,
 }
 
-fn header_of(bytes: &[u8]) -> Option<Header> {
+fn header_of(bytes: &[u8], only: Option<&str>) -> Option<Header> {
     let serde_json::Value::Object(fields) = serde_json::from_slice(bytes).ok()? else { return None };
-    // A critical header needs extensions that this does not know.
-    if fields.contains_key("crit") {
+    // A critical header needs extensions that this does not know, and nothing is decompressed here.
+    if fields.contains_key("crit") || fields.contains_key("zip") {
         return None;
     }
     let (alg, enc) = (fields.get("alg")?.as_str()?, fields.get("enc")?.as_str()?);
@@ -172,6 +190,10 @@ fn header_of(bytes: &[u8]) -> Option<Header> {
         return None;
     }
     let (key, content) = (key_of_alg(alg)?, content_of_enc(enc)?);
+    // (A key that encrypts the content itself may be called by the name of that.)
+    if only.is_some_and(|only| only != alg && !(key == Key::Direct && only == enc)) {
+        return None;
+    }
     let part = |name: &str| -> Option<Vec<u8>> { canonical(fields.get(name)?.as_str()?.as_bytes()) };
     let (iv, tag) = match key {
         Key::GcmWrap(_) => (Some(part("iv")?), Some(part("tag")?)),
@@ -182,7 +204,7 @@ fn header_of(bytes: &[u8]) -> Option<Header> {
 
 /// Decrypts a compact JWE with `key`. `None` when the token is not one, its algorithms are not
 /// managed, or the tag does not verify.
-pub fn open(token: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+fn open(token: &[u8], key: &Secret) -> Option<Vec<u8>> {
     if token.len() > MAX_TOKEN || token.contains(&b'=') {
         return None;
     }
@@ -193,16 +215,17 @@ pub fn open(token: &[u8], key: &[u8]) -> Option<Vec<u8>> {
     }
     let (head_seg, cek_seg, iv_seg, ct_seg, tag_seg) = (&token[..a], &token[a + 1..b], &token[b + 1..c], &token[c + 1..d], &token[d + 1..]);
     let head_bytes = canonical(head_seg)?;
-    let header = header_of(&head_bytes)?;
+    let header = header_of(&head_bytes, key.only.as_deref())?;
     let encrypted_key = canonical(cek_seg)?;
     let iv = canonical(iv_seg)?;
     let ciphertext = canonical(ct_seg)?;
     let tag = canonical(tag_seg)?;
-    let cek = content_key(&header, &encrypted_key, key)?;
+    let cek = content_key(&header, &encrypted_key, &key.bytes)?;
     decrypt_content(&header, &cek, head_seg, &iv, &ciphertext, &tag)
 }
 
-/// The content key: the key itself for `dir`, else what the key unwraps or opens.
+/// The content key: the key itself for `dir`, else what the key unwraps or opens. A key is as long as its
+/// algorithm wants it: the token says the algorithm, and is not to choose a part of a longer key.
 fn content_key(header: &Header, encrypted_key: &[u8], key: &[u8]) -> Option<Vec<u8>> {
     let want = match header.content {
         Content::Gcm(n) => n,
@@ -213,10 +236,10 @@ fn content_key(header: &Header, encrypted_key: &[u8], key: &[u8]) -> Option<Vec<
             if !encrypted_key.is_empty() {
                 return None;
             }
-            key.get(..want)?.to_vec()
+            key.to_vec()
         }
         Key::Wrap(n) => {
-            let kek = key.get(..n)?;
+            let kek = Some(key).filter(|k| k.len() == n)?;
             let mut buf = vec![0u8; encrypted_key.len()];
             let out = match n {
                 16 => KwAes128::new_from_slice(kek).ok()?.unwrap_key(encrypted_key, &mut buf).ok()?,
@@ -226,16 +249,26 @@ fn content_key(header: &Header, encrypted_key: &[u8], key: &[u8]) -> Option<Vec<
             out.to_vec()
         }
         Key::GcmWrap(n) => {
-            let kek = key.get(..n)?;
+            let kek = Some(key).filter(|k| k.len() == n)?;
             let alg = if n == 16 { &aead::AES_128_GCM } else { &aead::AES_256_GCM };
             let nonce = aead::Nonce::try_assume_unique_for_key(header.iv.as_deref()?).ok()?;
-            let mut buf = encrypted_key.to_vec();
-            buf.extend_from_slice(header.tag.as_deref()?);
-            let key = aead::LessSafeKey::new(aead::UnboundKey::new(alg, kek).ok()?);
-            key.open_in_place(nonce, aead::Aad::empty(), &mut buf).ok()?.to_vec()
+            open_gcm(alg, kek, nonce, &[], encrypted_key, header.tag.as_deref()?)?
         }
     };
     (cek.len() == want).then_some(cek)
+}
+
+/// What AES-GCM has sealed. The tag is a part of its own: were it any longer or shorter, bytes of the
+/// content could be passed off as the tag, and the other way round.
+fn open_gcm(alg: &'static aead::Algorithm, key: &[u8], nonce: aead::Nonce, aad: &[u8], sealed: &[u8], tag: &[u8]) -> Option<Vec<u8>> {
+    if tag.len() != GCM_TAG {
+        return None;
+    }
+    let mut buf = [sealed, tag].concat();
+    let key = aead::LessSafeKey::new(aead::UnboundKey::new(alg, key).ok()?);
+    let len = key.open_in_place(nonce, aead::Aad::from(aad), &mut buf).ok()?.len();
+    buf.truncate(len);
+    Some(buf)
 }
 
 /// Checks the tag of a CBC-HS token before anything is decrypted, then decrypts with AES-CBC.
@@ -244,12 +277,7 @@ fn decrypt_content(header: &Header, cek: &[u8], head_seg: &[u8], iv: &[u8], ciph
         Content::Gcm(n) => {
             let alg = if n == 16 { &aead::AES_128_GCM } else { &aead::AES_256_GCM };
             let nonce = aead::Nonce::try_assume_unique_for_key(iv).ok()?;
-            let mut buf = ciphertext.to_vec();
-            buf.extend_from_slice(tag);
-            let key = aead::LessSafeKey::new(aead::UnboundKey::new(alg, cek).ok()?);
-            key.open_in_place(nonce, aead::Aad::from(head_seg), &mut buf).ok()?;
-            buf.truncate(ciphertext.len());
-            Some(buf)
+            open_gcm(alg, cek, nonce, head_seg, ciphertext, tag)
         }
         Content::CbcHmac { half, bits, hash, tag: tag_len } => {
             if iv.len() != 16 || tag.len() != tag_len {

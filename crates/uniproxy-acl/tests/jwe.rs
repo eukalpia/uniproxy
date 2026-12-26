@@ -90,3 +90,62 @@ fn algorithms_that_are_not_managed_give_no_value() {
     // A critical header asks for extensions that are not known here.
     assert_eq!(decrypt(&header(r#"{"alg":"dir","enc":"A128CBC-HS256","crit":["exp"]}"#), &key), None);
 }
+
+/// A token with `dir` and AES-GCM: the parts after the header are given apart, to be put together otherwise.
+fn gcm(bits: usize, header: &str) -> (String, Vec<u8>, Vec<u8>) {
+    let head = b64url(header.as_bytes());
+    let key: Vec<u8> = (0u8..32).take(bits / 8).collect();
+    let alg = if bits == 128 { &ring::aead::AES_128_GCM } else { &ring::aead::AES_256_GCM };
+    let key = ring::aead::LessSafeKey::new(ring::aead::UnboundKey::new(alg, &key).unwrap());
+    let mut sealed = PLAIN.to_vec();
+    let nonce = ring::aead::Nonce::assume_unique_for_key([7; 12]);
+    let tag = key.seal_in_place_separate_tag(nonce, ring::aead::Aad::from(head.as_bytes()), &mut sealed).unwrap();
+    (head, sealed, tag.as_ref().to_vec())
+}
+
+fn token(head: &str, content: &[u8], tag: &[u8]) -> String {
+    format!("{head}..{}.{}.{}", b64url(&[7; 12]), b64url(content), b64url(tag))
+}
+
+fn secret(bytes: std::ops::Range<u8>) -> String {
+    format!("jwt_decrypt_secret({})", b64(&bytes.collect::<Vec<_>>()))
+}
+
+#[test]
+fn the_border_between_content_and_tag_of_gcm_cannot_be_moved() {
+    for (bits, header) in [(128, r#"{"alg":"dir","enc":"A128GCM"}"#), (256, r#"{"alg":"dir","enc":"A256GCM"}"#)] {
+        let (head, content, tag) = gcm(bits, header);
+        let key = secret(0..(bits / 8) as u8);
+        assert_eq!(decrypt(&token(&head, &content, &tag), &key), plain());
+        let all = [content.clone(), tag].concat();
+        for border in (0..=all.len()).filter(|b| *b != content.len()) {
+            assert_eq!(decrypt(&token(&head, &all[..border], &all[border..]), &key), None, "{bits}: {border}");
+        }
+    }
+}
+
+#[test]
+fn a_longer_key_is_not_cut_to_fit() {
+    let (head, content, tag) = gcm(128, r#"{"alg":"dir","enc":"A128GCM"}"#);
+    assert_eq!(decrypt(&token(&head, &content, &tag), &secret(0..32)), None);
+    assert_eq!(decrypt(DIR_128, &secret(0..64)), None);
+    let longer = [base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(RFC_A3_KEY).unwrap(), vec![0; 16]].concat();
+    assert_eq!(decrypt(RFC_A3, &format!("jwt_decrypt_secret({})", b64(&longer))), None);
+}
+
+#[test]
+fn compressed_content_gives_no_value() {
+    let (head, content, tag) = gcm(256, r#"{"alg":"dir","enc":"A256GCM","zip":"DEF"}"#);
+    assert_eq!(decrypt(&token(&head, &content, &tag), &secret(0..32)), None);
+}
+
+#[test]
+fn a_jwk_is_used_for_what_it_says_it_is_for() {
+    let of = |more: &str| format!("jwt_decrypt_jwk('{{\"kty\":\"oct\",\"k\":\"{RFC_A3_KEY}\"{more}}}')");
+    for good in ["", r#","use":"enc""#, r#","alg":"A128KW""#, r#","key_ops":["unwrapKey"]"#, r#","key_ops":["wrapKey","unwrapKey"],"kid":"1""#] {
+        assert_eq!(decrypt(RFC_A3, &of(good)), plain(), "{good}");
+    }
+    for bad in [r#","use":"sig""#, r#","alg":"HS256""#, r#","alg":"A256KW""#, r#","key_ops":["sign","verify"]"#, r#","key_ops":[]"#, r#","use":1"#] {
+        assert_eq!(decrypt(RFC_A3, &of(bad)), None, "{bad}");
+    }
+}
