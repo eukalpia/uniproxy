@@ -240,10 +240,11 @@ enum Round {
 }
 
 impl Plan {
-    /// Whether certificates can be written where the section keeps them. A directory that is missing is made.
-    fn has_room(&self) -> Result<(), String> {
+    /// Whether the certificates of `orders` can be written where the section keeps them. A storage that is
+    /// missing is made.
+    fn has_room<'a>(&self, orders: impl IntoIterator<Item = &'a Order>) -> Result<(), String> {
         use uniproxy_io::file;
-        let of_names = self.orders.iter().map(|o| self.storage.join(&o.cert)).filter(|dir| std::fs::symlink_metadata(dir).is_ok());
+        let of_names = orders.into_iter().map(|o| self.storage.join(&o.cert)).filter(|dir| std::fs::symlink_metadata(dir).is_ok());
         let try_dir = |dir: PathBuf| {
             let done = file::create_dir_all_no_follow(&dir).and_then(|()| file::check_dir_writable(&dir.join("cert.pem")));
             done.map_err(|e| format!("tls.storage: {} cannot be written: {e}", dir.display()))
@@ -306,12 +307,14 @@ impl Acme {
     /// Tells the operator, with the rights that this process has kept, when no certificate could be written. It
     /// is no reason not to serve: those that are there are good for weeks.
     pub(crate) fn check_storage(&self, user: Option<&str>) {
+        /// Certificates that are looked at: whoever is wrong about one is wrong about all, and there may be thousands.
+        const SOME: usize = 20;
         for plan in &self.plans {
-            if let Err(e) = plan.has_room() {
+            if let Err(e) = plan.has_room(plan.orders.iter().take(SOME)) {
                 let user = user.map_or_else(|| uniproxy_io::effective_uid().to_string(), str::to_owned);
                 note!(
-                    "warning: {e}. No certificate of the section {} will be issued or renewed until the user {user} may write there: \
-                     chown -R {user} {}",
+                    "warning: {e}. No certificate of the section {} can be issued or renewed until the user {user} may write there: \
+                     chown -R {user} {}, or give another directory in tls.storage",
                     plan.name,
                     plan.storage.display()
                 );
@@ -406,6 +409,7 @@ impl Runner {
     async fn issue_orders(&self, plan: &Plan, only: Option<&[String]>) -> Round {
         let mut client: Option<AcmeClient> = None;
         let mut all_ok = true;
+        let mut no_room = false;
         let mut changed = false;
         for order in &plan.orders {
             let (cp, _) = cert_files(&plan.storage, &order.cert);
@@ -418,11 +422,10 @@ impl Runner {
             }
             let name = order.cert.as_str();
             // An authority gives only so many certificates for the same names: none is asked for that would be lost.
-            if client.is_none()
-                && let Err(e) = plan.has_room()
-            {
-                note!("acme: section {}: {e}; no certificate is ordered before that is put right", plan.name);
-                return Round::NoRoom;
+            if let Err(e) = plan.has_room([order]) {
+                note!("acme: {name}: {e}; its certificate is not ordered before that is put right");
+                no_room = true;
+                continue;
             }
             self.control.update(name, |r| r.running = true);
             if client.is_none() {
@@ -455,7 +458,11 @@ impl Runner {
             serve_auto(&self.certs, &plan.orders, &plan.storage);
             self.certs.publish();
         }
-        if all_ok { Round::Done } else { Round::Failed }
+        match (all_ok, no_room) {
+            (false, _) => Round::Failed,
+            (true, true) => Round::NoRoom,
+            (true, false) => Round::Done,
+        }
     }
 
     /// The client of a section: its account is created or read here.

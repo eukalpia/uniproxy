@@ -9,9 +9,9 @@
 //!   not live long, there is a pause before the next one, and a longer one each time (100 ms up to
 //!   10 s, see [`Pauses`]). It gets the configuration of the one before it from the master, not from the
 //!   file: what somebody is writing there at the time takes effect with SIGHUP and not before.
-//! - SIGHUP, or SIGUSR2 as with HAProxy: the configuration is checked in a new worker; when it reports ready, the old
-//!   worker is told to finish gracefully. A new worker that fails to start leaves the old
-//!   one serving.
+//! - SIGHUP, or SIGUSR2 as with HAProxy: the configuration is checked in a new worker; when it
+//!   reports ready, the old worker is told to finish gracefully. A new worker that fails to start
+//!   leaves the old one serving.
 //! - SIGTERM / SIGINT: forwarded to the worker (graceful shutdown); the master exits with it.
 
 use std::ffi::OsStr;
@@ -284,8 +284,7 @@ fn start_worker(args: &[String], listeners: &[(Place, Vec<RawFd>)], text: &Arc<s
         .env(CONFIG_ENV, text.len().to_string())
         .stdin(Stdio::piped());
     // What it is not told of it does not get: nobody would serve a port that a reload has removed.
-    let mut child = inherit::spawn_with(&mut command, fds)
-        .map_err(|e| format!("cannot start the worker: {e}"))?;
+    let mut child = inherit::spawn_with(&mut command, fds).map_err(|e| format!("cannot start the worker: {e}"))?;
     live_add(child.id());
     drop(place);
     drop(wfd);
