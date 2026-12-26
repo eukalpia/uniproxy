@@ -387,7 +387,10 @@ impl<'a> Turn<'a> {
     /// The first in line who can use a place on `server`: its number, and the queue at whose front it is.
     fn first_for(&self, server: &Arc<Server>) -> Option<First> {
         let first = |queue: &Queue| queue.front().map(|w| w.number);
-        let mut found = self.waiters.own.get(&server.number()).and_then(|(_, queue)| first(queue)).map(|number| (number, First::Own(server.number())));
+        // The server may have gone down a moment ago, and those who wait for it be told next.
+        let has_it = |w: &&Waiter| !server.is_gone() && (w.forced || server.takes_its_own());
+        let own = self.waiters.own.get(&server.number()).and_then(|(_, queue)| queue.front()).filter(has_it);
+        let mut found = own.map(|w| (w.number, First::Own(server.number())));
         let mut offer = |number: Option<u64>, who: First, avoid: &[u64]| {
             if let Some(number) = number
                 && found.is_none_or(|(before, _)| number < before)
@@ -599,4 +602,35 @@ fn pop(queue: &mut Queue) -> Option<Waiter> {
         *queue = Queue::new();
     }
     first
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use super::*;
+    use crate::lb::{AdminState, Algo, Meant, ServerSpec};
+
+    #[test]
+    fn a_server_that_goes_down_has_no_place_for_those_who_want_it_in_service() {
+        rt::block_on(async {
+            for forced in [false, true] {
+                let spec = ServerSpec { max_connections: Some(1), ..ServerSpec::new(SocketAddr::from(([10, 0, 0, 1], 80))) };
+                let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
+                let (picker, server) = (pool.picker(0), pool.servers()[0].clone());
+                let held = picker.pick(None::<IpAddr>, &[]).unwrap();
+                let seat = picker.find(Meant::Number(server.number()), &[], forced).unwrap();
+                let mut waits = pin!(picker.wait_for(&seat, forced, Duration::from_secs(5)));
+                assert!(poll_fn(|cx| Poll::Ready(waits.as_mut().poll(cx).is_pending())).await);
+                // The place becomes free when the state has changed already, and nobody has been told.
+                server.change(|| {
+                    server.admin.store(AdminState::Maint as u8, Relaxed);
+                    drop(held);
+                });
+                assert_eq!(waits.await.unwrap().is_some(), forced, "forced: {forced}");
+                assert_eq!((server.active(), server.queued()), (0, 0));
+            }
+        });
+    }
 }

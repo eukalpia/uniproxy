@@ -277,3 +277,19 @@ fn normalize_uri_sets_the_target_for_the_rules_after_it() {
     let (_, e) = run(&rs, &TestCtx::get("//a//b/../c"));
     assert_eq!(e.uri(), Some(&b"/a/c"[..]));
 }
+
+#[test]
+fn a_name_that_depends_on_an_answer_is_looked_up_when_that_is_here() {
+    use uniproxy_acl::conv::Scratch;
+    use uniproxy_rules::{Edits, Lookup, Question};
+    let rs = parse(Phase::Request, &["do-resolve(txn.ip,mydns,ipv4) http_auth_group(users)"]).unwrap();
+    let ctx = Checking { base: TestCtx::get("/a"), known: false.into(), asked: false.into() };
+    let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
+    assert_eq!(rs.eval(&ctx, &mut scratch, &mut edits), Verdict::Continue);
+    assert_eq!((edits.suspended(), edits.resume_at()), (Some(Suspend::Answer), 0));
+    ctx.known.set(true);
+    ctx.asked.set(false);
+    assert_eq!(rs.eval_from(&ctx, &mut scratch, &mut edits, 0), Verdict::Continue);
+    let bob = Lookup { resolvers: "mydns".into(), name: "bob".into(), ipv4_first: true };
+    assert_eq!((edits.suspended(), edits.wanted()), (Some(Suspend::Lookup), Some(&Question::Address(bob))));
+}

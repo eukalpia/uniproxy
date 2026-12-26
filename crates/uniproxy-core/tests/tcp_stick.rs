@@ -170,6 +170,35 @@ fn a_limit_of_open_connections_per_source_lets_the_third_in_after_one_leaves() {
 }
 
 #[test]
+fn a_client_is_counted_once_however_a_rule_or_a_header_writes_its_address() {
+    let t = table();
+    let r = rules(&[
+        "connection set-src str(\"::ffff:127.0.0.1\")",
+        "connection track-sc0 src table t",
+        "session reject if { src_conn_cnt(t) gt 2 }",
+    ]);
+    let t2 = t.clone();
+    serving(echo_server(), cfg(r, &t), move |addr| {
+        let served: Vec<bool> = (0..3).map(|_| ping(&mut open(addr))).collect();
+        assert_eq!(served, [true, true, false], "the third is over the limit");
+        wait_for(&t2, "all left", |(cur, cnt, ..)| cur == 0 && cnt == 3);
+    });
+
+    let t = table();
+    let r = rules(&["session track-sc0 src table t"]);
+    let t2 = t.clone();
+    let behind_a_proxy = TcpProxyConfig { accept_proxy: true.into(), proxy_header_timeout: Duration::from_secs(5), ..cfg(r, &t) };
+    serving(echo_server(), behind_a_proxy, move |addr| {
+        for src in ["TCP4 127.0.0.1 127.0.0.2", "TCP6 ::ffff:127.0.0.1 ::ffff:127.0.0.2"] {
+            let mut c = open(addr);
+            c.write_all(format!("PROXY {src} 1000 80\r\n").as_bytes()).unwrap();
+            assert!(ping(&mut c));
+        }
+        wait_for(&t2, "both are one client", |(cur, cnt, ..)| cur == 0 && cnt == 2);
+    });
+}
+
+#[test]
 fn a_rate_limit_refuses_the_connection_that_goes_over_it() {
     let t = table();
     let r = rules(&["connection track-sc0 src table t", "connection reject if { sc0_conn_rate gt 3 }"]);

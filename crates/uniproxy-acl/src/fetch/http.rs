@@ -444,7 +444,7 @@ pub(super) fn url_port<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>
 /// A parameter starts after `?` or after the delimiter (default `&`) and ends before `&`,
 /// `;` or the delimiter, so `;` is a separator only when it is also the delimiter. A
 /// parameter without `=` has an empty value. Empty segments are skipped.
-fn url_param_value<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<&'c [u8]> {
+fn url_param_values<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<impl Iterator<Item = &'c [u8]>> {
     let url = ctx.url()?;
     let name = str_at(args, 0)?;
     let delim = match args.get(1) {
@@ -465,17 +465,16 @@ fn url_param_value<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<&'c [u8]> {
         url.iter().position(|&b| b == b'?' || b == delim)?
     };
     let sep = if delim == b'?' { b'&' } else { delim };
-    params(&url[start + 1..], sep, |b| b == b'&' || b == b';')
-        .find(|segment| name_matches(name_value(segment).0, name, ci))
-        .map(|segment| name_value(segment).1)
+    let list = params(&url[start + 1..], sep, |b| b == b'&' || b == b';').map(name_value);
+    Some(list.filter(move |(key, _)| name_matches(key, name, ci)).map(|(_, value)| value))
 }
 
 pub(super) fn url_param<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
-    borrowed(url_param_value(ctx, args)?)
+    borrowed(url_param_values(ctx, args)?.next()?)
 }
 
 pub(super) fn urlp_val<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
-    parse_decimal(url_param_value(ctx, args)?).map(Sample::Int)
+    parse_decimal(url_param_values(ctx, args)?.next()?).map(Sample::Int)
 }
 
 // --- Body -----------------------------------------------------------------------------
@@ -522,6 +521,10 @@ pub(super) fn res_body_size<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sampl
 /// `req.body_param([name[,i]])`: first matching field of a form-encoded body, undecoded.
 /// Fields are separated by `&` only.
 pub(super) fn req_body_param<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    borrowed(body_param_values(ctx, args)?.next()?)
+}
+
+fn body_param_values<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<impl Iterator<Item = &'c [u8]>> {
     let body = ctx.req_body()?;
     let name = str_at(args, 0)?;
     let ci = match str_at(args, 1)? {
@@ -529,9 +532,8 @@ pub(super) fn req_body_param<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sampl
         Some("i") => true,
         Some(_) => return None,
     };
-    params(body, b'&', |_| false)
-        .find(|segment| name_matches(name_value(segment).0, name, ci))
-        .and_then(|segment| borrowed(name_value(segment).1))
+    let list = params(body, b'&', |_| false).map(name_value);
+    Some(list.filter(move |(key, _)| name_matches(key, name, ci)).map(|(_, value)| value))
 }
 
 // --- Basic authentication -------------------------------------------------------------
@@ -598,6 +600,50 @@ pub(super) fn http_auth_pass<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Samp
 }
 
 // --- Multi-value iteration for ACLs (see `FetchDef::each`) ---
+
+/// Whom the values of a fetch are told, one after the other, until it says that one will do.
+type Tell<'f, 'c> = &'f mut dyn FnMut(Sample<'c>) -> bool;
+
+/// Tells `f` the number that a text is. What is no number is passed over.
+fn number<'c>(text: &Sample<'c>, f: Tell<'_, 'c>) -> bool {
+    text.as_bytes().and_then(parse_decimal).is_some_and(|n| f(Sample::Int(n)))
+}
+
+fn texts<'c>(values: Option<impl Iterator<Item = &'c [u8]>>, f: Tell<'_, 'c>) -> bool {
+    values.is_some_and(|mut values| values.any(|v| f(Sample::Str(Cow::Borrowed(v)))))
+}
+
+pub(super) fn url_param_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: Tell<'_, 'c>) -> bool {
+    texts(url_param_values(ctx, args), f)
+}
+
+pub(super) fn urlp_val_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: Tell<'_, 'c>) -> bool {
+    url_param_each(ctx, args, &mut |s| number(&s, f))
+}
+
+pub(super) fn req_body_param_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: Tell<'_, 'c>) -> bool {
+    texts(body_param_values(ctx, args), f)
+}
+
+pub(super) fn req_hdr_val_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: Tell<'_, 'c>) -> bool {
+    each_value(ctx, Dir::Req, args, false, &mut |s| number(&s, f))
+}
+
+pub(super) fn res_hdr_val_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: Tell<'_, 'c>) -> bool {
+    each_value(ctx, Dir::Res, args, false, &mut |s| number(&s, f))
+}
+
+pub(super) fn req_cook_val_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: Tell<'_, 'c>) -> bool {
+    cookie_each_in(ctx, Dir::Req, args, &mut |s| number(&s, f))
+}
+
+pub(super) fn res_cook_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: Tell<'_, 'c>) -> bool {
+    cookie_each_in(ctx, Dir::Res, args, f)
+}
+
+pub(super) fn res_cook_val_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: Tell<'_, 'c>) -> bool {
+    cookie_each_in(ctx, Dir::Res, args, &mut |s| number(&s, f))
+}
 
 /// Every comma part (`hdr`) or line (`fhdr`) of `name`; with an explicit occurrence only
 /// that one value, as for a sample.

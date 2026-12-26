@@ -317,6 +317,39 @@ fn control_or_space_in_host_name_is_malformed() {
 }
 
 #[test]
+fn of_an_extension_that_comes_twice_the_first_counts() {
+    let list16 = |id: u16, ids: [u8; 2]| (id, vec![0, 2, ids[0], ids[1]]);
+    let alpn = |name: &[u8]| (16, [&[0, name.len() as u8 + 1, name.len() as u8][..], name].concat());
+    let share = |group: u8| (51, vec![0, 5, 0, group, 0, 1, 7]);
+    let once = [
+        alpn(b"h2"),
+        list16(10, [0, 29]),
+        list16(13, [4, 3]),
+        share(29),
+        (11, vec![1, 0]),
+        supported_versions_extension(&[0x0304]),
+        (35, vec![1, 2, 3]),
+    ];
+    let again = [
+        alpn(b"http/1.1"),
+        list16(10, [0, 23]),
+        list16(13, [8, 4]),
+        share(23),
+        (11, vec![1, 1]),
+        supported_versions_extension(&[0x0303]),
+        (35, vec![]),
+    ];
+    let record = |exts: &[(u16, Vec<u8>)]| handshake_record(0x0301, 1, &client_hello_body(0x0303, &[], &[0x13, 0x01], Some(&extensions_block(exts))));
+    let (short, long) = (record(&once), record(&[&once[..], &again[..]].concat()));
+    let (Parse::Complete(short), Parse::Complete(long)) = (tls::client_hello(&short), tls::client_hello(&long)) else { panic!("both are complete") };
+    assert_eq!(ClientHello { extensions: short.extensions.clone(), ..long }, short);
+    // A list that does not fit is no list, whatever comes after it.
+    let bad = record(&[(13, vec![0, 9, 4, 3]), list16(13, [4, 3])]);
+    let Parse::Complete(bad) = tls::client_hello(&bad) else { panic!("complete") };
+    assert_eq!(bad.sigalgs, None);
+}
+
+#[test]
 fn duplicate_server_name_is_malformed() {
     let block = extensions_block(&[sni_extension(b"a.test"), sni_extension(b"b.test")]);
     let body = client_hello_body(0x0303, &[], &[0x13, 0x01], Some(&block));

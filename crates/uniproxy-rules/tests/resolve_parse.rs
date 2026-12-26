@@ -82,6 +82,28 @@ fn the_evaluation_waits_for_the_lookup_and_then_sets_the_variable() {
     assert_eq!(x_ip(&edits).as_deref(), Some(&b"127.0.0.1"[..]), "the address is in the variable");
 }
 
+/// The converters of the rule write once, and what they have written is there afterwards.
+#[test]
+fn what_the_converters_of_a_lookup_write_is_kept() {
+    let rule = "do-resolve(sess.ip,mydns,ipv4) str(app.test),set-var(sess.name)";
+    for answer in [localhost(), Answer::Address(None)] {
+        let rs = parse(Phase::Request, &[rule]).unwrap();
+        let ctx = TestCtx::get("/a");
+        let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
+        assert_eq!(rs.eval(&ctx, &mut scratch, &mut edits), Verdict::Continue);
+        edits.learn(lookup("app.test", true), answer.clone());
+        assert_eq!(rs.eval_from(&ctx, &mut scratch, &mut edits, 0), Verdict::Continue);
+        assert!(edits.suspended().is_none() && edits.var("sess.name").is_some());
+
+        let rs = parse(Phase::TcpRequestContent, &[rule]).unwrap();
+        let mut edits = Edits::default();
+        assert_eq!(rs.eval_tcp(&ctx, &mut scratch, &mut edits, true), TcpVerdict::NeedMoreData);
+        edits.learn(lookup("app.test", true), answer);
+        assert_eq!(rs.eval_tcp(&ctx, &mut scratch, &mut edits, true), TcpVerdict::Continue);
+        assert!(edits.var("sess.name").is_some());
+    }
+}
+
 #[test]
 fn a_name_without_an_address_leaves_the_variable_unset_and_does_not_wait() {
     let rs = parse(Phase::Request, &["do-resolve(txn.ip,mydns,ipv4) req.hdr(host),host_only", "add-header X-Ip %[var(txn.ip)]"]).unwrap();

@@ -99,7 +99,8 @@ impl Server {
 
     /// The address: the caller passes `addr` only where it may be taken. A server whose configured
     /// address is a literal takes the moved address, with the moved port. A server whose name has no
-    /// address yet takes the address of the file (as `init-addr last`), with the configured port.
+    /// address yet takes the address of the file (as `init-addr last`), with the configured port. The
+    /// name of SRV records has none: their port is that of the file, too.
     fn restore_address(&self, saved: &Saved) {
         let Some(ip) = saved.addr else { return };
         let host = self.place.name();
@@ -107,7 +108,8 @@ impl Server {
         if !literal && self.is_placed() {
             return; // a name that has an address keeps it: its answer is newer than the file
         }
-        let port = if literal && saved.port != 0 { saved.port } else { port_of(host) };
+        let configured = port_of(host);
+        let port = if (literal || configured == 0) && saved.port != 0 { saved.port } else { configured };
         if port == 0 {
             return;
         }
@@ -142,8 +144,13 @@ impl Server {
     }
 }
 
-/// The port of a configured `name:port` or `addr:port`; 0 when there is none.
+/// The port of a configured `name:port` or `addr:port`, also with the number that each of several
+/// servers of one name has (`name:port/2`); 0 when there is none.
 fn port_of(host: &str) -> u16 {
+    let host = match host.rsplit_once('/') {
+        Some((name, number)) if number.parse::<u32>().is_ok() => name,
+        _ => host,
+    };
     host.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(0)
 }
 

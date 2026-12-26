@@ -4,7 +4,7 @@
 
 use uniproxy_config::model::FcgiCheck;
 use uniproxy_fcgi::{
-    Application, Decoder, Event, Header, HttpVersion, Request, RequestId, Status, begin_request, decode_path, end_stdin,
+    Application, Decoder, EndRequest, Event, Header, HttpVersion, Protocol, Request, RequestId, Status, begin_request, decode_path, end_stdin,
     parse_cgi_head, split_target, write_params,
 };
 use uniproxy_rt::{self as rt, AsyncStream};
@@ -94,6 +94,9 @@ pub(super) async fn exchange<S: AsyncStream>(
                     if stdout.len() > STDOUT_LIMIT {
                         return Err("Layer7 invalid response: FastCGI output too large".into());
                     }
+                }
+                Some(Event::End(EndRequest { protocol, .. })) if protocol != Protocol::RequestComplete => {
+                    return Err(format!("Layer7 invalid response: the FastCGI application refused the request: {protocol:?}"));
                 }
                 Some(Event::StdoutClosed) | Some(Event::End(_)) => {
                     input.drain(..step.consumed);

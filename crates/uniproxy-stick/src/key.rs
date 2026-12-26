@@ -3,12 +3,13 @@
 //! Rules from `reference/haproxy/src/stick_table.c` (`stksess_setkey`):
 //! - string: cut at the first NUL, cut to `len - 1` bytes, zero-padded to `len`;
 //! - binary: zero-padded to `len` when shorter, cut when longer;
-//! - ip: 4 bytes; ipv6: 16 bytes, with an IPv4 address mapped to `::ffff:a.b.c.d`;
+//! - ip: 4 bytes, also of an IPv4 address that is written as IPv6; ipv6: 16 bytes, with an IPv4
+//!   address mapped to `::ffff:a.b.c.d`;
 //! - integer: 4 bytes, big-endian.
 //!
 //! Two keys that normalise to the same bytes address the same entry.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use crate::error::KeyError;
@@ -35,7 +36,7 @@ pub(crate) fn normalize(
 ) -> Result<Arc<[u8]>, KeyError> {
     let wrong = || KeyError::WrongType { expected: kind };
     let bytes: Vec<u8> = match (kind, key) {
-        (KeyType::Ip, Key::Ip(IpAddr::V4(v4))) => v4.octets().to_vec(),
+        (KeyType::Ip, Key::Ip(ip)) => ipv4_of(*ip).ok_or_else(wrong)?.octets().to_vec(),
         (KeyType::Ipv6, Key::Ip(IpAddr::V4(v4))) => v4.to_ipv6_mapped().octets().to_vec(),
         (KeyType::Ipv6, Key::Ip(IpAddr::V6(v6))) => v6.octets().to_vec(),
         (KeyType::Integer, Key::Int(v)) => v.to_be_bytes().to_vec(),
@@ -54,6 +55,22 @@ pub(crate) fn normalize(
         _ => return Err(wrong()),
     };
     Ok(Arc::from(bytes))
+}
+
+/// The IPv4 address that `ip` is, or that is in it: `::ffff:a.b.c.d`, `::a.b.c.d` and
+/// `2002:a.b.c.d::` (`v6tov4` in tools.c). `::` and `::1` are addresses of IPv6 alone.
+fn ipv4_of(ip: IpAddr) -> Option<Ipv4Addr> {
+    let v6 = match ip {
+        IpAddr::V4(v4) => return Some(v4),
+        IpAddr::V6(v6) => u128::from(v6),
+    };
+    let bits = match v6 >> 32 {
+        0 if v6 > 1 => v6,
+        0xffff => v6,
+        _ if v6 >> 112 == 0x2002 => v6 >> 80,
+        _ => return None,
+    };
+    Some(Ipv4Addr::from(bits as u32))
 }
 
 #[cfg(test)]

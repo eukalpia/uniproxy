@@ -259,7 +259,8 @@ impl LogFmt {
         self.run(ctx, info, Style::Header, caps, scratch, out);
     }
 
-    /// Appends the bytes of the format as they are, with no escapes: what a check sends.
+    /// Appends the bytes of the format as they are, with no escapes but those that it asks for (`Q`
+    /// and `E`): what a check sends, a body, a variable.
     pub fn render_raw(&self, ctx: &dyn Ctx, info: &dyn LogInfo, scratch: &mut Scratch, out: &mut Vec<u8>) {
         self.run(ctx, info, Style::Raw, None, scratch, out);
     }

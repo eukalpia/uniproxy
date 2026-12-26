@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{Data, PrepEnv, Prepared, Scratch, bytes_of, int_out, str_out};
+use super::{Data, MAX_RESULT, PrepEnv, Prepared, Scratch, bytes_of, int_out, str_out};
 use regex::bytes::Regex;
 
 use crate::ctx::Ctx;
@@ -81,7 +81,7 @@ pub(super) fn c_map<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratc
 
 /// The value of a `map_regm` entry with `\0` to `\9` replaced by the groups of the match, `\xHH` by
 /// the byte, and `\` before anything else dropped, as HAProxy's `exp_replace` does. A value that
-/// ends in the middle of one gives nothing.
+/// ends in the middle of one gives nothing, and neither does one that becomes too long.
 fn expand(value: &[u8], text: &[u8], re: &Regex) -> Option<Sample<'static>> {
     let caps = re.captures(text)?;
     let mut out = Vec::with_capacity(value.len());
@@ -95,6 +95,9 @@ fn expand(value: &[u8], text: &[u8], re: &Regex) -> Option<Sample<'static>> {
             d @ b'0'..=b'9' => {
                 if let Some(m) = caps.get(usize::from(d - b'0')) {
                     out.extend_from_slice(m.as_bytes());
+                }
+                if out.len() > MAX_RESULT {
+                    return None;
                 }
             }
             b'x' => {

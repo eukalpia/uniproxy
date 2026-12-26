@@ -799,3 +799,17 @@ fn every_alias_renders_something_for_the_http_example() {
         assert!(!text.is_empty(), "%{name} rendered nothing");
     }
 }
+
+/// Bytes that are sent as they are keep their lines, and what the format asks to be escaped is.
+#[test]
+fn raw_text_escapes_only_what_the_format_asks_for() {
+    let raw = |fmt: &str, ctx: &TestCtx| {
+        let mut out = Vec::new();
+        LogFmt::compile(fmt, &AclSet::new(), false).unwrap().render_raw(ctx, &RuleInfo(ctx), &mut Scratch::default(), &mut out);
+        String::from_utf8(out).unwrap()
+    };
+    let ctx = TestCtx::get("/a").header("X-Q", "a\"b\\c]\r\n\td");
+    assert_eq!(raw("1\n2 %[req.hdr(x-q)]", &ctx), "1\n2 a\"b\\c]\r\n\td");
+    assert_eq!(raw("%{+Q}[req.hdr(x-q)]", &ctx), "\"a\\\"b\\\\c]\r\n\td\"");
+    assert_eq!(raw("%{+E}[req.hdr(x-q)]", &ctx), "a\\\"b\\\\c\\]\r\n\td");
+}

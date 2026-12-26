@@ -110,6 +110,16 @@ fn replace_each_value(
     changed.then_some(out)
 }
 
+/// The parts of a target. One with a scheme and without a path has the path `/` (RFC 3986 6.2.3), as
+/// HAProxy sees it.
+fn parts_of(url: &[u8]) -> uri::UriParts<'_> {
+    let parts = uri::split(url);
+    match parts.path.is_empty() && parts.prefix.windows(3).any(|w| w == b"://") {
+        true => uri::UriParts { path: b"/", ..parts },
+        false => parts,
+    }
+}
+
 /// The request target with one part replaced by `value`, or `None` when the result would not be a
 /// valid HTTP request-target.
 pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Option<Vec<u8>> {
@@ -117,8 +127,7 @@ pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Opt
     if matches!(part, UriPart::Path | UriPart::PathQ) && !value.starts_with(b"/") {
         return None;
     }
-    let url = view.url().unwrap_or(b"");
-    let parts = uri::split(url);
+    let parts = parts_of(view.url().unwrap_or(b""));
     let no_path = parts.path.is_empty() || parts.path == b"*";
     let new = match part {
         UriPart::Uri => value,
@@ -130,13 +139,7 @@ pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Opt
             if parts.query.is_none() && value.is_empty() {
                 uri::join(parts.prefix, parts.path, None)
             } else {
-                // An absolute-form target without a path needs a leading '/' before '?'.
-                let path = if parts.path.is_empty() && !parts.prefix.is_empty() {
-                    b"/"
-                } else {
-                    parts.path
-                };
-                uri::join(parts.prefix, path, Some(&value))
+                uri::join(parts.prefix, parts.path, Some(&value))
             }
         }
     };
@@ -161,7 +164,7 @@ pub(super) fn replace_uri_part(
     scratch: &mut Scratch,
 ) -> Option<Vec<u8>> {
     let url = view.url().unwrap_or(b"");
-    let parts = uri::split(url);
+    let parts = parts_of(url);
     let put = |caps: &regex::bytes::Captures<'_>, scratch: &mut Scratch| {
         let value = render(fmt, view, scratch, Some(caps));
         uri::encode_target(&value, in_path(part))

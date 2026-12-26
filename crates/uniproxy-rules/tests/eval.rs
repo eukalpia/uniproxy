@@ -951,3 +951,42 @@ fn wait_for_handshake_changes_nothing_and_the_rules_after_it_run() {
     assert_eq!(v, Verdict::Continue);
     assert_eq!(header_values(edits.request_headers()).last(), Some(&("X-After".to_string(), "yes".to_string())));
 }
+
+#[test]
+fn a_body_and_a_variable_keep_the_lines_of_their_format() {
+    let ctx = request().header("X-Text", "x\r\ny");
+    for rule in [
+        r#"return content-type text/plain lf-string "a\nb\r\n%[req.hdr(x-text)]""#,
+        r#"deny content-type text/plain lf-string "a\nb\r\n%[req.hdr(x-text)]""#,
+    ] {
+        let (v, _) = run(&parse(Phase::Request, &[rule]).expect("parses"), &ctx);
+        assert_eq!(reply(&v).body, b"a\nb\r\nx\r\ny", "{rule}");
+    }
+    let rules = [r#"set-var-fmt(txn.v) "a\n%[req.hdr(x-text)]""#, "set-header X-Out %[var(txn.v)]"];
+    let (_, edits) = run(&parse(Phase::Request, &rules).expect("parses"), &ctx);
+    assert_eq!(edits.var("txn.v").and_then(Sample::as_bytes), Some(&b"a\nx\r\ny"[..]));
+    // A field of the message has one line, wherever its value comes from.
+    let out = edits.request_headers().unwrap().iter().find(|(n, _)| n == b"X-Out").map(|(_, v)| v.as_slice());
+    assert_eq!(out, Some(&b"a%0Ax%0D%0Ay"[..]));
+    let (v, _) = run(&parse(Phase::Request, &["return content-type text/plain string ok hdr X-Out %[req.hdr(x-text)]"]).expect("parses"), &ctx);
+    assert_eq!(reply(&v).headers.last().unwrap().1, b"x%0D%0Ay");
+}
+
+/// As a map is.
+#[test]
+fn a_reply_file_is_found_in_the_directory_of_the_configuration() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("uniproxy-rules-reply-dir-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("pages")).expect("dir");
+    std::fs::write(dir.join("pages/one.txt"), b"one %[path]\n").expect("write");
+    let acls = uniproxy_acl::cond::AclSet::new().with_base_dir(&dir);
+    let parse = |line: &str| uniproxy_rules::RuleSet::parse(&[(line, uniproxy_rules::Pos { file: "test".into(), line: 1 })], &acls, Phase::Request);
+    for (kind, body) in [("file", "one %[path]\n"), ("lf-file", "one /a/b\n")] {
+        let rs = parse(&format!("return content-type text/plain {kind} pages/one.txt")).expect(kind);
+        assert_eq!(reply(&run(&rs, &request()).0).body, body.as_bytes(), "{kind}");
+        // What is not there is still found where the tests run.
+        parse(&format!("return content-type text/plain {kind} Cargo.toml")).expect(kind);
+        let missing = parse(&format!("return content-type text/plain {kind} pages/none.txt")).expect_err("missing");
+        assert!(missing[0].message.contains("cannot read 'pages/none.txt'"), "{missing:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

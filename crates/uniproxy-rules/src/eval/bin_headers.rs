@@ -113,7 +113,8 @@ fn fields(block: &[u8]) -> Result<Vec<Field<'_>>, Malformed> {
 /// `set-headers-bin` (`set`) and `add-headers-bin`. A field is taken when `prefix` is absent or
 /// the name starts with it (case as written, as HAProxy's `istmatch`). With `set`, each name
 /// taken replaces the fields of that name already in the list, once, so a block that names a
-/// header twice keeps both values. Nothing is written when the block is refused.
+/// header twice keeps both values. Only `Host` is one in any case: the last of the block. Nothing is
+/// written when the block is refused.
 pub(super) fn set_or_add(
     edits: &mut Edits,
     response: bool,
@@ -129,17 +130,19 @@ pub(super) fn set_or_add(
         }
         let mut escaped = Vec::with_capacity(value.len());
         put_safe(&mut escaped, value);
-        if !response && name.eq_ignore_ascii_case(b"host") && !crate::uri::is_valid_host(&escaped) {
-            return Err(Malformed);
+        if !response && name.eq_ignore_ascii_case(b"host") {
+            if !crate::uri::is_valid_host(&escaped) {
+                return Err(Malformed);
+            }
+            taken.retain(|(n, _)| !n.eq_ignore_ascii_case(b"host"));
         }
         taken.push((name, escaped));
     }
     let mut replaced: Vec<&[u8]> = Vec::new();
-    if set {
-        for (name, _) in &taken {
-            if !replaced.iter().any(|r| r.eq_ignore_ascii_case(name)) {
-                replaced.push(name);
-            }
+    for (name, _) in &taken {
+        let replaces = set || (!response && name.eq_ignore_ascii_case(b"host"));
+        if replaces && !replaced.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+            replaced.push(name);
         }
     }
     let list = edits.headers_mut(response, ctx);

@@ -77,7 +77,9 @@ impl Newcomer {
         let runtime_acls = acls.clone().without_file_reads();
         let mut checks = ChecksBuilder::new(&health, tls, &runtime_acls)?;
         checks.add(backend, 1, &mut builder)?;
-        let introduction = Introduction::compile(backend, tls, around, &runtime_acls)?;
+        // What the command says: whoever gives it does not see the secrets of the environment, and
+        // the check above is that of the configuration.
+        let introduction = Introduction::compile(backend, tls, around, &runtime_acls.clone().without_environment())?;
         Ok(Newcomer { spec: ServerSpec::of(backend, around, addrs, to_server, introduction), check: checks.done().of(0).cloned(), alert: None })
     }
 }
@@ -187,5 +189,21 @@ mod tests {
             .err()
             .expect("runtime SNI with map() must be refused");
         assert!(!err.contains(&root.0.display().to_string()), "error leaked path: {err}");
+    }
+
+    #[test]
+    fn what_a_command_says_does_not_read_the_environment() {
+        let acls = AclSet::new();
+        let addr: Addrs = "127.0.0.1:443".parse::<std::net::SocketAddr>().unwrap().into();
+        let shared = (HealthCheck::default(), ServerSocket::default());
+        let joins = |wanted: &Wanted| Newcomer::new(wanted, addr.clone(), (&shared.0, &shared.1), &acls, None).map(|_| ());
+        let unchecked = HealthCheck { enabled: false, ..HealthCheck::default() };
+        let sni = |text: &str| Wanted { health: unchecked.clone(), ..base_wanted(None, Some(Sni::Format(text.into()))) };
+        joins(&sni("%[req.hdr(host),host_only]")).expect("a name of the request");
+        let refused = joins(&sni("a%[env(PATH),bytes(0,30),hex].test")).expect_err("the environment");
+        assert!(refused.contains("env()"), "{refused}");
+        let mut pooled = sni("a.test");
+        pooled.backend.pool_name = Some("%[env(PATH)]".into());
+        assert!(joins(&pooled).is_err());
     }
 }

@@ -194,7 +194,8 @@ impl Vars {
         let most = limits();
         let fits = |limit: usize, taken: usize| limit == 0 || taken.saturating_add(n) <= limit;
         let (reqres, txn) = (is_reqres(name), is_reqres(name) || name.starts_with("txn."));
-        let of_session = session.as_deref().or(name.starts_with("sess.").then_some(self));
+        // Without one these are those of a session: what they have of the other scopes is its as well.
+        let of_session = session.as_deref().or((txn || name.starts_with("sess.")).then_some(self));
         if reqres && !fits(most.reqres, self.reqres)
             || txn && !fits(most.txn, self.size)
             || name.starts_with("check.") && !fits(most.check, self.size)

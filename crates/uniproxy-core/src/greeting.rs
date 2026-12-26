@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::io;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_acl::conn_error::ConnError;
@@ -24,11 +25,17 @@ pub struct Ends {
     pub local: Option<Addr>,
 }
 
+/// The address that everything after this knows a client by. The system gives an IPv4 address as one
+/// (see `uniproxy-io`); a header may write it as `::ffff:192.0.2.1`, and it is the same client.
+fn canonical(addr: SocketAddr) -> Addr {
+    SocketAddr::new(addr.ip().to_canonical(), addr.port()).into()
+}
+
 impl Ends {
     /// What a PROXY header says about them. `LOCAL` (health checks) means the socket's own.
     fn told(self, info: ProxyInfo) -> Ends {
         match info {
-            ProxyInfo::Proxied(h) => Ends { client: h.src.into(), local: Some(h.dst.into()) },
+            ProxyInfo::Proxied(h) => Ends { client: canonical(h.src), local: Some(canonical(h.dst)) },
             ProxyInfo::Local => self,
         }
     }

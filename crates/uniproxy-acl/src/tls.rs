@@ -225,23 +225,27 @@ fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
     })
 }
 
+/// Each extension may come once (RFC 8446 section 4.2). A server name that comes twice makes the
+/// hello malformed; of the others the first counts, as in HAProxy, also when it is not well formed.
 fn parse_extensions(block: &[u8]) -> Step<Extensions<'_>> {
     let mut r = Reader::frame(block);
     let mut ext = Extensions::default();
-    let mut seen_sni = false;
+    // All that are read here have a type below 64.
+    let mut seen = 0u64;
     while !r.is_empty() {
         let ext_type = r.u16()?;
         let ext_len = usize::from(r.u16()?);
         let data = r.take(ext_len)?;
-        match ext_type {
-            EXT_SERVER_NAME => {
-                // RFC 8446 section 4.2: an extension appears at most once in a hello.
-                if seen_sni {
-                    return Err(Stop::Invalid);
-                }
-                seen_sni = true;
-                ext.sni = parse_server_name(data)?;
+        let bit = 1u64.checked_shl(ext_type.into()).unwrap_or(0);
+        if seen & bit != 0 {
+            if ext_type == EXT_SERVER_NAME {
+                return Err(Stop::Invalid);
             }
+            continue;
+        }
+        seen |= bit;
+        match ext_type {
+            EXT_SERVER_NAME => ext.sni = parse_server_name(data)?,
             EXT_ALPN => ext.alpn = Some(data),
             EXT_ELLIPTIC_CURVES => {
                 ext.ec_ext = true;

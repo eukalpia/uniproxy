@@ -248,3 +248,23 @@ fn reject_in_http_response_sends_no_answer_and_closes_the_connection() {
         assert_eq!(fine.status, 200, "other requests are answered as before");
     });
 }
+
+/// What a rule writes where the length of a body stands goes to the client only if it is a length.
+#[test]
+fn a_length_that_a_rule_has_written_is_a_number_or_is_not_sent() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n".to_vec());
+        let cfg = with_rules(b.addr, "    http_response:\n      - \"set-header Content-Length %[req.hdr(x-length)] if { req.hdr(x-length) -m found }\"\n");
+        let p = proxy(&cfg, HttpOptions::default());
+        for (said, sent) in [("77", Some("77")), ("5x", None), ("-1", None), ("99999999999999999999999", None), ("", Some("1234"))] {
+            let line = if said.is_empty() { String::new() } else { format!("X-Length: {said}\r\n") };
+            let r = client(move || {
+                let (mut s, mut pending) = (connect(p), Vec::new());
+                s.write_all(format!("HEAD / HTTP/1.1\r\nHost: a.test\r\n{line}\r\n").as_bytes()).unwrap();
+                read_resp(&mut s, &mut pending, true).unwrap()
+            })
+            .await;
+            assert_eq!((r.status, r.header("content-length").as_deref()), (200, sent), "{said}");
+        }
+    });
+}

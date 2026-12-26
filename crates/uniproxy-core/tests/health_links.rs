@@ -404,3 +404,32 @@ fn a_variable_set_on_one_connection_is_read_by_the_next() {
         stays_up(&pool, Duration::from_millis(60)).await;
     });
 }
+
+#[test]
+fn every_connection_of_a_check_names_the_backend_in_the_state_header() {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    rt::block_on(async {
+        let listen = |tx: mpsc::Sender<Vec<u8>>| {
+            serve(move |s| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(first_bytes(&s).await);
+                    reply(&s, b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                }
+            })
+        };
+        let (a, b) = (listen(tx.clone()), listen(tx.clone()));
+        let probe = |path: &str| HealthCheck { path: Some(path.into()), send_state: true, ..HealthCheck::default() };
+        let health = HealthCheck { then: vec![link(port(b), probe("/two"))], ..probe("/one") };
+        let backend = uniproxy_config::model::Backend::new(uniproxy_config::model::Address::Ip(a));
+        let (acls, tls) = (AclSet::new(), uniproxy_config::model::BackendTls::default());
+        let mut checks = ChecksBuilder::new(&health, &tls, &acls).unwrap();
+        checks.backend("web");
+        checks.add(&backend, 1, &mut TlsBuilder::new(None)).unwrap();
+        rt::spawn(run_checks(Pool::new(vec![(a, 1, false)], Algo::RoundRobin), checks.done()));
+        for path in ["/one", "/two"] {
+            let asked = String::from_utf8(got(&rx).await).unwrap();
+            assert!(asked.contains(path) && asked.contains("; name=web/"), "{asked}");
+        }
+    });
+}

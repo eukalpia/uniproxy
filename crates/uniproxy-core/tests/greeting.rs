@@ -73,6 +73,27 @@ fn a_v2_header_with_its_fields() {
     });
 }
 
+#[test]
+fn an_address_of_ipv4_written_as_ipv6_is_the_one_of_ipv4() {
+    rt::block_on(async {
+        let (l, addr) = listener();
+        let mut v2 = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x21\x00\x24".to_vec();
+        for ip in ["::ffff:203.0.113.7", "::ffff:127.0.0.1"] {
+            v2.extend_from_slice(&ip.parse::<std::net::Ipv6Addr>().unwrap().octets());
+        }
+        v2.extend_from_slice(&[0x9c, 0x40, 0, 80]);
+        let v1 = b"PROXY TCP6 ::ffff:203.0.113.7 ::ffff:127.0.0.1 40000 80\r\n".to_vec();
+        for header in [v1, v2] {
+            let mut client = StdStream::connect(addr).unwrap();
+            client.write_all(&header).unwrap();
+            let (c, _) = l.accept().await.unwrap();
+            let h = header_of(&c, Duration::from_secs(2)).await.expect("a valid header");
+            assert_eq!(h.ends.client, "203.0.113.7:40000".parse().unwrap());
+            assert_eq!(h.ends.local, "127.0.0.1:80".parse().ok());
+        }
+    });
+}
+
 /// A health check of the proxy in front.
 #[test]
 fn a_local_header_leaves_the_ends_of_the_socket() {

@@ -257,7 +257,7 @@ impl RuleSet {
                         return TcpFlow::Wait;
                     }
                     let mut out = Vec::new();
-                    fmt.render(&view, &RuleInfo(&view), scratch, &mut out);
+                    fmt.render_raw(&view, &RuleInfo(&view), scratch, &mut out);
                     let s = Sample::Str(Cow::Owned(out));
                     VarCond::all_hold(conds, name, &s, &view).then_some(s)
                 };

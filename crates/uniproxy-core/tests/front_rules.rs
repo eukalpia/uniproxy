@@ -4,10 +4,21 @@ use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use uniproxy_acl::cond::AclSet;
+use uniproxy_acl::fact::Fact;
+use uniproxy_acl::sample::Sample;
+use uniproxy_config::model::RuleText;
+use uniproxy_core::client_ctx::{Around, ClientCtx, Wire};
+use uniproxy_core::front_rules::FrontRules;
+use uniproxy_core::greeting::Ends;
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig};
 use uniproxy_rt as rt;
+use uniproxy_rules::spoe::{CompiledSpoeEngine, CompiledSpoeGroup, CompiledSpoeMessage, SpoeRegistry};
+use uniproxy_rules::{AgentOutcome, Answer, Edits, Vars};
+use uniproxy_spoe::{Action, Data, Scope};
 
 use crate::tcp::{announcing_proxy, cfg, client, expect_header, recording_backend, rules};
 
@@ -95,4 +106,67 @@ fn a_rule_expects_a_proxy_header_of_some_clients() {
 fn a_rule_on_the_packets_does_not_disturb_the_client() {
     let (got, servers) = visit(&["connection set-fc-tos 0x20", "content set-fc-tos 0x48"], b"hello");
     assert_eq!((got.unwrap().as_slice(), servers.len()), (&b"ok"[..], 1));
+}
+
+/// Nothing is there but the client.
+struct Nowhere;
+
+impl Around for Nowhere {
+    fn counter(&self, _: &str, _: Option<&str>) -> Option<i64> {
+        None
+    }
+    fn fact(&self, _: Fact) -> Option<Sample<'_>> {
+        None
+    }
+}
+
+/// The requests of a client are streams of their own. What an agent says of a stream is for the rules on
+/// the session that come after it, and does not stay with the connection.
+#[test]
+fn a_session_of_requests_keeps_what_an_agent_says_of_the_session_alone() {
+    let engine = CompiledSpoeEngine {
+        name: "waf".into(),
+        var_prefix: "waf".into(),
+        max_frame_size: 16_380,
+        continue_on_error: true,
+        force_set_var: true,
+        set_on_error: None,
+        set_process_time: Some("took".into()),
+        set_total_time: None,
+        register_var_names: Default::default(),
+        known_vars: Default::default(),
+        messages: vec![CompiledSpoeMessage { name: "who".into(), event: None, cond: None, args: Vec::new() }],
+        groups: vec![CompiledSpoeGroup { name: "g".into(), messages: vec![0] }],
+    };
+    let mut registry = SpoeRegistry::new();
+    registry.insert(Arc::new(engine));
+    let line = |text: &str| RuleText { text: text.into(), file: "t.yaml".into(), line: 1, col: 1 };
+    let lines = ["session send-spoe-group waf g", "session reject if { var(txn.waf.bad) -m bool }"].map(line);
+    let mut front = FrontRules::compile(&[], &lines, &[], AclSet::new()).unwrap().unwrap();
+    front.bind_spoe(&registry).unwrap();
+    for bad in [false, true] {
+        let vars = Vars::default();
+        let ends = Ends { client: "192.0.2.1:1".parse().unwrap(), local: None };
+        let ctx = ClientCtx {
+            around: &Nowhere,
+            ends,
+            wire: Wire::Datagram,
+            tls: None,
+            announced: None,
+            vars: &vars,
+            stick: None,
+            payload: None,
+            response: None,
+            may_change: false,
+            spoe: None,
+        };
+        let mut edits = Edits::default();
+        front.step_session(&ctx, &mut edits).unwrap();
+        let question = edits.wanted().cloned().expect("the agent is asked");
+        let set = |scope, name: &str, value| Action::SetVar { scope, name: name.into(), value: Data::Bool(value) };
+        let actions = vec![set(Scope::Txn, "bad", bad), set(Scope::Req, "one", true), set(Scope::Res, "two", true), set(Scope::Sess, "known", true)];
+        edits.learn(question, Answer::Agent { outcome: AgentOutcome::Actions(actions), process_ms: 5 });
+        assert_eq!(front.step_session(&ctx, &mut edits).is_err(), bad, "the rule after it knows");
+        assert_eq!(edits.vars().map(|(name, _)| name).collect::<Vec<_>>(), ["sess.waf.known"]);
+    }
 }

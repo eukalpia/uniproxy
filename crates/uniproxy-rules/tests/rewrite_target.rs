@@ -119,6 +119,18 @@ fn target_rewrites_never_produce_an_empty_or_malformed_request_target() {
     let rs = parse(Phase::Request, &["set-query k=v"]).expect("parses");
     let (_, edits) = run(&rs, &TestCtx::get("http://example.com"));
     assert_eq!(edits.uri(), Some(&b"http://example.com/?k=v"[..]));
+    // Its path is that slash for the other rules, and the host stays.
+    for (rule, target, want) in [
+        ("set-path /x", "http://example.com", "http://example.com/x"),
+        ("set-path /x", "http://example.com?a=1", "http://example.com/x?a=1"),
+        ("set-pathq /x?b=2", "http://example.com?a=1", "http://example.com/x?b=2"),
+        ("replace-path ^/(.*)$ /x/\\1", "http://example.com", "http://example.com/x/"),
+        ("replace-pathq ^/(.*)$ /x/\\1", "http://example.com?a=1", "http://example.com/x/?a=1"),
+    ] {
+        let rs = parse(Phase::Request, &[rule]).expect("parses");
+        let (_, edits) = run(&rs, &TestCtx::get(target));
+        assert_eq!(edits.uri(), Some(want.as_bytes()), "{rule}: {target}");
+    }
     // Asterisk-form cannot receive a query or a non-OPTIONS method.
     let mut opt = TestCtx::get("*");
     opt.method = Some(b"OPTIONS".to_vec());

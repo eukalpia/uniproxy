@@ -169,6 +169,8 @@ pub struct PrepEnv<'a> {
     /// When true, compiling an expression may not open new files from disk (already-loaded lists
     /// and `virt@` lists remain usable). Set for runtime-compiled expressions.
     pub no_file_reads: bool,
+    /// When true, an expression may not read the environment of the process (`env`).
+    pub no_environment: bool,
 }
 
 impl PrepEnv<'_> {
@@ -319,6 +321,10 @@ fn arg_literal(args: &[Arg], idx: usize) -> Option<String> {
         Arg::Net(..) => None,
     }
 }
+
+/// The most bytes that `regsub` and `map_regm` make of a text, if that was not longer itself. The
+/// replacement may take the text of the client any number of times.
+const MAX_RESULT: usize = 256 * 1024;
 
 /// The bytes of a sample, casting to string when needed (binary casts truncate at NUL).
 fn bytes_of(s: Sample<'_>) -> Option<Cow<'_, [u8]>> {
