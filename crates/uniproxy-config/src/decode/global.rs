@@ -124,6 +124,16 @@ pub(super) fn decode_server_state(d: &mut Diags, node: &Node) -> Option<ServerSt
     Some(ServerStateFile { file, save })
 }
 
+/// `stats_file: <путь>`: the file of the counters (HAProxy `stats-file`). Empty is an error.
+pub(super) fn decode_stats_file(d: &mut Diags, node: &Node) -> Option<std::path::PathBuf> {
+    let path = text(d, node)?;
+    if path.is_empty() {
+        d.err(node.pos, "stats_file: пустой путь", None);
+        return None;
+    }
+    Some(std::path::PathBuf::from(path))
+}
+
 /// `run: { user, group, chroot }`.
 pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
     let entries = fields(d, node, RUN_KEYS)?;

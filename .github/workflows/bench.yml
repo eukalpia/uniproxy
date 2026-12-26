@@ -12,7 +12,7 @@ on:
         description: Other proxies (haproxy nginx caddy traefik envoy)
         default: haproxy
       parts:
-        description: Parts of the set, a machine for each
+        description: Parts of the set, a machine for each (there is "h3" too)
         default: '["site", "many", "log,tcp", "tls", "files"]'
       rounds:
         description: Rounds (each measures every side once)
@@ -40,13 +40,14 @@ jobs:
       OTHERS: ${{ inputs.others }}
       ROUNDS: ${{ inputs.rounds }}
       PART: ${{ matrix.part }}
-      STAND_ENV: ${{ github.workspace }}/bench/stand.ci${{ matrix.part == 'tls' && '-tls' || matrix.part == 'files' && '-files' || '' }}.env
+      STAND_ENV: ${{ github.workspace }}/bench/stand.ci${{ matrix.part == 'tls' && '-tls' || (matrix.part == 'files' || matrix.part == 'h3') && '-files' || '' }}.env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: |
+          sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608 # what every server of QUIC asks for
           mkdir runs
           rm -rf bench/results/raw # older results kept in the repository
           commits=()

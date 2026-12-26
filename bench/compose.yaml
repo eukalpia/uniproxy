@@ -44,5 +44,14 @@ services:
       net.ipv4.tcp_tw_reuse: 1
     networks: [bench]
 
+  # Только для части h3: собирается несколько минут.
+  client3:
+    build: ./client3
+    profiles: [h3]
+    cpuset: "${CPUSET_CLIENT:-0-3}"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    networks: [bench]
+
 networks:
   bench: {}

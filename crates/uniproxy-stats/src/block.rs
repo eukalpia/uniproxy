@@ -127,6 +127,13 @@ impl Block {
         self.sum(slot).wrapping_sub(cleared)
     }
 
+    /// Adds `value` to what a cumulative `slot` shows, as if it had been counted before: the base
+    /// of the slot moves down by it. Owner-only, and only before any traffic.
+    pub(crate) fn preload(&self, slot: usize, value: u64) {
+        let base = self.cleared[slot].load(Relaxed);
+        self.cleared[slot].store(base.wrapping_sub(value), Release);
+    }
+
     /// Makes a cumulative `slot` start again from zero.
     pub(crate) fn clear(&self, slot: usize) {
         // Pairs with `since_cleared`.

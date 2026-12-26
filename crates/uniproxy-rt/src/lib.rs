@@ -11,6 +11,7 @@ mod aside;
 mod balance;
 mod channel;
 mod close;
+mod desk;
 mod exec;
 mod net;
 pub mod note;
@@ -25,6 +26,7 @@ pub use balance::{Spread, served_here, spread};
 pub use uniproxy_io::file;
 pub use channel::{Receiver, Sender, channel};
 pub use close::{CloseHandle, Closing};
+pub use desk::{Bounds, Desk};
 pub use exec::{
     JoinHandle, LARGE_BUF_SIZE, begin_shutdown, block_on, buf_pool, flow, large_buf, now, panicked_tasks, shutdown_began, shutdown_requested, small_buf_pool, spawn, try_now,
     until_shutdown, wait_shutdown,

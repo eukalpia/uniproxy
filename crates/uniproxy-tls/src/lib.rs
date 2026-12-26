@@ -28,6 +28,7 @@
 mod alpn_challenge;
 mod book;
 mod cert;
+mod cert_compression;
 mod cipher_list;
 mod system_ca;
 mod client;
@@ -44,6 +45,8 @@ mod info;
 mod ocsp;
 mod ocsp_der;
 mod ocsp_http;
+#[cfg(test)]
+mod ocsp_responder;
 mod ocsp_update;
 #[cfg(test)]
 mod ocsp_vectors;
@@ -54,6 +57,7 @@ mod params;
 mod presented;
 mod reason;
 mod served;
+mod revocation;
 mod server;
 mod session_cache;
 mod sigalgs;
@@ -71,6 +75,7 @@ pub use live::{ListenerTls, LiveConfig};
 pub use presented::Presented;
 pub use served::{ListenerCerts, OcspCandidate, ServedCerts, StapleRow, UpdateState, UpdateStatus};
 pub use ocsp_update::{OcspPolicy, OcspUpdater};
+pub use revocation::{Checked, Revocations, Standing};
 pub use tickets::TicketKeys;
 pub use sigalgs::{
     Certs,

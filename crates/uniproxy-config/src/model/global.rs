@@ -30,6 +30,17 @@ pub struct ServerStateFile {
     pub save: bool,
 }
 
+/// Where a route or a TCP pool takes the state of its servers from (`server_state`): the global file,
+/// none, or a file of its own (HAProxy `load-server-state-from-file local` with its file name). A
+/// relative path is relative to the directory of the configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PoolState {
+    #[default]
+    Global,
+    Off,
+    File(std::path::PathBuf),
+}
+
 /// Сколько ждать соединения после сигнала остановки, если не задано (`run.hard_stop_after`).
 pub const DEFAULT_HARD_STOP_AFTER: Duration = Duration::from_secs(30);
 

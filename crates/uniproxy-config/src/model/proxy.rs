@@ -58,6 +58,8 @@ pub struct Proxy {
     /// `max_keep_alive_queue`: how many requests may wait for a server that a client connection
     /// went to before (HAProxy `max-keep-alive-queue`); `None`: no limit. 0: none may wait.
     pub max_keep_alive_queue: Option<u32>,
+    /// `server_state`: the file that the state of this route's servers is read from at start.
+    pub server_state: super::global::PoolState,
     /// `checkcache`: a response that sets a cookie and could be cached is not sent (`option checkcache`).
     pub checkcache: bool,
     /// `force_persist`: `if|unless <условие>`; при выполнении cookie-сервер берётся даже если он недоступен.
@@ -109,6 +111,7 @@ impl Proxy {
             pool_max_conn: None,
             pool_purge_delay: None,
             max_keep_alive_queue: None,
+            server_state: super::global::PoolState::Global,
             checkcache: false,
             force_persist: Vec::new(),
             ignore_persist: Vec::new(),

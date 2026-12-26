@@ -91,7 +91,7 @@ fn a_store_load_option_that_is_not_supported_is_an_error() {
 
 #[test]
 fn every_load_option_that_is_not_carried_over_is_an_error_with_its_line() {
-    for option in ["domains \"a.example.com\"", "ips \"192.0.2.1\"", "generate-dummy on", "keytype ECDSA", "bits 2048", "curves P-384"] {
+    for option in ["ips \"192.0.2.1\"", "bits 2048"] {
         let src = format!("crt-store\n    load crt \"a.pem\" {option}\n{}", https(":443 ssl crt \"@/a.pem\""));
         let d = fail(&src);
         let word = option.split(' ').next().unwrap();
@@ -174,13 +174,11 @@ fn profile_curve_account_key_and_map_are_carried_or_said_to_be_unneeded() {
 fn acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line() {
     for (line, needle) in [
         ("challenge-ready none", "challenge-ready none не переносится"),
-        ("challenge-ready dns", "challenge-ready dns не переносится"),
         ("keytype RSA", "keytype RSA не переносится"),
         ("curves P-999", "curves P-999 не переносится"),
         ("bits 2048", "bits не переносится"),
         ("reuse-key on", "reuse-key on не переносится"),
         ("eab-mac-alg HS999", "eab-mac-alg HS999"),
-        ("provider-name x", "provider-name не переносится"),
     ] {
         let src = format!("acme LE\n    directory https://ca.example/dir\n    {line}\n{}", https(":443 ssl crt /etc/a.pem"));
         let d = fail(&src);
@@ -259,4 +257,110 @@ fn dns01_with_the_operators_signal_and_a_timeout_is_carried() {
 fn tls_alpn01_is_carried() {
     let (cfg, _) = ok(&format!("acme LE\n    directory https://ca.example/dir\n    challenge tls-alpn-01\n{}", https(":443 ssl crt /etc/a.pem")));
     assert_eq!(cfg.tls.acme_challenge, uniproxy_config::model::AcmeChallengeType::TlsAlpn01);
+}
+
+#[test]
+fn two_acme_sections_become_named_sections_and_tls_keeps_none_of_them() {
+    let src = format!(
+        "acme LE\n    directory https://ca.example/dir\n    contact a@example.com\n\
+         acme internal\n    directory https://ca.internal/dir\n    challenge dns-01\n    challenge-ready cli\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    );
+    let (cfg, _) = ok(&src);
+    let names: Vec<&str> = cfg.acme.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["LE", "internal"]);
+    assert_eq!(cfg.acme[0].section.email.as_deref(), Some("a@example.com"));
+    assert_eq!(cfg.acme[1].section.ca.as_deref(), Some("https://ca.internal/dir"));
+    assert!(cfg.tls.acme_ca.is_none());
+}
+
+#[test]
+fn a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section() {
+    let src = format!(
+        "crt-store\n    load crt /etc/acme/shop.pem acme LE domains shop.example.com,www.shop.example.com alias shop generate-dummy on keytype ECDSA curves P-256\n\
+         acme LE\n    directory https://ca.example/dir\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    );
+    let (cfg, _) = ok(&src);
+    let e = &cfg.tls.crt_store[0];
+    assert_eq!(e.alias.as_deref(), Some("shop"));
+    assert_eq!(e.section, "LE");
+    assert_eq!(e.domains, ["shop.example.com", "www.shop.example.com"]);
+    assert!(e.generate_dummy);
+    assert_eq!(e.key_curve, uniproxy_config::model::AcmeKeyCurve::P256);
+    assert_eq!(cfg.acme[0].name, "LE", "a section that a store names is a named section");
+}
+
+#[test]
+fn a_bind_that_names_an_acme_store_entry_gives_its_sites_that_section() {
+    let src = format!(
+        "crt-store\n    load crt /etc/acme/shop.pem acme LE domains shop.example.com alias shop\n\
+         acme LE\n    directory https://ca.example/dir\n{}",
+        https(":443 ssl crt @/shop")
+    );
+    let (cfg, _) = ok(&src);
+    assert_eq!(site(&cfg, "a.example.com").tls, uniproxy_config::model::TlsMode::Auto { section: "LE".into() });
+    assert_eq!(cfg.tls.crt_store[0].domains, ["shop.example.com"]);
+}
+
+#[test]
+fn an_acme_certificate_beside_another_one_in_a_bind_is_an_error() {
+    let store = "crt-store\n    load crt /etc/acme/shop.pem acme LE domains shop.example.com alias shop\n\
+                 acme LE\n    directory https://ca.example/dir\n";
+    let d = fail(&format!("{store}{}", https(":443 ssl crt @/shop crt /etc/b.pem")));
+    assert!(d.iter().any(|x| x.message.contains("разделите фронтенд")), "{d:?}");
+}
+
+#[test]
+fn provider_name_and_acme_vars_are_carried() {
+    let (cfg, _) = ok(&format!(
+        "acme LE\n    directory https://ca.example/dir\n    challenge dns-01\n    challenge-ready cli\n    provider-name ionos\n    acme-vars zone=example\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    ));
+    assert_eq!(cfg.tls.acme_provider_name.as_deref(), Some("ionos"));
+    assert_eq!(cfg.tls.acme_vars.as_deref(), Some("zone=example"));
+}
+
+#[test]
+fn acme_scheduler_off_is_carried_and_another_word_is_an_error() {
+    let (cfg, _) = ok(&format!("global\n    acme.scheduler off\nacme LE\n    directory https://ca.example/dir\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert_eq!(cfg.tls.acme_scheduler, uniproxy_config::model::AcmeScheduler::Off);
+    let d = fail(&format!("global\n    acme.scheduler sometimes\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert!(d.iter().any(|x| x.message.contains("acme.scheduler")), "{d:?}");
+}
+
+#[test]
+fn ips_and_rsa_in_a_crt_store_acme_entry_are_errors_with_their_line() {
+    let src = format!(
+        "crt-store\n    load crt /etc/acme/a.pem acme LE domains a.example.com ips 192.0.2.1\n\
+         acme LE\n    directory https://ca.example/dir\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    );
+    let d = fail(&src);
+    assert!(has_error(&d, 2, "IP-адреса"), "{d:?}");
+    let src = format!(
+        "crt-store\n    load crt /etc/acme/a.pem acme LE domains a.example.com keytype RSA generate-dummy on\n\
+         acme LE\n    directory https://ca.example/dir\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    );
+    assert!(has_error(&fail(&src), 2, "RSA"));
+}
+
+#[test]
+fn challenge_ready_dns_with_a_timeout_is_carried_as_the_dns_check() {
+    let (cfg, _) = ok(&format!(
+        "acme LE\n    directory https://ca.example/dir\n    challenge dns-01\n    challenge-ready dns\n    dns-timeout 5m\n\
+         resolvers default\n    nameserver ns1 10.0.0.2:53\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    ));
+    assert!(cfg.tls.acme_dns_check);
+    assert_eq!(cfg.tls.acme_dns_timeout, Some(std::time::Duration::from_secs(300)));
+    assert_eq!(cfg.dns.main.servers, Some(vec!["10.0.0.2:53".parse().unwrap()]), "who is asked for the TXT record");
+    let d = fail(&format!(
+        "acme LE\n    directory https://ca.example/dir\n    challenge dns-01\n    challenge-ready dns\n{}",
+        https(":443 ssl crt /etc/a.pem")
+    ));
+    assert!(has_error(&d, 1, "resolvers default"), "{d:?}");
+    let d = fail(&format!("acme LE\n    directory https://ca.example/dir\n    challenge-ready dns\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert!(d.iter().any(|x| x.message.contains("challenge-ready")), "{d:?}");
 }

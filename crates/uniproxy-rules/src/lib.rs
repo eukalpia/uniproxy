@@ -26,7 +26,8 @@ pub mod sticking;
 mod uri;
 pub mod vars;
 
-pub use edits::{Bandwidth, ClientEdits, EditedCtx, Edits, Header, LogLevel, Lookup, MOST_BODY, Moved, Packets, StickOp, Suspend, TimeoutKind};
+pub use edits::DoLog;
+pub use edits::{Answer, Bandwidth, ClientEdits, EditedCtx, Edits, Header, LogLevel, Lookup, MOST_BODY, Moved, Packets, Question, StickOp, Suspend, TimeoutKind};
 pub use eval::{Reply, TcpVerdict, Verdict};
 pub use logfmt::{LogFmt, LogFmtError};
 pub use matrix::NOT_IMPLEMENTED;

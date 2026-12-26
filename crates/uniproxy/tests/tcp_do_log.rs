@@ -130,3 +130,31 @@ fn a_do_log_of_tcp_response_content_is_written_with_its_profile() {
     assert!(seen[0].starts_with("ANSWER 127.0.0.1"), "{seen:?}");
     assert_eq!(seen[1], "127.0.0.1", "{seen:?}");
 }
+
+/// A client turned away at connection (because another one is open) gets its `do-log` line and no
+/// line of its own: the lines are counted. The first client is served when it ends, so its line
+/// comes second; a line of the refused one would come before it as `127.0.0.1 0`.
+#[test]
+fn a_refused_client_counts_as_one_do_log_line_and_no_line_of_its_own() {
+    let (port, to) = (free_port(), echo());
+    let profiles = "  refused:\n    steps: { tcp_req_conn: { format: \"REFUSED %ci\" } }\n";
+    let text = format!(
+        "log: {{ access: stdout, tcp_format: \"%ci %U\" }}\nlog_profiles:\n{profiles}tcp:\n  - listen: \"127.0.0.1:{port}\"\n    to: [\"{to}\"]\n    health: off\n    tcp_request:\n      - \"connection do-log profile refused\"\n      - \"connection reject if {{ fe_conn gt 1 }}\"\n"
+    );
+    let mut child = std::process::Command::new(BIN).arg("-c").arg(write_config("tcp-do-log-count", &text)).args(["--threads", "1"]).stdout(Stdio::piped()).spawn().unwrap();
+    let out = child.stdout.take().unwrap();
+    let _p = Proc(child);
+    // The first client stays open: the second one finds it there, and is turned away.
+    let mut first = connect(port);
+    first.write_all(b"hello").unwrap();
+    let mut second = connect(port);
+    let mut got = Vec::new();
+    let _ = second.read_to_end(&mut got);
+    assert!(got.is_empty());
+    // The first client ends; its own line is the only one after the refused client's line.
+    first.shutdown(Shutdown::Write).unwrap();
+    let mut said = String::new();
+    let _ = first.read_to_string(&mut said);
+    let seen = lines(out, 2);
+    assert_eq!(seen, ["REFUSED 127.0.0.1", "127.0.0.1 5"], "{seen:?}");
+}

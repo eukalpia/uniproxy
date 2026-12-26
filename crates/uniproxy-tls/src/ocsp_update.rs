@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::ocsp::{self, Refusal};
 use crate::ocsp_der;
-use crate::ocsp_http::{self, Failure};
+use crate::ocsp_http;
 use crate::served::{OcspCandidate, ServedCerts, UpdateState, UpdateStatus};
 
 /// `ocsp-update` settings of the process.
@@ -137,18 +137,18 @@ impl OcspUpdater {
     async fn update(&mut self, c: &OcspCandidate, now: i64) {
         let url = match ocsp_http::parse_http_url(&c.url) {
             Ok(url) => url,
-            Err(e) => return self.failed(c, now, UpdateStatus::HttpError, &failure_text(&e)),
+            Err(e) => return self.failed(c, now, UpdateStatus::HttpError, &ocsp_http::text_of(&e)),
         };
         let Some(request) = ocsp_der::request(&c.leaf, &c.issuer) else {
             return self.failed(c, now, UpdateStatus::CheckFailure, "the certificate does not read");
         };
         let proxy = match self.policy.proxy.as_deref().map(ocsp_http::parse_http_url).transpose() {
             Ok(proxy) => proxy,
-            Err(e) => return self.failed(c, now, UpdateStatus::HttpError, &failure_text(&e)),
+            Err(e) => return self.failed(c, now, UpdateStatus::HttpError, &ocsp_http::text_of(&e)),
         };
         let answer = match ocsp_http::post(&url, proxy.as_ref(), &request, self.policy.timeout).await {
             Ok(answer) => answer,
-            Err(e) => return self.failed(c, now, UpdateStatus::HttpError, &failure_text(&e)),
+            Err(e) => return self.failed(c, now, UpdateStatus::HttpError, &ocsp_http::text_of(&e)),
         };
         match ocsp::check(&answer, &c.leaf, &c.issuer, now) {
             Ok(good) => {
@@ -180,17 +180,6 @@ impl OcspUpdater {
         let prev = self.served.update_state(&c.name).unwrap_or_default();
         let state = UpdateState { status, successes: prev.successes, failures: prev.failures + 1, last_update: prev.last_update };
         self.served.record_update(&c.name, state);
-    }
-}
-
-fn failure_text(e: &Failure) -> String {
-    match e {
-        Failure::Unsupported(why) => why.clone(),
-        Failure::Transport(why) => format!("connection failed: {why}"),
-        Failure::Timeout => "timeout".to_string(),
-        Failure::TooLarge => "the answer is too large".to_string(),
-        Failure::Protocol(why) => why.clone(),
-        Failure::Status(code) => format!("HTTP status {code}"),
     }
 }
 

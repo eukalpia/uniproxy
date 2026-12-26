@@ -15,6 +15,7 @@ use crate::http3;
 
 mod acme;
 mod crt_lists;
+mod dns_txt;
 mod eab;
 mod files;
 
@@ -46,6 +47,8 @@ fn params(p: &TlsPolicy, files: Files<'_>, place: &str) -> Result<TlsParams, Str
         ticket_keys: p.ticket_keys.as_ref().map(ticket_keys).transpose()?,
         session_lifetime: p.session_lifetime,
         session_cache: p.session_cache as usize,
+        cert_compression: p.certificate_compression,
+        max_record: p.max_record,
         min: p.min_version,
         max: p.max_version,
         cipher_suites: p.cipher_suites.clone(),
@@ -210,9 +213,10 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
             note!("warning: site {site}: its certificate {} is for other names, so its HTTPS clients will be refused", pair.name);
         }
     }
-    let plans = acme::plans(config, &auto);
+    let plans = acme::plans(config, &auto, files);
     let scheduler = config.tls.acme_scheduler == AcmeScheduler::Auto;
-    let acme = (!plans.is_empty()).then(|| Acme::new(plans, certs.clone(), scheduler));
+    let dns = config.dns.main.servers.clone().unwrap_or_default();
+    let acme = (!plans.is_empty()).then(|| Acme::new(plans, certs.clone(), scheduler, dns));
     certs.publish();
     Ok(Some((certs, acme, hosts, crt)))
 }

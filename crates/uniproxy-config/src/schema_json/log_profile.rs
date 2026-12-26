@@ -36,6 +36,7 @@ pub(super) fn log_profiles_schema() -> Value {
     );
     let profile = object(
         json!({
+            "tag": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$", "description": "Syslog-тег строк этого профиля." },
             "http_request": line.clone(),
             "http_response": line.clone(),
             "http_after_response": line,

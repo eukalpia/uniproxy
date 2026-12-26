@@ -188,6 +188,10 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             Response::ok(render::render_info(&backend.info(), opts.format))
         }
         Command::ShowStat(opts) => show_stat(opts, backend),
+        Command::DumpStatsFile => match backend.dump_stats_file() {
+            Some(text) => Response::ok(text),
+            None => Response::err(not_implemented("dump stats-file")),
+        },
         Command::ShowStartupLogs => Response::ok(backend.startup_logs()),
         Command::WaitHelp => Response::ok(WAIT_USAGE),
         Command::Wait { .. } => Response::err("'wait' is run by the runtime API's driver, which waits between checks.\n"),

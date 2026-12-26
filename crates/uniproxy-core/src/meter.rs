@@ -65,6 +65,10 @@ impl Meters {
         let mut route_ids = Vec::new();
         for l in listeners {
             let (frontend, backend) = (registry.frontend(&l.name), registry.backend(&l.name));
+            if let Some(guid) = &l.guid {
+                registry.frontend_guid(frontend, &**guid);
+                registry.backend_guid(backend, &**guid);
+            }
             ids.push(Arc::new(Ids { frontend, backend }));
             // The listener's backend first, then its routes in their order (as the overview lists them).
             frontends.push(l.gate);
@@ -73,6 +77,9 @@ impl Meters {
             for r in l.routes {
                 let name = format!("{}/{}", l.name, r.name);
                 let route_backend = registry.backend(&name);
+                if let Some(guid) = &r.guid {
+                    registry.backend_guid(route_backend, &**guid);
+                }
                 of_routes.push(Arc::new(Ids { frontend, backend: route_backend }));
                 backends.push(Backend { id: route_backend, name, number: r.number, guid: r.guid, pool: r.pool, published: None });
             }

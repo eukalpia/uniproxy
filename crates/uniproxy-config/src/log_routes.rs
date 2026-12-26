@@ -30,6 +30,8 @@ pub struct HandleSpec {
 pub struct LineRoute {
     /// Index into [`LogRoutes::handles`].
     pub handle: usize,
+    /// The handles of the `loggers` lists that the lines go to as well (`to`), with the same tag.
+    pub to: Vec<usize>,
     pub format: LogFormat,
     pub error_format: LogFormat,
     pub format_sd: Option<String>,
@@ -47,6 +49,11 @@ pub struct LogRoutes {
     pub sites: Vec<Option<LineRoute>>,
     /// By TCP listener index. A listener without settings keeps `tcp_format`.
     pub tcp: Vec<Option<LineRoute>>,
+    /// The `loggers` lists, by name, with their handle under the global tag: where `do-log to`
+    /// writes.
+    pub loggers: Vec<(String, usize)>,
+    /// The `log_profiles` with a `tag`: the handle of their lines (the global writer, under that tag).
+    pub profile_tags: Vec<(String, usize)>,
 }
 
 impl Config {
@@ -84,12 +91,41 @@ impl Config {
             Ok(Some(handles.len() - 1))
         };
         let global_tag = log.tag.clone();
-        let global = intern(global_writer.clone(), global_tag.clone())?.map(|handle| LineRoute {
+        // The handle of each list, for `to` and `do-log to`: a list is one writer under one tag.
+        let list_of = |name: &str| self.loggers.iter().find(|(n, _)| n == name).map(|(_, t)| WriterSpec { access: false, targets: t.clone() });
+        let lists = |names: &[RuleText], tag: &str, intern: &mut dyn FnMut(WriterSpec, String) -> Result<Option<usize>, String>| -> Result<Vec<usize>, String> {
+            let mut out = Vec::new();
+            for n in names {
+                // An unknown name is an error of the configuration check, not a silent drop.
+                let Some(writer) = list_of(&n.text) else { continue };
+                if let Some(h) = intern(writer, tag.to_string())?
+                    && !out.contains(&h)
+                {
+                    out.push(h);
+                }
+            }
+            Ok(out)
+        };
+        let mut global_to = lists(&log.to, &global_tag, &mut intern)?;
+        let mut global_main = intern(global_writer.clone(), global_tag.clone())?;
+        // Without a writer of its own, the first list takes the place of the main handle.
+        if global_main.is_none() && !global_to.is_empty() {
+            global_main = Some(global_to.remove(0));
+        }
+        let global = global_main.map(|handle| LineRoute {
             handle,
+            to: global_to,
             format: log.format.clone(),
             error_format: log.error_format.clone(),
             format_sd: log.format_sd.clone(),
         });
+        // The `loggers` handles that `do-log to` uses, under the global tag.
+        let mut loggers = Vec::new();
+        for (name, _) in &self.loggers {
+            if let Some(h) = lists(&[RuleText { text: name.clone(), file: String::new(), line: 0, col: 0 }], &global_tag, &mut intern)?.first() {
+                loggers.push((name.clone(), *h));
+            }
+        }
         let mut route = |own: Option<&SiteLog>, tcp: bool| -> Result<Option<LineRoute>, String> {
             let Some(own) = own else {
                 // Without settings of its own a TCP listener keeps `tcp_format`.
@@ -99,7 +135,13 @@ impl Config {
                 return Ok(None);
             }
             let (writer, tag) = writer_of(own, &global_writer, &global_tag);
-            let Some(handle) = intern(writer, tag)? else { return Ok(None) };
+            let mut to = lists(&own.to, &tag, &mut intern)?;
+            let main = intern(writer, tag)?;
+            let handle = match main {
+                Some(h) => h,
+                None if !to.is_empty() => to.remove(0),
+                None => return Ok(None),
+            };
             let format = match &own.format {
                 Some(f) if tcp => tcp_layout(f),
                 Some(f) => f.clone(),
@@ -108,6 +150,7 @@ impl Config {
             };
             Ok(Some(LineRoute {
                 handle,
+                to,
                 format,
                 error_format: own.error_format.clone().unwrap_or_else(|| log.error_format.clone()),
                 format_sd: own.format_sd.clone().or_else(|| log.format_sd.clone()),
@@ -120,7 +163,15 @@ impl Config {
             .iter()
             .map(|t| if t.logging.on { route(t.log.as_ref(), true) } else { Ok(None) })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(LogRoutes { writers, handles, global, sites, tcp })
+        // A profile's tag is a handle of its own, written through the global writer.
+        let mut profile_tags = Vec::new();
+        for (name, profile) in &self.log_profiles {
+            let Some(tag) = &profile.tag else { continue };
+            if let Some(h) = intern(global_writer.clone(), tag.clone())? {
+                profile_tags.push((name.clone(), h));
+            }
+        }
+        Ok(LogRoutes { writers, handles, global, sites, tcp, loggers, profile_tags })
     }
 }
 

@@ -96,12 +96,10 @@ impl RuleSet {
                     continue;
                 }
             }
-            if let Action::Resolve(arg) = &rule.action {
-                let Some(key) = resolve::lookup_of(arg, ctx, scratch, edits) else { continue };
-                if resolve::apply(arg, key, index, edits) {
-                    return Verdict::Continue;
-                }
-                continue;
+            match resolve::ask(&rule.action, index, ctx, scratch, edits) {
+                Some(true) => return Verdict::Continue,
+                Some(false) => continue,
+                None => {}
             }
             // A wait ends the evaluation here, whatever the rules after it do.
             if matches!(rule.action, Action::Pause(_) | Action::WaitForBody { .. }) {
@@ -369,8 +367,8 @@ impl RuleSet {
                 let _ = change_client(action, ctx, ctx.payload_may_change(), scratch, edits);
             }
             // Stopped in `eval_from`, before `run` sees them.
-            Action::Pause(_) | Action::WaitForBody { .. } | Action::Resolve(_) => {}
-            Action::DoLog(profile) => edits.push_do_log(profile.clone(), self.phase),
+            Action::Pause(_) | Action::WaitForBody { .. } | Action::Resolve(_) | Action::CheckCert { .. } => {}
+            Action::DoLog(profile, to) => edits.push_do_log(profile.clone(), self.phase, to.clone()),
             // TCP-only actions: the parser never puts them in an HTTP rule set.
             Action::TcpAccept | Action::SendRetry | Action::Close | Action::ExpectProxy => {}
             Action::Track { counter, table, expr } => {

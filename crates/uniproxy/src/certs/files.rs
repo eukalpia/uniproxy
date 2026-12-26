@@ -68,6 +68,12 @@ impl<'a> Files<'a> {
         Files { key_del_ext: on, ..self }
     }
 
+    /// A path of the configuration as the process uses it: a relative one starts from the directory
+    /// of the configuration, as every file does.
+    pub(super) fn path(&self, path: &Path) -> PathBuf {
+        self.dir.join(path)
+    }
+
     /// `what`: the setting that names the file, for the error.
     pub(super) fn read(&self, path: &Path, what: &str) -> Result<Vec<u8>, String> {
         std::fs::read(self.dir.join(path)).map_err(|e| format!("{what}: {}: {e}", path.display()))

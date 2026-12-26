@@ -135,3 +135,19 @@ fn a_quote_in_the_text_for_the_dns_tool_is_an_error() {
     let e = errors("acme:\n  x: {vars: 'a\"b'}\nsites:\n  a.example.com:\n    to: a:1\n");
     assert!(e.contains("vars:"), "{e}");
 }
+
+#[test]
+fn dns_check_is_read_and_needs_dns_01() {
+    let c = load("dns: {servers: [\"127.0.0.1:53\"]}\nacme:\n  x: {challenge: dns-01, dns_check: true}\nsites:\n  a.example.com:\n    to: a:1\n");
+    assert!(c.acme[0].section.dns_check);
+    let e = errors("dns: {servers: [\"127.0.0.1:53\"]}\nacme:\n  x: {challenge: http-01, dns_check: true}\nsites:\n  a.example.com:\n    to: a:1\n");
+    assert!(e.contains("задан без challenge: dns-01"), "{e}");
+}
+
+#[test]
+fn dns_check_without_servers_in_dns_is_an_error_at_its_place() {
+    let e = errors("acme:\n  x: {challenge: dns-01, dns_check: true}\nsites:\n  a.example.com:\n    to: a:1\n");
+    assert!(e.contains("acme.x: dns_check") && e.contains("config.yaml:2:"), "{e}");
+    let e = errors("tls:\n  acme_challenge: dns-01\n  acme_dns_check: true\n  acme_dns_delay: 1s\ndns: {servers: system}\nsites:\n  a.example.com:\n    to: a:1\n");
+    assert!(e.contains("tls: acme_dns_check") && e.contains("config.yaml:3:"), "{e}");
+}

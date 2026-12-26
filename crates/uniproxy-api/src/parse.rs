@@ -273,6 +273,7 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["user"] => Command::SetLevel(Level::User),
         ["show", "cli", "level"] => Command::ShowCliLevel,
         ["show", "anon"] => Command::ShowAnon,
+        ["dump", "stats-file"] => Command::DumpStatsFile,
         ["set", "anon", "global-key", key] => match key.parse::<u32>() {
             Ok(k) => Command::SetAnonGlobalKey(k),
             Err(_) => invalid("Value out of range (0 to 4294967295 expected)."),

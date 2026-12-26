@@ -69,6 +69,9 @@ pub(super) fn route_lines(out: &mut String, indent: &str, p: &Proxy) {
     if let Some(n) = p.max_keep_alive_queue {
         let _ = writeln!(out, "{indent}max_keep_alive_queue: {n}");
     }
+    if let Some(s) = state_value(&p.server_state) {
+        let _ = writeln!(out, "{indent}server_state: {s}");
+    }
     if p.checkcache {
         let _ = writeln!(out, "{indent}checkcache: true");
     }
@@ -144,4 +147,15 @@ fn retry_words(r: &RetryOn) -> Vec<String> {
         w.push(quote("none"));
     }
     w
+}
+
+/// `server_state` as the configuration writes it: `off`, or the file. Global is the default and is
+/// not written.
+pub(super) fn state_value(state: &uniproxy_config::model::PoolState) -> Option<String> {
+    use uniproxy_config::model::PoolState;
+    match state {
+        PoolState::Global => None,
+        PoolState::Off => Some(super::quote("off")),
+        PoolState::File(file) => Some(super::quote(&file.display().to_string())),
+    }
 }

@@ -155,6 +155,13 @@ pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
             return None;
         }
     }
+    if first.certs.len() > 1 && first.certs.iter().any(|s| matches!(s, CertSource::Acme(_))) {
+        cx.diags.error(
+            first.line,
+            "сертификат, который выдаёт ACME, вместе с другими сертификатами в одном bind не переносится: разделите фронтенд",
+        );
+        return None;
+    }
     if let Some(paths) = pool_of(p) {
         cx.diags.warn(
             first.line,
@@ -170,6 +177,10 @@ pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
     // The lines of a crt-list name their own certificates: the sites take them by name, as `auto`.
     if !crt_lists_of(p).is_empty() {
         return Some(TlsMode::Auto { section: "default".into() });
+    }
+    // The certificate of a `crt-store` entry that ACME issues: the site takes that section.
+    if let [CertSource::Acme(section)] = first.certs.as_slice() {
+        return Some(TlsMode::Auto { section: section.clone() });
     }
     if let [CertSource::Pair { cert, key, .. }] = first.certs.as_slice() {
         return Some(TlsMode::Manual { cert: cert.into(), key: key.into() });

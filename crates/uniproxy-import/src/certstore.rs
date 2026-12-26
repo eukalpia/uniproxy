@@ -29,6 +29,33 @@ pub struct Entry {
     pub alias: Option<String>,
     /// The key, when it is not `<file>.key`.
     pub key: Option<String>,
+    /// The line of the `load`.
+    pub line: usize,
+    /// `acme NAME ...`: the certificate is issued by that section, for these names.
+    pub acme: Option<AcmeLoad>,
+}
+
+/// The options of a `load` line that make it an ACME certificate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcmeLoad {
+    pub section: String,
+    /// `domains`, lower case, in order: the first is the CN.
+    pub domains: Vec<String>,
+    /// `generate-dummy on`: the temporary certificate is made with `keytype` and `curves` at once.
+    pub generate_dummy: bool,
+    /// `curves` as UniProxy names them (`P-256` or `P-384`), with `generate-dummy` only.
+    pub curves: Option<&'static str>,
+}
+
+/// A `tls.crt_store` entry the importer makes from a `load ... acme` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrtStoreOut {
+    pub alias: Option<String>,
+    pub section: String,
+    pub domains: Vec<String>,
+    pub generate_dummy: bool,
+    pub curves: Option<&'static str>,
+    pub line: usize,
 }
 
 /// All stores of the configuration, by name ("" for the unnamed one).
@@ -109,7 +136,8 @@ fn store_line(store: &mut Store, d: &Directive, cx: &mut Ctx<'_>, global_key_bas
     }
 }
 
-/// `load crt FILE [key FILE] [alias NAME]`. Other options are errors.
+/// `load crt FILE [key FILE] [alias NAME]`, and with `acme NAME domains ...` an ACME certificate.
+/// Other options are errors.
 fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry> {
     let mut words = d.words[1..].iter();
     let Some(kind) = words.next() else {
@@ -124,8 +152,10 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
         cx.diags.error(d.line, "load crt: нужен путь к файлу");
         return None;
     };
-    let mut entry = Entry { file: file.text.clone(), alias: None, key: None };
+    let mut entry = Entry { file: file.text.clone(), alias: None, key: None, line: d.line, acme: None };
     let mut key: Option<&Word> = None;
+    let (mut acme_section, mut domains, mut generate_dummy, mut keytype, mut curves) = (None::<String>, Vec::<String>::new(), None::<bool>, false, None::<&'static str>);
+    let mut curves_text: Option<&Word> = None;
     while let Some(opt) = words.next() {
         let Some(value) = words.next() else {
             cx.diags.error(d.line, format!("load: параметр \"{}\" без значения", opt.text));
@@ -134,11 +164,43 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
         match opt.text.as_str() {
             "key" => key = Some(value),
             "alias" => entry.alias = Some(value.text.clone()),
+            "acme" => acme_section = Some(value.text.clone()),
+            "domains" => domains = value.text.split(',').map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect(),
+            "generate-dummy" => match value.text.as_str() {
+                "on" => generate_dummy = Some(true),
+                "off" => generate_dummy = Some(false),
+                other => {
+                    cx.diags.error(d.line, format!("generate-dummy {other}: нужно on или off"));
+                    return None;
+                }
+            },
+            "keytype" => match value.text.as_str() {
+                "ECDSA" => keytype = true,
+                "RSA" => {
+                    cx.diags.error(d.line, "keytype RSA не переносится: UniProxy не создаёт ключи RSA");
+                    return None;
+                }
+                other => {
+                    cx.diags.error(d.line, format!("keytype {other}: нужен RSA или ECDSA"));
+                    return None;
+                }
+            },
+            "curves" => curves_text = Some(value),
             other => {
                 cx.diags.error(d.line, format!("load: параметр \"{other}\" не переносится: {}", unsupported_load_reason(other)));
                 return None;
             }
         }
+    }
+    if let Some(value) = curves_text {
+        curves = match value.text.as_str() {
+            "P-256" | "prime256v1" | "secp256r1" => Some("P-256"),
+            "P-384" | "secp384r1" => Some("P-384"),
+            other => {
+                cx.diags.error(d.line, format!("curves {other} не переносится: UniProxy выпускает ECDSA P-256 или P-384"));
+                return None;
+            }
+        };
     }
     // `key-base` gives the directory of a relative key. The convention `<file>.key` needs no pair.
     if let Some(key) = key {
@@ -147,7 +209,31 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             entry.key = Some(path);
         }
     }
+    if let Some(section) = acme_section {
+        if !valid_section(&section) {
+            cx.diags.error(d.line, format!("acme \"{section}\": неверное имя секции"));
+            return None;
+        }
+        if domains.is_empty() {
+            cx.diags.error(d.line, "load acme: нужен domains: UniProxy выдаёт сертификат на имена из domains");
+            return None;
+        }
+        if !generate_dummy.unwrap_or(false) && (keytype || curves.is_some()) {
+            cx.diags.error(d.line, "load: keytype и curves нужны с generate-dummy on");
+            return None;
+        }
+        cx.diags.warn(d.line, "файл записи acme не переносится: UniProxy выпускает сертификат сам и пишет его в свой каталог");
+        entry.acme = Some(AcmeLoad { section, domains, generate_dummy: generate_dummy.unwrap_or(false), curves });
+    } else if !domains.is_empty() || generate_dummy.is_some() || keytype || curves.is_some() {
+        cx.diags.error(d.line, "load: domains, generate-dummy, keytype и curves нужны с acme NAME");
+        return None;
+    }
     Some(entry)
+}
+
+/// A section name the configuration takes: a plain word.
+fn valid_section(name: &str) -> bool {
+    name.len() <= 32 && name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Why a load option of `crt-store` is not carried over. The certificates of a site come from its
@@ -155,9 +241,8 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
 /// and no OCSP or SCT.
 fn unsupported_load_reason(option: &str) -> &'static str {
     match option {
-        "domains" | "ips" => "имена ACME-сертификата задаёт ACME по сайту (tls: auto), а не строка load; такой сертификат не выпускается",
-        "generate-dummy" | "keytype" | "bits" | "curves" => "UniProxy не создаёт самоподписанный сертификат при загрузке",
-        "acme" => "ACME по сертификату не делается; глобальный ACME — в секции tls",
+        "ips" => "IP-адреса в сертификате ACME пока не переносятся (RFC 8738 не сделан)",
+        "bits" => "UniProxy не создаёт ключи RSA",
         "ocsp" | "ocsp-update" | "issuer" => "OCSP не делается",
         "sctl" => "SCT не делается",
         "jwt" => "JWT-сертификаты не делаются",
@@ -194,7 +279,12 @@ pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &
             for source in b.certs.iter_mut() {
                 // A crt-list is opened as it is named (HAProxy does not join it to crt-base); its lines
                 // are checked at import.
-                if matches!(source, CertSource::CrtList(_)) {
+                if matches!(source, CertSource::CrtList(_) | CertSource::Acme(_)) {
+                    continue;
+                }
+                // An entry that ACME issues: the frontend's sites take its section (`tls_of`).
+                if let Some(section) = acme_of(stores, source_path(source)) {
+                    *source = CertSource::Acme(section);
                     continue;
                 }
                 match resolve(source_path(source), b.line) {
@@ -222,13 +312,24 @@ fn resolve(stores: &Stores, global: Option<&str>, path: &str, line: usize, cx: &
         cx.diags.error(line, format!("сертификат \"@{reference}\" не найден в crt-store"));
         return None;
     };
+    if entry.acme.is_some() {
+        cx.diags.error(line, format!("сертификат \"@{reference}\" выдаёт ACME: bind его не получает; назовите секцию в tls: {{acme: NAME}} сайта (не переносится пока)"));
+        return None;
+    }
     Some((join(store.crt_base.as_deref(), &entry.file), entry.key.clone()))
+}
+
+/// The section of an ACME entry that `crt PATH` names, if it names one.
+fn acme_of(stores: &Stores, path: &str) -> Option<String> {
+    let (_, entry) = lookup(stores, path.strip_prefix('@')?)?;
+    entry.acme.as_ref().map(|a| a.section.clone())
 }
 
 fn source_path(s: &CertSource) -> &str {
     match s {
         CertSource::File(p) | CertSource::Dir(p) | CertSource::CrtList(p) | CertSource::Default(p) => p,
         CertSource::Pair { cert, .. } => cert,
+        CertSource::Acme(_) => "",
     }
 }
 
@@ -236,6 +337,7 @@ fn set_path(s: &mut CertSource, path: String) {
     match s {
         CertSource::File(p) | CertSource::Dir(p) | CertSource::CrtList(p) | CertSource::Default(p) => *p = path,
         CertSource::Pair { cert, .. } => *cert = path,
+        CertSource::Acme(_) => {}
     }
 }
 
@@ -247,3 +349,18 @@ fn lookup<'a>(stores: &'a Stores, reference: &str) -> Option<(&'a Store, &'a Ent
     Some((store, entry))
 }
 
+
+/// The `load ... acme` entries of every store, for `tls.crt_store`, in the order of the file.
+pub fn acme_entries(stores: &Stores) -> Vec<CrtStoreOut> {
+    let mut names: Vec<&String> = stores.keys().collect();
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        for e in &stores[name].entries {
+            if let Some(a) = &e.acme {
+                out.push(CrtStoreOut { alias: e.alias.clone(), section: a.section.clone(), domains: a.domains.clone(), generate_dummy: a.generate_dummy, curves: a.curves, line: e.line });
+            }
+        }
+    }
+    out
+}

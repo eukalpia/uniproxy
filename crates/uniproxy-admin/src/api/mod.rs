@@ -321,6 +321,10 @@ impl Backend for Api<'_> {
         Some(self.server.insert(ServerCtl(found)))
     }
 
+    fn dump_stats_file(&self) -> Option<String> {
+        Some(self.admin.proxies.iter().map(|p| p.stats.stats_file()).collect())
+    }
+
     fn clear_counters(&mut self, scope: &CounterScope) -> Result<(), String> {
         match scope {
             // `clear counters`: the maxima only, which the operator may reset.

@@ -241,6 +241,11 @@ pub struct TlsParams {
     pub session_lifetime: Duration,
     /// The most sessions of clients without tickets that are kept (`tune.ssl.cachesize`). 0: none.
     pub session_cache: usize,
+    /// Of a server: its certificates go out compressed (`tune.ssl.certificate-compression`).
+    pub cert_compression: bool,
+    /// Of a server: the most bytes in one record (`tune.ssl.hard-maxrecord`). `None`: as many as TLS
+    /// allows.
+    pub max_record: Option<u16>,
 }
 
 impl Default for TlsParams {
@@ -257,6 +262,8 @@ impl Default for TlsParams {
             ticket_keys: None,
             session_lifetime: Duration::from_secs(300),
             session_cache: 20_000,
+            cert_compression: true,
+            max_record: None,
         }
     }
 }

@@ -22,11 +22,15 @@ pub struct LogOpts {
     pub tag: Option<(String, usize)>,
     /// `profile NAME` of the `log` lines: the profile the section's lines are written with.
     pub profile: Option<(String, usize)>,
+    /// `log to NAME[,NAME]`: the `loggers` groups the lines go to, with their lines.
+    pub to: Vec<(String, usize)>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct GlobalOpts {
     pub targets: Vec<(String, usize)>,
+    /// `log to NAME`: the global `loggers` groups.
+    pub to: Vec<(String, usize)>,
     pub tag: Option<(String, usize)>,
     /// `profile NAME` of the global `log` lines.
     pub profile: Option<(String, usize)>,
@@ -35,9 +39,15 @@ pub struct GlobalOpts {
     pub maxconn: Option<(u32, usize)>,
     /// `crt-base` of the global section and its line.
     pub crt_base: Option<(String, usize)>,
+    /// `acme.scheduler` of the global section and its line.
+    pub acme_scheduler: Option<(String, usize)>,
+    /// The line of an `acme` section with `challenge-ready dns`: it asks the servers of `dns`.
+    pub acme_dns_check: Option<usize>,
     /// `server-state-base` and `server-state-file` of the global section and their lines.
     pub server_state_base: Option<(String, usize)>,
     pub server_state_file: Option<(String, usize)>,
+    /// `stats-file` of the global section and its line.
+    pub stats_file: Option<(String, usize)>,
     /// `ssl-load-extra-del-ext`: the key of `foo.crt` is `foo.key`.
     pub key_del_ext: bool,
     /// `ca-base`, `key-base` and `default-path origin` of the global section and their lines.
@@ -154,6 +164,10 @@ pub(super) fn section_log(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
         p.logs.global = true;
         return;
     }
+    if args.first().is_some_and(|w| w.is("to")) {
+        push_names(&mut p.logs.to, &args[1..], d.line, cx);
+        return;
+    }
     if p.is_frontend() {
         let text = args.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
         p.logs.targets.push((text, d.line));
@@ -162,10 +176,24 @@ pub(super) fn section_log(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
     cx.diags.warn(d.line, "журнал бэкенда не переносится: UniProxy пишет строки о серверах в общий журнал (см. global)");
 }
 
+/// The names of a `log to` line: separated by commas, or by spaces.
+fn push_names(out: &mut Vec<(String, usize)>, words: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    let names: Vec<&str> = words.iter().flat_map(|w| w.text.split(',')).filter(|n| !n.is_empty()).collect();
+    if names.is_empty() {
+        cx.diags.error(line, "log to: нужно имя loggers");
+        return;
+    }
+    for n in names {
+        out.push((n.to_string(), line));
+    }
+}
+
 pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
     match kw {
         "log" => {
-            if args.is_empty() {
+            if args.first().is_some_and(|w| w.is("to")) {
+                push_names(&mut g.to, &args[1..], line, cx);
+            } else if args.is_empty() {
                 cx.diags.error(line, "log: нужна цель");
             } else {
                 let (args, profile) = match log_profiles::split_profile(args) {

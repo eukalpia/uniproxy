@@ -45,6 +45,7 @@ pub(crate) mod stop;
 mod tune;
 mod global_vars;
 mod http_codes;
+pub(crate) mod ocsp;
 pub(crate) mod tls_defaults;
 mod tls_lists;
 mod tls_versions;
@@ -294,6 +295,7 @@ impl Proxy {
             Kind::Mailers => "mailers",
             Kind::LogForward => "log-forward",
             Kind::LogProfile => "log-profile",
+            Kind::Loggers => "loggers",
             Kind::Peers => "peers",
         }
     }
@@ -376,7 +378,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         return;
     }
     if matches!(kw, "load-server-state-from-file" | "server-state-file-name") {
-        crate::server_state::proxy(d, cx);
+        crate::server_state::proxy(p, d, cx);
         return;
     }
     if kw == "http-reuse" {

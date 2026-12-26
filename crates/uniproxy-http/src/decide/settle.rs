@@ -60,10 +60,10 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
                 memo.verify(w, list, header).await;
                 Ok(())
             }
-            Wait::Lookup(key) => match request.unless_gone(w.svc.lookups.resolve(&key.resolvers, &key.name, key.ipv4_first)).await {
-                Ok(ip) => {
+            Wait::Lookup(question) => match request.unless_gone(w.svc.lookups.answer(&question)).await {
+                Ok(answer) => {
                     if let Some(resume) = memo.resume.as_mut() {
-                        resume.edits.learn_lookup(key, ip);
+                        resume.edits.learn(question, answer);
                     }
                     Ok(())
                 }

@@ -305,7 +305,7 @@ fn set_var_unset_var_and_log_level_follow_their_columns() {
 
 #[test]
 fn tcp_actions_outside_the_implemented_list_say_not_implemented() {
-    assert_eq!(msg(CNT, "do-log to logs"), "do-log: 'to <loggers>' is not implemented yet");
+    assert_eq!(msg(CNT, "do-log bogus"), "do-log: expects 'profile <name>' or 'to <loggers>', not 'bogus'");
     assert_eq!(msg(CNT, "switch-mode http"), "not implemented yet: switch-mode");
     assert_eq!(msg(CON, "switch-mode http"), "'switch-mode' is not valid in tcp-request connection rules");
     assert_eq!(msg(CNT, "use-service prometheus-exporter"), "not implemented yet: use-service");

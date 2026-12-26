@@ -208,6 +208,23 @@ fn tune_ssl_lifetime_and_cachesize_are_the_sessions_of_every_listener() {
     assert_eq!((cfg.tls.policy.session_lifetime, cfg.tls.policy.session_cache), (std::time::Duration::from_secs(300), 20_000), "HAProxy's defaults");
 }
 
+#[test]
+fn the_size_of_records_and_the_compression_of_certificates_are_carried_over() {
+    let policy = |lines: &[&str]| ok(&with_global(lines, &format!(":443 ssl {CERT}")));
+    let of = |lines: &[&str]| {
+        let (cfg, _) = policy(lines);
+        (cfg.tls.policy.max_record, cfg.tls.policy.certificate_compression)
+    };
+    assert_eq!(of(&[]), (None, true));
+    assert_eq!(of(&["tune.ssl.hard-maxrecord 4096", "tune.ssl.certificate-compression off"]), (Some(4096), false));
+    assert_eq!(of(&["tune.ssl.hard-maxrecord 0", "tune.ssl.certificate-compression auto"]), (None, true));
+    assert_eq!(of(&["tune.ssl.hard-maxrecord 60000"]), (None, true), "no record is larger than 16 KiB anyway");
+    let (cfg, d) = policy(&["tune.ssl.hard-maxrecord 10"]);
+    assert!(cfg.tls.policy.max_record == Some(256) && has_warning(&d, 2, "256"));
+    let (cfg, d) = policy(&["tune.ssl.maxrecord 1400"]);
+    assert!(cfg.tls.policy.max_record.is_none() && has_warning(&d, 2, "tune.ssl.maxrecord не переносится"));
+}
+
 /// They are a setting of the process, written once, also when no listener is one of HTTPS.
 #[test]
 fn a_tcp_listener_has_the_sessions_of_the_global_section_too() {
@@ -228,4 +245,30 @@ fn tune_ssl_keylog_on_is_an_error_and_off_is_nothing() {
     assert!(has_error(&d, 2, "tune.ssl.cachesize"), "{d:#?}");
     let d = fail(&with_global(&["tune.ssl.lifetime soon"], &format!(":443 ssl {CERT}")));
     assert!(has_error(&d, 2, "tune.ssl.lifetime"), "{d:#?}");
+}
+
+#[test]
+fn the_updating_of_ocsp_answers_is_carried_over() {
+    let of = |lines: &[&str]| ok(&with_global(lines, &format!(":443 ssl {CERT}"))).0.tls.ocsp;
+    let secs = std::time::Duration::from_secs;
+    assert_eq!(of(&[]), Default::default());
+    let all = of(&["ocsp-update.mode on", "ocsp-update.mindelay 60", "ocsp-update.maxdelay 7200", "ocsp-update.timeout 2s", "ocsp-update.httpproxy 10.0.0.9:3128"]);
+    assert_eq!((all.update, all.min_delay, all.max_delay, all.timeout, all.proxy.as_deref()), (true, secs(60), secs(7200), secs(2), Some("http://10.0.0.9:3128")));
+    let old = of(&["tune.ssl.ocsp-update.mindelay 30", "tune.ssl.ocsp-update.maxdelay 40"]);
+    assert_eq!((old.update, old.min_delay, old.max_delay), (false, secs(30), secs(40)));
+    assert!(!of(&["ocsp-update.mode on", "ocsp-update.disable on"]).update);
+    let d = fail(&with_global(&["ocsp-update.mode maybe"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "on или off"), "{d:#?}");
+}
+
+#[test]
+fn the_check_of_client_certificates_is_carried_over() {
+    let src = format!(
+        "frontend web\n    bind :443 ssl {CERT} ca-file /etc/ca.pem verify optional\n    mode http\n\
+         \x20   http-request do-ocsp-request status-var txn.s reason-var txn.r\n    http-request deny if {{ var(txn.s) -m str revoked }}\n\
+         \x20   default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\n"
+    );
+    ok(&src);
+    let yaml = conv(&src).yaml.expect("yaml");
+    assert!(yaml.contains("do-ocsp-request status-var txn.s reason-var txn.r"), "{yaml}");
 }

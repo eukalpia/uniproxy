@@ -24,6 +24,7 @@ pub(super) fn apply_http(
     out.prefer_last_server = ps.prefer_last.is_some();
     out.fullconn = ps.fullconn.map(|(n, _)| n as u32);
     out.max_keep_alive_queue = ps.max_ka_queue.and_then(|(n, _)| n);
+    out.server_state = crate::server_state::pool_state(back, cx)?;
     out.checkcache = ps.checkcache.is_some();
     out.retries = retries_of(back, cx)?;
     out.retry_on = ps.retry_on.as_ref().map_or_else(RetryOn::default, |(r, _)| r.clone());

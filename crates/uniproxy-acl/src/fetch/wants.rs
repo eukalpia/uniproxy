@@ -37,6 +37,11 @@ pub(crate) fn note(name: &str) {
     flag.store(true, Ordering::Relaxed);
 }
 
+/// Notes that a rule reads the certificate chain of the client.
+pub fn want_chains() {
+    CHAINS.store(true, Ordering::Relaxed);
+}
+
 /// What has been read so far, by any compiled expression of the process.
 pub fn wanted() -> Wanted {
     Wanted {

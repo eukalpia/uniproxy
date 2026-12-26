@@ -322,6 +322,9 @@ pub struct HttpService {
     /// What each route is called in the log, the statistics and the rules: its `name`, or
     /// `<host>`, `<host>_2`, ...
     pub(crate) route_names: Vec<String>,
+    /// The routes whose servers take their state from a file of their own: the name and the file
+    /// (`server_state`). Read at start by the process.
+    pub(crate) state_files: Vec<(String, std::path::PathBuf)>,
     /// The routes by those names.
     pub(crate) routes_by_name: std::collections::HashMap<String, usize>,
     /// Host per site (by `SiteId::index`).
@@ -382,6 +385,11 @@ pub struct HttpService {
 }
 
 impl HttpService {
+    /// Whether a rule asks for the standing of the client's certificate (`do-ocsp-request`).
+    pub fn checks_certs(&self) -> bool {
+        self.site_rules.iter().map(|s| &s.req).chain(self.route_rules.iter().map(|(req, _)| req)).any(uniproxy_rules::RuleSet::checks_certs)
+    }
+
     /// The lookups of the `resolvers` sections, for `do-resolve`.
     pub fn with_lookups(mut self, lookups: Arc<uniproxy_core::names::lookup::LookupSet>) -> Self {
         self.lookups = lookups;
@@ -494,6 +502,11 @@ impl HttpService {
     }
 
     /// The health checks of every route that has servers (run them on one thread).
+    /// The routes with a `server_state` file of their own, by their statistics name.
+    pub fn state_files(&self) -> Vec<(String, std::path::PathBuf)> {
+        self.state_files.clone()
+    }
+
     pub fn health_tasks(&self) -> impl Iterator<Item = (Arc<Pool>, Checks)> {
         self.routes.iter().filter_map(|r| r.proxy()).map(|p| (p.pool.clone(), p.checks.clone()))
     }

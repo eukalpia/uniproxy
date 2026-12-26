@@ -55,6 +55,7 @@ pub struct Tally {
     pub(crate) backend: BackendId,
     pub(crate) name: String,
     pub(crate) backup: bool,
+    pub(crate) guid: Option<String>,
     pub(crate) block: Block,
     state: Mutex<ServerState>,
 }
@@ -67,12 +68,17 @@ impl fmt::Debug for Tally {
 
 impl Tally {
     pub(crate) fn new(
-        (backend, name, backup): (BackendId, String, bool),
+        (backend, name, backup, guid): (BackendId, String, bool, Option<String>),
         state: ServerState,
         threads: usize,
         clears: Arc<AtomicU64>,
     ) -> Tally {
-        Tally { backend, name, backup, block: Block::new(be::SLOTS, threads, clears), state: Mutex::new(state) }
+        Tally { backend, name, backup, guid, block: Block::new(be::SLOTS, threads, clears), state: Mutex::new(state) }
+    }
+
+    /// The HAProxy `guid` of the server, if it has one.
+    pub fn guid(&self) -> Option<&str> {
+        self.guid.as_deref()
     }
 
     /// Sets what the next snapshots show of the server. Cold path, safe from any thread.

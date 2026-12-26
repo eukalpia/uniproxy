@@ -17,6 +17,12 @@ fn a_server_without_the_key_has_the_derived_id() {
 }
 
 #[test]
+fn servers_that_a_name_finds_may_have_no_cookie() {
+    let got = cookies("      - addr: _http._tcp.app\n        cookie: off\n      - addr: app:80\n        replicas: 3\n        cookie: off\n");
+    assert_eq!(got, vec![ServerCookie::Off, ServerCookie::Off]);
+}
+
+#[test]
 fn plain_off_is_no_cookie_and_quoted_off_is_a_name() {
     let got = cookies("      - addr: 10.0.0.1:80\n        cookie: off\n      - addr: 10.0.0.2:80\n        cookie: \"off\"\n      - addr: 10.0.0.3:80\n        cookie: s3\n");
     assert_eq!(got, vec![ServerCookie::Off, ServerCookie::Named("off".into()), ServerCookie::Named("s3".into())]);

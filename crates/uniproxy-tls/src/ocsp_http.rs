@@ -33,6 +33,17 @@ pub(crate) enum Failure {
     Status(u16),
 }
 
+pub(crate) fn text_of(e: &Failure) -> String {
+    match e {
+        Failure::Unsupported(why) => why.clone(),
+        Failure::Transport(why) => format!("connection failed: {why}"),
+        Failure::Timeout => "timeout".to_string(),
+        Failure::TooLarge => "the answer is too large".to_string(),
+        Failure::Protocol(why) => why.clone(),
+        Failure::Status(code) => format!("HTTP status {code}"),
+    }
+}
+
 /// An `http://` URL, reduced to what the request needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Url {

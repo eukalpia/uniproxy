@@ -11,7 +11,7 @@ on:
         description: Only the scenarios with one of these words in their name, separated by commas
         default: ""
       kernel:
-        description: Instead of that, the time of files with the kernel, against nginx (sizes in KB, "proxy 1 16" for those of a server); or "files" or "relay", the commits against the others
+        description: Instead of that, the time of files with the kernel, against nginx (sizes in KB, "proxy 1 16" for those of a server); or "files", "relay" or "h3", the commits against the others
         default: ""
 
 permissions:
@@ -24,7 +24,7 @@ defaults:
 
 jobs:
   kernel:
-    if: inputs.kernel != '' && inputs.kernel != 'files' && inputs.kernel != 'relay'
+    if: inputs.kernel != '' && inputs.kernel != 'files' && inputs.kernel != 'relay' && inputs.kernel != 'h3'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
@@ -44,19 +44,20 @@ jobs:
           bench/perf.sh "${sizes[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
   files:
-    if: inputs.kernel == 'files' || inputs.kernel == 'relay'
+    if: inputs.kernel == 'files' || inputs.kernel == 'relay' || inputs.kernel == 'h3'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
       REFS: ${{ inputs.refs }}
       WHAT: ${{ inputs.kernel }}
+      PROFILE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
-      - run: sudo apt-get update -q && sudo apt-get install -qy wrk
+      - run: sudo apt-get update -q && sudo apt-get install -qy wrk strace linux-tools-common "linux-tools-$(uname -r)"
       - run: |
           read -ra refs <<<"$REFS"
           "bench/$WHAT.sh" "${refs[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -262,3 +262,86 @@ fn the_delay_is_not_counted_against_the_order_deadline() {
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
+
+/// A lookup that sees the record only from its `from`-th call on, and counts the calls.
+struct Resolvers {
+    dns: DnsChallenges,
+    from: u32,
+    calls: std::cell::Cell<u32>,
+}
+
+impl crate::txt::TxtLookup for Resolvers {
+    fn lookup(&self, _name: &str) -> crate::txt::LookupFuture {
+        let n = self.calls.get() + 1;
+        self.calls.set(n);
+        let value = if n >= self.from { self.dns.entries().first().map(|e| e.value.as_bytes().to_vec()) } else { None };
+        Box::pin(async move { Ok(value.into_iter().collect()) })
+    }
+}
+
+#[test]
+fn dns_check_waits_until_the_resolvers_have_the_record_and_then_the_challenge_is_answered() {
+    block_on(async {
+        let (addr, ca, state) = acme_ca(dns_script());
+        let dir = state_dir("dns-check");
+        let dns = DnsChallenges::new();
+        let resolvers = Rc::new(Resolvers { dns: dns.clone(), from: 3, calls: std::cell::Cell::new(0) });
+        let mut cfg = dns_config(&dir, &ca, addr, &dns);
+        cfg.dns_check = true;
+        cfg.txt = Some(crate::txt::TxtSource(Rc::new(ResolversRef(resolvers.clone()))));
+        let mut client = AcmeClient::new(cfg).await.expect("account");
+        let result: Rc<RefCell<Option<Result<crate::client::Issued, Error>>>> = Rc::new(RefCell::new(None));
+        let slot = result.clone();
+        spawn(async move {
+            let r = client.issue(&["*.a.example.com"]).await;
+            *slot.borrow_mut() = Some(r);
+        });
+        let mut waited = 0;
+        while result.borrow().is_none() {
+            assert!(waited < 2000, "the order did not finish");
+            sleep(Duration::from_millis(5)).await;
+            waited += 1;
+        }
+        assert!(resolvers.calls.get() >= 3, "the lookup was asked until the record was there: {}", resolvers.calls.get());
+        assert!(state.seen.borrow().iter().any(|(p, _)| p == "/chall/1"), "the challenge is answered after the check");
+    });
+}
+
+/// `TxtSource` holds the lookup in an `Rc` of its own; this forwards to the one the test keeps.
+struct ResolversRef(Rc<Resolvers>);
+
+impl crate::txt::TxtLookup for ResolversRef {
+    fn lookup(&self, name: &str) -> crate::txt::LookupFuture {
+        self.0.lookup(name)
+    }
+}
+
+#[test]
+fn dns_check_gives_up_at_the_timeout_and_the_order_fails() {
+    block_on(async {
+        let (addr, ca, _state) = acme_ca(dns_script());
+        let dir = state_dir("dns-check-timeout");
+        let dns = DnsChallenges::new();
+        let resolvers = Rc::new(Resolvers { dns: dns.clone(), from: u32::MAX, calls: std::cell::Cell::new(0) });
+        let mut cfg = dns_config(&dir, &ca, addr, &dns);
+        cfg.dns_check = true;
+        cfg.dns_timeout = Duration::from_millis(500);
+        cfg.txt = Some(crate::txt::TxtSource(Rc::new(ResolversRef(resolvers.clone()))));
+        let mut client = AcmeClient::new(cfg).await.expect("account");
+        let result: Rc<RefCell<Option<Result<crate::client::Issued, Error>>>> = Rc::new(RefCell::new(None));
+        let slot = result.clone();
+        spawn(async move {
+            let r = client.issue(&["*.a.example.com"]).await;
+            *slot.borrow_mut() = Some(r);
+        });
+        let mut waited = 0;
+        while result.borrow().is_none() {
+            assert!(waited < 2000, "the order did not end");
+            sleep(Duration::from_millis(5)).await;
+            waited += 1;
+        }
+        let r = result.borrow_mut().take().unwrap();
+        assert!(matches!(&r, Err(Error::Failed(m)) if m.contains("not seen at the resolvers")), "{r:?}");
+        assert!(resolvers.calls.get() >= 1);
+    });
+}

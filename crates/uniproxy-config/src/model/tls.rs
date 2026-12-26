@@ -83,6 +83,9 @@ pub struct GlobalTls {
     pub acme_provider_name: Option<String>,
     /// `acme_vars`: free text for the external tool (HAProxy `acme-vars`), printed with the record.
     pub acme_vars: Option<String>,
+    /// `acme_dns_check`: before the CA is asked, the TXT record is looked up at the resolvers of
+    /// `dns` until it has the value (HAProxy `challenge-ready dns`).
+    pub acme_dns_check: bool,
     /// `acme_scheduler`: `auto` renews the certificates by itself; `off` only on `acme renew`
     /// (HAProxy `acme.scheduler`).
     pub acme_scheduler: AcmeScheduler,
@@ -120,6 +123,8 @@ pub struct AcmeSection {
     pub dns_cli: bool,
     /// `dns_timeout`: the longest wait for that signal. `None`: 600 s.
     pub dns_timeout: Option<std::time::Duration>,
+    /// `dns_check`: see `acme_dns_check`.
+    pub dns_check: bool,
     /// `provider_name`: see `acme_provider_name`.
     pub provider_name: Option<String>,
     /// `vars`: see `acme_vars`.
@@ -167,6 +172,7 @@ impl GlobalTls {
             dns_delay: self.acme_dns_delay,
             dns_cli: self.acme_dns_cli,
             dns_timeout: self.acme_dns_timeout,
+            dns_check: self.acme_dns_check,
             provider_name: self.acme_provider_name.clone(),
             vars: self.acme_vars.clone(),
         }
@@ -283,6 +289,12 @@ pub struct TlsPolicy {
     pub session_lifetime: std::time::Duration,
     /// Сколько сессий помнит кеш идентификаторов (`session_cache`, `tune.ssl.cachesize`). 0 — нет кеша.
     pub session_cache: u32,
+    /// Отдавать сертификаты сжатыми тем, кто умеет их раскрыть (`certificate_compression`, RFC 8879,
+    /// `tune.ssl.certificate-compression`). По умолчанию `true`.
+    pub certificate_compression: bool,
+    /// Наибольшая запись TLS в байтах (`max_record`, `tune.ssl.hard-maxrecord`). `None` — сколько
+    /// позволяет TLS, 16 КиБ.
+    pub max_record: Option<u16>,
 }
 
 impl Default for TlsPolicy {
@@ -299,6 +311,8 @@ impl Default for TlsPolicy {
             ticket_keys: None,
             session_lifetime: std::time::Duration::from_secs(300),
             session_cache: 20_000,
+            certificate_compression: true,
+            max_record: None,
         }
     }
 }

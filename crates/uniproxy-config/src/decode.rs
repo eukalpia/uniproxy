@@ -33,6 +33,7 @@ mod server_socket;
 mod sockets;
 mod listen;
 mod log;
+mod loggers;
 mod options;
 mod proxy;
 mod log_forward;
@@ -64,12 +65,13 @@ use crate::syntax::{Entry, Kind, Node};
 use self::bandwidth::decode_bandwidth;
 use self::dns::{decode_dns, decode_resolvers};
 use self::log_profile::decode_log_profiles;
+use self::loggers::{check_logger_names, decode_loggers};
 use self::fastcgi::{attach_checks, check_uses, decode_fastcgi_apps};
 use self::health::decode_named_checks;
 use self::errors_pages::decode_http_errors;
 use self::rings::{check_ring_targets, decode_rings};
 use self::log_forward::decode_log_forwards;
-use self::global::{decode_api, decode_limits, decode_run, decode_server_state, decode_trusted_proxies};
+use self::global::{decode_api, decode_limits, decode_run, decode_server_state, decode_stats_file, decode_trusted_proxies};
 use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
 use self::log::{DEFAULT_LOG_TAG, decode_log};
 use self::mail::{check_references, decode_mailers};
@@ -82,7 +84,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes"];
+    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -137,6 +139,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_resolvers(d, &e.value),
         None => Some(Vec::new()),
     };
+    let loggers = match get(entries, "loggers") {
+        Some(e) => decode_loggers(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let log_profiles = match get(entries, "log_profiles") {
         Some(e) => decode_log_profiles(d, &e.value),
         None => Some(Vec::new()),
@@ -151,6 +157,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     let server_state = match get(entries, "server_state") {
         Some(e) => decode_server_state(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let stats_file = match get(entries, "stats_file") {
+        Some(e) => decode_stats_file(d, &e.value).map(Some),
         None => Some(None),
     };
     let userlists = match get(entries, "userlists") {
@@ -203,6 +213,11 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             .chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.targets))
             .chain(log_forwards.iter().flat_map(|f| &f.targets)),
     );
+    check_logger_names(
+        d,
+        loggers.as_deref().unwrap_or(&[]),
+        log.as_ref().map(|l| l.to.as_slice()).unwrap_or(&[]).iter().chain(sites.iter().filter_map(|s| s.log.as_ref()).flat_map(|l| &l.to)).chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.to)),
+    );
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
     track::check_tracks(d, &sites);
@@ -236,6 +251,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Some(http_codes::FAIL),
     };
     let http_codes = HttpCodes { err: err?, fail: fail? };
+    if let Some(dns) = &dns {
+        check_dns_checks(d, entries, &tls, &acme, dns);
+    }
     Some(Config {
         acme,
         global_vars,
@@ -262,12 +280,14 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         dns: dns?,
         resolvers: resolvers?,
         log_profiles: log_profiles?,
+        loggers: loggers?,
         sites,
         tcp: tcp.into_iter().map(|(t, _)| t).collect(),
         userlists,
         run: run?,
         api: api?,
         server_state: server_state?,
+        stats_file: stats_file?,
         stick_tables,
         bandwidth,
         fastcgi_apps: fastcgi_apps?,
@@ -276,6 +296,34 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         mailers,
         peers,
     })
+}
+
+/// `dns_check` (challenge-ready dns) looks the records up at the servers of `dns`: without any, a
+/// section that asks is an error at its own line.
+fn check_dns_checks(d: &mut Diags, entries: &[Entry], tls: &GlobalTls, acme: &[NamedAcme], dns: &Dns) {
+    if dns.main.servers.is_some() {
+        return;
+    }
+    let msg = "dns_check (challenge-ready dns) нужен dns с серверами: без них TXT-запись не найти";
+    let tls_node = get(entries, "tls").map(|e| &e.value);
+    if tls.acme_dns_check {
+        let pos = tls_node.and_then(|n| match &n.kind {
+            Kind::Map(list) => get(list, "acme_dns_check").map(|e| e.key_pos),
+            _ => None,
+        });
+        d.err(pos.or(tls_node.map(|n| n.pos)).unwrap_or(Pos { line: 1, col: 1 }), format!("tls: acme_dns_check: {msg}"), None);
+    }
+    let acme_node = get(entries, "acme").map(|e| &e.value);
+    for a in acme.iter().filter(|a| a.section.dns_check) {
+        let pos = acme_node.and_then(|n| match &n.kind {
+            Kind::Map(list) => get(list, &a.name).and_then(|sec| match &sec.value.kind {
+                Kind::Map(keys) => get(keys, "dns_check").map(|e| e.key_pos),
+                _ => None,
+            }),
+            _ => None,
+        });
+        d.err(pos.or(acme_node.map(|n| n.pos)).unwrap_or(Pos { line: 1, col: 1 }), format!("acme.{}: dns_check: {msg}", a.name), None);
+    }
 }
 
 /// A name that ACME would issue in two places is an error, with both places: two `crt_store`
@@ -350,6 +398,7 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
             targets: Vec::new(),
             send_hostname: SendHostname::Default,
             format_sd: None,
+            to: Vec::new(),
         }),
     };
     let limits = match get(entries, "limits") {

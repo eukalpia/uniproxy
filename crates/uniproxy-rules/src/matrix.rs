@@ -146,6 +146,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "set-bandwidth-limit",
     "wait-for-body",
     "do-resolve",
+    "do-ocsp-request",
     "do-log",
     "reject",
     "silent-drop",
@@ -166,7 +167,6 @@ pub const IMPLEMENTED: &[&str] = &[
 pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("cache-store", "a route says what is cached (`cache`)"),
     ("cache-use", "a route says what is cached (`cache`)"),
-    ("do-ocsp-request", "OCSP is not implemented"),
     ("send-spoe-group", "SPOE is not implemented"),
     ("set-nice", "request priority is not implemented"),
     ("set-priority-class", "request priority is not implemented"),
@@ -261,6 +261,7 @@ pub const TCP_IMPLEMENTED: &[&str] = &[
     "capture",
     "set-bandwidth-limit",
     "do-resolve",
+    "do-ocsp-request",
     "do-log",
 ];
 
@@ -268,7 +269,6 @@ pub const TCP_IMPLEMENTED: &[&str] = &[
 /// a TCP rule set is an error "not implemented yet: <action>".
 pub const TCP_NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("attach-srv", "server attachment is not implemented"),
-    ("do-ocsp-request", "OCSP is not implemented"),
     ("expect-netscaler-cip", "the NetScaler Client IP protocol is not implemented"),
     ("send-spoe-group", "SPOE is not implemented"),
     ("set-nice", "request priority is not implemented"),

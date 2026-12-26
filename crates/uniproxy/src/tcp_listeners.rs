@@ -22,6 +22,8 @@ use crate::{servers, sockopts};
 
 /// One TCP listener, resolved and ready to run on every thread.
 pub(crate) struct Tcp {
+    /// The pools with a `server_state` file of their own, by their statistics name.
+    pub(crate) state_files: Vec<(String, std::path::PathBuf)>,
     pub(crate) shared: SharedListener,
     /// The default pool: the listener's own servers.
     pub(crate) pool: Arc<Pool>,
@@ -241,7 +243,15 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
         })
         .collect();
     let tuning = default.tuning;
+    let state_files = std::iter::once((t.listen.to_string(), &t.pool.server_state))
+        .chain(own_pools(t).map(|r| (format!("{}/{}", t.listen, r.name.as_deref().unwrap_or("-")), &r.pool.server_state)))
+        .filter_map(|(name, state)| match state {
+            uniproxy_config::model::PoolState::File(file) => Some((name, file.clone())),
+            _ => None,
+        })
+        .collect();
     Ok(Tcp {
+        state_files,
         number: t.ident.id,
         guid: t.ident.guid.as_ref().map(|g| g.value.as_str().into()),
         shared,

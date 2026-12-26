@@ -7,15 +7,19 @@ use std::net::IpAddr;
 
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::TestCtx;
-use uniproxy_rules::{Edits, Lookup, Phase, Suspend, TcpVerdict, Verdict};
+use uniproxy_rules::{Answer, Edits, Lookup, Phase, Question, Suspend, TcpVerdict, Verdict};
 
 /// The value that `add-header X-Ip` has written.
 fn x_ip(edits: &Edits) -> Option<Vec<u8>> {
     edits.request_headers()?.iter().find(|(n, _)| n.eq_ignore_ascii_case(b"x-ip")).map(|(_, v)| v.clone())
 }
 
-fn lookup(name: &str, ipv4_first: bool) -> Lookup {
-    Lookup { resolvers: "mydns".into(), name: name.into(), ipv4_first }
+fn lookup(name: &str, ipv4_first: bool) -> Question {
+    Question::Address(Lookup { resolvers: "mydns".into(), name: name.into(), ipv4_first })
+}
+
+fn localhost() -> Answer {
+    Answer::Address(Some("127.0.0.1".parse::<IpAddr>().unwrap()))
 }
 
 #[test]
@@ -54,8 +58,8 @@ fn tcp_content_waits_for_the_lookup_and_then_sets_the_variable() {
     let ctx = TestCtx::get("/a");
     let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
     assert_eq!(rs.eval_tcp(&ctx, &mut scratch, &mut edits, true), TcpVerdict::NeedMoreData);
-    assert_eq!((edits.suspended(), edits.wanted_lookup()), (Some(Suspend::Lookup), Some(&lookup("app.test", true))));
-    edits.learn_lookup(lookup("app.test", true), Some("127.0.0.1".parse::<IpAddr>().unwrap()));
+    assert_eq!((edits.suspended(), edits.wanted()), (Some(Suspend::Lookup), Some(&lookup("app.test", true))));
+    edits.learn(lookup("app.test", true), localhost());
     assert_eq!(rs.eval_tcp(&ctx, &mut scratch, &mut edits, true), TcpVerdict::Continue);
     assert_eq!(edits.suspended(), None);
     assert_eq!(edits.var("sess.ip").map(|v| v.kind()), Some(uniproxy_acl::sample::Kind::Ip));
@@ -69,10 +73,10 @@ fn the_evaluation_waits_for_the_lookup_and_then_sets_the_variable() {
     let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
     assert_eq!(rs.eval(&ctx, &mut scratch, &mut edits), Verdict::Continue);
     assert_eq!((edits.suspended(), edits.resume_at()), (Some(Suspend::Lookup), 0));
-    assert_eq!(edits.wanted_lookup(), Some(&lookup("app.test", true)));
+    assert_eq!(edits.wanted(), Some(&lookup("app.test", true)));
     assert!(edits.request_headers().is_none(), "nothing is added before the answer");
 
-    edits.learn_lookup(lookup("app.test", true), Some("127.0.0.1".parse::<IpAddr>().unwrap()));
+    edits.learn(lookup("app.test", true), localhost());
     assert_eq!(rs.eval_from(&ctx, &mut scratch, &mut edits, 0), Verdict::Continue);
     assert_eq!(edits.suspended(), None);
     assert_eq!(x_ip(&edits).as_deref(), Some(&b"127.0.0.1"[..]), "the address is in the variable");
@@ -84,7 +88,7 @@ fn a_name_without_an_address_leaves_the_variable_unset_and_does_not_wait() {
     let ctx = TestCtx::get("/a").header("Host", "nobody.test");
     let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
     assert_eq!(rs.eval(&ctx, &mut scratch, &mut edits), Verdict::Continue);
-    edits.learn_lookup(lookup("nobody.test", true), None);
+    edits.learn(lookup("nobody.test", true), Answer::Address(None));
     assert_eq!(rs.eval_from(&ctx, &mut scratch, &mut edits, 0), Verdict::Continue);
     assert_eq!(edits.suspended(), None);
     assert_eq!(x_ip(&edits).as_deref(), Some(&b""[..]), "no variable, no value");
@@ -96,5 +100,53 @@ fn a_rule_without_a_name_does_not_look_anything_up() {
     let ctx = TestCtx::get("/a");
     let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
     assert_eq!(rs.eval(&ctx, &mut scratch, &mut edits), Verdict::Continue);
-    assert_eq!((edits.suspended(), edits.wanted_lookup()), (None, None));
+    assert_eq!((edits.suspended(), edits.wanted()), (None, None));
+}
+
+#[test]
+fn do_ocsp_request_needs_a_variable_for_the_standing() {
+    parse_ok(Phase::Request, "do-ocsp-request status-var txn.s");
+    parse_ok(Phase::Request, "do-ocsp-request reason-var txn.r status-var txn.s if { ssl_c_used }");
+    parse_ok(Phase::TcpRequestContent, "do-ocsp-request status-var sess.s reason-var sess.r");
+    for (bad, says) in [
+        ("do-ocsp-request", "expects 'status-var"),
+        ("do-ocsp-request reason-var txn.r", "expects 'status-var"),
+        ("do-ocsp-request status-var", "<varname>"),
+        ("do-ocsp-request status-var bad-name", "invalid variable name"),
+        ("do-ocsp-request status-var txn.s deny", "unknown argument 'deny'"),
+        ("do-ocsp-request status-var txn.s status-var txn.t", "is given twice"),
+    ] {
+        let e = parse_err(Phase::Request, bad);
+        assert!(e.message.contains(says), "{bad}: {}", e.message);
+    }
+    let e = parse_err(Phase::Response, "do-ocsp-request status-var txn.s");
+    assert!(e.message.contains("not valid in"), "{}", e.message);
+}
+
+#[test]
+fn the_rules_wait_for_the_standing_of_the_certificate() {
+    let lines = ["do-ocsp-request status-var txn.s reason-var txn.r", "deny if { var(txn.s) -m str revoked }", "add-header X-Ip %[var(txn.s)]/%[var(txn.r)]"];
+    let rs = parse(Phase::Request, &lines).unwrap();
+    assert!(rs.checks_certs());
+    let ctx = TestCtx { client_cert: Some(b"DER".to_vec()), ..TestCtx::get("/a") };
+    let asked = Question::Revocation { cert: b"DER".to_vec(), chain: None };
+    for (standing, reason, denied) in [("good", 0, false), ("unknown", 7, false), ("revoked", 0, true)] {
+        let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
+        assert_eq!(rs.eval(&ctx, &mut scratch, &mut edits), Verdict::Continue);
+        assert_eq!((edits.suspended(), edits.resume_at(), edits.wanted()), (Some(Suspend::Lookup), 0, Some(&asked)));
+        edits.learn(asked.clone(), Answer::Revocation { standing, reason });
+        let verdict = rs.eval_from(&ctx, &mut scratch, &mut edits, 0);
+        assert_eq!((edits.suspended(), matches!(verdict, Verdict::Respond(_))), (None, denied), "{standing}");
+        if !denied {
+            assert_eq!(x_ip(&edits), Some(format!("{standing}/{reason}").into_bytes()));
+        }
+    }
+}
+
+#[test]
+fn a_client_without_a_certificate_is_not_waited_for() {
+    let rs = parse(Phase::Request, &["do-ocsp-request status-var txn.s reason-var txn.r", "add-header X-Ip %[var(txn.s)]/%[var(txn.r)]"]).unwrap();
+    let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
+    assert_eq!(rs.eval(&TestCtx::get("/a"), &mut scratch, &mut edits), Verdict::Continue);
+    assert_eq!((edits.suspended(), x_ip(&edits).as_deref()), (None, Some(&b"inapplicable/0"[..])));
 }

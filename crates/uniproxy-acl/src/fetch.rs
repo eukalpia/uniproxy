@@ -73,7 +73,7 @@ pub use misc::uuid_v7;
 pub use process::{Process, set_master_id, set_process, set_worker_id};
 pub(crate) use args::check_names;
 pub use not_impl::NOT_IMPLEMENTED;
-pub use wants::{Wanted, wanted};
+pub use wants::{Wanted, want_chains, wanted};
 
 /// A fact that is bytes the context holds (a hello, a chain, a name), borrowed from it.
 pub(crate) fn bytes_fact(ctx: &dyn Ctx, which: crate::fact::Fact) -> Option<&[u8]> {

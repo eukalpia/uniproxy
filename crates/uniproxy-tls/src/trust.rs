@@ -180,6 +180,13 @@ impl ServedCerts {
         self.state().trust.store(kind).files.get(name).cloned()
     }
 
+    /// The certificates (DER) of all CA files that listeners check clients with, as they are now.
+    pub fn client_issuers(&self) -> Vec<Vec<u8>> {
+        let st = self.state();
+        let files = st.trust.ca.files.values().map(|pem| &pem[..]).chain(st.trust.listeners.iter().filter_map(|l| l.verify.as_deref()));
+        files.flat_map(|pem| CertificateDer::pem_slice_iter(pem).filter_map(Result::ok)).map(|c| c.as_ref().to_vec()).collect()
+    }
+
     /// The configuration of a listener with client certificates, checked against the CA file and
     /// the revocation lists that `setup` names. A name that the book has keeps the content it has.
     /// The listener is registered, so that a commit of one of its files replaces its configuration.

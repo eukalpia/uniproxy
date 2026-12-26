@@ -148,6 +148,7 @@ fn minimal_config_has_visible_global_defaults() {
             separate_errors: false,
             tag: "uniproxy".into(),
             targets: Vec::new(),
+            to: Vec::new(),
             send_hostname: SendHostname::Default,
             format_sd: None,
         }

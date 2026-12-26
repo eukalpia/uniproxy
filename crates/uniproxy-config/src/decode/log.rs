@@ -7,10 +7,11 @@ use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::{Kind, Node};
 
+use super::loggers::decode_logger_names;
 use super::rules::decode_rule_list;
 use super::util::{bool_value, fields, get, text};
 
-const LOG_KEYS: &[&str] = &["access", "format", "tcp_format", "error_format", "separate_errors", "tag", "targets", "send_hostname", "format_sd"];
+const LOG_KEYS: &[&str] = &["access", "format", "tcp_format", "error_format", "separate_errors", "tag", "targets", "to", "send_hostname", "format_sd"];
 
 pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
     let entries = fields(d, node, LOG_KEYS)?;
@@ -56,6 +57,10 @@ pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
         Some(e) => decode_log_targets(d, &e.value),
         None => Some(Vec::new()),
     };
+    let to = match get(entries, "to") {
+        Some(e) => decode_logger_names(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let send_hostname = match get(entries, "send_hostname") {
         Some(e) => decode_send_hostname(d, &e.value),
         None => Some(SendHostname::Default),
@@ -72,6 +77,7 @@ pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
         separate_errors: separate_errors?,
         tag: tag?,
         targets: targets?,
+        to: to?,
         send_hostname: send_hostname?,
         format_sd: format_sd?,
     })
@@ -172,7 +178,7 @@ pub(super) fn decode_profile_format(d: &mut Diags, node: &Node, known: &[&str]) 
 pub(super) const DEFAULT_LOG_TAG: &str = "uniproxy";
 const LOG_TAG_MAX: usize = 32;
 
-fn decode_log_tag(d: &mut Diags, node: &Node) -> Option<String> {
+pub(super) fn decode_log_tag(d: &mut Diags, node: &Node) -> Option<String> {
     let t = text(d, node)?;
     let ok = !t.is_empty()
         && t.len() <= LOG_TAG_MAX
@@ -216,7 +222,7 @@ pub(super) fn decode_log_targets(d: &mut Diags, node: &Node) -> Option<Vec<RuleT
     Some(out)
 }
 
-const SITE_LOG_KEYS: &[&str] = &["targets", "global", "tag", "format", "error_format", "format_sd"];
+const SITE_LOG_KEYS: &[&str] = &["targets", "to", "global", "tag", "format", "error_format", "format_sd"];
 
 /// The `log` key of a site or TCP listener: `off`, `global`, or a block with the keys of `SiteLog`.
 pub(super) fn decode_site_log(d: &mut Diags, node: &Node) -> Option<SiteLog> {
@@ -255,6 +261,10 @@ pub(super) fn decode_site_log(d: &mut Diags, node: &Node) -> Option<SiteLog> {
         Some(e) => decode_format(d, &e.value, &[]).map(Some),
         None => Some(None),
     };
+    let to = match get(entries, "to") {
+        Some(e) => decode_logger_names(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let targets = targets?;
     // Without own targets the global ones may have rfc5424; they are not known here.
     let own = (!targets.is_empty()).then_some(targets.as_slice());
@@ -270,5 +280,6 @@ pub(super) fn decode_site_log(d: &mut Diags, node: &Node) -> Option<SiteLog> {
         format: format?,
         error_format: error_format?,
         format_sd: format_sd?,
+        to: to?,
     })
 }

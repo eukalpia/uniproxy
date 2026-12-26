@@ -139,6 +139,14 @@ fn policy_keys(policy: &TlsPolicy, base: &TlsPolicy) -> Vec<String> {
     if policy.session_cache != base.session_cache {
         parts.push(format!("session_cache: {}", policy.session_cache));
     }
+    if policy.certificate_compression != base.certificate_compression {
+        parts.push(format!("certificate_compression: {}", policy.certificate_compression));
+    }
+    if policy.max_record != base.max_record
+        && let Some(n) = policy.max_record
+    {
+        parts.push(format!("max_record: {n}"));
+    }
     if policy.ticket_keys != base.ticket_keys
         && let Some(path) = &policy.ticket_keys
     {
@@ -172,16 +180,75 @@ fn all_suites() -> Vec<&'static str> {
     [TlsVersion::Tls13, TlsVersion::Tls12].into_iter().flat_map(suites_of_version).collect()
 }
 
+/// The ACME keys of one section. `prefix` is `acme_` inside `tls`, and empty inside `acme: {NAME: ...}`.
+fn acme_pairs(acme: &crate::acme::AcmeOut, prefix: &str) -> Vec<String> {
+    let key = |k: &str| format!("{prefix}{k}");
+    let mut parts = Vec::new();
+    if let Some(ca) = &acme.directory {
+        parts.push(format!("{}: {}", key("ca"), quote(ca)));
+    }
+    if let Some(mail) = &acme.contact {
+        parts.push(format!("{}: {}", key("email"), quote(mail)));
+    }
+    if let (Some(key_id), Some(mac_key)) = (&acme.eab_key_id_file, &acme.eab_mac_key_file) {
+        let alg = acme.eab_mac_alg.as_deref().unwrap_or("HS256");
+        parts.push(format!("{}: {{key_id_file: {}, mac_key_file: {}, mac_alg: {alg}}}", key("eab"), quote(key_id), quote(mac_key)));
+    }
+    if let Some(name) = &acme.profile {
+        parts.push(format!("{}: {}", key("profile"), quote(name)));
+    }
+    if let Some(curve) = acme.key_curve {
+        parts.push(format!("{}: {}", key("key_curve"), quote(curve)));
+    }
+    if let Some(path) = &acme.account_key {
+        parts.push(format!("{}: {}", key("account_key"), quote(path)));
+    }
+    if acme.dns01 {
+        parts.push(format!("{}: dns-01", key("challenge")));
+    } else if acme.alpn01 {
+        parts.push(format!("{}: tls-alpn-01", key("challenge")));
+    }
+    if let Some(delay) = &acme.dns_delay {
+        parts.push(format!("{}: {}", key("dns_delay"), quote(delay)));
+    }
+    if acme.ready_cli {
+        parts.push(format!("{}: true", key("dns_cli")));
+    }
+    if acme.ready_dns {
+        parts.push(format!("{}: true", key("dns_check")));
+    }
+    if let Some(timeout) = &acme.dns_timeout {
+        parts.push(format!("{}: {}", key("dns_timeout"), quote(timeout)));
+    }
+    if let Some(text) = &acme.provider_name {
+        parts.push(format!("{}: {}", key("provider_name"), quote(text)));
+    }
+    if let Some(text) = &acme.vars {
+        parts.push(format!("{}: {}", key("vars"), quote(text)));
+    }
+    parts
+}
+
+/// One section stays in the keys of `tls` when no crt-store entry names it and it is the only one.
+fn in_tls(named: &[crate::acme::Named], crt_store: &[crate::certstore::CrtStoreOut]) -> bool {
+    named.len() == 1 && !crt_store.iter().any(|e| e.section == named[0].name)
+}
+
 /// The global `tls` block: what the HTTPS listener speaks, and the set of `certs`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn tls(
     policy: &TlsPolicy,
+    ocsp: Option<&str>,
     certs: &[CertRef],
     crt_lists: &[std::path::PathBuf],
     sni: &crate::routes::SniPolicy,
-    acme: &crate::acme::AcmeOut,
+    named: &[crate::acme::Named],
+    crt_store: &[crate::certstore::CrtStoreOut],
+    scheduler: Option<&str>,
     key_del_ext: bool,
 ) -> Option<String> {
     let mut parts = policy_keys(policy, &TlsPolicy::default());
+    parts.extend(ocsp.map(|value| format!("ocsp: {value}")));
     if !certs.is_empty() {
         let items: Vec<String> = certs.iter().map(cert_ref).collect();
         parts.push(format!("certs: [{}]", items.join(", ")));
@@ -199,44 +266,49 @@ pub(super) fn tls(
     if key_del_ext {
         parts.push("key_del_ext: true".to_string());
     }
-    if let Some(ca) = &acme.directory {
-        parts.push(format!("acme_ca: {}", quote(ca)));
+    if in_tls(named, crt_store) {
+        parts.extend(acme_pairs(&named[0].out, "acme_"));
     }
-    if let Some(mail) = &acme.contact {
-        parts.push(format!("acme_email: {}", quote(mail)));
+    if !crt_store.is_empty() {
+        let items: Vec<String> = crt_store.iter().map(crt_store_item).collect();
+        parts.push(format!("crt_store: [{}]", items.join(", ")));
     }
-    if let (Some(key_id), Some(mac_key)) = (&acme.eab_key_id_file, &acme.eab_mac_key_file) {
-        let alg = acme.eab_mac_alg.as_deref().unwrap_or("HS256");
-        parts.push(format!("acme_eab: {{key_id_file: {}, mac_key_file: {}, mac_alg: {alg}}}", quote(key_id), quote(mac_key)));
-    }
-    if let Some(name) = &acme.profile {
-        parts.push(format!("acme_profile: {}", quote(name)));
-    }
-    if let Some(curve) = acme.key_curve {
-        parts.push(format!("acme_key_curve: {}", quote(curve)));
-    }
-    if let Some(path) = &acme.account_key {
-        parts.push(format!("acme_account_key: {}", quote(path)));
-    }
-    if acme.dns01 {
-        parts.push("acme_challenge: dns-01".to_string());
-    } else if acme.alpn01 {
-        parts.push("acme_challenge: tls-alpn-01".to_string());
-    }
-    if let Some(delay) = &acme.dns_delay {
-        parts.push(format!("acme_dns_delay: {}", quote(delay)));
-    }
-    if acme.ready_cli {
-        parts.push("acme_dns_cli: true".to_string());
-    }
-    if let Some(timeout) = &acme.dns_timeout {
-        parts.push(format!("acme_dns_timeout: {}", quote(timeout)));
+    if let Some(value) = scheduler {
+        parts.push(format!("acme_scheduler: {value}"));
     }
     (!parts.is_empty()).then(|| format!("tls: {{{}}}\n", parts.join(", ")))
 }
 
+/// `acme: {NAME: {...}}` for the sections that are not in `tls`.
+pub(super) fn acme_sections(named: &[crate::acme::Named], crt_store: &[crate::certstore::CrtStoreOut]) -> Option<String> {
+    if named.is_empty() || in_tls(named, crt_store) {
+        return None;
+    }
+    let items: Vec<String> = named.iter().map(|n| format!("{}: {{{}}}", n.name, acme_pairs(&n.out, "").join(", "))).collect();
+    Some(format!("acme: {{{}}}\n", items.join(", ")))
+}
+
+/// One `tls.crt_store` entry, from a `load ... acme` line.
+fn crt_store_item(e: &crate::certstore::CrtStoreOut) -> String {
+    let mut parts = Vec::new();
+    if let Some(alias) = &e.alias {
+        parts.push(format!("alias: {}", quote(alias)));
+    }
+    parts.push(format!("acme: {}", e.section));
+    let domains: Vec<String> = e.domains.iter().map(|d| quote(d)).collect();
+    parts.push(format!("domains: [{}]", domains.join(", ")));
+    if e.generate_dummy {
+        parts.push("generate_dummy: true".to_string());
+        parts.push("keytype: ECDSA".to_string());
+        if let Some(curve) = e.curves {
+            parts.push(format!("curves: {}", quote(curve)));
+        }
+    }
+    format!("{{{}}}", parts.join(", "))
+}
+
 pub(super) fn log(l: &LogConfig) -> Option<String> {
-    let default = matches!(l.access, AccessLog::Stdout) && matches!(l.format, LogFormat::Default) && matches!(l.tcp_format, LogFormat::Default) && matches!(l.error_format, LogFormat::Default) && l.tag == "uniproxy" && l.targets.is_empty() && !l.separate_errors && l.send_hostname == SendHostname::Default && l.format_sd.is_none();
+    let default = matches!(l.access, AccessLog::Stdout) && matches!(l.format, LogFormat::Default) && matches!(l.tcp_format, LogFormat::Default) && matches!(l.error_format, LogFormat::Default) && l.tag == "uniproxy" && l.targets.is_empty() && l.to.is_empty() && !l.separate_errors && l.send_hostname == SendHostname::Default && l.format_sd.is_none();
     if default {
         return None;
     }
@@ -266,6 +338,10 @@ pub(super) fn log(l: &LogConfig) -> Option<String> {
     if !l.targets.is_empty() {
         let items: Vec<String> = l.targets.iter().map(|t| quote(&t.text)).collect();
         parts.push(format!("targets: [{}]", items.join(", ")));
+    }
+    if !l.to.is_empty() {
+        let items: Vec<String> = l.to.iter().map(|t| quote(&t.text)).collect();
+        parts.push(format!("to: [{}]", items.join(", ")));
     }
     match &l.send_hostname {
         SendHostname::Default => {}
@@ -346,6 +422,10 @@ pub(super) fn site_log(l: &SiteLog) -> String {
     if !l.targets.is_empty() {
         let items: Vec<String> = l.targets.iter().map(|t| quote(&t.text)).collect();
         parts.push(format!("targets: [{}]", items.join(", ")));
+    }
+    if !l.to.is_empty() {
+        let items: Vec<String> = l.to.iter().map(|t| quote(&t.text)).collect();
+        parts.push(format!("to: [{}]", items.join(", ")));
     }
     if let Some(t) = &l.tag {
         parts.push(format!("tag: {}", quote(t)));

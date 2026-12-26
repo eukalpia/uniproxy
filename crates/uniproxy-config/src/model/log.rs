@@ -29,6 +29,8 @@ pub struct LogConfig {
     /// `format_sd`: structured data of RFC 5424 for the syslog lines in the `rfc5424` format, a
     /// log-format string whose text starts with `[` (HAProxy `log-format-sd`). `None`: nil.
     pub format_sd: Option<String>,
+    /// `to`: the named `loggers` that every line goes to, beside `targets`.
+    pub to: Vec<RuleText>,
 }
 
 /// The hostname field of the syslog header (HAProxy `log-send-hostname`).
@@ -109,12 +111,18 @@ pub struct SiteLog {
     pub error_format: Option<LogFormat>,
     /// `log-format-sd`.
     pub format_sd: Option<String>,
+    /// `to`: the named `loggers` that the lines go to, beside (or, without `global`, instead of)
+    /// the `targets`.
+    pub to: Vec<RuleText>,
 }
 
 /// `log_profiles`: a named set of lines for `do-log profile <name>`, one for each rule set that
 /// can ask for a line (HAProxy `log-profile`, `on <step>`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LogProfile {
+    /// `tag`: the syslog tag of the lines of this profile, instead of the tag of the log they would
+    /// have gone to. Lines still go to the writer of the log.
+    pub tag: Option<String>,
     /// `http_request`: the line that `do-log` in `http-request` rules writes.
     pub request: Option<ProfileLine>,
     /// `http_response`: the line that `do-log` in `http-response` rules writes.

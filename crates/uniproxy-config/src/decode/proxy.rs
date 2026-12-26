@@ -134,6 +134,10 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
         None => Some(None),
     };
+    let server_state = match get(entries, "server_state") {
+        Some(e) => decode_pool_state(d, &e.value),
+        None => Some(PoolState::Global),
+    };
     let max_keep_alive_queue = match get(entries, "max_keep_alive_queue") {
         Some(e) => decode_max_keep_alive_queue(d, &e.value),
         None => Some(None),
@@ -179,6 +183,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         pool_max_conn,
         pool_purge_delay,
         max_keep_alive_queue: max_keep_alive_queue?,
+        server_state: server_state?,
         checkcache: checkcache?,
         use_server,
         force_persist,
@@ -267,6 +272,21 @@ fn decode_pool_max_conn(d: &mut Diags, node: &Node) -> Option<Option<u32>> {
             d.err(node.pos, format!("pool_max_conn: ожидалось -1 или целое число от 0, а не \"{t}\""), None);
             None
         }
+    }
+}
+
+/// `server_state: global | off | <файл>`: where the state of the servers is read from. A relative
+/// path is relative to the directory of the configuration.
+pub(super) fn decode_pool_state(d: &mut Diags, node: &Node) -> Option<PoolState> {
+    let t = text(d, node)?;
+    match t {
+        "global" => Some(PoolState::Global),
+        "off" => Some(PoolState::Off),
+        "" => {
+            d.err(node.pos, "server_state: пустой путь", None);
+            None
+        }
+        file => Some(PoolState::File(file.into())),
     }
 }
 

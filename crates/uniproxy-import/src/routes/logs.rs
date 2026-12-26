@@ -24,6 +24,7 @@ pub(super) fn build(proxies: &[Proxy], g: &GlobalOpts) -> LogOut {
             targets,
             send_hostname: g.send_hostname.clone().map_or_else(Default::default, |(h, _)| h),
             separate_errors: proxies.iter().any(|p| !p.binds.is_empty() && p.logs.separate_errors),
+            to: g.to.iter().map(|(t, line)| rule_text(t, *line)).collect(),
         },
         max_connections: g.maxconn.map(|(n, _)| n),
     }
@@ -59,6 +60,7 @@ pub(super) fn site_log(p: &Proxy, g: &GlobalOpts, cx: &mut Ctx<'_>) -> Option<Si
         format: l.format.as_ref().map(|(f, _)| LogFormat::Haproxy(f.clone())),
         error_format,
         format_sd: l.format_sd.as_ref().map(|(f, _)| f.clone()),
+        to: l.to.iter().map(|(t, line)| rule_text(t, *line)).collect(),
     })
 }
 
@@ -89,6 +91,10 @@ pub(super) fn hoist(log: &mut LogConfig, sites: &mut [Site], tcp: &mut [TcpListe
         }
     }
     let Some(common) = common else { return };
+    // `log to` names lists of the sites' own: they stay with each site, which is what they name.
+    if !common.to.is_empty() {
+        return;
+    }
     // An rfc5424 target is needed for format_sd, and it may be in one frontend only: keep it there.
     if common.format_sd.is_some() {
         return;

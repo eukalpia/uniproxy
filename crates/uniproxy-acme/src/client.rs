@@ -16,6 +16,7 @@ use uniproxy_tls::RootsChoice;
 use crate::account::{self, Meta};
 use crate::challenge::ChallengeStore;
 use crate::dns01::DnsChallenges;
+use crate::txt::TxtSource;
 use crate::eab::{Eab, EabFiles};
 use crate::error::{Error, Problem};
 use crate::http::{HttpClient, Response, parse_url};
@@ -78,6 +79,9 @@ pub struct AcmeConfig {
     /// The same credential as files, read only when the account is created (see [`EabFiles`]).
     /// Used when `eab` is `None`.
     pub eab_files: Option<EabFiles>,
+    /// `dns_check`: the TXT records are looked up with this until they have the value.
+    pub txt: Option<TxtSource>,
+    pub dns_check: bool,
     /// For the operator's note of a dns-01 record: the provider and the free text of the external
     /// tool (HAProxy `provider-name` and `acme-vars`). Printed as they are, in quotes.
     pub provider_name: Option<String>,
@@ -99,6 +103,8 @@ impl AcmeConfig {
             agree_to_terms: false,
             eab: None,
             eab_files: None,
+            txt: None,
+            dns_check: false,
             provider_name: None,
             vars: None,
             dns_timeout: Duration::from_secs(600),
@@ -182,6 +188,8 @@ pub struct AcmeClient {
     dns_cli: bool,
     provider_name: Option<String>,
     vars: Option<String>,
+    txt: Option<TxtSource>,
+    dns_check: bool,
 }
 
 struct Directory {
@@ -254,6 +262,8 @@ impl AcmeClient {
             dns_cli: config.dns_cli,
             provider_name: config.provider_name,
             vars: config.vars,
+            txt: config.txt,
+            dns_check: config.dns_check,
         };
         client
             .ensure_account(&config.directory_url, stored_meta, fresh_key)
@@ -302,7 +312,7 @@ impl AcmeClient {
     }
 
     async fn issue_as(&mut self, cert: &str, names: Vec<String>) -> Result<Issued, Error> {
-        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new(), dns: self.dns.clone(), domains: Vec::new(), alpn: Vec::new() };
+        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new(), dns: self.dns.clone(), domains: Vec::new(), records: Vec::new(), alpn: Vec::new() };
         let (chain, key_pem) = self.order_certificate(&names, &mut published).await?;
         drop(published);
 

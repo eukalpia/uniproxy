@@ -18,9 +18,9 @@ def nginx(args, out_dir, upstream):
     if args.mode == "tcp":
         return head + f"stream {{\n    server {{ listen 8090 reuseport backlog=4096; proxy_pass {upstream}; tcp_nodelay on; }}\n}}\n"
     log = "access_log /dev/stdout combined;" if args.log == "on" else "access_log off;"
-    tls = args.mode in ("tls", "files-tls")
+    tls = args.mode in ("tls", "h3", "files-tls")
     files = args.mode.startswith("files")
-    listen = "listen 8080;" + (" listen 8443 ssl;" if tls else "")
+    listen = "listen 8080;" + (" listen 8443 ssl;" if tls else "") + (" listen 8443 quic reuseport;" if args.mode == "h3" else "")
     keys = (f"    ssl_certificate {CERT};\n    ssl_certificate_key {KEY};\n    ssl_protocols TLSv1.2 TLSv1.3;\n"
             "    ssl_session_cache shared:SSL:10m;\n") if tls else ""
     # Как у UniProxy: открытый файл помнят и раз в секунду смотрят, не изменился ли он.
@@ -49,7 +49,7 @@ def caddy(args, out_dir, upstream):
     if args.mode == "tcp":
         raise SystemExit("caddy: TCP нет в стандартной сборке")
     log = "\tlog {\n\t\toutput stdout\n\t}\n" if args.log == "on" else ""
-    tls = args.mode in ("tls", "files-tls")
+    tls = args.mode in ("tls", "h3", "files-tls")
     scheme, port = ("https", 8443) if tls else ("http", 8080)
     log += f"\ttls {CERT} {KEY}\n" if tls else ""
     disk = f"{scheme}://site1.test:{port} {{\n{log}\troot {WWW}\n\tfile_server\n}}\n" if args.mode.startswith("files") else ""
@@ -58,7 +58,7 @@ def caddy(args, out_dir, upstream):
         f"\t\t\tkeepalive_idle_conns_per_host {IDLE}\n\t\t}}\n\t}}\n}}\n"
         for i in range(1, args.sites + 1))
     more = "\tdefault_sni site1.test\n" if tls else ""
-    return f"{{\n\tadmin off\n\tauto_https off\n{more}\tservers :{port} {{\n\t\tprotocols h1 {'h2' if tls else 'h2c'}\n\t}}\n}}\n" + sites
+    return f"{{\n\tadmin off\n\tauto_https off\n{more}\tservers :{port} {{\n\t\tprotocols h1 {'h2 h3' if args.mode == 'h3' else 'h2' if tls else 'h2c'}\n\t}}\n}}\n" + sites
 
 
 def traefik(args, out_dir, upstream):

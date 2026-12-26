@@ -57,7 +57,7 @@ pub fn count_servers(stats: &Registry, backend: BackendId, pool: &Pool) -> Resul
 
 fn count(stats: &Registry, backend: BackendId, server: &Server) -> Result<(), BuildError> {
     let state = state_of(server, stats.now_ms());
-    server.count_in(stats.add_server(backend, server.name(), server.backup, state)?);
+    server.count_in(stats.add_server_with_guid(backend, server.name(), server.backup, state, server.guid())?);
     Ok(())
 }
 
@@ -87,6 +87,22 @@ pub fn add_server(stats: &Registry, backend: &Backend, spec: ServerSpec) -> Resu
         return Err(NameTaken);
     }
     Ok(server)
+}
+
+/// The largest stats-file that is read.
+pub const STATS_FILE_MAX: usize = uniproxy_stats::MAX_FILE;
+
+/// The stats-file of the counters of `overviews`, one registry after another: see
+/// [`Registry::stats_file`].
+pub fn stats_file(overviews: &[Overview]) -> String {
+    overviews.iter().map(|o| o.stats.stats_file()).collect()
+}
+
+/// Preloads the counters that the stats-file `text` has into the registries of `overviews`. Returns
+/// the warnings for the operator: see `uniproxy_stats::preload`.
+pub fn preload_stats_file(text: &str, overviews: &[Overview]) -> Vec<String> {
+    let registries: Vec<&Registry> = overviews.iter().map(|o| &*o.stats).collect();
+    uniproxy_stats::preload(text, &registries)
 }
 
 /// Takes a server out of its pool and out of the statistics: see [`Pool::remove`].

@@ -25,6 +25,8 @@ pub(crate) enum Line {
 pub(crate) struct LineSpec {
     /// Index of the handle: the thread's handle with this index writes the line.
     pub handle: usize,
+    /// The handles of the `loggers` lists that get the line as well (`to`).
+    pub to: Vec<usize>,
     pub line: Line,
     /// `format_sd` of the route, compiled. `None` when it is not set.
     pub sd: Option<LogFmt>,
@@ -51,7 +53,7 @@ impl LineSpec {
         };
         let sd = route.format_sd.as_deref().map(|t| LogFmt::compile_sd(t, acls).map_err(|e| format!("log.format_sd: {e}"))).transpose()?;
         let failures = FailureLog::of(&route.error_format, route.format_sd.as_deref(), separate_errors, acls)?;
-        Ok(LineSpec { handle: route.handle, line, sd, separate_errors, failures })
+        Ok(LineSpec { handle: route.handle, to: route.to.clone(), line, sd, separate_errors, failures })
     }
 
     /// Whether the line or the structured data says something of the connection to the server.
@@ -79,6 +81,15 @@ pub(crate) struct LogLayouts {
     /// The lines that each frontend has written (plain HTTP, HTTPS), if some layout has `%lc`: all threads
     /// count them in one place, which nobody else shall pay for.
     pub written: Option<[AtomicU64; 2]>,
+    /// The `loggers` lists, by name, with their handles: where `do-log to` writes.
+    pub loggers: Vec<(String, usize)>,
+}
+
+impl LogLayouts {
+    /// The handle of a `loggers` list.
+    pub(crate) fn list_handle(&self, name: &str) -> Option<usize> {
+        self.loggers.iter().find(|(n, _)| n == name).map(|(_, h)| *h)
+    }
 }
 
 impl LogLayouts {
@@ -105,7 +116,7 @@ impl LogLayouts {
         let global = routes.global.as_ref().map(&mut layout).transpose()?;
         let asks_of_server = made.iter().any(|(_, s)| s.asks_of_server());
         let counted = made.iter().any(|(_, s)| s.counts_lines());
-        Ok(LogLayouts { sites, global, asks_of_server, written: counted.then(Default::default) })
+        Ok(LogLayouts { sites, global, asks_of_server, written: counted.then(Default::default), loggers: routes.loggers.clone() })
     }
 
     /// The layout of a request of `site`, or of the global one when no site matched it.
@@ -122,6 +133,8 @@ impl LogLayouts {
 pub struct ProfileOut {
     pub drop: bool,
     pub format: Option<LogFmt>,
+    /// The handle of the profile's tag: its lines are written through it, and not through the line's own.
+    pub handle: Option<usize>,
 }
 
 /// The step of a profile that a rule set of `phase` asks for.
@@ -152,7 +165,7 @@ impl Profiles {
 }
 
 /// `log_profiles` of the configuration, with the formats compiled. Errors name the profile.
-pub fn compile_profiles(profiles: &[(String, LogProfile)], acls: &AclSet) -> Result<Profiles, String> {
+pub fn compile_profiles(profiles: &[(String, LogProfile)], acls: &AclSet, tags: &[(String, usize)]) -> Result<Profiles, String> {
     let line = |name: &str, l: &ProfileLine| -> Result<ProfileOut, String> {
         let format = match &l.format {
             None | Some(LogFormat::Default | LogFormat::Json) => None,
@@ -167,10 +180,11 @@ pub fn compile_profiles(profiles: &[(String, LogProfile)], acls: &AclSet) -> Res
                 Some(LogFmt::compile_log(text, acls).map_err(|e| format!("log_profiles {name}: {e}"))?)
             }
         };
-        Ok(ProfileOut { drop: l.drop, format })
+        Ok(ProfileOut { drop: l.drop, format, handle: None })
     };
     let mut out = HashMap::new();
     for (name, p) in profiles {
+        let handle = tags.iter().find(|(n, _)| n == name).map(|(_, h)| *h);
         let mut steps: [Option<ProfileOut>; LogStep::ALL.len()] = Default::default();
         let own = [(LogStep::HttpReq, &p.request), (LogStep::HttpRes, &p.response), (LogStep::HttpAfterRes, &p.after_response)];
         for (step, l) in own {
@@ -180,6 +194,17 @@ pub fn compile_profiles(profiles: &[(String, LogProfile)], acls: &AclSet) -> Res
         }
         for (step, l) in &p.steps {
             steps[step.index()] = Some(line(name, l)?);
+        }
+        // A tagged profile's steps without a line of their own still carry the tag.
+        if handle.is_some() {
+            for slot in steps.iter_mut().filter(|s| s.is_none()) {
+                *slot = Some(ProfileOut { drop: false, format: None, handle: None });
+            }
+        }
+        if let Some(h) = handle {
+            for out in steps.iter_mut().flatten() {
+                out.handle = Some(h);
+            }
         }
         out.insert(name.clone(), steps);
     }

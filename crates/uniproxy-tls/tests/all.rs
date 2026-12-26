@@ -3,6 +3,7 @@
 
 mod alpn_challenge;
 mod bench;
+mod certificates;
 mod common;
 mod keep;
 mod params;

@@ -8,20 +8,21 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use uniproxy_dns::{Config, Family, Resolvers, Status};
 use uniproxy_rt as rt;
+use uniproxy_rules::{Answer, Lookup, Question};
+use uniproxy_tls::{Checked, Revocations};
 
 use super::dns::{OsRng, ask};
 use super::stats::Counts;
 
 /// Longest name that is looked up: a DNS name is at most 253 bytes in text.
 const MAX_NAME: usize = 253;
-/// Lookups at once. The next one gets no address until one ends.
-const MOST_LOOKUPS: usize = 256;
-/// Good answers kept at once.
-const MOST_ANSWERS: usize = 4096;
+/// Lookups at once (the next one gets no address until one ends), and good answers kept.
+const BOUNDS: rt::Bounds = rt::Bounds { at_once: 256, kept: 4096 };
 
 /// One `resolvers` section: how its servers are asked, and how long a good answer is kept.
 pub struct Section {
@@ -32,17 +33,14 @@ pub struct Section {
 /// The lookups of all `resolvers` sections, each section served by a thread of its own.
 #[derive(Default)]
 pub struct LookupSet {
-    sections: HashMap<String, rt::Sender<Event>>,
+    sections: HashMap<String, rt::Desk<Key, Option<IpAddr>>>,
+    revocations: OnceLock<Revocations>,
 }
 
+/// The name, and whether IPv4 goes first.
 type Key = (String, bool);
 
-enum Event {
-    Ask { key: Key, reply: rt::Sender<Option<IpAddr>> },
-    Done { key: Key, ip: Option<IpAddr> },
-}
-
-struct Answer {
+struct Reply {
     server: usize,
     /// The message, and whether it came over TCP; `None` when nothing came.
     message: Option<(Vec<u8>, bool)>,
@@ -57,14 +55,38 @@ impl std::fmt::Debug for LookupSet {
 impl LookupSet {
     pub fn start(sections: Vec<(String, Section)>) -> Result<LookupSet, String> {
         let mut out = HashMap::new();
-        for (name, section) in sections {
-            let (events_tx, events) = rt::channel();
-            let back = events_tx.clone();
-            let thread = std::thread::Builder::new().name(format!("uniproxy-lookup-{name}")).stack_size(1024 * 1024);
-            thread.spawn(move || rt::block_on(run(section, events, back))).map_err(|e| format!("cannot start a thread for resolvers {name}: {e}"))?;
-            out.insert(name, events_tx);
+        for (name, Section { config, valid }) in sections {
+            let config = Arc::new(config);
+            let desk = rt::Desk::open(&format!("uniproxy-lookup-{name}"), BOUNDS, move |(host, ipv4_first): Key| {
+                let config = config.clone();
+                async move {
+                    let ip = lookup(&config, &host, ipv4_first).await;
+                    (ip, if ip.is_some() { valid } else { Duration::ZERO })
+                }
+            });
+            out.insert(name.clone(), desk.map_err(|e| format!("cannot start a thread for resolvers {name}: {e}"))?);
         }
-        Ok(LookupSet { sections: out })
+        Ok(LookupSet { sections: out, revocations: OnceLock::new() })
+    }
+
+    /// Who is asked about the certificates of clients (`do-ocsp-request`). To be told before the first
+    /// client comes.
+    pub fn ask_about_certs(&self, revocations: Revocations) {
+        let _ = self.revocations.set(revocations);
+    }
+
+    /// The answer to a question of the rules.
+    pub async fn answer(&self, question: &Question) -> Answer {
+        match question {
+            Question::Address(Lookup { resolvers, name, ipv4_first }) => Answer::Address(self.resolve(resolvers, name, *ipv4_first).await),
+            Question::Revocation { cert, chain } => {
+                let checked = match self.revocations.get() {
+                    Some(r) => r.of(cert, chain.as_deref()).await,
+                    None => Checked::UNASKED,
+                };
+                Answer::Revocation { standing: checked.standing.name(), reason: checked.reason }
+            }
+        }
     }
 
     /// Whether a `resolvers` section of this name is configured.
@@ -75,58 +97,11 @@ impl LookupSet {
     /// The first address of `name` in the `resolvers` section, `None` when there is none, or when
     /// the lookup fails or is too slow. Waits without blocking the thread.
     pub async fn resolve(&self, resolvers: &str, name: &str, ipv4_first: bool) -> Option<IpAddr> {
-        let events = self.sections.get(resolvers)?;
+        let desk = self.sections.get(resolvers)?;
         if name.is_empty() || name.len() > MAX_NAME {
             return None;
         }
-        let (reply, answer) = rt::channel();
-        events.send(Event::Ask { key: (name.to_owned(), ipv4_first), reply });
-        answer.recv().await.flatten()
-    }
-}
-
-async fn run(section: Section, events: rt::Receiver<Event>, back: rt::Sender<Event>) {
-    let Section { config, valid } = section;
-    let mut cache: HashMap<Key, (IpAddr, Instant)> = HashMap::new();
-    let mut waiting: HashMap<Key, Vec<rt::Sender<Option<IpAddr>>>> = HashMap::new();
-    while let Some(event) = events.recv().await {
-        let now = Instant::now();
-        match event {
-            Event::Ask { key, reply } => {
-                if !reply.is_wanted() {
-                    continue;
-                }
-                if let Some(&(ip, until)) = cache.get(&key)
-                    && now < until
-                {
-                    reply.send(Some(ip));
-                } else if let Some(list) = waiting.get_mut(&key) {
-                    list.push(reply);
-                } else if waiting.len() < MOST_LOOKUPS {
-                    waiting.insert(key.clone(), vec![reply]);
-                    let (config, back) = (config.clone(), back.clone());
-                    rt::spawn(async move {
-                        let ip = lookup(&config, &key.0, key.1).await;
-                        back.send(Event::Done { key, ip });
-                    });
-                } else {
-                    reply.send(None);
-                }
-            }
-            Event::Done { key, ip } => {
-                if let Some(ip) = ip {
-                    if cache.len() >= MOST_ANSWERS {
-                        cache.retain(|_, (_, until)| now < *until);
-                    }
-                    if cache.len() < MOST_ANSWERS {
-                        cache.insert(key.clone(), (ip, now + valid));
-                    }
-                }
-                for reply in waiting.remove(&key).unwrap_or_default() {
-                    reply.send(ip);
-                }
-            }
-        }
+        desk.ask((name.to_owned(), ipv4_first)).await.flatten()
     }
 }
 
@@ -138,7 +113,7 @@ async fn lookup(config: &Config, name: &str, ipv4_first: bool) -> Option<IpAddr>
     let family = if ipv4_first { Family::Ipv4 } else { Family::Ipv6 };
     let mut resolvers = Resolvers::new(config.clone(), OsRng).ok()?;
     resolvers.add_name(name, family, &[]).ok()?;
-    let (answers_tx, answers) = rt::channel::<Answer>();
+    let (answers_tx, answers) = rt::channel::<Reply>();
     loop {
         let now = Instant::now();
         for (server, query) in resolvers.poll(now) {
@@ -148,7 +123,7 @@ async fn lookup(config: &Config, name: &str, ipv4_first: bool) -> Option<IpAddr>
                     Ok(Ok(answer)) => Some(answer),
                     _ => None,
                 };
-                tx.send(Answer { server, message });
+                tx.send(Reply { server, message });
             });
         }
         let found = resolvers.results(name);
@@ -160,7 +135,7 @@ async fn lookup(config: &Config, name: &str, ipv4_first: bool) -> Option<IpAddr>
         }
         let wake = resolvers.next_due().map_or(deadline, |t| t.min(deadline));
         let wait = wake.saturating_duration_since(now).max(Duration::from_millis(1));
-        if let Ok(Some(Answer { server, message: Some((bytes, stream)) })) = rt::timeout(wait, answers.recv()).await {
+        if let Ok(Some(Reply { server, message: Some((bytes, stream)) })) = rt::timeout(wait, answers.recv()).await {
             let now = Instant::now();
             match stream {
                 true => resolvers.on_message(server, &bytes, now),

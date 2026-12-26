@@ -40,6 +40,7 @@ const TCP_KEYS: &[&str] = &[
     "persist",
     "redispatch",
     "allbackups",
+    "server_state",
     "fullconn",
     "persist_rdp_cookie",
     "accept_proxy",

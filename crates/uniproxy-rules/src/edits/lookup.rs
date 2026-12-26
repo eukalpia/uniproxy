@@ -1,5 +1,6 @@
-//! `do-resolve`: the address of a name, looked up off the rules. The rules stop until the answer
-//! is there, then go on with it; the answer is kept here for the rest of the evaluation.
+//! What rules have to ask somebody else for: the address of a name (`do-resolve`), the standing of
+//! the client's certificate (`do-ocsp-request`). The rules stop until the answer is there, then go on
+//! with it; it is kept here for the rest of the evaluation.
 
 use std::net::IpAddr;
 
@@ -14,33 +15,51 @@ pub struct Lookup {
     pub ipv4_first: bool,
 }
 
-/// The lookups of one evaluation: the one that stopped it, and the answers that came.
+/// What the rules want to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Question {
+    Address(Lookup),
+    /// `do-ocsp-request`: whether the certificate that the client has shown is revoked. `chain`: all
+    /// that the client has sent, one after the other. All of it is DER.
+    Revocation { cert: Vec<u8>, chain: Option<Vec<u8>> },
+}
+
+/// The answer to a [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// `None`: the name has no address.
+    Address(Option<IpAddr>),
+    /// `good`, `revoked`, `unknown` or `inapplicable`, and the code of what went wrong (0: nothing).
+    Revocation { standing: &'static str, reason: u8 },
+}
+
+/// The questions of one evaluation: the one that stopped it, and the answers that came.
 #[derive(Clone, Default)]
 pub(crate) struct Lookups {
-    wanted: Option<Lookup>,
-    answers: Vec<(Lookup, Option<IpAddr>)>,
+    wanted: Option<Question>,
+    answers: Vec<(Question, Answer)>,
 }
 
 impl Edits {
-    /// The lookup that stopped the evaluation ([`Suspend::Lookup`](super::Suspend::Lookup)).
-    pub fn wanted_lookup(&self) -> Option<&Lookup> {
+    /// The question that stopped the evaluation ([`Suspend::Lookup`](super::Suspend::Lookup)).
+    pub fn wanted(&self) -> Option<&Question> {
         self.lookups.as_ref()?.wanted.as_ref()
     }
 
-    /// The answer to `key` if one is known: `Some(None)` when the name has no address.
-    pub fn lookup_answer(&self, key: &Lookup) -> Option<Option<IpAddr>> {
-        let found = self.lookups.as_ref()?.answers.iter().find(|(k, _)| k == key);
-        found.map(|(_, ip)| *ip)
+    /// The answer to `question` if one is known.
+    pub fn answer_to(&self, question: &Question) -> Option<&Answer> {
+        let found = self.lookups.as_ref()?.answers.iter().find(|(q, _)| q == question);
+        found.map(|(_, answer)| answer)
     }
 
-    /// Keeps the answer to a lookup that the evaluation waited for.
-    pub fn learn_lookup(&mut self, key: Lookup, ip: Option<IpAddr>) {
-        if self.lookup_answer(&key).is_none() {
-            self.lookups.get_or_insert_with(Default::default).answers.push((key, ip));
+    /// Keeps the answer to a question that the evaluation waited for.
+    pub fn learn(&mut self, question: Question, answer: Answer) {
+        if self.answer_to(&question).is_none() {
+            self.lookups.get_or_insert_with(Default::default).answers.push((question, answer));
         }
     }
 
-    pub(crate) fn want_lookup(&mut self, key: Lookup) {
-        self.lookups.get_or_insert_with(Default::default).wanted = Some(key);
+    pub(crate) fn want(&mut self, question: Question) {
+        self.lookups.get_or_insert_with(Default::default).wanted = Some(question);
     }
 }

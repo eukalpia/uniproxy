@@ -14,6 +14,10 @@ pub const TYPE_A: u16 = 1;
 pub const TYPE_CNAME: u16 = 5;
 /// Type AAAA (RFC 3596).
 pub const TYPE_AAAA: u16 = 28;
+/// TXT (RFC 1035 section 3.3.14): one or more character strings.
+pub const TYPE_TXT: u16 = 16;
+/// Most character strings a TXT record is read with. A record with more is kept as raw bytes.
+pub const MAX_TXT_STRINGS: usize = 32;
 /// Type SRV (RFC 2782).
 pub const TYPE_SRV: u16 = 33;
 /// Type OPT (RFC 6891).
@@ -81,6 +85,8 @@ pub enum RData {
     Aaaa(Ipv6Addr),
     /// CNAME record.
     Cname(Name),
+    /// TXT record: its character strings, in order (at most [`MAX_TXT_STRINGS`]).
+    Txt(Vec<Vec<u8>>),
     /// SRV record (RFC 2782).
     Srv {
         /// Priority (ignored by the resolver, kept for completeness).
@@ -376,6 +382,28 @@ impl Reader<'_> {
                 RData::Aaaa(Ipv6Addr::from(octets))
             }
             TYPE_CNAME => RData::Cname(self.name()?),
+            TYPE_TXT => {
+                // Each string is a length byte and that many bytes, all inside RDLENGTH. A record with
+                // more strings than the reader takes is not an error of the message: it is ignored.
+                let mut strings = Vec::new();
+                while self.pos < end {
+                    let len = usize::from(self.bytes(1)?[0]);
+                    if self.pos + len > end {
+                        return Err(DecodeError::BadRdata);
+                    }
+                    if strings.len() == MAX_TXT_STRINGS {
+                        self.pos = end;
+                        strings.clear();
+                        break;
+                    }
+                    strings.push(self.bytes(len)?.to_vec());
+                }
+                if strings.is_empty() && rdlen > 0 {
+                    RData::Other(Vec::new())
+                } else {
+                    RData::Txt(strings)
+                }
+            }
             TYPE_SRV => {
                 let priority = self.u16()?;
                 let weight = self.u16()?;

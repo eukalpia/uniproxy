@@ -75,6 +75,9 @@ pub fn server_config_client_auth(
 /// No ticket may live longer (RFC 8446, 4.6.1).
 const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// What rustls counts to the size of a record as well.
+const RECORD_HEADER: usize = 5;
+
 /// Most bytes of a ClientHello that are kept: four full records. A hello that is larger is kept up to
 /// this size, and then it is not parsed (see [`exact_hello`]).
 const MAX_HELLO: usize = 4 * (5 + (1 << 14));
@@ -166,6 +169,8 @@ fn assemble(
         Some(verifier) => builder.with_client_cert_verifier(verifier).with_cert_resolver(resolver),
     };
     cfg.alpn_protocols = crate::alpn_challenge::with_protocol(alpn);
+    crate::cert_compression::set(&mut cfg, params.cert_compression);
+    cfg.max_fragment_size = params.max_record.map(|n| usize::from(n) + RECORD_HEADER);
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
     let (rules, lifetime) = (Rules::of(client.as_ref()), params.session_lifetime.min(WEEK));
     if params.tickets {

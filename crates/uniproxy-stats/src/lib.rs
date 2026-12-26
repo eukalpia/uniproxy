@@ -64,10 +64,12 @@ mod prometheus;
 mod rate;
 mod registry;
 mod snapshot;
+mod stats_file;
 mod tally;
 mod thread;
 
 pub use hist::{BUCKETS, Histogram, bucket_upper_bound};
+pub use stats_file::{MAX_FILE, preload};
 pub use registry::{BackendId, BuildError, ClaimError, FrontendId, Registry, RegistryBuilder};
 pub use snapshot::{BackendStats, FrontendStats, HTTP_CLASSES, ServerStats, Snapshot, Traffic};
 pub use tally::{Admin, ServerState, Tally};

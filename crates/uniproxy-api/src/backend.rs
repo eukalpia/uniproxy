@@ -70,6 +70,12 @@ pub trait Backend {
         Err(not_implemented("shutdown session"))
     }
 
+    /// `dump stats-file`: the counters as the stats-file of HAProxy has them; `None` if this
+    /// process keeps none.
+    fn dump_stats_file(&self) -> Option<String> {
+        None
+    }
+
     /// The names and the addresses that the anonymized mode hides in what is printed.
     fn anon_names(&self) -> Vec<String> {
         Vec::new()

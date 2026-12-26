@@ -311,6 +311,8 @@ pub enum Command {
     ShowCliLevel,
     /// `show anon`: the anonymized mode of the session, and its key to operators.
     ShowAnon,
+    /// `dump stats-file`: the counters of the frontends, backends and servers that have a guid.
+    DumpStatsFile,
     /// `set anon on [key]` and `set anon off`.
     SetAnon { on: bool, key: Option<u32> },
     /// `set anon global-key <key>`: the key that `set anon on` uses without one; zero: none.
@@ -499,6 +501,7 @@ impl Command {
             Command::SetLevel(_) => "user",
             Command::ShowCliLevel => "show cli level",
             Command::ShowAnon => "show anon",
+            Command::DumpStatsFile => "dump stats-file",
             Command::SetAnon { .. } => "set anon",
             Command::SetAnonGlobalKey(_) => "set anon global-key",
             Command::GetVar { .. } => "get var",

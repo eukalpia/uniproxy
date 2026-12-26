@@ -32,7 +32,33 @@ struct Host {
     servers: usize,
 }
 
-pub(super) fn build(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, cx: &mut Ctx<'_>) -> Dns {
+pub(super) fn build(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, acme_check: Option<usize>, cx: &mut Ctx<'_>) -> Dns {
+    let dns = of_servers(proxies, defs, acme_check.is_some(), cx);
+    match acme_check {
+        Some(line) => with_acme_check(dns, defs, line, cx),
+        None => dns,
+    }
+}
+
+/// `challenge-ready dns` of ACME looks TXT records up at the `resolvers default` of HAProxy. The
+/// main block of `dns` is what UniProxy asks, so it must be that section, or be free to become it.
+fn with_acme_check(mut dns: Dns, defs: &HashMap<String, ResolversDef>, line: usize, cx: &mut Ctx<'_>) -> Dns {
+    let Some(def) = defs.get("default").filter(|d| !d.nameservers.is_empty()) else {
+        cx.diags.error(line, "acme: challenge-ready dns: нужна секция resolvers default с nameserver, у них ищется TXT-запись");
+        return dns;
+    };
+    match &dns.main.servers {
+        Some(servers) if servers.iter().ne(def.nameservers.iter().map(|n| &n.addr)) => cx.diags.warn(
+            line,
+            "acme: challenge-ready dns: TXT-запись ищется у серверов основного блока dns, а не у resolvers default",
+        ),
+        Some(_) => {}
+        None => dns.main = block(def, dns.main.prefer, dns.main.networks.clone(), cx),
+    }
+    dns
+}
+
+fn of_servers(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, acme_check: bool, cx: &mut Ctx<'_>) -> Dns {
     let mut hosts: Vec<Host> = Vec::new();
     for p in proxies.iter().filter(|p| p.is_backend()) {
         for s in p.servers.iter().filter(|s| s.params.disabled != Some(true)) {
@@ -59,7 +85,7 @@ pub(super) fn build(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, cx:
     // Секции, которые никто не назвал, в файле не переносятся.
     let used: Vec<&str> = hosts.iter().filter_map(|h| h.section.as_deref()).collect();
     for (name, def) in defs {
-        if !used.contains(&name.as_str()) {
+        if !used.contains(&name.as_str()) && !(acme_check && name == "default") {
             cx.diags.warn(def.line, format!("секция resolvers \"{name}\" не используется ни одним сервером: не переносится"));
         }
     }
@@ -73,7 +99,10 @@ pub(super) fn build(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, cx:
         }
     }
     if hosts.iter().all(|h| h.section.is_none()) || !known {
-        return Dns::default();
+        // The main block is about to be that of the ACME check: names without `resolvers` stay with
+        // the system.
+        let zones = if acme_check { hosts.iter().map(|h| (h.name.clone(), system(h.prefer, h.net.clone()))).collect() } else { Vec::new() };
+        return Dns { zones, ..Dns::default() };
     }
 
     let Some(main) = main_section(&hosts) else {

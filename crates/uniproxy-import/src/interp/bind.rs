@@ -21,6 +21,9 @@ pub enum CertSource {
     /// A crt-store entry whose key is another file (`load crt FILE key KEY`). `default`: a
     /// `default-crt` names it.
     Pair { cert: String, key: String, default: bool },
+    /// `crt "@NAME/REF"` of a `load ... acme SECTION` entry: the frontend's certificate is issued by
+    /// that ACME section, so its sites take `tls: {acme: SECTION}`.
+    Acme(String),
 }
 
 #[derive(Debug, Clone)]

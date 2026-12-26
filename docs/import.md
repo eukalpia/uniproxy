@@ -143,6 +143,9 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `maxcomprate`, `maxcompcpuusage`, `maxzlibmem` | `limits.max_compression_rate`, `max_compression_cpu`, `max_compressions` | память переводится в число ответов, по 300 КиБ на каждый |
 | `maxconn N` в `global` | `limits.max_connections` | диапазон 1..10 000 000 |
 | `log <цель>` в `global` | `log.targets` и `log.access: off` | цели, в порядке объявления; `ring@` — ошибка; `log` в секции — предупреждение |
+| `loggers NAME` с `log <цель>` | `loggers: {NAME: [цели]}` | именованный список; цели проверяются как `log.targets` |
+| `log to NAME[,NAME]` в `global`, `frontend` и `listen` | `log.to` и `log.to` сайта / TCP-слушателя | имя без секции `loggers` — ошибка на строке импорта |
+| `do-log [profile P] to NAME` в правилах | та же строка правила | переносится как написана; имя проверяет загрузка |
 | `log-tag T` | `log.tag` | буквы, цифры, `_`, `.`, `-`; до 32 знаков |
 | `log-format F` | `log.format` | строка в синтаксисе HAProxy; при разных форматах берётся первый, с предупреждением |
 | `option httplog [clf]`, `option httpslog` | `log.format: httplog / clf / httpslog` | формат на процесс |
@@ -342,6 +345,19 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 6. **Сокет HTTP на процесс.** Параметры сокета `listen.http` и `listen.https` общие для всех
    `bind` одного вида; разные значения — ошибка.
 
+## ACME (`acme NAME`, `crt-store` с `acme`)
+
+- Каждая секция `acme NAME` становится секцией `acme: {NAME: ...}` UniProxy. Одна секция, на которую
+  не ссылается ни одна запись `crt-store`, остаётся ключами `tls.acme_*` (как раньше).
+- Запись `load crt FILE acme NAME domains ... alias ... generate-dummy on keytype ECDSA curves P-256`
+  становится записью `tls.crt_store`. Файл записи не переносится: UniProxy выпускает сертификат сам
+  (предупреждение). `keytype RSA`, `bits` и `ips` — ошибка с номером строки.
+- Bind, который ссылается на запись ACME (`crt "@/NAME"`), — ошибка с номером строки: сертификат
+  сайта задаётся `tls: {acme: NAME}` у самого сайта, а такой перенос пока не сделан.
+- `provider-name` и `acme-vars` переносятся как `provider_name` и `vars` секции (текст без кавычек).
+- `challenge-ready dns` переносится как `dns_check`: TXT-запись ищут у серверов `dns`.
+- `acme.scheduler auto|off` в глобальной секции — `tls.acme_scheduler`.
+
 ## Приближения (с предупреждением)
 
 - `path_beg /x` (без `/` в конце): UniProxy сопоставляет по границе сегмента (`/x` и `/x/...`),
@@ -376,7 +392,7 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 | `lua-load`, `spoe`, `filter`, `external-check` | выполнение кода и внешние фильтры |
 | `default-path`, `crt-base`, `setenv` | меняют пути или окружение, результат нельзя проверить здесь |
 | `.if`, `.endif`, `.notice` | препроцессор: результат зависит от окружения |
-| `peers`, `ring`, `acme`, `log-profile` и др. секции | не поддержаны |
+| `peers`, `ring` и др. секции | не поддержаны |
 | `monitor-uri`, `monitor` | ответ на мониторинг не переносится |
 | `stats` и административный сокет | панели и сокеты UniProxy не переносит (предупреждение) |
 | `option tcplog` | TCP-журнал не переносится (предупреждение) |

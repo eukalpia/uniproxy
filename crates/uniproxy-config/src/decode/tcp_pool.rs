@@ -17,6 +17,7 @@ use super::util::{bool_value, get, plain_typed, typed};
 /// Ключи, которые задают пул: у листенера они делают пул по умолчанию, у маршрута — его пул.
 pub(super) const POOL_KEYS: &[&str] = &[
     "to",
+    "server_state",
     "balance",
     "hash",
     "health",
@@ -158,8 +159,13 @@ pub(super) fn decode_pool(
         d.err(pos, "observe: layer7 смотрит на ответы HTTP, а у TCP-listener их нет: здесь только layer4", None);
         return None;
     }
+    let server_state = match get(entries, "server_state") {
+        Some(e) => super::proxy::decode_pool_state(d, &e.value)?,
+        None => inherited.map_or(PoolState::Global, |p| p.server_state.clone()),
+    };
     Some(TcpPool {
         backends,
+        server_state,
         balance: balance?,
         hash: hash?,
         health,

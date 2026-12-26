@@ -51,21 +51,41 @@ pub(crate) fn path_of(config: &ServerStateFile, dir: Option<&Path>) -> PathBuf {
 /// what the warnings say. `tasks` are the health checks of each pool: they give the thresholds.
 pub(crate) fn start(config: &ServerStateFile, dir: Option<&Path>, overviews: Vec<Overview>, tasks: &[(Arc<Pool>, Checks)]) {
     let path = path_of(config, dir);
-    match read(&path) {
+    load(&path, None, &overviews, tasks);
+    let _ = KEEP.set(Keep { path, save: config.save, overviews });
+}
+
+/// The routes and TCP pools with a state file of their own (`server_state`): each file is read into
+/// the servers of its own pool, by its statistics name. They are read only; the process does not
+/// write them.
+pub(crate) fn start_pools(files: &[(String, std::path::PathBuf)], dir: Option<&Path>, overviews: &[Overview], tasks: &[(Arc<Pool>, Checks)]) {
+    for (name, file) in files {
+        let path = match dir {
+            Some(d) if file.is_relative() => d.join(file),
+            _ => file.clone(),
+        };
+        load(&path, Some(name), overviews, tasks);
+    }
+}
+
+/// Reads `path` and applies it to the servers of the backend `only` (all when `None`). A file that
+/// is missing, broken or too big changes nothing but what the warnings say.
+fn load(path: &Path, only: Option<&str>, overviews: &[Overview], tasks: &[(Arc<Pool>, Checks)]) {
+    match read(path) {
         Ok(None) => note!("server state: {} does not exist yet; the servers start as configured", path.display()),
         Err(e) => note!("warning: server state {}: {e}; the servers start as configured", path.display()),
         Ok(Some((bytes, age))) => match state_file::read(&bytes) {
-            Ok(file) => apply_file(&path, &file, age, &overviews, tasks),
+            Ok(file) => apply_file(path, &file, age, overviews, tasks, only),
             Err(Refused::Empty) => note!("server state {}: the file is empty", path.display()),
             Err(Refused::Version) => note!("warning: server state {}: not a version 1 state file; ignored", path.display()),
             Err(Refused::TooBig) => note!("warning: server state {}: bigger than {MAX_FILE} bytes; ignored", path.display()),
         },
     }
-    let _ = KEEP.set(Keep { path, save: config.save, overviews });
 }
 
-/// Applies the lines of `file`, written `age` ago, to the servers, and tells what did not apply.
-fn apply_file(path: &Path, file: &StateFile, age: Duration, overviews: &[Overview], tasks: &[(Arc<Pool>, Checks)]) {
+/// Applies the lines of `file`, written `age` ago, to the servers of the backend `only` (all when
+/// `None`), and tells what did not apply.
+fn apply_file(path: &Path, file: &StateFile, age: Duration, overviews: &[Overview], tasks: &[(Arc<Pool>, Checks)], only: Option<&str>) {
     if file.broken > 0 {
         note!("warning: server state {}: {} line(s) not valid, skipped", path.display(), file.broken);
     }
@@ -73,7 +93,7 @@ fn apply_file(path: &Path, file: &StateFile, age: Duration, overviews: &[Overvie
     let by_pool: HashMap<*const Pool, &Checks> = tasks.iter().map(|(pool, c)| (Arc::as_ptr(pool), c)).collect();
     let mut used = HashSet::new();
     for overview in overviews {
-        for backend in &overview.backends {
+        for backend in overview.backends.iter().filter(|b| only.is_none_or(|n| b.name == n)) {
             let checks = by_pool.get(&Arc::as_ptr(&backend.pool)).copied();
             let servers = backend.pool.servers();
             for (i, server) in servers.iter().enumerate() {

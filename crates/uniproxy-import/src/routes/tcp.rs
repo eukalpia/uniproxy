@@ -312,6 +312,7 @@ fn pool_of(p: &Proxy, name: &str, line: usize, backends: &HashMap<&str, &Proxy>,
         timeouts: pool_timeouts,
         backend_tls,
         allbackups: back.persist.allbackups.is_some(),
+        server_state: crate::server_state::pool_state(back, cx)?,
         persist_rdp_cookie: back.persist.rdp_cookie.as_ref().map(|(name, _)| name.clone()),
         fullconn: back.persist.fullconn.map(|(n, _)| n as u32),
         use_server,
@@ -425,6 +426,7 @@ pub(super) fn tcp_frontend(
 /// takes is closed (as HAProxy does for a frontend without a backend).
 fn empty_pool() -> TcpPool {
     TcpPool {
+        server_state: Default::default(),
         backends: Vec::new(),
         balance: Balance::RoundRobin,
         hash: HashConfig::default(),

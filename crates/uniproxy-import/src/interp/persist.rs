@@ -45,6 +45,10 @@ pub struct PersistOpts {
     pub max_ka_queue: Option<(Option<u32>, usize)>,
     /// `option checkcache`.
     pub checkcache: Option<usize>,
+    /// `load-server-state-from-file global|local|none`, with its line.
+    pub load_state: Option<(String, usize)>,
+    /// `server-state-file-name <file>` or `use-backend-name`, with its line.
+    pub state_file: Option<(String, usize)>,
 }
 
 impl PersistOpts {

@@ -1164,6 +1164,11 @@
           ],
           "type": "string"
         },
+        "acme_dns_check": {
+          "default": false,
+          "description": "С dns-01: проверять TXT-запись через резолверы из dns (challenge-ready dns).",
+          "type": "boolean"
+        },
         "acme_dns_cli": {
           "default": false,
           "description": "С dns-01: ждать сигнала оператора (команда acme challenge_ready) о том, что TXT-запись создана (challenge-ready cli в HAProxy).",
@@ -1245,6 +1250,11 @@
           "maxLength": 256,
           "type": "string"
         },
+        "certificate_compression": {
+          "default": true,
+          "description": "Отдавать сертификаты сжатыми (RFC 8879) тем, кто умеет их раскрыть.",
+          "type": "boolean"
+        },
         "certs": {
           "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key), каталоги с ними и пары {cert, key}.",
           "items": {
@@ -1306,6 +1316,12 @@
         "key_del_ext": {
           "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy).",
           "type": "boolean"
+        },
+        "max_record": {
+          "description": "Наибольшая запись TLS в байтах (tune.ssl.hard-maxrecord). По умолчанию 16384.",
+          "maximum": 16384,
+          "minimum": 256,
+          "type": "integer"
         },
         "max_version": {
           "description": "Наибольшая версия TLS, по умолчанию \"1.3\".",
@@ -2915,6 +2931,14 @@
             }
           ],
           "description": "Вид строк о соединениях tcp-слушателей. По умолчанию как format, а при формате HAProxy — tcplog."
+        },
+        "to": {
+          "description": "Имена секций loggers: строки журнала уходят и в них тоже.",
+          "items": {
+            "pattern": "^[A-Za-z0-9_.-]+$",
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [],
@@ -3471,6 +3495,10 @@
         "server_socket": {
           "$ref": "#/$defs/serverSocket",
           "description": "Откуда и с какими параметрами сокета подключаться к серверам."
+        },
+        "server_state": {
+          "description": "Откуда читается состояние серверов при старте: global (файл server-state-file), off или путь к файлу состояния (load-server-state-from-file local).",
+          "type": "string"
         },
         "stick": {
           "description": "Строки stick match|on|store-request|store-response без слова stick.",
@@ -4341,6 +4369,14 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "to": {
+                  "description": "Имена секций loggers, куда уходят строки сайта.",
+                  "items": {
+                    "pattern": "^[A-Za-z0-9_.-]+$",
+                    "type": "string"
+                  },
+                  "type": "array"
                 }
               },
               "required": [],
@@ -4461,6 +4497,10 @@
         "server_socket": {
           "$ref": "#/$defs/serverSocket",
           "description": "Только вместе с to. Откуда и с какими параметрами сокета подключаться к серверам."
+        },
+        "server_state": {
+          "description": "Откуда читается состояние серверов при старте: global (файл server-state-file), off или путь к файлу состояния (load-server-state-from-file local).",
+          "type": "string"
         },
         "stick": {
           "description": "Только вместе с to. Строки stick match|on|store-request|store-response без слова stick.",
@@ -4879,6 +4919,14 @@
                         "type": "string"
                       },
                       "type": "array"
+                    },
+                    "to": {
+                      "description": "Имена секций loggers, куда уходят строки сайта.",
+                      "items": {
+                        "pattern": "^[A-Za-z0-9_.-]+$",
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [],
@@ -4946,6 +4994,10 @@
         },
         "server_socket": {
           "$ref": "#/$defs/serverSocket"
+        },
+        "server_state": {
+          "description": "Откуда читается состояние серверов пула при старте: global, off или путь к файлу состояния.",
+          "type": "string"
         },
         "stick": {
           "description": "Строки stick без слова: match, on, store-request (ключ из клиента: src, dst, req.payload, req.ssl_sni ...). store-response в TCP не поддержан.",
@@ -5033,6 +5085,11 @@
               "minLength": 1,
               "type": "string"
             },
+            "certificate_compression": {
+              "default": true,
+              "description": "Отдавать сертификаты сжатыми (RFC 8879) тем, кто умеет их раскрыть.",
+              "type": "boolean"
+            },
             "certs": {
               "description": "Файлы PEM, каталоги с ними и пары {cert, key}; клиент получает сертификат по имени.",
               "items": {
@@ -5088,6 +5145,12 @@
               "description": "Ключ cert, если он не в том же файле и не в <файл>.key.",
               "minLength": 1,
               "type": "string"
+            },
+            "max_record": {
+              "description": "Наибольшая запись TLS в байтах (tune.ssl.hard-maxrecord). По умолчанию 16384.",
+              "maximum": 16384,
+              "minimum": 256,
+              "type": "integer"
             },
             "max_version": {
               "description": "Наибольшая версия TLS, по умолчанию \"1.3\".",
@@ -5248,6 +5311,10 @@
         "server_socket": {
           "$ref": "#/$defs/serverSocket"
         },
+        "server_state": {
+          "description": "Откуда читается состояние серверов пула при старте: global, off или путь к файлу состояния.",
+          "type": "string"
+        },
         "stick": {
           "description": "Строки stick без слова: match, on, store-request (ключ из клиента: src, dst, req.payload, req.ssl_sni ...). store-response в TCP не поддержан.",
           "items": {
@@ -5332,6 +5399,11 @@
               "tls-alpn-01"
             ],
             "type": "string"
+          },
+          "dns_check": {
+            "default": false,
+            "description": "С dns-01: искать TXT-запись у резолверов из dns до выдачи (challenge-ready dns в HAProxy).",
+            "type": "boolean"
           },
           "dns_cli": {
             "default": false,
@@ -6191,12 +6263,29 @@
             },
             "required": [],
             "type": "object"
+          },
+          "tag": {
+            "description": "Syslog-тег строк этого профиля.",
+            "pattern": "^[A-Za-z0-9_.-]{1,32}$",
+            "type": "string"
           }
         },
         "required": [],
         "type": "object"
       },
       "description": "Именованные наборы строк журнала для do-log profile <name>: в правилах запроса и ответа, и по шагам (steps).",
+      "type": "object"
+    },
+    "loggers": {
+      "additionalProperties": {
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "description": "Именованные списки целей syslog для log.to и do-log to.",
       "type": "object"
     },
     "mailers": {
@@ -6671,6 +6760,11 @@
       },
       "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон \"*.example.com\" берите в кавычки; \"*\" — все остальные хосты.",
       "type": "object"
+    },
+    "stats_file": {
+      "description": "Файл счётчиков (HAProxy stats-file): читается при старте и пишется при плавной остановке. Относительный путь — от каталога конфигурации.",
+      "minLength": 1,
+      "type": "string"
     },
     "stick_tables": {
       "additionalProperties": {

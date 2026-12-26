@@ -12,7 +12,6 @@ pub(crate) const BOOLEAN: u8 = 0x01;
 pub(crate) const INTEGER: u8 = 0x02;
 pub(crate) const BIT_STRING: u8 = 0x03;
 pub(crate) const OCTET_STRING: u8 = 0x04;
-#[cfg_attr(not(test), allow(dead_code, reason = "the fetch of an OCSP request, which comes next, uses it"))]
 pub(crate) const NULL: u8 = 0x05;
 pub(crate) const OID: u8 = 0x06;
 pub(crate) const ENUMERATED: u8 = 0x0a;
@@ -89,7 +88,6 @@ pub(crate) fn elements(mut input: &[u8]) -> Option<Vec<Tlv<'_>>> {
 }
 
 /// Encodes one element with a DER length.
-#[cfg_attr(not(test), allow(dead_code, reason = "the fetch of an OCSP request, which comes next, uses it"))]
 pub(crate) fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
     let len = content.len();
@@ -146,7 +144,6 @@ impl Hash {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code, reason = "the fetch of an OCSP request, which comes next, uses it"))]
     fn oid(self) -> &'static [u8] {
         match self {
             Hash::Sha1 => &[0x2b, 0x0e, 0x03, 0x02, 0x1a],
@@ -329,7 +326,6 @@ impl CertId {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code, reason = "the fetch of an OCSP request, which comes next, uses it"))]
     pub(crate) fn encode(&self) -> Vec<u8> {
         let alg = [tlv(OID, self.hash.oid()), tlv(NULL, &[])].concat();
         let body = [
@@ -345,7 +341,6 @@ impl CertId {
 
 /// An OCSPRequest for one certificate, with SHA-1 as RFC 5019 asks clients to use. None when the
 /// certificates do not read.
-#[cfg_attr(not(test), allow(dead_code, reason = "the fetch of an OCSP request, which comes next, uses it"))]
 pub(crate) fn request(leaf_der: &[u8], issuer_der: &[u8]) -> Option<Vec<u8>> {
     let leaf = cert(leaf_der)?;
     let issuer = cert(issuer_der)?;

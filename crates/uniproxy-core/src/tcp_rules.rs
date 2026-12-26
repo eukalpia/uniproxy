@@ -208,6 +208,11 @@ impl TcpRules {
         self.content.resolvers_used()
     }
 
+    /// Whether a rule asks for the standing of the client's certificate (`do-ocsp-request`).
+    pub fn checks_certs(&self) -> bool {
+        self.content.checks_certs()
+    }
+
     /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`), which takes a right that few processes have.
     pub fn marks_packets(&self) -> bool {
         self.front.marks_packets() || self.content.marks_packets()
@@ -390,14 +395,14 @@ pub(crate) async fn on_session_and_content(
         let final_call = delay.is_zero() || eof || head.len() >= MAX_INSPECT || rt::now() >= deadline;
         let ctx = ClientCtx { payload: Some(head), may_change: !final_call, ..seen(at, visit) };
         let verdict = r.content.eval_tcp(&ctx, &mut scratch, &mut edits, final_call);
-        // A `do-resolve` waits for its address, and the rules run again once it is there.
-        if let (TcpVerdict::NeedMoreData, Some(Suspend::Lookup), Some(key)) = (&verdict, edits.suspended(), edits.wanted_lookup().cloned()) {
+        // Somebody else is asked (`do-resolve`, `do-ocsp-request`): the rules run again with the answer.
+        if let (TcpVerdict::NeedMoreData, Some(Suspend::Lookup), Some(question)) = (&verdict, edits.suspended(), edits.wanted().cloned()) {
             let answer = {
-                let mut work = std::pin::pin!(r.lookups.resolve(&key.resolvers, &key.name, key.ipv4_first));
+                let mut work = std::pin::pin!(r.lookups.answer(&question));
                 client.leaving().unless(work.as_mut()).await
             };
-            let Some(ip) = answer else { return Err(Parting::Reset) };
-            edits.learn_lookup(key, ip);
+            let Some(answer) = answer else { return Err(Parting::Reset) };
+            edits.learn(question, answer);
             continue;
         }
         match verdict {

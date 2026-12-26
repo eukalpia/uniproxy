@@ -81,9 +81,49 @@ impl Good {
     }
 }
 
+/// What the issuer says of a certificate, whether it is current or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Word {
+    /// [`Word::GOOD`], [`Word::REVOKED`], or that the responder does not know the certificate.
+    pub(crate) status: u8,
+    this_update: i64,
+    next_update: Option<i64>,
+}
+
+impl Word {
+    pub(crate) const GOOD: u8 = 0;
+    pub(crate) const REVOKED: u8 = 1;
+
+    /// Until when it may be believed, if it may at `now` (seconds since the epoch).
+    pub(crate) fn current(&self, now: i64) -> Result<Good, Refusal> {
+        let next = self.next_update.ok_or(Refusal::NoNextUpdate)?;
+        if self.this_update > now.saturating_add(SKEW) {
+            return Err(Refusal::NotYetValid);
+        }
+        if next < self.this_update {
+            return Err(Refusal::Malformed);
+        }
+        let good = Good { this_update: self.this_update, next_update: next };
+        if good.expires() < now {
+            return Err(Refusal::Expired);
+        }
+        Ok(good)
+    }
+}
+
 /// Checks `resp` for the certificate `leaf`, issued by `issuer`, at time `now` (seconds since the
 /// epoch). The DER of both certificates is trusted only as far as they are the issuer's.
 pub(crate) fn check(resp: &[u8], leaf: &[u8], issuer: &[u8], now: i64) -> Result<Good, Refusal> {
+    let word = word(resp, leaf, issuer, now)?;
+    if word.status != Word::GOOD {
+        return Err(Refusal::NotGood);
+    }
+    word.current(now)
+}
+
+/// What `resp` says of `leaf`, once it is known that `issuer`, or a responder of its
+/// that is valid at `now`, says it.
+pub(crate) fn word(resp: &[u8], leaf: &[u8], issuer: &[u8], now: i64) -> Result<Word, Refusal> {
     let leaf_cert = der::cert(leaf).ok_or(Refusal::Malformed)?;
     let issuer_cert = der::cert(issuer).ok_or(Refusal::Malformed)?;
     let parts = Parts::read(resp)?;
@@ -97,21 +137,7 @@ pub(crate) fn check(resp: &[u8], leaf: &[u8], issuer: &[u8], now: i64) -> Result
     if expected.name_hash != parts.cert_id.name_hash || expected.key_hash != parts.cert_id.key_hash || expected.serial != parts.cert_id.serial {
         return Err(Refusal::WrongCertId);
     }
-    if parts.status != 0 {
-        return Err(Refusal::NotGood);
-    }
-    let next = parts.next_update.ok_or(Refusal::NoNextUpdate)?;
-    if parts.this_update > now.saturating_add(SKEW) {
-        return Err(Refusal::NotYetValid);
-    }
-    if next < parts.this_update {
-        return Err(Refusal::Malformed);
-    }
-    let good = Good { this_update: parts.this_update, next_update: next };
-    if good.expires() < now {
-        return Err(Refusal::Expired);
-    }
-    Ok(good)
+    Ok(Word { status: parts.status, this_update: parts.this_update, next_update: parts.next_update })
 }
 
 /// The parts of a response that the checks need, each read from the DER.
@@ -327,7 +353,7 @@ fn authorized_for_ocsp(r: &Cert<'_>, now: i64) -> bool {
 
 /// Verifies `sig` over `msg` with the key of `signer` (a DER certificate), using the algorithm
 /// named by `alg` (a whole AlgorithmIdentifier). The algorithms are those webpki accepts.
-fn verify(signer: &[u8], alg: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+pub(crate) fn verify(signer: &[u8], alg: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     // webpki names an algorithm by the content of its AlgorithmIdentifier, without the SEQUENCE.
     let Some(alg) = der::whole(alg, SEQUENCE) else { return false };
     let der = CertificateDer::from(signer);

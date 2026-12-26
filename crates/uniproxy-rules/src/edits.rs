@@ -18,23 +18,24 @@ use uniproxy_acl::fact::{Fact, Of, Stage};
 use uniproxy_acl::sample::Sample;
 use uniproxy_syslog::Level;
 
-use crate::rule::{Phase, Pos};
+use crate::rule::Pos;
 
 mod bandwidth;
 mod client;
 mod do_log;
+pub use do_log::DoLog;
 mod lookup;
 mod timing;
 
 pub use bandwidth::Bandwidth;
 pub(crate) use client::{End, Peer};
 pub use client::{ClientEdits, Moved, Packets};
-pub use lookup::Lookup;
+pub use lookup::{Answer, Lookup, Question};
 use lookup::Lookups;
 pub use timing::{MOST_BODY, Suspend, TimeoutKind};
 
 /// The `do-log` calls of an evaluation: the profile, and the rule set.
-type DoLogs = Vec<(Option<String>, Phase)>;
+type DoLogs = Vec<do_log::DoLog>;
 
 /// A header field as name and value bytes.
 pub type Header = (Vec<u8>, Vec<u8>);

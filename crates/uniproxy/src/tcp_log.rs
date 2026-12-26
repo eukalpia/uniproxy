@@ -76,24 +76,42 @@ pub(crate) struct Listener {
     pub separate_errors: bool,
 }
 
+/// Where the lines of a listener go: its own handle, the lists it sends to (`to`), and the named
+/// lists (for `do-log to`).
+pub(crate) struct Route {
+    pub logger: usize,
+    pub to: Vec<usize>,
+    pub named: Arc<Vec<(String, usize)>>,
+}
+
 /// Writes the connections of `listener` to `log`, and the `do-log` lines that its rules asked for
 /// before each of them (a profile's line, or the listener's own line without a profile).
-pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, logs: Rc<Vec<LogHandle>>, logger: usize, profiles: Arc<Profiles>) -> Journal {
+pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, logs: Rc<Vec<LogHandle>>, route: Route, profiles: Arc<Profiles>) -> Journal {
     let reused = RefCell::new((Vec::with_capacity(256), Vec::new(), Scratch::default()));
     Rc::new(move |visit| {
-        let Some(log) = logs.get(logger) else { return };
+        let Some(log) = logs.get(route.logger) else { return };
         let mut buffers = reused.borrow_mut();
         // `do-log` lines come first: the rules asked for them while the connection went on.
-        for (profile, phase) in &visit.asked {
-            let out = match profile {
-                Some(name) => match profiles.of(name, *phase) {
-                    Some(out) if out.drop => continue,
-                    Some(out) => out.format.as_ref(),
-                    None => None,
-                },
-                None => None,
+        for (profile, phase, names) in &visit.asked {
+            let (out, tagged) = match profile.as_deref().map(|name| profiles.of(name, *phase)) {
+                Some(Some(out)) if out.drop => continue,
+                Some(Some(out)) => (out.format.as_ref(), out.handle),
+                _ => (None, None),
             };
-            write_line(log, &listener, &format, out, Level::Info, visit, &mut buffers);
+            // `do-log to` writes to its lists only; a tagged profile to its tag's handle; otherwise to the
+            // listener's own log and its lists.
+            let targets: Vec<usize> = if !names.is_empty() {
+                names.iter().filter_map(|n| route.named.iter().find(|(m, _)| m == n).map(|(_, h)| *h)).collect()
+            } else if let Some(handle) = tagged {
+                vec![handle]
+            } else {
+                std::iter::once(route.logger).chain(route.to.iter().copied()).collect()
+            };
+            for handle in targets {
+                if let Some(to) = logs.get(handle) {
+                    write_line(to, &listener, &format, out, Level::Info, visit, &mut buffers);
+                }
+            }
         }
         if visit.refused {
             return;
@@ -106,6 +124,11 @@ pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, logs: Rc<Vec<L
         }
         let Some(level) = level(&listener, visit) else { return };
         write_line(log, &listener, &format, None, level, visit, &mut buffers);
+        for &handle in &route.to {
+            if let Some(to) = logs.get(handle) {
+                write_line(to, &listener, &format, None, level, visit, &mut buffers);
+            }
+        }
     })
 }
 

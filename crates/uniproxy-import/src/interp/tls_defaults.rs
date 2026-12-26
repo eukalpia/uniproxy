@@ -18,13 +18,14 @@ const BIND_OPTIONS: &[&str] = &["no-tls-tickets", "tls-tickets", "strict-sni", "
 pub struct TlsDefaults {
     pub bind: BindExtra,
     pub server: ServerTls,
-    /// What no `bind` line can change: `tune.ssl.lifetime`, `tune.ssl.cachesize`.
+    /// What no `bind` line can change: `tune.ssl.lifetime`, `tune.ssl.cachesize` and their like.
     pub all: TlsPolicy,
+    pub ocsp: super::ocsp::Ocsp,
 }
 
 /// Handles a keyword of this module. `false`: not one of them.
 pub(crate) fn global(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
-    if matches!(kw, "tune.ssl.lifetime" | "tune.ssl.cachesize" | "tune.ssl.keylog") {
+    if matches!(kw, "tune.ssl.lifetime" | "tune.ssl.cachesize" | "tune.ssl.keylog" | "tune.ssl.certificate-compression" | "tune.ssl.hard-maxrecord" | "tune.ssl.maxrecord") {
         session_tune(kw, args, line, cx);
         return true;
     }
@@ -73,6 +74,27 @@ fn session_tune(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
         "tune.ssl.cachesize" => match word.text.parse::<u32>() {
             Ok(n) if n <= 10_000_000 => cx.tls_defaults.all.session_cache = n,
             _ => cx.diags.error(line, format!("{kw}: \"{}\" — ожидалось число от 0 до 10000000 (сеансов)", word.text)),
+        },
+        "tune.ssl.certificate-compression" => match word.text.as_str() {
+            "auto" => cx.tls_defaults.all.certificate_compression = true,
+            "off" => cx.tls_defaults.all.certificate_compression = false,
+            other => cx.diags.error(line, format!("{kw}: \"{other}\" — ожидалось auto или off")),
+        },
+        "tune.ssl.hard-maxrecord" => match word.text.parse::<u16>() {
+            Ok(0) => cx.tls_defaults.all.max_record = None,
+            Ok(n) if n > 16_384 => cx.tls_defaults.all.max_record = None,
+            Ok(n) => {
+                if n < 256 {
+                    cx.diags.warn(line, format!("{kw} {n}: у UniProxy не меньше 256 байт, взято 256"));
+                }
+                cx.tls_defaults.all.max_record = Some(n.max(256));
+            }
+            Err(_) => cx.diags.error(line, format!("{kw}: \"{}\" — ожидалось число байт", word.text)),
+        },
+        "tune.ssl.maxrecord" => match word.text.parse::<u32>() {
+            Ok(0) => {}
+            Ok(_) => cx.diags.warn(line, format!("{kw} не переносится: мелкие записи только в начале передачи UniProxy не делает; tune.ssl.hard-maxrecord ограничивает все записи")),
+            Err(_) => cx.diags.error(line, format!("{kw}: \"{}\" — ожидалось число байт", word.text)),
         },
         _ => match word.text.as_str() {
             "off" => {}

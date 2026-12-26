@@ -79,6 +79,8 @@ pub struct TcpRoute {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpPool {
     pub backends: Vec<Backend>,
+    /// `server_state`: the file that the state of this pool's servers is read from at start.
+    pub server_state: super::global::PoolState,
     /// Допустимы только `RoundRobin`, `LeastConn`, `Random`, `Source`, `First`.
     pub balance: Balance,
     /// `hash-type` and `hash-balance-factor`, read by `balance hash` and `balance rdp-cookie`.

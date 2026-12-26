@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use uniproxy_acl::sample::Sample;
 use uniproxy_h1::Header;
-use uniproxy_rules::{Edits, LogLevel, Phase, Pos, Vars};
+use uniproxy_rules::{DoLog, Edits, LogLevel, Pos, Vars};
 
 use crate::client_conn::ClientConn;
 use crate::service::HttpService;
@@ -35,7 +35,7 @@ pub(crate) struct Txn {
     captured_len: [RefCell<Vec<usize>>; 2],
     session: SessionVars,
     /// The `do-log` calls of the rules, by the rule set that made them.
-    do_logs: RefCell<Vec<(Option<String>, Phase)>>,
+    do_logs: RefCell<Vec<DoLog>>,
 }
 
 impl Txn {
@@ -100,7 +100,7 @@ impl Txn {
     }
 
     /// The `do-log` calls kept so far, in order.
-    pub(crate) fn do_logs(&self) -> Vec<(Option<String>, Phase)> {
+    pub(crate) fn do_logs(&self) -> Vec<DoLog> {
         self.do_logs.borrow().clone()
     }
 
@@ -112,7 +112,7 @@ impl Txn {
         let asked = edits.do_logs();
         if !asked.is_empty() {
             let mut kept = self.do_logs.borrow_mut();
-            kept.retain(|(_, phase)| !asked.iter().any(|(_, p)| p == phase));
+            kept.retain(|(_, phase, _)| !asked.iter().any(|(_, p, _)| p == phase));
             kept.extend(asked.iter().cloned());
         }
         for (response, slot, value) in edits.captures() {

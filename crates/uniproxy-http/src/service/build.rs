@@ -73,6 +73,17 @@ impl HttpService {
         };
         let acls = acls.with_bandwidth(bandwidth);
         let route_names = names::of_routes(&router)?;
+        let state_files: Vec<(String, std::path::PathBuf)> = router
+            .route_ids()
+            .enumerate()
+            .filter_map(|(i, id)| match &router.route_config(id).action {
+                uniproxy_config::model::Action::Proxy(p) => match &p.server_state {
+                    uniproxy_config::model::PoolState::File(file) => Some((route_names[i].clone(), file.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
         let routes = routes(&router, &opts, &acls, servers, &route_names, &frontends_maxconn(config))?;
         let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
 
@@ -130,6 +141,7 @@ impl HttpService {
         // `do-resolve` names a `resolvers` section, which must be there.
         let named: Vec<&str> = config.resolvers.iter().map(|(name, _)| name.as_str()).collect();
         let profiles: Vec<&str> = config.log_profiles.iter().map(|(name, _)| name.as_str()).collect();
+        let loggers: Vec<&str> = config.loggers.iter().map(|(name, _)| name.as_str()).collect();
         let sets = site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).chain(route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]));
         for set in sets {
             for (name, pos) in set.resolvers_used().filter(|(name, _)| !named.contains(name)) {
@@ -137,6 +149,9 @@ impl HttpService {
             }
             for (name, pos) in set.log_profiles_used().filter(|(name, _)| !profiles.contains(name)) {
                 errors.push(format!("{pos}: do-log: нет секции log_profiles \"{name}\""));
+            }
+            for (name, pos) in set.loggers_used().filter(|(name, _)| !loggers.contains(name)) {
+                errors.push(format!("{pos}: do-log to: нет секции loggers \"{name}\""));
             }
         }
         if !errors.is_empty() {
@@ -157,7 +172,7 @@ impl HttpService {
         let hosts: Vec<String> = config.sites.iter().map(|s| s.host.clone()).collect();
         let log_routes = config.log_routes()?;
         let log = crate::log_line::LogLayouts::of(&log_routes, &hosts, config.log.separate_errors, &acls)?;
-        let log_profiles = crate::log_line::compile_profiles(&config.log_profiles, &acls)?;
+        let log_profiles = crate::log_line::compile_profiles(&config.log_profiles, &acls, &log_routes.profile_tags)?;
         // Every rule, ACL, health check and log format is compiled now: tell the handshakes.
         uniproxy_core::greeting::keep_what_rules_read();
         let global = Global::of(&config.limits);
@@ -183,6 +198,7 @@ impl HttpService {
             ids,
             routes_by_name: route_names.iter().cloned().zip(0..).collect(),
             route_names,
+            state_files,
             backends,
             router,
             routes,
@@ -401,6 +417,9 @@ fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<St
     for (route, name) in routes.iter().zip(names) {
         let id = registry.backend(name);
         if let RouteRt::Proxy(p) = route {
+            if let Some(guid) = &p.guid {
+                registry.backend_guid(id, &**guid);
+            }
             backends.push(overview::Backend {
                 id,
                 name: name.clone(),

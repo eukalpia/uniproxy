@@ -12,6 +12,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         fastcgi_apps: Vec::new(),
         resolvers: Vec::new(),
         log_profiles: Default::default(),
+        loggers: Vec::new(),
         acme: Default::default(),
         listen: Listen {
             http: Some(Address::Any { port: 80 }),
@@ -38,6 +39,7 @@ pub fn config(sites: Vec<Site>) -> Config {
             targets: Vec::new(),
             send_hostname: Default::default(),
             format_sd: None,
+            to: Vec::new(),
         },
         limits: Limits::default(),
         sites,
@@ -46,6 +48,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         run: Default::default(),
         api: Default::default(),
         server_state: None,
+        stats_file: None,
         stick_tables: Vec::new(),
         bandwidth: Vec::new(),
         trusted_proxies: Default::default(),

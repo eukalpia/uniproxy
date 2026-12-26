@@ -261,3 +261,20 @@ fn log_global_with_an_unknown_target_in_a_backend_is_still_a_warning() {
     let (_, diags) = ok(&site_with("", "    log global\n", "    log 127.0.0.1:514 local0\n"));
     assert!(diags.iter().any(|d| d.message.contains("журнал бэкенда")), "{diags:#?}");
 }
+
+/// `loggers NAME` sections are named lists of targets; `log to NAME` names them from a frontend or the
+/// global section, and a rule's `do-log ... to NAME` is carried over as it is written.
+#[test]
+fn loggers_sections_and_log_to_names_carry_over() {
+    let g = "global\n    log 127.0.0.1:514 local0\n    log to audit\n\
+             loggers audit\n    log 10.0.0.5:514 local1 info\nloggers pair\n    log 10.0.0.6:514 local2\n";
+    let fe = "    log to audit,pair\n    http-request do-log profile p to audit\n";
+    let (cfg, _) = ok(&site_with(g, fe, ""));
+    assert_eq!(cfg.loggers.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["audit", "pair"]);
+    assert_eq!(cfg.loggers[0].1[0].text, "10.0.0.5:514 local1 info");
+    assert_eq!(cfg.log.to.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["audit"]);
+    let own = site(&cfg, "a.example.com").log.clone().expect("the frontend has its own log line");
+    assert_eq!(own.to.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["audit", "pair"]);
+    let rules = &site(&cfg, "a.example.com").http_request;
+    assert!(rules.iter().any(|r| r.text == "do-log profile p to audit"), "{rules:?}");
+}

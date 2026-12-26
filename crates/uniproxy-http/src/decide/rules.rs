@@ -216,10 +216,10 @@ impl Eval<'_> {
         Wait::Password { list, header: self.auth.header.map(<[u8]>::to_vec) }
     }
 
-    /// The name that `do-resolve` waits for.
+    /// The answer that `do-resolve` or `do-ocsp-request` waits for.
     fn lookup(&self) -> Wait {
-        match self.edits.as_ref().and_then(Edits::wanted_lookup) {
-            Some(key) => Wait::Lookup(key.clone()),
+        match self.edits.as_ref().and_then(Edits::wanted) {
+            Some(question) => Wait::Lookup(question.clone()),
             // Not reached: the evaluation stops for a lookup only after it has named one.
             None => Wait::Time(Duration::ZERO),
         }

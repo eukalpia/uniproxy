@@ -69,6 +69,7 @@ pub(super) fn site_schema() -> Value {
             "pool_max_conn": { "type": "integer", "minimum": -1, "description": "Только вместе с to. -1 — без лимита." },
             "pool_purge_delay": { "$ref": "#/$defs/duration", "description": "Только вместе с to." },
             "max_keep_alive_queue": { "type": "integer", "minimum": -1, "description": "Только вместе с to. -1 — без лимита." },
+            "server_state": { "type": "string", "description": "Откуда читается состояние серверов при старте: global (файл server-state-file), off или путь к файлу состояния (load-server-state-from-file local)." },
             "checkcache": { "type": "boolean", "default": false, "description": "Только вместе с to." },
             "compress": {
                 "description": "Сжатие ответов. По умолчанию выключено.",
@@ -213,6 +214,7 @@ pub(super) fn route_schema() -> Value {
             "force_be_switch": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " }, "description": "Пока условие выполнено, снятый с публикации маршрут принимает запросы." },
             "stick": { "type": "array", "items": { "type": "string" }, "description": "Строки stick match|on|store-request|store-response без слова stick." },
             "allbackups": { "type": "boolean", "default": false },
+            "server_state": { "type": "string", "description": "Откуда читается состояние серверов при старте: global (файл server-state-file), off или путь к файлу состояния (load-server-state-from-file local)." },
             "abort_on_close": { "type": "boolean", "default": true, "description": "Клиент HTTP/1, закрывший соединение до ответа, отменяет запрос и на сервере." },
             "prefer_last_server": { "type": "boolean", "default": false },
             "fullconn": { "type": "integer", "minimum": 1, "maximum": 10000000 },
@@ -398,6 +400,7 @@ pub(super) fn site_log_schema() -> Value {
             object(json!({
                 "global": { "type": "boolean", "description": "Оставить общие цели и вывод журнала и добавить targets." },
                 "targets": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Директивы syslog, как в log.targets. Без global только они." },
+                "to": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" }, "description": "Имена секций loggers, куда уходят строки сайта." },
                 "tag": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$", "description": "Syslog-тег строк сайта." },
                 "format": { "type": "string", "minLength": 1, "description": "Вид строк: default, json, httplog, clf или строка log-format." },
                 "error_format": { "type": "string", "minLength": 1, "description": "Вид строк о соединениях, которые сорвались до запроса." },

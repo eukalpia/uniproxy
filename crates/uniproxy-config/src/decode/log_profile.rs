@@ -7,7 +7,7 @@ use crate::syntax::Node;
 use super::log::decode_profile_format;
 use super::util::{block, bool_value, fields, get};
 
-const KEYS: [&str; 4] = ["http_request", "http_response", "http_after_response", "steps"];
+const KEYS: [&str; 5] = ["tag", "http_request", "http_response", "http_after_response", "steps"];
 const LINE_KEYS: [&str; 2] = ["drop", "format"];
 
 /// `log_profiles: { <name>: { http_request: { drop: true }, http_response: { format: "%ci" } } }`.
@@ -16,7 +16,10 @@ pub(super) fn decode_log_profiles(d: &mut Diags, node: &Node) -> Option<Vec<(Str
     for item in block(d, node)? {
         let Some(entries) = fields(d, &item.value, &KEYS) else { continue };
         let mut profile = LogProfile::default();
-        for key in &KEYS[..3] {
+        if let Some(e) = get(entries, "tag") {
+            profile.tag = super::log::decode_log_tag(d, &e.value);
+        }
+        for key in &KEYS[1..4] {
             let Some(e) = get(entries, key) else { continue };
             let Some(line) = decode_line(d, &e.value) else { continue };
             match *key {

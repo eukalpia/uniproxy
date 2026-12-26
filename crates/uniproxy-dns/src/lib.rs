@@ -21,6 +21,7 @@ mod resolv_conf;
 mod resolver;
 mod rng;
 mod validate;
+pub mod txt;
 pub mod wire;
 
 pub use config::{
@@ -30,4 +31,5 @@ pub use name::{Name, NameError};
 pub use resolv_conf::parse_resolv_conf;
 pub use resolver::{AddError, DropReason, Resolution, Resolvers, Slot, Status, Verdict};
 pub use rng::{Rng, SplitMix64};
+pub use txt::{TxtError, TxtQuery};
 pub use validate::Failure;

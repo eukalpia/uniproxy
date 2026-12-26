@@ -2,6 +2,7 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod acme;
+mod route_server_state;
 mod listener_proto;
 mod acme_ca;
 mod add_server;
@@ -12,12 +13,15 @@ mod cert_pairs;
 mod certs;
 mod cli;
 mod client_ca;
+mod client_ocsp;
 mod close_spread;
 mod default_cert;
 mod dns;
 mod do_log;
 mod tcp_response;
 mod tcp_do_log;
+mod loggers;
+mod site_loggers;
 mod tcp_inspect;
 mod tcp_response_fetch;
 mod capture_cookie;
@@ -69,6 +73,7 @@ mod tcp_crt_lists;
 mod tcp_tls;
 mod tcp_tls_facts;
 mod server_state;
+mod stats_file;
 mod shutdown;
 mod shutdown_frontend;
 mod spread;

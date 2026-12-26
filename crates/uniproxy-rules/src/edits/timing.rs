@@ -41,7 +41,7 @@ pub enum Suspend {
     /// A fetch has asked for what is not known yet ([`uniproxy_acl::ctx::Ctx::undecided`]). The
     /// same rule is next.
     Answer,
-    /// `do-resolve`: the name is looked up ([`Edits::wanted_lookup`]). The same rule is next.
+    /// Somebody else is asked ([`Edits::wanted`]). The same rule is next.
     Lookup,
 }
 

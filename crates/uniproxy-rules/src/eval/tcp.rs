@@ -93,17 +93,15 @@ impl RuleSet {
                     Tri::Miss => return TcpVerdict::NeedMoreData,
                 }
             }
-            if let Action::DoLog(profile) = &rule.action {
-                edits.push_do_log_of_rule(i, profile.clone(), self.phase);
+            if let Action::DoLog(profile, to) = &rule.action {
+                edits.push_do_log_of_rule(i, profile.clone(), self.phase, to.clone());
                 edits.settle(true);
                 continue;
             }
-            if let Action::Resolve(arg) = &rule.action {
-                let Some(key) = resolve::lookup_of(arg, ctx, scratch, edits) else { continue };
-                if resolve::apply(arg, key, i, edits) {
-                    return TcpVerdict::NeedMoreData;
-                }
-                continue;
+            match resolve::ask(&rule.action, i, ctx, scratch, edits) {
+                Some(true) => return TcpVerdict::NeedMoreData,
+                Some(false) => continue,
+                None => {}
             }
             let flow = self.run_tcp(&rule.action, ctx, scratch, edits, may_change);
             edits.settle(!matches!(flow, TcpFlow::Wait));
@@ -137,8 +135,8 @@ impl RuleSet {
             }
             Action::SendRetry => TcpFlow::Stop(TcpVerdict::SendRetry),
             Action::Close => TcpFlow::Stop(TcpVerdict::Close),
-            Action::DoLog(profile) => {
-                edits.push_do_log(profile.clone(), self.phase);
+            Action::DoLog(profile, to) => {
+                edits.push_do_log(profile.clone(), self.phase, to.clone());
                 TcpFlow::Next
             }
             Action::ExpectProxy => {

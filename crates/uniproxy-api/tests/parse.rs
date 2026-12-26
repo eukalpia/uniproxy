@@ -529,12 +529,7 @@ fn show_env_takes_at_most_one_name() {
 
 #[test]
 fn other_documented_commands_parse_to_unsupported() {
-    assert_eq!(
-        one("dump stats-file"),
-        Command::Unsupported {
-            name: "dump stats-file".into()
-        }
-    );
+    assert_eq!(one("dump stats-file"), Command::DumpStatsFile);
     assert_eq!(one("set anon on"), Command::SetAnon { on: true, key: None });
     assert_eq!(one("acme status"), Command::AcmeStatus);
     assert_eq!(

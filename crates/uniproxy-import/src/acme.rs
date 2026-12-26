@@ -1,13 +1,21 @@
-//! The `acme NAME` section (configuration.txt 12.8) as the ACME settings of the global `tls`.
+//! The `acme NAME` sections (configuration.txt 12.8) as ACME sections of UniProxy: `acme: {NAME: ...}`,
+//! or, for one section that no `crt-store` entry names, the keys of `tls`.
 //!
-//! UniProxy has one ACME account and one CA, issues HTTP-01 certificates for `tls: auto` sites,
-//! and generates ECDSA P-256 keys. Each keyword that would change one of these is an error (or a
-//! warning where the default differs only in strength), never a silent no-op.
+//! UniProxy issues ECDSA keys. Each keyword that would change that is an error (or a warning where
+//! the default differs only in strength), never a silent no-op.
 
 use crate::diag::Diags;
 use crate::sections::{Directive, Kind, Section};
 
-/// What the section gives to the global `tls` block.
+/// One `acme NAME` section, with the line it starts at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+    pub out: AcmeOut,
+    pub line: usize,
+}
+
+/// What a section gives to the ACME settings (`tls.acme_*` or `acme.NAME`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AcmeOut {
     /// `directory`: `tls.acme_ca`.
@@ -36,20 +44,40 @@ pub struct AcmeOut {
     pub ready_delay: bool,
     /// `challenge-ready cli` was given: `tls.acme_dns_cli`.
     pub ready_cli: bool,
+    /// `challenge-ready dns` was given: `dns_check` of the section.
+    pub ready_dns: bool,
     /// `dns-timeout`, as written, and the value carried: `tls.acme_dns_timeout`.
     pub dns_timeout_text: Option<String>,
     pub dns_timeout: Option<String>,
     /// `dns-delay`, as written.
     pub dns_delay_text: Option<String>,
+    /// `provider-name`: `provider_name` of the section (`tls.acme_provider_name`).
+    pub provider_name: Option<String>,
+    /// `acme-vars`: `vars` of the section (`tls.acme_vars`).
+    pub vars: Option<String>,
 }
 
-/// The one ACME section of the file. A second one is an error: the config has one CA.
-pub fn build(sections: &[Section], diags: &mut Diags) -> Option<AcmeOut> {
-    let mut acme = sections.iter().filter(|s| s.kind == Kind::Acme);
-    let section = acme.next()?;
-    if let Some(second) = acme.next() {
-        diags.error(second.line, "секция acme задана дважды: UniProxy держит один ACME-каталог");
+/// The `acme NAME` sections of the file. A section needs a name (HAProxy requires one), and a
+/// name is given once.
+pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<Named> {
+    let mut named: Vec<Named> = Vec::new();
+    for section in sections.iter().filter(|s| s.kind == Kind::Acme) {
+        let Some(name) = section.name.clone() else {
+            diags.error(section.line, "секция acme без имени: нужно acme NAME");
+            continue;
+        };
+        if named.iter().any(|n| n.name == name) {
+            diags.error(section.line, format!("секция acme {name} задана дважды"));
+            continue;
+        }
+        if let Some(out) = section_out(section, diags) {
+            named.push(Named { name, out, line: section.line });
+        }
     }
+    named
+}
+
+fn section_out(section: &Section, diags: &mut Diags) -> Option<AcmeOut> {
     let mut out = AcmeOut { key_curve: Some("P-384"), ..AcmeOut::default() };
     let mut seen_directory = false;
     for d in &section.body {
@@ -62,7 +90,7 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Option<AcmeOut> {
         diags.error(section.line, "acme: eab-key-id и eab-mac-key нужны вместе");
     }
     if out.dns01 {
-        if !out.ready_delay && !out.ready_cli {
+        if !out.ready_delay && !out.ready_cli && !out.ready_dns {
             diags.error(
                 section.line,
                 "acme: challenge dns-01 нужен challenge-ready cli или delay: без них UniProxy не знает, когда проверять запись",
@@ -81,7 +109,7 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Option<AcmeOut> {
                 Err(_) => diags.error(section.line, format!("acme: dns-timeout \"{text}\": нужна длительность, например 10m")),
             }
         }
-    } else if out.ready_delay || out.ready_cli || out.dns_delay_text.is_some() || out.dns_timeout_text.is_some() {
+    } else if out.ready_delay || out.ready_cli || out.ready_dns || out.dns_delay_text.is_some() || out.dns_timeout_text.is_some() {
         diags.error(section.line, "acme: challenge-ready, dns-delay и dns-timeout нужны только с challenge dns-01");
     }
     Some(out)
@@ -124,7 +152,7 @@ fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, diags: &
                 match item {
                     "delay" => out.ready_delay = true,
                     "cli" => out.ready_cli = true,
-                    "dns" => diags.error(d.line, "challenge-ready dns не переносится: UniProxy не проверяет запись через DNS до выдачи"),
+                    "dns" => out.ready_dns = true,
                     other => diags.error(d.line, format!("challenge-ready {other} не переносится")),
                 }
             }
@@ -184,10 +212,17 @@ fn keyword(out: &mut AcmeOut, d: &Directive, seen_directory: &mut bool, diags: &
         }
         ("eab-mac-alg", [alg @ ("HS256" | "HS384" | "HS512")]) => out.eab_mac_alg = Some(alg.to_string()),
         ("eab-mac-alg", [other]) => diags.error(d.line, format!("eab-mac-alg {other}: нужен HS256, HS384 или HS512")),
-        (
-            "provider-name" | "acme-vars",
-            _,
-        ) => diags.error(d.line, format!("{key} не переносится: UniProxy не делает этой части ACME")),
+        ("provider-name", [_]) | ("acme-vars", [_, ..]) => {
+            let text = args.join(" ");
+            let slot = if key == "provider-name" { &mut out.provider_name } else { &mut out.vars };
+            if slot.is_some() {
+                diags.error(d.line, format!("{key} задан дважды"));
+            } else if text.len() > 256 || text.chars().any(|c| c.is_control() || c == '"') {
+                diags.error(d.line, format!("{key}: нужен текст до 256 знаков без кавычек и управляющих знаков"));
+            } else {
+                *slot = Some(text);
+            }
+        }
         _ => diags.error(d.line, format!("acme: директива \"{key}\" не поддерживается или задана неверно")),
     }
 }

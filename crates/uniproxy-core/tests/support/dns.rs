@@ -22,6 +22,16 @@ pub fn srv(weight: u16, port: u16, target: &str) -> Record {
     Record(TYPE_SRV, numbers.chain(labels(target)).collect())
 }
 
+/// A TXT record of one character string per part.
+pub fn txt(parts: &[&[u8]]) -> Record {
+    let mut data = Vec::new();
+    for p in parts {
+        data.push(p.len() as u8);
+        data.extend_from_slice(p);
+    }
+    Record(16, data)
+}
+
 pub type Zone = HashMap<&'static str, Vec<Record>>;
 
 #[derive(Default)]

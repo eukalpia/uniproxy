@@ -143,8 +143,10 @@ fn schema() -> Value {
             "dns": dns::dns_schema(),
             "resolvers": dns::resolvers_schema(),
             "log_profiles": log_profile::log_profiles_schema(),
+            "loggers": { "type": "object", "additionalProperties": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "description": "Именованные списки целей syslog для log.to и do-log to." },
             "api": api_schema(),
             "server_state": server_state_schema(),
+            "stats_file": { "type": "string", "minLength": 1, "description": "Файл счётчиков (HAProxy stats-file): читается при старте и пишется при плавной остановке. Относительный путь — от каталога конфигурации." },
             "http_errors": http_errors_schema(),
             "fastcgi_apps": fastcgi_apps_schema(),
             "stick_tables": stick_tables_schema(),
@@ -438,7 +440,9 @@ fn with_tls_policy(mut keys: Value) -> Value {
         "tickets": { "type": "boolean", "default": true, "description": "Билеты сессии TLS; false — только кеш session ID." },
         "ticket_keys": { "type": "string", "description": "Файл ключей билетов (base64, по строке на ключ, 48 или 80 байт, не меньше трёх). Общий для всех процессов с этим файлом." },
         "session_lifetime": { "type": "string", "default": "5m", "description": "Срок сеанса TLS в кеше и в билете (tune.ssl.lifetime)." },
-        "session_cache": { "type": "integer", "minimum": 0, "maximum": 10000000, "default": 20000, "description": "Сколько сеансов помнит кеш идентификаторов сеанса (tune.ssl.cachesize); 0 — кеша нет." }
+        "session_cache": { "type": "integer", "minimum": 0, "maximum": 10000000, "default": 20000, "description": "Сколько сеансов помнит кеш идентификаторов сеанса (tune.ssl.cachesize); 0 — кеша нет." },
+        "certificate_compression": { "type": "boolean", "default": true, "description": "Отдавать сертификаты сжатыми (RFC 8879) тем, кто умеет их раскрыть." },
+        "max_record": { "type": "integer", "minimum": 256, "maximum": 16384, "description": "Наибольшая запись TLS в байтах (tune.ssl.hard-maxrecord). По умолчанию 16384." }
     });
     if let (Value::Object(keys), Value::Object(policy)) = (&mut keys, policy) {
         keys.extend(policy);
@@ -456,6 +460,7 @@ fn acme_section_props(prefix: &str) -> Value {
     props.insert(k("challenge"), json!({ "type": "string", "enum": ["http-01", "dns-01", "tls-alpn-01"], "default": "http-01", "description": "Проверка домена, как tls.acme_challenge." }));
     props.insert(k("dns_cli"), json!({ "type": "boolean", "default": false, "description": "С dns-01: ждать acme challenge_ready." }));
     props.insert(k("dns_delay"), json!({ "type": "string", "description": "С dns-01: пауза до проверки записи." }));
+    props.insert(k("dns_check"), json!({ "type": "boolean", "default": false, "description": "С dns-01: искать TXT-запись у резолверов из dns до выдачи (challenge-ready dns в HAProxy)." }));
     props.insert(k("dns_timeout"), json!({ "type": "string", "description": "Сколько ждать сигнала или записи (10m)." }));
     props.insert(k("key_curve"), json!({ "type": "string", "enum": ["P-256", "P-384"], "default": "P-256", "description": "Кривая ключа сертификата." }));
     props.insert(k("profile"), json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Профиль сертификата, который просит CA." }));
@@ -512,6 +517,7 @@ fn global_tls_schema() -> Value {
         "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке." },
         "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." },
         "key_del_ext": { "type": "boolean", "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy)." },
+        "acme_dns_check": { "type": "boolean", "default": false, "description": "С dns-01: проверять TXT-запись через резолверы из dns (challenge-ready dns)." },
         "acme_scheduler": { "type": "string", "enum": ["auto", "off"], "default": "auto", "description": "auto: сертификаты продлеваются сами; off: только по команде acme renew (acme.scheduler в HAProxy)." },
         "acme_provider_name": { "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name)." },
         "acme_vars": { "type": "string", "maxLength": 256, "description": "Текст для внешней программы (acme-vars)." },
@@ -551,6 +557,7 @@ fn log_schema() -> Value {
             "description": "Директивы syslog в синтаксисе HAProxy `log` без слова log, например \"udp@10.0.0.5:514 local0 info\". Каждая строка журнала доступа уходит во все цели.",
             "items": { "type": "string", "minLength": 1 }
         },
+        "to": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" }, "description": "Имена секций loggers: строки журнала уходят и в них тоже." },
         "send_hostname": { "type": "string", "pattern": "^[!-~]{1,255}$", "description": "Имя узла в заголовке syslog: default (run.node или имя компьютера), off (без имени) или своё имя. По умолчанию default." },
         "format_sd": { "type": "string", "pattern": "^\\[", "maxLength": 4096, "description": "Structured data RFC 5424 для строк в формате rfc5424, строка log-format, начинающаяся с [. Значения экранируются, клиент не может закрыть блок." }
     }), &[])
@@ -754,6 +761,7 @@ fn tcp_listener_schema() -> Value {
         "persist_rdp_cookie": { "anyOf": [{ "type": "boolean" }, { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }], "description": "persist rdp-cookie(<имя>): сервер, названный RDP-cookie клиента (адрес и порт), берётся даже если он недоступен. true — имя msts." },
         "hash": { "$ref": "#/$defs/hash", "description": "Для balance hash и rdp-cookie: hash-type, hash-balance-factor." },
         "allbackups": { "type": "boolean", "default": false, "description": "allbackups: все резервные серверы принимают клиентов, а не только первый свободный." },
+        "server_state": { "type": "string", "description": "Откуда читается состояние серверов пула при старте: global, off или путь к файлу состояния." },
         "fullconn": { "type": "integer", "minimum": 1, "description": "Нагрузка, при которой серверы с minconn доходят до max_connections. Без неё: 10 % от max_connections слушателя." },
         "accept_proxy": { "anyOf": [{ "type": "boolean" }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
         "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
@@ -777,7 +785,7 @@ fn tcp_listener_schema() -> Value {
 fn tcp_route_schema() -> Value {
     const POOL: &[&str] = &[
         "to", "balance", "hash", "health", "backend_tls", "server_socket", "stick", "use_server", "force_persist", "persist", "redispatch",
-        "allbackups", "fullconn", "persist_rdp_cookie", "send_proxy", "retries", "abort_on_close", "alerts",
+        "allbackups", "fullconn", "persist_rdp_cookie", "send_proxy", "retries", "abort_on_close", "alerts", "server_state",
     ];
     let listener = tcp_listener_schema();
     let mut props = serde_json::Map::new();

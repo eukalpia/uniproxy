@@ -81,15 +81,27 @@ pub(crate) fn finished(
     // `do-log` lines come first: the rules wrote them while the request was going on.
     if let (Some(t), Some(logs), Some(line)) = (txn, &w.log, line) {
         let asked = t.do_logs();
-        if let Some(spec) = w.svc.log.for_site(site.map(SiteId::index)).filter(|_| !asked.is_empty())
-            && let Some(log) = logs.get(spec.handle)
-        {
-            for (profile, phase) in asked {
+        if let Some(spec) = w.svc.log.for_site(site.map(SiteId::index)).filter(|_| !asked.is_empty()) {
+            for (profile, phase, to) in asked {
                 let out = profile.as_deref().and_then(|name| w.svc.log_profiles.of(name, phase));
-                match out {
-                    Some(out) if out.drop => {}
-                    Some(out) => write_log(w, log, spec, Level::Info, conn, reached, line, ex, txn, came, out.format.as_ref()),
-                    None => write_log(w, log, spec, Level::Info, conn, reached, line, ex, txn, came, None),
+                let (format, tagged) = match out {
+                    Some(out) if out.drop => continue,
+                    Some(out) => (out.format.as_ref(), out.handle),
+                    None => (None, None),
+                };
+                // `do-log to` sends the line to its lists only; a profile with a tag to its tag's handle;
+                // otherwise it is the line of the site.
+                let targets: Vec<usize> = if !to.is_empty() {
+                    to.iter().filter_map(|name| w.svc.log.list_handle(name)).collect()
+                } else if let Some(handle) = tagged {
+                    vec![handle]
+                } else {
+                    std::iter::once(spec.handle).chain(spec.to.iter().copied()).collect()
+                };
+                for handle in targets {
+                    if let Some(log) = logs.get(handle) {
+                        write_log(w, log, spec, Level::Info, conn, reached, line, ex, txn, came, format);
+                    }
                 }
             }
         }
@@ -100,6 +112,11 @@ pub(crate) fn finished(
         && let Some(level) = level(w, site, spec, ex, txn)
     {
         write_log(w, log, spec, level, conn, reached, line, ex, txn, came, None);
+        for &handle in &spec.to {
+            if let Some(extra) = logs.get(handle) {
+                write_log(w, extra, spec, level, conn, reached, line, ex, txn, came, None);
+            }
+        }
         // `%lc` of the next line counts this one (log.c increments after the line is built).
         if let Some(written) = &w.svc.log.written {
             written[usize::from(conn.tls.is_some())].fetch_add(1, Relaxed);

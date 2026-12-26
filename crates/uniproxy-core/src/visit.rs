@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_rt::Handle;
-use uniproxy_rules::{Edits, LogLevel, Packets, Phase, Vars};
+use uniproxy_rules::{DoLog, Edits, LogLevel, Packets, Vars};
 
 use crate::front_rules::Guest;
 use crate::greeting::{ClientTls, Ends};
@@ -79,8 +79,8 @@ pub struct Visit {
     pub refused: bool,
 }
 
-/// A `do-log` call: the profile, and the rule set that made it.
-pub type Asked = (Option<String>, Phase);
+/// A `do-log` call: the profile, the rule set that made it, and the `loggers` lists it goes to.
+pub type Asked = DoLog;
 
 impl Visit {
     /// It is over: nothing became of it.

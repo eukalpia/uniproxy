@@ -30,6 +30,8 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "key_del_ext",
     "session_lifetime",
     "session_cache",
+    "certificate_compression",
+    "max_record",
     "ocsp",
     "acme_eab",
     "acme_profile",
@@ -39,6 +41,7 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "acme_dns_delay",
     "acme_dns_cli",
     "acme_dns_timeout",
+    "acme_dns_check",
     "acme_provider_name",
     "acme_vars",
     "acme_scheduler",
@@ -82,6 +85,12 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
     }
     if let Some(e) = get(entries, "session_cache") {
         policy.session_cache = typed(d, &e.value, |s| value::parse_count_in(s, "session_cache", 0, 10_000_000))?;
+    }
+    if let Some(e) = get(entries, "certificate_compression") {
+        policy.certificate_compression = bool_value(d, &e.value)?;
+    }
+    if let Some(e) = get(entries, "max_record") {
+        policy.max_record = Some(typed(d, &e.value, |s| value::parse_count_in(s, "max_record", 256, 16_384))? as u16);
     }
     let certs = match get(entries, "certs") {
         Some(e) => decode_cert_paths(d, &e.value)?,
@@ -142,6 +151,7 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         acme_dns_delay: acme.dns_delay,
         acme_dns_cli: acme.dns_cli,
         acme_dns_timeout: acme.dns_timeout,
+        acme_dns_check: acme.dns_check,
         acme_provider_name: acme.provider_name,
         acme_vars: acme.vars,
         acme_scheduler,

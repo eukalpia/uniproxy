@@ -14,6 +14,8 @@ use uniproxy_rt::{self as rt, note};
 use uniproxy_tls::ListenerCerts;
 
 use super::eab;
+use super::dns_txt;
+use super::files::Files;
 
 const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 /// The section of the `tls.acme_*` keys, as `acme status` shows it.
@@ -90,15 +92,25 @@ pub(crate) struct Acme {
     certs: ListenerCerts,
     /// `acme_scheduler: auto`: due rounds run by themselves. Off: only `acme renew` starts one.
     scheduler: bool,
+    /// The servers of `dns`: where `challenge-ready dns` looks the TXT records up.
+    dns: Vec<std::net::SocketAddr>,
 }
 
 /// The plans of the sections that the sites and the `crt_store` entries use, in the order of the
 /// configuration: `default` (the `tls.acme_*` keys) first. `auto` pairs each site's host with its
 /// section. A host that a `crt_store` entry names is issued by that entry, not on its own.
-pub(super) fn plans(config: &uniproxy_config::Config, auto: &[(String, String)]) -> Vec<Plan> {
-    let base = config.tls.storage.clone().unwrap_or_else(default_storage);
-    let sections = std::iter::once((DEFAULT_SECTION.to_string(), config.tls.default_acme(), base.clone())).chain(
-        config.acme.iter().map(|a| (a.name.clone(), a.section.clone(), base.join(&a.name))),
+pub(super) fn plans(config: &uniproxy_config::Config, auto: &[(String, String)], files: Files<'_>) -> Vec<Plan> {
+    let base = files.path(&config.tls.storage.clone().unwrap_or_else(default_storage));
+    let resolved = |mut settings: AcmeSection| {
+        settings.account_key = settings.account_key.map(|p| files.path(&p));
+        if let Some(eab) = &mut settings.eab {
+            eab.key_id_file = files.path(&eab.key_id_file);
+            eab.mac_key_file = files.path(&eab.mac_key_file);
+        }
+        settings
+    };
+    let sections = std::iter::once((DEFAULT_SECTION.to_string(), resolved(config.tls.default_acme()), base.clone())).chain(
+        config.acme.iter().map(|a| (a.name.clone(), resolved(a.section.clone()), base.join(&a.name))),
     );
     let store = &config.tls.crt_store;
     let covered = |host: &str| store.iter().any(|e| e.domains.iter().any(|d| d == host));
@@ -230,12 +242,13 @@ struct Runner {
     /// `acme renew` requests for a section whose round is running: they wait for it.
     waiting: RefCell<Vec<String>>,
     scheduler: bool,
+    dns: Vec<std::net::SocketAddr>,
 }
 
 impl Acme {
     /// For the sections `plans`. Those with a certificate from before are served at once (after
     /// the caller publishes them).
-    pub(super) fn new(plans: Vec<Plan>, certs: ListenerCerts, scheduler: bool) -> Acme {
+    pub(super) fn new(plans: Vec<Plan>, certs: ListenerCerts, scheduler: bool, dns: Vec<std::net::SocketAddr>) -> Acme {
         let mut rows = Vec::new();
         for plan in &plans {
             serve_auto(&certs, &plan.orders, &plan.storage);
@@ -249,7 +262,7 @@ impl Acme {
                 rows.push(CertRow { name: order.cert.clone(), section: plan.name.clone(), running: false, expires, scheduled, dns01 });
             }
         }
-        Acme { challenges: ChallengeStore::new(), control: Control::new(rows), plans, certs, scheduler }
+        Acme { challenges: ChallengeStore::new(), control: Control::new(rows), plans, certs, scheduler, dns }
     }
 
     /// The control of the runtime commands. Taken before [`run`](Self::run) consumes the task.
@@ -268,6 +281,7 @@ impl Acme {
             certs: self.certs,
             waiting: RefCell::new(Vec::new()),
             scheduler: self.scheduler,
+            dns: self.dns,
         });
         loop {
             let asked = runner.control.take_renew_requests();
@@ -397,6 +411,8 @@ impl Runner {
         cfg.dns_timeout = s.dns_timeout.unwrap_or(Duration::from_secs(600));
         cfg.eab_files = s.eab.as_ref().map(eab::files);
         cfg.provider_name = s.provider_name.clone();
+        cfg.dns_check = s.dns_check;
+        cfg.txt = Some(dns_txt::source(self.dns.clone()));
         cfg.vars = s.vars.clone();
         // Test CAs (Pebble, a private ACME server) bring their own root.
         cfg.roots = match std::env::var_os("UNIPROXY_ACME_CA_ROOT") {
@@ -412,6 +428,19 @@ impl Runner {
 mod tests {
     use super::*;
     use super::publicly_certifiable as ok;
+
+    #[test]
+    fn account_key_eab_files_and_storage_start_from_the_configuration_directory() {
+        let src = "tls: {acme_account_key: acct.key, acme_eab: {key_id_file: kid, mac_key_file: mac}, storage: st}\nsites:\n  a.example.com:\n    to: a:1\n";
+        let cfg = uniproxy_config::from_yaml(src, "config.yaml").unwrap();
+        let dir = Path::new("/etc/uniproxy");
+        let plans = plans(&cfg, &[("default".to_string(), "a.example.com".to_string())], Files::of(Some(dir)));
+        let s = &plans[0].settings;
+        assert_eq!(s.account_key, Some(PathBuf::from("/etc/uniproxy/acct.key")));
+        let eab = s.eab.as_ref().unwrap();
+        assert_eq!((eab.key_id_file.clone(), eab.mac_key_file.clone()), (PathBuf::from("/etc/uniproxy/kid"), PathBuf::from("/etc/uniproxy/mac")));
+        assert_eq!(plans[0].storage, PathBuf::from("/etc/uniproxy/st"));
+    }
 
     #[test]
     fn a_failing_name_waits_longer_each_time_up_to_six_hours() {

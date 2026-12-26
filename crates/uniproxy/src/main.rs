@@ -17,6 +17,7 @@ mod cli;
 mod lifecycle;
 mod open_files;
 mod server_state;
+mod stats_file;
 mod servers;
 mod newcomers;
 mod services;
@@ -140,6 +141,9 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     // With no master, this process writes its own state, from here on without the rights it had.
     if !worker && let Some(state) = config.server_state.as_ref().filter(|s| s.save) {
         server_state::check_dir(&server_state::path_of(state, args.source.dir()))?;
+    }
+    if let Some(file) = &config.stats_file {
+        server_state::check_dir(&stats_file::path_of(file, args.source.dir()))?;
     }
     services::Services::check_rights(rights, &config)?;
     let cpus = pinned_cpus(&config)?;

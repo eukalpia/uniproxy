@@ -91,6 +91,8 @@ impl std::error::Error for ClaimError {}
 pub struct RegistryBuilder {
     frontends: Vec<String>,
     backends: Vec<String>,
+    frontend_guids: Vec<Option<String>>,
+    backend_guids: Vec<Option<String>>,
 }
 
 impl RegistryBuilder {
@@ -102,13 +104,25 @@ impl RegistryBuilder {
     /// Adds a frontend.
     pub fn frontend(&mut self, name: impl Into<String>) -> FrontendId {
         self.frontends.push(name.into());
+        self.frontend_guids.push(None);
         FrontendId(u32::try_from(self.frontends.len() - 1).expect("too many frontends"))
     }
 
     /// Adds a backend.
     pub fn backend(&mut self, name: impl Into<String>) -> BackendId {
         self.backends.push(name.into());
+        self.backend_guids.push(None);
         BackendId(u32::try_from(self.backends.len() - 1).expect("too many backends"))
+    }
+
+    /// Gives a frontend its HAProxy `guid`, the name of its line in the stats file.
+    pub fn frontend_guid(&mut self, id: FrontendId, guid: impl Into<String>) {
+        self.frontend_guids[id.index()] = Some(guid.into());
+    }
+
+    /// Gives a backend its HAProxy `guid`, the name of its line in the stats file.
+    pub fn backend_guid(&mut self, id: BackendId, guid: impl Into<String>) {
+        self.backend_guids[id.index()] = Some(guid.into());
     }
 
     /// Validates names and allocates the counters of every thread.
@@ -131,6 +145,8 @@ impl RegistryBuilder {
             servers: Mutex::new(vec![Vec::new(); self.backends.len()]),
             frontend_names: self.frontends,
             backend_names: self.backends,
+            frontend_guids: self.frontend_guids,
+            backend_guids: self.backend_guids,
             block: Arc::new(Block::new(layout.slots(), threads, clears.clone())),
             claims: (0..threads).map(|_| Arc::new(AtomicBool::new(false))).collect(),
             clears,
@@ -154,6 +170,9 @@ pub struct Registry {
     epoch: Instant,
     pub(crate) frontend_names: Vec<String>,
     pub(crate) backend_names: Vec<String>,
+    /// The `guid` of each frontend and backend, if it has one.
+    pub(crate) frontend_guids: Vec<Option<String>>,
+    pub(crate) backend_guids: Vec<Option<String>>,
     /// The servers of each backend, in the order in which they came.
     servers: Mutex<Vec<Vec<Arc<Tally>>>>,
     /// The counters of the frontends and backends.
@@ -195,12 +214,17 @@ impl Registry {
     /// # Panics
     /// Panics if `backend` is not from this registry.
     pub fn add_server(&self, backend: BackendId, name: &str, backup: bool, state: ServerState) -> Result<Arc<Tally>, BuildError> {
+        self.add_server_with_guid(backend, name, backup, state, None)
+    }
+
+    /// [`Registry::add_server`] for a server with an HAProxy `guid`: its line in the stats file.
+    pub fn add_server_with_guid(&self, backend: BackendId, name: &str, backup: bool, state: ServerState, guid: Option<&str>) -> Result<Arc<Tally>, BuildError> {
         let mut servers = self.servers();
         let there = &mut servers[backend.index()];
         if there.iter().any(|t| t.name == name) {
             return Err(BuildError::DuplicateServer { backend: self.backend_names[backend.index()].clone(), server: name.into() });
         }
-        let tally = Arc::new(Tally::new((backend, name.into(), backup), state, self.threads(), self.clears.clone()));
+        let tally = Arc::new(Tally::new((backend, name.into(), backup, guid.map(Into::into)), state, self.threads(), self.clears.clone()));
         let at = there.partition_point(|t| t.state().id <= state.id);
         there.insert(at, tally.clone());
         Ok(tally)

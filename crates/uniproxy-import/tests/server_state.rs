@@ -35,17 +35,18 @@ fn a_second_state_file_is_an_error_at_its_line() {
 }
 
 #[test]
-fn what_one_file_cannot_say_is_named_with_its_line() {
+fn a_backend_that_loads_no_state_keeps_the_global_file_for_the_others() {
     let src = format!(
         "global\n\x20   server-state-file /var/lib/haproxy/s\n{BACKEND}\
          \x20   load-server-state-from-file none\n\x20   server-state-file-name app.state\n"
     );
     let (cfg, d) = ok(&src);
     assert!(cfg.server_state.is_some());
-    let line_none = src.lines().position(|l| l.contains("load-server-state-from-file none")).unwrap() + 1;
-    let line_name = src.lines().position(|l| l.contains("server-state-file-name")).unwrap() + 1;
-    assert!(has_warning(&d, line_none, "load-server-state-from-file none"));
-    assert!(has_warning(&d, line_name, "server-state-file-name"));
+    assert!(cfg.sites.iter().flat_map(|s| &s.routes).all(|r| match &r.action {
+        uniproxy_config::model::Action::Proxy(p) => p.server_state == uniproxy_config::model::PoolState::Off,
+        _ => true,
+    }));
+    assert!(!d.iter().any(|x| x.message.contains("server-state")), "carried as it is: {d:?}");
 }
 
 #[test]

@@ -63,6 +63,7 @@ impl AcmeClient {
                     let identifier = if authz.wildcard { format!("*.{}", authz.identifier) } else { authz.identifier.clone() };
                     self.dns.insert(&identifier, &key_auth)?;
                     published.domains.push(authz.identifier.clone());
+                    published.records.push((crate::dns01::record_name(&authz.identifier), crate::dns01::txt_value(&key_auth)));
                     let provider = self.provider_name.as_deref().map(|p| format!(" provider-name \"{p}\"")).unwrap_or_default();
                     let vars = self.vars.as_deref().map(|v| format!(" acme-vars \"{v}\"")).unwrap_or_default();
                     uniproxy_rt::note!(
@@ -128,10 +129,40 @@ impl AcmeClient {
                 uniproxy_rt::sleep(POLL_MIN).await;
             }
         }
+        // HAProxy's order: the operator, then the delay, then the lookups.
         if let Some(delay) = self.dns_delay {
             uniproxy_rt::sleep(delay).await;
         }
+        if self.dns_check {
+            self.wait_for_txt(published).await?;
+        }
         Ok(())
+    }
+
+    /// `challenge-ready dns`: every record must be seen with its value at the resolvers, within
+    /// `dns_timeout`. A lookup that fails counts as not seen yet.
+    async fn wait_for_txt(&self, published: &Published) -> Result<(), Error> {
+        let Some(txt) = self.txt.clone() else {
+            return Err(Error::Failed("challenge-ready dns: no resolvers are configured for the lookup".into()));
+        };
+        let limit = Instant::now() + self.dns_timeout;
+        loop {
+            let mut all_seen = true;
+            for (record, value) in &published.records {
+                let seen = match txt.0.lookup(record).await {
+                    Ok(values) => values.iter().any(|v| v.as_slice() == value.as_bytes()),
+                    Err(_) => false,
+                };
+                all_seen &= seen;
+            }
+            if all_seen {
+                return Ok(());
+            }
+            if Instant::now() >= limit {
+                return Err(Error::Failed(format!("the TXT records were not seen at the resolvers within {:?}", self.dns_timeout)));
+            }
+            uniproxy_rt::sleep(POLL_MIN).await;
+        }
     }
 }
 
@@ -141,6 +172,8 @@ pub(super) struct Published {
     pub(super) tokens: Vec<String>,
     pub(super) dns: DnsChallenges,
     pub(super) domains: Vec<String>,
+    /// The TXT records of dns-01 as (name, value), for the lookup of `dns_check`.
+    pub(super) records: Vec<(String, String)>,
     /// Open TLS-ALPN-01 challenges; they end when this is dropped.
     pub(super) alpn: Vec<uniproxy_tls::AlpnChallenge>,
 }

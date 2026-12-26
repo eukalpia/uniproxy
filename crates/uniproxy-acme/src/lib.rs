@@ -40,6 +40,7 @@ mod renewal;
 mod storage;
 mod temp;
 mod tls_alpn;
+mod txt;
 #[cfg(test)]
 mod net_tests;
 #[cfg(test)]
@@ -58,4 +59,5 @@ pub use error::{Error, Problem};
 pub use renewal::{expiry_and_renewal, needs_renewal};
 pub use storage::pair_paths;
 pub use temp::temporary;
+pub use txt::{LookupFuture, TxtLookup, TxtSource};
 pub use uniproxy_tls::RootsChoice;

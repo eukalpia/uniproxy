@@ -91,6 +91,7 @@ fn names(certs: &[CertSource]) -> String {
         .map(|c| match c {
             CertSource::File(p) | CertSource::Dir(p) | CertSource::CrtList(p) | CertSource::Default(p) => p.clone(),
             CertSource::Pair { cert, .. } => cert.clone(),
+            CertSource::Acme(section) => format!("ACME {section}"),
         })
         .collect::<Vec<_>>()
         .join(", ")

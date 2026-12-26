@@ -86,6 +86,8 @@ pub struct Config {
     pub resolvers: Vec<(String, Resolver)>,
     /// `log_profiles`: the lines of `do-log profile <name>`, by name.
     pub log_profiles: Vec<(String, LogProfile)>,
+    /// `loggers`: named lists of syslog targets, for `log to <name>` and `do-log to <name>`.
+    pub loggers: Vec<(String, Vec<RuleText>)>,
     /// The sections of the top-level `acme` block, in the order of the file.
     pub acme: Vec<NamedAcme>,
     /// Сайты в порядке объявления в файле.
@@ -100,6 +102,9 @@ pub struct Config {
     pub api: ApiConfig,
     /// `server_state`: where the state of the servers is kept (HAProxy `server-state-file`).
     pub server_state: Option<ServerStateFile>,
+    /// `stats_file`: the counters are read from it at start, and written to it at a graceful stop
+    /// (HAProxy `stats-file`). A relative path is relative to the directory of the configuration.
+    pub stats_file: Option<std::path::PathBuf>,
     /// Stick-таблицы (HAProxy `stick-table`), общие для всех сайтов.
     pub stick_tables: Vec<StickTableDef>,
     /// Ограничения скорости (HAProxy `filter bwlim-in` и `bwlim-out`), общие для всех сайтов и

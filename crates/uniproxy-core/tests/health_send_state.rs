@@ -3,7 +3,9 @@
 
 use crate::support::check_all;
 
+use std::cell::Cell;
 use std::net::SocketAddr;
+use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_acl::cond::AclSet;
@@ -13,17 +15,21 @@ use uniproxy_core::health::CheckParams;
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_rt::{self as rt, TcpListener};
 
-/// A fake that answers 200 when the request has `header` and 400 otherwise.
+/// A fake that answers 200 from the first request with `header` on, and 400 before. (The next check of
+/// a server that is up says other things than the one that got it up.)
 fn wants(header: &'static str) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
+    let seen = Rc::new(Cell::new(false));
     rt::spawn(async move {
         while let Ok((s, _)) = l.accept().await {
+            let seen = seen.clone();
             rt::spawn(async move {
                 let (r, buf) = s.recv(rt::buf_pool().get()).await;
                 let Ok(n) = r else { return };
                 let req = String::from_utf8_lossy(&buf.as_slice()[..n]).to_string();
-                let status = if req.contains(header) { "200 OK" } else { "400 Bad" };
+                seen.set(seen.get() || req.contains(header));
+                let status = if seen.get() { "200 OK" } else { "400 Bad" };
                 let _ = s.send_all(Buf::from_vec(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").into_bytes())).await;
             });
         }

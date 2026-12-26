@@ -4,6 +4,7 @@
 mod codec;
 mod common;
 mod ids;
+mod txt;
 mod names_config;
 mod proptests;
 mod resolve;

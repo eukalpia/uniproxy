@@ -59,18 +59,26 @@ pub struct Built {
     pub https_opts: ListenOptions,
     /// What the HTTPS listener speaks: the default where there is none.
     pub tls: TlsPolicy,
+    /// The value of `tls.ocsp`.
+    pub ocsp: Option<String>,
     /// tls.certs: the files and directories that the frontends with a set of certificates use.
     pub tls_certs: Vec<uniproxy_config::model::CertRef>,
     /// tls.crt_lists: the crt-list files of the HTTPS frontends.
     pub tls_crt_lists: Vec<std::path::PathBuf>,
     /// tls.default_cert, of the HTTPS frontends.
     pub sni: listen::SniPolicy,
-    /// The `acme` section: tls.acme_ca and tls.acme_email.
-    pub acme: crate::acme::AcmeOut,
+    /// The `acme NAME` sections, in the order of the file.
+    pub acme: Vec<crate::acme::Named>,
+    /// The `load ... acme` entries of the crt-store sections, for tls.crt_store.
+    pub crt_store: Vec<crate::certstore::CrtStoreOut>,
+    /// `acme.scheduler` of the global section, as written: `auto` or `off`.
+    pub acme_scheduler: Option<String>,
     /// limits.max_connections, from maxconn in global.
     pub max_connections: Option<u32>,
     pub client_timeouts: timeouts::ClientTimeouts,
     pub log: LogConfig,
+    /// The `loggers NAME` sections: their targets, as the `log` lines write them.
+    pub loggers: Vec<(String, Vec<(String, usize)>)>,
     pub sites: Vec<Site>,
     pub tcp: Vec<TcpListener>,
     /// `listen.http3`: the address of HTTP/3, if there is one.
@@ -97,6 +105,8 @@ pub struct Built {
     pub worker_id: Option<String>,
     /// `server_state.file` of the output, from `server-state-file` joined with `server-state-base`.
     pub server_state: Option<String>,
+    /// `stats_file` of the output, from `stats-file`.
+    pub stats_file: Option<String>,
     /// `ssl-load-extra-del-ext`: the global `tls` block says `key_del_ext`.
     pub key_del_ext: bool,
     pub stop: crate::interp::stop::Stop,
@@ -262,8 +272,9 @@ pub fn build(
     share::backends(&mut sites);
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
-    let dns = dns::build(proxies, resolvers, cx);
+    let dns = dns::build(proxies, resolvers, globals.acme_dns_check, cx);
     let named = dns::named(proxies, resolvers, cx);
+    crate::server_state::join_bases(&mut sites, &mut tcp, globals.server_state_base.as_ref().map(|(b, _)| b.as_str()));
     Built {
         mailers: Vec::new(),
         peers: Vec::new(),
@@ -271,14 +282,18 @@ pub fn build(
         https: https.map(|(a, _)| a),
         http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
         https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
+        ocsp: cx.tls_defaults.ocsp.written(),
         tls: tls.map_or_else(|| cx.tls_defaults.all.clone(), |(t, _)| t),
         tls_certs: tls_certs.map(|(paths, _)| paths).unwrap_or_default(),
         tls_crt_lists: tls_crt_lists.map(|(paths, _)| paths).unwrap_or_default(),
         sni: sni.map(|(policy, _)| policy).unwrap_or_default(),
-        acme: crate::acme::AcmeOut::default(),
+        acme: Vec::new(),
+        crt_store: Vec::new(),
+        acme_scheduler: None,
         max_connections: logs.max_connections,
         client_timeouts: timeouts::of_clients(proxies, cx),
         log: logs.log,
+        loggers: Vec::new(),
         sites,
         tcp,
         http3: h3_listen,
@@ -293,6 +308,7 @@ pub fn build(
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
         worker_id: globals.worker_id.as_ref().map(|(id, _)| id.clone()),
         server_state: crate::server_state::file_of(globals),
+        stats_file: globals.stats_file.as_ref().map(|(f, _)| f.clone()),
         key_del_ext: globals.key_del_ext,
         stop: globals.stop,
         tune: globals.tune.clone(),

@@ -12,7 +12,14 @@ impl CertSource {
         match self {
             CertSource::File(p) | CertSource::Dir(p) | CertSource::CrtList(p) | CertSource::Default(p) => p,
             CertSource::Pair { cert, .. } => cert,
+            CertSource::Acme(section) => section,
         }
+    }
+
+    /// Whether the source is a certificate file (or a directory of them): a `crt-list` is read by
+    /// UniProxy, and what ACME issues has no file.
+    fn is_file(&self) -> bool {
+        !matches!(self, CertSource::CrtList(_) | CertSource::Acme(_))
     }
 
     /// The source as the configuration names it.
@@ -36,13 +43,13 @@ pub(super) fn default_cert(b: &Bind, cx: &mut Ctx<'_>) -> Option<CertRef> {
         }
         return None;
     }
-    let first = b.certs.first().filter(|s| !matches!(s, CertSource::CrtList(_)));
+    let first = b.certs.first().filter(|s| s.is_file());
     explicit.or(first).map(CertSource::cert_ref)
 }
 
-/// The sources that are certificate files; a `crt-list` is read by UniProxy, not here.
+/// The sources that are certificate files.
 pub(super) fn file_sources(b: &Bind) -> Vec<&CertSource> {
-    b.certs.iter().filter(|s| !matches!(s, CertSource::CrtList(_))).collect()
+    b.certs.iter().filter(|s| s.is_file()).collect()
 }
 
 /// The `crt-list` files of a bind, in order.
@@ -84,6 +91,10 @@ pub(super) fn of_tcp(b: &Bind, cx: &mut Ctx<'_>) -> Result<Option<TcpTls>, ()> {
     let client_auth = client_auth(b, cx)?;
     if !b.ssl {
         return Ok(None);
+    }
+    if b.certs.iter().any(|s| matches!(s, CertSource::Acme(_))) {
+        cx.diags.error(b.line, "сертификат, который выдаёт ACME, на TCP-фронтенде не переносится: UniProxy выдаёт сертификаты сайтам");
+        return Err(());
     }
     let policy = b.extra.tls_policy(b.line, cx).ok_or(())?;
     let cert = default_cert(b, cx);

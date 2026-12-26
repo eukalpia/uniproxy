@@ -624,6 +624,9 @@ fn pool_keys(out: &mut String, ind: &str, p: &TcpPool, timeouts: &str, with_to: 
     if p.allbackups {
         let _ = writeln!(out, "{ind}allbackups: true");
     }
+    if let Some(s) = persist::state_value(&p.server_state) {
+        let _ = writeln!(out, "{ind}server_state: {s}");
+    }
     if let Some(n) = p.fullconn {
         let _ = writeln!(out, "{ind}fullconn: {n}");
     }
@@ -645,8 +648,11 @@ pub fn render(built: &Built) -> String {
     acl_block(&mut out, "  ", &built.front.acls);
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
-    if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme, built.key_del_ext) {
+    if let Some(t) = listen::tls(&built.tls, built.ocsp.as_deref(), &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme, &built.crt_store, built.acme_scheduler.as_deref(), built.key_del_ext) {
         out.push_str(&t);
+    }
+    if let Some(a) = listen::acme_sections(&built.acme, &built.crt_store) {
+        out.push_str(&a);
     }
     if let Some(l) = limits::limits(built) {
         out.push_str(&l);
@@ -662,10 +668,22 @@ pub fn render(built: &Built) -> String {
     if let Some(l) = listen::log(&built.log) {
         out.push_str(&l);
     }
+    if !built.loggers.is_empty() {
+        out.push_str("loggers:\n");
+        for (name, targets) in &built.loggers {
+            let _ = writeln!(out, "  {}:", quote(name));
+            for (text, _) in targets {
+                let _ = writeln!(out, "    - {}", quote(text));
+            }
+        }
+    }
     run::run(&mut out, built);
     if let Some(file) = &built.server_state {
         // HAProxy never writes its state file: the operator does, so the output does not save either.
         out.push_str(&format!("server_state:\n  file: {}\n  save: false\n", quote(file)));
+    }
+    if let Some(file) = &built.stats_file {
+        out.push_str(&format!("stats_file: {}\n", quote(file)));
     }
     if built.dns != Dns::default() {
         dns::dns(&mut out, &built.dns);

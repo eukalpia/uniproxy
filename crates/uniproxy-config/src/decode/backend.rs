@@ -488,8 +488,10 @@ fn check_replicas(d: &mut Diags, entries: &[Entry], addr: &Address, pos: Pos) ->
         d.err(pos, "replicas имеет смысл только с именем: у IP-адреса один сервер", None);
         return false;
     }
+    // (`cookie: off` names none, and is for all of them.)
+    let names = |key: &str, e: &Entry| key != "cookie" || !matches!(&e.value.kind, Kind::Scalar { text, quoted: false } if text == "off");
     for key in ["name", "cookie", "id", "guid"] {
-        if let Some(e) = get(entries, key) {
+        if let Some(e) = get(entries, key).filter(|e| names(key, e)) {
             d.err(e.value.pos, format!("{key} называет один сервер, а здесь их может быть несколько"), None);
             return false;
         }

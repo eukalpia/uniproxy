@@ -31,6 +31,7 @@ mod lift;
 mod lexer;
 mod log_forwards;
 mod log_profiles;
+mod loggers_section;
 mod mailers;
 mod peers;
 mod read_file;
@@ -38,6 +39,7 @@ mod resolvers;
 mod rings;
 mod routes;
 mod server_state;
+mod stats_file;
 mod sections;
 mod server_line;
 mod time;
@@ -217,6 +219,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     }
     cx.unix_bind = globals.unix_bind.clone();
     let profiles = log_profiles::build(sections, cx.diags);
+    let loggers = loggers_section::build(sections, cx.diags);
     if let Some((name, line)) = globals.profile.clone() {
         let mut opts = interp::logging::LogOpts { profile: Some((name, line)), tag: globals.tag.clone(), ..Default::default() };
         log_profiles::apply(&mut opts, &profiles, cx.diags);
@@ -244,6 +247,8 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let named_checks = routes::health_named::build(sections, cx);
     let stores = certstore::build(sections, cx, bases::of(&globals).key.as_deref());
     let acme = acme::build(sections, cx.diags);
+    globals.acme_dns_check = acme.iter().find(|a| a.out.ready_dns).map(|a| a.line);
+    let crt_store = certstore::acme_entries(&stores);
 
     let fastcgi_apps = fcgi::apps(sections, cx.diags);
     let mut proxies: Vec<Proxy> = Vec::new();
@@ -288,10 +293,18 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     mailers::check_refs(&built, cx.diags);
     fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);
     built.fastcgi_apps = fastcgi_apps;
+    built.loggers = loggers;
     built.rings = rings;
     built.log_forwards = log_forwards;
     built.bandwidth = bandwidth;
-    built.acme = acme.unwrap_or_default();
+    for entry in &crt_store {
+        if !acme.iter().any(|a| a.name == entry.section) {
+            cx.diags.error(entry.line, format!("crt-store: load acme {}: нет секции acme {}", entry.section, entry.section));
+        }
+    }
+    built.acme = acme;
+    built.crt_store = crt_store;
+    built.acme_scheduler = globals.acme_scheduler.as_ref().map(|(v, _)| v.clone());
     Some(built)
 }
 
@@ -387,7 +400,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         }
         _ => {}
     }
-    if interp::tls_defaults::global(kw, args, d.line, cx) {
+    if interp::ocsp::global(kw, args, d.line, cx) || interp::tls_defaults::global(kw, args, d.line, cx) {
         return;
     }
     if kw.starts_with("tune.") || kw.starts_with("ssl-default-") || kw.starts_with("ssl-dh-") {
@@ -430,7 +443,12 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             _ => cx.diags.error(d.line, "ssl-server-verify: нужно none или required"),
         },
         "crt-base" => certstore::global_crt_base(d, cx, globals),
+        "acme.scheduler" => match args {
+            [v] if v.is("auto") || v.is("off") => globals.acme_scheduler = Some((v.text.clone(), d.line)),
+            _ => cx.diags.error(d.line, "acme.scheduler: нужно auto или off"),
+        },
         "server-state-base" | "server-state-file" => server_state::global(d, cx, globals),
+        "stats-file" => stats_file::global(d, cx, globals),
         // Read by the `peers` sections, which name the member that is this machine.
         "localpeer" => {}
         "lua-load"

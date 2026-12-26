@@ -22,6 +22,7 @@ pub(super) const SECTION_KEYS: &[&str] = &[
     "dns_delay",
     "dns_cli",
     "dns_timeout",
+    "dns_check",
     "provider_name",
     "vars",
 ];
@@ -90,7 +91,11 @@ pub(super) fn decode_acme_keys(d: &mut Diags, entries: &[Entry], prefix: &str, p
         Some(e) => Some(typed(d, &e.value, value::parse_duration)?),
         None => None,
     };
-    match (challenge, dns_delay.is_some() || dns_cli) {
+    let dns_check = match get(entries, &key("dns_check")) {
+        Some(e) => bool_value(d, &e.value)?,
+        None => false,
+    };
+    match (challenge, dns_delay.is_some() || dns_cli || dns_check) {
         (AcmeChallengeType::Dns01, false) => {
             d.err(
                 pos,
@@ -107,7 +112,7 @@ pub(super) fn decode_acme_keys(d: &mut Diags, entries: &[Entry], prefix: &str, p
     }
     let provider_name = free_text(d, entries, &key("provider_name"))?;
     let vars = free_text(d, entries, &key("vars"))?;
-    Some(AcmeSection { email, ca, eab, profile, key_curve, account_key, challenge, dns_delay, dns_cli, dns_timeout, provider_name, vars })
+    Some(AcmeSection { email, ca, eab, profile, key_curve, account_key, challenge, dns_delay, dns_cli, dns_timeout, dns_check, provider_name, vars })
 }
 
 /// A text for the external DNS tool: printed in quotes, so no control characters and no double quote.

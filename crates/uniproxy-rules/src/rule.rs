@@ -174,7 +174,7 @@ impl RuleSet {
     /// Whether a rule leaves something for later: a variable, or the level of the log line.
     pub fn leaves_state(&self) -> bool {
         self.rules.iter().any(|r| {
-            r.effects.vars || !r.effects.captures.is_empty() || matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_) | Action::SetLogLevel(_) | Action::Resolve(_) | Action::DoLog(_))
+            r.effects.vars || !r.effects.captures.is_empty() || matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_) | Action::SetLogLevel(_) | Action::Resolve(_) | Action::CheckCert { .. } | Action::DoLog(..))
         })
     }
 
@@ -227,8 +227,16 @@ impl RuleSet {
     /// The `log_profiles` that the `do-log` rules of this set name, with their places.
     pub fn log_profiles_used(&self) -> impl Iterator<Item = (&str, &Pos)> {
         self.rules.iter().filter_map(|r| match &r.action {
-            Action::DoLog(Some(name)) => Some((name.as_str(), &*r.pos)),
+            Action::DoLog(Some(name), _) => Some((name.as_str(), &*r.pos)),
             _ => None,
+        })
+    }
+
+    /// The `loggers` lists that the `do-log to` rules of this set name, with their places.
+    pub fn loggers_used(&self) -> impl Iterator<Item = (&str, &Pos)> {
+        self.rules.iter().flat_map(|r| match &r.action {
+            Action::DoLog(_, to) => to.iter().map(|name| (name.as_str(), &*r.pos)).collect::<Vec<_>>(),
+            _ => Vec::new(),
         })
     }
 
@@ -238,6 +246,11 @@ impl RuleSet {
             Action::Resolve(arg) => Some((arg.resolvers.as_str(), &*r.pos)),
             _ => None,
         })
+    }
+
+    /// Whether a rule asks for the standing of the client's certificate (`do-ocsp-request`).
+    pub fn checks_certs(&self) -> bool {
+        self.rules.iter().any(|r| matches!(r.action, Action::CheckCert { .. }))
     }
 
     /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`).
@@ -422,8 +435,11 @@ pub(crate) enum Action {
     SetBandwidth(Box<BandwidthArg>),
     /// `do-resolve(<var>,<resolvers>[,ipv4|ipv6]) <expr>`: the address of the name, into `var`.
     Resolve(Box<ResolveArg>),
+    /// `do-ocsp-request status-var <var> [reason-var <var>]`: the standing of the client's certificate.
+    CheckCert { status: String, reason: Option<String> },
     /// `do-log [profile <name>]`: a line of the log, written when the request ends.
-    DoLog(Option<String>),
+    /// `do-log`: the profile, and the `loggers` lists it goes to (none: the line of the log).
+    DoLog(Option<String>, Vec<String>),
 }
 
 /// What `do-resolve` has: the variable, the `resolvers` section, the family that goes first, and

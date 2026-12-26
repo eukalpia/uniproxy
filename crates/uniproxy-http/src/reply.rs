@@ -64,8 +64,8 @@ pub(crate) enum Wait {
     Body { enough: usize, time: Duration, no_fail: bool },
     /// A password is checked, off the event loop: the credentials of `header` in `list`.
     Password { list: String, header: Option<Vec<u8>> },
-    /// `do-resolve`: the name is looked up by the `resolvers` section.
-    Lookup(uniproxy_rules::Lookup),
+    /// Somebody else is asked (`do-resolve`, `do-ocsp-request`).
+    Lookup(uniproxy_rules::Question),
 }
 
 /// Where a rule evaluation stopped to wait: the list it was in (`in_route`: the route's rules,

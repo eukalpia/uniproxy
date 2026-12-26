@@ -65,6 +65,13 @@ fn server_cookie_value_goes_to_the_backend() {
 /// HAProxy's server without `cookie` has no cookie in a backend with one: `off` keeps that when the
 /// configuration is written out, and a dynamic cookie keeps the derived id.
 #[test]
+fn servers_from_a_service_record_go_with_cookies_of_the_backend() {
+    let (cfg, _) = ok(&app("    cookie SRV insert\n", "    server s1 10.0.0.1:8080 cookie one\n    server-template web 3 _http._tcp.app.example.com check\n"));
+    let backends = &only_proxy(&cfg, "a.example.com").backends;
+    assert_eq!((&backends[0].cookie, &backends[1].cookie), (&ServerCookie::Named("one".into()), &ServerCookie::Off));
+}
+
+#[test]
 fn a_server_without_a_cookie_is_off_unless_the_cookies_are_dynamic() {
     let (cfg, _) = ok(&app("    cookie SRV insert
 ", "    server s1 10.0.0.1:8080 cookie one

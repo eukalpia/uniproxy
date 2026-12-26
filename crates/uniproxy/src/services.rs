@@ -76,6 +76,8 @@ type ThreadLogs = Vec<Mutex<Option<Vec<LogHandle>>>>;
 struct TcpLayout {
     /// Index of the handle of the listener.
     logger: usize,
+    /// The handles of the lists the lines go to as well (`to`).
+    to: Vec<usize>,
     format: Arc<TcpFormat>,
 }
 
@@ -88,6 +90,8 @@ struct TcpLogs {
     handles: ThreadLogs,
     /// `log_profiles`, for the `do-log` lines of the rules of the listeners.
     profiles: Arc<uniproxy_http::log_line::Profiles>,
+    /// The `loggers` lists by name, for `do-log to` of the listeners.
+    named: Arc<Vec<(String, usize)>>,
 }
 
 struct Http {
@@ -153,6 +157,12 @@ impl Services {
             })
             .collect::<Result<Vec<_>, _>>()?;
         unread_lists(&acls)?;
+        let front = http.as_ref().is_some_and(|h| h.svc.checks_certs());
+        if front || tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.checks_certs())) {
+            let issuers = certs.clone();
+            let revocations = uniproxy_tls::Revocations::start(ocsp_policy(&config.tls.ocsp), move || issuers.client_issuers());
+            lookups.ask_about_certs(revocations.map_err(|e| format!("tls.ocsp: {e}"))?);
+        }
         for l in &tcp {
             note!("tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
         }
@@ -179,11 +189,11 @@ impl Services {
             .map(|(route, listener)| {
                 let Some(route) = route else { return Ok(None) };
                 let format = TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
-                Ok(Some(TcpLayout { logger: route.handle, format: Arc::new(format) }))
+                Ok(Some(TcpLayout { logger: route.handle, to: route.to.clone(), format: Arc::new(format) }))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let profiles = Arc::new(uniproxy_http::log_line::compile_profiles(&config.log_profiles, &acls)?);
-        let tcp_logs = TcpLogs { layouts, separate_errors: config.log.separate_errors, handles: handles(tcp.iter().any(|t| t.logging.on)), profiles };
+        let profiles = Arc::new(uniproxy_http::log_line::compile_profiles(&config.log_profiles, &acls, &routes.profile_tags)?);
+        let tcp_logs = TcpLogs { layouts, separate_errors: config.log.separate_errors, handles: handles(tcp.iter().any(|t| t.logging.on)), profiles, named: Arc::new(routes.loggers.clone()) };
         // They write until they are dropped, and then what they hold.
         lifecycle::at_the_end(move || drop(loggers));
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
@@ -218,12 +228,25 @@ impl Services {
         uniproxy_core::greeting::keep_what_rules_read();
         let of_tcp = tcp.iter().flat_map(|l| std::iter::once((l.pool.clone(), l.checks.clone())).chain(l.routes.iter().map(|r| (r.pool.clone(), r.checks.clone()))));
         let checked: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).collect();
-        if let Some(state) = &config.server_state {
+        // The routes and TCP pools with a state file of their own, then the global file.
+        let pool_files: Vec<(String, std::path::PathBuf)> = http.iter().flat_map(|h| h.svc.state_files()).chain(tcp.iter().flat_map(|l| l.state_files.clone())).collect();
+        if config.server_state.is_some() || !pool_files.is_empty() {
             let mut overviews: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
             if !config.tcp.is_empty() {
                 overviews.push(meters.overview().clone());
             }
-            crate::server_state::start(state, dir, overviews, &checked);
+            crate::server_state::start_pools(&pool_files, dir, &overviews, &checked);
+            if let Some(state) = &config.server_state {
+                crate::server_state::start(state, dir, overviews, &checked);
+            }
+        }
+        if let Some(file) = &config.stats_file {
+            let mut stats: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
+            if !config.tcp.is_empty() {
+                stats.push(meters.overview().clone());
+            }
+            crate::stats_file::start(file, dir, stats);
+            lifecycle::at_the_end(crate::stats_file::save);
         }
         // Now, for the threads begin with their clients whenever each of them is ready.
         let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
@@ -290,7 +313,8 @@ impl Services {
                         logging: l.logging,
                         separate_errors: self.tcp_logs.separate_errors,
                     };
-                    Some(tcp_log::journal(told, layout.format.clone(), logs.clone(), layout.logger, self.tcp_logs.profiles.clone()))
+                    let route = tcp_log::Route { logger: layout.logger, to: layout.to.clone(), named: self.tcp_logs.named.clone() };
+                    Some(tcp_log::journal(told, layout.format.clone(), logs.clone(), route, self.tcp_logs.profiles.clone()))
                 }
                 _ => None,
             };
