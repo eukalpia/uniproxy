@@ -32,14 +32,15 @@ const INTERMEDIATE_LIVES: i64 = 90 * DAY;
 const LEAF_LIVES: i64 = DAY;
 /// The clocks of clients may be behind ours by as much.
 const EARLIER: i64 = HOUR;
+/// Ours itself may be ahead by some hours at the first start, until it is set (it had the local time). Who may
+/// sign stays good when that is put right.
+const SIGNER_EARLIER: i64 = DAY;
 /// No clock that is right shows an earlier time (2026-01-01): a machine without a battery begins in 1970. A
-/// root that was made then would never be good.
+/// certificate that was made then would never be good.
 const OLDEST_NOW: i64 = 1_767_225_600;
 
 /// The most that is read of one of the files.
 const MOST_FILE: u64 = 64 * 1024;
-/// Another process that makes the same files needs less than this.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The authority, able to sign for the sites.
 pub struct Authority {
@@ -48,6 +49,7 @@ pub struct Authority {
     label: String,
     /// The certificate of the root, in PEM. (Its key is read only when it has to sign.)
     root: String,
+    root_begins: i64,
     root_ends: i64,
     signer: Signer,
 }
@@ -57,7 +59,10 @@ pub struct Leaf {
     /// It and the intermediate, in PEM.
     pub chain: String,
     pub key: String,
-    /// When it is time for the next one, in seconds since the epoch.
+    /// From when and until when it is good, in seconds since the epoch.
+    pub begins: i64,
+    pub ends: i64,
+    /// When it is time for the next one, if that is good for longer (see [`Authority::good_until`]).
     pub renew_at: i64,
 }
 
@@ -74,16 +79,16 @@ struct Signer {
 
 impl Authority {
     /// The authority in `dir`. What is missing there is made, once, however many processes ask at the same
-    /// time. `label`: the name of this machine.
+    /// time; `wait`: so long for another one that makes it. `label`: the name of this machine.
     ///
     /// Files that are damaged are an error: another root would be one that no client trusts.
-    pub fn open(dir: &Path, label: &str, now: SystemTime) -> Result<Authority, Error> {
+    pub fn open(dir: &Path, label: &str, now: SystemTime, wait: Duration) -> Result<Authority, Error> {
         let now = seconds(now);
         let label: String = label.chars().filter(|c| c.is_ascii_graphic()).take(20).collect();
         let root = match Signer::read(&dir.join(ROOT))? {
             Some(root) => root,
             None => {
-                let _held = lock(dir, LOCK_WAIT)?;
+                let _held = lock(dir, wait)?;
                 // Another one may have made it meanwhile.
                 match Signer::read(&dir.join(ROOT))? {
                     Some(root) => root,
@@ -91,21 +96,18 @@ impl Authority {
                 }
             }
         };
-        if now >= root.ends {
-            return Err(Error::Config(format!("the root in {} is no longer valid: remove the file, and a new one is made, which clients have to trust anew", dir.join(ROOT).display())));
-        }
         let signer = match Signer::read(&dir.join(INTERMEDIATE)) {
             Ok(Some(signer)) if signer.is_good(&root, now) => signer,
             // (A damaged one is made again: nobody but us knows it.)
             _ => {
-                let _held = lock(dir, LOCK_WAIT)?;
+                let _held = lock(dir, wait)?;
                 match Signer::read(&dir.join(INTERMEDIATE)) {
                     Ok(Some(signer)) if signer.is_good(&root, now) => signer,
                     _ => make_intermediate(dir, &label, &root, now)?,
                 }
             }
         };
-        Ok(Authority { dir: dir.to_path_buf(), label, root: root.cert, root_ends: root.ends, signer })
+        Ok(Authority { dir: dir.to_path_buf(), label, root: root.cert, root_begins: root.begins, root_ends: root.ends, signer })
     }
 
     /// The certificate of the root, in PEM: what clients have to trust.
@@ -113,15 +115,16 @@ impl Authority {
         &self.root
     }
 
-    /// When the root ends, in seconds since the epoch.
-    pub fn root_ends(&self) -> i64 {
-        self.root_ends
+    /// When the root begins and when it ends, in seconds since the epoch.
+    pub fn root_lives(&self) -> (i64, i64) {
+        (self.root_begins, self.root_ends)
     }
 
-    /// Takes another intermediate when it is time for one. `Err`: it could not, and goes on with the one it has.
+    /// Takes another intermediate when it is time for one, or when the clock was set to a time that the one it has
+    /// is not good for. `Err`: it could not, and goes on with the one it has, as long as that is good.
     pub fn refresh(&mut self, now: SystemTime) -> Result<(), Error> {
         let now = seconds(now);
-        if !self.signer.is_due(now) {
+        if self.signer.is_best(self.root_ends, now) {
             return Ok(());
         }
         let root = Signer::read(&self.dir.join(ROOT))?.ok_or_else(|| Error::Config(format!("{} is gone", self.dir.join(ROOT).display())))?;
@@ -134,9 +137,18 @@ impl Authority {
         Ok(())
     }
 
-    /// A certificate for `name`, with a key of its own.
+    /// Until when a certificate is good that is made now: not for longer than that of who signs it.
+    pub fn good_until(&self, now: SystemTime) -> i64 {
+        seconds(now).saturating_add(LEAF_LIVES).min(self.signer.ends)
+    }
+
+    /// A certificate for `name`, with a key of its own. `Err`: also when none can be made that is good now.
     pub fn issue(&self, name: &str, now: SystemTime) -> Result<Leaf, Error> {
-        let now = seconds(now);
+        let (now, ends) = (seconds(now), self.good_until(now));
+        let begins = (now - EARLIER).max(self.signer.begins);
+        if !(begins..ends).contains(&now) {
+            return Err(Error::Config(format!("certificate for {name}: by the clock of this machine the intermediate certificate in {} is not valid", self.dir.display())));
+        }
         let failed = |e: rcgen::Error| Error::Crypto(format!("certificate for {name}: {e}"));
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(failed)?;
         let mut params = CertificateParams::new(vec![name.to_owned()]).map_err(failed)?;
@@ -145,11 +157,15 @@ impl Authority {
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
-        let (begins, ends) = (now - EARLIER, (now + LEAF_LIVES).min(self.signer.ends));
         (params.not_before, params.not_after) = (moment(begins)?, moment(ends)?);
         let cert = params.signed_by(&key, &self.signer.issuer).map_err(failed)?;
-        Ok(Leaf { chain: format!("{}{}", cert.pem(), self.signer.cert), key: key.serialize_pem(), renew_at: renewal(begins, ends) })
+        Ok(Leaf { chain: format!("{}{}", cert.pem(), self.signer.cert), key: key.serialize_pem(), begins, ends, renew_at: renewal(begins, ends) })
     }
+}
+
+/// Whether the clock may show the right time. No certificate is made while it does not.
+pub fn clock_may_be_right(now: SystemTime) -> bool {
+    seconds(now) >= OLDEST_NOW
 }
 
 /// The certificate of the root that is in `dir`, in PEM. `None`: there is none yet.
@@ -175,7 +191,8 @@ impl Signer {
 
     fn parse(text: &str) -> Option<Signer> {
         const END: &str = "-----END CERTIFICATE-----";
-        let cert = &text[text.find("-----BEGIN CERTIFICATE-----")?..text.find(END)? + END.len()];
+        let cert = &text[text.find("-----BEGIN CERTIFICATE-----")?..];
+        let cert = &cert[..cert.find(END)? + END.len()];
         let der = CertificateDer::from_pem_slice(cert.as_bytes()).ok()?;
         let (_, x509) = x509_parser::parse_x509_certificate(&der).ok()?;
         let key = PrivatePkcs8KeyDer::from_pem_slice(text.as_bytes()).ok()?;
@@ -197,14 +214,15 @@ impl Signer {
         })
     }
 
-    fn is_due(&self, now: i64) -> bool {
-        now >= renewal(self.begins, self.ends)
+    /// Whether this intermediate is good now and another one would not be better: there is time left, or it lasts
+    /// as long as the root does.
+    fn is_best(&self, root_ends: i64, now: i64) -> bool {
+        (self.begins..self.ends).contains(&now) && (now < renewal(self.begins, self.ends) || self.ends >= root_ends)
     }
 
-    /// Whether this intermediate is of `root`, and there is some time left. (Each root has a name that no
-    /// other has.)
+    /// The same, and it is of `root`. (Each root has a name that no other has.)
     fn is_good(&self, root: &Signer, now: i64) -> bool {
-        self.signed_by == root.subject && now >= self.begins && !self.is_due(now)
+        self.signed_by == root.subject && self.is_best(root.ends, now)
     }
 }
 
@@ -237,10 +255,7 @@ fn name_of(what: &str, label: &str, now: i64) -> Result<String, Error> {
 }
 
 fn make_root(dir: &Path, label: &str, now: i64) -> Result<Signer, Error> {
-    if now < OLDEST_NOW {
-        return Err(Error::Config("the clock of this machine is years behind: no root is made before it is right".into()));
-    }
-    let params = authority(name_of("root", label, now)?, 1, now, now + ROOT_LIVES)?;
+    let params = authority(name_of("root", label, now)?, 1, now, now.saturating_add(ROOT_LIVES))?;
     let failed = |e| Error::Crypto(format!("root certificate: {e}"));
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(failed)?;
     let cert = params.self_signed(&key).map_err(failed)?.pem();
@@ -248,7 +263,10 @@ fn make_root(dir: &Path, label: &str, now: i64) -> Result<Signer, Error> {
 }
 
 fn make_intermediate(dir: &Path, label: &str, root: &Signer, now: i64) -> Result<Signer, Error> {
-    let params = authority(name_of("issuer", label, now)?, 0, now, (now + INTERMEDIATE_LIVES).min(root.ends))?;
+    if now >= root.ends {
+        return Err(Error::Config(format!("the root in {} is no longer valid: remove the file, and a new one is made, which clients have to trust anew", dir.join(ROOT).display())));
+    }
+    let params = authority(name_of("issuer", label, now)?, 0, now, now.saturating_add(INTERMEDIATE_LIVES).min(root.ends))?;
     let failed = |e| Error::Crypto(format!("intermediate certificate: {e}"));
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(failed)?;
     let cert = params.signed_by(&key, &root.issuer).map_err(failed)?.pem();
@@ -257,12 +275,15 @@ fn make_intermediate(dir: &Path, label: &str, root: &Signer, now: i64) -> Result
 
 /// A certificate that may sign others, `below` of them one below the other that may do so too.
 fn authority(name: String, below: u8, now: i64, ends: i64) -> Result<CertificateParams, Error> {
+    if now < OLDEST_NOW {
+        return Err(Error::Config("the clock of this machine is years behind: no certificate is made before it is right".into()));
+    }
     let mut params = CertificateParams::default();
     params.distinguished_name = called(Some(&name));
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(below));
     params.key_usages = signs();
     params.use_authority_key_identifier_extension = true;
-    (params.not_before, params.not_after) = (moment(now - EARLIER)?, moment(ends)?);
+    (params.not_before, params.not_after) = (moment(now - SIGNER_EARLIER)?, moment(ends)?);
     Ok(params)
 }
 

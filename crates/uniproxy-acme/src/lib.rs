@@ -74,7 +74,7 @@ pub use dns01::{DnsChallenges, Entry as DnsEntry};
 pub use dns_net::{DnsNet, Record};
 pub use error::{Error, Problem};
 pub use parse::check_dns_name;
-pub use internal::{Authority, Leaf, root_in};
+pub use internal::{Authority, Leaf, clock_may_be_right, root_in};
 pub use leftovers::sweep;
 pub use provider::{Accounts, Hidden, HookAuth, Provider, ProviderConfig, TsigSecret};
 pub use renewal::{expiry_and_renewal, needs_renewal, renewal_as_asked};
