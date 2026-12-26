@@ -157,10 +157,15 @@ pub async fn until<T>(c: &Connection, find: impl Fn(Event) -> Option<T>) -> T {
 
 /// [`until`], while the other end does its part.
 pub async fn until_with<T>(c: &Connection, other: &Connection, find: impl Fn(Event) -> Option<T>) -> T {
-    let (mut found, mut others) = (pin!(until(c, find)), pin!(work(other)));
+    beside(other, until(c, find)).await
+}
+
+/// What `work` gives, while `other` sends and receives.
+pub async fn beside<T>(other: &Connection, what: impl Future<Output = T>) -> T {
+    let (mut what, mut others) = (pin!(what), pin!(work(other)));
     poll_fn(|cx| {
         let _ = others.as_mut().poll(cx);
-        found.as_mut().poll(cx)
+        what.as_mut().poll(cx)
     })
     .await
 }
@@ -181,4 +186,15 @@ pub fn lost(event: Event) -> Option<Lost> {
 
 pub fn some_bytes(len: usize) -> Vec<u8> {
     (0..len as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect()
+}
+
+/// Waits until the endpoint has forgotten all of its connections.
+pub async fn settled(endpoint: &Endpoint) {
+    for _ in 0..10_000 {
+        if endpoint.connections() == 0 {
+            return;
+        }
+        rt::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("{} connections stay", endpoint.connections());
 }

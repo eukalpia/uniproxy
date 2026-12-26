@@ -41,6 +41,7 @@ pub(super) struct ClientPem {
     ca: Vec<u8>,
     crl: Option<(String, Vec<u8>)>,
     required: bool,
+    ignored: uniproxy_tls::Ignored,
     ca_names: bool,
     /// `ca_verify`: trusted for chains only (see `ClientAuthPem::verify_pem`).
     verify: Option<Vec<u8>>,
@@ -55,6 +56,7 @@ impl ClientPem {
             ca: (&self.ca_name, &self.ca),
             crl,
             required: self.required,
+            ignored: self.ignored,
             ca_names: self.ca_names,
             verify: self.verify.as_deref(),
             alpn,
@@ -218,7 +220,7 @@ impl<'a> Files<'a> {
             Some(p) => Some(self.read(p, &format!("{place}: client_auth.ca_verify"))?),
             None => None,
         };
-        Ok(ClientPem { ca_name: c.ca.display().to_string(), ca, crl, required: c.required, ca_names: c.ca_names, verify })
+        Ok(ClientPem { ca_name: c.ca.display().to_string(), ca, crl, required: c.required, ignored: c.ignored, ca_names: c.ca_names, verify })
     }
 
     /// The CA certificates of a `ca-file`: the PEM file, or every `.pem`, `.crt`, `.cer` (and
@@ -305,7 +307,7 @@ mod tests {
         std::fs::write(cas.join("a.pem"), one.cert.pem()).unwrap();
         std::fs::write(cas.join(".hidden.pem"), one.cert.pem()).unwrap();
         std::fs::write(cas.join("notes.txt"), "not a certificate").unwrap();
-        let auth = ClientAuth { ca: PathBuf::from("cas"), required: true, crl: None, ca_names: true, ca_verify: None };
+        let auth = ClientAuth { ca: PathBuf::from("cas"), required: true, crl: None, ca_names: true, ca_verify: None, ignored: Default::default() };
         let got = Files::of(Some(&dir)).client_auth(&auth, "bind");
         std::fs::remove_dir_all(&dir).ok();
         let got = got.unwrap();

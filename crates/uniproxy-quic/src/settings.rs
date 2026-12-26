@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use quinn_proto::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use quinn_proto::{ClientConfig, EndpointConfig, IdleTimeout, ServerConfig, TransportConfig, VarInt};
+use quinn_proto::{ClientConfig, EndpointConfig, IdleTimeout, ServerConfig, TransportConfig, ValidationTokenConfig, VarInt};
 use ring::{digest, hkdf, hmac};
 
 use crate::cid::{Cids, Keeper};
 use crate::generation::{Generation, Secret};
 use crate::session::{Patient, TakeLate};
+use crate::tokens::Used;
 
 /// Decides how fast a connection sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -50,6 +51,11 @@ pub struct Settings {
     /// While as many handshakes of a thread are under way, a client has to show that its address
     /// is its own, which costs it a round trip (RFC 9000, section 8.1.2). 0: always.
     pub retry_from: usize,
+    /// The same for so many on all threads of a listener together, whatever `retry_from` says. `None`: not counted.
+    pub retry_from_total: Option<usize>,
+    /// Bytes that all connections of a listener may keep because they are not sent, or not acknowledged. `None`: only
+    /// `send_window` limits each of them.
+    pub send_memory: Option<u64>,
     /// Handshakes of a thread that may be under way at once. More are not answered.
     pub handshakes: usize,
     /// How often in a second a listener tells one that it knows no connection of theirs (RFC 9000,
@@ -57,6 +63,10 @@ pub struct Settings {
     pub resets_per_second: Option<u32>,
     /// What several machines behind one address have in common.
     pub cluster: Option<ClusterSecret>,
+    /// A client that comes back may be heard before its handshake is over (0-RTT, [`crate::Connection::is_early`]): one that
+    /// has the session that the TLS configuration keeps, and shows with a token that its address is its own. The
+    /// tokens live for so long. `None`: every client is waited for.
+    pub early_data: Option<Duration>,
     /// The resolver of the TLS configuration may say that a certificate is on its way: the handshake waits for it.
     /// `None`: every certificate is there or is not.
     pub late: Option<TakeLate>,
@@ -94,9 +104,12 @@ impl Default for Settings {
             segmentation: true,
             migration: true,
             retry_from: 100,
+            retry_from_total: None,
+            send_memory: None,
             handshakes: 1000,
             resets_per_second: None,
             cluster: None,
+            early_data: None,
             late: None,
         }
     }
@@ -144,6 +157,12 @@ impl Settings {
 
     /// For new connections. `tls` must know TLS 1.3 and the protocols (ALPN) of the listener.
     pub(crate) fn server(&self, tls: Arc<rustls::ServerConfig>, keys: &Keys) -> io::Result<Arc<ServerConfig>> {
+        // (RFC 9001, section 4.6.1: with QUIC it is all or nothing. The windows are the limit.)
+        let early = if self.early_data.is_some() { u32::MAX } else { 0 };
+        let mut tls = tls;
+        if tls.max_early_data_size != early {
+            Arc::make_mut(&mut tls).max_early_data_size = early;
+        }
         let tls = QuicServerConfig::try_from(tls).map_err(|_| invalid(NO_INITIAL))?;
         let tokens = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&self.derive(keys, "tokens"));
         let tls: Arc<dyn quinn_proto::crypto::ServerConfig> = match self.late {
@@ -152,6 +171,11 @@ impl Settings {
         };
         let mut config = ServerConfig::new(tls, Arc::new(tokens));
         config.transport_config(Arc::new(self.transport()?)).migration(self.migration);
+        if let Some(lifetime) = self.early_data {
+            let mut tokens = ValidationTokenConfig::default();
+            tokens.lifetime(lifetime).sent(2).log(Arc::new(Used::default()));
+            config.validation_token_config(tokens);
+        }
         // Every attempt is decided as it comes, so nothing waits for a decision.
         config.max_incoming(1).incoming_buffer_size(0).incoming_buffer_size_total(0);
         Ok(Arc::new(config))

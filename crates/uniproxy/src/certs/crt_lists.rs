@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use uniproxy_config::model::ClientAuth;
 use uniproxy_rt::note;
 use uniproxy_tls::{
-    ClientCert, ClientSetup, CrtResolver, CrtRouter, CrtShared, LineInput, ListenerTls, ReloadableCerts, ServedCerts, SignatureScheme,
+    ClientCert, ClientSetup, CrtResolver, CrtRouter, CrtShared, CertWords, LineInput, ListenerTls, ReloadableCerts, ServedCerts, SignatureScheme,
     TlsParams, TrustKind, server_config_params,
 };
 
@@ -27,11 +27,32 @@ pub(crate) struct Inherit {
     pub client: Option<ClientAuth>,
     /// Names the listener in the errors.
     pub place: String,
+    /// It is for sites, which speak HTTP and nothing else.
+    pub is_http: bool,
+}
+
+impl Inherit {
+    /// What a line wants that the listener cannot do. (Of the two lists of a listener, one speaks HTTP and nothing else,
+    /// and in the other nobody can tell which early data does no harm when it comes twice.)
+    pub(super) fn refuses(&self, tls: &uniproxy_tls::LineTls) -> Option<String> {
+        let is_http = |name: &str| matches!(name, "h2" | "http/1.1" | "http/1.0");
+        let foreign = tls.alpn.iter().flatten().find(|name| self.is_http && !is_http(name));
+        if let Some(name) = foreign {
+            return Some(format!("alpn: \"{name}\": сайты говорят только на h2 и http/1.1"));
+        }
+        let kept = self.params.ticket_keys.is_none() && self.params.session_cache > 0;
+        match (tls.early_data, self.is_http) {
+            (true, false) => Some("allow-0rtt есть только у HTTPS".into()),
+            (true, true) if !kept => Some("allow-0rtt не работает вместе с tls.ticket_keys и с tls.session_cache: 0".into()),
+            _ => None,
+        }
+    }
 }
 
 /// The effective options of a line. Two lines with equal options share a configuration.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Effective {
+    early_data: bool,
     alpn: Vec<String>,
     min: uniproxy_tls::TlsVersion,
     max: uniproxy_tls::TlsVersion,
@@ -41,6 +62,7 @@ pub(super) struct Effective {
     client_sigalgs: Vec<SignatureScheme>,
     client: ClientCert,
     ca: Option<PathBuf>,
+    ca_verify: Option<PathBuf>,
     crl: Option<PathBuf>,
     ca_names: bool,
 }
@@ -107,8 +129,8 @@ pub(crate) fn load(all: &Arc<ServedCerts>, l: &Listener<'_>) -> Result<Option<Lo
     let mut groups: Vec<Effective> = Vec::new();
     let mut rows = Vec::new();
     let mut names = Vec::new();
-    // Two lines for one file are one certificate: their keys must agree.
-    let mut keys: HashMap<String, Option<String>> = HashMap::new();
+    // Two lines for one file are one certificate: what they say of it must agree.
+    let mut said: HashMap<String, CertWords> = HashMap::new();
     for path in l.paths {
         let what = format!("{}: crt_lists: {}", l.inherit.place, path.display());
         let text = l.files.read(path, &what)?;
@@ -123,21 +145,24 @@ pub(crate) fn load(all: &Arc<ServedCerts>, l: &Listener<'_>) -> Result<Option<Lo
         names.push(file.clone());
         for line in parsed.lines {
             let at = format!("{what}, строка {}", line.number);
+            if let Some(why) = l.inherit.refuses(&line.tls) {
+                return Err(format!("{at}: {why}"));
+            }
             let effective = effective(&line.tls, &own).map_err(|f| format!("{at}: {}", f.russian()))?;
             if l.http3 && effective != own {
                 return Err(format!("{at}: {HTTP3_OPTIONS}"));
             }
-            match keys.get(&line.file) {
-                Some(key) if *key != line.key => {
-                    return Err(format!("{at}: у сертификата {} другой key, чем в предыдущей строке", line.file));
+            match said.get(&line.file) {
+                Some(own) if *own != line.own => {
+                    return Err(format!("{at}: у сертификата {} другой key, ocsp, issuer, ocsp-update или jwt, чем в предыдущей строке", line.file));
                 }
                 Some(_) => {}
                 None => {
-                    keys.insert(line.file.clone(), line.key.clone());
+                    load_cert(all, l.files, &line, &at)?;
+                    said.insert(line.file.clone(), line.own.clone());
                 }
             }
             let group = group_of(&mut groups, &own, &effective);
-            load_cert(all, l.files, &line, &at)?;
             let text = raw.get(line.number - 1).map_or(String::new(), |t| t.trim().to_string());
             rows.push(LineInput {
                 file: file.clone(),
@@ -183,11 +208,25 @@ pub(crate) fn load(all: &Arc<ServedCerts>, l: &Listener<'_>) -> Result<Option<Lo
 /// The certificate file of a line is in the book: read from disk when the book has no file of that
 /// name. Only at start: a run-time line takes what the book has.
 fn load_cert(all: &ServedCerts, files: Files<'_>, line: &uniproxy_tls::CrtListLine, at: &str) -> Result<(), String> {
+    let own = &line.own;
+    if own.jwt {
+        all.is_for_tokens(&line.file);
+    }
     if all.crt_has_cert(&line.file) {
+        if own.ocsp.is_some() || own.issuer.is_some() || own.ocsp_update.is_some() {
+            note!("warning: {at}: {} уже загружен из tls.certs или другого списка: ocsp, issuer и ocsp-update этой строки не действуют, задайте их в tls.cert_options", line.file);
+        }
         return Ok(());
     }
-    let pair = files.pair(Path::new(&line.file), line.key.as_deref().map(Path::new), at)?;
-    all.crt_register(&line.file, &pair.cert, &pair.key).map_err(|e| format!("{at}: {e}"))?;
+    let mut pair = files.pair(Path::new(&line.file), own.key.as_deref().map(Path::new), at)?;
+    if let Some(path) = &own.ocsp {
+        pair.ocsp = Some(files.read(Path::new(path), at)?);
+    }
+    if let Some(path) = &own.issuer {
+        pair.issuer = Some(files.read(Path::new(path), at)?);
+    }
+    pair.ocsp_update = own.ocsp_update.unwrap_or(pair.ocsp_update);
+    super::stapled(&pair, |staple, now| all.crt_register_with(&line.file, &pair.cert, &pair.key, staple, now)).map_err(|e| format!("{at}: {e}"))?;
     if !all.crt_has_cert(&line.file) {
         return Err(format!("{at}: сертификат {} пуст (new ssl cert без set и commit)", line.file));
     }
@@ -210,16 +249,18 @@ pub(super) fn group_of(groups: &mut Vec<Effective>, own: &Effective, eff: &Effec
 
 /// The options that the listener gives to a line that says nothing.
 fn listener_options(inherit: &Inherit) -> Effective {
-    let (client, ca, crl, ca_names) = match &inherit.client {
+    let (client, ca, ca_verify, crl, ca_names) = match &inherit.client {
         Some(c) => (
             if c.required { ClientCert::Required } else { ClientCert::Optional },
             Some(c.ca.clone()),
+            c.ca_verify.clone(),
             c.crl.clone(),
             c.ca_names,
         ),
-        None => (ClientCert::Never, None, None, true),
+        None => (ClientCert::Never, None, None, None, true),
     };
     Effective {
+        early_data: inherit.params.early_data,
         alpn: inherit.alpn.clone(),
         min: inherit.params.min,
         max: inherit.params.max,
@@ -229,6 +270,7 @@ fn listener_options(inherit: &Inherit) -> Effective {
         client_sigalgs: inherit.params.client_sigalgs.clone(),
         client,
         ca,
+        ca_verify,
         crl,
         ca_names,
     }
@@ -237,6 +279,7 @@ fn listener_options(inherit: &Inherit) -> Effective {
 /// The options of a line, with what it inherits from `own`.
 pub(super) fn effective(tls: &uniproxy_tls::LineTls, own: &Effective) -> Result<Effective, Fault> {
     let mut eff = own.clone();
+    eff.early_data |= tls.early_data;
     if let Some(alpn) = &tls.alpn {
         eff.alpn = alpn.clone();
     }
@@ -270,6 +313,9 @@ pub(super) fn effective(tls: &uniproxy_tls::LineTls, own: &Effective) -> Result<
     if let Some(ca) = &tls.ca_file {
         eff.ca = Some(PathBuf::from(ca));
     }
+    if let Some(ca) = &tls.ca_verify {
+        eff.ca_verify = Some(PathBuf::from(ca));
+    }
     if let Some(crl) = &tls.crl_file {
         eff.crl = Some(PathBuf::from(crl));
     }
@@ -293,6 +339,7 @@ pub(super) fn build(
     inherit: &Inherit,
 ) -> Result<ListenerTls, String> {
     let params = TlsParams {
+        early_data: eff.early_data,
         min: eff.min,
         max: eff.max,
         cipher_suites: eff.suites.clone(),
@@ -327,12 +374,21 @@ pub(super) fn build(
         }
         None => None,
     };
+    let verify = match &eff.ca_verify {
+        Some(file) => Some(match (all.trust_pem(TrustKind::Ca, &file.display().to_string()), files) {
+            (Some(pem), _) => pem.to_vec(),
+            (None, Some(files)) => files.read(file, &what)?,
+            (None, None) => return Err(format!("CA file '{}' does not exist!", file.display())),
+        }),
+        None => None,
+    };
     let setup = ClientSetup {
         ca: (&ca_name, &ca_pem),
         crl: crl.as_ref().map(|(name, pem)| (name.as_str(), pem.as_slice())),
         required: eff.client == ClientCert::Required,
+        ignored: inherit.client.as_ref().map(|c| c.ignored).unwrap_or_default(),
         ca_names: eff.ca_names,
-        verify: None,
+        verify: verify.as_deref(),
         alpn: &alpn,
         params: &params,
     };
@@ -392,7 +448,7 @@ mod tests {
     }
 
     fn inherit(alpn: &[String]) -> Inherit {
-        Inherit { alpn: alpn.to_vec(), params: TlsParams::default(), client: None, place: "listen.https".into() }
+        Inherit { alpn: alpn.to_vec(), params: TlsParams::default(), client: None, place: "listen.https".into(), is_http: true }
     }
 
     fn alpn_of_listener() -> Vec<String> {
@@ -473,7 +529,7 @@ mod tests {
         assert!(![0, group("h.test"), group("m.test")].contains(&group("sig.test")));
         assert_eq!(loaded.router.groups(), 3);
         let (_, cfg) = loaded.router.claim(Some("h.test")).expect("a group of its own");
-        assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec(), b"acme-tls/1".to_vec()], "the line's alpn, and that of a challenge");
+        assert_eq!(cfg.alpn_protocols, [&b"http/1.1"[..], b"http/1.0", b"acme-tls/1"], "the line's alpn, what goes with it, and that of a challenge");
     }
 
     /// A mistake in a line names the file and the line.
@@ -562,7 +618,8 @@ mod tests {
             control.add("list.txt", "a.pem [verify optional ca-file ca.pem] a.test").unwrap_err(),
             "CA file 'ca.pem' does not exist!"
         );
-        assert!(control.add("list.txt", "a.pem [key a.pem] a.test").unwrap_err().starts_with("'key' is not supported"));
+        assert!(control.add("list.txt", "a.pem [key a.pem] a.test").unwrap_err().starts_with("key, ocsp, "));
+        assert!(control.add("list.txt", "a.pem [jwt on] a.test").unwrap_err().contains("add ssl jwt"));
     }
 
     /// `del` of the default line of a listener that is not strict is refused, as in HAProxy; a strict
@@ -598,6 +655,159 @@ mod tests {
         let _ = run(&all, &dir, "a.pem a.test\n", &[], false, false).unwrap().unwrap();
         assert!(all.crt_has_cert("a.pem"));
         assert_eq!(all.crt_users("a.pem"), vec!["list.txt:1".to_string()]);
+    }
+
+    /// A line of a listener for sites names what they speak; that of a TCP listener names anything.
+    #[test]
+    fn a_line_with_a_protocol_that_the_sites_do_not_speak_is_refused() {
+        let dir = Dir::new("alpn");
+        dir.cert("a", "a.test");
+        let all = Arc::new(ServedCerts::default());
+        let e = run(&all, &dir, "a.pem [alpn imap] a.test\n", &[], false, false).err().expect("a site speaks no IMAP");
+        assert!(e.contains("строка 1") && e.contains("imap"), "{e}");
+        let tcp = Inherit { is_http: false, ..inherit(&["imap".to_string()]) };
+        let line = |list: &str| uniproxy_tls::parse_crt_list(list).unwrap().lines.remove(0).tls;
+        assert_eq!(tcp.refuses(&line("a.pem [alpn pop3]\n")), None);
+        assert_eq!(inherit(&[]).refuses(&line("a.pem [alpn h2,http/1.0]\n")), None);
+    }
+
+    /// `ocsp`, `issuer`, `ocsp-update` and `jwt` of a line are those of its certificate, wherever it is served.
+    #[test]
+    fn what_a_line_says_of_its_certificate_goes_to_the_process() {
+        let dir = Dir::new("own");
+        dir.cert("a", "a.test");
+        dir.cert("b", "b.test");
+        dir.ca("ca.pem");
+        let all = fresh();
+        run(&all, &dir, "a.pem [issuer ca.pem ocsp-update on jwt on] a.test\nb.pem [jwt off] b.test\n", &[], false, false).unwrap();
+        assert!(all.wants_ocsp_update());
+        assert_eq!(all.for_tokens(), [("a.pem".to_owned(), all.leaf("a.pem").unwrap())]);
+        // A response that is no good (they get old by themselves) is told, and the certificate is served without it.
+        dir.write("bad.der", "no response");
+        let all = fresh();
+        run(&all, &dir, "a.pem [ocsp bad.der] a.test\n", &[], false, false).unwrap();
+        assert!(all.crt_has_cert("a.pem") && all.staples().iter().all(|row| row.response.is_empty()));
+        let error = |list: &str| run(&fresh(), &dir, list, &[], false, false).err().unwrap_or_else(|| panic!("{list}"));
+        assert!(error("a.pem [ocsp missing.der] a.test\n").contains("missing.der"));
+        assert!(error("a.pem [issuer missing.pem] a.test\n").contains("missing.pem"));
+        let e = error("a.pem [ocsp-update on] a.test\na.pem [ocsp-update off] b.test\n");
+        assert!(e.contains("строка 2") && e.contains("ocsp-update"), "{e}");
+    }
+
+    /// `ca-verify-file` completes the chains of the clients, and gives no certificate a way in by itself.
+    #[test]
+    fn the_cas_of_ca_verify_file_are_for_the_chains_only() {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        let dir = Dir::new("ca-verify");
+        dir.cert("a", "a.test");
+        let authority = |name: &str| {
+            let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.distinguished_name.push(rcgen::DnType::CommonName, name);
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            (params, KeyPair::generate().unwrap())
+        };
+        let ((root, root_key), (middle, middle_key)) = (authority("root"), authority("middle"));
+        dir.write("root.pem", &root.self_signed(&root_key).unwrap().pem());
+        dir.write("middle.pem", &middle.signed_by(&middle_key, &Issuer::from_params(&root, &root_key)).unwrap().pem());
+        let key = KeyPair::generate().unwrap();
+        let client = CertificateParams::new(vec!["client".to_owned()]).unwrap().signed_by(&key, &Issuer::from_params(&middle, &middle_key)).unwrap();
+        let enters = |list: &str| {
+            let loaded = run(&fresh(), &dir, list, &[], false, false).unwrap().unwrap();
+            let (_, cfg) = loaded.router.claim(Some("a.test")).expect("a group of its own");
+            let trust = uniproxy_tls::client_config(uniproxy_tls::RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[]).unwrap();
+            let ours = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into();
+            let mut config = rustls::ClientConfig::builder_with_provider(trust.crypto_provider().clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(Anyone(trust.crypto_provider().clone())))
+                .with_client_auth_cert(vec![client.der().clone()], ours)
+                .unwrap();
+            config.resumption = rustls::client::Resumption::disabled();
+            let mut c = rustls::ClientConnection::new(Arc::new(config), "a.test".try_into().unwrap()).unwrap();
+            let mut s = rustls::ServerConnection::new(cfg).unwrap();
+            for _ in 0..4 {
+                let mut wire = Vec::new();
+                while c.wants_write() {
+                    c.write_tls(&mut wire).unwrap();
+                }
+                s.read_tls(&mut wire.as_slice()).unwrap();
+                if s.process_new_packets().is_err() {
+                    return false;
+                }
+                let mut wire = Vec::new();
+                while s.wants_write() {
+                    s.write_tls(&mut wire).unwrap();
+                }
+                let _ = c.read_tls(&mut wire.as_slice());
+                let _ = c.process_new_packets();
+            }
+            !s.is_handshaking()
+        };
+        assert!(!enters("a.pem [verify required ca-file root.pem] a.test\n"), "the chain has a gap");
+        assert!(enters("a.pem [verify required ca-file root.pem ca-verify-file middle.pem] a.test\n"));
+        let missing = run(&fresh(), &dir, "a.pem [verify required ca-file root.pem ca-verify-file none.pem] a.test\n", &[], false, false);
+        assert!(missing.err().expect("a file that is not there").contains("none.pem"));
+    }
+
+    /// A client that takes any server: this is about the certificates of clients.
+    #[derive(Debug)]
+    struct Anyone(Arc<rustls::crypto::CryptoProvider>);
+
+    impl rustls::client::danger::ServerCertVerifier for Anyone {
+        fn verify_server_cert(
+            &self,
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &[rustls::pki_types::CertificateDer<'_>],
+            _: &rustls::pki_types::ServerName<'_>,
+            _: &[u8],
+            _: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    /// Early data comes with a session that the process keeps, and only where a repetition can be told from what it does.
+    #[test]
+    fn a_line_may_take_early_data_where_that_does_no_harm() {
+        let dir = Dir::new("early");
+        dir.cert("a", "a.test");
+        dir.cert("b", "b.test");
+        let loaded = run(&fresh(), &dir, "a.pem [allow-0rtt] a.test\nb.pem b.test\n", &[], false, false).unwrap().unwrap();
+        let (_, cfg) = loaded.router.claim(Some("a.test")).expect("a group of its own");
+        assert!(cfg.max_early_data_size > 0 && !cfg.ticketer.enabled());
+        assert_eq!(loaded.shared.current().choice(Some("b.test")).group, 0);
+        let tls = uniproxy_tls::parse_crt_list("a.pem [allow-0rtt]\n").unwrap().lines.remove(0).tls;
+        assert!(inherit(&[]).refuses(&tls).is_none());
+        let of = |change: fn(&mut Inherit)| {
+            let mut inherit = inherit(&[]);
+            change(&mut inherit);
+            inherit.refuses(&tls).unwrap_or_default()
+        };
+        assert!(of(|i| i.is_http = false).contains("HTTPS"));
+        assert!(of(|i| i.params.session_cache = 0).contains("session_cache"));
     }
 
     /// With `listen.http3`, a line with TLS options is refused at start and at run time with the same

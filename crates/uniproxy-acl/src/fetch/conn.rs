@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use crate::ctx::Ctx;
+use crate::ctx::{CertFaults, Ctx};
 use crate::fact::Fact;
 use crate::sample::{Arg, Sample};
 
@@ -93,10 +93,30 @@ pub(super) fn ssl_c_used<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'
     ctx.ssl_fc().then(|| Sample::Bool(ctx.ssl_client_cert().is_some()))
 }
 
-/// `ssl_c_verify`: 0 when the certificate verified. A certificate that fails verification
-/// fails the handshake here (no `crt-ignore-err`), so a TLS connection always reports 0.
+/// What is wrong with the certificate of the client. (One that the operator does not let pass has
+/// ended the handshake.)
+fn fault(ctx: &dyn Ctx, which: fn(CertFaults) -> u8) -> Option<Sample<'_>> {
+    ctx.ssl_fc().then(|| Sample::Int(ctx.tls_session().map_or(0, |s| i64::from(which(s.faults)))))
+}
+
+/// `ssl_c_verify`: 0 when the certificate verified, or when there is none.
 pub(super) fn ssl_c_verify<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.ssl_fc().then_some(Sample::Int(0))
+    fault(ctx, |f| f.last)
+}
+
+/// `ssl_c_err`: the first error of the certificate itself.
+pub(super) fn ssl_c_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    fault(ctx, |f| f.leaf)
+}
+
+/// `ssl_c_ca_err`: the first error of those above it.
+pub(super) fn ssl_c_ca_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    fault(ctx, |f| f.ca)
+}
+
+/// `ssl_c_ca_err_depth`: how far above the client's own that one is.
+pub(super) fn ssl_c_ca_err_depth<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    fault(ctx, |f| f.ca_depth)
 }
 
 /// `ssl_c_der`: the client certificate, DER.
@@ -135,10 +155,10 @@ pub(super) fn ssl_fc_has_crt<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Samp
     ctx.ssl_fc().then(|| Sample::Bool(ctx.ssl_client_cert().is_some()))
 }
 
-/// `ssl_fc_has_early`: early data are only sent before the handshake completes. Rules run
-/// after the handshake, so this is always false on TLS.
+/// `ssl_fc_has_early`: the client has sent early data, and its handshake is not over: what it says may be the
+/// repetition of a recording.
 pub(super) fn ssl_fc_has_early<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.ssl_fc().then_some(Sample::Bool(false))
+    ctx.ssl_fc().then(|| Sample::Bool(matches!(ctx.fact(Fact::EarlyData), Some(Sample::Bool(true)))))
 }
 
 /// The group name OpenSSL 3.2 gives (`SSL_get0_group_name`), for the groups the TLS layer uses.
@@ -163,10 +183,9 @@ pub(super) fn ssl_bc_curve<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample
     Some(Sample::Str(std::borrow::Cow::Borrowed(name.as_bytes())))
 }
 
-/// `ssl_fc_early_rcvd`: early data are never accepted here (rustls refuses 0-RTT unless the
-/// configuration sets `max_early_data_size`, and this proxy does not), so always false.
+/// `ssl_fc_early_rcvd`: the client has sent early data on this connection, whether or not its handshake is over now.
 pub(super) fn ssl_fc_early_rcvd<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.ssl_fc().then_some(Sample::Bool(false))
+    ctx.ssl_fc().then(|| Sample::Bool(ctx.fact(Fact::EarlyData).is_some()))
 }
 
 /// `ssl_fc_err` and `ssl_bc_err`: 0. A handshake that failed ends the connection before any

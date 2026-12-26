@@ -70,14 +70,18 @@ fn anonkey_and_the_refusal_of_privileged_ports_are_carried() {
 }
 
 #[test]
-fn quic_turns_away_privileged_ports_when_the_line_says_so() {
+fn quic_does_not_talk_to_privileged_ports_unless_the_line_says_so() {
     let quic = |global: &str| {
         format!("{global}{}", web("    bind :443 ssl crt /etc/a.pem\n    bind quic4@:443 ssl crt /etc/a.pem alpn h3\n"))
     };
-    let (cfg, _) = ok(&quic("global\n    harden.reject-privileged-ports.quic on\n"));
-    assert!(format!("{cfg:?}").contains("reject if { src_port lt 1024 }"));
-    let (cfg, _) = ok(&quic(""));
+    for global in ["global\n    harden.reject-privileged-ports.quic on\n", ""] {
+        let (cfg, _) = ok(&quic(global));
+        assert!(format!("{cfg:?}").contains("dgram-drop if { src_port lt 1024 }"), "{global}");
+    }
+    let (cfg, _) = ok(&quic("global\n    harden.reject-privileged-ports.quic off\n"));
     assert!(!format!("{cfg:?}").contains("src_port lt 1024"));
+    let (cfg, _) = ok(&web("    bind :443 ssl crt /etc/a.pem\n"));
+    assert!(!format!("{cfg:?}").contains("src_port lt 1024"), "TCP asks for it");
 }
 
 #[test]

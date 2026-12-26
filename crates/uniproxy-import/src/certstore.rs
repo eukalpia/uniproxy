@@ -40,6 +40,8 @@ pub struct Entry {
     pub ocsp: Option<String>,
     pub issuer: Option<String>,
     pub ocsp_update: bool,
+    /// `jwt on`.
+    pub jwt: bool,
 }
 
 /// The options of a `load` line that make it an ACME certificate.
@@ -162,7 +164,7 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
         cx.diags.error(d.line, "load crt: нужен путь к файлу");
         return None;
     };
-    let mut entry = Entry { file: file.text.clone(), alias: None, key: None, line: d.line, acme: None, ocsp: None, issuer: None, ocsp_update: false };
+    let mut entry = Entry { file: file.text.clone(), alias: None, key: None, line: d.line, acme: None, ocsp: None, issuer: None, ocsp_update: false, jwt: false };
     let mut key: Option<&Word> = None;
     let (mut acme_section, mut domains, mut generate_dummy, mut keytype, mut curves) = (None::<String>, Vec::<String>::new(), None::<bool>, false, None::<&'static str>);
     let mut curves_text: Option<&Word> = None;
@@ -189,8 +191,8 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
                 };
                 if opt.is("ocsp-update") {
                     entry.ocsp_update = on;
-                } else if on {
-                    cx.diags.warn(d.line, "jwt on: конвертеры jwt_verify* читают PEM по пути, указанному в выражении (не по alias и не от crt-base)");
+                } else {
+                    entry.jwt = on;
                 }
             }
             "domains" => domains = value.text.split(',').map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect(),
@@ -257,6 +259,10 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             cx.diags.error(d.line, "load: keytype и curves нужны с generate-dummy on");
             return None;
         }
+        if entry.jwt {
+            cx.diags.error(d.line, "load: jwt on вместе с acme не переносится: сертификат ACME появляется после старта, а ключи для jwt_verify_cert читаются при старте");
+            return None;
+        }
         cx.diags.warn(d.line, "файл записи acme не переносится: UniProxy выпускает сертификат сам и пишет его в свой каталог");
         entry.acme = Some(AcmeLoad { section, domains, ips, generate_dummy: generate_dummy.unwrap_or(false), curves });
     } else if !domains.is_empty() || !ips.is_empty() || generate_dummy == Some(true) || keytype || curves.is_some() {
@@ -275,7 +281,7 @@ pub(crate) fn valid_section(name: &str) -> bool {
 fn unsupported_load_reason(option: &str) -> &'static str {
     match option {
         "bits" => "ключи RSA UniProxy не создаёт: его библиотека (ring) этого не умеет",
-        "sctl" => "SCT не делается: TLS-библиотека не умеет отдавать это расширение",
+        "sctl" => "TLS-библиотека не умеет отдавать метки SCT расширением (метки внутри самого сертификата работают)",
         _ => "такой параметр не поддерживается",
     }
 }
@@ -435,6 +441,31 @@ pub fn cert_options(stores: &Stores, globals: &GlobalOpts) -> Vec<CertOptions> {
             let issuer = e.issuer.as_deref().map(|p| PathBuf::from(join(base, p)));
             if (ocsp.is_some() || issuer.is_some() || e.ocsp_update) && !out.iter().any(|o| o.cert == cert) {
                 out.push(CertOptions { cert, ocsp, issuer, ocsp_update: e.ocsp_update });
+            }
+        }
+    }
+    out
+}
+
+/// `tls.jwt_certs`: the entries with `jwt on`, by the names that `jwt_verify_cert` finds them under in HAProxy: `@STORE/ALIAS`,
+/// `@STORE/FILE`, and of the unnamed store without an alias the path.
+pub fn jwt_certs(stores: &Stores, globals: &GlobalOpts) -> Vec<(String, PathBuf)> {
+    let global = bases::of(globals).crt;
+    let mut names: Vec<&String> = stores.keys().collect();
+    names.sort();
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for store in names {
+        let entries = &stores[store];
+        let base = entries.crt_base.as_deref().or(global.as_deref());
+        for e in entries.entries.iter().filter(|e| e.jwt) {
+            let path = join(base, &e.file);
+            let name = match &e.alias {
+                Some(alias) => format!("@{store}/{alias}"),
+                None if store.is_empty() => path.clone(),
+                None => format!("@{store}/{}", e.file.trim_start_matches('/')),
+            };
+            if !out.iter().any(|(known, _)| *known == name) {
+                out.push((name, PathBuf::from(path)));
             }
         }
     }

@@ -41,10 +41,27 @@ fn bind_force_of_an_old_version_is_an_error_with_its_line() {
 }
 
 #[test]
-fn ignoring_certificate_errors_is_refused_so_nothing_passes_that_was_not_verified() {
-    for word in ["crt-ignore-err all", "ca-ignore-err all", "crt-ignore-err 10,20"] {
-        let d = fail(&https(&format!(":443 ssl {CERT} {word}")));
-        assert!(has_error(&d, 2, word.split(' ').next().unwrap()), "{word}: {d:#?}");
+fn errors_of_client_certificates_that_are_ignored_there_are_ignored_here() {
+    let ignored = |words: &str| {
+        let (cfg, notes) = ok(&https(&format!(":443 ssl {CERT} ca-file /etc/ca.pem verify optional {words}")));
+        let ignored = site(&cfg, "a.example.com").client_auth.clone().expect("client_auth").ignored;
+        ((ignored.leaf.names(), ignored.ca.names()), notes)
+    };
+    assert_eq!(ignored("crt-ignore-err all ca-ignore-err all").0, (vec!["all"], vec!["all"]));
+    let two = "crt-ignore-err X509_V_ERR_CERT_REVOKED,X509_V_ERR_CERT_HAS_EXPIRED ca-ignore-err 10,20";
+    assert_eq!(ignored(two).0, (vec!["CERT_HAS_EXPIRED", "CERT_REVOKED"], vec!["CERT_HAS_EXPIRED", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"]));
+    // Each word adds to those before it.
+    assert_eq!(ignored("crt-ignore-err 10 crt-ignore-err 23").0, (vec!["CERT_HAS_EXPIRED", "CERT_REVOKED"], vec![]));
+    // One that rustls does not tell apart goes on keeping clients out, and is named.
+    let (names, notes) = ignored("crt-ignore-err 10,X509_V_ERR_EXCLUDED_VIOLATION");
+    assert_eq!(names, (vec!["CERT_HAS_EXPIRED"], vec![]));
+    assert!(notes.iter().any(|d| d.line == 2 && d.message.contains("X509_V_ERR_EXCLUDED_VIOLATION")), "{notes:#?}");
+    // Without `verify` nobody is asked for a certificate.
+    let (_, notes) = ok(&https(&format!(":443 ssl {CERT} crt-ignore-err all")));
+    assert!(notes.iter().any(|d| d.line == 2 && d.message.contains("crt-ignore-err")), "{notes:#?}");
+    for wrong in ["X509_V_ERR_NOTHING", "0", "CERT_HAS_EXPIRED", "1000"] {
+        let d = fail(&https(&format!(":443 ssl {CERT} ca-file /etc/ca.pem verify optional crt-ignore-err {wrong}")));
+        assert!(has_error(&d, 2, wrong), "{wrong}: {d:#?}");
     }
 }
 
@@ -88,4 +105,80 @@ fn tls_ticket_keys_is_the_file_of_the_listener_and_is_not_used_without_tickets()
     assert!(has_error(&d, 2, "tls-ticket-keys"), "{d:#?}");
     let d = fail(&https(&format!(":443 ssl {CERT} tls-ticket-keys")));
     assert!(has_error(&d, 2, "без значения"), "{d:#?}");
+}
+
+/// The order counts: the first that the client has as well is taken.
+#[test]
+fn alpn_of_a_bind_for_sites_is_that_of_its_listener() {
+    let of = |words: &str| {
+        let (cfg, notes) = ok(&https(&format!(":443 ssl {CERT} {words}")));
+        (cfg.listen.https_opts.alpn, notes)
+    };
+    let list = |names: &[&str]| Some(names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>());
+    for by_itself in ["", "alpn h2,http/1.1", "alpn h2,http/1.1,http/1.0", "proto h1 alpn http/1.1"] {
+        assert_eq!(of(by_itself).0, None, "{by_itself}");
+    }
+    assert_eq!(of("alpn http/1.1").0, list(&["http/1.1"]));
+    assert_eq!(of("alpn http/1.1,h2").0, list(&["http/1.1", "h2"]));
+    assert_eq!(of("no-alpn").0, list(&[]));
+    assert_eq!(of("alpn h2 alpn http/1.1").0, list(&["http/1.1"]), "each one replaces the one before it");
+    let (alpn, notes) = of("alpn h2,spdy/3");
+    assert_eq!(alpn, list(&["h2"]));
+    assert!(notes.iter().any(|d| d.line == 2 && d.message.contains("spdy/3")), "{notes:#?}");
+    assert_eq!(of("alpn spdy/3").0, list(&[]), "HAProxy agrees on it with nobody who speaks HTTP");
+    // Two addresses of one frontend are one listener here.
+    let src = https(&format!(":443 ssl {CERT} alpn http/1.1")).replacen("    mode http\n", &format!("    bind :8443 ssl {CERT}\n    mode http\n"), 1);
+    let (cfg, notes) = ok(&src);
+    assert_eq!(cfg.listen.https_opts.alpn, list(&["http/1.1"]));
+    assert!(notes.iter().any(|d| d.line == 3 && d.message.contains("alpn")), "{notes:#?}");
+}
+
+#[test]
+fn allow_0rtt_goes_to_the_listener_where_there_can_be_early_data() {
+    let of = |global: &str, bind: &str| {
+        let (cfg, notes) = ok(&format!("{global}{}", https(&format!(":443 ssl {CERT} {bind}"))));
+        let left_out = notes.iter().any(|d| d.message.contains("allow-0rtt опущен"));
+        (cfg.listen.https_opts.early_data, left_out)
+    };
+    assert_eq!(of("", ""), (false, false));
+    assert_eq!(of("", "allow-0rtt"), (true, false));
+    assert_eq!(of("", "allow-0rtt ssl-max-ver TLSv1.2"), (false, true));
+    assert_eq!(of("", "allow-0rtt tls-ticket-keys /etc/keys"), (false, true));
+    assert_eq!(of("global\n    tune.ssl.cachesize 0\n", "allow-0rtt"), (false, true));
+}
+
+#[test]
+fn allow_0rtt_of_a_server_and_of_a_quic_bind_are_carried() {
+    let with = |server: &str| {
+        let (cfg, _) = ok(&https(":80").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {server}")));
+        only_proxy(&cfg, "a.example.com").clone()
+    };
+    assert!(with("ssl allow-0rtt").backend_tls.early_data);
+    assert!(!with("ssl").backend_tls.early_data && !with("ssl allow-0rtt no-ssl-reuse").backend_tls.early_data);
+    let quic = |more: &str| {
+        let src = https(&format!(":443 ssl {CERT}")).replacen("    mode http\n", &format!("    bind quic4@:443 ssl {CERT} alpn h3 {more}\n    mode http\n"), 1);
+        ok(&src).0.listen.http3.expect("HTTP/3").early_data
+    };
+    assert!(quic("allow-0rtt") && !quic(""));
+}
+
+/// What rustls has no part of: left out with the reason where the connections go on as well without it, and refused
+/// where they would not.
+#[test]
+fn what_the_tls_library_cannot_do_is_said_with_its_line() {
+    let of = |bind: &str, server: &str| format!("frontend f\n    mode http\n    bind :443 ssl crt /a.pem {bind}\n    default_backend b\nbackend b\n    mode http\n    server s 10.0.0.1:443 ssl verify none {server}\n");
+    for (bind, server, line, says) in [
+        ("ktls on", "", 3, "ktls опущен"),
+        ("", "ktls on", 7, "ktls опущен"),
+        ("", "pha", 7, "после рукопожатия"),
+        ("", "renegotiate", 7, "no_renegotiation"),
+        ("", "quic-cc-algo bbr", 7, "к серверам по QUIC не ходит"),
+    ] {
+        let (_, d) = ok(&of(bind, server));
+        assert!(has_warning(&d, line, says), "{bind}{server}: {d:#?}");
+    }
+    let (_, d) = ok(&of("ktls off", "ktls off no-pha no-renegotiate"));
+    assert!(!d.iter().any(|x| x.message.contains("ktls") || x.message.contains("pha") || x.message.contains("reneg")), "{d:#?}");
+    assert!(has_error(&fail(&of("ech /etc/ech", "")), 3, "ech не переносится"));
+    assert!(has_error(&fail(&of("ktls maybe", "")), 3, "on или off"));
 }

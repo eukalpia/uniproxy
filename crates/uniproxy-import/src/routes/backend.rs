@@ -5,7 +5,7 @@ use crate::interp::{Ctx, Proxy, Server};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
-use uniproxy_config::model::{Address, Affinity, Backend, BackendTls, Balance, Guid, HealthCheck, Replicas, ServerSocket, Sni};
+use uniproxy_config::model::{Address, Affinity, Backend, BackendTls, Balance, Guid, HealthCheck, Replicas, ServerSocket, Sni, TlsVersion};
 
 /// Whether `s`'s health checks open a TLS connection even when its data traffic is plain TCP.
 fn uses_check_tls(s: &Server, health: &HealthCheck) -> bool {
@@ -85,6 +85,8 @@ fn tls_of(s: &Server, http: bool, cx: &mut Ctx<'_>) -> Option<BackendTls> {
         sigalgs: own.lists.sigalgs(),
         client_sigalgs: own.lists.client_sigalgs(),
         session_reuse: own.resumes(),
+        // (Without a session of TLS 1.3 there is no early data, here as there.)
+        early_data: own.early_data == Some(true) && own.resumes() && max_version == TlsVersion::Tls13,
     };
     if !out.verify {
         if out.verify_host.is_some() {

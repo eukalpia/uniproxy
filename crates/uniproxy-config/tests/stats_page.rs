@@ -66,6 +66,8 @@ fn a_page_for_everybody_has_to_say_so() {
         assert!(errors(&yaml.replace(whole, part).replace("! {", "!{")).contains("открыта всем"), "{yaml}");
     }
     assert!(errors(&guarded[2].replace("ca.pem", "ca.pem, verify: optional")).contains("открыта всем"));
+    // Who comes in with an unknown certificate has shown nothing.
+    assert!(errors(&guarded[2].replace("ca.pem", "ca.pem, ignore_errors: all")).contains("открыта всем"));
 }
 
 #[test]

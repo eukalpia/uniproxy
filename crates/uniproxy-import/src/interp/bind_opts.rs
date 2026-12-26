@@ -7,7 +7,7 @@ use crate::lexer::Word;
 use crate::time;
 use std::path::PathBuf;
 use std::time::Duration;
-use uniproxy_config::model::{Address, CipherOrder, ListenOptions, SaveSyn, TlsPolicy};
+use uniproxy_config::model::{Address, CertErrors, CipherOrder, Ignored, ListenOptions, SaveSyn, TlsPolicy};
 use uniproxy_config::value;
 
 #[derive(Debug, Clone, Default)]
@@ -36,6 +36,10 @@ pub struct BindExtra {
     pub no_ca_names: Option<usize>,
     /// `ca-verify-file`, with its line: CAs that complete a chain and are not named to the client.
     pub ca_verify: Option<(String, usize)>,
+    /// `allow-0rtt`, with its line.
+    pub early_data: Option<usize>,
+    /// `crt-ignore-err` and `ca-ignore-err`, with the line of the last one.
+    pub ignored: Option<(Ignored, usize)>,
 }
 
 impl BindExtra {
@@ -235,14 +239,28 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
             }
         }
         "crt-ignore-err" | "ca-ignore-err" => {
-            let _ = value(args, i, opt, line, cx);
-            cx.diags.error(line, format!("bind: {opt} не переносится: UniProxy не пропускает сертификат, который не прошёл проверку, поэтому пропуск ошибок не действует"));
+            if let Some(list) = value(args, i, opt, line, cx) {
+                let errors = cert_errors(&list.text, opt, line, cx);
+                let (ignored, at) = b.ignored.get_or_insert_default();
+                let set = if opt == "ca-ignore-err" { &mut ignored.ca } else { &mut ignored.leaf };
+                (*set, *at) = (*set | errors, line);
+            }
         }
         "ca-sign-file" | "ca-sign-pass" | "generate-certificates" => {
             if opt != "generate-certificates" {
                 let _ = value(args, i, opt, line, cx);
             }
             cx.diags.error(line, format!("bind: {opt} не переносится: UniProxy не выпускает сертификаты на лету, клиент с любым SNI получил бы новый сертификат"));
+        }
+        "ktls" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                super::tls_defaults::ktls("bind", &v.text, line, cx);
+            }
+        }
+        // (To go on without it would send the names that ECH hides in the clear again.)
+        "ech" => {
+            let _ = value(args, i, opt, line, cx);
+            cx.diags.error(line, "bind: ech не переносится: rustls умеет ECH только как клиент; уберите ech и записи HTTPS с ключами ECH из DNS");
         }
         "strict-sni" => b.strict_sni = Some((true, line)),
         "no-strict-sni" => b.strict_sni = Some((false, line)),
@@ -254,6 +272,22 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
         _ => return false,
     }
     true
+}
+
+/// The errors of `crt-ignore-err`: `all`, or names and numbers of OpenSSL. One that rustls does not tell apart from others
+/// is left out: a client with it is refused, and never let in without the operator having said so.
+fn cert_errors(list: &str, opt: &str, line: usize, cx: &mut Ctx<'_>) -> CertErrors {
+    let mut all = CertErrors::NONE;
+    for word in list.split(',').filter(|word| !word.is_empty()) {
+        match CertErrors::read(word).filter(|_| word == "all" || word.starts_with("X509_V_ERR_") || word.starts_with(|c: char| c.is_ascii_digit())) {
+            Some(errors) => all = all | errors,
+            None if uniproxy_acl::conv::is_x509_error(word) => {
+                cx.diags.warn(line, format!("bind {opt}: ошибку {word} rustls не отличает от других, поэтому клиент с ней получит отказ; её пропускает только all в crt-ignore-err и ca-ignore-err вместе"));
+            }
+            None => cx.diags.error(line, format!("bind {opt} \"{list}\": в OpenSSL нет ошибки {word}")),
+        }
+    }
+    all
 }
 
 fn value(args: &[Word], i: &mut usize, opt: &str, line: usize, cx: &mut Ctx<'_>) -> Option<Word> {
@@ -294,6 +328,9 @@ fn verify(b: &mut BindExtra, args: &[Word], i: &mut usize, line: usize, cx: &mut
 pub(super) fn finish(b: &BindExtra, line: usize, cx: &mut Ctx<'_>) -> bool {
     if let (Some(nline), None) = (b.no_ca_names, &b.verify) {
         cx.diags.warn(nline, "bind no-ca-names без verify required|optional не используется: клиентские сертификаты не запрашиваются");
+    }
+    if let (Some((_, line)), None) = (&b.ignored, &b.verify) {
+        cx.diags.warn(*line, "bind crt-ignore-err и ca-ignore-err без verify required|optional не используются: клиентские сертификаты не запрашиваются");
     }
     match (&b.verify, &b.ca_file) {
         (Some((_, vline)), None) => {

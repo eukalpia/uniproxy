@@ -1,7 +1,8 @@
 //! Server side: TLS termination for accepted TCP connections.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,8 +13,12 @@ use uniproxy_rt::TcpStream;
 
 use crate::cert::CertStore;
 use crate::crl_info::Terms;
+use crate::early::{self, EarlyData};
 use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
+use crate::faults::Ignored;
+use crate::forgiving::Forgiving;
+use crate::keylog::SessionKeys;
 use crate::params::{CipherOrder, TlsParams};
 use crate::presented::Presented;
 use crate::session_cache::SessionCache;
@@ -66,7 +71,7 @@ pub fn server_config_client_auth(
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let auth = ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None };
+    let auth = ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None, ignored: Ignored::default() };
     let (verifier, checks) = client_verifier(provider.clone(), &auth, true)?;
     let protocols = crate::alpn_challenge::with_protocol(alpn);
     let mut cfg = ServerConfig::builder_with_provider(provider)
@@ -130,6 +135,9 @@ pub struct ClientAuthPem<'a> {
     /// CAs that complete a chain but are not named to the client (HAProxy `ca-verify-file`): the
     /// request names only the CAs of `ca_pem`. `None`: none.
     pub verify_pem: Option<&'a [u8]>,
+    /// Errors of certificates that keep nobody out (`crt-ignore-err`, `ca-ignore-err`): the connection has them noted
+    /// ([`crate::Negotiated::faults`]). The client has to hold the key of its certificate all the same.
+    pub ignored: Ignored,
 }
 
 /// The full server configuration: versions, suites, curves and tickets from `params`, ALPN, and
@@ -179,10 +187,18 @@ fn assemble(
     };
     cfg.alpn_protocols = protocols;
     crate::cert_compression::set(&mut cfg, params.cert_compression);
+    if let Some(log) = crate::keylog::of_config() {
+        cfg.key_log = log;
+    }
     cfg.max_fragment_size = params.max_record.map(|n| usize::from(n) + RECORD_HEADER);
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
+    if params.early_data && client.is_none() {
+        // (rustls takes it only with sessions that it finds here, for each of them can be used once. A client that has
+        // to show a certificate is waited for.)
+        (cfg.max_early_data_size, cfg.send_half_rtt_data) = (early::MOST, true);
+    }
     let (rules, lifetime) = (Rules::of(client.as_ref(), &params.client_sigalgs).at(params.tickets_at.as_deref()), params.session_lifetime.min(WEEK));
-    if params.tickets {
+    if params.tickets && cfg.max_early_data_size == 0 {
         cfg.ticketer = match params.ticket_keys.clone() {
             Some(keys) => Arc::new(OfFile { keys, rules, lifetime }),
             None => Arc::new(Random::new(rules, lifetime)?),
@@ -204,7 +220,7 @@ pub(crate) fn client_verifier(
 ) -> Result<(Arc<dyn rustls::server::danger::ClientCertVerifier>, Arc<Checks>), Error> {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     let mut roots = rustls::RootCertStore::empty();
-    let mut cas = Vec::new();
+    let mut cas: Vec<CertificateDer<'static>> = Vec::new();
     for der in CertificateDer::pem_slice_iter(c.ca_pem) {
         let der = der.map_err(|e| Error::Pem(e.to_string()))?;
         roots.add(der.clone())?;
@@ -222,15 +238,18 @@ pub(crate) fn client_verifier(
             cas.push(der);
         }
     }
-    let (roots, algorithms) = (Arc::new(roots), provider.signature_verification_algorithms.all);
+    let (roots, algorithms) = (Arc::new(roots), provider.signature_verification_algorithms);
     let mut builder = rustls::server::WebPkiClientVerifier::builder_with_provider(roots.clone(), provider);
     if c.verify_pem.is_some() && ca_names {
         builder = builder.clear_root_hint_subjects().add_root_hint_subjects(named);
     }
-    let mut terms = Terms::default();
-    if let Some(pem) = c.crl_pem {
-        let lists = crate::params::crls_from_pem(pem)?;
-        terms = Terms::of(&lists);
+    let lists = c.crl_pem.map(crate::params::crls_from_pem).transpose()?;
+    let terms = lists.as_deref().map(Terms::of).unwrap_or_default();
+    let forgiving = match c.ignored.is_none() {
+        true => None,
+        false => Some(Forgiving::new(c.ignored, cas.clone(), roots.clone(), lists.as_deref(), algorithms)?),
+    };
+    if let Some(lists) = lists {
         // Expired lists are refused: rustls-webpki ignores nextUpdate unless asked.
         builder = builder.with_crls(lists).enforce_revocation_expiration();
     }
@@ -241,8 +260,9 @@ pub(crate) fn client_verifier(
         builder = builder.clear_root_hint_subjects();
     }
     let verifier = builder.build().map_err(|e| Error::Roots(e.to_string()))?;
-    let checks = Checks { cas, roots, algorithms, verifier: verifier.clone(), has_lists: c.crl_pem.is_some() };
-    Ok((Arc::new(crate::sigalgs::NotingExpiry::new(verifier, terms)), Arc::new(checks)))
+    // (What the rules are told of the way comes from the strict one, which lets nothing pass.)
+    let checks = Checks { cas, roots, algorithms: algorithms.all, verifier: verifier.clone(), has_lists: c.crl_pem.is_some() };
+    Ok((Arc::new(crate::sigalgs::NotingClients::new(verifier, terms, forgiving)), Arc::new(checks)))
 }
 
 /// A server-side TLS connection on top of an accepted [`TcpStream`].
@@ -251,8 +271,8 @@ pub(crate) fn client_verifier(
 /// thread; see the crate docs for the design. Dropping the stream closes the TCP socket without
 /// close_notify; call [`TlsStream::shutdown_write`] first for a clean end.
 pub struct TlsStream {
-    /// Boxed: it is large, and the stream goes from hand to hand.
-    eng: Box<Engine>,
+    /// Behind a pointer: it is large, and the stream goes from hand to hand.
+    eng: Rc<Engine>,
 }
 
 impl TlsStream {
@@ -266,7 +286,7 @@ impl TlsStream {
     ) -> io::Result<TlsStream> {
         let conn = ServerConnection::new(cfg)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)));
+        let eng = Rc::new(Engine::new(tcp, rustls::Connection::from(conn)));
         with_handshake_timeout(handshake_timeout, Box::pin(eng.handshake())).await?;
         refuse_validation(&eng)?;
         Ok(TlsStream { eng })
@@ -341,6 +361,11 @@ impl TlsStream {
         self.eng.info().presented.as_ref()
     }
 
+    /// The keys of the session, when they are kept ([`crate::keep_keys`]).
+    pub fn session_keys(&self) -> Option<&SessionKeys> {
+        self.eng.info().keys.as_deref()
+    }
+
     /// The protocol, cipher suite and resumption of the handshake that just completed.
     pub fn negotiated(&self) -> Option<crate::Negotiated> {
         self.eng.info().negotiated
@@ -376,6 +401,12 @@ impl TlsStream {
     /// Sends close_notify and half-closes TCP. Receiving keeps working.
     pub async fn shutdown_write(&self) -> io::Result<()> {
         self.eng.shutdown_write().await
+    }
+
+    /// The client has sent early data, and may be heard before its handshake is over. `None`: it has sent none, and the
+    /// handshake is over.
+    pub fn early_data(&self) -> Option<EarlyData> {
+        self.eng.pending().map(|_| EarlyData(self.eng.clone()))
     }
 
     /// The TCP connection underneath.
@@ -448,10 +479,10 @@ impl Greeted {
     }
 
     /// The rest of the handshake, with `cfg`.
-    async fn go_on(self, tcp: TcpStream, cfg: Arc<ServerConfig>) -> io::Result<Box<Engine>> {
-        let cert_expiry = Cell::new(None);
-        let (conn, cert) = crate::tickets::with_cert_expiry(&cert_expiry, || {
-            Presented::by(|| self.accepted.into_connection(cfg))
+    async fn go_on(self, tcp: TcpStream, cfg: Arc<ServerConfig>) -> io::Result<Rc<Engine>> {
+        let (shown, keys) = (Cell::new(None), RefCell::new(None));
+        let (conn, cert) = crate::tickets::with_shown(&shown, || {
+            Presented::by(|| crate::keylog::catching(&keys, || self.accepted.into_connection(cfg)))
         });
         let conn = match conn {
             Ok(c) => c,
@@ -462,10 +493,11 @@ impl Greeted {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, e));
             }
         };
-        let eng = Box::new(
+        let eng = Rc::new(
             Engine::new(tcp, rustls::Connection::from(conn))
                 .presenting(cert)
-                .with_cert_expiry(cert_expiry.get())
+                .with_shown(shown.get())
+                .with_keys(keys.take())
                 .with_hello(self.hello),
         );
         eng.handshake().await?;

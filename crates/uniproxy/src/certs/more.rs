@@ -107,8 +107,8 @@ pub(super) fn tls(
     files: Files<'_>,
 ) -> Result<TlsConfigs, String> {
     let gate = shared.and_then(|s| on_demand::Gate::of(s, sites_of(config, l), certs, None));
-    let params = TlsParams { tickets_at: Some(Arc::from(l.name.as_str())), ..params.clone() };
-    let tls = configs(sites_of(config, l), certs, with_gate(&gate, certs.resolver()), alpn(config, l.opts.proto), &params, all, files)?;
+    let params = TlsParams { tickets_at: Some(Arc::from(l.name.as_str())), early_data: l.opts.early_data, ..params.clone() };
+    let tls = configs(sites_of(config, l), certs, with_gate(&gate, certs.resolver()), &alpn(config, &l.opts), &params, all, files)?;
     Ok(match gate {
         Some(gate) => tls.with_gate(gate),
         None => tls,

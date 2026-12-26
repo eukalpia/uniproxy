@@ -19,6 +19,7 @@ use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use uniproxy_core::greeting::Unfinished;
 use uniproxy_h1::{BodyKind, ConnFlags, Header, Request, Version};
 use uniproxy_route::SiteId;
 use uniproxy_rules::ClientEdits;
@@ -28,7 +29,7 @@ use crate::exchange::Exchange;
 use crate::forward_auth::Refusal;
 use crate::head::split_target;
 use crate::place::{Place, is_for_proxy};
-use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume};
+use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume, Wait};
 use crate::service::Worker;
 use crate::ssi::Inner;
 use crate::stats_page::Answer;
@@ -158,6 +159,11 @@ impl Memo {
     /// Who the request is from, once it has been decided; `conn` is its connection.
     pub(crate) fn client<'c>(&'c self, conn: &'c Rc<ClientConn>) -> &'c Rc<ClientConn> {
         self.client.as_ref().unwrap_or(conn)
+    }
+
+    /// The handshake of its client, if that is not over yet.
+    fn pending(&self) -> Option<Rc<dyn Unfinished>> {
+        self.client.as_ref()?.pending().cloned()
     }
 
     /// What the rules on the request have kept.
@@ -307,6 +313,9 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     let direct = conn;
     let client = memo.client.get_or_insert_with(|| conn.of_request(req.headers, &w.svc.trusted_proxies)).clone();
     let conn = &client;
+    if conn.pending().is_some() && !crate::early::may_be_repeated(req, body) {
+        return Err(Halt::Wait { why: Wait::Handshake, resume: None });
+    }
     let target = Target::of(req);
     let seen = Glance::at(req.headers);
     let close = seen.connection.close || req.version == Version::Http10;

@@ -403,8 +403,9 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 
 `load crt FILE ocsp R issuer I ocsp-update on` даёт `tls.cert_options: [{cert: FILE, ocsp: R,
 issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут от `crt-base`, как сам файл.
-`ocsp FILE.ocsp` не пишется: такой файл читается и без настройки. `jwt on` принимается с
-предупреждением: конвертеры `jwt_verify*` берут сертификат по пути из выражения, а не по `alias`.
+`ocsp FILE.ocsp` не пишется: такой файл читается и без настройки. `jwt on` даёт
+запись `tls.jwt_certs` под тем именем, под которым сертификат знает HAProxy: `@STORE/ALIAS`, без `alias` — `@STORE/FILE`,
+а в безымянном хранилище без `alias` — путь. Выражения `jwt_verify_cert(...)` поэтому не меняются.
 
 ## ACME (`acme NAME`, `crt-store` с `acme`)
 
@@ -458,9 +459,10 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 
 ## `anonkey`, `harden.reject-privileged-ports`
 
-`anonkey N` — `run.anon_key: N`. `harden.reject-privileged-ports.tcp on` и `.quic on` — первое
-правило фронтендов `reject if { src_port lt 1024 }` (`tcp-request connection` и `quic-initial`).
-Защита QUIC, которая в HAProxy включена и без строки, без строки не добавляется.
+`anonkey N` — `run.anon_key: N`. `harden.reject-privileged-ports.tcp on` — первое правило фронтенда,
+`connection reject if { src_port lt 1024 }`. На QUIC HAProxy отвергает такие порты и без строки, поэтому у фронтенда с
+`bind quic4@` первым правилом `listen.quic_initial` становится `dgram-drop if { src_port lt 1024 }`; его убирает
+`harden.reject-privileged-ports.quic off`.
 
 ## `h1-case-adjust`
 
@@ -546,6 +548,18 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 - `cli.rs` — коды выхода и вывод.
 
 Каждый тест, который выдаёт YAML, загружает его через `from_yaml`.
+
+## Чего в TLS-библиотеке нет
+
+UniProxy работает на rustls, а не на OpenSSL. Со строкой и причиной об этом говорит сам импорт:
+
+- `ktls on` (bind, server, `tune.ssl.ktls-unsafe`), `renegotiate`, `pha`, `quic-cc-algo` у сервера — предупреждение:
+  соединения работают и без них.
+- `ech` у bind — ошибка: без него имена, которые скрывал ECH, пошли бы открытыми. Уберите `ech` и ключи ECH из
+  записей HTTPS в DNS.
+- `sctl` в crt-store и crt-list — ошибка: метки SCT отдельным расширением rustls не отдаёт; метки внутри самого
+  сертификата работают.
+- `npn` — ошибка: вместо него ALPN.
 
 # Импорт `Caddyfile`
 

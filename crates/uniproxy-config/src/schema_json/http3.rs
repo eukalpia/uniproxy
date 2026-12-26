@@ -12,6 +12,7 @@ pub(super) fn listen_schema() -> Value {
             { "$ref": "#/$defs/listenAddress" },
             object(json!({
                 "address": address("Адрес: :порт или IP:порт. По умолчанию — адрес listen.https."),
+                "early_data": { "type": "boolean", "default": false, "description": "Как у listen.https: запрос до конца рукопожатия (0-RTT) от клиента, который возвращается." },
                 "interface": { "type": "string", "maxLength": 15, "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права)." },
                 "v4v6": { "type": "boolean", "description": "IPv4 и IPv6 на одном сокете." },
                 "v6only": { "type": "boolean", "description": "Только IPv6." },
@@ -37,6 +38,8 @@ pub(super) fn limits_schema() -> Value {
         "congestion": { "enum": ["cubic", "newreno", "bbr"], "default": "cubic", "description": "Управление перегрузкой." },
         "stateless_resets_per_second": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "Сколько раз в секунду ответить, что соединения здесь уже нет (Stateless Reset), на все потоки вместе (tune.quic.sec.stateless-reset-rate в HAProxy). По умолчанию 50 на поток." },
         "retry_from": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Незаконченных рукопожатий на поток, начиная с которых клиент сначала подтверждает адрес. 0: всегда. По умолчанию 100." },
+        "retry_from_total": { "type": "integer", "minimum": 0, "maximum": 1000000, "description": "То же, что retry_from, но рукопожатия считаются на всех потоках вместе (tune.quic.fe.sec.retry-threshold в HAProxy). Без ключа считает только retry_from." },
+        "send_memory": { "$ref": "#/$defs/size", "description": "Неподтверждённых ответов у всех соединений HTTP/3 вместе, от 1m (tune.quic.mem.tx-max в HAProxy). Без ключа каждое соединение ограничено только send_window." },
         "max_handshakes": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Рукопожатий на поток одновременно, сверх — без ответа. По умолчанию 1000." },
         "max_resets_per_second": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Отменённых клиентом запросов в секунду, сверх — соединение закрывается. По умолчанию 100." },
         "glitches_threshold": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Нарушений протокола на соединение, затем оно закрывается. По умолчанию 100." },

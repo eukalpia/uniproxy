@@ -45,6 +45,7 @@ mod checkcache;
 mod global_vars;
 mod http3;
 mod keep_alive;
+mod keylog;
 mod listen_more;
 mod lists;
 mod log_forward;
@@ -106,3 +107,4 @@ mod vrrp;
 #[allow(dead_code)]
 #[path = "../../uniproxy-http/tests/support/h3c.rs"]
 mod h3c;
+mod jwt_certs;

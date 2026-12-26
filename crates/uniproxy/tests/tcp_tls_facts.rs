@@ -46,6 +46,7 @@ fn talk(port: u16, suites: &[&str]) -> String {
         crl_pem: None,
         verify_host: None,
         session_reuse: false,
+        early_data: false,
     };
     let config = client_config_with(options).unwrap();
     let name = rustls::pki_types::ServerName::try_from("localhost".to_string()).unwrap();

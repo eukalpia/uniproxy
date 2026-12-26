@@ -34,7 +34,7 @@ pub fn is_guarded(site: &Site, route: &Route, front: &[RuleText], front_acls: &[
         Of { acls: front_acls, page: own.page }.turns_away(rules.map(|(_, rule)| rule))
     };
     asks_service
-        || site.client_auth.as_ref().is_some_and(|c| c.required)
+        || site.client_auth.as_ref().is_some_and(|c| c.required && c.ignored.is_none())
         || route.matcher.cond.as_ref().is_some_and(|c| own.admits_only_known(&c.text))
         || [&site.http_request, &route.http_request].iter().any(|rules| own.turns_away(rules.iter().map(|r| r.text.as_str())))
         || ["connection", "session", "content"].into_iter().any(of_front)

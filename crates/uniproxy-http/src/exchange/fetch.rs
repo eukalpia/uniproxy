@@ -138,6 +138,9 @@ impl<O: Outlet> Asker<'_, '_, O> {
         if ticket.has_just_failed(now) && has_spare(&ticket) {
             return Obtained::Old(ticket, Status::Stale);
         }
+        if !self.is_known().await {
+            return Obtained::Done(Err(LEFT));
+        }
         let limit = if has_spare(&ticket) { self.caches.after } else { self.caches.wait };
         let end = rt::now() + limit;
         let mut after = None;
@@ -200,6 +203,16 @@ impl<O: Outlet> Asker<'_, '_, O> {
         Obtained::Alone(ticket)
     }
 
+    /// What is fetched for all is asked for by a client that is there itself. One that has sent its request as early data
+    /// is waited for: the server may not want what may be a repetition, and the others would wait for this
+    /// client then. `false`: it does not come.
+    pub async fn is_known(&mut self) -> bool {
+        match self.plan.early.take().filter(|early| early.is_pending()) {
+            Some(early) => self.to.watch.during(pin!(early.finish())).await == Some(true),
+            None => true,
+        }
+    }
+
     /// The old answer for the client.
     async fn old(&mut self, ticket: &StoreTicket, status: Status) -> Served {
         let Some(served) = ticket.serve_old(unix_now()) else { return Served::Done(Err(Fail::Answer(502, "SC"))) };
@@ -214,9 +227,10 @@ impl<O: Outlet> Asker<'_, '_, O> {
         Served::Done(send(self.to.out, &ready, self.plan, self.from.session, self.pages, self.ex).await)
     }
 
-    /// Has the old answer renewed, unless that is being done, or has just failed.
+    /// Has the old answer renewed, unless that is being done, or has just failed. (Nor for early data: the next request
+    /// does it.)
     fn renew_behind(&self, ticket: &StoreTicket) {
-        if ticket.has_just_failed(unix_now()) {
+        if ticket.has_just_failed(unix_now()) || self.plan.early.as_ref().is_some_and(|early| early.is_pending()) {
             return;
         }
         if let Some((Some(lead), seat)) = ticket.join(None)

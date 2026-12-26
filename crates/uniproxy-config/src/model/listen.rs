@@ -124,6 +124,12 @@ pub struct ListenOptions {
     pub idle_ping: Option<Duration>,
     /// `proto`: the only HTTP protocol the listener speaks (HAProxy `bind ... proto`). `None`: both.
     pub proto: Option<HttpProto>,
+    /// `alpn`: what an HTTPS listener offers, in its order of preference (HAProxy `bind ... alpn`): `h2`, `http/1.1`,
+    /// `http/1.0`. Empty (`off`): nothing is agreed on (`no-alpn`). `None`: `h2` and `http/1.1`.
+    pub alpn: Option<Vec<String>>,
+    /// `early_data`: a client that comes back may send a request before the handshake is over (HAProxy `allow-0rtt`; only
+    /// HTTPS).
+    pub early_data: bool,
     /// HAProxy `option socket-stats`: у каждого адреса слушателя своя строка в статистике.
     pub socket_stats: bool,
     /// Сетевое пространство имён, в котором открыт порт (HAProxy `namespace`; Linux).
@@ -136,6 +142,11 @@ pub struct ListenOptions {
 }
 
 impl ListenOptions {
+    /// The first key that was written and says something only where TLS is spoken.
+    pub fn of_tls(&self) -> Option<&'static str> {
+        [(self.alpn.is_some(), "alpn"), (self.early_data, "early_data")].into_iter().find_map(|(is_set, name)| is_set.then_some(name))
+    }
+
     /// Все адреса слушателя, у которого первый — `first`.
     pub fn all<'a>(&'a self, first: &'a Address) -> impl Iterator<Item = &'a Address> {
         std::iter::once(first).chain(&self.also)

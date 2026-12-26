@@ -27,6 +27,7 @@ use crate::generation::{Generation, Whose, Word};
 use crate::link::Link;
 use crate::listener::Accepting;
 use crate::notify::Notify;
+use crate::memory::Pool;
 use crate::settings::{Keys, Settings};
 use crate::socket::{Arrival, Socket};
 
@@ -45,6 +46,10 @@ pub(crate) struct Shared {
     threads: Vec<Thread>,
     /// How many threads may still have connections.
     busy: AtomicUsize,
+    /// Handshakes of all threads that are under way, if somebody wants to know ([`Settings::retry_from_total`]).
+    pub handshakes: Option<Arc<AtomicUsize>>,
+    /// See [`Settings::send_memory`].
+    pub send_memory: Option<Arc<Pool>>,
 }
 
 struct Thread {
@@ -88,7 +93,9 @@ impl Shared {
         });
         let threads: Vec<_> = threads.collect();
         let busy = AtomicUsize::new(threads.len());
-        Ok(Shared { addr, settings, generation, cids, spread, threads, busy })
+        let handshakes = settings.retry_from_total.map(|_| Arc::default());
+        let send_memory = settings.send_memory.map(|most| Arc::new(Pool::new(most)));
+        Ok(Shared { addr, settings, generation, cids, spread, threads, busy, handshakes, send_memory })
     }
 
     /// The thread for a datagram whose identifier does not tell it. If one thread receives for all,
@@ -327,8 +334,11 @@ impl Inner {
     }
 }
 
-/// Waits until the handshake of a new connection is complete.
-pub(crate) async fn handshake(link: Rc<Link>, until: Instant) -> Result<Connection, Lost> {
+/// So often a client is asked for a sign while its handshake waits for a certificate (see `session`).
+const SIGN: Duration = Duration::from_millis(250);
+
+/// Waits until the handshake of a new connection is complete, or, if `early`, until the client may be heard before that.
+pub(crate) async fn handshake(link: Rc<Link>, until: Instant, early: bool) -> Result<Connection, Lost> {
     // Closed and forgotten when it is dropped.
     let connection = Connection::new(link.clone());
     loop {
@@ -336,11 +346,22 @@ pub(crate) async fn handshake(link: Rc<Link>, until: Instant) -> Result<Connecti
         match event {
             Some(Event::Connected) => {
                 link.flush(); // the peer waits for our last word
-                return Ok(connection.complete());
+                return Ok(connection.ready(true));
             }
             Some(Event::ConnectionLost { reason }) => return Err(reason.into()),
             Some(_) => {}
+            None if early && link.quic.borrow().has_0rtt() => {
+                link.flush();
+                return Ok(connection.ready(false));
+            }
             None if rt::now() >= until => return Err(Lost::TimedOut),
+            None if link.waits_for_certificate() => {
+                let next = until.min(rt::now() + SIGN);
+                link.wait(Some(next)).await;
+                if rt::now() >= next {
+                    link.quic.borrow_mut().ping();
+                }
+            }
             None => link.wait(Some(until)).await,
         }
     }

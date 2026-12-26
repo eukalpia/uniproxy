@@ -17,6 +17,7 @@ use uniproxy_core::sessions::Session;
 use uniproxy_files::Content::Stretch;
 use uniproxy_rt::{self as rt, Leaving};
 
+use super::attempt::LEFT;
 use super::fetch::{Asker, NoClient, Obtained, Served, Template};
 use super::flow::Flow;
 use super::stored::{Bytes, Ready, open, send, tell};
@@ -71,6 +72,10 @@ fn supply(obtained: Obtained) -> Result<(Supply, Status), Option<Result<bool, Fa
 pub(super) async fn serve<O: Outlet>(to: &mut Caller<'_, O>, (whole, first): (Box<StoreTicket>, u64), plan: &mut Plan, from: From<'_>, w: &Rc<Worker>, pages: Pages<'_>, ex: &mut Exchange) -> Served {
     let Some(caches) = w.svc.site_caches[plan.site].as_ref() else { return Served::Alone(whole) };
     let mut asker = Asker { to, plan, from, pages, w, caches, ex, silence: None, began: rt::now() };
+    // (The pieces after the first one are asked for while this one is on its way.)
+    if !asker.is_known().await {
+        return Served::Done(Err(LEFT));
+    }
     let (supply, status) = match look(&whole, first).await {
         Ok(piece) => (Supply::Here(piece), Status::Hit),
         Err(None) => return Served::Alone(whole),

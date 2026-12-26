@@ -59,6 +59,11 @@ impl Terms {
         terms
     }
 
+    /// The last second in which all of the lists are current.
+    pub fn earliest(&self) -> u64 {
+        if self.unreadable { 0 } else { self.lists.iter().map(|(_, until)| *until).min().unwrap_or(u64::MAX) }
+    }
+
     /// The last second in which the lists of the CA `name` are current. `u64::MAX`: it has none.
     pub fn until(&self, name: &[u8]) -> u64 {
         if self.unreadable {

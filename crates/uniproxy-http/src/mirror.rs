@@ -18,6 +18,7 @@ use std::time::Duration;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_core::announce::Client;
+use uniproxy_core::greeting::Unfinished;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::Patience;
 use uniproxy_core::sessions::Session;
@@ -64,7 +65,8 @@ enum End {
     Sent,
     /// There was no answer, or not in time.
     Failed,
-    /// It has gone nowhere: too large, too many of them, or the request did not come to its end.
+    /// It has gone nowhere: too large, too many of them, or the request did not come to its end, or the handshake
+    /// before it.
     Dropped,
 }
 
@@ -141,7 +143,7 @@ impl Mirror {
             body: Vec::new(),
             framing: (framing == Framing::Same && body == BodyKind::Chunked).then(|| Box::new(ChunkedDecoder::new(w.svc.limits))),
             kind: if framing == Framing::Same { body } else { BodyKind::None },
-            facts: Facts { head: plan.server_head, idempotent: plan.idempotent, post: plan.post, safe: plan.safe, proves_connection: plan.proves_connection },
+            facts: Facts { head: plan.server_head, idempotent: plan.idempotent, post: plan.post, safe: plan.safe, proves_connection: plan.proves_connection, early: plan.early.clone() },
             peer: from.peer,
             client: from.client.map(|c| (c.src, c.dst, c.alpn.map(<[u8]>::to_vec))),
         });
@@ -235,6 +237,8 @@ struct Facts {
     post: bool,
     safe: bool,
     proves_connection: bool,
+    /// The handshake, if the request has come before its end.
+    early: Option<Rc<dyn Unfinished>>,
 }
 
 /// A copy that is being made.
@@ -293,6 +297,13 @@ impl Duplicate {
         rt::spawn(async move {
             let Duplicate { w, place, head, body, kind, facts, peer, client, .. } = *self;
             let mirror = &place.mirror;
+            // Its server hears nothing of early data: a copy has time, and goes when the client is known to be there.
+            // One whose handshake does not come to its end leaves no copy.
+            if let Some(early) = facts.early.filter(|early| early.is_pending())
+                && !early.passes().await
+            {
+                return;
+            }
             place.end.set(End::Failed);
             let mut ex = Exchange::new(head.len());
             let Some(plan) = Plan::of_question(&w.svc, mirror.to, head, facts.proves_connection) else { return };

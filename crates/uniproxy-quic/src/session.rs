@@ -2,9 +2,10 @@
 //!
 //! The resolver of rustls has to give a certificate at once, or the handshake has failed. When it says that the certificate
 //! is on its way ([`Settings::late`](crate::Settings::late)), the ClientHello is kept, and a new session reads it as soon
-//! as the certificate is there. Nobody wakes the connection for that: a client that hears nothing more sends a probe
-//! again and again (RFC 9002, 6.2.2.1), and each one is an occasion to look. The time for the whole handshake is limited as
-//! that of any other.
+//! as the certificate is there. It takes a packet of the client to look for it. One that hears nothing more sends a probe
+//! again and again (RFC 9002, 6.2.2.1), but not every client does so when it has sent early data, and the pauses get
+//! longer: so it is asked for a sign of life meanwhile (`endpoint::handshake`). The time for the whole handshake is
+//! limited as that of any other.
 
 use std::any::Any;
 use std::sync::Arc;

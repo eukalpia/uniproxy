@@ -154,6 +154,15 @@ fn a_sigalg_name_rustls_cannot_use_is_an_error_with_its_line() {
 }
 
 #[test]
+fn a_sigalg_that_only_openssl_has_is_left_out_with_a_warning() {
+    let (cfg, notes) = ok(&conf("nbthread 2", "sigalgs ECDSA+SHA256:ECDSA+SHA512:RSA+SHA1", ""));
+    assert_eq!(cfg.tls.policy.sigalgs, ["ECDSA+SHA256"]);
+    assert!(notes.iter().any(|d| d.line == 4 && d.message.contains("ECDSA+SHA512, RSA+SHA1")), "{notes:#?}");
+    let d = fail(&conf("nbthread 2", "sigalgs ECDSA+SHA256:NOPE", ""));
+    assert!(has_error(&d, 4, "NOPE"), "{d:#?}");
+}
+
+#[test]
 fn sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own() {
     let global = "ssl-default-bind-sigalgs ECDSA+SHA256\n    ssl-default-bind-client-sigalgs RSA+SHA256\n    ssl-default-server-sigalgs ED25519\n    ssl-default-server-client-sigalgs ECDSA+SHA384";
     let (cfg, _) = ok(&conf(global, "", ""));

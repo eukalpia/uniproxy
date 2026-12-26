@@ -7,15 +7,18 @@
 //! is checked there with the file's name for a secret, unless another rule refuses it.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use ring::{hmac, signature};
 
 use super::crypto::Operand;
 use super::encode::{b64_url_decode, b64_url_encode};
-use super::jwt_key::{self, PublicKey};
+use super::jwt_key::PublicKey;
+use super::token_keys::{Missing, TokenKey, TokenKeys};
 use super::{ConvDef, Data, PrepEnv, Prepared, Scratch, arg_literal, bytes_of, is_var_name};
 use crate::ctx::Ctx;
 use crate::fetch::ArgSpec;
+use crate::lists::Lists;
 use crate::sample::{Arg, Kind, Sample};
 
 /// The answers (jwt.c, `enum jwt_vrfy_status`). Only `OK` means that the token is good.
@@ -24,6 +27,9 @@ const OK: i64 = 1;
 const UNKNOWN_ALG: i64 = -1;
 const UNMANAGED_ALG: i64 = -2;
 const INVALID_TOKEN: i64 = -3;
+/// Of a certificate that a variable names, or that `del ssl jwt` has taken away.
+const UNKNOWN_CERT: i64 = -5;
+const TAKEN_AWAY: i64 = -7;
 
 /// A token longer than this is refused before anything is decoded.
 const MAX_TOKEN: usize = 64 * 1024;
@@ -36,7 +42,7 @@ const fn def(name: &'static str, prep: fn(&[Arg], &PrepEnv) -> Result<Data, Stri
 
 pub static TABLE: &[ConvDef] = &[
     def("jwt_verify", prep_any),
-    def("jwt_verify_cert", prep_public),
+    def("jwt_verify_cert", prep_cert),
     def("jwt_verify_secret", prep_secret),
 ];
 
@@ -85,7 +91,16 @@ impl Algorithm {
 #[derive(Debug, Clone)]
 enum Key {
     Secret(Operand),
-    Public(PublicKey),
+    /// The certificate or public key that the rule names.
+    Public(Arc<TokenKey>),
+    /// One of those that are for tokens; the variable has its name.
+    Named(String, Arc<Lists>),
+}
+
+/// What is there of a [`Key`] when a token comes.
+enum Held<'k> {
+    Secret(&'k Operand),
+    Public(Arc<PublicKey>),
 }
 
 /// How a signature is checked, and with what.
@@ -95,14 +110,35 @@ enum Check<'k> {
 }
 
 impl Key {
+    /// The error is the verdict on the token.
+    fn held(&self, ctx: &dyn Ctx) -> Result<Held<'_>, i64> {
+        match self {
+            Key::Secret(secret) => Ok(Held::Secret(secret)),
+            Key::Public(key) => key.key().map(Held::Public).ok_or(TAKEN_AWAY),
+            Key::Named(name, lists) => {
+                let name = ctx.var(name).and_then(bytes_of).ok_or(UNKNOWN_CERT)?;
+                lists.token_keys().find(&name).map(Held::Public).map_err(|e| match e {
+                    Missing::Unknown => UNKNOWN_CERT,
+                    Missing::TakenAway => TAKEN_AWAY,
+                })
+            }
+        }
+    }
+}
+
+impl Held<'_> {
     /// The check for `alg`, if this key can be used for it.
     fn check(&self, alg: Algorithm) -> Option<Check<'_>> {
         use Algorithm::*;
-        Some(match (self, alg) {
-            (Key::Secret(s), Hs256) => Check::Hmac(&hmac::HMAC_SHA256, s),
-            (Key::Secret(s), Hs384) => Check::Hmac(&hmac::HMAC_SHA384, s),
-            (Key::Secret(s), Hs512) => Check::Hmac(&hmac::HMAC_SHA512, s),
-            (Key::Public(PublicKey::Rsa(k)), _) => {
+        let key = match (self, alg) {
+            (Held::Secret(s), Hs256) => return Some(Check::Hmac(&hmac::HMAC_SHA256, s)),
+            (Held::Secret(s), Hs384) => return Some(Check::Hmac(&hmac::HMAC_SHA384, s)),
+            (Held::Secret(s), Hs512) => return Some(Check::Hmac(&hmac::HMAC_SHA512, s)),
+            (Held::Secret(_), _) => return None,
+            (Held::Public(key), _) => &**key,
+        };
+        Some(match (key, alg) {
+            (PublicKey::Rsa(k), _) => {
                 let how: &'static signature::RsaParameters = match alg {
                     Rs256 => &signature::RSA_PKCS1_2048_8192_SHA256,
                     Rs384 => &signature::RSA_PKCS1_2048_8192_SHA384,
@@ -114,8 +150,8 @@ impl Key {
                 };
                 Check::Signature(how, k)
             }
-            (Key::Public(PublicKey::P256(k)), Es256) => Check::Signature(&signature::ECDSA_P256_SHA256_FIXED, k),
-            (Key::Public(PublicKey::P384(k)), Es384) => Check::Signature(&signature::ECDSA_P384_SHA384_FIXED, k),
+            (PublicKey::P256(k), Es256) => Check::Signature(&signature::ECDSA_P256_SHA256_FIXED, k),
+            (PublicKey::P384(k), Es384) => Check::Signature(&signature::ECDSA_P384_SHA384_FIXED, k),
             _ => return None,
         })
     }
@@ -150,13 +186,22 @@ fn algorithm(args: &[Arg]) -> Result<Named, String> {
 
 /// The arguments with `key`, if an algorithm that is written fits it.
 fn spec(alg: Named, key: Key) -> Result<Data, String> {
-    if let Named::Lit(a) = alg
-        && key.check(a).is_none()
-    {
-        return Err(match key {
-            Key::Secret(_) => "this algorithm needs a public key: use jwt_verify_cert".into(),
-            Key::Public(k) => format!("this algorithm does not fit {}", k.kind()),
-        });
+    if let Named::Lit(a) = alg {
+        // (What a variable names is known when a token comes.)
+        let held = match &key {
+            Key::Secret(secret) => Some(Held::Secret(secret)),
+            Key::Public(key) => key.key().map(Held::Public),
+            Key::Named(..) if matches!(a, Algorithm::Hs256 | Algorithm::Hs384 | Algorithm::Hs512) => {
+                return Err("this algorithm needs a secret: use jwt_verify_secret".into());
+            }
+            Key::Named(..) => None,
+        };
+        if let Some(held) = held.filter(|held| held.check(a).is_none()) {
+            return Err(match held {
+                Held::Secret(_) => "this algorithm needs a public key: use jwt_verify_cert".into(),
+                Held::Public(k) => format!("this algorithm does not fit {}", k.kind()),
+            });
+        }
     }
     Ok(Data::Jwt(Box::new(Spec { alg, key })))
 }
@@ -171,17 +216,26 @@ fn prep_secret(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
     spec(algorithm(args)?, Key::Secret(secret))
 }
 
+/// `jwt_verify_cert`: a variable holds the name of a certificate that is for tokens.
+fn prep_cert(args: &[Arg], env: &PrepEnv) -> Result<Data, String> {
+    let name = arg_literal(args, 1).unwrap_or_default();
+    match env.lists {
+        Some(lists) if is_var_name(&name) => spec(algorithm(args)?, Key::Named(name, lists.clone())),
+        _ => prep_public(args, env),
+    }
+}
+
 fn prep_public(args: &[Arg], env: &PrepEnv) -> Result<Data, String> {
     let alg = algorithm(args)?;
     let file = arg_literal(args, 1).unwrap_or_default();
     if is_var_name(&file) {
-        return Err("the file of the key must be written in the configuration, not in a variable".into());
+        return Err("the file of the key must be written in the configuration, not in a variable (jwt_verify_cert takes the name of a certificate there)".into());
     }
-    if env.no_file_reads {
-        return Err(format!("reading key file '{file}' from disk is not allowed here"));
-    }
-    let path = env.base_dir.map_or_else(|| file.clone().into(), |dir| dir.join(&file));
-    spec(alg, Key::Public(jwt_key::read(&path)?))
+    let key = match env.lists {
+        Some(lists) => lists.token_keys().open(&file, env.base_dir, env.no_file_reads),
+        None => TokenKeys::default().open(&file, env.base_dir, env.no_file_reads),
+    };
+    spec(alg, Key::Public(key?))
 }
 
 /// `jwt_verify`: the algorithm says whether the second argument is a secret or a file. If the
@@ -250,7 +304,11 @@ fn status(spec: &Spec, token: &[u8], ctx: &dyn Ctx) -> Option<i64> {
             }
         }
     };
-    let Some(check) = spec.key.check(alg) else { return Some(UNMANAGED_ALG) };
+    let held = match spec.key.held(ctx) {
+        Ok(held) => held,
+        Err(verdict) => return Some(verdict),
+    };
+    let Some(check) = held.check(alg) else { return Some(UNMANAGED_ALG) };
     let Some(token) = parts(token) else { return Some(INVALID_TOKEN) };
     match header_agrees(token.header, alg) {
         Some(true) => {}

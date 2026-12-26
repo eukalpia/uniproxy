@@ -11,7 +11,7 @@ use common::{Ca, Leaf, both, ca, crl, leaf, leaf_serial, recv_exact, run, send_b
 use rustls::pki_types::ServerName;
 use uniproxy_rt::{TcpListener, TcpStream};
 use uniproxy_tls::{
-    CertStore, CipherOrder, ClientAuthPem, ClientConfig, ClientOptions, RootsChoice, ServerConfig, TlsClientStream, TlsParams,
+    CertStore, CipherOrder, ClientAuthPem, ClientConfig, ClientOptions, Ignored, RootsChoice, ServerConfig, TlsClientStream, TlsParams,
     TlsStream, TlsVersion, client_config_with, crls_from_pem, server_config_params,
 };
 
@@ -225,7 +225,7 @@ fn mtls_server(ca: &Ca, srv: &Leaf, crl_pem: Option<&[u8]>, required: bool) -> A
     server(
         srv,
         &TlsParams::default(),
-        Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required, crl_pem, verify_pem: None }),
+        Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required, crl_pem, verify_pem: None, ignored: Ignored::default() }),
     )
 }
 
@@ -309,7 +309,7 @@ fn an_unparsable_crl_stops_the_configuration() {
         Arc::new(store),
         &[],
         &TlsParams::default(),
-        Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: Some(b"-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n"), verify_pem: None }),
+        Some(ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: Some(b"-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n"), verify_pem: None, ignored: Ignored::default() }),
     );
     assert!(r.is_err());
 }

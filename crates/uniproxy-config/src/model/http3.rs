@@ -12,6 +12,8 @@ pub struct Http3Listen {
     /// Из параметров сокета у UDP есть только `interface`, `v4v6`, `v6only` и `transparent`.
     pub opts: ListenOptions,
     pub advertise: Advertise,
+    /// `early_data`: как у `listen.https` (0-RTT).
+    pub early_data: bool,
 }
 
 /// Что ответы по HTTPS говорят клиентам об HTTP/3 в поле `alt-svc` (RFC 7838): без него браузер о
@@ -49,6 +51,12 @@ pub struct Http3 {
     /// Когда столько рукопожатий потока ещё не закончены, новый клиент должен сначала подтвердить
     /// свой адрес, что стоит ему одного обмена. 0: всегда.
     pub retry_from: u32,
+    /// То же, но незаконченные рукопожатия считаются на всех потоках вместе (HAProxy `tune.quic.fe.sec.retry-threshold`).
+    /// От 0 до 1 000 000.
+    pub retry_from_total: Option<u32>,
+    /// HAProxy `tune.quic.mem.tx-max`: сколько неподтверждённых ответов хранят все соединения вместе. От 1 МиБ. `None`:
+    /// каждое ограничивает только `send_window`.
+    pub send_memory: Option<u64>,
     /// Рукопожатий одновременно на поток. Сверх — без ответа. От 1 до 100 000.
     pub max_handshakes: u32,
     /// Отменённых запросов клиента в секунду, сверх — соединение закрывается. От 1 до 1000.
@@ -86,6 +94,8 @@ impl Default for Http3 {
             idle_timeout: Duration::from_secs(30),
             congestion: Congestion::Cubic,
             retry_from: 100,
+            retry_from_total: None,
+            send_memory: None,
             max_handshakes: 1000,
             max_resets_per_second: 100,
             stateless_resets_per_second: None,

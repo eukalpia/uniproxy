@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::{AcmeScheduler, AdminTls, GlobalTls, HttpProto, Site, TcpTls, TlsMode, TlsPolicy};
+use uniproxy_config::model::{AcmeScheduler, AdminTls, GlobalTls, HttpProto, ListenOptions, Site, TcpTls, TlsMode, TlsPolicy};
 use uniproxy_http::TlsConfigs;
 use uniproxy_rt::note;
 use uniproxy_tls::{CertStore, ListenerCerts, ListenerTls, ServedCerts, ServerConfig, TicketKeys, TlsParams, server_config_params, sigalg_schemes};
@@ -85,6 +85,7 @@ fn params(p: &TlsPolicy, files: Files<'_>, place: &str) -> Result<TlsParams, Str
         session_cache: p.session_cache as usize,
         cert_compression: p.certificate_compression,
         max_record: p.max_record,
+        early_data: false, // each listener says it for itself
         tickets_at: None,
         min: p.min_version,
         max: p.max_version,
@@ -97,14 +98,23 @@ fn params(p: &TlsPolicy, files: Files<'_>, place: &str) -> Result<TlsParams, Str
     })
 }
 
-/// The ALPN protocols of a listener with this `proto`: `h1` leaves out `h2`, `h2` leaves out
-/// `http/1.1`, and `limits.http2.enabled: false` leaves out `h2` (as HAProxy's tune.h2.fe.enabled).
-fn alpn(config: &Config, proto: Option<HttpProto>) -> &'static [&'static str] {
-    match (config.limits.http2.enabled, proto) {
-        (false, _) | (true, Some(HttpProto::H1)) => &["http/1.1"],
-        (true, Some(HttpProto::H2)) => &["h2"],
-        (true, None) => &["h2", "http/1.1"],
+/// The ALPN protocols of a listener with these options: those of `alpn`, `h1` as `proto` leaves out `h2`, `h2`
+/// leaves out `http/1.1`, and `limits.http2.enabled: false` leaves out `h2` (as HAProxy's tune.h2.fe.enabled).
+fn alpn(config: &Config, opts: &ListenOptions) -> Vec<String> {
+    let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let mut all: Vec<String> = match (opts.proto, &opts.alpn) {
+        (Some(HttpProto::H1), _) => named(&["http/1.1"]),
+        (Some(HttpProto::H2), _) => named(&["h2"]),
+        (None, Some(names)) => names.clone(),
+        (None, None) => named(&["h2", "http/1.1"]),
+    };
+    if !config.limits.http2.enabled && all.iter().any(|name| name == "h2") {
+        all.retain(|name| name != "h2");
+        if all.is_empty() {
+            all = named(&["http/1.1"]);
+        }
     }
+    all
 }
 
 /// The sites on the main addresses.
@@ -149,19 +159,20 @@ fn main_tls(config: &Config, m: OfSites, shared: Option<&Arc<on_demand::Shared>>
         };
         with_gate(&gate, named)
     };
-    let mut tls = configs(main_sites(config), &certs, resolver(), alpn(config, config.listen.https_opts.proto), params, all, files)?;
+    let of = |early_data| TlsParams { early_data, ..params.clone() };
+    let mut tls = configs(main_sites(config), &certs, resolver(), &alpn(config, &config.listen.https_opts), &of(config.listen.https_opts.early_data), all, files)?;
     if let Some(l) = &crt {
         tls = tls.with_crt(l.router.clone());
     }
     if let Some(gate) = &gate {
         tls = tls.with_gate(gate.clone());
     }
-    let http3 = match config.listen.http3 {
+    let http3 = match &config.listen.http3 {
         None => None,
-        Some(_) => {
+        Some(l) => {
             // HTTP/3 asks no one for a certificate and has no configuration per name: a line with
             // options is refused by `crt_lists::load`, so the lines here are the listener's own.
-            let tls = server_config_params(resolver(), &[http3::ALPN], params, None).map_err(|e| format!("listen.http3: tls: {e}"))?;
+            let tls = server_config_params(resolver(), &[http3::ALPN], &of(l.early_data), None).map_err(|e| format!("listen.http3: tls: {e}"))?;
             http3::check(&config.limits, tls.clone())?;
             Some(tls)
         }
@@ -175,7 +186,7 @@ fn configs<'a>(
     sites: impl Iterator<Item = &'a Site> + Clone,
     certs: &ListenerCerts,
     resolver: Arc<dyn uniproxy_tls::Certs>,
-    alpn: &[&str],
+    alpn: &[String],
     params: &TlsParams,
     all: &Arc<ServedCerts>,
     files: Files<'_>,
@@ -242,8 +253,9 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
 
 /// The lines of `tls.crt_lists`, for the main addresses. `certs`: what they fall back to.
 fn crt_lines(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>, certs: &ListenerCerts) -> Result<Option<crt_lists::Loaded>, String> {
-    let alpn = alpn(config, config.listen.https_opts.proto).iter().map(|p| (*p).to_owned()).collect();
-    let inherit = crt_lists::Inherit { alpn, params: params.clone(), client: None, place: "tls".into() };
+    let alpn = alpn(config, &config.listen.https_opts);
+    let params = TlsParams { early_data: config.listen.https_opts.early_data, ..params.clone() };
+    let inherit = crt_lists::Inherit { alpn, params, client: None, place: "tls".into(), is_http: true };
     let client_sites: Vec<String> = main_sites(config).filter(|s| s.client_auth.is_some()).map(|s| s.host.clone()).collect();
     crt_lists::load(
         all,
@@ -386,20 +398,21 @@ fn add(certs: &ListenerCerts, pair: &files::Pair, sites: &[String], what: &str) 
         Some(key) => format!("{}, ключ {key}", pair.name),
         None => pair.name.clone(),
     };
+    stapled(pair, |staple, now| certs.add_with(&pair.name, &pair.cert, &pair.key, sites, staple, now)).map_err(|e| format!("{what}: {named}: {e}"))
+}
+
+/// Runs `add` with the OCSP of `pair`, and without its response if that is no good: a response gets old by itself, and
+/// that must not keep the proxy from starting.
+fn stapled<T>(pair: &files::Pair, add: impl Fn(uniproxy_tls::Staple<'_>, i64) -> Result<T, uniproxy_tls::Error>) -> Result<T, uniproxy_tls::Error> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let add = |response| {
-        let staple = uniproxy_tls::Staple { response, issuer: pair.issuer.as_deref(), update: pair.ocsp_update };
-        certs.add_with(&pair.name, &pair.cert, &pair.key, sites, staple, now)
-    };
-    // A response gets old by itself: that must not keep the proxy from starting.
-    let added = match add(pair.ocsp.as_deref()) {
+    let staple = uniproxy_tls::Staple { response: pair.ocsp.as_deref(), issuer: pair.issuer.as_deref(), update: pair.ocsp_update };
+    match add(staple, now) {
         Err(e @ uniproxy_tls::Error::Ocsp(_)) => {
             note!("{}.ocsp: {e}: the certificate is served without it", pair.name);
-            add(None)
+            add(uniproxy_tls::Staple { response: None, ..staple }, now)
         }
         added => added,
-    };
-    added.map_err(|e| format!("{what}: {named}: {e}"))
+    }
 }
 
 /// The TLS of a TCP listener: its certificates, its crt-list lines (`crt_lists`, with the router of
@@ -430,7 +443,7 @@ pub(crate) fn tcp(
     certs.resolver().check_sigalgs(&p.sigalgs).map_err(|e| format!("{what}.sigalgs: {e}"))?;
     let alpn: Vec<&[u8]> = t.alpn.iter().map(String::as_bytes).collect();
     let client = t.client_auth.as_ref().map(|c| files.client_auth(c, place)).transpose()?;
-    let inherit = crt_lists::Inherit { alpn: t.alpn.clone(), params: p.clone(), client: t.client_auth.clone(), place: place.into() };
+    let inherit = crt_lists::Inherit { alpn: t.alpn.clone(), params: p.clone(), client: t.client_auth.clone(), place: place.into(), is_http: false };
     let crt = crt_lists::load(
         all,
         &crt_lists::Listener {

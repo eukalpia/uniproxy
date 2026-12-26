@@ -201,7 +201,7 @@ impl RuleSet {
     pub fn waiting(&self, edits: &Edits) -> Option<&Arc<Pos>> {
         let at = match edits.suspended()? {
             // These go on with the rule after them, the others are asked again.
-            Suspend::Pause(_) | Suspend::Body { .. } => edits.resume_at().checked_sub(1)?,
+            Suspend::Pause(_) | Suspend::Body { .. } | Suspend::Handshake => edits.resume_at().checked_sub(1)?,
             Suspend::Answer | Suspend::Lookup => edits.resume_at(),
         };
         self.rules.get(at).map(|rule| &rule.pos)
@@ -423,7 +423,7 @@ pub(crate) struct Rule {
 pub(crate) enum Action {
     /// `allow`: final, no reply.
     Allow,
-    /// `wait-for-handshake`: nothing to wait for, as no early data is accepted.
+    /// `wait-for-handshake`: what a client has sent as early data goes on when its handshake is over.
     WaitForHandshake,
     /// `early-hint <name> <fmt>`: a field of the 103 response sent before the answer.
     EarlyHint {

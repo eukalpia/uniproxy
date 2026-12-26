@@ -363,6 +363,11 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         }
         ["show", "ssl", "crt-list", rest @ ..] => parse_crt_list(rest),
         ["show", "ssl", "sni", rest @ ..] => ssl::parse_sni(rest),
+        ["show", "ssl", "jwt"] => Command::ShowSslJwt,
+        [verb @ ("add" | "del"), "ssl", "jwt", rest @ ..] => match rest {
+            [file] => Command::SetSslJwt { file: (*file).to_string(), on: *verb == "add" },
+            _ => invalid(format!("'{verb} ssl jwt' expects a filename\n")),
+        },
         ["show", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_show(rest),
         ["show", "ssl", "ocsp-updates"] => Command::ShowSslOcspUpdates,
         ["acme", "status"] => Command::AcmeStatus,

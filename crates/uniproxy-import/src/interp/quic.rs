@@ -34,7 +34,9 @@ pub struct QuicTune {
     /// `tune.quic.fe.cc.max-win-size`: the window of a connection.
     pub send_window: Option<u32>,
     /// `tune.quic.fe.sec.retry-threshold`.
-    pub retry_from: Option<u32>,
+    pub retry_from_total: Option<u32>,
+    /// `tune.quic.mem.tx-max`.
+    pub send_memory: Option<u64>,
     /// `tune.quic.fe.stream.max-total`.
     pub max_total_streams: Option<u32>,
     /// `tune.quic.fe.sec.glitches-threshold`.
@@ -64,6 +66,8 @@ pub struct QuicBind {
     pub strict_sni: Option<bool>,
     /// The network options only: interface, v4v6, v6only and transparent.
     pub net: ListenOptions,
+    /// `allow-0rtt`.
+    pub early_data: bool,
     pub keys: QuicKeys,
 }
 
@@ -82,6 +86,8 @@ pub struct Http3Limits {
     pub idle_timeout: Option<Duration>,
     pub congestion: Option<Congestion>,
     pub retry_from: Option<u32>,
+    pub retry_from_total: Option<u32>,
+    pub send_memory: Option<u64>,
     pub segmentation: Option<bool>,
 }
 
@@ -101,7 +107,7 @@ const NOT_TAKEN: &[(&str, &str)] = &[
     ("fe.cc.max-frame-loss", "предел потерянных кадров UniProxy не задаёт"),
     ("fe.cc.reorder-ratio", "порог переупорядочивания пакетов UniProxy задаёт сам"),
     ("fe.tx.pacing", "темп отправки UniProxy задаёт сам"),
-    ("mem.tx-max", "память передачи QUIC у HAProxy общая для всех соединений, UniProxy ограничивает каждое (send_window)"),
+    ("frontend.conn-tx-buffers.limit", "предел в буферах на соединение UniProxy задаёт в байтах (limits.http3.send_window)"),
     ("interop", "тестов совместимости QUIC в UniProxy нет"),
     ("zero-copy-fwd-send", "копирование при передаче UniProxy выбирает сам"),
 ];
@@ -111,7 +117,6 @@ const OLD_NAMES: &[(&str, &str)] = &[
     ("cc-hystart", "fe.cc.hystart"),
     ("cc.cubic.min-losses", "fe.cc.cubic-min-losses"),
     ("disable-tx-pacing", "fe.tx.pacing"),
-    ("frontend.conn-tx-buffers.limit", "mem.tx-max"),
     ("frontend.default-max-window-size", "fe.cc.max-win-size"),
     ("frontend.glitches-threshold", "fe.sec.glitches-threshold"),
     ("frontend.max-data-size", "fe.stream.rxbuf"),
@@ -162,10 +167,11 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
         || extra.crl_file.is_some()
         || extra.ca_verify.is_some()
         || extra.no_ca_names.is_some()
+        || extra.ignored.is_some()
     {
         cx.diags.error(
             line,
-            "bind quic: проверка клиентских сертификатов (verify, ca-file, crl-file, ca-verify-file, no-ca-names) на HTTP/3 не переносится: UniProxy не запрашивает клиентские сертификаты по QUIC и отвечает 421 на сайтах с client_auth",
+            "bind quic: проверка клиентских сертификатов (verify, ca-file, crl-file, ca-verify-file, no-ca-names, crt-ignore-err, ca-ignore-err) на HTTP/3 не переносится: UniProxy не запрашивает клиентские сертификаты по QUIC и отвечает 421 на сайтах с client_auth",
         );
         return;
     }
@@ -190,8 +196,8 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
     if tcp_only != ListenOptions::default() {
         cx.diags.warn(line, "bind quic: параметры TCP-сокета (backlog, tfo, user, mode и другие) на UDP не действуют и опущены");
     }
-    let net = network(&extra.sock);
-    p.quic.push(QuicBind { addr, line, certs, strict_sni, net, keys });
+    let (net, early_data) = (network(&extra.sock), extra.early_data.is_some());
+    p.quic.push(QuicBind { addr, line, certs, strict_sni, net, early_data, keys });
 }
 
 /// The QUIC keywords of a bind line. `false`: the line is an error, and that is said.
@@ -294,6 +300,7 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "fe.sec.glitches-threshold",
         "fe.tx.udp-gso",
         "fe.cc.max-win-size",
+        "mem.tx-max",
     ];
     if !known.contains(&key) {
         return false;
@@ -344,9 +351,14 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         },
         "fe.sec.retry-threshold" => {
             let Some(n) = count(text, kw, line, cx) else { return true };
-            q.retry_from = Some(take(n, 0, 100_000, kw, line, cx) as u32);
-            cx.diags.warn(line, format!("{kw}: HAProxy считает полуоткрытые рукопожатия по фронтенду, UniProxy по каждому потоку: порог применён к каждому потоку"));
+            q.retry_from_total = Some(take(n, 0, 1_000_000, kw, line, cx) as u32);
         }
+        // Zero is no limit there, and that is our default.
+        "mem.tx-max" => match number(text, true) {
+            Some(0) => q.send_memory = None,
+            Some(n) => q.send_memory = Some(take(n, 1 << 20, u64::MAX, kw, line, cx)),
+            None => return fail(cx, line, kw, &format!("\"{text}\" — не размер (100m, 2g)")),
+        },
         "fe.stream.rxbuf" => match number(text, true) {
             Some(0) => cx.diags.warn(line, format!("{kw} 0: HAProxy берёт размер сам (число потоков на размер буфера), UniProxy берёт свой предел")),
             Some(n) => q.connection_window = Some(take(n, 64 << 10, 16 << 20, kw, line, cx) as u32),
@@ -425,7 +437,9 @@ pub(crate) fn limits(q: &QuicTune, keys: &QuicKeys) -> Http3Limits {
         send_window: keys.window.or(q.send_window),
         idle_timeout: q.idle_timeout,
         congestion: keys.congestion,
-        retry_from: if keys.force_retry { Some(0) } else { q.retry_from },
+        retry_from: keys.force_retry.then_some(0),
+        retry_from_total: q.retry_from_total,
+        send_memory: q.send_memory,
         segmentation: q.segmentation,
     }
 }

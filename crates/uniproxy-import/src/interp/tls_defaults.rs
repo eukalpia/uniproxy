@@ -21,11 +21,13 @@ pub struct TlsDefaults {
     /// What no `bind` line can change: `tune.ssl.lifetime`, `tune.ssl.cachesize` and their like.
     pub all: TlsPolicy,
     pub ocsp: super::ocsp::Ocsp,
+    /// `tune.ssl.keylog on`.
+    pub keylog: bool,
 }
 
 /// Handles a keyword of this module. `false`: not one of them.
 pub(crate) fn global(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
-    if matches!(kw, "tune.ssl.lifetime" | "tune.ssl.cachesize" | "tune.ssl.keylog" | "tune.ssl.certificate-compression" | "tune.ssl.hard-maxrecord" | "tune.ssl.maxrecord") {
+    if matches!(kw, "tune.ssl.lifetime" | "tune.ssl.cachesize" | "tune.ssl.keylog" | "tune.ssl.keyupdate-rate-limit" | "tune.ssl.ktls-unsafe" | "tune.ssl.certificate-compression" | "tune.ssl.hard-maxrecord" | "tune.ssl.maxrecord") {
         session_tune(kw, args, line, cx);
         return true;
     }
@@ -75,6 +77,12 @@ fn session_tune(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
             Ok(n) if n <= 10_000_000 => cx.tls_defaults.all.session_cache = n,
             _ => cx.diags.error(line, format!("{kw}: \"{}\" — ожидалось число от 0 до 10000000 (сеансов)", word.text)),
         },
+        // (It is met by a rule that knows no numbers: see the status of the keyword.)
+        "tune.ssl.keyupdate-rate-limit" => match word.text.parse::<u32>() {
+            Ok(_) => cx.diags.warn(line, format!("{kw} опущен: соединение, которое прислало больше 32 KeyUpdate подряд без данных, UniProxy закрывает всегда")),
+            Err(_) => cx.diags.error(line, format!("{kw}: \"{}\" — ожидалось число в секунду", word.text)),
+        },
+        "tune.ssl.ktls-unsafe" => ktls("tune.ssl.ktls-unsafe", &word.text, line, cx),
         "tune.ssl.certificate-compression" => match word.text.as_str() {
             "auto" => cx.tls_defaults.all.certificate_compression = true,
             "off" => cx.tls_defaults.all.certificate_compression = false,
@@ -97,11 +105,11 @@ fn session_tune(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
             Err(_) => cx.diags.error(line, format!("{kw}: \"{}\" — ожидалось число байт", word.text)),
         },
         _ => match word.text.as_str() {
-            "off" => {}
-            "on" => cx.diags.error(
-                line,
-                "tune.ssl.keylog on не переносится: UniProxy не выставляет ключи сеанса ни в журнал, ни в файл (ssl_fc_session_key нет), поэтому включать нечего",
-            ),
+            "off" => cx.tls_defaults.keylog = false,
+            "on" => {
+                cx.diags.warn(line, "tune.ssl.keylog on: ключи TLS-сессий видны правилам и журналу; кто прочтёт журнал, расшифрует запись трафика");
+                cx.tls_defaults.keylog = true;
+            }
             other => cx.diags.error(line, format!("{kw}: \"{other}\" — ожидалось on или off")),
         },
     }
@@ -124,4 +132,13 @@ fn server_option(kw: &str, opt: &str, args: &[Word], i: &mut usize, line: usize,
     let known = server.versions.option(kw, opt, args, i, line, cx) || server_tls::session_option(&mut server, kw, opt, line, cx);
     cx.tls_defaults.server = server;
     known
+}
+
+/// `ktls on|off` of a bind, a server, or the global section. HAProxy goes on without it as well where the kernel has none.
+pub(super) fn ktls(who: &str, word: &str, line: usize, cx: &mut Ctx<'_>) {
+    match word {
+        "off" => {}
+        "on" => cx.diags.warn(line, format!("{who}: ktls опущен: UniProxy шифрует записи TLS сам, а не в ядре; соединения работают так же")),
+        other => cx.diags.error(line, format!("{who}: ktls: \"{other}\" — ожидалось on или off")),
+    }
 }

@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::book::CertBook;
-use crate::cert::{Certified, ReloadableCerts, certified_from_pem};
+use crate::cert::{Certified, ReloadableCerts};
 use crate::crt_control::SniRow;
 use crate::crt_line::Filter;
 use crate::crt_list::{ClientCert, CrtList, LineCert};
 use crate::crt_resolver::CrtShared;
 use crate::error::Error;
-use crate::served::{ServedCerts, State};
+use crate::served::{ServedCerts, Staple, State};
 
 /// One line of a crt-list, as a listener has it.
 #[derive(Clone)]
@@ -165,7 +165,12 @@ impl ServedCerts {
     /// Makes the file `name` of a line from PEM, unless the book has a file of that name.
     /// `Ok(false)`: the book had one.
     pub fn crt_register(&self, name: &str, cert: &[u8], key: &[u8]) -> Result<bool, Error> {
-        let certified = certified_from_pem(cert, key)?;
+        self.crt_register_with(name, cert, key, Staple::default(), 0)
+    }
+
+    /// As [`crt_register`](Self::crt_register), with what the line says of the OCSP of its certificate.
+    pub fn crt_register_with(&self, name: &str, cert: &[u8], key: &[u8], staple: Staple<'_>, now: i64) -> Result<bool, Error> {
+        let certified = staple.on(cert, key, &[], now)?;
         Ok(self.state().book.register_line(name, certified))
     }
 

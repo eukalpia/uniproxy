@@ -87,6 +87,17 @@ impl ServerConn {
         if let Wire::Http2(call) = &self.wire { call.trailers().await } else { Fields::new() }
     }
 
+    /// Whether the server has got the request already, all `len` bytes of it: they went with the first message of TLS.
+    pub fn has_got(&self, len: usize) -> bool {
+        let Wire::Http1(conn) = &self.wire else { return false };
+        let has_got = conn.take_said();
+        if has_got {
+            let (up, down) = self.moved.get();
+            self.moved.set((up + len as u64, down));
+        }
+        has_got
+    }
+
     /// How many streams the connection may have, if it is HTTP/2.
     pub fn http2_streams(&self) -> Option<u32> {
         match &self.wire {

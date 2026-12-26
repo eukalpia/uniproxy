@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 
 use crate::edits::Suspend;
@@ -36,12 +37,13 @@ pub(super) fn retries_of(value: &Value, view: &dyn Ctx, scratch: &mut Scratch) -
     }
 }
 
-/// Whether `pause` / `wait-for-body` stops the evaluation here, and for what. `None` for the
-/// other actions, and for a `pause` whose time is unusable.
+/// Whether `pause`, `wait-for-body` or `wait-for-handshake` stops the evaluation here, and for what. `None` for the
+/// other actions, for a `pause` whose time is unusable, and when there is no handshake to wait for.
 pub(super) fn suspension_of(action: &Action, view: &dyn Ctx, scratch: &mut Scratch) -> Option<Suspend> {
     match action {
         Action::Pause(arg) => time_of(arg, view, scratch).map(Suspend::Pause),
         Action::WaitForBody { time, enough, no_fail } => Some(Suspend::Body { time: *time, enough: *enough, no_fail: *no_fail }),
+        Action::WaitForHandshake => matches!(view.fact(Fact::EarlyData), Some(Sample::Bool(true))).then_some(Suspend::Handshake),
         _ => None,
     }
 }

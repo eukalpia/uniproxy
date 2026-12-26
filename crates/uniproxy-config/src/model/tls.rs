@@ -10,6 +10,8 @@ pub use uniproxy_tls::TlsVersion;
 pub use uniproxy_tls::parse_crt_list;
 /// Чей порядок решает, какой из общих наборов шифров берётся (`cipher_order`).
 pub use uniproxy_tls::CipherOrder;
+/// The errors of client certificates, in the words of OpenSSL.
+pub use uniproxy_tls::{CertErrors, Ignored};
 pub use uniproxy_tls::{
     ListRead, curve_canonical_name, curve_names, read_ciphers, read_ciphersuites, read_curves, read_sigalgs, sigalg_names, suite_iana_name, suite_version,
     suites_of_version,
@@ -53,6 +55,12 @@ pub struct GlobalTls {
     /// `key_del_ext`: the key of `foo.crt` is `foo.key`, not `foo.crt.key` (HAProxy
     /// `ssl-load-extra-del-ext`). Only the key file beside a certificate is looked up this way.
     pub key_del_ext: bool,
+    /// `jwt_certs`: сертификаты и открытые ключи для `jwt_verify_cert`: имя, которое может стоять в правиле или в
+    /// переменной, и файл (HAProxy `load ... jwt on` в crt-store).
+    pub jwt_certs: Vec<(String, PathBuf)>,
+    /// Правила и журнал видят ключи TLS-сессий (`keylog`, HAProxy `tune.ssl.keylog`): кто их прочтёт, расшифрует
+    /// запись трафика.
+    pub keylog: bool,
     /// HAProxy `issuers-chain-path`: a directory with the chains for certificates that come alone.
     pub issuers: Option<PathBuf>,
     /// `ocsp`: the automatic update of the OCSP responses that are stapled (HAProxy `ocsp-update`).
@@ -393,6 +401,9 @@ pub struct ClientAuth {
     /// `true` (по умолчанию): CertificateRequest называет CA файла, как HAProxy. `false`
     /// (`ca_names: false`, bind `no-ca-names`): названий нет, клиент шлёт любой свой сертификат.
     pub ca_names: bool,
+    /// `ignore_errors` и `ignore_ca_errors`: ошибки сертификатов, с которыми клиента пускают (bind
+    /// `crt-ignore-err`, `ca-ignore-err`). По умолчанию — никакие.
+    pub ignored: Ignored,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,6 +10,7 @@ use rustls::pki_types::{CertificateDer, pem::PemObject};
 
 use crate::book::Status;
 use crate::error::Error;
+use crate::faults::Ignored;
 use crate::info::{self, Details};
 use crate::live::LiveConfig;
 use crate::params::{TlsParams, crls_from_pem};
@@ -94,6 +95,7 @@ struct Listener {
     crl: Option<String>,
     verify: Option<Vec<u8>>,
     required: bool,
+    ignored: Ignored,
     ca_names: bool,
     resolver: Arc<dyn Certs>,
     alpn: Vec<Vec<u8>>,
@@ -109,6 +111,8 @@ pub struct ClientSetup<'a> {
     /// built; a commit of a CA file keeps it.
     pub verify: Option<&'a [u8]>,
     pub required: bool,
+    /// Errors of certificates that keep nobody out.
+    pub ignored: Ignored,
     pub ca_names: bool,
     pub alpn: &'a [&'a [u8]],
     pub params: &'a TlsParams,
@@ -200,7 +204,13 @@ impl ServedCerts {
             resolver.clone(),
             &alpn,
             setup.params,
-            ClientAuthPem { ca_pem: &ca_pem, required: setup.required, crl_pem: crl_pem.as_ref().map(|(_, p)| &p[..]), verify_pem: setup.verify },
+            ClientAuthPem {
+                ca_pem: &ca_pem,
+                required: setup.required,
+                crl_pem: crl_pem.as_ref().map(|(_, p)| &p[..]),
+                verify_pem: setup.verify,
+                ignored: setup.ignored,
+            },
             setup.ca_names,
         )?;
         let live = LiveConfig::new(cfg);
@@ -209,6 +219,7 @@ impl ServedCerts {
             crl: setup.crl.map(|(name, _)| name.to_string()),
             verify: setup.verify.map(<[u8]>::to_vec),
             required: setup.required,
+            ignored: setup.ignored,
             ca_names: setup.ca_names,
             resolver,
             alpn: setup.alpn.iter().map(|p| p.to_vec()).collect(),
@@ -328,7 +339,8 @@ impl ServedCerts {
             let ca = if kind == TrustKind::Ca { pem.clone() } else { trust.ca.file(&l.ca) };
             let crl = l.crl.as_ref().map(|c| if kind == TrustKind::Crl { pem.clone() } else { trust.crl.file(c) });
             let alpn: Vec<&[u8]> = l.alpn.iter().map(Vec::as_slice).collect();
-            let client = ClientAuthPem { ca_pem: &ca, required: l.required, crl_pem: crl.as_deref(), verify_pem: l.verify.as_deref() };
+            let client =
+                ClientAuthPem { ca_pem: &ca, required: l.required, crl_pem: crl.as_deref(), verify_pem: l.verify.as_deref(), ignored: l.ignored };
             let cfg = server_config_client(l.resolver.clone(), &alpn, &l.params, client, l.ca_names)
                 .map_err(|e| format!("Can't commit {name}!\n{e}\n"))?;
             built.push((l.live.clone(), cfg));

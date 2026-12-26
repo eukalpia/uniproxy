@@ -7,14 +7,14 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_acl::conn_error::ConnError;
-use uniproxy_acl::ctx::TlsSession;
-use uniproxy_acl::fact::Fact;
+use uniproxy_acl::ctx::{CertFaults, TlsSession};
+use uniproxy_acl::fact::{Fact, TlsKey};
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 use uniproxy_rules::ClientEdits;
-use uniproxy_tls::{ClientChain, Negotiated, Presented, TlsStream};
+use uniproxy_tls::{ClientChain, Negotiated, Presented, Secret, SessionKeys, TlsStream};
 
 use crate::proxy_protocol::{self, ProxyError, ProxyInfo, Tlvs};
 
@@ -115,12 +115,22 @@ pub fn handshake_error(e: &io::Error) -> ConnError {
     }
 }
 
+/// A handshake that is not over, although the client has been heard already (early data, HAProxy `allow-0rtt`).
+pub trait Unfinished: std::fmt::Debug {
+    /// Whether what the client says may still be the repetition of what somebody has recorded.
+    fn is_pending(&self) -> bool;
+    /// Goes on with the handshake to its end. `false`: it does not come. For the task of the client only.
+    fn finish<'a>(&'a self) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>>;
+    /// The same for others: waits until the client's own task has come there.
+    fn passes<'a>(&'a self) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>>;
+}
+
 /// What the TLS handshake with a client has told.
 #[derive(Debug, Clone, Default)]
 pub struct ClientTls {
     pub sni: Option<String>,
     pub alpn: Option<Vec<u8>>,
-    /// The client's verified certificate (DER), with mutual TLS.
+    /// The client's certificate (DER), with mutual TLS: verified, or let pass with the errors that `session` tells.
     pub cert: Option<Vec<u8>>,
     pub session: Option<TlsSession>,
     /// The certificate that the client was shown.
@@ -131,6 +141,10 @@ pub struct ClientTls {
     pub chain: Option<ClientChain>,
     /// The crt-list group whose configuration the handshake used (0: the listener's own).
     pub group: usize,
+    /// The keys of the session, if the operator has them kept.
+    pub keys: Option<SessionKeys>,
+    /// The client has sent early data.
+    pub early: Option<std::rc::Rc<dyn Unfinished>>,
 }
 
 impl ClientTls {
@@ -144,7 +158,14 @@ impl ClientTls {
             hello: client.client_hello().map(<[u8]>::to_vec),
             chain: client.client_chain().cloned(),
             group: 0,
+            keys: client.session_keys().cloned(),
+            early: None,
         }
+    }
+
+    /// The handshake, if it is not over.
+    pub fn pending(&self) -> Option<&std::rc::Rc<dyn Unfinished>> {
+        self.early.as_ref().filter(|early| early.is_pending())
     }
 
     pub fn own_cert(&self) -> Option<&[u8]> {
@@ -164,6 +185,8 @@ impl ClientTls {
             Fact::ClientChain => Some(Sample::Bin(Cow::Borrowed(self.chain.as_ref()?.der()?))),
             Fact::ClientRoot => Some(Sample::Bin(Cow::Borrowed(self.chain.as_ref()?.root()?))),
             Fact::CrtName => Some(Sample::Str(Cow::Borrowed(self.own_name()?.as_bytes()))),
+            Fact::ClientKey(which) => key_of(self.keys.as_ref()?, which),
+            Fact::EarlyData => Some(Sample::Bool(self.early.as_ref()?.is_pending())),
             _ => None,
         }
     }
@@ -185,7 +208,24 @@ pub fn keep_what_rules_read() {
     }
 }
 
+/// One of the keys of a session, for the rules.
+pub fn key_of(keys: &SessionKeys, which: TlsKey) -> Option<Sample<'_>> {
+    let secret = match which {
+        TlsKey::Random => return Some(Sample::Bin(Cow::Borrowed(keys.client_random()))),
+        TlsKey::Master => Secret::Master,
+        TlsKey::ClientEarlyTraffic => Secret::ClientEarlyTraffic,
+        TlsKey::ClientHandshakeTraffic => Secret::ClientHandshakeTraffic,
+        TlsKey::ServerHandshakeTraffic => Secret::ServerHandshakeTraffic,
+        TlsKey::ClientTraffic0 => Secret::ClientTraffic0,
+        TlsKey::ServerTraffic0 => Secret::ServerTraffic0,
+        TlsKey::Exporter => Secret::Exporter,
+    };
+    keys.secret(secret).map(|secret| Sample::Bin(Cow::Borrowed(secret)))
+}
+
 /// The TLS session of a completed handshake, as the rules see it.
 pub fn session_of(n: Negotiated) -> TlsSession {
-    TlsSession { protocol: n.protocol, cipher: n.cipher, key_bits: n.key_bits, resumed: n.resumed, curve: n.curve }
+    let uniproxy_tls::Faults { leaf, ca, ca_depth, last } = n.faults;
+    let faults = CertFaults { leaf, ca, ca_depth, last };
+    TlsSession { protocol: n.protocol, cipher: n.cipher, key_bits: n.key_bits, resumed: n.resumed, curve: n.curve, faults }
 }

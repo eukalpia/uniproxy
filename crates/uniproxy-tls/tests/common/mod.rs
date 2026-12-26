@@ -60,7 +60,7 @@ pub fn ca_named(name: &str) -> Ca {
     ca_of(params)
 }
 
-fn ca_of(mut params: CertificateParams) -> Ca {
+pub fn ca_of(mut params: CertificateParams) -> Ca {
     let key = KeyPair::generate().expect("keygen");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let issuer = CertifiedIssuer::self_signed(params, key).expect("self-sign CA");
@@ -68,6 +68,29 @@ fn ca_of(mut params: CertificateParams) -> Ca {
         pem: issuer.pem(),
         issuer,
     }
+}
+
+/// A CA of this name below another one, with whatever `change` does to it.
+pub fn ca_below(ca: &Ca, name: &str, change: impl FnOnce(&mut CertificateParams)) -> Ca {
+    let mut params = CertificateParams::new(Vec::new()).expect("params");
+    params.distinguished_name.push(rcgen::DnType::CommonName, name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    change(&mut params);
+    let issuer = CertifiedIssuer::signed_by(params, KeyPair::generate().expect("keygen"), &ca.issuer).expect("sign CA");
+    Ca { pem: issuer.pem(), issuer }
+}
+
+/// A leaf for `name` with whatever `change` does to it. `None`: it signs itself.
+pub fn leaf_like(ca: Option<&Ca>, name: &str, change: impl FnOnce(&mut CertificateParams)) -> Leaf {
+    let key = KeyPair::generate().expect("keygen");
+    let mut params = CertificateParams::new(vec![name.to_string()]).expect("params");
+    change(&mut params);
+    let cert = match ca {
+        Some(ca) => params.signed_by(&key, &ca.issuer),
+        None => params.self_signed(&key),
+    }
+    .expect("sign leaf");
+    Leaf { cert_pem: cert.pem(), key_pem: key.serialize_pem(), cert_der: cert.der().to_vec() }
 }
 
 /// A leaf certificate and its key, both PEM.

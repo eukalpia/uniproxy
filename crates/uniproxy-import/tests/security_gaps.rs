@@ -395,8 +395,8 @@ fn tcp_defaults_tab_content_listen_dedup_and_backend_acls_are_safe() {
 
 #[test]
 fn bind_alpn_strict_sni_unix_maxconn_and_ticket_keys_isolation_are_enforced() {
-    // `no-alpn` and `alpn h2` on HTTPS bind must warn instead of silently enabling default ALPN.
-    for opt in ["no-alpn", "alpn h2"] {
+    // `no-alpn` and `alpn h2` on an HTTPS bind must not silently enable the default ALPN.
+    for (opt, names) in [("no-alpn", vec![]), ("alpn h2", vec!["h2".to_owned()])] {
         let src = format!(
             "frontend web\n\
              \x20   mode http\n\
@@ -406,8 +406,7 @@ fn bind_alpn_strict_sni_unix_maxconn_and_ticket_keys_isolation_are_enforced() {
              \x20   mode http\n\
              \x20   server s1 127.0.0.1:8080\n"
         );
-        let (_, diags) = ok(&src);
-        assert!(has_warning(&diags, 3, "alpn"), "{opt}: {diags:#?}");
+        assert_eq!(ok(&src).0.listen.https_opts.alpn, Some(names), "{opt}");
     }
 
     // Second SSL bind of same frontend with different strict-sni must error.

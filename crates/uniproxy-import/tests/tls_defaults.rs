@@ -236,15 +236,20 @@ fn a_tcp_listener_has_the_sessions_of_the_global_section_too() {
 }
 
 #[test]
-fn tune_ssl_keylog_on_is_an_error_and_off_is_nothing() {
-    let (_, d) = ok(&with_global(&["tune.ssl.keylog off"], &format!(":443 ssl {CERT}")));
-    assert!(!d.iter().any(|x| x.message.contains("keylog")), "{d:#?}");
-    let d = fail(&with_global(&["tune.ssl.keylog on"], &format!(":443 ssl {CERT}")));
-    assert!(has_error(&d, 2, "tune.ssl.keylog on не переносится"), "{d:#?}");
-    let d = fail(&with_global(&["tune.ssl.cachesize -1"], &format!(":443 ssl {CERT}")));
-    assert!(has_error(&d, 2, "tune.ssl.cachesize"), "{d:#?}");
-    let d = fail(&with_global(&["tune.ssl.lifetime soon"], &format!(":443 ssl {CERT}")));
-    assert!(has_error(&d, 2, "tune.ssl.lifetime"), "{d:#?}");
+fn the_limit_of_key_updates_is_the_one_that_is_always_there() {
+    let (_, d) = ok(&with_global(&["tune.ssl.keyupdate-rate-limit 100"], &format!(":443 ssl {CERT}")));
+    assert!(d.iter().any(|x| x.line == 2 && x.message.contains("KeyUpdate")), "{d:#?}");
+    let d = fail(&with_global(&["tune.ssl.keyupdate-rate-limit many"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "many"), "{d:#?}");
+}
+
+#[test]
+fn tune_ssl_keylog_is_carried_with_a_warning() {
+    let (cfg, d) = ok(&with_global(&["tune.ssl.keylog off"], &format!(":443 ssl {CERT}")));
+    assert!(!cfg.tls.keylog && !d.iter().any(|x| x.message.contains("keylog")), "{d:#?}");
+    let (cfg, d) = ok(&with_global(&["tune.ssl.keylog on"], &format!(":443 ssl {CERT}")));
+    assert!(cfg.tls.keylog && d.iter().any(|x| x.line == 2 && x.message.contains("расшифрует")), "{d:#?}");
+    assert!(has_error(&fail(&with_global(&["tune.ssl.keylog maybe"], &format!(":443 ssl {CERT}"))), 2, "on или off"));
 }
 
 #[test]

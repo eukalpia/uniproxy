@@ -5,7 +5,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 
 use crate::interp::quic::{self, Http3Limits, QuicBind, QuicTune};
 use crate::interp::{Ctx, CertSource, Proxy};
-use uniproxy_config::model::{Address, ListenOptions};
+use uniproxy_config::model::{Address, ListenOptions, TlsPolicy};
 
 /// A frontend of `mode http` with QUIC binds: they serve the sites of the frontend over HTTP/3,
 /// with its certificates, so it needs a TLS bind. Their binds go to `out`.
@@ -49,7 +49,7 @@ pub(super) fn tcp_frontend(p: &Proxy, cx: &mut Ctx<'_>) {
 
 /// The address of the listener and the limits, from all QUIC binds. `None` when there is no
 /// listener: no QUIC bind, or `tune.quic.listen off`.
-pub(super) fn finish(binds: &[QuicBind], tune: &QuicTune, cx: &mut Ctx<'_>) -> (Option<(Address, ListenOptions)>, Http3Limits) {
+pub(super) fn finish(binds: &[QuicBind], tune: &QuicTune, policy: &TlsPolicy, cx: &mut Ctx<'_>) -> (Option<(Address, ListenOptions)>, Http3Limits) {
     let Some(first) = binds.first() else { return (None, Http3Limits::default()) };
     if tune.listen == Some(false) {
         cx.diags.warn(first.line, "tune.quic.listen off: HTTP/3 не слушается, клиенты остаются на HTTPS");
@@ -84,7 +84,14 @@ pub(super) fn finish(binds: &[QuicBind], tune: &QuicTune, cx: &mut Ctx<'_>) -> (
         cx.diags.error(*line, format!("несколько адресов HTTP/3 не переносятся: UniProxy слушает один адрес HTTP/3 (уже {}, строка {}, здесь {addr})", addrs[0].0, addrs[0].1));
         return (None, Http3Limits::default());
     };
-    (Some(listen), quic::limits(tune, &first.keys))
+    let (addr, mut opts) = listen;
+    let early = binds.iter().filter(|b| b.early_data).count();
+    if early == binds.len() {
+        opts.early_data = super::listen::takes_early_data(policy, first.line, cx);
+    } else if early > 0 {
+        cx.diags.warn(first.line, "allow-0rtt есть не у всех привязок HTTP/3, а слушатель у них один: ранние данные не принимаются");
+    }
+    (Some((addr, opts)), quic::limits(tune, &first.keys))
 }
 
 /// The IPv4 and the IPv6 wildcard of the same port: `0.0.0.0:443` and `[::]:443`.

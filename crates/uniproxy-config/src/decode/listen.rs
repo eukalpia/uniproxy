@@ -215,6 +215,12 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
             return Some(Web::Off);
         }
         let Some((addr, o)) = decode_listener(d, node, role) else { return Some(Web::Bad) };
+        if key == "http"
+            && let Some(name) = o.of_tls()
+        {
+            d.err(node.pos, format!("listen.http: {name} есть только у TLS"), Some("он пишется у listen.https".into()));
+            return Some(Web::Bad);
+        }
         *opts = o;
         Some(Web::On(Listener { addr, pos: Some(node.pos), default_label: None }))
     };

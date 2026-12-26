@@ -435,6 +435,7 @@ fn tls13(resumed: bool) -> TlsSession {
         key_bits: Some(256),
         resumed,
         curve: None,
+        faults: Default::default(),
     }
 }
 
@@ -457,7 +458,7 @@ fn ssl_fc_is_resumed_follows_the_session() {
 
 #[test]
 fn ssl_fc_cipher_fields_are_absent_when_the_name_is_unknown() {
-    let c = tls_ctx(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false, curve: None });
+    let c = tls_ctx(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false, curve: None, faults: Default::default() });
     assert_eq!(text(run("ssl_fc_protocol", &c, &[])).as_deref(), Some("TLSv1.2"));
     assert!(run("ssl_fc_cipher", &c, &[]).is_none());
     assert!(run("ssl_fc_alg_keysize", &c, &[]).is_none());
@@ -500,6 +501,7 @@ fn backend_session() -> TlsSession {
         key_bits: Some(128),
         resumed: false,
         curve: None,
+        faults: Default::default(),
     }
 }
 

@@ -19,6 +19,16 @@ use crate::support::{Proc, api, connect, free_port, start, write_config};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
+/// The same with the time of its end in the past.
+fn expired_client(ca: &Ca, name: &str, serial: u8) -> Client {
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(vec![name.to_string()]).unwrap();
+    params.serial_number = Some(SerialNumber::from(vec![serial]));
+    (params.not_before, params.not_after) = (date_time_ymd(2020, 1, 1), date_time_ymd(2021, 1, 1));
+    let cert = params.signed_by(&key, &ca.issuer).unwrap();
+    Client { cert: cert.pem(), key: key.serialize_pem(), serial }
+}
+
 /// A CA that signs test certificates. Its PEM goes into the CA file.
 struct Ca {
     pem: String,
@@ -548,5 +558,100 @@ fn a_ca_verify_file_trusts_its_certificates_and_is_not_named_to_the_client() {
     let asked = last_request(&hints);
     assert!(asked.iter().any(|h| names_in(h, &first_der(&named.pem))), "the named CA is asked");
     assert!(!asked.iter().any(|h| names_in(h, &first_der(&extra.pem))), "the verify CA is not named");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A backend that answers with the head of the request that it has got.
+fn telling_backend() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}", head.len());
+                // (What comes behind it is read, too: an end with something unread would take the answer back.)
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                let _ = std::io::copy(&mut s, &mut std::io::sink());
+            });
+        }
+    });
+    port
+}
+
+/// `ignore_errors`: a client whose certificate has expired comes in, the rules and the log know it, and a
+/// client with another error does not.
+#[test]
+fn an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log() {
+    let (own, other) = (ca("one CA"), ca("two CA"));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("client-errors-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).unwrap();
+        dir.join(name).display().to_string()
+    };
+    let ck = rcgen::generate_simple_self_signed(vec!["m.test".to_string(), "strict.test".to_string()]).unwrap();
+    let (cert, key) = (file("server.pem", &ck.cert.pem()), file("server.key", &ck.signing_key.serialize_pem()));
+    let (ca_file, log) = (file("ca.pem", &own.pem), file("access.log", ""));
+    let (https, tcp, backend) = (free_port(), free_port(), telling_backend());
+    let site = |name: &str, more: &str| {
+        format!(
+            "  {name}:\n    to: [\"127.0.0.1:{backend}\"]\n    tls: {{ cert: {cert:?}, key: {key:?} }}\n    client_auth: {{ ca: {ca_file:?}{more} }}\n\
+             \x20   http_request:\n      - 'deny deny_status 403 if {{ path /members }} {{ ssl_c_verify,x509_v_err_str -m str X509_V_ERR_CERT_HAS_EXPIRED }}'\n\
+             \x20     - 'set-header X-Errors \"%[ssl_c_err]/%[ssl_c_ca_err]/%[ssl_c_ca_err_depth]/%[ssl_c_verify]\"'\n\
+             \x20     - 'set-header X-Way verified if {{ ssl_c_r_dn(cn) \"one CA\" }} {{ ssl_c_chain_der -m found }}'\n\
+             \x20     - 'set-header X-Way none unless {{ ssl_c_r_dn -m found }} or {{ ssl_c_chain_der -m found }}'\n"
+        )
+    };
+    let text = format!(
+        "listen: {{ http: off, https: \"127.0.0.1:{https}\" }}\nlog: {{ access: {log:?}, format: \"%HU %ST %[ssl_c_err]/%[ssl_c_verify]\" }}\n\
+         sites:\n{}{}tcp:\n  - listen: \"127.0.0.1:{tcp}\"\n    to: [{{ addr: \"127.0.0.1:{backend}\", proxy_v2: {{ send: [tls] }} }}]\n    health: off\n\
+         \x20   tls: {{ cert: {cert:?}, key: {key:?}, client_auth: {{ ca: {ca_file:?}, ignore_errors: [CERT_HAS_EXPIRED] }} }}\n",
+        site("m.test", ", ignore_errors: [CERT_HAS_EXPIRED]"),
+        site("strict.test", ""),
+    );
+    let _proc = start(&write_config("client-errors", &text));
+    let get = |host: &str, path: &str| format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").into_bytes();
+
+    let expired = config(Some(&expired_client(&own, "alice", 7)));
+    let answer = ask(https, "m.test", &expired, &get("m.test", "/open")).expect("she comes in");
+    assert!(answer.to_ascii_lowercase().contains("x-errors: 10/0/0/10"), "{answer}");
+    assert!(answer.to_ascii_lowercase().contains("x-way: none"), "nobody has verified the way of hers: {answer}");
+    let answer = ask(https, "m.test", &expired, &get("m.test", "/open")).expect("again, with the session");
+    assert!(answer.to_ascii_lowercase().contains("x-way: none"), "{answer}");
+    let answer = ask(https, "m.test", &expired, &get("m.test", "/members")).expect("a resumed session has the note, too");
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    let good = config(Some(&client(&own, "bob", 8)));
+    let answer = ask(https, "m.test", &good, &get("m.test", "/members")).expect("nothing is wrong with his");
+    assert!(answer.to_ascii_lowercase().contains("x-errors: 0/0/0/0"), "{answer}");
+    assert!(answer.to_ascii_lowercase().contains("x-way: verified"), "{answer}");
+    // Not at the site beside it, not with another error, and not without a certificate.
+    assert_eq!(ask(https, "strict.test", &expired, &get("strict.test", "/open")), None);
+    for who in [Some(client(&other, "mallory", 9)), None] {
+        assert_eq!(ask(https, "m.test", &config(who.as_ref()), &get("m.test", "/open")), None);
+    }
+    // A server that is told of the client hears that the certificate was not verified.
+    let verified = |cfg: &Arc<ClientConfig>| {
+        let (mut tls, _) = connect_tls(tcp, "m.test", cfg).expect("the listener takes it");
+        tls.write_all(b"x").unwrap();
+        let mut said = Vec::new();
+        let _ = tls.read_to_end(&mut said);
+        // PP2_TYPE_SSL, its length, the kind of the client, and then the result.
+        let at = said.windows(4).position(|w| w[0] == 0x20 && w[3] == 7).unwrap_or_else(|| panic!("no header with a certificate in {said:?}"));
+        said[at + 4..at + 8].to_vec()
+    };
+    assert_eq!((verified(&expired), verified(&good)), (vec![0, 0, 0, 10], vec![0, 0, 0, 0]));
+    let lines = ["/open 200 10/10", "/members 403 10/10", "/members 200 0/0"];
+    let since = std::time::Instant::now();
+    loop {
+        let logged = std::fs::read_to_string(&log).unwrap();
+        if lines.iter().all(|line| logged.contains(line)) {
+            break;
+        }
+        assert!(since.elapsed() < std::time::Duration::from_secs(10), "{logged}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

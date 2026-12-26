@@ -165,3 +165,35 @@ fn clients_of_a_worker_that_died_hear_so() {
         assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
     });
 }
+
+/// `listen.http3.early_data`: only then a client hears that it may send something with its first message.
+#[test]
+fn a_client_of_http3_may_be_early_only_where_the_listener_says_so() {
+    let (port, _slow) = backend();
+    let p = proxy("early", port);
+    let text = (p.text)("1");
+    drop(p.process);
+    for takes in [true, false] {
+        let listen = if takes { "http3: { early_data: true }" } else { "http3: on" };
+        std::fs::write(&p.config, text.replace("http3: on", listen)).unwrap();
+        let _process = start(&p.config);
+        rt::block_on(async {
+            let mut tls = (*uniproxy_tls::client_config(uniproxy_tls::RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"h3"]).unwrap()).clone();
+            tls.enable_early_data = true;
+            let dialer = uniproxy_quic::Dialer::new(false, Settings::default()).unwrap();
+            let tls = dialer.tls(std::sync::Arc::new(tls)).unwrap();
+            let since = Instant::now();
+            let first = loop {
+                match dialer.connect(p.addr, HOST, &tls).await {
+                    Ok(quic) => break Client::over(quic),
+                    Err(e) => assert!(since.elapsed() < Duration::from_secs(15), "{e}"),
+                }
+            };
+            assert_eq!(first.read(first.send("GET", HOST, "/", &[], None)).await.status, 200);
+            let quic = dialer.connect_early(p.addr, HOST, &tls).await.unwrap();
+            assert_eq!(quic.is_early(), takes);
+            let again = Client::over(quic);
+            assert_eq!(again.read(again.send("GET", HOST, "/", &[], None)).await.status, 200);
+        });
+    }
+}

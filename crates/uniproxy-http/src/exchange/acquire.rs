@@ -10,7 +10,7 @@ use std::time::Duration;
 use uniproxy_core::announce::{Announce, Client};
 use uniproxy_core::lb::{Lease, Meant, PickError, Picker, Seat, Server, in_line, redispatch_due};
 use uniproxy_core::sessions::Session;
-use uniproxy_core::upstream::{self, Upstream};
+use uniproxy_core::upstream::{self, ServerTls, Upstream};
 use uniproxy_rt as rt;
 use uniproxy_rules::Packets;
 use uniproxy_stats::{BackendCounters, BackendId, ThreadStats};
@@ -61,6 +61,8 @@ pub(super) struct Choice<'a> {
     pub packets: Packets,
     /// The request's part in a trace, when there is one.
     pub trace: Option<(&'a Tracer, &'a Traced)>,
+    /// The request, if it may go to a server with the first message of a new connection.
+    pub says: Option<Vec<u8>>,
 }
 
 /// Which kept connections a request may take. The server may have closed one in the meantime,
@@ -148,7 +150,7 @@ impl Acquired {
             let view = backend_view(&server, &lease, reused);
             let (cert_chain, sni) = (view.cert_chain.map(<[u8]>::to_vec), view.sni.map(<[u8]>::to_vec));
             let socket = transport.tcp().handle();
-            ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec), cert_chain, sni, socket, usage: view.usage }));
+            ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec), cert_chain, sni, keys: view.keys.cloned(), socket, usage: view.usage }));
         }
         ex.server = Some(transport.addr);
         ex.served_by = Some(lease.server().number());
@@ -204,6 +206,7 @@ impl<'a> Choice<'a> {
             times: plan.times,
             packets: plan.packets,
             trace: pages.w.svc.tracing.as_ref().zip(plan.txn.as_deref().and_then(|t| t.trace.as_deref())),
+            says: None,
         }
     }
 
@@ -317,6 +320,8 @@ impl<'a> Choice<'a> {
                 Box::pin(self.w.sessions.connect(server, proxy, self.signs_in, limit, self.timing(server))).await
             } else if self.websocket && server.http2 && !server.websocket_h1 {
                 Box::pin(self.w.sessions.connect_websocket(server, proxy, self.signs_in, limit, self.timing(server))).await
+            } else if let Some(request) = self.says.as_ref().filter(|_| server.tls.as_ref().is_some_and(ServerTls::takes_early_data)) {
+                Box::pin(upstream::connect_saying(server, proxy, limit, request.clone())).await.into()
             } else {
                 Box::pin(upstream::connect_http1(server, proxy, limit)).await.into()
             };

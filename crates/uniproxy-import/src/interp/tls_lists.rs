@@ -1,9 +1,8 @@
 //! The lists `ciphers`, `ciphersuites`, `curves`, `sigalgs` and `client-sigalgs` of a `bind` line,
 //! a `server` line and the defaults of both.
 //!
-//! A cipher list only takes away: what it does not name is not spoken, so a name that this build
-//! lacks is dropped with a warning. A signature list is not shortened: a name that rustls cannot
-//! use is an error that names the possible ones.
+//! A list only takes away: what it does not name is not spoken, so a name that this build lacks is
+//! dropped with a warning. A list with nothing left is an error.
 
 use super::Ctx;
 use crate::lexer::Word;
@@ -39,7 +38,12 @@ impl Lists {
     pub(super) fn set(&mut self, label: &str, which: &str, text: &str, line: usize, cx: &mut Ctx<'_>) {
         if let "sigalgs" | "client-sigalgs" = which {
             match read_sigalgs(text) {
-                Ok(names) => *(if which == "sigalgs" { &mut self.sigalgs } else { &mut self.client_sigalgs }) = Some(names),
+                Ok((names, skipped)) => {
+                    if !skipped.is_empty() {
+                        cx.diags.warn(line, format!("{label}: UniProxy не поддерживает и пропускает {}", skipped.join(", ")));
+                    }
+                    *(if which == "sigalgs" { &mut self.sigalgs } else { &mut self.client_sigalgs }) = Some(names);
+                }
                 Err(e) => cx.diags.error(line, format!("{label}: {e}")),
             }
             return;

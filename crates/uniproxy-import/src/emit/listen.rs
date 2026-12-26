@@ -31,6 +31,14 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
         };
         f.push(format!("proto: {name}"));
     }
+    if o.early_data {
+        f.push("early_data: true".into());
+    }
+    match o.alpn.as_deref() {
+        None => {}
+        Some([]) => f.push("alpn: off".into()),
+        Some(names) => f.push(format!("alpn: [{}]", names.join(", "))),
+    }
     if o.defer_accept {
         f.push("defer_accept: true".into());
     }
@@ -156,16 +164,16 @@ pub(super) fn command_sockets(out: &mut String, all: &[CommandSocket]) {
     }
 }
 
-/// What `listen.http3` takes from the options of a listener: the network ones, which UDP has too.
+/// What `listen.http3` takes from the options of a listener: the network ones, which UDP has too, and early data.
 fn network(o: &ListenOptions) -> ListenOptions {
-    ListenOptions { interface: o.interface.clone(), v4v6: o.v4v6, v6only: o.v6only, transparent: o.transparent, ..ListenOptions::default() }
+    ListenOptions { early_data: o.early_data, interface: o.interface.clone(), v4v6: o.v4v6, v6only: o.v6only, transparent: o.transparent, ..ListenOptions::default() }
 }
 
 /// `listen`. `http3`: `on` when HTTP/3 listens where HTTPS does, else its address.
 pub(super) fn listen(http: &Option<(Address, ListenOptions)>, https: &Option<(Address, ListenOptions)>, http3: &Option<(Address, ListenOptions)>) -> String {
     let h3 = match (http3, https) {
         (None, _) => String::new(),
-        (Some((a, o)), Some((of_https, https_opts))) if a == of_https && network(o) == network(https_opts) => "  http3: on\n".to_string(),
+        (Some((a, o)), Some((of_https, https_opts))) if a == of_https && !o.early_data && network(o) == network(&ListenOptions { early_data: false, ..https_opts.clone() }) => "  http3: on\n".to_string(),
         (Some((a, o)), _) => format!("  http3: {}\n", web_value(&Some((a.clone(), network(o))))),
     };
     format!("listen:\n  http: {}\n  https: {}\n{h3}", web_value(http), web_value(https))
@@ -308,6 +316,9 @@ pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
         parts.push("strict_sni: true".to_string());
     }
     parts.extend(built.issuers.as_ref().map(|dir| format!("issuers: {}", quote(dir))));
+    if built.keylog {
+        parts.push("keylog: true".to_string());
+    }
     if built.key_del_ext {
         parts.push("key_del_ext: true".to_string());
     }
@@ -317,6 +328,10 @@ pub(super) fn tls(built: &crate::routes::Built) -> Option<String> {
     if !crt_store.is_empty() {
         let items: Vec<String> = crt_store.iter().map(crt_store_item).collect();
         parts.push(format!("crt_store: [{}]", items.join(", ")));
+    }
+    if !built.jwt_certs.is_empty() {
+        let items: Vec<String> = built.jwt_certs.iter().map(|(name, path)| format!("{}: {}", quote(name), quote(&path.display().to_string()))).collect();
+        parts.push(format!("jwt_certs: {{{}}}", items.join(", ")));
     }
     if !built.cert_options.is_empty() {
         let items: Vec<String> = built.cert_options.iter().map(cert_options_item).collect();
@@ -467,11 +482,7 @@ pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
         parts.push(format!("alpn: [{}]", names.join(", ")));
     }
     if let Some(c) = &t.client_auth {
-        let verify = if c.required { "required" } else { "optional" };
-        let crl = c.crl.as_ref().map(|p| format!(", crl: {}", path(p))).unwrap_or_default();
-        let names = if c.ca_names { "" } else { ", ca_names: false" };
-        let verify_ca = c.ca_verify.as_ref().map(|p| format!(", ca_verify: {}", path(p))).unwrap_or_default();
-        parts.push(format!("client_auth: {{ca: {}, verify: {verify}{crl}{names}{verify_ca}}}", path(&c.ca)));
+        parts.push(format!("client_auth: {}", super::site_opts::client_auth(c)));
     }
     format!("{{{}}}", parts.join(", "))
 }

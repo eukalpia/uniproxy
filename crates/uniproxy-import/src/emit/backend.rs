@@ -164,6 +164,9 @@ pub(super) fn backend_tls(t: &uniproxy_config::model::BackendTls) -> Option<Stri
     if !t.session_reuse {
         parts.push("session_reuse: false".to_string());
     }
+    if t.early_data {
+        parts.push("early_data: true".to_string());
+    }
     if t.min_version != TlsVersion::Tls12 || t.max_version != TlsVersion::Tls13 {
         parts.push(format!("min_version: {}", quote(version_text(t.min_version))));
         parts.push(format!("max_version: {}", quote(version_text(t.max_version))));

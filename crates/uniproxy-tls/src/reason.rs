@@ -33,6 +33,16 @@ fn certificate(e: &CertificateError) -> String {
             format!("is for another name (backend_tls.sni sets the name to expect): {}", short(e))
         }
         C::Expired | C::ExpiredContext { .. } => "has expired".into(),
+        C::Revoked => "has been revoked, says the list of its CA in backend_tls.crl".into(),
+        // (HAProxy refuses it as well: nobody can tell any more whether it is revoked.)
+        C::ExpiredRevocationListContext { next_update, .. } => {
+            let end = i64::try_from(next_update.as_secs()).map(crate::info::asn1_time).unwrap_or_default();
+            format!("is refused because the revocation list of its CA is out of date since {end}: put a new one into backend_tls.crl and reload")
+        }
+        C::ExpiredRevocationList => {
+            "is refused because the revocation list of its CA is out of date: put a new one into backend_tls.crl and reload".into()
+        }
+        C::UnknownRevocationStatus => "is refused because backend_tls.crl has no revocation list of the CA that signed it".into(),
         C::NotValidYet | C::NotValidYetContext { .. } => "is not valid yet (is the clock right?)".into(),
         // Without these the default names the key by its bytes.
         C::UnsupportedSignatureAlgorithmContext { .. } | C::UnsupportedSignatureAlgorithmForPublicKeyContext { .. } => {
@@ -68,6 +78,9 @@ mod tests {
             (Error::InvalidCertificate(CertificateError::UnknownIssuer), "backend_tls.ca"),
             (Error::InvalidCertificate(CertificateError::NotValidForName), "backend_tls.sni"),
             (Error::InvalidCertificate(CertificateError::Expired), "has expired"),
+            (Error::InvalidCertificate(CertificateError::Revoked), "backend_tls.crl"),
+            (Error::InvalidCertificate(CertificateError::ExpiredRevocationList), "out of date"),
+            (Error::InvalidCertificate(CertificateError::UnknownRevocationStatus), "no revocation list"),
             (Error::AlertReceived(rustls::AlertDescription::HandshakeFailure), "HandshakeFailure"),
             (Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType), "plain HTTP"),
         ] {

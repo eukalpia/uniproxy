@@ -58,17 +58,20 @@ mod rfc7239_parse;
 mod runtime;
 mod string;
 mod table;
+mod token_keys;
 mod tr;
 mod var_write;
 mod when;
 mod x509_err;
 
 pub use debug::DEBUG_MAX;
+pub use x509_err::is_error as is_x509_error;
 pub use effect::Effect;
 pub use hash::{crc32c, xxh64};
 pub use json::{JsonPath, JsonStep};
 pub use map::Lookup;
 pub use mmdb::Question as MmdbQuestion;
+pub use token_keys::TokenKeys;
 pub(crate) use table::takes_table;
 use addr::{c_host_only, c_ipmask, c_port_only, prep_ipmask};
 use date::{c_date, c_http_date, c_ltime, c_ms_ltime, c_ms_utime, c_us_ltime, c_us_utime, c_utime, prep_http_date, prep_time};
@@ -163,7 +166,7 @@ pub struct PrepEnv<'a> {
     /// The frontends and the backends there are, when that is known.
     pub names: Option<&'a crate::names::Names>,
     /// The lists of the configuration. Without, each use of a file has a list of its own.
-    pub lists: Option<&'a Lists>,
+    pub lists: Option<&'a Arc<Lists>>,
     /// The named ACLs, for `when(acl,<name>)`.
     pub acls: Option<&'a HashMap<String, Arc<crate::cond::Acl>>>,
     /// When true, compiling an expression may not open new files from disk (already-loaded lists

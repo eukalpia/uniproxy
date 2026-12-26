@@ -16,6 +16,12 @@ pub(super) fn may_be_for_all(plan: &Plan, route: &ProxyRoute) -> bool {
     !plan.proves_connection && route.ssi.is_none()
 }
 
+/// Whether the server has not answered at all what it was asked, and only does not want the request like that: one of
+/// early data (425, RFC 8470). Whoever comes after the handshake gets another answer.
+pub(super) fn is_for_early_data(status: u16) -> bool {
+    status == crate::early::TOO_EARLY
+}
+
 /// Whether an answer is for its client, as far as it has come: it has a cookie of ours (`with_cookie`), or `body` puts
 /// something into it that was made for the request.
 pub(super) fn is_for_one(with_cookie: bool, body: Option<&Recoder>) -> bool {

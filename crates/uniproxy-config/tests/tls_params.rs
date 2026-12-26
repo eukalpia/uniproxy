@@ -72,7 +72,7 @@ fn openssl_and_iana_spellings_of_suites_are_accepted() {
 fn client_auth_crl_is_kept_per_site() {
     let c = load("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, crl: /etc/crl.pem }\n  b.com:\n    to: b:1\n    client_auth: { ca: /etc/ca.pem }\n");
     let of = |i: usize| c.sites[i].client_auth.clone().expect("client_auth");
-    let auth = |crl| ClientAuth { ca: PathBuf::from("/etc/ca.pem"), required: true, crl, ca_names: true, ca_verify: None };
+    let auth = |crl| ClientAuth { ca: PathBuf::from("/etc/ca.pem"), required: true, crl, ca_names: true, ca_verify: None, ignored: Default::default() };
     assert_eq!((of(0), of(1)), (auth(Some(PathBuf::from("/etc/crl.pem"))), auth(None)));
 }
 
@@ -92,6 +92,72 @@ fn client_auth_ca_names_is_on_by_default_and_can_be_off() {
     let c = load("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, ca_names: false }\n  b.com:\n    to: b:1\n    client_auth: { ca: /etc/ca.pem }\n");
     assert_eq!((c.sites[0].client_auth.as_ref().unwrap().ca_names, c.sites[1].client_auth.as_ref().unwrap().ca_names), (false, true));
     assert_error("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, ca_names: 0 }\n", "true");
+}
+
+#[test]
+fn errors_of_client_certificates_are_ignored_only_when_they_are_named() {
+    let of = |keys: &str| format!("sites:\n  a.com:\n    to: a:1\n    client_auth: {{ ca: /etc/ca.pem{keys} }}\n");
+    let ignored = |keys: &str| load(&of(keys)).sites[0].client_auth.clone().unwrap().ignored;
+    assert!(ignored("").is_none());
+    let some = ignored(", ignore_errors: [CERT_HAS_EXPIRED, X509_V_ERR_CERT_REVOKED], ignore_ca_errors: [10]");
+    assert_eq!((some.leaf.names(), some.ca.names()), (vec!["CERT_HAS_EXPIRED", "CERT_REVOKED"], vec!["CERT_HAS_EXPIRED"]));
+    let all = ignored(", ignore_errors: all");
+    assert_eq!((all.leaf.names(), all.ca.names()), (vec!["all"], vec![]));
+    assert_error(&of(", ignore_errors: [CERT_IS_OLD]"), "неизвестная ошибка сертификата \"CERT_IS_OLD\"");
+    assert_error(&of(", ignore_ca_errors: some"), "ignore_ca_errors: ожидался список");
+    // Whoever gets to the admin endpoint may do everything there.
+    assert_error(
+        "listen: { admin: { address: \"127.0.0.1:9000\", tls: { cert: /a.pem, key: /a.key }, client_auth: { ca: /ca.pem, ignore_errors: all } } }\nsites: { a.com: { to: a:1 } }\n",
+        "listen.admin: ignore_errors",
+    );
+}
+
+#[test]
+fn alpn_of_a_listener_for_sites_is_a_list_or_off() {
+    let of = |listen: &str| format!("listen: {{ {listen} }}\nsites: {{ a.com: {{ to: a:1 }} }}\n");
+    let https = |keys: &str| of(&format!("https: {{ address: \":443\"{keys} }}"));
+    let alpn = |keys: &str| load(&https(keys)).listen.https_opts.alpn;
+    assert_eq!(alpn(""), None);
+    assert_eq!(alpn(", alpn: off"), Some(vec![]));
+    assert_eq!(alpn(", alpn: [http/1.1, h2]"), Some(vec!["http/1.1".to_owned(), "h2".to_owned()]));
+    assert_error(&https(", alpn: [h2, imap]"), "сайты не говорят на \"imap\"");
+    assert_error(&https(", alpn: []"), "список alpn пуст");
+    assert_error(&https(", alpn: [h2], proto: h1"), "alpn вместе с proto");
+    assert_error(&of("http: { address: \":80\", alpn: [http/1.1] }"), "alpn есть только у TLS");
+    let more = |tls: &str| format!("listen: {{ more: {{ in: {{ address: \":8443\", alpn: [http/1.1]{tls} }} }} }}\nsites: {{ \"a.com@in\": {{ to: a:1{site} }} }}\n", site = if tls.is_empty() { "" } else { ", tls: { cert: /a.pem, key: /a.key }" });
+    assert_error(&more(""), "alpn есть только у TLS");
+    assert_eq!(load(&more(", tls: true")).listen.more[0].opts.alpn, Some(vec!["http/1.1".to_owned()]));
+    assert_error("sites: { a.com: { to: a:1 } }\ntcp: [{ listen: { address: \":25\", alpn: [imap] }, to: a:25 }]\n", "tls: {alpn: [imap]}");
+}
+
+#[test]
+fn the_keys_of_sessions_are_kept_only_when_that_is_said() {
+    assert!(!load(SITE).tls.keylog);
+    assert!(load(&format!("tls: {{ keylog: true }}\n{SITE}")).tls.keylog);
+    assert_error(&format!("tls: {{ keylog: /tmp/keys }}\n{SITE}"), "true");
+}
+
+/// Early data comes with a session that this process keeps and that is used once.
+#[test]
+fn early_data_is_off_by_default_and_needs_a_session_that_is_kept_here() {
+    let of = |tls: &str, listen: &str| format!("tls: {{ {tls} }}\nlisten: {{ {listen} }}\nsites: {{ a.com: {{ to: a:1 }} }}\n");
+    let (https, http3) = ("https: { address: \":443\", early_data: true }", "http3: { early_data: true }");
+    let c = load(&of("", ""));
+    assert!(!c.listen.https_opts.early_data && !BackendTls::default().early_data);
+    let c = load(&of("", &format!("{https}, {http3}")));
+    assert!(c.listen.https_opts.early_data && c.listen.http3.unwrap().early_data);
+    assert!(!load(&of("", &format!("{https}, http3: on"))).listen.http3.unwrap().early_data, "HTTP/3 says it for itself");
+    for listen in [https, http3] {
+        assert_error(&of("ticket_keys: /etc/keys", listen), "early_data не работает вместе с tls.ticket_keys");
+        assert_error(&of("session_cache: 0", listen), "early_data не работает вместе с tls.session_cache");
+        assert_error(&of("max_version: \"1.2\"", listen), "early_data не работает вместе с tls.max_version");
+    }
+    assert_error(&of("", "http: { address: \":80\", early_data: true }"), "early_data есть только у TLS");
+    assert_error("sites: { a.com: { to: a:1 } }\ntcp: [{ listen: { address: \":25\", early_data: true }, to: a:25 }]\n", "early_data есть только у HTTPS");
+    let server = |keys: &str| format!("sites: {{ a.com: {{ to: \"https://a:1\", backend_tls: {{ early_data: true{keys} }} }} }}\n");
+    load(&server(""));
+    assert_error(&server(", session_reuse: false"), "только в возобновлённой сессии");
+    assert_error(&server(", max_version: \"1.2\""), "только в возобновлённой сессии");
 }
 
 #[test]

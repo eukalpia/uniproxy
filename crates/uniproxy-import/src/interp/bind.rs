@@ -202,7 +202,8 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
                 };
                 cx.diags.warn(line, format!("bind: параметр \"{opt}\" опущен: {why}"));
             }
-            "mptcp" | "allow-0rtt" => {
+            "allow-0rtt" => extra.early_data = Some(line),
+            "mptcp" => {
                 cx.diags
                     .warn(line, format!("bind: параметр \"{opt}\" не переносится"));
             }

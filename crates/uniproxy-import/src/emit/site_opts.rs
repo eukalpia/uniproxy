@@ -2,7 +2,7 @@
 use super::quote;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    CaptureSpec, ClientAuth, ConnMode, ErrorAction, ErrorEntry, ForwardedParam, RestrictHdrNames, Site, SiteOptions, UniqueId,
+    CaptureSpec, CertErrors, ClientAuth, ConnMode, ErrorAction, ErrorEntry, ForwardedParam, RestrictHdrNames, Site, SiteOptions, UniqueId,
 };
 
 pub(super) fn site_lines(out: &mut String, indent: &str, s: &Site) {
@@ -112,12 +112,18 @@ fn unique_id(u: &UniqueId) -> String {
     }
 }
 
-fn client_auth(a: &ClientAuth) -> String {
+pub(super) fn client_auth(a: &ClientAuth) -> String {
     let verify = if a.required { "required" } else { "optional" };
     let crl = a.crl.as_ref().map(|p| format!(", crl: {}", quote(&p.display().to_string()))).unwrap_or_default();
     let names = if a.ca_names { "" } else { ", ca_names: false" };
     let verify_ca = a.ca_verify.as_ref().map(|p| format!(", ca_verify: {}", quote(&p.display().to_string()))).unwrap_or_default();
-    format!("{{ca: {}, verify: {verify}{crl}{names}{verify_ca}}}", quote(&a.ca.display().to_string()))
+    let errors = |key: &str, set: CertErrors| match set.names().as_slice() {
+        [] => String::new(),
+        ["all"] => format!(", {key}: all"),
+        names => format!(", {key}: [{}]", names.join(", ")),
+    };
+    let ignored = errors("ignore_errors", a.ignored.leaf) + &errors("ignore_ca_errors", a.ignored.ca);
+    format!("{{ca: {}, verify: {verify}{crl}{names}{verify_ca}{ignored}}}", quote(&a.ca.display().to_string()))
 }
 
 fn error_entry(e: &ErrorEntry) -> String {

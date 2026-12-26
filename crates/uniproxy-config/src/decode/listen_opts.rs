@@ -11,13 +11,15 @@ use crate::value::{self, ValueError};
 use super::listen::decode_listen_addr;
 use super::server_ids::{LISTENER_NAME_KEYS, listener_names};
 use super::proxy_from::decode_accept_proxy;
-use super::util::{bool_value, fields, get, plain_typed, required, typed};
+use super::util::{bool_value, fields, get, plain_typed, required, string_list, typed};
 
 /// Ключи объектной формы `listen`. Для tcp-листенера не используется `proxy_protocol`.
 pub(crate) const OBJECT_KEYS: &[&str] = &[
     "address",
     "backlog",
     "proto",
+    "alpn",
+    "early_data",
     "defer_accept",
     "tfo",
     "mss",
@@ -64,7 +66,7 @@ const MORE_EXTRA_KEYS: &[&str] = &["tls", "acls", "tcp_request"];
 /// Ключи, которые есть только у `listen.admin`: TLS эндпоинта.
 const ADMIN_EXTRA_KEYS: &[&str] = &["tls", "client_auth", "names"];
 /// Ключи, которые говорят о клиентах сайтов.
-const WEB_KEYS: &[&str] = &["proto", "proxy_protocol", "max_connections", "max_connections_per_second", "idle_ping"];
+const WEB_KEYS: &[&str] = &["proto", "proxy_protocol", "max_connections", "max_connections_per_second", "idle_ping", "alpn", "early_data"];
 /// Ключи, которые есть только у `listen.command_sockets`.
 const COMMAND_EXTRA_KEYS: &[&str] = &["level", "severity_output", "token", "insecure"];
 const KEEPALIVE_KEYS: &[&str] = &["idle", "interval", "count"];
@@ -189,9 +191,13 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         d.err(e.key_pos, msg, hint);
         return None;
     }
-    let of_web = |e: &&Entry| matches!(e.key.as_str(), "max_connections" | "max_connections_per_second" | "idle_ping");
+    let of_web = |e: &&Entry| matches!(e.key.as_str(), "max_connections" | "max_connections_per_second" | "idle_ping" | "alpn" | "early_data");
     if !role.is_web() && let Some(e) = entries.iter().find(of_web) {
         let msg = match role {
+            Role::Tcp if e.key == "alpn" => "протоколы tcp-listener-а пишутся в его tls: tls: {alpn: [imap]}".into(),
+            Role::Tcp if e.key == "early_data" => {
+                "early_data есть только у HTTPS: что придёт в TCP до конца рукопожатия, может оказаться повтором чужой записи, а отличить безвредное там нельзя".into()
+            }
             Role::Tcp if e.key != "idle_ping" => format!("{} пишется рядом с listen, а не внутри", e.key),
             _ => format!("{} есть только у listen.http и listen.https", e.key),
         };
@@ -205,6 +211,8 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         plain_typed(d, n, INT_MSG, |s| count_in(s, "backlog", 1, 65535)).map(Some)
     });
     let proto = field(d, entries, "proto", None, |d, n| plain_typed(d, n, "proto: h1 или h2", parse_proto).map(Some));
+    let alpn = field(d, entries, "alpn", None, |d, n| decode_alpn(d, n, get(entries, "proto").is_some()).map(Some));
+    let early_data = field(d, entries, "early_data", false, bool_value);
     let defer_accept = field(d, entries, "defer_accept", false, bool_value);
     let tfo = field(d, entries, "tfo", false, bool_value);
     let mss = field(d, entries, "mss", None, |d, n| {
@@ -261,6 +269,8 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         max_connections_per_second: per_second?,
         idle_ping: idle_ping?,
         proto: proto?,
+        alpn: alpn?,
+        early_data: early_data?,
         socket_stats: socket_stats?,
         mode: mode?,
         user: user?,
@@ -294,6 +304,23 @@ pub(super) fn decode_keepalive(d: &mut Diags, node: &Node) -> Option<Option<TcpK
         plain_typed(d, n, INT_MSG, |s| count_in(s, "count", 1, 100)).map(Some)
     });
     Some(Some(TcpKeepAlive { idle: idle?, interval: interval?, count: count? }))
+}
+
+/// `alpn: [http/1.1, h2]` or `off`.
+fn decode_alpn(d: &mut Diags, node: &Node, has_proto: bool) -> Option<Vec<String>> {
+    if has_proto {
+        d.err(node.pos, "alpn вместе с proto: proto уже говорит, какой протокол один", Some("оставьте что-то одно".into()));
+        return None;
+    }
+    if matches!(&node.kind, Kind::Scalar { text, .. } if text == "off") {
+        return Some(Vec::new());
+    }
+    let names = string_list(d, node, "alpn")?;
+    if let Some((other, pos)) = names.iter().find(|(name, _)| !matches!(name.as_str(), "h2" | "http/1.1" | "http/1.0")) {
+        d.err(*pos, format!("alpn: сайты не говорят на \"{other}\""), Some("есть h2, http/1.1 и http/1.0; без ALPN — alpn: off".into()));
+        return None;
+    }
+    Some(names.into_iter().map(|(name, _)| name).collect())
 }
 
 /// A non-negative integer in `min..=max`, without signs, spaces or leading zeros.

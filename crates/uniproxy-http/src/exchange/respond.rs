@@ -21,7 +21,7 @@ use super::ahead::Ahead;
 use super::checkcache;
 use super::opened::{Opened, Raw, State};
 use super::recode::{Bounds, Change, Recoder};
-use super::whose::is_for_one;
+use super::whose::{is_for_early_data, is_for_one};
 use super::{Answer, Body, Caller, Coding, Exchange, Fail, From, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
@@ -259,7 +259,7 @@ pub(super) async fn respond<O: Outlet>(
         }
     };
     let shown_kind = recoder.as_ref().filter(|_| shown_kind != BodyKind::None).map_or(shown_kind, Recoder::gives);
-    let mut is_personal = is_for_one(false, recoder.as_ref());
+    let mut is_personal = is_for_early_data(resp.status) || is_for_one(false, recoder.as_ref());
 
     // (A copy of what has come behind the head: `resp` lies in the buffer.)
     let sees_body = w.svc.site_ext[plan.site].rules_see_response && !upgrade && shown_kind != BodyKind::None;
@@ -803,6 +803,7 @@ pub(super) fn backend_view<'a>(conn: &'a ServerConn, lease: &Lease, reused: bool
         alpn: tls.and_then(|t| t.alpn()),
         cert_chain: tls.and_then(|t| t.peer_chain_der()),
         sni: tls.and_then(|t| t.sent_sni()).map(str::as_bytes),
+        keys: tls.and_then(|t| t.session_keys()),
         socket: server.tcp(),
         usage: conn.usage(),
     }

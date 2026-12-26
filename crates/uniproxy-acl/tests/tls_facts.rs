@@ -168,7 +168,7 @@ fn sni_to_the_backend_and_the_certificate_name() {
         weight: 1,
         reused: false,
         http2_streams: None,
-        tls: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None }),
+        tls: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None, faults: Default::default() }),
     };
     let ctx = TestCtx {
         ssl: true,
@@ -192,11 +192,41 @@ fn backend_of(ctx: &TestCtx) -> uniproxy_acl::ctx::BackConn {
 }
 
 #[test]
-fn the_client_errors_are_zero_on_tls_and_absent_without_it() {
-    // A certificate that fails the check ends the handshake before any rule: 0 is the value.
-    let tls = TestCtx { ssl: true, ..TestCtx::default() };
-    for name in ["ssl_c_err", "ssl_c_ca_err", "ssl_c_ca_err_depth"] {
-        assert_eq!(int(run(name, &tls, &[])), Some(0), "{name}");
+fn the_client_errors_are_those_that_were_let_pass_and_absent_without_tls() {
+    let good = TestCtx { ssl: true, ..TestCtx::default() };
+    let faults = uniproxy_acl::ctx::CertFaults { leaf: 23, ca: 19, ca_depth: 2, last: 10 };
+    let session = uniproxy_acl::ctx::TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None, faults };
+    let faulty = TestCtx { ssl: true, tls_session: Some(session), ..TestCtx::default() };
+    for (name, code) in [("ssl_c_err", 23), ("ssl_c_ca_err", 19), ("ssl_c_ca_err_depth", 2), ("ssl_c_verify", 10)] {
+        assert_eq!(int(run(name, &good, &[])), Some(0), "{name}");
+        assert_eq!(int(run(name, &faulty, &[])), Some(code), "{name}");
+        assert!(run(name, &TestCtx::default(), &[]).is_none(), "{name}");
     }
-    assert!(run("ssl_c_err", &TestCtx::default(), &[]).is_none());
+}
+
+/// `tune.ssl.keylog`: the two that HAProxy has as bytes, and the secrets of TLS 1.3 in hexadecimal.
+#[test]
+fn the_keys_of_a_session_have_a_value_only_when_they_are_kept() {
+    use uniproxy_acl::fact::TlsKey;
+    let key = |fact, bytes: &'static [u8]| (fact, Sample::Bin(Cow::Borrowed(bytes)));
+    let facts = vec![
+        key(Fact::ClientKey(TlsKey::Random), b"\x01\xff"),
+        key(Fact::ClientKey(TlsKey::Master), b"\x02"),
+        key(Fact::ClientKey(TlsKey::ClientTraffic0), b"\x03\xab"),
+        key(Fact::ServerKey(TlsKey::Exporter), b"\x04"),
+    ];
+    let kept = TestCtx { ssl: true, facts, ..TestCtx::default() };
+    let bytes = |name: &str| match run(name, &kept, &[]) {
+        Some(Sample::Bin(b)) => Some(b.into_owned()),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!((bytes("ssl_fc_client_random"), bytes("ssl_fc_session_key")), (Some(vec![1, 255]), Some(vec![2])));
+    assert_eq!(text(run("ssl_fc_client_traffic_secret_0", &kept, &[])).as_deref(), Some("03ab"));
+    assert_eq!(text(run("ssl_bc_exporter_secret", &kept, &[])).as_deref(), Some("04"));
+    let none = TestCtx { ssl: true, ..TestCtx::default() };
+    for side in ["fc", "bc"] {
+        for name in ["client_random", "session_key", "client_early_traffic_secret", "client_handshake_traffic_secret", "server_handshake_traffic_secret", "client_traffic_secret_0", "server_traffic_secret_0", "exporter_secret"] {
+            assert!(run(&format!("ssl_{side}_{name}"), &none, &[]).is_none(), "{side} {name}");
+        }
+    }
 }

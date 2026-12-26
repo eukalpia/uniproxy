@@ -1,10 +1,10 @@
 //! Client side: TLS to backends.
 
-use std::io;
+use std::cell::{Cell, RefCell};
+use std::io::{self, Write};
 use std::sync::Arc;
 
-use rustls::client::ClientConnection;
-use rustls::client::WebPkiServerVerifier;
+use rustls::client::{ClientConnection, Resumption, WebPkiServerVerifier};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::pem::PemObject;
@@ -14,6 +14,8 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme
 use uniproxy_buf::Buf;
 use uniproxy_rt::TcpStream;
 
+use crate::client_sessions::{NotingServer, Sessions};
+use crate::crl_info::Terms;
 use crate::engine::Engine;
 use crate::error::Error;
 use crate::params::TlsParams;
@@ -60,6 +62,9 @@ pub struct ClientOptions {
     /// Resume sessions with the server (TLS 1.2 session IDs and tickets, TLS 1.3 tickets). `false`
     /// makes every connection a full handshake (`no-ssl-reuse`).
     pub session_reuse: bool,
+    /// What is said first may go with the first message, if the session with the server allows it (`allow-0rtt`):
+    /// see [`TlsClientStream::connect_saying`].
+    pub early_data: bool,
 }
 
 // Not derived: `identity` holds a private key, which must not reach a log through `Debug`.
@@ -73,6 +78,7 @@ impl std::fmt::Debug for ClientOptions {
             .field("crl_pem", &self.crl_pem.as_ref().map(|c| c.len()))
             .field("verify_host", &self.verify_host)
             .field("session_reuse", &self.session_reuse)
+            .field("early_data", &self.early_data)
             .finish()
     }
 }
@@ -87,18 +93,21 @@ impl Default for ClientOptions {
             crl_pem: None,
             verify_host: None,
             session_reuse: true,
+            early_data: false,
         }
     }
 }
 
-/// Builds a client configuration from [`ClientOptions`]. Revocation and a different verified name
-/// need the webpki verifier; without them the configuration is the plain one.
+/// Builds a client configuration from [`ClientOptions`]. A session is resumed only as long as a full
+/// handshake would take the certificate that it began with.
 pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> {
     let provider = Arc::new(o.params.provider()?);
     let versions = o.params.versions()?;
     let builder = ClientConfig::builder_with_provider(provider.clone()).with_protocol_versions(&versions)?;
     let sigalgs = &o.params.sigalgs;
     let custom = o.crl_pem.is_some() || o.verify_host.is_some() || !sigalgs.is_empty();
+    let unchecked = matches!(o.roots, RootsChoice::DangerousInsecureSkipVerifyForTestBackends);
+    let mut lists = Terms::default();
     let builder = match o.roots {
         RootsChoice::DangerousInsecureSkipVerifyForTestBackends => {
             if custom {
@@ -110,20 +119,19 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
         }
         roots => {
             let store = Arc::new(roots_store(roots)?);
-            if !custom {
-                builder.with_root_certificates(store)
-            } else {
-                let mut verifier = WebPkiServerVerifier::builder_with_provider(store, provider.clone());
-                if let Some(pem) = &o.crl_pem {
-                    verifier = verifier.with_crls(crate::params::crls_from_pem(pem)?).enforce_revocation_expiration();
-                }
-                let inner = verifier.build().map_err(|e| Error::Roots(e.to_string()))?;
-                let base: Arc<dyn ServerCertVerifier> = match o.verify_host {
-                    None => inner,
-                    Some(name) => Arc::new(VerifyAs { inner, name }),
-                };
-                builder.dangerous().with_custom_certificate_verifier(limit_server(base, sigalgs))
+            let mut verifier = WebPkiServerVerifier::builder_with_provider(store, provider.clone());
+            if let Some(pem) = &o.crl_pem {
+                let crls = crate::params::crls_from_pem(pem)?;
+                lists = Terms::of(&crls);
+                verifier = verifier.with_crls(crls).enforce_revocation_expiration();
             }
+            let inner = verifier.build().map_err(|e| Error::Roots(e.to_string()))?;
+            let base: Arc<dyn ServerCertVerifier> = match o.verify_host {
+                None => inner,
+                Some(name) => Arc::new(VerifyAs { inner, name }),
+            };
+            let noting = NotingServer { inner: limit_server(base, sigalgs), lists };
+            builder.dangerous().with_custom_certificate_verifier(Arc::new(noting))
         }
     };
     let mut cfg = match &o.identity {
@@ -138,8 +146,15 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
         }
     };
     cfg.alpn_protocols = o.alpn;
-    if !o.session_reuse {
-        cfg.resumption = rustls::client::Resumption::disabled();
+    cfg.resumption = match o.session_reuse {
+        false => Resumption::disabled(),
+        // No certificate was checked, so there is none that could end.
+        true if unchecked => Resumption::default(),
+        true => Resumption::store(Arc::new(Sessions::default())),
+    };
+    cfg.enable_early_data = o.early_data;
+    if let Some(log) = crate::keylog::of_config() {
+        cfg.key_log = log;
     }
     Ok(Arc::new(cfg))
 }
@@ -235,6 +250,8 @@ impl ServerCertVerifier for VerifyAs {
 pub struct TlsClientStream {
     /// Boxed, as in [`crate::TlsStream`].
     eng: Box<Engine>,
+    /// See [`TlsClientStream::take_said`].
+    said: Cell<bool>,
 }
 
 impl TlsClientStream {
@@ -246,15 +263,42 @@ impl TlsClientStream {
         server_name: ServerName<'static>,
         cfg: Arc<ClientConfig>,
     ) -> io::Result<TlsClientStream> {
+        TlsClientStream::connect_saying(tcp, server_name, cfg, &[]).await
+    }
+
+    /// The same, and `first` goes with the first message if the server has given a session that allows it
+    /// ([`ClientOptions::early_data`]). [`TlsClientStream::take_said`] tells whether the server has taken it. Whoever has
+    /// recorded it can send it to the server again: it must be something that may come twice.
+    pub async fn connect_saying(
+        tcp: TcpStream,
+        server_name: ServerName<'static>,
+        mut cfg: Arc<ClientConfig>,
+        first: &[u8],
+    ) -> io::Result<TlsClientStream> {
+        if first.is_empty() && cfg.enable_early_data {
+            // (The server would be told that something comes, and take what follows for that.)
+            Arc::make_mut(&mut cfg).enable_early_data = false;
+        }
         let sent = crate::keep::kept().server_name.then(|| match &server_name {
             ServerName::DnsName(name) => name.as_ref().to_owned(),
             _ => String::new(),
         });
-        let conn = ClientConnection::new(cfg, server_name)
+        let (shown, keys) = (Cell::new(None), RefCell::new(None));
+        let mut conn = crate::tickets::with_shown(&shown, || crate::keylog::catching(&keys, || ClientConnection::new(cfg, server_name)))
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)).sending_sni(sent.filter(|n| !n.is_empty())));
+        // All of it or nothing: the server must not wait for the rest of it.
+        let says = !first.is_empty()
+            && conn.early_data().is_some_and(|mut early| early.bytes_left() >= first.len() && early.write_all(first).is_ok());
+        let eng = Engine::new(tcp, rustls::Connection::from(conn)).with_shown(shown.get()).with_keys(keys.take());
+        let eng = Box::new(eng.sending_sni(sent.filter(|n| !n.is_empty())));
         eng.handshake().await.map_err(crate::reason::explained)?;
-        Ok(TlsClientStream { eng })
+        let said = Cell::new(says && eng.took_early_data());
+        Ok(TlsClientStream { eng, said })
+    }
+
+    /// Whether the server has got already what [`TlsClientStream::connect_saying`] was to say. Once.
+    pub fn take_said(&self) -> bool {
+        self.said.take()
     }
 
     /// See [`crate::TlsStream::recv`].
@@ -295,6 +339,11 @@ impl TlsClientStream {
     /// The SNI name sent to the server, when the rules read it (`ssl_bc_sni`).
     pub fn sent_sni(&self) -> Option<&str> {
         self.eng.info().sni.as_deref()
+    }
+
+    /// See [`crate::TlsStream::session_keys`].
+    pub fn session_keys(&self) -> Option<&crate::SessionKeys> {
+        self.eng.info().keys.as_deref()
     }
 
     /// The underlying TCP socket (for peer address and similar).

@@ -28,13 +28,20 @@ pub struct ServerTls {
     /// For a server that is offered HTTP/2: the same without it, with its number.
     pub http1: Option<(Arc<ClientConfig>, u64)>,
     pub name: ServerName<'static>,
+    /// What a new connection says with its first message, if the server allows that: see [`connect_saying`].
+    pub says: Option<Arc<[u8]>>,
 }
 
 impl ServerTls {
     /// For a connection that will speak HTTP/1.1.
     pub fn without_http2(&self) -> ServerTls {
         let (config, number) = self.http1.clone().unwrap_or_else(|| (self.config.clone(), self.number));
-        ServerTls { config, number, http1: None, name: self.name.clone() }
+        ServerTls { config, number, http1: None, name: self.name.clone(), says: None }
+    }
+
+    /// Whether something may go with the first message (`backend_tls.early_data`).
+    pub fn takes_early_data(&self) -> bool {
+        self.config.enable_early_data
     }
 }
 
@@ -153,6 +160,11 @@ impl Upstream {
             Transport::Plain(_) => None,
             Transport::Tls(s) => Some(s),
         }
+    }
+
+    /// Whether the server has got the first request already ([`connect_saying`]). Once.
+    pub fn take_said(&self) -> bool {
+        self.tls().is_some_and(TlsClientStream::take_said)
     }
 
     /// Whether it has been cut; to be asked now or when it is gone.
@@ -294,6 +306,13 @@ pub async fn connect_http1(server: &Server, announced: Option<Announce>, limit: 
     connect_with(server, tls.as_ref(), announced, limit, true).await
 }
 
+/// Like [`connect_http1`], and the request goes with the first message of TLS if the server has given a session that allows
+/// it; [`Upstream::take_said`] tells then that it is there. It must be one that may come twice.
+pub async fn connect_saying(server: &Server, announced: Option<Announce>, limit: Duration, request: Vec<u8>) -> io::Result<Upstream> {
+    let tls = server.tls.as_ref().map(|tls| ServerTls { says: Some(request.into()), ..tls.without_http2() });
+    connect_with(server, tls.as_ref(), announced, limit, true).await
+}
+
 /// Like [`connect_for`], with these TLS settings instead of the server's. `begins`: this side has
 /// something to say at once.
 ///
@@ -388,7 +407,7 @@ async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<&Anno
         None => Ok(Transport::Plain(tcp)),
         Some(t) => {
             let name = announced.and_then(Announce::name).unwrap_or(&t.name).clone();
-            let s = TlsClientStream::connect(tcp, name, t.config.clone()).await?;
+            let s = TlsClientStream::connect_saying(tcp, name, t.config.clone(), t.says.as_deref().unwrap_or_default()).await?;
             Ok(Transport::Tls(Box::new(s)))
         }
     }
@@ -531,14 +550,14 @@ impl TlsBuilder {
             (_, Address::Ip(addr)) => ServerName::IpAddress(addr.ip().into()),
             _ => return Err("a server with TLS and no host name needs a name in backend_tls.sni".into()),
         };
-        Ok(Some(ServerTls { config, number, http1, name }))
+        Ok(Some(ServerTls { config, number, http1, name, says: None }))
     }
 
     /// [`TlsBuilder::server`] with an offer of the protocols `alpn` and no others.
     pub fn offering(&mut self, b: &uniproxy_config::model::Backend, opts: &BackendTls, alpn: Vec<Vec<u8>>) -> Result<Option<ServerTls>, String> {
         let Some(tls) = self.server(b, opts)? else { return Ok(None) };
         let (config, number) = self.config(b.tls_as(opts), alpn)?;
-        Ok(Some(ServerTls { config, number, http1: None, name: tls.name }))
+        Ok(Some(ServerTls { config, number, http1: None, ..tls }))
     }
 
     /// The settings `opts` with an offer of the protocols `alpn`.
@@ -586,6 +605,7 @@ impl TlsBuilder {
             crl_pem,
             verify_host,
             session_reuse: opts.session_reuse,
+            early_data: opts.early_data,
         })
         .map_err(|e| format!("backend_tls: {e}"))?;
         let numbered = (c, MADE.fetch_add(1, Relaxed));

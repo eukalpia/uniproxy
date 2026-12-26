@@ -57,7 +57,7 @@ use crate::io::{BodyError, BodyLimits, Idle, Tap};
 use crate::mirror::Duplicate;
 use crate::reply::Pages;
 use crate::server_conn::ServerConn;
-use crate::service::{RouteRt, Worker};
+use crate::service::{ProxyRoute, RouteRt, Worker};
 use crate::timeline::Stages;
 use watch::{Caller, Watch};
 
@@ -148,6 +148,7 @@ pub(crate) struct Back {
     /// The chain the backend presented, and the SNI sent to it: kept only when the rules read them.
     pub cert_chain: Option<Vec<u8>>,
     pub sni: Option<Vec<u8>>,
+    pub keys: Option<uniproxy_tls::SessionKeys>,
     pub socket: uniproxy_rt::Handle,
     /// As it was when the response came.
     pub usage: Usage,
@@ -162,6 +163,7 @@ impl Back {
         match which {
             Fact::BackendChain => Some(Sample::Bin(Cow::Borrowed(self.cert_chain.as_deref()?))),
             Fact::BackendSni => Some(Sample::Str(Cow::Borrowed(self.sni.as_deref()?))),
+            Fact::ServerKey(which) => uniproxy_core::greeting::key_of(self.keys.as_ref()?, which),
             Fact::ServerPath(what) => uniproxy_core::path::sample(&self.socket.path(), what),
             _ => self.usage.fact(which),
         }
@@ -488,6 +490,23 @@ impl Request {
         Ok(Request { head, sent, body: plan.body, recoded, arrived, rest: inn.rest(), whole, pace: std::mem::take(&mut plan.pace), copy: RefCell::new(None) })
     }
 
+    /// The request for the first message of a connection to a server (`backend_tls.early_data`), if it may go there: it does
+    /// nothing by coming twice, and either the client has said it like that, or the route asks again when a server does not
+    /// want it so (`retry_on: 0rtt-rejected`), as in HAProxy. What the server is told of itself or of a trace is
+    /// not known yet then: such a request waits for its connection.
+    fn for_first_message(&self, plan: &Plan, route: &ProxyRoute, w: &Worker) -> Option<Vec<u8>> {
+        let is_early = plan.early.as_ref().is_some_and(|early| early.is_pending());
+        let knows_all = w.svc.tracing.is_none() && w.svc.site_ext[plan.site].options.send_name_header.is_none();
+        if !(plan.safe && self.body == BodyKind::None && !plan.upgrade && plan.fastcgi.is_none() && knows_all && (is_early || route.retry_on.zero_rtt_rejected)) {
+            return None;
+        }
+        let mut head = self.head.clone();
+        if is_early {
+            crate::head::insert_header(&mut head, crate::early::FIELD, b"1");
+        }
+        Some(head)
+    }
+
     /// The bytes for the server of `conn`, with the field that tells it its own address
     /// (`http-send-name-header`) and those of the trace.
     fn bytes_for(&self, conn: &acquire::Acquired, plan: &Plan, w: &Worker) -> Buf {
@@ -498,6 +517,9 @@ impl Request {
             && !name.eq_ignore_ascii_case("host")
         {
             crate::head::insert_header(&mut head, name.as_bytes(), addr.to_string().as_bytes());
+        }
+        if plan.early.as_ref().is_some_and(|early| early.is_pending()) {
+            crate::head::insert_header(&mut head, crate::early::FIELD, b"1");
         }
         if let Some(span) = &conn.trace {
             span.fields.write(&mut head);

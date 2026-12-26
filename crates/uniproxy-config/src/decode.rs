@@ -109,6 +109,19 @@ use self::util::{fields, get};
 const ROOT_KEYS: &[&str] =
     &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "vrrp", "set_vars", "http_err_codes", "http_fail_codes", "spoe", "tracing", "udp", "snippets"];
 
+/// Early data comes with a session that is used once, so the process has to keep it itself.
+fn check_early_data(d: &mut Diags, listen: &ListenBlock, pos: Pos, policy: &TlsPolicy) {
+    let wanted = listen.sockets.https.early_data || listen.http3.as_ref().is_some_and(|(l, _)| l.early_data) || listen.more.iter().any(|(l, _)| l.opts.early_data);
+    let why = match policy {
+        _ if !wanted => return,
+        p if p.max_version < TlsVersion::Tls13 => "tls.max_version: \"1.2\" (ранние данные есть только в TLS 1.3)",
+        p if p.ticket_keys.is_some() => "tls.ticket_keys: билет, который открывают несколько процессов, можно предъявить каждому, и запрос выполнился бы несколько раз",
+        p if p.session_cache == 0 => "tls.session_cache: 0: сессию для ранних данных негде хранить",
+        _ => return,
+    };
+    d.err(pos, format!("early_data не работает вместе с {why}"), Some("уберите одно из двух".into()));
+}
+
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let entries = fields(d, root, ROOT_KEYS)?;
@@ -238,6 +251,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let certs = CertSources { shared, tls: tls.as_ref(), acme: &acme };
     match_sites(d, &listen, sites_entry, &mut sites, &certs);
     listen_more::match_sites(d, &listen, sites_entry, &mut sites, &certs);
+    if let Some(policy) = tls.as_ref().map(|t| &t.policy) {
+        check_early_data(d, &listen, listen_pos, policy);
+    }
     let peers = match get(entries, "peers") {
         Some(e) => decode_peers(d, &e.value),
         None => Vec::new(),

@@ -57,7 +57,7 @@ fn not_implemented_names_are_absent_from_the_table_and_unique() {
     }
     // A floor against an accidental mass deletion, not an exact count.
     assert!(
-        NOT_IMPLEMENTED.len() > 50,
+        NOT_IMPLEMENTED.len() > 30,
         "{} entries",
         NOT_IMPLEMENTED.len()
     );

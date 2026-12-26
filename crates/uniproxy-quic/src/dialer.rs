@@ -44,10 +44,20 @@ impl Dialer {
 
     /// Connects to the server at `to`, whose certificate must be for `name`.
     pub async fn connect(&self, to: SocketAddr, name: &str, tls: &Tls) -> io::Result<Connection> {
+        self.begin(to, name, tls, false).await
+    }
+
+    /// The same, but if there is a session with the server that allows it, the connection is there at once, and what is
+    /// written on it goes with the first message ([`Connection::is_early`]). Whoever records it can repeat it.
+    pub async fn connect_early(&self, to: SocketAddr, name: &str, tls: &Tls) -> io::Result<Connection> {
+        self.begin(to, name, tls, true).await
+    }
+
+    async fn begin(&self, to: SocketAddr, name: &str, tls: &Tls, early: bool) -> io::Result<Connection> {
         let begun = self.inner.quic.borrow_mut().connect(rt::now(), tls.0.clone(), to, name);
         let (handle, quic) = begun.map_err(io::Error::other)?;
         let until = rt::now() + self.inner.shared.settings.handshake_timeout;
-        handshake(self.inner.add(handle, quic), until).await.map_err(|lost| match lost {
+        handshake(self.inner.add(handle, quic), until, early).await.map_err(|lost| match lost {
             Lost::TimedOut => io::ErrorKind::TimedOut.into(),
             Lost::Failed(why) => io::Error::other(why),
             Lost::Closed(_) | Lost::ByUs => io::ErrorKind::ConnectionRefused.into(),

@@ -138,6 +138,11 @@ fn ocsp_policy(o: &uniproxy_config::model::OcspUpdate) -> uniproxy_tls::OcspPoli
 impl Services {
     /// `open_files`: how many files the sites may hold open to send them.
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, open_files: usize, dir: Option<&Path>) -> Result<Services, String> {
+        // (Before there is a configuration of TLS.)
+        uniproxy_tls::keep_keys(config.tls.keylog);
+        if config.tls.keylog {
+            note!("warning: tls.keylog: the rules and the logs can read the keys of the TLS sessions; whoever gets them can decipher a recording of the traffic. Turn it off when you are done");
+        }
         uniproxy_core::health::spread::set(config.limits.spread_checks, config.limits.max_spread_checks);
         uniproxy_core::health::crowd::set_most(config.limits.max_checks);
         uniproxy_core::proxy_protocol::never_send_local(config.run.proxy_v2_never_local);
@@ -185,6 +190,7 @@ impl Services {
         crate::tracks::link(http.as_ref().map(|h| &*h.svc), &tcp)?;
         let udp = Udps::build(&all)?;
         unread_lists(&acls)?;
+        jwt_of_lines(&certs, &acls)?;
         let front = http.as_ref().is_some_and(|h| h.svc.checks_certs());
         let mut issuers = None;
         if front || tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.checks_certs())) {
@@ -463,6 +469,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
         certs::https(config, &certs, files)?;
     }
     unread_lists(&acls)?;
+    jwt_of_lines(&certs, &acls)?;
     // It may be checked on another machine than the one that it is for.
     said.extend(crate::programs::find(config).err());
     Ok(said)
@@ -500,8 +507,21 @@ fn acls(config: &Config, dir: Option<&Path>) -> Result<AclSet, String> {
         None => AclSet::new(),
     };
     let acls = acls.with_tables(config.stick_tables.iter().map(|t| t.name.clone()));
+    // Before a rule names one of them.
+    for (name, file) in &config.tls.jwt_certs {
+        let path = dir.map_or_else(|| file.clone(), |dir| dir.join(file));
+        acls.lists().token_keys().load(name, &path).map_err(|e| format!("tls.jwt_certs: {name}: {e}"))?;
+    }
     let limits = uniproxy_core::pace::limits(&config.bandwidth, &acls)?;
     Ok(acls.with_bandwidth(limits))
+}
+
+/// The certificates that a crt-list says are for tokens too (`jwt on`).
+fn jwt_of_lines(certs: &ServedCerts, acls: &AclSet) -> Result<(), String> {
+    for (name, der) in certs.for_tokens() {
+        acls.lists().token_keys().add(&name, &der).map_err(|e| format!("crt_lists: {name}: jwt: {e}"))?;
+    }
+    Ok(())
 }
 
 /// The sites find the lists and the bandwidth limits where the TCP listeners do.

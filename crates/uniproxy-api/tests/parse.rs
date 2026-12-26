@@ -254,6 +254,10 @@ fn show_ssl_commands() {
     for (line, says) in [("-f", "'-f' requires a frontend name!"), ("-t", "'-t' requires an offset"), ("-t 0", "expects a positive"), ("-x", "only supports '-f', '-A' or '-t'")] {
         assert!(matches!(one(&format!("show ssl sni {line}")), Command::Invalid { message } if message.contains(says)), "{line}");
     }
+    assert_eq!(one("show ssl jwt"), Command::ShowSslJwt);
+    assert_eq!(one("add ssl jwt a.pem"), Command::SetSslJwt { file: "a.pem".into(), on: true });
+    assert_eq!(one("del ssl jwt @web/a"), Command::SetSslJwt { file: "@web/a".into(), on: false });
+    assert!(matches!(one("add ssl jwt"), Command::Invalid { .. }) && matches!(one("del ssl jwt a b"), Command::Invalid { .. }));
     assert_eq!(
         one("add ssl crt-list list.txt a.pem"),
         Command::AddSslCrtList { file: "list.txt".into(), line: "a.pem".into() }

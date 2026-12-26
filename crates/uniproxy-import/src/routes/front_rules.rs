@@ -65,10 +65,12 @@ fn quic_front<'a>(fronts: &[Front<'a>], quic_listens: bool, cx: &mut Ctx<'_>) ->
         cx.diags.warn(rule.line, "quic-initial опущен: фронтенд не слушает QUIC, и правило ничего не делает");
     }
     let (first, rest) = over_quic.split_first()?;
+    // (All of them have the one of the global section, or none.)
+    let written = |p: &'a Proxy| p.quic_rules.iter().filter(|r| r.text != crate::LOW_QUIC_PORTS);
     for p in rest {
-        let same = p.quic_rules.iter().map(|r| &r.text).eq(first.quic_rules.iter().map(|r| &r.text));
-        if !same || !(first.quic_rules.is_empty() || same_acls(first, p)) {
-            let line = p.quic_rules.iter().chain(&first.quic_rules).map(|r| r.line).next().unwrap_or(p.line);
+        let same = written(p).map(|r| &r.text).eq(written(first).map(|r| &r.text));
+        if !same || !(written(first).next().is_none() || same_acls(first, p)) {
+            let line = written(p).chain(written(first)).map(|r| r.line).next().unwrap_or(p.line);
             cx.diags.error(line, "у фронтендов с HTTP/3 разные quic-initial: UniProxy держит один набор listen.quic_initial");
             return None;
         }

@@ -45,6 +45,14 @@ pub trait CertFiles {
     fn commit(&mut self, name: &str) -> Result<String, String>;
     fn abort(&mut self, name: &str) -> Result<String, String>;
     fn del(&mut self, name: &str) -> Result<String, String>;
+    /// The certificates that tokens are checked with (`show ssl jwt`).
+    fn jwt(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Tokens are checked with `name` from now on, or no more (`add ssl jwt`, `del ssl jwt`).
+    fn set_jwt(&mut self, name: &str, _on: bool) -> Result<String, String> {
+        Err(format!("certificate '{name}' doesn't exist!"))
+    }
 }
 
 /// The text of `show ssl cert` with no file.

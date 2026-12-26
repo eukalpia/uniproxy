@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::time::Duration;
 
+use uniproxy_core::greeting::Unfinished;
 use uniproxy_core::pace::Pace;
 use uniproxy_core::pipe::Patience;
 use uniproxy_core::lb::Stay;
@@ -111,6 +112,9 @@ pub(crate) struct Plan {
     pub pace: Pace,
     /// The proxy asks by itself: a question of `forward_auth`, or a copy for a `mirror`.
     pub ours: bool,
+    /// The request may be a repetition as long as this handshake is not over, and its server has to know. `None`: it is not
+    /// one, or the client says by itself that it may be.
+    pub early: Option<Rc<dyn Unfinished>>,
 }
 
 /// What a protocol switch asked for, kept only for requests that ask for one.
@@ -324,6 +328,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         packets: edits.map(Edits::to_server).unwrap_or_default(),
         pace,
         ours: false,
+        early: d.conn.pending().filter(|_| header(&headers, crate::early::FIELD).is_none()).cloned(),
     })
 }
 
@@ -382,6 +387,7 @@ impl Plan {
             packets: Packets::default(),
             pace: Pace::default(),
             ours: true,
+            early: None,
         })
     }
 }

@@ -74,6 +74,8 @@ pub struct Built {
     pub acme: Vec<crate::acme::Named>,
     /// `tls.cert_options`: the OCSP of single certificates of the crt-store sections.
     pub cert_options: Vec<uniproxy_config::model::CertOptions>,
+    /// `tls.jwt_certs`: name and file.
+    pub jwt_certs: Vec<(String, std::path::PathBuf)>,
     /// The `load ... acme` entries of the crt-store sections, for tls.crt_store.
     pub crt_store: Vec<crate::certstore::CrtStoreOut>,
     /// `acme.scheduler` of the global section, as written: `auto` or `off`.
@@ -122,6 +124,8 @@ pub struct Built {
     pub stats_file: Option<String>,
     /// `ssl-load-extra-del-ext`: the global `tls` block says `key_del_ext`.
     pub key_del_ext: bool,
+    /// `tune.ssl.keylog on`.
+    pub keylog: bool,
     /// `issuers-chain-path`: `tls.issuers`.
     pub issuers: Option<String>,
     pub stop: crate::interp::stop::Stop,
@@ -252,8 +256,8 @@ pub fn build(
     let (more, of_more) = listeners.more(&fronts, &lists, cx);
     sites.extend(of_more);
 
-    let (h3_listen, h3_limits) = http3::finish(&quic, &globals.tune.quic, cx);
     let tls_policy = tls.policy.map_or_else(|| cx.tls_defaults.all.clone(), |(t, _)| t);
+    let (h3_listen, h3_limits) = http3::finish(&quic, &globals.tune.quic, &tls_policy, cx);
     // `tcp[].tls` inherits top-level `tls.ticket_keys` when decoding YAML unless tickets are off.
     if tls_policy.ticket_keys.is_some() {
         for (l, src_line) in tcp.iter().zip(
@@ -298,6 +302,7 @@ pub fn build(
         sni: tls.sni.map(|(policy, _)| policy).unwrap_or_default(),
         acme: Vec::new(),
         cert_options: Vec::new(),
+        jwt_certs: Vec::new(),
         crt_store: Vec::new(),
         acme_scheduler: None,
         max_connections: logs.max_connections,
@@ -324,6 +329,7 @@ pub fn build(
         server_state: crate::server_state::file_of(globals),
         stats_file: globals.stats_file.as_ref().map(|(f, _)| f.clone()),
         key_del_ext: globals.key_del_ext,
+        keylog: cx.tls_defaults.keylog,
         issuers: globals.issuers.clone(),
         stop: globals.stop,
         tune: globals.tune.clone(),

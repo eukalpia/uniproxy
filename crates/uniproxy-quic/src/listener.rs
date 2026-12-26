@@ -6,6 +6,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use quinn_proto::{Incoming, ServerConfig};
@@ -79,6 +80,7 @@ impl Listener {
             server: self.server.clone(),
             admit: Box::new(admit),
             handshakes: Cell::default(),
+            of_all_threads: self.shared.handshakes.clone(),
             per_peer: RefCell::default(),
             ready: RefCell::default(),
             is_ready: Notify::default(),
@@ -215,6 +217,7 @@ pub(crate) struct Accepting {
     pub server: Arc<ServerConfig>,
     admit: Box<dyn Fn(&Attempt) -> Verdict>,
     handshakes: Cell<usize>,
+    of_all_threads: Option<Arc<AtomicUsize>>,
     /// Unfinished handshakes per peer address (IPv4) or /64 prefix (IPv6).
     per_peer: RefCell<HashMap<PeerKey, usize>>,
     /// What nobody has taken yet from [`Endpoint::accept`].
@@ -236,17 +239,28 @@ impl Accepting {
             return Verdict::Ignore;
         }
         match (self.admit)(attempt) {
-            Verdict::Accept if attempt.handshakes >= settings.retry_from => Verdict::Retry,
+            Verdict::Accept if attempt.handshakes >= settings.retry_from || self.are_many(settings) => Verdict::Retry,
             verdict => verdict,
         }
     }
 
+    /// Whether all threads together have as many handshakes as [`Settings::retry_from_total`] says.
+    fn are_many(&self, settings: &Settings) -> bool {
+        self.of_all_threads.as_ref().zip(settings.retry_from_total).is_some_and(|(all, from)| all.load(Relaxed) >= from)
+    }
+
     fn note_handshake(&self, ip: IpAddr) {
+        self.of_all_threads.iter().for_each(|all| {
+            all.fetch_add(1, Relaxed);
+        });
         self.handshakes.set(self.handshakes.get() + 1);
         *self.per_peer.borrow_mut().entry(PeerKey::of(ip)).or_insert(0) += 1;
     }
 
     fn finish_handshake(&self, ip: IpAddr) {
+        self.of_all_threads.iter().for_each(|all| {
+            all.fetch_sub(1, Relaxed);
+        });
         self.handshakes.set(self.handshakes.get() - 1);
         let key = PeerKey::of(ip);
         let mut per_peer = self.per_peer.borrow_mut();
@@ -302,8 +316,10 @@ impl Inner {
         }
     }
 
-    async fn let_in(self: Rc<Self>, link: Rc<Link>, Attempt { from, to, .. }: Attempt) {
-        let connected = handshake(link, rt::now() + self.shared.settings.handshake_timeout).await;
+    async fn let_in(self: Rc<Self>, link: Rc<Link>, Attempt { from, to, proven, .. }: Attempt) {
+        // (Rules look at the address. One that is not proven yet may be that of somebody else.)
+        let early = proven && self.shared.settings.early_data.is_some();
+        let connected = handshake(link, rt::now() + self.shared.settings.handshake_timeout, early).await;
         let Some(accepting) = &self.accepting else { return };
         accepting.finish_handshake(from.ip());
         if !accepting.is_over.get() {

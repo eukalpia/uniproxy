@@ -1,6 +1,8 @@
 //! A network between the client and the server that loses datagrams, or gives the client another
 //! address.
 
+#![allow(dead_code)] // the tests of other crates use this file, too
+
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -15,8 +17,11 @@ pub struct Network {
     /// Set it to give the client another address.
     pub moves: AtomicBool,
     pub over: AtomicBool,
-    /// The last datagram of the client.
+    /// The last datagram of the client, and all of them.
     pub last: std::sync::Mutex<Vec<u8>>,
+    pub sent: std::sync::Mutex<Vec<Vec<u8>>>,
+    /// While it is set, what the server says does not come through; it does afterwards.
+    pub holds: AtomicBool,
 }
 
 /// The network ends with this.
@@ -45,6 +50,7 @@ pub fn relay(server: SocketAddr) -> Relay {
     std::thread::spawn(move || {
         let (mut outside, mut client, mut count) = (socket(), None, 0usize);
         let mut room = vec![0; 65536];
+        let mut held: Vec<Vec<u8>> = Vec::new();
         let mut lost = || {
             count += 1;
             let one_of = state.loses_one_of.load(Ordering::Relaxed);
@@ -57,13 +63,19 @@ pub fn relay(server: SocketAddr) -> Relay {
             while let Ok((n, from)) = inside.recv_from(&mut room) {
                 client = Some(from);
                 *state.last.lock().unwrap() = room[..n].to_vec();
+                state.sent.lock().unwrap().push(room[..n].to_vec());
                 std::thread::sleep(Duration::from_millis(state.delays.load(Ordering::Relaxed)));
                 if !lost() {
                     let _ = outside.send_to(&room[..n], server);
                 }
             }
+            if !state.holds.load(Ordering::Relaxed) {
+                held.drain(..).for_each(|datagram| drop(inside.send_to(&datagram, client.unwrap())));
+            }
             while let Ok((n, _)) = outside.recv_from(&mut room) {
-                if !lost() {
+                if state.holds.load(Ordering::Relaxed) {
+                    held.push(room[..n].to_vec());
+                } else if !lost() {
                     let _ = inside.send_to(&room[..n], client.unwrap());
                 }
             }

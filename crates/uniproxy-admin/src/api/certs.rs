@@ -27,7 +27,13 @@ impl CertFiles for Api<'_> {
     }
 
     fn commit(&mut self, name: &str) -> Result<String, String> {
-        self.admin.certs.commit(name)
+        let said = self.admin.certs.commit(name)?;
+        // The rules check tokens with the new certificate too.
+        let renewed = self.admin.certs.leaf(name).map_or(Ok(()), |der| self.admin.lists.token_keys().renew(name, &der));
+        Ok(match renewed {
+            Ok(()) => said,
+            Err(e) => format!("{said}\nWarning: '{name}' is not used for JWT validation any more: {e}"),
+        })
     }
 
     fn abort(&mut self, name: &str) -> Result<String, String> {
@@ -35,7 +41,26 @@ impl CertFiles for Api<'_> {
     }
 
     fn del(&mut self, name: &str) -> Result<String, String> {
+        if self.jwt().iter().any(|used| used == name) {
+            return Err(format!("certificate '{name}' in use for JWT validation, can't be deleted!"));
+        }
         self.admin.certs.del(name)
+    }
+
+    fn jwt(&self) -> Vec<String> {
+        self.admin.lists.token_keys().names()
+    }
+
+    fn set_jwt(&mut self, name: &str, on: bool) -> Result<String, String> {
+        let keys = self.admin.lists.token_keys();
+        // (What was taken away is given back as it was.)
+        if !keys.switch(name, on) {
+            let der = self.admin.certs.leaf(name).ok_or_else(|| format!("certificate '{name}' doesn't exist!"))?;
+            if on {
+                keys.add(name, &der).map_err(|e| format!("certificate '{name}': {e}"))?;
+            }
+        }
+        Ok(String::new())
     }
 }
 

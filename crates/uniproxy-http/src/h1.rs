@@ -269,6 +269,10 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
         // request already. That holds for a graceful shutdown (the next answer says it), and a
         // loop that lags ends none at all: the clients would only come back, which costs more.
         if !keep {
+            // (What is left of the handshake would break the connection off under the answer.)
+            if let Some(pending) = conn.pending() {
+                pending.finish().await;
+            }
             let unread = (memo.follows.is_some() && !ex.request_read) || buf.as_ref().is_some_and(|b| !b.is_empty());
             if unread {
                 io::linger(client).await;

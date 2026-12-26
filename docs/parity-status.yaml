@@ -26,9 +26,9 @@
   ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
   note: "ответы самого прокси без сайта (ошибки разбора) не меняются"
 "global/harden.reject-privileged-ports.quic":
-  status: partial
-  ours: "импорт: quic_initial reject if { src_port lt 1024 }; тест quic_turns_away_privileged_ports_when_the_line_says_so"
-  note: "только когда написано on; в HAProxy эта защита QUIC включена и без строки"
+  status: done
+  ours: "импорт: quic_initial dgram-drop if { src_port lt 1024 }; тест quic_does_not_talk_to_privileged_ports_unless_the_line_says_so"
+  note: "как в HAProxy, действует и без строки; off убирает правило. Проверяется первый пакет соединения, а не каждая датаграмма. В своей конфигурации UniProxy правило пишут сами"
 "global/harden.reject-privileged-ports.tcp":
   status: done
   ours: "импорт: первым правилом фронтендов reject if { src_port lt 1024 }; тест anonkey_and_the_refusal_of_privileged_ports_are_carried"
@@ -666,6 +666,14 @@
   status: partial
   ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (session_tune): предупреждение"
   note: "мелких записей только в начале передачи нет; для всех записей есть tls.max_record"
+"global/tune.ssl.keylog":
+  status: done
+  ours: "tls.keylog -> crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept, tune_ssl_keylog_is_carried_with_a_warning"
+  note: "при старте предупреждение; нет ssl_*_server_random и ssl_*_early_exporter_secret (rustls их не отдаёт) и ключей HTTP/3"
+"global/tune.ssl.keyupdate-rate-limit":
+  status: replaced
+  ours: "rustls закрывает соединение после 32 KeyUpdate подряд без данных; тесты a_flood_of_key_updates_ends_the_connection, the_limit_of_key_updates_is_the_one_that_is_always_there"
+  note: "счёт не в секунду, а между данными, числом не управляется; импорт предупреждает"
 "global/tune.ssl.cachesize":
   status: done
   ours: "uniproxy-import/src/interp/tls_defaults.rs (session_tune) -> tls.session_cache; тесты tune_ssl_lifetime_and_cachesize_are_the_sessions_of_every_listener, a_session_id_is_resumed_only_while_the_cache_keeps_it"
@@ -1181,8 +1189,8 @@
   note: "от 0 до 10. Повтор идёт на другой сервер, как в HAProxy с option redispatch (без неё HAProxy повторяет на том же); на единственный (или привязанный cookie/stick) — на тот же, после паузы min(1s, timeout connect), как в HAProxy; пауза прерывается уходом клиента в HTTP; в TCP прерывается, только если abort_on_close (как HAProxy, где уход клиента без abortonclose не отменяет connect)"
 "proxy/retry-on":
   status: done
-  ours: "retry_on -> crates/uniproxy-config decode.rs (RetryOn), crates/uniproxy-http/src/exchange/acquire.rs (Tries); тесты retry_on_503_moves_the_request_to_the_next_server, empty_response_is_retried_only_when_asked, a_small_post_body_is_replayed_as_haproxy_does_for_a_buffered_request, a_chunked_body_is_replayed_only_when_all_of_it_is_here, retry_on_none_turns_off_connection_failure_retries_too, retry_on_reads_keywords_and_status_codes_as_a_list_or_a_string; retried_status_and_junk_responses_report_to_passive_health"
-  note: "повтор идёт на другой сервер, если он есть; 0rtt-rejected принимается, но не случается: 0-RTT к серверам не посылается; response-timeout — только до заголовков ответа, как в HAProxy; тело chunked повторяется, если оно уже целиком в буфере"
+  ours: "retry_on -> crates/uniproxy-config decode.rs (RetryOn), crates/uniproxy-http/src/exchange/acquire.rs (Tries); тесты retry_on_503_moves_the_request_to_the_next_server, empty_response_is_retried_only_when_asked, a_small_post_body_is_replayed_as_haproxy_does_for_a_buffered_request, a_chunked_body_is_replayed_only_when_all_of_it_is_here, retry_on_none_turns_off_connection_failure_retries_too, retry_on_reads_keywords_and_status_codes_as_a_list_or_a_string; retried_status_and_junk_responses_report_to_passive_health; a_safe_request_goes_to_the_server_with_the_first_message"
+  note: "повтор идёт на другой сервер, если он есть; 0rtt-rejected — вместе с allow-0rtt сервера; response-timeout — только до заголовков ответа, как в HAProxy; тело chunked повторяется, если оно уже целиком в буфере"
 "proxy/option redispatch":
   status: done
   ours: "redispatch -> crates/uniproxy-config decode.rs, crates/uniproxy-http/src/exchange/acquire.rs (redispatch_due, Tries); тесты redispatch_true_moves_the_last_retry_to_another_server, redispatch_interval_one_moves_on_the_first_retry, without_redispatch_retries_stay_on_the_cookie_server, redispatch_true_uses_the_last_retry_interval_and_integer_sets_it"
@@ -1250,8 +1258,8 @@
   note: "103 уходит клиенту перед запросом к серверу, только если запрос пересылается: при deny или ответе правилом 103 не будет (в HAProxy он уже записан в буфер ответа); правило без совпавшего условия не разрывает группу, как и в HAProxy; значение кодируется как у set-header; HTTP/2 и HTTP/3 получают interim HEADERS без конца потока"
 "action/wait-for-handshake":
   status: done
-  ours: "crates/uniproxy-rules/src/eval/mod.rs (Action::WaitForHandshake); тесты crates/uniproxy-rules/tests/eval.rs: wait_for_handshake_changes_nothing_and_the_rules_after_it_run; crates/uniproxy-rules/tests/parse.rs: wait_for_handshake_is_an_http_request_action_without_arguments"
-  note: "0-RTT не предлагается (allow-0rtt при импорте отбрасывается), поэтому рукопожатие закончено к чтению запроса и ждать нечего: действие ничего не делает"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs (Suspend::Handshake), crates/uniproxy-http/src/decide/settle.rs; тесты rules_know_early_data_and_can_wait_for_the_handshake, wait_for_handshake_changes_nothing_and_the_rules_after_it_run, wait_for_handshake_is_an_http_request_action_without_arguments"
+  note: "ждёт не дольше limits.handshake_timeout"
 "action/do-ocsp-request":
   status: done
   ours: "crates/uniproxy-tls/src/revocation.rs, crates/uniproxy-rules/src/eval/resolve.rs (Action::CheckCert), crates/uniproxy-core/src/names/lookup.rs (LookupSet::answer); тесты crates/uniproxy/tests/client_ocsp.rs: a_good_certificate_is_let_in_and_the_responder_is_asked_once, a_revoked_certificate_is_turned_away, a_tcp_listener_asks_before_it_calls_a_server; uniproxy-tls revocation::tests"
@@ -1451,12 +1459,16 @@
   note: "каталог и файлы как в HAProxy (точечные, .key, .issuer, .ocsp, .sctl пропускаются; порядок по имени); ключ из файла или <файл>.key; bundle: `crt cert.pem` без файла берёт cert.pem.dsa, .ecdsa, .rsa (тесты a_missing_file_names_a_bundle_of_its_key_types в crates/uniproxy/tests/cert_dirs.rs, a_missing_file_is_the_bundle_of_its_key_types_in_haproxy_order); в каталоге файлы .rsa и т.п. грузятся по одному, не как набор; .issuer, .ocsp, .sctl не читаются; сертификат виден по своим SAN; сайт с tls: auto, чьё имя покрыто набором, не идёт в ACME; явный tls сайта побеждает набор"
 "bind/crt-list":
   status: partial
-  ours: "uniproxy-import/src/interp/bind.rs (CertSource::CrtList; crt_list_file.rs: разбор файла при импорте, относительные имена при crt-base); uniproxy-tls/src/crt_line.rs (разбор строк), crt_list.rs (правила, client_conflict), crt_resolver.rs (резолвер, маршрутизатор), crt_registry.rs (строки листенеров в книге сертификатов); uniproxy/src/certs/crt_lists.rs (загрузка), crt_lists/control.rs (add: только то, что в памяти); uniproxy-http/src/decide/crt_identity.rs (421); тесты: uniproxy-tls crt_list::tests::a_line_of_another_group_may_not_take_a_site_with_client_certificates, crt_registry::tests::*; uniproxy-http/tests/crt_lists.rs (a_certificate_of_another_ca_does_not_open_a_site_with_client_certificates, every_spelling_of_the_host_is_the_name_the_line_asks_for); uniproxy/tests/crt_lists_https.rs, uniproxy/tests/tcp_crt_lists.rs"
-  note: "строки читает процесс (tls.crt_lists для HTTPS, tcp[].tls.crt_lists для TCP): имя, подстановка, !исключение, * по умолчанию, параметры alpn, no-alpn, verify, ca-file, crl-file, no-ca-names, ssl-min-ver, ssl-max-ver, ciphers, ciphersuites, curves, sigalgs, client-sigalgs, key. Не сделано, ошибка с файлом и строкой: ocsp, ocsp-update, issuer, sctl, jwt, crt, ca-verify-file, ecdhe, npn, ktls, allow-0rtt. Нет с listen.http3, если строка задаёт параметры TLS (ошибка старта и add). Отличия: параметры задаёт первая строка, которая называет имя (HAProxy — та, чей сертификат выбран по виду ключа, ECDSA раньше RSA); строки с одним именем и разными параметрами — выигрывает первая; строка другой группы не может взять имя сайта с client_auth"
+  ours: "uniproxy-import/src/interp/bind.rs (CertSource::CrtList; crt_list_file.rs: разбор файла при импорте, относительные имена при crt-base); uniproxy-tls/src/crt_line.rs (разбор строк), crt_list.rs (правила, client_conflict), crt_resolver.rs (резолвер, маршрутизатор), crt_registry.rs (строки листенеров в книге сертификатов); uniproxy/src/certs/crt_lists.rs (загрузка), crt_lists/control.rs (add: только то, что в памяти); uniproxy-http/src/decide/crt_identity.rs (421); тесты: uniproxy-tls crt_list::tests::a_line_of_another_group_may_not_take_a_site_with_client_certificates, crt_registry::tests::*; uniproxy-http/tests/crt_lists.rs (a_certificate_of_another_ca_does_not_open_a_site_with_client_certificates, every_spelling_of_the_host_is_the_name_the_line_asks_for); uniproxy/tests/crt_lists_https.rs, uniproxy/tests/tcp_crt_lists.rs, what_a_line_says_of_its_certificate_goes_to_the_process, the_cas_of_ca_verify_file_are_for_the_chains_only"
+  note: "строки читает процесс (tls.crt_lists для HTTPS, tcp[].tls.crt_lists для TCP): имя, подстановка, !исключение, * по умолчанию, параметры alpn, no-alpn, verify, ca-file, crl-file, no-ca-names, ssl-min-ver, ssl-max-ver, ciphers, ciphersuites, curves, sigalgs, client-sigalgs, ca-verify-file, allow-0rtt (только HTTPS), key, ocsp, issuer, ocsp-update, jwt; ktls — предупреждение. Ошибка с файлом и строкой: sctl (rustls не отдаёт SCT расширением), npn и ecdhe (вместо них alpn и curves), параметры сертификатов ACME. При add на ходу key, ocsp, issuer, ocsp-update и jwt не принимаются. Нет с listen.http3, если строка задаёт параметры TLS (ошибка старта и add). Отличия: параметры задаёт первая строка, которая называет имя (HAProxy — та, чей сертификат выбран по виду ключа, ECDSA раньше RSA); строки с одним именем и разными параметрами — выигрывает первая; строка другой группы не может взять имя сайта с client_auth"
 "bind/alpn":
-  status: partial
-  ours: "tcp[].tls.alpn; HTTPS: h2 и http/1.1, без h2 — limits.http2.enabled: false; тесты without_a_certificate_for_all_an_unknown_name_is_refused, ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener"
-  note: "если общего протокола нет, рукопожатие отклоняется (RFC 7301), HAProxy продолжает без ALPN"
+  status: replaced
+  ours: "listen.https.alpn, listen.more.*.alpn, tcp[].tls.alpn, строки crt-list -> crates/uniproxy/src/certs.rs (alpn); тесты the_order_of_alpn_is_that_of_the_listener, alpn_of_a_bind_for_sites_is_that_of_its_listener, alpn_of_a_listener_for_sites_is_a_list_or_off, a_line_with_a_protocol_that_the_sites_do_not_speak_is_refused, ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener"
+  note: "список и порядок — как в HAProxy. Осознанно иначе: клиенту без общего протокола — отказ (RFC 7301, 3.2; так же nginx), а HAProxy продолжает без ALPN; клиент только с http/1.0 (curl -0) обслуживается. У двух адресов одного фронтенда alpn один"
+"bind/allow-0rtt":
+  status: done
+  ours: "listen.https.early_data, listen.more.*.early_data, listen.http3.early_data, строки crt-list -> crates/uniproxy-tls/src/early.rs, crates/uniproxy-http/src/early.rs, crates/uniproxy-quic (is_early); тесты a_safe_request_goes_on_at_once_and_the_server_knows_that_it_is_early, a_request_that_does_something_waits_for_the_end_of_the_handshake, a_server_that_says_too_early_gets_the_request_again_after_the_handshake, a_recording_of_a_request_is_not_served, over_http2_early_requests_go_on_and_the_others_wait, over_http3_early_requests_go_on_and_the_others_wait, allow_0rtt_goes_to_the_listener_where_there_can_be_early_data"
+  note: "по умолчанию выключено. Строже HAProxy: небезопасные методы и запросы с телом ждут рукопожатия сами, без wait-for-handshake; сессия годна один раз, поэтому повтор записи не читается; по QUIC нужен ещё токен адреса; с client_auth клиента дожидаются. Без tls-ticket-keys (импорт предупреждает и опускает); у TCP-слушателей нет: импорт опускает с предупреждением"
 "bind/strict-sni":
   status: done
   ours: "tls.strict_sni, tcp[].tls.strict_sni -> crates/uniproxy-tls/src/crt_list.rs, crt_resolver.rs, cert.rs; тесты strict_sni_refuses_an_unknown_name_and_a_nameless_client, strict_sni_refuses_an_unknown_name_for_a_site_with_client_certificates (HTTPS), strict_sni_on_a_tcp_listener_refuses_an_unknown_name_and_a_nameless_client; импорт: strict_sni_on_a_bind_line_is_the_listener_setting"
@@ -1520,8 +1532,12 @@
   note: "Linux 4.13. Подпись нужна от клиента с любым адресом; HAProxy ставит ключ на адрес самого слушателя, и под него подходит только клиент с этим адресом"
 "bind/ktls":
   status: n/a
-  ours: "нет"
-  note: "kTLS — ОС-специфика"
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (ktls); тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "ядро Linux шифровало бы записи вместо нас. rustls отдаёт для этого ключи, но не предел записей на ключ, KeyUpdate и alert: их пришлось бы вести самим, и ошибка в них — это ошибка в шифровании. Не сделано; соединения работают так же, импорт предупреждает"
+"bind/ech":
+  status: n/a
+  ours: "ошибка импорта: crates/uniproxy-import/src/interp/bind_opts.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "bind/transparent":
   status: done
   ours: "listen.*.transparent -> crates/uniproxy-io/src/sockopt.rs set_transparent; тест transparent_is_read_back_or_refused_without_privilege"
@@ -1738,8 +1754,8 @@
   note: "на маршрут или на сервер (to[].tls)"
 "server/ssl-reuse":
   status: done
-  ours: "backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тест session_reuse_off_makes_every_handshake_a_full_one"
-  note: "по умолчанию возобновление включено; на маршрут или на сервер (to[].tls)"
+  ours: "backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse), client_sessions.rs; тесты session_reuse_off_makes_every_handshake_a_full_one, a_session_with_a_server_whose_certificate_has_ended_is_not_resumed"
+  note: "по умолчанию возобновление включено; на маршрут или на сервер (to[].tls); сессия не возобновляется, когда истёк сертификат сервера или устарел список отзыва"
 "server/no-ssl-reuse":
   status: done
   ours: "backend_tls.session_reuse: false -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тесты session_reuse_off_makes_every_handshake_a_full_one, session_reuse_is_a_backend_tls_switch_on_by_default"
@@ -1816,10 +1832,18 @@
   status: n/a
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs"
   note: "NPN устарел, ALPN его заменил; rustls NPN не реализует"
+"server/ktls":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "ядро Linux шифровало бы записи вместо нас. rustls отдаёт для этого ключи, но не предел записей на ключ, KeyUpdate и alert: их пришлось бы вести самим, и ошибка в них — это ошибка в шифровании. Не сделано; соединения работают так же, импорт предупреждает"
 "server/alpn":
   status: partial
   ours: "http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест alpn_takes_h2_and_http11_and_nothing_else"
   note: "только h2 и http/1.1 (другие значения — ошибка), порядок задать нельзя"
+"server/allow-0rtt":
+  status: done
+  ours: "backend_tls.early_data -> crates/uniproxy-tls/src/client.rs (connect_saying), crates/uniproxy-http/src/exchange/mod.rs (for_first_message); тесты a_safe_request_goes_to_the_server_with_the_first_message, an_early_request_goes_to_the_server_as_one, a_server_gets_the_first_request_with_the_first_message, allow_0rtt_of_a_server_and_of_a_quic_bind_are_carried"
+  note: "как в HAProxy: если клиент прислал запрос ранними данными или есть retry-on 0rtt-rejected; только безопасные методы без тела и только HTTP/1.1 (не с proto h2)"
 
 # ---------------------------------------------------------------- acl-match (7.1)
 "acl-match/str":
@@ -3463,8 +3487,8 @@
   ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_used); тест client_certificates_are_required_only_for_the_site_that_asks"
 "fetch-l5/ssl_c_verify":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_verify); тесты ssl_c_verify_is_zero_on_tls_because_a_failed_check_ends_the_handshake"
-  note: "всегда 0 на TLS: проверка строгая, неверный сертификат срывает рукопожатие до правил; crt-ignore-err не переносится (ошибка импорта), поэтому 0 — правда"
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты the_client_errors_are_those_that_were_let_pass_and_absent_without_tls, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log, ssl_c_verify_is_zero_on_tls_for_a_certificate_that_was_verified_and_without_one"
+  note: "последняя найденная ошибка, как в OpenSSL; её же несёт поле SSL заголовка PROXY версии 2"
 "fetch-l5/ssl_c_der":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_der); тест ssl_c_der_is_the_client_certificate_as_der_and_only_on_tls"
@@ -3991,7 +4015,7 @@
 
 "fetch-l5/ssl_fc_has_early":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session"
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты rules_know_early_data_and_can_wait_for_the_handshake, over_http3_early_requests_go_on_and_the_others_wait, ssl_fc_session_fields_describe_the_negotiated_session"
 
 "fetch-l5/ssl_c_san":
   status: done
@@ -4074,104 +4098,104 @@
   note: "HAProxy дает строку только для ненулевого кода: значения нет"
 
 "fetch-l5/ssl_fc_client_early_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_client_handshake_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_client_random":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "в HAProxy есть и без tune.ssl.keylog; только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_client_traffic_secret_0":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_early_exporter_secret":
   status: n/a
   ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  note: "rustls не выводит этот секрет: не отдаёт его и KeyLog"
 
 "fetch-l5/ssl_fc_exporter_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_server_handshake_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_server_random":
   status: n/a
   ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  note: "rustls не отдаёт случайные байты сервера: не отдаёт его и KeyLog"
 
 "fetch-l5/ssl_fc_server_traffic_secret_0":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_session_key":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_client_early_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "есть, когда запрос ушёл ранними данными; только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_client_handshake_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_client_random":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "в HAProxy есть и без tune.ssl.keylog; только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_client_traffic_secret_0":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_early_exporter_secret":
   status: n/a
   ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  note: "rustls не выводит этот секрет: не отдаёт его и KeyLog"
 
 "fetch-l5/ssl_bc_exporter_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_server_handshake_traffic_secret":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_server_random":
   status: n/a
   ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  note: "rustls не отдаёт случайные байты сервера: не отдаёт его и KeyLog"
 
 "fetch-l5/ssl_bc_server_traffic_secret_0":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_bc_session_key":
-  status: n/a
-  ours: "нет"
-  note: "rustls does not hand them out, and a proxy must not put them in a log"
+  status: done
+  ours: "crates/uniproxy-tls/src/keylog.rs, crates/uniproxy-acl/src/fetch/keys.rs; тесты the_log_has_the_keys_of_both_sides_when_the_operator_says_so, the_keys_are_those_of_the_other_side_and_are_kept_only_on_request, the_keys_of_a_session_have_a_value_only_when_they_are_kept"
+  note: "только с tls.keylog: true; у HTTP/3 нет"
 
 "fetch-l5/ssl_fc_session_id":
   status: n/a
@@ -4843,25 +4867,25 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
 "fetch-l5/ssl_c_err":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
-  note: "0 на TLS: неверный сертификат срывает рукопожатие до правил; crt-ignore-err не переносится"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты the_client_errors_are_those_that_were_let_pass_and_absent_without_tls, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log"
+  note: "0 без ignore_errors: с ошибкой никто не входит. У возобновлённой сессии ошибка та же, что была (в HAProxy — 0): тест a_session_that_is_resumed_has_the_note_and_no_other_server_takes_it"
 "fetch-l5/ssl_c_ca_err":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
-  note: "0 на TLS, см. ssl_c_err; ca-ignore-err не переносится"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты the_client_errors_are_those_that_were_let_pass_and_absent_without_tls, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log"
+  note: "см. ssl_c_err"
 "fetch-l5/ssl_c_ca_err_depth":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
-  note: "0 на TLS, см. ssl_c_err"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты the_client_errors_are_those_that_were_let_pass_and_absent_without_tls, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log"
+  note: "см. ssl_c_err"
 "fetch-l5/ssl_c_chain_der":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert/chain.rs; тесты uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
-  note: "сертификат клиента и присланные сертификаты над ним, через которые он проверен, DER подряд, лист первым; HAProxy отдаёт всё, что клиент прислал"
+  note: "сертификат клиента и присланные сертификаты над ним, через которые он проверен, DER подряд, лист первым; HAProxy отдаёт всё, что клиент прислал. У клиента, которого впустили с ошибкой (ignore_errors), значения нет: его путь никто не проверил; тест a_certificate_that_is_let_pass_with_an_error_has_no_way"
 "fetch-l5/ssl_c_r_dn":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert/chain.rs (root_dn), crates/uniproxy-tls/src/way.rs; тесты uniproxy-tls/src/way/tests.rs, uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
-  note: "корень проверенной цепочки: последний из доверенных CA над сертификатом клиента"
+  note: "корень проверенной цепочки: последний из доверенных CA над сертификатом клиента; у клиента, которого впустили с ошибкой (ignore_errors), значения нет"
 "fetch-l5/ssl_s_der":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тесты uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
@@ -5085,8 +5109,8 @@
   note: "алгоритм может быть в переменной, но какие алгоритмы возможны, решает ключ: файл ключа никогда не служит секретом HMAC (в HAProxy от этого защищает отдельное правило). none и ES512 (кривой P-521 нет) — ошибка конфигурации; alg в заголовке токена должен совпадать, crit не принимается; сравнивать результат как логическое значение нельзя"
 "converter/jwt_verify_cert":
   status: done
-  ours: "crates/uniproxy-acl/src/conv/jwt.rs, crates/uniproxy-acl/src/conv/jwt_key.rs; тесты a_token_is_good_with_the_key_that_signed_it, a_public_key_is_never_a_secret, no_token_is_good_without_a_signature, a_configuration_that_can_never_work_is_an_error"
-  note: "сертификат или открытый ключ из файла; имя файла в переменной не принимается"
+  ours: "crates/uniproxy-acl/src/conv/jwt.rs, jwt_key.rs, token_keys.rs; тесты a_token_is_good_with_the_key_that_signed_it, a_public_key_is_never_a_secret, no_token_is_good_without_a_signature, a_configuration_that_can_never_work_is_an_error, a_variable_names_only_a_certificate_that_is_for_tokens"
+  note: "имя в переменной находит только сертификаты из tls.jwt_certs, jwt on в crt-list и add ssl jwt"
 "converter/hdng_rej_name":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест hdng_rej_name_picks_the_lowest_reject_flag"
@@ -5435,8 +5459,8 @@
   note: "на маршрут"
 "server/crl-file":
   status: done
-  ours: "backend_tls.crl -> crates/uniproxy-import/src/bases.rs (apply_ca); тест a_server_has_its_own_lists_versions_and_files"
-  note: "на маршрут; ca-base действует"
+  ours: "backend_tls.crl -> crates/uniproxy-import/src/bases.rs (apply_ca); тесты a_server_has_its_own_lists_versions_and_files, a_session_with_a_server_is_resumed_only_while_the_revocation_list_is_current"
+  note: "на маршрут; ca-base действует; просроченный список отказывает всем сертификатам своего CA, причина в stderr"
 "server/crt":
   status: done
   ours: "backend_tls.cert, key -> crates/uniproxy-import/src/certstore.rs (resolve); тесты a_server_has_its_own_lists_versions_and_files, the_certificate_of_a_server_may_be_one_of_a_store"
@@ -5477,7 +5501,7 @@
 "crt-store/crt-store":
   status: partial
   ours: "crates/uniproxy-import/src/certstore.rs (build, apply); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
-  note: "записи переносятся в tls.certs, в сертификат сайта, в tls.cert_options и tls.crt_store. Нет: sctl, bits и keytype RSA, generate-dummy без acme; bind на запись ACME получает сайт через tls: {acme: NAME}"
+  note: "записи переносятся в tls.certs, в сертификат сайта, в tls.cert_options, tls.jwt_certs и tls.crt_store. Нет: sctl, bits и keytype RSA, generate-dummy без acme; bind на запись ACME получает сайт через tls: {acme: NAME}"
 "crt-store/key-base":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (store_line, load); тесты uniproxy-import tests/store_acme.rs a_store_key_base_is_the_directory_of_a_relative_key, tests/cert_files.rs"
@@ -5488,8 +5512,8 @@
   note: "отменяет глобальный crt-base для своих записей, как в HAProxy; относительный путь — от каталога конфига UniProxy"
 "crt-store/load":
   status: partial
-  ours: "certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate"
-  note: "crt, key, alias, ocsp, issuer, ocsp-update, jwt, acme, domains, ips, generate-dummy, keytype ECDSA, curves; нет sctl, bits, keytype RSA"
+  ours: "certstore.rs (load, jwt_certs); тесты a_store_load_option_that_is_not_supported_is_an_error, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate, jwt_on_names_the_certificate_for_tokens_as_haproxy_does"
+  note: "crt, key, alias, ocsp, issuer, ocsp-update, jwt, acme, domains, ips, generate-dummy, keytype ECDSA, curves; нет sctl (rustls не отдаёт SCT расширением), bits, keytype RSA (ring не создаёт ключи RSA)"
 "crt-store/crt":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load), crates/uniproxy/src/certs/files.rs (pair); тесты crt_store_entries_are_referenced_by_alias_and_start_from_their_base, a_store_key_that_is_not_the_file_key_is_a_pair_of_the_site, a_key_in_another_file_is_served_with_its_certificate"
@@ -5512,7 +5536,7 @@
   note: "RFC 8738; у Let's Encrypt нужен profile shortlived, без него — ошибка; сертификат получают клиенты без SNI"
 "crt-store/generate-dummy":
   status: partial
-  ours: "tls.crt_store[].generate_dummy; тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section, jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
+  ours: "tls.crt_store[].generate_dummy; тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section, generate_dummy_off_is_the_default"
   note: "только вместе с acme (временный сертификат с заданным ключом); без acme — ошибка"
 "crt-store/keytype":
   status: partial
@@ -5535,9 +5559,13 @@
   ours: "tls.cert_options[].ocsp_update -> crates/uniproxy-tls/src/ocsp_update.rs; тест with_the_process_switch_off_only_a_certificate_that_asks_is_updated"
   note: "off при общем tls.ocsp.update: true не исключает сертификат из обновления"
 "crt-store/jwt":
-  status: partial
-  ours: "certstore.rs (load); тест jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
-  note: "отметка не нужна: jwt_verify* читает PEM по пути; имя записи (alias, crt-base) в выражении не подставляется"
+  status: done
+  ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs; тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, jwt_on_names_the_certificate_for_tokens_as_haproxy_does"
+  note: "имена как в HAProxy: @STORE/ALIAS, @STORE/FILE, путь; вместе с acme — ошибка. Отличие: файл, который правило называет само, годится этому правилу и без jwt on, но не переменной"
+"crt-store/sctl":
+  status: n/a
+  ours: "ошибка импорта: crates/uniproxy-import/src/certstore.rs, в crt-list — crates/uniproxy-tls/src/crt_line.rs; тесты a_store_load_option_that_is_not_supported_is_an_error, a_bad_line_of_a_crt_list_is_an_import_error_with_its_line"
+  note: "rustls 0.23 не отдаёт расширение signed_certificate_timestamp (в нём есть только его номер); метки SCT внутри самого сертификата, которыми пользуются все публичные центры, работают"
 "crt-store/key":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load, apply) -> crates/uniproxy/src/certs/files.rs (pair); тесты tests/cert_files.rs a_crt_store_key_elsewhere_becomes_a_site_certificate_with_its_key, the_convention_key_next_to_the_file_is_not_a_pair; uniproxy/tests/cert_pairs.rs"
@@ -6268,8 +6296,8 @@
   note: "первое поле UNIQUE_ID заголовка PROXY v2"
 "bind/no-alpn":
   status: done
-  ours: "crates/uniproxy-import/src/interp/bind_opts.rs"
-  note: "в TCP отменяет alpn; у HTTPS протоколы не выбираются на bind"
+  ours: "alpn: off у слушателя; crates/uniproxy-import/src/routes/listen.rs (alpn_of_sites); тесты a_listener_without_alpn_speaks_http_1_with_everybody, alpn_of_a_bind_for_sites_is_that_of_its_listener"
+  note: "в TCP отменяет alpn"
 "bind/no-strict-sni":
   status: done
   ours: "tls.default_cert; тест no_strict_sni_keeps_the_default"
@@ -6399,7 +6427,7 @@
   ours: "импорт: crates/uniproxy-import/src/interp/bandwidth.rs; тест the_filter_of_a_fastcgi_application_cannot_be_off"
   note: "приложение задаёт use-fcgi-app; без enabled — ошибка: приложение не узнало бы параметров запроса"
 
-# --- TLS: что осталось у bind и server (этот проход); без строки ключ todo: ca-verify-file, crt-ignore-err, ca-ignore-err (ошибки конфигурации)
+# --- TLS: что осталось у bind и server
 "bind/force-tlsv12":
   status: done
   ours: "ssl_min и ssl_max -> crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_tlsv12_and_tlsv13_pin_the_listener_to_one_version"
@@ -6417,37 +6445,37 @@
   ours: "ssl_min и ssl_max -> crates/uniproxy-import/src/interp/tls_versions.rs (Versions::range); тесты uniproxy-import tests/listen.rs no_tlsv13_and_no_tlsv12_narrow_the_listener_and_both_is_an_error (HTTPS), no_tlsv12_and_no_tlsv13_narrow_a_tcp_listener_too (TCP)"
   note: "как no-tlsv12: остаётся 1.2"
 "bind/sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_lists.rs, routes/bind_tls.rs; uniproxy-tls/src/sigalgs.rs (LimitedCerts); тесты uniproxy-tls tests/sigalgs.rs (a_server_signs_with_the_algorithms_of_its_list_in_both_versions, a_client_that_accepts_fewer_algorithms_refuses_the_server_in_both_versions, a_server_list_without_a_fitting_algorithm_is_an_error_at_load, the_list_names_are_read_as_openssl_reads_them, a_name_rustls_cannot_use_is_an_error_that_lists_the_possible_ones), uniproxy-import tests/tls_keywords.rs signature_algorithm_lists_are_taken_on_binds_and_servers_and_a_bad_name_is_an_error, uniproxy src/certs/crt_lists.rs a_line_overrides_what_it_names_and_inherits_the_rest"
-  note: "ключ подписывает только алгоритмом из списка, в порядке списка. Ключ, которому не подходит ни один, — ошибка при загрузке (кроме строк crt-list: там рукопожатие не состоится, как в HAProxy). Если у имени два сертификата, rustls выбирает по списку клиента. Имена, которых нет в rustls с ring (ECDSA+SHA512, ed448, SHA-1, DSA), — ошибка"
+  status: done
+  ours: "tls.sigalgs, tcp[].tls.sigalgs, crt-list -> crates/uniproxy-tls/src/sigalgs.rs; тесты a_server_signs_with_the_algorithms_of_its_list_in_both_versions, a_listener_limit_takes_the_certificate_that_fits_it_whatever_the_order, names_that_only_openssl_has_are_left_out_while_something_is_left, a_sigalg_that_only_openssl_has_is_left_out_with_a_warning, a_server_list_without_a_fitting_algorithm_is_an_error_at_load"
+  note: "порядок списка решает; из нескольких сертификатов имени берётся тот, чей ключ подходит. Ключ, которому не подходит ни один алгоритм, — ошибка при загрузке (в строках crt-list — отказ в рукопожатии); имена, которые есть только в OpenSSL (ECDSA+SHA512, ed448, SHA-1, DSA), импорт и crt-list пропускают с предупреждением, не осталось ни одного — ошибка; неизвестное имя — ошибка"
 "bind/client-sigalgs":
-  status: partial
-  ours: "uniproxy-tls/src/sigalgs.rs (LimitedClients), server.rs (assemble); тест uniproxy-tls tests/sigalgs.rs a_server_refuses_a_client_certificate_outside_its_client_list_in_both_versions"
-  note: "список в CertificateRequest и для проверки подписи клиента в TLS 1.2 и 1.3; подпись вне списка отвергается. Те же ограничения, что у sigalgs"
+  status: done
+  ours: "tls.client_sigalgs -> crates/uniproxy-tls/src/sigalgs.rs (LimitedClients); тесты a_server_refuses_a_client_certificate_outside_its_client_list_in_both_versions, a_ticket_does_not_open_under_stricter_client_sigalgs, a_sigalg_that_only_openssl_has_is_left_out_with_a_warning"
+  note: "список в CertificateRequest и для проверки подписи клиента в TLS 1.2 и 1.3; подпись вне списка отвергается; имена, которые есть только в OpenSSL (ECDSA+SHA512, ed448, SHA-1, DSA), импорт и crt-list пропускают с предупреждением, не осталось ни одного — ошибка; неизвестное имя — ошибка"
 "server/sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_lists.rs, routes/backend.rs (tls_of); uniproxy-core/src/upstream.rs; uniproxy-tls/src/sigalgs.rs (LimitedServer); тесты uniproxy-tls tests/sigalgs.rs a_client_refuses_a_backend_that_signs_outside_its_list_in_both_versions; uniproxy-import tests/tls_keywords.rs"
-  note: "на маршрут (как и остальные TLS-настройки серверов маршрута); список — и что принимаем от сервера, и что предлагаем в ClientHello"
+  status: done
+  ours: "backend_tls.sigalgs -> crates/uniproxy-tls/src/sigalgs.rs (LimitedServer); тесты a_client_refuses_a_backend_that_signs_outside_its_list_in_both_versions, sigalgs_of_a_bind_and_of_a_server_are_their_lists"
+  note: "и на сервер (to[].tls); список — и что принимаем от сервера, и что предлагаем в ClientHello; имена, которые есть только в OpenSSL (ECDSA+SHA512, ed448, SHA-1, DSA), импорт и crt-list пропускают с предупреждением, не осталось ни одного — ошибка; неизвестное имя — ошибка"
 "server/client-sigalgs":
-  status: partial
-  ours: "uniproxy-tls/src/client.rs (identity, Limited key); тесты uniproxy-tls tests/sigalgs.rs a_client_signs_its_certificate_only_with_its_client_list, a_client_identity_without_a_fitting_algorithm_is_an_error_at_load"
-  note: "наш клиентский сертификат подписывается только алгоритмом списка; ключ без подходящего — ошибка при загрузке маршрута"
+  status: done
+  ours: "backend_tls.client_sigalgs -> crates/uniproxy-tls/src/client.rs (limit_key); тесты a_client_signs_its_certificate_only_with_its_client_list, a_client_identity_without_a_fitting_algorithm_is_an_error_at_load"
+  note: "наш клиентский сертификат подписывается только алгоритмом списка; ключ без подходящего — ошибка при загрузке маршрута; имена, которые есть только в OpenSSL (ECDSA+SHA512, ed448, SHA-1, DSA), импорт и crt-list пропускают с предупреждением, не осталось ни одного — ошибка; неизвестное имя — ошибка"
 "global/ssl-default-bind-sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_defaults.rs (lists); тест uniproxy-import tests/tls_defaults.rs a_bad_sigalg_in_the_defaults_is_an_error_with_its_line, tests/tls_lists.rs sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own"
-  note: "как bind/sigalgs для bind без своего списка"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (lists); тесты sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own, a_bad_sigalg_in_the_defaults_is_an_error_with_its_line"
+  note: "как bind/sigalgs, для строк без своего списка"
 "global/ssl-default-bind-client-sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_defaults.rs (lists); тест uniproxy-import tests/tls_lists.rs sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own"
-  note: "как bind/client-sigalgs"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (lists); тесты sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own, a_bad_sigalg_in_the_defaults_is_an_error_with_its_line"
+  note: "как bind/client-sigalgs, для строк без своего списка"
 "global/ssl-default-server-sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_defaults.rs (lists); тест uniproxy-import tests/tls_lists.rs sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own"
-  note: "как server/sigalgs"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (lists); тесты sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own, a_bad_sigalg_in_the_defaults_is_an_error_with_its_line"
+  note: "как server/sigalgs, для строк без своего списка"
 "global/ssl-default-server-client-sigalgs":
-  status: partial
-  ours: "uniproxy-import/src/interp/tls_defaults.rs (lists); тест uniproxy-import tests/tls_defaults.rs a_bad_sigalg_in_the_defaults_is_an_error_with_its_line; tests/tls_lists.rs sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own"
-  note: "как server/client-sigalgs"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (lists); тесты sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own, a_bad_sigalg_in_the_defaults_is_an_error_with_its_line"
+  note: "как server/client-sigalgs, для строк без своего списка"
 "bind/force-sslv3":
   status: n/a
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_of_an_old_version_is_an_error_with_its_line"
@@ -6518,10 +6546,18 @@
   status: done
   ours: "crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет"
   note: "rustls не перезапускает рукопожатие никогда"
+"server/renegotiate":
+  status: n/a
+  ours: "предупреждение импорта: crates/uniproxy-import/src/interp/server_tls.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "на просьбу сервера rustls отвечает no_renegotiation и продолжает соединение, вторая просьба его закрывает; в TLS 1.3 этого нет вовсе"
 "server/no-pha":
   status: done
   ours: "crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет"
   note: "rustls не проверяет клиента после рукопожатия никогда"
+"server/pha":
+  status: n/a
+  ours: "предупреждение импорта: crates/uniproxy-import/src/interp/server_tls.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "в rustls нет ни расширения post_handshake_auth, ни ответа на CertificateRequest после рукопожатия: сервер, который просит сертификат только для части адресов, должен просить его при рукопожатии"
 "cli/add server":
   status: partial
   ours: "add server <backend>/<name> <addr> [слова] -> crates/uniproxy-admin/src/api/roster.rs, crates/uniproxy-core/src/lb/pool.rs, crates/uniproxy-import/src/server_line.rs, crates/uniproxy/src/newcomers.rs; тесты a_server_comes_and_goes_while_requests_are_served, a_new_server_is_checked_as_its_route_says, every_keyword_of_the_list_works"
@@ -6689,18 +6725,46 @@
   status: partial
   ours: "uniproxy-admin/src/api/crt_lists.rs (заголовок # файл), uniproxy-api/src/exec/ssl.rs; тест parse: uniproxy-api/tests/parse.rs; uniproxy/src/certs/crt_lists.rs (runtime_lines_are_added_shown_and_deleted_and_a_refused_one_changes_nothing)"
   note: "файлы, строки и -n как в HAProxy; строки выводятся как в файле; не хватает: каталоги (crt DIR/) не входят в список и не являются crt-list"
+"cli/show ssl jwt":
+  status: done
+  ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-api/src/exec/ssl.rs (show_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens"
+  note: "показывает и файлы, которые правила называют сами"
+"cli/show ssl ech":
+  status: n/a
+  ours: "команда отвечает, что не реализована (crates/uniproxy-api/src/keywords.rs)"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "cli/add ssl crt-list":
   status: partial
   ours: "uniproxy/src/certs/crt_lists/control.rs (add), uniproxy-admin/src/api/crt_lists.rs (по всем листенерам, откат); тесты: uniproxy/src/certs/crt_lists.rs (runtime_lines_are_added_shown_and_deleted_and_a_refused_one_changes_nothing, add_takes_no_file_from_the_disk), uniproxy/tests/tcp_crt_lists.rs (a_runtime_line_reaches_every_tcp_listener_that_uses_the_file)"
   note: "берёт только то, что процесс держит (сертификат, CA, CRL в памяти; key не принимается); номер строки возвращается; ответы как HAProxy; проверка имён сайтов с client_auth; изменения только в памяти; payload — одна строка; разбор строки при ошибке — русские сообщения парсера; не хватает: добавление в каталог (crt DIR/)"
+"cli/add ssl jwt":
+  status: done
+  ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-admin/src/api/certs.rs (set_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, a_key_that_is_taken_away_is_good_for_no_token"
+  note: "берёт сертификат, который процесс держит; снятый del ssl jwt возвращается с прежним ключом"
+"cli/add ssl ech":
+  status: n/a
+  ours: "команда отвечает, что не реализована (crates/uniproxy-api/src/keywords.rs)"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "cli/del ssl crt-list":
   status: partial
   ours: "uniproxy-tls/src/crt_registry.rs (crt_del, plan_del); uniproxy/src/certs/crt_lists.rs (тест deleting_the_default_line_is_refused_unless_strict); тест a_runtime_line_reaches_every_tcp_listener_that_uses_the_file (crates/uniproxy/tests/tcp_crt_lists.rs)"
   note: "строки сертификата; при нескольких строках нужен номер; строка по умолчанию (не strict) не удаляется, как в HAProxy; группа остаётся, даже если строк в ней не осталось; не хватает: удаление из каталога (crt DIR/)"
+"cli/del ssl jwt":
+  status: done
+  ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-admin/src/api/certs.rs (set_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, a_key_that_is_taken_away_is_good_for_no_token"
+  note: "jwt_verify_cert отвечает -7, как HAProxy; del ssl cert такого сертификата отказывает, пока он нужен токенам"
+"cli/del ssl ech":
+  status: n/a
+  ours: "команда отвечает, что не реализована (crates/uniproxy-api/src/keywords.rs)"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "cli/set ssl ocsp-response":
   status: partial
   ours: "crates/uniproxy-api/src/parse/ocsp.rs, crates/uniproxy-api/src/exec/ocsp.rs, crates/uniproxy-tls/src/served.rs (set_staple_by_id, set_staple_base64); тест a_response_set_at_run_time_is_served_to_new_handshakes_and_listed (uniproxy-tls ocsp::tests)"
   note: "ответ ищется по CertID, как в HAProxy; сертификат, для которого он не годен, не меняется; подписи и сроки проверяются как при загрузке; новые рукопожатия получают его сразу, открытые — прежний. Payload и строка base64 — оба; пробелы и переводы строк убираются"
+"cli/set ssl ech":
+  status: n/a
+  ours: "команда отвечает, что не реализована (crates/uniproxy-api/src/keywords.rs)"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "cli/show ssl ocsp-response":
   status: partial
   ours: "crates/uniproxy-api/src/ocsp.rs (render_list, render_one), crates/uniproxy-api/src/parse/ocsp.rs, crates/uniproxy-admin/src/api/ocsp.rs; тест the_list_gives_the_key_the_path_and_the_hashes_as_haproxy_prints_them (uniproxy-api ocsp)"
@@ -6855,6 +6919,14 @@
   status: done
   ours: "client_auth.ca_verify -> crates/uniproxy-tls/src/server.rs (verify_pem); тесты a_ca_verify_file_trusts_its_certificates_and_is_not_named_to_the_client (crates/uniproxy/tests/client_ca.rs), ca_verify_file_is_kept_next_to_ca_file (импорт)"
   note: "без ca-file — ошибка с номером строки"
+"bind/crt-ignore-err":
+  status: done
+  ours: "client_auth.ignore_errors -> crates/uniproxy-tls/src/forgiving.rs; тесты an_error_of_the_clients_own_certificate_passes_only_when_it_is_ignored_and_is_noted, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log, nobody_comes_in_with_the_certificate_of_somebody_else, errors_of_client_certificates_that_are_ignored_there_are_ignored_here"
+  note: "различаются 12 ошибок (сроки, отзыв, списки отзыва, неизвестный или самоподписанный издатель, подпись, назначение); остальные коды OpenSSL rustls не различает: импорт предупреждает с номером строки, и клиент с такой ошибкой получает отказ, пока не стоит all в crt-ignore-err и ca-ignore-err вместе. Владение ключом проверяется всегда. HTTP/3 клиентских сертификатов не спрашивает"
+"bind/ca-ignore-err":
+  status: done
+  ours: "client_auth.ignore_ca_errors -> crates/uniproxy-tls/src/forgiving.rs; тесты an_error_of_a_ca_passes_only_when_it_is_ignored_for_cas_and_is_noted_with_its_depth, an_error_that_cannot_be_told_apart_passes_only_with_everything"
+  note: "см. bind/crt-ignore-err; срок самого корня из ca-file не проверяется, как и без этого ключа"
 "global/limited-quic":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: limited_quic_is_nothing"
@@ -6876,9 +6948,9 @@
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.connection_window"
   note: "окно всего соединения, не окно одного потока; 0 (авто в HAProxy) не переносится"
 "global/tune.quic.fe.sec.retry-threshold":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_retry_threshold_is_counted_per_thread_and_says_so; limits.http3.retry_from"
-  note: "HAProxy считает полуоткрытые рукопожатия по фронтенду, UniProxy по каждому потоку: порог применён к каждому"
+  status: done
+  ours: "limits.http3.retry_from_total -> crates/uniproxy-quic/src/listener.rs (are_many); тесты the_handshakes_of_all_threads_may_be_counted_together, the_retry_threshold_and_the_memory_are_of_all_connections_together (импорт)"
+  note: "считаются рукопожатия всех потоков; без строки порог 100 у каждого потока (retry_from), в HAProxy 100 на все; cluster-secret для Retry не нужен"
 "global/tune.quic.fe.tx.udp-gso":
   status: done
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.segmentation"
@@ -6886,6 +6958,10 @@
   status: done
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.send_window"
   note: "предел окна соединения; память передачи на все соединения — отдельная настройка (mem.tx-max)"
+"global/tune.quic.mem.tx-max":
+  status: done
+  ours: "limits.http3.send_memory -> crates/uniproxy-quic/src/memory.rs; тесты all_connections_together_keep_no_more_than_they_may, many_connections_share_what_there_is_and_none_stands_still, the_retry_threshold_and_the_memory_are_of_all_connections_together (импорт)"
+  note: "доля соединения следует за его окном перегрузки, как в HAProxy, но не меньше 4 КиБ, поэтому сумма может немного превысить предел; меньше 1m берётся как 1m"
 "global/tune.quic.fe.sock-per-conn":
   status: replaced
   ours: "crates/uniproxy-import/src/interp/quic.rs (предупреждение), crates/uniproxy-import/tests/quic.rs: the_socket_and_the_algorithm_only_tuning_are_warnings"
@@ -6897,19 +6973,19 @@
 "global/tune.quic.fe.cc.hystart":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
-  note: "HyStart++ UniProxy не переключает; при импорте предупреждение с именем"
+  note: "HyStart++ в quinn-proto нет (в HAProxy по умолчанию выключен); при импорте предупреждение с именем"
 "global/tune.quic.fe.cc.max-frame-loss":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
-  note: "предел потерянных кадров UniProxy не задаёт; при импорте предупреждение с именем"
+  note: "quinn-proto не считает потери отдельного кадра; соединение, по которому ничего не проходит, закрывает idle_timeout; при импорте предупреждение с именем"
 "global/tune.quic.fe.cc.reorder-ratio":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
-  note: "порог переупорядочивания UniProxy задаёт сам; при импорте предупреждение с именем"
+  note: "порог переупорядочивания у quinn-proto — постоянное число пакетов (3, RFC 9002), доли от пакетов в пути он не знает; при импорте предупреждение с именем"
 "global/tune.quic.fe.tx.pacing":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
-  note: "темп отправки UniProxy задаёт сам; при импорте предупреждение с именем"
+  note: "quinn-proto распределяет отправку во времени всегда, выключателя нет (в HAProxy по умолчанию тоже включено); при импорте предупреждение с именем"
 "global/tune.quic.interop":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
@@ -7090,8 +7166,8 @@
   note: "рабочий процесс один: делить кеш сессий между процессами нечего"
 "global/tune.ssl.ktls-unsafe":
   status: n/a
-  ours: "нет"
-  note: "обход ошибки OpenSSL с kTLS; здесь rustls и без kTLS"
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "обход ошибки OpenSSL с kTLS; здесь rustls и без kTLS; импорт предупреждает"
 "global/quick-exit":
   status: n/a
   ours: "нет"
@@ -7488,3 +7564,19 @@
   status: done
   ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs, crates/uniproxy/src/supervisor.rs (Worker::hurry); тесты a_reload_says_what_became_of_it_and_commands_reach_the_worker, a_worker_that_is_stuck_does_not_hold_up_the_master"
   note: "прежний процесс дописывает журнал и статистику и выходит, не дожидаясь клиентов; зависший через 5 секунд убит"
+"fetch-l5/fs.hdng.fixed":
+  status: n/a
+  ours: "нет"
+  note: "профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches"
+"fetch-l5/fs.hdng.found":
+  status: n/a
+  ours: "нет"
+  note: "профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches"
+"fetch-l5/bs.hdng.fixed":
+  status: n/a
+  ours: "нет"
+  note: "профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches"
+"fetch-l5/bs.hdng.found":
+  status: n/a
+  ours: "нет"
+  note: "профилей http-hardening нет: разбор строгий всегда, и сообщение, которое нарушило бы правило reject, отвергается до появления потока (такой запрос не видит и выборка HAProxy); удаления полей по профилю нет, поэтому маска ничего не сказала бы. О причине говорит журнал: строка <BADREQ>, 502 и fc_glitches"

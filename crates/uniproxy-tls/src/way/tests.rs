@@ -46,8 +46,12 @@ fn pem(label: &str, der: &[u8]) -> String {
 }
 
 fn checks(trusted: &[&Made], lists: Option<&str>) -> Arc<Checks> {
+    checks_that_ignore(trusted, lists, Default::default())
+}
+
+fn checks_that_ignore(trusted: &[&Made], lists: Option<&str>, ignored: crate::faults::Ignored) -> Arc<Checks> {
     let ca_pem: String = trusted.iter().map(|ca| pem("CERTIFICATE", &ca.der)).collect();
-    let auth = ClientAuthPem { ca_pem: ca_pem.as_bytes(), required: true, crl_pem: lists.map(str::as_bytes), verify_pem: None };
+    let auth = ClientAuthPem { ca_pem: ca_pem.as_bytes(), required: true, crl_pem: lists.map(str::as_bytes), verify_pem: None, ignored };
     client_verifier(Arc::new(rustls::crypto::ring::default_provider()), &auth, true).unwrap().1
 }
 
@@ -129,6 +133,24 @@ fn without_a_way_nothing_is_told() {
         let chain = sent(&checks, certs);
         assert_eq!((chain.der(), chain.root()), (None, None));
     }
+}
+
+/// Whatever a listener lets pass (`ignore_errors`), only what is verified is told.
+#[test]
+fn a_certificate_that_is_let_pass_with_an_error_has_no_way() {
+    use crate::faults::{CertErrors, Ignored};
+    let root = made("root", true, None);
+    let mut expired = params("expired", false);
+    (expired.not_before, expired.not_after) = (rcgen::date_time_ymd(2020, 1, 1), rcgen::date_time_ymd(2021, 1, 1));
+    let key = KeyPair::generate().unwrap();
+    let der = expired.clone().signed_by(&key, &Issuer::new(root.params.clone(), &root.key)).unwrap().der().to_vec();
+    let (expired, stranger, good) = (Made { params: expired, key, der }, made("root", true, None), made("good", false, Some(&root)));
+    let checks = checks_that_ignore(&[&root], None, Ignored { leaf: CertErrors::ALL, ca: CertErrors::ALL });
+    for certs in [&[&expired][..], &[&expired, &root], &[&stranger]] {
+        let chain = sent(&checks, certs);
+        assert_eq!((chain.der(), chain.root()), (None, None));
+    }
+    assert_eq!(sent(&checks, &[&good]).root(), Some(&name(&root)[..]));
 }
 
 /// The certificate that is revoked is on no way, though another one with the same name and key is.

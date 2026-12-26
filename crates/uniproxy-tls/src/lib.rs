@@ -32,6 +32,7 @@ mod cert_compression;
 mod cipher_list;
 mod system_ca;
 mod client;
+mod client_sessions;
 mod crl_info;
 mod conn;
 mod crt_control;
@@ -39,8 +40,11 @@ mod crt_line;
 mod crt_registry;
 mod crt_list;
 mod crt_resolver;
+mod early;
 mod engine;
 mod error;
+mod faults;
+mod forgiving;
 mod info;
 mod issuers;
 mod ocsp;
@@ -54,6 +58,7 @@ mod ocsp_update;
 mod ocsp_vectors;
 mod live;
 mod keep;
+mod keylog;
 mod lock;
 mod params;
 mod presented;
@@ -75,6 +80,7 @@ pub use cipher_list::{ListRead, read_ciphers, read_ciphersuites, read_curves};
 pub use info::{Details, key_algorithm};
 pub use issuers::Issuers;
 pub use keep::{Keep, kept, set_keep};
+pub use keylog::{Secret, SessionKeys, keep_keys};
 pub use live::{ListenerTls, LiveConfig};
 pub use presented::Presented;
 pub use served::{ListenerCerts, OcspCandidate, ServedCerts, StapleRow, UpdateState, UpdateStatus};
@@ -91,13 +97,15 @@ pub use trust::{CrlDetails, TrustFile, TrustItem, TrustKind, TrustListing};
 pub use way::ClientChain;
 pub use client::{ClientOptions, RootsChoice, TlsClientStream, alpn_probe_config, client_config, client_config_with};
 pub use conn::Conn;
-pub use crt_line::{Errors as CrtListErrors, Filter, Line as CrtListLine, LineTls, Parsed as CrtListParsed, Verify, parse as parse_crt_list};
+pub use crt_line::{Errors as CrtListErrors, Filter, CertWords, Line as CrtListLine, LineTls, Parsed as CrtListParsed, Verify, parse as parse_crt_list};
 pub use crt_list::{Choice, ClientCert, CrtList, ListedCert};
 pub use crt_registry::LineInput;
 pub use crt_control::{CrtControl, SniRow};
 pub use crt_resolver::{CrtResolver, CrtRouter, CrtShared};
+pub use early::EarlyData;
 pub use engine::Negotiated;
 pub use error::Error;
+pub use faults::{CertErrors, Faults, Ignored};
 pub use rustls::pki_types::ServerName;
 pub use rustls::sign::CertifiedKey;
 pub use rustls::{ClientConfig, ServerConfig, SignatureScheme};
@@ -184,7 +192,8 @@ pub mod fuzz {
     use rustls::pki_types::CertificateDer;
     use rustls::server::ProducesTickets;
 
-    use crate::{ClientAuthPem, Details, TicketKeys, info, ocsp, ocsp_der, tickets};
+    use crate::forgiving::Forgiving;
+    use crate::{ClientAuthPem, Details, Faults, Ignored, TicketKeys, info, ocsp, ocsp_der, tickets};
 
     pub fn read_der(mut input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         let tlv = ocsp_der::read(&mut input)?;
@@ -214,6 +223,15 @@ pub mod fuzz {
         Some((good.this_update, good.next_update))
     }
 
+    /// What is found in a chain that is let pass with `ignored`. Nobody is trusted.
+    pub fn pardon(leaf: &[u8], others: &[&[u8]], now: u64, ignored: Ignored) -> Option<Faults> {
+        let algorithms = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let forgiving = Forgiving::new(ignored, Vec::new(), Arc::new(rustls::RootCertStore::empty()), None, algorithms).ok()?;
+        let others: Vec<CertificateDer<'_>> = others.iter().map(|der| CertificateDer::from(*der)).collect();
+        let now = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(now));
+        forgiving.pardon(&CertificateDer::from(leaf), &others, now).map(|shown| shown.faults)
+    }
+
     #[allow(clippy::type_complexity)] // the same session as four readers see it
     pub fn ticket_roundtrip(
         keys: &Arc<TicketKeys>,
@@ -223,11 +241,11 @@ pub mod fuzz {
         raw_ticket: &[u8],
     ) -> (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) {
         let rules_a = tickets::Rules::of(
-            Some(&ClientAuthPem { ca_pem: ca_a, required: true, crl_pem: None, verify_pem: None }),
+            Some(&ClientAuthPem { ca_pem: ca_a, required: true, crl_pem: None, verify_pem: None, ignored: Ignored::default() }),
             &[],
         );
         let rules_b = tickets::Rules::of(
-            Some(&ClientAuthPem { ca_pem: ca_b, required: true, crl_pem: None, verify_pem: None }),
+            Some(&ClientAuthPem { ca_pem: ca_b, required: true, crl_pem: None, verify_pem: None, ignored: Ignored::default() }),
             &[],
         );
         let of_a = tickets::OfFile { keys: keys.clone(), rules: rules_a, lifetime: Duration::from_secs(3600) };

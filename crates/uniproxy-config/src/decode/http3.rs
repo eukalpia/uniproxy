@@ -12,7 +12,7 @@ use super::listen::{Listener, Web, decode_listen_addr};
 use super::listen_opts::{Role, decode_listen_options};
 use super::util::{fields, get, typed};
 
-const LISTEN_KEYS: &[&str] = &["address", "interface", "v4v6", "v6only", "transparent", "advertise"];
+const LISTEN_KEYS: &[&str] = &["address", "interface", "v4v6", "v6only", "transparent", "advertise", "early_data"];
 const KEYS: &[&str] = &[
     "max_streams",
     "max_total_streams",
@@ -22,6 +22,8 @@ const KEYS: &[&str] = &[
     "idle_timeout",
     "congestion",
     "retry_from",
+    "retry_from_total",
+    "send_memory",
     "max_handshakes",
     "max_resets_per_second",
     "stateless_resets_per_second",
@@ -82,7 +84,7 @@ pub(super) fn decode_listen_http3(d: &mut Diags, node: &Node, https: &Web, of_ht
         Some(e) => typed(d, &e.value, parse_advertise)?,
         None => Advertise::Own,
     };
-    Some((Http3Listen { address, opts, advertise }, given.unwrap_or(node).pos))
+    Some((Http3Listen { address, opts, advertise, early_data: own.early_data }, given.unwrap_or(node).pos))
 }
 
 /// Для проверки, не занят ли порт: UDP и TCP друг другу не мешают.
@@ -116,6 +118,15 @@ pub(super) fn decode_http3(d: &mut Diags, node: &Node) -> Option<Http3> {
         connection_window: size(d, entries, "connection_window", 64 << 10, 16 << 20, base.connection_window, &mut ok),
         send_window: size(d, entries, "send_window", 64 << 10, 16 << 20, base.send_window, &mut ok),
         retry_from: count(d, entries, "retry_from", 0, 100_000, base.retry_from, &mut ok),
+        retry_from_total: optional_count(d, entries, "retry_from_total", 0, 1_000_000, &mut ok),
+        send_memory: match get(entries, "send_memory") {
+            Some(e) => {
+                let size = typed(d, &e.value, parse_memory);
+                ok &= size.is_some();
+                size
+            }
+            None => None,
+        },
         max_handshakes: count(d, entries, "max_handshakes", 1, 100_000, base.max_handshakes, &mut ok),
         max_resets_per_second: count(d, entries, "max_resets_per_second", 1, 1000, base.max_resets_per_second, &mut ok),
         stateless_resets_per_second: optional_count(d, entries, "stateless_resets_per_second", 1, 1_000_000, &mut ok),
@@ -133,6 +144,14 @@ fn parsed<T>(d: &mut Diags, entries: &[Entry], key: &str, parse: impl Fn(&str) -
         *ok = false;
         default
     })
+}
+
+/// The memory of all connections. Less than this would be nothing for a single one that is far away.
+fn parse_memory(s: &str) -> Result<u64, ValueError> {
+    match value::parse_size(s)?.0 {
+        n if n >= 1 << 20 => Ok(n),
+        _ => Err(ValueError { message: format!("send_memory: ожидался размер от 1m: \"{s}\""), hint: None }),
+    }
 }
 
 fn parse_idle(s: &str) -> Result<Duration, ValueError> {

@@ -35,6 +35,8 @@ pub fn transport(limits: &Limits) -> quic::Settings {
         segmentation: c.segmentation,
         migration: c.migration,
         retry_from: c.retry_from as usize,
+        retry_from_total: c.retry_from_total.map(|n| n as usize),
+        send_memory: c.send_memory,
         handshakes: c.max_handshakes as usize,
         resets_per_second: c.stateless_resets_per_second,
         ..quic::Settings::default()
@@ -68,5 +70,19 @@ impl Http3 {
 impl Default for Http3 {
     fn default() -> Http3 {
         Http3 { http: Settings { connect_protocol: true, ..Settings::default() }, idle_timeout: Duration::from_secs(30), untaken: 1 << 20 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_all_connections_share_reaches_the_listener() {
+        let usual = transport(&Limits::default());
+        assert_eq!((usual.retry_from, usual.retry_from_total, usual.send_memory), (100, None, None));
+        let http3 = uniproxy_config::model::Http3 { retry_from_total: Some(70), send_memory: Some(5 << 30), ..Default::default() };
+        let told = transport(&Limits { http3, ..Limits::default() });
+        assert_eq!((told.retry_from, told.retry_from_total, told.send_memory), (100, Some(70), Some(5 << 30)));
     }
 }

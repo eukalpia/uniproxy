@@ -35,6 +35,7 @@ const BACKEND_TLS_KEYS: &[&str] = &[
     "sigalgs",
     "client_sigalgs",
     "session_reuse",
+    "early_data",
 ];
 
 /// `backend_tls: { verify, ca, sni, verify_host, crl, cert, key, min_version, max_version,
@@ -133,6 +134,16 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node, base: BackendTls) -
             Some(v) => t.session_reuse = v,
             None => ok = false,
         }
+    }
+    if let Some(e) = get(entries, "early_data") {
+        match bool_value(d, &e.value) {
+            Some(v) => t.early_data = v,
+            None => ok = false,
+        }
+    }
+    if t.early_data && (!t.session_reuse || t.max_version < uniproxy_tls::TlsVersion::Tls13) {
+        d.err(node.pos, "early_data: ранние данные есть только в возобновлённой сессии TLS 1.3", Some("уберите session_reuse: false и max_version: \"1.2\" или early_data".into()));
+        ok = false;
     }
     if !t.verify && t.ca.is_some() {
         d.err(node.pos, "ca не имеет смысла при verify: false", None);

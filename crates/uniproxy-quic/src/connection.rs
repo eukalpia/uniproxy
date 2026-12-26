@@ -2,9 +2,11 @@
 //! change, takes the events, reads and writes what it can, and waits again.
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::rc::Rc;
+use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -16,7 +18,7 @@ use uniproxy_rt as rt;
 use crate::figures::Figures;
 use crate::link::Link;
 
-/// A connection whose handshake is complete. When it is dropped, the peer hears that it is closed.
+/// A connection whose handshake is complete, or whose client may be heard before that ([`Connection::is_early`]). When it is dropped, the peer hears that it is closed.
 pub struct Connection {
     link: Rc<Link>,
     /// [`Connection::close`] was called, and [`Lost::ByUs`] was not told yet.
@@ -27,6 +29,10 @@ pub struct Connection {
     accepted_to: SocketAddr,
     /// When its handshake was complete.
     ready: Instant,
+    /// The handshake is over. (That it does not go on is not enough: a connection may break before the end of it.)
+    is_complete: Cell<bool>,
+    /// Those who wait for that ([`Connection::established`]).
+    waiting: RefCell<Vec<Waker>>,
 }
 
 /// What has happened.
@@ -94,12 +100,12 @@ impl Connection {
     pub(crate) fn new(link: Rc<Link>) -> Connection {
         let accepted_from = link.quic.borrow().remote_address();
         let accepted_to = link.endpoint.local_addr(link.quic.borrow().local_ip());
-        Connection { link, closed_by_us: Cell::new(false), accepted_from, accepted_to, ready: rt::now() }
+        Connection { link, closed_by_us: Cell::new(false), accepted_from, accepted_to, ready: rt::now(), is_complete: Cell::new(false), waiting: RefCell::default() }
     }
 
-    /// Its handshake is complete now.
-    pub(crate) fn complete(mut self) -> Connection {
-        self.ready = rt::now();
+    /// Its handshake is complete now, or, with early data, will be.
+    pub(crate) fn ready(mut self, is_complete: bool) -> Connection {
+        (self.ready, self.is_complete) = (rt::now(), Cell::new(is_complete));
         self
     }
 
@@ -145,8 +151,42 @@ impl Connection {
         (self.ready + self.link.endpoint.shared.settings.admission_timeout).saturating_duration_since(rt::now())
     }
 
+    /// Whether the client has sent early data that was taken (0-RTT). It may be the repetition of what somebody has recorded as
+    /// long as the handshake is [not over](Connection::is_pending).
+    pub fn is_early(&self) -> bool {
+        self.link.quic.borrow().has_0rtt()
+    }
+
+    /// Whether the handshake is not over, as far as the [events](Connection::event) that were taken tell.
+    pub fn is_pending(&self) -> bool {
+        !self.is_complete.get()
+    }
+
+    /// Waits until the handshake is over, or the connection is, while somebody else takes the events. `false`: it will not be.
+    pub async fn established(&self) -> bool {
+        poll_fn(|cx| {
+            if !self.is_pending() || self.is_closed() {
+                return Poll::Ready(!self.is_pending());
+            }
+            let mut waiting = self.waiting.borrow_mut();
+            if !waiting.iter().any(|waker| waker.will_wake(cx.waker())) {
+                waiting.push(cx.waker().clone());
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
     /// The next thing that has happened.
     pub fn event(&self) -> Option<Event> {
+        let event = self.next_event();
+        if !self.waiting.borrow().is_empty() && (!self.is_pending() || self.is_closed()) {
+            self.waiting.take().into_iter().for_each(Waker::wake);
+        }
+        event
+    }
+
+    fn next_event(&self) -> Option<Event> {
         self.link.is_let_in();
         let mut quic = self.link.quic.borrow_mut();
         // New streams come first: the library may have events of one that it has not told about. (When the
@@ -167,6 +207,10 @@ impl Connection {
                 }
                 quinn_proto::Event::Stream(StreamEvent::Available { .. }) => Event::MayOpen,
                 quinn_proto::Event::ConnectionLost { reason } => Event::Lost(reason.into()),
+                quinn_proto::Event::Connected => {
+                    self.is_complete.set(true);
+                    continue;
+                }
                 _ => continue, // new streams were asked for above; datagrams are not taken
             });
         }

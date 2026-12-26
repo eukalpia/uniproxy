@@ -120,11 +120,11 @@ fn strict_sni_on_a_bind_line_is_the_listener_setting() {
 fn a_bad_line_of_a_crt_list_is_an_import_error_with_its_line() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("import-crtlist-badline-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("list.txt"), "a.pem a.test\nb.pem [ocsp-update on] b.test\n").unwrap();
+    std::fs::write(dir.join("list.txt"), "a.pem a.test\nb.pem [sctl b.sctl] b.test\n").unwrap();
     let c = convert(&https(":443 ssl crt-list list.txt"), "haproxy.cfg", Some(&dir));
     let errors: Vec<_> = c.diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
     assert!(
-        errors.iter().any(|d| d.message.contains("строка 2") && d.message.contains("ocsp-update")),
+        errors.iter().any(|d| d.message.contains("строка 2") && d.message.contains("sctl")),
         "{errors:#?}"
     );
     let _ = std::fs::remove_dir_all(&dir);

@@ -249,6 +249,8 @@ pub struct BackendTls {
     /// Возобновлять сессии TLS с сервером (`session_reuse`). `false` — каждое соединение
     /// делает полное рукопожатие (HAProxy `no-ssl-reuse`).
     pub session_reuse: bool,
+    /// Безопасный запрос может уйти серверу вместе с первым сообщением рукопожатия (`early_data`, HAProxy `allow-0rtt`).
+    pub early_data: bool,
 }
 
 impl Default for BackendTls {
@@ -268,6 +270,7 @@ impl Default for BackendTls {
             sigalgs: Vec::new(),
             client_sigalgs: Vec::new(),
             session_reuse: true,
+            early_data: false,
         }
     }
 }

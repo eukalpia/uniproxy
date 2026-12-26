@@ -182,12 +182,64 @@ fn a_configuration_that_can_never_work_is_an_error() {
         ("jwt_verify(RS256,txn.key)", "not in a variable"),
         ("jwt_verify(txn.alg,some-secret)", "jwt_verify_secret"),
         ("jwt_verify_cert(HS256,rsa.pem)", "does not fit"),
+        ("jwt_verify_cert(HS256,txn.key)", "jwt_verify_secret"),
         ("jwt_verify_secret(RS256,k)", "jwt_verify_cert"),
         ("jwt_verify_secret(HS256,'')", "empty"),
     ] {
         let e = error(check);
         assert!(e.contains(says), "{check}: {e}");
     }
+}
+
+/// A certificate that a variable names (`jwt_verify_cert(txn.alg,txn.key)`): only one that is for tokens, by its name.
+#[test]
+fn a_variable_names_only_a_certificate_that_is_for_tokens() {
+    let set = AclSet::new().with_base_dir(dir());
+    let expr = |check: &str| set.expr(&format!("var(txn.token),{check}")).unwrap_or_else(|e| panic!("{check}: {}", e.message));
+    let ask = |e: &uniproxy_acl::cond::Expr, alg: &str, name: &str| {
+        let vars = vec![("txn.token".to_owned(), text(&token(alg))), ("txn.alg".to_owned(), text(alg)), ("txn.key".to_owned(), text(name))];
+        match e.eval(&TestCtx { vars, ..TestCtx::default() }, &mut Scratch::default()) {
+            Some(Sample::Int(v)) => v,
+            other => panic!("{other:?}"),
+        }
+    };
+    let keys = set.lists().token_keys();
+    let (named, own) = (expr("jwt_verify_cert(txn.alg,txn.key)"), expr("jwt_verify_cert(txn.alg,rsa.pem)"));
+    assert_eq!(ask(&own, "RS256", ""), 1);
+    // The file of a rule is for that rule, and no name opens a file.
+    for name in ["rsa.pem", "ec256.pem", "", "../jwt/rsa.pem"] {
+        assert_eq!(ask(&named, "RS256", name), -5, "{name}");
+    }
+    keys.load("@web/api", &dir().join("rsa-cert.pem")).expect("a certificate");
+    keys.load("ec", &dir().join("ec256.pem")).expect("a public key");
+    assert_eq!((ask(&named, "RS256", "@web/api"), ask(&named, "ES256", "ec")), (1, 1));
+    assert_eq!((ask(&named, "RS256", "ec"), ask(&named, "HS256", "ec")), (-2, -2), "the key decides which algorithms are possible");
+    assert_eq!(ask(&expr("jwt_verify_cert(RS256,'@web/api')"), "RS256", ""), 1, "a rule may use the name as well");
+    assert!(keys.load("none", &dir().join("missing.pem")).is_err());
+    assert!(keys.load("txn.key", &dir().join("rsa.pem")).is_err(), "a rule would take it for a variable");
+    assert_eq!(keys.names(), ["@web/api", "ec", "rsa.pem"]);
+}
+
+/// `del ssl jwt`, `add ssl jwt` and `commit ssl cert`: rules that are compiled see them at once.
+#[test]
+fn a_key_that_is_taken_away_is_good_for_no_token() {
+    let set = AclSet::new().with_base_dir(dir());
+    let own = set.expr("var(txn.token),jwt_verify_cert(RS256,rsa.pem)").expect("an expression");
+    let ctx = TestCtx { vars: vec![("txn.token".to_owned(), text(&token("RS256")))], ..TestCtx::default() };
+    let is = |n: i64| matches!(own.eval(&ctx, &mut Scratch::default()), Some(Sample::Int(v)) if v == n);
+    let keys = set.lists().token_keys();
+    assert!(is(1) && keys.switch("rsa.pem", false) && is(-7) && keys.names().is_empty());
+    let pem = std::fs::read(dir().join("rsa-cert.pem")).expect("the certificate");
+    let der = x509_parser::pem::parse_x509_pem(&pem).expect("PEM").1.contents;
+    assert!(keys.renew("rsa.pem", &der).is_ok() && is(-7), "a new certificate does not bring it back");
+    assert!(keys.switch("rsa.pem", true) && is(1));
+    // Another key: what the old one signed is good no more.
+    let other = rcgen::generate_simple_self_signed(vec!["a.test".to_owned()]).expect("a certificate");
+    assert!(keys.renew("rsa.pem", other.cert.der()).is_ok() && is(-2));
+    keys.add("rsa.pem", &der).expect("a certificate");
+    assert!(is(1));
+    assert!(keys.renew("rsa.pem", b"no certificate").is_err() && is(-7), "a key that nobody can read is no key");
+    assert!(!keys.switch("unknown", true) && keys.renew("unknown", &der).is_ok() && !keys.names().contains(&"unknown".to_owned()));
 }
 
 /// -3 is not 0.

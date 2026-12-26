@@ -100,6 +100,22 @@ fn bodies_of_any_size_go_both_ways() {
     });
 }
 
+/// `limits.http3.send_memory`: with nothing left of it, each connection has a few datagrams, and gets everything.
+#[test]
+fn answers_arrive_whole_when_the_memory_for_them_is_used_up() {
+    rt::block_on(async {
+        let b = backend(|_| ok(&"0123456789".repeat(30_000)));
+        let svc = service(&format!("sites:\n{}", site("a.test", b.addr)), HttpOptions::default());
+        let p = front3(&svc, &["a.test"], None, Settings { send_memory: Some(1), ..Settings::default() });
+        let clients = [Client::connect(p, "a.test").await, Client::connect(p, "a.test").await];
+        let asked: Vec<_> = clients.iter().flat_map(|c| (0..3).map(move |_| (c, c.send("GET", "a.test", "/", &[], None)))).collect();
+        for (c, id) in asked {
+            let answer = c.read(id).await;
+            assert_eq!((answer.status, answer.body.len(), answer.reset), (200, 300_000, None));
+        }
+    });
+}
+
 #[test]
 fn many_requests_at_once_share_a_connection() {
     rt::block_on(async {

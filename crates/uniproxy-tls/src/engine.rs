@@ -33,8 +33,12 @@ use rustls::pki_types::{CertificateDer, UnixTime};
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 
+use crate::early::Pending;
+use crate::faults::Faults;
+use crate::keylog::SessionKeys;
 use crate::lock::TxLock;
 use crate::presented::Presented;
+use crate::tickets::Shown;
 use crate::way::ClientChain;
 
 /// The session a completed handshake negotiated, named as OpenSSL names it (HAProxy's
@@ -51,6 +55,8 @@ pub struct Negotiated {
     pub resumed: bool,
     /// The key exchange curve (`X25519`, `P-256`, `P-384`); `None` for a resumed session.
     pub curve: Option<&'static str>,
+    /// What is wrong with the certificate of the client, which was let pass: now, or when the session began.
+    pub faults: Faults,
 }
 
 /// OpenSSL name and key size of a rustls cipher suite. Only suites rustls ships are listed.
@@ -87,6 +93,7 @@ fn negotiated_of(conn: &rustls::Connection) -> Option<Negotiated> {
         key_bits,
         resumed: conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed),
         curve: conn.negotiated_key_exchange_group().and_then(|g| crate::params::curve_name(g.name())),
+        faults: Faults::default(),
     })
 }
 
@@ -105,6 +112,8 @@ pub(crate) struct HandshakeInfo {
     pub negotiated: Option<Negotiated>,
     /// A server's own certificate.
     pub presented: Option<Presented>,
+    /// The keys of the session, if the operator wants them kept.
+    pub keys: Option<Box<SessionKeys>>,
 }
 
 /// So much is encrypted into one buffer and handed over to be sent. (The records take a little more.)
@@ -122,12 +131,15 @@ pub(crate) struct Engine {
     expected: Cell<usize>,
     info: OnceCell<HandshakeInfo>,
     presented: Cell<Option<Presented>>,
-    /// The last second (Unix) in which a full handshake would take the client certificate chain that the peer
-    /// has shown, now or in the session that it resumes.
-    cert_expiry: Cell<Option<u64>>,
+    /// What was found out about the certificate that the peer has shown, now or in the session that is resumed.
+    shown: Cell<Option<Shown>>,
     /// Set before the handshake by whoever made the connection (see `with_hello`, `sending_sni`).
     hello: RefCell<Option<Vec<u8>>>,
     sent_sni: RefCell<Option<String>>,
+    /// What comes up of the keys before the handshake is over.
+    keys: RefCell<Option<Box<SessionKeys>>>,
+    /// Only of a connection whose client has sent early data (see `early`).
+    pending: OnceCell<Box<Pending>>,
 }
 
 /// Result of trying to read plaintext without touching the socket.
@@ -184,9 +196,11 @@ impl Engine {
             expected: Cell::new(0),
             info: OnceCell::new(),
             presented: Cell::new(None),
-            cert_expiry: Cell::new(None),
+            shown: Cell::new(None),
             hello: RefCell::new(None),
             sent_sni: RefCell::new(None),
+            keys: RefCell::new(None),
+            pending: OnceCell::new(),
         }
     }
 
@@ -196,9 +210,14 @@ impl Engine {
         self
     }
 
-    /// The end of the resumed client certificate, if established during `Acceptor::into_connection`.
-    pub(crate) fn with_cert_expiry(self, until: Option<u64>) -> Engine {
-        self.cert_expiry.set(until);
+    /// What is known of the certificate of a session that is being resumed, if `conn` was made with one.
+    pub(crate) fn with_shown(self, shown: Option<Shown>) -> Engine {
+        self.shown.set(shown);
+        self
+    }
+
+    pub(crate) fn with_keys(self, keys: Option<Box<SessionKeys>>) -> Engine {
+        self.keys.replace(keys);
         self
     }
 
@@ -215,19 +234,27 @@ impl Engine {
     /// Whether a client has resumed a session with a certificate that a full handshake would not take any more.
     fn has_resumed_expired(&self) -> bool {
         let conn = self.conn.borrow();
-        let is_over = || self.cert_expiry.get().is_some_and(|until| crate::tickets::now_secs_u64().is_none_or(|now| now > until));
+        let shown = self.shown.get().unwrap_or(Shown::NOTHING);
+        // (One that was let pass with an error may have expired long ago.)
+        let is_over = |chain| !shown.is_current_now() || (shown.faults.is_none() && !crate::tickets::chain_valid_now(chain));
         matches!(&*conn, rustls::Connection::Server(_))
             && negotiated_of(&conn).is_some_and(|n| n.resumed)
-            && conn.peer_certificates().is_some_and(|chain| !chain.is_empty() && (is_over() || !crate::tickets::chain_valid_now(chain)))
+            && conn.peer_certificates().is_some_and(|chain| !chain.is_empty() && is_over(chain))
     }
 
-    /// Runs the handshake to completion. Sends our flights as they are produced.
+    /// Runs the handshake to completion, or until there is early data. Sends our flights as they are produced.
     pub(crate) async fn handshake(&self) -> io::Result<()> {
         loop {
             // Client: the ClientHello is produced before any read. Server: the flight after
             // ClientHello. Both are flushed before we wait for more input.
             self.flush().await?;
             if !self.conn.borrow().is_handshaking() {
+                break;
+            }
+            if self.takes_early_data() {
+                let _ = self.pending.set(Box::default());
+                // (It may have come together with the first message, and rustls has it and has not looked at it.)
+                self.process()?;
                 break;
             }
             self.read_more().await?;
@@ -239,7 +266,8 @@ impl Engine {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "resumed client certificate has expired"));
         }
         let conn = self.conn.borrow();
-        let negotiated = negotiated_of(&conn);
+        let faults = self.shown.get().map(|shown| shown.faults).unwrap_or_default();
+        let negotiated = negotiated_of(&conn).map(|n| Negotiated { faults, ..n });
         let peers = conn.peer_certificates();
         let sni = match &*conn {
             rustls::Connection::Server(s) => s.server_name().map(str::to_owned),
@@ -247,8 +275,9 @@ impl Engine {
         };
         let kept = peers.filter(|_| crate::keep::kept().certs);
         let presented = self.presented.take();
-        // Only a listener has these.
-        let checks = presented.as_ref().and_then(Presented::checks);
+        // Only a listener has these. Nobody has verified a certificate that was let pass with an error, so there is no way
+        // to tell of either, not even when the reason is gone by the time that its session is resumed.
+        let checks = presented.as_ref().and_then(Presented::checks).filter(|_| faults.is_none());
         let info = HandshakeInfo {
             sni,
             alpn: conn.alpn_protocol().map(<[u8]>::to_vec),
@@ -258,10 +287,42 @@ impl Engine {
             hello: self.hello.borrow_mut().take(),
             negotiated,
             presented,
+            keys: self.keys.take(),
         };
         drop(conn);
         // Set once; a second handshake on the same engine does not happen.
         let _ = self.info.set(info);
+        Ok(())
+    }
+
+    /// Whether the client has resumed a session that lets it send early data, and does.
+    fn takes_early_data(&self) -> bool {
+        match &mut *self.conn.borrow_mut() {
+            rustls::Connection::Server(server) => server.early_data().is_some(),
+            rustls::Connection::Client(_) => false,
+        }
+    }
+
+    /// Whether the server has taken what was sent with the first message.
+    pub(crate) fn took_early_data(&self) -> bool {
+        matches!(&*self.conn.borrow(), rustls::Connection::Client(client) if client.is_early_data_accepted())
+    }
+
+    pub(crate) fn pending(&self) -> Option<&Pending> {
+        self.pending.get().map(|pending| &**pending)
+    }
+
+    /// Goes on with a handshake whose client has sent early data, to its end. What comes after it stays here.
+    pub(crate) async fn finish_handshake(&self) -> io::Result<()> {
+        let Some(pending) = self.pending() else { return Ok(()) };
+        while !pending.is_over() {
+            if self.recv_busy.replace(true) {
+                pending.over().await;
+                return Ok(());
+            }
+            let _guard = ReadGuard(&self.recv_busy);
+            self.read_more().await?;
+        }
         Ok(())
     }
 
@@ -393,8 +454,29 @@ impl Engine {
         Ok(true)
     }
 
+    /// Early data that is here already.
+    fn early_read(&self, pending: &Pending, spare: &mut [u8]) -> io::Result<Plain> {
+        let mut conn = self.conn.borrow_mut();
+        if let rustls::Connection::Server(server) = &mut *conn
+            && let Some(mut early) = server.early_data()
+        {
+            let n = early.read(spare)?;
+            if n > 0 {
+                return Ok(Plain::Data(n));
+            }
+        }
+        pending.is_read.set(pending.is_over());
+        Ok(Plain::Pending)
+    }
+
     /// Reads plaintext without touching the socket.
     fn plain_read(&self, spare: &mut [u8]) -> io::Result<Plain> {
+        if let Some(pending) = self.pending().filter(|pending| !pending.is_read.get()) {
+            match self.early_read(pending, spare)? {
+                Plain::Pending if pending.is_read.get() => {}
+                read => return Ok(read),
+            }
+        }
         match self.conn.borrow_mut().reader().read(spare) {
             Ok(0) => Ok(Plain::Eof),
             Ok(n) => Ok(Plain::Data(n)),
@@ -438,16 +520,21 @@ impl Engine {
     /// Lets rustls process what it has; its replies (an alert on failure) join the queue.
     fn process(&self) -> io::Result<()> {
         let r = if self.info.get().is_some() {
-            crate::tickets::with_cert_expiry(&self.cert_expiry, || self.conn.borrow_mut().process_new_packets())
+            crate::tickets::with_shown(&self.shown, || self.conn.borrow_mut().process_new_packets())
         } else {
-            let (r, cert) = crate::tickets::with_cert_expiry(&self.cert_expiry, || {
-                Presented::by(|| self.conn.borrow_mut().process_new_packets())
+            let (r, cert) = crate::tickets::with_shown(&self.shown, || {
+                Presented::by(|| crate::keylog::catching(&self.keys, || self.conn.borrow_mut().process_new_packets()))
             });
             if cert.is_some() {
                 self.presented.set(cert);
             }
             r
         };
+        if let Some(pending) = self.pending()
+            && !self.conn.borrow().is_handshaking()
+        {
+            pending.end();
+        }
         r.map(|_| ()).map_err(io_err)
     }
 
