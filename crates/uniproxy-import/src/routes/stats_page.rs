@@ -84,6 +84,7 @@ pub(super) fn route_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Route> {
         spoe: Vec::new(),
         forward_auth: Default::default(),
         tracing: None,
+        max_body: None,
     })
 }
 

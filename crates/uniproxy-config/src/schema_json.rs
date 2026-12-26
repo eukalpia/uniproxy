@@ -203,6 +203,7 @@ fn schema() -> Value {
             "spoeNames": spoe::spoe_names_schema(),
             "forwardAuth": sites::forward_auth_schema(),
             "traceUse": tracing::trace_use_schema(),
+            "maxBody": { "description": "Наибольшее тело запроса вместо limits.max_body; off — без ограничения. Больше — ответ 413.", "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/size" }] },
             "balance": { "type": "string", "pattern": BALANCE },
             "tcpBalance": { "type": "string", "pattern": TCP_BALANCE },
             "address": address("Адрес: :порт, host:порт, [v6]:порт или unix:/путь."),

@@ -131,8 +131,8 @@ impl Waiting for Asked<'_> {
 
     /// `enough` is at most half of what a stream takes: a client can always send as much, also
     /// one that pads its frames (what padding took comes back when it is half of the window).
-    async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken> {
-        wait_body(self.inbox, enough, self.w.svc.opts.max_body, time).await
+    async fn body(&mut self, enough: usize, most: Option<u64>, time: Duration) -> Result<Vec<u8>, Broken> {
+        wait_body(self.inbox, enough, most, time).await
     }
 }
 

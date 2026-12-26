@@ -128,6 +128,15 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     };
     let proxy = svc.routes[route].proxy();
     e.ctx.place.route = Some(route);
+    // What the client has announced, and what has come before there was a route: rules may have waited for it.
+    let known = match d.body {
+        BodyKind::None => None,
+        BodyKind::Length(n) => Some(n),
+        _ => memo.body.as_ref().map(|b| b.len() as u64),
+    };
+    if known.is_some_and(|n| svc.body_most.most(d.site.index(), Some(route)).is_some_and(|most| n > most)) {
+        return Err(d.error(Some(route), 413));
+    }
     // Before the body is waited for, the rules of the route run, or a file or a copy in the cache is sent.
     if !matches!(memo.vouched, Vouched::Yes)
         && let Some(auth) = svc.forward_auth.of(d.site.index(), route)

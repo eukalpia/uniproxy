@@ -66,6 +66,7 @@ mod log_counter;
 mod log_times;
 mod many_sizes;
 mod marked_down;
+mod max_body;
 mod crt_lists;
 mod message_limits;
 mod mtls;

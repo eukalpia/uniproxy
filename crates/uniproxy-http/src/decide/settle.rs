@@ -29,8 +29,8 @@ pub(crate) trait Waiting {
         Ok(work.await)
     }
     /// What has arrived of the body, once that is `enough` bytes or all of it. It stays where
-    /// it is, for the server.
-    async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken>;
+    /// it is, for the server. A body that is larger than `most` is refused.
+    async fn body(&mut self, enough: usize, most: Option<u64>, time: Duration) -> Result<Vec<u8>, Broken>;
 }
 
 /// Goes on with a request that `halt` has stopped, until it is decided. `None`: the client has
@@ -50,14 +50,16 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
                 memo.sought = memo.sought.max(enough);
                 // (What did not come in that time is not waited for again.)
                 let known = no_fail && !memo.in_vain.is_zero() && time <= memo.in_vain;
-                let mut body = request.body(if known { 0 } else { enough }, time).await;
+                let route = memo.resume.as_ref().and_then(|r| r.route());
+                let most = memo.site.and_then(|site| w.svc.body_most.most(site.index(), route));
+                let mut body = request.body(if known { 0 } else { enough }, most, time).await;
                 if no_fail && matches!(body, Err(Broken::Refused(408))) {
                     memo.in_vain = time;
                     // What is here has to do.
-                    body = request.body(0, time).await;
+                    body = request.body(0, most, time).await;
                 }
                 if let Ok(b) = &body
-                    && w.svc.opts.max_body.is_some_and(|max| b.len() as u64 > max)
+                    && most.is_some_and(|max| b.len() as u64 > max)
                 {
                     body = Err(Broken::Refused(413));
                 }

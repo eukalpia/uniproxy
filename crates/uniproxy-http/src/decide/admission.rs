@@ -68,10 +68,11 @@ pub(super) fn admit(d: &Deciding<'_>, count: bool) -> Result<(), Halt> {
     super::crt_identity::crt_identity(d)
 }
 
-/// `limits.max_body` for a declared length; the rest is counted while the body streams.
+/// `max_body` for a declared length, as far as it is the same whatever route the request will have; the rest
+/// is counted while the body streams.
 fn body_size(d: &Deciding<'_>) -> Result<(), Halt> {
-    match (d.body, d.w.svc.opts.max_body) {
-        (BodyKind::Length(n), Some(max)) if n > max => Err(d.error(None, 413)),
+    match d.body {
+        BodyKind::Length(n) if d.w.svc.body_most.most(d.site.index(), None).is_some_and(|max| n > max) => Err(d.error(None, 413)),
         _ => Ok(()),
     }
 }

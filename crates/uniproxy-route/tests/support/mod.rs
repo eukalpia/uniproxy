@@ -70,6 +70,7 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         spoe: Vec::new(),
         forward_auth: Default::default(),
         tracing: None,
+        max_body: None,
         log: None,
         host: host.to_string(),
         tls: TlsMode::Off,
@@ -110,6 +111,7 @@ pub fn route(
         spoe: Vec::new(),
         forward_auth: Default::default(),
         tracing: None,
+        max_body: None,
         name: None,
         by_name: Default::default(),
         matcher: Matcher {

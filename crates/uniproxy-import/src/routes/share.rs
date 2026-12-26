@@ -22,6 +22,7 @@ pub(super) fn reference(matcher: Matcher, name: &str, line: usize) -> Route {
         spoe: Vec::new(),
         forward_auth: Default::default(),
         tracing: None,
+        max_body: None,
     }
 }
 

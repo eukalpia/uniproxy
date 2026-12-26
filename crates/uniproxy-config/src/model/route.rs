@@ -1,6 +1,7 @@
 //! Маршруты: условия, действия, перенаправления, правила заголовков и частоты.
 
 use super::forward_auth::AuthUse;
+use super::global::ByteSize;
 use super::proxy::Proxy;
 use super::stats_page::StatsPage;
 
@@ -26,6 +27,14 @@ pub struct RouteName {
 pub struct NamedText {
     pub name: String,
     pub body: RuleText,
+}
+
+/// `max_body` of a site or a route: the largest body of a request, in the place of `limits.max_body`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaxBody {
+    /// `off`: however large.
+    Off,
+    Of(ByteSize),
 }
 
 /// Обработка обычного HTTP для сайта с HTTPS.
@@ -62,6 +71,8 @@ pub struct Route {
     pub forward_auth: AuthUse,
     /// `tracing`: `None` — как у сайта.
     pub tracing: Option<super::tracing::TraceUse>,
+    /// `max_body`: `None` — как у сайта.
+    pub max_body: Option<MaxBody>,
 }
 
 /// `by_name`: может ли формат `use_route` другого маршрута назвать этот.

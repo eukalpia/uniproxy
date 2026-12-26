@@ -41,8 +41,6 @@ pub struct HttpOptions {
     pub write_timeout: Duration,
     /// Largest request head.
     pub max_head: usize,
-    /// Largest request body; `None` = unlimited.
-    pub max_body: Option<u64>,
     /// Largest response head from a server.
     pub max_response_head: usize,
     /// Idle connections kept per server per thread. Generous on purpose: when it is below
@@ -95,7 +93,6 @@ impl Default for HttpOptions {
             close_spread: CloseSpread::AtOnce,
             write_timeout: Duration::from_secs(60),
             max_head: 16 * 1024,
-            max_body: None,
             max_response_head: 64 * 1024,
             max_idle_per_server: 4096,
             tls: false,
@@ -402,6 +399,8 @@ pub struct HttpService {
     pub(crate) site_ext: Vec<crate::site_opts::SiteExt>,
     /// Per route: `http-after-response` rules.
     pub(crate) route_after: Vec<uniproxy_rules::RuleSet>,
+    /// How large the body of a request may be.
+    pub(crate) body_most: crate::body_most::BodyMost,
     /// Who is asked before a request goes on.
     pub(crate) forward_auth: crate::forward_auth::ForwardAuths,
     /// Per route: the FastCGI application of its servers.

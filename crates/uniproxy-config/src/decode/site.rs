@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Node};
 use crate::value::{self, ValueError};
 use super::log::decode_site_log;
+use super::max_body::decode_max_body;
 use super::mail::{AlertsPatch, decode_alerts};
 
 use super::cache::decode_cache;
@@ -30,7 +31,7 @@ use super::util::{block, fields, get, text, typed, valid_ident};
 const SITE_KEYS: &[&str] = &[
     "to", "files", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
     "http_request", "http_response", "http_after_response", "compress", "decompress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options", "fastcgi", "log", "alerts", "spoe", "forward_auth", "tracing",
+    "unique_id", "captures", "options", "fastcgi", "log", "alerts", "spoe", "forward_auth", "tracing", "max_body",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -206,6 +207,10 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_trace_use(d, &e.value).map(Some),
         None => Some(None),
     };
+    let max_body = match get(entries, "max_body") {
+        Some(e) => decode_max_body(d, &e.value).map(Some),
+        None => Some(None),
+    };
     let site_tarpit = decode_site_tarpit(d, entries, routes_entry, &routes);
     if !files_ok {
         return None;
@@ -218,6 +223,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         spoe: spoe?,
         forward_auth: forward_auth?,
         tracing: tracing?,
+        max_body: max_body?,
         tarpit: site_tarpit,
         errorfiles: errorfiles?,
         errors: errors?,
@@ -310,6 +316,7 @@ fn decode_site_routes(
         spoe: Vec::new(),
         forward_auth: AuthUse::Unset,
         tracing: None,
+        max_body: None,
     }])
 }
 

@@ -406,9 +406,9 @@ struct Request {
 
 impl Request {
     /// Takes the head out of `plan`, and what has already arrived of the body.
-    fn of(plan: &mut Plan, inn: &mut impl Intake, w: &Worker) -> Result<Request, Fail> {
+    fn of(plan: &mut Plan, inn: &mut impl Intake) -> Result<Request, Fail> {
         let mut head = std::mem::take(&mut plan.head);
-        let most = match (plan.body, w.svc.opts.max_body) {
+        let most = match (plan.body, plan.max_body) {
             // Its size is checked on the way (a declared length has been already).
             (BodyKind::Chunked, Some(max)) => INLINE_BODY.min(usize::try_from(max).unwrap_or(usize::MAX)),
             _ => INLINE_BODY,
@@ -477,7 +477,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 }
                 ex.times = Some(plan.times);
             }
-            let mut request = match Request::of(&mut plan, inn, w) {
+            let mut request = match Request::of(&mut plan, inn) {
                 Ok(request) => request,
                 Err(fail) => break 'done Err(fail),
             };

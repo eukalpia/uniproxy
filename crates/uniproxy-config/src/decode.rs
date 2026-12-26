@@ -59,6 +59,7 @@ mod userlists;
 mod util;
 mod listen_opts;
 mod mail;
+mod max_body;
 mod peers;
 mod proxy_from;
 mod vrrp;

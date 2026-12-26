@@ -72,6 +72,7 @@ impl Parts {
             spoe: self.spoe,
             forward_auth: Default::default(),
             tracing: None,
+            max_body: None,
         }
     }
 }
@@ -360,6 +361,7 @@ fn host_routes<'a>(
                     spoe: Vec::new(),
                     forward_auth: Default::default(),
                     tracing: None,
+                    max_body: None,
                 }),
                 AltAction::Use(name) => {
                     proxy_route(p, name, alt.line, backends, front_headers, cx).map(|mut parts| {

@@ -71,9 +71,9 @@ pub(crate) struct Onward<'a> {
     pub body: Option<Box<Recoded>>,
 }
 
-/// `Err`: the body cannot be opened, and nothing else may pass.
-pub(crate) fn for_server<'a>(svc: &HttpService, route: &'a ProxyRoute, req: &Request<'_, 'a>, body: BodyKind) -> Result<Onward<'a>, ()> {
-    let mut onward = request_recoding(svc, route, req.headers, body)?;
+/// `Err`: the body cannot be opened, and nothing else may pass. No more than `most` bytes may come of it.
+pub(crate) fn for_server<'a>(svc: &HttpService, route: &'a ProxyRoute, req: &Request<'_, 'a>, body: BodyKind, most: Option<u64>) -> Result<Onward<'a>, ()> {
+    let mut onward = request_recoding(svc, route, req.headers, body, most)?;
     let compress = route.compress.as_deref().filter(|c| c.offload);
     if compress.is_some_and(|c| takes_one_of(c, req)) {
         let headers = onward.headers.get_or_insert_with(|| req.headers.to_vec());
@@ -141,7 +141,7 @@ pub(crate) fn opened_response(svc: &HttpService, route: &ProxyRoute, resp: &Resp
 }
 
 /// The body of a request in another coding, if its server gets it so, with the headers that say it.
-fn request_recoding<'a>(svc: &HttpService, route: &ProxyRoute, headers: &[Header<'a>], body: BodyKind) -> Result<Onward<'a>, ()> {
+fn request_recoding<'a>(svc: &HttpService, route: &ProxyRoute, headers: &[Header<'a>], body: BodyKind, most: Option<u64>) -> Result<Onward<'a>, ()> {
     if body == BodyKind::None || (route.openings.is_none() && route.compress.as_ref().is_none_or(|c| c.requests.is_none())) {
         return Ok(Onward::default());
     }
@@ -159,7 +159,7 @@ fn request_recoding<'a>(svc: &HttpService, route: &ProxyRoute, headers: &[Header
     let Some(change) = change else { return Ok(Onward::default()) };
     let mut headers: Vec<Header<'a>> = headers.iter().filter(|h| !tells_of_the_coding(h.name)).copied().collect();
     headers.extend(coding.map(|token| Header { name: b"content-encoding", value: token.as_bytes() }));
-    let bounds = Bounds { most: svc.opts.max_body, ratio };
+    let bounds = Bounds { most, ratio };
     let recoder = Recoder::new(body, change, bounds, svc.limits);
     Ok(Onward { body: Some(Box::new(Recoded::new(recoder))), headers: Some(headers) })
 }

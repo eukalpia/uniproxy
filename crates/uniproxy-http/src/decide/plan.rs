@@ -30,6 +30,8 @@ pub(crate) struct Plan {
     /// The serialized request head.
     pub head: Vec<u8>,
     pub body: BodyKind,
+    /// The largest body that may come (`max_body`).
+    pub max_body: Option<u64>,
     /// What becomes of the body, if the server gets it in another coding.
     pub recoded: Option<Box<Recoded>>,
     /// The client sent HEAD: it gets no body.
@@ -221,7 +223,8 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     };
     let pace = edits.map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
     // The rules have seen the body as the client sends it. What the server gets may be another one.
-    let onward = for_server(&d.w.svc, proxy, &req, d.body).map_err(|()| d.error(Some(route), 415))?;
+    let max_body = if d.body == BodyKind::None { None } else { d.w.svc.body_most.most(d.site.index(), Some(route)) };
+    let onward = for_server(&d.w.svc, proxy, &req, d.body, max_body).map_err(|()| d.error(Some(route), 415))?;
     let sent_body = if onward.body.is_some() { BodyKind::Chunked } else { d.body };
     let files = proxy.files.as_deref();
     let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, &d.target.origin, received.method == Method::Head, d.body));
@@ -236,6 +239,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         site: d.site.index(),
         head: if alone { Vec::new() } else { request_head(d, route, &Request { headers: onward.headers.as_deref().unwrap_or(req.headers), ..req }, (host, sent_body), upgrade, edits) },
         body: d.body,
+        max_body,
         recoded: onward.body,
         client_head: received.method == Method::Head,
         server_head: req.method == Method::Head,
@@ -279,6 +283,7 @@ impl Plan {
             site,
             head,
             body: BodyKind::None,
+            max_body: None,
             recoded: None,
             client_head: false,
             server_head: false,

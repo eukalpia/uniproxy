@@ -78,7 +78,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
     let limits = BodyLimits {
         framing: &w.svc.limits,
-        max: w.svc.opts.max_body,
+        max: plan.max_body,
         idle: Idle::between(times.client, times.idle).sharing(&between.moved).at(&request.pace, Way::Up),
         trailers: conn.server.takes_trailers(),
     };

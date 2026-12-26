@@ -3039,6 +3039,19 @@
       "required": [],
       "type": "object"
     },
+    "maxBody": {
+      "anyOf": [
+        {
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "$ref": "#/$defs/size"
+        }
+      ],
+      "description": "Наибольшее тело запроса вместо limits.max_body; off — без ограничения. Больше — ответ 413."
+    },
     "rate": {
       "pattern": "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$",
       "type": "string"
@@ -3561,6 +3574,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "max_body": {
+          "$ref": "#/$defs/maxBody"
         },
         "max_keep_alive_queue": {
           "minimum": -1,
@@ -4561,6 +4577,9 @@
             }
           ],
           "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк."
+        },
+        "max_body": {
+          "$ref": "#/$defs/maxBody"
         },
         "max_keep_alive_queue": {
           "description": "Только вместе с to. -1 — без лимита.",
