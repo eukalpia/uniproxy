@@ -174,8 +174,11 @@ fn a_warning_that_names_a_line_break_keeps_it_inside_its_comment() {
 
 #[test]
 fn chroot_auto_and_a_relative_directory_are_said_about() {
-    let (cfg, d) = ok(&global("    chroot auto"));
-    assert!(has_warning(&d, 2, "chroot auto"), "{d:#?}");
+    // HAProxy does not start without the jail of `auto`, and does without that of `opportunistic`.
+    let d = fail(&global("    chroot auto"));
+    assert!(has_error(&d, 2, "chroot auto"), "{d:#?}");
+    let (cfg, d) = ok(&global("    chroot opportunistic"));
+    assert!(has_warning(&d, 2, "chroot opportunistic"), "{d:#?}");
     assert!(cfg.run.chroot.is_none());
     let d = fail(&global("    chroot var/empty"));
     assert!(has_error(&d, 2, "абсолютный"), "{d:#?}");

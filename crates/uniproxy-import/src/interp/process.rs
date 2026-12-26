@@ -69,13 +69,18 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
     true
 }
 
-/// `chroot DIR` is `run.chroot`. `chroot /` is no jail at all. `auto` and `opportunistic` pick a
-/// directory of their own: UniProxy has none to pick, so the process is not jailed.
+/// `chroot DIR` is `run.chroot`. `chroot /` is no jail at all. With `auto` HAProxy makes a directory of its
+/// own, and does not start without a jail: UniProxy has none to pick, so it has to be named.
+/// `opportunistic` asks for a jail if there can be one.
 fn chroot(p: &mut Process, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     match args {
-        [dir] if dir.is("auto") || dir.is("opportunistic") => cx.diags.warn(
+        [dir] if dir.is("auto") => cx.diags.error(
             line,
-            format!("chroot {}: UniProxy не выбирает каталог сам, процесс не запирается; задайте run.chroot", dir.text),
+            "chroot auto: UniProxy не создаёт каталог сам, процесс остался бы незапертым; назовите пустой каталог (chroot /var/empty) или откажитесь явно (chroot /)",
+        ),
+        [dir] if dir.is("opportunistic") => cx.diags.warn(
+            line,
+            "chroot opportunistic: UniProxy не выбирает каталог сам, процесс не запирается; задайте run.chroot",
         ),
         [dir] if dir.text == "/" => {}
         [dir] if dir.text.starts_with('/') => p.chroot = Some((dir.text.clone(), line)),
