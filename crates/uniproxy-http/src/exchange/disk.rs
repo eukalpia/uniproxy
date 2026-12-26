@@ -126,7 +126,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     };
     let retold = route.replace.as_ref().and_then(|r| r.retell(&resp, kind, plan.client_head, |format| rendered(format, &pages, &resp, None, ex)));
     let is_retold = is_composed || retold.is_some();
-    let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer));
+    let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer.map(|replacer| (replacer, r.is_for_one))));
     let retold_fields = retold_fields.as_deref().map(borrowed);
     let resp = match &retold_fields {
         Some(fields) => Response { headers: fields, ..resp },
@@ -138,7 +138,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         (recoder, _) => recoder,
     };
     let recoder = match (recoder, replacer) {
-        (Some(recoder), Some(replacer)) => Some(recoder.with(replacer)),
+        (Some(recoder), Some((replacer, is_personal))) => Some(recoder.with(replacer, is_personal)),
         (recoder, _) => recoder,
     };
     let recoder = if plan.chunks { recoder } else { recoder.map(Recoder::bare) };

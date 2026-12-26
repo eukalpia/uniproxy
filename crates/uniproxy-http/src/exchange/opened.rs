@@ -72,9 +72,9 @@ impl<'a> Opened<'a> {
         state.recoder.is_over() && state.input.as_ref().is_some_and(Buf::is_empty)
     }
 
-    /// What has come is for one visitor (`ssi`).
+    /// See [`super::whose`].
     pub fn is_for_one(&self) -> bool {
-        self.state.borrow().recoder.is_for_one()
+        super::whose::is_for_one(false, Some(&self.state.borrow().recoder))
     }
 
     pub async fn recv(&self, mut buf: Buf) -> (io::Result<usize>, Buf) {

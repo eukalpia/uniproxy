@@ -34,6 +34,7 @@ use super::opened::{Opened, Raw};
 use super::respond::{Answered, Asked, Kept, Storing, respond};
 use super::stored::{Bytes, Ready, send, tell};
 use super::watch::{Caller, Watch};
+use super::whose::may_be_for_all;
 use super::{Body, CompressReq, Exchange, Fail, From, Gone, Head, Outlet, Request, Source, read_body};
 use crate::access_log;
 use crate::decide::{Persistence, Plan, Times, unix_now};
@@ -84,9 +85,7 @@ pub(super) enum How {
 }
 
 pub(super) fn how(ticket: Box<StoreTicket>, plan: &Plan, route: &ProxyRoute) -> (Box<StoreTicket>, How) {
-    // A page that is put together is for its visitor, and so is what a server says to one who is signed in on the
-    // connection.
-    if route.ssi.is_some() || plan.proves_connection {
+    if !may_be_for_all(plan, route) {
         return (ticket, How::Alone);
     }
     let (now, p) = (unix_now(), &plan.persistence);

@@ -91,6 +91,7 @@ mod observed;
 mod one_meaning;
 mod options_more;
 mod own_connections;
+mod pairs;
 mod pins;
 mod preface;
 mod proxy;

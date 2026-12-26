@@ -19,6 +19,7 @@ use super::ahead::Ahead;
 use super::checkcache;
 use super::opened::{Opened, Raw, State};
 use super::recode::{Bounds, Change, Recoder};
+use super::whose::is_for_one;
 use super::{Answer, Body, Caller, Coding, Exchange, Fail, From, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
@@ -235,14 +236,14 @@ pub(super) async fn respond<O: Outlet>(
         }
         _ => None,
     };
-    let (retold_fields, replacer) = retold.map_or((None, None), |r| (Some(r.headers), r.replacer));
+    let (retold_fields, replacer, is_personal) = retold.map_or((None, None, false), |r| (Some(r.headers), r.replacer, r.is_for_one));
     let retold_fields = retold_fields.as_deref().map(borrowed);
     let resp = match &retold_fields {
         Some(fields) => Response { headers: fields, ..resp },
         None => resp,
     };
     let recoder = match replacer {
-        Some(replacer) => Some(recoder.unwrap_or_else(kept).with(replacer)),
+        Some(replacer) => Some(recoder.unwrap_or_else(kept).with(replacer, is_personal)),
         None => recoder,
     };
     // A client of HTTP/1.0 gets the bytes without chunks, up to the end of the connection.
@@ -254,6 +255,7 @@ pub(super) async fn respond<O: Outlet>(
         }
     };
     let shown_kind = recoder.as_ref().filter(|_| shown_kind != BodyKind::None).map_or(shown_kind, Recoder::gives);
+    let mut is_personal = is_for_one(false, recoder.as_ref());
 
     // (A copy of what has come behind the head: `resp` lies in the buffer.)
     let sees_body = w.svc.site_ext[plan.site].rules_see_response && !upgrade && shown_kind != BodyKind::None;
@@ -294,7 +296,9 @@ pub(super) async fn respond<O: Outlet>(
     let mut shown_kind = if upgrade { shown_kind } else { kind_after(resp.status, shown_kind, plan.client_head) };
     let mut muted = shown_kind == BodyKind::None && kind != BodyKind::None;
     ex.status = resp.status;
-    let with_cookie = match route.cookie.as_deref().filter(|_| !upgrade && !plan.persistence.ignored) {
+    // (A 304 that renews what is stored for all tells no client of a server: the first one gets what is stored, like the
+    // others.)
+    let with_cookie = match route.cookie.as_deref().filter(|_| !(upgrade || renews || plan.persistence.ignored)) {
         Some(cookie) => {
             let id = lease.server().cookie_id();
             let (fields, letter) = cookie.respond(plan.persistence.cookie.as_ref(), id.as_deref().unwrap_or_default(), unix_now32(), resp.headers, plan.post);
@@ -343,12 +347,13 @@ pub(super) async fn respond<O: Outlet>(
         varies,
     };
     let close_client = shown.close;
-    // A response with a persistence cookie is never stored: others would get the cookie. Nor is one
-    // that nobody can tell from a cut one, or whose head does not say to the end what a cache may do.
+    // What is for one client is not stored. Nor is an answer that nobody can tell from a cut one, or whose head does
+    // not say to the end what a cache may do.
+    is_personal |= is_for_one(with_cookie.is_some(), None);
     let is_whole = kind != BodyKind::UntilClose && !hides_cache;
     // (The key says which server a rule has chosen. After a failure it may have been another one.)
     let is_from_there = plan.persistence.server.is_none_or(|n| n == lease.server().number());
-    let ticket = plan.cache_ticket.take().filter(|_| renews || (with_cookie.is_none() && !upgrade && !muted && is_whole && is_from_there));
+    let ticket = plan.cache_ticket.take().filter(|_| renews || (!(is_personal || upgrade || muted) && is_whole && is_from_there));
     // What the cache keeps is the response before `http-after-response`, as HAProxy's cache-store
     // (which runs among the http-response rules) keeps it.
     let mut writer = None;

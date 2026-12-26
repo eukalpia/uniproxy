@@ -83,6 +83,8 @@ pub(crate) struct Recoder {
     /// What it is given to then, and then.
     composer: Option<Box<Composer>>,
     replacer: Option<Box<Replacer>>,
+    /// The texts of `replacer` were made for one request.
+    is_personal: bool,
     /// It gives the bytes without chunks around them.
     bare: bool,
     bounds: Bounds,
@@ -113,7 +115,7 @@ impl Recoder {
             BodyKind::Chunked => Framing::Chunked(Box::new(ChunkedDecoder::keeping_trailers(limits))),
             BodyKind::UntilClose => Framing::Endless,
         };
-        Recoder { framing, change, composer: None, replacer: None, wanted: None, bare: false, bounds, held: 0, behind: 0, full: false, waits: false, last: false, finished: false, over: false, came: 0, made: 0 }
+        Recoder { framing, change, composer: None, replacer: None, is_personal: false, wanted: None, bare: false, bounds, held: 0, behind: 0, full: false, waits: false, last: false, finished: false, over: false, came: 0, made: 0 }
     }
 
     /// What comes out goes through `composer`, and through a replacer afterwards.
@@ -127,9 +129,9 @@ impl Recoder {
         self.composer.as_ref().map(|c| c.include(address))
     }
 
-    /// The body is put together for one visitor.
+    /// Something that was made for one request is put into the body, as far as it has gone by. (Only `whose` asks.)
     pub fn is_for_one(&self) -> bool {
-        self.composer.as_ref().is_some_and(|c| c.had_command())
+        self.is_personal || self.composer.as_ref().is_some_and(|c| c.had_command())
     }
 
     pub fn waits_for_include(&self) -> bool {
@@ -142,9 +144,9 @@ impl Recoder {
         }
     }
 
-    /// What comes out goes through `replacer`.
-    pub fn with(self, replacer: Box<Replacer>) -> Recoder {
-        Recoder { replacer: Some(replacer), ..self }
+    /// What comes out goes through `replacer`. `is_personal`: its texts were made for this request.
+    pub fn with(self, replacer: Box<Replacer>, is_personal: bool) -> Recoder {
+        Recoder { replacer: Some(replacer), is_personal, ..self }
     }
 
     /// For a client that knows no chunks (HTTP/1.0): the body ends with the connection.

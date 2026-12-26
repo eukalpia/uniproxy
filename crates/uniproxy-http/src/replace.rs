@@ -30,6 +30,8 @@ pub(crate) struct Replace {
     /// In the order of the strings.
     to: Vec<To>,
     types: Vec<String>,
+    /// One of the texts is a format.
+    asks: bool,
     /// For a server that compresses though it was asked not to.
     pub(crate) opening: Opening,
 }
@@ -62,12 +64,13 @@ pub(crate) fn compile(router: &Router, routes: &mut [RouteRt], sites: &[SiteRule
         };
         let (before, after) = (replace.before.as_ref().and_then(&mut what), replace.after.as_ref().and_then(&mut what));
         // (With an error in one of them the configuration is not used.)
-        let to = replace.strings.iter().filter_map(|one| Some(To { what: what(&one.to)?, once: one.once })).collect();
+        let to: Vec<To> = replace.strings.iter().filter_map(|one| Some(To { what: what(&one.to)?, once: one.once })).collect();
         let strings: Vec<&str> = replace.strings.iter().map(|r| r.from.as_str()).collect();
         match if strings.is_empty() { Ok(Strings::none()) } else { Strings::new(&strings, replace.ignore_case) } {
             Ok(strings) => {
                 let opening = Opening { algorithms: vec![Algo::Gzip, Algo::Deflate], always: false, ratio: Some(RATIO) };
-                route.replace = Some(Arc::new(Replace { before, after, strings: Arc::new(strings), to, types: replace.types.clone(), opening }));
+                let asks = to.iter().map(|to| &to.what).chain(&before).chain(&after).any(|what| matches!(what, What::Format(_)));
+                route.replace = Some(Arc::new(Replace { before, after, strings: Arc::new(strings), to, types: replace.types.clone(), asks, opening }));
             }
             Err(e) => errors.push(format!("site {}: replace: {e}", router.site_config(site).host)),
         }
@@ -79,12 +82,14 @@ pub(crate) struct Retold {
     pub headers: Owned,
     /// `None`: it has no body.
     pub replacer: Option<Box<Replacer>>,
+    /// The texts were made for this request.
+    pub is_for_one: bool,
 }
 
 impl Replace {
     /// Whether a text depends on the request or the answer.
     pub(crate) fn asks(&self) -> bool {
-        self.to.iter().map(|to| &to.what).chain(&self.before).chain(&self.after).any(|what| matches!(what, What::Format(_)))
+        self.asks
     }
 
     /// Whether the body of an answer with this head is one of those that are meant.
@@ -115,7 +120,12 @@ impl Replace {
             let (before, after) = (self.before.as_ref().and_then(&mut text), self.after.as_ref().and_then(&mut text));
             Box::new(Replacer::new(self.strings.clone(), changes).around(before, after))
         });
-        Some(Retold { headers: retold(resp.headers, has_body), replacer })
+        let mut headers = retold(resp.headers, has_body);
+        if self.asks {
+            // Nobody can say whether it has changed: the server knows nothing of our texts.
+            headers.retain(|(name, _)| !name.eq_ignore_ascii_case(b"etag"));
+        }
+        Some(Retold { headers, replacer, is_for_one: self.asks })
     }
 }
 
