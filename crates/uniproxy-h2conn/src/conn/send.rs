@@ -60,7 +60,8 @@ impl Connection {
         // An interim response (1xx) comes before the answer and cannot end the stream. It does
         // not make the answer's HEADERS into trailers.
         let interim = fields.first().is_some_and(|(n, v)| *n == b":status" && v.first() == Some(&b'1'));
-        if interim && (end_stream || st.head_sent) {
+        // (101 does not exist in HTTP/2: RFC 9113 section 8.6.)
+        if interim && (end_stream || st.head_sent || fields[0].1 == b"101") {
             return Err(SendError::InvalidFields);
         }
         let trailers = st.head_sent;

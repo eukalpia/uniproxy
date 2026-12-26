@@ -395,3 +395,20 @@ fn a_new_initial_window_does_not_touch_streams_that_we_have_ended() {
     let err = conn.feed(&Client::settings(&[(setting_id::INITIAL_WINDOW_SIZE, 1 << 21)]), 0).unwrap_err();
     assert_eq!(err.code, ErrorCode::FLOW_CONTROL_ERROR);
 }
+
+/// An end without bytes needs no window, also when a smaller one has left it below zero.
+#[test]
+fn an_empty_end_needs_no_window() {
+    let mut conn = Connection::server(Settings { initial_window_size: 1000, ..Settings::default() });
+    let mut client = Client::new();
+    conn.feed(&Client::preface(), 0).unwrap();
+    feed_all(&mut conn, &client.headers(1, POST, false)).unwrap();
+    // Until it has our SETTINGS, a client goes by the window of the RFC.
+    feed_all(&mut conn, &Client::data(1, &[7; 5000], false)).unwrap();
+    feed_all(&mut conn, &Client::settings_ack()).unwrap();
+    take_output(&mut conn);
+    feed_all(&mut conn, &Client::data(1, &[], true)).unwrap();
+    assert_eq!(rst_code(&take_output(&mut conn), 1), None);
+    let last = std::iter::from_fn(|| conn.poll_event()).last();
+    assert!(matches!(last, Some(Event::Data { end_stream: true, .. })), "{last:?}");
+}

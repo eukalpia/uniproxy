@@ -155,11 +155,9 @@ impl Connection {
         if matches!(code, 204 | 304) {
             req.no_content = true;
         }
-        let length = if req.no_content {
-            Some(0)
-        } else {
-            content_length(&fields).map_err(|()| Fail::Stream(ErrorCode::H3_MESSAGE_ERROR))?
-        };
+        let length = content_length(&fields).map_err(|()| Fail::Stream(ErrorCode::H3_MESSAGE_ERROR))?;
+        // (That of a response without content tells of the content it stands for.)
+        let length = if req.no_content { Some(0) } else { length };
         if last && length.is_some_and(|n| n != 0) {
             return Err(Fail::Stream(ErrorCode::H3_MESSAGE_ERROR));
         }

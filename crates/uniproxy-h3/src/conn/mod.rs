@@ -231,7 +231,8 @@ impl Connection {
             return;
         }
         let id = match self.role {
-            Role::Server => self.last_accepted.map_or(0, |id| id + 4),
+            // (After the last stream that there can be, there is no number.)
+            Role::Server => self.last_accepted.map_or(0, |id| (id + 4).min(SERVER_GOAWAY_MAX)),
             Role::Client => 0,
         };
         self.write_goaway(id);

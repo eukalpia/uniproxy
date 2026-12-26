@@ -277,7 +277,8 @@ impl Connection {
             return self.stream_error(sid, ErrorCode::PROTOCOL_ERROR);
         }
         st.recv_window -= flow;
-        let window_ok = st.recv_window >= 0;
+        // (An empty frame needs none: a smaller initial window may have left it below zero.)
+        let window_ok = flow == 0 || st.recv_window >= 0;
         st.received += data.len() as u64;
         let length_ok = match st.content_length {
             Some(n) => st.received <= n && (!end_stream || st.received == n),

@@ -317,3 +317,40 @@ fn a_stream_counts_once() {
     }
     assert_eq!((s.is_closed(), s.glitches()), (false, 0));
 }
+
+/// The length of a response without content is that of the content it stands for, and has to be a length all the same.
+#[test]
+fn a_response_without_content_has_a_valid_length_too() {
+    for (method, status) in [("HEAD", "200"), ("GET", "204"), ("GET", "304")] {
+        for (lengths, fine) in [(&["5"][..], true), (&["5", "5"], true), (&["5x"], false), (&["5", "6"], false)] {
+            let mut server = Connection::server(Settings::default());
+            let mut client = Connection::client(Settings::client());
+            let head = fields(&[(":method", method), (":scheme", "https"), (":authority", "a.test"), (":path", "/")]);
+            let id = client.open(&pairs(&head), true).unwrap();
+            drain_outputs(&mut client);
+            feed(&mut server, id, &request(&head, &[], false), true, 0).unwrap();
+            drain_outputs(&mut server);
+            let mut answer = fields(&[(":status", status)]);
+            lengths.iter().for_each(|n| answer.push(b"content-length", n.as_bytes()));
+            server.send_headers(id, &pairs(&answer), true).unwrap();
+            let Some(Output::Data { data, .. }) = drain_outputs(&mut server).pop() else { panic!("a head") };
+            feed(&mut client, id, &data, true, 0).unwrap();
+            let event = client.poll_event();
+            assert_eq!(matches!(event, Some(Event::Response { end_stream: true, .. })), fine, "{method} {status} {lengths:?}: {event:?}");
+        }
+    }
+}
+
+/// There is no number after the last one: the GOAWAY names the largest that there is.
+#[test]
+fn the_last_stream_that_there_can_be_ends_no_shutdown() {
+    const LAST: u64 = (1 << 62) - 4;
+    let mut s = Connection::server(Settings::default());
+    feed(&mut s, LAST, &request(&get_request(), &[], false), true, 0).unwrap();
+    s.begin_shutdown();
+    drain_outputs(&mut s);
+    s.complete_shutdown();
+    let [Output::Data { stream: 3, data, fin: false }] = &drain_outputs(&mut s)[..] else { panic!("one GOAWAY") };
+    assert_eq!(data[..2], [GOAWAY_T as u8, 8]);
+    assert_eq!(data[2..], (LAST | 0b11 << 62).to_be_bytes());
+}
