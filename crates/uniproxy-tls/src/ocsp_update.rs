@@ -4,7 +4,7 @@
 //! HAProxy's ssl_ocsp.c does. The planning functions are pure; [`OcspUpdater::step`] does one
 //! request at a time, so a certificate never has two in flight.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -76,12 +76,14 @@ pub struct OcspUpdater {
     policy: OcspPolicy,
     /// When each certificate's next request is due, seconds since the epoch.
     due: HashMap<String, i64>,
+    /// Those that an operator has asked for. They are updated once, also if nothing is updated by itself.
+    asked: HashSet<String>,
     failures: HashMap<String, u32>,
 }
 
 impl OcspUpdater {
     pub fn new(served: Arc<ServedCerts>, policy: OcspPolicy) -> OcspUpdater {
-        OcspUpdater { served, policy, due: HashMap::new(), failures: HashMap::new() }
+        OcspUpdater { served, policy, due: HashMap::new(), asked: HashSet::new(), failures: HashMap::new() }
     }
 
     /// Runs forever: one request at a time, and a sleep until the next is due, at most a minute. Who
@@ -101,14 +103,16 @@ impl OcspUpdater {
     /// Makes a request for the certificate whose update is due first, if it is due at `now`. Returns
     /// the seconds until the next one is due (0 when there is none to wait for).
     pub async fn step(&mut self, now: i64) -> i64 {
-        let mut candidates = self.served.ocsp_candidates();
-        candidates.retain(|c| self.policy.update || c.wanted);
-        self.forget_gone(&candidates);
-        for name in self.served.take_asked() {
-            if candidates.iter().any(|c| c.name == name) {
-                self.due.insert(name, now);
-            }
+        let asked = self.served.take_asked();
+        self.due.extend(asked.iter().map(|name| (name.clone(), now)));
+        self.asked.extend(asked);
+        if !self.policy.update && self.asked.is_empty() && !self.served.wants_ocsp_update() {
+            self.due.clear();
+            return 60;
         }
+        let mut candidates = self.served.ocsp_candidates();
+        candidates.retain(|c| self.policy.update || c.wanted || self.asked.contains(&c.name));
+        self.forget_gone(&candidates);
         for c in &candidates {
             if !self.due.contains_key(&c.name) {
                 let when = match c.expires {
@@ -126,6 +130,7 @@ impl OcspUpdater {
         }
         if let Some(candidate) = candidates.iter().find(|c| c.name == name) {
             self.update(candidate, now).await;
+            self.asked.remove(&name);
         }
         0
     }
@@ -133,6 +138,7 @@ impl OcspUpdater {
     /// Drops what the certificates no longer have.
     fn forget_gone(&mut self, candidates: &[OcspCandidate]) {
         self.due.retain(|name, _| candidates.iter().any(|c| &c.name == name));
+        self.asked.retain(|name| candidates.iter().any(|c| &c.name == name));
         self.failures.retain(|name, _| candidates.iter().any(|c| &c.name == name));
     }
 
