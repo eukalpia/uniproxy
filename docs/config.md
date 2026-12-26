@@ -474,8 +474,13 @@ listen:
       update: true
       timeout: 5s
   ```
-  Пока только для всех сертификатов сразу: переключателя на один сертификат (`ocsp-update` в
-  crt-list и в crt-store) нет.
+  Один сертификат обновляется и без `update: true`, если так сказано в `cert_options`.
+- `cert_options` — OCSP отдельных сертификатов (`ocsp`, `issuer`, `ocsp-update` в crt-store HAProxy):
+  `cert_options: [{cert: a.pem, ocsp: a.der, issuer: ca.pem, ocsp_update: true}]`. `cert` — путь так,
+  как он записан в `certs`, `default_cert` или у сайта. `ocsp` — файл ответа (DER) вместо
+  `<файл>.ocsp`; `issuer` — PEM издателя, когда в цепочке его нет (без него ответ OCSP не с чем
+  сверить); `ocsp_update` — обновлять ответ этого сертификата. Названный файл должен читаться, иначе
+  это ошибка старта. На строки crt-list `issuer` и `ocsp_update` не действуют.
 - `key_del_ext: true` — ключ файла `foo.crt` ищется как `foo.key`, а не `foo.crt.key` (HAProxy `ssl-load-extra-del-ext`);
   суффиксы `.rsa`, `.ecdsa`, `.dsa` не трогаются. Импорт переносит ключ из строки `ssl-load-extra-del-ext`.
 - Набор по типу ключа: `certs: [site.pem]`, когда файла `site.pem` нет, а есть `site.pem.rsa` и `site.pem.ecdsa`
@@ -497,10 +502,11 @@ listen:
   `acme challenge_ready <сертификат> domain <имя>` работают в административном сокете. Секция
   `crt-store` и глобальный `crt-base` дают файлы в `certs`: `crt "@NAME/REF"` подставляет файл
   записи, относительный путь идёт от `crt-base` (у хранилища свой, он отменяет глобальный). Ключ
-  в другом файле (`key`, с `key-base`) становится парой `{cert, key}`. `ocsp`, `acme` по сертификату,
-  `domains`, `ips`, `generate-dummy`, `keytype`, `bits`, `curves` и `ssl-load-extra-del-ext` импорт
-  не переносит: это ошибка с номером строки и причиной. Самоподписанный сертификат при загрузке
-  UniProxy не выпускает. `issuers-chain-path`
+  в другом файле (`key`, с `key-base`) становится парой `{cert, key}`. `ocsp`, `issuer` и
+  `ocsp-update on` записи становятся `cert_options`; `jwt on` — предупреждение: конвертеры
+  `jwt_verify*` читают PEM по пути из выражения. `acme` с `domains` — записью `crt_store`. `ips`,
+  `sctl`, `bits`, `keytype RSA` и `generate-dummy on` без `acme` — ошибка с номером строки и причиной:
+  самоподписанный сертификат без ACME UniProxy не выпускает. `issuers-chain-path`
   тоже ошибка: UniProxy не достраивает цепочку, в файле должна быть полная. `ssl-load-extra-files`
   с `ocsp` или `sctl` — предупреждение, и импорт не переносит такие файлы; `sctl` не делается совсем. `crl-file` в
   `bind` переносится в `client_auth.crl`.

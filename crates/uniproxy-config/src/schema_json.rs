@@ -522,6 +522,12 @@ fn global_tls_schema() -> Value {
         "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке." },
         "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." },
         "key_del_ext": { "type": "boolean", "description": "Ключ foo.crt ищется как foo.key, а не foo.crt.key (ssl-load-extra-del-ext в HAProxy)." },
+        "cert_options": { "type": "array", "items": object(json!({
+            "cert": { "type": "string", "minLength": 1, "description": "Путь сертификата так, как он записан в certs, default_cert или у сайта." },
+            "ocsp": { "type": "string", "minLength": 1, "description": "Файл ответа OCSP (DER) вместо <файл>.ocsp." },
+            "issuer": { "type": "string", "minLength": 1, "description": "PEM издателя, если его нет в цепочке." },
+            "ocsp_update": { "type": "boolean", "default": false, "description": "Обновлять ответ этого сертификата, даже если tls.ocsp.update выключен." }
+        }), &["cert"]), "description": "OCSP отдельных сертификатов (load ... ocsp, issuer, ocsp-update в crt-store HAProxy)." },
         "acme_dns_check": { "type": "boolean", "default": false, "description": "С dns-01: проверять TXT-запись через резолверы из dns (challenge-ready dns)." },
         "acme_scheduler": { "type": "string", "enum": ["auto", "off"], "default": "auto", "description": "auto: сертификаты продлеваются сами; off: только по команде acme renew (acme.scheduler в HAProxy)." },
         "acme_provider_name": { "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name)." },

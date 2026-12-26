@@ -278,7 +278,10 @@ fn add(certs: &ListenerCerts, pair: &files::Pair, sites: &[String], what: &str) 
         None => pair.name.clone(),
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let add = |ocsp| certs.add_stapled(&pair.name, &pair.cert, &pair.key, sites, ocsp, now);
+    let add = |response| {
+        let staple = uniproxy_tls::Staple { response, issuer: pair.issuer.as_deref(), update: pair.ocsp_update };
+        certs.add_with(&pair.name, &pair.cert, &pair.key, sites, staple, now)
+    };
     // A response gets old by itself: that must not keep the proxy from starting.
     let added = match add(pair.ocsp.as_deref()) {
         Err(e @ uniproxy_tls::Error::Ocsp(_)) => {

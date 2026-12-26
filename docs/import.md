@@ -366,6 +366,13 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 6. **Сокет HTTP на процесс.** Параметры сокета `listen.http` и `listen.https` общие для всех
    `bind` одного вида; разные значения — ошибка.
 
+## `crt-store`: `ocsp`, `issuer`, `ocsp-update`, `jwt`
+
+`load crt FILE ocsp R issuer I ocsp-update on` даёт `tls.cert_options: [{cert: FILE, ocsp: R,
+issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут от `crt-base`, как сам файл.
+`ocsp FILE.ocsp` не пишется: такой файл читается и без настройки. `jwt on` принимается с
+предупреждением: конвертеры `jwt_verify*` берут сертификат по пути из выражения, а не по `alias`.
+
 ## ACME (`acme NAME`, `crt-store` с `acme`)
 
 - Каждая секция `acme NAME` становится секцией `acme: {NAME: ...}` UniProxy. Одна секция, на которую

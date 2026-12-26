@@ -138,7 +138,7 @@ impl Services {
         let spoe = uniproxy_core::agents::compile_registry(config, &acls)?;
         let lookups = Arc::new(servers::lookups(config)?);
         let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups, spoe: &spoe };
-        let files = Files::of(dir).with_del_ext(config.tls.key_del_ext);
+        let files = Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options);
         let mut certs = Arc::new(ServedCerts::default());
         let http = if config.sites.is_empty() { None } else { Some(http(&all, &certs)?) };
         if http.as_ref().is_none_or(|h| h.https.is_none()) {
@@ -204,7 +204,7 @@ impl Services {
         // They write until they are dropped, and then what they hold.
         lifecycle::at_the_end(move || drop(loggers));
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
-        let ocsp = config.tls.ocsp.update.then(|| uniproxy_tls::OcspUpdater::new(certs.clone(), ocsp_policy(&config.tls.ocsp)));
+        let ocsp = (config.tls.ocsp.update || certs.wants_ocsp_update()).then(|| uniproxy_tls::OcspUpdater::new(certs.clone(), ocsp_policy(&config.tls.ocsp)));
         let admin = match &config.listen.admin {
             Some(address) => {
                 let shared = admin_listener(address, &config.listen.admin_opts)?;
@@ -432,7 +432,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
             TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
         }
     }
-    let (files, certs) = (Files::of(dir).with_del_ext(config.tls.key_del_ext), Arc::new(ServedCerts::default()));
+    let (files, certs) = (Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options), Arc::new(ServedCerts::default()));
     for t in &config.tcp {
         tcp_tls(t, config, &certs, files)?;
     }
@@ -547,7 +547,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?.with_lookups(all.lookups.clone());
     let (mut https, mut http3, mut acme) = (None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
-    if let Some((h, address)) = certs::https(config, certs, Files::of(dir).with_del_ext(config.tls.key_del_ext))?.zip(config.listen.https.as_ref()) {
+    if let Some((h, address)) = certs::https(config, certs, Files::of(dir).with_del_ext(config.tls.key_del_ext).with_options(&config.tls.cert_options))?.zip(config.listen.https.as_ref()) {
         if let Some(a) = &h.acme {
             svc = svc.with_acme_challenges(a.challenges.clone());
         }

@@ -208,32 +208,40 @@ pub(crate) struct Certified {
     pub(crate) names: Vec<String>,
     /// The checked response that is stapled, when there is one.
     pub(crate) staple: Option<ocsp::Good>,
+    /// The issuer of the leaf when the chain does not have it (HAProxy's `issuer`): only OCSP uses it.
+    pub(crate) issuer: Option<CertificateDer<'static>>,
+    /// The responses of this certificate are updated even when the process-wide switch is off.
+    pub(crate) ocsp_update: bool,
 }
 
 impl Certified {
     /// The same certificate without its stapled response.
     pub(crate) fn unstapled(&self) -> Certified {
         let key = CertifiedKey { cert: self.key.cert.clone(), key: self.key.key.clone(), ocsp: None };
-        Certified { key: Arc::new(key), names: self.names.clone(), staple: None }
+        Certified { key: Arc::new(key), names: self.names.clone(), staple: None, issuer: self.issuer.clone(), ocsp_update: self.ocsp_update }
     }
 
     /// The CertID (SHA-1) of the leaf as its issuer, the second certificate of the chain, names it.
     pub(crate) fn cert_id(&self) -> Option<crate::ocsp_der::CertId> {
-        let chain = &self.key.cert;
-        let leaf = crate::ocsp_der::cert(chain.first()?.as_ref())?;
-        let issuer = crate::ocsp_der::cert(chain.get(1)?.as_ref())?;
+        let leaf = crate::ocsp_der::cert(self.key.cert.first()?.as_ref())?;
+        let issuer = crate::ocsp_der::cert(self.issuer_der()?.as_ref())?;
         Some(crate::ocsp_der::CertId::of(&leaf, &issuer, crate::ocsp_der::Hash::Sha1))
     }
 
+    /// The issuer of the leaf: the one that was given, else the second certificate of the chain.
+    pub(crate) fn issuer_der(&self) -> Option<&CertificateDer<'static>> {
+        self.issuer.as_ref().or_else(|| self.key.cert.get(1))
+    }
+
     /// The same certificate with `response` stapled to it, if the response is good for it at `now`.
-    /// The issuer is the second certificate of the chain: a response is checked against it.
+    /// A response is checked against the issuer (see [`issuer_der`](Self::issuer_der)).
     pub(crate) fn staple(&self, response: &[u8], now: i64) -> Result<Certified, ocsp::Refusal> {
         let chain = &self.key.cert;
         let leaf = chain.first().ok_or(ocsp::Refusal::Malformed)?;
-        let issuer = chain.get(1).ok_or(ocsp::Refusal::NoIssuer)?;
+        let issuer = self.issuer_der().ok_or(ocsp::Refusal::NoIssuer)?;
         let good = ocsp::check(response, leaf, issuer, now)?;
         let key = CertifiedKey { cert: chain.clone(), key: self.key.key.clone(), ocsp: Some(response.to_vec()) };
-        Ok(Certified { key: Arc::new(key), names: self.names.clone(), staple: Some(good) })
+        Ok(Certified { key: Arc::new(key), names: self.names.clone(), staple: Some(good), issuer: self.issuer.clone(), ocsp_update: self.ocsp_update })
     }
 
     /// Whether it is good for the site `host`, which may be a wildcard itself.
@@ -261,7 +269,7 @@ pub(crate) fn certified_from_pem(cert: &[u8], key: &[u8]) -> Result<Certified, E
     let ck = CertifiedKey::new(chain, signing);
     ck.keys_match()?;
     let names = dns_names(&ck.cert[0])?;
-    Ok(Certified { key: Arc::new(ck), names, staple: None })
+    Ok(Certified { key: Arc::new(ck), names, staple: None, issuer: None, ocsp_update: false })
 }
 
 /// Whether `pem` holds a private key, so that it needs no separate key file.
@@ -397,7 +405,7 @@ mod tests {
 
     fn certified(names: &[&str], alg: SignatureAlgorithm, scheme: SignatureScheme) -> Certified {
         let key = Arc::new(CertifiedKey::new(Vec::new(), Arc::new(Only(alg, scheme))));
-        Certified { key, names: names.iter().map(|n| n.to_string()).collect(), staple: None }
+        Certified { key, names: names.iter().map(|n| n.to_string()).collect(), staple: None, issuer: None, ocsp_update: false }
     }
 
     fn rsa(names: &[&str]) -> Certified {

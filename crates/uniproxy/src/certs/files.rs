@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
-use uniproxy_config::model::{CertRef, ClientAuth};
+use uniproxy_config::model::{CertOptions, CertRef, ClientAuth};
 use uniproxy_tls::{ClientSetup, LiveConfig, Certs, ServedCerts, TlsParams};
 
 /// Reads files. A relative path starts from the directory of the configuration.
@@ -13,6 +13,8 @@ pub(crate) struct Files<'a> {
     dir: &'a Path,
     /// The key of `foo.crt` is `foo.key`, and not `foo.crt.key`.
     key_del_ext: bool,
+    /// `tls.cert_options`.
+    options: &'a [CertOptions],
 }
 
 /// A certificate and its key: the name they are served under (the path), and both as PEM.
@@ -25,6 +27,9 @@ pub(super) struct Pair {
     /// The OCSP response in `<cert>.ocsp`, DER, when there is one (HAProxy's `ssl-load-extra-files
     /// ocsp`, which is on by default there).
     pub(super) ocsp: Option<Vec<u8>>,
+    /// The PEM of the issuer, from `cert_options`.
+    pub(super) issuer: Option<Vec<u8>>,
+    pub(super) ocsp_update: bool,
 }
 
 /// What clients must show: the CA file and the revocation list, by the names the configuration
@@ -60,12 +65,17 @@ impl ClientPem {
 impl<'a> Files<'a> {
     /// `dir`: that of the configuration, if it is in a file.
     pub(crate) fn of(dir: Option<&'a Path>) -> Files<'a> {
-        Files { dir: dir.unwrap_or(Path::new("")), key_del_ext: false }
+        Files { dir: dir.unwrap_or(Path::new("")), key_del_ext: false, options: &[] }
     }
 
     /// `ssl-load-extra-del-ext`: the key of `foo.crt` is looked up as `foo.key`.
     pub(crate) fn with_del_ext(self, on: bool) -> Files<'a> {
         Files { key_del_ext: on, ..self }
+    }
+
+    /// `tls.cert_options`, which apply to whatever names one of their certificates.
+    pub(crate) fn with_options(self, options: &'a [CertOptions]) -> Files<'a> {
+        Files { options, ..self }
     }
 
     /// A path of the configuration as the process uses it: a relative one starts from the directory
@@ -85,7 +95,13 @@ impl<'a> Files<'a> {
     /// `<cert>.key`.
     pub(super) fn pair(&self, cert: &Path, key: Option<&Path>, what: &str) -> Result<Pair, String> {
         let name = cert.display().to_string();
-        let ocsp = self.ocsp_beside(cert, what)?;
+        let options = self.options.iter().find(|o| o.cert == cert);
+        let ocsp = match options.and_then(|o| o.ocsp.as_deref()) {
+            Some(path) => Some(self.read(path, what)?),
+            None => self.ocsp_beside(cert, what)?,
+        };
+        let issuer = options.and_then(|o| o.issuer.as_deref()).map(|path| self.read(path, what)).transpose()?;
+        let ocsp_update = options.is_some_and(|o| o.ocsp_update);
         // A bundle member keeps its suffix (HAProxy: del-ext "won't try to remove them").
         let bundle_member = matches!(cert.extension().and_then(|e| e.to_str()), Some("rsa" | "ecdsa" | "dsa"));
         let beside = if self.key_del_ext && !bundle_member { cert.with_extension("key") } else { PathBuf::from(format!("{name}.key")) };
@@ -98,7 +114,7 @@ impl<'a> Files<'a> {
                 self.read(&beside, what).map_err(|e| format!("{e} (и в {name} ключа нет)"))?
             }
         };
-        Ok(Pair { name, key_file, cert, key, ocsp })
+        Ok(Pair { name, key_file, cert, key, ocsp, issuer, ocsp_update })
     }
 
     /// `<cert>.ocsp`, if it exists.
@@ -246,6 +262,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(with.unwrap().ocsp.as_deref(), Some(&[0x30, 0x03, 0x0a, 0x01, 0x02][..]));
         assert!(without.unwrap().ocsp.is_none());
+    }
+
+    #[test]
+    fn the_options_of_a_certificate_name_its_response_and_issuer_files() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-cert-options-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ck = rcgen::generate_simple_self_signed(vec!["a.test".to_string()]).unwrap();
+        std::fs::write(dir.join("a.pem"), format!("{}{}", ck.cert.pem(), ck.signing_key.serialize_pem())).unwrap();
+        std::fs::write(dir.join("a.pem.ocsp"), b"beside").unwrap();
+        std::fs::write(dir.join("named.der"), b"named").unwrap();
+        std::fs::write(dir.join("ca.pem"), b"issuer").unwrap();
+        let mut options = [CertOptions { cert: "a.pem".into(), ocsp: Some("named.der".into()), issuer: Some("ca.pem".into()), ocsp_update: true }];
+        let pair = Files::of(Some(&dir)).with_options(&options).pair(Path::new("a.pem"), None, "tls.certs").unwrap();
+        assert_eq!((pair.ocsp.as_deref(), pair.issuer.as_deref(), pair.ocsp_update), (Some(&b"named"[..]), Some(&b"issuer"[..]), true));
+        options[0].ocsp = Some("missing.der".into());
+        let missing = Files::of(Some(&dir)).with_options(&options).pair(Path::new("a.pem"), None, "tls.certs");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(missing.is_err_and(|e| e.contains("missing.der")), "a file that is named must be there");
     }
 
     #[test]

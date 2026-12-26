@@ -5365,8 +5365,8 @@
   note: "относительный путь идёт от каталога конфига UniProxy, а HAProxy — от текущего каталога; у crt-store свой crt-base, глобальный на его записи не действует"
 "crt-store/crt-store":
   status: partial
-  ours: "crates/uniproxy-import/src/certstore.rs (build, apply); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base (crates/uniproxy-import/tests/store_acme.rs)"
-  note: "записи переносятся в tls.certs или в сертификат сайта; load ... acme NAME с domains, alias, generate-dummy, keytype ECDSA, curves становятся tls.crt_store (файл записи не переносится). Без ocsp, issuer, sctl, ocsp-update, jwt; ips и keytype RSA — ошибка; bind на запись ACME — ошибка (сайт берёт ACME через tls: {acme: NAME})"
+  ours: "crates/uniproxy-import/src/certstore.rs (build, apply); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
+  note: "записи переносятся в tls.certs, в сертификат сайта, в tls.cert_options и tls.crt_store. Нет: sctl, ips, bits и keytype RSA, generate-dummy без acme; bind на запись ACME получает сайт через tls: {acme: NAME}"
 "crt-store/key-base":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (store_line, load); тесты uniproxy-import tests/store_acme.rs a_store_key_base_is_the_directory_of_a_relative_key, tests/cert_files.rs"
@@ -5377,8 +5377,8 @@
   note: "отменяет глобальный crt-base для своих записей, как в HAProxy; относительный путь — от каталога конфига UniProxy"
 "crt-store/load":
   status: partial
-  ours: "crates/uniproxy-import/src/certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, a_store_key_named_file_key_is_the_convention_and_is_accepted, tests/cert_files.rs"
-  note: "load crt FILE с alias и key; load ... acme NAME domains ... переносится в tls.crt_store; ips, bits и keytype RSA — ошибка с номером строки; ocsp, ocsp-update, issuer, sctl, jwt — ошибка"
+  ours: "certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate"
+  note: "crt, key, alias, ocsp, issuer, ocsp-update, jwt, acme, domains, generate-dummy, keytype ECDSA, curves; нет ips, sctl, bits, keytype RSA"
 "crt-store/crt":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load), crates/uniproxy/src/certs/files.rs (pair); тесты crt_store_entries_are_referenced_by_alias_and_start_from_their_base, a_store_key_that_is_not_the_file_key_is_a_pair_of_the_site, a_key_in_another_file_is_served_with_its_certificate"
@@ -5387,6 +5387,42 @@
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load, lookup); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
   note: "ссылка crt \"@NAME/ALIAS\" или \"@/ALIAS\" для безымянного хранилища; повтор alias в хранилище — ошибка"
+"crt-store/acme":
+  status: done
+  ours: "certstore.rs (load, acme_entries) -> tls.crt_store (crates/uniproxy/src/certs/acme.rs); тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section"
+  note: "пока сертификат не выдан, отдаётся временный; файл записи не переносится: UniProxy хранит выданный у себя"
+"crt-store/domains":
+  status: done
+  ours: "certstore.rs (load) -> tls.crt_store[].domains; тест a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section"
+  note: "первое имя — CN, как в HAProxy"
+"crt-store/generate-dummy":
+  status: partial
+  ours: "tls.crt_store[].generate_dummy; тесты a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section, jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
+  note: "только вместе с acme (временный сертификат с заданным ключом); без acme — ошибка"
+"crt-store/keytype":
+  status: partial
+  ours: "certstore.rs (load); тест ips_and_rsa_in_a_crt_store_acme_entry_are_errors_with_their_line"
+  note: "ECDSA с acme; RSA — ошибка: UniProxy не создаёт ключи RSA"
+"crt-store/curves":
+  status: partial
+  ours: "certstore.rs (load) -> tls.crt_store[].curves; тест a_crt_store_acme_entry_becomes_a_tls_crt_store_entry_and_names_its_section"
+  note: "P-256 и P-384 с acme; других кривых нет"
+"crt-store/ocsp":
+  status: done
+  ours: "tls.cert_options[].ocsp -> crates/uniproxy/src/certs/files.rs (pair); тесты the_options_of_a_certificate_name_its_response_and_issuer_files, ocsp_issuer_and_ocsp_update_of_a_load_become_the_options_of_that_certificate"
+  note: "ответ проверяется при загрузке; негодный не отдаётся (в журнале), названный, но отсутствующий файл — ошибка"
+"crt-store/issuer":
+  status: done
+  ours: "tls.cert_options[].issuer -> crates/uniproxy-tls/src/cert.rs (issuer_der); тест an_issuer_given_beside_the_chain_lets_the_response_be_asked_for_and_stapled"
+  note: "издатель только для OCSP, в цепочку рукопожатия не добавляется"
+"crt-store/ocsp-update":
+  status: done
+  ours: "tls.cert_options[].ocsp_update -> crates/uniproxy-tls/src/ocsp_update.rs; тест with_the_process_switch_off_only_a_certificate_that_asks_is_updated"
+  note: "off при общем tls.ocsp.update: true не исключает сертификат из обновления"
+"crt-store/jwt":
+  status: partial
+  ours: "certstore.rs (load); тест jwt_on_is_taken_with_a_warning_and_generate_dummy_off_is_the_default"
+  note: "отметка не нужна: jwt_verify* читает PEM по пути; имя записи (alias, crt-base) в выражении не подставляется"
 "crt-store/key":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load, apply) -> crates/uniproxy/src/certs/files.rs (pair); тесты tests/cert_files.rs a_crt_store_key_elsewhere_becomes_a_site_certificate_with_its_key, the_convention_key_next_to_the_file_is_not_a_pair; uniproxy/tests/cert_pairs.rs"

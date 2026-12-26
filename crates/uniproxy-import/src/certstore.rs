@@ -1,11 +1,14 @@
 //! `crt-store` (configuration.txt 12.7) and the global `crt-base`: the certificate files that a
 //! `crt "@NAME/REF"` reference names, and the directory that relative `crt` paths start from.
 //!
-//! A `load crt FILE` line becomes a file of `tls.certs`. Its key is the file's `FILE.key` (the
-//! convention of UniProxy), so `key` is kept only when it is exactly that. The other load options
-//! (`ocsp`, `acme`, `domains`, ...) are errors, as are `key-base` and a `key` elsewhere.
+//! A `load crt FILE` line becomes a file of `tls.certs`, or a `{cert, key}` pair when its key is
+//! elsewhere than `FILE.key`. `ocsp`, `issuer` and `ocsp-update` become `tls.cert_options`; `acme`
+//! with its options becomes `tls.crt_store`. What UniProxy cannot do is an error.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+
+use uniproxy_config::model::CertOptions;
 
 use crate::interp::{CertSource, Ctx, GlobalOpts, Proxy};
 use crate::bases::{self, join};
@@ -33,6 +36,10 @@ pub struct Entry {
     pub line: usize,
     /// `acme NAME ...`: the certificate is issued by that section, for these names.
     pub acme: Option<AcmeLoad>,
+    /// `ocsp` and `issuer`, as written, and `ocsp-update on`.
+    pub ocsp: Option<String>,
+    pub issuer: Option<String>,
+    pub ocsp_update: bool,
 }
 
 /// The options of a `load` line that make it an ACME certificate.
@@ -152,7 +159,7 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
         cx.diags.error(d.line, "load crt: нужен путь к файлу");
         return None;
     };
-    let mut entry = Entry { file: file.text.clone(), alias: None, key: None, line: d.line, acme: None };
+    let mut entry = Entry { file: file.text.clone(), alias: None, key: None, line: d.line, acme: None, ocsp: None, issuer: None, ocsp_update: false };
     let mut key: Option<&Word> = None;
     let (mut acme_section, mut domains, mut generate_dummy, mut keytype, mut curves) = (None::<String>, Vec::<String>::new(), None::<bool>, false, None::<&'static str>);
     let mut curves_text: Option<&Word> = None;
@@ -165,6 +172,23 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             "key" => key = Some(value),
             "alias" => entry.alias = Some(value.text.clone()),
             "acme" => acme_section = Some(value.text.clone()),
+            "ocsp" => entry.ocsp = Some(value.text.clone()),
+            "issuer" => entry.issuer = Some(value.text.clone()),
+            "ocsp-update" | "jwt" => {
+                let on = match value.text.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        cx.diags.error(d.line, format!("{} {other}: нужно on или off", opt.text));
+                        return None;
+                    }
+                };
+                if opt.is("ocsp-update") {
+                    entry.ocsp_update = on;
+                } else if on {
+                    cx.diags.warn(d.line, "jwt on: конвертеры jwt_verify* читают PEM по пути, указанному в выражении (не по alias и не от crt-base)");
+                }
+            }
             "domains" => domains = value.text.split(',').map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect(),
             "generate-dummy" => match value.text.as_str() {
                 "on" => generate_dummy = Some(true),
@@ -222,8 +246,8 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
         }
         cx.diags.warn(d.line, "файл записи acme не переносится: UniProxy выпускает сертификат сам и пишет его в свой каталог");
         entry.acme = Some(AcmeLoad { section, domains, generate_dummy: generate_dummy.unwrap_or(false), curves });
-    } else if !domains.is_empty() || generate_dummy.is_some() || keytype || curves.is_some() {
-        cx.diags.error(d.line, "load: domains, generate-dummy, keytype и curves нужны с acme NAME");
+    } else if !domains.is_empty() || generate_dummy == Some(true) || keytype || curves.is_some() {
+        cx.diags.error(d.line, "load: domains, generate-dummy, keytype и curves переносятся только с acme NAME");
         return None;
     }
     Some(entry)
@@ -234,16 +258,12 @@ fn valid_section(name: &str) -> bool {
     name.len() <= 32 && name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Why a load option of `crt-store` is not carried over. The certificates of a site come from its
-/// names and its files; UniProxy makes no certificate of its own at load, no ACME per certificate,
-/// and no OCSP or SCT.
+/// Why a load option of `crt-store` is not carried over.
 fn unsupported_load_reason(option: &str) -> &'static str {
     match option {
         "ips" => "IP-адреса в сертификате ACME пока не переносятся (RFC 8738 не сделан)",
         "bits" => "UniProxy не создаёт ключи RSA",
-        "ocsp" | "ocsp-update" | "issuer" => "OCSP не делается",
-        "sctl" => "SCT не делается",
-        "jwt" => "JWT-сертификаты не делаются",
+        "sctl" => "SCT не делается: TLS-библиотека не умеет отдавать это расширение",
         _ => "такой параметр не поддерживается",
     }
 }
@@ -379,6 +399,30 @@ pub fn acme_entries(stores: &Stores) -> Vec<CrtStoreOut> {
         for e in &stores[name].entries {
             if let Some(a) = &e.acme {
                 out.push(CrtStoreOut { alias: e.alias.clone(), section: a.section.clone(), domains: a.domains.clone(), generate_dummy: a.generate_dummy, curves: a.curves, line: e.line });
+            }
+        }
+    }
+    out
+}
+
+/// `tls.cert_options`: what the entries of every store say of the OCSP of their certificates, by
+/// the path that `tls.certs` and the sites name them with. The first entry of a path wins.
+pub fn cert_options(stores: &Stores, globals: &GlobalOpts) -> Vec<CertOptions> {
+    let global = bases::of(globals).crt;
+    let mut names: Vec<&String> = stores.keys().collect();
+    names.sort();
+    let mut out: Vec<CertOptions> = Vec::new();
+    for name in names {
+        let store = &stores[name];
+        let base = store.crt_base.as_deref().or(global.as_deref());
+        for e in store.entries.iter().filter(|e| e.acme.is_none()) {
+            let cert = PathBuf::from(join(base, &e.file));
+            // `<cert>.ocsp` is read without being named.
+            let beside = format!("{}.ocsp", cert.display());
+            let ocsp = e.ocsp.as_deref().map(|p| join(base, p)).filter(|p| *p != beside).map(PathBuf::from);
+            let issuer = e.issuer.as_deref().map(|p| PathBuf::from(join(base, p)));
+            if (ocsp.is_some() || issuer.is_some() || e.ocsp_update) && !out.iter().any(|o| o.cert == cert) {
+                out.push(CertOptions { cert, ocsp, issuer, ocsp_update: e.ocsp_update });
             }
         }
     }

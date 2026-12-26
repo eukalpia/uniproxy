@@ -1293,6 +1293,39 @@
           "maxLength": 256,
           "type": "string"
         },
+        "cert_options": {
+          "description": "OCSP отдельных сертификатов (load ... ocsp, issuer, ocsp-update в crt-store HAProxy).",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "cert": {
+                "description": "Путь сертификата так, как он записан в certs, default_cert или у сайта.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "issuer": {
+                "description": "PEM издателя, если его нет в цепочке.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "ocsp": {
+                "description": "Файл ответа OCSP (DER) вместо <файл>.ocsp.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "ocsp_update": {
+                "default": false,
+                "description": "Обновлять ответ этого сертификата, даже если tls.ocsp.update выключен.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "cert"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "certificate_compression": {
           "default": true,
           "description": "Отдавать сертификаты сжатыми (RFC 8879) тем, кто умеет их раскрыть.",

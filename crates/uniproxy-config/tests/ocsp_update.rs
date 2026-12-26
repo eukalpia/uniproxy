@@ -48,3 +48,14 @@ fn a_minimum_above_the_maximum_and_a_bad_proxy_are_errors() {
     let e = errors(&format!("tls:\n  ocsp:\n    updat: on\n{SITE}"));
     assert!(e.contains("updat"), "an unknown key is named: {e}");
 }
+
+#[test]
+fn the_ocsp_of_one_certificate_is_read_and_a_second_entry_of_it_is_an_error() {
+    let c = load(&format!("tls:\n  cert_options: [{{cert: a.pem, ocsp: a.der, issuer: ca.pem, ocsp_update: true}}, {{cert: b.pem}}]\n{SITE}"));
+    let [a, b] = c.tls.cert_options.as_slice() else { panic!("two entries: {:?}", c.tls.cert_options) };
+    assert_eq!((a.cert.to_str(), a.ocsp.as_ref().and_then(|p| p.to_str()), a.issuer.as_ref().and_then(|p| p.to_str()), a.ocsp_update), (Some("a.pem"), Some("a.der"), Some("ca.pem"), true));
+    assert!(b.ocsp.is_none() && b.issuer.is_none() && !b.ocsp_update);
+    assert!(errors(&format!("tls:\n  cert_options: [{{cert: a.pem}}, {{cert: a.pem}}]\n{SITE}")).contains("дважды"));
+    assert!(errors(&format!("tls:\n  cert_options: [{{ocsp: a.der}}]\n{SITE}")).contains("cert"));
+    assert!(errors(&format!("tls:\n  cert_options: [{{cert: a.pem, oscp: a.der}}]\n{SITE}")).contains("oscp"));
+}

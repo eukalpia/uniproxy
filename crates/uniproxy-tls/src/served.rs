@@ -7,6 +7,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+
 use crate::book::{CertBook, Listing, Status};
 use crate::cert::{CertStore, ReloadableCerts};
 use crate::error::Error;
@@ -93,6 +96,19 @@ pub struct OcspCandidate {
     pub url: String,
     /// When the stapled response stops being good (after its margin), if there is one.
     pub expires: Option<i64>,
+    /// The file asked for updates itself (`ocsp_update`).
+    pub wanted: bool,
+}
+
+/// What the configuration says of the OCSP of one certificate file.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Staple<'a> {
+    /// A DER response to staple.
+    pub response: Option<&'a [u8]>,
+    /// The PEM of the issuer, when the chain does not have it.
+    pub issuer: Option<&'a [u8]>,
+    /// Its responses are updated, whatever the process-wide switch says.
+    pub update: bool,
 }
 
 /// The certificate files of the process. The admin endpoint shows and changes them.
@@ -161,8 +177,18 @@ impl ListenerCerts {
     /// issuer in the chain at `now` (seconds since the epoch). A response that is not good for the
     /// certificate is an error, and the certificate is not added.
     pub fn add_stapled(&self, name: &str, cert: &[u8], key: &[u8], sites: &[String], response: Option<&[u8]>, now: i64) -> Result<Vec<String>, Error> {
+        self.add_with(name, cert, key, sites, Staple { response, issuer: None, update: false }, now)
+    }
+
+    /// As [`add_stapled`](Self::add_stapled), with what the configuration says of this file's OCSP.
+    pub fn add_with(&self, name: &str, cert: &[u8], key: &[u8], sites: &[String], staple: Staple<'_>, now: i64) -> Result<Vec<String>, Error> {
         let mut certified = crate::cert::certified_from_pem(cert, key)?;
-        if let Some(response) = response {
+        certified.ocsp_update = staple.update;
+        if let Some(issuer) = staple.issuer {
+            let issuer = CertificateDer::from_pem_slice(issuer).map_err(|e| Error::Pem(format!("issuer: {e}")))?;
+            certified.issuer = Some(issuer);
+        }
+        if let Some(response) = staple.response {
             certified = certified.staple(response, now).map_err(|r| Error::Ocsp(r.to_string()))?;
         }
         let others = sites.iter().filter(|s| !certified.covers(s)).cloned().collect();
@@ -276,6 +302,11 @@ impl ServedCerts {
         Ok(())
     }
 
+    /// Whether some certificate asks for the update of its responses by itself.
+    pub fn wants_ocsp_update(&self) -> bool {
+        self.state().book.certs().iter().any(|(_, cert)| cert.ocsp_update)
+    }
+
     /// The certificates that have an OCSP responder, for the automatic update.
     pub fn ocsp_candidates(&self) -> Vec<OcspCandidate> {
         let state = self.state();
@@ -286,9 +317,9 @@ impl ServedCerts {
             .filter_map(|(name, cert)| {
                 let chain = &cert.key.cert;
                 let leaf = chain.first()?.as_ref().to_vec();
-                let issuer = chain.get(1)?.as_ref().to_vec();
+                let issuer = cert.issuer_der()?.as_ref().to_vec();
                 let url = crate::ocsp_der::aia_ocsp_uri(&crate::ocsp_der::cert(&leaf)?)?;
-                Some(OcspCandidate { name, leaf, issuer, url, expires: cert.staple.map(|g| g.expires()) })
+                Some(OcspCandidate { name, leaf, issuer, url, expires: cert.staple.map(|g| g.expires()), wanted: cert.ocsp_update })
             })
             .collect()
     }

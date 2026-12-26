@@ -318,6 +318,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     }
     built.acme = acme;
     built.crt_store = crt_store;
+    built.cert_options = certstore::cert_options(&stores, &globals);
     built.acme_scheduler = globals.acme_scheduler.as_ref().map(|(v, _)| v.clone());
     Some(built)
 }

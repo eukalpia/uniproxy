@@ -658,7 +658,7 @@ pub fn render(built: &Built) -> String {
     acl_block(&mut out, "  ", &built.front.acls);
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
-    if let Some(t) = listen::tls(&built.tls, built.ocsp.as_deref(), &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme, &built.crt_store, built.acme_scheduler.as_deref(), built.key_del_ext) {
+    if let Some(t) = listen::tls(&built.tls, built.ocsp.as_deref(), &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme, &built.crt_store, &built.cert_options, built.acme_scheduler.as_deref(), built.key_del_ext) {
         out.push_str(&t);
     }
     if let Some(a) = listen::acme_sections(&built.acme, &built.crt_store) {

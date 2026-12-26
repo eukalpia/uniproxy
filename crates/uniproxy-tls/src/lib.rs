@@ -75,6 +75,7 @@ pub use live::{ListenerTls, LiveConfig};
 pub use presented::Presented;
 pub use served::{ListenerCerts, OcspCandidate, ServedCerts, StapleRow, UpdateState, UpdateStatus};
 pub use ocsp_update::{OcspPolicy, OcspUpdater};
+pub use served::Staple;
 pub use revocation::{Checked, Revocations, Standing};
 pub use tickets::TicketKeys;
 pub use sigalgs::{

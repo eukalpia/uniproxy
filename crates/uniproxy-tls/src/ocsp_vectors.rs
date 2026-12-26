@@ -139,7 +139,7 @@ impl Pki {
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key.to_vec()));
         let signing = rustls::crypto::ring::sign::any_supported_type(&key).unwrap();
         let key = std::sync::Arc::new(rustls::sign::CertifiedKey::new(chain, signing));
-        crate::cert::Certified { key, names: vec!["a.test".to_string()], staple: None }
+        crate::cert::Certified { key, names: vec!["a.test".to_string()], staple: None, issuer: None, ocsp_update: false }
     }
 
     /// The certificate and key of a named signer.
