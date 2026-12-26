@@ -1,6 +1,7 @@
 //! Running the binary.
 #![allow(dead_code)]
 
+pub mod master;
 pub mod tls;
 
 use std::io::{Read, Write};

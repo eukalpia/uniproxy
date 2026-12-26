@@ -18,3 +18,7 @@ libc = { workspace = true }
 [[test]]
 name = "all"
 path = "tests/all.rs"
+
+[[test]]
+name = "inherit"
+path = "tests/inherit.rs"

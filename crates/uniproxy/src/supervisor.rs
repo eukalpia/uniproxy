@@ -16,7 +16,7 @@
 
 use std::ffi::OsStr;
 use std::io::{Read, Write as _};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
@@ -33,7 +33,7 @@ use uniproxy_io::unix::SocketFile;
 use uniproxy_quic::generation::{self, Generation, Generations};
 
 use crate::certs::{Files, wants_https};
-use crate::cli::Args;
+use crate::cli::{self, Args};
 use crate::notify::{self, Systemd};
 use crate::{http3, log_forward, sockopts};
 use uniproxy_rt::note;
@@ -145,7 +145,7 @@ impl Open {
             Place::Stream(addr) => (addr, true),
             Place::Udp(addr) => (addr.into(), false),
         };
-        let socks = inherit::open_inheritable(place, count, &opts).map_err(|e| sockopts::listen_error(addr, &e))?;
+        let socks = inherit::open(place, count, &opts).map_err(|e| sockopts::listen_error(addr, &e))?;
         Ok(Open { place, opts, _file: SocketFile::of(addr).filter(|_| file), socks })
     }
 }
@@ -176,9 +176,9 @@ impl Listeners {
         self.open.retain(|o| !matches!(&o.place, Place::Stream(addr) if closed.contains(addr)));
     }
 
-    fn env(&self) -> String {
-        let list: Vec<(Place, Vec<i32>)> = self.open.iter().map(|o| (o.place, o.socks.iter().map(AsRawFd::as_raw_fd).collect())).collect();
-        inherit::encode(&list)
+    /// The sockets by their addresses, for the worker.
+    fn fds(&self) -> Vec<(Place, Vec<RawFd>)> {
+        self.open.iter().map(|o| (o.place, o.socks.iter().map(AsRawFd::as_raw_fd).collect())).collect()
     }
 }
 
@@ -215,7 +215,7 @@ impl Workers {
     fn start(&mut self, listeners: &Listeners, text: &Arc<str>, reload: bool) -> Result<Worker, String> {
         let place = listeners.http3.then(|| self.generations.of_next_worker()).transpose().map_err(|e| format!("http3: {e}"))?;
         let generation = place.as_ref().map(Generation::number);
-        let started = start_worker(&self.args, &listeners.env(), text, place, reload, &self.master_id);
+        let started = start_worker(&self.args, &listeners.fds(), text, place, reload, &self.master_id);
         if started.is_err() {
             self.forget(generation);
         }
@@ -232,19 +232,10 @@ impl Workers {
     }
 }
 
-/// Closes an inheritable descriptor when dropped so error paths never leak it.
-struct InheritableFd(std::os::fd::RawFd);
-
-impl Drop for InheritableFd {
-    fn drop(&mut self) {
-        inherit::close(self.0);
-    }
-}
-
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
-fn start_worker(args: &[String], env: &str, text: &Arc<str>, place: Option<Generation>, reload: bool, master_id: &str) -> Result<(Child, File), String> {
+fn start_worker(args: &[String], listeners: &[(Place, Vec<RawFd>)], text: &Arc<str>, place: Option<Generation>, reload: bool, master_id: &str) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
-    let wfd = InheritableFd(wfd);
+    let mut fds: Vec<RawFd> = listeners.iter().flat_map(|(_, fds)| fds).copied().chain([wfd.as_raw_fd()]).collect();
     let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
     command.args(args).env(WORKER_ENV, "1").env(MASTER_ENV, master_id);
     notify::ENV.iter().for_each(|name| _ = command.env_remove(name));
@@ -252,14 +243,17 @@ fn start_worker(args: &[String], env: &str, text: &Arc<str>, place: Option<Gener
         command.env(RELOAD_ENV, "1");
     }
     if let Some(place) = &place {
-        command.env(generation::ENV, place.pass_on().map_err(|e| format!("http3: {e}"))?);
+        let (env, ends) = place.pass_on().map_err(|e| format!("http3: {e}"))?;
+        command.env(generation::ENV, env);
+        fds.extend(ends);
     }
-    let mut child = command
-        .env(inherit::ENV, env)
-        .env(inherit::READY_ENV, wfd.0.to_string())
+    command
+        .env(inherit::ENV, inherit::encode(listeners))
+        .env(inherit::READY_ENV, wfd.as_raw_fd().to_string())
         .env(CONFIG_ENV, "1")
-        .stdin(Stdio::piped())
-        .spawn()
+        .stdin(Stdio::piped());
+    // What it is not told of it does not get: nobody would serve a port that a reload has removed.
+    let mut child = inherit::spawn_with(&mut command, fds)
         .map_err(|e| format!("cannot start the worker: {e}"))?;
     drop(place);
     drop(wfd);
@@ -349,7 +343,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
 
     // The worker gets our arguments and the text of the configuration: the master needs only the
     // addresses from it, and the file of the state.
-    let args_of_worker = std::env::args().skip(1).chain(["--no-supervisor".into()]).collect();
+    let args_of_worker = cli::of_worker(std::env::args().skip(1), args.threads);
     let master_id = uniproxy_acl::fetch::uuid_v7().ok_or("master_id: the clock is before 1970")?;
     let mut workers = Workers { args: args_of_worker, generations: Generations::default(), master_id };
     // The text that the worker runs with.

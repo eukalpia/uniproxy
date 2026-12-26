@@ -94,6 +94,13 @@ impl Source {
     }
 }
 
+/// What a master that was started with `own` gives its workers. The number of threads is the one that it has
+/// opened its sockets for: the system may give the program fewer processors later (a limit of the
+/// container), and a worker that counted them anew would leave some of the sockets without a reader.
+pub(crate) fn of_worker(own: impl Iterator<Item = String>, threads: usize) -> Vec<String> {
+    own.chain(["--threads".into(), threads.to_string(), "--no-supervisor".into()]).collect()
+}
+
 /// Parses the arguments (without the program name). `exists` tells whether a file is there.
 pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -> bool) -> Result<Command, String> {
     let (mut config, mut to, mut listen) = (None, None, None);
@@ -176,6 +183,15 @@ mod tests {
         assert_eq!(args("--threads=3").threads, 3);
         let none = parse(std::iter::empty(), |_| false).unwrap_err();
         assert!(none.contains("-c FILE") && none.contains("--to 127.0.0.1:3000"), "{none}");
+    }
+
+    #[test]
+    fn a_worker_has_the_threads_of_its_master() {
+        for own in ["-c a.yaml", "-c a.yaml --threads 2", "--threads=9 --config=a.yaml"] {
+            let line = of_worker(own.split(' ').map(str::to_string), 5).join(" ");
+            let of_worker = args(&line);
+            assert_eq!((of_worker.threads, of_worker.no_supervisor, of_worker.source), (5, true, Source::File("a.yaml".into())), "{line}");
+        }
     }
 
     #[test]
