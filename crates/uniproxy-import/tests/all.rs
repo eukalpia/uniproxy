@@ -47,6 +47,7 @@ mod healthcheck_section;
 mod health_wire;
 mod invariants;
 mod listen;
+mod listeners;
 mod log_forwards;
 mod mailers;
 mod monitor;

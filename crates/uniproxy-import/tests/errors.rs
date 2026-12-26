@@ -57,10 +57,10 @@ fn use_backend_to_missing_backend_is_error() {
 }
 
 #[test]
-fn same_host_with_other_rules_in_two_frontends_is_error() {
+fn same_host_with_other_rules_in_two_frontends_of_one_address_is_error() {
     let src = format!(
         "{BASE}frontend other\n\
-         \x20   bind :443 ssl crt /etc/ssl/a.pem\n\
+         \x20   bind :8080\n\
          \x20   mode http\n\
          \x20   acl h hdr(host) -i a.example.com\n\
          \x20   acl p path_beg /api\n\

@@ -168,9 +168,11 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
 /// Два listener-а на одном порту с пересекающимися адресами — ошибка. Проверяем заранее, чтобы
 /// сообщить, какие именно listener-ы конфликтуют, а не получить общую ошибку проверки YAML.
 fn check_listeners(built: &routes::Built, diags: &mut Diags) {
-    let web = [("HTTP", &built.http), ("HTTPS", &built.https)];
+    let main = [("HTTP", &built.http), ("HTTPS", &built.https)].into_iter().filter_map(|(name, l)| l.as_ref().map(|(a, o)| (name.to_string(), a, o)));
+    let more = built.more.iter().map(|l| (format!("{} ({})", l.name, if l.tls { "HTTPS" } else { "HTTP" }), &l.address, &l.opts));
+    // (The addresses of one of them have been sorted out.)
     let mut all: Vec<(String, uniproxy_config::model::Address)> =
-        web.into_iter().filter_map(|(name, a)| Some((name.to_string(), a.clone()?))).collect();
+        main.chain(more).flat_map(|(name, first, opts)| opts.all(first).map(move |a| (name.clone(), a.clone()))).collect();
     for l in &built.tcp {
         all.push((format!("TCP {}", emit::addr(&l.listen)), l.listen.clone()));
     }

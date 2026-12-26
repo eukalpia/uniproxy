@@ -1,13 +1,12 @@
 //! `stats enable` and its like: the page of a section becomes a route of the sites, before the other
 //! routes, as HAProxy looks at `stats uri` before it chooses a backend.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use uniproxy_config::model::{Action, ByName, HeaderRules, Matcher, Route, Site, StatsPage, TcpListener};
+use uniproxy_config::model::{Action, ByName, HeaderRules, Matcher, NamedText, Route, RuleText, Site, StatsPage, TcpListener};
 use uniproxy_config::stats_guard;
 
-use super::front_rules::FrontRules;
 use super::rules::{rule_text, verbatim_texts};
 use crate::interp::{Ctx, HttpRule, Mode, Proxy};
 
@@ -16,32 +15,13 @@ pub(super) fn is_all(p: &Proxy) -> bool {
     p.stats.line.is_some() && p.mode == Mode::Http && p.is_frontend() && p.servers.is_empty() && p.uses.is_empty() && p.default_backend.is_none()
 }
 
-/// The sections without those pages that have an address which nothing else listens on: there is one
-/// address for HTTP and one for HTTPS. Nothing but the page is lost, and it is said. If there is a page
-/// left, the servers keep their names for it.
-pub(super) fn with_an_address(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Vec<Proxy> {
-    let of = |all: bool, ssl: bool| {
-        let sections = proxies.iter().filter(move |p| p.is_frontend() && p.mode == Mode::Http && is_all(p) == all);
-        sections.flat_map(|p| &p.binds).find(move |b| b.ssl == ssl).map(|b| &b.addr)
-    };
-    let used = [false, true].map(|ssl| of(false, ssl).or_else(|| of(true, ssl)));
-    let is_heard = |p: &Proxy| p.binds.iter().all(|b| used[usize::from(b.ssl)] == Some(&b.addr));
-    let mut kept = Vec::with_capacity(proxies.len());
-    for p in proxies {
-        if is_all(p) && !is_heard(p) {
-            cx.diags.warn(p.line, format!("страница статистики на отдельном адресе ({}) не переносится: UniProxy слушает один адрес HTTP и один HTTPS. Поставьте маршрут stats на нужный сайт или включите listen.admin", addresses(p)));
-        } else {
-            kept.push(p.clone());
-        }
+/// The sections: if there is a page, their servers keep their names for it.
+pub(super) fn with_names(proxies: &[Proxy]) -> Vec<Proxy> {
+    let mut all = proxies.to_vec();
+    if all.iter().any(|p| p.stats.line.is_some()) {
+        all.iter_mut().flat_map(|p| &mut p.servers).for_each(|s| s.params.more.keeps_name = true);
     }
-    if kept.iter().any(|p| p.stats.line.is_some()) {
-        kept.iter_mut().flat_map(|p| &mut p.servers).for_each(|s| s.params.more.keeps_name = true);
-    }
-    kept
-}
-
-fn addresses(p: &Proxy) -> String {
-    p.binds.iter().map(|b| b.addr.to_string()).collect::<Vec<_>>().join(", ")
+    all
 }
 
 /// The route of the page of `p`, for whatever request; `None`: it has none.
@@ -102,13 +82,14 @@ pub(super) fn of_backend(front: &Proxy, back: &Proxy, matcher: &Matcher, cx: &mu
 }
 
 /// Without a login the page says that it is for all, and lets nobody change anything.
-pub(super) fn guard(site: &mut Site, front: &FrontRules, cx: &mut Ctx<'_>) {
+/// `rules`: those on the clients of its address, with their ACLs.
+pub(super) fn guard(site: &mut Site, rules: &[RuleText], acls: &[NamedText], cx: &mut Ctx<'_>) {
     let judged: Vec<Option<(bool, bool)>> = site
         .routes
         .iter()
         .map(|r| {
             let Action::Stats(page) = &r.action else { return None };
-            let guarded = stats_guard::is_guarded(site, r, &front.rules, &front.acls);
+            let guarded = stats_guard::is_guarded(site, r, rules, acls);
             Some((guarded, guarded || stats_guard::admin_is_guarded(page, &site.acls)))
         })
         .collect();
@@ -141,13 +122,14 @@ pub(super) fn is_lost(lost: &Site, kept: &Site, same_transport: bool, cx: &mut C
 }
 
 /// Puts the names of the frontends and routes here in the place of those of HAProxy.
-pub(super) fn scopes(sites: &mut [Site], tcp: &[TcpListener], proxies: &[Proxy], cx: &mut Ctx<'_>) {
+/// `fronts`: what each section of `mode http` with an address is called here.
+pub(super) fn scopes(sites: &mut [Site], tcp: &[TcpListener], proxies: &[Proxy], fronts: &HashMap<String, Vec<String>>, cx: &mut Ctx<'_>) {
     let routes: HashSet<String> = sites.iter().flat_map(|s| &s.routes).filter_map(|r| r.name.as_ref()).map(|n| n.name.clone()).collect();
     let mut said = HashSet::new();
     for page in sites.iter_mut().flat_map(|s| &mut s.routes).filter_map(|r| if let Action::Stats(p) = &mut r.action { Some(p) } else { None }) {
         let mut scope: Vec<String> = Vec::new();
         for name in std::mem::take(&mut page.scope) {
-            let mut here = names_of(&name, &routes, tcp, proxies);
+            let mut here = names_of(&name, &routes, tcp, proxies, fronts);
             if here.is_empty() {
                 if said.insert((page.line, name.clone())) {
                     cx.diags.warn(page.line, format!("stats scope {name}: такого имени в статистике UniProxy нет"));
@@ -163,13 +145,9 @@ pub(super) fn scopes(sites: &mut [Site], tcp: &[TcpListener], proxies: &[Proxy],
 }
 
 /// What the section `name` is called in the statistics.
-fn names_of(name: &str, routes: &HashSet<String>, tcp: &[TcpListener], proxies: &[Proxy]) -> Vec<String> {
-    let mut out = Vec::new();
+fn names_of(name: &str, routes: &HashSet<String>, tcp: &[TcpListener], proxies: &[Proxy], fronts: &HashMap<String, Vec<String>>) -> Vec<String> {
+    let mut out = fronts.get(name).cloned().unwrap_or_default();
     for p in proxies.iter().filter(|p| p.name.as_deref() == Some(name)) {
-        if p.is_frontend() && p.mode == Mode::Http {
-            out.extend(p.binds.iter().any(|b| !b.ssl).then(|| "http".to_owned()));
-            out.extend((p.binds.iter().any(|b| b.ssl) || !p.quic.is_empty()).then(|| "https".to_owned()));
-        }
         if p.is_frontend() && p.mode == Mode::Tcp {
             out.extend(p.binds.iter().filter(|b| tcp.iter().any(|l| l.listen == b.addr)).map(|b| format!("tcp:{}", b.addr)));
         }

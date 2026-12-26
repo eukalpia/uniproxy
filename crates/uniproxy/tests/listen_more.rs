@@ -268,3 +268,29 @@ fn the_check_tells_what_is_wrong_with_an_address() {
     let (good, said) = check("more-check", &of("\":8099\"", page));
     assert!(good && said.contains("сайт *@x: страница статистики / открыта всем"), "{said}");
 }
+
+/// A haproxy.cfg with several frontends, from the importer to the clients.
+#[test]
+fn frontends_on_several_ports_come_across_from_haproxy() {
+    let (web, inside, stats) = (free_port(), free_port(), free_port());
+    let server = |name: &str| format!("http-request redirect location https://{name}/ code 302");
+    let src = format!(
+        "defaults\n    mode http\n\
+         frontend web\n    bind 127.0.0.1:{web}\n    {}\n    default_backend none\n\
+         frontend internal\n    bind 127.0.0.1:{inside}\n    acl home src 127.0.0.1\n    tcp-request connection reject unless home\n    {}\n    default_backend none\n\
+         listen stats\n    bind 127.0.0.1:{stats}\n    stats enable\n    stats uri /\n    stats http-request auth unless {{ src 127.0.0.1 }}\n\
+         backend none\n    server s1 127.0.0.1:9\n",
+        server("web"),
+        server("inside")
+    );
+    let made = uniproxy_import::convert(&src, "haproxy.cfg", None);
+    let yaml = made.yaml.unwrap_or_else(|| panic!("{:#?}", made.diagnostics));
+    let _running = start(&write_config("more-imported", &yaml));
+    assert_eq!((at(web, "any.test"), at(inside, "any.test")), ("web".into(), "inside".into()));
+    let mut s = connect(stats);
+    s.write_all(b"GET /;csv HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+    let mut said = String::new();
+    s.read_to_string(&mut said).unwrap();
+    let of = |name: &str| said.lines().filter(|l| l.starts_with(&format!("{name},FRONTEND,"))).count();
+    assert_eq!((of("http"), of("internal"), of("stats"), of("web")), (1, 1, 1, 0), "{said}");
+}

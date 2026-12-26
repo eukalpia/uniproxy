@@ -1,5 +1,5 @@
 //! Listeners: socket options of HTTP and HTTPS, the TLS settings and client certificates.
-//! UniProxy has one listener per port, so all binds of one kind must agree.
+//! UniProxy has one listener for the addresses of a frontend, so all its binds of one kind must agree.
 use crate::interp::{Bind, Ctx, Proxy};
 use uniproxy_config::model::{ClientAuth, ListenOptions, TlsPolicy};
 
@@ -28,8 +28,23 @@ pub(super) fn limit(n: Option<(u64, usize)>, what: &str, cx: &mut Ctx<'_>) -> Op
     Some(n.min(10_000_000) as u32)
 }
 
-pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, label: &str, cx: &mut Ctx<'_>) {
+/// Adds the options of a bind to those of its listener. `both_families`: its address stands for those of
+/// IPv4 and of IPv6, so `v4v6` and `v6only` of the one or the other say nothing any more. `several`: the
+/// listener has more than one address, and in HAProxy each of them has a name.
+pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, both_families: bool, several: bool, cx: &mut Ctx<'_>) {
+    let label = if b.ssl { "HTTPS" } else { "HTTP" };
     let mut sock = sock_of(p, b, cx);
+    if both_families {
+        (sock.v4v6, sock.v6only) = (false, false);
+    }
+    if let Some((first, first_line)) = slot
+        && several
+        && first.names != sock.names
+        && (ListenOptions { names: first.names.clone(), ..sock.clone() }) == *first
+    {
+        cx.diags.warn(b.line, format!("name, id и guid-prefix этого bind опущены: у слушателя с несколькими адресами они одни, как в строке {first_line}"));
+        sock.names = first.names.clone();
+    }
     if let Some((first, first_line)) = slot
         && (&first.keepalive, first.nolinger) != (&sock.keepalive, sock.nolinger)
     {

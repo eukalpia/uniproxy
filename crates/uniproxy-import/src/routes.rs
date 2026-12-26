@@ -22,6 +22,7 @@ mod host;
 mod http;
 mod http3;
 mod listen;
+mod listeners;
 pub use self::listen::SniPolicy;
 mod logs;
 mod persist;
@@ -41,6 +42,7 @@ mod validate;
 pub(crate) use self::bandwidth::limits;
 use self::front_rules::FrontRules;
 use self::http::http_frontend;
+use self::listeners::{Front, Listeners, Shelf, on_transport};
 use self::logs::site_log;
 use self::tcp::tcp_frontend;
 use crate::extras::CacheDef;
@@ -48,23 +50,22 @@ use crate::resolvers::ResolversDef;
 use crate::interp::quic::{Http3Limits, QuicBind};
 use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, MailersDef, PeersDef, Site, SpoeEngine, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
+use uniproxy_config::model::{Address, BandwidthDef, CertRef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, MailersDef, MoreListen, PeersDef, Site, SpoeEngine, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Built {
     /// `None`: в исходном конфиге такого bind нет, порт не открывается.
-    pub http: Option<Address>,
-    pub https: Option<Address>,
-    /// Socket options of the HTTP and HTTPS listeners (object form of listen).
-    pub http_opts: ListenOptions,
-    pub https_opts: ListenOptions,
+    pub http: Option<(Address, ListenOptions)>,
+    pub https: Option<(Address, ListenOptions)>,
+    /// `listen.more`: the frontends with addresses of their own.
+    pub more: Vec<MoreListen>,
     /// What the HTTPS listener speaks: the default where there is none.
     pub tls: TlsPolicy,
     /// The value of `tls.ocsp`.
     pub ocsp: Option<String>,
     /// tls.certs: the files and directories that the frontends with a set of certificates use.
-    pub tls_certs: Vec<uniproxy_config::model::CertRef>,
+    pub tls_certs: Vec<CertRef>,
     /// tls.crt_lists: the crt-list files of the HTTPS frontends.
     pub tls_crt_lists: Vec<std::path::PathBuf>,
     /// tls.default_cert, of the HTTPS frontends.
@@ -148,7 +149,7 @@ pub fn build(
     resolvers: &HashMap<String, ResolversDef>,
     cx: &mut Ctx<'_>,
 ) -> Built {
-    let proxies = &*stats_page::with_an_address(proxies, cx);
+    let proxies = &*stats_page::with_names(proxies);
     let page_names: HashSet<String> = pages.iter().map(|p| p.name.clone()).collect();
     let lists: HashSet<String> = userlists.iter().map(|u| u.name.clone()).collect();
     let backends: HashMap<&str, &Proxy> = proxies
@@ -160,125 +161,22 @@ pub fn build(
     let stick_tables = stick::tables(proxies, cx);
     // From now on a rule for a table that is not there is an error.
     cx.acls = cx.acls.clone().with_tables(stick_tables.iter().map(|t| t.name.clone()));
-    let front = front_rules::of(proxies, globals.tune.quic.listen != Some(false), &lists, cx);
 
-    let mut http: Option<(Address, usize)> = None;
-    let mut https: Option<(Address, usize)> = None;
-    let mut http_opts: listen::Slot<ListenOptions> = None;
-    let mut https_opts: listen::Slot<ListenOptions> = None;
-    let mut tls: listen::Slot<TlsPolicy> = None;
-    // The set of certificates of tls.certs: one for the whole config, from the frontends that use one.
-    let mut tls_certs: Option<(Vec<uniproxy_config::model::CertRef>, usize)> = None;
-    // The same for tls.crt_lists: the crt-list files of the HTTPS frontends.
-    let mut tls_crt_lists: Option<(Vec<std::path::PathBuf>, usize)> = None;
-    let mut sni: listen::Slot<listen::SniPolicy> = None;
-    let mut sites: Vec<Site> = Vec::new();
-    let mut site_transport: Vec<(bool, bool, usize)> = Vec::new();
-    let mut to_https = None;
-    let mut site_line: HashMap<String, usize> = HashMap::new();
+    let mut fronts: Vec<Front<'_>> = Vec::new();
     let mut tcp: Vec<TcpListener> = Vec::new();
     // The TCP frontends that name each backend, with their lines: a backend used by more than one
     // gets a pool of its own in each, so the limits of its servers are not shared.
     let mut tcp_users: HashMap<String, Vec<usize>> = HashMap::new();
     // The backends whose `id` and `guid` a TCP route already has.
     let mut tcp_idents: HashSet<String> = HashSet::new();
-    let mut quic: Vec<QuicBind> = Vec::new();
 
     for p in proxies.iter().filter(|p| p.is_frontend()) {
         match p.mode {
             Mode::Http => {
-                for b in &p.binds {
-                    let slot = if b.ssl { &mut https } else { &mut http };
-                    let label = if b.ssl { "HTTPS" } else { "HTTP" };
-                    let sock = if b.ssl { &mut https_opts } else { &mut http_opts };
-                    listen::merge_sock(sock, p, b, label, cx);
-                    if b.ssl {
-                        listen::merge_tls(&mut tls, b, cx);
-                    }
-                    match slot {
-                        None => *slot = Some((b.addr.clone(), b.line)),
-                        Some((addr, _)) if *addr == b.addr => {}
-                        Some((addr, first)) => {
-                            let msg = format!(
-                                "несколько {label}-адресов не переносится: UniProxy слушает один адрес {label} (уже {}, строка {first})",
-                                addr_text(addr)
-                            );
-                            cx.diags.error(b.line, msg);
-                        }
-                    }
-                }
-                http3::frontend(p, &mut quic, cx);
-                if p.binds.iter().any(|b| b.ssl) {
-                    let policy = site::sni_of(p, cx);
-                    listen::merge_sni(&mut sni, policy, p.line, cx);
-                }
-                let crt_lists = site::crt_lists_of(p);
-                let path_bases = crate::bases::of(globals);
-                for file in &crt_lists {
-                    crate::crt_list_file::refuse_relative_names(&file.display().to_string(), p.line, cx.base_dir, &path_bases, cx);
-                }
-                if !crt_lists.is_empty() {
-                    match &tls_crt_lists {
-                        None => tls_crt_lists = Some((crt_lists, p.line)),
-                        Some((first, _)) if *first == crt_lists => {}
-                        Some((_, first_line)) => cx.diags.error(
-                            p.line,
-                            format!("у фронтендов разные crt-list (первый на строке {first_line}): UniProxy держит один набор tls.crt_lists"),
-                        ),
-                    }
-                }
-                if let Some(paths) = site::pool_of(p) {
-                    match &tls_certs {
-                        None => tls_certs = Some((paths, p.line)),
-                        Some((first, _)) if *first == paths => {}
-                        Some((_, first_line)) => cx.diags.error(
-                            p.line,
-                            format!("у фронтендов разные наборы сертификатов (первый на строке {first_line}): UniProxy держит один набор tls.certs"),
-                        ),
-                    }
-                }
                 let logs = site_log(p, globals, cx);
-                to_https = to_https.or_else(|| plain::to_https(p));
-                let front_plain = p.binds.iter().any(|b| !b.ssl);
-                let front_tls = p.binds.iter().any(|b| b.ssl);
-                for (mut site, line) in http_frontend(p, &backends, caches, &lists, &page_names, cx) {
-                    site.log = logs.clone();
-                    stats_page::guard(&mut site, &front, cx);
-                    if let Some(first) = site_line.get(&site.host) {
-                        // Пара фронтендов HTTP и HTTPS с одинаковыми правилами — один сайт.
-                        let twin_idx = sites.iter().position(|s| s.host == site.host);
-                        if let Some(idx) = twin_idx
-                            && same_but_tls(&sites[idx], &site)
-                        {
-                            if sites[idx].tls == TlsMode::Off {
-                                sites[idx].tls = site.tls;
-                            }
-                            site_transport[idx].0 |= front_plain;
-                            site_transport[idx].1 |= front_tls;
-                            continue;
-                        }
-                        if let Some(idx) = twin_idx
-                            && (stats_page::is_page_only(&site) || stats_page::is_page_only(&sites[idx]))
-                        {
-                            let same_transport = (front_plain, front_tls) == (site_transport[idx].0, site_transport[idx].1);
-                            if !stats_page::is_page_only(&site) {
-                                std::mem::swap(&mut sites[idx], &mut site);
-                                site_transport[idx] = (front_plain, front_tls, line);
-                            }
-                            stats_page::is_lost(&site, &sites[idx], same_transport, cx);
-                            continue;
-                        }
-                        let msg = format!(
-                            "хост {} уже обслуживается фронтендом на строке {first}: UniProxy держит один набор маршрутов на хост",
-                            site.host
-                        );
-                        cx.diags.error(line, msg);
-                        continue;
-                    }
-                    site_line.insert(site.host.clone(), line);
-                    site_transport.push((front_plain, front_tls, line));
-                    sites.push(site);
-                }
+                let mut sites = http_frontend(p, &backends, caches, &lists, &page_names, cx);
+                sites.iter_mut().for_each(|(site, _)| site.log = logs.clone());
+                fronts.push(Front { p, sites });
             }
             Mode::Tcp => {
                 for name in tcp::backend_names(p) {
@@ -303,14 +201,46 @@ pub fn build(
     }
     tcp::share_note(&tcp_users, cx);
 
+    let listeners = Listeners::of(&fronts, cx);
+    let main_of = |i: usize| (fronts[i].p, listeners.main_of(i));
+    let on_main: Vec<_> = (0..fronts.len()).map(main_of).filter(|(_, (http, https))| *http || *https).collect();
+    let front = front_rules::of(&on_main, globals.tune.quic.listen != Some(false), &lists, cx);
+    let mut quic: Vec<QuicBind> = Vec::new();
+    for (i, f) in fronts.iter().enumerate() {
+        // (What another address may not have is told of with it.)
+        if listeners.main_of(i).1 || !f.p.binds.iter().any(|b| b.ssl) {
+            http3::frontend(f.p, &mut quic, cx);
+        }
+    }
+    let tls = tls_of_all(&fronts, &listeners, globals, cx);
+    let mut to_https = None;
+    let mut shelf = Shelf::default();
+    for (i, f) in fronts.iter().enumerate() {
+        let on @ (http, https) = listeners.main_of(i);
+        if !http && !https {
+            continue;
+        }
+        if http {
+            to_https = to_https.or_else(|| plain::to_https(f.p));
+        }
+        for (site, line) in f.sites.iter().cloned() {
+            let mut site = on_transport(site, https);
+            stats_page::guard(&mut site, &front.rules, &front.acls, cx);
+            shelf.put(site, line, on, cx);
+        }
+    }
+    let Shelf { mut sites, transport } = shelf;
+    let (http, https) = (listeners.main(false), listeners.main(true));
     if http.is_some() && https.is_some() {
-        plain::keep_apart(&mut sites, &site_transport, to_https.as_ref(), cx);
+        plain::keep_apart(&mut sites, &transport, to_https.as_ref(), cx);
     } else if to_https.as_ref().is_some_and(|r| r.always) && sites.is_empty() {
         cx.diags.warn(0, "фронтенд только перенаправляет на HTTPS, а фронтенда с TLS нет: переносить нечего");
     }
+    let (more, of_more) = listeners.more(&fronts, &lists, cx);
+    sites.extend(of_more);
 
     let (h3_listen, h3_limits) = http3::finish(&quic, &globals.tune.quic, cx);
-    let tls_policy = tls.map_or_else(|| cx.tls_defaults.all.clone(), |(t, _)| t);
+    let tls_policy = tls.policy.map_or_else(|| cx.tls_defaults.all.clone(), |(t, _)| t);
     // `tcp[].tls` inherits top-level `tls.ticket_keys` when decoding YAML unless tickets are off.
     if tls_policy.ticket_keys.is_some() {
         for (l, src_line) in tcp.iter().zip(
@@ -331,7 +261,8 @@ pub fn build(
         }
     }
     share::backends(&mut sites);
-    stats_page::scopes(&mut sites, &tcp, proxies, cx);
+    let names: HashMap<String, Vec<String>> = fronts.iter().enumerate().filter_map(|(i, f)| Some((f.p.name.clone()?, listeners.names_of(i)))).collect();
+    stats_page::scopes(&mut sites, &tcp, proxies, &names, cx);
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
     let dns = dns::build(proxies, resolvers, globals.acme_dns_check, cx);
@@ -340,15 +271,14 @@ pub fn build(
     Built {
         mailers: Vec::new(),
         peers: Vec::new(),
-        http: http.map(|(a, _)| a),
-        https: https.map(|(a, _)| a),
-        http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
-        https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
+        http,
+        https,
+        more,
         ocsp: cx.tls_defaults.ocsp.written(),
         tls: tls_policy,
-        tls_certs: tls_certs.map(|(paths, _)| paths).unwrap_or_default(),
-        tls_crt_lists: tls_crt_lists.map(|(paths, _)| paths).unwrap_or_default(),
-        sni: sni.map(|(policy, _)| policy).unwrap_or_default(),
+        tls_certs: tls.certs.map(|(paths, _)| paths).unwrap_or_default(),
+        tls_crt_lists: tls.crt_lists.map(|(paths, _)| paths).unwrap_or_default(),
+        sni: tls.sni.map(|(policy, _)| policy).unwrap_or_default(),
         acme: Vec::new(),
         cert_options: Vec::new(),
         crt_store: Vec::new(),
@@ -388,14 +318,66 @@ pub fn build(
     }
 }
 
+/// What `tls` of the output says of all listeners, from the binds of all frontends: each with the line that
+/// has said it first.
+#[derive(Default)]
+struct Tls {
+    policy: listen::Slot<TlsPolicy>,
+    /// `tls.certs`: one set for the whole configuration, from the frontends that use one.
+    certs: listen::Slot<Vec<CertRef>>,
+    /// `tls.crt_lists`, the same way.
+    crt_lists: listen::Slot<Vec<std::path::PathBuf>>,
+    sni: listen::Slot<listen::SniPolicy>,
+}
+
+fn tls_of_all(fronts: &[Front<'_>], listeners: &Listeners, globals: &GlobalOpts, cx: &mut Ctx<'_>) -> Tls {
+    let mut tls = Tls::default();
+    // What the main address says goes first: its default certificate is that of the others too.
+    let (main, others): (Vec<_>, Vec<_>) = fronts.iter().enumerate().filter(|(_, f)| f.p.binds.iter().any(|b| b.ssl)).partition(|(i, _)| listeners.main_of(*i).1);
+    let main_ones = main.len();
+    for (n, (_, f)) in main.into_iter().chain(others).enumerate() {
+        let p = f.p;
+        p.binds.iter().filter(|b| b.ssl).for_each(|b| listen::merge_tls(&mut tls.policy, b, cx));
+        let mut policy = site::sni_of(p, cx);
+        let own = |s: &Site| s.host == "*" && matches!((&s.tls, &policy.default_cert), (TlsMode::Manual { cert, .. }, Some(CertRef::Path(p) | CertRef::Pair { cert: p, .. })) if p == cert);
+        if n >= main_ones && f.sites.iter().any(|(s, _)| own(s)) {
+            // The site `*` of an address of its own shows its certificate to whoever asks for nobody.
+            policy.default_cert = tls.sni.as_ref().and_then(|(first, _)| first.default_cert.clone());
+        }
+        listen::merge_sni(&mut tls.sni, policy, p.line, cx);
+        let path_bases = crate::bases::of(globals);
+        let crt_lists = site::crt_lists_of(p);
+        for file in &crt_lists {
+            crate::crt_list_file::refuse_relative_names(&file.display().to_string(), p.line, cx.base_dir, &path_bases, cx);
+        }
+        if !crt_lists.is_empty() {
+            match &tls.crt_lists {
+                None => tls.crt_lists = Some((crt_lists, p.line)),
+                Some((first, _)) if *first == crt_lists => {}
+                Some((_, first_line)) => cx.diags.error(
+                    p.line,
+                    format!("у фронтендов разные crt-list (первый на строке {first_line}): UniProxy держит один набор tls.crt_lists"),
+                ),
+            }
+        }
+        if let Some(paths) = site::pool_of(p) {
+            match &tls.certs {
+                None => tls.certs = Some((paths, p.line)),
+                Some((first, _)) if *first == paths => {}
+                Some((_, first_line)) => cx.diags.error(
+                    p.line,
+                    format!("у фронтендов разные наборы сертификатов (первый на строке {first_line}): UniProxy держит один набор tls.certs"),
+                ),
+            }
+        }
+    }
+    tls
+}
+
 /// Отличаются ли сайты только TLS (и местом в исходном файле).
 fn same_but_tls(a: &Site, b: &Site) -> bool {
     let text = |s: &Site| crate::emit::site_text(&Site { tls: TlsMode::Off, ..s.clone() });
     (a.tls == TlsMode::Off || b.tls == TlsMode::Off || a.tls == b.tls) && text(a) == text(b)
-}
-
-fn addr_text(a: &Address) -> String {
-    a.to_string()
 }
 
 /// Цель маршрутизации по умолчанию: `default_backend`, а для `listen` — сам себя.
