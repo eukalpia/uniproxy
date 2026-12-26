@@ -247,7 +247,7 @@ impl Engine {
             sni,
             alpn: conn.alpn_protocol().map(<[u8]>::to_vec),
             peer_cert: peers.and_then(|c| c.first()).map(|c| c.clone().into_owned()),
-            chain: peers.filter(|_| kept.certs).map(|c| c.iter().flat_map(|d| d.as_ref().iter().copied()).collect()),
+            chain: peers.filter(|_| kept.certs).map(joined),
             hello: self.hello.borrow_mut().take(),
             negotiated,
             presented: self.presented.take(),
@@ -505,6 +505,13 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// The certificates one after the other. What is no element of DER (the verifier passes over it) is left out: nobody
+/// could tell where the next one begins.
+pub(crate) fn joined(chain: &[CertificateDer<'_>]) -> Vec<u8> {
+    let is_whole = |der: &&CertificateDer<'_>| crate::ocsp_der::whole(der, crate::ocsp_der::SEQUENCE).is_some();
+    chain.iter().filter(is_whole).flat_map(|der| der.iter().copied()).collect()
 }
 
 /// A buffer for a receive that is expected to bring `n` bytes. A connection that rests waits with
