@@ -133,12 +133,19 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                 if !super::valid_header_name(&n.text.to_ascii_lowercase()) {
                     cx.diags.error(line, format!("http-check send hdr: имя заголовка \"{}\" недопустимо", n.text));
                     return;
+                if v.text.chars().any(char::is_control) {
+                    cx.diags.error(line, format!("http-check send hdr {}: значение содержит управляющие символы", n.text));
+                    return;
+                }
                 }
                 if n.text.eq_ignore_ascii_case("host") {
                     req.host = Some(v.text.clone());
                 } else {
                     req.headers.push((n.text.clone(), v.text.clone()));
                 }
+                } else if super::errorpages::has_header(&req.headers, &n.text) {
+                    cx.diags.error(line, format!("http-check send hdr {}: заголовок задан дважды, а у проверки UniProxy он один", n.text));
+                    return;
                 i += 3;
             }
             other => {

@@ -10,8 +10,14 @@ pub(super) fn errorfile(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
     };
     if let Some(code) = status_code(code, line, "errorfile", cx) {
         let action = ErrorAction::File(file.text.clone().into());
-        p.errors.push((ErrorEntry { code, action }, line));
+        set(p, code, action, line);
     }
+}
+
+/// The last page for a code is the one that counts, also over one of `defaults`.
+fn set(p: &mut Proxy, code: u16, action: ErrorAction, line: usize) {
+    p.errors.retain(|(e, _)| e.code != code);
+    p.errors.push((ErrorEntry { code, action }, line));
 }
 
 /// `http-error status <code> [content-type <type>] [errorfile <file> | string <text>] [hdr <name> <value>]*`.
@@ -54,14 +60,23 @@ pub(super) fn http_error(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
                     cx.diags.error(line, format!("http-error hdr: имя \"{name}\" недопустимо"));
                     return;
                 }
-                // HAProxy drops these in an error reply and warns; the proxy writes them itself.
-                if ["content-length", "transfer-encoding", "content-type"].iter().any(|h| name.eq_ignore_ascii_case(h)) {
+                // HAProxy drops these in an error reply and warns; the proxy writes them itself. (So it does
+                // with `connection`.)
+                if ["content-length", "transfer-encoding", "content-type", "connection"].iter().any(|h| name.eq_ignore_ascii_case(h)) {
                     cx.diags.warn(line, format!("http-error hdr {name}: заголовок игнорируется, как в HAProxy: ответ с ошибкой задаёт его UniProxy сам"));
                     i += 3;
                     continue;
                 }
                 if v.text.contains('%') {
                     cx.diags.error(line, "http-error hdr: значение в формате журнала не переносится: UniProxy пишет значение как есть");
+                    return;
+                }
+                if v.text.chars().any(char::is_control) {
+                    cx.diags.error(line, format!("http-error hdr {name}: значение содержит управляющие символы"));
+                    return;
+                }
+                if has_header(&headers, name) {
+                    cx.diags.error(line, format!("http-error hdr {name}: заголовок задан дважды, а у страницы UniProxy он один"));
                     return;
                 }
                 headers.push((name.to_string(), v.text.clone()));
@@ -141,7 +156,7 @@ pub(super) fn http_error(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
             return;
         }
     };
-    p.errors.push((ErrorEntry { code, action }, line));
+    set(p, code, action, line);
 }
 
 pub(super) fn errorloc(p: &mut Proxy, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
@@ -158,7 +173,12 @@ pub(super) fn errorloc(p: &mut Proxy, kw: &str, args: &[Word], line: usize, cx: 
         return;
     }
     let action = ErrorAction::Loc { url: url.text.clone(), code: redirect };
-    p.errors.push((ErrorEntry { code, action }, line));
+    set(p, code, action, line);
+}
+
+/// Whether a header is in the list, whose names are keys in the output.
+pub(super) fn has_header(headers: &[(String, String)], name: &str) -> bool {
+    headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
 }
 
 fn status_code(w: &Word, line: usize, kw: &str, cx: &mut Ctx<'_>) -> Option<u16> {
