@@ -157,6 +157,20 @@ fn a_scope_names_what_the_sections_are_called_here() {
 }
 
 #[test]
+fn the_servers_on_a_page_have_their_names() {
+    let names = |cfg: &Config| -> Vec<Option<String>> {
+        let of_sites = cfg.sites.iter().flat_map(|s| &s.routes).filter_map(|r| r.action.proxy()).flat_map(|p| &p.backends);
+        of_sites.chain(cfg.tcp.iter().flat_map(|t| &t.pool.backends)).map(|b| b.name.clone()).collect()
+    };
+    let db = "listen db\n    bind :5432\n    mode tcp\n    server d1 10.0.0.3:5432\n";
+    let (cfg, _) = ok(&format!("{}{db}", web("    stats enable\n")));
+    assert_eq!(names(&cfg), [Some("s1".to_owned()), Some("d1".to_owned())]);
+    // Without a page nothing changes.
+    let (cfg, _) = ok(&format!("{}{db}", web("")));
+    assert_eq!(names(&cfg), [None, None]);
+}
+
+#[test]
 fn nobody_gets_the_right_to_change_servers_without_a_login() {
     let (cfg, d) = ok(&listen("    stats enable\n    stats admin if TRUE\n"));
     assert!(first(&cfg).1.admin.is_empty() && has_warning(&d, 5, "stats admin без входа"), "{d:#?}");

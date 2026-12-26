@@ -17,7 +17,8 @@ pub(super) fn is_all(p: &Proxy) -> bool {
 }
 
 /// The sections without those pages that have an address which nothing else listens on: there is one
-/// address for HTTP and one for HTTPS. Nothing but the page is lost, and it is said.
+/// address for HTTP and one for HTTPS. Nothing but the page is lost, and it is said. If there is a page
+/// left, the servers keep their names for it.
 pub(super) fn with_an_address(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Vec<Proxy> {
     let of = |all: bool, ssl: bool| {
         let sections = proxies.iter().filter(move |p| p.is_frontend() && p.mode == Mode::Http && is_all(p) == all);
@@ -32,6 +33,9 @@ pub(super) fn with_an_address(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Vec<Proxy>
         } else {
             kept.push(p.clone());
         }
+    }
+    if kept.iter().any(|p| p.stats.line.is_some()) {
+        kept.iter_mut().flat_map(|p| &mut p.servers).for_each(|s| s.params.more.keeps_name = true);
     }
     kept
 }
