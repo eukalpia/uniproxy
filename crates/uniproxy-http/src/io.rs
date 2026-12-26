@@ -147,27 +147,32 @@ pub async fn read_head<S: AsyncStream>(
 /// A client that sends nothing for longer than this rests.
 const SOON: Duration = Duration::from_secs(1);
 
-/// [`read_head`] from a client who may take their time. `None`: nothing has come for a while, and `buf`
-/// is gone. Else `began` is set when the first byte is there.
+/// [`read_head`] from a client who may take their time: `first` for the first byte to come, and `whole` from
+/// there to the end of the head (`None`: `first` is for all of it). `None`: nothing has come for a while, and
+/// `buf` is gone. Else `began` is set when the first byte is there.
 pub async fn read_head_soon<S: AsyncStream>(
     conn: &S,
     buf: &mut Option<Buf>,
     max_head: usize,
-    limit: Duration,
+    (first, whole): (Duration, Option<Duration>),
     began: &Cell<Option<Instant>>,
     timer: &mut rt::Timer,
 ) -> Result<Option<usize>, HeadError> {
+    // One timer is enough for a head that comes in one piece. It ends no later than the time for a head
+    // that has begun at once.
+    let soon = first.min(whole.unwrap_or(first)).min(SOON);
     let mut head = pin!(head_from(conn, buf, max_head, began));
-    if let Ok(read) = timer.timeout(limit.min(SOON), head.as_mut()).await {
+    if let Ok(read) = timer.timeout(soon, head.as_mut()).await {
         return read.map(Some);
     }
     match began.get() {
-        None if limit > SOON => Ok(None),
-        Some(_) if limit > SOON => {
+        None if first > soon => Ok(None),
+        None => Err(HeadError::Timeout { started: false }),
+        Some(at) => {
             let late = |_| Err(HeadError::Timeout { started: true });
-            timer.timeout(limit - SOON, head).await.unwrap_or_else(late).map(Some)
+            let left = whole.map_or(first - soon, |whole| (at + whole).saturating_duration_since(rt::now()));
+            timer.timeout(left, head).await.unwrap_or_else(late).map(Some)
         }
-        began => Err(HeadError::Timeout { started: began.is_some() }),
     }
 }
 

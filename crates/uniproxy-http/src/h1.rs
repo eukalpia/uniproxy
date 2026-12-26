@@ -99,7 +99,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
 }
 
 impl<C> Line<C> {
-    /// How long it may go on waiting for the head of the next request.
+    /// How long it may go on waiting for the next request to begin.
     fn patience(&self, w: &Worker) -> Duration {
         let limit = if self.last.is_none() { w.svc.opts.head_timeout } else { w.svc.opts.keepalive_timeout };
         limit.saturating_sub(self.waits.map_or(Duration::ZERO, |since| rt::now().saturating_duration_since(since)))
@@ -118,7 +118,9 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
         let Line { client, conn, buf, leaving, last_server, last, stream, waits, .. } = &mut *l;
         let (client, conn, first) = (&*client, &*conn, last.is_none());
         let began = Cell::new(None);
-        let read = match read_head_soon(client, buf, opts.max_head, patience, &began, &mut timer).await {
+        // The time for the first head runs from the beginning of the connection, and not from its first byte.
+        let head = (!first).then_some(opts.head_timeout);
+        let read = match read_head_soon(client, buf, opts.max_head, (patience, head), &began, &mut timer).await {
             Ok(None) => return Pause::Rests,
             Ok(Some(n)) => Ok(n),
             Err(e) => Err(e),
@@ -153,9 +155,9 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
         came.read = Some(rt::now());
         // h2c with prior knowledge: the HTTP/2 preface instead of a request line. The listener's
         // `proto` decides before anything else: `h1` refuses the preface, `h2` refuses a request line.
+        // Over TLS the handshake has settled the protocol (RFC 9113 3.3), and it was not this one.
         let preface = first && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice());
         let refused = match conn.proto {
-        // Over TLS the handshake has settled the protocol (RFC 9113 3.3), and it was not this one.
             Some(uniproxy_config::model::HttpProto::H1) => preface,
             Some(uniproxy_config::model::HttpProto::H2) => first && !preface,
             None => preface && conn.tls.is_some(),
