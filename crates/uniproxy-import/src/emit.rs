@@ -37,8 +37,8 @@ pub fn quote(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            // YAML reads these as line breaks too.
-            '\u{2028}' | '\u{2029}' => {
+            // YAML reads the first two as line breaks too, and nobody sees a byte order mark.
+            '\u{2028}' | '\u{2029}' | '\u{FEFF}' => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c if c.is_control() => {

@@ -52,6 +52,19 @@ fn comments_with_line_breaks_cannot_end_the_comment() {
 }
 
 #[test]
+fn a_byte_order_mark_is_escaped_in_comments_and_values() {
+    // YAML refuses a file with this character in a comment, so the importer reported a bug of its own.
+    let c = convert(&global("    ssl-server-verify none"), "a\u{FEFF}b.cfg", None);
+    let yaml = c.yaml.expect("a warning only");
+    assert!(yaml.contains("a\\uFEFFb.cfg") && !yaml.contains('\u{FEFF}'), "{yaml}");
+
+    let src = one_rule("    http-request set-header X-T 'a\u{FEFF}b'\n");
+    let (cfg, _) = ok(&src);
+    assert_eq!(site(&cfg, "*").routes[0].headers.set[0].1, "a\u{FEFF}b");
+    assert!(!conv(&src).yaml.expect("yaml").contains('\u{FEFF}'));
+}
+
+#[test]
 fn setenv_cannot_grow_a_value_without_bound() {
     let mut src = String::from("global\n    setenv A x\n");
     for _ in 0..30 {

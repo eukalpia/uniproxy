@@ -187,10 +187,11 @@ fn check_listeners(built: &routes::Built, diags: &mut Diags) {
 
 /// Text for a comment of the YAML. A line break or any other character that YAML reads as one would
 /// end the comment, and what follows would be read as configuration: such characters are escaped.
+/// So is a byte order mark, with which YAML refuses the whole file.
 fn comment(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FEFF}') {
             out.push_str(&format!("\\u{:04X}", c as u32));
         } else {
             out.push(c);
