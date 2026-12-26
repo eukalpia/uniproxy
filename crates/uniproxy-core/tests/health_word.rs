@@ -79,7 +79,7 @@ fn a_good_server_that_is_said_to_be_down_comes_back() {
         assert!(!s.is_up());
         let before = taken.get();
         until("up again", || s.is_up()).await;
-        assert!(taken.get() >= before + 1, "after `rise` checks, not at once");
+        assert!(taken.get() > before, "after `rise` checks, not at once");
     });
 }
 

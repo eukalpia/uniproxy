@@ -1,7 +1,6 @@
 //! The agent check: one connection and one line of reply every `inter`, applied to the server.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
@@ -15,12 +14,12 @@ use crate::way::Way;
 
 /// Agent check loop: one connect, one line, every `inter`. Failures keep the last state. Ends when
 /// the server has been taken out of its pool.
-pub(super) async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration, way: Way) {
+pub(super) async fn agent_loop(server: &Server, a: &AgentCheck, timeout: Duration, way: &Way) {
     while !server.is_gone() {
         let started = rt::now();
         if server.is_placed() && server.agent_enabled() {
-            match agent_once(&server, &a, timeout, &way).await {
-                Ok(reply) => agent::apply(&server, &reply),
+            match agent_once(server, a, timeout, way).await {
+                Ok(reply) => agent::apply(server, &reply),
                 Err(why) => note!("agent check for server {} failed: {why}", server.name()),
             }
         }

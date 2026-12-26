@@ -394,10 +394,14 @@ pub fn flow() -> uniproxy_io::flow::Flow {
     with(|cx| uniproxy_io::flow::Flow::new(cx.pool.clone(), (cx.large_pool.clone(), LARGE_BUF_MOST), cx.now.get()))
 }
 
-/// How many spawned tasks on this thread panicked (and were dropped instead of taking
-/// the thread down). For diagnostics and metrics.
+/// How many spawned tasks on this thread panicked (and were dropped, or [begun
+/// anew](crate::keep_running), instead of taking the thread down). For diagnostics and metrics.
 pub fn panicked_tasks() -> u64 {
     PANICKED.with(Cell::get)
+}
+
+pub(crate) fn count_panic() {
+    PANICKED.with(|c| c.set(c.get() + 1));
 }
 
 /// The current thread's pool of small (2 KiB) buffers, for message heads.
@@ -444,7 +448,7 @@ fn run_task(cx: &Inner, id: TaskId) {
     let done = match polled {
         Ok(ready) => ready,
         Err(_) => {
-            PANICKED.with(|c| c.set(c.get() + 1));
+            count_panic();
             true
         }
     };

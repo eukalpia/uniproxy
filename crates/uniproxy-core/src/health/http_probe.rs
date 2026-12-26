@@ -64,7 +64,8 @@ pub(super) fn contains(hay: &[u8], needle: &[u8]) -> bool {
     needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Reads at most `cap` bytes in total into `acc`. Returns the bytes this read brought (0 at EOF).
+/// Reads at most `cap` bytes in total into `acc`. Returns the bytes this read brought (0 at EOF), of
+/// which there may be more than `acc` had room for.
 pub(super) async fn recv_into<S: AsyncStream>(conn: &S, acc: &mut Vec<u8>, cap: usize) -> Result<usize, String> {
     let (r, buf) = conn.recv(rt::buf_pool().get()).await;
     match r {

@@ -361,21 +361,28 @@ fn go_on(server: &Arc<Server>, params: &CheckParams, delay: Duration, alert: Opt
         let (timeout, way) = (params.timeout, target::way_to(&server, params.socks4 == Some(false)));
         rt::spawn(async move {
             rt::sleep(delay).await;
-            agent_loop(server, agent, timeout, way).await;
+            let what = format!("the agent check of server {}", server.name());
+            rt::keep_running(&what, pause_after(agent.inter), || agent_loop(&server, &agent, timeout, &way)).await;
         });
     }
     rt::spawn(async move {
         server.check_is_due(rt::now() + delay).await;
-        check_loop(server, params, alert).await;
+        let what = format!("the health check of server {}", server.name());
+        rt::keep_running(&what, pause_after(params.every), || check_loop(&server, &params, alert.as_ref())).await;
     });
 }
 
-async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
-    let alert = alert.as_ref();
+/// How long checks rest that have run into a bug of ours: until they would be due, and not less than
+/// a second, for the log gets a line each time.
+pub(crate) fn pause_after(every: Duration) -> Duration {
+    every.max(Duration::from_secs(1))
+}
+
+async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
     let mut last_failure: Option<String> = None;
     let mut due = rt::now();
     loop {
-        sleep_until_or_passive(&server, due).await;
+        sleep_until_or_passive(server, due).await;
         if server.is_gone() {
             return;
         }
@@ -393,13 +400,13 @@ async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
             match action {
                 OnError::FastInter => {}
                 OnError::FailCheck => {
-                    apply_result(&server, &p, era, Finding::Bad, "passive error", alert);
+                    apply_result(server, p, era, Finding::Bad, "passive error", alert);
                 }
                 OnError::SuddenDeath => server.weaken(),
                 OnError::MarkDown => {
-                    let was_leaving = is_leaving(&server);
+                    let was_leaving = is_leaving(server);
                     if server.mark_down() {
-                        announce(&server, alert, false, was_leaving, "passive error (mark-down)");
+                        announce(server, alert, false, was_leaving, "passive error (mark-down)");
                     }
                 }
             }
@@ -408,14 +415,14 @@ async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
         }
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
-        let result = Box::pin(check_once(&server, &p, server.health())).await;
+        let result = Box::pin(check_once(server, p, server.health())).await;
         let took = rt::now().saturating_duration_since(started);
         let (found, why) = match &result {
             Ok(Outcome::Pass) => (Finding::Good, "passed"),
             Ok(Outcome::Drain) => (Finding::Leaving, "passed"),
             Err(why) => (Finding::Bad, why.as_str()),
         };
-        let Some((up, health)) = apply_result(&server, &p, era, found, why, alert) else {
+        let Some((up, health)) = apply_result(server, p, era, found, why, alert) else {
             due = started + p.every; // or at once, if it is back already
             continue;
         };
@@ -423,19 +430,19 @@ async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
             match &result {
                 Err(why) if last_failure.as_deref() != Some(why.as_str()) => {
                     note!("{}", failure_line(server.name(), why, took, health, p.rise, p.fall));
-                    report_check(alert, &server, |name| failure_line(name, why, took, health, p.rise, p.fall));
+                    report_check(alert, server, |name| failure_line(name, why, took, health, p.rise, p.fall));
                     last_failure = Some(why.clone());
                 }
                 Ok(_) if last_failure.is_some() => {
                     note!("{}", success_line(server.name(), took, health, p.rise, p.fall));
-                    report_check(alert, &server, |name| success_line(name, took, health, p.rise, p.fall));
+                    report_check(alert, server, |name| success_line(name, took, health, p.rise, p.fall));
                     last_failure = None;
                 }
                 _ => {}
             }
         }
         // Fixed cadence from the start of the check: a slow check does not push the next one later.
-        due = started + spread::jitter(next_interval(&p, up, health));
+        due = started + spread::jitter(next_interval(p, up, health));
     }
 }
 

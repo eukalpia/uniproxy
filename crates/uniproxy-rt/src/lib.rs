@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod again;
 mod aside;
 mod balance;
 mod channel;
@@ -21,6 +22,7 @@ mod pipes;
 mod runtime;
 mod time;
 
+pub use again::keep_running;
 pub use aside::aside;
 pub use balance::{Spread, served_here, spread};
 pub use uniproxy_io::file;
