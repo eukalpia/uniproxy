@@ -310,8 +310,7 @@ pub trait StickTable {
     fn entries(&self) -> Vec<TableEntry>;
     /// Looks up one entry by the key as typed on the command line.
     fn entry(&self, key: &str) -> Option<TableEntry> {
-        let wanted = self.printed_key(key);
-        self.entries().into_iter().find(|e| e.key == wanted)
+        self.entries().into_iter().find(|e| e.key == key)
     }
     /// Streams entries to `f` until exhausted or `f` returns `false`, so bounded commands do not
     /// have to allocate the whole table at once.
@@ -327,9 +326,13 @@ pub trait StickTable {
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String>;
     /// Removes the entry for `key`, as `entries` prints it. Returns false when there was none.
     fn remove(&mut self, key: &str) -> bool;
-    /// The key a typed one stands for, as `entries` prints it: `clear table` compares these.
-    fn printed_key(&self, typed: &str) -> String {
-        typed.to_owned()
+    /// Removes the entries that `is_doomed` names. A table that is large does it while it looks at them,
+    /// and does not copy them first.
+    fn remove_those(&mut self, is_doomed: &mut dyn FnMut(&TableEntry) -> bool) {
+        let doomed: Vec<TableEntry> = self.entries().into_iter().filter(|e| is_doomed(e)).collect();
+        for e in doomed {
+            self.remove(&e.key);
+        }
     }
     /// Removes every entry. Returns how many there were.
     fn clear(&mut self) -> usize;

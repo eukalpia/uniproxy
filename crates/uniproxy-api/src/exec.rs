@@ -611,16 +611,12 @@ fn clear_table(name: &str, filters: &[DataFilter], key: Option<&str>, backend: &
         table.clear();
         return Response::ok("");
     }
-    let wanted = key.map(|k| table.printed_key(k));
-    let victims: Vec<String> = table
-        .entries()
-        .into_iter()
-        .filter(|e| wanted.as_deref().is_none_or(|w| w == e.key))
-        .filter(|e| filters_match(&e.data, filters))
-        .map(|e| e.key)
-        .collect();
-    for k in victims {
-        table.remove(&k);
+    let Some(key) = key else {
+        table.remove_those(&mut |e| filters_match(&e.data, filters));
+        return Response::ok("");
+    };
+    if let Some(e) = table.entry(key).filter(|e| filters_match(&e.data, filters)) {
+        table.remove(&e.key);
     }
     Response::ok("")
 }
