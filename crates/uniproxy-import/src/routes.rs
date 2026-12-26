@@ -106,6 +106,8 @@ pub struct Built {
     pub description: Option<String>,
     /// run.anon_key, from `anonkey`.
     pub anon_key: Option<u32>,
+    /// `api.max_payload`
+    pub max_payload: Option<u64>,
     /// More lines of `run`, key and value.
     pub run_lines: Vec<(&'static str, String)>,
     /// run.worker_id, from `worker-id` of global.
@@ -357,6 +359,7 @@ pub fn build(
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
         anon_key: globals.anon_key,
+        max_payload: globals.max_payload,
         run_lines: globals.run_lines.clone(),
         worker_id: globals.worker_id.as_ref().map(|(id, _)| id.clone()),
         server_state: crate::server_state::file_of(globals),

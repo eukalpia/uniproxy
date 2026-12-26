@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 mod encode;
 pub mod tlv;
 
-pub use encode::{Shown, Ssl, V2, encode_v1, encode_v1_unknown, encode_v2};
+pub use encode::{Shown, Ssl, V2, encode_v1, encode_v1_unknown, encode_v2, never_send_local};
 pub use tlv::{Tlvs, kind};
 
 /// Connection endpoints carried by a PROXY header.

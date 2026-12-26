@@ -7,6 +7,20 @@ use super::Ctx;
 use crate::lexer::Word;
 use crate::time;
 
+/// The names of a list as OpenSSL writes them (`ALL:!ECDH-ES`), and those that are not `known`.
+fn allowed<'a>(list: &'a str, known: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
+    let (mut names, mut unknown): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    for word in list.split(':').filter(|w| !w.is_empty()) {
+        match word.strip_prefix('!') {
+            Some(not) => names.retain(|n| *n != not),
+            None if word == "ALL" => names = known.to_vec(),
+            None if known.contains(&word) => names.push(word),
+            None => unknown.push(word),
+        }
+    }
+    (names, unknown)
+}
+
 /// The last line of a keyword counts.
 fn set(g: &mut GlobalOpts, key: &'static str, value: String) {
     g.run_lines.retain(|(k, _)| *k != key);
@@ -47,6 +61,30 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "dns-accept-family" => match args.first().map(|w| uniproxy_config::value::parse_accept_family(&w.text)) {
             Some(Ok(family)) if args.len() == 1 => g.accept_family = family,
             _ => cx.diags.error(line, "dns-accept-family: нужно ipv4, ipv6, ipv4,ipv6 или auto"),
+        },
+        "pp2-never-send-local" => set(g, "proxy_v2_never_local", "true".into()),
+        "jwt.decrypt_alg_list" | "jwt.decrypt_enc_list" => {
+            let (key, known) = match kw.ends_with("alg_list") {
+                true => ("jwt_decrypt_alg", &uniproxy_acl::conv::JWE_ALGORITHMS[..]),
+                false => ("jwt_decrypt_enc", &uniproxy_acl::conv::JWE_ENCRYPTIONS[..]),
+            };
+            match args {
+                [list] => {
+                    let (names, unknown) = allowed(&list.text, known);
+                    for name in unknown {
+                        cx.diags.warn(line, format!("{kw}: {name} не переносится: UniProxy не расшифровывает токены с ним"));
+                    }
+                    if names.is_empty() {
+                        cx.diags.error(line, format!("{kw}: ни одного алгоритма из списка UniProxy не знает"));
+                    }
+                    set(g, key, format!("[{}]", names.join(", ")));
+                }
+                _ => cx.diags.error(line, format!("{kw}: нужен список через двоеточие")),
+            }
+        }
+        "tune.cli.max-payload-size" => match args.first().map(|w| super::tune::number(&w.text, true)) {
+            Some(Some(bytes)) => g.max_payload = Some(bytes.clamp(1 << 10, 64 << 20)),
+            _ => cx.diags.error(line, "tune.cli.max-payload-size: нужен размер"),
         },
         "quiet" | "zero-warning" => match args {
             [] => set(g, if kw == "quiet" { "quiet" } else { "zero_warning" }, "true".into()),

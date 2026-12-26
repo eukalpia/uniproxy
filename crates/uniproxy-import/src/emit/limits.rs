@@ -23,6 +23,7 @@ pub(super) fn limits(built: &Built) -> Option<String> {
         ("peers_max_updates", number(t.peers_max_updates)),
         ("spread_checks", number(t.spread_checks)),
         ("max_spread_checks", time(t.max_spread_checks)),
+        ("max_checks", number(t.max_checks)),
         ("max_connections_per_second", number(t.connections_per_second)),
         ("max_sessions_per_second", number(t.sessions_per_second)),
         ("max_tls_per_second", number(t.tls_per_second)),

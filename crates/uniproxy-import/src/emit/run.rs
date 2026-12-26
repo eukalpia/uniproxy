@@ -9,6 +9,9 @@ use crate::routes::Built;
 use crate::time::format_ms;
 
 pub(super) fn run(out: &mut String, built: &Built) {
+    if let Some(bytes) = built.max_payload {
+        let _ = writeln!(out, "api: {{ max_payload: {bytes}b }}");
+    }
     let p = &built.process;
     let mut lines: Vec<String> = Vec::new();
     if let Some(n) = &built.node {

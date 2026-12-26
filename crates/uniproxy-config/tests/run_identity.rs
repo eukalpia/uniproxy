@@ -53,3 +53,20 @@ fn a_worker_id_with_a_space_or_too_long_is_refused_at_its_place() {
         assert_eq!(errs[0].line, 2, "{bad:?}");
     }
 }
+
+#[test]
+fn how_the_process_starts_and_what_it_lets_in() {
+    let c = from_yaml(
+        &format!("run: {{ quiet: true, zero_warning: true, warn_blocked_after: 50ms, nice: -5, nice_at_start: 10, proxy_v2_never_local: true, jwt_decrypt_alg: [dir] }}\napi: {{ max_payload: 1m }}\nlimits: {{ max_checks: 50 }}\n{SITE}"),
+        "t.yaml",
+    )
+    .unwrap();
+    assert!(c.run.quiet && c.run.zero_warning && c.run.proxy_v2_never_local);
+    assert_eq!((c.run.warn_blocked_after, c.run.nice, c.run.nice_at_start), (Some(std::time::Duration::from_millis(50)), Some(-5), Some(10)));
+    assert_eq!((c.run.jwt_decrypt_alg.as_deref(), &c.run.jwt_decrypt_enc), (Some(&["dir".to_owned()][..]), &None));
+    assert_eq!((c.api.max_payload.0, c.limits.max_checks), (1 << 20, 50));
+    for (bad, needle) in [("run: { nice: 20 }", "от -20 до 19"), ("run: { warn_blocked_after: 2s }", "от 1ms до 1s"), ("api: { max_payload: 512b }", "от 1k до 64m"), ("limits: { max_checks: -1 }", "max_checks")] {
+        let e = from_yaml(&format!("{bad}\n{SITE}"), "t.yaml").unwrap_err();
+        assert!(e.iter().any(|e| e.to_string().contains(needle)), "{bad}: {e:?}");
+    }
+}

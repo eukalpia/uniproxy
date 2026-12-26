@@ -1,5 +1,6 @@
 //! Reading the one request of a connection.
 
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Status, parse_request, request_body};
@@ -7,6 +8,14 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 const MAX_HEAD: usize = 8 * 1024;
 const MAX_BODY: usize = 64 * 1024;
+
+/// `api.max_payload`, once it is set.
+static BODY_LIMIT: AtomicUsize = AtomicUsize::new(MAX_BODY);
+
+/// The most bytes that the commands of one request may have (HAProxy `tune.cli.max-payload-size`).
+pub(crate) fn limit_body(bytes: usize) {
+    BODY_LIMIT.store(bytes, Relaxed);
+}
 
 /// For the whole request, so that a client which sends it by the byte does not stay.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -91,8 +100,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Option<(Request, usize, Option<usize>
         Method::Get => What::Get(path.to_vec()),
         Method::Post if path == b"/api" => {
             commands = match request_body(&request) {
-                Ok(BodyKind::Length(n)) if n <= MAX_BODY as u64 => Some(n as usize),
-                _ => return Err(Unread::Bad("the commands need a Content-Length, up to 64 KiB\n")),
+                Ok(BodyKind::Length(n)) if n <= BODY_LIMIT.load(Relaxed) as u64 => Some(n as usize),
+                _ => return Err(Unread::Bad("the commands need a Content-Length, up to 64 KiB or `api.max_payload`\n")),
             };
             What::Commands(String::new())
         }

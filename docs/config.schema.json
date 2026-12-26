@@ -2029,6 +2029,13 @@
           "$ref": "#/$defs/size",
           "description": "Без ограничения, если не задано."
         },
+        "max_checks": {
+          "default": 0,
+          "description": "Сколько проверок здоровья идёт одновременно, остальные ждут очереди (tune.max-checks-per-thread в HAProxy). 0 — без предела.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        },
         "max_compression_cpu": {
           "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100.",
           "maximum": 100,
@@ -5749,6 +5756,10 @@
     "api": {
       "additionalProperties": false,
       "properties": {
+        "max_payload": {
+          "$ref": "#/$defs/size",
+          "description": "Сколько байт команд с их данными может быть в одном запросе, от 1k до 64m (tune.cli.max-payload-size в HAProxy). По умолчанию 64k."
+        },
         "token": {
           "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ.",
           "type": "string"
@@ -6926,6 +6937,33 @@
           "$ref": "#/$defs/duration",
           "description": "Сколько ждать соединения после SIGTERM/SIGINT, по умолчанию 30s."
         },
+        "jwt_decrypt_alg": {
+          "description": "Какие алгоритмы ключа принимают конвертеры jwt_decrypt_* (jwt.decrypt_alg_list в HAProxy). По умолчанию все.",
+          "items": {
+            "enum": [
+              "dir",
+              "A128KW",
+              "A192KW",
+              "A256KW",
+              "A128GCMKW",
+              "A256GCMKW"
+            ]
+          },
+          "type": "array"
+        },
+        "jwt_decrypt_enc": {
+          "description": "Какие шифры содержимого принимают конвертеры jwt_decrypt_* (jwt.decrypt_enc_list в HAProxy). По умолчанию все.",
+          "items": {
+            "enum": [
+              "A128GCM",
+              "A256GCM",
+              "A128CBC-HS256",
+              "A192CBC-HS384",
+              "A256CBC-HS512"
+            ]
+          },
+          "type": "array"
+        },
         "max_open_files": {
           "description": "Мягкий лимит открытых файлов (RLIMIT_NOFILE). По умолчанию — лимит системы.",
           "maximum": 10000000,
@@ -6965,6 +7003,11 @@
           "description": "Файл с pid мастера: пишется при старте, удаляется при выходе.",
           "pattern": "^/",
           "type": "string"
+        },
+        "proxy_v2_never_local": {
+          "default": false,
+          "description": "Проверка здоровья шлёт в заголовке PROXY v2 команду PROXY без адресов, а не LOCAL: для серверов, которые LOCAL не понимают (pp2-never-send-local в HAProxy).",
+          "type": "boolean"
         },
         "quiet": {
           "default": false,

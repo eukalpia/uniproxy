@@ -1,5 +1,6 @@
 //! Writing headers.
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::net::{Ipv6Addr, SocketAddr};
 
 use uniproxy_acl::conv::crc32c;
@@ -49,6 +50,15 @@ pub enum Shown {
     Before,
 }
 
+/// HAProxy `pp2-never-send-local`.
+static NEVER_LOCAL: AtomicBool = AtomicBool::new(false);
+
+/// From now on a connection of our own (a health check) says `PROXY` in its v2 header, with no
+/// addresses, and not `LOCAL`: for servers that do not know that word.
+pub fn never_send_local(on: bool) {
+    NEVER_LOCAL.store(on, Relaxed);
+}
+
 /// A v2 header in the making. Fields that would make it longer than [`MAX_V2_HEADER`] are left
 /// out: that is as much as the other side can be expected to take.
 pub struct V2 {
@@ -62,7 +72,10 @@ impl V2 {
         let mut bytes = Vec::with_capacity(64);
         bytes.extend_from_slice(&V2_SIG);
         match h {
-            None => bytes.extend_from_slice(&[V2_VERSION | CMD_LOCAL, FAM_UNSPEC, 0, 0]),
+            None => {
+                let command = if NEVER_LOCAL.load(Relaxed) { CMD_PROXY } else { CMD_LOCAL };
+                bytes.extend_from_slice(&[V2_VERSION | command, FAM_UNSPEC, 0, 0]);
+            }
             Some(ProxyHeader { src: SocketAddr::V4(s), dst: SocketAddr::V4(d) }) => {
                 bytes.extend_from_slice(&[V2_VERSION | CMD_PROXY, FAM_INET_STREAM, 0, 0]);
                 bytes.extend_from_slice(&s.ip().octets());

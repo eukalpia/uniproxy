@@ -5077,11 +5077,11 @@
 "converter/jwt_decrypt_secret":
   status: partial
   ours: "crates/uniproxy-acl/src/conv/jwe.rs; тесты dir_with_the_cbc_hs_family_from_openssl, rfc7516_a3_a128kw_with_a128cbc_hs256, a_tampered_tag_gives_no_value_before_anything_is_decrypted (crates/uniproxy-acl/tests/jwe.rs)"
-  note: "dir, A128/192/256KW, A128/256GCMKW, A128/256GCM, A128/192/256CBC-HS*; без RSA и ECDH (ring не расшифровывает RSA, ECDH-ES руками не пишем), без A192GCM (ring). Тег CBC-HS сверяется до расшифровки, без раннего выхода. Нет векторов для GCM-содержимого и для A*GCMKW и A*KW кроме RFC 7516 A.3. Пустая строка при ошибке заменена отсутствием значения. Секрет-литерал должен быть base64 (длина кратна 4, как в HAProxy: пример доки с 22 символами HAProxy тоже не принимает). jwt.decrypt_alg_list и jwt.decrypt_enc_list не сделаны"
+  note: "dir, A128/192/256KW, A128/256GCMKW, A128/256GCM, A128/192/256CBC-HS*; без RSA и ECDH (ring не расшифровывает RSA, ECDH-ES руками не пишем), без A192GCM (ring). Тег CBC-HS сверяется до расшифровки, без раннего выхода. Нет векторов для GCM-содержимого и для A*GCMKW и A*KW кроме RFC 7516 A.3. Пустая строка при ошибке заменена отсутствием значения. Секрет-литерал должен быть base64 (длина кратна 4, как в HAProxy: пример доки с 22 символами HAProxy тоже не принимает)."
 "converter/jwt_decrypt_jwk":
   status: partial
   ours: "crates/uniproxy-acl/src/conv/jwe.rs (c_jwe, прием oct JWK); тест rfc7516_a3_a128kw_with_a128cbc_hs256 (crates/uniproxy-acl/tests/jwe.rs)"
-  note: "только kty oct; RSA и EC JWK не принимаются (см. jwt_decrypt_secret). jwt.decrypt_alg_list и jwt.decrypt_enc_list не сделаны"
+  note: "только kty oct; RSA и EC JWK не принимаются (см. jwt_decrypt_secret)."
 "converter/jwt_decrypt_cert":
   status: n/a
   ours: "не реализован: ошибка в конфиге"
@@ -7131,6 +7131,25 @@
   status: done
   ours: "dns.accept -> crates/uniproxy-core/src/names/family.rs, crates/uniproxy-dns/src/config.rs (Accept); тесты a_family_that_is_not_accepted_is_not_asked_for, known_addresses_of_a_family_go_when_it_is_not_accepted_any_more, the_setting_says_which_addresses_count, dns_accept_family_is_of_the_whole_process"
   note: "по умолчанию у нас обе семьи (в HAProxy 3.5 auto); действует и там, где имя ищет система"
+"global/jwt.decrypt_alg_list":
+  status: done
+  ours: "run.jwt_decrypt_alg -> crates/uniproxy-acl/src/conv/jwe.rs (allow_only); тесты only_what_is_allowed_is_decrypted, the_lists_know_every_algorithm_that_is_managed, limits_of_the_process_and_its_api_are_carried"
+  note: "из алгоритмов HAProxy здесь нет RSA*, ECDH-ES* и A192GCMKW: импорт о них предупреждает"
+"global/jwt.decrypt_enc_list":
+  status: done
+  ours: "run.jwt_decrypt_enc -> crates/uniproxy-acl/src/conv/jwe.rs (allow_only); тесты only_what_is_allowed_is_decrypted, limits_of_the_process_and_its_api_are_carried"
+  note: "A192GCM здесь нет: импорт предупреждает"
+"global/pp2-never-send-local":
+  status: done
+  ours: "run.proxy_v2_never_local -> crates/uniproxy-core/src/proxy_protocol/encode.rs (never_send_local); тесты a_health_check_says_proxy_when_local_is_not_understood, limits_of_the_process_and_its_api_are_carried"
+"global/tune.cli.max-payload-size":
+  status: done
+  ours: "api.max_payload -> crates/uniproxy-admin/src/request.rs (limit_body); тесты the_payload_of_a_command_may_be_as_large_as_is_said, limits_of_the_process_and_its_api_are_carried"
+  note: "предел всего тела запроса к /api, а не данных одной команды; по умолчанию 64k (в HAProxy 128k)"
+"global/tune.max-checks-per-thread":
+  status: done
+  ours: "limits.max_checks -> crates/uniproxy-core/src/health/crowd.rs; тесты so_many_checks_run_at_a_time_and_every_one_has_its_turn, limits_of_the_process_and_its_api_are_carried"
+  note: "все проверки ведёт один поток, поэтому предел — на процесс; тайм-аут проверки начинается, когда подошла её очередь. Опросы агентов в счёт не идут"
 
 # ---------------------------------------------------------------- proxy: keep-alive and checks (4.1)
 "proxy/max-keep-alive-queue":

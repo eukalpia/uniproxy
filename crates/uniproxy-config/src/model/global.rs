@@ -4,11 +4,19 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// `api: { token }`. Без токена API только читает (`show ...`).
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApiConfig {
     /// Токен (`Authorization: Bearer ...`) для команд, меняющих состояние. Значение
     /// `env:ИМЯ` читается из переменной окружения при загрузке.
     pub token: Option<String>,
+    /// HAProxy `tune.cli.max-payload-size`: the most bytes that the commands of one request may have.
+    pub max_payload: ByteSize,
+}
+
+impl Default for ApiConfig {
+    fn default() -> ApiConfig {
+        ApiConfig { token: None, max_payload: ByteSize(64 << 10) }
+    }
 }
 
 impl std::fmt::Debug for ApiConfig {
@@ -102,6 +110,12 @@ pub struct RunAs {
     pub nice: Option<i32>,
     /// HAProxy `tune.renice.startup`: that of the start.
     pub nice_at_start: Option<i32>,
+    /// HAProxy `pp2-never-send-local`: a health check says `PROXY` in its PROXY header of version 2.
+    pub proxy_v2_never_local: bool,
+    /// HAProxy `jwt.decrypt_alg_list`, `jwt.decrypt_enc_list`: tokens with other algorithms are not
+    /// decrypted. `None`: all that there are.
+    pub jwt_decrypt_alg: Option<Vec<String>>,
+    pub jwt_decrypt_enc: Option<Vec<String>>,
 }
 
 impl Default for RunAs {
@@ -127,6 +141,9 @@ impl Default for RunAs {
             warn_blocked_after: None,
             nice: None,
             nice_at_start: None,
+            proxy_v2_never_local: false,
+            jwt_decrypt_alg: None,
+            jwt_decrypt_enc: None,
         }
     }
 }
@@ -199,6 +216,8 @@ pub struct Limits {
     pub spread_checks: u8,
     /// HAProxy `max-spread-checks`: предел между первой и последней начальной проверкой. `None`: без предела.
     pub max_spread_checks: Option<std::time::Duration>,
+    /// HAProxy `tune.max-checks-per-thread`: so many health checks run at a time. 0: any number.
+    pub max_checks: u32,
     /// `tune.vars.*`: how many bytes the variables may take.
     pub vars: VarLimits,
 }
@@ -237,6 +256,7 @@ impl Default for Limits {
         Limits {
             spread_checks: 0,
             max_spread_checks: None,
+            max_checks: 0,
             max_header: ByteSize(16 * 1024),
             max_body: None,
             max_connections: 100_000,

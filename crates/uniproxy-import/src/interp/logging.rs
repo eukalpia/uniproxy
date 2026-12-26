@@ -71,6 +71,8 @@ pub struct GlobalOpts {
     pub worker_id: Option<(String, usize)>,
     /// `anonkey`
     pub anon_key: Option<u32>,
+    /// `tune.cli.max-payload-size`
+    pub max_payload: Option<u64>,
     /// `dns-accept-family`
     pub accept_family: uniproxy_config::model::AcceptFamily,
     /// Lines of `run` that say the same as a keyword (`quiet`, `tune.renice.*`): key and value.

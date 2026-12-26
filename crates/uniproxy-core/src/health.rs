@@ -32,6 +32,7 @@ pub mod protocols;
 pub mod spread;
 mod agent_check;
 mod compile;
+pub mod crowd;
 mod connect;
 mod fcgi_exchange;
 mod fmt;
@@ -419,7 +420,9 @@ async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
         }
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
+        let place = crowd::Place::wait().await;
         let result = Box::pin(check_once(&server, &p, (up, health))).await;
+        drop(place);
         let took = rt::now().saturating_duration_since(started);
         match &result {
             Ok(Outcome::Drain) if server.admin_state() == AdminState::Ready => {

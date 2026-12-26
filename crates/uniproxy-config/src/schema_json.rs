@@ -252,7 +252,8 @@ fn schema() -> Value {
 
 fn api_schema() -> Value {
     object(json!({
-        "token": { "type": "string", "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ." }
+        "token": { "type": "string", "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ." },
+        "max_payload": { "$ref": "#/$defs/size", "description": "Сколько байт команд с их данными может быть в одном запросе, от 1k до 64m (tune.cli.max-payload-size в HAProxy). По умолчанию 64k." }
     }), &[])
 }
 
@@ -395,6 +396,9 @@ fn run_schema() -> Value {
         "warn_blocked_after": { "$ref": "#/$defs/duration", "description": "Сообщать, если поток столько не возвращался к своим соединениям, от 1ms до 1s (warn-blocked-traffic-after в HAProxy). По умолчанию не сообщается." },
         "nice": { "type": "integer", "minimum": -20, "maximum": 19, "description": "Приоритет рабочего процесса с начала обслуживания, см. setpriority(2) (tune.renice.runtime в HAProxy)." },
         "nice_at_start": { "type": "integer", "minimum": -20, "maximum": 19, "description": "Приоритет на время старта: чтения файлов, сертификатов, списков (tune.renice.startup в HAProxy)." },
+        "proxy_v2_never_local": { "type": "boolean", "default": false, "description": "Проверка здоровья шлёт в заголовке PROXY v2 команду PROXY без адресов, а не LOCAL: для серверов, которые LOCAL не понимают (pp2-never-send-local в HAProxy)." },
+        "jwt_decrypt_alg": { "type": "array", "items": { "enum": ["dir", "A128KW", "A192KW", "A256KW", "A128GCMKW", "A256GCMKW"] }, "description": "Какие алгоритмы ключа принимают конвертеры jwt_decrypt_* (jwt.decrypt_alg_list в HAProxy). По умолчанию все." },
+        "jwt_decrypt_enc": { "type": "array", "items": { "enum": ["A128GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"] }, "description": "Какие шифры содержимого принимают конвертеры jwt_decrypt_* (jwt.decrypt_enc_list в HAProxy). По умолчанию все." },
         "worker_id": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте." },
         "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])
@@ -617,6 +621,7 @@ fn limits_schema() -> Value {
         "max_compression_rate": { "$ref": "#/$defs/size", "description": "Сколько байт ответов сжимать за секунду. По умолчанию без предела." },
         "max_compression_cpu": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100." },
         "spread_checks": { "type": "integer", "minimum": 0, "maximum": 50, "description": "HAProxy spread-checks: интервалы проверок смещаются наугад на до N процентов. По умолчанию 0." },
+        "max_checks": { "type": "integer", "minimum": 0, "maximum": 1000000, "default": 0, "description": "Сколько проверок здоровья идёт одновременно, остальные ждут очереди (tune.max-checks-per-thread в HAProxy). 0 — без предела." },
         "max_spread_checks": { "$ref": "#/$defs/duration", "description": "HAProxy max-spread-checks: предел между первой и последней начальной проверкой. По умолчанию без предела." },
         "header_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s." },
         "keepalive_timeout": { "$ref": "#/$defs/duration", "description": "Сколько ждать следующего запроса на открытом соединении. По умолчанию 60s." },

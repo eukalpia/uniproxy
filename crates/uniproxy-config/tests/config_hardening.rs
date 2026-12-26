@@ -39,7 +39,7 @@ fn a_path_with_a_control_character_is_refused() {
 
 #[test]
 fn a_debug_print_does_not_show_the_token_or_a_plain_password() {
-    let api = ApiConfig { token: Some("s3cret-token".into()) };
+    let api = ApiConfig { token: Some("s3cret-token".into()), ..ApiConfig::default() };
     assert!(!format!("{api:?}").contains("s3cret-token"), "{api:?}");
     let plain = UserPassword::Insecure("hunter2".into());
     assert!(!format!("{plain:?}").contains("hunter2"), "{plain:?}");

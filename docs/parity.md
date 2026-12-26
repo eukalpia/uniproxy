@@ -10,7 +10,7 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 103 | 23 | 30 | 131 | 32 | 76.9% |
+| Глобальная секция (3.x) | 319 | 108 | 23 | 30 | 131 | 27 | 79.5% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 116 | 43 | 22 | 5 | 15 | 81.4% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1413** | **220** | **77** | **228** | **97** | **88.5%** |
+| **Итого** | **2035** | **1418** | **220** | **77** | **228** | **92** | **88.8%** |
 
 ## Обозначения статусов
 
@@ -109,8 +109,8 @@
 | `insecure-setuid-wanted` | 3.x (стр. 1847) | n/a | нет | разрешение setuid для внешних программ; UniProxy их не запускает |
 | `issuers-chain-path` | 3.x (стр. 1848) | partial | crates/uniproxy-import/src/lib.rs (global_directive): ошибка с номером строки; тест tests/cert_files.rs issuers_chain_path_is_an_error_with_its_line | UniProxy не достраивает цепочку из каталога: без промежуточных сертификатов в файле клиенты не пройдут проверку. Импорт — ошибка, чтобы это не осталось тихо. Полная цепочка в файле работает |
 | `jwt.allow_none_alg` | 3.x (стр. 1849) | replaced | crates/uniproxy-acl/src/conv/jwt.rs; crates/uniproxy-acl/tests/jwt.rs | неподписанные токены отвергаются всегда, намеренно |
-| `jwt.decrypt_alg_list` | 3.x (стр. 1850) | todo |  |  |
-| `jwt.decrypt_enc_list` | 3.x (стр. 1851) | todo |  |  |
+| `jwt.decrypt_alg_list` | 3.x (стр. 1850) | done | run.jwt_decrypt_alg -> crates/uniproxy-acl/src/conv/jwe.rs (allow_only); тесты only_what_is_allowed_is_decrypted, the_lists_know_every_algorithm_that_is_managed, limits_of_the_process_and_its_api_are_carried | из алгоритмов HAProxy здесь нет RSA*, ECDH-ES* и A192GCMKW: импорт о них предупреждает |
+| `jwt.decrypt_enc_list` | 3.x (стр. 1851) | done | run.jwt_decrypt_enc -> crates/uniproxy-acl/src/conv/jwe.rs (allow_only); тесты only_what_is_allowed_is_decrypted, limits_of_the_process_and_its_api_are_carried | A192GCM здесь нет: импорт предупреждает |
 | `key-base` | 3.x (стр. 1852) | done | crates/uniproxy-import/src/certstore.rs (load, store_line) -> tls.certs {cert, key}; тесты: tests/cert_files.rs a_crt_store_key_elsewhere_in_a_set_is_a_pair_of_tls_certs, tests/bases.rs key_base_accepts_a_relative_key_that_sits_next_to_the_certificate; uniproxy/tests/cert_pairs.rs a_key_in_another_file_is_served_with_its_certificate | key-base задаёт каталог относительного ключа crt-store; ключ в другом месте становится парой {cert, key}. Ключ, не подходящий сертификату, — ошибка запуска с именами обоих файлов |
 | `limited-quic` | 3.x (стр. 1853) | n/a | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: limited_quic_is_nothing | нужен только OpenSSL без QUIC (USE_QUIC_OPENSSL_COMPAT); QUIC даёт rustls, импорт молча принимает |
 | `localpeer` | 3.x (стр. 1854) | done | импорт: crates/uniproxy-import/src/peers.rs (localpeer) -> peers.<имя>.localpeer; тест a_peers_section_becomes_peers_with_its_local_member (crates/uniproxy-import/tests/peers.rs) | в нашей конфигурации имя задаётся в каждой секции peers; без него берётся имя хоста; флага -L нет |
@@ -132,7 +132,7 @@
 | `ocsp-update.mode` | 3.x (стр. 1870) | done | tls.ocsp.update -> crates/uniproxy-tls/src/ocsp_update.rs; тесты ocsp_update::tests; импорт: crates/uniproxy-import/src/interp/ocsp.rs, тест the_updating_of_ocsp_answers_is_carried_over |  |
 | `on-unreliable-rules` | 3.x (стр. 1871) | todo |  |  |
 | `pidfile` | 3.x (стр. 1872) | done | run.pidfile -> crates/uniproxy/src/main.rs (write_pidfile), crates/uniproxy/src/supervisor.rs; тест pidfile_holds_the_master_pid_and_is_removed_at_exit |  |
-| `pp2-never-send-local` | 3.x (стр. 1873) | todo |  |  |
+| `pp2-never-send-local` | 3.x (стр. 1873) | done | run.proxy_v2_never_local -> crates/uniproxy-core/src/proxy_protocol/encode.rs (never_send_local); тесты a_health_check_says_proxy_when_local_is_not_understood, limits_of_the_process_and_its_api_are_carried |  |
 | `presetenv` | 3.x (стр. 1874) | replaced | crates/uniproxy-import/src/env.rs (preset), sections.rs; тест: tests/env.rs presetenv_keeps_a_value_that_is_already_set | UniProxy не меняет своё окружение: переменные задаёт запуск (systemd, shell); импортёр применяет директиву при чтении файла, как HAProxy |
 | `prealloc-fd` | 3.x (стр. 1875) | n/a | импорт: предупреждение (crates/uniproxy-import/src/lib.rs); тест crates/uniproxy-import/tests/process_keys.rs (prealloc_fd_and_no_memory_trimming_are_warnings_not_errors) | предвыделение дескрипторов ядра под HAProxy; UniProxy открывает дескрипторы по мере надобности, это только настройка скорости |
 | `resetenv` | 3.x (стр. 1876) | replaced | crates/uniproxy-import/src/env.rs (reset), sections.rs; тест: tests/env.rs resetenv_with_no_names_clears_everything_set_before_it | UniProxy не меняет своё окружение: переменные задаёт запуск (systemd, shell); импортёр применяет директиву при чтении файла, как HAProxy |
@@ -204,7 +204,7 @@
 | `tune.bufsize` | 3.x (стр. 1944) | replaced | crates/uniproxy-rt/src/exec.rs: BUF_SIZE = 16 KiB | размер буферов фиксирован (16 KiB), настройки нет |
 | `tune.bufsize.large` | 3.x (стр. 1945) | n/a | нет | классов буферов нет: размер буфера задаёт UniProxy (uniproxy-buf) |
 | `tune.bufsize.small` | 3.x (стр. 1946) | n/a | нет | классов буферов нет: размер буфера задаёт UniProxy (uniproxy-buf) |
-| `tune.cli.max-payload-size` | 3.x (стр. 1947) | todo |  |  |
+| `tune.cli.max-payload-size` | 3.x (стр. 1947) | done | api.max_payload -> crates/uniproxy-admin/src/request.rs (limit_body); тесты the_payload_of_a_command_may_be_as_large_as_is_said, limits_of_the_process_and_its_api_are_carried | предел всего тела запроса к /api, а не данных одной команды; по умолчанию 64k (в HAProxy 128k) |
 | `tune.comp.maxlevel` | 3.x (стр. 1948) | partial | sites.*.compress.level (crates/uniproxy-config/src/decode/compress.rs) | уровень задаётся на сайте; общего потолка нет, импортёр tune.comp.maxlevel не переносит |
 | `tune.comp.res.ring` | 3.x (стр. 1949) | n/a | нет | кольцо истории сжатия для SLZ; кодировщики UniProxy хранят историю между flush всегда |
 | `tune.debug-file-directory` | 3.x (стр. 1950) | n/a | crates/uniproxy-import/src/lib.rs (global: tune.*): предупреждение при импорте | каталог отладочных файлов HAProxy; у UniProxy его нет |
@@ -254,7 +254,7 @@
 | `tune.lua.service-timeout` | 3.x (стр. 1994) | n/a | нет | Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua) |
 | `tune.lua.session-timeout` | 3.x (стр. 1995) | n/a | нет | Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua) |
 | `tune.lua.task-timeout` | 3.x (стр. 1996) | n/a | нет | Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua) |
-| `tune.max-checks-per-thread` | 3.x (стр. 1997) | todo |  |  |
+| `tune.max-checks-per-thread` | 3.x (стр. 1997) | done | limits.max_checks -> crates/uniproxy-core/src/health/crowd.rs; тесты so_many_checks_run_at_a_time_and_every_one_has_its_turn, limits_of_the_process_and_its_api_are_carried | все проверки ведёт один поток, поэтому предел — на процесс; тайм-аут проверки начинается, когда подошла её очередь. Опросы агентов в счёт не идут |
 | `tune.maxaccept` | 3.x (стр. 1998) | n/a | нет | предела принятых соединений за проход цикла нет: распределяет планировщик потоков; импортёр предупреждает |
 | `tune.maxpollevents` | 3.x (стр. 1999) | n/a | нет | опрос событий внутри uniproxy-io (epoll/kqueue) не настраивается (см. noepoll) |
 | `tune.maxrewrite` | 3.x (стр. 2000) | n/a | нет | резерв под переписывание в буферах: у UniProxy нет буфера фиксированного размера, переписывание ограничено limits.max_header |
@@ -1034,9 +1034,9 @@
 | `ipmask` | 7.3.1 (стр. 22375) | done | crates/uniproxy-acl/src/conv.rs; тест ipmask_examples |  |
 | `json` | 7.3.1 (стр. 22376) | done | crates/uniproxy-acl/src/conv.rs; тест json_escape_examples |  |
 | `json_query` | 7.3.1 (стр. 22377) | done | crates/uniproxy-acl/src/conv.rs; тест json_query_examples |  |
-| `jwt_decrypt_jwk` | 7.3.1 (стр. 22378) | partial | crates/uniproxy-acl/src/conv/jwe.rs (c_jwe, прием oct JWK); тест rfc7516_a3_a128kw_with_a128cbc_hs256 (crates/uniproxy-acl/tests/jwe.rs) | только kty oct; RSA и EC JWK не принимаются (см. jwt_decrypt_secret). jwt.decrypt_alg_list и jwt.decrypt_enc_list не сделаны |
+| `jwt_decrypt_jwk` | 7.3.1 (стр. 22378) | partial | crates/uniproxy-acl/src/conv/jwe.rs (c_jwe, прием oct JWK); тест rfc7516_a3_a128kw_with_a128cbc_hs256 (crates/uniproxy-acl/tests/jwe.rs) | только kty oct; RSA и EC JWK не принимаются (см. jwt_decrypt_secret). |
 | `jwt_decrypt_cert` | 7.3.1 (стр. 22379) | n/a | не реализован: ошибка в конфиге | нужен сертификат из crt-store с jwt on и его закрытый ключ RSA или EC; RSA не расшифровывается (ring), ECDH-ES не пишем руками |
-| `jwt_decrypt_secret` | 7.3.1 (стр. 22380) | partial | crates/uniproxy-acl/src/conv/jwe.rs; тесты dir_with_the_cbc_hs_family_from_openssl, rfc7516_a3_a128kw_with_a128cbc_hs256, a_tampered_tag_gives_no_value_before_anything_is_decrypted (crates/uniproxy-acl/tests/jwe.rs) | dir, A128/192/256KW, A128/256GCMKW, A128/256GCM, A128/192/256CBC-HS*; без RSA и ECDH (ring не расшифровывает RSA, ECDH-ES руками не пишем), без A192GCM (ring). Тег CBC-HS сверяется до расшифровки, без раннего выхода. Нет векторов для GCM-содержимого и для A*GCMKW и A*KW кроме RFC 7516 A.3. Пустая строка при ошибке заменена отсутствием значения. Секрет-литерал должен быть base64 (длина кратна 4, как в HAProxy: пример доки с 22 символами HAProxy тоже не принимает). jwt.decrypt_alg_list и jwt.decrypt_enc_list не сделаны |
+| `jwt_decrypt_secret` | 7.3.1 (стр. 22380) | partial | crates/uniproxy-acl/src/conv/jwe.rs; тесты dir_with_the_cbc_hs_family_from_openssl, rfc7516_a3_a128kw_with_a128cbc_hs256, a_tampered_tag_gives_no_value_before_anything_is_decrypted (crates/uniproxy-acl/tests/jwe.rs) | dir, A128/192/256KW, A128/256GCMKW, A128/256GCM, A128/192/256CBC-HS*; без RSA и ECDH (ring не расшифровывает RSA, ECDH-ES руками не пишем), без A192GCM (ring). Тег CBC-HS сверяется до расшифровки, без раннего выхода. Нет векторов для GCM-содержимого и для A*GCMKW и A*KW кроме RFC 7516 A.3. Пустая строка при ошибке заменена отсутствием значения. Секрет-литерал должен быть base64 (длина кратна 4, как в HAProxy: пример доки с 22 символами HAProxy тоже не принимает). |
 | `jwt_header_query` | 7.3.1 (стр. 22381) | done | crates/uniproxy-acl/src/conv.rs; тест jwt_queries |  |
 | `jwt_payload_query` | 7.3.1 (стр. 22382) | done | crates/uniproxy-acl/src/conv.rs; тест jwt_queries |  |
 | `jwt_verify` | 7.3.1 (стр. 22384) | done | crates/uniproxy-acl/src/conv/jwt.rs, crates/uniproxy-acl/src/conv/jwt_key.rs; тесты a_token_is_good_with_the_key_that_signed_it, a_public_key_is_never_a_secret, no_token_is_good_without_a_signature, a_configuration_that_can_never_work_is_an_error | алгоритм может быть в переменной, но какие алгоритмы возможны, решает ключ: файл ключа никогда не служит секретом HMAC (в HAProxy от этого защищает отдельное правило). none и ES512 (кривой P-521 нет) — ошибка конфигурации; alg в заголовке токена должен совпадать, crit не принимается; сравнивать результат как логическое значение нельзя |

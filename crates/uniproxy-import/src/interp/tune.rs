@@ -29,6 +29,8 @@ pub struct Tune {
     /// `spread-checks` (percent) and `max-spread-checks` (delay): limits.spread_checks and limits.max_spread_checks.
     pub spread_checks: Option<u32>,
     pub max_spread_checks: Option<std::time::Duration>,
+    /// `tune.max-checks-per-thread`: limits.max_checks.
+    pub max_checks: Option<u32>,
     pub connections_per_second: Option<u32>,
     pub sessions_per_second: Option<u32>,
     pub tls_per_second: Option<u32>,
@@ -144,6 +146,13 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             match w.text.parse::<u32>() {
                 Ok(v) if v <= 50 => t.spread_checks = Some(v),
                 _ => cx.diags.error(line, format!("spread-checks: \"{}\" не в диапазоне 0..50", w.text)),
+            }
+            return true;
+        }
+        "tune.max-checks-per-thread" => {
+            match args {
+                [n] if n.text.parse::<u32>().is_ok_and(|n| n <= 1_000_000) => t.max_checks = n.text.parse().ok(),
+                _ => cx.diags.error(line, "tune.max-checks-per-thread: нужно число от 0 до 1000000"),
             }
             return true;
         }

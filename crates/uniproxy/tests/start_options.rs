@@ -1,6 +1,6 @@
 //! `run.zero_warning`, `run.quiet` and `run.nice`: how the process starts.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
 use crate::support::{BIN, Proc, api, connect, free_port, write_config};
@@ -62,4 +62,53 @@ fn the_process_has_the_priority_of_run_nice() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert_eq!(nice(), "7");
+}
+
+/// `run.proxy_v2_never_local`: what a health check says in its header. A server without the option
+/// hears `LOCAL`.
+#[test]
+fn a_health_check_says_proxy_when_local_is_not_understood() {
+    let said_with = |option: &str| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let file = write_config(
+            &format!("never-local-{}", option.len()),
+            &format!(
+                "{option}\nlisten: {{ http: \"127.0.0.1:{}\" }}\nsites:\n  a.test:\n    tls: off\n    to: [{{ addr: \"{}\", send_proxy: v2 }}]\n    health: {{ path: /up, every: 100ms }}\n",
+                free_port(),
+                l.local_addr().unwrap()
+            ),
+        );
+        let _p = Proc(Command::new(BIN).arg("-c").arg(file).args(["--no-supervisor", "--threads", "1"]).spawn().unwrap());
+        let mut head = [0; 16];
+        l.accept().unwrap().0.read_exact(&mut head).unwrap();
+        head
+    };
+    let signature = *b"\r\n\r\n\0\r\nQUIT\n";
+    for (option, command) in [("run: { proxy_v2_never_local: true }", 0x21), ("", 0x20)] {
+        let head = said_with(option);
+        assert_eq!((&head[..12], head[12], head[13]), (&signature[..], command, 0), "{option}");
+    }
+}
+
+/// `api.max_payload`: how many bytes of commands a request may have.
+#[test]
+fn the_payload_of_a_command_may_be_as_large_as_is_said() {
+    const TOKEN: &str = "a-secret-that-is-long-enough";
+    let answer = |more: &str| {
+        let (port, admin) = (free_port(), free_port());
+        let text = warned("nice: 0", port).replace("listen: { ", &format!("api: {{ token: {TOKEN}{more} }}\nlisten: {{ admin: \"127.0.0.1:{admin}\", "));
+        let _p = Proc(Command::new(BIN).arg("-c").arg(write_config(&format!("payload-{}", more.len()), &text)).args(["--no-supervisor", "--threads", "1"]).spawn().unwrap());
+        connect(port);
+        let mut c = connect(admin);
+        c.write_all(format!("POST /api HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 100000\r\n\r\n").as_bytes()).unwrap();
+        // (Who is refused hears it before the body.)
+        if !more.is_empty() {
+            c.write_all(format!("{:100000}", "show version;").as_bytes()).unwrap();
+        }
+        let mut said = String::new();
+        c.read_to_string(&mut said).unwrap();
+        said
+    };
+    assert!(answer("").contains("Content-Length, up to"), "100 KB is too much by default");
+    assert!(answer(", max_payload: 128k").contains(env!("CARGO_PKG_VERSION")));
 }

@@ -33,6 +33,7 @@ mod capture_write;
 mod crypto;
 mod aes_cbc;
 mod jwe;
+pub use jwe::{ALGORITHMS as JWE_ALGORITHMS, ENCRYPTIONS as JWE_ENCRYPTIONS, allow_only as allow_only_jwe};
 mod curve;
 mod date;
 mod debug;

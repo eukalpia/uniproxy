@@ -7,6 +7,7 @@
 //! A token that does not verify gives no value, as HAProxy's empty string does.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use aes_kw::{KwAes128, KwAes192, KwAes256};
 use aes_kw::cipher::KeyInit;
@@ -89,6 +90,46 @@ enum Content {
     CbcHmac { half: usize, bits: u16, hash: &'static hmac::Algorithm, tag: usize },
 }
 
+/// The names of the key algorithms and of the encryptions that are managed (RFC 7518 4.1, 5.1).
+pub const ALGORITHMS: [&str; 6] = ["dir", "A128KW", "A192KW", "A256KW", "A128GCMKW", "A256GCMKW"];
+pub const ENCRYPTIONS: [&str; 5] = ["A128GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"];
+
+/// What of them may be used: `None` is all of them.
+#[derive(Debug, Clone, Default)]
+struct Allowed {
+    algorithms: Option<Vec<String>>,
+    encryptions: Option<Vec<String>>,
+}
+
+impl Allowed {
+    fn of(algorithms: Option<&[String]>, encryptions: Option<&[String]>) -> Result<Allowed, String> {
+        for (names, known) in [(algorithms, &ALGORITHMS[..]), (encryptions, &ENCRYPTIONS[..])] {
+            if let Some(name) = names.into_iter().flatten().find(|n| !known.contains(&n.as_str())) {
+                return Err(format!("нет такого алгоритма \"{name}\", есть {}", known.join(", ")));
+            }
+        }
+        Ok(Allowed { algorithms: algorithms.map(<[String]>::to_vec), encryptions: encryptions.map(<[String]>::to_vec) })
+    }
+
+    fn both(&self, alg: &str, enc: &str) -> bool {
+        let has = |names: &Option<Vec<String>>, name: &str| names.as_ref().is_none_or(|n| n.iter().any(|n| n == name));
+        has(&self.algorithms, alg) && has(&self.encryptions, enc)
+    }
+}
+
+static ALLOWED: OnceLock<Allowed> = OnceLock::new();
+
+/// Tokens with other algorithms than these are not decrypted by this process (`jwt.decrypt_alg_list`,
+/// `jwt.decrypt_enc_list`). `None`: all that are managed. A name that is not among them is an error.
+/// The first call counts.
+pub fn allow_only(algorithms: Option<&[String]>, encryptions: Option<&[String]>) -> Result<(), String> {
+    let allowed = Allowed::of(algorithms, encryptions)?;
+    if algorithms.is_some() || encryptions.is_some() {
+        let _ = ALLOWED.set(allowed);
+    }
+    Ok(())
+}
+
 fn key_of_alg(alg: &str) -> Option<Key> {
     Some(match alg {
         "dir" => Key::Direct,
@@ -126,8 +167,11 @@ fn header_of(bytes: &[u8]) -> Option<Header> {
     if fields.contains_key("crit") {
         return None;
     }
-    let key = key_of_alg(fields.get("alg")?.as_str()?)?;
-    let content = content_of_enc(fields.get("enc")?.as_str()?)?;
+    let (alg, enc) = (fields.get("alg")?.as_str()?, fields.get("enc")?.as_str()?);
+    if ALLOWED.get().is_some_and(|allowed| !allowed.both(alg, enc)) {
+        return None;
+    }
+    let (key, content) = (key_of_alg(alg)?, content_of_enc(enc)?);
     let part = |name: &str| -> Option<Vec<u8>> { canonical(fields.get(name)?.as_str()?.as_bytes()) };
     let (iv, tag) = match key {
         Key::GcmWrap(_) => (Some(part("iv")?), Some(part("tag")?)),
@@ -234,4 +278,28 @@ pub fn c_jwe<'s>(s: Sample<'s>, p: &Prepared, ctx: &dyn Ctx, _: &mut Scratch) ->
     let token = bytes_of(s)?;
     let key = key_of(&spec.source, ctx)?;
     open(&token, &key).map(|plain| Sample::Bin(Cow::Owned(plain)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lists_know_every_algorithm_that_is_managed() {
+        assert!(ALGORITHMS.iter().all(|a| key_of_alg(a).is_some()) && ENCRYPTIONS.iter().all(|e| content_of_enc(e).is_some()));
+    }
+
+    #[test]
+    fn only_what_is_allowed_is_decrypted() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let (algs, encs) = (names(&["A128KW", "dir"]), names(&["A256GCM"]));
+        let both = Allowed::of(Some(&algs), Some(&encs)).unwrap();
+        assert!(both.both("dir", "A256GCM"));
+        assert!(!both.both("A256KW", "A256GCM") && !both.both("dir", "A128GCM"));
+        let one = Allowed::of(None, Some(&encs)).unwrap();
+        assert!(one.both("A256KW", "A256GCM") && !one.both("dir", "A128GCM"));
+        assert!(Allowed::of(Some(&names(&["RSA1_5"])), None).unwrap_err().contains("RSA1_5"));
+        // An empty list is no list of all: nothing is decrypted.
+        assert!(!Allowed::of(Some(&[]), None).unwrap().both("dir", "A256GCM"));
+    }
 }

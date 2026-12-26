@@ -104,6 +104,8 @@ fn client(r: &Resolver, servers: &[std::net::SocketAddr]) -> DnsConfig {
     let hold = |d: Option<Duration>| d.unwrap_or(FOREVER);
     DnsConfig {
         client: uniproxy_dns::Config {
+            // (Set again before each round, see `names::accepted`.)
+            accept: Default::default(),
             nameservers: servers.iter().map(|&addr| Nameserver { name: addr.to_string(), addr }).collect(),
             accepted_payload_size: u32::from(r.packet_size),
             resolve_retries: r.attempts,

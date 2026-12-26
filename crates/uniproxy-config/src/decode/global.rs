@@ -11,9 +11,9 @@ use crate::value;
 
 use super::http2::{decode_http2, decode_http2_upstream};
 use super::http3::decode_http3;
-use super::util::{LIST_MSG, bool_value, fields, get, path_text, plain_typed, text, typed};
+use super::util::{LIST_MSG, bool_value, fields, get, path_text, plain_typed, string_list, text, typed};
 
-const API_KEYS: &[&str] = &["token"];
+const API_KEYS: &[&str] = &["token", "max_payload"];
 const RUN_KEYS: &[&str] = &[
     "user",
     "group",
@@ -35,6 +35,9 @@ const RUN_KEYS: &[&str] = &[
     "warn_blocked_after",
     "nice",
     "nice_at_start",
+    "proxy_v2_never_local",
+    "jwt_decrypt_alg",
+    "jwt_decrypt_enc",
 ];
 
 const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
@@ -42,6 +45,7 @@ const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
 const LIMITS_KEYS: &[&str] = &[
     "spread_checks",
     "max_spread_checks",
+    "max_checks",
     "max_header",
     "max_body",
     "max_connections",
@@ -98,7 +102,17 @@ fn parse_networks<'a>(d: &mut Diags, items: impl IntoIterator<Item = &'a Node>) 
 /// `api: { token: "<секрет>" | "env:ИМЯ" }`.
 pub(super) fn decode_api(d: &mut Diags, node: &Node) -> Option<ApiConfig> {
     let entries = fields(d, node, API_KEYS)?;
-    let Some(e) = get(entries, "token") else { return Some(ApiConfig::default()) };
+    let max_payload = match get(entries, "max_payload") {
+        Some(e) => match typed(d, &e.value, value::parse_size)? {
+            size if (1 << 10..=64 << 20).contains(&size.0) => size,
+            _ => {
+                d.err(e.value.pos, "api.max_payload: от 1k до 64m", None);
+                return None;
+            }
+        },
+        None => ApiConfig::default().max_payload,
+    };
+    let Some(e) = get(entries, "token") else { return Some(ApiConfig { token: None, max_payload }) };
     let raw = text(d, &e.value)?;
     let token = match raw.strip_prefix("env:") {
         Some(var) => match std::env::var(var) {
@@ -114,7 +128,7 @@ pub(super) fn decode_api(d: &mut Diags, node: &Node) -> Option<ApiConfig> {
         d.err(e.value.pos, "токен API: не короче 24 печатных символов без пробелов", Some("например: openssl rand -hex 24".into()));
         return None;
     }
-    Some(ApiConfig { token: Some(token) })
+    Some(ApiConfig { token: Some(token), max_payload })
 }
 
 /// `server_state: { file, save }`.
@@ -246,10 +260,18 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             None => ok = false,
         }
     }
-    for (key, slot) in [("strict_limits", &mut r.strict_limits), ("quiet", &mut r.quiet), ("zero_warning", &mut r.zero_warning)] {
+    for (key, slot) in [("strict_limits", &mut r.strict_limits), ("quiet", &mut r.quiet), ("zero_warning", &mut r.zero_warning), ("proxy_v2_never_local", &mut r.proxy_v2_never_local)] {
         if let Some(e) = get(entries, key) {
             match bool_value(d, &e.value) {
                 Some(b) => *slot = b,
+                None => ok = false,
+            }
+        }
+    }
+    for (key, slot) in [("jwt_decrypt_alg", &mut r.jwt_decrypt_alg), ("jwt_decrypt_enc", &mut r.jwt_decrypt_enc)] {
+        if let Some(e) = get(entries, key) {
+            match string_list(d, &e.value, key) {
+                Some(names) => *slot = Some(names.into_iter().map(|(name, _)| name).collect()),
                 None => ok = false,
             }
         }
@@ -342,6 +364,10 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "spread_checks", 0, 50).map(|v| v as u8)),
         None => Some(base.spread_checks),
     };
+    let max_checks = match get(entries, "max_checks") {
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "max_checks", 0, 1_000_000)),
+        None => Some(base.max_checks),
+    };
     let max_spread_checks = match get(entries, "max_spread_checks") {
         Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
         None => Some(base.max_spread_checks),
@@ -386,6 +412,7 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         vars: vars?,
         spread_checks: spread_checks?,
         max_spread_checks: max_spread_checks?,
+        max_checks: max_checks?,
         sockets: sockets?,
         max_compressions: max_compressions?,
         max_pipes: max_pipes?,
