@@ -133,6 +133,11 @@ fn site_cache(
         max_age: def.max_age,
         vary: def.vary,
         disk: None,
+        stale: None,
+        keep: std::time::Duration::ZERO,
+        coalesce: None,
+        slice: None,
+        valid: Vec::new(),
     })
 }
 

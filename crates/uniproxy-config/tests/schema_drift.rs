@@ -51,6 +51,8 @@ const PROBES: &[(&str, &str)] = &[
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    client_auth:\n      KEY: 1\n", "d:clientAuth"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    cache:\n      KEY: 1\n", "p:sites/*/p:cache"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    cache:\n      size: 1m\n      disk:\n        KEY: 1\n", "p:sites/*/p:cache/p:disk"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    cache:\n      size: 1m\n      stale:\n        KEY: 1\n", "p:sites/*/p:cache/p:stale"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    cache:\n      size: 1m\n      coalesce:\n        KEY: 1\n", "p:sites/*/p:cache/p:coalesce"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    compress:\n      KEY: 1\n", "p:sites/*/p:compress"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    decompress:\n      KEY: 1\n", "p:sites/*/p:decompress"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    files:\n      KEY: 1\n", "d:files"),

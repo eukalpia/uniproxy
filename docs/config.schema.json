@@ -4589,6 +4589,25 @@
         "cache": {
           "additionalProperties": false,
           "properties": {
+            "coalesce": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "wait": {
+                      "$ref": "#/$defs/duration",
+                      "description": "Сколько ждать начала ответа, прежде чем спросить самому. По умолчанию 5s."
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                }
+              ],
+              "description": "Один запрос к серверу за всех, кто ждёт того же ответа. По умолчанию false."
+            },
             "disk": {
               "additionalProperties": false,
               "properties": {
@@ -4616,6 +4635,10 @@
               ],
               "type": "object"
             },
+            "keep": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько ответ хранится после свежести, чтобы спросить сервер, годится ли он ещё. По умолчанию не хранится."
+            },
             "max_age": {
               "$ref": "#/$defs/duration",
               "description": "По умолчанию 60s."
@@ -4627,6 +4650,97 @@
             "size": {
               "$ref": "#/$defs/size",
               "description": "Объём кеша на поток."
+            },
+            "slice": {
+              "$ref": "#/$defs/size",
+              "description": "Файлы, от которых просят часть, берутся и хранятся кусками такого размера: от 1m до 256m."
+            },
+            "stale": {
+              "additionalProperties": false,
+              "properties": {
+                "after": {
+                  "$ref": "#/$defs/duration",
+                  "description": "Сколько ждать сервер, когда есть чем его заменить. По умолчанию 2s."
+                },
+                "if_error": {
+                  "$ref": "#/$defs/duration",
+                  "description": "Сколько после свежести ответ отдаётся вместо ошибки сервера. По умолчанию не отдаётся."
+                },
+                "max": {
+                  "$ref": "#/$defs/duration",
+                  "description": "Не дольше, что бы ни просил сервер в Cache-Control. По умолчанию 168h."
+                },
+                "statuses": {
+                  "description": "Какие коды сервера считаются ошибкой. По умолчанию 500, 502, 503, 504.",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          403,
+                          404,
+                          429
+                        ]
+                      },
+                      {
+                        "maximum": 599,
+                        "minimum": 500
+                      }
+                    ],
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "while_revalidate": {
+                  "$ref": "#/$defs/duration",
+                  "description": "Сколько после свежести ответ отдаётся сразу, пока обновляется. По умолчанию не отдаётся."
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            "valid": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/duration"
+                  },
+                  {
+                    "enum": [
+                      "own"
+                    ]
+                  }
+                ]
+              },
+              "description": "Сроки ответов, которые сами их не называют, по кодам. own — только если ответ его называет.",
+              "propertyNames": {
+                "enum": [
+                  "200",
+                  "203",
+                  "204",
+                  "300",
+                  "301",
+                  "302",
+                  "303",
+                  "307",
+                  "308",
+                  "400",
+                  "403",
+                  "404",
+                  "405",
+                  "410",
+                  "414",
+                  "451",
+                  "500",
+                  "501",
+                  "502",
+                  "503",
+                  "504",
+                  "505",
+                  "508",
+                  "511"
+                ]
+              },
+              "type": "object"
             },
             "vary": {
               "default": true,

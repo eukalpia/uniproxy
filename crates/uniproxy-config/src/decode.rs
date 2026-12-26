@@ -67,6 +67,8 @@ mod peers;
 mod proxy_from;
 mod vrrp;
 
+pub(crate) use cache::CACHEABLE;
+
 use std::collections::HashMap;
 
 use crate::error::{Diags, Pos, first_at};

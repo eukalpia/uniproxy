@@ -166,7 +166,29 @@ pub(super) fn site_schema() -> Value {
                     "size": { "$ref": "#/$defs/size", "description": "Сколько места могут занять все файлы." },
                     "max_object": { "$ref": "#/$defs/size", "description": "По умолчанию size/10, но не больше 1g; не больше size/2." },
                     "min_free": { "$ref": "#/$defs/size", "description": "Пока на диске свободно меньше, новое не сохраняется. По умолчанию 1g." }
-                }), &["path", "size"])
+                }), &["path", "size"]),
+                "stale": object(json!({
+                    "if_error": { "$ref": "#/$defs/duration", "description": "Сколько после свежести ответ отдаётся вместо ошибки сервера. По умолчанию не отдаётся." },
+                    "while_revalidate": { "$ref": "#/$defs/duration", "description": "Сколько после свежести ответ отдаётся сразу, пока обновляется. По умолчанию не отдаётся." },
+                    "max": { "$ref": "#/$defs/duration", "description": "Не дольше, что бы ни просил сервер в Cache-Control. По умолчанию 168h." },
+                    "after": { "$ref": "#/$defs/duration", "description": "Сколько ждать сервер, когда есть чем его заменить. По умолчанию 2s." },
+                    "statuses": { "type": "array", "items": { "type": "integer", "anyOf": [{ "enum": [403, 404, 429] }, { "minimum": 500, "maximum": 599 }] }, "description": "Какие коды сервера считаются ошибкой. По умолчанию 500, 502, 503, 504." }
+                }), &[]),
+                "keep": { "$ref": "#/$defs/duration", "description": "Сколько ответ хранится после свежести, чтобы спросить сервер, годится ли он ещё. По умолчанию не хранится." },
+                "coalesce": {
+                    "description": "Один запрос к серверу за всех, кто ждёт того же ответа. По умолчанию false.",
+                    "anyOf": [
+                        { "type": "boolean" },
+                        object(json!({ "wait": { "$ref": "#/$defs/duration", "description": "Сколько ждать начала ответа, прежде чем спросить самому. По умолчанию 5s." } }), &[])
+                    ]
+                },
+                "slice": { "$ref": "#/$defs/size", "description": "Файлы, от которых просят часть, берутся и хранятся кусками такого размера: от 1m до 256m." },
+                "valid": {
+                    "type": "object",
+                    "description": "Сроки ответов, которые сами их не называют, по кодам. own — только если ответ его называет.",
+                    "propertyNames": { "enum": crate::decode::CACHEABLE.map(|status| status.to_string()) },
+                    "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/duration" }, { "enum": ["own"] }] }
+                }
             }), &["size"]),
             "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
             "tls": {
