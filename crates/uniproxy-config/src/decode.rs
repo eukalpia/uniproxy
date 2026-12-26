@@ -31,6 +31,7 @@ mod health_links;
 mod server_check;
 mod server_ids;
 mod server_socket;
+mod signed;
 mod sockets;
 mod listen;
 mod log;

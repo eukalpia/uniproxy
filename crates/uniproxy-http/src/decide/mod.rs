@@ -34,6 +34,7 @@ use crate::timeline::Arrival;
 use crate::trace::Traced;
 use crate::txn::Txn;
 
+pub(crate) use admission::host_without_port;
 pub(crate) use plan::{Persistence, Plan, Times, takes_up, unix_now, unix_now32};
 pub(crate) use settle::{Broken, Waiting, settle};
 

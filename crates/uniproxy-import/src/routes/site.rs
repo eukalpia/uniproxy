@@ -82,6 +82,7 @@ pub(super) fn build_site(
         tracing: None,
         max_body: None,
         replace: None,
+        signed: None,
     }
 }
 

@@ -4176,6 +4176,9 @@
           "description": "Откуда читается состояние серверов при старте: global (файл server-state-file), off или путь к файлу состояния (load-server-state-from-file local).",
           "type": "string"
         },
+        "signed": {
+          "$ref": "#/$defs/signed"
+        },
         "spoe": {
           "$ref": "#/$defs/spoeNames"
         },
@@ -4295,6 +4298,132 @@
       },
       "required": [],
       "type": "object"
+    },
+    "signed": {
+      "anyOf": [
+        {
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "not": {
+                "not": {
+                  "required": [
+                    "md5"
+                  ]
+                },
+                "required": [
+                  "args"
+                ]
+              }
+            },
+            {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "place"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "prefix"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "client"
+                    ]
+                  }
+                ],
+                "required": [
+                  "md5"
+                ]
+              }
+            }
+          ],
+          "properties": {
+            "args": {
+              "description": "С md5: имена параметров подписи и срока. По умолчанию [md5, expires].",
+              "items": {
+                "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+                "type": "string"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "client": {
+              "default": false,
+              "description": "Подписан и адрес клиента: по чужому адресу ссылка не откроется.",
+              "type": "boolean"
+            },
+            "keys": {
+              "anyOf": [
+                {
+                  "description": "Ключ, env:ИМЯ или file:путь. Для HMAC не короче 16 символов.",
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "description": "Ключ, env:ИМЯ или file:путь. Для HMAC не короче 16 символов.",
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 8,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ],
+              "description": "Ключ или список до 8 ключей: годится подпись любого из них."
+            },
+            "md5": {
+              "description": "Ссылки nginx (secure_link_md5): текст, от которого берётся MD5, например \"{expires}{uri}{client} {key}\".",
+              "maxLength": 1024,
+              "pattern": "\\{key\\}",
+              "type": "string"
+            },
+            "name": {
+              "default": "sign",
+              "description": "Имя параметра или cookie.",
+              "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+              "type": "string"
+            },
+            "place": {
+              "default": "query",
+              "description": "Где подпись: в параметре запроса, в cookie или сегментом пути.",
+              "enum": [
+                "query",
+                "cookie",
+                "path"
+              ]
+            },
+            "prefix": {
+              "description": "Подписан не весь адрес, а столько его первых сегментов: одна подпись на каталог.",
+              "maximum": 16,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "keys"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Пропускать только подписанные ссылки, срок которых не вышел."
     },
     "site": {
       "additionalProperties": false,
@@ -5259,6 +5388,9 @@
         "server_state": {
           "description": "Откуда читается состояние серверов при старте: global (файл server-state-file), off или путь к файлу состояния (load-server-state-from-file local).",
           "type": "string"
+        },
+        "signed": {
+          "$ref": "#/$defs/signed"
         },
         "spoe": {
           "$ref": "#/$defs/spoeNames"

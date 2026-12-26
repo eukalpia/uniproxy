@@ -146,6 +146,7 @@ impl HttpService {
         let site_caches = caches::of_sites(config, opts.config_dir.as_deref(), &mut errors);
         let route_marks = caches::marks(&router);
         let forward_auth = crate::forward_auth::ForwardAuths::compile(config, &router, &route_names, &routes, &mut errors);
+        let signed = crate::signed::AllLinks::compile(config, &router, opts.config_dir.as_deref(), &mut errors);
         let pages = error_pages(config, &opts, &site_rules, &route_rules, &mut errors);
         // `debug` writes to the access log: without one, its lines would go nowhere.
         let uses_debug = site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::uses_debug)
@@ -265,6 +266,7 @@ impl HttpService {
             route_sticks,
             route_fastcgi,
             forward_auth,
+            signed,
             body_most,
         })
     }

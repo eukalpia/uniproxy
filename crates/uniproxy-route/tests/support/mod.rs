@@ -73,6 +73,7 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         tracing: None,
         max_body: None,
         replace: None,
+        signed: None,
         log: None,
         host: host.to_string(),
         listener: None,

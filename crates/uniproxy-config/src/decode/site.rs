@@ -20,6 +20,7 @@ use super::files::{check_context, decode_files, file_only};
 use super::options::decode_site_options;
 use super::proxy::decode_proxy;
 use super::replace::decode_replace;
+use super::signed::decode_signed;
 use super::health::Named;
 use super::listen_more::{listener_name, repeated, split_key};
 use super::route::decode_routes;
@@ -33,7 +34,7 @@ use super::util::{block, fields, get, text, typed, valid_ident};
 const SITE_KEYS: &[&str] = &[
     "to", "files", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache",
     "http_request", "http_response", "http_after_response", "compress", "decompress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options", "fastcgi", "log", "alerts", "spoe", "forward_auth", "tracing", "max_body", "mirror", "replace",
+    "unique_id", "captures", "options", "fastcgi", "log", "alerts", "spoe", "forward_auth", "tracing", "max_body", "mirror", "replace", "signed",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -215,6 +216,10 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_replace(d, &e.value).map(Some),
         None => Some(None),
     };
+    let signed = match get(entries, "signed") {
+        Some(e) => decode_signed(d, &e.value).map(Some),
+        None => Some(None),
+    };
     let site_tarpit = decode_site_tarpit(d, entries, routes_entry, &routes);
     if !files_ok {
         return None;
@@ -238,6 +243,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         tracing: tracing?,
         max_body: max_body?,
         replace: replace?,
+        signed: signed?,
         tarpit: site_tarpit,
         errorfiles: errorfiles?,
         errors: errors?,

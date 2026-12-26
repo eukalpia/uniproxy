@@ -402,6 +402,8 @@ pub struct HttpService {
     pub(crate) body_most: crate::body_most::BodyMost,
     /// Who is asked before a request goes on.
     pub(crate) forward_auth: crate::forward_auth::ForwardAuths,
+    /// Which requests need a signature.
+    pub(crate) signed: crate::signed::AllLinks,
     /// Per route: the FastCGI application of its servers.
     pub(crate) route_fastcgi: Vec<Option<Arc<crate::fastcgi::App>>>,
     /// Per route: its `stick:` rules, when it has any.

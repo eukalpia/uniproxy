@@ -5,6 +5,7 @@ use super::global::ByteSize;
 use super::mirror::Mirror;
 use super::proxy::Proxy;
 use super::replace::ReplaceUse;
+use super::signed::SignedUse;
 use super::stats_page::StatsPage;
 
 /// Строка правила в синтаксисе HAProxy и её место в файле (для сообщений об ошибках).
@@ -79,6 +80,8 @@ pub struct Route {
     pub mirror: Option<Mirror>,
     /// `replace`: `None` — как у сайта.
     pub replace: Option<ReplaceUse>,
+    /// `signed`: `None` — как у сайта.
+    pub signed: Option<SignedUse>,
     /// The route stands for the servers of a `mirror`, and not in the file. Only copies come to it.
     pub for_copies: bool,
 }
@@ -102,6 +105,7 @@ impl Route {
             max_body: None,
             mirror: None,
             replace: None,
+            signed: None,
             for_copies: false,
         }
     }

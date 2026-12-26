@@ -14,6 +14,7 @@ use super::mail::AlertsPatch;
 use super::max_body::decode_max_body;
 use super::proxy::decode_proxy;
 use super::replace::decode_replace;
+use super::signed::decode_signed;
 use super::rules::{decode_header_rules, decode_matchers, decode_route_condition, decode_rule_list};
 use super::spoe::decode_spoe_refs;
 use super::stats_page::{self, decode_stats_page};
@@ -22,7 +23,7 @@ use super::util::{LIST_MSG, bool_value, fields, get, null_error, parse_count, pl
 
 const ROUTE_KEYS: &[&str] = &[
     "name", "id", "guid", "path", "methods", "header", "query", "if", "unless", "by_name", "use_route", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "server_state", "checkcache",
-    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts", "spoe", "forward_auth", "tracing", "stats", "max_body", "mirror", "replace",
+    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts", "spoe", "forward_auth", "tracing", "stats", "max_body", "mirror", "replace", "signed",
 ];
 
 /// What goes with `use_route`.
@@ -215,6 +216,10 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
         Some(e) => decode_replace(d, &e.value).map(Some),
         None => Some(None),
     };
+    let signed = match get(entries, "signed") {
+        Some(e) => decode_signed(d, &e.value).map(Some),
+        None => Some(None),
+    };
 
     if !files_ok {
         return None;
@@ -242,6 +247,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
             max_body: max_body?,
             mirror: None,
             replace: replace?,
+            signed: signed?,
             for_copies: false,
         },
         pos,

@@ -366,7 +366,8 @@ impl Edits {
         self.response = response;
     }
 
-    pub(crate) fn set_uri(&mut self, uri: Vec<u8>) {
+    /// The request goes on with this target.
+    pub fn set_uri(&mut self, uri: Vec<u8>) {
         self.uri = Some(uri);
     }
 
