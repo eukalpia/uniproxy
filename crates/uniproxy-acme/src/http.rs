@@ -302,14 +302,27 @@ pub(crate) struct HttpClient {
     timeout: Duration,
     /// The host that the operator has named, that of the directory. All other URLs come from there.
     ca: Option<String>,
-    /// That host has an address inside of a network of the operator.
-    ca_is_inside: Cell<bool>,
+    /// Where that host was when it first showed its certificate. It is asked for before all others.
+    ca_is_at: Cell<Option<Place>>,
+}
+
+/// Where an address leads to: the later, the further inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Internet,
+    /// A network of the operator.
+    Network,
+    ThisMachine,
+    /// What only the neighbours on the link know: clouds tell a machine about itself there.
+    Link,
+    /// It is not of a single host.
+    Nowhere,
 }
 
 impl HttpClient {
     pub(crate) fn new(roots: RootsChoice, timeout: Duration) -> Result<HttpClient, Error> {
         let tls = client_config(roots, &[]).map_err(|e| Error::Tls(e.to_string()))?;
-        Ok(HttpClient { tls, timeout, ca: None, ca_is_inside: Cell::new(false) })
+        Ok(HttpClient { tls, timeout, ca: None, ca_is_at: Cell::new(None) })
     }
 
     /// For the CA whose directory is at `url`.
@@ -317,20 +330,29 @@ impl HttpClient {
         HttpClient { ca: Some(url.host.clone()), ..self }
     }
 
-    /// Those of `addrs`, the addresses of `host`, that a request may go to. The URLs of the answers may name other
-    /// hosts than the operator has, and a CA of the Internet has none inside of the operator's networks: only one that
-    /// is there itself may name what is.
+    #[cfg(test)]
+    pub(crate) fn knows_the_ca(&self) -> bool {
+        self.ca_is_at.get().is_some()
+    }
+
+    /// Those of `addrs`, the addresses of `host`, that a request may go to. The answers of a CA name other hosts than
+    /// the operator has, and the look-up of a name may say something else from one request to the next. Wherever
+    /// that leads, it is no further inside than the CA itself was when it showed its certificate: one of the Internet
+    /// reaches nothing in the networks of the operator, and one in such a network has its neighbours there, but
+    /// nothing on this machine. (To which of the hosts and ports there is up to the CA: RFC 8555, 7.1.)
     fn allowed(&self, host: &str, mut addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, Error> {
-        if self.ca.as_deref().is_none_or(|ca| ca == host) {
-            self.ca_is_inside.set(addrs.iter().any(|a| is_inside(a.ip())));
-        } else if !self.ca_is_inside.get() {
-            let found = !addrs.is_empty();
-            addrs.retain(|a| !is_inside(a.ip()));
-            if found && addrs.is_empty() {
-                return Err(Error::Protocol(format!("the CA names {host}, which is an address inside of a private network, and is not there itself")));
-            }
+        let Some(ca) = &self.ca else { return Ok(addrs) };
+        let most = match self.ca_is_at.get() {
+            // The operator has said that it is there.
+            None if host == ca => return Ok(addrs),
+            at => at.unwrap_or(Place::Internet),
+        };
+        let first = addrs.first().copied();
+        addrs.retain(|a| place(a.ip()) <= most);
+        match first {
+            Some(a) if addrs.is_empty() => Err(Error::Protocol(format!("the CA names {host}, which leads to {}: that is further inside than where the CA itself is", a.ip()))),
+            _ => Ok(addrs),
         }
-        Ok(addrs)
     }
 
     /// Performs one request. The whole exchange (connect, handshake, send, receive) must finish
@@ -349,7 +371,7 @@ impl HttpClient {
     }
 
     async fn exchange(&self, method: &str, url: &Url, request: Vec<u8>) -> Result<Response, Error> {
-        let tcp = connect(&url.host, self.allowed(&url.host, look_up(&url.host, url.port).await?)?).await?;
+        let (tcp, ip) = connect(&url.host, self.allowed(&url.host, look_up(&url.host, url.port).await?)?).await?;
         if !url.secure {
             tcp.send_all(Buf::from_vec(request)).await.0?;
             return read_response(&tcp, method).await;
@@ -357,21 +379,32 @@ impl HttpClient {
         let server = ServerName::try_from(url.host.clone())
             .map_err(|e| Error::Config(format!("host name {:?}: {e}", url.host)))?;
         let tls = TlsClientStream::connect(tcp, server, self.tls.clone()).await?;
+        // (Its certificate is good: this is the CA, whoever else may answer at its other addresses.)
+        if self.ca_is_at.get().is_none() && self.ca.as_ref() == Some(&url.host) {
+            self.ca_is_at.set(Some(place(ip)));
+        }
         let (sent, _) = tls.send_all(Buf::from_vec(request)).await;
         sent?;
         read_response(&tls, method).await
     }
 }
 
-/// Whether an address is of this machine or of a private network, and not of the Internet.
-fn is_inside(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
+fn place(ip: IpAddr) -> Place {
+    let (is_nowhere, is_link, is_here, is_network) = match ip.to_canonical() {
         IpAddr::V4(a) => {
             let [first, second, ..] = a.octets();
             // (100.64.0.0/10 is the inside of a provider: RFC 6598.)
-            a.is_loopback() || a.is_private() || a.is_link_local() || a.is_unspecified() || a.is_multicast() || a.is_broadcast() || (first == 100 && second & 0xc0 == 64)
+            let is_network = a.is_private() || (first == 100 && second & 0xc0 == 64);
+            (a.is_unspecified() || a.is_multicast() || a.is_broadcast(), a.is_link_local(), a.is_loopback(), is_network)
         }
-        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local() || a.is_unspecified() || a.is_multicast(),
+        IpAddr::V6(a) => (a.is_unspecified() || a.is_multicast(), a.is_unicast_link_local(), a.is_loopback(), a.is_unique_local()),
+    };
+    match () {
+        () if is_nowhere => Place::Nowhere,
+        () if is_link => Place::Link,
+        () if is_here => Place::ThisMachine,
+        () if is_network => Place::Network,
+        () => Place::Internet,
     }
 }
 
@@ -383,12 +416,12 @@ async fn look_up(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     looked.unwrap_or_else(|| Err(io::Error::other("no thread to look up the name")))
 }
 
-/// Connects to the first of `addrs`, those of `host`, that accepts the connection.
-async fn connect(host: &str, addrs: Vec<SocketAddr>) -> Result<TcpStream, Error> {
+/// Connects to the first of `addrs`, those of `host`, that accepts the connection, and says which it is.
+async fn connect(host: &str, addrs: Vec<SocketAddr>) -> Result<(TcpStream, IpAddr), Error> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("no address for {host}"));
     for addr in addrs {
         match TcpStream::connect(addr).await {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, addr.ip())),
             Err(e) => last = e,
         }
     }
@@ -549,27 +582,54 @@ mod tests {
         assert!(build_request("GET", &u, &[("", "1")], None).is_err());
     }
 
-    /// An authority of the Internet does not send this process to the inside of a network. One that is inside itself,
-    /// as the operator has said, may name its neighbours.
+    fn addrs(ips: &[&str]) -> Vec<SocketAddr> {
+        ips.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), 443)).collect()
+    }
+
+    /// The client of a CA that was asked for at `ip`.
+    fn client_of_ca_at(ip: &str) -> HttpClient {
+        let client = HttpClient::new(RootsChoice::WebPki, Duration::from_secs(1)).unwrap().of_ca(&url("https://ca.test/dir"));
+        assert_eq!(client.allowed("ca.test", addrs(&[ip])).unwrap(), addrs(&[ip]), "wherever the operator has it");
+        client.ca_is_at.set(Some(place(ip.parse().unwrap())));
+        client
+    }
+
+    const INTERNET: [&str; 5] = ["203.0.113.2", "2001:db8::1", "100.128.0.1", "172.32.0.1", "::ffff:203.0.113.2"];
+    const NETWORK: [&str; 6] = ["10.0.0.1", "192.168.1.1", "172.16.0.1", "100.64.0.1", "fd00::1", "::ffff:10.0.0.1"];
+    const HERE: [&str; 3] = ["127.0.0.1", "127.0.1.1", "::1"];
+    const LINK: [&str; 3] = ["169.254.169.254", "fe80::1", "::ffff:169.254.169.254"];
+    const NOWHERE: [&str; 4] = ["0.0.0.0", "::", "224.0.0.1", "255.255.255.255"];
+
+    /// Wherever the names in its answers lead, and that of the CA itself at the next look: one of the Internet, one in
+    /// a network of the operator with neighbours there, and one on this machine that is known by an address of it.
     #[test]
-    fn a_ca_names_no_address_inside_of_a_network_that_it_is_not_in() {
-        let addrs = |ips: &[&str]| ips.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), 443)).collect::<Vec<_>>();
-        let client = || HttpClient::new(RootsChoice::WebPki, Duration::from_secs(1)).unwrap().of_ca(&url("https://ca.test/dir"));
-        let inside = ["127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1"];
-        let public = client();
-        assert_eq!(public.allowed("ca.test", addrs(&["203.0.113.1"])).unwrap(), addrs(&["203.0.113.1"]));
-        for ip in inside {
-            assert!(public.allowed("other.test", addrs(&[ip])).is_err(), "{ip}");
-            assert_eq!(public.allowed("other.test", addrs(&[ip, "203.0.113.2"])).unwrap(), addrs(&["203.0.113.2"]), "{ip}");
-            let private = client();
-            assert_eq!(private.allowed("ca.test", addrs(&[ip])).unwrap(), addrs(&[ip]));
-            assert_eq!(private.allowed("neighbour.test", addrs(&["10.0.0.2"])).unwrap(), addrs(&["10.0.0.2"]), "{ip}");
+    fn a_ca_leads_no_further_inside_than_it_is_itself() {
+        for (at, yes, no) in [
+            ("203.0.113.1", &[&INTERNET[..]][..], &[&NETWORK[..], &HERE, &LINK, &NOWHERE][..]),
+            ("10.0.0.5", &[&INTERNET, &NETWORK], &[&HERE, &LINK, &NOWHERE]),
+            ("127.0.0.1", &[&INTERNET, &NETWORK, &HERE], &[&LINK, &NOWHERE]),
+        ] {
+            let client = client_of_ca_at(at);
+            for host in ["other.test", "ca.test"] {
+                for ip in yes.iter().copied().flatten() {
+                    assert_eq!(client.allowed(host, addrs(&[ip])).unwrap(), addrs(&[ip]), "{at}: {host} at {ip}");
+                }
+                for ip in no.iter().copied().flatten() {
+                    assert!(client.allowed(host, addrs(&[ip])).is_err(), "{at}: {host} at {ip}");
+                    assert_eq!(client.allowed(host, addrs(&[ip, "203.0.113.2"])).unwrap(), addrs(&["203.0.113.2"]), "{at}: {host} at {ip}");
+                }
+                // A name without an address is another error.
+                assert_eq!(client.allowed(host, Vec::new()).unwrap(), []);
+            }
         }
-        for ip in ["203.0.113.2", "2001:db8::1", "100.128.0.1", "172.32.0.1"] {
-            assert_eq!(public.allowed("other.test", addrs(&[ip])).unwrap(), addrs(&[ip]));
+        // Nobody has asked the CA yet, or its certificate was not good.
+        let early = HttpClient::new(RootsChoice::WebPki, Duration::from_secs(1)).unwrap().of_ca(&url("https://ca.test/dir"));
+        assert!(early.allowed("other.test", addrs(&["10.0.0.1"])).is_err());
+        // What the operator names himself is where he says.
+        let own = HttpClient::new(RootsChoice::WebPki, Duration::from_secs(1)).unwrap();
+        for ip in NETWORK.iter().chain(&HERE) {
+            assert_eq!(own.allowed("helper.test", addrs(&[ip])).unwrap(), addrs(&[ip]));
         }
-        // A name without an address is another error.
-        assert_eq!(public.allowed("other.test", Vec::new()).unwrap(), []);
     }
 
     fn parse(raw: &str, method: &str, eof: bool) -> Result<Option<Response>, Error> {
