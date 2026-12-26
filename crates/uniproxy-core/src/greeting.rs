@@ -63,17 +63,15 @@ pub struct Greeting {
     pub rest: Option<Buf>,
 }
 
-/// Reads the client's PROXY header within `limit`.
-pub async fn read_greeting(client: &TcpStream, ends: Ends, limit: Duration) -> Result<Greeting, ConnError> {
+/// Reads the client's PROXY header within `limit`. `early`: what has been read from the client already.
+pub async fn read_greeting(client: &TcpStream, early: Option<Buf>, ends: Ends, limit: Duration) -> Result<Greeting, ConnError> {
     let header = async {
-        // The longest header that is accepted fits in it.
-        let mut buf = rt::buf_pool().get();
+        // The longest header that is accepted fits in one of the pool.
+        let mut buf = match early {
+            Some(early) if !early.is_empty() => early,
+            _ => receive(client, rt::buf_pool().get()).await?,
+        };
         loop {
-            let (got, back) = client.recv(buf).await;
-            buf = back;
-            if !matches!(got, Ok(n) if n > 0) {
-                return Err(if buf.is_empty() { ConnError::ProxyEmpty } else { ConnError::ProxyAbort });
-            }
             let parsed = proxy_protocol::parse(buf.as_slice()).map_err(|e| match e {
                 ProxyError::NotProxyHeader => ConnError::ProxyNotHeader,
                 _ => ConnError::ProxyBadHeader,
@@ -83,9 +81,27 @@ pub async fn read_greeting(client: &TcpStream, ends: Ends, limit: Duration) -> R
                 buf.advance(len);
                 return Ok(Greeting { ends: ends.told(info), tlvs, rest: (!buf.is_empty()).then_some(buf) });
             }
+            if buf.spare_mut().is_empty() {
+                let mut larger = rt::buf_pool().get();
+                if larger.append(buf.as_slice()) < buf.len() {
+                    return Err(ConnError::ProxyBadHeader);
+                }
+                buf = larger;
+            }
+            buf = receive(client, buf).await?;
         }
     };
     rt::timeout(limit, header).await.unwrap_or(Err(ConnError::ProxyTimeout))
+}
+
+/// More of a PROXY header, behind what `buf` has of it.
+async fn receive(client: &TcpStream, buf: Buf) -> Result<Buf, ConnError> {
+    let (got, buf) = client.recv(buf).await;
+    match got {
+        Ok(1..) => Ok(buf),
+        _ if buf.is_empty() => Err(ConnError::ProxyEmpty),
+        _ => Err(ConnError::ProxyAbort),
+    }
 }
 
 /// What an error of [`TlsStream::accept_with`] says of the client.
@@ -140,7 +156,7 @@ impl ClientTls {
         self.shown.as_ref()?.name()
     }
 
-    /// The facts that are kept bytes of the handshake: `ssl_fc_*` hello, `ssl_c_chain_der` and
+    /// The facts that are kept of the handshake: `ssl_fc_*` hello, `ssl_c_chain_der`, `ssl_c_r_dn` and
     /// `ssl_fc_crtname`. Other facts are not here.
     pub fn fact(&self, which: Fact) -> Option<Sample<'_>> {
         match which {

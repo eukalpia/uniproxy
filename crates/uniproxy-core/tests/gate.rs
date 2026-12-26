@@ -367,3 +367,79 @@ fn a_rate_limited_waiter_does_not_steal_wakeups_from_room_waiters() {
         assert!(got.is_ok(), "room-starved waiter must be woken promptly instead of losing wakeup to rate-limited waiter");
     });
 }
+
+/// Whether `gate` takes a client with a place elsewhere at once.
+async fn moves(gate: &Arc<Gate>, has: Open) -> Option<Open> {
+    rt::timeout(Duration::from_millis(20), gate.enter_from(has, || Ok(()))).await.ok()?.unwrap()
+}
+
+/// To the process a client that one frontend gives on to another is one connection.
+#[test]
+fn a_client_that_is_given_on_is_never_counted_twice_nor_lost() {
+    rt::block_on(async {
+        let limits = Limits { max_connections: 2, max_sessions_per_second: 2, ..Limits::default() };
+        let global = Global::of(&limits);
+        let (from, to) = (Gate::new("from", 9, global.clone()), Gate::new("to", 1, global.clone()));
+        let (first, second) = (enters(&from).await.unwrap(), enters(&from).await.unwrap());
+        assert_eq!((from.open(), to.open(), global.open()), (2, 0, 2));
+        // The process is full, and there were as many sessions in this second as may be: this is no new one.
+        let first = moves(&to, first).await.expect("a place there");
+        assert_eq!((from.open(), to.open(), global.open()), (1, 1, 2));
+        let waits = to.enter_from(second, || Ok(()));
+        let mut waits = Box::pin(waits);
+        assert!(rt::timeout(Duration::from_millis(20), waits.as_mut()).await.is_err(), "there is one place");
+        assert_eq!((from.open(), to.open(), global.open()), (1, 1, 2), "it has its old place while it waits");
+        drop(first);
+        let second = rt::timeout(Duration::from_millis(500), waits).await.expect("woken").unwrap().unwrap();
+        assert_eq!((from.open(), to.open(), global.open()), (0, 1, 1));
+        drop(second);
+        assert_eq!((from.open(), to.open(), global.open()), (0, 0, 0));
+    });
+}
+
+#[test]
+fn a_client_that_is_given_on_and_gives_up_or_is_not_welcome_leaves_no_place_behind() {
+    rt::block_on(async {
+        let global = Global::new(9);
+        let (from, to) = (Gate::new("from", 9, global.clone()), Gate::new("to", 1, global.clone()));
+        let held = enters(&to).await.unwrap();
+        let has = enters(&from).await.unwrap();
+        assert!(moves(&to, has).await.is_none());
+        assert_eq!((from.open(), to.open(), global.open()), (0, 1, 1), "it has given up");
+        drop(held);
+        let has = enters(&from).await.unwrap();
+        assert_eq!(to.enter_from(has, || Err(Parting::Reset)).await.err(), Some(Parting::Reset));
+        assert_eq!((from.open(), to.open(), global.open()), (0, 0, 0));
+    });
+}
+
+#[test]
+fn a_frontend_that_is_shut_takes_nobody_who_is_given_on() {
+    rt::block_on(async {
+        let global = Global::new(9);
+        let (from, to) = (Gate::new("from", 9, global.clone()), Gate::new("to", 1, global.clone()));
+        to.set_enabled(false);
+        let has = enters(&from).await.unwrap();
+        let mut waits = Box::pin(to.enter_from(has, || Ok(())));
+        assert!(rt::timeout(Duration::from_millis(20), waits.as_mut()).await.is_err(), "it may be enabled again");
+        to.shut();
+        assert!(rt::timeout(Duration::from_millis(500), waits).await.expect("woken").unwrap().is_none());
+        let has = enters(&from).await.unwrap();
+        assert!(to.enter_from(has, || Ok(())).await.unwrap().is_none());
+        assert_eq!((from.open(), to.open(), global.open()), (0, 0, 0));
+    });
+}
+
+/// How many a frontend takes in a second holds for these as well.
+#[test]
+fn the_rate_of_a_frontend_is_for_those_who_are_given_on_too() {
+    rt::block_on(async {
+        let global = Global::new(9);
+        let from = Gate::new("from", 9, global.clone());
+        let to = Gate::of("to", Frontend { max_connections: 9, max_per_second: 2, tls: false }, global.clone());
+        for is_let_in in [true, true, false] {
+            let has = enters(&from).await.unwrap();
+            assert_eq!(moves(&to, has).await.is_some(), is_let_in);
+        }
+    });
+}

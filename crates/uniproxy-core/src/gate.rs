@@ -341,21 +341,31 @@ impl Gate {
     /// graceful shutdown ends the wait: what was accepted is served, past any limit.
     pub async fn enter(self: &Arc<Self>) -> Open {
         self.greet().await;
-        self.place().await
+        self.place_anyway().await
     }
 
     /// [`enter`](Gate::enter) for those that `welcome` lets in: the others get no place, nor
-    /// wait for one, and `welcome` says how they are turned away. A panic in it turns away one
-    /// client, not the whole accept loop.
+    /// wait for one, and `welcome` says how they are turned away.
     pub async fn enter_if(self: &Arc<Self>, welcome: impl FnOnce() -> Result<(), Parting>) -> Result<Open, Parting> {
         self.greet().await;
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(welcome)).unwrap_or(Err(Parting::Close))?;
-        Ok(self.place().await)
+        ask(welcome)?;
+        Ok(self.place_anyway().await)
+    }
+
+    /// [`enter_if`](Gate::enter_if) for a client that another frontend gives on to this one, with the place that it
+    /// has there. It keeps that until it has one here, and to the process it is one connection all the time: so it
+    /// waits for this frontend only. `None`: this one is closed for good.
+    pub async fn enter_from(self: &Arc<Self>, has: Open, welcome: impl FnOnce() -> Result<(), Parting>) -> Result<Option<Open>, Parting> {
+        if self.is_shut() {
+            return Ok(None);
+        }
+        ask(welcome)?;
+        Ok(self.place(&mut Some(has)).await)
     }
 
     /// A place at once, or none: for datagrams, whose senders do not wait. Nobody is asked to make room.
     pub fn try_enter(self: &Arc<Self>) -> Option<Open> {
-        self.take().ok()
+        self.take(&mut None).ok()
     }
 
     /// Everybody who comes costs something, also those who are turned away.
@@ -374,20 +384,27 @@ impl Gate {
         self.global.connections.count(now_ms, 1);
     }
 
-    async fn place(self: &Arc<Self>) -> Open {
-        match self.take() {
-            Ok(place) => place,
+    /// For one that this frontend has accepted: it gets its place also when the frontend is closed meanwhile.
+    async fn place_anyway(self: &Arc<Self>) -> Open {
+        self.place(&mut None).await.unwrap_or_else(|| self.take_anyway())
+    }
+
+    /// `has`: the place of the client at another frontend, which it gives up for the one here. `None`: this
+    /// frontend is closed for good.
+    async fn place(self: &Arc<Self>, has: &mut Option<Open>) -> Option<Open> {
+        match self.take(has) {
+            Ok(place) => Some(place),
             Err(no) => {
                 if matches!(no, No::Room(Full::Process)) {
                     self.global.was_full.fetch_add(1, Ordering::Relaxed);
                 }
-                self.wait().await
+                self.wait(has).await
             }
         }
     }
 
     #[cold]
-    async fn wait(self: &Arc<Self>) -> Open {
+    async fn wait(self: &Arc<Self>, has: &mut Option<Open>) -> Option<Open> {
         let place = Waiting { gate: self, number: self.global.line.numbers.fetch_add(1, Ordering::Relaxed) };
         loop {
             let mut stop = pin!(rt::wait_shutdown());
@@ -395,13 +412,13 @@ impl Gate {
             let mut asked = false;
             let taken = poll_fn(|cx| {
                 if stop.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Ok(self.take_anyway()));
+                    return Poll::Ready(Ok((!self.is_shut()).then(|| self.take_anyway())));
                 }
                 // First in line, then to look: whoever leaves from now on sees that we wait.
                 self.global.line.join(place.number, self, cx.waker());
-                match self.take() {
-                    Ok(open) => Poll::Ready(Ok(open)),
-                    Err(No::Closed) if self.is_shut() => Poll::Ready(Ok(self.take_anyway())),
+                match self.take(has) {
+                    Ok(open) => Poll::Ready(Ok(Some(open))),
+                    Err(No::Closed) if self.is_shut() => Poll::Ready(Ok(None)),
                     Err(No::Closed) => Poll::Pending,
                     Err(No::Room(full)) => {
                         if !std::mem::replace(&mut asked, true) {
@@ -438,13 +455,14 @@ impl Gate {
         (most / 64).clamp(1, 32) as usize
     }
 
-    fn take(self: &Arc<Self>) -> Result<Open, No> {
+    fn take(self: &Arc<Self>, has: &mut Option<Open>) -> Result<Open, No> {
         if !self.enabled() {
             return Err(No::Closed);
         }
         let global = &self.global;
         let now_ms = || global.now_ms();
-        let rates = [Some(&global.sessions), Some(&self.rate), self.tls.then_some(&global.tls)].into_iter().flatten();
+        // (Who has a place already was counted when it came.)
+        let rates = [has.is_none().then_some(&global.sessions), Some(&self.rate), self.tls.then_some(&global.tls)].into_iter().flatten();
         let after = rates.clone().map(|r| r.too_soon_by(now_ms)).max().unwrap_or_default();
         if !after.is_zero() {
             return Err(No::Yet(after));
@@ -458,7 +476,10 @@ impl Gate {
             global.line.wake_next(global);
             return Err(No::Room(Full::Tls));
         }
-        if !add_below(&global.open, global.max_connections()) {
+        if has.is_some() {
+            // For a moment it counts twice; the place that it gives up below is one of these.
+            global.open.fetch_add(1, Ordering::AcqRel);
+        } else if !add_below(&global.open, global.max_connections()) {
             self.open.fetch_sub(1, Ordering::AcqRel);
             if self.tls {
                 global.open_tls.fetch_sub(1, Ordering::AcqRel);
@@ -467,6 +488,7 @@ impl Gate {
             return Err(No::Room(Full::Process));
         }
         rates.for_each(|r| r.count(now_ms, 1));
+        drop(has.take());
         Ok(Open(self.clone()))
     }
 
@@ -482,6 +504,11 @@ impl Gate {
 
 /// How long a loop that found nobody to make room waits until it looks again.
 const ASK_AGAIN: Duration = Duration::from_millis(250);
+
+/// A panic in the rules turns away one client, not the whole accept loop.
+fn ask(welcome: impl FnOnce() -> Result<(), Parting>) -> Result<(), Parting> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(welcome)).unwrap_or(Err(Parting::Close))
+}
 
 /// In short steps, because the limit may be lifted meanwhile.
 async fn pause(time: Duration) {

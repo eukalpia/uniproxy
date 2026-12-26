@@ -19,7 +19,7 @@ fn listener() -> (TcpListener, std::net::SocketAddr) {
 
 async fn header_of(c: &rt::TcpStream, limit: Duration) -> Result<Greeting, ConnError> {
     let ends = Ends { client: "192.0.2.200:1".parse().unwrap(), local: "192.0.2.201:2".parse().ok() };
-    read_greeting(c, ends, limit).await
+    read_greeting(c, None, ends, limit).await
 }
 
 /// The `want` bytes after the header: those that came with it, then those of `c`.
@@ -151,5 +151,31 @@ fn an_oversized_header_is_refused() {
         client.write_all(format!("PROXY TCP4 {}", "1".repeat(300)).as_bytes()).unwrap();
         let (c, _) = l.accept().await.unwrap();
         assert_eq!(header_of(&c, Duration::from_secs(2)).await.err(), Some(ConnError::ProxyBadHeader));
+    });
+}
+
+/// A listener may have read the beginning of it, however little or much that is.
+#[test]
+fn a_header_of_which_a_part_was_read_before() {
+    const SENT: &[u8] = b"PROXY TCP4 203.0.113.7 127.0.0.1 40000 80\r\nGET / HTTP/1.1\r\n";
+    rt::block_on(async {
+        for read in [0, 1, 20, 42, 43, 50, SENT.len()] {
+            let (l, addr) = listener();
+            let mut client = StdStream::connect(addr).unwrap();
+            client.write_all(&SENT[read..]).unwrap();
+            let (c, _) = l.accept().await.unwrap();
+            let ends = Ends { client: "192.0.2.200:1".parse().unwrap(), local: None };
+            let early = Some(Buf::from_vec(SENT[..read].to_vec()));
+            let h = read_greeting(&c, early, ends, Duration::from_secs(2)).await.expect("a valid header");
+            assert_eq!(h.ends.client, "203.0.113.7:40000".parse().unwrap());
+            assert_eq!(read_n(&c, h.rest, 16).await, b"GET / HTTP/1.1\r\n", "{read} bytes were there");
+        }
+        // What is no header is seen at once: nothing more is waited for.
+        let (l, addr) = listener();
+        let _client = StdStream::connect(addr).unwrap();
+        let (c, _) = l.accept().await.unwrap();
+        let ends = Ends { client: "192.0.2.200:1".parse().unwrap(), local: None };
+        let early = Some(Buf::from_vec(b"GET / HTTP/1.1\r\n".to_vec()));
+        assert_eq!(read_greeting(&c, early, ends, Duration::from_secs(9)).await.err(), Some(ConnError::ProxyNotHeader));
     });
 }

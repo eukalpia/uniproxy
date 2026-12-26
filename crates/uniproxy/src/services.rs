@@ -382,11 +382,16 @@ impl Services {
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
             h.doors.iter().for_each(|door| door.serve(ctx, worker.clone()));
-            let (doors, taker) = (h.doors.clone(), worker.clone());
-            pass = Some(Rc::new(move |to, passed| match doors.iter().find(|d| d.number() == to) {
-                Some(door) => door.take_over(passed, taker.clone()),
-                // (No site there has a certificate, so nobody listens. The client sees that it is closed.)
-                None => drop(passed),
+            let (doors, taker) = (Rc::new(h.doors.clone()), worker.clone());
+            pass = Some(Rc::new(move |to, passed| {
+                let (doors, taker) = (doors.clone(), taker.clone());
+                Box::pin(async move {
+                    match doors.iter().find(|d| d.number() == to) {
+                        Some(door) => door.take_over(passed, taker).await,
+                        // (No site there has a certificate, so nobody listens. The client sees that it is closed.)
+                        None => false,
+                    }
+                })
             }));
             if let Some(listener) = &h.http3 {
                 match serve_http3(listener, ctx, worker) {
