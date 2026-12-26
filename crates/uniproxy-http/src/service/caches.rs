@@ -9,7 +9,7 @@ use std::time::Duration;
 use uniproxy_cache::disk::{Disk, DiskConfig, Host, Volume};
 use uniproxy_cache::{Cache, CacheConfig, Flights, Forgotten, Stale, Valid, fingerprint};
 use uniproxy_config::Config;
-use uniproxy_config::model::{ReplaceUse, Route, RuleText, Site, SiteCache};
+use uniproxy_config::model::{ReplaceUse, Route, RuleText, Site, SiteCache, SsiUse, is_format};
 use uniproxy_route::{RouteId, Router};
 use uniproxy_rt::file::OwnDir;
 use uniproxy_rt::{self as rt, note};
@@ -155,12 +155,22 @@ fn shape(site: &Site, route: &Route) -> String {
         Some(ReplaceUse::On(r)) if r.before.is_some() || r.after.is_some() => format!("{:?}", [&r.before, &r.after].map(|t| t.as_ref().map(|t| &t.text))),
         _ => String::new(),
     };
+    // (Answers with texts that were made for one request are not stored any more.)
+    let is_for_one = |r: &Option<ReplaceUse>| match r {
+        Some(ReplaceUse::On(r)) => r.strings.iter().map(|s| &s.to).chain(&r.before).chain(&r.after).any(is_format),
+        Some(ReplaceUse::Off) | None => false,
+    };
     // (Without the key the shape is the one that it was before there was such a key.)
-    let replace = replaced(if route.replace.is_some() { &route.replace } else { &site.replace }).map(|r| format!("{r:?}")).unwrap_or_default() + &around(if route.replace.is_some() { &route.replace } else { &site.replace });
+    let used = if route.replace.is_some() { &route.replace } else { &site.replace };
+    let replace = replaced(used).map(|r| format!("{r:?}")).unwrap_or_default() + &around(used) + if is_for_one(used) { "for one" } else { "" };
+    let ssi = match route.ssi.as_ref().or(site.ssi.as_ref()) {
+        Some(ssi @ SsiUse::On(_)) => format!("{ssi:?}"),
+        Some(SsiUse::Off) | None => String::new(),
+    };
     let of_site = (site.key(), acls, texts(&site.http_request), texts(&site.http_response), &site.response_headers, &site.compress, &site.decompress, texts(&site.spoe));
     let of_route = (texts(&route.http_request), texts(&route.http_response), &route.headers, &route.response_headers, texts(&route.spoe));
     let takes = (route.name.as_ref().map(|n| &n.name), &matcher.path, &matcher.methods, &matcher.headers, &matcher.query, matcher.cond.as_ref().map(|c| &c.text));
-    format!("{of_site:?}{of_route:?}{takes:?}{replace}")
+    format!("{of_site:?}{of_route:?}{takes:?}{replace}{ssi}")
 }
 
 impl HttpService {
@@ -224,13 +234,13 @@ mod tests {
         // The place of a route is not what it is.
         let turned = marks_of(&format!("    # a line more\n    routes:\n      - path: /a\n{}      - header: {{ x-beta: \"1\" }}\n{}      - path: /*\n{}", to(9), to(1), to(2)));
         assert_eq!(turned[1..], first);
-        for change in ["        response_headers: { set: { x-a: b } }\n", "        headers: { set: { x-a: b } }\n", "        http_request:\n          - set-path /x\n", "        http_response:\n          - del-header etag\n"] {
+        for change in ["        ssi: on\n", "        replace: [{ from: a, to: b }]\n", "        response_headers: { set: { x-a: b } }\n", "        headers: { set: { x-a: b } }\n", "        http_request:\n          - set-path /x\n", "        http_response:\n          - del-header etag\n"] {
             let changed = of(&to(1), &(to(2) + change));
             assert_eq!(changed[0], first[0], "{change}");
             assert_ne!(changed[1], first[1], "{change}");
         }
         let of_site = |more: &str| of(&to(1), &(to(2) + more));
-        for change in ["    compress: on\n", "    acls: { a: \"path /x\" }\n", "    http_response:\n      - del-header etag\n"] {
+        for change in ["    ssi: on\n", "    ssi: { silent: true }\n", "    replace: { after: x }\n", "    compress: on\n", "    acls: { a: \"path /x\" }\n", "    http_response:\n      - del-header etag\n"] {
             assert!(of_site(change).iter().zip(&first).all(|(a, b)| a != b), "{change}");
         }
     }
