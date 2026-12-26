@@ -207,16 +207,23 @@ impl Userlist {
 
     /// What can be decided without running a password hash: `Some(Some(user))` when the
     /// credentials are known good (plaintext password, or a cached success), `Some(None)`
-    /// when they are certainly wrong (no header, malformed, unknown user is *not* certain:
-    /// see below), `None` when only [`check`](Self::check) can tell.
+    /// when they are certainly wrong (no header, malformed), `None` when only
+    /// [`check`](Self::check) can tell.
     ///
-    /// An unknown user returns `None` too, so the slow path runs the dummy hash and timing
-    /// does not reveal which user names exist.
+    /// An unknown user is told as a wrong password for a known one is, so that neither the answer nor its
+    /// time shows which names exist: `None` in a list with hashes, where the slow path runs the dummy hash,
+    /// and `Some(None)` in one without.
     pub fn check_cached<'a>(&'a self, authorization: Option<&[u8]>) -> Option<Option<&'a str>> {
         let Some(header) = authorization else { return Some(None) };
         let Ok(creds) = parse_basic(header) else { return Some(None) };
         let password = creds.password();
-        let (name, user) = std::str::from_utf8(creds.user()).ok().and_then(|n| self.users.get_key_value(n))?;
+        let Some((name, user)) = std::str::from_utf8(creds.user()).ok().and_then(|n| self.users.get_key_value(n)) else {
+            if self.dummy.is_some() {
+                return None;
+            }
+            self.verify_dummy(password);
+            return Some(None);
+        };
         match &user.secret {
             Secret::Plain(stored) => {
                 if plain_eq(password, stored.as_bytes()) {

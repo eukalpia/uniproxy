@@ -156,3 +156,25 @@ fn plaintext_users_do_not_use_the_cache() {
     );
     assert_eq!(l.cache_len(), 0);
 }
+
+/// Without a hash in the list no login takes longer than another, so none of them has to wait for its turn.
+#[test]
+fn a_list_in_the_clear_decides_every_login_at_once() {
+    let l = Userlist::parse(["user scott insecure-password elgato"]).unwrap();
+    let at_once = |who: &str| l.check_cached(Some(basic(who).as_bytes()));
+    assert_eq!(at_once("scott:elgato"), Some(Some("scott")));
+    for who in ["scott:wrong", "nobody:wrong", "nobody:elgato", "nobody:", "\u{e9}:x"] {
+        assert_eq!(at_once(who), Some(None), "{who}");
+    }
+    assert_eq!(l.check_cached(Some(b"Basic /zo=")), Some(None), "a name that is no text");
+}
+
+/// With one they all wait: who is known does not show.
+#[test]
+fn a_list_with_a_hash_decides_no_wrong_login_at_once() {
+    let hash = hash_for("tiger-pw");
+    let l = Userlist::parse(["user scott insecure-password elgato", &format!("user tiger password {hash}")]).unwrap();
+    for who in ["scott:wrong", "tiger:wrong", "nobody:wrong"] {
+        assert_eq!(l.check_cached(Some(basic(who).as_bytes())), None, "{who}");
+    }
+}
