@@ -31,6 +31,7 @@ mod stored;
 mod watch;
 
 use std::cell::{Cell, RefCell};
+use std::pin::pin;
 use std::rc::Rc;
 
 use uniproxy_acl::ctx::BackConn;
@@ -537,7 +538,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 request.pace.turn(Way::Up, request.sent as usize, |_| {}).await;
                 let to = &mut Caller { out: &mut *out, watch: Watch::new(leaving, route.abort_on_close) };
                 let outcome = if request.whole {
-                    attempt::run(to, &request, &mut plan, route, from, pages, ex).await
+                    pin!(attempt::run(to, &request, &mut plan, route, from, pages, ex)).await
                 } else {
                     let (arrived, recoded) = (Cell::new(0), request.recoded.take());
                     // Boxed: every connection would carry the state of it, which is large.
@@ -546,7 +547,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                     outcome
                 };
                 match outcome {
-                    Err(Fail::Moved(prefix)) => moved::answer(out, &prefix, &request, &plan, pages, ex).await,
+                    Err(Fail::Moved(prefix)) => Box::pin(moved::answer(out, &prefix, &request, &plan, pages, ex)).await,
                     other => other,
                 }
             }

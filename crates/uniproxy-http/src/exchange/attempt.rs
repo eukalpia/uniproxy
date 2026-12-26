@@ -54,9 +54,10 @@ pub(super) async fn run<O: Outlet>(
     pages: Pages<'_>,
     ex: &mut Exchange,
 ) -> Result<bool, Fail> {
-    let (conn, GotHead { buf, len }) = ask(to, request, plan, route, from, pages, ex).await?;
+    // (`pin!`: an `.await` alone copies the state of what it waits for, which is large.)
+    let (conn, GotHead { buf, len }) = pin!(ask(to, request, plan, route, from, pages, ex)).await?;
     let answered = Answered { conn: &conn, client: from.peer, session: from.session, buf, head_len: len, asked: Asked::Whole, idle: plan.times.towards_client(), pace: &request.pace };
-    let passed = respond(to, plan, route, answered, pages, ex).await;
+    let passed = pin!(respond(to, plan, route, answered, pages, ex)).await;
     ex.moved(&conn.server);
     conn.observe(&passed);
     let passed = passed?;

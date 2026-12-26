@@ -10,6 +10,7 @@
 mod again;
 mod aside;
 mod balance;
+mod boxed;
 mod channel;
 mod close;
 mod cost;
@@ -24,6 +25,7 @@ mod runtime;
 mod time;
 
 pub use again::keep_running;
+pub use boxed::boxed;
 pub use aside::{aside, in_background};
 pub use balance::{Spread, served_here, spread};
 pub use uniproxy_io::file;

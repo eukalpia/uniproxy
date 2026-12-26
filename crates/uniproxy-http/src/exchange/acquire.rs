@@ -247,7 +247,7 @@ impl<'a> Choice<'a> {
         }
         let mut avoid = tries.avoid.clone();
         avoid.extend(tries.last);
-        let pick = picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue);
+        let pick = pin!(picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue));
         in_line(pick, || self.route.pool.queued_for_any(), &mut ahead.pool).await.map_err(failure)
     }
 

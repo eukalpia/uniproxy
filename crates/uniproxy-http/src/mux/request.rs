@@ -240,7 +240,7 @@ impl Request {
                     last_server: last_server.get(),
                 };
                 let (inn, mut never) = (&mut MuxIn { stream, extended: extended.is_some() }, Leaving::NEVER);
-                exchange::run(inn, &mut out, plan, from, &mut never, w, &mut done.ex).await;
+                pin!(exchange::run(inn, &mut out, plan, from, &mut never, w, &mut done.ex)).await;
                 last_server.set(done.ex.served_by.or(last_server.get()));
             }
             // This ends its other requests too.
