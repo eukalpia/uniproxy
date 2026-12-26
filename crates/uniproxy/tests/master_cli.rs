@@ -144,6 +144,9 @@ fn a_session_goes_from_the_master_to_the_worker_and_back() {
     };
     assert_eq!(ask("prompt\n", "> "), "master> ");
     assert_eq!(ask("expert-mode on\n", "> "), "master(e)> ");
+    assert_eq!(ask("experimental-mode on\n", "> "), "master(xe)> ");
+    assert_eq!(ask("@1 experimental-mode\n", "master(xe)> "), "experimental-mode is ON\n\nmaster(xe)> ");
+    assert_eq!(ask("experimental-mode off\n", "> "), "master(e)> ");
     assert_eq!(ask("@1\n", "> "), format!("{pid}(e)> "));
     assert_eq!(ask("expert-mode\n", "> "), format!("expert-mode is ON\n\n{pid}(e)> "));
     assert_eq!(ask("expert-mode off;@master show cli level\n", "\n\n"), format!("{pid}> admin\n\n"));

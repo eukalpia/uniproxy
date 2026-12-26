@@ -41,17 +41,17 @@
   ours: "crates/uniproxy/src/main.rs: --threads (по умолчанию available_parallelism)"
   note: "поток на ядро без ручной настройки; отдельного nbthread нет"
 "global/stats socket":
-  status: replaced
-  ours: "listen.admin -> crates/uniproxy-admin/src/pages.rs: /metrics, /stats.json, /stats.csv, /healthz; тест admin_metrics_count_proxied_requests"
-  note: "сокета нет, вместо него HTTP-эндпоинт на отдельном порту; с api.token команды управления; TLS и проверка клиентских сертификатов: listen.admin: {tls, client_auth}, тесты the_admin_endpoint_speaks_tls_and_requires_the_client_certificate, a_broken_admin_certificate_stops_the_start"
+  status: done
+  ours: "listen.command_sockets -> crates/uniproxy-admin/src/commands.rs, crates/uniproxy-api/src/talk.rs, crates/uniproxy/src/admin.rs; импорт: crates/uniproxy-import/src/interp/command_sockets.rs; тесты tools_of_haproxy_find_what_they_know, the_socket_is_there_through_reloads_and_a_crash, a_port_for_everybody_is_not_opened (crates/uniproxy/tests/command_sockets.rs), a_script_gets_its_answers_and_the_end (uniproxy-admin), a_stats_socket_comes_across_with_its_options (uniproxy-import)"
+  note: "порт для других машин без token или insecure: true — ошибка запуска (импорт ставит insecure и предупреждает); команда auth <токен> — наша; сеансы, которые ждут команды, при перезагрузке закрываются; ssl и accept-proxy на сокете не поддерживаются: с TLS команды принимает listen.admin"
 "global/stats timeout":
-  status: n/a
-  ours: "нет"
-  note: "относится к сокету статистики, которого нет (см. listen.admin)"
+  status: done
+  ours: "api.session_timeout -> crates/uniproxy-config/src/decode/command_sockets.rs, crates/uniproxy-admin/src/commands.rs; тесты a_session_may_be_silent_for_ten_seconds_as_in_haproxy, who_is_silent_loses_the_connection_and_may_ask_for_more_time"
+  note: "по умолчанию 10 секунд, как в HAProxy; ограничивает и клиента, который не читает ответ"
 "global/stats maxconn":
-  status: n/a
-  ours: "нет"
-  note: "относится к сокету статистики, которого нет"
+  status: replaced
+  ours: "постоянные пределы: 64 соединения ждут команды, 64 команды выполняются (crates/uniproxy-admin/src/commands.rs, MOST); тесты connections_that_say_nothing_do_not_keep_others_from_an_answer, many_tools_at_once_are_answered_each_time"
+  note: "лишнее соединение не ждёт: место освобождает то, что молчит дольше всех; импорт предупреждает"
 "global/log":
   status: partial
   ours: "log.access -> crates/uniproxy-log; log.targets -> crates/uniproxy-syslog; тест access_log_records_each_request_and_escapes_paths, udp_target_on_localhost_gets_an_rfc3164_line"
@@ -2505,12 +2505,12 @@
   ours: "acme status -> crates/uniproxy-api/src/exec/acme.rs; тест status_prints_a_header_and_the_columns_in_order"
 "cli/show stat":
   status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-admin/src/api/stat.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks; TCP-листенеры: crates/uniproxy-core/src/meter.rs, тест tcp_listeners_are_in_the_statistics_and_the_runtime_api_without_any_site"
-  note: "BACKEND: qcur, qmax (наибольшая очередь пула, на пути ожидания), smax, rate_max, lbtot (равен stot: каждая сессия проходит балансировщик один раз); SERVER: smax, rate_max, qmax (очередь, в которой ждали только этот сервер); FRONTEND: smax, rate_max (соединения в секунду). smax и rate_max - сумма максимумов по потокам: не меньше истинного максимума, может быть больше. check_status L4OK/L7OK у up-сервера, когда у сайта есть проверка. Форматы CSV, typed, json (вложенность как у HAProxy; tags все Unknown). Пустые столбцы: qlimit, dresp, wredis, downtime, throttle, tracked, rate_lim, check_code, check_duration, check_desc, check_rise/fall/health, agent_*, hanafail, req_rate_max, comp_*, lastsess, last_chk, last_agt, qtime, *_max для времён, addr, cookie, algo, conn_rate/conn_rate_max/conn_tot, intercepted, dcon, dses, wrew, connect, reuse, cache_*, srv_icur, src_ilim, eint, *_conn_cur, need_conn_est. Также /stats.csv и /metrics на admin-порту."
+  ours: "crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-admin/src/api/stat.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks; TCP-листенеры: crates/uniproxy-core/src/meter.rs, тест tcp_listeners_are_in_the_statistics_and_the_runtime_api_without_any_site; тесты the_csv_of_show_stat_is_that_of_haproxy, the_typed_form_of_show_stat_is_that_of_haproxy, the_json_of_show_stat_is_that_of_haproxy, the_selector_takes_a_number_or_a_name_a_mask_and_a_server, servers_that_are_down_or_in_maintenance_are_left_out, where_the_servers_are_is_for_operators"
+  note: "виды csv, typed, json, desc, up, no-maint и слова status (no check, UP 1/3, DOWN (agent), MAINT (resolution)) — по исходникам HAProxy. BACKEND: qcur, qmax (наибольшая очередь пула, на пути ожидания), smax, rate_max, lbtot (равен stot: каждая сессия проходит балансировщик один раз); SERVER: smax, rate_max, qmax (очередь, в которой ждали только этот сервер); FRONTEND: smax, rate_max (соединения в секунду). smax и rate_max - сумма максимумов по потокам: не меньше истинного максимума, может быть больше. check_status L4OK/L7OK у up-сервера, когда у сайта есть проверка. Форматы CSV, typed, json (вложенность как у HAProxy; tags все Unknown). Пустые столбцы: qlimit, dresp, wredis, downtime, throttle, tracked, rate_lim, check_code, check_duration, check_desc, check_rise/fall/health, agent_*, hanafail, req_rate_max, comp_*, lastsess, last_chk, last_agt, qtime, *_max для времён, addr, cookie, algo, conn_rate/conn_rate_max/conn_tot, intercepted, dcon, dses, wrew, connect, reuse, cache_*, srv_icur, src_ilim, eint, *_conn_cur, need_conn_est. Также /stats.csv и /metrics на admin-порту."
 "cli/show info":
   status: partial
-  ours: "crates/uniproxy-admin/src/api/mod.rs (Backend::info); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_info_reports_connection_counters_and_rate"
-  note: "CurrConns, CumConns, CumReq, ConnRate (по фронтендам), Uptime, Start_time_sec, Nbproc и Process_num (1), Hard_maxconn (maxconn при старте), Maxsock (2 x Hard_maxconn + 1024, как расчёт дескрипторов), Ulimit-n (мягкий предел при старте), ConnRateLimit, SessRateLimit, SslRateLimit, CurrSslConns, MaxSslConns, Idle_pct. Не заданы: Run_queue и Tasks (нет счётчика задач планировщика), Memmax_MB и Pool* (нет аллокатора с учётом), Release_date (нет даты сборки), SessRate, MaxConnRate, MaxSessRate, SslRate, MaxSslRate, CumSslConns и счётчики кэша TLS-ключей, Compress*, Pipes*, Jobs, Stopping, Listeners, ActivePeers, ConnectedPeers, DroppedLogs, FailedResolutions, TotalBytesOut."
+  ours: "crates/uniproxy-api/src/fields.rs, crates/uniproxy-api/src/render/numbers.rs, crates/uniproxy-admin/src/api/info.rs; тесты show_info_has_the_order_the_types_and_the_tags_of_haproxy, show_info_reports_connection_counters_and_rate, tools_of_haproxy_find_what_they_know"
+  note: "номера, имена, порядок, типы, метки и описания всех полей — из исходников HAProxy, в видах default, typed, json, desc, float. Поле, которого UniProxy не считает (пулы памяти, zlib и подобное), в выводе отсутствует: придуманных чисел нет. Release_date — дата файла программы"
 "cli/show version":
   status: done
   ours: "crates/uniproxy-api/src/exec.rs (ShowVersion), crates/uniproxy-api/src/parse.rs; тест show_version_is_the_version_line_for_users_and_the_bad_forms_are_refused"
@@ -2560,16 +2560,16 @@
   ours: "импорт: crates/uniproxy-import/src/log_forwards.rs (предупреждение)"
   note: "очередь принятия задаёт система; предупреждение при импорте"
 "cli/show events":
-  status: partial
-  ours: "crates/uniproxy-api/src/events.rs (run, parse); crates/uniproxy-admin/src/api/events.rs; crates/uniproxy/src/rings.rs (RingEvents); тесты events.rs (show_events_*, dumping_a_ring_needs_operator_level, a_ring_is_dumped_one_line_per_event, zero_ends_the_events_with_nul, sanitize_replaces_control_and_non_ascii_bytes, wait_is_refused_with_its_reason)"
-  note: "список буферов и дамп строк уровнем operator; -0, -n, -s, -r, -h. -w и -u — ошибка с объяснением: ответ — один блок текста. Дамп — самые новые строки, до 100000"
+  status: done
+  ours: "crates/uniproxy-api/src/events.rs (run, parse, text); crates/uniproxy-admin/src/api/events.rs, crates/uniproxy-admin/src/commands.rs (follow); crates/uniproxy/src/rings.rs; тесты a_ring_is_followed_until_a_key_is_pressed, dumping_a_ring_needs_operator_level, a_ring_is_dumped_one_line_per_event, zero_ends_the_events_with_nul, sanitize_replaces_control_and_non_ascii_bytes"
+  note: "-w и -n на сокетах команд; у POST /api -w — ошибка: ответ — один блок текста. -0, -s, -r, -h. Дамп — самые новые строки, до 100000. Без имени — список буферов вместе с buf0, куда пишет trace"
 "cli/show errors":
   status: done
   ours: "crates/uniproxy-stats/src/errors.rs, crates/uniproxy-http/src/bad_message.rs, crates/uniproxy-api/src/errors.rs; тесты show_errors_dumps_the_last_bad_request_without_its_credentials, show_errors_has_the_last_bad_response_of_a_backend, the_latest_bad_message_per_side_is_kept_and_cut_and_a_flood_is_not, the_position_is_the_line_that_is_wrong"
   note: "последний плохой запрос каждого фронтенда и ответ каждого бэкенда (HTTP/1), до 16 КиБ; значения Authorization, Cookie и Set-Cookie скрыты; место ошибки — начало строки; имя прокси вместо iid"
 "cli/show schema json":
   status: done
-  ours: "crates/uniproxy-api/src/schema.rs (SCHEMA); тесты show_schema_json_describes_show_info_and_show_stat, show_stat_json_is_a_list_of_objects_that_are_lists_of_fields"
+  ours: "crates/uniproxy-api/src/schema.rs (SCHEMA); тесты show_schema_json_describes_show_info_and_show_stat, the_json_of_show_stat_is_that_of_haproxy"
   note: "одна схема для show info json и show stat json (oneOf), как в HAProxy; текст схемы свой"
 "cli/wait":
   status: done
@@ -2634,27 +2634,27 @@
 "cli/show servers state":
   status: partial
   ours: "crates/uniproxy-admin/src/api/servers.rs (state, check_state); crates/uniproxy-core/src/lb/restore.rs (op_state, admin_bits); тесты runtime_api_shows_state_and_changes_servers_only_with_the_token, check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks, crates/uniproxy-api/tests/state_file.rs what_we_write_is_what_we_read"
-  note: "формат HAProxy, первая строка - версия. srv_op_state (STARTING и STOPPING по счётчику rise/fall, STOPPED при maint), srv_admin_state (CMAINT у disabled, FMAINT, FDRAIN), srv_check_health, srv_check_state (с PAUSED), srv_check_status и srv_check_result по последней проверке (код по уровню: L4CON/L7STS при сбое, приближённо), srv_fqdn для имени, srv_check_addr и srv_check_port. Не заданы srvrecord (SRV-записей нет), srv_use_ssl только как наличие TLS, srv_agent_addr/srv_agent_port и bk_f_forced_id/srv_f_forced_id."
+  note: "формат HAProxy, первая строка - версия. srv_op_state (STARTING и STOPPING по счётчику rise/fall, STOPPED при maint), srv_admin_state (CMAINT у disabled, FMAINT, FDRAIN), srv_check_health, srv_check_state (с PAUSED), srv_check_status и srv_check_result по последней проверке (код по уровню: L4CON/L7STS при сбое, приближённо), srv_fqdn для имени, srv_check_addr и srv_check_port. Не заданы srvrecord (SRV-записей нет), srv_use_ssl только как наличие TLS, bk_f_forced_id/srv_f_forced_id."
 "cli/show table":
-  status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (show_table, entry_line); crates/uniproxy-admin/src/api/tables.rs (TableCtl); тест dump_prints_header_then_key_use_exp_and_data_in_order; тест show_table_dumps_entries_in_haproxy_layout_with_rate_periods; тест show_table_filters_by_data_and_by_key; тест show_table_contents_need_operator_level_as_in_haproxy"
-  note: "список таблиц; дамп с фильтрами data.<тип> (также <тип>[n]) и key. Строка как в HAProxy, но без shard=, а указатель в начале строки - стабильный идентификатор от ключа, не адрес. Форма ptr не поддержана. Пользователь без operator видит только заголовок, как в HAProxy."
+  status: done
+  ours: "crates/uniproxy-api/src/exec.rs (show_table, entry_line); crates/uniproxy-admin/src/api/tables.rs (TableCtl); тест an_entry_is_found_by_its_pointer; тест dump_prints_header_then_key_use_exp_and_data_in_order; тест show_table_dumps_entries_in_haproxy_layout_with_rate_periods; тест show_table_filters_by_data_and_by_key; тест show_table_contents_need_operator_level_as_in_haproxy"
+  note: "список таблиц; дамп с фильтрами data.<тип> (также <тип>[n]) и key, ptr. Строка как в HAProxy (shard всегда 0: таблица не делится), а указатель в начале строки - стабильный идентификатор от ключа, не адрес. Пользователь без operator видит только заголовок, как в HAProxy."
 "cli/clear table":
-  status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (clear_table); crates/uniproxy-admin/src/api/tables.rs (TableCtl::remove, clear); тест clear_table_needs_operator_and_removes_by_key_filter_or_all; тест clear_without_arguments_clears_all_and_keys_and_filters_are_selective"
-  note: "без аргументов, key и data.<тип> <оп> <значение>. Форма ptr не поддержана. Записи, которые держит соединение, удаляются сразу (HAProxy отказывает: Entry currently in use)."
+  status: done
+  ours: "crates/uniproxy-api/src/exec.rs (clear_table); crates/uniproxy-admin/src/api/tables.rs (TableCtl::remove, clear); тест an_entry_is_found_by_its_pointer; тест clear_table_needs_operator_and_removes_by_key_filter_or_all; тест clear_without_arguments_clears_all_and_keys_and_filters_are_selective"
+  note: "без аргументов, key, ptr и data.<тип> <оп> <значение>. Записи, которые держит соединение, удаляются сразу (HAProxy отказывает: Entry currently in use)."
 "cli/set table":
   status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (SetTable); crates/uniproxy-admin/src/api/tables.rs (TableCtl::set); тест set_table_creates_entries_and_checks_types_and_values; тест set_passes_pairs_to_the_table_and_reports_its_errors"
-  note: "key и data.<тип> <значение> создают и меняют записи; все пары проверяются до записи. Скорости (*_rate) и conn_cur задать нельзя. Форма ptr не поддержана."
+  ours: "crates/uniproxy-api/src/exec.rs (SetTable); crates/uniproxy-admin/src/api/tables.rs (TableCtl::set); тест an_entry_is_found_by_its_pointer; тест set_table_creates_entries_and_checks_types_and_values; тест set_passes_pairs_to_the_table_and_reports_its_errors"
+  note: "key и data.<тип> <значение> создают и меняют записи; все пары проверяются до записи. Скорости (*_rate) и conn_cur задать нельзя. Есть и форма ptr."
 "cli/show activity":
   status: partial
-  ours: "crates/uniproxy-api/src/render.rs (render_activity); crates/uniproxy-admin/src/api/mod.rs (activity); тест show_activity_and_threads_are_minimal_and_keep_their_levels; тест activity_and_threads_report_the_backend_or_say_not_implemented"
-  note: "только худшая задержка цикла (uniproxy_rt::overload::max_lag) и уровень перегрузки. Счётчиков HAProxy нет; вывод не разбирается инструментами, поля свои."
+  ours: "crates/uniproxy-rt/src/figures.rs, crates/uniproxy-api/src/render.rs (render_activity); тесты tools_of_haproxy_find_what_they_know, activity_and_threads_report_the_backend_or_say_not_implemented"
+  note: "вид HAProxy (имя: итог [ по потокам ]), номер потока или -1, 0; поля — те, что есть здесь: обороты цикла, работа, задержка, перегрузка. Счётчиков внутренностей HAProxy нет"
 "cli/show threads":
   status: partial
-  ours: "crates/uniproxy-api/src/render.rs (render_threads); тест show_activity_and_threads_are_minimal_and_keep_their_levels"
-  note: "только число потоков и худшая задержка: дампа состояния потоков нет (uniproxy-rt не отдаёт задержку по каждому потоку). Вывод не разбирается инструментами."
+  ours: "crates/uniproxy-rt/src/figures.rs, crates/uniproxy-api/src/render.rs (render_threads); тесты tools_of_haproxy_find_what_they_know, activity_and_threads_report_the_backend_or_say_not_implemented"
+  note: "строка на поток: занятость, обороты цикла, худшая задержка; стека и состояния задач HAProxy нет"
 "cli/show map":
   status: done
   ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; тесты a_map_is_changed_by_responses_and_by_the_api, answers_are_those_of_haproxy, commands_are_read"
@@ -2715,20 +2715,20 @@
   note: "выключенный сервер не получает трафика (проверено живым прокси)"
 "cli/set server":
   status: partial
-  ours: "crates/uniproxy-api/src/parse/server.rs, crates/uniproxy-admin/src/api/servers.rs (ServerCtl); тесты set_server_addr_reports_haproxy_text_and_moves_the_server, set_server_health_is_refused_on_a_tracking_server_and_state_is_not, set_server_agent_forces_the_state_the_agent_gives, state_and_maxconn_visible_in_stats_and_servers_state"
-  note: "есть state, weight, addr [port], health, agent up|down (пока агент лежит, srv_op_state в show servers state равен 1, а не 0). Нет: agent-addr, agent-port, agent-send, check-addr, check-port, fqdn, name, ssl, порт через +X/-Y. Имя, которое ведёт резолвер, получает свой адрес обратно при следующем ответе."
+  ours: "crates/uniproxy-api/src/parse/server.rs, crates/uniproxy-admin/src/api/servers.rs (ServerCtl), crates/uniproxy-core/src/lb/elsewhere.rs; тесты set_server_addr_reports_haproxy_text_and_moves_the_server, set_server_health_is_refused_on_a_tracking_server_and_state_is_not, set_server_agent_forces_the_state_the_agent_gives, set_server_sends_the_checks_and_the_agent_elsewhere, state_and_maxconn_visible_in_stats_and_servers_state"
+  note: "есть state, weight, addr [port], health, agent up|down (пока агент лежит, srv_op_state в show servers state равен 1, а не 0). check-addr, check-port, agent-addr, agent-port, agent-send действуют до перезагрузки. Нет: fqdn, name, ssl (сервер неизменен: замените его через add server), порт через +X/-Y. Имя, которое ведёт резолвер, получает свой адрес обратно при следующем ответе."
 "cli/clear counters":
   status: done
   ours: "crates/uniproxy-admin/src/api/mod.rs (clear_counters); тесты clear_counters_resets_the_maxima_and_keeps_the_totals, clearing_starts_the_maxima_from_what_is_open, the_highest_rate_is_kept_until_it_is_cleared"
   note: "сбрасывает максимумы (smax, rate_max, qmax), накопленные не трогает; накопительных счётчиков в show activity у нас нет"
 "cli/clear counters all":
   status: partial
-  ours: "crates/uniproxy-stats/src/clear.rs (Registry::clear_all), crates/uniproxy-stats/src/snapshot.rs (Reader::sum); тест clear_counters_all_needs_admin_and_resets_the_totals (uniproxy-http/tests/api_runtime.rs)"
-  note: "сбрасывает накопленные и максимумы фронтендов, бэкендов и серверов. Не сбрасываются chkfail и chkdown (история проверок в uniproxy-core) и счётчики show resolvers."
+  ours: "crates/uniproxy-stats/src/clear.rs (Registry::clear_all), crates/uniproxy-stats/src/snapshot.rs (Reader::sum); тесты clear_counters_forgets_how_often_a_server_went_down, clear_counters_all_needs_admin_and_resets_the_totals (uniproxy-http/tests/api_runtime.rs)"
+  note: "сбрасывает накопленные и максимумы фронтендов, бэкендов и серверов. Вместе с chkfail и chkdown. Не сбрасываются счётчики show resolvers."
 "cli/clear counters server":
-  status: partial
-  ours: "crates/uniproxy-stats/src/clear.rs (Registry::clear_server); тест clear_counters_server_resets_one_server_and_names_it_or_refuses; тест clear_counters_server_with_force_is_accepted (uniproxy-http/tests/api_runtime.rs)"
-  note: "сбрасывает счётчики одного сервера, force принимается (не нужен). chkfail и chkdown сервера не сбрасываются."
+  status: done
+  ours: "crates/uniproxy-stats/src/clear.rs (Registry::clear_server); тест clear_counters_server_resets_one_server_and_names_it_or_refuses; тест clear_counters_forgets_how_often_a_server_went_down; тест clear_counters_server_with_force_is_accepted (uniproxy-http/tests/api_runtime.rs)"
+  note: "сбрасывает счётчики одного сервера, force принимается (не нужен). Вместе с chkfail и chkdown."
 "cli/show env":
   status: done
   ours: "crates/uniproxy-api/src/exec/env.rs (show, is_secret); crates/uniproxy-admin/src/api/mod.rs (env); тест show_env_lists_sorted_variables_and_hides_secrets; тест show_env_one_variable_or_not_found; тест show_env_needs_operator_level (uniproxy-api/tests/env.rs)"
@@ -2754,13 +2754,13 @@
   note: "состояние сервера остаётся, каким было (так делает код HAProxy)"
 
 "cli/help":
-  status: partial
-  ours: "crates/uniproxy-api/src/render.rs (render_help); тесты session_commands, help_lists_commands_for_the_level"
-  note: "только имена команд и уровень, без строки с синтаксисом и описанием, как в HAProxy"
+  status: done
+  ours: "crates/uniproxy-api/src/exec/help.rs, crates/uniproxy-api/src/keywords.rs; тесты a_mistyped_command_gets_those_that_are_like_it, long_and_many_words_are_no_reason_to_look_for_long, session_commands"
+  note: "строки с синтаксисом и описанием, поиск по началу команды и похожие команды вместо неизвестной, как в cli_gen_usage_msg; в списке только то, что есть здесь"
 "cli/prompt":
-  status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (Session::prompt); тест session_commands"
-  note: "принимается и запоминается; POST /api — один запрос, интерактивного режима, приглашения и timed нет"
+  status: done
+  ours: "crates/uniproxy-api/src/exec/session.rs (change_prompt), crates/uniproxy-api/src/talk.rs; тесты the_prompt_is_that_of_haproxy, the_prompt_of_a_payload_is_a_plus, an_interactive_client_goes_on_until_it_quits"
+  note: "n, i, p, timed и help на сокетах команд; POST /api — один запрос, там приглашения нет"
 "cli/quit":
   status: done
   ours: "crates/uniproxy-api/src/exec.rs; тест quit_closes_the_connection"
@@ -2777,21 +2777,21 @@
   note: "отладочных команд, которые HAProxy открывает этим режимом, здесь нет; нужен для set var proc.*"
 "cli/operator":
   status: done
-  ours: "crates/uniproxy-api/src/exec.rs (SetLevel); тест operator_and_user_commands_lower_the_session_level; тест a_user_session_cannot_change_its_settings_or_raise_its_level"
+  ours: "crates/uniproxy-api/src/exec.rs (SetLevel); тест operator_and_user_commands_lower_the_session_level; тест a_user_session_cannot_change_the_process_or_raise_its_level"
 "cli/user":
   status: done
-  ours: "crates/uniproxy-api/src/exec.rs (SetLevel); тест operator_and_user_commands_lower_the_session_level; тест a_user_session_cannot_change_its_settings_or_raise_its_level"
+  ours: "crates/uniproxy-api/src/exec.rs (SetLevel); тест operator_and_user_commands_lower_the_session_level; тест a_user_session_cannot_change_the_process_or_raise_its_level"
 "cli/show cli level":
   status: done
-  ours: "crates/uniproxy-api/src/exec.rs (ShowCliLevel); тест a_user_session_cannot_change_its_settings_or_raise_its_level"
+  ours: "crates/uniproxy-api/src/exec.rs (ShowCliLevel); тест a_user_session_cannot_change_the_process_or_raise_its_level"
 "cli/show cli sockets":
   status: done
-  ours: "crates/uniproxy-admin/src/api/mod.rs (cli_sockets), crates/uniproxy-api/src/render.rs (render_cli_sockets); тест show_cli_sockets_lists_the_endpoint_with_its_level"
-  note: "сокет один: HTTP-адрес API (admin, если задан api.token, иначе user), процессы всегда all"
+  ours: "crates/uniproxy-admin/src/api/mod.rs (cli_sockets), crates/uniproxy-api/src/render.rs (render_cli_sockets); тест show_cli_sockets_lists_the_endpoint_with_its_level, tools_of_haproxy_find_what_they_know"
+  note: "адрес listen.admin (admin, если задан api.token, иначе user) и listen.command_sockets со своим уровнем, в записи HAProxy (unix@, ipv4@); процессы всегда all"
 "cli/set timeout cli":
-  status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (SetTimeoutCli); тест set_timeout_cli_takes_whole_seconds_and_is_kept_by_the_session"
-  note: "значение принимается и запоминается, но не действует: соединение с API живёт один запрос и ограничено таймаутом сервера"
+  status: done
+  ours: "crates/uniproxy-api/src/exec/session.rs, crates/uniproxy-admin/src/commands.rs (silence); тесты who_is_silent_loses_the_connection_and_may_ask_for_more_time, set_timeout_cli_takes_whole_seconds_and_is_kept_by_the_session"
+  note: "действует на сокетах команд; запрос POST /api ограничен таймаутом сервера"
 "cli/set severity-output":
   status: done
   ours: "crates/uniproxy-api/src/exec/feedback.rs; тест severity_output_prefixes_feedback_and_errors_but_not_show_output"
@@ -2799,7 +2799,7 @@
 "cli/publish backend":
   status: done
   ours: "crates/uniproxy-api/src/parse.rs, crates/uniproxy-api/src/exec.rs (Command::Backend), crates/uniproxy-admin/src/api/mod.rs (set_published); тест an_unpublished_route_is_passed_over_until_it_is_published (uniproxy-http/tests/api_publish.rs); тест publish_and_unpublish_are_refused_without_the_token"
-  note: "уровень operator, как в manual; исходники HAProxy (cli_has_level ADMIN) требуют admin. Бэкенд - маршрут, имя как в show stat. Состояние в памяти: после перезагрузки снова из конфига, как у HAProxy. Нет отказа 'No effect on a disabled backend' (отключённых маршрутов нет)"
+  note: "уровень admin, как требуют исходники HAProxy (в manual — operator). Бэкенд - маршрут, имя как в show stat. Состояние в памяти: после перезагрузки снова из конфига, как у HAProxy. Нет отказа 'No effect on a disabled backend' (отключённых маршрутов нет)"
 "cli/unpublish backend":
   status: done
   ours: "crates/uniproxy-api/src/parse.rs, crates/uniproxy-api/src/exec.rs (Command::Backend), crates/uniproxy-admin/src/api/mod.rs (set_published); тест an_unpublished_route_is_passed_over_until_it_is_published (uniproxy-http/tests/api_publish.rs); тест publish_and_unpublish_are_refused_without_the_token"
@@ -2835,7 +2835,7 @@
 "cli/shutdown frontend":
   status: partial
   ours: "crates/uniproxy-core/src/gate.rs (shut), crates/uniproxy-rt/src/close.rs, crates/uniproxy-io/src/link.rs (closed), crates/uniproxy/src/supervisor.rs, crates/uniproxy-admin/src/api/frontends.rs, crates/uniproxy-http/src/service.rs (attach_listener); тесты uniproxy/tests/shutdown_frontend.rs shutdown_frees_the_port_and_the_frontend_is_gone_for_good, shutdown_frees_a_tcp_frontend_too, the_next_worker_opens_what_was_shut, shutdown_of_https_lets_no_more_clients_of_http3_in, shutdown_frontend_needs_admin_and_names_a_frontend; uniproxy-core/tests/gate.rs whoever_waits_when_a_frontend_is_shut_is_let_in; uniproxy-rt/tests/close.rs a_closed_listener_ends_its_loops_on_every_thread"
-  note: "порт TCP освобождается сразу, фронтенд исчезает из статистики; UDP-порт HTTP/3 держится до перезагрузки, перезагрузка открывает фронтенд снова. Нет формы '#<id>'."
+  note: "порт TCP освобождается сразу, фронтенд исчезает из статистики; UDP-порт HTTP/3 держится до перезагрузки, перезагрузка открывает фронтенд снова. Фронтенд называют именем или '#<id>'."
 "cli/disable frontend":
   status: done
   ours: "crates/uniproxy-core/src/gate.rs; тесты a_disabled_frontend_takes_no_new_connections_until_enabled, a_disabled_frontend_keeps_its_clients_and_takes_no_new_ones_until_enabled, a_change_of_the_limits_is_felt_at_once"
@@ -2862,7 +2862,7 @@
 "cli/show servers conn":
   status: partial
   ours: "crates/uniproxy-admin/src/api/servers.rs (conns); тест show_servers_conn_keeps_haproxy_columns_and_checks_the_backend"
-  note: "столбцы HAProxy; used_max равен текущему значению, простаивающие соединения не считаются (idle-колонки, need_est, purge_delay, idle_lim — нули)"
+  note: "столбцы и заголовок HAProxy; used_max равен текущему значению, простаивающие соединения не считаются (idle-колонки, need_est, purge_delay, idle_lim — нули)"
 "cli/show libs":
   status: replaced
   ours: "crates/uniproxy-admin/src/api/libs.rs; тест show_libs_lists_the_build_and_needs_operator"
@@ -2897,9 +2897,9 @@
   ours: "crates/uniproxy-api/src/exec.rs (DumpStatsFile), crates/uniproxy-admin/src/api/mod.rs (dump_stats_file); тесты: uniproxy/tests/stats_file.rs the_counters_are_written_at_a_stop_and_are_the_base_of_the_next_start"
   note: "вывод в ответ API, как у HAProxy (в файл пишет только плавная остановка); те же ограничения, что у global/stats-file: нет счётчиков сайтов без guid и части столбцов HAProxy"
 "cli/dump ssl cert":
-  status: partial
-  ours: "crates/uniproxy-api/src/parse/ssl.rs (команда не разбирается, отвечает 'is not implemented')"
-  note: "намеренно не реализовано: дамп печатает закрытый ключ, а эндпоинт работает по HTTP, который может не быть защищён TLS"
+  status: n/a
+  ours: "нет"
+  note: "намеренно: команда печатает закрытый ключ, а ключи процесс не отдаёт; ответ говорит об этом"
 "converter/table_bytes_in_rate":
   status: done
   ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
@@ -6659,8 +6659,8 @@
   note: "запрос ставится, и задача обновления делает его сразу; ответ в reply не печатается, как в HAProxy: он виден в show ssl ocsp-response и show ssl ocsp-updates; сертификат без ответа — ошибка, как в HAProxy"
 "cli/show ssl sni":
   status: partial
-  ours: "uniproxy-api/src/exec/ssl.rs (show_sni), uniproxy/src/certs/crt_lists/control.rs (sni); тест parse: uniproxy-api/tests/parse.rs; тест a_runtime_line_reaches_every_tcp_listener_that_uses_the_file (crates/uniproxy/tests/tcp_crt_lists.rs)"
-  note: "столбцы как в HAProxy; Frontend/Bind — <слушатель>/<файл>:<строка>, по строке на каждый слушатель; -f, -A, -t не поддерживаются (ошибка); строки из конфигурации без crt-list не показываются"
+  ours: "uniproxy-api/src/exec/ssl.rs (show_sni), uniproxy/src/certs/crt_lists/control.rs (sni); тест the_times_of_certificates_are_read (uniproxy-api); тест a_runtime_line_reaches_every_tcp_listener_that_uses_the_file (crates/uniproxy/tests/tcp_crt_lists.rs)"
+  note: "столбцы как в HAProxy; Frontend/Bind — <слушатель>/<файл>:<строка>, по строке на каждый слушатель; -f, -A, -t как в HAProxy; строки из конфигурации без crt-list не показываются"
 "cli/show ssl ca-file":
   status: partial
   ours: "crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open (crates/uniproxy/tests/client_ca.rs)"
@@ -6792,9 +6792,9 @@
   ours: "listen.http|https.proto (uniproxy-config decode/listen_opts.rs, model/listen.rs HttpProto) -> uniproxy-http client_conn.rs (proto), h1.rs (preface branch), serve.rs (Entrance), uniproxy/src/certs.rs (https_alpn); импорт: interp/bind.rs, emit/listen.rs; тесты crates/uniproxy/tests/listener_proto.rs (proto_h1_refuses_the_preface_and_serves_http_1, proto_h2_refuses_http_1_and_serves_the_preface, proto_h1_offers_http_1_only_in_alpn, proto_h2_offers_h2_only_in_alpn, without_the_key_both_protocols_are_served_as_before), crates/uniproxy-import/tests/bind_proto.rs"
   note: "h1: преамбула HTTP/2 без TLS получает 400, ALPN без h2; h2: запрос HTTP/1.1 получает 400, ALPN только h2; 400 — страница ошибки сайта. Без ключа как раньше"
 "bind/level":
-  status: partial
-  ours: "админ-API: с api.token — admin, без него — user (crates/uniproxy-admin/src/pages.rs level); понизить сессию: operator, user"
-  note: "у слушателя уровень не задаётся, отдельного токена уровня operator нет"
+  status: done
+  ours: "listen.command_sockets: level -> crates/uniproxy-config/src/decode/command_sockets.rs, crates/uniproxy/src/admin.rs; тесты tools_of_haproxy_find_what_they_know, a_socket_is_an_address_or_says_what_may_be_done_there"
+  note: "по умолчанию operator, как в HAProxy; у POST /api уровень admin даёт api.token, без него user"
 "bind/ca-verify-file":
   status: done
   ours: "client_auth.ca_verify -> crates/uniproxy-tls/src/server.rs (verify_pem); тесты a_ca_verify_file_trusts_its_certificates_and_is_not_named_to_the_client (crates/uniproxy/tests/client_ca.rs), ca_verify_file_is_kept_next_to_ca_file (импорт)"
@@ -7362,34 +7362,69 @@
 
 # ---------------------------------------------------------------- master-cli
 "master-cli/reload":
-  status: replaced
-  ours: "SIGHUP или SIGUSR2 мастеру (crates/uniproxy/src/supervisor.rs); тесты sighup_reloads_without_failing_a_single_request, sigusr2_reloads_and_sigusr1_does_no_harm"
-  note: "CLI у мастера нет, поэтому ответа с выводом запуска на команду нет"
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs, crates/uniproxy/src/supervisor.rs (order_reload); тесты a_reload_says_what_became_of_it_and_commands_reach_the_worker, clients_of_the_socket_do_not_hold_up_the_master, many_tools_ask_at_once"
+  note: "ответ Success=1 или 0, «--» и сказанное при этом мастером и новым процессом; если перезагрузка уже идёт, ждёт следующую, а не отказывает; мастер при этом не перезапускается"
 "master-cli/show startup-logs":
-  status: replaced
-  ours: "show startup-logs админ-API (crates/uniproxy-api/src/exec.rs); тест show_startup_logs_gives_what_was_told_before_the_start_was_marked_done"
-  note: "вывод рабочего процесса, CLI у мастера нет"
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs; тест a_reload_says_what_became_of_it_and_commands_reach_the_worker"
+  note: "последний запуск или перезагрузка, вместе с тем, что сказал новый процесс, даже если он не запустился; до 64 КиБ"
 "master-cli/@":
-  status: n/a
-  ours: "нет"
-  note: "CLI у мастера нет: команды идут прямо рабочему процессу по listen.admin"
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs, crates/uniproxy/src/master_cli/line.rs; тесты a_session_goes_from_the_master_to_the_worker_and_back, who_may_little_with_the_master_may_little_with_the_worker, a_command_that_is_passed_on_stays_one_command"
+  note: "@1, @!<pid>, @master, @; процесс, который заменён, команд не берёт. После ошибки в префиксе остаток строки не выполняется"
 "master-cli/@@":
-  status: n/a
-  ours: "нет"
-  note: "CLI у мастера нет: команды идут прямо рабочему процессу по listen.admin"
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs (join); тест a_session_goes_from_the_master_to_the_worker_and_back"
+  note: "строка целиком или сеанс до quit"
 "master-cli/expert-mode":
-  status: n/a
-  ours: "нет"
-  note: "режимы сессии master CLI, которого здесь нет"
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs; тест a_session_goes_from_the_master_to_the_worker_and_back"
+  note: "включает режим в рабочем процессе, флаг e в приглашении"
 "master-cli/experimental-mode":
-  status: n/a
-  ours: "нет"
-  note: "режимы сессии master CLI, которого здесь нет"
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs; тест a_session_goes_from_the_master_to_the_worker_and_back"
+  note: "включает режим в рабочем процессе, флаг x в приглашении"
 "master-cli/mcli-debug-mode":
   status: n/a
   ours: "нет"
-  note: "режимы сессии master CLI, которого здесь нет"
+  note: "открывает на мастере команды рабочего процесса для отладки самого HAProxy; здесь мастер их не имеет"
 "master-cli/prompt":
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs; тест a_session_goes_from_the_master_to_the_worker_and_back"
+  note: "i, p, timed; master, master[ReloadFailed] или номер процесса"
+"bind/severity-output":
+  status: done
+  ours: "listen.command_sockets: severity_output -> crates/uniproxy-api/src/exec/feedback.rs; тесты tools_of_haproxy_find_what_they_know, a_socket_begins_with_its_own_severity"
+  note: "уровней два: 3 (ERR) у ошибок, 6 (INFO) у остального"
+"cli/trace":
+  status: partial
+  ours: "crates/uniproxy-api/src/trace.rs, crates/uniproxy-core/src/live.rs, crates/uniproxy-admin/src/api/trace.rs; тесты a_trace_tells_what_happens_to_a_connection (crates/uniproxy/tests/command_sockets.rs), a_line_has_many_statements, what_is_wrong_is_told_in_the_words_of_haproxy"
+  note: "язык команды HAProxy (sink, event, level, lock, start, stop, pause); источник один — session: соединение, запрос, сервер, обрыв, конец; кольцо buf0 на 1 МиБ; follow, фильтры и источники внутренностей HAProxy (h2, quic и другие) отсутствуют"
+"cli/show trace":
+  status: done
+  ours: "crates/uniproxy-api/src/trace.rs (show); тесты the_state_is_shown_as_by_haproxy, a_trace_tells_what_happens_to_a_connection"
+"cli/add backend":
   status: n/a
   ours: "нет"
-  note: "режимы сессии master CLI, которого здесь нет"
+  note: "бэкенд здесь — часть маршрута: у него нет жизни без условий, по которым к нему приходят, а их задаёт только конфигурация; перезагрузка меняет её без разрыва соединений. Серверы добавляет и убирает add server, del server. Команда отвечает этим"
+"cli/del backend":
+  status: n/a
+  ours: "нет"
+  note: "бэкенд здесь — часть маршрута: у него нет жизни без условий, по которым к нему приходят, а их задаёт только конфигурация; перезагрузка меняет её без разрыва соединений. Серверы добавляет и убирает add server, del server. Команда отвечает этим"
+"cli/purge backend":
+  status: n/a
+  ours: "нет"
+  note: "бэкенд здесь — часть маршрута: у него нет жизни без условий, по которым к нему приходят, а их задаёт только конфигурация; перезагрузка меняет её без разрыва соединений. Серверы добавляет и убирает add server, del server. Команда отвечает этим"
+"cli/httpclient":
+  status: n/a
+  ours: "нет"
+  note: "намеренно: прокси ходил бы по адресам от имени того, кто даёт команды, — туда, куда самому ему нельзя. Команда отвечает этим"
+"master-cli/show proc":
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs; тесты processes_are_listed_as_with_haproxy, a_reload_says_what_became_of_it_and_commands_reach_the_worker (crates/uniproxy/tests/master_cli.rs)"
+  note: "debug принимается, столбцов ipc_fd нет"
+"master-cli/hard-reload":
+  status: done
+  ours: "-S -> crates/uniproxy/src/master_cli.rs, crates/uniproxy/src/master_cli/session.rs, crates/uniproxy/src/supervisor.rs (Worker::hurry); тесты a_reload_says_what_became_of_it_and_commands_reach_the_worker, a_worker_that_is_stuck_does_not_hold_up_the_master"
+  note: "прежний процесс дописывает журнал и статистику и выходит, не дожидаясь клиентов; зависший через 5 секунд убит"
