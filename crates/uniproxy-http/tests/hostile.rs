@@ -408,3 +408,29 @@ fn a_huge_http2_window_does_not_pull_the_response_into_memory() {
         drop(c);
     });
 }
+
+/// One empty line before a request is allowed (RFC 9112, 2.2), and it is not a part of the request.
+#[test]
+fn an_empty_line_before_head_brings_no_body() {
+    rt::block_on(async {
+        let p = proxy("sites:\n  a.test:\n    tls: off\n    routes:\n      - http_request: [\"return status 200 content-type text/plain string surprise\"]\n        to: 127.0.0.1:9\n", HttpOptions::default());
+        client(move || {
+            let (mut s, mut pending) = (connect(p), Vec::new());
+            s.write_all(b"\r\nHEAD / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let first = read_resp(&mut s, &mut pending, true).expect("an answer");
+            assert_eq!((first.status, first.header("content-length").as_deref()), (200, Some("8")));
+            s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let second = read_resp(&mut s, &mut pending, false).expect("the next answer begins where the head of the first has ended");
+            assert_eq!((second.status, &second.body[..]), (200, &b"surprise"[..]));
+        })
+        .await;
+    });
+}
+
+#[test]
+fn an_empty_line_before_a_request_does_not_hide_it_from_the_log() {
+    let lines = log_lines("%HM %HP", "    to: 127.0.0.1:9\n    health: off\n", 1, |p| {
+        assert!(one(p, b"\r\nGET /secret HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").is_some());
+    });
+    assert!(lines[0].contains("GET /secret"), "{lines:?}");
+}

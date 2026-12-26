@@ -171,6 +171,8 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
         }
         conn.session.count_request();
         let head = &buf.as_ref().expect("buffer").as_slice()[..head_len];
+        // (The parser lets one empty line be before a request.)
+        let head = head.strip_prefix(b"\r\n").unwrap_or(head);
         let line = w.log.as_ref().map(|_| LogLine::of_head(head));
         let head_only = head.starts_with(b"HEAD ");
         let mut memo = Memo::new(came);
