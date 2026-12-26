@@ -79,11 +79,10 @@ mod tests {
 
     #[test]
     fn what_all_connections_share_reaches_the_listener() {
-        let mut limits = Limits::default();
-        let usual = transport(&limits);
+        let usual = transport(&Limits::default());
         assert_eq!((usual.retry_from, usual.retry_from_total, usual.send_memory), (100, None, None));
-        (limits.http3.retry_from_total, limits.http3.send_memory) = (Some(70), Some(5 << 30));
-        let told = transport(&limits);
+        let http3 = uniproxy_config::model::Http3 { retry_from_total: Some(70), send_memory: Some(5 << 30), ..Default::default() };
+        let told = transport(&Limits { http3, ..Limits::default() });
         assert_eq!((told.retry_from, told.retry_from_total, told.send_memory), (100, Some(70), Some(5 << 30)));
     }
 }
