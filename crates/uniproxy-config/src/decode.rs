@@ -29,10 +29,12 @@ mod hash;
 mod http2;
 mod http3;
 mod health;
+mod health_external;
 mod health_links;
 mod health_udp;
 mod server_check;
 mod server_ids;
+mod server_resolve;
 mod server_socket;
 mod signed;
 mod sockets;
@@ -181,6 +183,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_run(d, &e.value),
         None => Some(RunAs::default()),
     };
+    if run.as_ref().is_some_and(|run| run.external_checks.is_none()) {
+        health_external::check_allowed(d, entries);
+    }
     let server_state = match get(entries, "server_state") {
         Some(e) => decode_server_state(d, &e.value).map(Some),
         None => Some(None),
@@ -296,7 +301,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     spoe::check_refs(d, spoe.as_deref().unwrap_or(&[]), &sites, &tcp, &active_listeners);
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
-    track::check_tracks(d, &sites);
+    track::check_tracks(d, &sites, &tcp[..only_tcp]);
     use_route::check(d, &sites);
     stats_page::check(d, &sites, &listen);
     let mailers = match get(entries, "mailers") {

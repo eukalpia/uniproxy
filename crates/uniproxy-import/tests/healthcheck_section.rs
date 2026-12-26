@@ -136,3 +136,12 @@ fn healthcheck_at_a_server_without_check_is_a_warning_and_no_check() {
     assert!(has_warning(&d, line_of(&src, "    server s1"), "healthcheck"), "{d:#?}");
     assert!(only_proxy(&cfg, "a.example.com").backends[0].check.is_none());
 }
+
+/// The fourth word of `type httpchk` is a log format, as that of `option httpchk`.
+#[test]
+fn a_format_for_the_host_goes_with_the_section() {
+    let src = "frontend web\n    bind :8080\n    mode http\n    default_backend app\nhealthcheck h\n    type httpchk GET /up HTTP/1.1 %[srv_name]\nbackend app\n    mode http\n    server s1 10.0.0.1:80 check healthcheck h\n";
+    let (cfg, _) = ok(src);
+    let base = only_proxy(&cfg, "*").backends[0].check.as_ref().unwrap().base.clone().unwrap();
+    assert_eq!((base.path.as_deref(), base.host.as_deref()), (Some("/up"), Some("%[srv_name]")));
+}

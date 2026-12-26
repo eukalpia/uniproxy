@@ -2,7 +2,8 @@
 //!
 //! Connections never move between threads, so the pool needs no locks (HAProxy needs
 //! the `idle_conns` lock and fd takeover for the same job). The price: each thread keeps
-//! its own idle connections, so a server sees up to `threads × max_idle` of them.
+//! its own idle connections, so a server sees up to `threads × max_idle` of them, unless
+//! `pool_max_conn` limits how many all threads keep together.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_core::announce::Announce;
-use uniproxy_core::lb::Server;
+use uniproxy_core::lb::{IdlePlace, Server};
 use uniproxy_core::upstream::Upstream;
 use uniproxy_core::way::Way;
 
@@ -77,13 +78,15 @@ struct Idle {
     conn: Upstream,
     /// It is not used after this moment.
     until: Instant,
+    /// Its place among those that all threads keep, where their number has a limit.
+    place: Option<IdlePlace>,
 }
 
-/// What a route says about its idle connections.
+/// What a server or its route says about idle connections.
 #[derive(Clone, Copy)]
 pub(crate) struct Keep {
-    /// How many (`pool_max_conn`). `None`: this pool's default; `Some(0)` keeps nothing.
-    pub most: Option<usize>,
+    /// How many all threads keep together (`pool_max_conn`). `None`: this pool's default, for each of them.
+    pub most: Option<u32>,
     /// For how long (`pool_purge_delay`).
     pub age: Duration,
 }
@@ -123,7 +126,7 @@ impl IdlePool {
                 }
                 continue;
             };
-            let Idle { conn, until } = list.remove(i)?;
+            let Idle { conn, until, .. } = list.remove(i)?;
             // Dropping closes the connection: too old (the server has probably closed it
             // already), or closed, or holding bytes that belong to no response of ours.
             if now < until && conn.fate().why().is_none() && conn.is_quiet(checked) {
@@ -142,16 +145,33 @@ impl IdlePool {
         if server.max_reuse().is_some_and(|max| ended > max) {
             return;
         }
-        let most = keep.most.unwrap_or(self.max_idle_per_server);
-        if most == 0 || !conn.is_of_use() || !conn.rest() {
-            return; // dropped: the connection closes
+        // (Dropped where this returns: the connection closes.)
+        if keep.most == Some(0) || !conn.is_of_use() || !conn.rest() {
+            return;
         }
         let list = self.list(server, conn.addr);
         let mut list = list.borrow_mut();
-        if list.len() >= most {
-            list.pop_front(); // drop the oldest
-        }
-        list.push_back(Idle { conn, until: now + keep.age });
+        let place = match keep.most {
+            Some(most) => {
+                let place = server.idle.place(most).or_else(|| {
+                    // The oldest one of this thread gives its place up. Without one the others have them all.
+                    let oldest = list.iter().position(|c| c.place.as_ref().is_some_and(|p| server.idle.has(p)))?;
+                    drop(list.remove(oldest));
+                    server.idle.place(most)
+                });
+                if place.is_none() {
+                    return;
+                }
+                place
+            }
+            None => {
+                if list.len() >= self.max_idle_per_server {
+                    list.pop_front(); // drop the oldest
+                }
+                None
+            }
+        };
+        list.push_back(Idle { conn, until: now + keep.age, place });
     }
 
     /// Closes the connections that are too old. Nobody asks for one to a server that gets no
@@ -176,6 +196,34 @@ mod tests {
     use uniproxy_rt::{self as rt, ConnectOpts};
 
     const SOMEBODY: (Option<u64>, bool) = (None, false);
+
+    /// `pool_max_conn` is of all threads together: one that finds no place gives up one of its own first.
+    #[test]
+    fn the_limit_of_idle_connections_is_of_all_threads() {
+        rt::block_on(async {
+            let l = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let spec = ServerSpec::new(Addrs::named("app:80", vec![l.local_addr().unwrap()]));
+            let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
+            let server = &pool.servers()[0];
+            // (As two threads have them.)
+            let (one, two) = (IdlePool::new(8), IdlePool::new(8));
+            let (now, keep) = (rt::now(), Keep { most: Some(2), age: Duration::from_secs(30) });
+            let put = async |idle: &IdlePool| idle.put(server, connect(server, Duration::from_secs(1)).await.unwrap(), now, keep);
+            let held = |idle: &IdlePool| idle.conns.borrow().values().map(|l| l.borrow().len()).sum::<usize>();
+            put(&one).await;
+            put(&one).await;
+            put(&two).await;
+            assert_eq!((held(&one), held(&two)), (2, 0), "all places are taken by the other");
+            put(&one).await;
+            assert_eq!(held(&one), 2, "the oldest has gone");
+            drop(one.take(server, now, false, SOMEBODY, None).unwrap());
+            put(&two).await;
+            assert_eq!((held(&one), held(&two)), (1, 1), "the place of one that is taken is free");
+            one.sweep(now + Duration::from_secs(60));
+            put(&two).await;
+            assert_eq!((held(&one), held(&two)), (0, 2), "and that of one that is too old");
+        });
+    }
 
     /// A server that moved gets no requests on its old connections, and they do not stay open.
     #[test]

@@ -22,7 +22,7 @@ use uniproxy_io::ConnectOpts;
 use uniproxy_io::file::File;
 use uniproxy_io::flow::{Flow, Over, Stage};
 use uniproxy_io::splice::Pipe;
-use uniproxy_io::connect::{datagrams_to, socket_for};
+use uniproxy_io::connect::{datagrams_to, made_elsewhere, socket_for, with_options};
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Accepted, Datagram, Op, Parting, Sock, SockKey, Token};
 
@@ -257,7 +257,16 @@ impl TcpStream {
     /// Connects as `opts` say, which are for TCP only.
     pub async fn connect_with(addr: impl Into<Addr>, opts: &ConnectOpts) -> io::Result<TcpStream> {
         let addr = addr.into();
-        let s = TcpStream::from_sock(socket_for(addr, opts)?);
+        let s = match (&opts.namespace, addr.inet()) {
+            (Some(namespace), Some(to)) => {
+                // The loop does not wait for the thread that is there.
+                let namespace = namespace.clone();
+                let made = crate::aside(move || made_elsewhere(&to, &namespace)).await;
+                with_options(made.ok_or(io::ErrorKind::OutOfMemory)??, &to, opts)?
+            }
+            _ => socket_for(addr, opts)?,
+        };
+        let s = TcpStream::from_sock(s);
         match OpFuture::new(s.sock.get(), Submit::Connect(addr)).await {
             Op::Connect(r) => r.map(|()| s),
             _ => unreachable!("connect produced another op"),

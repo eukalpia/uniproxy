@@ -87,16 +87,16 @@ fn default_with_another_connect_key_is_an_error() {
 
 #[test]
 fn alpn_h2_and_http_11_are_accepted() {
-    for (text, want) in [("h2", "h2"), ("http/1.1", "http/1.1")] {
+    for (text, want) in [("h2", "h2"), ("http/1.1", "http/1.1"), ("\"h2,http/1.1\"", "h2,http/1.1")] {
         let h = route(&format!("{{path: /, then: [{{connect: {{ssl: true, alpn: {text}}}}}]}}")).unwrap();
         assert_eq!(h.then[0].connect.alpn.as_deref(), Some(want));
     }
 }
 
 #[test]
-fn alpn_other_values_are_rejected() {
-    let errs = route("{path: /, then: [{connect: {ssl: true, alpn: h3}}]}").unwrap_err();
-    assert_error_naming(&errs, "h3");
+fn a_name_in_alpn_that_is_none_is_rejected() {
+    let errs = route("{path: /, then: [{connect: {ssl: true, alpn: \"h2, h1\"}}]}").unwrap_err();
+    assert_error_naming(&errs, "h2, h1");
 }
 
 #[test]
@@ -206,4 +206,28 @@ fn the_example_of_the_docs_decodes() {
     assert_eq!(p.health.then[0].probe.path.as_deref(), Some("/ready"));
     assert_eq!(c.tcp[0].pool.health.then[0].connect.port, Some(5433));
     assert_eq!(c.tcp[0].pool.health.then[0].probe.tcp_steps.len(), 1);
+}
+
+/// What says how the connection of a check is made stands also at the check itself.
+#[test]
+fn the_first_connection_has_its_port_and_protocols_too() {
+    let h = route("{path: /, tls: true, alpn: \"h2,x-1\", port_expr: \"var(check.p)\", send_comment: no way, reuse: true}").unwrap();
+    assert_eq!((h.alpn.as_deref(), h.port_expr.as_deref()), (Some("h2,x-1"), Some("var(check.p)")));
+    assert_eq!((h.send_comment.as_deref(), h.reuse), (Some("no way"), true));
+    for (text, why) in [
+        ("{path: /, port: 80, port_expr: int(1)}", "port и port_expr вместе"),
+        ("{path: /, alpn: \"h2,,x\"}", "через запятую"),
+        ("{path: /, alpn: \"\"}", ""),
+        ("{path: /, reuse: true, then: [{path: /b}]}", "reuse и then"),
+        ("{type: tcp, reuse: true}", "reuse задаётся только для вида http"),
+        ("{path: /, then: [{path: /b, reuse: true}]}", "для всей проверки"),
+        ("{path: /, then: [{path: /b, alpn: h2}]}", "внутри connect"),
+        ("{tcp: [{expect: {string: a}, comment: b}]}", "только у send"),
+        ("{tcp: [{comment: b}]}", "одним ключом"),
+    ] {
+        let e = format!("{:?}", route(text).unwrap_err());
+        assert!(e.contains(why), "{text}: {e}");
+    }
+    let tcp = route("{tcp: [{send: a, comment: b}, {send_binary: \"00\"}]}").unwrap().tcp_steps;
+    assert_eq!(tcp, [TcpStep::Comment("b".into()), TcpStep::Send(b"a".to_vec()), TcpStep::Send(vec![0])]);
 }

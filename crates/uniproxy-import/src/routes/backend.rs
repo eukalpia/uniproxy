@@ -144,10 +144,6 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
     let mut out: Vec<Backend> = Vec::new();
     for s in servers {
         let addr = s.addr.clone()?;
-        if s.params.max_reuse.is_some() && s.params.http2 == Some(true) {
-            cx.diags.error(s.line, format!("max-reuse сервера \"{}\" с proto h2 не поддерживается: общее соединение не закрывается по счётчику", s.name));
-            return None;
-        }
         let weight = s.params.weight.unwrap_or(1);
         if weight > 256 {
             cx.diags.error(s.line, format!("weight сервера \"{}\" = {weight} больше 256", s.name));
@@ -178,6 +174,7 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
         out.push(Backend {
             weight: weight as u16,
             replicas: s.replicas,
+            resolve: super::dns::wish(s, servers, &cx.dns),
             backup: s.params.backup.unwrap_or(false),
             max_connections: s.params.maxconn,
             tls: s.params.ssl.unwrap_or(false),

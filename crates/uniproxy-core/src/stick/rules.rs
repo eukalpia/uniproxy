@@ -129,10 +129,23 @@ pub fn clock(epoch: std::time::Instant) -> u64 {
 /// entries to write once a server has answered.
 #[derive(Default)]
 pub struct Sticking {
-    /// Server ids that match rules found, in rule order.
-    found: Vec<i32>,
+    /// The servers that match rules found, in rule order.
+    found: Vec<Named>,
     /// Entries to write once a server has answered.
     stores: Vec<Store>,
+}
+
+/// How an entry names a server: the id, and whether that is of its address (`srvkey: addr`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Named {
+    pub id: i32,
+    pub by_address: bool,
+}
+
+impl Named {
+    pub fn is(self, server: &Server) -> bool {
+        self.id == server.stick_id_as(self.by_address)
+    }
 }
 
 struct Store {
@@ -144,14 +157,14 @@ struct Store {
 }
 
 impl Sticking {
-    /// The server ids that match rules found, in order.
-    pub fn hits(&self) -> &[i32] {
+    /// The servers that match rules found, in order.
+    pub fn hits(&self) -> &[Named] {
         &self.found
     }
 
-    /// Whether a server with this stick id was found by a match rule.
-    pub fn found(&self, id: i32) -> bool {
-        self.found.contains(&id)
+    /// Whether a match rule has found `server`.
+    pub fn found(&self, server: &Server) -> bool {
+        self.found.iter().any(|named| named.is(server))
     }
 
     /// Whether there is nothing to write.
@@ -159,14 +172,15 @@ impl Sticking {
         self.stores.is_empty()
     }
 
-    /// Writes the stored entries with the server that answered: its stick id.
-    pub fn commit(self, server_id: i32, now: u64) {
+    /// Writes the stored entries with the server that answered.
+    pub fn commit(self, server: &Server, now: u64) {
         for st in self.stores {
             let Some(entry) = with_key(st.table.schema().key_type, &st.key, |k| st.table.lookup_or_insert(k, now).ok()).flatten() else {
                 continue;
             };
             // A failed write leaves the entry as it was.
-            let _ = entry.set(DataType::ServerId, 0, Value::Sint(server_id), now);
+            let id = server.stick_id_as(st.table.options().servers_by_address);
+            let _ = entry.set(DataType::ServerId, 0, Value::Sint(id), now);
         }
     }
 
@@ -219,7 +233,7 @@ fn match_rule(rule: &StickRule, ctx: &dyn Ctx, scratch: &mut Scratch, now: u64, 
     let Some(entry) = found else { return };
     entry.touch(now);
     if let Some(Value::Sint(id)) = entry.get(DataType::ServerId, now) {
-        st.found.push(id);
+        st.found.push(Named { id, by_address: table.options().servers_by_address });
     }
 }
 

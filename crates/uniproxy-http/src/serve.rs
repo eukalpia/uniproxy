@@ -11,6 +11,7 @@ use uniproxy_core::greeting::{ClientTls, Ends, Greeting, handshake_error, read_g
 use uniproxy_config::model::AcceptProxy;
 use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_core::sessions::{Door, Session};
+use uniproxy_core::sockets::Socket;
 use uniproxy_core::tcp::Passed;
 use uniproxy_rt::{self as rt, LocalAccept};
 
@@ -33,6 +34,8 @@ pub struct Entrance {
     pub idle_ping: Option<Duration>,
     /// `proto` of the listener: `h1` refuses the HTTP/2 preface, `h2` refuses HTTP/1.1.
     pub proto: Option<uniproxy_config::model::HttpProto>,
+    /// Its address, if that is counted by itself (`socket_stats`).
+    pub socket: Option<std::sync::Arc<Socket>>,
 }
 
 /// [`serve_http`]; with `proxy_protocol` every client sends a PROXY protocol header first
@@ -53,7 +56,7 @@ pub async fn serve_more(front: FrontId, accept: LocalAccept, worker: Rc<Worker>,
 
 async fn serve_plain(front: FrontId, accept: LocalAccept, worker: Rc<Worker>, own: Entrance) {
     let _alive = rt::AcceptLoop::enter();
-    let door = Door::of(worker.svc.gate(front));
+    let door = Door::at(worker.svc.gate(front), own.socket.clone());
     let (has_header, idle_ping, proto) = (own.proxy_protocol.is_on(), own.idle_ping, own.proto);
     while let Some((client, peer)) = accept.accept_until_shutdown().await {
         let ends = canonical_ends(Ends { client: peer, local: client.bound_to() });
@@ -93,7 +96,7 @@ pub async fn serve_https_with(
 
 async fn serve_tls(front: FrontId, accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<TlsConfigs>, own: Entrance) {
     let _alive = rt::AcceptLoop::enter();
-    let door = Door::of(worker.svc.gate(front));
+    let door = Door::at(worker.svc.gate(front), own.socket.clone());
     let (has_header, idle_ping, proto) = (own.proxy_protocol.is_on(), own.idle_ping, own.proto);
     while let Some((tcp, peer)) = accept.accept_until_shutdown().await {
         let ends = canonical_ends(Ends { client: peer, local: tcp.bound_to() });
@@ -117,7 +120,7 @@ async fn serve_tls(front: FrontId, accept: LocalAccept, worker: Rc<Worker>, tls:
 /// Takes over a client that a TCP listener gives on (`pass`), as if it had come to this address: its limits
 /// and its rules are for it as well.
 pub fn take_over(front: FrontId, passed: Passed, worker: Rc<Worker>, tls: Option<std::sync::Arc<TlsConfigs>>, own: &Entrance) {
-    let (idle_ping, proto) = (own.idle_ping, own.proto);
+    let (idle_ping, proto, door) = (own.idle_ping, own.proto, Door::at(worker.svc.gate(front), own.socket.clone()));
     rt::spawn(async move {
         let Passed { client, ends, announced, early } = passed;
         // (Its PROXY header is behind it: that listener has read it.)
@@ -128,7 +131,7 @@ pub fn take_over(front: FrontId, passed: Passed, worker: Rc<Worker>, tls: Option
                 return;
             }
         };
-        let session = Session::begin(&Door::of(worker.svc.gate(front)), &client, guest.ends.client);
+        let session = Session::begin(&door, &client, guest.ends.client);
         let early = (!early.is_empty()).then(|| Buf::from_vec(early));
         let new = Newcomer { front, met: Met { guest, announced, early }, since: rt::now(), session, idle_ping, proto };
         match tls {

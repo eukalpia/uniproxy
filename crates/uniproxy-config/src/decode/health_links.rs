@@ -11,19 +11,19 @@ use super::health::{check_addr, decode_body, decode_check_headers, decode_method
 use super::util::{LIST_MSG, block, bool_value, fields, get, has_ctl, null_error, text, typed};
 
 /// Keys of `connect`: the parameters of one connection (HAProxy `tcp-check connect`).
-const CONNECT_KEYS: &[&str] = &["default", "port", "addr", "ssl", "sni", "alpn", "send_proxy", "socks4", "comment"];
+const CONNECT_KEYS: &[&str] = &["default", "port", "port_expr", "addr", "ssl", "sni", "alpn", "send_proxy", "socks4", "comment"];
 /// Keys of an HTTP request. They need the kind `http`, and a `path` or `path_fmt` to make a request.
-const HTTP_PROBE_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "version"];
+const HTTP_PROBE_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "version", "send_comment"];
 /// Every probe key of an item: the request or the steps of its connection.
 const PROBE_KEYS: &[&str] = &[
-    "path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp", "version",
+    "path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp", "version", "send_comment",
 ];
 /// Keys of the whole check, set once at the top of `health`.
 const WHOLE_KEYS: &[&str] = &[
-    "every", "timeout", "rise", "fall", "fastinter", "downinter", "init_state", "log_checks", "observe", "error_limit", "on_error", "tls", "type", "agent", "user", "mysql", "service",
+    "every", "timeout", "rise", "fall", "fastinter", "downinter", "init_state", "log_checks", "observe", "error_limit", "on_error", "tls", "type", "agent", "user", "mysql", "service", "reuse",
 ];
 /// Parameters of `connect` that someone may write at the top of an item by mistake.
-const CONNECT_ONLY: &[&str] = &["port", "addr", "sni", "send_proxy", "socks4"];
+const CONNECT_ONLY: &[&str] = &["port", "port_expr", "addr", "sni", "alpn", "send_proxy", "socks4"];
 /// HAProxy's `tcp-check connect` parameters this does not have.
 const UNSUPPORTED: &[&str] = &["proto", "linger"];
 
@@ -103,6 +103,7 @@ fn decode_connect(d: &mut Diags, node: &Node) -> Option<LinkConnect> {
     if let Some(e) = get(entries, "port") {
         c.port = typed(d, &e.value, value::parse_port);
     }
+    c.port_expr = port_expr(d, entries);
     if let Some(e) = get(entries, "addr") {
         c.addr = check_addr(d, &e.value);
     }
@@ -135,14 +136,24 @@ fn decode_connect(d: &mut Diags, node: &Node) -> Option<LinkConnect> {
     Some(c)
 }
 
-/// `alpn`: the protocols offered on the connection's TLS.
-fn alpn(d: &mut Diags, node: &Node) -> Option<String> {
+/// `alpn`: the protocols offered in the TLS of a connection, with commas between them.
+pub(super) fn alpn(d: &mut Diags, node: &Node) -> Option<String> {
     let t = text(d, node)?;
-    if matches!(t, "h2" | "http/1.1") {
+    if t.split(',').all(|name| (1..=255).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_graphic())) {
         return Some(t.to_string());
     }
-    d.err(node.pos, format!("alpn \"{t}\" не поддерживается"), Some("допустимо: h2, http/1.1".into()));
+    d.err(node.pos, format!("alpn \"{t}\": нужны имена протоколов через запятую"), Some("например h2,http/1.1".into()));
     None
+}
+
+/// `port_expr`: an expression, which is compiled with the check.
+pub(super) fn port_expr(d: &mut Diags, entries: &[Entry]) -> Option<String> {
+    let e = get(entries, "port_expr")?;
+    if get(entries, "port").is_some() {
+        d.err(e.key_pos, "port и port_expr вместе не задаются", None);
+        return None;
+    }
+    text(d, &e.value).map(str::to_string)
 }
 
 /// The probe of a connection: what the connection does. Its kind is the check's. Errors leave a
@@ -187,6 +198,9 @@ fn decode_probe(d: &mut Diags, entries: &[Entry], kind: &CheckKind) -> HealthChe
     }
     if let Some(e) = get(entries, "version") {
         p.version = super::health::http_version(d, &e.value);
+    }
+    if let Some(e) = get(entries, "send_comment") {
+        p.send_comment = text(d, &e.value).map(str::to_string);
     }
     if let Some(e) = get(entries, "h2") {
         p.h2 = bool_value(d, &e.value).unwrap_or(false);

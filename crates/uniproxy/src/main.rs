@@ -24,11 +24,13 @@ mod stats_file;
 mod servers;
 mod newcomers;
 mod notify;
+mod programs;
 mod services;
 mod sockopts;
 mod supervisor;
 mod tcp_listeners;
 mod tcp_log;
+mod tracks;
 mod udp_listeners;
 mod http3;
 mod log_forward;
@@ -184,6 +186,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     uniproxy_rt::overload::warn_when_blocked(config.run.warn_blocked_after);
     // Every port is open and every key file read: drop root now, before serving.
     let rights = services.rights(&config);
+    sockopts::enter_namespaces(&config)?;
     services.before_drop(&config)?;
     services.make_storage(&config.run)?;
     lifecycle::drop_privileges(&config.run, rights)?;

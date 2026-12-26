@@ -141,6 +141,7 @@ pub(crate) fn end(code: i32) -> ! {
     }
     remove_pidfile();
     note::flush();
+    uniproxy_io::program::end_all();
     std::process::exit(code);
 }
 

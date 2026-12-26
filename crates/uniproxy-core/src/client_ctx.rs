@@ -8,7 +8,7 @@ use uniproxy_acl::ctx::{Ctx, FrontConn, StickTables, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_rt::TcpStream;
-use uniproxy_rules::{ClientEdits, Vars};
+use uniproxy_rules::{ClientEdits, Priority, Vars};
 
 use crate::agents::SpoeStreamState;
 use crate::greeting::{ClientTls, Ends};
@@ -89,6 +89,8 @@ pub struct ClientCtx<'a> {
     pub may_change: bool,
     /// Per-stream SPOE state (disabled engines, cumulative processing ms), when SPOE ran.
     pub spoe: Option<&'a SpoeStreamState>,
+    /// What the rules have made of its place in the queue.
+    pub priority: Priority,
 }
 
 impl Ctx for ClientCtx<'_> {
@@ -127,6 +129,8 @@ impl Ctx for ClientCtx<'_> {
             Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
             Fact::ClientHello | Fact::ClientChain | Fact::CrtName => self.tls?.fact(which),
             Fact::ClientPath(_) | Fact::ClientSyn | Fact::ClientGlitches | Fact::ClientStreams => self.wire.fact(which),
+            Fact::PriorityClass => Some(Sample::Int(self.priority.class().into())),
+            Fact::PriorityOffset => Some(Sample::Int(self.priority.offset_ms().into())),
             _ => self.around.fact(which),
         }
     }

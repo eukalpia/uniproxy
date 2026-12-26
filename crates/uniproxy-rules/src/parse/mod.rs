@@ -13,7 +13,7 @@ use uniproxy_acl::conv::Effect;
 use crate::logfmt::LogFmt;
 use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Expr, ParseError, Word, split_words};
-use crate::edits::{End, LogLevel, Peer};
+use crate::edits::{End, LogLevel, Peer, PriorityPart};
 use crate::matrix::{IMPLEMENTED, MATRIX, QUIC_IMPLEMENTED, TCP_IMPLEMENTED, TCP_MATRIX};
 use crate::rule::{Action, Phase, Pos, ReplyKind, Rule, RuleError, RuleSet, StickAction, UriPart};
 use self::bandwidth::set_bandwidth_limit;
@@ -21,6 +21,7 @@ use self::flow::{expect_proxy, optional_no_warn};
 use self::headers::{bin_headers, capture, del_bin_headers, del_header, replace_uri, uri_fmt};
 use self::lists::change_list;
 use self::normalize::normalize_uri;
+use self::priority::set_priority;
 use self::reply::{auth, redirect, reply, silent_drop, status};
 use self::stick::{stick, stick_id, stick_ids, stick_value, track, tracked_by};
 use self::timing::{disable_l7_retry, pause, set_retries, set_timeout, wait_for_body};
@@ -34,6 +35,7 @@ mod flow;
 mod headers;
 mod lists;
 mod normalize;
+mod priority;
 mod resolve;
 mod reply;
 mod stick;
@@ -433,6 +435,8 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
         "normalize-uri" => normalize_uri(cx),
         "set-timeout" => set_timeout(cx),
         "set-retries" => set_retries(cx),
+        "set-priority-class" => set_priority(cx, PriorityPart::Class),
+        "set-priority-offset" => set_priority(cx, PriorityPart::Offset),
         "disable-l7-retry" => disable_l7_retry(cx),
         "pause" => pause(cx),
         "wait-for-body" => wait_for_body(cx),

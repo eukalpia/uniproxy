@@ -125,7 +125,7 @@ fn a_transaction_changes_what_clients_see_only_when_committed() {
 
     // Changing needs the admin level; reading does not; dump is not offered.
     assert_eq!(api(admin, "wrong-token", &set(&a_cert, &a.cert, &a.key)), "Permission denied\n");
-    assert_eq!(api(admin, TOKEN, &format!("dump ssl cert {a_cert}")), "'dump ssl cert' is not implemented.\n");
+    assert_eq!(api(admin, TOKEN, &format!("dump ssl cert {a_cert}")), "'dump ssl cert' is not implemented. Private keys do not leave the process.\n");
     assert_eq!(
         api(admin, TOKEN, &format!("del ssl cert {a_cert}")),
         format!("Can't remove the certificate: certificate '{a_cert}' in use, can't be deleted!\n")

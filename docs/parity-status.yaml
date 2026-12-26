@@ -984,9 +984,9 @@
   ours: "to[].minconn -> crates/uniproxy-core/src/lb/server.rs (Server::limit); тесты minconn_is_a_backend_option_below_maxconn, minconn_ramps_the_limit_with_the_pool_load, minconn_without_a_higher_maxconn_is_the_limit_of_the_server"
   note: "только HTTP (в TCP нет); ramp только при заданном fullconn; minconn без maxconn или не меньше него импорт переносит как max_connections, как HAProxy"
 "server/pool-max-conn":
-  status: partial
-  ours: "pool_max_conn -> crates/uniproxy-http/src/pool.rs (IdlePool::put), тесты pool_max_conn_zero_opens_a_new_server_connection_every_time, pool_max_conn_minus_one_is_unlimited_and_zero_is_none, pool_max_conn_above_zero_keeps_that_many_idle_connections"
-  note: "одно значение на маршрут, а не на сервер; предел считается на поток, а не на процесс"
+  status: done
+  ours: "pool_max_conn маршрута и to[].pool_max_conn -> crates/uniproxy-core/src/lb/idle.rs (Idle::place), crates/uniproxy-http/src/pool.rs (IdlePool::put); тесты pool_max_conn_zero_opens_a_new_server_connection_every_time, pool_max_conn_minus_one_is_unlimited_and_zero_is_none, pool_max_conn_above_zero_keeps_that_many_idle_connections, the_limit_of_idle_connections_is_of_all_threads, a_server_has_its_own_limit_of_idle_connections, pool_settings_that_differ_stay_with_their_servers"
+  note: "предел общий для потоков процесса; считаются соединения HTTP/1.1: общее соединение HTTP/2 потока одно и живёт по pool-purge-delay"
 "proxy/bind":
   status: partial
   ours: "listen.http, listen.https, tcp[].listen; тест proxies_tcp_end_to_end"
@@ -1022,6 +1022,17 @@
   status: done
   ours: "keep-alive на обеих сторонах (crates/uniproxy-http/src/exchange/mod.rs, pool.rs); тест get_with_keepalive_reuses_one_backend_connection"
   note: "включено всегда"
+"proxy/option external-check":
+  status: done
+  ours: "health.external -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты the_code_of_the_program_is_the_state_of_the_server, a_program_that_takes_too_long_is_ended_with_its_children, no_more_than_so_many_run_at_once_and_all_have_their_turn, a_program_that_is_not_there_stops_the_start"
+  note: "по таймауту SIGTERM и через секунду SIGKILL всей группе процессов (HAProxy шлёт только SIGTERM одному процессу); программа ищется при старте, и внутри chroot"
+"proxy/external-check command":
+  status: done
+  ours: "health.external (command) -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты the_program_gets_the_arguments_and_the_variables_of_haproxy, what_haproxy_refuses_is_refused_at_its_line"
+"proxy/external-check path":
+  status: done
+  ours: "health.external.path -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты a_program_is_looked_for_where_the_process_will_be, the_program_and_its_path_become_the_check"
+  note: "без path — /usr/bin:/bin (в HAProxy PATH пустой); пустые и относительные каталоги не берутся"
 "proxy/option httpchk":
   status: partial
   ours: "health.path, health.method, health.host, health.headers, health.expect -> crates/uniproxy-core/src/health.rs; у TCP-listener тоже (тест clients_go_with_the_primary); тест http_check_500_goes_down_and_200_stays_up; тест http_check_sends_its_method_host_and_headers; импорт без версии и host: HTTP/1.0 без Host (тест option_httpchk_alone_sends_http_1_0_and_no_host, crates/uniproxy-import/tests/check_defaults.rs; пустой host — an_empty_host_sends_http_1_0_without_a_host_header в crates/uniproxy-core/tests/health_no_host.rs); у маршрута с FastCGI: health.fcgi -> crates/uniproxy-core/src/health/fcgi_exchange.rs, crates/uniproxy-config/src/decode/fastcgi.rs (attach_checks); тесты a_fastcgi_ping_that_answers_200_passes_and_sends_the_script_name, a_fastcgi_ping_that_answers_503_takes_the_server_down (crates/uniproxy-core/tests/health_fcgi.rs)"
@@ -1037,9 +1048,9 @@
   note: "как в HAProxy: одна строка на повторяющуюся причину; строки смены состояния пишутся всегда"
 
 "proxy/http-check send":
-  status: partial
-  ours: "crates/uniproxy-core/src/health.rs, crates/uniproxy-core/src/health/request.rs (http1), crates/uniproxy-import/src/interp/check_more.rs; тесты http_check_sends_its_method_host_and_headers, version_1_0_puts_http_1_0_on_the_request_line (crates/uniproxy-core/tests/health_version.rs), http_check_send_ver_sets_the_version_of_the_request, a_version_that_uniproxy_does_not_send_is_an_error_with_its_line (crates/uniproxy-import/tests/check_version.rs)"
-  note: "meth, uri, uri-lf, hdr (значение — формат), body, body-lf, ver HTTP/1.0 или HTTP/1.1 поддержаны; другая версия — ошибка импорта; импорт без ver пишет HTTP/1.0 и без hdr host Host не шлёт, как HAProxy (тест an_http_check_send_without_ver_or_host_is_http_1_0_without_host в check_defaults.rs); свой конфиг без ver — HTTP/1.1 с Host адреса; comment у send принимается и отбрасывается (HAProxy выводит его только при сбое send, не сделано)"
+  status: done
+  ours: "crates/uniproxy-core/src/health.rs, crates/uniproxy-core/src/health/request.rs (http1), crates/uniproxy-import/src/interp/check_more.rs; тесты http_check_sends_its_method_host_and_headers, version_1_0_puts_http_1_0_on_the_request_line (crates/uniproxy-core/tests/health_version.rs), http_check_send_ver_sets_the_version_of_the_request, a_version_that_uniproxy_does_not_send_is_an_error_with_its_line (crates/uniproxy-import/tests/check_version.rs); тесты a_send_has_its_comment, the_comment_of_what_could_not_be_sent_is_in_the_reason"
+  note: "meth, uri, uri-lf, hdr (значение — формат), body, body-lf, ver HTTP/1.0 или HTTP/1.1, comment; другая версия — ошибка импорта; импорт без ver пишет HTTP/1.0 и без hdr host Host не шлёт, как HAProxy (тест an_http_check_send_without_ver_or_host_is_http_1_0_without_host в check_defaults.rs); второй send на том же соединении — ошибка импорта: HAProxy и сам просит в каждом Connection: close"
 
 "proxy/http-check expect":
   status: partial
@@ -1047,9 +1058,9 @@
   note: "status, rstatus, string, rstring, hdr и fhdr с -m, !, comment, min-recv, ok-status, error-status, tout-status есть; string-lf, name-lf и value-lf — ошибка импорта; on-success, on-error, status-code — только текст журнала HAProxy, предупреждение"
 
 "proxy/http-check comment":
-  status: partial
-  ours: "health.expect[].comment -> crates/uniproxy-core/src/health/http_probe.rs (http_verdict), crates/uniproxy-import/src/interp/check_expect.rs; тест the_comment_of_a_failed_http_rule_is_in_the_reason (crates/uniproxy-core/tests/health_comments.rs)"
-  note: "относится к следующим expect и попадает в причину сбоя; перед http-check connect — текст этого соединения (health.comment для первого, link comment для следующих); comment у send не выводится (HAProxy выводит его при сбое send; формат причины без кавычек: `comment: X`, как у expect)"
+  status: done
+  ours: "health.expect[].comment -> crates/uniproxy-core/src/health/http_probe.rs (http_verdict), crates/uniproxy-import/src/interp/check_expect.rs; тест the_comment_of_a_failed_http_rule_is_in_the_reason (crates/uniproxy-core/tests/health_comments.rs); тесты a_send_has_its_comment, the_comment_of_what_could_not_be_sent_is_in_the_reason"
+  note: "относится к следующему connect или send и к следующим expect и попадает в причину их сбоя; причина без кавычек: comment: X"
 
 "proxy/http-check disable-on-404":
   status: done
@@ -1058,12 +1069,12 @@
 
 "proxy/tcp-check send":
   status: done
-  ours: "health.tcp (send, send_fmt) -> crates/uniproxy-core/src/health/http_probe.rs (run_steps); тесты redis_check_passes_on_pong_and_fails_on_error, a_send_format_sends_the_variable_and_the_server_gets_it, a_comment_of_a_send_is_taken_and_changes_nothing"
+  ours: "health.tcp (send, send_fmt) -> crates/uniproxy-core/src/health/http_probe.rs (run_steps); тесты redis_check_passes_on_pong_and_fails_on_error, a_send_format_sends_the_variable_and_the_server_gets_it, a_comment_of_a_send_changes_nothing_else"
   note: "send и send-lf; comment у send принимается и отбрасывается (HAProxy выводит причину только у expect и connect)"
 
 "proxy/tcp-check send-binary":
   status: done
-  ours: "health.tcp (send_binary, send_binary_fmt) -> crates/uniproxy-config/src/decode/check_rules.rs, crates/uniproxy-core/src/health/http_probe.rs (run_steps); тесты send_binary_sends_the_bytes_of_its_hex, a_send_binary_format_sends_its_bytes, a_comment_of_a_send_is_taken_and_changes_nothing"
+  ours: "health.tcp (send_binary, send_binary_fmt) -> crates/uniproxy-config/src/decode/check_rules.rs, crates/uniproxy-core/src/health/http_probe.rs (run_steps); тесты send_binary_sends_the_bytes_of_its_hex, a_send_binary_format_sends_its_bytes, a_comment_of_a_send_changes_nothing_else"
   note: "send-binary и send-binary-lf; comment у send принимается и отбрасывается"
 
 "proxy/tcp-check expect":
@@ -1072,9 +1083,9 @@
   note: "string, rstring, binary, rbinary, string-lf, binary-lf, !, comment, min-recv, ok-status, error-status, tout-status есть (тесты rbinary_matches_the_reply_in_hex, string_lf_renders_its_format_and_matches_the_reply, binary_lf_renders_hex_digits_into_bytes, health_expect_lf.rs); on-success, on-error, status-code — только текст журнала HAProxy, предупреждение: UniProxy пишет свою причину (это не переносится)"
 
 "proxy/tcp-check comment":
-  status: partial
-  ours: "health.tcp (comment step) -> crates/uniproxy-core/src/health/http_probe.rs (run_steps); тест the_comment_of_a_failed_expect_is_in_the_reason, тест a_tcp_check_comment_is_for_the_expects_up_to_the_next_send (crates/uniproxy-core/tests/health_comments.rs)"
-  note: "относится к следующим expect и попадает в причину сбоя; перед tcp-check connect — текст этого соединения (тесты tcp_check_comment_before_the_first_connect_is_its_comment, a_comment_before_a_later_connect_is_its_link_comment, the_comment_of_a_failed_first_connection_is_in_its_reason); формат без кавычек"
+  status: done
+  ours: "health.tcp (comment step) -> crates/uniproxy-core/src/health/http_probe.rs (run_steps); тест the_comment_of_a_failed_expect_is_in_the_reason, тест a_tcp_check_comment_is_for_the_expects_up_to_the_next_send (crates/uniproxy-core/tests/health_comments.rs); тесты a_send_has_its_comment, the_comment_of_what_could_not_be_sent_is_in_the_reason"
+  note: "относится к следующему connect или send и к следующим expect и попадает в причину их сбоя; причина без кавычек: comment: X"
 
 "proxy/option redis-check":
   status: done
@@ -1165,9 +1176,9 @@
   ours: "health.timeout -> crates/uniproxy-core/src/health.rs; тест unreachable_server_times_out_and_goes_down"
   note: "таймаут проверки задаётся health.timeout"
 "proxy/retries":
-  status: partial
+  status: done
   ours: "tcp[].retries, routes[].retries -> crates/uniproxy-http/src/exchange/acquire.rs (Tries, пауза в connection), crates/uniproxy-core/src/tcp.rs (connect_with_retries, пауза); тесты retries_on_dead_backend, retries_is_read_and_bounded, retries_zero_gives_up_on_a_refused_connect_and_the_default_does_not, a_retry_on_the_only_server_waits_for_the_connect_timeout (HTTP и TCP), a_client_that_leaves_during_the_retry_wait_ends_the_wait (HTTP)"
-  note: "повтор идёт на другой сервер; на единственный (или привязанный cookie/stick) — на тот же, после паузы min(1s, timeout connect); пауза прерывается уходом клиента в HTTP; в TCP прерывается, только если abort_on_close (как HAProxy, где уход клиента без abortonclose не отменяет connect)"
+  note: "от 0 до 10. Повтор идёт на другой сервер, как в HAProxy с option redispatch (без неё HAProxy повторяет на том же); на единственный (или привязанный cookie/stick) — на тот же, после паузы min(1s, timeout connect), как в HAProxy; пауза прерывается уходом клиента в HTTP; в TCP прерывается, только если abort_on_close (как HAProxy, где уход клиента без abortonclose не отменяет connect)"
 "proxy/retry-on":
   status: done
   ours: "retry_on -> crates/uniproxy-config decode.rs (RetryOn), crates/uniproxy-http/src/exchange/acquire.rs (Tries); тесты retry_on_503_moves_the_request_to_the_next_server, empty_response_is_retried_only_when_asked, a_small_post_body_is_replayed_as_haproxy_does_for_a_buffered_request, a_chunked_body_is_replayed_only_when_all_of_it_is_here, retry_on_none_turns_off_connection_failure_retries_too, retry_on_reads_keywords_and_status_codes_as_a_list_or_a_string; retried_status_and_junk_responses_report_to_passive_health"
@@ -1176,6 +1187,13 @@
   status: done
   ours: "redispatch -> crates/uniproxy-config decode.rs, crates/uniproxy-http/src/exchange/acquire.rs (redispatch_due, Tries); тесты redispatch_true_moves_the_last_retry_to_another_server, redispatch_interval_one_moves_on_the_first_retry, without_redispatch_retries_stay_on_the_cookie_server, redispatch_true_uses_the_last_retry_interval_and_integer_sets_it"
   note: "интервал N как в stream.c (k % N, отрицательный N от конца); по умолчанию выключено, как в HAProxy"
+"proxy/option independent-streams":
+  status: done
+  ours: "timeouts.client_independent, timeouts.server_independent (маршрут, tcp[], tcp[].routes[]) -> crates/uniproxy-core/src/pipe.rs (Course::ends), crates/uniproxy-http/src/exchange/duplex.rs; импорт: crates/uniproxy-import/src/interp/persist.rs; тесты what_goes_to_an_end_is_no_word_of_it_where_that_is_said, a_slow_upload_is_no_silence_of_the_server_unless_that_is_said, a_long_answer_is_no_word_of_the_client_where_that_is_said, independent_streams_go_to_the_side_that_they_are_of"
+"proxy/option socket-stats":
+  status: done
+  ours: "socket_stats у слушателя (listen.http, https, more, tcp[].listen) -> crates/uniproxy-core/src/sockets.rs, crates/uniproxy-admin/src/api/stat.rs (socket); импорт: crates/uniproxy-import/src/interp/server_socket.rs; тесты each_address_has_its_own_row, socket_stats_go_with_the_addresses_of_the_frontend"
+  note: "строка с type 3 в show stat и на странице статистики: scur, smax, slim, stot, bin, bout, dreq, ereq, status, addr; в метриках Prometheus haproxy_listener_* нет"
 "proxy/option persist":
   status: done
   ours: "persist -> crates/uniproxy-config decode.rs, crates/uniproxy-core/src/lb/picker.rs (pick_by_cookie forced), conn.rs; тесты persist_keeps_sending_to_a_down_cookie_server, force_persist_takes_the_down_cookie_server_only_when_the_condition_holds, persist_is_a_boolean_on_the_route; persist_rdp_cookie_takes_a_down_server_with_option_persist (crates/uniproxy-core/tests/tcp_balance_rdp.rs)"
@@ -1196,17 +1214,17 @@
   ours: "crates/uniproxy-http/src/pool.rs, crates/uniproxy-http/src/exchange/attempt.rs (Kept); тесты get_with_keepalive_reuses_one_backend_connection, posts_reuse_a_live_server_connection_and_avoid_a_closed_one"
   note: "поведение режима safe; never — pool_max_conn: 0; aggressive и always нет"
 "proxy/http-check connect":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs; тесты crates/uniproxy-import/tests/check_links.rs (a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, connect_port_as_a_sample_expression_is_an_error), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect); рантайм: crates/uniproxy-core/src/health/connect.rs, crates/uniproxy-core/tests/health_links.rs (both_connections_are_made_and_the_check_passes_when_both_pass, a_variable_set_on_one_connection_is_read_by_the_next, a_failing_second_connection_takes_the_server_down_with_its_own_reason)"
-  note: "port-выражение — ошибка импорта, proto только h1 и h2; linger ничего не меняет (проверка и так закрывает соединение без сброса); comment (свой или из http-check comment перед connect) попадает в причину сбоя этого соединения; причина без кавычек: HAProxy пишет `comment: 'X'` в check.c при сбое connect"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs; тесты crates/uniproxy-import/tests/check_links.rs (a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, the_port_of_a_connect_may_be_an_expression_and_that_of_its_address_counts), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect); рантайм: crates/uniproxy-core/src/health/connect.rs, crates/uniproxy-core/tests/health_links.rs (both_connections_are_made_and_the_check_passes_when_both_pass, a_variable_set_on_one_connection_is_read_by_the_next, a_failing_second_connection_takes_the_server_down_with_its_own_reason); тесты crates/uniproxy-http/tests/health_connection.rs: the_port_of_a_check_comes_from_its_variables, the_server_chooses_from_the_alpn_of_the_check"
+  note: "default, port (число или выражение), addr (с портом или без), ssl, sni, alpn (любой список), send-proxy, via-socks4, comment; proto: h1 и h2 у http-check, none у tcp-check, другие — ошибка импорта; linger ничего не меняет: проверка и так закрывает соединение без сброса; порт-выражение вместе с портом в addr — ошибка импорта"
 "proxy/tcp-check connect":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs; тесты crates/uniproxy-import/tests/check_links.rs (a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, connect_port_as_a_sample_expression_is_an_error), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect); рантайм: crates/uniproxy-core/src/health/connect.rs, crates/uniproxy-core/tests/health_links.rs (both_connections_are_made_and_the_check_passes_when_both_pass, a_variable_set_on_one_connection_is_read_by_the_next, a_failing_second_connection_takes_the_server_down_with_its_own_reason)"
-  note: "port-выражение и proto — ошибка импорта; linger ничего не меняет; comment (свой или из tcp-check comment перед connect) попадает в причину сбоя; причина без кавычек, как у expect"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs; тесты crates/uniproxy-import/tests/check_links.rs (a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, the_port_of_a_connect_may_be_an_expression_and_that_of_its_address_counts), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect); рантайм: crates/uniproxy-core/src/health/connect.rs, crates/uniproxy-core/tests/health_links.rs (both_connections_are_made_and_the_check_passes_when_both_pass, a_variable_set_on_one_connection_is_read_by_the_next, a_failing_second_connection_takes_the_server_down_with_its_own_reason); тесты crates/uniproxy-http/tests/health_connection.rs: the_port_of_a_check_comes_from_its_variables, the_server_chooses_from_the_alpn_of_the_check"
+  note: "default, port (число или выражение), addr (с портом или без), ssl, sni, alpn (любой список), send-proxy, via-socks4, comment; proto: h1 и h2 у http-check, none у tcp-check, другие — ошибка импорта; linger ничего не меняет: проверка и так закрывает соединение без сброса; порт-выражение вместе с портом в addr — ошибка импорта"
 "proxy/stick-table":
   status: partial
   ours: "stick_tables: (type, len, size, expire, store, peers, recv_only, nopurge) -> crates/uniproxy-config/src/decode/stick.rs, crates/uniproxy-core/src/stick/build.rs, crates/uniproxy-stick/src/table.rs; тесты stick_tables_track_and_limit_like_haproxy, a_table_of_type_ipv4_is_one_of_type_ip_and_sizes_count_in_1024"
-  note: "таблицы объявляются общим списком stick_tables (импорт называет их по секции); нет srvkey, write-to, brates-factor; тип ipv4 в родном конфиге пишется ip"
+  note: "таблицы объявляются общим списком stick_tables (импорт называет их по секции); нет write-to; тип ipv4 в родном конфиге пишется ip"
 "proxy/quic-initial":
   status: done
   ours: "listen.quic_initial -> crates/uniproxy-core/src/front_rules.rs (on_first_datagram), crates/uniproxy-http/src/front.rs (judge); тесты crates/uniproxy-http/tests/front_rules.rs: a_client_of_http3_is_judged_by_its_first_datagram; crates/uniproxy-import/tests/quic.rs: the_rules_on_the_first_packet_go_to_the_listener"
@@ -1387,6 +1405,18 @@
   status: done
   ours: "crates/uniproxy-rules/src/parse/timing.rs; тест set_timeout_takes_a_known_timeout_and_a_time_or_expression; crates/uniproxy-http/tests/timing_rules.rs: тесты set_timeout_tarpit_replaces_the_route_delay, set_timeout_server_ends_the_wait_for_a_silent_server; crates/uniproxy-http/tests/client_timeouts.rs: a_client_that_stops_reading_is_given_up_by_its_own_limit"
   note: "server меняет и timeouts.request, и timeouts.idle; в http-response — server и client"
+"action/set-priority-class":
+  status: done
+  ours: "crates/uniproxy-core/src/lb/ranks.rs, crates/uniproxy-core/src/lb/queue.rs; тесты a_lower_class_is_served_first_and_the_offset_moves_within_it, a_place_is_never_free_while_somebody_waits_who_could_have_it, the_rules_say_who_of_those_in_the_queue_is_served_first, a_content_rule_puts_a_connection_before_others_in_the_queue, the_priority_in_the_queue_goes_with_the_request"
+  note: "число за пределами 32 бит обрезается до границы класса (HAProxy берёт младшие 32 бита)"
+"action/set-priority-offset":
+  status: done
+  ours: "crates/uniproxy-core/src/lb/ranks.rs, crates/uniproxy-core/src/lb/queue.rs; тесты an_offset_is_a_matter_of_time, a_rank_goes_by_class_then_by_time_then_by_turn, a_priority_is_an_expression_and_is_cut_to_its_limits"
+  note: "время в очереди не переполняется: кто ждёт дольше 8 минут, не становится первым, как в HAProxy"
+"action/set-nice":
+  status: n/a
+  ours: "нет; импорт: предупреждение, crates/uniproxy-import/src/interp.rs (sets_nice); в правилах своей конфигурации — ошибка"
+  note: "поток обслуживает свои запросы по очереди, и важных среди них нет; порядок в очереди к серверам задают set-priority-class и set-priority-offset"
 "action/set-retries":
   status: done
   ours: "crates/uniproxy-rules/src/parse/timing.rs; crates/uniproxy-http/tests/timing_rules.rs: тест set_retries_replaces_the_route_count"
@@ -1451,6 +1481,18 @@
   status: replaced
   ours: "tls.curves -> crates/uniproxy-tls/src/params.rs (CURVES); тесты negotiated_suite_and_curve_are_the_configured_ones_in_tls12, npn_and_ecdhe_on_a_bind_are_refused"
   note: "одна кривая ecdhe — частный случай списка curves (HAProxy сам не смотрит на ecdhe, когда есть curves); импорт отвечает ошибкой и просит curves"
+"bind/namespace":
+  status: partial
+  ours: "namespace у listen и tcp[].listen -> crates/uniproxy-io/src/netns.rs; импорт: crates/uniproxy-import/src/interp/bind.rs; тесты as_root_sockets_are_made_in_a_namespace_also_after_root_is_gone, a_network_namespace_is_a_name, network_namespaces_go_with_the_listener_and_the_servers"
+  note: "один адрес с портом нельзя слушать сразу в двух пространствах; у HTTP/3 и UDP ключа нет"
+"bind/nice":
+  status: n/a
+  ours: "нет; импорт: предупреждение, crates/uniproxy-import/src/interp/bind.rs"
+  note: "поток обслуживает свои соединения по очереди, и важных среди них нет; порядок в очереди к серверам задают set-priority-class и set-priority-offset"
+"bind/thread":
+  status: n/a
+  ours: "нет; импорт: предупреждение, crates/uniproxy-import/src/interp/bind.rs"
+  note: "каждый адрес слушают все потоки, по одному на ядро; их число задаёт --threads"
 "bind/http-hardening":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер"
@@ -1600,14 +1642,14 @@
   ours: "backend.weight 0..256 -> crates/uniproxy-core/src/lb/server.rs; тесты round_robin_respects_weights, a_server_with_weight_0_serves_only_its_own_clients"
   note: "взвешенный round-robin"
 "server/healthcheck":
-  status: partial
-  ours: "server ... healthcheck NAME -> crates/uniproxy-import/src/interp/server.rs (NamedRef), crates/uniproxy-import/src/routes/health_named.rs (resolve), crates/uniproxy-import/src/routes/health_server.rs (of_server); вывод: crates/uniproxy-import/src/emit/health.rs (use:, checks); в UniProxy: crates/uniproxy-config/src/decode/server_check.rs (use); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_server_takes_the_section_as_its_check, the_server_keeps_its_own_intervals_over_the_section, a_server_that_names_no_section_is_an_error_at_its_line, healthcheck_at_a_server_without_check_is_a_warning_and_no_check), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import)"
-  note: "без check строка healthcheck не включает проверку (как в HAProxy, с предупреждением). Свои параметры сервера (inter, rise, port и др.) остаются у сервера. Не переносится: httpchk с Host из выражения (%[srv_name])"
+  status: done
+  ours: "server ... healthcheck NAME -> crates/uniproxy-import/src/interp/server.rs (NamedRef), crates/uniproxy-import/src/routes/health_named.rs (resolve), crates/uniproxy-import/src/routes/health_server.rs (of_server); вывод: crates/uniproxy-import/src/emit/health.rs (use:, checks); в UniProxy: crates/uniproxy-config/src/decode/server_check.rs (use); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_server_takes_the_section_as_its_check, the_server_keeps_its_own_intervals_over_the_section, a_server_that_names_no_section_is_an_error_at_its_line, healthcheck_at_a_server_without_check_is_a_warning_and_no_check), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import); тест a_format_for_the_host_goes_with_the_section"
+  note: "без check строка healthcheck не включает проверку (как в HAProxy, с предупреждением). Свои параметры сервера (inter, rise, port и др.) остаются у сервера"
 
 "healthcheck/healthcheck":
-  status: partial
-  ours: "раздел healthcheck NAME -> crates/uniproxy-import/src/routes/health_named.rs (build), crates/uniproxy-import/src/interp/healthcheck_section.rs (type, http-check, tcp-check); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_redis_section_is_a_redis_check, tcp_check_rules_of_a_section_are_steps_of_a_connection_check, a_section_without_type_is_an_error_at_its_line, a_rule_of_another_kind_than_the_type_is_an_error, a_name_the_configuration_does_not_take_is_renamed_with_a_warning), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import); в UniProxy: checks верхнего уровня (decode_named_checks)"
-  note: "имя с символами вне букв, цифр, _ - . заменяется на _ (с предупреждением); директивы кроме type, http-check и tcp-check — ошибка. Не переносится: httpchk с Host из выражения (%[srv_name])"
+  status: done
+  ours: "раздел healthcheck NAME -> crates/uniproxy-import/src/routes/health_named.rs (build), crates/uniproxy-import/src/interp/healthcheck_section.rs (type, http-check, tcp-check); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_redis_section_is_a_redis_check, tcp_check_rules_of_a_section_are_steps_of_a_connection_check, a_section_without_type_is_an_error_at_its_line, a_rule_of_another_kind_than_the_type_is_an_error, a_name_the_configuration_does_not_take_is_renamed_with_a_warning), crates/uniproxy-import/tests/spoe.rs (spop_check_groups_options_and_healthcheck_section_import); в UniProxy: checks верхнего уровня (decode_named_checks); тест a_format_for_the_host_goes_with_the_section"
+  note: "имя с символами вне букв, цифр, _ - . заменяется на _ (с предупреждением); директивы кроме type, http-check и tcp-check — ошибка"
 
 "server/check":
   status: done
@@ -1759,13 +1801,13 @@
   ours: "to[].strict_max_connections -> crates/uniproxy-core/src/lb/rooms.rs; тесты a_strict_limit_counts_connections_that_rest, a_strict_limit_is_for_all_threads_together, threads_make_room_for_one_another"
   note: "когда места нет, запрос ждёт его до таймаута соединения; HAProxy после нескольких попыток отвечает ошибкой"
 "server/max-reuse":
-  status: partial
-  ours: "to[].max_reuse -> crates/uniproxy-http/src/pool.rs (IdlePool::put), crates/uniproxy-core/src/upstream.rs (count_ended_request); тесты max_reuse_closes_a_connection_after_that_many_requests (pool), max_reuse_closes_a_connection_after_that_many_requests и max_reuse_zero_means_no_keep_alive (server_reuse)"
-  note: "только HTTP/1; с proto h2 — ошибка, общее соединение HTTP/2 по счётчику не закрывается (HAProxy это умеет). В ring (server в разделе ring) max-reuse тоже нет"
+  status: done
+  ours: "to[].max_reuse -> crates/uniproxy-http/src/pool.rs (IdlePool::put), crates/uniproxy-http/src/h2/origin.rs (promise, may_carry); rings.<имя>.servers.<имя>.max_reuse -> crates/uniproxy-syslog/src/forward.rs (serve); тесты max_reuse_closes_a_connection_after_that_many_requests, max_reuse_zero_means_no_keep_alive, max_reuse_ends_a_shared_connection_after_that_many_requests, a_burst_spreads_over_connections_that_are_of_little_use_each, a_connection_gives_way_to_the_next_after_so_many_lines"
+  note: "в ring строки уходят пачками, поэтому на соединении их может быть больше (как и в HAProxy: \"at least\")"
 "server/pool-purge-delay":
-  status: partial
-  ours: "pool_purge_delay маршрута (одно значение на все серверы) -> crates/uniproxy-http/src/exchange/acquire.rs; тест pool_purge_delay_ends_an_idle_connection_in_time"
-  note: "задаётся на маршрут, не на сервер (импорт: одно значение у всех серверов); это предельный возраст простаивающего соединения, а не закрытие половины простаивающих каждые delay; по умолчанию 30s, в HAProxy 5s"
+  status: done
+  ours: "pool_purge_delay маршрута и to[].pool_purge_delay -> crates/uniproxy-http/src/exchange/acquire.rs (idle_age); тесты pool_purge_delay_ends_an_idle_connection_in_time, a_server_has_its_own_limit_of_idle_connections, pool_settings_that_differ_stay_with_their_servers"
+  note: "это предельный возраст простаивающего соединения, а не закрытие половины простаивающих каждые delay; без ключа 30s, в HAProxy 5s"
 "server/pool-low-conn":
   status: n/a
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs"
@@ -3361,13 +3403,11 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/process.rs (quic из listen.http3: crates/uniproxy/src/main.rs); тест what_the_program_says_of_itself (crates/uniproxy-acl/tests/fetch_process.rs)"
 "fetch-internal/prio_class":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
-  note: "set-priority-class не реализован (отвергается при загрузке), значение всегда 0 (значение по умолчанию HAProxy)"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/process.rs; тесты the_rules_say_who_of_those_in_the_queue_is_served_first, a_priority_is_an_expression_and_is_cut_to_its_limits"
 "fetch-internal/prio_offset":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
-  note: "set-priority-offset не реализован (отвергается при загрузке), значение всегда 0 (значение по умолчанию HAProxy)"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/process.rs; тесты the_rules_say_who_of_those_in_the_queue_is_served_first, a_priority_is_an_expression_and_is_cut_to_its_limits"
 "fetch-internal/hostname":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/process.rs; тест hostname_is_the_system_name"
@@ -3498,7 +3538,7 @@
 "proxy/tcp-request content":
   status: partial
   ours: "tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content, crates/uniproxy-core/tests/tcp_spoe.rs: tcp_send_spoe_group_in_session_content_response_and_continue_on_error; во фронтенде и в бэкенде mode http -> http_request сайта и маршрута (crates/uniproxy-import/src/routes/tcp_content.rs; тесты crates/uniproxy-import/tests/tcp_content_http.rs)"
-  note: "у TCP-листенера — tcp_request; в mode http — http_request (accept -> unless, WAIT_END опущен, req.payload/req.len/req.ssl_hello_type — ошибка). В backend mode tcp — tcp_request слушателя, только без маршрутов. Не реализованы (ошибка в конфиге): switch-mode, use-service, set-nice, set-priority-*, set-retries"
+  note: "у TCP-листенера — tcp_request; в mode http — http_request (accept -> unless, WAIT_END опущен, req.payload/req.len/req.ssl_hello_type — ошибка). В backend mode tcp — tcp_request слушателя, только без маршрутов. Не реализованы (ошибка в конфиге): switch-mode, use-service, set-nice, set-retries"
 "proxy/tcp-request inspect-delay":
   status: done
   ours: "tcp[].tcp_request (inspect-delay) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, wait_end_holds_a_client_until_the_delay_is_over, inspect_delay_units"
@@ -3566,10 +3606,14 @@
   status: done
   ours: "health.send_proxy (crates/uniproxy-core/src/health/target.rs header_for); тесты a_route_send_proxy_puts_a_local_header_on_a_moved_check, a_check_to_the_server_address_inherits_its_proxy_header, a_moved_check_has_no_proxy_header_unless_the_route_says_so"
   note: "заголовок проверки LOCAL; v1, если у сервера нет своего send-proxy"
-"server/track":
+"server/namespace":
   status: partial
-  ours: "to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors; импорт: crates/uniproxy-import/src/routes/track.rs; тесты a_server_takes_the_state_of_one_in_its_backend_or_in_another, what_cannot_be_tracked_is_an_error_with_its_line"
-  note: "только HTTP-маршруты: у серверов TCP — ошибка. Бэкенд, за сервером которого следят, должен получать запросы хотя бы одного сайта: иначе у него нет маршрута"
+  ours: "server_socket.namespace и to[].socket.namespace -> crates/uniproxy-io/src/netns.rs, crates/uniproxy-rt/src/net.rs (connect_with); импорт: crates/uniproxy-import/src/interp/server_socket.rs; тесты as_root_sockets_are_made_in_a_namespace_also_after_root_is_gone, a_network_namespace_is_a_name, network_namespaces_go_with_the_listener_and_the_servers"
+  note: "namespace * (имя из заголовка PROXY) — ошибка импорта; у серверов UDP ключа нет"
+"server/track":
+  status: done
+  ours: "to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors; импорт: crates/uniproxy-import/src/routes/track.rs; тесты a_server_takes_the_state_of_one_in_its_backend_or_in_another, what_cannot_be_tracked_is_an_error_with_its_line; TCP: crates/uniproxy/src/tracks.rs; тесты a_server_of_a_listener_goes_with_one_of_a_site_and_the_other_way_round, servers_of_tcp_are_tracked_and_track"
+  note: "бэкенд, за сервером которого следят, должен получать запросы хотя бы одного сайта или слушателя: иначе у него нет маршрута"
 "server/id":
   status: done
   ours: "to[].id -> crates/uniproxy-config/src/decode/server_ids.rs, crates/uniproxy/src/newcomers.rs (add server); тест a_server_added_with_an_id_and_a_guid_keeps_them (crates/uniproxy/tests/add_server.rs); тесты automatic_numbers_go_in_order_and_skip_the_written_ones, the_same_id_in_one_route_is_an_error_with_both_places, id_must_be_from_1_to_the_u32_maximum (crates/uniproxy-config/tests/server_ids.rs), server_id_and_guid_are_carried_over (crates/uniproxy-import/tests/directives.rs), show_stat_and_servers_state_show_the_written_proxy_and_server_ids, a_server_and_a_backend_are_named_by_their_numbers_in_commands (crates/uniproxy-http/tests/api_more.rs)"
@@ -4740,37 +4784,37 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
 "fetch-l4/sc_bytes_in_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc1_bytes_in_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc2_bytes_in_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc0_bytes_in_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc_bytes_out_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc1_bytes_out_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc2_bytes_out_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l4/sc0_bytes_out_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs)"
-  note: "в HTTP байты засчитываются в конце обмена: долгая передача и туннель не видны, пока идут (HAProxy считает по ходу); в TCP — по ходу"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест every_spelling_of_the_sc_fetches_reads_its_counter (crates/uniproxy-http/tests/stick_fetches.rs); crates/uniproxy-http/src/exchange/live.rs (telling); тесты a_download_is_counted_while_it_goes_and_once, an_upload_is_counted_while_it_comes_and_once, a_tunnel_is_counted_while_it_is_open"
+  note: "в HTTP долгая передача и туннель засчитываются раз в секунду и в конце, в TCP — сразу"
 "fetch-l5/ssl_c_s_dn":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
@@ -5298,17 +5342,17 @@
   ours: "dns и dns.zones; тест zones_have_dns_servers_of_their_own; импорт: crates/uniproxy-import/src/routes/dns.rs, тест two_sections_the_most_used_is_main_and_each_name_of_the_other_is_a_zone"
   note: "DNS-серверы выбирает домен имени, а не строка сервера; одно имя с двумя секциями — ошибка импорта"
 "server/resolve-prefer":
-  status: partial
-  ours: "dns.prefer; тест prefer_ipv6_asks_for_aaaa_first; импорт: crates/uniproxy-import/src/routes/dns.rs, тест server_resolution_params_are_checked_with_their_line"
-  note: "на домен, а не на сервер; импорт пишет prefer явно (умолчание HAProxy — ipv6); разные значения у имён одного блока — ошибка"
+  status: done
+  ours: "dns.prefer и to[].resolve.prefer -> crates/uniproxy-core/src/names/wish.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты prefer_ipv6_asks_for_aaaa_first, what_the_system_gives_is_ordered_too, a_server_says_itself_what_differs_from_the_block"
+  note: "импорт пишет prefer явно (умолчание HAProxy — ipv6): общее — в блок dns, отличия — у сервера"
 "server/resolve-net":
-  status: partial
-  ours: "dns.networks; тест resolve_net_moves_matching_addresses_to_the_front; импорт: crates/uniproxy-import/src/interp/server_dns.rs"
-  note: "на домен, а не на сервер; разные значения у имён одного блока — ошибка импорта"
+  status: done
+  ours: "dns.networks и to[].resolve.networks -> crates/uniproxy-core/src/names/wish.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты resolve_net_moves_matching_addresses_to_the_front, a_server_may_prefer_other_addresses_than_its_source, a_server_says_itself_what_differs_from_the_block"
+  note: "адрес, который уже в работе, остаётся, пока он есть у имени: в HAProxy его сменил бы появившийся адрес из этих сетей"
 "server/resolve-opts":
-  status: partial
-  ours: "импорт: crates/uniproxy-import/src/interp/server_dns.rs, тест server_resolution_params_are_checked_with_their_line"
-  note: "allow-dup-ip — поведение по умолчанию; prevent-dup-ip и ignore-weight — предупреждение, UniProxy их не делает"
+  status: done
+  ours: "to[].resolve: ignore_weight, distinct -> crates/uniproxy-core/src/names/table.rs (apart), crates/uniproxy-config/src/decode/server_resolve.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты servers_of_one_name_share_no_address_unless_they_may, the_weights_of_records_may_be_ignored, servers_of_one_name_have_different_addresses, the_weights_of_srv_records_may_be_ignored"
+  note: "prevent-dup-ip — умолчание и в импорте: distinct: true у серверов одного имени с resolvers в одном бэкенде"
 "resolvers/accepted_payload_size":
   status: done
   ours: "dns.packet_size (1232); тест datagram_larger_than_accepted_payload_is_dropped; импорт: crates/uniproxy-import/src/resolvers.rs, тест hold_and_timeouts_with_units_and_limits"
@@ -5661,9 +5705,9 @@
   status: done
   ours: "crates/uniproxy-import/src/interp/check_expect.rs (http); тесты crates/uniproxy-import/tests/health_more.rs (http_check_expect_status_string_and_negation_map), crates/uniproxy-core/tests/health_checks.rs (http_expect_status_list_and_rstatus, http_expect_string_and_negation_on_the_body), порядок правил: crates/uniproxy-import/tests/check_links_order.rs (expect_right_after_connect_is_missing_its_send, send_after_an_expect_is_missing_its_connect)"
 "healthcheck/http-check send":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/check_more.rs; crates/uniproxy-import/tests/check_version.rs"
-  note: "meth, uri, hdr, body, body-lf, uri-lf, ver (HTTP/1.0 или HTTP/1.1) переносятся; другая версия — ошибка; comment у send принимается и отбрасывается; на соединение одного send"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/check_more.rs; crates/uniproxy-import/tests/check_version.rs; тесты a_send_has_its_comment, the_comment_of_what_could_not_be_sent_is_in_the_reason"
+  note: "meth, uri, uri-lf, hdr (значение — формат), body, body-lf, ver HTTP/1.0 или HTTP/1.1, comment; другая версия — ошибка импорта; импорт без ver пишет HTTP/1.0 и без hdr host Host не шлёт, как HAProxy (тест an_http_check_send_without_ver_or_host_is_http_1_0_without_host в check_defaults.rs); второй send на том же соединении — ошибка импорта: HAProxy и сам просит в каждом Connection: close"
 "healthcheck/http-check send-state":
   status: done
   ours: "crates/uniproxy-import/tests/health_expect.rs (http_check_send_state_sets_the_flag); crates/uniproxy-core/tests/health_expect.rs (send_state_puts_the_server_state_into_the_request)"
@@ -5675,13 +5719,13 @@
   status: done
   ours: "crates/uniproxy-import/tests/health_more.rs (a_tcp_check_comment_is_for_the_expects_up_to_the_next_send); crates/uniproxy-core/tests/health_comments.rs (a_rule_that_held_says_nothing_of_the_one_that_did_not)"
 "healthcheck/http-check connect":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs; тесты crates/uniproxy-import/tests/check_links.rs (a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, connect_port_as_a_sample_expression_is_an_error), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect); рантайм: crates/uniproxy-core/src/health/connect.rs, crates/uniproxy-core/tests/health_links.rs (both_connections_are_made_and_the_check_passes_when_both_pass, a_variable_set_on_one_connection_is_read_by_the_next, a_failing_second_connection_takes_the_server_down_with_its_own_reason)"
-  note: "не хватает: port-выражение (ошибка импорта), alpn кроме h2 и http/1.1 и список протоколов (ошибка), proto кроме h1/h2; linger ничего не меняет: проверка и так закрывает соединение без сброса"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs; тесты crates/uniproxy-import/tests/check_links.rs (a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, the_port_of_a_connect_may_be_an_expression_and_that_of_its_address_counts), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect); рантайм: crates/uniproxy-core/src/health/connect.rs, crates/uniproxy-core/tests/health_links.rs (both_connections_are_made_and_the_check_passes_when_both_pass, a_variable_set_on_one_connection_is_read_by_the_next, a_failing_second_connection_takes_the_server_down_with_its_own_reason); тесты crates/uniproxy-http/tests/health_connection.rs: the_port_of_a_check_comes_from_its_variables, the_server_chooses_from_the_alpn_of_the_check"
+  note: "default, port (число или выражение), addr (с портом или без), ssl, sni, alpn (любой список), send-proxy, via-socks4, comment; proto: h1 и h2 у http-check, none у tcp-check, другие — ошибка импорта; linger ничего не меняет: проверка и так закрывает соединение без сброса; порт-выражение вместе с портом в addr — ошибка импорта"
 "healthcheck/tcp-check connect":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs, crates/uniproxy-import/src/routes/health_chain.rs (связка then); тесты crates/uniproxy-import/tests/check_links.rs (the_first_connect_is_the_checks_own_connection, a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, tcp_connects_after_a_connect_are_links_with_their_steps, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, connect_port_as_a_sample_expression_is_an_error), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect)"
-  note: "default, port (число), addr, ssl, sni, alpn (только h2 или http/1.1), send-proxy, via-socks4, comment переносятся; не хватает: port-выражение, proto, другие alpn и список протоколов (ошибки импорта); без ssl соединение открытым текстом, как в HAProxy"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/check_connect.rs (connect), crates/uniproxy-import/src/interp/check_list.rs, crates/uniproxy-import/src/routes/health_chain.rs (связка then); тесты crates/uniproxy-import/tests/check_links.rs (the_first_connect_is_the_checks_own_connection, a_later_connect_is_a_link_with_its_options, a_connect_without_ssl_is_plain_text_as_in_haproxy, tcp_connects_after_a_connect_are_links_with_their_steps, proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway, the_port_of_a_connect_may_be_an_expression_and_that_of_its_address_counts), crates/uniproxy-import/tests/check_links_order.rs (a_send_before_the_first_connect_is_refused_at_the_connect); тесты crates/uniproxy-http/tests/health_connection.rs: the_port_of_a_check_comes_from_its_variables, the_server_chooses_from_the_alpn_of_the_check"
+  note: "default, port (число или выражение), addr (с портом или без), ssl, sni, alpn (любой список), send-proxy, via-socks4, comment; proto: h1 и h2 у http-check, none у tcp-check, другие — ошибка импорта; linger ничего не меняет: проверка и так закрывает соединение без сброса; порт-выражение вместе с портом в addr — ошибка импорта"
 "healthcheck/tcp-check expect":
   status: done
   ours: "crates/uniproxy-import/src/interp/check_expect.rs (tcp); тесты crates/uniproxy-import/tests/health_expect.rs (a_tcp_expect_has_the_same_options_and_the_same_mark), crates/uniproxy-core/tests/health_checks.rs (tcp_sequence_expect_is_bounded_by_the_read_limit), crates/uniproxy-core/tests/health_expect.rs (a_rule_that_does_not_hold_drains_the_server_when_told_so)"
@@ -6241,10 +6285,18 @@
   ours: "health.h2 и to[].check.h2 -> crates/uniproxy-core/src/health/request.rs (http2), crates/uniproxy-core/src/health/h2_exchange.rs, crates/uniproxy-core/src/health/per_server.rs (of_server); импорт: crates/uniproxy-import/src/interp/server_more.rs, crates/uniproxy-import/src/routes/health_values.rs; тесты crates/uniproxy-core/tests/health_h2.rs (an_http2_check_passes_and_its_request_is_an_http2_request, an_http2_check_fails_when_the_status_is_wrong), crates/uniproxy-import/tests/health_h2.rs"
   note: "h1 и h2 (h2c без TLS и h2 по ALPN с TLS; TLS-вариант сетевым тестом не покрыт); не хватает: fcgi (проверка FastCGI-сервера), none, quic, spop — ошибка импорта; для tcp-проверки h2 — предупреждение и без эффекта"
 
+"server/check-reuse-pool":
+  status: replaced
+  ours: "health.reuse, to[].check.reuse -> crates/uniproxy-core/src/health/kept.rs; тесты a_check_that_reuses_its_connection_makes_one, a_kept_connection_that_is_gone_says_nothing_of_the_server, a_check_over_http2_keeps_its_connection_too, check_reuse_pool_keeps_the_connection_of_an_http_check"
+  note: "проверка держит своё соединение от раза к разу, а не берёт соединение трафика: те принадлежат потокам клиентов. Цель та же: не открывать соединение на каждую проверку"
+"server/check-pool-conn-name":
+  status: replaced
+  ours: "health.reuse (crates/uniproxy-core/src/health/kept.rs); импорт принимает и ничего не пишет (crates/uniproxy-import/src/interp/server.rs), тест check_reuse_pool_keeps_the_connection_of_an_http_check"
+  note: "у проверки одно своё соединение: имя, чтобы найти его в пуле, не нужно"
 "server/check-alpn":
-  status: partial
-  ours: "импорт: crates/uniproxy-import/src/interp/server_more.rs (check-alpn), тест check_alpn_with_h2_is_the_same_as_check_proto_h2 (crates/uniproxy-import/tests/health_h2.rs)"
-  note: "список с h2 переносится как check-proto h2, http/1.1 — как h1; не хватает: другие протоколы ALPN (ошибка) и ALPN для tcp-проверки (есть только tcp-check connect alpn)"
+  status: done
+  ours: "health.alpn, to[].check.alpn -> crates/uniproxy-core/src/health/per_server.rs (settle_tls), crates/uniproxy-core/src/upstream.rs (TlsBuilder::offering); импорт: crates/uniproxy-import/src/interp/server_more.rs; тесты the_server_chooses_from_the_alpn_of_the_check, check_alpn_is_what_the_tls_of_the_checks_offers"
+  note: "любой список протоколов, и для tcp-проверки; HTTP-проверка идёт по HTTP/2, если сервер выбрал h2; без TLS не действует, как в HAProxy"
 "action/set-bandwidth-limit":
   status: done
   ours: "crates/uniproxy-rules/src/parse/bandwidth.rs, eval/bandwidth.rs; crates/uniproxy-core/src/pace.rs; crates/uniproxy-pace; тесты: uniproxy-rules/tests/bandwidth.rs, uniproxy-http/tests/bandwidth.rs, uniproxy-core/tests/pace.rs"
@@ -6897,13 +6949,13 @@
   ours: "импорт: interp/stick_table.rs — ошибка; загрузка: неизвестный ключ"
   note: "не переносится: нужна вторая таблица для записи"
 "stick-table/srvkey":
-  status: partial
-  ours: "импорт: interp/stick_table.rs — ошибка; загрузка: неизвестный ключ"
-  note: "server_key не поддержан"
+  status: done
+  ours: "stick_tables.<имя>.srvkey -> crates/uniproxy-core/src/stick/rules.rs (Named), crates/uniproxy-stick/src/stick/mod.rs (TableOptions); тесты an_entry_may_name_a_server_by_its_address, a_table_says_how_it_names_servers_and_in_what_blocks_bytes_go_to_peers, the_key_of_servers_and_the_blocks_of_bytes_go_with_the_table"
+  note: "запись хранит число от имени или адреса (server_id), и peers получают его; server_key словарём не передаётся"
 "stick-table/brates-factor":
-  status: partial
-  ours: "загрузка: неизвестный ключ; импорт: interp/stick_table.rs — ошибка"
-  note: "не переносится"
+  status: done
+  ours: "stick_tables.<имя>.brates_factor -> crates/uniproxy-stick/src/freq.rs (snapshot_in, set_snapshot_of); тесты rates_of_bytes_go_to_peers_in_blocks, byte_counters_are_64_bit_and_rates_count_bytes, the_key_of_servers_and_the_blocks_of_bytes_go_with_the_table"
+  note: "здесь скорости считаются до байта в 64 битах, и предела в 4 ГБ за период нет; блоками они уходят только к peers, где на счётчик 32 бита"
 "cli/show peers":
   status: partial
   ours: "uniproxy-api: command.rs (ShowPeers), parse.rs (parse_show_peers), exec.rs, peers.rs (show, json, prometheus); uniproxy: peers/hub.rs (snapshot, report), link.rs; uniproxy-admin pages.rs (/peers.json, /metrics); тест show_peers_metrics_and_json_show_a_session_up_and_down (crates/uniproxy/tests/peers_show.rs)"
@@ -7068,14 +7120,18 @@
   status: n/a
   ours: "нет"
   note: "выбор внутреннего API фильтров HAProxy"
+"global/external-check":
+  status: done
+  ours: "run.external_checks: true или {preserve_env, setuid, at_once} -> crates/uniproxy/src/programs.rs, crates/uniproxy-core/src/health/external.rs; тесты no_program_runs_without_a_word_that_allows_it, a_program_that_checks_ends_with_the_proxy, how_they_run_is_said_for_the_process"
+  note: "без него конфиг с health.external не загружается; одновременно не больше at_once программ (в HAProxy предела нет)"
 "global/insecure-fork-wanted":
-  status: n/a
-  ours: "нет"
-  note: "снимает защиту HAProxy от fork; внешних программ UniProxy из рабочего процесса не запускает"
+  status: replaced
+  ours: "run.external_checks: программы запускает только проверка здоровья, и разрешает их одно это слово"
+  note: "при импорте строка принимается и ничего не меняет"
 "global/insecure-setuid-wanted":
-  status: n/a
-  ours: "нет"
-  note: "разрешение setuid для внешних программ; UniProxy их не запускает"
+  status: done
+  ours: "run.external_checks.setuid -> crates/uniproxy-io/src/program.rs (keep_rights); тесты it_gets_no_more_rights_than_this_process (Linux), the_program_and_its_path_become_the_check"
+  note: "запрет действует только на Linux, как в HAProxy"
 "global/stats":
   status: n/a
   ours: "нет"

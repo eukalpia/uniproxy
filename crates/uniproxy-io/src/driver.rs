@@ -712,8 +712,7 @@ impl Driver {
             Some(Ok(0)) => self.wake(flow.ends(Over::End)),
             Some(Err(_)) => self.wake(flow.ends(Over::SourceLost)),
             Some(Ok(n)) => {
-                flow.came(n);
-                flow.moves(self.now());
+                flow.came(n, self.now());
                 self.wake(flow.told());
                 let much = flow.overflows(n, buf.spare_mut().is_empty());
                 self.passing.push(Passing { from, to, flow, buf, much });

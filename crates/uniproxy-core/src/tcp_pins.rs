@@ -7,7 +7,6 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
 
 use uniproxy_acl::cond::{AclSet, Condition, Expr};
 use uniproxy_acl::conv::Scratch;
@@ -17,8 +16,9 @@ use uniproxy_config::model::{Balance, HashConfig};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
 
+use crate::stick::rules::Named as Hit;
 use crate::hashing::{HashFunc, gen_hash, rdp_cookie_key};
-use crate::lb::{Lease, Meant, PickError, Picker, Server, hash_func, redispatch_due};
+use crate::lb::{Lease, Meant, PickError, Picker, Server, Stay, hash_func, redispatch_due};
 
 /// What a `balance hash` or `balance rdp-cookie` hashes: a sample of the connection, or the RDP
 /// cookie in its first bytes.
@@ -113,7 +113,7 @@ pub struct Persist {
     /// The number of the `use_server` server that holds.
     server: Option<u64>,
     /// The stick id of the entry's server, if the entry has one.
-    stick: Option<i32>,
+    stick: Option<Hit>,
     /// Whether the server may be taken while it is down.
     forced: bool,
     redispatch: Option<i32>,
@@ -125,7 +125,7 @@ pub struct Persist {
 
 impl TcpPins {
     /// The persistence of one connection. `stick`: the server the entry of the client names.
-    pub fn of(&self, ctx: &dyn Ctx, scratch: &mut Scratch, stick: Option<i32>) -> Persist {
+    pub fn of(&self, ctx: &dyn Ctx, scratch: &mut Scratch, stick: Option<Hit>) -> Persist {
         let by_rule = self.force_persist.iter().any(|c| c.eval(ctx, scratch));
         let forced = self.persist || by_rule;
         let server = self.use_server.iter().find_map(|(used, cond)| {
@@ -142,7 +142,7 @@ impl TcpPins {
 
 impl Persist {
     /// The persistence of a connection that has no pins: only its stick entry, if it has one.
-    pub fn of_stick(stick: Option<i32>) -> Persist {
+    pub fn of_stick(stick: Option<Hit>) -> Persist {
         Persist { stick, ..Persist::default() }
     }
 
@@ -153,10 +153,10 @@ impl Persist {
 
     /// A lease on the server this attempt is meant for, if there is one with room: the `use_server`
     /// one, then the stick one. `attempt` counts from 0; on a retry that `option redispatch` makes
-    /// due, the stick server is not tried. A server that is full is queued for, up to `limit`.
+    /// due, the stick server is not tried. A server that is full is queued for, as long as `stay` says.
     /// Whose time is up there goes nowhere else (`Err`), as in HAProxy: the client is meant for that server.
     /// `None`: the balancer is to choose.
-    pub async fn lease(&self, picker: &Picker, attempt: u32, retries: u32, avoid: &[u64], limit: Duration) -> Result<Option<Lease>, PickError> {
+    pub async fn lease(&self, picker: &Picker, attempt: u32, retries: u32, avoid: &[u64], stay: Stay) -> Result<Option<Lease>, PickError> {
         let redispatch = attempt > 0 && self.redispatch.is_some_and(|n| redispatch_due(n, attempt, retries));
         // HAProxy's order: use_server, then the stick table, then the RDP cookie, which only looks
         // when nothing is assigned yet. A redispatch clears the last two (back_handle_st_cer).
@@ -168,7 +168,7 @@ impl Persist {
         }
         for meant in wanted.into_iter().flatten() {
             let Some(seat) = picker.find(meant, avoid, self.forced) else { continue };
-            if let Some(lease) = picker.wait_for(&seat, self.forced, limit).await? {
+            if let Some(lease) = picker.wait_for(&seat, self.forced, stay).await? {
                 return Ok(Some(lease));
             }
         }

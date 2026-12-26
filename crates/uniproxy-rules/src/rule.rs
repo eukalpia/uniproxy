@@ -9,7 +9,7 @@ use uniproxy_acl::lists::{List, Wanted};
 use uniproxy_acl::cond::{Condition, Expr};
 use uniproxy_pace::Limit;
 
-use crate::edits::{Edits, End, LogLevel, Peer, Suspend, TimeoutKind};
+use crate::edits::{Edits, End, LogLevel, Peer, PriorityPart, Suspend, TimeoutKind};
 use crate::logfmt::LogFmt;
 use crate::parse::Effects;
 use crate::spoe::{CompiledSpoeEngine, SpoeRegistry};
@@ -545,6 +545,8 @@ pub(crate) enum Action {
     SetTimeout { kind: TimeoutKind, time: TimeArg },
     /// `set-retries <int or expr>`.
     SetRetries(Value),
+    /// `set-priority-class <expr>`, `set-priority-offset <expr>`.
+    SetPriority { part: PriorityPart, value: Expr },
     /// `disable-l7-retry`: only connection failures are retried.
     DisableL7Retry,
     /// `pause <time or expr>`: the evaluation stops for the time, then the rules after it run.

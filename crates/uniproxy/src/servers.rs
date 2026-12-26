@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use uniproxy_addr::Addr;
 use uniproxy_config::Config;
-use uniproxy_config::model::{Address, Backend, IpFamily, Replicas, Resolver};
+use uniproxy_config::model::{Address, Backend, IpFamily, IpNet, Replicas, Resolver};
 use uniproxy_core::lb::Addrs;
 use uniproxy_core::names::lookup::{LookupSet, Section};
-use uniproxy_core::names::{self, DnsConfig, Names, Pace, Source, Sources, Target};
+use uniproxy_core::names::{self, DnsConfig, Names, Pace, Source, Sources, Target, Wanted, Wish};
 use uniproxy_dns::{Family, Hold, Nameserver, Network};
 use uniproxy_rt::note;
 
@@ -27,23 +27,28 @@ pub(crate) fn names(config: &Config) -> Result<Names, String> {
         Address::Name { host, port } => Some(Target::One { host: host.clone(), port: *port }),
         Address::Ip(_) | Address::Any { .. } | Address::Unix(_) => None,
     });
-    let backends: Vec<Target> = backends.filter_map(target).collect();
+    let backends: Vec<Wanted> = backends.filter_map(wanted).collect();
     // Nobody waits for the mail servers: they are not needed to serve.
-    let mail: Vec<Target> = mail.filter(|m| !backends.contains(m)).collect();
+    let mail: Vec<Target> = mail.filter(|m| !backends.contains(&m.clone().into())).collect();
     if backends.is_empty() && mail.is_empty() {
-        return Names::watch([], &Sources::system());
+        return Names::watch(backends, &Sources::system());
     }
     let sources = sources(config);
     warn_of_chroot(config, &sources);
-    let names = Names::watch(backends.into_iter().chain(mail.iter().cloned()), &sources)?;
+    let names = Names::watch(backends.into_iter().chain(mail.iter().cloned().map(Wanted::from)), &sources)?;
     names.settle_for(Duration::from_secs(5), |t| !mail.contains(t));
     Ok(names)
 }
 
 /// The servers that a backend of the configuration stands for.
 pub(crate) fn of_backend(names: &Names, b: &Backend) -> Result<Vec<Addrs>, String> {
-    if let Some(t) = target(b) {
-        return Ok(names.servers(&t));
+    if let Some(w) = wanted(b) {
+        let mut servers = names.servers_as(&w);
+        if let (Target::Apart { servers: all, .. }, Address::Name { port, .. }) = (&w.target, &b.addr) {
+            // They were asked for together, and this one has a part of the answer.
+            servers = all.iter().zip(servers).filter(|((p, _), _)| p == port).map(|(_, addrs)| addrs).collect();
+        }
+        return Ok(servers);
     }
     match &b.addr {
         Address::Ip(addr) => Ok(vec![(*addr).into()]),
@@ -52,14 +57,29 @@ pub(crate) fn of_backend(names: &Names, b: &Backend) -> Result<Vec<Addrs>, Strin
     }
 }
 
-fn target(b: &Backend) -> Option<Target> {
+fn wanted(b: &Backend) -> Option<Wanted> {
     let Address::Name { host, port } = &b.addr else { return None };
     let (host, port, most) = (host.clone(), *port, b.replicas.count());
-    Some(match b.replicas {
+    let said = b.resolve.as_deref();
+    let wish = said.map_or_else(Wish::default, |r| Wish { prefer: r.prefer.map(family), networks: r.networks.as_deref().map(networks), ignore_weight: r.ignore_weight });
+    let target = match b.replicas {
+        Replicas::One if said.is_some_and(|r| r.apart.len() > 1) => Target::Apart { host, servers: said.map(|r| r.apart.clone()).unwrap_or_default() },
         Replicas::One => Target::One { host, port },
         Replicas::Addresses(_) => Target::Each { host, port, most },
         Replicas::Records(_) => Target::Srv { name: host, most },
-    })
+    };
+    Some(Wanted { target, wish })
+}
+
+fn family(f: IpFamily) -> Family {
+    match f {
+        IpFamily::V4 => Family::Ipv4,
+        IpFamily::V6 => Family::Ipv6,
+    }
+}
+
+fn networks(list: &[IpNet]) -> Vec<Network> {
+    list.iter().map(|n| n.parts()).filter_map(|(ip, prefix)| Network::new(ip, prefix)).collect()
 }
 
 pub(crate) fn sources(config: &Config) -> Sources {
@@ -122,11 +142,8 @@ fn client(r: &Resolver, servers: &[std::net::SocketAddr]) -> DnsConfig {
                 ..Hold::default()
             },
         },
-        prefer: match r.prefer {
-            IpFamily::V4 => Family::Ipv4,
-            IpFamily::V6 => Family::Ipv6,
-        },
-        networks: r.networks.iter().map(|n| n.parts()).filter_map(|(ip, prefix)| Network::new(ip, prefix)).collect(),
+        prefer: family(r.prefer),
+        networks: networks(&r.networks),
     }
 }
 

@@ -113,7 +113,7 @@ fn tcp(option: &str) -> String {
 #[test]
 fn a_tcp_server_may_be_disabled_but_has_nothing_to_tell_clients_apart() {
     assert!(from_yaml(&tcp("disabled: true"), "config.yaml").unwrap().tcp[0].pool.backends[0].disabled);
-    for option in ["redirect: \"https://a.test\"", "maxqueue: 5", "cookie: a", "track: b"] {
+    for option in ["redirect: \"https://a.test\"", "maxqueue: 5", "cookie: a"] {
         let e = errors(&tcp(option));
         assert!(e.iter().any(|m| m.contains("maxqueue") && m.contains("tcp")), "{option}: {e:?}");
     }
@@ -131,7 +131,7 @@ fn send_proxy_of_a_tcp_listener_is_the_default_of_its_servers() {
 
 #[test]
 fn a_server_says_what_is_different_in_its_checks() {
-    let check = "check: { port: 8008, addr: \"[::1]\", tls: true, send_proxy: false, socks4: false, sni: a.b, every: 1s, timeout: 2s, fastinter: 3s, downinter: 4s, rise: 5, fall: 6 }";
+    let check = "check: { port: 8008, addr: \"[::1]\", tls: true, send_proxy: false, socks4: false, sni: a.b, alpn: \"h2,imap\", reuse: true, every: 1s, timeout: 2s, fastinter: 3s, downinter: 4s, rise: 5, fall: 6 }";
     let of = |src: &str| from_yaml(src, "config.yaml").unwrap().tcp[0].pool.backends[0].check.clone();
     let secs = |n| Some(std::time::Duration::from_secs(n));
     let want = ServerCheck {
@@ -150,6 +150,8 @@ fn a_server_says_what_is_different_in_its_checks() {
         send_proxy: Some(false),
         socks4: Some(false),
         sni: Some("a.b".into()),
+        alpn: Some("h2,imap".into()),
+        reuse: Some(true),
         every: secs(1),
         timeout: secs(2),
         fastinter: secs(3),
@@ -223,11 +225,33 @@ fn track_chain_ends_at_a_check_and_loops_are_errors() {
 }
 
 #[test]
-fn route_names_are_unique_and_track_is_http_only() {
+fn route_names_are_unique_and_whom_a_server_tracks_is_there() {
     let dup = "sites:\n  a.test:\n    routes:\n      - name: r\n        to: 10.0.0.1:80\n  b.test:\n    routes:\n      - name: r\n        to: 10.0.0.2:80\n";
     assert!(errors(dup).iter().any(|m| m.contains("уже занято")));
     let tcp = "tcp:\n  - listen: \":5432\"\n    to:\n      - addr: 10.0.0.1:5432\n        track: rb/s2\n";
-    assert!(errors(tcp).iter().any(|m| m.contains("track")));
+    assert!(errors(tcp).iter().any(|m| m.contains("маршрута \"rb\" нет")));
+}
+
+/// Routes of several listeners may have one name: a server means that of its own, then the site's.
+#[test]
+fn servers_of_tcp_track_and_are_tracked() {
+    let load = |tcp: &str, site: &str| {
+        from_yaml(&format!("sites:\n  a.test:\n    routes:\n      - name: web\n        to: [{{addr: \"10.0.0.1:80\", name: w1{site}}}]\n        health: {{path: /}}\ntcp:\n{tcp}"), "config.yaml")
+    };
+    let listener = |port: u16, more: &str| format!("  - listen: \":{port}\"\n    name: db\n    to: [{{addr: \"10.0.0.2:90\", name: d1{more}}}]\n");
+    let c = load(&listener(90, ", track: web/w1"), "").unwrap();
+    assert_eq!(c.tcp[0].name.as_deref(), Some("db"));
+    assert_eq!(c.tcp[0].pool.backends[0].track.as_ref().map(|t| t.server.as_str()), Some("w1"));
+    assert!(load(&listener(90, ""), ", track: db/d1").is_ok(), "a site may follow a listener, whose servers are checked by default");
+    let of = |tcp: &str, site: &str| load(tcp, site).unwrap_err().iter().map(|e| e.to_string()).collect::<Vec<_>>();
+    let e = of(&listener(90, ", track: web/w1"), ", track: db/d1");
+    assert!(e.iter().any(|m| m.contains("замыкается")), "a loop through both: {e:?}");
+    let e = of(&(listener(90, "") + "    health: off\n"), ", track: db/d1");
+    assert!(e.iter().any(|m| m.contains("нет проверки здоровья")), "{e:?}");
+    // The one of its own listener has no such server, and it is meant all the same.
+    let own = "  - listen: \":91\"\n    name: x\n    to: [{addr: \"10.0.0.3:90\", track: web/w1}]\n    routes:\n      - name: web\n        to: [{addr: \"10.0.0.4:90\", name: other}]\n";
+    let e = of(own, "");
+    assert!(e.iter().any(|m| m.contains("нет сервера с name \"w1\"")), "{e:?}");
 }
 
 #[test]
@@ -267,9 +291,9 @@ fn session_reuse_is_a_backend_tls_switch_on_by_default() {
 }
 
 #[test]
-fn max_reuse_with_http2_is_refused_because_it_would_do_nothing() {
-    let e = errors("sites:\n  a.test:\n    to:\n      - addr: h2c://10.0.0.1:8080\n        max_reuse: 2\n");
-    assert!(e.iter().any(|m| m.contains("max_reuse") && m.contains("HTTP/2")), "{e:?}");
+fn max_reuse_is_for_http2_as_well() {
+    let p = proxy_of("sites:\n  a.test:\n    to:\n      - addr: h2c://10.0.0.1:8080\n        max_reuse: 2\n");
+    assert_eq!((p.backends[0].max_reuse, p.backends[0].http2), (Some(2), true));
 }
 
 #[test]
@@ -281,4 +305,30 @@ fn a_redirect_of_a_server_is_a_whole_address() {
         let e = errors(&server(&format!("redirect: {bad}")));
         assert!(e.iter().any(|m| m.contains("redirect")), "{bad}: {e:?}");
     }
+}
+
+#[test]
+fn a_server_may_say_what_it_wants_of_its_name() {
+    let servers = |to: &str| proxy_of(&format!("sites:\n  a.test:\n    to: [{to}]\n")).backends.clone();
+    let b = servers("{addr: \"app.test:80\", resolve: {prefer: ipv6, networks: [10.0.0.0/8]}}, {addr: \"app.test:81\"}");
+    let said = b[0].resolve.as_deref().unwrap();
+    assert_eq!((said.prefer, said.networks.as_ref().map(Vec::len), said.distinct, said.apart.len()), (Some(IpFamily::V6), Some(1), Distinct::No, 0));
+    assert_eq!(b[1].resolve, None);
+
+    let b = servers("{addr: \"app.test:80\", resolve: {distinct: true}}, {addr: \"x.test:80\", resolve: {distinct: true}}, {addr: \"app.test:82\", resolve: {distinct: prefer}}, \"app.test:83\"");
+    let apart = |i: usize| b[i].resolve.as_deref().unwrap().apart.clone();
+    assert_eq!((apart(0), apart(1)), (vec![(80, false), (82, true)], vec![(80, false)]));
+    assert_eq!(apart(2), apart(0));
+
+    for (to, word) in [
+        ("{addr: \"10.0.0.1:80\", resolve: {prefer: ipv4}}", "нет имени"),
+        ("{addr: \"app.test:80\", resolve: {prefer: ipv5}}", "ipv5"),
+        ("{addr: \"app.test:80\", resolve: {ignore_weight: true}}", "SRV"),
+        ("{addr: \"app.test:80\", resolve: {distinct: maybe}}", "maybe"),
+        ("{addr: \"app.test:80\", replicas: 3, resolve: {distinct: true}}", "replicas"),
+    ] {
+        let e = errors(&format!("sites:\n  a.test:\n    to: [{to}]\n"));
+        assert!(e.iter().any(|m| m.contains(word)), "{to}: {e:?}");
+    }
+    assert!(servers("{addr: _http._tcp.app.test, resolve: {ignore_weight: true}}")[0].resolve.as_deref().unwrap().ignore_weight);
 }

@@ -9,7 +9,7 @@ use uniproxy_dns::wire::encode_query;
 use uniproxy_rt::{self as rt, UdpSocket};
 
 use super::http_probe::contains;
-use super::{CheckParams, Outcome, target};
+use super::{CheckParams, Outcome, Vars, target};
 use crate::lb::Server;
 
 /// What is asked, and which answer is good.
@@ -57,7 +57,7 @@ impl UdpProbe {
 
 /// Asks `server` and waits for the answer. What else comes is passed over: the check has a timeout.
 pub(super) async fn run(server: &Server, p: &CheckParams, probe: &UdpProbe) -> Result<Outcome, String> {
-    let plan = target::plan(server, p)?;
+    let plan = target::plan(server, p, &Vars::default())?;
     let addr = plan.addrs.first().and_then(|a| a.inet()).ok_or("the server has no address for UDP")?;
     let problem = |e: std::io::Error| {
         server.lost();

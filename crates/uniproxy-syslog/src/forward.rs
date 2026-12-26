@@ -6,7 +6,7 @@
 //! much of it as the ring still has.
 
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -35,6 +35,8 @@ pub struct ForwardSpec {
     pub connect_timeout: Duration,
     /// `timeout server`: a write that waits longer than this drops the connection.
     pub write_timeout: Duration,
+    /// A connection that has carried one line more than this gives way to the next one (HAProxy `max-reuse`).
+    pub max_reuse: Option<u32>,
 }
 
 /// Pause before the next connection attempt, after a failed attempt or a dropped connection.
@@ -77,8 +79,11 @@ fn run(ring: &Arc<Ring>, spec: &ForwardSpec, sent: &AtomicU64) {
     let mut addrs = Addresses::new(spec.server.clone(), spec.addrs.clone());
     loop {
         if let Some(mut stream) = connect(&mut addrs, spec) {
-            // The error only means the connection is gone; the next one is made after the pause.
-            let _ = serve(&mut reader, &mut batch, &mut stream, spec.proto, sent);
+            // An error only means the connection is gone; the next one is made after the pause.
+            if serve(&mut reader, &mut batch, &mut stream, spec, sent).is_ok() {
+                let _ = stream.shutdown(Shutdown::Write);
+                continue;
+            }
         }
         thread::sleep(RECONNECT_PAUSE);
     }
@@ -99,22 +104,26 @@ fn connect(addrs: &mut Addresses, spec: &ForwardSpec) -> Option<TcpStream> {
 }
 
 /// Writes the lines of the ring to `stream` until the connection ends. What is left in `batch`
-/// then goes first on the next one.
-fn serve(reader: &mut RingReader, batch: &mut Batch, stream: &mut TcpStream, proto: Proto, sent: &AtomicU64) -> io::Result<()> {
-    let mut seen_open = Instant::now();
+/// then goes first on the next one. No error: it has carried all that it may.
+fn serve(reader: &mut RingReader, batch: &mut Batch, stream: &mut TcpStream, spec: &ForwardSpec, sent: &AtomicU64) -> io::Result<()> {
+    let (mut seen_open, mut carried) = (Instant::now(), 0);
     loop {
         if batch.is_empty() && reader.wait(IDLE_WAIT) {
             // Lines that were overwritten before they were sent are not sent.
             let (lines, _) = reader.next_batch(BATCH_BYTES);
-            lines.iter().for_each(|line| batch.add(line, proto));
+            lines.iter().for_each(|line| batch.add(line, spec.proto));
         }
         // A server that has closed takes a write without an error, and the lines are lost.
         if seen_open.elapsed() > FRESH {
             still_open(stream)?;
             seen_open = Instant::now();
         }
+        carried += batch.ends.len();
         batch.send(stream)?;
         sent.store(reader.position(), Ordering::Release);
+        if spec.max_reuse.is_some_and(|again| carried > again as usize) {
+            return Ok(());
+        }
     }
 }
 

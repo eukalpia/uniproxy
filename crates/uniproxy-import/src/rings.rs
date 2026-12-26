@@ -36,6 +36,7 @@ pub struct ServerOut {
     pub name: String,
     pub address: String,
     pub octet_count: bool,
+    pub max_reuse: Option<u32>,
 }
 
 /// Все буферы файла, по порядку. Повтор имени уже отмечен в `sections`.
@@ -151,7 +152,7 @@ fn timeout(r: &mut RingOut, args: &[Word], line: usize, diags: &mut Diags) {
     }
 }
 
-/// `server NAME ADDR [log-proto legacy|octet-count]`.
+/// `server NAME ADDR [log-proto legacy|octet-count] [max-reuse N]`.
 fn server(r: &mut RingOut, args: &[Word], line: usize, diags: &mut Diags) {
     let [name, addr, params @ ..] = args else {
         diags.error(line, "server: нужны имя и адрес");
@@ -161,7 +162,7 @@ fn server(r: &mut RingOut, args: &[Word], line: usize, diags: &mut Diags) {
         diags.error(line, format!("server {}: адрес \"{}\" без порта, нужен host:port", name.text, addr.text));
         return;
     }
-    let mut octet_count = false;
+    let (mut octet_count, mut max_reuse) = (false, None);
     let mut i = 0;
     while i < params.len() {
         match (params[i].text.as_str(), params.get(i + 1).map(|w| w.text.as_str())) {
@@ -171,8 +172,16 @@ fn server(r: &mut RingOut, args: &[Word], line: usize, diags: &mut Diags) {
                 diags.error(line, "log-proto: допустимы legacy и octet-count");
                 return;
             }
+            ("max-reuse", value) => match value.map(str::parse::<i64>) {
+                Some(Ok(-1)) => max_reuse = None,
+                Some(Ok(n)) if u32::try_from(n).is_ok() => max_reuse = u32::try_from(n).ok(),
+                _ => {
+                    diags.error(line, "max-reuse: нужно -1 или целое число от 0");
+                    return;
+                }
+            },
             (other, _) => {
-                diags.error(line, format!("параметр server \"{other}\" в секции ring не переносится: UniProxy берёт только log-proto"));
+                diags.error(line, format!("параметр server \"{other}\" в секции ring не переносится: UniProxy берёт только log-proto и max-reuse"));
                 return;
             }
         }
@@ -182,7 +191,7 @@ fn server(r: &mut RingOut, args: &[Word], line: usize, diags: &mut Diags) {
         diags.error(line, format!("server {}: такое имя уже есть в этой секции", name.text));
         return;
     }
-    r.servers.push(ServerOut { name: name.text.clone(), address: addr.text.clone(), octet_count });
+    r.servers.push(ServerOut { name: name.text.clone(), address: addr.text.clone(), octet_count, max_reuse });
 }
 
 /// `log ring@NAME` в файле называет буфер, которого нет: ошибка на строке этой директивы.
@@ -237,6 +246,9 @@ pub fn render(rings: &[RingOut]) -> String {
                 let _ = writeln!(out, "        address: {}", quote(&s.address));
                 if s.octet_count {
                     let _ = writeln!(out, "        log_proto: octet-count");
+                }
+                if let Some(n) = s.max_reuse {
+                    let _ = writeln!(out, "        max_reuse: {n}");
                 }
             }
         }

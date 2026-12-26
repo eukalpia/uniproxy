@@ -20,6 +20,7 @@ use super::util::{LIST_MSG, bool_value, fields, get, null_error, plain_typed, re
 
 /// Ключи листенера и ключи пула по умолчанию (`POOL_KEYS`), в порядке, в котором их называет ошибка.
 const TCP_KEYS: &[&str] = &[
+    "name",
     "id",
     "guid",
     "listen",
@@ -143,6 +144,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
         },
     };
 
+    let name = match get(entries, "name") {
+        Some(e) => super::track::name_token(d, &e.value, "слушателя").map(Some),
+        None => Some(None),
+    };
     let (addr, listen_opts, listen_pos) = listen?;
     let send_proxy = send_proxy?;
     let (pool_timeouts, client_timeouts) = timeouts?;
@@ -161,6 +166,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     }
     Some((
         TcpListener {
+            name: name?,
             ident: ident?,
             listen: addr,
             listen_opts,

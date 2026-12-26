@@ -34,7 +34,7 @@ pub(super) fn apply_http(
     out.ignore_persist = ps.ignore.iter().map(|c| c.text.clone()).collect();
     out.use_server = use_servers(back, enabled, backends, cx)?;
     out.stick = super::stick::lines(back, cx)?;
-    pool(out, enabled, cx)?;
+    pool(out, enabled, backends);
     server_fields(backends, enabled, back, cx)?;
     Some(())
 }
@@ -116,27 +116,27 @@ fn use_servers(back: &Proxy, enabled: &[&Server], backends: &mut [Backend], cx: 
     Some(out)
 }
 
-fn pool(out: &mut ProxyOut, enabled: &[&Server], cx: &mut Ctx<'_>) -> Option<()> {
-    out.pool_max_conn = uniform(enabled, |s| s.params.more.pool_max_conn.flatten(), "pool-max-conn", cx)?;
-    out.pool_purge_delay = uniform(enabled, |s| s.params.more.pool_purge_delay, "pool-purge-delay", cx)?.map(Duration::from_millis);
-    Some(())
+/// What all servers say alike is written once, for the route.
+fn pool(out: &mut ProxyOut, enabled: &[&Server], backends: &mut [Backend]) {
+    // A delay of 0 is HAProxy's other way to say that none is kept.
+    let none = |s: &Server| s.params.more.pool_purge_delay == Some(0);
+    let most = |s: &Server| if none(s) { Some(Some(0)) } else { s.params.more.pool_max_conn };
+    let age = |s: &Server| s.params.more.pool_purge_delay.filter(|_| !none(s)).map(Duration::from_millis);
+    match alike(enabled, |s| most(s).flatten()) {
+        Some(all) => out.pool_max_conn = all,
+        None => backends.iter_mut().zip(enabled).for_each(|(b, s)| b.pool_max_conn = most(s)),
+    }
+    match alike(enabled, age) {
+        Some(all) => out.pool_purge_delay = all,
+        None => backends.iter_mut().zip(enabled).for_each(|(b, s)| b.pool_purge_delay = age(s)),
+    }
 }
 
-pub(super) fn uniform<T: PartialEq + Clone>(
-    servers: &[&Server],
-    get: impl Fn(&Server) -> T,
-    what: &str,
-    cx: &mut Ctx<'_>,
-) -> Option<T> {
+/// What `get` gives for each of `servers`, if that is the same.
+fn alike<T: PartialEq>(servers: &[&Server], get: impl Fn(&Server) -> T) -> Option<T> {
     let (head, tail) = servers.split_first()?;
     let first = get(head);
-    for s in tail {
-        if get(s) != first {
-            cx.diags.error(s.line, format!("{what} у серверов бэкенда разный: UniProxy берёт одно значение на бэкенд"));
-            return None;
-        }
-    }
-    Some(first)
+    tail.iter().all(|s| get(s) == first).then_some(first)
 }
 
 fn server_fields(backends: &mut [Backend], enabled: &[&Server], back: &Proxy, cx: &mut Ctx<'_>) -> Option<()> {

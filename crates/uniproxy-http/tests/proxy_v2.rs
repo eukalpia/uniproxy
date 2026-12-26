@@ -19,7 +19,7 @@ use uniproxy_http::{Entrance, HttpOptions, HttpService, TlsConfigs, Worker, serv
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
 use uniproxy_tls::{CertStore, RootsChoice, client_config, server_config};
 
-const PROXY: Entrance = Entrance { proxy_protocol: uniproxy_config::model::AcceptProxy::All, idle_ping: None, proto: None };
+const PROXY: Entrance = Entrance { proxy_protocol: uniproxy_config::model::AcceptProxy::All, idle_ping: None, proto: None, socket: None };
 
 /// Per request: the PROXY fields of its connection and its head.
 type Seen = Rc<RefCell<Vec<(Tlvs, String)>>>;

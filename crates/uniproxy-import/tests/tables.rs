@@ -244,3 +244,16 @@ fn track_in_http_after_response_is_refused_at_its_line() {
     let d = fail(src);
     assert!(has_error(&d, 5, "track-sc0"), "{d:#?}");
 }
+
+#[test]
+fn the_key_of_servers_and_the_blocks_of_bytes_go_with_the_table() {
+    let web = |more: &str| format!("frontend web\n    bind :8080\n    mode http\n    stick-table type ip size 1k expire 1m store bytes_out_rate(1h) {more}\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\n");
+    let of = |more: &str| {
+        let t = ok(&web(more)).0.stick_tables[0].clone();
+        (t.brates_factor, t.servers_by_address)
+    };
+    assert_eq!((of(""), of("brates-factor 16 srvkey addr"), of("srvkey name")), ((1, false), (16, true), (1, false)));
+    for more in ["brates-factor 0", "brates-factor 2000", "srvkey id", "srvkey"] {
+        assert!(has_error(&fail(&web(more)), 4, more.split(' ').next().unwrap()), "{more}");
+    }
+}

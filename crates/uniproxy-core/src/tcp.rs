@@ -14,7 +14,7 @@ use uniproxy_tls::{Conn, TlsStream};
 
 use crate::announce::{Announce, Client};
 use crate::gate::Gate;
-use crate::lb::{Lease, PickError, Picker, in_line};
+use crate::lb::{Lease, PickError, Picker, Stay, in_line};
 use crate::meter::Meter;
 use crate::pace::{Pace, Way};
 use crate::pipe::{End, Patience, pipe_after, pipe_at};
@@ -294,7 +294,7 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
     };
     let Some((server, lease, took)) = found else { return };
     if let Some((_, stores, now)) = persistence.filter(|_| !lease.server().non_stick()) {
-        stores.commit(lease.server().stick_id(), now);
+        stores.commit(lease.server(), now);
     }
     visit.to_server = Some(server.tcp().handle());
     if let Some(r) = &cfg.rules
@@ -418,16 +418,17 @@ async fn connect_with_retries(
     persist: &Persist,
 ) -> Option<(crate::upstream::Upstream, Lease, Duration)> {
     let mut avoid: Vec<u64> = Vec::new();
+    let stay = Stay { limit: tuning.queue_timeout, priority: visit.priority };
     for attempt in 0..=tuning.retries {
         (visit.end, visit.retries) = ("KQ", attempt);
         let started = Instant::now();
         let mut ahead = 0;
-        let kept = persist.lease(picker, attempt, tuning.retries, &avoid, tuning.queue_timeout).await;
+        let kept = persist.lease(picker, attempt, tuning.retries, &avoid, stay).await;
         let picked = match kept {
             Ok(Some(lease)) => Ok(lease),
             Err(e) => Err(e),
             Ok(None) => {
-                let pick = picker.pick_wait_keyed(visit.ends.client.ip(), persist.key(), &avoid, tuning.queue_timeout);
+                let pick = picker.pick_wait_keyed(visit.ends.client.ip(), persist.key(), &avoid, stay);
                 in_line(pick, || picker.pool().queued_for_any(), &mut ahead).await
             }
         };

@@ -158,6 +158,20 @@ fn pool_max_conn_above_zero_keeps_that_many_idle_connections() {
     });
 }
 
+/// The limit that a server has itself, and none, are stronger than that of the route.
+#[test]
+fn a_server_has_its_own_limit_of_idle_connections() {
+    rt::block_on(async {
+        for (route, server, connections) in [(1, "pool_max_conn: -1", 1), (4, "pool_max_conn: 0", 3), (0, "weight: 1", 3)] {
+            let b = backend(|_| ok("b"));
+            let cfg = format!("sites:\n  a.test:\n    to: [{{addr: \"{}\", {server}}}]\n    health: off\n    pool_max_conn: {route}\n", b.addr);
+            let p = proxy(&cfg, opts());
+            client(move || (0..3).for_each(|_| assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 200))).await;
+            assert_eq!(b.connections.get(), connections, "{route} {server}");
+        }
+    });
+}
+
 /// `timeouts.connect` of a route: an address that answers nothing (TEST-NET-1) is given up long
 /// before the 5s that a route has by default.
 #[test]

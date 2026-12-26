@@ -2,13 +2,14 @@
 
 use crate::support;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use support::dns::{NameServer, Zone, a, srv};
-use uniproxy_core::lb::{Algo, Pool, ServerSpec};
-use uniproxy_core::names::{DnsConfig, Names, Source, Sources, Target};
-use uniproxy_dns::{Config, Family, Hold, Nameserver};
+use uniproxy_core::lb::{Algo, Pool, Server, ServerSpec};
+use uniproxy_core::names::{DnsConfig, Names, Pace, Source, Sources, Target, Wanted, Wish};
+use uniproxy_dns::{Config, Family, Hold, Nameserver, Network};
 
 const AGES: Duration = Duration::from_secs(3600);
 
@@ -189,4 +190,78 @@ fn queries_and_answers_are_counted() {
     until("no answer", || count(1, "timeout") > 0);
     assert!(count(0, "sent") >= count(0, "valid") + count(0, "nx") && count(0, "valid") >= 2);
     assert_eq!((count(0, "update"), count(1, "valid"), count(1, "update")), (2, 0, 0));
+}
+
+fn wanting(target: Target, wish: Wish, sources: &Sources) -> (Names, Vec<Arc<Server>>) {
+    let wanted = Wanted { target, wish };
+    let names = Names::watch([wanted.clone()], sources).unwrap();
+    names.settle(Duration::from_secs(5));
+    let pool = Pool::with_limits(names.servers_as(&wanted).into_iter().map(ServerSpec::new).collect(), Algo::RoundRobin);
+    let servers = pool.servers().to_vec();
+    servers.iter().for_each(|s| names.attach(s));
+    (names, servers)
+}
+
+/// Two servers of one name may want other addresses of it first, each its own.
+#[test]
+fn a_server_may_prefer_other_addresses_than_its_source() {
+    let server = NameServer::start(Zone::from([("app.test", vec![a([10, 0, 0, 1]), a([192, 168, 0, 1])])]));
+    let sources = only(dns(&[&server]));
+    let near = |net: &str| Wish { networks: Some(vec![Network::parse(net).unwrap()]), ..Wish::default() };
+    for (wish, first) in [(Wish::default(), "10.0.0.1:80"), (near("192.168.0.0/16"), "192.168.0.1:80"), (near("10.0.0.0/8"), "10.0.0.1:80")] {
+        let (_names, servers) = wanting(one("app.test"), wish.clone(), &sources);
+        assert_eq!(servers[0].addr().to_string(), first, "{wish:?}");
+        assert_eq!(servers[0].host(), "app.test:80", "it is called by its name");
+    }
+    // Both at once.
+    let wanted = [near("192.168.0.0/16"), near("10.0.0.0/8")].map(|wish| Wanted { target: one("app.test"), wish });
+    let names = Names::watch(wanted.clone(), &sources).unwrap();
+    names.settle(Duration::from_secs(5));
+    let first = wanted.map(|w| names.servers_as(&w)[0].list[0].to_string());
+    assert_eq!(first, ["192.168.0.1:80", "10.0.0.1:80"]);
+    assert_eq!(names.resolvers().len(), 1, "the DNS server is told of once");
+}
+
+/// The system gives its addresses in its own order; the wish of a server is heard all the same.
+#[test]
+fn what_the_system_gives_is_ordered_too() {
+    let list = ["[2001:db8::1]:80", "10.0.0.1:80", "192.168.0.1:80"].map(|a| a.parse::<SocketAddr>().unwrap());
+    let main = Source::System { lookup: Arc::new(move |_: &str, _| Ok(list.to_vec())), pace: Pace::default() };
+    let sources = Sources { main, zones: Vec::new(), records: None };
+    let first = |wish: Wish| wanting(one("app.test"), wish, &sources).1[0].addr().to_string();
+    assert_eq!(first(Wish::default()), "[2001:db8::1]:80");
+    assert_eq!(first(Wish { prefer: Some(Family::Ipv4), ..Wish::default() }), "10.0.0.1:80");
+    assert_eq!(first(Wish { prefer: Some(Family::Ipv4), networks: Some(vec![Network::parse("192.168.0.0/16").unwrap()]), ..Wish::default() }), "192.168.0.1:80");
+}
+
+#[test]
+fn servers_of_one_name_share_no_address_unless_they_may() {
+    let server = NameServer::start(Zone::new());
+    let sources = only(dns(&[&server]));
+    for may_share in [false, true] {
+        server.set("app.test", vec![a([10, 0, 0, 1]), a([10, 0, 0, 2])]);
+        let target = Target::Apart { host: "app.test".into(), servers: vec![(80, may_share), (81, may_share)] };
+        let (_names, servers) = wanting(target, Wish::default(), &sources);
+        // The last part of the address of each; 0: it has none.
+        let ips = || [0, 1].map(|i| if servers[i].is_up() { servers[i].addr().inet().map_or(0, |a| a.ip().to_string().as_bytes()[7] - b'0') } else { 0 });
+        assert_eq!(servers.iter().map(|s| s.addr().inet().unwrap().port()).collect::<Vec<_>>(), [80, 81]);
+        let both = ips();
+        assert!(both == [1, 2] || both == [2, 1], "each has its own: {both:?}");
+        // One address goes: whoever had the other one keeps it.
+        let kept = both.iter().position(|ip| *ip == 2).unwrap();
+        server.set("app.test", vec![a([10, 0, 0, 2])]);
+        let left = if may_share { 2 } else { 0 };
+        until("one address", || (ips()[kept], ips()[1 - kept]) == (2, left));
+        // There are enough again, and it stays where it was.
+        server.set("app.test", vec![a([10, 0, 0, 2]), a([10, 0, 0, 3])]);
+        until("two addresses", || (ips()[kept], ips()[1 - kept]) == (2, 3));
+    }
+}
+
+#[test]
+fn the_weights_of_records_may_be_ignored() {
+    const NAME: &str = "_http._tcp.app.test";
+    let server = NameServer::start(Zone::from([(NAME, vec![srv(60, 8001, "one.test")]), ("one.test", vec![a([10, 0, 0, 1])])]));
+    let weight = |ignore_weight| wanting(Target::Srv { name: NAME.into(), most: 1 }, Wish { ignore_weight, ..Wish::default() }, &only(dns(&[&server]))).1[0].weight();
+    assert_eq!((weight(false), weight(true)), (60, 1));
 }

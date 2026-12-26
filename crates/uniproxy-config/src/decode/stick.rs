@@ -9,7 +9,7 @@ use crate::value;
 
 use super::util::{block, bool_value, fields, get, parse_count, plain_typed, required, string_list, text, typed, valid_ident};
 
-const STICK_KEYS: &[&str] = &["type", "len", "size", "expire", "store", "peers", "recv_only", "nopurge"];
+const STICK_KEYS: &[&str] = &["type", "len", "size", "expire", "store", "peers", "recv_only", "nopurge", "brates_factor", "srvkey"];
 
 /// `stick_tables: { <имя>: { type, len, size, expire, store } }`. Значения проверяются при
 /// сборке сервиса (там известны типы данных).
@@ -77,8 +77,24 @@ pub(super) fn decode_stick_tables(d: &mut Diags, node: &Node) -> Vec<StickTableD
             Some(e) => bool_value(d, &e.value),
             None => Some(false),
         };
+        let brates_factor = match get(f, "brates_factor") {
+            Some(e) => plain_typed(d, &e.value, "ожидалось целое число", |s| match s.parse::<u32>() {
+                Ok(n) if (1..=1024).contains(&n) => Ok(n),
+                _ => Err(value::ValueError { message: format!("brates_factor: число от 1 до 1024, а не \"{s}\""), hint: None }),
+            }),
+            None => Some(1),
+        };
+        let servers_by_address = match get(f, "srvkey") {
+            Some(e) => typed(d, &e.value, |s| match s {
+                "name" => Ok(false),
+                "addr" => Ok(true),
+                _ => Err(value::ValueError { message: format!("srvkey: name или addr, а не \"{s}\""), hint: None }),
+            }),
+            None => Some(false),
+        };
+        let (Some(brates_factor), Some(servers_by_address)) = (brates_factor, servers_by_address) else { continue };
         let (Some(key_type), Some(len), Some(size), Some(expire), Some(store), Some(peers), Some(recv_only), Some(nopurge)) = (key_type, len, size, expire, store, peers, recv_only, nopurge) else { continue };
-        out.push(StickTableDef { name: t.key.clone(), key_type, len, size, expire, store, peers, recv_only, nopurge, file: d.file().to_string(), line: t.key_pos.line });
+        out.push(StickTableDef { name: t.key.clone(), key_type, len, size, expire, store, peers, recv_only, nopurge, brates_factor, servers_by_address, file: d.file().to_string(), line: t.key_pos.line });
     }
     out
 }

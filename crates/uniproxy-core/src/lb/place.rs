@@ -14,11 +14,13 @@ pub struct Addrs {
     pub list: Vec<SocketAddr>,
     /// A unix socket, and then nothing else.
     pub unix: Option<UnixAddr>,
+    /// What the resolver knows it by, if that is more than the name.
+    pub asked_as: Option<String>,
 }
 
 impl Addrs {
     pub fn named(name: impl Into<String>, list: Vec<SocketAddr>) -> Addrs {
-        Addrs { name: name.into(), list, unix: None }
+        Addrs { name: name.into(), list, unix: None, asked_as: None }
     }
 }
 
@@ -32,7 +34,7 @@ impl From<Addr> for Addrs {
     fn from(addr: Addr) -> Addrs {
         match addr {
             Addr::Ip(addr) => addr.into(),
-            Addr::Unix(unix) => Addrs { name: unix.to_string(), list: Vec::new(), unix: Some(unix) },
+            Addr::Unix(unix) => Addrs { name: unix.to_string(), list: Vec::new(), unix: Some(unix), asked_as: None },
         }
     }
 }
@@ -52,6 +54,7 @@ type Ask = Box<dyn Fn() + Send + Sync>;
 /// The addresses change while requests are on their way: [`Place::current`] takes no lock.
 pub(super) struct Place {
     name: Box<str>,
+    asked_as: Option<Box<str>>,
     /// A unix socket never moves.
     unix: Option<UnixAddr>,
     current: AddrCell,
@@ -67,6 +70,7 @@ impl Place {
         let nowhere = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
         Place {
             name: addrs.name.into_boxed_str(),
+            asked_as: addrs.asked_as.map(String::into_boxed_str),
             unix: addrs.unix,
             current: AddrCell::new(addrs.list.first().copied().unwrap_or(nowhere)),
             count: AtomicUsize::new(addrs.list.len()),
@@ -77,6 +81,10 @@ impl Place {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn asked_as(&self) -> &str {
+        self.asked_as.as_deref().unwrap_or(&self.name)
     }
 
     /// What a request calls it that nobody has given a `Host`: its name and port as the configuration has

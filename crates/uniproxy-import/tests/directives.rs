@@ -878,8 +878,7 @@ fn max_reuse_is_carried_over_per_server() {
     assert_eq!(server_with("max-reuse -1", "         default-server max-reuse 0\n").max_reuse, None);
     let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 max-reuse -2"));
     assert!(e.iter().any(|m| m.contains("max-reuse")), "{e:?}");
-    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 max-reuse 2 proto h2"));
-    assert!(e.iter().any(|m| m.contains("proto h2")), "{e:?}");
+    assert_eq!(server_with("max-reuse 2 proto h2", "").max_reuse, Some(2));
 }
 
 #[test]

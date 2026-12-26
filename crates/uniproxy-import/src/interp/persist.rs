@@ -39,6 +39,8 @@ pub struct PersistOpts {
     pub allbackups: Option<usize>,
     /// `option abortonclose`, or `no option abortonclose`. `None`: the mode decides.
     pub abort_on_close: Option<bool>,
+    /// `option independent-streams`: of the clients in a frontend, of the servers in a backend.
+    pub independent: bool,
     pub prefer_last: Option<usize>,
     pub fullconn: Option<(u64, usize)>,
     /// `max-keep-alive-queue`: `None` in the file for -1 (no limit), with its line.
@@ -188,6 +190,7 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
         "persist" => p.persist.persist = (!negated).then_some(line),
         "allbackups" => p.persist.allbackups = (!negated).then_some(line),
         "abortonclose" => p.persist.abort_on_close = Some(!negated),
+        "independent-streams" => p.persist.independent = !negated,
         // It is always so here: a connection ends with an answer that says it.
         "idle-close-on-response" => {}
         "prefer-last-server" => p.persist.prefer_last = (!negated).then_some(line),

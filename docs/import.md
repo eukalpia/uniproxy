@@ -500,7 +500,7 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 | `http-error` | подмена тела ответа не поддержана (`errorfile` переносится) |
 | `cookie ... postonly`, `cookie ... attr` | в UniProxy нет таких атрибутов |
 | `appsession` | привязка сессий по заголовкам не поддержана |
-| `lua-load`, `filter trace`, `filter-sequence`, `external-check` | выполнение кода, отладочный фильтр и порядок фильтров (`bwlim-in/out`, `spoe`, сжатие и кеш переносятся) |
+| `lua-load`, `filter trace`, `filter-sequence` | выполнение кода, отладочный фильтр и порядок фильтров (`bwlim-in/out`, `spoe`, сжатие и кеш переносятся) |
 | `default-path`, `crt-base`, `setenv` | меняют пути или окружение, результат нельзя проверить здесь |
 | `.if`, `.endif`, `.notice` | препроцессор: результат зависит от окружения |
 | `peers`, `ring` и др. секции | не поддержаны |

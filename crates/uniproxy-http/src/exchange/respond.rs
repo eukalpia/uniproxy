@@ -14,6 +14,7 @@ use uniproxy_rt::{self as rt, AsyncStream as _, Parting, note};
 use uniproxy_rules::logfmt::RuleInfo;
 use uniproxy_rules::{Bandwidth, LogFmt, Suspend, TimeoutKind, Verdict};
 
+use super::live;
 use super::acquire::Acquired;
 use super::ahead::Ahead;
 use super::checkcache;
@@ -457,7 +458,9 @@ pub(super) async fn respond<O: Outlet>(
             };
             sum.set(sum.get() + n);
         };
-        Box::pin(out.tunnel(server, &early, plan.times.tunnel, pace, &count)).await;
+        let mut tunnel = Box::pin(out.tunnel(server, &early, plan.times.tunnel, pace, &count));
+        live::telling(plan.txn.as_deref(), |s| s.moved_so_far(Some(up.get()), Some(down.get())), tunnel.as_mut()).await;
+        drop(tunnel);
         return Ok(Passed::on(false, false, cut_request));
     }
     let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {
@@ -482,7 +485,8 @@ pub(super) async fn respond<O: Outlet>(
             trailers: plan.wants_trailers,
             sent: &ex.bytes_out,
         }));
-        watch.during(relay).await.unwrap_or(Err(BodyError::Sink))
+        let relay = pin!(watch.during(relay));
+        live::telling(plan.txn.as_deref(), |s| s.moved_so_far(None, Some(ex.bytes_out.get())), relay).await.unwrap_or(Err(BodyError::Sink))
     };
     // The response is cut, and the client can only see that it ends. A cut response is never
     // stored: the writer is dropped.
@@ -541,7 +545,7 @@ fn stick_stores(pages: &Pages<'_>, plan: &mut Plan, resp: &Response<'_, '_>, ser
             rs.on_response(&ctx, &mut scratch, &mut st);
         });
     }
-    st.commit(lease.server().stick_id(), crate::stick::clock(w.svc.epoch));
+    st.commit(lease.server(), crate::stick::clock(w.svc.epoch));
 }
 
 /// What `format` says of a response, as the rules on it would see it; `server` as in [`response_rules`].

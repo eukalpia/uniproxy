@@ -55,6 +55,7 @@ fn listen_object(web: bool) -> Value {
         "tfo": { "type": "boolean", "description": "TCP Fast Open на слушающем сокете." },
         "mss": { "type": "integer", "minimum": 88, "maximum": 65535, "description": "TCP_MAXSEG слушающего сокета (Linux)." },
         "interface": { "type": "string", "maxLength": 15, "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права)." },
+        "namespace": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске)." },
         "v4v6": { "type": "boolean", "description": "IPv4 и IPv6 на одном сокете." },
         "v6only": { "type": "boolean", "description": "Только IPv6. По умолчанию для IPv6-адресов." },
         "transparent": { "type": "boolean", "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN)." },
@@ -64,6 +65,7 @@ fn listen_object(web: bool) -> Value {
         "tcp_user_timeout": { "$ref": "#/$defs/duration" },
         "keepalive": keepalive_schema("Keep-alive принятых соединений."),
         "nolinger": { "type": "boolean", "description": "Принятые соединения закрываются сбросом." },
+        "socket_stats": { "type": "boolean", "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats)." },
         "mode": { "type": ["string", "integer"], "pattern": "^0?[0-7]{3}$", "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе." },
         "user": { "type": ["string", "integer"], "description": "Владелец файла unix-сокета." },
         "group": { "type": ["string", "integer"], "description": "Группа файла unix-сокета." }
@@ -354,7 +356,9 @@ fn stick_tables_schema() -> Value {
             "store": { "type": "array", "items": { "type": "string" }, "description": "conn_cur, http_req_rate(10s), gpc0, ..." },
             "peers": { "type": "string", "minLength": 1, "description": "Имя секции peers, с которой таблица синхронизируется." },
             "recv_only": { "type": "boolean", "description": "Таблица только получает данные от peers: локальные изменения не отправляются (HAProxy recv-only). Нужен peers." },
-            "nopurge": { "type": "boolean", "description": "Полная таблица не принимает новые ключи вместо вытеснения старых (HAProxy nopurge)." }
+            "nopurge": { "type": "boolean", "description": "Полная таблица не принимает новые ключи вместо вытеснения старых (HAProxy nopurge)." },
+            "brates_factor": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 1, "description": "В каких блоках скорости bytes_in_rate и bytes_out_rate уходят к peers, где на счётчик 32 бита (HAProxy brates-factor)." },
+            "srvkey": { "enum": ["name", "addr"], "default": "name", "description": "Чем запись называет сервер: его именем или его нынешним адресом с портом (HAProxy srvkey)." }
         }), &["type", "size"])
     })
 }
@@ -402,6 +406,17 @@ fn run_schema() -> Value {
         "proxy_v2_never_local": { "type": "boolean", "default": false, "description": "Проверка здоровья шлёт в заголовке PROXY v2 команду PROXY без адресов, а не LOCAL: для серверов, которые LOCAL не понимают (pp2-never-send-local в HAProxy)." },
         "jwt_decrypt_alg": { "type": "array", "items": { "enum": ["dir", "A128KW", "A192KW", "A256KW", "A128GCMKW", "A256GCMKW"] }, "description": "Какие алгоритмы ключа принимают конвертеры jwt_decrypt_* (jwt.decrypt_alg_list в HAProxy). По умолчанию все." },
         "jwt_decrypt_enc": { "type": "array", "items": { "enum": ["A128GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"] }, "description": "Какие шифры содержимого принимают конвертеры jwt_decrypt_* (jwt.decrypt_enc_list в HAProxy). По умолчанию все." },
+        "external_checks": {
+            "description": "Проверкам здоровья можно запускать программы (health.external; external-check в HAProxy). По умолчанию нельзя.",
+            "anyOf": [
+                { "type": "boolean" },
+                object(json!({
+                    "preserve_env": { "type": "boolean", "default": false, "description": "Программа получает и окружение прокси, кроме его служебных переменных." },
+                    "setuid": { "type": "boolean", "default": false, "description": "Программа получает права из своего файла: setuid, capabilities (insecure-setuid-wanted в HAProxy). По умолчанию на Linux не получает." },
+                    "at_once": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 32, "description": "Столько программ сразу на весь процесс, остальные ждут очереди." }
+                }), &[])
+            ]
+        },
         "worker_id": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте." },
         "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])
@@ -747,7 +762,9 @@ fn http_timeouts_schema() -> Value {
         "client": { "$ref": "#/$defs/duration", "description": "Допустимое молчание клиента, пока передаются тела. По умолчанию как idle." },
         "tunnel": { "$ref": "#/$defs/duration", "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle и client." },
         "client_fin": { "$ref": "#/$defs/duration", "description": "То же для клиента, которому в туннеле больше ничего не пришлют. По умолчанию как до того." },
-        "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." }
+        "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+        "client_independent": { "type": "boolean", "default": false, "description": "Молчание клиента считается только по тому, что он прислал: отправленное ему ожидание не продлевает (option independent-streams)." },
+        "server_independent": { "type": "boolean", "default": false, "description": "То же для сервера. Долгая загрузка на молчащий сервер тогда обрывается." }
     }), &[])
 }
 
@@ -788,6 +805,8 @@ fn tcp_listener_schema() -> Value {
             "client": { "$ref": "#/$defs/duration", "description": "Допустимое молчание клиента." },
             "client_fin": { "$ref": "#/$defs/duration", "description": "То же для клиента, которому больше ничего не пришлют." },
             "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+            "client_independent": { "type": "boolean", "default": false, "description": "Молчание клиента считается только по тому, что он прислал (option independent-streams)." },
+            "server_independent": { "type": "boolean", "default": false, "description": "То же для сервера." },
             "queue": { "$ref": "#/$defs/duration" }
         }), &[]),
         "tls": tcp_tls_schema(),
@@ -807,6 +826,7 @@ fn tcp_listener_schema() -> Value {
         "server_state": { "type": "string", "description": "Откуда читается состояние серверов пула при старте: global, off или путь к файлу состояния." },
         "fullconn": { "type": "integer", "minimum": 1, "description": "Нагрузка, при которой серверы с minconn доходят до max_connections. Без неё: 10 % от max_connections слушателя." },
         "accept_proxy": { "anyOf": [{ "type": "boolean" }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Как track других серверов называет серверы самого слушателя (to)." },
         "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
         "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
         "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
@@ -854,7 +874,8 @@ fn tcp_route_schema() -> Value {
                 "connect": { "$ref": "#/$defs/duration" },
                 "idle": { "$ref": "#/$defs/duration", "description": "Допустимое молчание сервера этого маршрута." },
                 "queue": { "$ref": "#/$defs/duration" },
-                "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." }
+                "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+                "server_independent": { "type": "boolean", "default": false, "description": "Молчание сервера считается только по тому, что он прислал (option independent-streams)." }
             }),
             &[],
         ),

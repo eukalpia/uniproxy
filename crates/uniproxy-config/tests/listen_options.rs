@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use uniproxy_config::from_yaml;
-use uniproxy_config::model::{AcceptProxy, Address, Config, SaveSyn, Secret, TcpKeepAlive};
+use uniproxy_config::model::{AcceptProxy, Action, Address, Config, SaveSyn, Secret, TcpKeepAlive};
 
 fn load(src: &str) -> Result<Config, String> {
     from_yaml(src, "t.yaml").map_err(|e| format!("{e:?}"))
@@ -180,4 +180,42 @@ fn proxy_protocol_from_needs_valid_networks_and_no_other_keys() {
     assert!(e.contains("10.1.0.0/8"), "{e}");
     assert!(http_listen("{address: \":8080\", proxy_protocol: {to: [10.0.0.0/8]}}").is_err());
     assert!(tcp_item("accept_proxy: {from: [10.0.0.0/8], extra: 1}").is_err());
+}
+
+/// Both are off unless they are asked for, and a word that is no answer is an error at its place.
+#[test]
+fn socket_stats_and_independent_sides_are_asked_for_by_name() {
+    let c = http_listen("{address: \":8080\", socket_stats: true}").unwrap();
+    assert!(c.listen.http_opts.socket_stats && !http_listen("\":8080\"").unwrap().listen.http_opts.socket_stats);
+    let e = http_listen("{address: \":8080\", socket_stats: often}").unwrap_err();
+    assert!(e.contains("line: 2, col: 42") && e.contains("true или false"), "{e}");
+
+    let route = |body: &str| load(&format!("sites:\n  a.test:\n    routes:\n      - path: /x\n        to: \"10.0.0.1:80\"\n        timeouts: {body}\n"));
+    let flags = |body: &str| {
+        let c = route(body).unwrap();
+        let Action::Proxy(p) = &c.sites[0].routes[0].action else { panic!("no proxy") };
+        (p.timeouts.client_independent, p.timeouts.server_independent)
+    };
+    assert_eq!(flags("{idle: 5s}"), (false, false));
+    assert_eq!(flags("{client_independent: true}"), (true, false));
+    assert_eq!(flags("{server_independent: true}"), (false, true));
+    let e = route("{server_independent: 5s}").unwrap_err();
+    assert!(e.contains("line: 6, col: 40") && e.contains("true или false"), "{e}");
+
+    let c = tcp_item("listen: \":5432\"\n    timeouts: {client_independent: true, server_independent: true}").unwrap();
+    assert!(c.tcp[0].client_timeouts.client_independent && c.tcp[0].pool.timeouts.server_independent);
+}
+
+#[test]
+fn a_network_namespace_is_a_name() {
+    let c = http_listen("{address: \":8080\", namespace: blue}").unwrap();
+    assert_eq!(c.listen.http_opts.namespace.as_deref(), Some("blue"));
+    let c = load("sites:\n  a.test:\n    server_socket: {namespace: blue}\n    to: [\"10.0.0.1:80\", {addr: \"10.0.0.2:80\", socket: {namespace: red, tfo: true}}]\n").unwrap();
+    let Action::Proxy(p) = &c.sites[0].routes[0].action else { panic!("no proxy") };
+    let of: Vec<_> = p.backends.iter().map(|b| b.socket_as(&p.server_socket).namespace.clone()).collect();
+    assert_eq!(of, [Some("blue".to_owned()), Some("red".to_owned())]);
+    for name in ["../x", "a/b", "'..'", "''"] {
+        let e = http_listen(&format!("{{address: \":8080\", namespace: {name}}}")).unwrap_err();
+        assert!(e.contains("ip netns"), "{name}: {e}");
+    }
 }

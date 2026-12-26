@@ -174,3 +174,21 @@ fn a_string_with_an_if_in_it_stays_whole() {
     let (cfg, _) = ok(src);
     assert_eq!(site(&cfg, "*").http_request[0].text, "set-var-fmt(txn.a) \"if  this\" unless { src 10.0.0.1 }");
 }
+
+/// The queue belongs to the backend, and the priority to the request, wherever the rule stands.
+#[test]
+fn the_priority_in_the_queue_goes_with_the_request() {
+    let front = "    tcp-request content set-priority-class int(-5) if { src 10.0.0.0/8 }\n    http-request set-priority-offset int(500) if { path_beg /slow }\n";
+    let src = format!("frontend web\n    mode http\n    bind :8080\n{front}    default_backend app\nbackend app\n    mode http\n    http-request set-priority-class int(3)\n    server s1 10.0.0.1:80 maxconn 5\n");
+    let (cfg, _) = ok(&src);
+    assert_eq!(site_rules(&cfg), ["set-priority-class int(-5) if { src 10.0.0.0/8 }", "set-priority-offset int(500) if { path_beg /slow }"]);
+    let route: Vec<_> = route_of(&cfg).http_request.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(route, ["set-priority-class int(3)"]);
+}
+
+#[test]
+fn a_tcp_listener_keeps_its_rule_of_the_priority() {
+    let (cfg, _) = ok("listen db\n    mode tcp\n    bind :5432\n    tcp-request content set-priority-class int(-5) if { src 10.0.0.0/8 }\n    server s1 10.0.0.1:5432 maxconn 5\n");
+    let rules: Vec<_> = cfg.tcp[0].tcp_request.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(rules, ["content set-priority-class int(-5) if { src 10.0.0.0/8 }"]);
+}

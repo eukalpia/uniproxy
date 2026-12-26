@@ -8,6 +8,7 @@ use uniproxy_core::gate::Gate;
 use uniproxy_addr::Addr;
 use uniproxy_core::lb::{AdminState, Algo, Pool, Server};
 use uniproxy_core::overview::{Backend, Mode, Overview};
+use uniproxy_core::sockets::Socket;
 use uniproxy_stats::{BackendStats, FrontendStats, ServerStats, Traffic};
 
 use super::server_status;
@@ -45,6 +46,7 @@ pub(crate) fn each(proxies: &[Overview], put: &mut dyn FnMut(StatRow)) {
                 }
             };
             out.frontend(f, gate);
+            p.sockets.iter().filter(|s| s.frontend == f.name).for_each(|s| out.socket(s, f, gate));
         }
         let mut with_servers = p.backends.iter().peekable();
         // They come backend by backend.
@@ -95,6 +97,7 @@ impl Out<'_> {
         let number = match kind {
             ProxyKind::Frontend => "0",
             ProxyKind::Backend => "1",
+            ProxyKind::Listener => "3",
             _ => "2",
         };
         let mut r = StatRow::new(kind);
@@ -130,6 +133,23 @@ impl Out<'_> {
             r.set("req_tot", f.requests_total.to_string());
             responses(&mut r, &f.responses);
         }
+        (self.put)(r);
+    }
+
+    /// `option socket-stats`: an address of a frontend by itself.
+    fn socket(&mut self, s: &Socket, f: &FrontendStats, gate: &Gate) {
+        let seen = s.seen(f);
+        let mut r = self.row(ProxyKind::Listener, &f.name, &s.name, s.number as usize);
+        r.set("scur", seen.open.to_string());
+        r.set("smax", seen.most.to_string());
+        r.set("slim", gate.max_connections().to_string());
+        r.set("stot", seen.total.to_string());
+        r.set("bin", seen.bytes_in.to_string());
+        r.set("bout", seen.bytes_out.to_string());
+        r.set("dreq", seen.denied.to_string());
+        r.set("ereq", seen.errors.to_string());
+        r.set("status", if gate.enabled() { "OPEN" } else { "WAITING" });
+        r.set("addr", s.address.to_string());
         (self.put)(r);
     }
 

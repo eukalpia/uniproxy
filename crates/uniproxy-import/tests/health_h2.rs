@@ -27,9 +27,28 @@ fn check_proto_h2_makes_the_http_check_http2() {
 }
 
 #[test]
-fn check_alpn_with_h2_is_the_same_as_check_proto_h2() {
+fn check_alpn_is_what_the_tls_of_the_checks_offers() {
     let src = app("    option httpchk GET /up\n", "    server s1 10.0.0.1:8080 check check-alpn h2,http/1.1\n    server s2 10.0.0.2:8080 check check-alpn h2,http/1.1\n");
-    assert!(only_proxy(&ok(&src).0, "a.example.com").health.h2);
+    let h = only_proxy(&ok(&src).0, "a.example.com").health;
+    assert_eq!((h.alpn.as_deref(), h.h2), (Some("h2,http/1.1"), false), "the server chooses");
+    // For a check of bytes as well, and any protocol; a server keeps what is its own.
+    let src = app("    option tcp-check\n", "    server s1 10.0.0.1:8080 check check-ssl verify none check-alpn imap\n    server s2 10.0.0.2:8080 check check-ssl verify none\n");
+    let p = only_proxy(&ok(&src).0, "a.example.com");
+    assert_eq!((p.health.alpn.as_deref(), p.backends[0].check.as_ref().unwrap().alpn.as_deref()), (None, Some("imap")));
+    let d = fail(&app("", "    server s1 10.0.0.1:8080 check check-alpn h2,,x\n"));
+    assert!(has_error(&d, 8, "check-alpn"), "{d:#?}");
+}
+
+#[test]
+fn check_reuse_pool_keeps_the_connection_of_an_http_check() {
+    let of = |check: &str, params: &str| only_proxy(&ok(&app(check, &format!("    server s1 10.0.0.1:8080 check {params}\n"))).0, "a.example.com").health.reuse;
+    let http = "    option httpchk GET /up\n";
+    assert!(of(http, "check-reuse-pool check-pool-conn-name app"));
+    assert!(!of(http, "check-reuse-pool no-check-reuse-pool"));
+    // HAProxy says nothing of it either where it has no use.
+    assert!(!of("    option tcp-check\n", "check-reuse-pool"));
+    let two = "    option httpchk\n    http-check connect\n    http-check send uri /a\n    http-check expect status 200\n    http-check connect\n    http-check send uri /b\n";
+    assert!(!of(two, "check-reuse-pool"));
 }
 
 #[test]

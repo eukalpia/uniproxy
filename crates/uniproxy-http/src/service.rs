@@ -323,6 +323,10 @@ pub struct HttpService {
     pub(crate) stats: Arc<uniproxy_stats::Registry>,
     /// The routes to servers, for the statistics and the runtime API.
     pub(crate) backends: Vec<overview::Backend>,
+    /// The addresses that are counted by themselves (`socket_stats`).
+    pub(crate) sockets: Vec<Arc<uniproxy_core::sockets::Socket>>,
+    /// The servers that take the state of one of a TCP listener (`track`).
+    pub(crate) tracks: Vec<build::Outside>,
     /// The counters of each route (by `RouteId::index`); redirects have some too.
     pub(crate) backend_ids: Vec<uniproxy_stats::BackendId>,
     pub(crate) router: Router,
@@ -490,6 +494,22 @@ impl HttpService {
         self.gate(front).attach(listener);
     }
 
+    /// The servers that track one outside of the sites, for whoever has all of them.
+    pub fn outside_tracks(&self) -> &[(Arc<uniproxy_core::lb::Server>, uniproxy_config::model::Track)] {
+        &self.tracks
+    }
+
+    /// The server called `server` of the route called `route`.
+    pub fn server_called(&self, route: &str, server: &str) -> Option<Arc<uniproxy_core::lb::Server>> {
+        let RouteRt::Proxy(p) = &self.routes[*self.routes_by_name.get(route)?] else { return None };
+        p.pool.servers().iter().find(|s| s.name() == server).cloned()
+    }
+
+    /// One of its addresses that is counted by itself.
+    pub fn count_socket(&mut self, socket: Arc<uniproxy_core::sockets::Socket>) {
+        self.sockets.push(socket);
+    }
+
     /// The counters and the servers, for the statistics and the runtime API.
     pub fn overview(&self) -> Overview {
         Overview {
@@ -497,6 +517,7 @@ impl HttpService {
             stats: self.stats.clone(),
             frontends: self.frontends.iter().map(|f| f.gate.clone()).collect(),
             backends: self.backends.clone(),
+            sockets: self.sockets.clone(),
         }
     }
 

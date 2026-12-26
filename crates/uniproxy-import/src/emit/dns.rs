@@ -5,7 +5,7 @@ use super::quote;
 use crate::time::format_ms;
 use std::fmt::Write;
 use std::time::Duration;
-use uniproxy_config::model::{AcceptFamily, DnsHold, IpFamily, Resolver};
+use uniproxy_config::model::{AcceptFamily, DnsHold, IpFamily, IpNet, Resolver};
 
 pub(super) fn dns(out: &mut String, d: &uniproxy_config::model::Dns) {
     let _ = writeln!(out, "dns:");
@@ -43,24 +43,27 @@ fn resolver(out: &mut String, indent: &str, r: &Resolver) {
     let _ = writeln!(out, "{indent}every: {}", ms(r.every));
     let _ = writeln!(out, "{indent}timeout: {}", ms(r.timeout));
     let _ = writeln!(out, "{indent}attempts: {}", r.attempts);
-    let prefer = match r.prefer {
-        IpFamily::V4 => "ipv4",
-        IpFamily::V6 => "ipv6",
-    };
-    let _ = writeln!(out, "{indent}prefer: {prefer}");
+    let _ = writeln!(out, "{indent}prefer: {}", family(r.prefer));
     if !r.networks.is_empty() {
-        let nets: Vec<String> = r
-            .networks
-            .iter()
-            .map(|n| {
-                let (addr, prefix) = n.parts();
-                quote(&format!("{addr}/{prefix}"))
-            })
-            .collect();
-        let _ = writeln!(out, "{indent}networks: [{}]", nets.join(", "));
+        let _ = writeln!(out, "{indent}networks: {}", networks(&r.networks));
     }
     let _ = writeln!(out, "{indent}packet_size: {}", r.packet_size);
     let _ = writeln!(out, "{indent}hold: {}", hold(&r.hold));
+}
+
+pub(super) fn family(f: IpFamily) -> &'static str {
+    match f {
+        IpFamily::V4 => "ipv4",
+        IpFamily::V6 => "ipv6",
+    }
+}
+
+pub(super) fn networks(list: &[IpNet]) -> String {
+    let text = |n: &IpNet| {
+        let (addr, prefix) = n.parts();
+        quote(&format!("{addr}/{prefix}"))
+    };
+    format!("[{}]", list.iter().map(text).collect::<Vec<_>>().join(", "))
 }
 
 fn hold(h: &DnsHold) -> String {

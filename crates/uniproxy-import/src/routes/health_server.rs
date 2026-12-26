@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use uniproxy_config::model::{Address, Backend, HealthCheck, ServerCheck};
+use uniproxy_config::model::{Address, Backend, CheckKind, HealthCheck, ServerCheck};
 
-use crate::interp::{Ctx, NamedRef, Proxy, RuleKind, Server};
+use crate::interp::{Check, Ctx, NamedRef, Proxy, RuleKind, Server};
 
 /// HAProxy's `inter`, `rise` and `fall` when they are not given.
 const INTER_MS: u64 = 2_000;
@@ -67,6 +67,7 @@ pub(super) fn share(route: &mut HealthCheck, back: &Proxy, servers: &[&Server], 
     route.send_proxy = common(&mut each, |c| &mut c.send_proxy);
     route.socks4 = common(&mut each, |c| &mut c.socks4);
     route.sni = common(&mut each, |c| &mut c.sni);
+    route.alpn = common(&mut each, |c| &mut c.alpn);
     store(each, out);
     Some(())
 }
@@ -83,11 +84,30 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
     }
     let (p, m) = (&s.params, &s.params.more);
     let every = p.inter.unwrap_or(INTER_MS);
-    let timeout = back.timeouts.get("check").map_or(every, |(ms, _)| *ms);
+    let limit = |name| back.timeouts.get(name).map(|(ms, _)| *ms);
+    // The time of a program is `inter`, or `timeout connect` if that is shorter and there is a `timeout check`.
+    let program = matches!(&back.check, Some(Check::Wire { kind: CheckKind::External { .. }, .. })) && s.params.named_check.is_none();
+    let timeout = match program {
+        true => limit("check").and(limit("connect")).map_or(every, |connect| connect.min(every)),
+        false => limit("check").unwrap_or(every),
+    };
     let (base, base_name) = match &s.params.named_check {
         Some(NamedRef { resolved: Some((name, check)), .. }) => (Some(Box::new(check.clone())), Some(name.clone())),
         _ => (None, None),
     };
+    let of_time = ServerCheck {
+        every: Some(Duration::from_millis(every)),
+        timeout: Some(Duration::from_millis(timeout)),
+        fastinter: m.fastinter.map(Duration::from_millis),
+        downinter: m.downinter.map(Duration::from_millis),
+        rise: Some(p.rise.unwrap_or(RISE)),
+        fall: Some(p.fall.unwrap_or(FALL)),
+        ..ServerCheck::default()
+    };
+    if program {
+        // It connects by itself, wherever it likes: HAProxy tells it the address of the server alone.
+        return of_time;
+    }
     ServerCheck {
         off: false,
         base,
@@ -97,14 +117,9 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
         tls: m.check_ssl,
         send_proxy: m.check_send_proxy,
         socks4: past_socks4(s, back),
+        alpn: m.check_alpn.clone(),
         sni: m.check_sni.clone().or_else(|| own_name(s).filter(|_| m.no_check_sni_auto)),
-        every: Some(Duration::from_millis(every)),
-        timeout: Some(Duration::from_millis(timeout)),
-        fastinter: m.fastinter.map(Duration::from_millis),
-        downinter: m.downinter.map(Duration::from_millis),
-        rise: Some(p.rise.unwrap_or(RISE)),
-        fall: Some(p.fall.unwrap_or(FALL)),
-        ..ServerCheck::default()
+        ..of_time
     }
 }
 
@@ -164,6 +179,8 @@ pub(super) fn warn_unchecked(servers: &[&Server], cx: &mut Ctx<'_>) {
             ("on-error", m.on_error.is_some()),
             ("agent-check", m.agent_check),
             ("check-proto", m.check_h2.is_some()),
+            ("check-alpn", m.check_alpn.is_some()),
+            ("check-reuse-pool", m.check_reuse),
         ];
         let named: Vec<&str> = named.iter().filter(|(_, given)| *given).map(|(name, _)| *name).collect();
         if !named.is_empty() {

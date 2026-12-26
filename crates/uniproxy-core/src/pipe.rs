@@ -4,7 +4,7 @@
 //! propagated as a half-close (`shutdown_write`) to the other side, and forwarding goes
 //! on in the remaining direction until it ends too. The connection is idle when no byte
 //! moved in either direction for as long as an end that something is expected of may be
-//! silent: a long download with a silent client is not idle.
+//! silent: a long download with a silent client is not idle, unless the configuration says that it is.
 
 use std::cell::Cell;
 use std::future::{Future, poll_fn};
@@ -56,18 +56,22 @@ pub struct Patience {
     /// `server-fin`).
     pub client_fin: Duration,
     pub server_fin: Duration,
+    /// What goes to this end does not count as a word of it (HAProxy `option independent-streams`): one that
+    /// always answers is known to be gone although the system still takes what is for it.
+    pub client_alone: bool,
+    pub server_alone: bool,
 }
 
 impl Patience {
     /// Another limit for both ends. Those of half-closed connections stay, unless they are longer.
     pub fn with(self, both: Duration) -> Patience {
-        Patience { client: both, server: both, client_fin: self.client_fin.min(both), server_fin: self.server_fin.min(both) }
+        Patience { client: both, server: both, client_fin: self.client_fin.min(both), server_fin: self.server_fin.min(both), ..self }
     }
 }
 
 impl From<Duration> for Patience {
     fn from(all: Duration) -> Patience {
-        Patience { client: all, server: all, client_fin: all, server_fin: all }
+        Patience { client: all, server: all, client_fin: all, server_fin: all, client_alone: false, server_alone: false }
     }
 }
 
@@ -75,7 +79,14 @@ impl Patience {
     /// A TCP connection: the client's limits from the listener, the server's from its pool.
     pub fn of_tcp(client: &TcpClientTimeouts, pool: &TcpTimeouts) -> Patience {
         let c = client.client.unwrap_or(client.idle);
-        Patience { client: c, server: pool.idle, client_fin: client.client_fin.unwrap_or(c), server_fin: pool.server_fin.unwrap_or(pool.idle) }
+        Patience {
+            client: c,
+            server: pool.idle,
+            client_fin: client.client_fin.unwrap_or(c),
+            server_fin: pool.server_fin.unwrap_or(pool.idle),
+            client_alone: client.client_independent,
+            server_alone: pool.server_independent,
+        }
     }
 }
 
@@ -84,7 +95,14 @@ impl From<&Timeouts> for Patience {
     fn from(t: &Timeouts) -> Patience {
         let client = t.tunnel.or(t.client).unwrap_or(t.idle);
         let server = t.tunnel.unwrap_or(t.idle);
-        Patience { client, server, client_fin: t.client_fin.unwrap_or(client), server_fin: t.server_fin.unwrap_or(server) }
+        Patience {
+            client,
+            server,
+            client_fin: t.client_fin.unwrap_or(client),
+            server_fin: t.server_fin.unwrap_or(server),
+            client_alone: t.client_independent,
+            server_alone: t.server_independent,
+        }
     }
 }
 
@@ -106,10 +124,16 @@ impl Course {
         let of_server = down == Stage::Source || up == Stage::Sink;
         let of_client = up == Stage::Source || down == Stage::Sink;
         let last = self.up.last().max(self.down.last());
-        match of_server && !(of_client && client <= server) {
+        let mut ends = match of_server && !(of_client && client <= server) {
             true => (last + server, End::ServerIdle),
             false => (last + client, End::ClientIdle),
+        };
+        for (alone, flow, limit, end) in [(p.client_alone, &self.up, client, End::ClientIdle), (p.server_alone, &self.down, server, End::ServerIdle)] {
+            if alone && flow.stage() == Stage::Source && flow.heard() + limit < ends.0 {
+                ends = (flow.heard() + limit, end);
+            }
         }
+        ends
     }
 
     /// Whether it is told when something moves.
@@ -283,8 +307,7 @@ const OFTEN: u32 = 4;
 /// nothing, or else in large buffers. `None`: not much comes any more.
 async fn much(from: &TcpStream, to: &TcpStream, flow: &Flow) -> Option<Over> {
     let came = |n| {
-        flow.came(n);
-        flow.moves(rt::now());
+        flow.came(n, rt::now());
         flow.set_stage(Stage::Sink);
     };
     let mut pipe = rt::pipe();
@@ -356,9 +379,8 @@ async fn copy<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, flow: &Flow, (pa
             Ok(n) => n,
             Err(_) => return Over::SourceLost,
         };
-        moves(rt::now());
         flow.set_stage(Stage::Sink);
-        flow.came(n);
+        flow.came(n, rt::now());
         let filled = buf.spare_mut().is_empty();
         while pace.limits(way) && !buf.is_empty() {
             let n = pace.some(way, buf.len(), moves).await;

@@ -93,6 +93,7 @@ impl Worker {
                     response: None,
                     may_change: false,
                     spoe: None,
+                    priority: uniproxy_rules::Priority::default(),
                 };
                 front.rules.step_session(&ctx, &mut edits)
             };

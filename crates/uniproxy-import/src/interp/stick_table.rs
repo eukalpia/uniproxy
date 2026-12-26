@@ -20,6 +20,10 @@ pub struct StickTable {
     /// `recv-only`: the table only learns from the peers.
     pub recv_only: bool,
     pub nopurge: bool,
+    /// `brates-factor`
+    pub brates_factor: u32,
+    /// `srvkey addr`
+    pub servers_by_address: bool,
     /// What the declaration says that UniProxy does not do (`write-to`, `key`).
     pub unsupported: Option<String>,
     pub line: usize,
@@ -46,6 +50,7 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
     let mut peers = None;
     let mut recv_only = false;
     let mut nopurge = false;
+    let (mut brates_factor, mut servers_by_address) = (1, false);
     let mut unsupported: Option<String> = None;
     let (mut size, mut expire, mut len) = (None, None, None);
     let mut i = 0;
@@ -122,6 +127,27 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
                     ok = false;
                 }
             },
+            "brates-factor" => {
+                match args.get(i).and_then(|v| v.text.parse().ok()).filter(|n| (1..=1024).contains(n)) {
+                    Some(n) => brates_factor = n,
+                    None => {
+                        cx.diags.error(line, "stick-table: brates-factor: нужно число от 1 до 1024");
+                        ok = false;
+                    }
+                }
+                i += 1;
+            }
+            "srvkey" => {
+                match args.get(i).map(|v| v.text.as_str()) {
+                    Some("name") => servers_by_address = false,
+                    Some("addr") => servers_by_address = true,
+                    _ => {
+                        cx.diags.error(line, "stick-table: srvkey: нужно name или addr");
+                        ok = false;
+                    }
+                }
+                i += 1;
+            }
             "write-to" | "key" => {
                 i += 1; // its value
                 unsupported.get_or_insert_with(|| format!("параметр \"{opt}\" не переносится"));
@@ -142,7 +168,7 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
         cx.diags.error(line, "stick-table: нужен type");
         return;
     };
-    p.stick_tables.push(StickTable { ttype, store, size, expire, len, peers, recv_only, nopurge, unsupported, line });
+    p.stick_tables.push(StickTable { ttype, store, size, expire, len, peers, recv_only, nopurge, brates_factor, servers_by_address, unsupported, line });
 }
 
 /// `1000`, `200k`, `1m`: a count of entries (HAProxy's `size`: `k`, `m` and `g` are powers of 1024).

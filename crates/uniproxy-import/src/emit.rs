@@ -123,8 +123,15 @@ fn timeouts(t: &Timeouts) -> String {
     );
     let optional = [("client", t.client), ("tunnel", t.tunnel), ("client_fin", t.client_fin), ("server_fin", t.server_fin)];
     out.push_str(&set_timeouts(&optional));
+    out.push_str(&independent(t.client_independent, t.server_independent));
     out.push('}');
     out
+}
+
+/// `option independent-streams` of the two sides, where it is on.
+fn independent(client: bool, server: bool) -> String {
+    let all = [(", client_independent: true", client), (", server_independent: true", server)];
+    all.into_iter().filter(|(_, on)| *on).map(|(text, _)| text).collect()
 }
 
 /// `, name: time` of those that are set.
@@ -506,6 +513,9 @@ fn site(out: &mut String, s: &Site) {
 
 fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     let _ = writeln!(out, "  - listen: {}", listen::tcp_listen(&l.listen, &l.listen_opts));
+    if let Some(name) = &l.name {
+        let _ = writeln!(out, "    name: {}", quote(name));
+    }
     ident_lines(out, "    ", &l.ident);
     let c: &TcpClientTimeouts = &l.client_timeouts;
     if let Some(t) = &l.tls {
@@ -527,7 +537,7 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
         quote(&format_ms(t.connect.as_millis() as u64)),
         quote(&format_ms(t.idle.as_millis() as u64)),
         quote(&format_ms(t.queue.as_millis() as u64)),
-        set_timeouts(&[("client", c.client), ("client_fin", c.client_fin), ("server_fin", t.server_fin)])
+        set_timeouts(&[("client", c.client), ("client_fin", c.client_fin), ("server_fin", t.server_fin)]) + &independent(c.client_independent, t.server_independent)
     );
     pool_keys(out, "    ", &l.pool, &timeouts, !(l.pool.backends.is_empty() && !l.routes.is_empty()));
     if !l.routes.is_empty() {
@@ -584,7 +594,7 @@ fn tcp_route(out: &mut String, r: &TcpRoute) {
         quote(&format_ms(t.connect.as_millis() as u64)),
         quote(&format_ms(t.idle.as_millis() as u64)),
         quote(&format_ms(t.queue.as_millis() as u64)),
-        set_timeouts(&[("server_fin", t.server_fin)])
+        set_timeouts(&[("server_fin", t.server_fin)]) + &independent(false, t.server_independent)
     );
     pool_keys(out, "        ", &r.pool, &timeouts, true);
 }

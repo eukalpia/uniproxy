@@ -136,6 +136,8 @@ impl Services {
         uniproxy_core::proxy_protocol::never_send_local(config.run.proxy_v2_never_local);
         uniproxy_admin::set_max_payload(config.api.max_payload.0 as usize);
         jwt_algorithms(config)?;
+        crate::programs::allow(config);
+        lifecycle::unless_after_crash(crate::programs::find(config))?;
         uniproxy_core::health::set_node(&config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()));
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
@@ -173,6 +175,7 @@ impl Services {
                 tcpl::build(&all, t, tls, &global)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        crate::tracks::link(http.as_ref().map(|h| &*h.svc), &tcp)?;
         let udp = Udps::build(&all)?;
         unread_lists(&acls)?;
         let front = http.as_ref().is_some_and(|h| h.svc.checks_certs());
@@ -512,6 +515,8 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
         certs::https(config, &certs, files)?;
     }
     unread_lists(&acls)?;
+    // It may be checked on another machine than the one that it is for.
+    said.extend(crate::programs::find(config).err());
     Ok(said)
 }
 
@@ -626,6 +631,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     if let Some((h, address)) = main.zip(l.https.as_ref()) {
         doors = Door::open(runtime, FrontId::HTTPS, address, &l.https_opts, Some(h.tls))?;
         doors.iter().for_each(|d| note!("https {}", d.address()));
+        Door::count(&mut doors, "https", &l.https_opts, &mut svc);
         svc = svc.with_https(&h.hosts, doors.first().and_then(|d| d.address().port()).unwrap_or(443));
         if let Some(list) = &h.crt {
             svc = svc.with_crt_lists(list.clone());
@@ -640,14 +646,16 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         }
     }
     if let Some(address) = &l.http {
-        let plain = Door::open(runtime, FrontId::HTTP, address, &l.http_opts, None)?;
+        let mut plain = Door::open(runtime, FrontId::HTTP, address, &l.http_opts, None)?;
+        Door::count(&mut plain, "http", &l.http_opts, &mut svc);
         let sites = config.sites.iter().filter(|s| s.listener.is_none()).count();
         plain.iter().for_each(|d| note!("http {} -> {sites} site(s), {threads} thread(s)", d.address()));
         doors.extend(plain);
     }
     for ((i, m), tls) in l.more.iter().enumerate().zip(more) {
         let (scheme, sites) = (if m.tls { "https" } else { "http" }, config.sites.iter().filter(|s| s.listener.as_ref() == Some(&m.name)).count());
-        let own = Door::open(runtime, FrontId::more(i), &m.address, &m.opts, tls).map_err(|e| format!("listen.more.{}: {e}", m.name))?;
+        let mut own = Door::open(runtime, FrontId::more(i), &m.address, &m.opts, tls).map_err(|e| format!("listen.more.{}: {e}", m.name))?;
+        Door::count(&mut own, &m.name, &m.opts, &mut svc);
         own.iter().for_each(|d| note!("{}: {scheme} {} -> {sites} site(s)", m.name, d.address()));
         doors.extend(own);
     }

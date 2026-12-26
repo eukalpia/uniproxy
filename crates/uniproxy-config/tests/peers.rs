@@ -108,7 +108,7 @@ fn peers_max_updates_is_a_limit_with_default_200() {
 
 #[test]
 fn what_peers_does_not_do_yet_is_refused_by_name() {
-    for key in ["shards: 2", "write_to: other", "srvkey: addr", "brates_factor: 2"] {
+    for key in ["shards: 2", "write_to: other"] {
         let src = format!("{PEERS}stick_tables:\n  t: {{ type: ip, size: 1k, peers: pp, {key} }}\nsites:\n  a.com:\n    to: a:1\n");
         let e = errs(&src);
         let name = key.split(':').next().unwrap();
@@ -227,4 +227,19 @@ fn the_port_of_the_local_member_is_no_other_listener_s() {
     assert_eq!(errs(&text(table, "listen: { http: \"10.0.0.2:10000\" }\n")), [""; 0]);
     let twice = format!("{}  qq:\n    localpeer: pa\n    members:\n      pa: {{ address: \":10000\" }}\nstick_tables:\n  t: {{ type: ip, size: 1k, peers: pp }}\n  u: {{ type: ip, size: 1k, peers: qq }}\nsites:\n  a.com:\n    to: a:1\n", PEERS);
     assert!(errs(&twice).iter().any(|e| e.contains("порт 10000 уже занят")), "{:?}", errs(&twice));
+}
+
+#[test]
+fn a_table_says_how_it_names_servers_and_in_what_blocks_bytes_go_to_peers() {
+    let table = |keys: &str| format!("stick_tables:\n  t: {{ type: ip, size: 1k{keys} }}\nsites:\n  a.com:\n    to: a:1\n");
+    let of = |keys: &str| {
+        let t = load(&table(keys)).stick_tables[0].clone();
+        (t.brates_factor, t.servers_by_address)
+    };
+    assert_eq!((of(""), of(", srvkey: name")), ((1, false), (1, false)));
+    assert_eq!(of(", brates_factor: 1024, srvkey: addr"), (1024, true));
+    for (keys, word) in [(", brates_factor: 0", "1024"), (", brates_factor: 1025", "1024"), (", srvkey: id", "srvkey")] {
+        let e = errs(&table(keys));
+        assert!(e.iter().any(|m| m.contains(word)), "{keys}: {e:?}");
+    }
 }

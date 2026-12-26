@@ -372,6 +372,7 @@ impl Backend for Api<'_> {
             CounterScope::Default => {
                 for p in &self.admin.proxies {
                     p.stats.clear_maxima();
+                    p.sockets.iter().for_each(|s| s.clear(false));
                     p.backends.iter().for_each(|b| b.pool.clear_queued_most());
                 }
                 Ok(())
@@ -379,6 +380,7 @@ impl Backend for Api<'_> {
             CounterScope::All => {
                 for p in &self.admin.proxies {
                     p.stats.clear_all();
+                    p.sockets.iter().for_each(|s| s.clear(true));
                     for b in &p.backends {
                         b.pool.clear_queued_most();
                         b.pool.servers().iter().for_each(|s| s.clear_past());

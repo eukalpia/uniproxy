@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, O
 use super::checked::Hurry;
 use super::dyncookie::{Cookie, Dynamic, DynamicCookies};
 use super::history::{History, Past};
+use super::idle::Idle;
 use super::kept::Kept;
 use super::lease::Held;
 use super::keys::name_key;
@@ -121,6 +122,8 @@ pub struct Server {
     pub(super) send_proxy: Introduction,
     /// HAProxy `max-reuse`; `None` — no limit.
     pub(super) max_reuse: Option<u32>,
+    /// Connections to it that wait for a request.
+    pub idle: Idle,
     non_stick: bool,
     /// HAProxy `redir`: GET and HEAD are answered with a redirect to this place, followed by the path.
     pub redirect: Option<Arc<str>>,
@@ -233,6 +236,7 @@ impl Server {
             rooms: spec.strict.then(|| Arc::new(Rooms::new(spec.max_connections.unwrap_or(0)))),
             send_proxy: spec.send_proxy,
             max_reuse: spec.max_reuse,
+            idle: Idle::new(spec.idle),
             non_stick: spec.non_stick,
             redirect: spec.redirect,
             active: AtomicU32::new(0),
@@ -361,6 +365,11 @@ impl Server {
         self.place.name()
     }
 
+    /// What the resolver of its name knows it by.
+    pub(crate) fn asked_as(&self) -> &str {
+        self.place.asked_as()
+    }
+
     /// Its host and port as a `Host` or an `:authority` has them, for a request of our own.
     pub fn authority(&self) -> String {
         self.place.authority()
@@ -481,6 +490,11 @@ impl Server {
     /// It does not change when servers come and go.
     pub fn stick_id(&self) -> i32 {
         self.stick_id
+    }
+
+    /// The same, or that of the address that it has now.
+    pub fn stick_id_as(&self, by_address: bool) -> i32 {
+        if by_address { stick_id(&self.addr().to_string()) } else { self.stick_id }
     }
 
     /// Меняет лимит соединений; 0 — без лимита. Новые места достаются тем, кто ждёт.

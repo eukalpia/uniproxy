@@ -17,7 +17,7 @@ use uniproxy_core::greeting::Ends;
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig};
 use uniproxy_rt as rt;
 use uniproxy_rules::spoe::{CompiledSpoeEngine, CompiledSpoeGroup, CompiledSpoeMessage, SpoeRegistry};
-use uniproxy_rules::{AgentOutcome, Answer, Edits, Vars};
+use uniproxy_rules::{AgentOutcome, Answer, Edits, Priority, Vars};
 use uniproxy_spoe::{Action, Data, Scope};
 
 use crate::tcp::{announcing_proxy, cfg, client, expect_header, recording_backend, rules};
@@ -159,6 +159,7 @@ fn a_session_of_requests_keeps_what_an_agent_says_of_the_session_alone() {
             response: None,
             may_change: false,
             spoe: None,
+            priority: Priority::default(),
         };
         let mut edits = Edits::default();
         front.step_session(&ctx, &mut edits).unwrap();

@@ -160,11 +160,16 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
             }
             "accept-proxy" => accept_proxy = true,
             "namespace" => {
-                cx.diags.error(
-                    line,
-                    "bind namespace не переносится: слушатель открылся бы в основном сетевом пространстве имён, а не в указанном",
-                );
-                return None;
+                let Some(v) = args.get(i) else {
+                    cx.diags.error(line, "bind: namespace требует имя");
+                    return None;
+                };
+                i += 1;
+                if quic {
+                    cx.diags.error(line, "bind namespace у HTTP/3 не переносится: слушатель открылся бы в основном пространстве имён, а не в указанном");
+                    return None;
+                }
+                extra.sock.namespace = Some(v.text.clone());
             }
             "id" | "name" | "label" | "guid-prefix" => {
                 let Some(v) = args.get(i) else {
@@ -191,12 +196,11 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
             }
             "process" | "thread" | "nice" => {
                 i += 1;
-                cx.diags.warn(
-                    line,
-                    format!(
-                        "bind: параметр \"{opt}\" не переносится: на поведение маршрутов не влияет"
-                    ),
-                );
+                let why = match opt {
+                    "nice" => "потоки не делят соединения на важные и неважные, каждое обслуживается по очереди",
+                    _ => "каждый адрес слушают все потоки процесса, по одному на ядро; их число задаёт --threads",
+                };
+                cx.diags.warn(line, format!("bind: параметр \"{opt}\" опущен: {why}"));
             }
             "mptcp" | "allow-0rtt" => {
                 cx.diags

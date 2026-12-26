@@ -383,6 +383,8 @@ impl Ctx for Seen<'_> {
             Fact::ServerStreams => self.visit.to_server.map(|_| Sample::Int(1)),
             Fact::Cost(what) => uniproxy_core::task_cost::sample(what),
             Fact::ServerName => Some(Sample::Str(self.server()?.name().as_bytes().into())),
+            Fact::PriorityClass => Some(Sample::Int(self.visit.priority.class().into())),
+            Fact::PriorityOffset => Some(Sample::Int(self.visit.priority.offset_ms().into())),
             Fact::Retries => Some(Sample::Int(i64::from(self.visit.retries))),
             Fact::End => Some(Sample::Str(self.visit.end.as_bytes().into())),
             Fact::QueuedForBackend => Some(Sample::Int(self.visit.ahead as i64)),

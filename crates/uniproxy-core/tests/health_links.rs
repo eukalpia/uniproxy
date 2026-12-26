@@ -328,12 +328,13 @@ fn the_comment_of_a_failed_first_connection_is_in_its_reason() {
 }
 
 #[test]
-fn alpn_h2_on_a_link_is_refused_without_tls_and_http1_with_a_grpc_probe() {
-    // `alpn` is judged when the check is compiled; the offer on the wire is tested with TLS settings
-    // (see `health_checks` and `health_h2`), not here.
-    let bad = LinkConnect { alpn: Some("h3".into()), ..LinkConnect::default() };
-    let h = HealthCheck { then: vec![CheckLink { connect: bad, probe: HealthCheck::tcp() }], ..HealthCheck::tcp() };
-    assert!(CheckParams::compile(&h, &AclSet::new()).is_err());
+fn alpn_on_a_link_is_refused_without_tls_and_http1_with_a_grpc_probe() {
+    // (What is offered on the wire is tested in uniproxy-http, `health_connection`.)
+    let src = "tcp:\n  - listen: \":5432\"\n    health: {then: [{connect: {alpn: h2}}]}\n    to: 10.0.0.1:80\n";
+    let pool = uniproxy_config::from_yaml(src, "t.yaml").unwrap().tcp.remove(0).pool;
+    let acls = AclSet::new();
+    let mut checks = ChecksBuilder::new(&pool.health, &pool.backend_tls, &acls).unwrap();
+    assert!(checks.add(&pool.backends[0], 1, &mut TlsBuilder::new(None)).unwrap_err().contains("alpn needs TLS"));
     let grpc = HealthCheck {
         kind: CheckKind::Grpc { service: String::new() },
         then: vec![CheckLink { connect: LinkConnect { alpn: Some("http/1.1".into()), ..LinkConnect::default() }, probe: HealthCheck::tcp() }],

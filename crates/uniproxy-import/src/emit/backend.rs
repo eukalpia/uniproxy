@@ -5,7 +5,7 @@ use super::server_socket::server_socket;
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{Backend, ProxyProtocol, ProxyV2, Replicas, ServerCookie, Sni, TlsVersion};
+use uniproxy_config::model::{Backend, Distinct, ProxyProtocol, ProxyV2, Replicas, ServerCookie, ServerResolve, Sni, TlsVersion};
 
 /// Backends of a route. The short form is used only for an address with default settings.
 pub(super) fn backends(list: &[Backend]) -> String {
@@ -60,6 +60,9 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if b.replicas != Replicas::One {
                     let _ = write!(s, ", replicas: {}", b.replicas.count());
                 }
+                if let Some(r) = b.resolve.as_deref() {
+                    let _ = write!(s, ", resolve: {{{}}}", resolve(r));
+                }
                 if b.disabled {
                     s.push_str(", disabled: true");
                 }
@@ -87,6 +90,12 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 }
                 if let Some(m) = b.max_reuse {
                     let _ = write!(s, ", max_reuse: {m}");
+                }
+                if let Some(most) = b.pool_max_conn {
+                    let _ = write!(s, ", pool_max_conn: {}", most.map_or(-1, i64::from));
+                }
+                if let Some(d) = b.pool_purge_delay {
+                    let _ = write!(s, ", pool_purge_delay: {}", quote(&format_ms(d.as_millis() as u64)));
                 }
                 if b.strict_max_connections {
                     s.push_str(", strict_max_connections: true");
@@ -188,4 +197,23 @@ fn version_text(v: TlsVersion) -> &'static str {
         TlsVersion::Tls12 => "1.2",
         TlsVersion::Tls13 => "1.3",
     }
+}
+
+fn resolve(r: &ServerResolve) -> String {
+    let mut said = Vec::new();
+    if let Some(family) = r.prefer {
+        said.push(format!("prefer: {}", super::dns::family(family)));
+    }
+    if let Some(nets) = &r.networks {
+        said.push(format!("networks: {}", super::dns::networks(nets)));
+    }
+    if r.ignore_weight {
+        said.push("ignore_weight: true".into());
+    }
+    match r.distinct {
+        Distinct::No => {}
+        Distinct::Prefer => said.push("distinct: prefer".into()),
+        Distinct::Always => said.push("distinct: true".into()),
+    }
+    said.join(", ")
 }

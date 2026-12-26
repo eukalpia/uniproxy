@@ -2,7 +2,9 @@
 
 use crate::support;
 use std::time::Duration;
+use support::h2s::{H2Backend, h2_backend};
 use support::*;
+use uniproxy_h2conn::Event;
 use uniproxy_http::HttpOptions;
 use uniproxy_rt as rt;
 
@@ -72,5 +74,46 @@ fn pool_purge_delay_ends_an_idle_connection_in_time() {
         assert_eq!(requests(p, 1, Some(Duration::from_millis(1800))).await, [200]);
         assert_eq!(requests(p, 1, None).await, [200]);
         assert_eq!(b.connections.get(), 2, "the idle connection was too old");
+    });
+}
+
+/// A proxy before a server of HTTP/2, with `max` among what is said of that.
+fn before_h2(max: &str) -> (H2Backend, std::net::SocketAddr) {
+    let b = h2_backend(|c, ev| {
+        if let Some(Event::Request { stream, end_stream: true, .. }) = ev {
+            c.answer(*stream, b"hi");
+        }
+    });
+    let p = proxy(&format!("sites:\n  a.test:\n    health: off\n    to: [{{addr: \"h2c://{}\"{max}}}]\n", b.addr), HttpOptions::default());
+    (b, p)
+}
+
+/// A shared connection of HTTP/2 keeps to it as well.
+#[test]
+fn max_reuse_ends_a_shared_connection_after_that_many_requests() {
+    rt::block_on(async {
+        for (max, connections) in [("", 1), (", max_reuse: 2", 3), (", max_reuse: 0", 7), (", max_reuse: 100", 1)] {
+            let (b, p) = before_h2(max);
+            assert_eq!(requests(p, 7, None).await, [200; 7], "{max}");
+            assert_eq!(b.connections.get(), connections, "{max}");
+        }
+    });
+}
+
+/// Many at once are all answered, on as many connections as that takes and not one after the other.
+#[test]
+fn a_burst_spreads_over_connections_that_are_of_little_use_each() {
+    rt::block_on(async {
+        for (max, least) in [(", max_reuse: 1", 10), (", max_reuse: 0", 20)] {
+            let (b, p) = before_h2(max);
+            let all = client(move || {
+                let mut c = support::h2c::Client::connect(p);
+                let ids: Vec<u32> = (0..20).map(|_| c.send("GET", "a.test", "/", &[], None)).collect();
+                ids.into_iter().map(|id| c.read(id).status).collect::<Vec<_>>()
+            })
+            .await;
+            assert_eq!(all, [200; 20], "{max}");
+            assert!((least..=20).contains(&b.connections.get()), "{max}: {}", b.connections.get());
+        }
     });
 }

@@ -22,6 +22,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "tfo",
     "mss",
     "interface",
+    "namespace",
     "v4v6",
     "v6only",
     "transparent",
@@ -35,6 +36,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "max_connections",
     "max_connections_per_second",
     "idle_ping",
+    "socket_stats",
     "mode",
     "user",
     "group",
@@ -45,6 +47,7 @@ const IP_KEYS: &[&str] = &[
     "tfo",
     "mss",
     "interface",
+    "namespace",
     "v4v6",
     "v6only",
     "transparent",
@@ -208,6 +211,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         plain_typed(d, n, INT_MSG, |s| count_in(s, "mss", 88, 65535)).map(Some)
     });
     let interface = field(d, entries, "interface", None, |d, n| typed(d, n, parse_interface).map(Some));
+    let namespace = field(d, entries, "namespace", None, |d, n| typed(d, n, parse_namespace).map(Some));
     let v4v6 = field(d, entries, "v4v6", false, bool_value);
     let v6only = field(d, entries, "v6only", false, bool_value);
     let transparent = field(d, entries, "transparent", false, bool_value);
@@ -219,6 +223,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     });
     let keepalive = field(d, entries, "keepalive", None, decode_keepalive);
     let nolinger = field(d, entries, "nolinger", false, bool_value);
+    let socket_stats = field(d, entries, "socket_stats", false, bool_value);
     let proxy_protocol = field(d, entries, "proxy_protocol", AcceptProxy::No, |d, n| {
         decode_accept_proxy(d, n, |d, n| typed(d, n, parse_accept).map(|()| true))
     });
@@ -241,6 +246,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         tfo: tfo?,
         mss: mss?,
         interface: interface?,
+        namespace: namespace?,
         v4v6,
         v6only,
         transparent: transparent?,
@@ -255,6 +261,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         max_connections_per_second: per_second?,
         idle_ping: idle_ping?,
         proto: proto?,
+        socket_stats: socket_stats?,
         mode: mode?,
         user: user?,
         group: group?,
@@ -335,6 +342,14 @@ pub(super) fn parse_interface(s: &str) -> Result<String, ValueError> {
             message: format!("имя интерфейса должно быть до 15 символов без пробелов: \"{s}\""),
             hint: None,
         });
+    }
+    Ok(s.to_string())
+}
+
+/// Имя сетевого пространства имён, как у `ip netns`: это имя файла.
+pub(super) fn parse_namespace(s: &str) -> Result<String, ValueError> {
+    if s.is_empty() || s.len() > 255 || matches!(s, "." | "..") || s.contains(['/', '\0']) || s.contains(char::is_whitespace) {
+        return Err(ValueError { message: format!("namespace: имя, как его показывает ip netns list, а не \"{s}\""), hint: None });
     }
     Ok(s.to_string())
 }

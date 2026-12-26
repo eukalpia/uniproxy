@@ -293,3 +293,25 @@ fn a_name_that_depends_on_an_answer_is_looked_up_when_that_is_here() {
     let bob = Lookup { resolvers: "mydns".into(), name: "bob".into(), ipv4_first: true };
     assert_eq!((edits.suspended(), edits.wanted()), (Some(Suspend::Lookup), Some(&Question::Address(bob))));
 }
+
+#[test]
+fn a_priority_is_an_expression_and_is_cut_to_its_limits() {
+    let of = |lines: &[&str]| {
+        let rs = parse(Phase::Request, lines).expect("parses");
+        run(&rs, &TestCtx::get("/a").header("x", "-7")).1.priority().map(|p| (p.class(), p.offset_ms()))
+    };
+    assert_eq!(of(&["allow"]), None);
+    assert_eq!(of(&["set-priority-class int(5)"]), Some((5, 0)));
+    assert_eq!(of(&["set-priority-class req.hdr(x)", "set-priority-offset int(1500)"]), Some((-7, 1500)));
+    assert_eq!(of(&["set-priority-class int(1)", "set-priority-class int(2)"]), Some((2, 0)), "the last one counts");
+    assert_eq!(of(&["set-priority-class int(9999)", "set-priority-offset int(-99999999)"]), Some((2047, -524_287)));
+    // Beyond 32 bits, where HAProxy keeps the low half of the number.
+    assert_eq!(of(&["set-priority-class int(4294967297)"]), Some((2047, 0)));
+    assert_eq!(of(&["set-priority-class req.hdr(none)"]), None, "no value changes nothing");
+    // What the rules after it see.
+    assert_eq!(of(&["set-priority-class int(3)", "set-priority-offset prio_class,mul(10)"]), Some((3, 30)));
+
+    assert_eq!(msg(Phase::Request, "set-priority-class"), "'set-priority-class' needs a <expr> argument");
+    assert_eq!(msg(Phase::Request, "set-priority-offset int(1) x"), "unexpected argument 'x'");
+    assert_eq!(msg(Phase::Response, "set-priority-class int(1)"), "'set-priority-class' is not valid in http-response rules");
+}

@@ -23,6 +23,10 @@ pub struct Timeouts {
     /// (HAProxy `timeout client-fin`, `server-fin`; только в туннеле). `None` — как до того.
     pub client_fin: Option<Duration>,
     pub server_fin: Option<Duration>,
+    /// HAProxy `option independent-streams` фронтенда и бэкенда: молчание этой стороны считается только по
+    /// тому, что она сама прислала. Иначе и то, что уходит ей, продлевает ожидание.
+    pub client_independent: bool,
+    pub server_independent: bool,
 }
 
 impl Timeouts {
@@ -42,6 +46,8 @@ impl Default for Timeouts {
             client: None,
             client_fin: None,
             server_fin: None,
+            client_independent: false,
+            server_independent: false,
         }
     }
 }
@@ -56,6 +62,7 @@ pub struct TcpTimeouts {
     pub queue: Duration,
     /// Как в [`Timeouts`]: `None` — как `idle`.
     pub server_fin: Option<Duration>,
+    pub server_independent: bool,
 }
 
 /// Таймауты клиента TCP-listener-а (HAProxy `timeout client`, `client-fin`).
@@ -66,4 +73,5 @@ pub struct TcpClientTimeouts {
     /// Как в [`Timeouts`]: `None` — как `idle`.
     pub client: Option<Duration>,
     pub client_fin: Option<Duration>,
+    pub client_independent: bool,
 }

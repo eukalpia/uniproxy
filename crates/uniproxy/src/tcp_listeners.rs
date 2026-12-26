@@ -13,16 +13,22 @@ use uniproxy_core::health::{Checks, ChecksBuilder};
 use uniproxy_core::lb::{Addrs, Algo, Pool, PoolOptions, ServerSpec};
 use uniproxy_core::meter::{Listener, RouteListener};
 use uniproxy_core::pipe::Patience;
+use uniproxy_core::sockets::Socket;
 use uniproxy_core::tcp::{Handshake, TcpProxyConfig};
 use uniproxy_core::tcp_rules::{EntryInput, EntryTarget, PoolInput, StickLines, TcpRules, ThenInput, Tuning};
 use uniproxy_http::FrontId;
 use uniproxy_rt::{Runtime, SharedListener, note};
 
 use crate::services::{Common, alert_of};
+use crate::tracks::Tracker;
 use crate::{servers, sockopts};
 
 /// One TCP listener, resolved and ready to run on every thread.
 pub(crate) struct Tcp {
+    /// As `track` calls `pool`.
+    pub(crate) name: Option<String>,
+    /// Its servers that track another one.
+    pub(crate) trackers: Vec<Tracker>,
     /// The pools with a `server_state` file of their own, by their statistics name.
     pub(crate) state_files: Vec<(String, std::path::PathBuf)>,
     pub(crate) shared: SharedListener,
@@ -38,6 +44,8 @@ pub(crate) struct Tcp {
     pub(crate) guid: Option<Box<str>>,
     /// The filters at work, for the runtime API.
     pub(crate) filters: Arc<[uniproxy_config::filters::Filter]>,
+    /// `socket_stats`
+    pub(crate) socket: Option<Arc<Socket>>,
 }
 
 /// The routes that have a pool of their own, in order: they are the pools after the default one.
@@ -91,6 +99,7 @@ impl Tcp {
             guid: self.guid.clone(),
             routes: self.routes.iter().map(|r| RouteListener { name: r.name.clone(), pool: r.pool.clone(), number: r.number, guid: r.guid.clone() }).collect(),
             filters: self.filters.clone(),
+            socket: self.socket.clone(),
         }
     }
 }
@@ -200,7 +209,16 @@ pub(crate) fn build_pool(all: &Common<'_>, label: &str, name: &str, t: &TcpListe
         hash: uniproxy_core::lb::hash_options(&p.hash),
     };
     let pool = Pool::with_options(specs, algo, opts);
+    let id = own_pools(t).find(|r| std::ptr::eq(&r.pool, p)).map_or(t.ident.id, |r| r.ident.id);
+    pool.is_of(uniproxy_core::lb::Origin { name: name.into(), id, is_http: false, listener: sockopts::listener(&t.listen, &t.listen_opts).ok().map(|(addr, _)| addr) });
     Ok(Built { pool, checks: checks.done(), starts, wanted, tuning: tuning_of(t, p) })
+}
+
+/// The servers of `p` that have `track`, as they are in `b`, which was built of it.
+fn trackers_of(p: &TcpPool, b: &Built) -> Vec<Tracker> {
+    let servers = b.pool.servers();
+    let of = |(b_, first): (&uniproxy_config::model::Backend, &usize)| Some(Tracker { server: servers.get(*first)?.clone(), track: b_.track.clone()?, pool: b.pool.clone() });
+    p.backends.iter().zip(&b.starts).filter_map(of).collect()
 }
 
 /// Builds a TCP listener with its pools and rules. Fails with the message of the first error.
@@ -253,6 +271,7 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
     let limits = uniproxy_core::gate::Frontend { max_connections: t.max_connections, max_per_second: t.max_connections_per_second.unwrap_or(0), tls: tls.is_some() };
     let gate = uniproxy_core::gate::Gate::of(format!("tcp:{}", shared.local_addr()), limits, global.clone());
     gate.attach(shared.close_handle());
+    let trackers = std::iter::once(&t.pool).chain(own_pools(t).map(|r| &r.pool)).zip(&built).flat_map(|(p, b)| trackers_of(p, b)).collect();
     let mut built = built.into_iter();
     let default = built.next().ok_or("no default pool")?;
     let routes = own_pools(t)
@@ -274,7 +293,12 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
             _ => None,
         })
         .collect();
+    let names = &t.listen_opts.names;
+    let socket = t.listen_opts.socket_stats.then(|| Arc::new(Socket::alone(gate.name(), names.name.as_deref(), names.id, shared.local_addr())));
     Ok(Tcp {
+        name: t.name.clone(),
+        trackers,
+        socket,
         state_files,
         filters: uniproxy_config::filters::of_listener(all.config, t),
         number: t.ident.id,

@@ -79,7 +79,7 @@ pub(crate) fn finished(
     if let Some(t) = txn {
         // Nobody has failed a client that left before there was a response.
         t.stick.answered(if ex.left_early() { 0 } else { ex.status });
-        t.stick.count_bytes(ex.bytes_in, ex.bytes_out.get());
+        t.stick.moved_so_far(Some(ex.bytes_in), Some(ex.bytes_out.get()));
     } else if let Some(stick) = &conn.stick {
         // A client that was too slow has made no mistake (as in HAProxy).
         stick.refused_request(if ex.status == 408 { 0 } else { ex.status });
@@ -155,11 +155,22 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     fe.response(ex.status);
     fe.bytes_in(ex.bytes_in);
     fe.bytes_out(ex.bytes_out.get());
-    match ex.status {
-        _ if ex.denied => fe.denied(),
-        429 => fe.denied(),
-        400..=499 if matches!(ex.term, "PR" | "PT" | "cR" | "CR") => fe.error(),
-        _ => {}
+    let (denied, error) = match ex.status {
+        _ if ex.denied => (true, false),
+        429 => (true, false),
+        400..=499 => (false, matches!(ex.term, "PR" | "PT" | "cR" | "CR")),
+        _ => (false, false),
+    };
+    if denied {
+        fe.denied();
+    }
+    if error {
+        fe.error();
+    }
+    if let Some(socket) = conn.session.counted_at() {
+        socket.moved(ex.bytes_in, ex.bytes_out.get());
+        denied.then(|| socket.denied());
+        error.then(|| socket.error());
     }
     let Some(r) = route else { return };
     count_at_servers(w, r, ex, now_ms, came.active(rt::now()));

@@ -43,12 +43,12 @@ fn parse(args: &[Word], http: bool, socks4: bool) -> Result<(LinkConnect, Option
             "ssl" => o.ssl = true,
             "port" => {
                 let v = value()?;
-                o.port = Some(port(v)?);
+                (o.port, o.port_expr) = port(v)?;
                 i += 1;
             }
             "addr" => {
                 let v = value()?;
-                o.addr = Some(ip(v)?);
+                o.at = Some(place(v)?);
                 i += 1;
             }
             "sni" => {
@@ -57,10 +57,7 @@ fn parse(args: &[Word], http: bool, socks4: bool) -> Result<(LinkConnect, Option
             }
             "alpn" => {
                 let v = value()?;
-                o.alpn = Some(match v {
-                    "h2" | "http/1.1" => v.to_string(),
-                    _ => return Err(format!("'alpn' : unsupported protocol '{v}' (UniProxy offers h2 and http/1.1).")),
-                });
+                o.alpn = Some(protocols(v).ok_or_else(|| format!("'alpn' {v}: names of protocols with commas between them are expected."))?);
                 i += 1;
             }
             "comment" => {
@@ -69,14 +66,14 @@ fn parse(args: &[Word], http: bool, socks4: bool) -> Result<(LinkConnect, Option
             }
             "proto" => {
                 let v = value()?;
-                if !http {
-                    return Err("'proto' is not supported in tcp-check connect: the check is TCP only.".into());
-                }
-                o.h2 = Some(match v {
-                    "h2" => true,
-                    "h1" => false,
+                match v {
+                    // The bytes as they are, which is what a TCP check sends.
+                    "none" if !http => {}
+                    _ if !http => return Err("'proto' other than none is not supported in tcp-check connect: the check is TCP only.".into()),
+                    "h2" => o.h2 = Some(true),
+                    "h1" => o.h2 = Some(false),
                     _ => return Err(format!("'proto' {v} is not supported in http-check connect (UniProxy checks with h2 or HTTP/1.1).")),
-                });
+                }
                 i += 1;
             }
             other => {
@@ -92,7 +89,9 @@ fn parse(args: &[Word], http: bool, socks4: bool) -> Result<(LinkConnect, Option
 struct Opts {
     default: bool,
     port: Option<u16>,
-    addr: Option<IpAddr>,
+    port_expr: Option<String>,
+    /// `addr`, which may have a port: that counts if `port` gives none.
+    at: Option<(IpAddr, Option<u16>)>,
     ssl: bool,
     sni: Option<String>,
     alpn: Option<String>,
@@ -106,7 +105,12 @@ impl Opts {
     fn finish(self, socks4: bool) -> Result<(LinkConnect, Option<bool>), String> {
         // `default` alone is the check's own connection; with other options it is the check's
         // parameters for what they do not set, which the model cannot tell apart from unset.
-        let others = self.port.is_some() || self.addr.is_some() || self.ssl || self.sni.is_some() || self.alpn.is_some() || self.send_proxy || (self.via_socks4 && socks4) || self.comment.is_some();
+        // The model has one of the two: an expression that gives no port leaves that of the address in HAProxy.
+        let port = self.port.or(self.at.and_then(|(_, port)| port).filter(|_| self.port_expr.is_none()));
+        if self.port_expr.is_some() && self.at.is_some_and(|(_, port)| port.is_some()) {
+            return Err("'port' with an expression and 'addr' with a port of its own are not converted together.".into());
+        }
+        let others = port.is_some() || self.port_expr.is_some() || self.at.is_some() || self.ssl || self.sni.is_some() || self.alpn.is_some() || self.send_proxy || (self.via_socks4 && socks4) || self.comment.is_some();
         if self.alpn.is_some() && !self.ssl && !self.default {
             return Err("'alpn' needs 'ssl': without TLS HAProxy does not use it.".into());
         }
@@ -115,8 +119,9 @@ impl Opts {
         } else {
             LinkConnect {
                 default: false,
-                port: self.port,
-                addr: self.addr,
+                port,
+                port_expr: self.port_expr,
+                addr: self.at.map(|(ip, _)| ip),
                 tls: if self.default { self.ssl.then_some(true) } else { Some(self.ssl) },
                 sni: self.sni,
                 alpn: self.alpn,
@@ -129,16 +134,29 @@ impl Opts {
     }
 }
 
-/// `port`: a number from 1 to 65535. A sample expression is not supported.
-fn port(v: &str) -> Result<u16, String> {
+/// `port`: a number from 1 to 65535, or an expression.
+fn port(v: &str) -> Result<(Option<u16>, Option<String>), String> {
     match v.parse::<u16>() {
-        Ok(p) if p >= 1 => Ok(p),
+        Ok(p) if p >= 1 => Ok((Some(p), None)),
         _ if v.bytes().all(|b| b.is_ascii_digit()) => Err(format!("'port' expects a valid TCP port (from range 1 to 65535), got {v}.")),
-        _ => Err(format!("'port' {v}: only a number is supported, a sample expression is not (UniProxy has no port expressions in checks).")),
+        _ => match uniproxy_acl::cond::AclSet::new().expr(v) {
+            Ok(_) => Ok((None, Some(v.to_string()))),
+            Err(e) => Err(format!("'port' {v}: {}", e.message)),
+        },
     }
 }
 
-/// `addr`: an IP address, without a port.
-fn ip(v: &str) -> Result<IpAddr, String> {
-    v.trim_start_matches('[').trim_end_matches(']').parse().map_err(|_| format!("'addr' {v}: only an IP address is supported, not a name or a port."))
+/// `addr`: an IP address, with a port or without.
+fn place(v: &str) -> Result<(IpAddr, Option<u16>), String> {
+    if let Ok(at) = v.parse::<std::net::SocketAddr>() {
+        return Ok((at.ip(), Some(at.port()).filter(|port| *port > 0)));
+    }
+    let ip = v.trim_start_matches('[').trim_end_matches(']').parse();
+    ip.map(|ip| (ip, None)).map_err(|_| format!("'addr' {v}: only an IP address is supported, not a name."))
+}
+
+/// The list of `alpn`, if it is one.
+pub(super) fn protocols(v: &str) -> Option<String> {
+    let good = v.split(',').all(|name| (1..=255).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_graphic()));
+    good.then(|| v.to_string())
 }

@@ -2,12 +2,13 @@
 //! picks DNS servers per domain. So the most used section (by servers) becomes the main block, and
 //! every other section becomes a zone for each host name that uses it. A name without `resolvers`
 //! next to others is resolved by the system, as HAProxy does at start: a zone with `servers: system`.
+//! A server that wants other addresses first than its block gives says so itself (`resolve`).
 
-use crate::interp::{Ctx, HttpAction, Proxy};
+use crate::interp::{Ctx, HttpAction, Proxy, Server};
 use crate::resolvers::ResolversDef;
 use std::collections::HashMap;
 use std::time::Duration;
-use uniproxy_config::model::{Address, Dns, DnsHold, IpFamily, IpNet, Resolver};
+use uniproxy_config::model::{Address, Distinct, Dns, DnsHold, IpFamily, IpNet, Resolver, Replicas, ServerResolve};
 
 /// HAProxy `hold nx|refused|timeout|other`, по умолчанию 30s.
 const HOLD_DEFAULT: Duration = Duration::from_secs(30);
@@ -25,7 +26,7 @@ struct Host {
     line: usize,
     /// Секция `resolvers`; `None` — сервер без `resolvers`.
     section: Option<String>,
-    /// Эффективные `resolve-prefer` (по умолчанию ipv6, как в HAProxy) и `resolve-net`.
+    /// `resolve-prefer` (по умолчанию ipv6, как в HAProxy) и `resolve-net` первого сервера с этим именем.
     prefer: IpFamily,
     net: Vec<IpNet>,
     /// Серверов с этим именем: по ним выбирается основной блок.
@@ -112,16 +113,9 @@ fn of_servers(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, acme_chec
         return Dns::default();
     };
     let main_hosts: Vec<&Host> = hosts.iter().filter(|h| h.section.as_deref() == Some(main.as_str())).collect();
-    // Блок основной секции — один на все её имена: у них должны совпадать прочие параметры.
     let Some(first) = main_hosts.first() else {
         return Dns::default();
     };
-    for h in &main_hosts[1..] {
-        if h.prefer != first.prefer || h.net != first.net {
-            cx.diags.error(h.line, format!("resolve-prefer или resolve-net у имени {} отличаются от имени {}: в одном блоке dns они общие", h.name, first.name));
-            return Dns::default();
-        }
-    }
     let Some(main_def) = defs.get(&main) else {
         return Dns::default();
     };
@@ -140,7 +134,7 @@ fn of_servers(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, acme_chec
     dns
 }
 
-/// Одно имя — один набор параметров. Конфликт — ошибка на строке второго сервера.
+/// Одно имя — одна секция. Конфликт — ошибка на строке второго сервера.
 fn add_server(
     hosts: &mut Vec<Host>,
     name: String,
@@ -160,9 +154,36 @@ fn add_server(
             line,
             format!("имя {name} задано и {}, и {}: UniProxy выбирает DNS-серверы по имени, одно имя — один набор", what(&h.section), what(&section)),
         );
-    } else if h.prefer != prefer || h.net != net {
-        cx.diags.error(line, format!("resolve-prefer или resolve-net у серверов имени {name} различаются: UniProxy задаёт их на имя"));
     }
+}
+
+/// What `s`, one of `servers` of a backend, wants of its name and does not get from `dns`. Without
+/// `resolvers` nothing does it in HAProxy either: the system is asked once, and its first address taken.
+pub(super) fn wish(s: &Server, servers: &[&Server], dns: &Dns) -> Option<Box<ServerResolve>> {
+    let of = |s: &Server| match (&s.addr, &s.params.dns.resolvers) {
+        (Some(Address::Name { host, .. }), Some(_)) => Some(host.to_ascii_lowercase()),
+        _ => None,
+    };
+    let host = of(s)?;
+    let below = |zone: &str| host.strip_suffix(zone).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+    let block = dns.zones.iter().filter(|(zone, _)| below(zone)).max_by_key(|(zone, _)| zone.len()).map_or(&dns.main, |(_, r)| r);
+    let said = &s.params.dns;
+    let prefer = said.prefer.map_or(IpFamily::V6, |(f, _)| f);
+    let networks = said.net.as_ref().map_or_else(Vec::new, |(n, _)| n.clone());
+    // The records of an SRV name, and the addresses of one that stands for several servers, are different ones.
+    let alone = s.replicas != Replicas::One || servers.iter().filter(|other| of(other).as_ref() == Some(&host)).count() < 2;
+    let wish = ServerResolve {
+        prefer: (prefer != block.prefer).then_some(prefer),
+        networks: (networks != block.networks).then_some(networks),
+        ignore_weight: said.ignore_weight && matches!(s.replicas, Replicas::Records(_)),
+        distinct: match said.may_share {
+            _ if alone => Distinct::No,
+            true => Distinct::Prefer,
+            false => Distinct::Always,
+        },
+        apart: Vec::new(),
+    };
+    (wish != ServerResolve::default()).then(|| Box::new(wish))
 }
 
 fn what(section: &Option<String>) -> String {

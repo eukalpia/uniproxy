@@ -1,11 +1,9 @@
 //! `limits.max_checks` (HAProxy `tune.max-checks-per-thread`): how many checks run at a time on a
 //! thread. The others wait for their turn, and their timeouts begin with it.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::future::poll_fn;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::task::{Poll, Waker};
+
+use super::turns::{Turn, Turns};
 
 /// 0: any number.
 static MOST: AtomicU32 = AtomicU32::new(0);
@@ -15,50 +13,15 @@ pub fn set_most(checks: u32) {
     MOST.store(checks, Relaxed);
 }
 
-#[derive(Default)]
-struct Crowd {
-    running: u32,
-    waiting: VecDeque<Waker>,
-}
-
 thread_local! {
-    static CROWD: RefCell<Crowd> = RefCell::default();
+    static CROWD: Turns = Turns::default();
 }
 
-/// The place of a check that runs.
-pub(super) struct Place;
-
-impl Place {
-    /// Waits for one. `None` without a limit.
-    pub async fn wait() -> Option<Place> {
-        if MOST.load(Relaxed) == 0 {
-            return None;
-        }
-        poll_fn(|cx| {
-            CROWD.with_borrow_mut(|crowd| {
-                let most = MOST.load(Relaxed);
-                if most == 0 || crowd.running < most {
-                    crowd.running += 1;
-                    return Poll::Ready(());
-                }
-                crowd.waiting.push_back(cx.waker().clone());
-                Poll::Pending
-            })
-        })
-        .await;
-        Some(Place)
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        // All of them are woken: one that has gone meanwhile must not keep the others waiting. (They
-        // are as many as there are servers, and come here once a check.)
-        let waiting = CROWD.with_borrow_mut(|crowd| {
-            crowd.running -= 1;
-            std::mem::take(&mut crowd.waiting)
-        });
-        waiting.into_iter().for_each(Waker::wake);
+/// The place of a check that runs. `None` without a limit.
+pub(super) async fn place() -> Option<Turn> {
+    match MOST.load(Relaxed) {
+        0 => None,
+        most => Some(CROWD.with(|crowd| crowd.wait(most)).await),
     }
 }
 
@@ -80,13 +43,13 @@ mod tests {
                 set_most(most);
                 let (now, peak, done) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
                 let given_up = rt::spawn(async {
-                    let _place = Place::wait().await;
+                    let _place = place().await;
                     std::future::pending::<()>().await;
                 });
                 for _ in 0..20 {
                     let (now, peak, done) = (now.clone(), peak.clone(), done.clone());
                     rt::spawn(async move {
-                        let _place = Place::wait().await;
+                        let _place = place().await;
                         now.set(now.get() + 1);
                         peak.set(peak.get().max(now.get()));
                         rt::sleep(Duration::from_millis(2)).await;

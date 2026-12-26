@@ -424,6 +424,7 @@ fn proxy_route(
     // `http-reuse never`: no idle connection is kept, so no connection is shared by two clients.
     if back.reuse_never.is_some() {
         proxy.pool_max_conn = Some(0);
+        backends_out.iter_mut().for_each(|b| b.pool_max_conn = None);
     }
     // Only those who come from another proxy pass it over.
     proxy.be_unpublished = back.persist.be_unpublished.is_some() && !std::ptr::eq(front, back);
