@@ -16,6 +16,8 @@ pub struct ServerSocket {
     pub transparent: Option<Transparent>,
     /// Интерфейс, через который идти, что бы ни говорили маршруты (`source ... interface`; Linux).
     pub interface: Option<String>,
+    /// Сетевое пространство имён, из которого подключаться (HAProxy `namespace`; Linux).
+    pub namespace: Option<String>,
     /// Keep-alive TCP (HAProxy `option srvtcpka`).
     pub keepalive: Option<TcpKeepAlive>,
     /// Закрывать сбросом (HAProxy `option nolinger`).
@@ -65,6 +67,7 @@ impl ServerSocket {
             source: from.source,
             transparent: from.transparent,
             interface: from.interface,
+            namespace: self.namespace.or_else(|| base.namespace.clone()),
             keepalive: self.keepalive.or_else(|| base.keepalive.clone()),
             nolinger: self.nolinger || base.nolinger,
             tcp_user_timeout: self.tcp_user_timeout.or(base.tcp_user_timeout),

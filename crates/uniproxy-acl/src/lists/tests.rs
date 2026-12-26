@@ -118,6 +118,36 @@ fn a_version_comes_into_force_at_one_stroke() {
     assert_eq!((0..9).filter(|_| l.prepare().is_ok()).count(), 8);
 }
 
+/// Expressions may begin to use a list while it is changed.
+#[test]
+fn a_way_that_comes_later_finds_every_entry() {
+    let l = list("10.0.0.1 first\n");
+    let version = l.prepare().unwrap();
+    l.add(Some(version), [(&b"10.0.0.2"[..], &b"next"[..])]).unwrap();
+    let networks = Way { method: Method::Ip, ..TEXT };
+    let w = l.way(networks).unwrap();
+    let ip = |last: u8| Probe::Ip(IpAddr::from([10, 0, 0, last]));
+    assert_eq!(value(&l, w, ip(1)).as_deref(), Some("first"));
+    l.commit(version).unwrap();
+    assert_eq!((value(&l, w, ip(1)), value(&l, w, ip(2)).as_deref()), (None, Some("next")));
+    // A version that has something else in it, which is no pattern for the way: nothing has changed then.
+    let version = l.prepare().unwrap();
+    assert!(l.add(Some(version), [(&b"x"[..], &b""[..])]).is_err());
+    // Here the new way comes when the entries are at hand and nobody has put them into the list yet.
+    let texts = Way { method: Method::Beg, ..TEXT };
+    let l = list("");
+    let entries = ["a", "b", "c"].map(str::as_bytes).into_iter().inspect(|key| {
+        if *key == b"b" {
+            l.way(texts).unwrap();
+        }
+    });
+    l.add(None, entries.map(|key| (key, &b"v"[..]))).unwrap();
+    let w = l.way(texts).unwrap();
+    for key in ["a", "b", "c"] {
+        assert_eq!(value(&l, w, Probe::Text(key.as_bytes())).as_deref(), Some("v"), "{key}");
+    }
+}
+
 #[test]
 fn a_name_is_one_list() {
     let lists = Lists::default();

@@ -156,6 +156,10 @@
                       ],
                       "description": "Проверка агентом этого сервера; off — без агента (no-agent-check)."
                     },
+                    "alpn": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
                     "downinter": {
                       "$ref": "#/$defs/duration"
                     },
@@ -207,6 +211,9 @@
                       "maximum": 65535,
                       "minimum": 1,
                       "type": "integer"
+                    },
+                    "reuse": {
+                      "type": "boolean"
                     },
                     "rise": {
                       "minimum": 1,
@@ -317,10 +324,19 @@
                 "shutdown-backup-sessions"
               ]
             },
+            "pool_max_conn": {
+              "description": "Сколько простаивающих соединений к этому серверу держать на весь процесс; -1 — без лимита. Без ключа — как у маршрута (HAProxy pool-max-conn).",
+              "minimum": -1,
+              "type": "integer"
+            },
             "pool_name": {
               "description": "Формат, например %[req.hdr(x-user)]: общие соединения только у запросов, для которых он даёт одно и то же (HAProxy pool-conn-name). Только HTTP-маршруты.",
               "minLength": 1,
               "type": "string"
+            },
+            "pool_purge_delay": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько простаивающее соединение ждёт нового запроса. Без ключа — как у маршрута (HAProxy pool-purge-delay)."
             },
             "proxy_v2": {
               "additionalProperties": false,
@@ -370,6 +386,41 @@
               "maximum": 1000,
               "minimum": 1,
               "type": "integer"
+            },
+            "resolve": {
+              "additionalProperties": false,
+              "description": "Что этот сервер сам хочет от адресов своего имени; остальное — как в dns (HAProxy resolve-prefer, resolve-net, resolve-opts).",
+              "properties": {
+                "distinct": {
+                  "default": false,
+                  "description": "У серверов одного имени в этом списке разные адреса: true — всегда (кому не хватило, тот без запросов), prefer — пока адресов хватает.",
+                  "enum": [
+                    true,
+                    false,
+                    "prefer"
+                  ]
+                },
+                "ignore_weight": {
+                  "default": false,
+                  "description": "Не брать веса из записей SRV.",
+                  "type": "boolean"
+                },
+                "networks": {
+                  "description": "Адреса из этих сетей идут первыми.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "prefer": {
+                  "description": "Какие адреса брать первыми.",
+                  "enum": [
+                    "ipv4",
+                    "ipv6"
+                  ]
+                }
+              },
+              "type": "object"
             },
             "send_proxy": {
               "description": "Заголовок PROXY protocol перед каждым новым соединением к этому серверу, с адресами клиента, чей запрос его открыл (HAProxy send-proxy, send-proxy-v2). По умолчанию off.",
@@ -645,7 +696,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript.",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,
@@ -681,11 +732,9 @@
               "type": "string"
             },
             "alpn": {
-              "description": "Протоколы в ALPN этого соединения. Только с ssl: true.",
-              "enum": [
-                "h2",
-                "http/1.1"
-              ]
+              "description": "Протоколы в ALPN этого соединения, через запятую. Только с ssl: true.",
+              "minLength": 1,
+              "type": "string"
             },
             "comment": {
               "description": "Текст к причине сбоя этого соединения.",
@@ -699,6 +748,11 @@
               "maximum": 65535,
               "minimum": 1,
               "type": "integer"
+            },
+            "port_expr": {
+              "description": "Порт как выражение. Вместо port.",
+              "minLength": 1,
+              "type": "string"
             },
             "send_proxy": {
               "description": "Заголовок PROXY на этом соединении.",
@@ -760,14 +814,18 @@
           "description": "Путь запроса как формат (uri-lf). Вместо path.",
           "type": "string"
         },
+        "send_comment": {
+          "description": "Текст к причине сбоя, если запрос не отправить (http-check send comment).",
+          "type": "string"
+        },
         "send_state": {
           "description": "Заголовок X-Haproxy-Server-State с состоянием сервера (http-check send-state).",
           "type": "boolean"
         },
         "tcp": {
-          "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt, expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
+          "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt (рядом может стоять comment), expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
           "items": {
-            "maxProperties": 1,
+            "maxProperties": 2,
             "minProperties": 1,
             "type": "object"
           },
@@ -1001,7 +1059,7 @@
           "$ref": "#/$defs/import"
         },
         "ips": {
-          "description": "IP-адреса как IP SAN (RFC 8738).",
+          "description": "IP-адреса как IP SAN (RFC 8738); у Let's Encrypt — только с профилем shortlived.",
           "items": {
             "minLength": 2,
             "type": "string"
@@ -1021,6 +1079,189 @@
         "acme"
       ],
       "type": "object"
+    },
+    "dnsProvider": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cloudflare": {
+              "additionalProperties": false,
+              "properties": {
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "token": {
+                  "description": "API Token с правами Zone:Read и DNS:Edit. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "zone_id": {
+                  "description": "Зона, если у токена нет права Zone:Read.",
+                  "pattern": "^[0-9A-Fa-f]{32}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "token"
+              ],
+              "type": "object"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
+            }
+          },
+          "required": [
+            "cloudflare"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
+            "rfc2136": {
+              "additionalProperties": false,
+              "properties": {
+                "algorithm": {
+                  "default": "hmac-sha256",
+                  "description": "Алгоритм ключа.",
+                  "enum": [
+                    "hmac-sha256",
+                    "hmac-sha384",
+                    "hmac-sha512"
+                  ]
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "key": {
+                  "description": "Имя ключа TSIG.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "secret": {
+                  "description": "Ключ TSIG в base64. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "server": {
+                  "description": "IP или IP:порт сервера имён, который принимает обновления (RFC 2136). Порт по умолчанию 53.",
+                  "minLength": 2,
+                  "type": "string"
+                },
+                "zone": {
+                  "description": "Зона. Не задана — её называет сам сервер.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "server",
+                "key",
+                "secret"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "rfc2136"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acme_dns": {
+              "additionalProperties": false,
+              "properties": {
+                "accounts": {
+                  "description": "JSON по доменам: {\"example.com\": {\"username\", \"password\", \"subdomain\"}}; \"*\" — для остальных. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "ca": {
+                  "description": "PEM с корнями, которым верить, вместо публичных.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "url": {
+                  "description": "Адрес acme-dns.",
+                  "pattern": "^https?://",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url",
+                "accounts"
+              ],
+              "type": "object"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
+            }
+          },
+          "required": [
+            "acme_dns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
+            "webhook": {
+              "additionalProperties": false,
+              "properties": {
+                "ca": {
+                  "description": "PEM с корнями, которым верить, вместо публичных.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "password": {
+                  "description": "Пароль для Authorization: Basic. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "token": {
+                  "description": "Authorization: Bearer. env:ИМЯ или file:ПУТЬ.",
+                  "pattern": "^(env|file):.+",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "Ваш сервис: POST <url>/present и <url>/cleanup с {\"fqdn\", \"value\"} (как httpreq в lego).",
+                  "pattern": "^https?://",
+                  "type": "string"
+                },
+                "user": {
+                  "description": "Имя для Authorization: Basic.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "webhook"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Кто пишет TXT-запись для dns-01 и убирает её: ровно один провайдер."
     },
     "duration": {
       "pattern": "^[1-9][0-9]*(ms|s|m|h)$",
@@ -1357,8 +1598,12 @@
           "type": "boolean"
         },
         "acme_dns_delay": {
-          "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). Обязательна с dns-01, больше нуля.",
+          "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). С dns-01 нужна она, acme_dns_cli, acme_dns_check или acme_dns_provider.",
           "type": "string"
+        },
+        "acme_dns_provider": {
+          "$ref": "#/$defs/dnsProvider",
+          "description": "С acme_challenge: dns-01: кто пишет и убирает TXT-запись."
         },
         "acme_dns_timeout": {
           "description": "Сколько ждать сигнала или записи, прежде чем отказаться (dns-timeout, 10m). Не входит в срок заказа.",
@@ -1420,6 +1665,11 @@
           "description": "Имя провайдера DNS для внешней программы (provider-name).",
           "maxLength": 256,
           "type": "string"
+        },
+        "acme_reuse_key": {
+          "default": false,
+          "description": "Новый сертификат с ключом прежнего (reuse-key в HAProxy).",
+          "type": "boolean"
         },
         "acme_scheduler": {
           "default": "auto",
@@ -1610,6 +1860,57 @@
           "required": [],
           "type": "object"
         },
+        "on_demand": {
+          "additionalProperties": false,
+          "description": "Сертификаты по требованию для сайтов с tls: on_demand (on_demand_tls в Caddy).",
+          "properties": {
+            "ask": {
+              "description": "Ваш сервис: GET <ask>?domain=<имя>. Сертификат заказывается, только если он ответил 200.",
+              "pattern": "^https?://",
+              "type": "string"
+            },
+            "at_once": {
+              "default": 4,
+              "description": "Сколько заказов идёт одновременно.",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
+            "names": {
+              "default": 10000,
+              "description": "Сколько таких сертификатов хранится.",
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "per_hour": {
+              "default": 90,
+              "description": "Сколько заказов на новые имена в час. Продления не считаются.",
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "refused": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько помнится отказ ask. По умолчанию 1m."
+            },
+            "unused": {
+              "$ref": "#/$defs/duration",
+              "description": "Сертификат, который столько никто не просил, не продлевается. По умолчанию 720h."
+            },
+            "wait": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько рукопожатие ждёт сертификат. По умолчанию 30s."
+            }
+          },
+          "required": [
+            "ask"
+          ],
+          "type": "object"
+        },
         "session_cache": {
           "default": 20000,
           "description": "Сколько сеансов помнит кеш идентификаторов сеанса (tune.ssl.cachesize); 0 — кеша нет.",
@@ -1758,6 +2059,11 @@
             "agent": {
               "$ref": "#/$defs/agent"
             },
+            "alpn": {
+              "description": "Протоколы в ALPN проверки по TLS, через запятую (check-alpn). HTTP-проверка идёт по HTTP/2, если сервер выбрал h2.",
+              "minLength": 1,
+              "type": "string"
+            },
             "body": {
               "description": "Тело запроса проверки как текст.",
               "type": "string"
@@ -1800,6 +2106,38 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "external": {
+              "anyOf": [
+                {
+                  "description": "Путь от корня или имя программы. Без аргументов и без оболочки.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "description": "Путь от корня или имя, которое ищется в path (external-check command).",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "import": {
+                      "$ref": "#/$defs/import"
+                    },
+                    "path": {
+                      "description": "PATH программы (external-check path). По умолчанию /usr/bin:/bin.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "command"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "Проверка программой (вид external, option external-check): сервер здоров, если она кончилась с кодом 0 за timeout. Нужно run.external_checks."
             },
             "fall": {
               "minimum": 1,
@@ -1879,9 +2217,23 @@
               "minimum": 1,
               "type": "integer"
             },
+            "port_expr": {
+              "description": "Порт как выражение, например var(check.port) (connect port <expr>). Вместо port.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "reuse": {
+              "default": false,
+              "description": "HTTP-проверка не закрывает соединение и пользуется им в следующий раз (check-reuse-pool).",
+              "type": "boolean"
+            },
             "rise": {
               "minimum": 1,
               "type": "integer"
+            },
+            "send_comment": {
+              "description": "Текст к причине сбоя, если запрос не отправить (http-check send comment).",
+              "type": "string"
             },
             "send_proxy": {
               "description": "Заголовок PROXY в проверке (true, check-send-proxy) или без него (false). Без ключа: как трафик, если проверка идёт на адрес сервера.",
@@ -1905,9 +2257,9 @@
               "type": "boolean"
             },
             "tcp": {
-              "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt, expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
+              "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt (рядом может стоять comment), expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
               "items": {
-                "maxProperties": 1,
+                "maxProperties": 2,
                 "minProperties": 1,
                 "type": "object"
               },
@@ -1943,7 +2295,8 @@
                 "grpc",
                 "spop",
                 "udp",
-                "dns"
+                "dns",
+                "external"
               ]
             },
             "udp": {
@@ -2018,6 +2371,11 @@
           "$ref": "#/$defs/duration",
           "description": "То же для клиента, которому в туннеле больше ничего не пришлют. По умолчанию как до того."
         },
+        "client_independent": {
+          "default": false,
+          "description": "Молчание клиента считается только по тому, что он прислал: отправленное ему ожидание не продлевает (option independent-streams).",
+          "type": "boolean"
+        },
         "connect": {
           "$ref": "#/$defs/duration",
           "description": "По умолчанию 5s."
@@ -2040,6 +2398,11 @@
         "server_fin": {
           "$ref": "#/$defs/duration",
           "description": "То же для сервера."
+        },
+        "server_independent": {
+          "default": false,
+          "description": "То же для сервера. Долгая загрузка на молчащий сервер тогда обрывается.",
+          "type": "boolean"
         },
         "tarpit": {
           "$ref": "#/$defs/duration",
@@ -2686,6 +3049,12 @@
                   },
                   "type": "array"
                 },
+                "namespace": {
+                  "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
@@ -2704,6 +3073,10 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "socket_stats": {
+                  "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                  "type": "boolean"
                 },
                 "tcp_md5": {
                   "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
@@ -2767,6 +3140,183 @@
               "type": "object"
             }
           ]
+        },
+        "command_sockets": {
+          "description": "Сокеты с языком команд stats-сокета HAProxy: для socat, hatop, экспортёров, dataplane API.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/listenAddress"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "address": {
+                    "description": "Адрес слушателя: :порт, IP:порт или unix:/путь.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "backlog": {
+                    "description": "Очередь listen(2). По умолчанию 1024.",
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "congestion_control": {
+                    "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
+                    "pattern": "^[A-Za-z0-9_-]{1,15}$",
+                    "type": "string"
+                  },
+                  "defer_accept": {
+                    "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                    "type": "boolean"
+                  },
+                  "group": {
+                    "description": "Группа файла unix-сокета.",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "import": {
+                    "$ref": "#/$defs/import"
+                  },
+                  "insecure": {
+                    "default": false,
+                    "description": "Разрешить порт, до которого доходят другие машины, без token.",
+                    "type": "boolean"
+                  },
+                  "interface": {
+                    "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
+                    "maxLength": 15,
+                    "type": "string"
+                  },
+                  "keepalive": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 100,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "idle": {
+                            "$ref": "#/$defs/duration"
+                          },
+                          "interval": {
+                            "$ref": "#/$defs/duration"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "Keep-alive принятых соединений."
+                  },
+                  "level": {
+                    "default": "operator",
+                    "description": "Что можно тому, кто подключился: user — смотреть, operator — ещё и таблицы, соединения и ошибки, admin — всё.",
+                    "enum": [
+                      "user",
+                      "operator",
+                      "admin"
+                    ]
+                  },
+                  "mode": {
+                    "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 600: только владельцу.",
+                    "pattern": "^0?[0-7]{3}$",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "mss": {
+                    "description": "TCP_MAXSEG слушающего сокета (Linux).",
+                    "maximum": 65535,
+                    "minimum": 88,
+                    "type": "integer"
+                  },
+                  "namespace": {
+                    "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "nolinger": {
+                    "description": "Принятые соединения закрываются сбросом.",
+                    "type": "boolean"
+                  },
+                  "save_syn": {
+                    "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
+                    "enum": [
+                      "ip",
+                      "ethernet",
+                      "off"
+                    ]
+                  },
+                  "severity_output": {
+                    "default": "none",
+                    "description": "Важность перед сообщениями команд: [3]: или [ERR]:.",
+                    "enum": [
+                      "none",
+                      "number",
+                      "string"
+                    ]
+                  },
+                  "socket_stats": {
+                    "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                    "type": "boolean"
+                  },
+                  "tcp_md5": {
+                    "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "tcp_user_timeout": {
+                    "$ref": "#/$defs/duration"
+                  },
+                  "tfo": {
+                    "description": "TCP Fast Open на слушающем сокете.",
+                    "type": "boolean"
+                  },
+                  "token": {
+                    "description": "Токен (не короче 24 символов) или env:ИМЯ: первой командой соединения должна быть auth <токен>.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "transparent": {
+                    "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
+                    "type": "boolean"
+                  },
+                  "user": {
+                    "description": "Владелец файла unix-сокета.",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "v4v6": {
+                    "description": "IPv4 и IPv6 на одном сокете.",
+                    "type": "boolean"
+                  },
+                  "v6only": {
+                    "description": "Только IPv6. По умолчанию для IPv6-адресов.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "address"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 16,
+          "type": "array"
         },
         "http": {
           "anyOf": [
@@ -2942,6 +3492,12 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "namespace": {
+                  "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
@@ -2988,6 +3544,10 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "socket_stats": {
+                  "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                  "type": "boolean"
                 },
                 "tcp_md5": {
                   "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
@@ -3271,6 +3831,12 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "namespace": {
+                  "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
@@ -3317,6 +3883,10 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "socket_stats": {
+                  "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                  "type": "boolean"
                 },
                 "tcp_md5": {
                   "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
@@ -3535,6 +4105,12 @@
                     "minLength": 1,
                     "type": "string"
                   },
+                  "namespace": {
+                    "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "nolinger": {
                     "description": "Принятые соединения закрываются сбросом.",
                     "type": "boolean"
@@ -3581,6 +4157,10 @@
                       "ethernet",
                       "off"
                     ]
+                  },
+                  "socket_stats": {
+                    "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                    "type": "boolean"
                   },
                   "tcp_md5": {
                     "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
@@ -4010,7 +4590,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию [text/html].",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,
@@ -4776,6 +5356,12 @@
           ],
           "description": "Keep-alive TCP (option srvtcpka)."
         },
+        "namespace": {
+          "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        },
         "nolinger": {
           "default": false,
           "description": "Закрывать соединения сбросом (option nolinger).",
@@ -5519,7 +6105,7 @@
                 },
                 "types": {
                   "items": {
-                    "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                    "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                     "type": "string"
                   },
                   "minItems": 1,
@@ -5557,7 +6143,7 @@
                 },
                 "types": {
                   "items": {
-                    "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                    "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                     "type": "string"
                   },
                   "minItems": 1,
@@ -6129,6 +6715,7 @@
               "enum": [
                 "auto",
                 "internal",
+                "on_demand",
                 "off"
               ]
             },
@@ -6161,17 +6748,24 @@
                   "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
                   "type": "string"
                 },
+                "dns_provider": {
+                  "$ref": "#/$defs/dnsProvider",
+                  "description": "Имя этого сайта доказывается через dns-01 этим провайдером, какой бы ни была проверка секции."
+                },
                 "import": {
                   "$ref": "#/$defs/import"
+                },
+                "on_demand": {
+                  "default": false,
+                  "description": "Сертификат на каждое имя при первом обращении (см. tls.on_demand).",
+                  "type": "boolean"
                 }
               },
-              "required": [
-                "acme"
-              ],
+              "required": [],
               "type": "object"
             }
           ],
-          "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
+          "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), on_demand (сертификат на каждое имя при первом обращении, см. tls.on_demand), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME."
         },
         "to": {
           "$ref": "#/$defs/backends",
@@ -6281,7 +6875,7 @@
             "types": {
               "description": "Типы содержимого. По умолчанию [text/html].",
               "items": {
-                "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$",
+                "pattern": "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$",
                 "type": "string"
               },
               "minItems": 1,
@@ -6613,6 +7207,12 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "namespace": {
+                  "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске).",
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
@@ -6631,6 +7231,10 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "socket_stats": {
+                  "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats).",
+                  "type": "boolean"
                 },
                 "tcp_md5": {
                   "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
@@ -6766,6 +7370,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "name": {
+          "description": "Как track других серверов называет серверы самого слушателя (to).",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
         "pass": {
           "description": "Вместо to: соединение получает свой же адрес HTTP: http, https или имя из listen.more.",
           "minLength": 1,
@@ -6860,6 +7469,11 @@
               "$ref": "#/$defs/duration",
               "description": "То же для клиента, которому больше ничего не пришлют."
             },
+            "client_independent": {
+              "default": false,
+              "description": "Молчание клиента считается только по тому, что он прислал (option independent-streams).",
+              "type": "boolean"
+            },
             "connect": {
               "$ref": "#/$defs/duration"
             },
@@ -6876,6 +7490,11 @@
             "server_fin": {
               "$ref": "#/$defs/duration",
               "description": "То же для сервера."
+            },
+            "server_independent": {
+              "default": false,
+              "description": "То же для сервера.",
+              "type": "boolean"
             }
           },
           "required": [],
@@ -7232,6 +7851,11 @@
             "server_fin": {
               "$ref": "#/$defs/duration",
               "description": "То же для сервера."
+            },
+            "server_independent": {
+              "default": false,
+              "description": "Молчание сервера считается только по тому, что он прислал (option independent-streams).",
+              "type": "boolean"
             }
           },
           "required": [],
@@ -7509,6 +8133,10 @@
             "description": "С dns-01: пауза до проверки записи.",
             "type": "string"
           },
+          "dns_provider": {
+            "$ref": "#/$defs/dnsProvider",
+            "description": "С dns-01: кто пишет и убирает TXT-запись."
+          },
           "dns_timeout": {
             "description": "Сколько ждать сигнала или записи (10m).",
             "type": "string"
@@ -7573,6 +8201,11 @@
             "maxLength": 256,
             "type": "string"
           },
+          "reuse_key": {
+            "default": false,
+            "description": "Новый сертификат с ключом прежнего (reuse-key в HAProxy).",
+            "type": "boolean"
+          },
           "vars": {
             "description": "Произвольный текст для внешней программы (acme-vars в HAProxy); печатается с TXT-записью.",
             "maxLength": 256,
@@ -7597,6 +8230,10 @@
         "max_payload": {
           "$ref": "#/$defs/size",
           "description": "Сколько байт команд с их данными может быть в одном запросе, от 1k до 64m (tune.cli.max-payload-size в HAProxy). По умолчанию 64k."
+        },
+        "session_timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Сколько соединение сокета команд (listen.command_sockets) может молчать или не читать ответ (stats timeout в HAProxy). По умолчанию 10s; соединение меняет это для себя командой set timeout cli."
         },
         "token": {
           "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ.",
@@ -8744,6 +9381,12 @@
                     "legacy",
                     "octet-count"
                   ]
+                },
+                "max_reuse": {
+                  "default": -1,
+                  "description": "После скольких строк сверх первой открывается новое соединение (max-reuse); -1 — без лимита.",
+                  "minimum": -1,
+                  "type": "integer"
                 }
               },
               "required": [
@@ -8825,6 +9468,41 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "external_checks": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "at_once": {
+                  "default": 32,
+                  "description": "Столько программ сразу на весь процесс, остальные ждут очереди.",
+                  "maximum": 1000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "preserve_env": {
+                  "default": false,
+                  "description": "Программа получает и окружение прокси, кроме его служебных переменных.",
+                  "type": "boolean"
+                },
+                "setuid": {
+                  "default": false,
+                  "description": "Программа получает права из своего файла: setuid, capabilities (insecure-setuid-wanted в HAProxy). По умолчанию на Linux не получает.",
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "type": "object"
+            }
+          ],
+          "description": "Проверкам здоровья можно запускать программы (health.external; external-check в HAProxy). По умолчанию нельзя."
         },
         "group": {
           "description": "Группа; по умолчанию основная группа user.",
@@ -9321,6 +9999,13 @@
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
+          "brates_factor": {
+            "default": 1,
+            "description": "В каких блоках скорости bytes_in_rate и bytes_out_rate уходят к peers, где на счётчик 32 бита (HAProxy brates-factor).",
+            "maximum": 1024,
+            "minimum": 1,
+            "type": "integer"
+          },
           "expire": {
             "$ref": "#/$defs/duration"
           },
@@ -9350,6 +10035,14 @@
             "type": [
               "string",
               "integer"
+            ]
+          },
+          "srvkey": {
+            "default": "name",
+            "description": "Чем запись называет сервер: его именем или его нынешним адресом с портом (HAProxy srvkey).",
+            "enum": [
+              "name",
+              "addr"
             ]
           },
           "store": {

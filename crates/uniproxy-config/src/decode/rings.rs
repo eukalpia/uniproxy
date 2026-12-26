@@ -7,11 +7,11 @@ use crate::model::*;
 use crate::syntax::{Entry, Node};
 use crate::value;
 
-use super::util::{block, fields, get, required, text, typed, valid_ident};
+use super::util::{block, fields, get, plain_typed, required, text, typed, valid_ident};
 
 const RING_KEYS: &[&str] = &["description", "format", "maxlen", "size", "timeouts", "servers"];
 const TIMEOUT_KEYS: &[&str] = &["connect", "server"];
-const SERVER_KEYS: &[&str] = &["address", "log_proto"];
+const SERVER_KEYS: &[&str] = &["address", "log_proto", "max_reuse"];
 const MAX_RINGS: usize = 64;
 const MAX_RING_SERVERS: usize = 16;
 
@@ -154,7 +154,11 @@ fn decode_server(d: &mut Diags, e: &Entry) -> Option<RingServer> {
         },
         None => LogProto::Legacy,
     };
-    Some(RingServer { name: e.key.clone(), server, proto, file: d.file().to_string(), line: e.key_pos.line })
+    let max_reuse = match get(f, "max_reuse") {
+        Some(x) => plain_typed(d, &x.value, "ожидалось -1 или целое число от 0", super::backend::parse_max_reuse)?,
+        None => None,
+    };
+    Some(RingServer { name: e.key.clone(), server, proto, max_reuse, file: d.file().to_string(), line: e.key_pos.line })
 }
 
 /// A `ring@<имя>` target must name a declared `rings` entry. `targets` are the `log` targets of

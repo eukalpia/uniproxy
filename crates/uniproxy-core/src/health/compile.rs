@@ -62,6 +62,7 @@ pub(super) fn compile_steps(steps: &[TcpStep], acls: &AclSet) -> Result<Arc<[Ste
                 TcpStep::SendBinaryFmt(f) => Step::SendBinaryFmt(Fmt::compile(f, acls)?),
                 TcpStep::Expect(want, comment, opts) => Step::Expect(compile_want(want, acls)?, comment.clone(), opts.clone()),
                 TcpStep::Var(a) => Step::Var(Action::compile(a, acls)?),
+                TcpStep::Comment(text) => Step::Comment(text.clone()),
             })
         })
         .collect::<Result<Vec<_>, String>>()
@@ -85,6 +86,11 @@ pub(super) fn smtp_steps() -> Vec<TcpStep> {
     ]
 }
 
+/// The names of `h2,http/1.1`.
+pub(super) fn protocols_of(alpn: Option<&str>) -> Arc<[Vec<u8>]> {
+    alpn.iter().flat_map(|list| list.split(',')).map(|name| name.as_bytes().to_vec()).collect()
+}
+
 impl CheckParams {
     /// The check of a `HealthCheck`, with its formats and expressions compiled. An error is the
     /// text of the first one that does not compile.
@@ -99,6 +105,7 @@ impl CheckParams {
                 http.http10 = h.version.as_deref() == Some("HTTP/1.0");
                 http.no_host = h.host.as_deref() == Some("");
                 http.fcgi = h.fcgi.clone();
+                http.send_comment = h.send_comment.clone();
                 http.path_fmt = h.path_fmt.as_deref().map(|f| Fmt::compile(f, acls)).transpose()?;
                 http.body = match &h.body {
                     None => None,
@@ -124,6 +131,9 @@ impl CheckParams {
             CheckKind::Ldap => Probe::Protocol(Arc::new(Protocol::Ldap)),
             CheckKind::SslHello => Probe::Protocol(Arc::new(Protocol::SslHello)),
             CheckKind::Spop => Probe::Protocol(Arc::new(Protocol::Spop)),
+            CheckKind::External { command, path } => {
+                Probe::External(Arc::new(ExternalProbe { command: command.clone(), path: path.clone() }))
+            }
             kind @ (CheckKind::Udp { .. } | CheckKind::Dns { .. }) => match UdpProbe::of(kind) {
                 Some(probe) => Probe::Udp(Arc::new(probe?)),
                 None => Probe::Connect,
@@ -152,7 +162,9 @@ impl CheckParams {
             on_error: h.on_error,
             links: super::links::compile_links(h, acls)?,
             comment: h.comment.clone(),
-            alpn_h2: false,
+            alpn: protocols_of(h.alpn.as_deref()),
+            port_expr: h.port_expr.as_deref().map(|e| Sexpr::compile(e, acls)).transpose()?,
+            reuse: h.reuse,
             backend: None,
         })
     }

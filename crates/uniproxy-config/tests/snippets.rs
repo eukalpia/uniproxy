@@ -123,6 +123,62 @@ fn nothing_is_hidden_and_mistakes_have_their_places() {
     assert!(told[0].starts_with("t.yaml:2:19: неизвестный ключ \"helth\""), "{told:?}");
 }
 
+/// `$${` is `${`, and two signs before an argument are one.
+#[test]
+fn signs_before_an_argument_are_counted() {
+    for (text, wanted) in [("$${x}", "${x}"), ("$$${x}", "$v"), ("$$$${x}", "$${x}"), ("$$$$${x}", "$$v"), ("a$$ ${x}$$", "a$$ v$$"), ("$${x}${x}$$${x}", "${x}v$v")] {
+        same(
+            &format!("snippets:\n  s: {{ http_request: [\"set-header a '{text}'\", \"set-header b ${{x:}}\"] }}\nsites:\n  a.test:\n    to: a:1\n    import: {{ s: {{ x: v }} }}\n"),
+            &format!("sites:\n  a.test:\n    to: a:1\n    http_request: [\"set-header a '{wanted}'\", \"set-header b v\"]\n"),
+        );
+    }
+}
+
+/// Blocks as items of lists, one in the other: each is made once, and not twice at every step.
+#[test]
+fn a_block_in_a_list_is_put_in_once() {
+    let mut src = format!("snippets:\n  l0: {{ http_request: [{}] }}\n", vec!["allow"; 10_000].join(", "));
+    for i in 1..8 {
+        src += &format!("  l{i}: {{ routes: [{{ import: l{} }}] }}\n", i - 1);
+    }
+    let told = errors(&format!("{src}sites:\n  a.test:\n    routes: [{{ import: l7 }}]\n"));
+    assert!(!told.is_empty() && !told.iter().any(|e| e.contains("узлов")), "{told:?}");
+    // And it is what one would have written.
+    same(
+        "snippets:\n  a: { path: /a/*, to: a:1 }\n  b: { path: /b/*, methods: [GET] }\n  c: { to: b:1 }\nsites:\n  a.test:\n    routes:\n      - import: a\n      - import: [b, c]\n",
+        "sites:\n  a.test:\n    routes:\n      - { path: /a/*, to: a:1 }\n      - { path: /b/*, methods: [GET], to: b:1 }\n",
+    );
+}
+
+/// A few hundred bytes that would stand for ten gigabytes.
+#[test]
+fn a_text_does_not_grow_without_an_end() {
+    let ten = |what: &str| vec![what; 20].join("");
+    let mut src = "snippets:\n  l0: { http_request: [\"set-header a ${x}\"] }\n".to_owned();
+    for i in 1..8 {
+        src += &format!("  l{i}: {{ import: {{ l{}: {{ x: \"{}\" }} }} }}\n", i - 1, ten("${x}"));
+    }
+    src += "sites:\n  a.test:\n    to: a:1\n    import: { l7: { x: 0123456789 } }\n";
+    let began = std::time::Instant::now();
+    let told = errors(&src);
+    assert!(told.iter().any(|e| e.contains("больше 64 МБ текста") && e.starts_with("t.yaml:")), "{told:?}");
+    assert!(told.len() < 5 && told.iter().all(|e| e.len() < 1000), "{}", told.len());
+    // The same with values that stand there if there is no argument.
+    let long = "y".repeat(100_000);
+    let src = format!("snippets:\n  s: {{ http_request: [\"set-header a {}\"] }}\nsites:\n  a.test:\n    to: a:1\n    import: {{ s: {{ x: {long} }} }}\n", "${x}".repeat(1000));
+    assert!(errors(&src).iter().any(|e| e.starts_with("t.yaml:6:15: import: в конфиге получилось больше 64 МБ текста")), "{:?}", errors(&src).len());
+    assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+}
+
+/// Thousands of sites that are all alike, as somebody has them who hosts them for others.
+#[test]
+fn many_sites_may_use_a_long_snippet() {
+    let rules: String = (0..20).map(|i| format!("      - \"set-header x-header-with-a-long-name-{i} ${{host}}-and-a-value-that-is-long-as-well\"\n")).collect();
+    let sites: String = (0..10_000).map(|i| format!("  customer-{i}.example.com:\n    import: {{ app: {{ host: backend-{i}.internal }} }}\n")).collect();
+    let config = from_yaml(&format!("snippets:\n  app:\n    to: \"10.0.0.1:80\"\n    http_request:\n{rules}sites:\n{sites}"), "t.yaml").unwrap_or_else(|e| panic!("{}", e[0]));
+    assert_eq!(config.sites.len(), 10_000);
+}
+
 /// A few lines that would stand for ten to the power of eight.
 #[test]
 fn it_does_not_grow_without_an_end() {

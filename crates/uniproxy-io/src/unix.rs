@@ -44,6 +44,11 @@ pub(crate) fn listen(at: UnixAddr, opts: &ListenOpts) -> io::Result<Sock> {
     let (storage, len) = sys::sockaddr_from(&at.into())?;
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
     cvt(unsafe { libc::bind(s.as_raw_fd(), (&raw const storage).cast(), len) })?;
+    // The system has gone the way to the directory once more: it wants a path, which is then the socket's name for
+    // everybody. If that leads elsewhere by now, the socket is not where it should be, and nobody is to come in.
+    if let Some((name, path)) = name.as_ref().zip(at.path()) {
+        name.is_what_stands_at(path)?;
+    }
     let listening = || {
         if let Some(name) = &name {
             // Nobody can connect before `listen`: so nobody comes in before the rights are right.

@@ -28,6 +28,7 @@ use uniproxy_io::{Sock, sock};
 use uniproxy_rt::{self as rt, OwnCalls, Receiver, Sender};
 
 use super::live::{Guards, Live};
+use crate::gate::Open;
 use super::{Here, Key};
 
 /// The environment variable that tells a worker the descriptors of its lines: `12` or `12,13`, to the one
@@ -38,6 +39,8 @@ pub const ENV: &str = "UNIPROXY_UDP_SESSIONS";
 const WAIT: Duration = Duration::from_secs(2);
 /// How long the old one tries to get rid of them.
 const LIMIT: Duration = Duration::from_secs(5);
+/// How often the new one goes on after an error of the system.
+const TRIES: u32 = 200;
 
 /// The master's end of the line to the worker that runs.
 #[derive(Default)]
@@ -48,6 +51,8 @@ pub struct Next {
     ours: Ferry,
     its: Ferry,
     before: Option<Ferry>,
+    /// It has listeners, and so something to give one day.
+    has: bool,
 }
 
 impl Line {
@@ -59,12 +64,13 @@ impl Line {
             return Ok(None);
         }
         let (ours, its) = ferry::pair()?;
-        Ok(Some(Next { ours, its, before }))
+        Ok(Some(Next { ours, its, before, has }))
     }
 
-    /// From now on it is this one that runs. (`None`: it has no use for a line.)
+    /// From now on it is this one that runs. (One without listeners has a line only to the one before it: nobody
+    /// is to wait for its word.)
     pub fn is_of(&mut self, worker: Option<Next>) {
-        self.0 = worker.map(|next| next.ours);
+        self.0 = worker.filter(|next| next.has).map(|next| next.ours);
     }
 }
 
@@ -174,7 +180,12 @@ impl Kin {
     fn hear(&self) -> MutexGuard<'_, Heir> {
         let mut heir = lock(&self.heir);
         let mut room = [0; LONGEST];
-        while let Ok((len, _)) = self.after.recv(&mut room) {
+        loop {
+            let len = match self.after.recv(&mut room) {
+                Ok((len, _)) => len,
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                Err(_) => break,
+            };
             match room[..len].split_first() {
                 Some((&HEIR, _)) => heir.reads = Some(HashSet::new()),
                 Some((&READS, addr)) => {
@@ -216,9 +227,22 @@ impl Kin {
     pub async fn receive(&self, threads: usize) {
         let Some(before) = lock(&self.before).take() else { return };
         let Ok(calls) = before.sock().map(OwnCalls::from_sock) else { return };
-        let mut room = [0; LONGEST];
-        // (When the last one has given up waiting, nobody wants any of it.)
-        while let Ok(Ok((len, socks))) = rt::timeout(WAIT + LIMIT, calls.read(|_| before.recv(&mut room))).await {
+        let (mut room, mut short) = ([0; LONGEST], 0);
+        loop {
+            // (When the last one has given up waiting, nobody wants any of it.)
+            let Ok(got) = rt::timeout(WAIT + LIMIT, calls.read(|_| before.recv(&mut room))).await else { return };
+            let (len, socks) = match got {
+                Ok(got) => got,
+                // The sessions in it are lost, and their clients begin others. Those that come after it are not.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                // It may be that this process has no room for more sockets at the moment.
+                Err(_) if short < TRIES => {
+                    short += 1;
+                    rt::sleep(Duration::from_millis(1)).await;
+                    continue;
+                }
+                Err(_) => return,
+            };
             if let Some((&ALL, place)) = room[..len].split_first() {
                 // Whatever was sent before it has been read before it.
                 let _ = before.send(&[&[HAS], place].concat(), &[]);
@@ -376,7 +400,9 @@ impl Here {
         let lease = self.picker.place_at(&moved.server, sock::peer_addr(&sock).ok()?)?;
         let connected = self.meter.connected();
         let guest = self.admit(moved.client, moved.to).ok()?;
-        let guards = Guards { _connected: connected, _seat: self.of.clients.enter(moved.client.ip())?, _place: self.of.settings.gate.try_enter()? };
+        let seat = self.of.clients.enter(moved.client.ip())?;
+        let place = self.place_for_moved(moved.answers > 0)?;
+        let guards = Guards { _connected: connected, _seat: seat, place: Some(place).into() };
         let mut visit = self.visit(guest, key);
         let ago = |ms| rt::now().checked_sub(Duration::from_millis(ms)).unwrap_or_else(rt::now);
         (visit.since, visit.datagrams, visit.server) = (ago(moved.age), Some(moved.datagrams), Some(lease.seat().clone()));
@@ -387,9 +413,23 @@ impl Here {
         live.tally.set(moved.asked, moved.answers);
         self.enlist(key, &live, ago(moved.silent));
         if live.is_answered() {
-            self.table.borrow_mut().answered(live.at.get(), ago(moved.silent));
+            self.answered(&live, ago(moved.silent));
         }
         Some(())
+    }
+}
+
+impl Here {
+    /// There may be fewer places here than the old worker had. Then those who talk go before those who were never
+    /// answered, and of those who talk the ones who did so last, whom the old worker sends last.
+    fn place_for_moved(&self, answered: bool) -> Option<Open> {
+        if let Some(place) = self.of.settings.gate.try_enter().or_else(|| self.make_room()) {
+            return Some(place);
+        }
+        let live = self.table.borrow().most_silent().filter(|_| answered).map(|(live, _)| live.clone())?;
+        let place = live.guards.place.take();
+        self.end(&live, "RD");
+        place
     }
 }
 
@@ -421,11 +461,12 @@ impl Here {
         }
     }
 
-    /// Takes as many sessions from the table as fit into `word`, the most silent ones first.
+    /// Takes as many sessions from the table as fit into `word`. Those who talk come first: the new worker may have
+    /// less time or fewer places than there are sessions.
     fn next_ones(&self, word: &mut Vec<u8>) -> Vec<Rc<Live>> {
         let mut few = Vec::new();
         while few.len() < ferry::MOST {
-            let Some((live, used)) = self.table.borrow().most_silent().map(|(live, used)| (live.clone(), used)) else { break };
+            let Some((live, used)) = self.table.borrow().next_to_move().map(|(live, used)| (live.clone(), used)) else { break };
             let mut one = Vec::new();
             Moved::of(&live, used).write(&mut one);
             if word.len() + 2 + one.len() > LONGEST {
@@ -444,7 +485,9 @@ impl Here {
     }
 
     pub(super) fn end_all(&self) {
-        while let Some(live) = self.table.borrow().most_silent().map(|(live, _)| live.clone()) {
+        loop {
+            // (Not in the head of the loop: the table would be borrowed to its end.)
+            let Some(live) = self.table.borrow().most_silent().map(|(live, _)| live.clone()) else { return };
             self.end(&live, "KD");
         }
     }
@@ -510,9 +553,24 @@ mod tests {
 
     fn adopted(next: &Next) -> Kin {
         // As if it were another process: there each number has one owner.
-        let own = |f: &Ferry| std::mem::ManuallyDrop::new(f.try_clone().unwrap()).as_raw_fd().to_string();
+        let own = |f: &Ferry| {
+            let fd = std::mem::ManuallyDrop::new(f.try_clone().unwrap()).as_raw_fd();
+            uniproxy_io::inherit::as_if_inherited(fd).unwrap();
+            fd.to_string()
+        };
         let text: Vec<String> = std::iter::once(&next.its).chain(&next.before).map(own).collect();
         Kin::adopt(&text.join(",")).unwrap()
+    }
+
+    /// Each end has one owner, whatever the text says.
+    #[test]
+    fn the_same_number_twice_is_one_line() {
+        let first = Line::default().next(true, true).unwrap().unwrap();
+        let fd = std::mem::ManuallyDrop::new(first.its.try_clone().unwrap()).as_raw_fd();
+        uniproxy_io::inherit::as_if_inherited(fd).unwrap();
+        let kin = Kin::adopt(&format!("{fd},{fd}")).unwrap();
+        assert!(!kin.replaces && lock(&kin.before).is_none());
+        assert!(Kin::adopt(&fd.to_string()).is_none());
     }
 
     #[test]
@@ -533,6 +591,77 @@ mod tests {
                 let desk = new.desk((c, thread), |desk| desk.from.take()).unwrap();
                 assert!(matches!(desk.recv().await, Some(Arrival::All)));
             }
+        });
+    }
+
+    /// With a reload that takes all listeners away, and another one that brings them back.
+    #[test]
+    fn nobody_waits_for_one_that_has_no_listeners() {
+        let mut master = Line::default();
+        let first = master.next(true, false).unwrap();
+        master.is_of(first);
+        let without = master.next(false, true).unwrap().unwrap();
+        assert!(without.before.is_some(), "it tells the first one that nobody reads its sockets any more");
+        master.is_of(Some(without));
+        let third = master.next(true, true).unwrap().unwrap();
+        assert!(third.before.is_none());
+        assert!(!adopted(&third).replaces);
+        master.is_of(Some(third));
+        assert!(master.next(true, true).unwrap().unwrap().before.is_some());
+    }
+
+    #[test]
+    fn a_message_that_is_not_whole_costs_its_own_sessions_only() {
+        let (old, new) = two();
+        let place: Place = ("1.2.3.4:53".parse().unwrap(), 1);
+        let line = std::os::unix::net::UnixDatagram::from(old.after.sock().unwrap().as_fd().try_clone_to_owned().unwrap());
+        let too_long = [&place_word(&[SESSIONS, VERSION], place.0, 1)[..], &[0; LONGEST]].concat();
+        rt::block_on(async {
+            // (More than one, and also as the first word.)
+            for _ in 0..3 {
+                line.send(&too_long).unwrap();
+            }
+            old.after.send(&place_word(&[ALL], place.0, 1), &[]).unwrap();
+            rt::timeout(Duration::from_millis(50), new.receive(2)).await.unwrap_err();
+            let desk = new.desk(place, |desk| desk.from.take()).unwrap();
+            assert!(matches!(rt::timeout(Duration::from_secs(5), desk.recv()).await, Ok(Some(Arrival::All))));
+        });
+        assert_eq!(old.hear().has, HashSet::from([place]));
+    }
+
+    /// Where there are fewer places than there were, those who talk have them, and of those the last ones.
+    #[test]
+    fn who_was_answered_last_has_the_first_claim_on_a_place() {
+        use crate::gate::{Gate, Global};
+        use crate::lb::{Algo, Pool, ServerSpec};
+        use crate::meter::Meter;
+        use crate::udp::{Listener, Settings};
+
+        let server: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let pool = Pool::with_limits(vec![ServerSpec::new(server)], Algo::RoundRobin);
+        let name = pool.servers()[0].name().to_owned();
+        rt::block_on(async {
+            let gate = Gate::new("udp:test", 3, Global::new(3));
+            let settings = Settings { gate: gate.clone(), rules: None, stick: None, timeout: WAIT, responses: None, per_client: 100, threads: 1, kin: None };
+            let sock = sock::udp_open("127.0.0.1:0".parse().unwrap(), 1, &sock::ListenOpts::default()).unwrap().remove(0);
+            let here = Here::new(sock, Listener::new(settings), 0, pool.picker(0), Meter::default(), None).unwrap();
+            let comes = |port: u16, answers: u64| {
+                let session = Moved { answers, server: name.clone(), ..moved(&format!("1.2.3.4:{port}"), None) };
+                let sock = uniproxy_io::connect::datagrams_to(&server, &Default::default()).unwrap();
+                here.adopt(session, sock).is_some()
+            };
+            let there = || (1..=20u16).filter(|port| here.table.borrow().get(&Key::of(SocketAddr::from(([1, 2, 3, 4], *port)), None)).is_some()).collect::<Vec<_>>();
+            assert!((1..=5).all(|port| comes(port, 1)));
+            assert_eq!((there(), gate.open()), (vec![3, 4, 5], 3));
+            assert!(!comes(6, 0), "nobody makes room for one who was never answered");
+            assert_eq!((there(), gate.open()), (vec![3, 4, 5], 3));
+            here.end_all();
+            assert!((7..=11).all(|port| comes(port, 0)));
+            assert_eq!(there(), [9, 10, 11]);
+            assert!(comes(12, 2) && comes(13, 1));
+            assert_eq!((there(), gate.open()), (vec![11, 12, 13], 3));
+            here.end_all();
+            assert_eq!(gate.open(), 0);
         });
     }
 

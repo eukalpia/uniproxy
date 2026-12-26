@@ -1452,8 +1452,10 @@ dependencies = [
  "serde_json",
  "time",
  "uniproxy-buf",
+ "uniproxy-dns",
  "uniproxy-h1",
  "uniproxy-rt",
+ "uniproxy-time",
  "uniproxy-tls",
  "x509-parser",
 ]
@@ -1473,6 +1475,7 @@ dependencies = [
  "uniproxy-cache",
  "uniproxy-core",
  "uniproxy-h1",
+ "uniproxy-io",
  "uniproxy-rt",
  "uniproxy-rules",
  "uniproxy-stats",
@@ -1681,6 +1684,31 @@ dependencies = [
  "uniproxy-auth",
  "uniproxy-config",
  "uniproxy-core",
+ "uniproxy-import-base",
+ "uniproxy-import-caddy",
+ "uniproxy-rules",
+]
+
+[[package]]
+name = "uniproxy-import-base"
+version = "0.0.0"
+dependencies = [
+ "uniproxy-config",
+]
+
+[[package]]
+name = "uniproxy-import-caddy"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "regex",
+ "uniproxy-acl",
+ "uniproxy-buf",
+ "uniproxy-config",
+ "uniproxy-h1",
+ "uniproxy-http",
+ "uniproxy-import-base",
+ "uniproxy-rt",
  "uniproxy-rules",
 ]
 

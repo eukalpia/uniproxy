@@ -38,7 +38,7 @@ fn default_health() -> HealthCheck {
         h2: false,
         then: Vec::new(),
         comment: None,
-        version: None,
+        version: None, port_expr: None, alpn: None, send_comment: None, reuse: false,
         fcgi: None,
         enabled: true,
         path: Some("/".into()),
@@ -76,7 +76,7 @@ fn default_timeouts() -> Timeouts {
         tunnel: None,
         client: None,
         client_fin: None,
-        server_fin: None,
+        server_fin: None, client_independent: false, server_independent: false,
     }
 }
 
@@ -135,6 +135,7 @@ fn minimal_config_has_visible_global_defaults() {
             quic_initial: Vec::new(),
             admin_tls: None,
             admin_names: Vec::new(),
+            command_sockets: Vec::new(),
             more: Vec::new(),
         }
     );
@@ -332,7 +333,7 @@ fn health_block_overrides_only_given_fields() {
             h2: false,
             then: Vec::new(),
             comment: None,
-            version: None,
+            version: None, port_expr: None, alpn: None, send_comment: None, reuse: false,
             fcgi: None,
             enabled: true,
             path: Some("/healthz".into()),
@@ -377,7 +378,7 @@ fn timeouts_override_partially() {
             tunnel: None,
             client: None,
             client_fin: None,
-            server_fin: None,
+            server_fin: None, client_independent: false, server_independent: false,
         }
     );
 }
@@ -463,7 +464,7 @@ fn tcp_listener_defaults() {
             h2: false,
             then: Vec::new(),
             comment: None,
-            version: None,
+            version: None, port_expr: None, alpn: None, send_comment: None, reuse: false,
             fcgi: None,
             enabled: true,
             path: None,
@@ -495,7 +496,7 @@ fn tcp_listener_defaults() {
         TcpTimeouts {
             connect: Duration::from_secs(5),
             idle: Duration::from_secs(60),
-            server_fin: None,
+            server_fin: None, server_independent: false,
             queue: Duration::from_secs(5),
         }
     );

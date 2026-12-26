@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+mod acme_dns;
 mod dns;
 mod fastcgi;
 mod log_profile;
@@ -29,6 +30,8 @@ const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
 const SPEED: &str = "^[1-9][0-9]*(b|k|m|g)/(s|m|h|[1-9][0-9]*(ms|s|m|h))$";
 const RATE: &str = "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$";
 const BALANCE: &str = "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+|hash .+|rdp-cookie(\\([^)]+\\))?)$";
+/// `text/html`, `text/*` or `*/*`.
+const CONTENT_TYPE: &str = "^(\\*/\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+/(\\*|[-!#$%&'+.^_`|~0-9A-Za-z]+))$";
 const TCP_BALANCE: &str = "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|first|hash .+|rdp-cookie(\\([^)]+\\))?)$";
 
 /// `{from: [...]}` of `proxy_protocol` and `accept_proxy`.
@@ -54,6 +57,7 @@ fn listen_object(web: bool) -> Value {
         "tfo": { "type": "boolean", "description": "TCP Fast Open на слушающем сокете." },
         "mss": { "type": "integer", "minimum": 88, "maximum": 65535, "description": "TCP_MAXSEG слушающего сокета (Linux)." },
         "interface": { "type": "string", "maxLength": 15, "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права)." },
+        "namespace": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Сетевое пространство имён, как его называет ip netns (Linux; нужен root или CAP_SYS_ADMIN при запуске)." },
         "v4v6": { "type": "boolean", "description": "IPv4 и IPv6 на одном сокете." },
         "v6only": { "type": "boolean", "description": "Только IPv6. По умолчанию для IPv6-адресов." },
         "transparent": { "type": "boolean", "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN)." },
@@ -63,6 +67,7 @@ fn listen_object(web: bool) -> Value {
         "tcp_user_timeout": { "$ref": "#/$defs/duration" },
         "keepalive": keepalive_schema("Keep-alive принятых соединений."),
         "nolinger": { "type": "boolean", "description": "Принятые соединения закрываются сбросом." },
+        "socket_stats": { "type": "boolean", "description": "У каждого адреса слушателя своя строка в show stat и на странице статистики (option socket-stats)." },
         "mode": { "type": ["string", "integer"], "pattern": "^0?[0-7]{3}$", "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе." },
         "user": { "type": ["string", "integer"], "description": "Владелец файла unix-сокета." },
         "group": { "type": ["string", "integer"], "description": "Группа файла unix-сокета." }
@@ -98,6 +103,24 @@ fn admin_listen_object() -> Value {
         "items": { "type": "string", "minLength": 1, "pattern": "^[^/:\\s]+$" },
         "description": "Имена, по которым эндпоинт отвечает сверх localhost и адресов (Host без порта). Без регистра."
     });
+    v
+}
+
+/// Один из `listen.command_sockets` в объектной форме.
+fn command_socket_object() -> Value {
+    let mut v = listen_object(false);
+    let own = json!({
+        "mode": { "type": ["string", "integer"], "pattern": "^0?[0-7]{3}$", "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 600: только владельцу." },
+        "level": { "enum": ["user", "operator", "admin"], "default": "operator", "description": "Что можно тому, кто подключился: user — смотреть, operator — ещё и таблицы, соединения и ошибки, admin — всё." },
+        "severity_output": { "enum": ["none", "number", "string"], "default": "none", "description": "Важность перед сообщениями команд: [3]: или [ERR]:." },
+        "token": { "type": "string", "minLength": 1, "description": "Токен (не короче 24 символов) или env:ИМЯ: первой командой соединения должна быть auth <токен>." },
+        "insecure": { "type": "boolean", "default": false, "description": "Разрешить порт, до которого доходят другие машины, без token." }
+    });
+    if let (Some(all), Value::Object(own)) = (v["properties"].as_object_mut(), own) {
+        all.extend(own);
+        // (It is no bind of a proxy.)
+        ["id", "name", "label", "guid_prefix", "proto"].iter().for_each(|name| _ = all.remove(*name));
+    }
     v
 }
 
@@ -196,6 +219,7 @@ fn schema() -> Value {
             "rate": { "type": "string", "pattern": RATE },
             "speed": { "type": "string", "pattern": SPEED },
             "crtStore": crt_store_schema(),
+            "dnsProvider": self::acme_dns::provider(),
             "certRef": {
                 "anyOf": [
                     { "type": "string", "minLength": 1, "description": "Файл PEM или каталог с ними. Ключ в том же файле или в <файл>.key." },
@@ -297,6 +321,7 @@ fn cert_errors(desc: &str) -> Value {
 fn api_schema() -> Value {
     object(json!({
         "token": { "type": "string", "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ." },
+        "session_timeout": { "$ref": "#/$defs/duration", "description": "Сколько соединение сокета команд (listen.command_sockets) может молчать или не читать ответ (stats timeout в HAProxy). По умолчанию 10s; соединение меняет это для себя командой set timeout cli." },
         "max_payload": { "$ref": "#/$defs/size", "description": "Сколько байт команд с их данными может быть в одном запросе, от 1k до 64m (tune.cli.max-payload-size в HAProxy). По умолчанию 64k." }
     }), &[])
 }
@@ -347,7 +372,9 @@ fn stick_tables_schema() -> Value {
             "store": { "type": "array", "items": { "type": "string" }, "description": "conn_cur, http_req_rate(10s), gpc0, ..." },
             "peers": { "type": "string", "minLength": 1, "description": "Имя секции peers, с которой таблица синхронизируется." },
             "recv_only": { "type": "boolean", "description": "Таблица только получает данные от peers: локальные изменения не отправляются (HAProxy recv-only). Нужен peers." },
-            "nopurge": { "type": "boolean", "description": "Полная таблица не принимает новые ключи вместо вытеснения старых (HAProxy nopurge)." }
+            "nopurge": { "type": "boolean", "description": "Полная таблица не принимает новые ключи вместо вытеснения старых (HAProxy nopurge)." },
+            "brates_factor": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 1, "description": "В каких блоках скорости bytes_in_rate и bytes_out_rate уходят к peers, где на счётчик 32 бита (HAProxy brates-factor)." },
+            "srvkey": { "enum": ["name", "addr"], "default": "name", "description": "Чем запись называет сервер: его именем или его нынешним адресом с портом (HAProxy srvkey)." }
         }), &["type", "size"])
     })
 }
@@ -395,6 +422,17 @@ fn run_schema() -> Value {
         "proxy_v2_never_local": { "type": "boolean", "default": false, "description": "Проверка здоровья шлёт в заголовке PROXY v2 команду PROXY без адресов, а не LOCAL: для серверов, которые LOCAL не понимают (pp2-never-send-local в HAProxy)." },
         "jwt_decrypt_alg": { "type": "array", "items": { "enum": ["dir", "A128KW", "A192KW", "A256KW", "A128GCMKW", "A256GCMKW"] }, "description": "Какие алгоритмы ключа принимают конвертеры jwt_decrypt_* (jwt.decrypt_alg_list в HAProxy). По умолчанию все." },
         "jwt_decrypt_enc": { "type": "array", "items": { "enum": ["A128GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"] }, "description": "Какие шифры содержимого принимают конвертеры jwt_decrypt_* (jwt.decrypt_enc_list в HAProxy). По умолчанию все." },
+        "external_checks": {
+            "description": "Проверкам здоровья можно запускать программы (health.external; external-check в HAProxy). По умолчанию нельзя.",
+            "anyOf": [
+                { "type": "boolean" },
+                object(json!({
+                    "preserve_env": { "type": "boolean", "default": false, "description": "Программа получает и окружение прокси, кроме его служебных переменных." },
+                    "setuid": { "type": "boolean", "default": false, "description": "Программа получает права из своего файла: setuid, capabilities (insecure-setuid-wanted в HAProxy). По умолчанию на Linux не получает." },
+                    "at_once": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 32, "description": "Столько программ сразу на весь процесс, остальные ждут очереди." }
+                }), &[])
+            ]
+        },
         "worker_id": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте." },
         "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])
@@ -436,6 +474,7 @@ fn listen_schema() -> Value {
         "more": listen_more::schema(listen_object(true)),
         "http3": http3::listen_schema(),
         "admin": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, admin_listen_object()] },
+        "command_sockets": { "type": "array", "maxItems": 16, "description": "Сокеты с языком команд stats-сокета HAProxy: для socat, hatop, экспортёров, dataplane API.", "items": { "anyOf": [{ "$ref": "#/$defs/listenAddress" }, command_socket_object()] } },
         "acls": { "$ref": "#/$defs/acls", "description": "Именованные ACL для tcp_request и quic_initial." },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила о клиенте до первого запроса, для http, https и http3: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS)." },
         "quic_initial": { "type": "array", "items": { "type": "string" }, "description": "Правила о первом пакете клиента HTTP/3, до рукопожатия: accept, reject, dgram-drop, send-retry." }
@@ -481,6 +520,8 @@ fn acme_section_props(prefix: &str) -> Value {
     props.insert(k("profile"), json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Профиль сертификата, который просит CA." }));
     props.insert(k("provider_name"), json!({ "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name в HAProxy); печатается с TXT-записью." }));
     props.insert(k("vars"), json!({ "type": "string", "maxLength": 256, "description": "Произвольный текст для внешней программы (acme-vars в HAProxy); печатается с TXT-записью." }));
+    props.insert(k("dns_provider"), json!({ "$ref": "#/$defs/dnsProvider", "description": "С dns-01: кто пишет и убирает TXT-запись." }));
+    props.insert(k("reuse_key"), json!({ "type": "boolean", "default": false, "description": "Новый сертификат с ключом прежнего (reuse-key в HAProxy)." }));
     props.insert(k("account_key"), json!({ "type": "string", "minLength": 1, "description": "Файл ключа аккаунта; создаётся, если его нет." }));
     props.insert(
         k("eab"),
@@ -513,7 +554,7 @@ fn crt_store_schema() -> Value {
             "alias": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Имя сертификата (acme status, acme renew). По умолчанию первое имя." },
             "acme": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Секция acme, которая выдаёт сертификат." },
             "domains": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "DNS-имена в сертификате; первое — CN." },
-            "ips": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 2 }, "description": "IP-адреса как IP SAN (RFC 8738)." },
+            "ips": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 2 }, "description": "IP-адреса как IP SAN (RFC 8738); у Let's Encrypt — только с профилем shortlived." },
             "keytype": { "type": "string", "enum": ["ECDSA"], "description": "Тип ключа временного сертификата (с generate_dummy)." },
             "curves": { "type": "string", "enum": ["P-256", "P-384"], "description": "Кривая временного ключа (с generate_dummy)." },
             "generate_dummy": { "type": "boolean", "default": false, "description": "Временный сертификат делается с ключом из keytype и curves." }
@@ -543,6 +584,9 @@ fn global_tls_schema() -> Value {
         }), &["cert"]), "description": "OCSP отдельных сертификатов (load ... ocsp, issuer, ocsp-update в crt-store HAProxy)." },
         "acme_dns_check": { "type": "boolean", "default": false, "description": "С dns-01: проверять TXT-запись через резолверы из dns (challenge-ready dns)." },
         "acme_scheduler": { "type": "string", "enum": ["auto", "off"], "default": "auto", "description": "auto: сертификаты продлеваются сами; off: только по команде acme renew (acme.scheduler в HAProxy)." },
+        "acme_dns_provider": { "$ref": "#/$defs/dnsProvider", "description": "С acme_challenge: dns-01: кто пишет и убирает TXT-запись." },
+        "acme_reuse_key": { "type": "boolean", "default": false, "description": "Новый сертификат с ключом прежнего (reuse-key в HAProxy)." },
+        "on_demand": self::acme_dns::on_demand(),
         "acme_provider_name": { "type": "string", "maxLength": 256, "description": "Имя провайдера DNS для внешней программы (provider-name)." },
         "acme_vars": { "type": "string", "maxLength": 256, "description": "Текст для внешней программы (acme-vars)." },
         "crt_store": { "type": "array", "items": { "$ref": "#/$defs/crtStore" }, "description": "Сертификаты, которые секция acme выдаёт на имена записи (crt-store с load ... acme в HAProxy). Пока не выдан, отдаётся временный самоподписанный." },
@@ -551,7 +595,7 @@ fn global_tls_schema() -> Value {
         "acme_challenge": { "type": "string", "enum": ["http-01", "dns-01", "tls-alpn-01"], "default": "http-01", "description": "Проверка домена: http-01 (по умолчанию), dns-01 (нужен для имён с подстановкой *) или tls-alpn-01 (ответ даёт сам TLS-слушатель на 443, RFC 8737)." },
         "acme_dns_cli": { "type": "boolean", "default": false, "description": "С dns-01: ждать сигнала оператора (команда acme challenge_ready) о том, что TXT-запись создана (challenge-ready cli в HAProxy)." },
         "acme_dns_timeout": { "type": "string", "description": "Сколько ждать сигнала или записи, прежде чем отказаться (dns-timeout, 10m). Не входит в срок заказа." },
-        "acme_dns_delay": { "type": "string", "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). Обязательна с dns-01, больше нуля." },
+        "acme_dns_delay": { "type": "string", "description": "С dns-01: пауза после того, как TXT-запись должна быть создана, до проверки (больше нуля). С dns-01 нужна она, acme_dns_cli, acme_dns_check или acme_dns_provider." },
         "acme_account_key": { "type": "string", "minLength": 1, "description": "Файл ключа аккаунта ACME, PKCS#8 PEM, P-256; создаётся, если его нет. Не задан — account.key.pem в storage." },
         "acme_eab": object(json!({
             "key_id_file": { "type": "string", "minLength": 1, "description": "Файл с ключом EAB (key id), одна строка ASCII (eab-key-id в HAProxy)." },
@@ -736,7 +780,9 @@ fn http_timeouts_schema() -> Value {
         "client": { "$ref": "#/$defs/duration", "description": "Допустимое молчание клиента, пока передаются тела. По умолчанию как idle." },
         "tunnel": { "$ref": "#/$defs/duration", "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle и client." },
         "client_fin": { "$ref": "#/$defs/duration", "description": "То же для клиента, которому в туннеле больше ничего не пришлют. По умолчанию как до того." },
-        "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." }
+        "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+        "client_independent": { "type": "boolean", "default": false, "description": "Молчание клиента считается только по тому, что он прислал: отправленное ему ожидание не продлевает (option independent-streams)." },
+        "server_independent": { "type": "boolean", "default": false, "description": "То же для сервера. Долгая загрузка на молчащий сервер тогда обрывается." }
     }), &[])
 }
 
@@ -777,6 +823,8 @@ fn tcp_listener_schema() -> Value {
             "client": { "$ref": "#/$defs/duration", "description": "Допустимое молчание клиента." },
             "client_fin": { "$ref": "#/$defs/duration", "description": "То же для клиента, которому больше ничего не пришлют." },
             "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+            "client_independent": { "type": "boolean", "default": false, "description": "Молчание клиента считается только по тому, что он прислал (option independent-streams)." },
+            "server_independent": { "type": "boolean", "default": false, "description": "То же для сервера." },
             "queue": { "$ref": "#/$defs/duration" }
         }), &[]),
         "tls": tcp_tls_schema(),
@@ -796,6 +844,7 @@ fn tcp_listener_schema() -> Value {
         "server_state": { "type": "string", "description": "Откуда читается состояние серверов пула при старте: global, off или путь к файлу состояния." },
         "fullconn": { "type": "integer", "minimum": 1, "description": "Нагрузка, при которой серверы с minconn доходят до max_connections. Без неё: 10 % от max_connections слушателя." },
         "accept_proxy": { "anyOf": [{ "type": "boolean" }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Как track других серверов называет серверы самого слушателя (to)." },
         "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
         "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
         "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
@@ -843,7 +892,8 @@ fn tcp_route_schema() -> Value {
                 "connect": { "$ref": "#/$defs/duration" },
                 "idle": { "$ref": "#/$defs/duration", "description": "Допустимое молчание сервера этого маршрута." },
                 "queue": { "$ref": "#/$defs/duration" },
-                "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." }
+                "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
+                "server_independent": { "type": "boolean", "default": false, "description": "Молчание сервера считается только по тому, что он прислал (option independent-streams)." }
             }),
             &[],
         ),

@@ -8,10 +8,10 @@ use crate::model::*;
 use crate::syntax::{Entry, Node};
 use crate::value::{self, ValueError};
 
-use super::listen_opts::{decode_keepalive, parse_interface};
+use super::listen_opts::{decode_keepalive, parse_interface, parse_namespace};
 use super::util::{bool_value, fields, get, typed};
 
-const KEYS: &[&str] = &["source", "transparent", "interface", "keepalive", "nolinger", "tcp_user_timeout", "tfo", "congestion_control", "tcp_md5", "socks4"];
+const KEYS: &[&str] = &["source", "transparent", "interface", "namespace", "keepalive", "nolinger", "tcp_user_timeout", "tfo", "congestion_control", "tcp_md5", "socks4"];
 
 /// `server_socket` среди ключей маршрута или листенера.
 pub(super) fn of_route(d: &mut Diags, entries: &[Entry]) -> Option<ServerSocket> {
@@ -39,6 +39,7 @@ pub(super) fn decode_server_socket(d: &mut Diags, node: &Node, base: ServerSocke
     take!("source", s.source, |d, n| typed(d, n, parse_source).map(Some));
     take!("transparent", s.transparent, |d, n| typed(d, n, parse_transparent));
     take!("interface", s.interface, |d, n| typed(d, n, parse_interface).map(Some));
+    take!("namespace", s.namespace, |d, n| typed(d, n, parse_namespace).map(Some));
     take!("keepalive", s.keepalive, decode_keepalive);
     take!("nolinger", s.nolinger, bool_value);
     take!("tcp_user_timeout", s.tcp_user_timeout, |d, n| typed(d, n, value::parse_duration).map(Some));

@@ -11,6 +11,7 @@ use ring::{digest, hkdf, hmac};
 
 use crate::cid::{Cids, Keeper};
 use crate::generation::{Generation, Secret};
+use crate::session::{Patient, TakeLate};
 use crate::tokens::Used;
 
 /// Decides how fast a connection sends.
@@ -66,6 +67,9 @@ pub struct Settings {
     /// has the session that the TLS configuration keeps, and shows with a token that its address is its own. The
     /// tokens live for so long. `None`: every client is waited for.
     pub early_data: Option<Duration>,
+    /// The resolver of the TLS configuration may say that a certificate is on its way: the handshake waits for it.
+    /// `None`: every certificate is there or is not.
+    pub late: Option<TakeLate>,
 }
 
 /// The secret of a cluster (HAProxy `cluster-secret`): any of its machines takes the token that another
@@ -106,6 +110,7 @@ impl Default for Settings {
             resets_per_second: None,
             cluster: None,
             early_data: None,
+            late: None,
         }
     }
 }
@@ -160,7 +165,11 @@ impl Settings {
         }
         let tls = QuicServerConfig::try_from(tls).map_err(|_| invalid(NO_INITIAL))?;
         let tokens = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&self.derive(keys, "tokens"));
-        let mut config = ServerConfig::new(Arc::new(tls), Arc::new(tokens));
+        let tls: Arc<dyn quinn_proto::crypto::ServerConfig> = match self.late {
+            Some(late) => Arc::new(Patient { inner: Arc::new(tls), late }),
+            None => Arc::new(tls),
+        };
+        let mut config = ServerConfig::new(tls, Arc::new(tokens));
         config.transport_config(Arc::new(self.transport()?)).migration(self.migration);
         if let Some(lifetime) = self.early_data {
             let mut tokens = ValidationTokenConfig::default();

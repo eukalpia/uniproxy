@@ -24,6 +24,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "tfo",
     "mss",
     "interface",
+    "namespace",
     "v4v6",
     "v6only",
     "transparent",
@@ -37,6 +38,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "max_connections",
     "max_connections_per_second",
     "idle_ping",
+    "socket_stats",
     "mode",
     "user",
     "group",
@@ -47,6 +49,7 @@ const IP_KEYS: &[&str] = &[
     "tfo",
     "mss",
     "interface",
+    "namespace",
     "v4v6",
     "v6only",
     "transparent",
@@ -62,6 +65,10 @@ const FILE_KEYS: &[&str] = &["mode", "user", "group"];
 const MORE_EXTRA_KEYS: &[&str] = &["tls", "acls", "tcp_request"];
 /// Ключи, которые есть только у `listen.admin`: TLS эндпоинта.
 const ADMIN_EXTRA_KEYS: &[&str] = &["tls", "client_auth", "names"];
+/// Ключи, которые говорят о клиентах сайтов.
+const WEB_KEYS: &[&str] = &["proto", "proxy_protocol", "max_connections", "max_connections_per_second", "idle_ping", "alpn", "early_data"];
+/// Ключи, которые есть только у `listen.command_sockets`.
+const COMMAND_EXTRA_KEYS: &[&str] = &["level", "severity_output", "token", "insecure"];
 const KEEPALIVE_KEYS: &[&str] = &["idle", "interval", "count"];
 const INT_MSG: &str = "ожидалось целое число";
 const KEEPALIVE_HINT: &str = "например: keepalive: {idle: 2m, interval: 30s, count: 5} или keepalive: true";
@@ -75,6 +82,8 @@ pub(crate) enum Role {
     More,
     /// `listen.admin`: без `proxy_protocol`.
     Admin,
+    /// Один из `listen.command_sockets`.
+    Commands,
     /// `listen` tcp-листенера: PROXY protocol включается `accept_proxy`.
     Tcp,
 }
@@ -103,16 +112,20 @@ pub(crate) fn decode_listener(d: &mut Diags, node: &Node, role: Role) -> Option<
     let mut keys = OBJECT_KEYS.to_vec();
     keys.extend_from_slice(match role {
         Role::Admin => ADMIN_EXTRA_KEYS,
+        Role::Commands => COMMAND_EXTRA_KEYS,
         _ => LISTENER_NAME_KEYS,
     });
-    if role == Role::More {
-        keys.extend_from_slice(MORE_EXTRA_KEYS);
+    match role {
+        Role::More => keys.extend_from_slice(MORE_EXTRA_KEYS),
+        // No clients of sites come there.
+        Role::Commands => keys.retain(|k| !WEB_KEYS.contains(k)),
+        _ => {}
     }
     let entries = fields(d, node, &keys)?;
     let addr = required(d, entries, node.pos, "address").and_then(|n| decode_addresses(d, n, role));
     let opts = decode_listen_options(d, entries, role);
-    // The admin endpoint is no bind of a proxy: it takes no names.
-    let names = if role == Role::Admin { Some(ListenerNames::default()) } else { listener_names(d, entries) };
+    // These are no binds of a proxy: they take no names.
+    let names = if matches!(role, Role::Admin | Role::Commands) { Some(ListenerNames::default()) } else { listener_names(d, entries) };
     let (opts, names) = (opts?, names?);
     let (addr, also) = addr?;
     for addr in std::iter::once(&addr).chain(&also) {
@@ -206,6 +219,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         plain_typed(d, n, INT_MSG, |s| count_in(s, "mss", 88, 65535)).map(Some)
     });
     let interface = field(d, entries, "interface", None, |d, n| typed(d, n, parse_interface).map(Some));
+    let namespace = field(d, entries, "namespace", None, |d, n| typed(d, n, parse_namespace).map(Some));
     let v4v6 = field(d, entries, "v4v6", false, bool_value);
     let v6only = field(d, entries, "v6only", false, bool_value);
     let transparent = field(d, entries, "transparent", false, bool_value);
@@ -217,6 +231,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     });
     let keepalive = field(d, entries, "keepalive", None, decode_keepalive);
     let nolinger = field(d, entries, "nolinger", false, bool_value);
+    let socket_stats = field(d, entries, "socket_stats", false, bool_value);
     let proxy_protocol = field(d, entries, "proxy_protocol", AcceptProxy::No, |d, n| {
         decode_accept_proxy(d, n, |d, n| typed(d, n, parse_accept).map(|()| true))
     });
@@ -239,6 +254,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         tfo: tfo?,
         mss: mss?,
         interface: interface?,
+        namespace: namespace?,
         v4v6,
         v6only,
         transparent: transparent?,
@@ -255,6 +271,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         proto: proto?,
         alpn: alpn?,
         early_data: early_data?,
+        socket_stats: socket_stats?,
         mode: mode?,
         user: user?,
         group: group?,
@@ -352,6 +369,14 @@ pub(super) fn parse_interface(s: &str) -> Result<String, ValueError> {
             message: format!("имя интерфейса должно быть до 15 символов без пробелов: \"{s}\""),
             hint: None,
         });
+    }
+    Ok(s.to_string())
+}
+
+/// Имя сетевого пространства имён, как у `ip netns`: это имя файла.
+pub(super) fn parse_namespace(s: &str) -> Result<String, ValueError> {
+    if s.is_empty() || s.len() > 255 || matches!(s, "." | "..") || s.contains(['/', '\0']) || s.contains(char::is_whitespace) {
+        return Err(ValueError { message: format!("namespace: имя, как его показывает ip netns list, а не \"{s}\""), hint: None });
     }
     Ok(s.to_string())
 }

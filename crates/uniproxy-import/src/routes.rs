@@ -110,6 +110,8 @@ pub struct Built {
     pub description: Option<String>,
     /// run.anon_key, from `anonkey`.
     pub anon_key: Option<u32>,
+    /// `listen.command_sockets` and `api.session_timeout`
+    pub stats: crate::interp::command_sockets::Stats,
     /// `api.max_payload`
     pub max_payload: Option<u64>,
     /// More lines of `run`, key and value.
@@ -178,6 +180,7 @@ pub fn build(
     // The TCP frontends that name each backend, with their lines: a backend used by more than one
     // gets a pool of its own in each, so the limits of its servers are not shared.
     let mut tcp_users: HashMap<String, Vec<usize>> = HashMap::new();
+    cx.dns = dns::build(proxies, resolvers, globals.acme_dns_check, cx);
     // The backends whose `id` and `guid` a TCP route already has.
     let mut tcp_idents: HashSet<String> = HashSet::new();
 
@@ -277,13 +280,13 @@ pub fn build(
     share::backends(&mut sites, proxies, cx);
     let names: HashMap<String, Vec<String>> = fronts.iter().enumerate().filter_map(|(i, f)| Some((f.p.name.clone()?, listeners.names_of(i)))).collect();
     stats_page::scopes(&mut sites, &tcp, proxies, &names, cx);
-    track::check(&sites, cx);
+    track::check(&sites, &tcp, cx);
     for compress in sites.iter_mut().filter_map(|s| s.compress.as_mut()) {
         compress.level = globals.tune.compress_level;
     }
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
-    let dns = Dns { accept: globals.accept_family, ..dns::build(proxies, resolvers, globals.acme_dns_check, cx) };
+    let dns = Dns { accept: globals.accept_family, ..std::mem::take(&mut cx.dns) };
     let named = dns::named(proxies, resolvers, cx);
     crate::server_state::join_bases(&mut sites, &mut tcp, globals.server_state_base.as_ref().map(|(b, _)| b.as_str()));
     Built {
@@ -319,6 +322,7 @@ pub fn build(
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
         anon_key: globals.anon_key,
+        stats: globals.stats.clone(),
         max_payload: globals.max_payload,
         run_lines: globals.run_lines.clone(),
         worker_id: globals.worker_id.as_ref().map(|(id, _)| id.clone()),

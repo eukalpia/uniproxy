@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
+use super::command_sockets::decode_command_sockets;
 use super::http3::decode_listen_http3;
 use super::listen_more::{decode_more, split_key};
 use super::listen_opts::{ListenSockets, Role, decode_listener};
@@ -14,7 +15,7 @@ use super::rules::{decode_acls, decode_rule_list};
 use super::tls::decode_admin_tls;
 use super::util::{fields, get, text, typed};
 
-const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin", "acls", "tcp_request", "quic_initial", "more"];
+const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin", "command_sockets", "acls", "tcp_request", "quic_initial", "more"];
 
 /// Слушатель для проверки конфликтов портов.
 #[derive(Clone)]
@@ -67,6 +68,8 @@ pub(super) struct ListenBlock {
     pub(super) admin: Option<Listener>,
     pub(super) admin_tls: Option<AdminTls>,
     pub(super) admin_names: Vec<String>,
+    /// С местом каждого в файле.
+    pub(super) command_sockets: Vec<(CommandSocket, Pos)>,
     pub(super) sockets: ListenSockets,
     pub(super) acls: Vec<NamedText>,
     pub(super) tcp_request: Vec<RuleText>,
@@ -78,13 +81,14 @@ pub(super) struct ListenBlock {
 }
 
 impl ListenBlock {
-    /// Адреса сверх первых и адреса `listen.more`, для проверки портов. `web`: открыты ли главные.
+    /// Адреса сверх первых, адреса `listen.more` и сокеты команд, для проверки портов. `web`: открыты ли главные.
     pub(super) fn further(&self, web: [bool; 2]) -> impl Iterator<Item = Listener> {
         let main = [(&self.http, &self.sockets.http, web[0]), (&self.https, &self.sockets.https, web[1])];
         let main = main.into_iter().filter(|(.., open)| *open).filter_map(|(l, opts, _)| Some((l.listener()?.pos, &opts.also)));
         let main = main.flat_map(|(pos, also)| also.iter().map(move |addr| (addr, pos)));
         let more = self.more.iter().flat_map(|(l, pos)| l.opts.all(&l.address).map(move |addr| (addr, Some(*pos))));
-        main.chain(more).map(|(addr, pos)| Listener { addr: addr.clone(), pos, default_label: None })
+        let commands = self.command_sockets.iter().map(|(s, pos)| (&s.address, Some(*pos)));
+        main.chain(more).chain(commands).map(|(addr, pos)| Listener { addr: addr.clone(), pos, default_label: None })
     }
 
     /// Правила о клиентах сайта до их первого запроса, и ACL для них (как `Listen::rules_before`).
@@ -103,6 +107,7 @@ impl Default for ListenBlock {
             admin: None,
             admin_tls: None,
             admin_names: Vec::new(),
+            command_sockets: Vec::new(),
             sockets: ListenSockets::default(),
             acls: Vec::new(),
             tcp_request: Vec::new(),
@@ -179,6 +184,9 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
         block.admin_tls = decode_admin_tls(d, &e.value).flatten();
         block.admin_names = decode_admin_names(d, &e.value);
     }
+    if let Some(e) = get(entries, "command_sockets") {
+        block.command_sockets = decode_command_sockets(d, &e.value);
+    }
     if let Some(e) = get(entries, "acls") {
         block.acls = decode_acls(d, &e.value).unwrap_or_default();
     }
@@ -236,14 +244,22 @@ pub(super) struct CertSources<'a> {
 }
 
 impl CertSources<'_> {
-    /// Нужен ли сайту с таким `tls` открытый `listen.http`. (О секции, которой нет, сказано раньше.)
-    pub(super) fn need_http(&self, tls: &TlsMode) -> bool {
-        let TlsMode::Auto { section } = tls else { return false };
+    /// Нужен ли сайту открытый `listen.http`. (О секции, которой нет, сказано раньше.)
+    pub(super) fn need_http(&self, site: &Site) -> bool {
+        // (Общие сертификаты не заменят того, что выдаётся по требованию.)
+        let (section, shared) = match &site.tls {
+            TlsMode::Auto { section } => (section, self.shared),
+            TlsMode::OnDemand { section } => (section, false),
+            _ => return false,
+        };
+        if site.dns_provider.is_some() {
+            return false;
+        }
         let challenge = match self.acme.iter().find(|a| a.name == *section) {
             Some(a) => Some(a.section.challenge),
             None => self.tls.filter(|_| section == super::acme::DEFAULT).map(|t| t.acme_challenge),
         };
-        !self.shared && challenge == Some(AcmeChallengeType::Http01)
+        !shared && challenge == Some(AcmeChallengeType::Http01)
     }
 }
 
@@ -257,7 +273,7 @@ pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Opti
         }
     }
     let Some(Entry { value: Node { kind: Kind::Map(entries), .. }, .. }) = sites_entry else { return };
-    let need_http: HashSet<&str> = sites.iter().filter(|s| s.listener.is_none() && certs.need_http(&s.tls)).map(|s| s.host.as_str()).collect();
+    let need_http: HashSet<&str> = sites.iter().filter(|s| s.listener.is_none() && certs.need_http(s)).map(|s| s.host.as_str()).collect();
     for site in entries.iter().filter(|site| split_key(&site.key).1.is_none()) {
         let Kind::Map(keys) = &site.value.kind else { continue };
         let tls = get(keys, "tls").map(|e| &e.value);

@@ -213,17 +213,24 @@ pub struct FreqSnapshot {
 impl FreqCounter {
     /// The stored state, for peers. Values above `u32::MAX` are clamped.
     pub fn snapshot(&self) -> FreqSnapshot {
+        self.snapshot_in(1)
+    }
+
+    /// The same, counted in blocks of `block`.
+    pub(crate) fn snapshot_in(&self, block: u32) -> FreqSnapshot {
         let (start, prev, curr) = self.load();
-        FreqSnapshot {
-            tick_ms: start,
-            curr: u32::try_from(curr).unwrap_or(u32::MAX),
-            prev: u32::try_from(prev).unwrap_or(u32::MAX),
-        }
+        let blocks = |n: u64| u32::try_from(n / u64::from(block.max(1))).unwrap_or(u32::MAX);
+        FreqSnapshot { tick_ms: start, curr: blocks(curr), prev: blocks(prev) }
     }
 
     /// Replaces the stored state, as received from a peer. Intended for a counter that
     /// only the caller writes (stick-table entries are written under their shard lock).
     pub fn set_snapshot(&self, s: FreqSnapshot) {
+        self.set_snapshot_of(s, 1);
+    }
+
+    /// The same for a state that is counted in blocks of `block`.
+    pub(crate) fn set_snapshot_of(&self, s: FreqSnapshot, block: u32) {
         // Wait out a rotation in progress, then write the buckets before the tick, so a
         // reader that sees the new tick sees the new counts (same order as a rotation).
         loop {
@@ -239,8 +246,9 @@ impl FreqCounter {
             hint::spin_loop();
         }
         fence(Ordering::Release);
-        self.curr.store(u64::from(s.curr), Ordering::Relaxed);
-        self.prev.store(u64::from(s.prev), Ordering::Relaxed);
+        let block = u64::from(block);
+        self.curr.store(u64::from(s.curr) * block, Ordering::Relaxed);
+        self.prev.store(u64::from(s.prev) * block, Ordering::Relaxed);
         self.seq.fetch_add(1, Ordering::Release);
         // The top bit is the rotation flag: a tick that has it would stop every reader.
         self.tick.store(s.tick_ms & !ROTATING, Ordering::Release);
@@ -275,8 +283,12 @@ impl FreqCounter {
     /// Events per period at `now_ms` with the flapping correction. This is the value a
     /// stick-table `*_rate` data type reports. [`rate`](Self::rate) is the raw floor.
     pub fn read_rate(&self, now_ms: u64) -> u32 {
-        let r = self.total_flap(now_ms) / self.period_ms;
-        u32::try_from(r).unwrap_or(u32::MAX)
+        u32::try_from(self.read_wide_rate(now_ms)).unwrap_or(u32::MAX)
+    }
+
+    /// The same where 32 bits may not do: bytes per hour, for example.
+    pub fn read_wide_rate(&self, now_ms: u64) -> u64 {
+        self.total_flap(now_ms) / self.period_ms
     }
 }
 

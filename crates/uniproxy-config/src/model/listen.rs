@@ -25,6 +25,8 @@ pub struct Listen {
     /// Имена, по которым эндпоинт можно звать сверх `localhost` и адресов (`listen.admin.names`),
     /// в нижнем регистре.
     pub admin_names: Vec<String>,
+    /// Сокеты команд (`listen.command_sockets`). По умолчанию нет.
+    pub command_sockets: Vec<super::CommandSocket>,
     /// Параметры сокетов `listen.http` (объектная форма). По умолчанию все не заданы.
     pub http_opts: ListenOptions,
     /// Параметры сокетов `listen.https`.
@@ -128,6 +130,10 @@ pub struct ListenOptions {
     /// `early_data`: a client that comes back may send a request before the handshake is over (HAProxy `allow-0rtt`; only
     /// HTTPS).
     pub early_data: bool,
+    /// HAProxy `option socket-stats`: у каждого адреса слушателя своя строка в статистике.
+    pub socket_stats: bool,
+    /// Сетевое пространство имён, в котором открыт порт (HAProxy `namespace`; Linux).
+    pub namespace: Option<String>,
     /// Права на файл unix-сокета. `None`: 0660.
     pub mode: Option<u32>,
     /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.

@@ -108,3 +108,14 @@ fn a_directive_that_a_ring_does_not_have_is_an_error() {
     let d = fail(&with_ring("ring events\n    nameserver dns1 127.0.0.1:53\n", "    log ring@events local0\n"));
     assert!(has_error(&d, 2, "не допускается в секции ring"), "{d:#?}");
 }
+
+#[test]
+fn max_reuse_of_a_server_of_a_ring_is_carried_over() {
+    let of = |params: &str| {
+        let (cfg, _) = ok(&with_ring(&format!("ring events\n    server s1 127.0.0.1:6514 {params}\n"), ""));
+        cfg.rings[0].servers[0].max_reuse
+    };
+    assert_eq!((of("max-reuse 9"), of("max-reuse -1"), of("")), (Some(9), None, None));
+    let d = fail(&with_ring("ring events\n    server s1 127.0.0.1:6514 max-reuse many\n", ""));
+    assert!(has_error(&d, 2, "max-reuse"), "{d:#?}");
+}

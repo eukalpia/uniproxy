@@ -6,12 +6,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use uniproxy_addr::Addr;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::{Admin, HostNames};
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, RunAs, SendHostname, TcpListener};
-use uniproxy_core::agents::{AgentSet, EngineConfig, LogCallback};
+use uniproxy_config::model::{AccessLog, EmailAlerts, SendHostname, TcpListener};
+use uniproxy_core::agents::{EngineConfig, LogCallback};
 use uniproxy_core::gate::Global;
 use uniproxy_core::health::Begun;
 use uniproxy_core::mail::{Alert, Mail};
@@ -25,7 +24,7 @@ use uniproxy_core::visit::Journal;
 use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_io::privs::Rights;
 use uniproxy_log::{Around, LogHandle, LogOptions, Logger, Sink};
-use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
+use uniproxy_rt::{self as rt, Runtime, ThreadCtx};
 use uniproxy_tls::ServedCerts;
 
 use crate::certs::Files;
@@ -34,21 +33,18 @@ use crate::newcomers::{Maker, Shared};
 use crate::log_forward::{self, Forwarder};
 use crate::peers::{self, Peers};
 use crate::rings;
-use crate::tcp_listeners::{self as tcpl, Tcp, listen};
+use crate::tcp_listeners::{self as tcpl, Tcp};
 use crate::tcp_log::{self, TcpFormat};
 use crate::udp_listeners::{self, Udps};
-use crate::{certs, http3, lifecycle, servers, sockopts};
+use crate::admin::{self, AdminSlot};
+use crate::{certs, http3, lifecycle, log_servers, server_state, servers, sockopts};
 use uniproxy_rt::note;
 
-/// The admin endpoint until its thread takes it: listener, state, and the TLS configuration if any.
-type AdminSlot = (SharedListener, Admin, Option<uniproxy_tls::ListenerTls>);
+use begin::{Waiting, writes_in_chroot};
+mod begin;
 
-/// How long a client of the admin endpoint may take for its TLS handshake: as the head timeout
-/// of the sites.
-const ADMIN_HANDSHAKE: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Everything the process serves. Building it opens every port and reads every key file;
-/// [`Services::run_on`] then needs no privileges.
+/// Everything the process serves. Building it opens every port and reads every key file, and speaks with nobody. Then
+/// the process becomes the user that it runs as, and [`Services::start_after_drop`] does the rest.
 pub(crate) struct Services {
     /// The limits that all frontends share.
     pub(crate) global: Arc<Global>,
@@ -59,15 +55,19 @@ pub(crate) struct Services {
     checks: Mutex<Vec<Begun>>,
     /// Counts what the listeners in `tcp` do.
     meters: Meters,
-    /// The admin endpoint, taken by the thread that serves it.
+    /// The admin endpoint and the command sockets, taken by the thread that serves them.
     admin: Mutex<Option<AdminSlot>>,
     logs: ThreadLogs,
     tcp_logs: TcpLogs,
     /// The rings, and the addresses of the log servers.
     around: Around,
+    /// The addresses of the log servers are not among them yet.
+    log_names_wait: bool,
     log_forwards: Vec<Forwarder>,
     /// Follows the addresses of the servers until dropped.
-    _names: Arc<Names>,
+    names: Arc<Names>,
+    /// Until [`Services::start_after_drop`].
+    waiting: Mutex<Option<Waiting>>,
     /// The automatic update of OCSP responses (`tls.ocsp.update`), taken by the thread beside.
     ocsp: Mutex<Option<uniproxy_tls::OcspUpdater>>,
     /// The `mailers` sections, when the configuration has any.
@@ -148,6 +148,8 @@ impl Services {
         uniproxy_core::proxy_protocol::never_send_local(config.run.proxy_v2_never_local);
         uniproxy_admin::set_max_payload(config.api.max_payload.0 as usize);
         jwt_algorithms(config)?;
+        crate::programs::allow(config);
+        lifecycle::unless_after_crash(crate::programs::find(config))?;
         uniproxy_core::health::set_node(&config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()));
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
@@ -185,21 +187,23 @@ impl Services {
                 tcpl::build(&all, t, tls, &global)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        crate::tracks::link(http.as_ref().map(|h| &*h.svc), &tcp)?;
         let udp = Udps::build(&all)?;
         unread_lists(&acls)?;
         jwt_of_lines(&certs, &acls)?;
         let front = http.as_ref().is_some_and(|h| h.svc.checks_certs());
+        let mut issuers = None;
         if front || tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.checks_certs())) {
-            let issuers = certs.clone();
-            let revocations = uniproxy_tls::Revocations::start(ocsp_policy(&config.tls.ocsp), move || issuers.client_issuers());
-            lookups.ask_about_certs(revocations.map_err(|e| format!("tls.ocsp: {e}"))?);
+            issuers = Some(certs.clone());
         }
         for l in &tcp {
             note!("tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
         }
         let routes = config.log_routes()?;
         let rings = Arc::new(rings::create(&config.rings)?);
-        let around = Around { rings: rings.clone(), names: crate::log_servers::find(config)?, patient: lifecycle::after_crash() };
+        let log_names_wait = log_servers::may_wait(&config.run);
+        let found = if log_names_wait { Arc::default() } else { log_servers::find(config)? };
+        let around = Around { rings: rings.clone(), names: found, patient: lifecycle::after_crash() };
         let loggers = loggers(config, &routes, &around)?;
         let agents = Mutex::new(spoe_engines(config, &around)?);
         let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &around, runtime)?;
@@ -238,114 +242,39 @@ impl Services {
             let said = h.svc.show_statistics(Arc::new(uniproxy_admin::StatsKeeper::new(proxies, threads)))?;
             said.iter().for_each(|s| note!("warning: {s}"));
         }
-        // (Who has the admin endpoint may ask for an update at any time.)
-        let ocsp = (config.tls.ocsp.update || certs.wants_ocsp_update() || config.listen.admin.is_some()).then(|| uniproxy_tls::OcspUpdater::new(certs.clone(), ocsp_policy(&config.tls.ocsp)));
-        let admin = match &config.listen.admin {
-            Some(address) => {
-                let shared = admin_listener(address, &config.listen.admin_opts)?;
-                let tls = config.listen.admin_tls.as_ref().map(|t| certs::admin(t, &certs, &config.tls.policy, files)).transpose()?;
-                if tls.is_none() && config.api.token.is_some() && !shared.local_addr().is_local() {
-                    note!(
-                        "warning: api.token is set and listen.admin {} is not on loopback without tls: the token \
-                         and the commands go in the clear. Add listen.admin: {{address, tls: {{cert, key}}}}.",
-                        shared.local_addr()
-                    );
-                }
-                let listen = shared.local_addr().to_string();
+        // (Who may give commands may ask for an update at any time.)
+        let ocsp = (config.tls.ocsp.update || certs.wants_ocsp_update() || admin::is_wanted(config)).then(|| uniproxy_tls::OcspUpdater::new(certs.clone(), ocsp_policy(&config.tls.ocsp)));
+        let admin = match admin::is_wanted(config) {
+            true => {
+                let doors = admin::Doors::open(config, &certs, files)?;
                 let events = Arc::new(rings::RingEvents::new(rings.clone(), &config.rings));
                 let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir, &tcp, &udp)));
                 let peers = peers.as_ref().map(|p| p.shared());
-                let mut admin = Admin { listen, certs, events, maker, peers, ..admin(&all, http.as_ref(), &meters, global.clone()) };
+                let mut admin = Admin { sockets: doors.names(config), certs, events, maker, peers, ..admin(&all, http.as_ref(), &meters, global.clone()) };
                 admin.proxies.extend(udp.overview());
                 admin.udp = udp.prometheus();
-                admin.names.is_public = !shared.local_addr().is_local();
+                admin.names.is_public = doors.is_public();
                 lifecycle::at_the_end(uniproxy_admin::finish);
-                Some((shared, admin, tls))
+                Some(AdminSlot { doors, admin })
             }
-            None => None,
+            false => None,
         };
-        let of_sites = http.iter().flat_map(|h| h.svc.pools());
-        let of_tcp = tcp.iter().flat_map(|t| std::iter::once(&t.pool).chain(t.routes.iter().map(|r| &r.pool)));
-        for pool in of_sites.chain(of_tcp).chain(udp.each.iter().map(|u| &u.pool)) {
-            pool.servers().iter().for_each(|server| names.attach(server));
-        }
         // All rules and log formats are compiled: the handshakes hear what they have to keep.
         uniproxy_core::greeting::keep_what_rules_read();
         let of_tcp = tcp.iter().flat_map(|l| std::iter::once((l.pool.clone(), l.checks.clone())).chain(l.routes.iter().map(|r| (r.pool.clone(), r.checks.clone()))));
         let checked: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).chain(udp.each.iter().map(|u| (u.pool.clone(), u.checks.clone()))).collect();
         // The routes and TCP pools with a state file of their own, then the global file.
         let pool_files: Vec<(String, std::path::PathBuf)> = http.iter().flat_map(|h| h.svc.state_files()).chain(tcp.iter().flat_map(|l| l.state_files.clone())).chain(udp.each.iter().filter_map(|u| u.state_file.clone())).collect();
-        if config.server_state.is_some() || !pool_files.is_empty() {
-            let mut overviews: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
-            if !config.tcp.is_empty() {
-                overviews.push(meters.overview().clone());
-            }
-            overviews.extend(udp.overview());
-            crate::server_state::start_pools(&pool_files, dir, &overviews, &checked);
-            if let Some(state) = &config.server_state {
-                crate::server_state::start(state, dir, overviews, &checked);
-            }
+        let mut saved = server_state::read_pools(pool_files, dir);
+        if let Some(state) = config.server_state.as_ref().filter(|_| !writes_in_chroot(config)) {
+            saved.push(server_state::read_own(state, dir));
         }
-        if let Some(file) = &config.stats_file {
-            let mut stats: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
-            if !config.tcp.is_empty() {
-                stats.push(meters.overview().clone());
-            }
-            stats.extend(udp.overview());
-            crate::stats_file::start(file, dir, stats);
-            lifecycle::at_the_end(crate::stats_file::save);
+        let waiting = Mutex::new(Some(Waiting { checked, saved, issuers }));
+        let services = Services { global, checks: Mutex::default(), http, tcp, udp, meters, names, waiting, mail, peers, stick, agents, lookups, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_names_wait, log_forwards };
+        if config.run.chroot.is_none() {
+            services.read_counters(config, dir);
         }
-        // Now, for the threads begin with their clients whenever each of them is ready.
-        let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
-        Ok(Services { global, checks, http, tcp, udp, meters, _names: names, mail, peers, stick, agents, lookups, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, around, log_forwards })
-    }
-
-    /// Before root becomes another user: makes the place where that one will write certificates. (Within a
-    /// chroot it is the operator who makes it.)
-    pub(crate) fn make_storage(&self, run: &RunAs) -> Result<(), String> {
-        if uniproxy_io::effective_uid() == 0
-            && run.chroot.is_none()
-            && let (Some(user), group) = lifecycle::identity(run)?
-            && let Some(http) = &self.http
-        {
-            let (uid, gid) = (Some(user.uid), group.or(Some(user.gid)));
-            http.acme.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|acme| acme.make_storage(uid, gid));
-            http.internal.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|internal| internal.make_storage(uid, gid));
-        }
-        Ok(())
-    }
-
-    /// Starts background network tasks that must run under the final unprivileged credentials
-    /// (after [`lifecycle::drop_privileges`]).
-    pub(crate) fn start_after_drop(&self, config: &Config) -> Result<(), String> {
-        rings::forward(&self.around, &config.rings)?;
-        let agents = std::mem::take(&mut *self.agents.lock().unwrap_or_else(|p| p.into_inner()));
-        if !agents.is_empty() {
-            self.lookups.ask_agents(Arc::new(AgentSet::start(agents)?));
-        }
-        if let Some(http) = &self.http {
-            lifecycle::unless_after_crash(http.svc.start_disk_caches())?;
-            if let Some(internal) = http.internal.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-                lifecycle::unless_after_crash(internal.begin(std::time::SystemTime::now()))?;
-            }
-        }
-        let acme = self.http.as_ref().map(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()));
-        if let Some(acme) = acme.as_ref().and_then(|acme| acme.as_ref()) {
-            acme.check_storage(config.run.user.as_deref());
-        }
-        if config.run.chroot.is_some() && acme.is_some_and(|acme| acme.is_some()) {
-            note!(
-                "warning: run.chroot is set while ACME is enabled; ensure the ACME state directory, \
-                 CA trust store, and resolver configuration exist inside the chroot"
-            );
-        }
-        Ok(())
-    }
-
-    /// Makes the directories that the process could not make as the user that it will run as.
-    pub(crate) fn before_drop(&self, config: &Config) -> Result<(), String> {
-        let Some(http) = &self.http else { return Ok(()) };
-        lifecycle::unless_after_crash(http.svc.make_cache_dirs(lifecycle::owner(&config.run)?, config.run.chroot.as_deref()))
+        Ok(services)
     }
 
     /// Tells the workers before this one that it serves now. Nothing may fail after it.
@@ -388,11 +317,16 @@ impl Services {
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
             h.doors.iter().for_each(|door| door.serve(ctx, worker.clone()));
-            let (doors, taker) = (h.doors.clone(), worker.clone());
-            pass = Some(Rc::new(move |to, passed| match doors.iter().find(|d| d.number() == to) {
-                Some(door) => door.take_over(passed, taker.clone()),
-                // (No site there has a certificate, so nobody listens. The client sees that it is closed.)
-                None => drop(passed),
+            let (doors, taker) = (Rc::new(h.doors.clone()), worker.clone());
+            pass = Some(Rc::new(move |to, passed| {
+                let (doors, taker) = (doors.clone(), taker.clone());
+                Box::pin(async move {
+                    match doors.iter().find(|d| d.number() == to) {
+                        Some(door) => door.take_over(passed, taker).await,
+                        // (No site there has a certificate, so nobody listens. The client sees that it is closed.)
+                        None => false,
+                    }
+                })
             }));
             if let Some(listener) = &h.http3 {
                 match serve_http3(listener, ctx, worker) {
@@ -444,7 +378,7 @@ impl Services {
     /// - `uniproxy-checks`: server health checks, alert mailers, and stick-table expiry sweeps.
     ///   Isolated from the admin endpoint so slow or heavy admin queries can never delay health
     ///   checks and mark healthy servers down.
-    /// - `uniproxy-admin`: the admin endpoint, ACME renewals, and OCSP staple updates.
+    /// - `uniproxy-admin`: the admin endpoint, the command sockets, ACME renewals, and OCSP staple updates.
     fn run_beside(&self) {
         let mail: Vec<_> = self.mail.iter().flat_map(|m| m.sections()).cloned().collect();
         let checks = std::mem::take(&mut *self.checks.lock().unwrap());
@@ -481,18 +415,8 @@ impl Services {
                 if let Some(ocsp) = ocsp {
                     rt::spawn(ocsp.run());
                 }
-                if let Some((l, admin, tls)) = admin {
-                    let accept = l.local(&ThreadCtx { index: 0, threads: 1 });
-                    match tls {
-                        None => uniproxy_admin::serve(accept, admin, |tcp| async move { Some(tcp) }).await,
-                        Some(cfg) => {
-                            let handshake = move |tcp| {
-                                let cfg = cfg.clone();
-                                async move { uniproxy_tls::TlsStream::accept(tcp, cfg.get(), ADMIN_HANDSHAKE).await.ok() }
-                            };
-                            uniproxy_admin::serve(accept, admin, handshake).await
-                        }
-                    }
+                if let Some(admin) = admin {
+                    admin.serve().await;
                 }
                 std::future::pending::<()>().await
             };
@@ -508,6 +432,7 @@ impl Services {
 pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, String> {
     // Tells about names that are not found: a typo, or a server that is not there yet.
     let names = Arc::new(servers::names(config)?);
+    servers::look_up(config, &names)?;
     let mail = Mail::build(config, names.clone(), &mail_host());
     let acls = acls(config, dir)?;
     let spoe = uniproxy_core::agents::compile_registry(config, &acls)?;
@@ -545,6 +470,8 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
     }
     unread_lists(&acls)?;
     jwt_of_lines(&certs, &acls)?;
+    // It may be checked on another machine than the one that it is for.
+    said.extend(crate::programs::find(config).err());
     Ok(said)
 }
 
@@ -672,6 +599,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     if let Some((h, address)) = main.zip(l.https.as_ref()) {
         doors = Door::open(runtime, FrontId::HTTPS, address, &l.https_opts, Some(h.tls))?;
         doors.iter().for_each(|d| note!("https {}", d.address()));
+        Door::count(&mut doors, "https", &l.https_opts, &mut svc);
         svc = svc.with_https(&h.hosts, doors.first().and_then(|d| d.address().port()).unwrap_or(443));
         if let Some(list) = &h.crt {
             svc = svc.with_crt_lists(list.clone());
@@ -686,14 +614,16 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         }
     }
     if let Some(address) = &l.http {
-        let plain = Door::open(runtime, FrontId::HTTP, address, &l.http_opts, None)?;
+        let mut plain = Door::open(runtime, FrontId::HTTP, address, &l.http_opts, None)?;
+        Door::count(&mut plain, "http", &l.http_opts, &mut svc);
         let sites = config.sites.iter().filter(|s| s.listener.is_none()).count();
         plain.iter().for_each(|d| note!("http {} -> {sites} site(s), {threads} thread(s)", d.address()));
         doors.extend(plain);
     }
     for ((i, m), tls) in l.more.iter().enumerate().zip(more) {
         let (scheme, sites) = (if m.tls { "https" } else { "http" }, config.sites.iter().filter(|s| s.listener.as_ref() == Some(&m.name)).count());
-        let own = Door::open(runtime, FrontId::more(i), &m.address, &m.opts, tls).map_err(|e| format!("listen.more.{}: {e}", m.name))?;
+        let mut own = Door::open(runtime, FrontId::more(i), &m.address, &m.opts, tls).map_err(|e| format!("listen.more.{}: {e}", m.name))?;
+        Door::count(&mut own, &m.name, &m.opts, &mut svc);
         own.iter().for_each(|d| note!("{}: {scheme} {} -> {sites} site(s)", m.name, d.address()));
         doors.extend(own);
     }
@@ -737,7 +667,7 @@ fn loggers(config: &Config, routes: &LogRoutes, around: &Around) -> Result<Vec<L
                 (AccessLog::File(p), true) => Sink::File(p.clone()),
                 _ => Sink::Discard,
             };
-            Logger::try_start_with_syslog(sink, LogOptions::default(), syslog).map_err(|e| format!("access log {e}"))
+            Logger::try_start_with_syslog(sink, LogOptions { follow: config.run.chroot.is_none(), ..LogOptions::default() }, syslog).map_err(|e| format!("access log {e}"))
         })
         .collect()
 }
@@ -838,12 +768,13 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
         hard_maxconn: global.max_connections(),
         global,
         open_files: uniproxy_io::rlimit::open_files().ok().map(|(soft, _)| soft),
-        listen: String::new(),
+        sockets: Vec::new(),
         started: Instant::now(),
+        released: uniproxy_admin::program_date(),
         node: config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()),
         description: config.run.description.clone(),
         events: Arc::new(uniproxy_admin::NoEvents),
-        acme: http.and_then(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|a| Box::new(certs::AcmeRuntime(a.control())) as _)),
+        acme: http.and_then(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|a| Box::new(a.runtime()) as _)),
         peers: None,
         traces: http.filter(|_| config.tracing.is_some()).map(|h| {
             let svc = h.svc.clone();
@@ -858,96 +789,3 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
         vrrp: crate::vrrp::reader().map(|read| Box::new(read) as _),
     }
 }
-
-/// Effective listener options for `listen.admin`: filesystem Unix sockets default to owner-only
-/// `0600` when no `mode` is specified, and an explicit world-accessible mode (`mode & 0o007 != 0`)
-/// is returned so the caller logs a warning.
-pub(crate) fn admin_unix_opts(address: &Address, opts: &ListenOptions) -> (ListenOptions, Option<u32>) {
-    let Address::Unix(u) = address else {
-        return (opts.clone(), None);
-    };
-    if u.path().is_none() {
-        return (opts.clone(), None);
-    }
-    match opts.mode {
-        None => {
-            let mut restricted = opts.clone();
-            restricted.mode = Some(0o600);
-            (restricted, None)
-        }
-        Some(mode) => (opts.clone(), (mode & 0o007 != 0).then_some(mode)),
-    }
-}
-
-fn admin_listener(address: &Address, opts: &ListenOptions) -> Result<SharedListener, String> {
-    let (effective, world_mode) = admin_unix_opts(address, opts);
-    if let Some(mode) = world_mode {
-        note!(
-            "warning: listen.admin {address} has mode {mode:04o}, allowing other local users to reach \
-             the admin socket; prefer 0600 or 0660"
-        );
-    }
-    // One thread serves it: a single socket.
-    let shared = listen(&Runtime::new(1), address, &effective)?;
-    let addr = shared.local_addr();
-    if !addr.is_local() {
-        note!(
-            "warning: the admin endpoint {addr} has no authentication and is not on a loopback \
-             address; anyone who can reach it sees all statistics. Prefer 127.0.0.1 or an internal network."
-        );
-    }
-    match addr {
-        Addr::Ip(addr) => note!("admin http://{addr}/metrics"),
-        Addr::Unix(addr) => note!("admin {addr} (HTTP: /metrics)"),
-    }
-    Ok(shared)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn admin_unix_socket_defaults_to_0600_and_warns_on_world_access() {
-        let dir = std::env::temp_dir().join(format!("uniproxy-admin-mode-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("admin.sock");
-        let unix = uniproxy_addr::UnixAddr::parse(&format!("unix:{}", sock.display()))
-            .unwrap()
-            .unwrap();
-        let addr = Address::Unix(unix);
-
-        // Default mode on a Unix admin socket must be 0600 with no warning.
-        let (eff, warn) = admin_unix_opts(&addr, &ListenOptions::default());
-        assert_eq!(eff.mode, Some(0o600));
-        assert_eq!(warn, None);
-
-        // Explicit group-only mode is preserved without a world-access warning.
-        let group = ListenOptions { mode: Some(0o660), ..ListenOptions::default() };
-        let (eff, warn) = admin_unix_opts(&addr, &group);
-        assert_eq!(eff.mode, Some(0o660));
-        assert_eq!(warn, None);
-
-        // Explicit world-accessible mode triggers the warning.
-        let world = ListenOptions { mode: Some(0o666), ..ListenOptions::default() };
-        let (eff, warn) = admin_unix_opts(&addr, &world);
-        assert_eq!(eff.mode, Some(0o666));
-        assert_eq!(warn, Some(0o666));
-
-        // TCP address is untouched.
-        let tcp = Address::Ip("127.0.0.1:0".parse().unwrap());
-        let (eff, warn) = admin_unix_opts(&tcp, &ListenOptions::default());
-        assert_eq!(eff.mode, None);
-        assert_eq!(warn, None);
-
-        // Binding a real Unix admin socket with default options sets 0600 on disk.
-        let listener = admin_listener(&addr, &ListenOptions::default()).unwrap();
-        let mode = std::fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        drop(listener);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-

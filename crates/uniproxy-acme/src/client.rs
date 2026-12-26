@@ -7,6 +7,7 @@
 //! minutes is not waited out: the error is returned instead.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, SignatureAlgorithm};
@@ -20,8 +21,9 @@ use crate::txt::TxtSource;
 use crate::eab::{Eab, EabFiles};
 use crate::error::{Error, Problem};
 use crate::http::{HttpClient, Response, parse_url};
-use crate::parse::{backoff, challenge_failure, check_chain, parse_authz, parse_json, parse_order, parse_problem, poll_wait, status_error, str_field, validate_names};
+use crate::parse::{backoff, challenge_failure, check_chain, ip_of, parse_authz, parse_json, parse_order, parse_problem, poll_wait, status_error, str_field, validate_names};
 use crate::jws::{AccountKey, b64, key_authorization};
+use crate::provider::Provider;
 use crate::storage::{make_current, pair_paths, stage_pair};
 
 /// Attempts after the first for a throttled or failing response.
@@ -82,6 +84,12 @@ pub struct AcmeConfig {
     /// `dns_check`: the TXT records are looked up with this until they have the value.
     pub txt: Option<TxtSource>,
     pub dns_check: bool,
+    /// Who writes the TXT records of DNS-01. `None`: the operator does.
+    pub provider: Option<Rc<Provider>>,
+    /// Where the certificates are kept, each in a directory of its name. `None`: in `state_dir`.
+    pub certs_dir: Option<PathBuf>,
+    /// The next certificate has the key of the last one (HAProxy `reuse-key`). The first one has a new key.
+    pub reuse_key: bool,
     /// For the operator's note of a dns-01 record: the provider and the free text of the external
     /// tool (HAProxy `provider-name` and `acme-vars`). Printed as they are, in quotes.
     pub provider_name: Option<String>,
@@ -105,6 +113,9 @@ impl AcmeConfig {
             eab_files: None,
             txt: None,
             dns_check: false,
+            provider: None,
+            certs_dir: None,
+            reuse_key: false,
             provider_name: None,
             vars: None,
             dns_timeout: Duration::from_secs(600),
@@ -150,6 +161,19 @@ impl KeyCurve {
     }
 }
 
+/// A certificate to order.
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    /// The name that it is kept under: a plain file name.
+    pub cert: String,
+    /// The DNS names and IP addresses that it is for.
+    pub names: Vec<String>,
+    /// They are proved by DNS-01 with this provider, whatever the challenge of the client is.
+    pub provider: Option<Rc<Provider>>,
+    /// The certificate whose place it takes, for the CA to know (RFC 9773, 5; see `ari`).
+    pub replaces: Option<String>,
+}
+
 /// A certificate issued by [`AcmeClient::issue`], as files on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issued {
@@ -174,6 +198,9 @@ pub struct AcmeClient {
     nonce: Option<String>,
     challenges: ChallengeStore,
     state_dir: PathBuf,
+    certs_dir: PathBuf,
+    reuse_key: bool,
+    provider: Option<Rc<Provider>>,
     key_path: PathBuf,
     contact: Vec<String>,
     order_deadline: Duration,
@@ -247,7 +274,10 @@ impl AcmeClient {
             account_url: None,
             nonce: None,
             challenges: config.challenges,
+            certs_dir: config.certs_dir.unwrap_or_else(|| config.state_dir.clone()),
             state_dir: config.state_dir,
+            reuse_key: config.reuse_key,
+            provider: config.provider,
             key_path,
             contact: config.contact,
             order_deadline: config.order_deadline,
@@ -292,9 +322,8 @@ impl AcmeClient {
     /// if the order does not finish in time, [`Error::Problem`] for a CA error document, and the
     /// other variants for transport, protocol, crypto and storage failures.
     pub async fn issue(&mut self, names: &[&str]) -> Result<Issued, Error> {
-        let names = validate_names(names, self.challenge == ChallengeType::Dns01)?;
-        let cert = names[0].clone();
-        self.issue_as(&cert, names).await
+        let cert = names.first().map(|n| n.to_ascii_lowercase()).unwrap_or_default();
+        self.issue_named(&cert, names).await
     }
 
     /// As [`issue`](Self::issue), but the pair is stored in `state_dir/<cert>/`: the certificate's
@@ -304,7 +333,24 @@ impl AcmeClient {
     ///
     /// [`Error::Config`] if `cert` is not a plain name, and the errors of [`issue`](Self::issue).
     pub async fn issue_named(&mut self, cert: &str, names: &[&str]) -> Result<Issued, Error> {
-        let names = validate_names(names, self.challenge == ChallengeType::Dns01)?;
+        let names = names.iter().map(|n| (*n).to_owned()).collect();
+        self.order(Request { cert: cert.to_owned(), names, ..Request::default() }).await
+    }
+
+    /// Orders the certificate `wanted`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`issue_named`](Self::issue_named).
+    pub async fn order(&mut self, wanted: Request) -> Result<Issued, Error> {
+        let how = How {
+            provider: wanted.provider.clone().or_else(|| self.provider.clone().filter(|_| self.challenge == ChallengeType::Dns01)),
+            challenge: if wanted.provider.is_some() { ChallengeType::Dns01 } else { self.challenge },
+            replaces: wanted.replaces,
+        };
+        let asked: Vec<&str> = wanted.names.iter().map(String::as_str).collect();
+        let names = validate_names(&asked, how.challenge == ChallengeType::Dns01)?;
+        let cert = wanted.cert.as_str();
         if cert.is_empty()
             || cert.starts_with('.')
             || cert.contains(['/', '\\'])
@@ -312,17 +358,20 @@ impl AcmeClient {
         {
             return Err(Error::Config(format!("certificate name {cert:?} is not a plain file name")));
         }
-        self.issue_as(cert, names).await
+        self.issue_as(cert, names, how).await
     }
 
-    async fn issue_as(&mut self, cert: &str, names: Vec<String>) -> Result<Issued, Error> {
-        let mut published = Published { store: self.challenges.clone(), tokens: Vec::new(), cert: cert.to_string(), dns: self.dns.clone(), dns_ids: Vec::new(), records: Vec::new(), alpn: Vec::new() };
-        let (chain, key_pem) = self.order_certificate(&names, &mut published).await?;
+    async fn issue_as(&mut self, cert: &str, names: Vec<String>, how: How) -> Result<Issued, Error> {
+        let dir = self.certs_dir.join(cert);
+        let mut published = Published::of(self, cert);
+        let ordered = self.order_certificate(&names, &how, &dir, &mut published).await;
+        // Whatever has become of it: what was written into the DNS goes.
+        published.clear().await;
         drop(published);
+        let (chain, key_pem) = ordered?;
 
         // The pair is written as one generation and made current with a single rename: a crash
         // between the two files, or a reader in between, sees the old pair or the new one.
-        let dir = self.state_dir.join(cert);
         let generation = stage_pair(&dir, &chain, key_pem.as_bytes())?;
         make_current(&dir, &generation)?;
         let (cert_path, key_path) = pair_paths(&dir);
@@ -498,7 +547,7 @@ impl AcmeClient {
 
 #[path = "client_order.rs"]
 mod order;
-use order::Published;
+use order::{How, Published};
 
 #[cfg(test)]
 #[path = "client_tests.rs"]

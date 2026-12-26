@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::object;
+use super::{CONTENT_TYPE, object};
 
 pub(super) fn sites_schema() -> Value {
     json!({
@@ -61,7 +61,7 @@ pub(super) fn replace_schema() -> Value {
             "before": { "type": "string", "maxLength": 65536, "description": "Текст перед телом. С %[...] — формат журнала." },
             "after": { "type": "string", "maxLength": 65536, "description": "Текст после тела. С %[...] — формат журнала." },
             "strings": list,
-            "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию [text/html]." },
+            "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": CONTENT_TYPE }, "description": "Типы содержимого. По умолчанию [text/html]." },
             "ignore_case": { "type": "boolean", "default": false, "description": "Не различать регистр латинских букв." }
         }),
         &[],
@@ -73,7 +73,7 @@ pub(super) fn replace_schema() -> Value {
 /// `charset` of a site or of a route.
 pub(super) fn charset_schema() -> Value {
     let name = json!({ "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,40}$", "description": "Имя кодировки, например utf-8; off — ничего не добавлять." });
-    let types = json!({ "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" }, "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript." });
+    let types = json!({ "type": "array", "minItems": 1, "items": { "type": "string", "pattern": CONTENT_TYPE }, "description": "Типы содержимого. По умолчанию text/html, text/plain, text/css, text/xml, text/javascript, application/javascript." });
     json!({ "description": "Добавить charset к Content-Type ответов, где его нет. Само тело не меняется.", "anyOf": [name, object(json!({ "name": name, "types": types }), &["name"])] })
 }
 
@@ -160,7 +160,7 @@ pub(super) fn site_schema() -> Value {
                     { "enum": ["on", "off"] },
                     object(json!({
                         "algorithms": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["br", "gzip", "deflate"] }, "description": "По умолчанию [br, gzip]." },
-                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" } },
+                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": CONTENT_TYPE } },
                         "min_size": { "$ref": "#/$defs/size" },
                         "level": { "type": "integer", "minimum": 1, "maximum": 11 },
                         "offload": { "type": "boolean", "default": false, "description": "Не говорить серверам, что клиент принимает сжатые ответы: сжимает только прокси." },
@@ -168,7 +168,7 @@ pub(super) fn site_schema() -> Value {
                     }), &[]),
                     object(json!({
                         "algorithms": { "const": "off", "description": "off — ответы не сжимаются, сжимаются только запросы (requests)." },
-                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[!-.0-:<-~]+/[!-.0-:<-~]+$" } },
+                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": CONTENT_TYPE } },
                         "min_size": { "$ref": "#/$defs/size" },
                         "level": { "type": "integer", "minimum": 1, "maximum": 11 },
                         "requests": { "enum": ["gzip", "deflate", "br"], "description": "Обязателен вместе с algorithms: off." }
@@ -220,16 +220,18 @@ pub(super) fn site_schema() -> Value {
             }), &["size"]),
             "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
             "tls": {
-                "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
+                "description": "auto (по умолчанию), internal (свой центр сертификации этого сервера, для внутренних имён), on_demand (сертификат на каждое имя при первом обращении, см. tls.on_demand), off, блок с cert и key или {acme: NAME} — сертификат из секции acme.NAME.",
                 "anyOf": [
-                    { "enum": ["auto", "internal", "off"] },
+                    { "enum": ["auto", "internal", "on_demand", "off"] },
                     object(json!({
                         "cert": { "type": "string", "minLength": 1 },
                         "key": { "type": "string", "minLength": 1 }
                     }), &["cert", "key"]),
                     object(json!({
-                        "acme": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Имя секции блока acme (default — tls.acme_*)." }
-                    }), &["acme"])
+                        "acme": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", "description": "Имя секции блока acme (default — tls.acme_*)." },
+                        "on_demand": { "type": "boolean", "default": false, "description": "Сертификат на каждое имя при первом обращении (см. tls.on_demand)." },
+                        "dns_provider": { "$ref": "#/$defs/dnsProvider", "description": "Имя этого сайта доказывается через dns-01 этим провайдером, какой бы ни была проверка секции." }
+                    }), &[])
                 ]
             },
             "rate_limit": { "$ref": "#/$defs/rate" },
@@ -529,6 +531,19 @@ pub(super) fn backend_item_schema() -> Value {
                 "minconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Нижний предел лимита при fullconn." },
                 "check": super::health::server_check_schema(),
                 "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },
+                "pool_max_conn": { "type": "integer", "minimum": -1, "description": "Сколько простаивающих соединений к этому серверу держать на весь процесс; -1 — без лимита. Без ключа — как у маршрута (HAProxy pool-max-conn)." },
+                "pool_purge_delay": { "$ref": "#/$defs/duration", "description": "Сколько простаивающее соединение ждёт нового запроса. Без ключа — как у маршрута (HAProxy pool-purge-delay)." },
+                "resolve": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Что этот сервер сам хочет от адресов своего имени; остальное — как в dns (HAProxy resolve-prefer, resolve-net, resolve-opts).",
+                    "properties": {
+                        "prefer": { "enum": ["ipv4", "ipv6"], "description": "Какие адреса брать первыми." },
+                        "networks": { "type": "array", "items": { "type": "string" }, "description": "Адреса из этих сетей идут первыми." },
+                        "ignore_weight": { "type": "boolean", "default": false, "description": "Не брать веса из записей SRV." },
+                        "distinct": { "enum": [true, false, "prefer"], "default": false, "description": "У серверов одного имени в этом списке разные адреса: true — всегда (кому не хватило, тот без запросов), prefer — пока адресов хватает." }
+                    }
+                },
                 "max_reuse": { "type": "integer", "minimum": -1, "description": "Сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. -1 — без лимита, 0 — без keep-alive (HAProxy max-reuse)." },
                 "non_stick": { "type": "boolean", "default": false, "description": "Для запросов, на которые ответил этот сервер, stick-записи не пишутся (non-stick в HAProxy)." },
                 "redirect": { "type": "string", "pattern": "^https?://[^\\s]+$", "description": "GET и HEAD к этому серверу не передаются: клиент получает 302 на этот адрес, за которым следует путь запроса (HAProxy redir). Остальные методы сервер обслуживает как обычно." },

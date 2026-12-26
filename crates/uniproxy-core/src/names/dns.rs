@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
@@ -49,29 +49,38 @@ struct Answer {
     stream: bool,
 }
 
-struct Thread(rt::Sender<Event>);
+struct Thread {
+    to: rt::Sender<Event>,
+    /// What it does, until it begins.
+    work: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
 
 impl Asker for Thread {
+    fn begin(self: Arc<Self>) -> Result<(), String> {
+        let Some(work) = self.work.lock().unwrap_or_else(|p| p.into_inner()).take() else { return Ok(()) };
+        let thread = std::thread::Builder::new().name("uniproxy-dns".into()).stack_size(1024 * 1024);
+        thread.spawn(work).map(drop).map_err(|e| format!("cannot start a thread to ask DNS servers: {e}"))
+    }
     fn hurry(&self, i: usize) {
-        self.0.send(Event::Hurry(i));
+        self.to.send(Event::Hurry(i));
     }
     fn stop(&self) {
-        self.0.send(Event::Stop);
+        self.to.send(Event::Stop);
     }
 }
 
-/// Looks up the targets `share` of `table`, and counts what the servers of `config` answer.
-pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, counts: Resolver) -> Result<Arc<dyn Asker>, String> {
+/// Will look up the targets `share` of `table`, and count what the servers of `config` answer.
+pub(super) fn prepare(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, counts: Resolver, ignore_weight: bool) -> Result<Arc<dyn Asker>, String> {
     let mut resolvers = Resolvers::new(config.client.clone(), OsRng).map_err(|e| format!("dns: {e:?}"))?;
     for &i in &share {
-        let target = &table.targets()[i];
+        let target = &table.targets()[i].target;
         let added = match target {
-            Target::One { host, .. } | Target::Each { host, .. } => resolvers.add_name(host, config.prefer, &config.networks),
+            Target::One { host, .. } | Target::Each { host, .. } | Target::Apart { host, .. } => resolvers.add_name(host, config.prefer, &config.networks),
             Target::Srv { name, most } => {
                 let opts = SrvOptions {
                     family_prefer: config.prefer,
                     net_prefer: config.networks.clone(),
-                    ignore_weight: false,
+                    ignore_weight,
                     allow_dup_ip: true,
                 };
                 resolvers.add_srv(name, *most, opts)
@@ -81,7 +90,7 @@ pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, cou
     }
     let (to_thread, events) = rt::channel();
     let answers = to_thread.clone();
-    let run = move || {
+    let work = move || {
         rt::block_on(async move {
             let client = Client {
                 table,
@@ -100,9 +109,7 @@ pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, cou
             client.run(events).await;
         });
     };
-    let thread = std::thread::Builder::new().name("uniproxy-dns".into()).stack_size(1024 * 1024);
-    thread.spawn(run).map_err(|e| format!("cannot start a thread to ask DNS servers: {e}"))?;
-    Ok(Arc::new(Thread(to_thread)))
+    Ok(Arc::new(Thread { to: to_thread, work: Mutex::new(Some(Box::new(work))) }))
 }
 
 /// Query ids must not be guessed.
@@ -204,7 +211,7 @@ impl Client {
         for (_, i) in due {
             self.table.asking(i);
             self.hurried.insert(i, now);
-            let target = &self.table.targets()[i];
+            let target = &self.table.targets()[i].target;
             self.resolvers.hurry(target.host(), matches!(target, Target::Srv { .. }));
         }
     }
@@ -239,7 +246,7 @@ impl Client {
     /// Tells the table about every name whose resolution has ended.
     fn report(&mut self) {
         for &i in &self.share {
-            let Some(report) = self.look_at(&self.table.targets()[i]) else { continue };
+            let Some(report) = self.look_at(&self.table.targets()[i].target) else { continue };
             if self.reported.get(&i) == Some(&report) {
                 continue;
             }
@@ -254,7 +261,7 @@ impl Client {
                 Status::Timeout => Some("no answer from the DNS servers"),
                 Status::Other => Some("the DNS servers give no usable answer"),
             };
-            let found = match &self.table.targets()[i] {
+            let found = match &self.table.targets()[i].target {
                 Target::Srv { .. } => Found::Servers(report.servers, report.all),
                 _ => Found::Addrs(report.servers.into_iter().flat_map(|k| k.addrs).collect()),
             };
@@ -262,21 +269,26 @@ impl Client {
         }
     }
 
+    fn addresses_of(&self, host: &str, port: u16) -> (Status, Vec<Known>, usize) {
+        let found = self.resolvers.results(host);
+        let addrs: Vec<_> = found.addrs.into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
+        let all = addrs.len();
+        (found.status, vec![Known { addrs, ..Known::default() }], all)
+    }
+
     /// What is known about `target`; `None` before its first resolution has ended.
     fn look_at(&self, target: &Target) -> Option<Report> {
         let (status, servers, all) = match target {
-            Target::One { host, port } | Target::Each { host, port, .. } => {
-                let found = self.resolvers.results(host);
-                let addrs: Vec<_> = found.addrs.into_iter().map(|ip| SocketAddr::new(ip, *port)).collect();
-                let all = addrs.len();
-                (found.status, vec![Known { addrs, weight: None }], all)
-            }
+            Target::One { host, port } | Target::Each { host, port, .. } => self.addresses_of(host, *port),
+            // (Each of them has a port of its own.)
+            Target::Apart { host, .. } => self.addresses_of(host, 0),
             Target::Srv { name, .. } => {
                 let slots = self.resolvers.srv_slots(name);
                 let most = slots.iter().filter_map(|s| s.dns_weight).max().unwrap_or(0);
                 let known = |s: &uniproxy_dns::Slot| Known {
                     addrs: s.addr.map(|ip| SocketAddr::new(ip, s.port)).into_iter().collect(),
                     weight: s.dns_weight.map(|w| scaled(w, most)),
+                    borrowed: false,
                 };
                 // Its targets may have to be resolved first.
                 let half = slots.iter().any(|s| s.target.is_some() && s.addr.is_none());

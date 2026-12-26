@@ -42,7 +42,7 @@ pub(super) fn auth(cx: &Cx) -> PResult<Action> {
                 i += 1;
                 realm = value(cx, cx.args, i, "<realm>")?.text.clone();
             }
-            "no-warn" => {}
+            "no-warn" => cx.no_warn.set(true),
             _ => return perr(w.pos, format!("unexpected argument '{}'", w.text)),
         }
         i += 1;
@@ -149,7 +149,7 @@ pub(super) fn reply(cx: &Cx, kind: ReplyKind) -> PResult<Action> {
                 let f = value(cx, args, i, "<fmt>")?;
                 headers.push((name, cx.fmt(f, false)?));
             }
-            "no-warn" => {}
+            "no-warn" => cx.no_warn.set(true),
             _ => return perr(w.pos, format!("unexpected argument '{}'", w.text)),
         }
         i += 1;

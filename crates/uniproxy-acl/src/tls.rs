@@ -225,25 +225,64 @@ fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
     })
 }
 
-/// Each extension may come once (RFC 8446 section 4.2). A server name that comes twice makes the
-/// hello malformed; of the others the first counts, as in HAProxy, also when it is not well formed.
+/// The types of the extensions that have come. No type may come twice (RFC 8446 section 4.2): who reads the first one
+/// and who reads the last one would not see the same hello.
+#[derive(Default)]
+struct Seen {
+    /// Those below 64, among them all that are read here.
+    low: u64,
+    /// The first of the others: clients send a few.
+    high: [u16; 16],
+    highs: usize,
+}
+
+impl Seen {
+    /// False: there was one of this type.
+    fn add(&mut self, ext_type: u16) -> bool {
+        if ext_type < 64 {
+            let bit = 1u64 << ext_type;
+            let is_new = self.low & bit == 0;
+            self.low |= bit;
+            return is_new;
+        }
+        let kept = self.highs.min(self.high.len());
+        let is_new = !self.high[..kept].contains(&ext_type);
+        if let Some(place) = self.high.get_mut(self.highs) {
+            *place = ext_type;
+        }
+        self.highs += 1;
+        is_new
+    }
+
+    /// Whether there were more of them than it has looked at.
+    fn has_missed_some(&self) -> bool {
+        self.highs > self.high.len()
+    }
+}
+
+/// Whether a block that has been read has no type twice, however many there are.
+fn all_differ(block: &[u8]) -> Step<bool> {
+    let (mut r, mut types) = (Reader::frame(block), Vec::new());
+    while !r.is_empty() {
+        types.push(r.u16()?);
+        let len = usize::from(r.u16()?);
+        r.take(len)?;
+    }
+    types.sort_unstable();
+    Ok(types.is_sorted_by(|a, b| a < b))
+}
+
 fn parse_extensions(block: &[u8]) -> Step<Extensions<'_>> {
     let mut r = Reader::frame(block);
     let mut ext = Extensions::default();
-    // All that are read here have a type below 64.
-    let mut seen = 0u64;
+    let mut seen = Seen::default();
     while !r.is_empty() {
         let ext_type = r.u16()?;
         let ext_len = usize::from(r.u16()?);
         let data = r.take(ext_len)?;
-        let bit = 1u64.checked_shl(ext_type.into()).unwrap_or(0);
-        if seen & bit != 0 {
-            if ext_type == EXT_SERVER_NAME {
-                return Err(Stop::Invalid);
-            }
-            continue;
+        if !seen.add(ext_type) {
+            return Err(Stop::Invalid);
         }
-        seen |= bit;
         match ext_type {
             EXT_SERVER_NAME => ext.sni = parse_server_name(data)?,
             EXT_ALPN => ext.alpn = Some(data),
@@ -258,6 +297,9 @@ fn parse_extensions(block: &[u8]) -> Step<Extensions<'_>> {
             EXT_SESSION_TICKET => ext.ticket_len = Some(data.len()),
             _ => {}
         }
+    }
+    if seen.has_missed_some() && !all_differ(block)? {
+        return Err(Stop::Invalid);
     }
     Ok(ext)
 }

@@ -1,5 +1,8 @@
 //! `show env`: the environment of the process, with the values of secrets hidden.
 
+use std::collections::BTreeSet;
+use std::sync::RwLock;
+
 use crate::exec::Response;
 
 /// Name parts that mark a variable whose value is a secret. Matched case-insensitively.
@@ -8,9 +11,20 @@ const SECRET_PARTS: &[&str] = &["PASS", "SECRET", "TOKEN", "KEY", "CREDENTIAL", 
 /// Printed in place of the value of a secret.
 const HIDDEN: &str = "<hidden>";
 
-/// Whether the value is hidden: its name says that it is a secret, or it has a password in it, as
-/// in `postgres://user:password@host/`.
+/// Variables that the configuration takes a secret from, whatever they are called.
+static TAKEN: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// From now on the value of the variable `name` is not shown: the configuration takes a secret from it.
+pub fn hide_variable(name: &str) {
+    TAKEN.write().unwrap_or_else(|p| p.into_inner()).insert(name.to_owned());
+}
+
+/// Whether the value is hidden: its name says that it is a secret, the configuration does, or it has a password in
+/// it, as in `postgres://user:password@host/`.
 fn is_secret(name: &str, value: &str) -> bool {
+    if TAKEN.read().unwrap_or_else(|p| p.into_inner()).contains(name) {
+        return true;
+    }
     let name = name.to_ascii_uppercase();
     SECRET_PARTS.iter().any(|p| name.contains(p))
         || name.ends_with("_PWD")
@@ -47,6 +61,9 @@ mod tests {
         }
         assert!(is_secret("DATABASE_URL", "postgres://app:hunter2@db:5432/app"));
         assert!(is_secret("DSN", "app:hunter2@tcp(db:3306)/app"));
+        assert!(!is_secret("CF_DNS_EDIT", "x"));
+        hide_variable("CF_DNS_EDIT");
+        assert!(is_secret("CF_DNS_EDIT", "x") && !is_secret("CF_DNS", "x"));
         assert!(!is_secret("HOME", "/root"));
         assert!(!is_secret("PWD", "/srv"));
         assert!(!is_secret("UPSTREAM", "http://10.0.0.1:80/"));

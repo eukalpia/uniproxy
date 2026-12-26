@@ -32,6 +32,8 @@ impl Exchange {
             Fact::ResetCode(peer) => bytes(reset(peer)?),
             Fact::CacheHit => Sample::Bool(self.cached),
             Fact::CacheStatus => text(self.cache?.as_str()),
+            Fact::PriorityClass => Sample::Int(self.times?.priority.class().into()),
+            Fact::PriorityOffset => Sample::Int(self.times?.priority.offset_ms().into()),
             Fact::MaxRetries(Of::Request) => Sample::Int(i64::from(self.times?.retries)),
             Fact::Timeout(stage, Of::Request) => {
                 let times = self.times?;

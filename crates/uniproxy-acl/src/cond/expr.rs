@@ -74,6 +74,11 @@ impl Expr {
         (self.fetch.of_response() && !self.names_server()).then_some(self.fetch.name)
     }
 
+    /// The ACLs that `acl()` asks, each with its `!`.
+    pub(super) fn named_acls(&self) -> Option<&[(bool, Arc<Acl>)]> {
+        self.named.as_deref()
+    }
+
     /// The name of the fetch that starts the expression.
     pub fn fetch_name(&self) -> &'static str {
         self.fetch.name
@@ -148,13 +153,38 @@ impl Expr {
             };
         }
         let sample = self.eval(ctx, scratch);
-        let changing = may
-            && match self.volatility() {
-                Volatility::Stable => false,
-                Volatility::Partial => sample.is_none(),
-                Volatility::Growing => true,
-            };
+        let changing = may && self.may_change(sample.is_none());
         (sample, changing)
+    }
+
+    /// Whether more bytes may change the answer. `is_missing`: there is none yet.
+    fn may_change(&self, is_missing: bool) -> bool {
+        match self.volatility() {
+            Volatility::Stable => false,
+            Volatility::Partial => is_missing,
+            Volatility::Growing => true,
+        }
+    }
+
+    /// [`Expr::eval_any`], and whether that may still change, as [`Expr::eval_with_change`] says it.
+    pub(super) fn eval_any_with_change<'c>(
+        &self,
+        ctx: &'c dyn Ctx,
+        scratch: &mut Scratch,
+        pred: &mut dyn FnMut(Sample<'c>) -> bool,
+    ) -> (bool, bool) {
+        let Some(each) = self.fetch.each else {
+            let (sample, changing) = self.eval_with_change(ctx, scratch);
+            return (sample.is_some_and(pred), changing);
+        };
+        let mut is_missing = true;
+        let found = each(ctx, &self.fetch_args, &mut |s| {
+            self.convert(s, ctx, scratch).is_some_and(|s| {
+                is_missing = false;
+                pred(s)
+            })
+        });
+        (found, ctx.payload_may_change() && self.may_change(is_missing))
     }
 
     fn convert<'c>(&self, mut s: Sample<'c>, ctx: &'c dyn Ctx, scratch: &mut Scratch) -> Option<Sample<'c>> {

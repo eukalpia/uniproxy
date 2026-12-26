@@ -71,8 +71,14 @@ pub struct GlobalOpts {
     pub description: Option<(String, usize)>,
     /// `worker-id` of the global section.
     pub worker_id: Option<(String, usize)>,
+    /// `external-check`: health checks may start programs; `true`: which get the environment.
+    pub external_check: Option<bool>,
+    /// `insecure-setuid-wanted`
+    pub setuid: bool,
     /// `anonkey`
     pub anon_key: Option<u32>,
+    /// `stats socket` and `stats timeout`
+    pub stats: super::command_sockets::Stats,
     /// `tune.cli.max-payload-size`
     pub max_payload: Option<u64>,
     /// `dns-accept-family`

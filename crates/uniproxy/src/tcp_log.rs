@@ -374,7 +374,7 @@ impl Ctx for Seen<'_> {
         let bytes = |n: &Cell<u64>| Some(Sample::Int(i64::try_from(n.get()).unwrap_or(i64::MAX)));
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.visit.announced.as_ref()?.get(kind)?.into())),
-            Fact::ClientHello | Fact::ClientChain | Fact::CrtName | Fact::ClientKey(_) => self.tls()?.fact(which),
+            Fact::ClientHello | Fact::ClientChain | Fact::ClientRoot | Fact::CrtName | Fact::ClientKey(_) => self.tls()?.fact(which),
             Fact::ClientPath(_) | Fact::ClientSyn | Fact::ClientGlitches | Fact::ClientStreams => self.visit.session.fact(which),
             Fact::ServerPath(what) => uniproxy_core::path::sample(&self.visit.to_server?.path(), what),
             // The way of plain bytes: nothing to go against, and one user.
@@ -383,6 +383,8 @@ impl Ctx for Seen<'_> {
             Fact::ServerStreams => self.visit.to_server.map(|_| Sample::Int(1)),
             Fact::Cost(what) => uniproxy_core::task_cost::sample(what),
             Fact::ServerName => Some(Sample::Str(self.server()?.name().as_bytes().into())),
+            Fact::PriorityClass => Some(Sample::Int(self.visit.priority.class().into())),
+            Fact::PriorityOffset => Some(Sample::Int(self.visit.priority.offset_ms().into())),
             Fact::Retries => Some(Sample::Int(i64::from(self.visit.retries))),
             Fact::End => Some(Sample::Str(self.visit.end.as_bytes().into())),
             Fact::QueuedForBackend => Some(Sample::Int(self.visit.ahead as i64)),

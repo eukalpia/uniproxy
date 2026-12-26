@@ -100,6 +100,24 @@ fn the_log_goes_on_in_a_new_file_when_the_old_one_is_moved() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// In a chroot the name would lead to another file.
+#[test]
+fn a_log_that_does_not_follow_its_name_stays_with_its_file() {
+    let d = dir("stays");
+    let (path, moved) = (d.join("access.log"), d.join("access.log.1"));
+    let logger = Logger::try_start(Sink::File(path.clone()), LogOptions { follow: false, ..LogOptions::default() }).unwrap();
+    std::fs::rename(&path, &moved).unwrap();
+    let (handle, since) = (logger.handle(), Instant::now());
+    // (A log that follows looks once a second.)
+    while since.elapsed() < Duration::from_millis(2500) {
+        handle.log(|line| line.push_str("line"));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(logger);
+    assert!(!path.exists());
+    assert!(std::fs::read_to_string(&moved).unwrap().lines().count() >= 20);
+}
+
 /// A worker that takes the place of one that has crashed serves whether or not its log can be written.
 #[test]
 fn a_patient_log_begins_when_its_directory_is_there() {

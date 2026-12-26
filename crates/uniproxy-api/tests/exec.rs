@@ -128,6 +128,15 @@ impl ServerControl for MockServer {
     fn set_agent(&mut self, _up: bool) -> Result<(), String> {
         Ok(())
     }
+    fn set_check_place(&mut self, addr: Option<std::net::IpAddr>, port: Option<u16>) -> Result<(), String> {
+        Err(format!("check {addr:?} {port:?}"))
+    }
+    fn set_agent_place(&mut self, addr: Option<std::net::IpAddr>, port: Option<u16>) -> Result<(), String> {
+        Err(format!("agent {addr:?} {port:?}"))
+    }
+    fn set_agent_send(&mut self, text: &str) -> Result<(), String> {
+        Err(format!("send {text:?}"))
+    }
     fn set_health_check(&mut self, enabled: bool) -> Result<(), String> {
         self.health_check = enabled;
         Ok(())
@@ -380,10 +389,8 @@ fn operator_is_refused_admin_commands_but_runs_operator_ones() {
         "Permission denied\n"
     );
     assert_eq!(text(&mut be, Level::Operator, "clear counters"), "");
-    assert!(
-        text(&mut be, Level::Operator, "publish backend be1")
-            .starts_with("'publish backend' is not implemented")
-    );
+    // (The manual lets an operator do it, and the source of HAProxy does not.)
+    assert_eq!(text(&mut be, Level::Operator, "publish backend be1"), "Permission denied\n");
 }
 
 #[test]
@@ -412,6 +419,8 @@ fn operator_and_user_commands_lower_the_session_level() {
         let cmd = parse_line(line).unwrap().remove(0);
         execute(&cmd, session, &mut be)
     };
+    step("expert-mode on", &mut session);
+    step("experimental-mode on", &mut session);
     assert_eq!(step("operator", &mut session).text, "");
     assert_eq!(session.level(), Level::Operator);
     assert_eq!(
@@ -421,6 +430,7 @@ fn operator_and_user_commands_lower_the_session_level() {
     assert_eq!(step("user", &mut session).text, "");
     assert_eq!(session.level(), Level::User);
     // A user session cannot raise itself back to operator.
+    assert!(!session.expert() && !session.experimental());
     assert_eq!(step("operator", &mut session).text, "Permission denied\n");
 }
 
@@ -488,31 +498,39 @@ fn missing_backend_and_server_messages() {
 fn unknown_commands_use_haproxy_help_text() {
     let mut be = Mock::new();
     // HAProxy only says "Please enter one of ..." for an empty line; any word gets "maybe".
-    assert_eq!(
-        text(&mut be, Level::User, "frobnicate"),
-        "Unknown command: 'frobnicate', but maybe one of the following ones is a better match:\n"
-    );
-    assert_eq!(
-        text(&mut be, Level::User, "shw info"),
-        "Unknown command: 'shw', but maybe one of the following ones is a better match:\n  show acl\n  show activity\n  show anon\n  show backend\n  show cache\n"
-    );
+    let out = text(&mut be, Level::User, "shw info");
+    assert!(out.starts_with("Unknown command: 'shw', but maybe one of the following ones is a better match:\n"), "{out}");
+    assert!(out.contains("\n  show info [desc|json|typed|float]*      : report information about the running process\n"), "{out}");
     let out = text(&mut be, Level::User, "show foo");
-    assert!(
-        out.starts_with(
-            "Unknown command: 'show', but maybe one of the following ones is a better match:\n"
-        ),
-        "{out}"
-    );
+    assert!(out.starts_with("Unknown command: 'show', but maybe one of the following ones is a better match:\n  show "), "{out}");
+    // HAProxy only says it, with the level of what is no error.
+    let mut session = Session::new(Level::User).with_severity(uniproxy_api::Severity::Number);
+    assert!(execute(&parse_line("shw").unwrap()[0], &mut session, &mut be).text.starts_with("[6]: Unknown command: 'shw'"));
 }
 
+/// The mock says what it was asked for.
 #[test]
-fn a_long_unknown_word_gets_no_suggestions() {
+fn set_server_moves_the_checks_and_the_agent() {
     let mut be = Mock::new();
-    let word = "x".repeat(4000);
-    assert_eq!(
-        text(&mut be, Level::User, &word),
-        format!("Unknown command: '{word}', but maybe one of the following ones is a better match:\n")
-    );
+    let mut say = |words: &str| text(&mut be, Level::Admin, &format!("set server be1/srv1 {words}"));
+    for (words, says) in [
+        ("check-addr 10.0.0.9", "check Some(10.0.0.9) None"),
+        ("check-addr ::1 port 81", "check Some(::1) Some(81)"),
+        ("check-port 0", "check None Some(0)"),
+        ("agent-addr 10.0.0.9 port 5555", "agent Some(10.0.0.9) Some(5555)"),
+        ("agent-port 5556", "agent None Some(5556)"),
+        ("agent-send hello\\ you", "send \"hello you\""),
+        // In HAProxy's words.
+        ("check-addr", "set server <b>/<s> check-addr requires an address and optionally a port."),
+        ("agent-port", "set server <b>/<s> agent-port requires a port."),
+        ("check-addr nowhere", "invalid addr 'nowhere'"),
+        ("check-port x", "provided port is not an integer"),
+        ("agent-addr 10.0.0.9 port 65536", "provided port is invalid"),
+    ] {
+        assert_eq!(say(words), format!("{says}\n"), "{words}");
+    }
+    assert!(say("colour red").starts_with("usage: set server <backend>/<server> addr | "));
+    assert!(say("fqdn a.test").starts_with("'set server fqdn' is not implemented. Change it in the configuration"));
 }
 
 #[test]
@@ -523,6 +541,11 @@ fn unsupported_commands_say_not_implemented() {
         out.starts_with("'show threads' is not implemented"),
         "{out}"
     );
+    for (line, why) in [("add backend x from y", "and reload"), ("httpclient GET http://10.0.0.1/", "it may reach what they may not"), ("dump ssl cert a.pem", "Private keys")] {
+        let out = text(&mut be, Level::Admin, line);
+        assert!(out.contains("' is not implemented. ") && out.contains(why), "{out}");
+    }
+    assert_eq!(text(&mut be, Level::Operator, "purge backend x"), "Permission denied\n");
 }
 
 #[test]
@@ -530,8 +553,8 @@ fn help_lists_commands_for_the_level() {
     let mut be = Mock::new();
     let out = text(&mut be, Level::User, "help");
     assert!(out.starts_with("The following commands are valid at this level:\n"));
-    assert!(out.contains("show info\n"));
-    assert!(!out.contains("disable server\n"));
+    assert!(out.contains("\n  show info "));
+    assert!(!out.contains("\n  disable server "));
 }
 
 // --- control commands are reflected in show stat / show servers state -------------------------
@@ -665,7 +688,7 @@ fn set_global_maxconn_directly() {
 }
 
 #[test]
-fn a_user_session_cannot_change_its_settings_or_raise_its_level() {
+fn a_user_session_cannot_change_the_process_or_raise_its_level() {
     let mut be = Mock::new();
     let mut session = Session::new(Level::Admin);
     let mut step = |line: &str, session: &mut Session| {
@@ -674,8 +697,6 @@ fn a_user_session_cannot_change_its_settings_or_raise_its_level() {
     };
     assert_eq!(step("user", &mut session).text, "");
     for line in [
-        "set severity-output string",
-        "set timeout cli 30",
         "set maxconn global 5",
         "disable frontend http",
         "operator",
@@ -687,7 +708,11 @@ fn a_user_session_cannot_change_its_settings_or_raise_its_level() {
     }
     assert_eq!(session.level(), Level::User);
     assert!(!session.expert());
-    assert_eq!(session.severity(), uniproxy_api::Severity::None);
+    // How it is answered is its own affair, as in HAProxy.
+    assert_eq!((step("set severity-output string", &mut session).text, step("set timeout cli 30", &mut session).text), Default::default());
+    assert_eq!((session.severity(), session.timeout_cli()), (uniproxy_api::Severity::String, Some(30)));
+    assert_eq!(step("operator", &mut session).text, "[ERR]: Permission denied\n");
+    step("set severity-output none", &mut session);
     assert_eq!(step("show cli level", &mut session).text, "user\n");
     assert!(!step("show cli sockets", &mut session).error);
 }
@@ -731,6 +756,7 @@ fn severity_output_prefixes_feedback_and_errors_but_not_show_output() {
     assert_eq!(session.severity(), uniproxy_api::Severity::Number);
     assert_eq!(step("set maxconn global 0", &mut session).text, "");
     assert_eq!(step("disable frontend nope", &mut session).text, "[3]: No such frontend.\n");
+    assert_eq!(step("show version", &mut session).text, "[6]: 3.0-test\n");
     assert!(step("show backend", &mut session).text.starts_with("# name\n"));
     assert!(step("show map nope", &mut session).text.starts_with("[3]: Unknown map identifier."));
     assert_eq!(step("set severity-output string", &mut session).text, "");

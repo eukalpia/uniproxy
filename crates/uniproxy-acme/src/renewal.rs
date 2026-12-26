@@ -51,6 +51,21 @@ pub fn expiry_and_renewal(cert_pem: &[u8]) -> Option<(i64, i64)> {
     Some((i64::try_from(not_after).ok()?, renewal))
 }
 
+/// When the certificate in `cert_pem` is to be renewed (seconds since the epoch), if its CA has asked for `picked`,
+/// a moment of the window that it suggests. The CA decides within reason: a certificate that is new is left in
+/// peace, so that a CA that is wrong does not make a new one every time it is asked, and one that is about to end is not
+/// left to its end. `None` if the certificate cannot be read.
+pub fn renewal_as_asked(cert_pem: &[u8], picked: i64) -> Option<i64> {
+    const DAY: i64 = 24 * 3600;
+    let (not_after, by_rule) = expiry_and_renewal(cert_pem)?;
+    // (The rule leaves a third.)
+    let lifetime = not_after.checked_sub(by_rule)?.checked_mul(3)?;
+    let not_before = not_after.checked_sub(lifetime)?;
+    let earliest = not_before + DAY.min(lifetime / 10);
+    let latest = not_after - lifetime / 6;
+    Some(picked.clamp(earliest.min(latest), latest))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
@@ -107,6 +122,20 @@ mod tests {
         let pem = cert_pem(NOT_BEFORE, NOT_BEFORE + 6 * DAY);
         assert!(!needs_renewal(&pem, at(NOT_BEFORE + 3 * DAY)));
         assert!(needs_renewal(&pem, at(NOT_BEFORE + 5 * DAY)));
+    }
+
+    #[test]
+    fn a_ca_decides_within_reason() {
+        let pem = cert_pem(NOT_BEFORE, NOT_BEFORE + 90 * DAY);
+        let at = |day: i64| NOT_BEFORE as i64 + day * DAY as i64;
+        for (picked, day) in [(at(50), 50), (at(70), 70), (at(0), 1), (0, 1), (i64::MIN, 1), (at(80), 75), (i64::MAX, 75)] {
+            assert_eq!(renewal_as_asked(&pem, picked), Some(at(day)), "{picked}");
+        }
+        let short = cert_pem(NOT_BEFORE, NOT_BEFORE + 6 * DAY);
+        assert_eq!(renewal_as_asked(&short, at(3)), Some(at(3)));
+        assert_eq!(renewal_as_asked(&short, 0), Some(at(6) - 27 * DAY as i64 / 5), "a tenth of it");
+        assert_eq!(renewal_as_asked(&short, i64::MAX), Some(at(5)));
+        assert_eq!(renewal_as_asked(b"", at(3)), None);
     }
 
     #[test]

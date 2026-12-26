@@ -26,15 +26,17 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// What the journal has heard of a session: its end, the bytes both ways, the datagrams both ways.
 type Line = (&'static str, [u64; 2], [u64; 2]);
 
-/// A listener with a thread of its own, until dropped.
+/// A listener with threads of its own, until dropped. (Only on Linux the system spreads clients over threads. So each has
+/// an address, and a client chooses.)
 struct Proxy {
     addr: SocketAddr,
+    addrs: Vec<SocketAddr>,
     listener: Arc<Listener>,
     gate: Arc<Gate>,
     pool: Arc<Pool>,
     lines: Arc<Mutex<Vec<Line>>>,
-    stop: Option<mpsc::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    stop: Vec<mpsc::Sender<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 fn settings(sessions: u32) -> Settings {
@@ -48,24 +50,33 @@ fn start(at: &str, pool: Arc<Pool>, settings: Settings) -> Proxy {
 }
 
 fn start_on(sock: Sock, pool: Arc<Pool>, settings: Settings) -> Proxy {
-    let (addr, gate) = (sock::local_addr(&sock).unwrap(), settings.gate.clone());
-    let listener = Listener::new(settings);
+    start_all(vec![sock], pool, settings)
+}
+
+fn start_all(socks: Vec<Sock>, pool: Arc<Pool>, settings: Settings) -> Proxy {
+    let addrs: Vec<SocketAddr> = socks.iter().map(|s| sock::local_addr(s).unwrap()).collect();
+    let gate = settings.gate.clone();
+    let listener = Listener::new(Settings { threads: socks.len(), ..settings });
     let lines: Arc<Mutex<Vec<Line>>> = Arc::default();
-    let (stop, stopped) = mpsc::channel::<()>();
-    let (of_thread, picks, said) = (listener.clone(), pool.clone(), lines.clone());
-    let thread = std::thread::spawn(move || {
-        rt::block_on(async move {
-            let journal: Journal = Rc::new(move |v| {
-                let line = (v.end, [v.up.get(), v.down.get()], v.datagrams.unwrap());
-                said.lock().unwrap().push(line);
+    let on_thread = |(i, sock): (usize, Sock)| {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (of_thread, picks, said) = (listener.clone(), pool.clone(), lines.clone());
+        let thread = std::thread::spawn(move || {
+            rt::block_on(async move {
+                let journal: Journal = Rc::new(move |v| {
+                    let line = (v.end, [v.up.get(), v.down.get()], v.datagrams.unwrap());
+                    said.lock().unwrap().push(line);
+                });
+                rt::spawn(async move { udp::serve(sock, of_thread, i, picks.picker(i), Meter::default(), Some(journal)).await.unwrap() });
+                while stopped.try_recv() != Err(mpsc::TryRecvError::Disconnected) {
+                    rt::sleep(Duration::from_millis(5)).await;
+                }
             });
-            rt::spawn(async move { udp::serve(sock, of_thread, 0, picks.picker(0), Meter::default(), Some(journal)).await.unwrap() });
-            while stopped.try_recv() != Err(mpsc::TryRecvError::Disconnected) {
-                rt::sleep(Duration::from_millis(5)).await;
-            }
         });
-    });
-    Proxy { addr, listener, gate, pool, lines, stop: Some(stop), thread: Some(thread) }
+        (stop, thread)
+    };
+    let (stop, threads) = socks.into_iter().enumerate().map(on_thread).unzip();
+    Proxy { addr: addrs[0], addrs, listener, gate, pool, lines, stop, threads }
 }
 
 fn proxy(servers: &[SocketAddr], settings: Settings) -> Proxy {
@@ -78,9 +89,10 @@ impl Drop for Proxy {
             let c = self.listener.counts();
             eprintln!("passed {:?}, lost {:?}, open {}, over {:?}", c.passed(), Lost::ALL.map(|(why, name)| (name, c.lost(why))), self.gate.open(), self.lines.lock().unwrap());
         }
-        self.stop.take();
-        let ended = self.thread.take().unwrap().join();
-        assert!(ended.is_ok() || std::thread::panicking());
+        self.stop.clear();
+        for thread in self.threads.drain(..) {
+            assert!(thread.join().is_ok() || std::thread::panicking());
+        }
     }
 }
 
@@ -322,6 +334,50 @@ fn a_session_ends_when_each_datagram_has_its_answer() {
     assert_eq!(p.lines.lock().unwrap().iter().map(|l| l.2[0]).sum::<u64>(), 4);
 }
 
+/// However many come at once, the client gets as many as were to be expected.
+#[test]
+fn a_server_that_says_more_than_expected_is_cut_short() {
+    let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.set_read_timeout(Some(PATIENCE)).unwrap();
+    for expected in [1u8, 3] {
+        let p = proxy(&[s.local_addr().unwrap()], Settings { responses: Some(expected.into()), ..settings(100) });
+        let (c, other) = (client(p.addr), client(p.addr));
+        let asked = |c: &Client| {
+            c.0.send(b"x").unwrap();
+            s.recv_from(&mut [0; 16]).unwrap().1
+        };
+        let (of_c, of_other) = (asked(&c), asked(&other));
+        // The line about another session holds the thread up, until there is much to read.
+        let held = p.lines.lock().unwrap();
+        (0..expected).for_each(|_| _ = s.send_to(b"y", of_other).unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+        (0..20u8).for_each(|i| _ = s.send_to(&[i; 100], of_c).unwrap());
+        drop(held);
+        (0..expected).for_each(|i| assert_eq!(c.hears(), [i; 100]));
+        c.hears_nothing();
+        let n = u64::from(expected);
+        assert_eq!(p.ended(2)[1], ("--", [1, 100 * n], [1, n]));
+    }
+}
+
+/// What did not get to the server is nothing that it could answer.
+#[test]
+fn a_datagram_that_was_not_sent_on_is_not_waited_for() {
+    let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let spec = ServerSpec { send_proxy: SendProxy::V2.into(), ..ServerSpec::new(s.local_addr().unwrap()) };
+    let p = start("127.0.0.1:0", Pool::with_limits(vec![spec], Algo::RoundRobin), Settings { responses: Some(1), timeout: Duration::from_secs(60), ..settings(10) });
+    let c = client(p.addr);
+    // The longest that this machine lets a client send is too long with a header before it.
+    let longest = (1..=65_507).rev().find(|len| c.0.send(&vec![7; *len]).is_ok()).unwrap();
+    assert!(longest > 1000);
+    until("it is lost and its session is over", || p.lost(Lost::Size) + p.lost(Lost::Buffer) == 1 && p.gate.open() == 0);
+    c.0.send(b"x").unwrap();
+    let (n, from) = s.recv_from(&mut [0; 65_536]).unwrap();
+    assert!(n < 100);
+    s.send_to(b"y", from).unwrap();
+    assert_eq!(c.hears(), b"y");
+}
+
 /// `responses: 0`, for syslog: every datagram goes to the next server.
 #[test]
 fn without_answers_every_datagram_has_a_server_of_its_own() {
@@ -365,6 +421,78 @@ fn a_flood_of_new_addresses_does_not_push_out_those_who_talk() {
     });
     assert_eq!(p.lines.lock().unwrap().iter().filter(|l| l.0 != "RD").count(), 0, "none of theirs has ended");
     assert_eq!(s.seen.lock().unwrap().intersection(&ports).count(), 5);
+}
+
+/// `count` threads of one listener.
+fn proxy_of(count: usize, server: SocketAddr, settings: Settings) -> Proxy {
+    let sock = |_| sock::udp_open("127.0.0.1:0".parse().unwrap(), 1, &ListenOpts::default()).unwrap().remove(0);
+    start_all((0..count).map(sock).collect(), Pool::with_limits(vec![ServerSpec::new(server)], Algo::RoundRobin), settings)
+}
+
+/// Those who are nobody take the places of one thread, and the clients of the others are served all the same.
+#[test]
+fn a_flood_on_one_thread_does_not_keep_the_clients_of_another_out() {
+    let s = server_at("127.0.0.1:0", "", |said| said.starts_with(b"flood"));
+    let p = proxy_of(3, s.addr, Settings { per_client: 1000, ..settings(16) });
+    let floods = |n: usize| (0..n).for_each(|_| assert!(client(p.addrs[0]).0.send(b"flood").is_ok()));
+    floods(40);
+    until("the flood is through", || s.count.load(Ordering::Relaxed) >= 36);
+    assert_eq!(p.gate.open(), 16);
+    let talk: Vec<Client> = (0..12).map(|i| client(p.addrs[1 + i % 2])).collect();
+    for c in &talk {
+        assert_eq!(c.asks(b"hello"), b"hello");
+        floods(20);
+    }
+    // Nobody of those has gone for others, nor for what still comes.
+    talk.iter().for_each(|c| assert_eq!(c.asks(b"still here"), b"still here"));
+    assert_eq!(p.lost(Lost::Sessions), 0);
+    assert!(p.lines.lock().unwrap().iter().all(|l| l.0 == "RD"));
+    until("there are no more than there may be", || p.gate.open() <= 16);
+    // When there is nobody to send away, a new one has to wait, whatever thread it is on.
+    let last: Vec<Client> = (0..4).map(|i| client(p.addrs[i % 3])).collect();
+    last.iter().for_each(|c| assert_eq!(c.asks(b"me"), b"me"));
+    for addr in &p.addrs {
+        client(*addr).0.send(b"me").unwrap();
+    }
+    until("they are turned away", || p.lost(Lost::Sessions) == 3);
+    assert_eq!(p.gate.open(), 16);
+}
+
+/// The flood is on all threads at once, and goes on while clients come. Whoever asks again after a second, as
+/// a resolver does, is served.
+#[test]
+fn a_flood_on_all_threads_leaves_new_clients_their_turn() {
+    let s = server_at("127.0.0.1:0", "", |said| said.starts_with(b"flood"));
+    let p = proxy_of(4, s.addr, Settings { per_client: 100_000, ..settings(64) });
+    let (stop, addrs) = (Arc::new(AtomicUsize::new(0)), p.addrs.clone());
+    let floods: Vec<JoinHandle<()>> = (0..4)
+        .map(|i| {
+            let (stop, addrs) = (stop.clone(), addrs.clone());
+            std::thread::spawn(move || {
+                while stop.load(Ordering::Relaxed) == 0 {
+                    // (Most of it goes to one of them.)
+                    (0..5).for_each(|n| assert!(client(addrs[if n < 4 { 0 } else { i }]).0.send(b"flood").is_ok()));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        })
+        .collect();
+    until("all places are taken", || p.gate.open() >= 64);
+    let mut talk = Vec::new();
+    for i in 0..40 {
+        let c = client(addrs[1 + i % 3]);
+        c.0.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let served = (0..4).any(|_| {
+            c.0.send(b"hello").unwrap();
+            c.0.recv(&mut [0; 64]).is_ok()
+        });
+        assert!(served, "client {i}");
+        talk.push(c);
+    }
+    assert!(p.gate.open() <= 64 + 8, "{}", p.gate.open());
+    stop.store(1, Ordering::Relaxed);
+    floods.into_iter().for_each(|f| f.join().unwrap());
+    until("there are no more than there may be", || p.gate.open() <= 64);
 }
 
 #[test]
@@ -528,7 +656,7 @@ fn a_server_may_say_much_for_one_question() {
     for i in 0..200u8 {
         assert_eq!(c.hears(), [i; 300]);
     }
-    assert_eq!(p.listener.counts().passed(), (1, 200));
+    until("all are counted", || p.listener.counts().passed() == (1, 200));
 }
 
 #[test]

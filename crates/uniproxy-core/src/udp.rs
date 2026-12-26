@@ -10,8 +10,8 @@
 //! cannot be sent at once is lost and counted, as it would be on the way.
 //!
 //! The address of a datagram may be a lie. So there is a limit for the sessions of all and of each
-//! client, and when there is no place left, only those that no server has ever answered make room. A
-//! client never gets more than its server has said.
+//! client, and when there is no place left, only those that no server has ever answered make room, on
+//! whichever thread they are. A client never gets more than its server has said.
 
 use std::cell::RefCell;
 use std::io;
@@ -44,6 +44,7 @@ use counts::Mine;
 pub use counts::{Counts, Lost, prometheus};
 use handover::{After, Kin};
 use live::{Guards, Live};
+use strangers::Strangers;
 use table::{Key, Table};
 
 mod bell;
@@ -51,6 +52,7 @@ mod clients;
 mod counts;
 pub mod handover;
 mod live;
+mod strangers;
 mod table;
 
 /// What a listener is to do, as the configuration says.
@@ -76,13 +78,15 @@ pub struct Settings {
 pub struct Listener {
     settings: Settings,
     clients: Arc<Clients>,
+    strangers: Strangers,
     counts: Counts,
 }
 
 impl Listener {
     pub fn new(settings: Settings) -> Arc<Listener> {
-        let (clients, counts) = (Clients::new(settings.per_client), Counts::new(settings.threads));
-        Arc::new(Listener { settings, clients, counts })
+        let (clients, strangers) = (Clients::new(settings.per_client), Strangers::new(settings.threads));
+        let counts = Counts::new(settings.threads);
+        Arc::new(Listener { settings, clients, strangers, counts })
     }
 
     pub fn name(&self) -> &str {
@@ -102,6 +106,8 @@ const ATTEMPTS: usize = 4;
 const SHUNNED: Duration = Duration::from_secs(5);
 /// Sessions that end in one go. The others have their turn between.
 const AT_ONCE: usize = 256;
+/// So many more than `max_sessions` there may be for a moment: another thread is about to end as many.
+const AHEAD: u32 = 32;
 
 thread_local! {
     /// Room for what comes. The listeners of a thread and their sessions share it, one after another.
@@ -121,7 +127,10 @@ pub async fn serve(sock: Sock, listener: Arc<Listener>, thread: usize, picker: P
     datagrams::take_in_pieces(here.io.sock(), true);
     let sweeping = here.clone();
     let sweeper = rt::spawn(async move { rt::keep_running("the end of silent UDP sessions", LAST_WORDS, || sweeping.clone().sweep()).await });
+    let giving = here.clone();
+    let giver = rt::spawn(async move { rt::keep_running("the end of UDP sessions for others", LAST_WORDS, || giving.clone().give_way()).await });
     while rt::until_shutdown(pin!(here.take())).await.is_some() {}
+    giver.abort();
     match kin.map(|kin| (kin.after(here.addr), kin)) {
         Some((After::Followed, kin)) => {
             sweeper.abort();
@@ -242,10 +251,15 @@ impl Here {
     fn asked(&self, live: &Rc<Live>, d: &Datagrams<'_>, sent: io::Result<usize>) {
         let n = self.passed(d, sent);
         self.counts().up(n);
-        live.up(n, bytes_of(d, n), d.count());
-        if live.has_all_answers() {
+        live.up(n, bytes_of(d, n));
+        if self.has_heard_all(live) {
             self.end(live, "--");
         }
+    }
+
+    /// `responses`: whether the server of `live` has said all that was to be expected.
+    fn has_heard_all(&self, live: &Live) -> bool {
+        live.answers_left(self.of.settings.responses) == Some(0)
     }
 
     /// How many of the datagrams have been sent. The others are counted as lost.
@@ -262,18 +276,37 @@ impl Here {
         n
     }
 
-    /// What the server of `live` has said goes to the client.
+    /// What the server of `live` has said goes to the client, as far as it was to be expected.
     fn down(&self, live: &Rc<Live>, d: &Datagrams<'_>) {
+        let mut d = *d;
+        if let Some(left) = live.answers_left(self.of.settings.responses) {
+            if left == 0 {
+                return;
+            }
+            d.bytes = &d.bytes[..bytes_of(&d, left as usize) as usize];
+        }
+        let d = &d;
         let way = datagrams::Way { to: live.client, from: live.to };
         let sent = self.io.write_now(|fd| datagrams::send(fd, Some(way), d.bytes, d.each));
         let n = self.passed(d, sent.unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into())));
         self.counts().down(n);
         if live.down(n, bytes_of(d, n), d.count()) {
             live.lease.server().passive().report_connect(true);
-            self.table.borrow_mut().answered(live.at.get(), rt::now());
+            self.answered(live, rt::now());
         } else {
             self.table.borrow_mut().touch(live.at.get(), rt::now());
         }
+    }
+
+    /// A server has said something to the client of `live`, for the first time.
+    fn answered(&self, live: &Rc<Live>, used: Instant) {
+        self.table.borrow_mut().answered(live.at.get(), used);
+        self.tell_strangers();
+    }
+
+    /// The other threads are to know how many sessions without an answer there are here.
+    fn tell_strangers(&self) {
+        self.of.strangers.are(self.thread, self.table.borrow().unanswered_count());
     }
 
     /// Nobody is at the port of the server of `live`.
@@ -305,6 +338,7 @@ impl Here {
         if self.table.borrow_mut().remove(at).is_none() {
             return false;
         }
+        self.tell_strangers();
         if let Some(task) = live.task.take() {
             task.abort();
         }
@@ -348,7 +382,7 @@ impl Here {
         }
         // Before anything else, for a flood is to cost little.
         let place = gate.try_enter();
-        if place.is_none() && self.table.borrow().unanswered().is_none() {
+        if place.is_none() && self.table.borrow().unanswered().is_none() && !self.of.strangers.elsewhere(self.thread) {
             return lost(Lost::Sessions);
         }
         let connected = self.meter.connected();
@@ -364,7 +398,7 @@ impl Here {
             Err(why) => return lost(why),
         };
         let cuts = lease.server().cuts();
-        let live = Live::new(self, (from, d.to), io, lease, visit, Guards { _connected: connected, _seat: seat, _place: place });
+        let live = Live::new(self, (from, d.to), io, lease, visit, Guards { _connected: connected, _seat: seat, place: Some(place).into() });
         self.enlist(key, &live, rt::now());
         // On the list first, and then the look: an order that comes from now on finds it there.
         if live.lease.server().cuts() != cuts {
@@ -413,20 +447,49 @@ impl Here {
             live.at.set(table.insert(key, live.clone(), used));
             table.len() == 1
         };
+        self.tell_strangers();
         if was_empty {
             self.came.ring();
         }
         live.task.replace(Some(rt::spawn(live.clone().listen(self.clone()))));
     }
 
-    /// A place of a session that was never answered: the one that has been silent for the longest time.
-    /// Whoever has been answered stays, however many new ones come.
+    /// The place of a session that was never answered: the one that has been silent for the longest time, on the
+    /// thread that has the most of them. Whoever has been answered stays, however many new ones come.
     fn make_room(&self) -> Option<Open> {
+        let Settings { gate, .. } = &self.of.settings;
+        let most = gate.max_connections();
+        if let Some(place) = gate.enter_ahead((most / 8).clamp(1, AHEAD))
+            && self.of.strangers.end_one_elsewhere(self.thread)
+        {
+            return Some(place);
+        }
         let live = self.table.borrow().unanswered().cloned()?;
+        // The place goes from hand to hand: given back, it would be anybody's.
+        let place = live.guards.place.take();
         self.end(&live, "RD");
-        drop(live);
         self.counts().evicted();
-        self.of.settings.gate.try_enter()
+        if gate.open() <= most as usize + self.of.strangers.wanted() {
+            return place;
+        }
+        // (There may be fewer than there are: the limit was changed.)
+        drop(place);
+        gate.try_enter()
+    }
+
+    /// Ends sessions whose places the other threads have given to their clients.
+    async fn give_way(self: Rc<Self>) {
+        loop {
+            let n = self.of.strangers.are_wanted(self.thread).await.min(AT_ONCE as u32);
+            for _ in 0..n {
+                // (None: they have been answered meanwhile. Then there is one more than the limit until somebody goes.)
+                let Some(live) = self.table.borrow().unanswered().cloned() else { break };
+                self.end(&live, "RD");
+                self.counts().evicted();
+            }
+            self.of.strangers.have_ended(self.thread, n);
+            rt::yield_now().await;
+        }
     }
 
     /// A server for the client of `visit`, with a socket that is connected to it, and what goes before the

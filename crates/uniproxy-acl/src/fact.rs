@@ -24,6 +24,9 @@ pub enum Fact {
     Timeout(Stage, Of),
     /// `be_max_retries`, `cur_max_retries`
     MaxRetries(Of),
+    /// `prio_class`, `prio_offset`: of the request in the queue of its servers.
+    PriorityClass,
+    PriorityOffset,
     /// `http_first_req`
     FirstRequest,
     /// `fs.id`: the number of the stream of an HTTP/2 client, or how many requests an HTTP/1
@@ -102,8 +105,10 @@ pub enum Fact {
     ServerKey(TlsKey),
     /// `ssl_fc_*` hello fetches: the ClientHello as the client sent it (bytes, borrowed).
     ClientHello,
-    /// `ssl_c_chain_der`, `ssl_c_r_dn`: the client's certificate chain, DER, leaf first.
+    /// `ssl_c_chain_der`: the client's certificate and those above it that were sent and verified, DER, leaf first.
     ClientChain,
+    /// `ssl_c_r_dn`: the name of the root CA that they were verified up to, DER.
+    ClientRoot,
     /// `ssl_fc_crtname`: the configured name of the certificate shown.
     CrtName,
     /// `ssl_s_*`: the chain the backend server presented, DER, leaf first.

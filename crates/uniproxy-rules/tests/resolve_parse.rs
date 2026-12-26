@@ -52,6 +52,25 @@ fn do_resolve_is_a_tcp_content_action_only() {
     assert!(e.message.contains("not valid in tcp-request connection"), "{}", e.message);
 }
 
+/// With `inspect-delay` a name that has not come yet is waited for, and nobody is asked about a part of it.
+#[test]
+fn tcp_content_waits_for_the_bytes_that_the_name_is_in() {
+    let rs = parse(Phase::TcpRequestContent, &["inspect-delay 5s", "do-resolve(sess.ip,mydns,ipv4) req.payload(0,8),lower"]).unwrap();
+    let sent = |bytes: &[u8]| TestCtx { req_payload: Some(bytes.to_vec()), ..TestCtx::get("/a") };
+    let mut scratch = Scratch::default();
+    let mut edits = Edits::default();
+    for part in [&b""[..], b"app."] {
+        assert_eq!(rs.eval_tcp(&sent(part), &mut scratch, &mut edits, false), TcpVerdict::NeedMoreData);
+        assert_eq!((edits.suspended(), edits.wanted()), (None, None));
+    }
+    assert_eq!(rs.eval_tcp(&sent(b"app.test"), &mut scratch, &mut edits, false), TcpVerdict::NeedMoreData);
+    assert_eq!((edits.suspended(), edits.wanted()), (Some(Suspend::Lookup), Some(&lookup("app.test", true))));
+    // When the time is over, there is no name, and the rules after it go on.
+    let mut edits = Edits::default();
+    assert_eq!(rs.eval_tcp(&sent(b"app."), &mut scratch, &mut edits, true), TcpVerdict::Continue);
+    assert_eq!((edits.suspended(), edits.wanted()), (None, None));
+}
+
 #[test]
 fn tcp_content_waits_for_the_lookup_and_then_sets_the_variable() {
     let rs = parse(Phase::TcpRequestContent, &["do-resolve(sess.ip,mydns,ipv4) str(app.test)", "set-var(sess.seen) str(yes) if { var(sess.ip) -m found }"]).unwrap();

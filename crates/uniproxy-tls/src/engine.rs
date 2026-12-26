@@ -29,7 +29,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::io::{self, BufRead, IoSlice, Read, Write};
 use std::time::Duration;
 
-use rustls::pki_types::CertificateDer;
+use rustls::pki_types::{CertificateDer, UnixTime};
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 
@@ -39,6 +39,7 @@ use crate::keylog::SessionKeys;
 use crate::lock::TxLock;
 use crate::presented::Presented;
 use crate::tickets::Shown;
+use crate::way::ClientChain;
 
 /// The session a completed handshake negotiated, named as OpenSSL names it (HAProxy's
 /// `ssl_fc_protocol`, `ssl_fc_cipher`, ... print these names).
@@ -102,8 +103,10 @@ pub(crate) struct HandshakeInfo {
     pub sni: Option<String>,
     pub alpn: Option<Vec<u8>>,
     pub peer_cert: Option<CertificateDer<'static>>,
-    /// The certificate chain the peer sent, DER, leaf first; only when kept (`keep::Keep::certs`).
+    /// The certificate chain the server sent, DER, leaf first; only when kept (`keep::Keep::certs`).
     pub chain: Option<Vec<u8>>,
+    /// What the client sent; only when kept.
+    pub client_chain: Option<ClientChain>,
     /// The ClientHello, as received; only on a server connection, and only when kept.
     pub hello: Option<Vec<u8>>,
     pub negotiated: Option<Negotiated>,
@@ -270,15 +273,20 @@ impl Engine {
             rustls::Connection::Server(s) => s.server_name().map(str::to_owned),
             rustls::Connection::Client(_) => self.sent_sni.borrow_mut().take(),
         };
-        let kept = crate::keep::kept();
+        let kept = peers.filter(|_| crate::keep::kept().certs);
+        let presented = self.presented.take();
+        // Only a listener has these. Nobody has verified a certificate that was let pass with an error, so there is no way
+        // to tell of either, not even when the reason is gone by the time that its session is resumed.
+        let checks = presented.as_ref().and_then(Presented::checks).filter(|_| faults.is_none());
         let info = HandshakeInfo {
             sni,
             alpn: conn.alpn_protocol().map(<[u8]>::to_vec),
             peer_cert: peers.and_then(|c| c.first()).map(|c| c.clone().into_owned()),
-            chain: peers.filter(|_| kept.certs).map(joined),
+            chain: kept.filter(|_| matches!(&*conn, rustls::Connection::Client(_))).map(joined),
+            client_chain: kept.zip(checks).map(|(sent, checks)| ClientChain::new(sent, checks.clone(), UnixTime::now())),
             hello: self.hello.borrow_mut().take(),
             negotiated,
-            presented: self.presented.take(),
+            presented,
             keys: self.keys.take(),
         };
         drop(conn);

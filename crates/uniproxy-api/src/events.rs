@@ -1,7 +1,8 @@
 //! `show events [-0hnrswu]* [<ring>]`: the lines a `ring` section keeps, as HAProxy's event sinks.
 //!
-//! The reply is one block of text, so `-w` (wait for new lines) cannot be given: it is refused
-//! with its reason. `-n` gives nothing but what is new, and with no `-w` that is nothing.
+//! `-w` waits for new lines: whoever keeps the connection of a command socket does that. An answer over HTTP
+//! is one block of text, so there it is refused with its reason. `-n` gives nothing but what is new, and with no
+//! `-w` that is nothing.
 
 use crate::backend::{Backend, EventRing};
 use crate::command::EventsOptions;
@@ -11,7 +12,7 @@ use crate::level::Level;
 /// Most lines one dump gives. A ring may hold a gigabyte; one reply must not.
 pub const MAX_EVENT_LINES: usize = 100_000;
 
-const WAIT_REFUSED: &str = "show events -w is not supported: a reply of this endpoint is one block of text, so it cannot follow new events. Dump with -n and ask again, or read the ring from a server of its own (server lines of the ring section).\n";
+const WAIT_REFUSED: &str = "show events -w is for a command socket (listen.command_sockets): an answer over HTTP is one block of text, so it cannot follow new events.\n";
 
 /// Dumping a ring needs operator level, as in HAProxy; the list needs only user level.
 pub fn run(opts: &EventsOptions, level: Level, backend: &dyn Backend) -> Response {
@@ -33,9 +34,14 @@ pub fn run(opts: &EventsOptions, level: Level, backend: &dyn Backend) -> Respons
     if opts.seek_new {
         return Response::ok("");
     }
+    Response::ok(text(&lines[..lines.len().min(MAX_EVENT_LINES)], opts))
+}
+
+/// Lines of a ring as `opts` wants them.
+pub fn text(lines: &[Vec<u8>], opts: &EventsOptions) -> String {
     let end = if opts.nul { 0u8 } else { b'\n' };
     let mut out = Vec::new();
-    for line in lines.iter().take(MAX_EVENT_LINES) {
+    for line in lines {
         if opts.sanitize {
             out.extend(line.iter().map(|&b| sanitize(b)));
         } else {
@@ -43,7 +49,7 @@ pub fn run(opts: &EventsOptions, level: Level, backend: &dyn Backend) -> Respons
         }
         out.push(end);
     }
-    Response::ok(String::from_utf8_lossy(&out).into_owned())
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `-s`: spaces and tabs become spaces, other control characters and non-ASCII bytes a `?`.
@@ -71,8 +77,8 @@ fn usage() -> String {
      -n  seek to the end of the buffer: with -w, only the events that come later.\n\
      -r  raw output (the default).\n\
      -s  sanitize the output: control and non-ASCII characters become '?'.\n\
-     -w  not supported here: the reply is one block of text.\n\
-     -u  not supported here.\n"
+     -w  wait for new events, on a command socket only; any key, or the end of the client's side, stops it.\n\
+     -u  the same as -w.\n"
         .to_string()
 }
 

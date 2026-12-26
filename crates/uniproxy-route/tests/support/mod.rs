@@ -17,6 +17,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         loggers: Vec::new(),
         acme: Default::default(),
         listen: Listen {
+            command_sockets: Vec::new(),
             http: Some(Address::Any { port: 80 }),
             https: Some(Address::Any { port: 443 }),
             http3: None,
@@ -83,6 +84,7 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         tls: TlsMode::Off,
         rate_limit: None,
         routes,
+        dns_provider: None,
         http: uniproxy_config::model::HttpMode::Redirect,
         response_headers: HeaderRules::default(),
         acls: Vec::new(),

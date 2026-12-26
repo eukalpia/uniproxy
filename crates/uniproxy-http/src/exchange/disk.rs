@@ -1,6 +1,7 @@
 //! An answer from the disk. It goes the way of a server's answer: through the rules, `compress`,
 //! the headers and the limits of its route.
 
+use std::pin::pin;
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use uniproxy_h1::{BodyKind, Header, Response, Status, Version, parse_response};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, note};
 
+use super::live;
 use super::opened::{Opened, Raw};
 use super::recode::{Bounds, Change, Recoder};
 use super::respond::{Edited, Ruled, after_rules, after_rules_apply, borrowed, kind_after, rendered, response_rules};
@@ -227,19 +229,19 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     let open = !shown.close;
     out.start(&shown).map_err(|()| Fail::Answer(500, "ID"))?;
     let retold = recoder.filter(|_| kind != BodyKind::None).map(|recoder| Opened::new(Raw::Files(&body), recoder, Some(rt::buf_pool().get())));
-    let relayed = out
-        .relay(Body {
-            source: retold.as_ref().map_or(Source::Files(&body), Source::Opened),
-            buf: &mut Some(rt::small_buf_pool().get()),
-            kind,
-            limits: &w.svc.limits,
-            idle,
-            coding: coding.as_mut(),
-            tap: None,
-            trailers: false,
-            sent: &ex.bytes_out,
-        })
-        .await;
+    let mut buf = Some(rt::small_buf_pool().get());
+    let relay = pin!(out.relay(Body {
+        source: retold.as_ref().map_or(Source::Files(&body), Source::Opened),
+        buf: &mut buf,
+        kind,
+        limits: &w.svc.limits,
+        idle,
+        coding: coding.as_mut(),
+        tap: None,
+        trailers: false,
+        sent: &ex.bytes_out,
+    }));
+    let relayed = live::telling(plan.txn.as_deref(), |s| s.moved_so_far(None, Some(ex.bytes_out.get())), relay).await;
     // HAProxy: "the session was locally processed and was not passed to a server".
     ex.term = "LR";
     relayed.map(|()| open).map_err(|e| {

@@ -2,6 +2,7 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod early;
+mod late;
 mod generations;
 mod limits;
 mod relay;

@@ -122,14 +122,17 @@ fn chain() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn the_client_chain_and_its_root() {
     let (leaf, mid, root) = chain();
-    let sent: Vec<u8> = [leaf.clone(), mid.clone()].concat();
-    let ctx = TestCtx { facts: vec![(Fact::ClientChain, Sample::Bin(Cow::Owned(sent.clone())))], ..TestCtx::default() };
-    assert_eq!(bin(run("ssl_c_chain_der", &ctx, &[])), Some(sent));
-    // The root is not sent: it is the issuer of the last certificate of the path.
+    let way = [leaf, mid].concat();
+    let (_, parsed) = x509_parser::parse_x509_certificate(&root).unwrap();
+    let name = parsed.tbs_certificate.subject.as_raw().to_vec();
+    let fact = |which, bytes: &[u8]| (which, Sample::Bin(Cow::Owned(bytes.to_vec())));
+    let ctx = TestCtx { facts: vec![fact(Fact::ClientChain, &way), fact(Fact::ClientRoot, &name)], ..TestCtx::default() };
+    assert_eq!(bin(run("ssl_c_chain_der", &ctx, &[])), Some(way.clone()));
     assert_eq!(text(run("ssl_c_r_dn", &ctx, &[s("CN")])).as_deref(), Some("Test Root"));
-    // The root sent too: it is its own issuer, so the same name.
-    let with_root = TestCtx { facts: vec![(Fact::ClientChain, Sample::Bin(Cow::Owned([leaf, mid, root].concat())))], ..TestCtx::default() };
-    assert_eq!(text(run("ssl_c_r_dn", &with_root, &[s("CN")])).as_deref(), Some("Test Root"));
+    assert_eq!(text(run("ssl_c_r_dn", &ctx, &[])).as_deref(), Some("/CN=Test Root"));
+    // The certificates alone say nothing of who is above them.
+    let without = TestCtx { facts: vec![fact(Fact::ClientChain, &way)], ..TestCtx::default() };
+    assert!(run("ssl_c_r_dn", &without, &[]).is_none());
     // Errors stay 0: a certificate that fails the check never reaches a rule.
     assert_eq!(int(run("ssl_c_err", &ctx, &[])), None, "no TLS connection, no value");
 }

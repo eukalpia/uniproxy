@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use uniproxy_config::model::{Backend, Site, Track};
+use uniproxy_config::model::{Backend, Site, TcpListener, Track};
 
 use crate::interp::{Ctx, Proxy, Server};
 
@@ -32,13 +32,16 @@ pub(super) fn of_route(back: &Proxy, servers: &[&Server], out: &mut [Backend], c
     Some(())
 }
 
-/// A server of another backend can be tracked if that backend is a route of its own name.
-pub(super) fn check(sites: &[Site], cx: &mut Ctx<'_>) {
+/// A server of another backend can be tracked if that backend is a route of its own name, or has a listener.
+pub(super) fn check(sites: &[Site], tcp: &[TcpListener], cx: &mut Ctx<'_>) {
     let routes = || sites.iter().flat_map(|s| &s.routes);
-    let known: HashSet<&str> = routes().filter(|r| r.action.proxy().is_some()).filter_map(|r| r.name.as_ref()).map(|n| n.name.as_str()).collect();
-    for t in routes().filter_map(|r| r.action.proxy()).flat_map(|p| &p.backends).filter_map(|b| b.track.as_ref()) {
+    let of_sites = routes().filter(|r| r.action.proxy().is_some()).filter_map(|r| r.name.as_ref()).map(|n| n.name.as_str());
+    let of_tcp = tcp.iter().flat_map(|l| l.name.iter().chain(l.routes.iter().filter_map(|r| r.name.as_ref()))).map(String::as_str);
+    let known: HashSet<&str> = of_sites.chain(of_tcp).collect();
+    let servers = routes().filter_map(|r| r.action.proxy()).flat_map(|p| &p.backends).chain(tcp.iter().flat_map(|l| l.pools()).flat_map(|p| &p.backends));
+    for t in servers.filter_map(|b| b.track.as_ref()) {
         if let Some(of) = t.route.as_deref().filter(|of| !known.contains(of)) {
-            cx.diags.error(t.line, format!("track {of}/{}: бэкенд \"{of}\" не получает запросов ни от одного сайта, у него нет маршрута с этим именем", t.server));
+            cx.diags.error(t.line, format!("track {of}/{}: бэкенд \"{of}\" не получает запросов ни от одного сайта или слушателя, у него нет маршрута с этим именем", t.server));
         }
     }
 }

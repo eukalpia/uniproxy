@@ -13,6 +13,7 @@ const PROBES: &[(&str, &str)] = &[
     ("KEY: 1\n", ""),
     ("listen:\n  KEY: 1\n", "p:listen"),
     ("listen:\n  http:\n    address: :1\n    KEY: 1\n", "p:listen/p:http"),
+    ("listen:\n  command_sockets:\n    - address: unix:/a\n      KEY: 1\n", "p:listen/p:command_sockets/[]"),
     ("listen:\n  more:\n    a:\n      address: :1\n      KEY: 1\n", "p:listen/p:more/*"),
     ("limits:\n  KEY: 1\n", "p:limits"),
     ("limits:\n  http2:\n    KEY: 1\n", "p:limits/p:http2"),

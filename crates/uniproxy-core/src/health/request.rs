@@ -21,15 +21,11 @@ pub(super) struct Built {
     pub body: Option<Vec<u8>>,
 }
 
-/// Renders the request of `h` to `server`: the variables of the check run first (they are the
-/// run's, so a connection before this one may have set them), then the path, the headers and the
-/// body. `known_as` is the Host when the check does not say one.
-pub(super) fn build(h: &HttpProbe, server: &Server, known_as: String, state_header: Option<String>, vars: &mut Vars) -> Built {
+/// Renders the request of `h` to `server`: the path, the headers and the body, with the variables of the
+/// check. `known_as` is the Host when the check does not say one.
+pub(super) fn build(h: &HttpProbe, server: &Server, known_as: String, state_header: Option<String>, vars: &Vars) -> Built {
     let mut scratch = Scratch::default();
-    for action in &h.pre {
-        action.run(vars, server.name(), &mut scratch);
-    }
-    let ctx = CheckCtx { vars: &*vars, server: server.name() };
+    let ctx = CheckCtx { vars, server: server.name() };
     let mut path = Vec::new();
     match &h.path_fmt {
         Some(f) => f.render(&ctx, &mut scratch, &mut path),
@@ -63,8 +59,9 @@ pub(super) fn build(h: &HttpProbe, server: &Server, known_as: String, state_head
 }
 
 /// The HTTP/1.1 request bytes. HAProxy sends Content-Length for a method with a body and for any
-/// body (0 when none), and Connection: close unless a header of the check says the connection.
-pub(super) fn http1(h: &HttpProbe, b: &Built) -> Vec<u8> {
+/// body (0 when none), and Connection: close unless a header of the check says the connection or it is
+/// to `stay`.
+pub(super) fn http1(h: &HttpProbe, b: &Built, stay: bool) -> Vec<u8> {
     let mut req = Vec::new();
     req.extend_from_slice(format!("{} ", h.method).as_bytes());
     req.extend_from_slice(&b.path);
@@ -86,7 +83,7 @@ pub(super) fn http1(h: &HttpProbe, b: &Built) -> Vec<u8> {
         let len = b.body.as_ref().map_or(0, |b| b.len());
         req.extend_from_slice(format!("content-length: {len}\r\n").as_bytes());
     }
-    if !has("connection") {
+    if !has("connection") && !stay {
         req.extend_from_slice(b"connection: close\r\n");
     }
     req.extend_from_slice(b"\r\n");

@@ -6,7 +6,7 @@ mod html;
 
 use std::time::Instant;
 
-use uniproxy_api::{Format, StatRow, schema, stat_begin, stat_end, stat_row};
+use uniproxy_api::{Format, OF_OPERATORS, StatOpts, StatRow, is_left_out, schema, stat_begin, stat_end, stat_row};
 use uniproxy_core::overview::Overview;
 use uniproxy_core::stats_page::{Act, Form, Keeper, Page, Told, TooLarge, View, covers};
 
@@ -27,25 +27,17 @@ impl StatsKeeper {
     /// Calls `put` with the rows that `view` of `page` is about.
     fn rows(&self, page: &Page, view: &View, put: &mut dyn FnMut(&StatRow)) {
         let find = view.find.as_ref().map(|f| f.to_ascii_lowercase());
-        stat::each(&self.proxies, &mut |row| {
+        let left_out = StatOpts { up: view.only_up, no_maint: view.no_maint, ..StatOpts::default() };
+        stat::each(&self.proxies, &mut |mut row| {
+            // Where the servers are is nobody's business who looks at a page.
+            OF_OPERATORS.iter().for_each(|name| row.unset(name));
             let name = row.cell("pxname");
-            let wanted = page.shows(name) && find.as_ref().is_none_or(|f| name.to_ascii_lowercase().contains(f)) && !is_hidden(&row, view);
+            let wanted = page.shows(name) && find.as_ref().is_none_or(|f| name.to_ascii_lowercase().contains(f)) && !is_left_out(&row, &left_out);
             if wanted {
                 put(&row);
             }
         });
     }
-}
-
-/// `;up` hides the servers that take nobody because they are down or in maintenance, `;no-maint`
-/// the latter only.
-fn is_hidden(row: &StatRow, view: &View) -> bool {
-    if row.kind != uniproxy_api::ProxyKind::Server {
-        return false;
-    }
-    let status = row.cell("status");
-    let (maint, down) = (status.starts_with("MAINT"), status.starts_with("DOWN"));
-    maint && (view.no_maint || view.only_up) || down && view.only_up
 }
 
 impl Keeper for StatsKeeper {

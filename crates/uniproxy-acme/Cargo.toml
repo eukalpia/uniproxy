@@ -26,8 +26,10 @@ x509-parser = { version = "0.18.1", default-features = false }
 # What rcgen takes for the validity of a certificate, in the version that it brings along.
 time = { version = "0.3.55", default-features = false }
 uniproxy-buf = { workspace = true }
+uniproxy-dns = { path = "../uniproxy-dns" }
 uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-rt = { workspace = true }
+uniproxy-time = { workspace = true }
 uniproxy-tls = { path = "../uniproxy-tls" }
 
 [dev-dependencies]

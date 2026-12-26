@@ -96,12 +96,17 @@ fn all_sessions(wanted: &[Option<u32>]) -> u64 {
 }
 
 /// How many sessions each listener may have, all together a quarter of the open files at most; or half of them,
-/// if the configuration says how many it wants.
+/// if the configuration says how many it wants. Those that say it get it before the others share the rest.
 fn sessions_of(limit: u64, wanted: &[Option<u32>]) -> Vec<u32> {
-    let most = if wanted.iter().any(Option::is_some) { limit / 2 } else { limit / 4 };
-    let all = all_sessions(wanted).max(1);
-    let share = |n: u32| if all <= most { n } else { (u128::from(n) * u128::from(most) / u128::from(all)) as u32 };
-    wanted.iter().map(|n| share(n.unwrap_or(UdpListener::DEFAULT_SESSIONS)).max(1)).collect()
+    let is_said = wanted.iter().any(Option::is_some);
+    let most = if is_said { limit / 2 } else { limit / 4 };
+    let said: u64 = wanted.iter().flatten().map(|n| u64::from(*n)).sum();
+    let others = wanted.iter().filter(|n| n.is_none()).count() as u64;
+    // What is said may take all but one session for each of the others.
+    let for_said = most.saturating_sub(others);
+    let rest = most.saturating_sub(said.min(for_said)).checked_div(others).unwrap_or(0).min(UdpListener::DEFAULT_SESSIONS.into());
+    let share = |n: u32| if said <= for_said { n } else { (u128::from(n) * u128::from(for_said) / u128::from(said)) as u32 };
+    wanted.iter().map(|n| n.map_or(rest as u32, share).max(1)).collect()
 }
 
 /// What fits under a limit of `limit` open files, `pipes` of which are wanted for pipes.
@@ -158,5 +163,13 @@ mod tests {
         assert_eq!(sessions_of(65_536, &[Some(100)]), [100]);
         assert_eq!(room(1024, false, 0, &[None]).connections, 256);
         assert_eq!(sessions_of(0, &[None]), [1]);
+        // A few are not made fewer because another listener says nothing.
+        assert_eq!(sessions_of(65_536, &[Some(100), None]), [100, 32_668]);
+        assert_eq!(sessions_of(65_536, &[None, Some(20_000), None]), [6384, 20_000, 6384]);
+        assert_eq!(sessions_of(1024, &[Some(100), Some(200), None]), [100, 200, 212]);
+        // Too many share what there is, and nobody is left without.
+        assert_eq!(sessions_of(1024, &[Some(1000), Some(3000)]), [128, 384]);
+        assert_eq!(sessions_of(1024, &[Some(1_000_000), None]), [511, 1]);
+        assert_eq!(sessions_of(u64::MAX, &[Some(u32::MAX), None, Some(u32::MAX)]), [u32::MAX, D, u32::MAX]);
     }
 }

@@ -5,9 +5,11 @@
 use uniproxy_acl::cond::AclSet;
 use uniproxy_config::model::{HealthCheck, LinkConnect};
 
+use super::compile::protocols_of;
 use super::connect::{Progress, connection};
+use super::kept::Kept;
 use super::per_server::needs_h2;
-use super::{CheckParams, Outcome, Vars, with_comment};
+use super::{CheckParams, Outcome, Sexpr, Vars, with_comment};
 use crate::lb::Server;
 
 /// The connections after the first, compiled. Each is a check of its own: the link's connect
@@ -27,13 +29,10 @@ pub(super) fn compile_links(h: &HealthCheck, acls: &AclSet) -> Result<Vec<CheckP
             p.send_proxy = c.send_proxy;
             p.socks4 = c.socks4;
             p.comment = c.comment;
-            p.alpn_h2 = match c.alpn.as_deref() {
-                None | Some("http/1.1") => false,
-                Some("h2") => true,
-                Some(other) => return Err(format!("alpn {other}: нужно h2 или http/1.1")),
-            };
-            if c.alpn.as_deref() == Some("http/1.1") && needs_h2(&p.probe) {
-                return Err("alpn http/1.1 на соединении проверки HTTP/2".into());
+            p.alpn = protocols_of(c.alpn.as_deref());
+            p.port_expr = c.port_expr.as_deref().map(|e| Sexpr::compile(e, acls)).transpose()?;
+            if let Some(list) = c.alpn.filter(|_| needs_h2(&p.probe) && !p.alpn.iter().any(|name| name == b"h2")) {
+                return Err(format!("alpn {list} на соединении проверки HTTP/2"));
             }
             Ok(p)
         })
@@ -55,6 +54,8 @@ pub(super) fn resolve(base: &CheckParams, link: CheckParams) -> CheckParams {
         probe: link.probe,
         agent: None,
         sni: link.sni.or_else(|| base.sni.clone()),
+        // A connection with a port of its own does not take the expression of the first, nor the reverse.
+        port_expr: link.port_expr.clone().or_else(|| base.port_expr.clone().filter(|_| link.port.is_none())),
         port: link.port.or(base.port),
         addr: link.addr.or(base.addr),
         tls: link.tls.or(base.tls),
@@ -66,7 +67,8 @@ pub(super) fn resolve(base: &CheckParams, link: CheckParams) -> CheckParams {
         on_error: base.on_error,
         links: Vec::new(),
         comment: link.comment,
-        alpn_h2: link.alpn_h2,
+        alpn: link.alpn,
+        reuse: false,
         backend: None,
     }
 }
@@ -80,11 +82,12 @@ pub(super) async fn connections<'a>(
     state: (bool, u32),
     progress: &Progress<'a>,
     vars: &mut Vars,
+    kept: &mut Option<Box<Kept>>,
 ) -> Result<Outcome, String> {
     let mut verdict = Outcome::Pass;
     for conn in std::iter::once(p).chain(p.links.iter()) {
         progress.link.set(conn.comment.as_deref());
-        match connection(server, conn, state, progress, vars).await {
+        match connection(server, conn, state, progress, vars, kept).await {
             Ok(Outcome::Pass) => {}
             Ok(Outcome::Drain) => verdict = Outcome::Drain,
             Err(why) => return Err(with_comment(why, conn.comment.as_deref())),

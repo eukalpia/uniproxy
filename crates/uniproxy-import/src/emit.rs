@@ -20,6 +20,7 @@ use self::server_socket::server_socket;
 use self::rules::{acl_block, headers, rule_list};
 use crate::routes::Built;
 use crate::time::format_ms;
+pub(crate) use uniproxy_import_base::text::{quote, size};
 use std::fmt::Write;
 use uniproxy_config::model::{
     Affinity, NodeKey,
@@ -27,31 +28,6 @@ use uniproxy_config::model::{
     HashConfig, HashFunction, HashMethod, MailersDef, PathMatch, Route, Site, SiteCache,
     SyslogLevel, TcpClientTimeouts, TcpListener, TcpPool, TcpRoute, TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
 };
-
-/// Строка YAML в двойных кавычках с экранированием.
-pub fn quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            // YAML reads the first two as line breaks too, and nobody sees a byte order mark.
-            '\u{2028}' | '\u{2029}' | '\u{FEFF}' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c if c.is_control() => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
 
 pub fn addr(a: &Address) -> String {
     a.to_string()
@@ -147,28 +123,20 @@ fn timeouts(t: &Timeouts) -> String {
     );
     let optional = [("client", t.client), ("tunnel", t.tunnel), ("client_fin", t.client_fin), ("server_fin", t.server_fin)];
     out.push_str(&set_timeouts(&optional));
+    out.push_str(&independent(t.client_independent, t.server_independent));
     out.push('}');
     out
+}
+
+/// `option independent-streams` of the two sides, where it is on.
+fn independent(client: bool, server: bool) -> String {
+    let all = [(", client_independent: true", client), (", server_independent: true", server)];
+    all.into_iter().filter(|(_, on)| *on).map(|(text, _)| text).collect()
 }
 
 /// `, name: time` of those that are set.
 fn set_timeouts(all: &[(&str, Option<std::time::Duration>)]) -> String {
     all.iter().filter_map(|(name, d)| Some(format!(", {name}: {}", quote(&format_ms((*d)?.as_millis() as u64))))).collect()
-}
-
-pub(super) fn size(bytes: u64) -> String {
-    const G: u64 = 1 << 30;
-    const M: u64 = 1 << 20;
-    const K: u64 = 1 << 10;
-    if bytes.is_multiple_of(G) {
-        format!("{}g", bytes / G)
-    } else if bytes.is_multiple_of(M) {
-        format!("{}m", bytes / M)
-    } else if bytes.is_multiple_of(K) {
-        format!("{}k", bytes / K)
-    } else {
-        format!("{bytes}b")
-    }
 }
 
 fn algo_name(a: CompressAlgo) -> &'static str {
@@ -495,6 +463,9 @@ fn site(out: &mut String, s: &Site) {
         TlsMode::Auto { section } if section == "default" => {
             let _ = writeln!(out, "    tls: auto");
         }
+        TlsMode::OnDemand { section } => {
+            let _ = writeln!(out, "    tls: {{ acme: {}, on_demand: true }}", quote(section));
+        }
         TlsMode::Auto { section } => {
             let _ = writeln!(out, "    tls: {{ acme: {} }}", quote(section));
         }
@@ -542,6 +513,9 @@ fn site(out: &mut String, s: &Site) {
 
 fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     let _ = writeln!(out, "  - listen: {}", listen::tcp_listen(&l.listen, &l.listen_opts));
+    if let Some(name) = &l.name {
+        let _ = writeln!(out, "    name: {}", quote(name));
+    }
     ident_lines(out, "    ", &l.ident);
     let c: &TcpClientTimeouts = &l.client_timeouts;
     if let Some(t) = &l.tls {
@@ -563,7 +537,7 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
         quote(&format_ms(t.connect.as_millis() as u64)),
         quote(&format_ms(t.idle.as_millis() as u64)),
         quote(&format_ms(t.queue.as_millis() as u64)),
-        set_timeouts(&[("client", c.client), ("client_fin", c.client_fin), ("server_fin", t.server_fin)])
+        set_timeouts(&[("client", c.client), ("client_fin", c.client_fin), ("server_fin", t.server_fin)]) + &independent(c.client_independent, t.server_independent)
     );
     pool_keys(out, "    ", &l.pool, &timeouts, !(l.pool.backends.is_empty() && !l.routes.is_empty()));
     if !l.routes.is_empty() {
@@ -620,7 +594,7 @@ fn tcp_route(out: &mut String, r: &TcpRoute) {
         quote(&format_ms(t.connect.as_millis() as u64)),
         quote(&format_ms(t.idle.as_millis() as u64)),
         quote(&format_ms(t.queue.as_millis() as u64)),
-        set_timeouts(&[("server_fin", t.server_fin)])
+        set_timeouts(&[("server_fin", t.server_fin)]) + &independent(false, t.server_independent)
     );
     pool_keys(out, "        ", &r.pool, &timeouts, true);
 }
@@ -676,6 +650,7 @@ pub fn render(built: &Built) -> String {
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
     listen::more(&mut out, &built.more);
+    listen::command_sockets(&mut out, &built.stats.sockets);
     if let Some(t) = listen::tls(built) {
         out.push_str(&t);
     }

@@ -33,5 +33,5 @@ pub use freq::{FreqCounter, FreqSnapshot};
 pub use key::Key;
 pub use limit::{DEFAULT_MAX_ENTRIES, Decision, RateLimiter};
 pub use schema::{KeyType, TableSchema};
-pub use stick::{RemoteUpdate, RemoteValue, StickEntry, StickTable, TrackGuard, UpdateRecord};
+pub use stick::{RemoteUpdate, RemoteValue, StickEntry, StickTable, TableOptions, TrackGuard, UpdateRecord};
 pub use table::{ConnGuard, Entry, StickKey, Table, TableConfig};

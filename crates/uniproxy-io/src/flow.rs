@@ -42,8 +42,10 @@ pub struct Flow {
     wide: Cell<bool>,
     /// Bytes that have come from the source.
     moved: Cell<u64>,
-    /// When something last moved.
+    /// When something last moved,
     last: Cell<Instant>,
+    /// and when something last came from the source.
+    heard: Cell<Instant>,
     stage: Cell<Stage>,
     /// Who waits for the end,
     waker: Cell<Option<Waker>>,
@@ -55,7 +57,7 @@ impl Flow {
     /// `pool`: of the buffers for what comes. `large`: another one for a flow that needs them, and how many
     /// may be in use there.
     pub fn new(pool: BufPool, large: (BufPool, usize), now: Instant) -> Flow {
-        Flow { pool, large, wide: Cell::new(false), moved: Cell::new(0), last: Cell::new(now), stage: Cell::new(Stage::Source), waker: Cell::new(None), tells: Cell::new(false) }
+        Flow { pool, large, wide: Cell::new(false), moved: Cell::new(0), last: Cell::new(now), heard: Cell::new(now), stage: Cell::new(Stage::Source), waker: Cell::new(None), tells: Cell::new(false) }
     }
 
     pub fn moved(&self) -> u64 {
@@ -64,6 +66,11 @@ impl Flow {
 
     pub fn last(&self) -> Instant {
         self.last.get()
+    }
+
+    /// When the source has said something. (At first, the beginning.)
+    pub fn heard(&self) -> Instant {
+        self.heard.get()
     }
 
     pub fn stage(&self) -> Stage {
@@ -75,9 +82,11 @@ impl Flow {
         self.stage.set(stage);
     }
 
-    /// `n` more bytes have come.
-    pub fn came(&self, n: usize) {
+    /// `n` more bytes have come, just `now`.
+    pub fn came(&self, n: usize, now: Instant) {
         self.moved.set(self.moved.get() + n as u64);
+        self.heard.set(now);
+        self.moves(now);
     }
 
     /// Something has moved. (It may be that it is to move at `at`, which is later than now.)

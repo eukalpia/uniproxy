@@ -1,9 +1,11 @@
 //! Parser tests: every command named in the runtime API design, `;` separation, backslash
 //! escaping (management.txt 9.3), payload markers and the hardening limits.
 
+use std::time::Duration;
+
 use uniproxy_api::{
     AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, Level,
-    ParseError, PromptMode, RateLimit, ServerCmd, ServerRef, SessOf, SessQuery, StatTarget, Weight,
+    ParseError, PromptChange, PromptMode, RateLimit, ServerCmd, ServerRef, SessOf, SessQuery, StatTarget, Weight,
     parse_line, parse_line_with_payload, payload_pattern,
 };
 
@@ -38,20 +40,15 @@ fn session_commands() {
         Command::Help(Some("show info".into()))
     );
     assert_eq!(one("quit"), Command::Quit);
-    assert_eq!(one("prompt"), Command::Prompt(None));
-    assert_eq!(
-        one("prompt i"),
-        Command::Prompt(Some(PromptMode::Interactive))
-    );
-    assert_eq!(
-        one("prompt n"),
-        Command::Prompt(Some(PromptMode::NonInteractive))
-    );
-    assert_eq!(one("prompt p"), Command::Prompt(Some(PromptMode::Prompt)));
-    assert_eq!(
-        one("prompt timed"),
-        Command::Prompt(Some(PromptMode::Timed))
-    );
+    let prompt = |mode, timed| Command::Prompt(PromptChange { mode, timed });
+    assert_eq!(one("prompt"), prompt(None, false));
+    assert_eq!(one("prompt i"), prompt(Some(PromptMode::Interactive), false));
+    assert_eq!(one("prompt n"), prompt(Some(PromptMode::NonInteractive), false));
+    assert_eq!(one("prompt p"), prompt(Some(PromptMode::Prompt), false));
+    assert_eq!(one("prompt timed"), prompt(None, true));
+    assert_eq!(one("prompt timed i"), prompt(Some(PromptMode::Interactive), true));
+    assert_eq!(one("prompt i help"), Command::PromptHelp);
+    assert!(matches!(one("prompt x"), Command::Invalid { message } if message.starts_with("Usage: prompt ")));
     assert_eq!(one("echo hello world"), Command::Echo("hello world".into()));
     assert_eq!(one("expert-mode on"), Command::ExpertMode(Some(true)));
     assert_eq!(one("expert-mode off"), Command::ExpertMode(Some(false)));
@@ -182,12 +179,12 @@ fn show_table_forms() {
             value: "10".into()
         }]
     );
-    assert_eq!(t.key.as_deref(), Some("10.0.0.1"));
+    assert_eq!(t.key, Some("10.0.0.1".into()));
 
     let Command::ShowTable(t) = one("show table tbl key abc") else {
         panic!()
     };
-    assert_eq!(t.key.as_deref(), Some("abc"));
+    assert_eq!(t.key, Some("abc".into()));
 }
 
 #[test]
@@ -248,7 +245,15 @@ fn show_ssl_commands() {
             names_only: true
         }
     );
-    assert_eq!(one("show ssl sni"), Command::ShowSslSni);
+    let sni = |frontend: Option<&str>, expired| Command::ShowSslSni { frontend: frontend.map(str::to_owned), expired };
+    assert_eq!(one("show ssl sni"), sni(None, None));
+    // The one of the manual.
+    assert_eq!(one("show ssl sni -A -t 30d"), sni(None, Some(Duration::from_secs(30 * 86_400))));
+    assert_eq!(one("show ssl sni -f https -A"), sni(Some("https"), Some(Duration::ZERO)));
+    assert_eq!(one("show ssl sni -t 60"), sni(None, None));
+    for (line, says) in [("-f", "'-f' requires a frontend name!"), ("-t", "'-t' requires an offset"), ("-t 0", "expects a positive"), ("-x", "only supports '-f', '-A' or '-t'")] {
+        assert!(matches!(one(&format!("show ssl sni {line}")), Command::Invalid { message } if message.contains(says)), "{line}");
+    }
     assert_eq!(one("show ssl jwt"), Command::ShowSslJwt);
     assert_eq!(one("add ssl jwt a.pem"), Command::SetSslJwt { file: "a.pem".into(), on: true });
     assert_eq!(one("del ssl jwt @web/a"), Command::SetSslJwt { file: "@web/a".into(), on: false });
@@ -289,7 +294,7 @@ fn clear_and_set_table() {
     let Command::ClearTable { name, key, .. } = one("clear table tbl key 1.2.3.4") else {
         panic!()
     };
-    assert_eq!((name.as_str(), key.as_deref()), ("tbl", Some("1.2.3.4")));
+    assert_eq!((name.as_str(), key), ("tbl", Some("1.2.3.4".into())));
 
     assert_eq!(
         one("set table tbl key 1.2.3.4 data.conn_cnt 7 data.http_req_rate 3"),
@@ -545,9 +550,9 @@ fn other_documented_commands_parse_to_unsupported() {
     assert_eq!(one("set anon on"), Command::SetAnon { on: true, key: None });
     assert_eq!(one("acme status"), Command::AcmeStatus);
     assert_eq!(
-        one("set server be/srv agent-addr 1.2.3.4"),
+        one("set server be/srv ssl on"),
         Command::Unsupported {
-            name: "set server agent-addr".into()
+            name: "set server ssl".into()
         }
     );
 }
@@ -670,11 +675,6 @@ fn level_names_round_trip() {
 }
 
 #[test]
-fn prompt_is_only_recorded_not_a_permission_change() {
-    assert_eq!(one("prompt p"), Command::Prompt(Some(PromptMode::Prompt)));
-}
-
-#[test]
 fn show_errors_takes_a_proxy_and_a_side_in_either_order() {
     assert_eq!(
         one("show errors"),
@@ -696,7 +696,7 @@ fn show_errors_takes_a_proxy_and_a_side_in_either_order() {
 #[test]
 fn show_schema_json_is_one_json_object_that_names_the_info_fields() {
     assert_eq!(one("show schema json"), Command::ShowSchemaJson);
-    for key in ["\"$schema\"", "\"processNum\"", "\"anyOf\""] {
+    for key in ["\"$schema\"", "\"processNum\"", "\"flt\""] {
         assert!(uniproxy_api::schema::SCHEMA.contains(key), "{key}");
     }
     assert!(uniproxy_api::schema::SCHEMA.trim_start().starts_with('{'));

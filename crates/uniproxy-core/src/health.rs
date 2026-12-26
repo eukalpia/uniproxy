@@ -5,6 +5,7 @@
 //! - [`Probe::Connect`]: the connect is the whole check;
 //! - [`Probe::Http`]: `GET path`, then the `expect` rules (default: status 2xx/3xx);
 //! - [`Probe::Sequence`]: tcp-check `send`/`expect` steps (also the `redis` and `smtp` kinds);
+//! - [`Probe::External`]: no connect, a program does the whole check;
 //! - [`Probe::Protocol`]: a wire check of `mysql`, `pgsql`, `ldap`, `ssl_hello` (see `protocols`).
 //!
 //! State follows HAProxy's health counter: it runs from 0 to `rise + fall - 1`; a server is UP
@@ -34,6 +35,7 @@ pub mod spread;
 mod agent_check;
 mod compile;
 pub mod crowd;
+pub mod external;
 mod connect;
 mod fcgi_exchange;
 mod fmt;
@@ -47,14 +49,17 @@ pub use uniproxy_rules::Vars;
 pub use vars::{Action, CheckCtx};
 use compile::compile_rule;
 mod http_probe;
+mod kept;
 mod per_server;
 mod target;
+mod turns;
 mod udp_probe;
 pub use per_server::{Checks, ChecksBuilder};
 pub use http_probe::http_expect_ok;
 pub use udp_probe::UdpProbe;
 pub use state::{failure_line, initial_state, next_interval, set_node, step_state, success_line};
 use connect::check_once;
+use external::ExternalProbe;
 use agent_check::agent_loop;
 use http_probe::contains;
 use protocols::Protocol;
@@ -72,18 +77,21 @@ pub enum CheckLayer {
     Four = 4,
     /// Something is asked and the answer judged: HTTP, `tcp-check` steps, MySQL and the like.
     Seven = 7,
+    /// A program has looked.
+    Program = 20,
 }
 
 impl CheckLayer {
     fn of(probe: &Probe) -> CheckLayer {
         match probe {
             Probe::Connect => CheckLayer::Four,
+            Probe::External(_) => CheckLayer::Program,
             _ => CheckLayer::Seven,
         }
     }
 
     pub(crate) fn from_u8(layer: u8) -> Option<CheckLayer> {
-        [CheckLayer::Four, CheckLayer::Seven].into_iter().find(|l| *l as u8 == layer)
+        [CheckLayer::Four, CheckLayer::Seven, CheckLayer::Program].into_iter().find(|l| *l as u8 == layer)
     }
 }
 
@@ -127,8 +135,13 @@ pub struct CheckParams {
     pub links: Vec<CheckParams>,
     /// The `comment` of this connection when it is a link: added to the reason of its failure.
     pub comment: Option<String>,
-    /// The TLS of this connection offers h2 (`alpn h2` of a link), as a probe over HTTP/2 does.
-    pub alpn_h2: bool,
+    /// What the TLS of this connection offers (`alpn`). Empty: HTTP/2 if the probe speaks it, else
+    /// HTTP/1.1.
+    pub alpn: Arc<[Vec<u8>]>,
+    /// The port as an expression (`connect port <expr>`), if it gives one.
+    pub port_expr: Option<Sexpr>,
+    /// An HTTP check leaves its connection open for the next one (`check-reuse-pool`).
+    pub reuse: bool,
     /// The backend's name in `X-Haproxy-Server-State` (`name=<backend>/<server>`). `None`: the
     /// server's name alone.
     pub backend: Option<String>,
@@ -137,7 +150,7 @@ pub struct CheckParams {
 impl CheckParams {
     /// Whether the checks go to another address or port than the traffic.
     pub fn is_moved(&self) -> bool {
-        self.port.is_some() || self.addr.is_some()
+        self.port.is_some() || self.port_expr.is_some() || self.addr.is_some()
     }
 }
 
@@ -152,6 +165,8 @@ pub enum Probe {
     Grpc(Arc<GrpcProbe>),
     /// A datagram and its answer: there is no connection before it.
     Udp(Arc<UdpProbe>),
+    /// A program of the operator.
+    External(Arc<ExternalProbe>),
 }
 
 /// The gRPC health check: `grpc.health.v1.Health/Check` for `service` (empty: the whole server).
@@ -173,6 +188,8 @@ pub enum Step {
     Expect(Want, Option<String>, ExpectOpts),
     /// `set-var` and `unset-var`.
     Var(Action),
+    /// The comment of the `Send` after it, for the reason if that fails.
+    Comment(String),
 }
 
 /// The body of an HTTP check request.
@@ -240,6 +257,8 @@ pub struct HttpProbe {
     pub http10: bool,
     /// `health.host` is empty: the request has no Host header (HAProxy sends none unless `host` is set).
     pub no_host: bool,
+    /// For the reason, when the request cannot be sent (`http-check send comment`).
+    pub send_comment: Option<String>,
     /// The FastCGI application the check runs (see `fcgi_exchange`), when the route has one.
     pub fcgi: Option<uniproxy_config::model::FcgiCheck>,
     rules: Vec<Rule>,
@@ -286,6 +305,7 @@ impl HttpProbe {
             h2: false,
             http10: false,
             no_host: false,
+            send_comment: None,
             fcgi: None,
             rules: rules.iter().map(compile_rule).collect(),
             disable_on_404,
@@ -351,8 +371,9 @@ fn begin(server: &Server, params: &CheckParams) {
     server.watch(params.rise, params.fall, params.addr, params.port.unwrap_or(0));
     server.begin(initial_state(params.init_state, params.rise, params.fall), params.init_state, CheckLayer::of(&params.probe));
     server.passive().configure(params.observe, params.error_limit, params.on_error);
-    if params.agent.is_some() {
+    if let Some(agent) = &params.agent {
         server.set_agent_configured();
+        server.send_checks(|to| (to.agent_addr, to.agent_port) = (agent.addr, Some(agent.port)));
     }
 }
 
@@ -385,6 +406,7 @@ pub(crate) fn pause_after(every: Duration) -> Duration {
 
 async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
     let mut last_failure: Option<String> = None;
+    let mut kept: Option<Box<kept::Kept>> = None;
     let mut due = rt::now();
     loop {
         sleep_until_or_passive(server, due).await;
@@ -395,6 +417,7 @@ async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
         let action = server.passive().take_pending();
         if !server.checks_enabled() || !server.is_placed() {
             // Disabled checks (runtime API), maintenance, or no address yet: keep the last state.
+            kept = None;
             due = started + p.every;
             continue;
         }
@@ -420,8 +443,10 @@ async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
         }
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
-        let place = crowd::Place::wait().await;
-        let result = Box::pin(check_once(server, p, server.health())).await;
+        let place = crowd::place().await;
+        // It begins now: the time in line is none of the server's, and the next one is due that much later.
+        let (started, era) = (rt::now(), server.era());
+        let result = Box::pin(check_once(server, p, server.health(), &mut kept)).await;
         drop(place);
         let took = rt::now().saturating_duration_since(started);
         let (found, why) = match &result {
@@ -480,7 +505,7 @@ async fn sleep_until_or_passive(server: &Server, until: std::time::Instant) {
 fn apply_result(server: &Server, p: &CheckParams, era: u32, found: Finding, why: &str, alert: Option<&Alert>) -> Option<(bool, u32)> {
     let was_leaving = is_leaving(server);
     let counted = server.count(found, era)?;
-    let (status, result) = check_codes(&p.probe, found != Finding::Bad);
+    let (status, result) = check_codes(&p.probe, found != Finding::Bad, why);
     server.record_check(status, result);
     if counted.changed {
         announce(server, alert, counted.up, was_leaving, why);
@@ -489,12 +514,16 @@ fn apply_result(server: &Server, p: &CheckParams, era: u32, found: Finding, why:
 }
 
 /// The `HCHK_STATUS_*` and `CHK_RES_*` codes HAProxy shows for a check that passed or failed, from
-/// the layer of the check: L4 for a connection, L7 for a request and its answer.
-fn check_codes(probe: &Probe, ok: bool) -> (u8, u8) {
+/// the layer of the check: L4 for a connection, L7 for a request and its answer; of a program it is known
+/// `why` it failed.
+fn check_codes(probe: &Probe, ok: bool, why: &str) -> (u8, u8) {
     const L4OK: u8 = 6;
     const L4CON: u8 = 8;
     const L7OKD: u8 = 15;
     const L7STS: u8 = 17;
+    const PROCERR: u8 = 18;
+    const PROCTOUT: u8 = 19;
+    const PROCOK: u8 = 20;
     const FAILED: u8 = 2;
     const PASSED: u8 = 3;
     match (CheckLayer::of(probe), ok) {
@@ -502,6 +531,9 @@ fn check_codes(probe: &Probe, ok: bool) -> (u8, u8) {
         (CheckLayer::Four, false) => (L4CON, FAILED),
         (CheckLayer::Seven, true) => (L7OKD, PASSED),
         (CheckLayer::Seven, false) => (L7STS, FAILED),
+        (CheckLayer::Program, true) => (PROCOK, PASSED),
+        (CheckLayer::Program, false) if why == external::TIMED_OUT => (PROCTOUT, FAILED),
+        (CheckLayer::Program, false) => (PROCERR, FAILED),
     }
 }
 

@@ -413,12 +413,16 @@ async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<&Anno
     }
 }
 
+/// The settings of a client's TLS, and the protocols that it offers.
+type MadeOf = (BackendTls, Vec<Vec<u8>>);
+
 /// Builds [`ServerTls`] for configured backends, sharing one client config per distinct
 /// `backend_tls` (and `http2`). Files named there are read here, so a reload reads them again.
 pub struct TlsBuilder {
     base_dir: Option<std::path::PathBuf>,
     confined: bool,
-    configs: std::collections::HashMap<(BackendTls, bool), (Arc<ClientConfig>, u64)>,
+    /// By what they were made of: the settings, and the protocols that are offered.
+    configs: std::collections::HashMap<MadeOf, (Arc<ClientConfig>, u64)>,
 }
 
 impl TlsBuilder {
@@ -526,8 +530,9 @@ impl TlsBuilder {
         let opts = b.tls_as(opts);
         // As the rules for names go, no certificate can be for this one (RFC 6761).
         let nobody = || ServerName::try_from("no-name.invalid").expect("a valid name");
-        let (config, number) = self.config(opts, b.http2)?;
-        let http1 = if b.http2 { Some(self.config(opts, false)?) } else { None };
+        let offers = |http2| if http2 { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"http/1.1".to_vec()] };
+        let (config, number) = self.config(opts, offers(b.http2))?;
+        let http1 = if b.http2 { Some(self.config(opts, offers(false))?) } else { None };
         // SNI and the name checked against the certificate: explicit, else the host name of
         // the address, else the IP (certificates can carry IP SANs). A name that each request has of
         // its own comes with the request ([`Announce::name`]): this one is for the others.
@@ -548,12 +553,19 @@ impl TlsBuilder {
         Ok(Some(ServerTls { config, number, http1, name, says: None }))
     }
 
-    /// The settings `opts` with an offer of HTTP/1.1, and of HTTP/2 before it when `http2`.
-    fn config(&mut self, opts: &BackendTls, http2: bool) -> Result<(Arc<ClientConfig>, u64), String> {
+    /// [`TlsBuilder::server`] with an offer of the protocols `alpn` and no others.
+    pub fn offering(&mut self, b: &uniproxy_config::model::Backend, opts: &BackendTls, alpn: Vec<Vec<u8>>) -> Result<Option<ServerTls>, String> {
+        let Some(tls) = self.server(b, opts)? else { return Ok(None) };
+        let (config, number) = self.config(b.tls_as(opts), alpn)?;
+        Ok(Some(ServerTls { config, number, http1: None, ..tls }))
+    }
+
+    /// The settings `opts` with an offer of the protocols `alpn`.
+    fn config(&mut self, opts: &BackendTls, alpn: Vec<Vec<u8>>) -> Result<(Arc<ClientConfig>, u64), String> {
         use uniproxy_tls::RootsChoice;
         static MADE: AtomicU64 = AtomicU64::new(0);
         // The name is no part of it.
-        let key = (BackendTls { sni: None, ..opts.clone() }, http2);
+        let key = (BackendTls { sni: None, ..opts.clone() }, alpn.clone());
         if let Some(c) = self.configs.get(&key) {
             return Ok(c.clone());
         }
@@ -576,7 +588,6 @@ impl TlsBuilder {
             Some(n) => Some(ServerName::try_from(n.clone()).map_err(|e| format!("backend_tls.verify_host {n}: {e}"))?),
             None => None,
         };
-        let alpn: Vec<Vec<u8>> = if http2 { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"http/1.1".to_vec()] };
         let params = uniproxy_tls::TlsParams {
             min: opts.min_version,
             max: opts.max_version,

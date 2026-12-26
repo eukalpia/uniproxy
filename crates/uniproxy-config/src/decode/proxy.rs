@@ -273,7 +273,7 @@ pub(super) fn decode_conditions(d: &mut Diags, node: &Node) -> Option<Vec<String
 }
 
 /// `pool_max_conn`: `-1` — без лимита (`None`), `0` и больше — лимит.
-fn decode_pool_max_conn(d: &mut Diags, node: &Node) -> Option<Option<u32>> {
+pub(super) fn decode_pool_max_conn(d: &mut Diags, node: &Node) -> Option<Option<u32>> {
     let t = text(d, node)?;
     match t.parse::<i64>() {
         Ok(-1) => Some(None),

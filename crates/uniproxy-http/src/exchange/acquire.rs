@@ -170,13 +170,16 @@ impl Acquired {
     /// stream of a shared connection needs nothing.)
     pub(super) fn keep(self, route: &ProxyRoute, w: &Worker) {
         if let Some(conn) = self.server.into_idle() {
-            let keep = Keep {
-                most: route.pool_max_conn.map(|n| n as usize),
-                age: route.pool_purge_delay.unwrap_or(MAX_AGE),
-            };
-            w.idle.put(self.lease.server(), conn, rt::now(), keep);
+            let server = self.lease.server();
+            let keep = Keep { most: server.idle.spec.most.unwrap_or(route.pool_max_conn), age: idle_age(server, route) };
+            w.idle.put(server, conn, rt::now(), keep);
         }
     }
+}
+
+/// How long a connection to `server` may wait for a request.
+fn idle_age(server: &Server, route: &ProxyRoute) -> Duration {
+    server.idle.spec.age.or(route.pool_purge_delay).unwrap_or(MAX_AGE)
 }
 
 impl<'a> Choice<'a> {
@@ -229,7 +232,7 @@ impl<'a> Choice<'a> {
         }
         // These also on retries, unless this retry redispatches.
         let of_cookie = self.persistence.cookie.as_ref().and_then(|c| find(Meant::Cookie(&c.server)));
-        of_cookie.or_else(|| self.sticking?.hits().iter().find_map(|&id| find(Meant::Stick(id))))
+        of_cookie.or_else(|| self.sticking?.hits().iter().find_map(|&named| find(Meant::Stick(named))))
     }
 
     /// A server for the next attempt: the one this request is [meant for](Self::meant), then the
@@ -242,21 +245,21 @@ impl<'a> Choice<'a> {
             PickError::NoServer => Fail::Answer(503, "SC"),
         };
         if let Some(server) = self.meant(tries)
-            && let pick = picker.wait_for(&server, self.persistence.forced, self.times.queue)
+            && let pick = picker.wait_for(&server, self.persistence.forced, self.times.in_queue())
             && let Some(l) = in_line(pick, || server.queued(), &mut ahead.server).await.map_err(failure)?
         {
             return Ok(l);
         }
         if let Some(n) = self.prefer.filter(|&n| tries.last != Some(n))
             && let Some(server) = picker.kept_seat(n, &tries.avoid, self.route.max_keep_alive_queue)
-            && let pick = picker.wait_for(&server, false, self.times.queue)
+            && let pick = picker.wait_for(&server, false, self.times.in_queue())
             && let Some(l) = in_line(pick, || server.queued(), &mut ahead.server).await.map_err(failure)?
         {
             return Ok(l);
         }
         let mut avoid = tries.avoid.clone();
         avoid.extend(tries.last);
-        let pick = pin!(picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue));
+        let pick = pin!(picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.in_queue()));
         in_line(pick, || self.route.pool.queued_for_any(), &mut ahead.pool).await.map_err(failure)
     }
 
@@ -369,7 +372,7 @@ impl<'a> Choice<'a> {
     fn timing(&self, server: &Server) -> Timing {
         Timing {
             epoch: self.w.svc.epoch,
-            max_idle: self.route.pool_purge_delay.unwrap_or(MAX_AGE),
+            max_idle: idle_age(server, self.route),
             write_timeout: self.w.svc.opts.write_timeout,
             ping_every: server.idle_ping,
         }
@@ -392,7 +395,7 @@ impl<'a> Choice<'a> {
     /// found. Such a server stays the target of the retries, unless one of them redispatches.
     pub(super) fn is_pinned(&self, lease: &Lease) -> bool {
         self.persistence.cookie.as_ref().is_some_and(|c| lease.server().cookie_id().is_some_and(|id| *id == *c.server))
-            || self.sticking.is_some_and(|st| st.found(lease.server().stick_id()))
+            || self.sticking.is_some_and(|st| st.found(lease.server()))
     }
 }
 

@@ -264,11 +264,22 @@ fn pool_max_conn_minus_one_means_no_limit() {
     assert_eq!(only_proxy(&cfg, "a.example.com").pool_max_conn, None);
 }
 
+/// `http-reuse never` is stronger than what a server says.
 #[test]
-fn pool_max_conn_differing_between_servers_is_error() {
-    let servers = "    server s1 10.0.0.1:8080 pool-max-conn 4\n    server s2 10.0.0.2:8080 pool-max-conn 8\n";
-    let d = fail(&app("", servers));
-    assert!(has_error(&d, 10, "pool-max-conn"), "{d:#?}");
+fn pool_settings_that_differ_stay_with_their_servers() {
+    let servers = "    server s1 10.0.0.1:8080 pool-max-conn 4 pool-purge-delay 2s\n    server s2 10.0.0.2:8080 pool-max-conn -1\n    server s3 10.0.0.3:8080 pool-max-conn 0\n";
+    let (cfg, _) = ok(&app("", servers));
+    let p = only_proxy(&cfg, "a.example.com");
+    assert_eq!((p.pool_max_conn, p.pool_purge_delay), (None, None));
+    let of: Vec<_> = p.backends.iter().map(|b| (b.pool_max_conn, b.pool_purge_delay)).collect();
+    assert_eq!(of, [(Some(Some(4)), Some(Duration::from_secs(2))), (Some(None), None), (Some(Some(0)), None)]);
+    let (cfg, _) = ok(&app("", "    server s1 10.0.0.1:8080 pool-purge-delay 0\n"));
+    let p = only_proxy(&cfg, "a.example.com");
+    assert_eq!((p.pool_max_conn, p.pool_purge_delay), (Some(0), None), "0 keeps none");
+    let (cfg, _) = ok(&app("    http-reuse never\n", servers));
+    let p = only_proxy(&cfg, "a.example.com");
+    assert_eq!(p.pool_max_conn, Some(0));
+    assert!(p.backends.iter().all(|b| b.pool_max_conn.is_none()));
 }
 
 #[test]

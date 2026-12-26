@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub use diag::{Diagnostic, Severity};
+pub use output::{Conversion, OWN_BUG};
 pub use read_file::text as read_config;
 pub use server_line::{Around, SERVER_KEYWORDS, ServerLine, server_line};
 
@@ -20,7 +21,6 @@ mod bases;
 mod certstore;
 mod cond;
 mod crt_list_file;
-mod diag;
 mod emit;
 mod env;
 mod error_pages;
@@ -34,8 +34,6 @@ mod log_profiles;
 mod loggers_section;
 mod mailers;
 mod peers;
-mod read_file;
-mod refused;
 mod resolvers;
 mod rings;
 mod routes;
@@ -47,41 +45,15 @@ mod spoe;
 mod time;
 
 use diag::Diags;
+use output::failed;
+use uniproxy_import_base::{diag, output, read_file};
 use interp::{Ctx, GlobalOpts, Proxy};
 use sections::{Directive, Kind, Section};
 use uniproxy_acl::cond::AclSet;
 
-/// Так начинается сообщение о том, что импортёр сам себя не понял: это ошибка импортёра, а не файла.
-pub const OWN_BUG: &str = "сгенерированный конфиг не прошёл проверку UniProxy (внутренняя ошибка)";
-
-/// Результат конвертации.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Conversion {
-    /// YAML, если конвертация прошла без ошибок. Иначе `None`.
-    pub yaml: Option<String>,
-    /// Предупреждения и ошибки, по возрастанию строки.
-    pub diagnostics: Vec<Diagnostic>,
-}
-
-impl Conversion {
-    /// Код выхода CLI: 0 — чисто, 1 — есть ошибки, 2 — только предупреждения.
-    pub fn exit_code(&self) -> i32 {
-        if self
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error)
-        {
-            1
-        } else if !self.diagnostics.is_empty() {
-            2
-        } else {
-            0
-        }
-    }
-}
-
 /// Конвертирует текст `haproxy.cfg`. `file_name` попадает в шапку YAML.
-/// `base_dir` — каталог, относительно которого ищутся map-файлы (если `None`, map — ошибка).
+/// `base_dir` — каталог, относительно которого ищутся файлы выражений (map, ключи, базы). `None`: файлов не
+/// открывает ни одно выражение, это ошибка.
 pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversion {
     let mut diags = Diags::new();
     let (sections, env) = sections::parse(src, &mut diags);
@@ -92,12 +64,13 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
         let mut cx = Ctx {
             diags: &mut diags,
             base_dir,
-            acls: base_dir.map_or_else(AclSet::new, |dir| AclSet::new().with_base_dir(dir)),
+            acls: base_dir.map_or_else(|| AclSet::new().without_file_reads(), |dir| AclSet::new().with_base_dir(dir)),
             unix_bind: interp::UnixBind::default(),
             tls_defaults: Default::default(),
             h1_case: Default::default(),
             origins: Default::default(),
             tracked: Default::default(),
+            dns: Default::default(),
             socks4: sections.iter().flat_map(|s| &s.body).any(|d| d.words.iter().any(|w| w.is("socks4"))),
             lift: lift::Lift::of(&directives, sections.iter().any(|s| s.kind == Kind::Cache)),
         };
@@ -124,53 +97,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
     }
 
     let body = emit::render(&built);
-    let diagnostics = diags.into_sorted();
-    let mut yaml = String::new();
-    yaml.push_str(&format!(
-        "# Сгенерировано uniproxy-import из {}.\n",
-        comment(file_name)
-    ));
-    let warnings: Vec<&Diagnostic> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Warning)
-        .collect();
-    if warnings.is_empty() {
-        yaml.push_str("# Предупреждений нет.\n");
-    } else {
-        yaml.push_str(&format!("# Предупреждения ({}):\n", warnings.len()));
-        for w in warnings {
-            let loc = if w.line == 0 {
-                "весь файл".to_string()
-            } else {
-                format!("строка {}", w.line)
-            };
-            yaml.push_str(&format!("#   {loc}: {}\n", comment(&w.message)));
-        }
-    }
-    yaml.push_str(&body);
-    // Validate the final YAML with its comment header included, so the importer never emits text
-    // that uniproxy-config did not accept.
-    if let Err(errors) = uniproxy_config::from_yaml(&yaml, "uniproxy.yaml") {
-        let mut diags = Diags::new();
-        for d in diagnostics {
-            match d.severity {
-                Severity::Warning => diags.warn(d.line, d.message),
-                Severity::Error => diags.error(d.line, d.message),
-            }
-        }
-        match refused::by_lines(&errors, &yaml, &sections) {
-            Some(told) => told.into_iter().for_each(|(line, message)| diags.error(line, message)),
-            None => {
-                let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
-                diags.error(0, format!("{OWN_BUG}: {}", text.join("; ")));
-            }
-        }
-        return failed(diags);
-    }
-    Conversion {
-        yaml: Some(yaml),
-        diagnostics,
-    }
+    output::finish(file_name, &body, diags, &sections::lines(&sections))
 }
 
 /// Два listener-а на одном порту с пересекающимися адресами — ошибка. Проверяем заранее, чтобы
@@ -207,28 +134,6 @@ fn apart(all: &[(String, uniproxy_config::model::Address)], diags: &mut Diags) {
     }
 }
 
-/// Text for a comment of the YAML. A line break or any other character that YAML reads as one would
-/// end the comment, and what follows would be read as configuration: such characters are escaped.
-/// So is a byte order mark, with which YAML refuses the whole file.
-fn comment(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FEFF}') {
-            out.push_str(&format!("\\u{:04X}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn failed(diags: Diags) -> Conversion {
-    Conversion {
-        yaml: None,
-        diagnostics: diags.into_sorted(),
-    }
-}
-
 /// Полный проход по секциям. `None` — структурная ошибка, которую нельзя обойти.
 fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let mut named: HashMap<&str, usize> = HashMap::new();
@@ -247,6 +152,7 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
         }
     }
     cx.unix_bind = globals.unix_bind.clone();
+    interp::command_sockets::finish(&mut globals);
     let profiles = log_profiles::build(sections, cx.diags);
     let loggers = loggers_section::build(sections, cx.diags);
     if let Some((name, line)) = globals.profile.clone() {
@@ -256,21 +162,6 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
         if opts.format.is_some() || opts.error_format.is_some() || opts.format_sd.is_some() {
             cx.diags.error(line, "log-profile с format или sd у глобального журнала не переносится: строки журнала задают секции");
         }
-    }
-
-    // Секции defaults разбираем сами по себе, чтобы ошибки в них не терялись,
-    // даже если их никто не наследует. Повторы схлопываются в накопителе.
-    for (i, s) in sections.iter().enumerate() {
-        if s.kind != Kind::Defaults {
-            continue;
-        }
-        let mut body = chain(i, sections, &named, &mut Vec::new(), cx);
-        // Of what it inherits only the server settings matter here: `from be:NAME` copies them.
-        let own = body.split_off(body.len() - s.body.len());
-        body.retain(|d| d.words[0].is("default-server"));
-        let own_from = body.len();
-        body.extend(own);
-        interp::interpret(Kind::Defaults, s.name.clone(), s.line, &body, own_from, cx);
     }
 
     let caches = extras::caches(sections, cx.diags);
@@ -289,7 +180,19 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
 
     let fastcgi_apps = fcgi::apps(sections, cx.diags);
     let mut proxies: Vec<Proxy> = Vec::new();
+    // In the order of the file: a server line may name the sections above its own.
     for (i, s) in sections.iter().enumerate() {
+        if s.kind == Kind::Defaults {
+            // Секции defaults разбираем сами по себе, чтобы ошибки в них не терялись,
+            // даже если их никто не наследует. Повторы схлопываются в накопителе.
+            let mut body = chain(i, sections, &named, &mut Vec::new(), cx);
+            // Of what it inherits only the server settings matter here: `from be:NAME` copies them.
+            let own = body.split_off(body.len() - s.body.len());
+            body.retain(|d| d.words[0].is("default-server"));
+            let own_from = body.len();
+            body.extend(own);
+            interp::interpret(Kind::Defaults, s.name.clone(), s.line, &body, own_from, cx);
+        }
         if !matches!(s.kind, Kind::Frontend | Kind::Backend | Kind::Listen) {
             continue;
         }
@@ -319,6 +222,7 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
 
     interp::stats::logins(&mut proxies, &mut userlists);
     reject_privileged_ports(&mut proxies, &globals);
+    interp::external::settle(&mut proxies, &mut globals, cx);
     guids::check(&proxies, cx);
     routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
@@ -499,7 +403,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "pidfile"
         | "nbthread"
         | "nbproc"
-        | "stats"
         | "prealloc-fd"
         | "no-memory-trimming"
         | "master-worker"
@@ -522,6 +425,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             ),
             _ => cx.diags.error(d.line, "ssl-server-verify: нужно none или required"),
         },
+        "stats" => interp::command_sockets::global(globals, args, d.line, cx),
         "crt-base" => certstore::global_crt_base(d, cx, globals),
         "acme.scheduler" => match args {
             [v] if v.is("auto") || v.is("off") => globals.acme_scheduler = Some((v.text.clone(), d.line)),
@@ -532,8 +436,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         // Read by the `peers` sections, which name the member that is this machine.
         "localpeer" => {}
         "lua-load"
-        | "lua-load-per-thread"
-        | "external-check" => {
+        | "lua-load-per-thread" => {
             cx.diags.error(d.line, format!("глобальная директива \"{kw}\" меняет пути, окружение или выполняет код: не переносится"));
         }
         other => cx.diags.error(

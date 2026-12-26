@@ -176,6 +176,35 @@ fn clear_counters_server_resets_one_server_and_names_it_or_refuses() {
     assert_eq!(unknown_backend, "No such backend.\n");
 }
 
+/// `chkdown` is no counter of requests, and begins again all the same.
+#[test]
+fn clear_counters_forgets_how_often_a_server_went_down() {
+    let [before, one, again, all] = rt::block_on(async {
+        let r = start_tracking();
+        client(move || {
+            let downs = || {
+                let stat = api(r.admin, "show stat rb 4 -1", None);
+                let column = stat.lines().next().unwrap().split(',').position(|c| c == "chkdown").unwrap();
+                stat.lines().find(|l| l.starts_with("rb,s2,")).unwrap().split(',').nth(column).unwrap().to_owned()
+            };
+            let goes_down = || {
+                assert_eq!(api(r.admin, "set server rb/s2 health up", Some(TOKEN)), "");
+                assert_eq!(api(r.admin, "set server rb/s2 health down", Some(TOKEN)), "");
+                downs()
+            };
+            let before = goes_down();
+            api(r.admin, "clear counters server rb/s2", Some(TOKEN));
+            let one = downs();
+            let again = goes_down();
+            api(r.admin, "clear counters all", Some(TOKEN));
+            [before, one, again, downs()]
+        })
+        .await
+    });
+    assert!(before != "0" && again != "0", "{before} {again}");
+    assert_eq!([one, all], ["0", "0"]);
+}
+
 #[test]
 fn clear_counters_server_with_force_is_accepted() {
     let out = with_rig(|r| api(r.admin, &format!("clear counters server {} force", r.server), Some(TOKEN)));
@@ -303,6 +332,55 @@ fn disable_health_stops_the_probes_and_enable_health_resumes_them() {
     });
 }
 
+/// The checks go where the operator says from the next one on, and so do the questions to the agent.
+#[test]
+fn set_server_sends_the_checks_and_the_agent_elsewhere() {
+    rt::block_on(async move {
+        let (sick, well) = (backend(|_| b"HTTP/1.1 500 no\r\ncontent-length: 0\r\n\r\n".to_vec()), backend(|_| ok("A")));
+        // An agent that wants to hear a word.
+        let asked = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (agent, well) = (asked.local_addr().unwrap().port(), well.addr.port());
+        std::thread::spawn(move || {
+            for mut s in asked.incoming().flatten() {
+                let mut word = [0; 5];
+                let is_right = s.read_exact(&mut word).is_ok() && &word == b"hello";
+                let _ = s.write_all(if is_right { b"down\n" } else { b"up\n" });
+            }
+        });
+        let yaml = format!(
+            "api: {{ token: \"{TOKEN}\" }}\nsites:\n  a.test:\n    to: [{{ addr: \"{}\", name: s1 }}]\n    \
+             health: {{ path: /up, every: 20ms, rise: 1, fall: 1, agent: {{ port: 1, inter: 20ms }} }}\n  b.test:\n    \
+             to: [{{ addr: \"{}\", name: s2 }}]\n    health: off\n",
+            sick.addr, sick.addr
+        );
+        let svc = service(&yaml, HttpOptions::default());
+        check_servers(&svc);
+        let admin = admin_of(&svc, Some(TOKEN));
+        client(move || {
+            let set = |words: &str| api(admin, &format!("set server a.test/s1 {words}"), Some(TOKEN));
+            let state = |at: usize| {
+                let said = api(admin, "show servers state a.test", None);
+                said.lines().nth(2).unwrap().split(' ').nth(at).unwrap().to_owned()
+            };
+            wait_until("the server is down", || state(5) == "0");
+            assert_eq!(set(&format!("check-port {well}")), "");
+            wait_until("it is up where the checks go now", || state(5) == "2");
+            assert_eq!([state(21), state(22)], [well.to_string(), "-".into()]);
+            assert_eq!(set("check-addr 127.0.0.1"), "");
+            assert_eq!(state(22), "127.0.0.1");
+
+            // Nobody listens where the agent was looked for.
+            assert_eq!(state(24), "1");
+            assert_eq!(set("agent-send hello") + &set(&format!("agent-addr 127.0.0.1 port {agent}")), "");
+            wait_until("its agent has taken it down", || state(5) == "0");
+            assert_eq!([state(23), state(24)], ["127.0.0.1".into(), agent.to_string()]);
+            assert_eq!(api(admin, "set server b.test/s2 check-port 80", Some(TOKEN)), "health checks are not enabled on this server\n");
+            assert_eq!(api(admin, "set server b.test/s2 agent-send x", Some(TOKEN)), "agent checks are not enabled on this server.\n");
+        })
+        .await;
+    });
+}
+
 #[test]
 fn set_server_agent_forces_the_state_the_agent_gives() {
     rt::block_on(async move {
@@ -329,7 +407,7 @@ fn set_server_agent_forces_the_state_the_agent_gives() {
             // The first round of the agent is over before the state is forced.
             std::thread::sleep(Duration::from_millis(200));
             assert_eq!(api(admin, "set server a.test/s1 agent down", Some(TOKEN)), "");
-            assert_eq!(status(), "DOWN");
+            assert_eq!(status(), "DOWN (agent)");
             assert_eq!(api(admin, "set server a.test/s1 agent up", Some(TOKEN)), "");
             assert!(status().starts_with("UP"), "{}", status());
             let none = api(admin, "set server b.test/s2 agent down", Some(TOKEN));
@@ -366,7 +444,10 @@ fn a_disabled_frontend_takes_no_new_connections_until_enabled() {
         assert_eq!(off, "", "disable frontend is silent on success");
         let refused_while_off = !answered_within(r.front, Duration::from_millis(400));
         let status_off = frontend_cell(&api(r.admin, "show stat", None), "http", "status");
-        let enabled = api(r.admin, "enable frontend http", Some(TOKEN));
+        // By the number that the statistics give it.
+        let number = frontend_cell(&api(r.admin, "show stat", None), "http", "iid").unwrap();
+        assert_eq!(api(r.admin, "enable frontend #99", Some(TOKEN)), "No such frontend.\n");
+        let enabled = api(r.admin, &format!("enable frontend #{number}"), Some(TOKEN));
         let served_after = answered_within(r.front, Duration::from_secs(5));
         let status_on = frontend_cell(&api(r.admin, "show stat", None), "http", "status");
         (refused_while_off, status_off, enabled, served_after, status_on)

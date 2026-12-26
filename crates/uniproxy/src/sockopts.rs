@@ -90,6 +90,7 @@ fn listen_opts(o: &ListenOptions) -> ListenOpts {
         tfo_queue: o.tfo.then_some(128),
         mss: o.mss,
         interface: o.interface.clone(),
+        namespace: o.namespace.clone(),
         transparent: o.transparent,
         // (The master sets it for the addresses of `vrrp`.)
         freebind: false,
@@ -158,6 +159,10 @@ pub(crate) fn check(config: &Config) -> Result<(), String> {
         }
         probe_accepted(&accepted_opts(o)).map_err(|e| format!("{name}: {e}"))?;
     }
+    for (i, s) in l.command_sockets.iter().enumerate() {
+        listener(&s.address, &s.opts).map_err(|e| format!("listen.command_sockets {}: {e}", i + 1))?;
+        probe_accepted(&accepted_opts(&s.opts)).map_err(|e| format!("listen.command_sockets {}: {e}", i + 1))?;
+    }
     if let Some(h) = &l.http3 {
         crate::http3::place(h).map_err(|e| format!("listen.http3: {e}"))?;
     }
@@ -201,6 +206,13 @@ pub(crate) fn rights(config: &Config, marks: bool) -> Rights {
         need.net_admin |= s.congestion_control.as_deref().is_some_and(|name| !is_for_all(name));
     }
     need
+}
+
+/// Goes into the network namespaces that connections to servers go out of, while this process has the right to.
+pub(crate) fn enter_namespaces(config: &Config) -> Result<(), String> {
+    to_servers(config).filter_map(|(whose, s)| Some((whose, s.namespace.as_deref()?))).try_for_each(|(whose, name)| {
+        uniproxy_io::netns::enter(name).map_err(|e| format!("{whose}: server_socket: {e}"))
+    })
 }
 
 /// Whether every process may choose this congestion control (Linux: some are for root).

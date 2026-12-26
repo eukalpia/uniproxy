@@ -110,6 +110,7 @@ impl Tasks {
     fn release(&mut self, id: TaskId) -> Option<Slot> {
         let e = self.get(id)?;
         let old = std::mem::replace(&mut e.slot, Slot::Free);
+        e.meter = None;
         e.gen_ = e.gen_.wrapping_add(1);
         self.free.push((id & 0xffff_ffff) as u32);
         Some(old)
@@ -147,6 +148,8 @@ pub(crate) struct Inner {
     pub now: Cell<Instant>,
     /// How long the loop has slept since it began.
     slept: Cell<Duration>,
+    /// Its turns, and the tasks that it has run in them.
+    turns: Cell<(u64, u64)>,
     pub pool: BufPool,
     pub small_pool: BufPool,
     pub large_pool: BufPool,
@@ -450,6 +453,16 @@ pub(crate) fn slept() -> Duration {
     with(|cx| cx.slept.get())
 }
 
+/// What the loop of this thread has done, and what it has to do.
+pub(crate) fn work_here() -> crate::figures::Work {
+    with(|cx| {
+        let (turns, ran) = cx.turns.get();
+        let tasks = cx.tasks.borrow();
+        let [pipes_used, pipes_free] = cx.pipes.borrow().counts();
+        crate::figures::Work { turns, ran, tasks: tasks.slots.len() - tasks.free.len(), ready: cx.run_queue.borrow().len(), pipes_used, pipes_free }
+    })
+}
+
 fn run_task(cx: &Inner, id: TaskId) {
     let (mut fut, waker) = {
         let mut tasks = cx.tasks.borrow_mut();
@@ -483,22 +496,27 @@ fn run_task(cx: &Inner, id: TaskId) {
             true
         }
     };
-    let mut meter = if cost::is_on() { cx.meter.take() } else { None };
-    if let Some(meter) = &mut meter {
-        meter.stops();
-    }
     let mut tasks = cx.tasks.borrow_mut();
-    if let (Some(mut meter), Some(task)) = (meter, tasks.get(id)) {
-        // (It may have been woken while it ran.)
-        meter.woken = task.meter.take().and_then(|m| m.woken);
-        task.meter = Some(meter);
-    }
     match tasks.get(id) {
-        Some(task) if !done && !matches!(task.slot, Slot::Running { aborted: true }) => task.slot = Slot::Idle(fut, waker),
+        Some(task) if !done && !matches!(task.slot, Slot::Running { aborted: true }) => {
+            if cost::is_on()
+                && let Some(mut meter) = cx.meter.take()
+            {
+                meter.stops();
+                // (It may have been woken while it ran.)
+                meter.woken = task.meter.take().and_then(|m| m.woken);
+                task.meter = Some(meter);
+            }
+            task.slot = Slot::Idle(fut, waker);
+        }
         _ => {
             tasks.release(id);
             drop(tasks);
-            discard(|| drop(fut)); // with no borrow held, as in `abort`
+            // As in `abort`: with no borrow held, and the task still tells what it has cost.
+            discard(|| drop(fut));
+            if cost::is_on() {
+                cx.meter.take();
+            }
         }
     }
 }
@@ -522,6 +540,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         timers: RefCell::new(Timers::default()),
         now: Cell::new(Instant::now()),
         slept: Cell::default(),
+        turns: Cell::default(),
         pool: BufPool::new(BUF_SIZE, BUF_CACHE),
         small_pool: BufPool::new(SMALL_BUF_SIZE, SMALL_BUF_CACHE),
         large_pool: BufPool::new(LARGE_BUF_SIZE, LARGE_BUF_CACHE),
@@ -562,10 +581,13 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         }
 
         inner.batch.set(inner.run_queue.borrow().len() > FEW);
+        let (turns, mut ran) = inner.turns.get();
         for _ in 0..BUDGET {
             let Some(id) = inner.run_queue.borrow_mut().pop_front() else { break };
             run_task(&inner, id);
+            ran += 1;
         }
+        inner.turns.set((turns + 1, ran));
 
         let busy = inner.main_woken.get()
             || !inner.run_queue.borrow().is_empty()
@@ -640,6 +662,25 @@ impl Drop for ExitGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A place that waits for the next task holds nothing of the last one.
+    #[test]
+    fn nothing_is_left_of_a_task_that_is_over() {
+        cost::measure_tasks();
+        block_on(async {
+            spawn(async {});
+            let waits = spawn(std::future::pending());
+            spawn(async { panic!("a bug") });
+            crate::sleep(Duration::from_millis(1)).await;
+            waits.abort();
+            with(|cx| {
+                assert!(cx.meter.borrow().is_none());
+                let tasks = cx.tasks.borrow();
+                assert_eq!((tasks.slots.len(), tasks.free.len()), (3, 3));
+                assert!(tasks.slots.iter().all(|e| e.meter.is_none() && matches!(e.slot, Slot::Free)));
+            });
+        });
+    }
 
     /// A connection says goodbye in a task of its own when it is dropped, also at the very end.
     #[test]

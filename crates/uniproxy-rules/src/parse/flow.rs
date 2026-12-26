@@ -3,11 +3,14 @@
 use crate::rule::Action;
 use super::{Cx, PResult, perr};
 
-/// `no-warn` (accepted and ignored), at argument `from` or nothing.
+/// `no-warn`, at argument `from` or nothing.
 pub(super) fn optional_no_warn(cx: &Cx, from: usize) -> PResult<()> {
     match cx.args.get(from) {
         None => Ok(()),
-        Some(w) if w.text == "no-warn" => cx.no_more(from + 1),
+        Some(w) if w.text == "no-warn" => {
+            cx.no_warn.set(true);
+            cx.no_more(from + 1)
+        }
         Some(w) => perr(w.pos, format!("unexpected argument '{}'", w.text)),
     }
 }

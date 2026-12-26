@@ -1,18 +1,18 @@
 //! What is known about every name, and the servers that live by it.
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use super::Target;
+use super::{Target, Wanted};
 use crate::lb::Server;
 use uniproxy_rt::note;
 
 pub(super) struct Table {
-    targets: Vec<Target>,
-    /// By the name of a server: its target, and which server of the target it is.
+    targets: Vec<Wanted>,
+    /// By the name of a server, and what it wants: its target, and which server of the target it is.
     index: HashMap<String, (usize, usize)>,
     state: Mutex<Vec<Entry>>,
     /// Another target has had its first lookup.
@@ -28,7 +28,7 @@ struct Entry {
     /// The first lookup is over, and the servers and the operator know the result.
     asked: bool,
     failing: bool,
-    /// It has more addresses than servers.
+    /// It has more addresses than servers, or not enough for servers that share none.
     crowded: bool,
 }
 
@@ -45,6 +45,8 @@ pub(super) struct Known {
     pub addrs: Vec<SocketAddr>,
     /// Its weight, if the name service says.
     pub weight: Option<u16>,
+    /// The address is that of another server, until there is one more ([`Target::Apart`]).
+    pub borrowed: bool,
 }
 
 /// The result of a lookup.
@@ -59,15 +61,15 @@ pub(super) enum Found {
 
 impl Table {
     /// Targets that differ only in the number of servers share the servers.
-    pub fn new(targets: impl IntoIterator<Item = Target>) -> Table {
-        let mut merged: Vec<Target> = Vec::new();
-        for t in targets {
-            let same = |m: &&mut Target| match (&**m, &t) {
+    pub fn new(targets: impl IntoIterator<Item = impl Into<Wanted>>) -> Table {
+        let mut merged: Vec<Wanted> = Vec::new();
+        for t in targets.into_iter().map(Into::into) {
+            let same = |m: &&mut Wanted| m.wish == t.wish && match (&m.target, &t.target) {
                 (Target::Each { host, port, .. }, Target::Each { host: h, port: p, .. }) => (host, port) == (h, p),
                 (Target::Srv { name, .. }, Target::Srv { name: n, .. }) => name == n,
                 (m, t) => m == t,
             };
-            match (merged.iter_mut().find(same), &t) {
+            match (merged.iter_mut().find(same).map(|m| &mut m.target), &t.target) {
                 (Some(Target::Each { most, .. } | Target::Srv { most, .. }), Target::Each { most: m, .. } | Target::Srv { most: m, .. }) => {
                     *most = (*most).max(*m);
                 }
@@ -78,21 +80,21 @@ impl Table {
         let mut index = HashMap::new();
         let mut entries = Vec::new();
         for (i, target) in merged.iter().enumerate() {
-            let names = target.servers();
+            let (names, mark) = (target.target.servers(), target.mark());
             let slots = names.iter().map(|_| Slot::default()).collect();
             entries.push(Entry { slots, asked: false, failing: false, crowded: false });
-            index.extend(names.into_iter().enumerate().map(|(k, name)| (name, (i, k))));
+            index.extend(names.into_iter().enumerate().map(|(k, name)| (name + &mark, (i, k))));
         }
         let hurried = merged.iter().map(|_| AtomicBool::new(false)).collect();
         Table { targets: merged, index, state: Mutex::new(entries), answered: Condvar::new(), hurried }
     }
 
-    pub fn targets(&self) -> &[Target] {
+    pub fn targets(&self) -> &[Wanted] {
         &self.targets
     }
 
     pub fn settle(&self, limit: Duration, matters: impl Fn(&Target) -> bool) {
-        let matters: Vec<bool> = self.targets.iter().map(matters).collect();
+        let matters: Vec<bool> = self.targets.iter().map(|t| matters(&t.target)).collect();
         let waiting = |s: &mut Vec<Entry>| s.iter().zip(&matters).any(|(e, matters)| *matters && !e.asked);
         drop(self.answered.wait_timeout_while(self.state(), limit, waiting));
     }
@@ -108,12 +110,17 @@ impl Table {
         self.state()[i].slots.iter().any(|s| !s.known.addrs.is_empty())
     }
 
-    /// `server` gets the news about its name from now on. Returns the target.
+    /// `server`, which nobody uses yet, gets the news about its name from now on. Returns the target.
     pub fn attach(&self, server: &Arc<Server>) -> Option<usize> {
-        let &(i, k) = self.index.get(server.host())?;
+        let &(i, k) = self.index.get(server.asked_as())?;
         let mut state = self.state();
         let slot = &mut state[i].slots[k];
-        tell(server, &slot.known, true);
+        if server.is_placed() {
+            tell(server, &slot.known, true);
+        } else {
+            server.begin_at(slot.known.addrs.clone());
+            slot.known.weight.iter().for_each(|w| server.set_weight(*w));
+        }
         slot.servers.push(Arc::downgrade(server));
         Some(i)
     }
@@ -140,8 +147,9 @@ impl Table {
                 Found::Nothing => 0,
             };
             let known = match found {
-                Found::Addrs(list) => Some(match &self.targets[i] {
-                    Target::One { .. } => vec![Known { addrs: without_repeats(list), weight: None }],
+                Found::Addrs(list) => Some(match &self.targets[i].target {
+                    Target::One { .. } => vec![Known { addrs: without_repeats(list), ..Known::default() }],
+                    Target::Apart { servers, .. } => apart(&entry.slots, &without_repeats(list), servers),
                     _ => seat(&entry.slots, without_repeats(list)),
                 }),
                 Found::Servers(list, _) => Some(list),
@@ -160,7 +168,7 @@ impl Table {
                     changes.extend(slot.servers.iter().filter_map(Weak::upgrade).filter(elsewhere).map(|s| (s, known.clone(), false)));
                 }
             }
-            (entry.news(&self.targets[i], addresses, trouble), changes)
+            (entry.news(&self.targets[i].target, addresses, trouble), changes)
         };
         // Without the lock: writing to the log may take long.
         for line in news {
@@ -206,10 +214,18 @@ impl Entry {
             (None, Some(a)) if was_failing => news.push(format!("the name {host} is found again: {}", a.ip())),
             _ => {}
         }
-        let crowded = !matches!(target, Target::One { .. }) && addresses > self.slots.len();
+        let n = self.slots.len();
+        let without = self.slots.iter().filter(|s| s.known.addrs.is_empty()).count();
+        let crowded = match target {
+            Target::One { .. } => false,
+            Target::Each { .. } | Target::Srv { .. } => addresses > n,
+            Target::Apart { .. } => addresses > 0 && without > 0,
+        };
         if crowded && !self.crowded {
-            let n = self.slots.len();
-            news.push(format!("the name {host} has {addresses} servers, and only {n} of them get requests: raise replicas"));
+            news.push(match target {
+                Target::Apart { .. } => format!("the name {host} has {addresses} addresses for {n} servers that share none: {without} of them get no requests"),
+                _ => format!("the name {host} has {addresses} servers, and only {n} of them get requests: raise replicas"),
+            });
         }
         self.crowded = crowded;
         news
@@ -232,5 +248,25 @@ fn seat(slots: &[Slot], list: Vec<SocketAddr>) -> Vec<Known> {
     for seat in seats.iter_mut().filter(|s| s.is_none()) {
         *seat = new.next();
     }
-    seats.into_iter().map(|a| Known { addrs: a.into_iter().collect(), weight: None }).collect()
+    seats.into_iter().map(|a| Known { addrs: a.into_iter().collect(), ..Known::default() }).collect()
+}
+
+/// Gives each of `servers` an address of its own, as [`seat`] does. Of those that are left without one, who may
+/// share has that of another server.
+fn apart(slots: &[Slot], list: &[SocketAddr], servers: &[(u16, bool)]) -> Vec<Known> {
+    let list: Vec<IpAddr> = list.iter().map(SocketAddr::ip).collect();
+    let before: Vec<Option<IpAddr>> = slots.iter().map(|s| s.known.addrs.first().map(SocketAddr::ip).filter(|a| list.contains(a))).collect();
+    let mut taken = HashSet::new();
+    // (Of two that share one, whoever had it first keeps it.)
+    let mut seats: Vec<Option<IpAddr>> = before.iter().zip(slots).map(|(a, s)| a.filter(|a| !s.known.borrowed && taken.insert(*a))).collect();
+    let mut free = list.iter().copied().filter(|a| !taken.contains(a));
+    for seat in seats.iter_mut().filter(|s| s.is_none()) {
+        *seat = free.next();
+    }
+    let shared = |k: usize| before[k].or(list.first().copied());
+    let known = |(k, (seat, (port, may_share))): (usize, (Option<IpAddr>, &(u16, bool)))| {
+        let ip = seat.or_else(|| shared(k).filter(|_| *may_share));
+        Known { addrs: ip.map(|ip| SocketAddr::new(ip, *port)).into_iter().collect(), weight: None, borrowed: seat.is_none() && ip.is_some() }
+    };
+    seats.into_iter().zip(servers).enumerate().map(known).collect()
 }

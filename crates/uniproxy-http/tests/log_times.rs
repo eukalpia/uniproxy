@@ -194,3 +194,22 @@ fn the_rules_see_the_times_so_far() {
         assert!(t[0] >= 45 && t[1] >= 0 && t[2] >= 55 && t[3] >= t[1] + t[2], "{times}");
     });
 }
+
+/// `set-priority-class` and `set-priority-offset`: who has come last is served first, and the log says why.
+#[test]
+fn the_rules_say_who_of_those_in_the_queue_is_served_first() {
+    let (server, _) = counting_backend(ms(300));
+    let rules = "    http_request:\n      - \"set-priority-class int(-1) if { path /high }\"\n      - \"set-priority-offset int(-5000) if { path /early }\"\n      - \"set-priority-class int(1) if { path /low }\"\n";
+    let site = format!("    to: {{ addr: \"{server}\", max_connections: 1 }}\n    timeouts: {{ queue: 30s }}\n    health: off\n{rules}");
+    let seen = log_lines("%HP %[prio_class] %[prio_offset]", &site, 5, |p| {
+        let clients: Vec<_> = ["/first", "/low", "/plain", "/early", "/high"]
+            .map(|path| {
+                let one = std::thread::spawn(move || one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap().status);
+                sleep(ms(40));
+                one
+            })
+            .into();
+        assert!(clients.into_iter().all(|c| c.join().unwrap() == 200));
+    });
+    assert_eq!(seen, ["/first 0 0", "/high -1 0", "/early 0 -5000", "/plain 0 0", "/low 1 0"]);
+}

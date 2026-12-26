@@ -23,6 +23,7 @@ mod duplex;
 mod facts;
 mod fetch;
 mod flow;
+mod live;
 mod moved;
 mod opened;
 mod pieces;
@@ -612,9 +613,12 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 let outcome = if request.whole {
                     pin!(attempt::run(to, &request, &mut plan, route, from, pages, ex)).await
                 } else {
-                    let (arrived, recoded) = (Cell::new(0), request.recoded.take());
+                    let (arrived, recoded, before) = (Cell::new(0), request.recoded.take(), ex.bytes_in);
+                    let txn = plan.txn.clone();
                     // Boxed: every connection would carry the state of it, which is large.
-                    let outcome = Box::pin(duplex::run(inn, to, (&request, recoded), &mut plan, route, from, pages, ex, &arrived)).await;
+                    let mut run = Box::pin(duplex::run(inn, to, (&request, recoded), &mut plan, route, from, pages, ex, &arrived));
+                    let outcome = live::telling(txn.as_deref(), |s| s.moved_so_far(Some(before + arrived.get()), None), run.as_mut()).await;
+                    drop(run);
                     ex.bytes_in += arrived.get();
                     outcome
                 };

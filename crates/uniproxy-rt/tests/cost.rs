@@ -95,3 +95,24 @@ fn a_task_that_is_aborted_tells_its_own_cost() {
         assert!(told[0].ran < Duration::from_millis(10) && told[1].ran >= Duration::from_millis(10), "{told:?}");
     });
 }
+
+/// The same for one that ends itself: what it has is dropped when it has run.
+#[test]
+fn a_task_that_ends_itself_tells_its_cost() {
+    measure_tasks();
+    rt::block_on(async {
+        let (told, own) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(None::<rt::JoinHandle>)));
+        let (mine, me) = (Told(told.clone()), own.clone());
+        let task = rt::spawn(async move {
+            let _mine = mine;
+            rt::yield_now().await;
+            work(5);
+            me.borrow().as_ref().unwrap().abort();
+            std::future::pending::<()>().await;
+        });
+        own.replace(Some(task));
+        rt::sleep(Duration::from_millis(50)).await;
+        let told = told.borrow();
+        assert!(told.len() == 1 && told[0].calls == 2 && told[0].ran >= Duration::from_millis(5), "{told:?}");
+    });
+}

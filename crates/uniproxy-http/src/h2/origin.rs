@@ -31,8 +31,10 @@ pub(super) struct Origin {
     promised: Cell<usize>,
     /// It takes no more requests.
     retired: Cell<bool>,
-    /// It is for one request, and ends with it.
-    alone: bool,
+    /// It ends with the last of its requests: it was made for one only, or has got all that it may carry.
+    alone: Cell<bool>,
+    /// Requests that it was promised to so far (`max_reuse`).
+    carried: Cell<u32>,
     /// How long it stays without a request.
     max_idle: Duration,
     last_used: Cell<Instant>,
@@ -43,6 +45,21 @@ pub(super) struct Origin {
 }
 
 impl Origin {
+    /// A stream for one more request of `server`.
+    fn promise(&self, server: &Server) {
+        self.promised.set(self.promised.get() + 1);
+        self.carried.set(self.carried.get().saturating_add(1));
+        if !self.may_carry(server) {
+            self.retired.set(true);
+            self.alone.set(true);
+        }
+    }
+
+    /// Whether `server` takes one more request on it.
+    fn may_carry(&self, server: &Server) -> bool {
+        server.max_reuse().is_none_or(|again| self.carried.get() <= again)
+    }
+
     /// A promised stream has been opened, or is not needed.
     pub fn redeem(&self) {
         self.promised.set(self.promised.get() - 1);
@@ -95,7 +112,7 @@ pub(super) fn left(link: &Link<Origin>) {
     link.side.last_used.set(rt::now());
     if nobody_uses(link) {
         link.side.io.rest();
-        if link.side.alone {
+        if link.side.alone.get() {
             retire(link);
             link.stop();
         }
@@ -120,6 +137,8 @@ pub(super) fn retire(link: &Link<Origin>) {
 struct Gate {
     done: Cell<bool>,
     failed: Cell<bool>,
+    /// Requests that have come to wait.
+    guests: Cell<u32>,
     waiting: RefCell<Vec<Waker>>,
 }
 
@@ -155,7 +174,10 @@ struct Opening<'a> {
 
 impl Drop for Opening<'_> {
     fn drop(&mut self) {
-        self.of.opening.borrow_mut().remove(self.key);
+        let mut opening = self.of.opening.borrow_mut();
+        if opening.get(self.key).is_some_and(|last| Rc::ptr_eq(last, &self.gate)) {
+            opening.remove(self.key);
+        }
         self.gate.open();
     }
 }
@@ -215,9 +237,9 @@ impl Sessions {
         let open = self.open.borrow();
         let link = open.get(key)?.iter().find(|l| {
             let side = &l.side;
-            !side.retired.get() && !l.is_closed() && side.io.fate().why().is_none() && l.conn.borrow().capacity() > side.promised.get()
+            !side.retired.get() && side.may_carry(server) && !l.is_closed() && side.io.fate().why().is_none() && l.conn.borrow().capacity() > side.promised.get()
         })?;
-        link.side.promised.set(link.side.promised.get() + 1);
+        link.side.promise(server);
         link.side.io.serve_also(server);
         Some(Box::new(Call::new(link.clone())))
     }
@@ -227,6 +249,8 @@ impl Sessions {
     /// others, before or after it.
     pub async fn connect(self: &Rc<Self>, server: &Server, proxy: Option<Announce>, alone: bool, limit: Duration, timing: Timing) -> Opened {
         let key = (Key::of(server, server.addr()), proxy);
+        // One that nobody may use again is worth no wait.
+        let alone = alone || server.max_reuse() == Some(0);
         let by = rt::now() + limit;
         loop {
             if alone {
@@ -237,6 +261,11 @@ impl Sessions {
             }
             let gate = self.opening.borrow().get(&key).cloned().filter(|_| !self.http1.borrow().contains(&key.0));
             let Some(gate) = gate else { break };
+            // It has no place for more than these.
+            if server.max_reuse().is_some_and(|again| gate.guests.get() >= again) {
+                break;
+            }
+            gate.guests.set(gate.guests.get().saturating_add(1));
             let left = by.saturating_duration_since(rt::now());
             if rt::timeout(left, gate.wait()).await.is_err() || gate.failed.get() {
                 return Opened::Failed(None);
@@ -264,7 +293,7 @@ impl Sessions {
         }
         self.http1.borrow_mut().remove(&key.0);
         let link = self.start((Key::of(server, io.addr), key.1.clone()), io, alone, timing);
-        link.side.promised.set(1);
+        link.side.promise(server);
         Opened::Http2 { call: Box::new(Call::new(link)), reused: false }
     }
 
@@ -304,7 +333,8 @@ impl Sessions {
             io: io.clone(),
             promised: Cell::new(0),
             retired: Cell::new(alone),
-            alone,
+            alone: Cell::new(alone),
+            carried: Cell::new(0),
             max_idle: if stays { timing.max_idle } else { Duration::ZERO },
             last_used: Cell::new(rt::now()),
             max_fields: self.client.max_header_fields,

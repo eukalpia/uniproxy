@@ -50,6 +50,8 @@ pub struct AcmeLoad {
     pub section: String,
     /// `domains`, lower case, in order: the first is the CN.
     pub domains: Vec<String>,
+    /// `ips`, in order.
+    pub ips: Vec<std::net::IpAddr>,
     /// `generate-dummy on`: the temporary certificate is made with `keytype` and `curves` at once.
     pub generate_dummy: bool,
     /// `curves` as UniProxy names them (`P-256` or `P-384`), with `generate-dummy` only.
@@ -62,6 +64,7 @@ pub struct CrtStoreOut {
     pub alias: Option<String>,
     pub section: String,
     pub domains: Vec<String>,
+    pub ips: Vec<std::net::IpAddr>,
     pub generate_dummy: bool,
     pub curves: Option<&'static str>,
     pub line: usize,
@@ -165,6 +168,7 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
     let mut key: Option<&Word> = None;
     let (mut acme_section, mut domains, mut generate_dummy, mut keytype, mut curves) = (None::<String>, Vec::<String>::new(), None::<bool>, false, None::<&'static str>);
     let mut curves_text: Option<&Word> = None;
+    let mut ips = Vec::new();
     while let Some(opt) = words.next() {
         let Some(value) = words.next() else {
             cx.diags.error(d.line, format!("load: параметр \"{}\" без значения", opt.text));
@@ -192,6 +196,15 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
                 }
             }
             "domains" => domains = value.text.split(',').map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect(),
+            "ips" => {
+                for text in value.text.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                    let Ok(ip) = text.parse() else {
+                        cx.diags.error(d.line, format!("ips \"{text}\": не IP-адрес"));
+                        return None;
+                    };
+                    ips.push(ip);
+                }
+            }
             "generate-dummy" => match value.text.as_str() {
                 "on" => generate_dummy = Some(true),
                 "off" => generate_dummy = Some(false),
@@ -203,7 +216,7 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             "keytype" => match value.text.as_str() {
                 "ECDSA" => keytype = true,
                 "RSA" => {
-                    cx.diags.error(d.line, "keytype RSA не переносится: UniProxy не создаёт ключи RSA");
+                    cx.diags.error(d.line, "keytype RSA не переносится: ключи RSA UniProxy не создаёт (его библиотека ring этого не умеет)");
                     return None;
                 }
                 other => {
@@ -238,8 +251,8 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             cx.diags.error(d.line, format!("acme \"{section}\": неверное имя секции"));
             return None;
         }
-        if domains.is_empty() {
-            cx.diags.error(d.line, "load acme: нужен domains: UniProxy выдаёт сертификат на имена из domains");
+        if domains.is_empty() && ips.is_empty() {
+            cx.diags.error(d.line, "load acme: нужен domains или ips: UniProxy выдаёт сертификат на имена и адреса оттуда");
             return None;
         }
         if !generate_dummy.unwrap_or(false) && (keytype || curves.is_some()) {
@@ -251,9 +264,9 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             return None;
         }
         cx.diags.warn(d.line, "файл записи acme не переносится: UniProxy выпускает сертификат сам и пишет его в свой каталог");
-        entry.acme = Some(AcmeLoad { section, domains, generate_dummy: generate_dummy.unwrap_or(false), curves });
-    } else if !domains.is_empty() || generate_dummy == Some(true) || keytype || curves.is_some() {
-        cx.diags.error(d.line, "load: domains, generate-dummy, keytype и curves переносятся только с acme NAME");
+        entry.acme = Some(AcmeLoad { section, domains, ips, generate_dummy: generate_dummy.unwrap_or(false), curves });
+    } else if !domains.is_empty() || !ips.is_empty() || generate_dummy == Some(true) || keytype || curves.is_some() {
+        cx.diags.error(d.line, "load: domains, ips, generate-dummy, keytype и curves переносятся только с acme NAME");
         return None;
     }
     Some(entry)
@@ -267,8 +280,7 @@ pub(crate) fn valid_section(name: &str) -> bool {
 /// Why a load option of `crt-store` is not carried over.
 fn unsupported_load_reason(option: &str) -> &'static str {
     match option {
-        "ips" => "IP-адреса в сертификате ACME пока не переносятся (RFC 8738 не сделан)",
-        "bits" => "UniProxy не создаёт ключи RSA",
+        "bits" => "ключи RSA UniProxy не создаёт: его библиотека (ring) этого не умеет",
         "sctl" => "TLS-библиотека не умеет отдавать метки SCT расширением (метки внутри самого сертификата работают)",
         _ => "такой параметр не поддерживается",
     }
@@ -404,7 +416,7 @@ pub fn acme_entries(stores: &Stores) -> Vec<CrtStoreOut> {
     for name in names {
         for e in &stores[name].entries {
             if let Some(a) = &e.acme {
-                out.push(CrtStoreOut { alias: e.alias.clone(), section: a.section.clone(), domains: a.domains.clone(), generate_dummy: a.generate_dummy, curves: a.curves, line: e.line });
+                out.push(CrtStoreOut { alias: e.alias.clone(), section: a.section.clone(), domains: a.domains.clone(), ips: a.ips.clone(), generate_dummy: a.generate_dummy, curves: a.curves, line: e.line });
             }
         }
     }

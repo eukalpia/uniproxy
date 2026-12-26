@@ -12,20 +12,21 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use uniproxy_core::lb::{AdminState, Algo, HashMethod, HashOptions, Lease, Meant, PickError, Picker, Pool, PoolOptions, Server, ServerSpec};
+use uniproxy_core::lb::{AdminState, Algo, HashMethod, HashOptions, Lease, Meant, PickError, Picker, Pool, PoolOptions, Server, ServerSpec, Stay};
 use uniproxy_rt::{self as rt, Runtime};
+use uniproxy_rules::Priority;
 
-const LONG: Duration = Duration::from_secs(3600);
+pub(crate) const LONG: Duration = Duration::from_secs(3600);
 
-fn addr(i: usize) -> SocketAddr {
+pub(crate) fn addr(i: usize) -> SocketAddr {
     SocketAddr::from(([10, 0, 0, 1], 8000 + i as u16))
 }
 
-fn ip() -> IpAddr {
+pub(crate) fn ip() -> IpAddr {
     IpAddr::from([192, 0, 2, 1])
 }
 
-fn pool(limits: &[u32]) -> Arc<Pool> {
+pub(crate) fn pool(limits: &[u32]) -> Arc<Pool> {
     let specs = limits.iter().enumerate().map(|(i, &m)| ServerSpec { max_connections: Some(m), ..ServerSpec::new(addr(i)) });
     Pool::with_limits(specs.collect(), Algo::RoundRobin)
 }
@@ -43,36 +44,44 @@ impl Wake for Bell {
 type Answer = Result<Option<Lease>, PickError>;
 
 /// A request that is polled by hand, so that the test says when it runs.
-struct Asks {
+pub(crate) struct Asks {
     future: Pin<Box<dyn Future<Output = Answer>>>,
     bell: Arc<Bell>,
 }
 
 impl Asks {
-    fn new(future: impl Future<Output = Answer> + 'static) -> Asks {
+    pub(crate) fn new(future: impl Future<Output = Answer> + 'static) -> Asks {
         Asks { future: Box::pin(future), bell: Arc::default() }
     }
 
     /// For any server but those at the places `avoid`.
-    fn any(pool: &Arc<Pool>, avoid: &[usize]) -> Asks {
+    pub(crate) fn any(pool: &Arc<Pool>, avoid: &[usize]) -> Asks {
+        Asks::any_with(pool, avoid, Priority::default())
+    }
+
+    pub(crate) fn any_with(pool: &Arc<Pool>, avoid: &[usize], priority: Priority) -> Asks {
         let (picker, avoid) = (pool.picker(0), avoid.iter().map(|&i| pool.servers()[i].number()).collect::<Vec<_>>());
-        Asks::new(async move { picker.pick_wait(ip(), &avoid, LONG).await.map(Some) })
+        Asks::new(async move { picker.pick_wait(ip(), &avoid, Stay { limit: LONG, priority }).await.map(Some) })
     }
 
     /// For the server at the place `i` and no other.
-    fn one(pool: &Arc<Pool>, i: usize) -> Asks {
+    pub(crate) fn one(pool: &Arc<Pool>, i: usize) -> Asks {
+        Asks::one_with(pool, i, Priority::default())
+    }
+
+    pub(crate) fn one_with(pool: &Arc<Pool>, i: usize, priority: Priority) -> Asks {
         let (picker, number) = (pool.picker(0), pool.servers()[i].number());
         Asks::new(async move {
             let Some(seat) = picker.find(Meant::Number(number), &[], false) else { return Ok(None) };
-            picker.wait_for(&seat, false, LONG).await
+            picker.wait_for(&seat, false, Stay { limit: LONG, priority }).await
         })
     }
 
-    fn is_woken(&self) -> bool {
+    pub(crate) fn is_woken(&self) -> bool {
         self.bell.0.load(SeqCst)
     }
 
-    fn poll(&mut self) -> Option<Answer> {
+    pub(crate) fn poll(&mut self) -> Option<Answer> {
         self.bell.0.store(false, SeqCst);
         match self.future.as_mut().poll(&mut Context::from_waker(&Waker::from(self.bell.clone()))) {
             Poll::Ready(answer) => Some(answer),
@@ -81,14 +90,14 @@ impl Asks {
     }
 
     /// It has to wait.
-    fn waits(mut self) -> Asks {
+    pub(crate) fn waits(mut self) -> Asks {
         assert!(self.poll().is_none(), "there is nothing to wait for");
         self
     }
 
     /// It has been woken, and this is the server that it has got.
     #[track_caller]
-    fn got(&mut self) -> Lease {
+    pub(crate) fn got(&mut self) -> Lease {
         assert!(self.is_woken(), "nobody has woken it");
         match self.poll() {
             Some(Ok(Some(lease))) => lease,
@@ -299,8 +308,11 @@ enum Wants {
     One { number: u64, forced: bool },
 }
 
+/// Who goes first: the class, the offset and the turn. (All of a test happens in one moment.)
+type Order = (i16, i32, u32);
+
 struct Waiter {
-    id: u32,
+    order: Order,
     wants: Wants,
     asks: Asks,
     /// Set when it is found woken.
@@ -319,6 +331,8 @@ struct World {
     pool: Arc<Pool>,
     pickers: Vec<Rc<Picker>>,
     allbackups: bool,
+    /// Rules give priorities.
+    ranks: bool,
     fullconn: u32,
     minconn: Vec<u32>,
     waiting: Vec<Waiter>,
@@ -351,7 +365,7 @@ impl World {
         let (allbackups, fullconn) = (dice.one_in(2), if ramps { 1 + dice.below(12) as u32 } else { 0 });
         let pool = Pool::with_options(specs, algo, PoolOptions { allbackups, fullconn: Some(fullconn), hash });
         let pickers = (0..2).map(|i| Rc::new(pool.picker(i))).collect();
-        World { pool, pickers, allbackups, fullconn, minconn, waiting: Vec::new(), held: Vec::new(), next: 0, served: Rc::default() }
+        World { pool, pickers, allbackups, ranks: dice.one_in(2), fullconn, minconn, waiting: Vec::new(), held: Vec::new(), next: 0, served: Rc::default() }
     }
 
     fn servers(&self) -> Arc<[Arc<Server>]> {
@@ -393,12 +407,12 @@ impl World {
         (0..servers.len()).filter(|&i| self.may(wants, i)).map(|i| servers[i].number()).collect()
     }
 
-    fn now(&self, id: u32, wants: &Wants) -> Then {
-        let older = self.waiting.iter().filter(|w| w.id < id && !w.asks.is_woken());
+    fn now(&self, order: Order, wants: &Wants) -> Then {
+        let older = self.waiting.iter().filter(|w| w.order < order && !w.asks.is_woken());
         Then { right: self.right_for(wants), wanted_before: older.flat_map(|w| self.right_for(&w.wants)).collect() }
     }
 
-    fn settle(&mut self, id: u32, answer: Answer, then: &Then) {
+    fn settle(&mut self, (.., id): Order, answer: Answer, then: &Then) {
         match answer {
             Ok(Some(lease)) => {
                 let number = lease.server().number();
@@ -418,25 +432,31 @@ impl World {
         let picker = self.pickers[dice.below(2)].clone();
         let (id, key) = (self.next, dice.0);
         self.next += 1;
+        // Few different ones, so that there are many of the same.
+        let priority = match self.ranks && dice.one_in(2) {
+            true => Priority::new(dice.below(3) as i64 - 1, (dice.below(3) as i64 - 1) * 100),
+            false => Priority::default(),
+        };
+        let (order, stay) = ((priority.class(), priority.offset_ms(), id), Stay { limit: LONG, priority });
         let (wants, mut asks) = if dice.one_in(3) {
             let (number, forced) = (servers[dice.below(servers.len())].number(), dice.one_in(4));
             let future = async move {
                 let Some(seat) = picker.find(Meant::Number(number), &[], forced) else { return Ok(None) };
-                picker.wait_for(&seat, forced, LONG).await
+                picker.wait_for(&seat, forced, stay).await
             };
             (Wants::One { number, forced }, Asks::new(future))
         } else {
             let all = [2, 5][dice.below(2)];
             let avoid: Vec<u64> = servers.iter().filter(|_| dice.one_in(all)).map(|s| s.number()).collect();
             let but = avoid.clone();
-            (Wants::Any { avoid }, Asks::new(async move { picker.pick_wait_keyed(ip(), Some(key), &but, LONG).await.map(Some) }))
+            (Wants::Any { avoid }, Asks::new(async move { picker.pick_wait_keyed(ip(), Some(key), &but, stay).await.map(Some) }))
         };
         match asks.poll() {
             Some(answer) => {
-                let now = self.now(id, &wants);
-                self.settle(id, answer, &now);
+                let now = self.now(order, &wants);
+                self.settle(order, answer, &now);
             }
-            None => self.waiting.push(Waiter { id, wants, asks, then: None }),
+            None => self.waiting.push(Waiter { order, wants, asks, then: None }),
         }
     }
 
@@ -464,7 +484,7 @@ impl World {
         let at = woken[dice.below(woken.len())];
         if let Some(answer) = self.waiting[at].asks.poll() {
             let w = self.waiting.remove(at);
-            self.settle(w.id, answer, &w.then.expect("looked at when it was woken"));
+            self.settle(w.order, answer, &w.then.expect("looked at when it was woken"));
         }
     }
 
@@ -475,13 +495,13 @@ impl World {
             let w = &self.waiting[at];
             if w.asks.is_woken() {
                 if w.then.is_none() {
-                    self.waiting[at].then = Some(self.now(w.id, &w.wants));
+                    self.waiting[at].then = Some(self.now(w.order, &w.wants));
                 }
                 continue;
             }
-            assert!((0..servers.len()).any(|i| self.may(&w.wants, i)), "after {after}: {} waits, and there is no server for it: {:?}", w.id, w.wants);
+            assert!((0..servers.len()).any(|i| self.may(&w.wants, i)), "after {after}: {:?} waits, and there is no server for it: {:?}", w.order, w.wants);
             for i in 0..servers.len() {
-                assert!(!(self.may(&w.wants, i) && self.has_room(i)), "after {after}: {} waits, and there is a place on {i}: {:?}", w.id, w.wants);
+                assert!(!(self.may(&w.wants, i) && self.has_room(i)), "after {after}: {:?} waits, and there is a place on {i}: {:?}", w.order, w.wants);
             }
         }
         let waiting = self.waiting.iter().filter(|w| !w.asks.is_woken()).count();
@@ -514,7 +534,8 @@ impl World {
 }
 
 /// Requests come, are served, wait and leave, and servers go and come back, in any order. After each
-/// step nobody waits who could have a place, and nobody has got one before somebody who was there first.
+/// step nobody waits who could have a place, and nobody has got one before somebody who was there first,
+/// or whom the rules want to be first.
 #[test]
 fn a_place_is_never_free_while_somebody_waits_who_could_have_it() {
     rt::block_on(async {

@@ -204,6 +204,35 @@ fn a_server_that_is_not_read_from_is_not_silent() {
     assert_eq!((end, got.recv().unwrap()), (End::Closed, SIZE));
 }
 
+/// `option independent-streams`: one end talks on, and the silence of the other one ends the tunnel all the
+/// same, if that is said of it.
+#[test]
+fn what_goes_to_an_end_is_no_word_of_it_where_that_is_said() {
+    let short = Duration::from_millis(300);
+    let of = |client_alone, server_alone| Patience { client_alone, server_alone, client: if client_alone { short } else { IDLE }, server: if server_alone { short } else { IDLE }, ..IDLE.into() };
+    let talks = |s: &mut std::net::TcpStream, times: u32| {
+        let mut s = s.try_clone().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..times {
+                if s.write_all(b"anybody there?").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+    };
+    for (patience, by_client, end) in [(of(false, true), true, End::ServerIdle), (of(true, false), false, End::ClientIdle)] {
+        let (ended, took) = ends_as(patience, |client, server| talks(if by_client { client } else { server }, 60));
+        assert_eq!(ended, end);
+        assert!(took >= short && took < IDLE, "{took:?}");
+    }
+    // The one that talks is not silent, and neither is one of whom it is not said.
+    for (patience, by_client) in [(of(true, false), true), (Patience::from(short), true), (Patience::from(short), false)] {
+        let (_, took) = ends_as(patience, |client, server| talks(if by_client { client } else { server }, 45));
+        assert!(took >= Duration::from_millis(45 * 20), "{took:?}");
+    }
+}
+
 #[test]
 fn it_is_known_who_broke_off() {
     rt::block_on(async {

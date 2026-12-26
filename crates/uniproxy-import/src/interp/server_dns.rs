@@ -1,6 +1,6 @@
 //! Server parameters of name resolution: `resolvers`, `resolve-prefer`, `resolve-net`,
-//! `resolve-opts` and `init-addr`. The DNS block is built from the first three in `routes/dns.rs`;
-//! the last two are checked here, because UniProxy has no setting for them.
+//! `resolve-opts` and `init-addr`. `routes/dns.rs` makes the DNS block of the first four, and what a
+//! server says beside it; the last is checked here, because UniProxy has no setting for it.
 
 use super::Ctx;
 use crate::lexer::Word;
@@ -16,6 +16,9 @@ pub struct ServerDns {
     pub prefer: Option<(IpFamily, usize)>,
     /// `resolve-net`, со строкой.
     pub net: Option<(Vec<IpNet>, usize)>,
+    /// `resolve-opts`: `allow-dup-ip`, `ignore-weight`.
+    pub may_share: bool,
+    pub ignore_weight: bool,
 }
 
 /// Возвращает `true`, если параметр разобран здесь.
@@ -48,7 +51,7 @@ pub(super) fn param(
             None => cx.diags.error(line, "server: resolve-net без сетей"),
         },
         "resolve-opts" => match take(args, i) {
-            Some(list) => resolve_opts(&list, line, cx),
+            Some(list) => resolve_opts(d, &list, line, cx),
             None => cx.diags.error(line, "server: resolve-opts без параметров"),
         },
         "init-addr" => match take(args, i) {
@@ -66,15 +69,12 @@ fn take(args: &[Word], i: &mut usize) -> Option<String> {
     v
 }
 
-/// `allow-dup-ip` молча: два сервера одного имени могут получить один адрес, как и у UniProxy.
-/// `prevent-dup-ip` и `ignore-weight` — предупреждение: UniProxy не различает эти режимы и не
-/// отбрасывает вес из SRV.
-fn resolve_opts(list: &str, line: usize, cx: &mut Ctx<'_>) {
+fn resolve_opts(d: &mut ServerDns, list: &str, line: usize, cx: &mut Ctx<'_>) {
     for opt in list.split(',') {
         match opt {
-            "allow-dup-ip" => {}
-            "prevent-dup-ip" => cx.diags.warn(line, "resolve-opts prevent-dup-ip: UniProxy не отличает этот режим от allow-dup-ip, проверьте, что серверам одного имени можно делить адрес"),
-            "ignore-weight" => cx.diags.warn(line, "resolve-opts ignore-weight не переносится: вес берётся из SRV-записи"),
+            "allow-dup-ip" => d.may_share = true,
+            "prevent-dup-ip" => d.may_share = false,
+            "ignore-weight" => d.ignore_weight = true,
             other => cx.diags.error(line, format!("server: resolve-opts \"{other}\" неизвестен")),
         }
     }

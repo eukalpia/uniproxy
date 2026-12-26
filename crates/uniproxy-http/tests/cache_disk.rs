@@ -457,6 +457,24 @@ fn a_directory_that_is_not_ours_alone_stops_the_start() {
     });
 }
 
+/// A link on the way is not looked at when the configuration is read.
+#[test]
+fn two_sites_do_not_share_a_directory_under_two_names() {
+    let place = Place::new("twice");
+    fs::create_dir(place.top.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", place.top.join("link")).unwrap();
+    let start = |one: &str, other: &str| {
+        let site = |name: &str, at: &str| format!("  {name}.test:\n    to: 127.0.0.1:1\n    cache: {{ size: 1m, disk: {{ path: {}, size: 50m }} }}\n", place.top.join(at).display());
+        let svc = service(&format!("sites:\n{}{}", site("a", one), site("b", other)), HttpOptions::default());
+        svc.make_cache_dirs(None, None).and_then(|()| svc.start_disk_caches())
+    };
+    rt::block_on(async {
+        let e = start("real/cache", "link/cache").unwrap_err();
+        assert!(e.starts_with("site b.test: cache.disk ") && e.contains("it is the same directory as") && e.contains("real/cache"), "{e}");
+        start("real/one", "link/other").unwrap();
+    });
+}
+
 #[test]
 fn the_operator_sees_the_cache_and_clears_it() {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";

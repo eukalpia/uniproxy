@@ -48,6 +48,7 @@ mod forgiving;
 mod info;
 mod issuers;
 mod ocsp;
+pub mod on_demand;
 mod ocsp_der;
 mod ocsp_http;
 #[cfg(test)]
@@ -69,6 +70,7 @@ mod session_cache;
 mod sigalgs;
 mod tickets;
 mod trust;
+mod way;
 
 pub use alpn_challenge::{Challenge as AlpnChallenge, PROTOCOL as ACME_TLS_ALPN, open as open_alpn_challenge};
 pub use book::{Listing, Status};
@@ -92,6 +94,7 @@ pub use sigalgs::{
 };
 pub use trust::ClientSetup;
 pub use trust::{CrlDetails, TrustFile, TrustItem, TrustKind, TrustListing};
+pub use way::ClientChain;
 pub use client::{ClientOptions, RootsChoice, TlsClientStream, alpn_probe_config, client_config, client_config_with};
 pub use conn::Conn;
 pub use crt_line::{Errors as CrtListErrors, Filter, CertWords, Line as CrtListLine, LineTls, Parsed as CrtListParsed, Verify, parse as parse_crt_list};
@@ -104,6 +107,7 @@ pub use engine::Negotiated;
 pub use error::Error;
 pub use faults::{CertErrors, Faults, Ignored};
 pub use rustls::pki_types::ServerName;
+pub use rustls::sign::CertifiedKey;
 pub use rustls::{ClientConfig, ServerConfig, SignatureScheme};
 pub use params::{
     CipherOrder, TlsParams, TlsVersion, crls_from_pem, curve_canonical_name, curve_names, is_cipher_suite, is_curve, suite_iana_name,

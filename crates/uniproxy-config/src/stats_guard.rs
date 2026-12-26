@@ -8,6 +8,12 @@ use crate::model::{Action, AuthUse, NamedText, PathMatch, Route, RuleText, Site,
 /// What tells who a client is: its address, its password or its certificate.
 const IDENTITY: &[&str] = &["src", "fc_src", "src_is_local", "fc_src_is_local", "http_auth", "http_auth_group", "http_auth_bearer", "ssl_fc_has_crt"];
 
+/// Those of them that are true or false: true of a client that is known.
+const TRUE_OR_FALSE: &[&str] = &["src_is_local", "fc_src_is_local", "http_auth", "ssl_fc_has_crt", "ssl_c_used"];
+
+/// What a client without a certificate has as well: 0, as if all was well.
+const NO_IDENTITY: &[&str] = &["ssl_c_verify", "ssl_c_err", "ssl_c_ca_err", "ssl_c_ca_err_depth"];
+
 /// Actions that let nobody through.
 const REFUSALS: &[&str] = &["auth", "deny", "reject", "silent-drop", "tarpit"];
 /// Those after which the rest of the list is not asked.
@@ -125,7 +131,8 @@ impl Of<'_> {
             let Some(action) = words.next() else { continue };
             let mut rest = words.skip_while(|w| !matches!(*w, "if" | "unless"));
             let when = rest.next().map(|word| (word == "if", self.cond(&rest.collect::<Vec<_>>().join(" "))));
-            if PASSES.contains(&action) && when.as_ref().is_none_or(|(holds, c)| if *holds { c.all_strangers() } else { c.no_stranger() }) {
+            // (One stranger who may get through here is enough.)
+            if PASSES.contains(&action) && !when.as_ref().is_some_and(|(holds, c)| if *holds { c.no_stranger() } else { c.all_strangers() }) {
                 return false;
             }
             if REFUSALS.contains(&action) && when.is_none_or(|(holds, c)| c.asks() && if holds { c.all_strangers() } else { c.no_stranger() }) {
@@ -182,8 +189,8 @@ impl Of<'_> {
     fn met(self, words: &[&str]) -> Met {
         let Some((fetch, rest)) = words.split_first() else { return Met::Sometimes };
         let name = fetch.split(['(', ',']).next().unwrap_or("");
-        if IDENTITY.contains(&name) || name.starts_with("ssl_c_") {
-            return Met::Known;
+        if IDENTITY.contains(&name) || (name.starts_with("ssl_c_") && !NO_IDENTITY.contains(&name)) {
+            return identity(name, fetch, rest);
         }
         match *fetch {
             "always_true" => Met::Always,
@@ -227,6 +234,23 @@ impl Of<'_> {
     }
 }
 
+/// When a term about who the client is is met: `fetch` with its converters, and what it is compared with.
+fn identity(name: &str, fetch: &str, words: &[&str]) -> Met {
+    let turned = fetch.split(',').filter(|converter| *converter == "not").count();
+    if TRUE_OR_FALSE.contains(&name) {
+        let met = match words {
+            [] | ["1"] => Met::Known,
+            ["0"] => Met::Strangers,
+            _ => return Met::Sometimes,
+        };
+        return if turned % 2 == 1 { !met } else { met };
+    }
+    // Every client has an address, and anybody can send a token. Only a certificate says something by being there.
+    let is_there = words.windows(2).any(|w| w == ["-m", "found"]) && !name.starts_with("ssl_c_");
+    let is_any = matches!(name, "src" | "fc_src") && words.iter().any(|w| w.ends_with("/0"));
+    if is_there || is_any || turned > 0 || words == ["0"] { Met::Sometimes } else { Met::Known }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +287,7 @@ mod tests {
             ("deny if { path -m beg /s /t } !office", true),
             ("deny if { url_beg /stat } !office", true),
             ("reject unless { ssl_c_used }", true),
+            ("deny unless { ssl_c_used 1 } { ssl_c_verify 0 }", true),
             // These turn away a few and let everybody else in.
             ("deny if { src 192.0.2.7 }", false),
             ("deny if office", false),
@@ -271,6 +296,22 @@ mod tests {
             ("deny if { src_conn_rate gt 100 }", false),
             ("set-header x-src unless { src 10.0.0.0/8 }", false),
             ("", false),
+            ("deny if { ssl_c_used 0 }", true),
+            ("deny if { http_auth(ops),not }", true),
+            ("deny unless { ssl_fc_has_crt 1 }", true),
+            ("deny unless { http_auth_bearer,jwt_verify(txn.alg,key.pem) 1 }", true),
+            ("deny unless { ssl_c_s_dn(cn) -m found }", true),
+            // The other way round, and what is true of everybody.
+            ("deny unless { ssl_c_used 0 }", false),
+            ("deny unless { http_auth(ops),not }", false),
+            ("deny if { src_is_local,not,not }", false),
+            ("deny unless { src -m found }", false),
+            ("deny unless { src 0.0.0.0/0 ::/0 }", false),
+            ("deny unless { http_auth_bearer -m found }", false),
+            ("deny unless { http_auth_bearer,jwt_verify(txn.alg,key.pem) 0 }", false),
+            // Who shows no certificate has made no mistake with it.
+            ("deny unless { ssl_c_verify 0 }", false),
+            ("deny if { ssl_c_err gt 0 }", false),
             // These are about something else, or let others in as well.
             ("deny if { path_beg /internal } !office", false),
             ("deny if { dst_port 8443 } !office", false),
@@ -304,6 +345,17 @@ mod tests {
             ("allow if { path_beg /stats }", false),
             ("allow unless { path_beg /admin }", false),
             ("allow if !office", false),
+            // Whoever sends that gets through, and he chooses what he sends.
+            ("allow if { method GET }", false),
+            ("allow if { path /stats }", false),
+            ("allow unless { hdr(x-deny) 1 }", false),
+            ("allow if office || { method GET }", false),
+            ("allow if { ssl_c_used 0 }", false),
+            ("allow if { http_auth(ops),not }", false),
+            ("allow if { src -m found }", false),
+            ("allow if { ssl_c_used,not } office", true),
+            ("allow if { method GET } office", true),
+            ("allow unless !office", true),
             ("allow if office", true),
             ("allow if { path /health }", true),
             ("allow if { path_beg /stats } office", true),

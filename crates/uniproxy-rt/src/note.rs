@@ -89,6 +89,13 @@ pub fn mark_serving() {
     SERVING.store(true, Relaxed);
 }
 
+/// What was told so far is not kept any more: another startup begins.
+pub fn begin_startup() {
+    if let Ok(mut kept) = STARTUP.lock() {
+        kept.clear();
+    }
+}
+
 /// The lines told during the startup, oldest first. Empty after [`mark_serving`] only if
 /// nothing was told before it.
 pub fn startup_logs() -> String {

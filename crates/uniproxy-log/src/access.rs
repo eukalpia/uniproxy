@@ -165,7 +165,8 @@ pub fn format_json_with(rec: &AccessRecord<'_>, more: &[u8], lb: &mut LineBuf<'_
 }
 
 /// The names of the fields that a line may have by itself.
-pub const JSON_FIELDS: [&str; 12] = ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "duration_us", "termination"];
+pub const JSON_FIELDS: [&str; 14] =
+    ["ts", "client", "frontend", "backend", "server", "method", "path", "status", "bytes_in", "bytes_out", "datagrams_in", "datagrams_out", "duration_us", "termination"];
 
 /// Appends `,"name":"value"` to `out`, escaped as [`format_json`] escapes. What is not UTF-8 in the value is
 /// shown as U+FFFD.

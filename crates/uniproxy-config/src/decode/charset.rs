@@ -13,14 +13,22 @@ const TYPES: [&str; 6] = ["text/html", "text/plain", "text/css", "text/xml", "te
 /// Said by a route to its site.
 const OFF: &str = "txn.charset_off";
 
+/// Whose key it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Of {
+    Site,
+    Route,
+}
+
 /// The rules of the key `charset`: `off`, a name, or `{ name, types }`. The rules of a route run before those
-/// of its site, which find nothing to do then.
-pub(super) fn decode_charset(d: &mut Diags, entry: Option<&Entry>) -> Option<Vec<RuleText>> {
+/// of its site, which find nothing to do then, whatever the route says.
+pub(super) fn decode_charset(d: &mut Diags, entry: Option<&Entry>, of: Of) -> Option<Vec<RuleText>> {
     let Some(Entry { value: node, .. }) = entry else { return Some(Vec::new()) };
     let file = d.file().to_string();
-    let rule = |text: String, pos: Pos| RuleText { text, file, line: pos.line, col: pos.col };
+    let rule = |text: String, pos: Pos| RuleText { text, file: file.clone(), line: pos.line, col: pos.col };
+    let done = || rule(format!("set-var({OFF}) bool(true)"), node.pos);
     let (name, types) = match &node.kind {
-        Kind::Scalar { text, .. } if text == "off" => return Some(vec![rule(format!("set-var({OFF}) bool(true)"), node.pos)]),
+        Kind::Scalar { text, .. } if text == "off" => return Some(vec![done()]),
         Kind::Map(_) => {
             let entries = fields(d, node, &["name", "types"])?;
             let types = match get(entries, "types") {
@@ -36,7 +44,18 @@ pub(super) fn decode_charset(d: &mut Diags, entry: Option<&Entry>) -> Option<Vec
         d.err(name.pos, format!("charset: \"{charset}\""), Some("имя кодировки, например utf-8, или off".into()));
         return None;
     }
-    let types: Vec<String> = types.iter().map(|t| t.strip_suffix("/*").map_or_else(|| regex::escape(t), |kind| format!("{}/[^;,]+", regex::escape(kind)))).collect();
-    let wanted = format!("{{ res.hdr(content-type) -m reg -i ^({})$ }} !{{ var({OFF}) -m found }}", types.join("|"));
-    Some(vec![rule(format!("set-header Content-Type \"%[res.hdr(content-type)]; charset={charset}\" if {wanted}"), node.pos)])
+    let types: Vec<String> = types
+        .iter()
+        .map(|t| match t.strip_suffix("/*") {
+            Some("*") => "[^/;,[:space:]]+/[^;,[:space:]]+".to_owned(),
+            Some(kind) => format!("{}/[^;,[:space:]]+", regex::escape(kind)),
+            None => regex::escape(t),
+        })
+        .collect();
+    // (The whole line: a comma may stand in a parameter. An answer that has two of them says something already.)
+    const LINE: &str = "res.fhdr(content-type)";
+    let wanted = format!("{{ {LINE} -m reg -i ^({})$ }} {{ res.fhdr_cnt(content-type) eq 1 }} !{{ var({OFF}) -m found }}", types.join("|"));
+    let mut rules = vec![rule(format!("set-header Content-Type \"%[{LINE}]; charset={charset}\" if {wanted}"), node.pos)];
+    rules.extend((of == Of::Route).then(done));
+    Some(rules)
 }

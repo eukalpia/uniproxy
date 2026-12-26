@@ -9,7 +9,8 @@ use uniproxy_core::greeting::Unfinished;
 use uniproxy_core::pace::Pace;
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens, expects_continue};
-use uniproxy_rules::{Edits, Packets, TimeoutKind};
+use uniproxy_core::lb::Stay;
+use uniproxy_rules::{Edits, Packets, Priority, TimeoutKind};
 
 use super::admission::host_without_port;
 use super::purge::Purge;
@@ -137,9 +138,16 @@ pub(crate) struct Times {
     /// An answer, or none, may be a reason to try again (`retry_on`); a connection that failed
     /// always may. `disable-l7-retry` turns it off.
     pub retry_answers: bool,
+    /// Its place among those who wait for a server.
+    pub priority: Priority,
 }
 
 impl Times {
+    /// The wait for a place on a server.
+    pub fn in_queue(&self) -> Stay {
+        Stay { limit: self.queue, priority: self.priority }
+    }
+
     /// While a response goes to the client.
     pub fn towards_client(&self) -> Idle<'static> {
         Idle::between(self.idle, self.client)
@@ -155,6 +163,7 @@ impl Times {
             tunnel: route.tunnel,
             retries: route.retries,
             retry_answers: true,
+            priority: Priority::default(),
         };
         let Some(e) = edits else { return own };
         // HAProxy has one timeout for both waits for the server.
@@ -168,6 +177,7 @@ impl Times {
             tunnel: e.timeout(TimeoutKind::Tunnel).map_or(own.tunnel, |both| own.tunnel.with(both)),
             retries: e.retries().unwrap_or(own.retries),
             retry_answers: !e.l7_retry_off(),
+            priority: e.priority().unwrap_or_default(),
         }
     }
 }

@@ -10,6 +10,7 @@ use crate::gate::Gate;
 use crate::lb::{Pool, Seat, Server};
 use crate::overview::{Backend, Mode, Overview, count_servers};
 use crate::pace::Way;
+use crate::sockets::Socket;
 
 /// A TCP listener whose connections are counted.
 pub struct Listener {
@@ -24,6 +25,8 @@ pub struct Listener {
     pub routes: Vec<RouteListener>,
     /// The filters at work, which its routes share.
     pub filters: Arc<[uniproxy_config::filters::Filter]>,
+    /// Its address, if that is counted by itself.
+    pub socket: Option<Arc<Socket>>,
 }
 
 /// A route of a listener, as a backend of the statistics: named `<listener>/<route>`.
@@ -64,7 +67,7 @@ impl Meters {
         let mut registry = RegistryBuilder::new();
         let (mut ids, mut frontends, mut backends) = (Vec::new(), Vec::new(), Vec::new());
         // Per listener: its ids, and the ids of each route, which share the listener's frontend.
-        let mut route_ids = Vec::new();
+        let (mut route_ids, mut sockets) = (Vec::new(), Vec::new());
         for l in listeners {
             let (frontend, backend) = (registry.frontend(&l.name), registry.backend(&l.name));
             if let Some(guid) = &l.guid {
@@ -74,6 +77,7 @@ impl Meters {
             ids.push(Arc::new(Ids { frontend, backend }));
             // The listener's backend first, then its routes in their order (as the overview lists them).
             frontends.push(l.gate);
+            sockets.extend(l.socket);
             backends.push(Backend { id: backend, name: l.name.clone(), number: l.number, guid: l.guid, pool: l.pool, published: None, filters: l.filters.clone() });
             let mut of_routes = Vec::with_capacity(l.routes.len());
             for r in l.routes {
@@ -91,7 +95,7 @@ impl Meters {
         let stats = Arc::new(registry.build(threads.max(1)).map_err(failed)?);
         backends.iter().try_for_each(|b| count_servers(&stats, b.id, &b.pool)).map_err(failed)?;
         let routes = route_ids.into_iter().collect();
-        Ok(Meters { overview: Overview { mode: Mode::Tcp, stats, frontends, backends }, ids, routes })
+        Ok(Meters { overview: Overview { mode: Mode::Tcp, stats, frontends, backends, sockets }, ids, routes })
     }
 
     pub fn overview(&self) -> &Overview {

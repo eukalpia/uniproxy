@@ -54,6 +54,7 @@ pub(super) fn build_site(
     let decompress = site_decompress(p, used, cx);
     let cache = site_cache(p, used, caches, cx);
     Site {
+        dns_provider: None,
         log: None,
         host: host.to_string(),
         listener: None,

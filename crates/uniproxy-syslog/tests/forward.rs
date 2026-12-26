@@ -15,6 +15,7 @@ fn spec(addr: SocketAddr, proto: Proto, write_timeout: Duration) -> ForwardSpec 
         proto,
         connect_timeout: Duration::from_secs(1),
         write_timeout,
+        max_reuse: None,
     }
 }
 
@@ -146,4 +147,28 @@ fn a_line_longer_than_the_ring_is_refused_and_counted() {
     assert!(ring.push(&[b'z'; 10]));
     assert!(!ring.push(&[b'z'; 11]));
     assert_eq!(ring.stats().dropped, 1);
+}
+
+/// Nothing is lost between a connection that has carried enough and the next one, which does not wait for
+/// the pause of a failure.
+#[test]
+fn a_connection_gives_way_to_the_next_after_so_many_lines() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ring = ring("events", 4096);
+    let spec = ForwardSpec { max_reuse: Some(1), ..spec(addr, Proto::Legacy, Duration::from_secs(5)) };
+    forward(Arc::clone(&ring), spec).unwrap();
+    let began = Instant::now();
+    for pair in [["a", "b"], ["c", "d"], ["e", "f"]] {
+        let mut stream = accept_within(&listener, Duration::from_secs(10));
+        // One after the other, so that they are two sendings.
+        let mut got = [0; 2];
+        for line in pair {
+            assert!(ring.push(line.as_bytes()));
+            stream.read_exact(&mut got).unwrap();
+            assert_eq!(got, [line.as_bytes()[0], b'\n']);
+        }
+        assert_eq!(stream.read(&mut got).unwrap(), 0, "it has carried two");
+    }
+    assert!(began.elapsed() < Duration::from_millis(1900), "{:?}", began.elapsed());
 }

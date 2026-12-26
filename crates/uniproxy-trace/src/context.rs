@@ -80,6 +80,7 @@ pub fn traceparent(trace_id: &[u8; 16], span_id: &[u8; 8], sampled: bool) -> [u8
 /// A list has no more members than this.
 const MOST_MEMBERS: usize = 32;
 
+/// (A digit may come first: it may by the second edition of the recommendation, and by the first with an `@`.)
 fn is_key(key: &[u8]) -> bool {
     let chars = |part: &[u8]| part.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'*' | b'/'));
     let starts = |part: &[u8]| part.first().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());

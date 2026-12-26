@@ -39,6 +39,7 @@ pub(crate) fn forward(around: &Around, defs: &[RingDef]) -> Result<(), String> {
                 },
                 connect_timeout: d.connect,
                 write_timeout: d.server,
+                max_reuse: s.max_reuse,
             };
             let forwarding = uniproxy_log::forward(Arc::clone(&ring), spec).map_err(|e| format!("ring {} server {}: {e}", d.name, s.name))?;
             lifecycle::after_the_logs(move || forwarding.finish(LAST_LINES));
@@ -74,5 +75,12 @@ impl uniproxy_admin::Events for RingEvents {
     fn lines(&self, ring: &str) -> Option<Vec<Vec<u8>>> {
         let newest = self.rings.get(ring)?.newest(uniproxy_admin::MAX_EVENT_LINES, MAX_EVENT_BYTES);
         Some(newest.iter().map(|line| line.to_vec()).collect())
+    }
+
+    fn follow(&self, ring: &str, is_new: bool) -> Option<uniproxy_admin::Follower> {
+        const AT_ONCE: usize = 256 << 10;
+        let ring = self.rings.get(ring)?;
+        let mut reader = if is_new { ring.reader_at_end() } else { ring.reader() };
+        Some(Box::new(move || reader.next_batch(AT_ONCE).0.iter().map(|line| line.to_vec()).collect()))
     }
 }

@@ -6,9 +6,12 @@
 
 use std::net::SocketAddr;
 
+use uniproxy_acl::cast::cast;
+use uniproxy_acl::conv::Scratch;
+use uniproxy_acl::sample::{Kind, Sample};
 use uniproxy_addr::Addr;
 
-use super::CheckParams;
+use super::{CheckCtx, CheckParams, Vars};
 use crate::announce::{Announce, Introduction};
 use crate::lb::Server;
 use crate::tcp::SendProxy;
@@ -51,12 +54,26 @@ pub(super) fn way_to(server: &Server, past: bool) -> Way {
     way
 }
 
+/// The port that a check has of its own: what its expression gives, if that is a port, else its number.
+fn port_of(server: &Server, p: &CheckParams, vars: &Vars) -> Option<u16> {
+    let ctx = CheckCtx { vars, server: server.name() };
+    let mut scratch = Scratch::default();
+    let given = p.port_expr.as_ref().and_then(|e| cast(e.0.eval(&ctx, &mut scratch)?, Kind::Int));
+    match given {
+        Some(Sample::Int(n)) if n != 0 => u16::try_from(n).ok(),
+        _ => None,
+    }
+    .or(p.port)
+}
+
 /// The plan for a check `p` of `server`, whose address may be another one each time.
-pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
+pub(super) fn plan(server: &Server, p: &CheckParams, vars: &Vars) -> Result<Plan, String> {
     let moved = p.is_moved();
     let current = server.addr();
-    let addrs = if moved {
-        let (Some(ip), Some(port)) = (p.addr.or(current.ip()), p.port.or(current.port())) else {
+    // (Where the operator sends the checks now changes nothing of how they are made.)
+    let (ip, port) = server.checks_elsewhere().of_check(p.addr, port_of(server, p, vars));
+    let addrs = if ip.is_some() || port.is_some() {
+        let (Some(ip), Some(port)) = (ip.or(current.ip()), port.or(current.port())) else {
             return Err("the server is a unix socket: a check elsewhere needs both an address and a port".into());
         };
         vec![SocketAddr::new(ip, port).into()]
@@ -64,9 +81,9 @@ pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
         std::iter::once(current).chain(server.others(current)).collect()
     };
     let tls = if wants_tls(p.tls, moved, server.tls.is_some()) {
-        // A check over HTTP/2 takes its own TLS, which offers h2 by ALPN; any other must not offer
-        // it, also when the traffic does: the server would choose it.
-        let known = match super::per_server::wants_h2(p) {
+        // A check over HTTP/2, or with an `alpn`, takes its own TLS, which offers that; any other must not
+        // offer HTTP/2, also when the traffic does: the server would choose it.
+        let known = match super::per_server::offers_its_own(p) {
             true => p.own_tls.clone(),
             false => server.tls.as_ref().or(p.own_tls.as_ref()).map(ServerTls::without_http2),
         };

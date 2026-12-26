@@ -70,3 +70,18 @@ fn minconn_is_a_backend_option_below_maxconn() {
     let e = errors("sites:\n  a.test:\n    to:\n      - addr: 10.0.0.1:8080\n        max_connections: 10\n        minconn: 20\n");
     assert!(e.iter().any(|m| m.contains("minconn")), "{e:?}");
 }
+
+/// What a server says itself is stronger than what its route says.
+#[test]
+fn a_server_has_its_own_limits_of_idle_connections() {
+    let of = |keys: &str| load(&format!("sites:\n  a.test:\n    pool_max_conn: 4\n    to: [{{addr: \"10.0.0.1:80\"{keys}}}]\n"));
+    let server = |keys: &str| {
+        let b = proxy(&of(keys)).backends[0].clone();
+        (b.pool_max_conn, b.pool_purge_delay)
+    };
+    assert_eq!(server(""), (None, None));
+    assert_eq!(server(", pool_max_conn: -1"), (Some(None), None));
+    assert_eq!(server(", pool_max_conn: 2, pool_purge_delay: 3s"), (Some(Some(2)), Some(std::time::Duration::from_secs(3))));
+    let e = errors("sites:\n  a.test:\n    to: [{addr: \"10.0.0.1:80\", pool_max_conn: few}]\n");
+    assert!(format!("{e:?}").contains("pool_max_conn"), "{e:?}");
+}

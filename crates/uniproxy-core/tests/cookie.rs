@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use uniproxy_core::cookie::{self, Attrs, Persist};
+use uniproxy_core::stick::rules::Named;
 use uniproxy_core::lb::{AdminState, Algo, Meant, Picker, Pool, ServerSpec};
 
 fn addr(i: u16) -> SocketAddr {
@@ -209,7 +210,7 @@ fn a_server_with_weight_0_serves_only_its_own_clients() {
             assert_eq!(picker.pick(std::net::IpAddr::from([10, 0, 0, 1]), &[]).map(|l| l.index()), Some(1));
         }
         let first = pool.servers()[0].clone();
-        for meant in [Meant::Cookie(b"s0"), Meant::Stick(first.stick_id()), Meant::Number(first.number())] {
+        for meant in [Meant::Cookie(b"s0"), Meant::Stick(Named { id: first.stick_id(), by_address: false }), Meant::Number(first.number())] {
             assert_eq!(picker.find(meant, &[], false).map(|s| s.index()), Some(0), "{meant:?}");
         }
         assert!(picker.pick_again(first.number(), &[]).is_none(), "prefer-last-server is still the balancer's choice");

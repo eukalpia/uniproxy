@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use uniproxy_io::file::{File, Stat};
+
 use super::name::{Name, Place};
 use super::read::Stored;
 use crate::forgotten::Forgotten;
@@ -22,12 +24,35 @@ const MOST_OF_ONE: usize = 128;
 const MOST_IN_PIECES: usize = 4096;
 
 /// A file that the index does not know any more, and which has to go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) struct Gone {
     pub name: Name,
-    /// The file that was meant: another process may have given the name to a new one by now. `None`:
-    /// whichever has the name.
-    pub inode: Option<u64>,
+    pub meant: Meant,
+}
+
+/// Which file was meant: another process may have given the name to a new one by now.
+#[derive(Debug, Clone)]
+pub(super) enum Meant {
+    /// Whichever has the name.
+    Any,
+    /// As the index knew it.
+    Known(Which),
+    /// As the directory had it.
+    Listed(Stat),
+    /// This one. As long as it is open no other file gets its number.
+    Open(Arc<File>),
+}
+
+impl Meant {
+    /// Whether it is the one that has the name now.
+    pub fn is(&self, now: &Stat) -> bool {
+        match self {
+            Meant::Any => true,
+            Meant::Known(which) => *which == (now.inode, now.len),
+            Meant::Listed(then) => (then.inode, then.len, then.modified) == (now.inode, now.len, now.modified),
+            Meant::Open(file) => file.facts().inode == now.inode,
+        }
+    }
 }
 
 /// The inode of a file, and its length.
@@ -196,6 +221,12 @@ impl Known {
         (self.inode, self.len)
     }
 
+    /// Whether this is still what was known as `was`. (Two files may have the same number and length, one after the
+    /// other, but are not asked for and of use at the same time.)
+    pub fn is_still(&self, was: &Known) -> bool {
+        (self.which(), self.asked, self.fresh_until, self.keeps) == (was.which(), was.asked, was.fresh_until, was.keeps)
+    }
+
     pub fn is_fresh(&self, now: u64) -> bool {
         now < self.fresh_until
     }
@@ -253,7 +284,7 @@ impl Index {
     fn counted(&self, known: Known) -> Gone {
         self.bytes.fetch_sub(known.takes, Relaxed);
         self.files.fetch_sub(1, Relaxed);
-        Gone { name: known.name, inode: Some(known.inode) }
+        Gone { name: known.name, meant: Meant::Known(known.which()) }
     }
 
     /// The file for a request, a fresh one if there is any, and what is open of it. `variant_of` tells the variant of the
@@ -313,13 +344,14 @@ impl Index {
         }
     }
 
-    /// The file has got a new head, and is what `now` says from now on. False: it is not known any more.
-    pub fn renewed(&self, now: Known) -> bool {
+    /// The file, which was `was`, has got a new head, and is what `now` says from now on. It is still open. False: it is
+    /// not known any more.
+    pub fn renewed(&self, was: Which, now: Known) -> bool {
         let mut shard = self.shard(now.name.place.resource);
         let Some(slot) = shard.named(now.name).and_then(|id| shard.slot_mut(id)).filter(|slot| slot.known.inode == now.inode) else { return false };
         self.bytes.fetch_add(now.takes, Relaxed);
         self.bytes.fetch_sub(slot.known.takes, Relaxed);
-        slot.known = Known { checked: slot.known.checked, ..now };
+        slot.known = Known { checked: slot.known.checked && slot.known.which() == was, ..now };
         // (Who has it open goes on with what he knows.)
         slot.open = Weak::new();
         true
@@ -404,10 +436,10 @@ impl Index {
         self.files.fetch_add(1, Relaxed);
     }
 
-    /// Forgets the file `name`, unless another one than that with this inode has the name by now.
-    pub fn remove(&self, name: Name, inode: u64) {
+    /// Forgets the file `name`, unless it is another one by now than the one that was meant.
+    pub fn remove(&self, name: Name, is_meant: impl Fn(&Known) -> bool) {
         let mut shard = self.shard(name.place.resource);
-        let id = shard.named(name).filter(|id| shard.slot(*id).is_some_and(|slot| slot.known.inode == inode));
+        let id = shard.named(name).filter(|id| shard.slot(*id).is_some_and(|slot| is_meant(&slot.known)));
         if let Some(known) = id.and_then(|id| shard.remove(id)) {
             self.counted(known);
         }
@@ -537,7 +569,7 @@ mod tests {
         assert_eq!((index.files(), index.bytes()), (1, 10));
         // A new head: the same file is fresh again. Not if another one has the name by now.
         let again = Known { fresh_until: 300, keeps: 5, takes: 12, ..fresh };
-        assert!(!index.renewed(Known { inode: 9, ..again }) && index.renewed(again));
+        assert!(!index.renewed(fresh.which(), Known { inode: 9, ..again }) && index.renewed(fresh.which(), again));
         assert_eq!((find(&index, 1, 1, 7, 304), index.bytes()), (Some(fresh.name), 12));
         assert_eq!((find(&index, 1, 1, 7, 305), index.bytes()), (None, 0));
     }
@@ -585,13 +617,36 @@ mod tests {
         assert_eq!((index.bytes(), index.which(mine.name)), (50, Some((2, 50))));
         assert!(index.replaced(mine.which(), Known { inode: 3, takes: 70, ..mine }).is_none(), "who has looked before that comes too late");
         assert_eq!((index.bytes(), index.which(mine.name)), (50, Some((2, 50))));
-        index.remove(mine.name, 1);
+        index.remove(mine.name, |now| now.is_still(&mine));
         assert_eq!(index.files(), 1, "that one has gone long ago");
         // The next one has got the number of the one before it.
         let next = Known { len: 90, takes: 90, checked: false, ..theirs };
         assert!(index.replaced(theirs.which(), next).is_some_and(|now| !now.checked) && index.bytes() == 90);
-        assert_eq!(index.remove_all(1, |_| true), [Gone { name: mine.name, inode: Some(2) }]);
+        assert!(matches!(index.remove_all(1, |_| true)[..], [Gone { meant: Meant::Known((2, 90)), .. }]));
         assert_eq!((index.files(), index.bytes()), (0, 0));
+    }
+
+    /// The next file has the number of the last one, and its length.
+    #[test]
+    fn who_comes_late_does_not_take_a_new_file_for_the_one_that_he_meant() {
+        let index = Index::new();
+        let old = known(1, 1, 0, 0, 10);
+        for new in [Known { asked: 5, ..old }, Known { fresh_until: 130, ..old }, Known { keeps: 9, ..old }, Known { len: 11, ..old }] {
+            index.stored(new, &rules(0));
+            index.remove(old.name, |now| now.is_still(&old));
+            assert_eq!(index.files(), 1, "{new:?}");
+            index.remove(old.name, |now| now.is_still(&new));
+            assert_eq!(index.files(), 0, "{new:?}");
+        }
+        // What was seen of the body of one does not count for another.
+        for (was, is_checked) in [((1, 10), true), ((1, 20), false)] {
+            index.stored(old, &rules(0));
+            assert!(index.renewed(was, Known { len: 30, checked: false, ..old }));
+            assert_eq!(index.remove_all(1, |_| true).len(), 1);
+            index.stored(old, &rules(0));
+            index.renewed(was, Known { len: 30, checked: false, ..old });
+            assert_eq!(index.find(old.name.place, &rules(0), |_| 0, &mut Vec::new()).unwrap().0.checked, is_checked);
+        }
     }
 
     #[test]
@@ -640,7 +695,7 @@ mod tests {
                 index.stored(known(i % 7, u64::try_from(i).unwrap(), 0, 0, 3), &rules(0));
             }
             index.remove_all(round % 7, |_| true);
-            index.remove(known(3, 3, 0, 0, 0).name, 1);
+            index.remove(known(3, 3, 0, 0, 0).name, |now| now.inode == 1);
             index.shrink(90, usize::MAX, &mut Vec::new());
             let listed: usize = (0..7).map(|r| index.shard(r).of(r).count()).sum();
             assert_eq!((listed, index.bytes()), (index.files(), 3 * index.files() as u64));

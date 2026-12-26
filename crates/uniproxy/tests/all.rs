@@ -1,6 +1,8 @@
 //! The integration tests of the crate, in one program: every program of its own would take
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
+mod on_demand;
+mod acme_providers;
 mod acme;
 mod route_server_state;
 mod listener_proto;
@@ -14,6 +16,7 @@ mod cert_pairs;
 mod certs;
 mod cli;
 mod client_ca;
+mod command_sockets;
 mod client_ocsp;
 mod close_spread;
 mod default_cert;
@@ -48,6 +51,7 @@ mod lists;
 mod log_forward;
 mod mail_alerts;
 mod master;
+mod master_cli;
 mod mirror;
 #[cfg(target_os = "linux")]
 mod marks;
@@ -82,10 +86,14 @@ mod tcp_tls;
 mod tcp_tls_facts;
 mod tls_internal;
 mod tracing;
+mod external_check;
+mod socket_stats;
+mod track;
 mod udp;
 mod reload_listeners;
 mod server_state;
 mod start_options;
+mod start_order;
 mod stats_file;
 mod stats_page;
 mod shutdown;

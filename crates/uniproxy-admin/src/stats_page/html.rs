@@ -68,7 +68,7 @@ impl Display for Link<'_> {
 pub(super) fn write(keeper: &StatsKeeper, page: &Page, view: &View, most: usize) -> Result<String, TooLarge> {
     let mut out = String::new();
     head(&mut out, keeper, page, view);
-    let mut tables = Tables { page, view, open: None };
+    let mut tables = Tables { page, view, open: None, of_sockets: false };
     keeper.rows(page, view, &mut |row| {
         if out.len() <= most {
             tables.row(&mut out, row);
@@ -155,11 +155,23 @@ struct Tables<'a> {
     /// There is a table that has not ended (the servers of a backend come before its own row), and
     /// whether it is in a form.
     open: Option<bool>,
+    /// It is that of the addresses of a frontend (`socket_stats`).
+    of_sockets: bool,
 }
 
 impl<'a> Tables<'a> {
     fn row(&mut self, out: &mut String, row: &StatRow) {
+        // The addresses of a frontend have a table after its own.
+        if self.of_sockets && row.kind != ProxyKind::Listener {
+            self.of_sockets = false;
+            self.close(out);
+        }
         match row.kind {
+            ProxyKind::Listener => {
+                self.of_sockets = true;
+                self.begin(out, row, "addresses");
+                self.cells(out, row, "", row.cell("svname"));
+            }
             ProxyKind::Server => {
                 self.begin(out, row, "backend");
                 self.cells(out, row, state_class(row.cell("status")), row.cell("svname"));
@@ -268,7 +280,7 @@ const DEEDS: [(Deed, &str); 13] = [
 
 fn state_class(status: &str) -> &'static str {
     match status.split(' ').next().unwrap_or("") {
-        "UP" => "up",
+        "UP" | "no" => "up",
         "DRAIN" => "drain",
         "MAINT" => "maint",
         _ => "down",

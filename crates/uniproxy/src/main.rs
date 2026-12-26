@@ -12,6 +12,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{CpuMap, SpreadConnections};
 use uniproxy_rt::Runtime;
 
+mod admin;
 mod advice;
 mod certs;
 mod doors;
@@ -23,15 +24,18 @@ mod stats_file;
 mod servers;
 mod newcomers;
 mod notify;
+mod programs;
 mod services;
 mod sockopts;
 mod supervisor;
 mod tcp_listeners;
 mod tcp_log;
+mod tracks;
 mod udp_listeners;
 mod http3;
 mod log_forward;
 mod log_servers;
+mod master_cli;
 mod peers;
 mod rings;
 mod vrrp;
@@ -67,6 +71,8 @@ fn main() -> ExitCode {
         check(&args)
     } else if args.ca_cert {
         ca_cert(&args)
+    } else if !worker && args.no_supervisor && args.master.is_some() {
+        Err("-S is the command socket of the master process: start without --no-supervisor".into())
     } else if !worker && !args.no_supervisor {
         supervisor::run(&args)
     } else {
@@ -80,6 +86,9 @@ fn main() -> ExitCode {
         Err(e) => {
             note::quiet(false);
             note!("{e}");
+            if worker {
+                master_cli::line::report();
+            }
             ExitCode::FAILURE
         }
     };
@@ -175,12 +184,13 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     }
     renice(config.run.nice.or(config.run.nice_at_start.map(|_| usual_nice)));
     uniproxy_rt::overload::warn_when_blocked(config.run.warn_blocked_after);
-    // Every port is open and every key file read: drop root now, before serving.
+    // Every port is open and every key file read: drop root now, before this process speaks with anybody.
     let rights = services.rights(&config);
+    sockopts::enter_namespaces(&config)?;
     services.before_drop(&config)?;
     services.make_storage(&config.run)?;
     lifecycle::drop_privileges(&config.run, rights)?;
-    services.start_after_drop(&config)?;
+    services.start_after_drop(&config, args.source.dir())?;
     // With no master, this process writes its own state, from here on without the rights it had.
     if !worker && let Some(state) = config.server_state.as_ref().filter(|s| s.save) {
         server_state::check_dir("server_state.file", &server_state::path_of(state, args.source.dir()))?;
@@ -196,6 +206,9 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     uniproxy_io::mem::release_free_memory();
     // Tell the workers before this one (if any), and the master, that this one serves.
     services.take_over();
+    if worker {
+        master_cli::line::report();
+    }
     uniproxy_io::inherit::signal_ready();
     if !worker {
         let systemd = notify::Systemd::from_env();

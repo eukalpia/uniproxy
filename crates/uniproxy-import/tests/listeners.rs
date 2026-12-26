@@ -205,3 +205,28 @@ fn no_two_listeners_have_one_port() {
     let d = fail(&all(&[front("web", &[":80"], ""), front("in", &[":80 ssl crt /etc/a.pem"], "")]));
     assert!(d.iter().any(|d| d.message.contains("конфликтуют")), "{d:#?}");
 }
+
+/// `option independent-streams` is of the clients in a frontend and of the servers in a backend.
+#[test]
+fn independent_streams_go_to_the_side_that_they_are_of() {
+    let src = |front: &str, back: &str| format!("defaults\n    option independent-streams\nfrontend web\n    mode http\n    bind :80\n{front}    default_backend app\nbackend app\n    mode http\n{back}    server s1 10.0.0.1:80\nlisten db\n    mode tcp\n    bind :5432\n    server s1 10.0.0.1:5432\n");
+    let of = |src: &str| {
+        let (cfg, _) = ok(src);
+        let t = only_proxy(&cfg, "*").timeouts.clone();
+        ((t.client_independent, t.server_independent), (cfg.tcp[0].client_timeouts.client_independent, cfg.tcp[0].pool.timeouts.server_independent))
+    };
+    let no = "    no option independent-streams\n";
+    assert_eq!(of(&src("", "")), ((true, true), (true, true)));
+    assert_eq!(of(&src(no, "")).0, (false, true));
+    assert_eq!(of(&src("", no)).0, (true, false));
+}
+
+/// `option socket-stats` is of the addresses of its frontend.
+#[test]
+fn socket_stats_go_with_the_addresses_of_the_frontend() {
+    let src = |front: &str| format!("frontend web\n    mode http\n    bind :80\n{front}    default_backend app\n{APP}listen db\n    mode tcp\n    bind :5432\n    option socket-stats\n    server s1 10.0.0.1:5432\n");
+    let (cfg, _) = ok(&src("    option socket-stats\n"));
+    assert!(cfg.listen.http_opts.socket_stats && cfg.tcp[0].listen_opts.socket_stats);
+    assert!(!ok(&src("")).0.listen.http_opts.socket_stats);
+    assert!(!ok(&src("    option socket-stats\n    no option socket-stats\n")).0.listen.http_opts.socket_stats);
+}

@@ -507,7 +507,12 @@ impl Held for Link {
     /// `head_timeout` even while other streams stay open.
     fn tick(&self) -> bool {
         let head_timeout = self.client.w.svc.opts.head_timeout.as_millis().min(u128::from(u64::MAX)) as u64;
-        let sound = self.http.borrow_mut().expire_incomplete_heads(head_timeout, self.now_ms()).is_ok();
+        let sound = {
+            let mut http = self.http.borrow_mut();
+            // (The thread may have had less or more to do when the client was last heard of.)
+            http.forgive(self.client.forgives());
+            http.expire_incomplete_heads(head_timeout, self.now_ms()).is_ok()
+        };
         self.client.heard_glitches(self.http.borrow().glitches());
         self.carry_out();
         if !sound {
@@ -587,7 +592,12 @@ mod tests {
     }
 
     fn test_client(peer: SocketAddr, local: SocketAddr) -> Client {
-        let config = uniproxy_config::from_yaml("sites: { a.test: { to: [\"127.0.0.1:1\"] } }", "test.yaml").unwrap();
+        test_client_with("", peer, local)
+    }
+
+    /// `limits`: of the configuration.
+    fn test_client_with(limits: &str, peer: SocketAddr, local: SocketAddr) -> Client {
+        let config = uniproxy_config::from_yaml(&format!("limits: {{ {limits} }}\nsites: {{ a.test: {{ to: [\"127.0.0.1:1\"] }} }}"), "test.yaml").unwrap();
         let address = |_: &uniproxy_config::model::Address| Ok(SocketAddr::from(([127, 0, 0, 1], 1)));
         let svc = Arc::new(HttpService::build(&config, HttpOptions::default(), address).unwrap());
         let worker = Rc::new(Worker::new(svc, 0, None));
@@ -690,6 +700,30 @@ mod tests {
             }
             assert!(link.glitches() >= 75, "expected glitches >= 75, got {}", link.glitches());
             assert!(link.http.borrow().is_closed(), "expected H3 connection to close after repeated bad requests");
+        });
+    }
+
+    /// Whether it is forgiven that a head does not come to its end is seen when its time is up. (A thread of a test has
+    /// nothing to do.)
+    #[test]
+    fn a_head_that_never_ends_is_forgiven_by_what_the_thread_has_to_do_then() {
+        rt::block_on(async {
+            let (server_tls, client_tls) = test_tls();
+            let listener = Listener::open(([127, 0, 0, 1], 0).into(), 1, &ListenOpts::default(), server_tls, QuicSettings::default()).unwrap();
+            let endpoint = listener.local(&ThreadCtx { index: 0, threads: 1 }, |_| Verdict::Accept).unwrap();
+            let dialer = Dialer::new(false, QuicSettings::default()).unwrap();
+            let tls = dialer.tls(client_tls).unwrap();
+            for (cpu, goes_on) in [(50, true), (0, false)] {
+                let _client_quic = dialer.connect(listener.local_addr(), "a.test", &tls).await.unwrap();
+                let quic = Rc::new(endpoint.accept().await.unwrap().unwrap());
+                let limits = format!("header_timeout: 1ms, glitches_cpu: {cpu}, http3: {{ glitches_threshold: 1 }}");
+                let link = Link::new(test_client_with(&limits, quic.accepted_from(), quic.accepted_to()), quic);
+                // The first byte of a frame, and nothing more. (The client was heard of at another time.)
+                link.http.borrow_mut().forgive(!goes_on);
+                link.http.borrow_mut().recv(0, &mut Bytes::from_static(&[1]), false, link.now_ms()).unwrap();
+                rt::sleep(Duration::from_millis(5)).await;
+                assert_eq!((link.tick(), link.glitches()), (goes_on, 1), "{cpu}");
+            }
         });
     }
 }

@@ -267,3 +267,51 @@ fn a_format_names_the_server_of_a_connection() {
     assert!(config(&pool, &[("%[no_such_fetch]", None)], &[], false, None).is_err());
     assert!(config(&pool, &[("C", None)], &[], false, None).is_err());
 }
+
+/// `tcp-request content set-priority-class`: a connection from which it asks so is served before one that has
+/// waited longer, both for a pinned server and for any.
+#[test]
+fn a_content_rule_puts_a_connection_before_others_in_the_queue() {
+    for pinned in [false, true] {
+        let mut spec = ServerSpec::new(Addrs::named("A".to_string(), vec![named_server(b'A')]));
+        spec.max_connections = Some(1);
+        let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
+        let mut cfg = config(&pool, &[("A", None)], &[], false, None).unwrap();
+        cfg.queue_timeout = Duration::from_secs(30);
+        let line = |text: &str| uniproxy_config::model::RuleText { text: text.into(), file: "t.yaml".into(), line: 1, col: 1 };
+        let lines = ["inspect-delay 5s", "content set-priority-class req.payload(0,1),hex2i,sub(5)"].map(line);
+        let servers = pool.servers();
+        let named = servers.iter().map(|s| (s.name().to_string(), s.clone())).collect();
+        let use_server = if pinned { vec![("A", None)] } else { Vec::new() };
+        let hash = uniproxy_config::model::HashConfig::default();
+        let pins = PinLines { persist_rdp: None, servers: &servers, use_server, named, force_persist: &[], persist: false, redispatch: None, balance: &uniproxy_config::model::Balance::RoundRobin, hash: &hash };
+        cfg.rules = TcpRules::compile_with(&[], &lines, AclSet::new(), None, Some(pins)).unwrap().map(Arc::new);
+        serving(pool, cfg, move |addr| {
+            // Each says its class first, which is a digit and stands for that number less five.
+            let asks = move |class: u8| {
+                let mut s = TcpStream::connect(addr).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+                s.write_all(&[class]).unwrap();
+                s
+            };
+            let named = |s: &mut TcpStream| s.read_exact(&mut [0; 2]).unwrap();
+            let mut held = asks(b'5');
+            named(&mut held);
+            let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let clients: Vec<_> = (*b"752")
+                .into_iter()
+                .map(|class| {
+                    let (mut s, order) = (asks(class), order.clone());
+                    std::thread::sleep(Duration::from_millis(50));
+                    std::thread::spawn(move || {
+                        s.read_exact(&mut [0; 2]).unwrap();
+                        order.lock().unwrap().push(class);
+                    })
+                })
+                .collect();
+            drop(held);
+            clients.into_iter().for_each(|c| c.join().unwrap());
+            assert_eq!(*order.lock().unwrap(), [b'2', b'5', b'7'], "pinned: {pinned}");
+        });
+    }
+}

@@ -131,6 +131,7 @@ fn decode_one(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(UdpListene
         return None;
     }
     let base = TcpListener {
+        name: None,
         ident: ident?,
         listen,
         listen_opts,
@@ -246,7 +247,8 @@ fn check_pool(d: &mut Diags, pos: Pos, pool: &TcpPool) -> bool {
         };
         not(matches!(b.addr, Address::Unix(_)), "у unix-сокета нет UDP");
         not(b.tls, "TLS поверх UDP нет: датаграммы идут как есть");
-        not(b.http2 || b.websocket_h1 || b.idle_ping.is_some() || b.max_reuse.is_some(), "h2, websocket, idle_ping и max_reuse — о HTTP");
+        let kept = b.max_reuse.is_some() || b.pool_max_conn.is_some() || b.pool_purge_delay.is_some();
+        not(b.http2 || b.websocket_h1 || b.idle_ping.is_some() || kept, "h2, websocket, idle_ping, max_reuse, pool_max_conn и pool_purge_delay — о HTTP");
         not(b.strict_max_connections || b.minconn.is_some(), "strict_max_connections и minconn — о соединениях TCP, здесь есть max_connections");
         not(b.send_proxy == ProxyProtocol::V1, "send_proxy v1 не знает UDP: только v2");
         let s = b.socket_as(&pool.server_socket);

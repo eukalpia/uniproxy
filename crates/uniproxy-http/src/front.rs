@@ -54,20 +54,29 @@ impl Worker {
     /// the open connections, for which it may have to wait. `Err`: how it is turned away.
     /// `from`: whom this listener takes at all.
     pub(crate) async fn admit(&self, id: FrontId, wire: Wire<'_>, ends: Ends, from: &AcceptProxy) -> Result<(Open, Guest), Parting> {
-        let ends = canonical_ends(ends);
+        let mut guest = self.guest(id, ends);
+        let place = self.svc.gate(id).enter_if(|| self.lets_in(id, wire, from, &mut guest)).await;
+        place.map(|place| (place, guest)).inspect_err(|_| self.turned_away(id))
+    }
+
+    /// [`admit`](Worker::admit) for a client that a TCP listener gives on, with the place that it has there. `None`: this
+    /// address takes nobody any more.
+    pub(crate) async fn admit_from(&self, id: FrontId, wire: Wire<'_>, ends: Ends, from: &AcceptProxy, has: Open) -> Result<Option<(Open, Guest)>, Parting> {
+        let mut guest = self.guest(id, ends);
+        let place = self.svc.gate(id).enter_from(has, || self.lets_in(id, wire, from, &mut guest)).await;
+        place.map(|place| place.map(|place| (place, guest))).inspect_err(|_| self.turned_away(id))
+    }
+
+    fn guest(&self, id: FrontId, ends: Ends) -> Guest {
         let front = self.svc.frontend(id).rules.as_deref();
-        let mut guest = Guest::new(ends, front.and_then(|f| f.stick.as_ref()));
-        let welcome = || match front {
-            _ if !from.takes(ends.client) => Err(Parting::Close),
-            Some(f) => f.rules.on_connection(&self.outside(id), wire, &mut guest),
+        Guest::new(canonical_ends(ends), front.and_then(|f| f.stick.as_ref()))
+    }
+
+    fn lets_in(&self, id: FrontId, wire: Wire<'_>, from: &AcceptProxy, guest: &mut Guest) -> Result<(), Parting> {
+        match self.svc.frontend(id).rules.as_deref() {
+            _ if !from.takes(guest.ends.client) => Err(Parting::Close),
+            Some(front) => front.rules.on_connection(&self.outside(id), wire, guest),
             None => Ok(()),
-        };
-        match self.svc.gate(id).enter_if(welcome).await {
-            Ok(place) => Ok((place, guest)),
-            Err(how) => {
-                self.turned_away(id);
-                Err(how)
-            }
         }
     }
 
@@ -93,6 +102,7 @@ impl Worker {
                     response: None,
                     may_change: false,
                     spoe: None,
+                    priority: uniproxy_rules::Priority::default(),
                 };
                 front.rules.step_session(&ctx, &mut edits)
             };

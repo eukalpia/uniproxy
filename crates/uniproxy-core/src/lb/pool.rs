@@ -3,12 +3,15 @@
 use std::net::SocketAddr;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
+
+use uniproxy_addr::Addr;
 
 use super::Algo;
 use super::dyncookie::DynamicCookies;
 use super::hashed::HashOptions;
+use super::idle::IdleSpec;
 use super::list::List;
 use super::picker::Picker;
 use super::place::Addrs;
@@ -84,6 +87,8 @@ pub struct ServerSpec {
     pub cut_backups_when_back: bool,
     /// HAProxy `max-reuse`: requests after the first one that a connection to it may carry.
     pub max_reuse: Option<u32>,
+    /// HAProxy `pool-max-conn` and `pool-purge-delay`, as far as the server says them itself.
+    pub idle: IdleSpec,
     /// `non-stick`: no stick entry is written for what this server answers.
     pub non_stick: bool,
     /// HAProxy `redir` (see [`Server::redirect`]).
@@ -122,6 +127,7 @@ impl ServerSpec {
             cut_when_down: false,
             cut_backups_when_back: false,
             max_reuse: None,
+            idle: IdleSpec::default(),
             non_stick: false,
             redirect: None,
             name: None,
@@ -155,6 +161,7 @@ impl ServerSpec {
             cut_when_down: b.shutdown_when_down,
             cut_backups_when_back: b.shutdown_backups_when_up,
             max_reuse: b.max_reuse,
+            idle: IdleSpec { most: b.pool_max_conn, age: b.pool_purge_delay },
             non_stick: b.non_stick,
             redirect: b.redirect.as_deref().map(Into::into),
             dynamic: false,
@@ -178,6 +185,18 @@ pub struct Pool {
     introduces: AtomicBool,
     /// What each server gets of the pool.
     pub(super) shared: Shared,
+    origin: OnceLock<Origin>,
+}
+
+/// The backend whose servers a pool has, as the configuration has it.
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    pub name: String,
+    /// Its number (HAProxy `id`).
+    pub id: u32,
+    pub is_http: bool,
+    /// Where its clients come in, if that is one with it.
+    pub listener: Option<Addr>,
 }
 
 /// Why a server cannot be [added](Pool::add).
@@ -253,10 +272,20 @@ impl Pool {
                 tables: Arc::default(),
                 introduces: introduces.into(),
                 shared,
+                origin: OnceLock::new(),
             }
         });
         pool.picker(0).prepare();
         pool
+    }
+
+    /// Says which backend it is of. Only the first call counts.
+    pub fn is_of(&self, origin: Origin) {
+        let _ = self.origin.set(origin);
+    }
+
+    pub fn origin(&self) -> Option<&Origin> {
+        self.origin.get()
     }
 
     /// How many hash tables the pool has had (`hash-type map-based` and `consistent`).

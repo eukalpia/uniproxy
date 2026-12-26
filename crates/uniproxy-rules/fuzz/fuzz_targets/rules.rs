@@ -11,10 +11,10 @@ use uniproxy_acl::ctx::TestCtx;
 use uniproxy_rules::logfmt::RuleInfo;
 use uniproxy_rules::{Edits, LogFmt, Phase, Pos, RuleSet, Verdict};
 
-const KEYWORDS: [&str; 24] = [
+const KEYWORDS: [&str; 25] = [
     "set-header", "add-header", "del-header", "replace-header", "replace-value", "set-path", "set-query",
     "set-uri", "set-method", "replace-path", "replace-uri", "redirect", "return", "deny", "set-var",
-    "set-var-fmt", "set-status", "set-log-level", "capture", "allow", "set-src", "set-dst", "set-timeout",
+    "set-var-fmt", "set-status", "set-log-level", "capture", "allow", "set-src", "set-dst", "set-timeout", "set-priority-class",
     "set-bandwidth-limit",
 ];
 const WORDS: [&str; 24] = [

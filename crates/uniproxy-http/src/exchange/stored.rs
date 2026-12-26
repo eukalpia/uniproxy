@@ -2,6 +2,7 @@
 //! is not fresh any more, or one that is still on its way from the server. It was stored as it went to a client,
 //! behind the rules on responses and the compression: only `http-after-response` runs on it, as on one from memory.
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use uniproxy_h1::{BodyKind, Header, Response, Version};
 use uniproxy_rt::file::Disk;
 use uniproxy_rt::{self as rt, aside};
 
+use super::live;
 use super::flow::Flow;
 use super::pieces::Sliced;
 use super::respond::{Edited, Ruled, after_rules, after_rules_apply, borrowed, kind_after};
@@ -179,19 +181,19 @@ pub(super) async fn send<O: Outlet>(out: &mut O, ready: &Ready, plan: &mut Plan,
     };
     let open = !shown.close;
     out.start(&shown).map_err(|()| Fail::Answer(500, "ID"))?;
-    let relayed = out
-        .relay(Body {
-            source,
-            buf: &mut Some(rt::small_buf_pool().get()),
-            kind,
-            limits: &w.svc.limits,
-            idle,
-            coding: None,
-            tap: None,
-            trailers: false,
-            sent: &ex.bytes_out,
-        })
-        .await;
+    let mut buf = Some(rt::small_buf_pool().get());
+    let relay = pin!(out.relay(Body {
+        source,
+        buf: &mut buf,
+        kind,
+        limits: &w.svc.limits,
+        idle,
+        coding: None,
+        tap: None,
+        trailers: false,
+        sent: &ex.bytes_out,
+    }));
+    let relayed = live::telling(plan.txn.as_deref(), |s| s.moved_so_far(None, Some(ex.bytes_out.get())), relay).await;
     let is_ours = matches!(body, Bytes::Here { .. });
     relayed.map(|()| open).map_err(|e| {
         Fail::Gone(match e {

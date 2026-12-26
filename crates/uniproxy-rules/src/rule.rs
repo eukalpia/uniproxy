@@ -9,7 +9,7 @@ use uniproxy_acl::lists::{List, Wanted};
 use uniproxy_acl::cond::{Condition, Expr};
 use uniproxy_pace::Limit;
 
-use crate::edits::{Edits, End, LogLevel, Peer, Suspend, TimeoutKind};
+use crate::edits::{Edits, End, LogLevel, Peer, PriorityPart, Suspend, TimeoutKind};
 use crate::logfmt::LogFmt;
 use crate::parse::Effects;
 use crate::spoe::{CompiledSpoeEngine, SpoeRegistry};
@@ -187,7 +187,8 @@ impl RuleSet {
     pub fn easy_to_bypass(&self) -> impl Iterator<Item = (&Pos, &'static str)> {
         self.rules.iter().filter_map(|rule| {
             let refuses = match &rule.action {
-                Action::Reply(spec) => spec.kind != ReplyKind::Return,
+                // (A page may be one that says no.)
+                Action::Reply(spec) => spec.kind != ReplyKind::Return || matches!(spec.status, 401 | 403),
                 Action::Reject | Action::SilentDrop { .. } | Action::Auth { .. } => true,
                 _ => false,
             };
@@ -545,6 +546,8 @@ pub(crate) enum Action {
     SetTimeout { kind: TimeoutKind, time: TimeArg },
     /// `set-retries <int or expr>`.
     SetRetries(Value),
+    /// `set-priority-class <expr>`, `set-priority-offset <expr>`.
+    SetPriority { part: PriorityPart, value: Expr },
     /// `disable-l7-retry`: only connection failures are retried.
     DisableL7Retry,
     /// `pause <time or expr>`: the evaluation stops for the time, then the rules after it run.

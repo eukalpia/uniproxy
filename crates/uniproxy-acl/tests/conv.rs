@@ -343,6 +343,10 @@ fn hex_and_base64() {
     check("str(Hello),base64", st("SGVsbG8="));
     check("str(SGVsbG8=),b64dec,hex", st("48656C6C6F"));
     check("str(SGVsbG8=),b64dec", bin(b"Hello"));
+    // One character is not enough for a byte, whatever stands after it.
+    for bad in ["A===", "SGVsA===", "====", "=AAA", "A=AA", "AA=A"] {
+        check(&format!("str('{bad}'),b64dec"), None);
+    }
     // ub64dec yields binary (sample.c declares SMP_T_BIN as its output).
     check("str(eyJhbGciOiJIUzI1NiJ9),ub64dec", bin(b"{\"alg\":\"HS256\"}"));
 }

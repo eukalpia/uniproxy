@@ -43,8 +43,7 @@ impl Test {
                 if expr.volatility() == Volatility::Stable {
                     return Tri::from(expr.eval_any(ctx, scratch, &mut |s| set.matches(s)));
                 }
-                let (sample, changing) = expr.eval_with_change(ctx, scratch);
-                let matched = sample.is_some_and(|s| set.matches(s));
+                let (matched, changing) = expr.eval_any_with_change(ctx, scratch, &mut |s| set.matches(s));
                 if matched {
                     Tri::Pass
                 } else if changing {
@@ -74,10 +73,14 @@ impl std::fmt::Debug for Acl {
 const MANY_FORMS: &[&str] = &["path", "pathq", "query", "url", "url_param", "urlp", "urlp_val", "base", "baseq", "capture.req.uri"];
 
 impl Acl {
-    /// A fetch of this ACL whose value has many equivalent forms.
-    pub(super) fn of_many_forms(&self) -> Option<&'static str> {
+    /// A fetch of this ACL whose value has many equivalent forms, if it says something that one of its patterns is met
+    /// (`is_met`), or that none is.
+    pub(super) fn of_many_forms(&self, is_met: bool) -> Option<&'static str> {
         self.tests.iter().find_map(|test| match &test.body {
-            TestBody::Match { expr, .. } => MANY_FORMS.iter().find(|name| **name == expr.fetch_name()).copied(),
+            TestBody::Match { expr, .. } => match expr.named_acls() {
+                Some(named) => named.iter().find_map(|(negated, acl)| acl.of_many_forms(is_met != *negated)),
+                None => MANY_FORMS.iter().find(|name| is_met && **name == expr.fetch_name()).copied(),
+            },
             TestBody::Const(_) => None,
         })
     }

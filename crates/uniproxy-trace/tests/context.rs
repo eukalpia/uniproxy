@@ -63,6 +63,7 @@ fn a_tracestate_has_no_line_ends() {
 fn tracestate_lists() {
     assert_eq!(state(&["rojo=00f067aa0ba902b7,congo=t61rcWkgMzE"]).as_deref(), Some("rojo=00f067aa0ba902b7,congo=t61rcWkgMzE"));
     assert_eq!(state(&["a=1 , b=2", "c@sys=3"]).as_deref(), Some("a=1 , b=2,c@sys=3"));
+    assert_eq!(state(&["1a=1,2b@sys=3"]).as_deref(), Some("1a=1,2b@sys=3"), "a vendor whose key begins with a digit costs nobody the list");
     assert_eq!(state(&["a=1,,"]).as_deref(), Some("a=1,,"));
     let thirty_two: Vec<String> = (0..32).map(|i| format!("k{i}=v")).collect();
     assert!(state(&[&thirty_two.join(",")]).is_some(), "as many as a list may have");

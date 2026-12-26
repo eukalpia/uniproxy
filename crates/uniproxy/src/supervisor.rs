@@ -13,6 +13,7 @@
 //!   reports ready, the old worker is told to finish gracefully. A new worker that fails to start
 //!   leaves the old one serving.
 //! - SIGTERM / SIGINT: forwarded to the worker (graceful shutdown); the master exits with it.
+//! - With `-S` it takes commands, on threads that it never waits for, see [`master_cli`].
 //! - Addresses that are shared with other machines (`vrrp`) are the master's as well, see [`Vrrp`].
 
 use std::ffi::OsStr;
@@ -21,7 +22,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::fs::File;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant};
 use uniproxy_addr::Addr;
 use uniproxy_config::model::ListenOptions;
 use uniproxy_core::udp::handover;
+use uniproxy_io::ferry::{self, Ferry};
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{ListenOpts, Sock};
 use uniproxy_io::unix::SocketFile;
@@ -37,6 +39,7 @@ use uniproxy_quic::generation::{self, Generation, Generations};
 
 use crate::certs::{Files, wants_https};
 use crate::cli::{self, Args};
+use crate::master_cli::{self, Desk, Proc};
 use crate::notify::{self, Systemd};
 use crate::vrrp::{self, Vrrp};
 use crate::{http3, log_forward, sockopts, udp_listeners};
@@ -108,6 +111,22 @@ fn kill_all_and_exit() -> ! {
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
+/// The next reload does not wait for the clients of the worker that it replaces.
+static HARD: AtomicBool = AtomicBool::new(false);
+
+/// Passes an order on to the master. `false`: it is stopping, which a reload that comes right after does not undo.
+fn order(sig: i32) -> bool {
+    SIGNAL.try_update(Ordering::SeqCst, Ordering::SeqCst, |s| (s == 0 || s == libc::SIGHUP).then_some(sig)).is_ok()
+}
+
+/// What SIGHUP does; with `is_hard` the connections of the old worker are closed as soon as the new one serves.
+pub(crate) fn order_reload(is_hard: bool) -> bool {
+    if is_hard {
+        HARD.store(true, Ordering::SeqCst);
+    }
+    order(libc::SIGHUP)
+}
+
 /// Waits before the next start. `false`: an order has come meanwhile, which is not to wait for the end of
 /// the pause.
 fn rests(pause: Duration, systemd: &mut Systemd) -> bool {
@@ -140,10 +159,8 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     let main = main.into_iter().filter_map(|(first, opts, open)| Some((first.filter(|_| open)?, opts)));
     let more = l.more.iter().map(|m| (&m.address, &m.opts));
     wanted.extend(main.chain(more).flat_map(|(first, opts)| opts.all(first).map(move |a| (a, threads, opts))));
-    let admin_opts = l.admin.as_ref().map(|a| crate::services::admin_unix_opts(a, &l.admin_opts).0);
-    if let (Some(a), Some(opts)) = (&l.admin, &admin_opts) {
-        wanted.push((a, 1, opts));
-    }
+    let admin: Vec<_> = crate::admin::addresses(config).collect();
+    wanted.extend(admin.iter().map(|(a, opts)| (*a, 1, opts)));
     wanted.extend(config.tcp.iter().map(|t| (&t.listen, threads, &t.listen_opts)));
     let plain = ListenOptions::default();
     wanted.extend(config.log_forwards.iter().flat_map(|f| &f.bind).map(|a| (a, threads, &plain)));
@@ -250,6 +267,11 @@ struct Worker {
     link: Link,
     /// Reloads that this worker has outlived, once it is replaced (`mworker-max-reloads`).
     reloads: u32,
+    since: Instant,
+    /// For the commands that are for it.
+    line: Option<Arc<Ferry>>,
+    /// Since when it is to end without waiting for its clients.
+    hurries: Option<Instant>,
 }
 
 impl Worker {
@@ -259,6 +281,28 @@ impl Worker {
 
     fn signal(&mut self, sig: i32) {
         signal(&mut self.process, sig);
+    }
+
+    /// In every round. One that was told to stop has time to say its last words, and not more.
+    fn hurry(&mut self) {
+        let Some(late) = self.hurries.map(|since| since.elapsed()) else { return };
+        if late > Duration::from_secs(5) {
+            self.signal(libc::SIGKILL);
+        } else if late > Duration::from_millis(100)
+            // Once: from then on it needs no line.
+            && let Some(line) = self.line.take()
+        {
+            master_cli::line::hurry(&line);
+        }
+    }
+
+    fn entry(&self) -> Proc {
+        Proc { pid: self.id(), reloads: self.reloads, since: self.since, line: self.line.clone() }
+    }
+
+    /// The same for one that has been replaced: it takes no more commands.
+    fn old_entry(&self) -> Proc {
+        Proc { line: None, ..self.entry() }
     }
 }
 
@@ -281,6 +325,10 @@ struct Workers {
     master_id: String,
     /// Where a worker reads the state of the shared addresses.
     vrrp: Option<(&'static str, RawFd)>,
+    /// The master takes commands for them.
+    has_lines: bool,
+    /// What the last one said before it served, or gave up. Only with a line.
+    said: String,
 }
 
 impl Workers {
@@ -295,13 +343,20 @@ impl Workers {
         let (of_sessions, mut more) = next.as_ref().map(handover::Next::pass_on).unzip();
         command.env_remove(handover::ENV).envs(of_sessions.map(|text| (handover::ENV, text)));
         more.get_or_insert_default().extend(self.vrrp.map(|(_, fd)| fd));
+        // (A worker without a line serves all the same.)
+        let line = self.has_lines.then(|| ferry::pair().ok()).flatten();
+        let its = line.as_ref().map(|(_, its)| master_cli::line::number(its));
+        command.env_remove(master_cli::line::ENV).envs(its.map(|fd| (master_cli::line::ENV, fd.to_string())));
+        more.get_or_insert_default().extend(its);
         let started = start_worker(command, &listeners.fds(), more.unwrap_or_default(), text, place, why);
         if started.is_err() {
             self.forget(generation);
         }
+        let line = line.map(|(ours, _)| Arc::new(ours));
+        self.said = line.as_deref().map(master_cli::line::heard).unwrap_or_default();
         let (process, link) = started?;
         self.sessions.is_of(next);
-        Ok(Worker { process, generation, link: Link::new(link), reloads: 0 })
+        Ok(Worker { process, generation, link: Link::new(link), reloads: 0, since: Instant::now(), line, hurries: None })
     }
 
     /// The worker with this number has ended.
@@ -417,8 +472,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                                 kill_all_and_exit();
                             }
                         }
-                        // A reload that comes right after the order to stop does not undo it.
-                        let _ = SIGNAL.try_update(Ordering::SeqCst, Ordering::SeqCst, |s| (s == 0 || s == libc::SIGHUP).then_some(sig));
+                        order(sig);
                     }
                 }
             }
@@ -429,7 +483,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     // addresses from it, and the file of the state.
     let args_of_worker = cli::of_worker(std::env::args().skip(1), args.threads);
     let master_id = uniproxy_acl::fetch::uuid_v7().ok_or("master_id: the clock is before 1970")?;
-    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), sessions: handover::Line::default(), master_id, vrrp: None };
+    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), sessions: handover::Line::default(), master_id, vrrp: None, has_lines: args.master.is_some(), said: String::new() };
     // The text that the worker runs with.
     let mut text: Arc<str> = args.source.read()?.into();
     let config = args.source.parse(&text)?;
@@ -442,6 +496,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     let plan = vrrp.prepare(&config)?;
     let mut listeners = Listeners::default().with(&config, args)?;
     drop(config);
+    let (mut desk, counter) = Desk::open(args.master.as_deref())?;
     workers.vrrp = vrrp.env(&plan);
     // What a process before this one has left on the interfaces goes at once.
     vrrp.apply(plan);
@@ -454,6 +509,11 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     }
     vrrp.serves(worker.id());
     note!("master {} running worker {}", std::process::id(), worker.id());
+    desk.ends(true, &workers.said);
+    desk.shows([worker.entry()].into_iter());
+    if let Some(counter) = counter {
+        counter.serve();
+    }
     let mut systemd = Systemd::from_env();
     systemd.ready();
     let mut pauses = Pauses::begin(Instant::now());
@@ -464,6 +524,8 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(50));
         systemd.alive();
         vrrp.tend();
+        desk.shows(std::iter::once(worker.entry()).chain(retiring.iter().map(Worker::old_entry)));
+        retiring.iter_mut().for_each(Worker::hurry);
         for i in (0..retiring.len()).rev() {
             if !matches!(retiring[i].process.try_wait(), Ok(None)) {
                 let old = retiring.swap_remove(i);
@@ -475,6 +537,10 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         match SIGNAL.swap(0, Ordering::SeqCst) {
             0 => {}
             libc::SIGHUP => {
+                desk.begins();
+                let is_hard = HARD.swap(false, Ordering::SeqCst);
+                workers.said.clear();
+                let mut is_good = false;
                 note!("reloading {}", args.source.name());
                 match args.source.read().and_then(|text| Next::of(text, args, &listeners, &mut vrrp)) {
                     Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
@@ -486,13 +552,14 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                             Ok(new) => {
                                 vrrp.apply(plan);
                                 vrrp.serves(new.id());
-                                (text, failed) = (new_text, false);
+                                (text, failed, is_good) = (new_text, false, true);
                                 listeners = open; // addresses no longer wanted close with the old worker
                                 keeper = Keeper::of(&config, args);
                                 note!("reloaded: worker {} replaces {}", new.id(), worker.id());
                                 // Nobody reads its last answer: it must not overwrite the newer state.
                                 let mut old = std::mem::replace(&mut worker, new);
                                 old.signal(libc::SIGTERM);
+                                old.hurries = is_hard.then(Instant::now);
                                 retiring.push(old);
                                 pauses.started(Instant::now());
                                 // Those that outlive too many reloads are killed: `mworker-max-reloads`.
@@ -513,6 +580,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                         }
                     }
                 }
+                desk.ends(is_good, &workers.said);
             }
             sig => {
                 note!("signal {sig}: stopping the worker");
@@ -592,7 +660,7 @@ mod tests {
                     sites:\n  a.test:\n    tls: off\n    to: a:1\n  \"*@x\":\n    to: a:1\n\
                     tcp:\n  - {listen: \"10.0.0.101:25\", to: \"b:1\"}\n  - {listen: \"10.0.0.1:25\", to: \"b:1\"}\n  - {listen: \":26\", to: \"b:1\"}\nudp:\n  - {listen: \"10.0.0.100:53\", to: \"b:1\"}\n";
         let config = uniproxy_config::from_yaml(text, "t.yaml").unwrap();
-        let args = Args { source: crate::cli::Source::Inline(text.into()), check: false, ca_cert: false, threads: 1, no_supervisor: false };
+        let args = Args { source: crate::cli::Source::Inline(text.into()), check: false, ca_cert: false, threads: 1, no_supervisor: false, master: None };
         let port_and_free = |(place, _, opts): &Want| (place.to_string(), opts.freebind);
         let all: Vec<_> = addresses(&config, &args).unwrap().iter().map(port_and_free).collect();
         let free: Vec<&str> = all.iter().filter(|(_, free)| *free).map(|(place, _)| place.as_str()).collect();
@@ -604,7 +672,7 @@ mod tests {
     fn an_address_with_many_sockets_is_not_given_to_a_listener_with_one() {
         let text = "listen: { admin: \"127.0.0.1:2\" }\ntcp:\n  - {listen: \"127.0.0.1:1\", to: \"b:1\"}\n";
         let config = uniproxy_config::from_yaml(text, "t.yaml").unwrap();
-        let args = Args { source: crate::cli::Source::Inline(text.into()), check: false, ca_cert: false, threads: 2, no_supervisor: false };
+        let args = Args { source: crate::cli::Source::Inline(text.into()), check: false, ca_cert: false, threads: 2, no_supervisor: false, master: None };
         let opened = |count: usize| {
             let open = addresses(&config, &args).unwrap().into_iter().map(|(place, n, opts)| {
                 let any = Place::Stream("127.0.0.1:0".parse().unwrap());

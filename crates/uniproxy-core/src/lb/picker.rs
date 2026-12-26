@@ -9,13 +9,15 @@ use std::time::Duration;
 
 use uniproxy_config::model::Affinity;
 
+use crate::stick::rules::Named;
 use super::Algo;
 use super::hashed::{HashMethod, bound};
 use super::keys::{client_key, mix64};
 use super::lease::Lease;
 use super::list::Seat;
 use super::pool::Pool;
-use super::queue::{Joined, Patience, Waiting};
+use super::queue::{Joined, Patience, Takes, Waiting};
+use super::ranks::Stay;
 use super::server::Server;
 use super::strategy::RrState;
 use super::tables::Table;
@@ -39,7 +41,7 @@ pub enum Meant<'a> {
     /// The value of a persistence cookie.
     Cookie(&'a [u8]),
     /// What a stick table keeps ([`Server::stick_id`]).
-    Stick(i32),
+    Stick(Named),
 }
 
 impl Meant<'_> {
@@ -47,7 +49,7 @@ impl Meant<'_> {
         match self {
             Meant::Number(n) => server.number() == n,
             Meant::Cookie(value) => !value.is_empty() && server.cookie_id().is_some_and(|id| *id == *value),
-            Meant::Stick(id) => server.stick_id() == id,
+            Meant::Stick(named) => named.is(server),
         }
     }
 }
@@ -174,14 +176,14 @@ impl Picker {
     }
 
     /// Как [`Picker::pick`], но если все доступные серверы заняты, ждёт в очереди пула, общей для всех
-    /// потоков, до `queue_timeout`. Ожидание отменяется вместе с future.
+    /// потоков, сколько говорит `stay`. Ожидание отменяется вместе с future.
     pub async fn pick_wait(
         &self,
         client: impl Into<Option<IpAddr>>,
         avoid: &[u64],
-        queue_timeout: Duration,
+        stay: impl Into<Stay>,
     ) -> Result<Lease, PickError> {
-        self.pick_wait_keyed(client, None, avoid, queue_timeout).await
+        self.pick_wait_keyed(client, None, avoid, stay).await
     }
 
     /// `prefer-last-server`: the server with this [`number`](Server::number), if the balancer could
@@ -189,7 +191,7 @@ impl Picker {
     pub fn pick_again(&self, number: u64, avoid: &[u64]) -> Option<Lease> {
         let servers = self.servers();
         let at = servers.iter().position(|s| s.number() == number && s.usable() && !avoid.contains(&number))?;
-        match self.for_one(&Seat::new(&servers, at), false, |s| s.usable(), Patience::None) {
+        match self.for_one(&Seat::new(&servers, at), Server::usable, Patience::None) {
             Joined::Has(lease) => Some(lease),
             Joined::Nothing | Joined::Waits(_) => None,
         }
@@ -218,17 +220,22 @@ impl Picker {
     pub fn place_at(&self, name: &str, addr: std::net::SocketAddr) -> Option<Lease> {
         let servers = self.servers();
         let at = servers.iter().position(|s| s.name() == name && s.addr().inet() == Some(addr))?;
-        match self.for_one(&Seat::new(&servers, at), true, |_| true, Patience::None) {
+        match self.for_one(&Seat::new(&servers, at), |_| true, Patience::None) {
             Joined::Has(lease) => Some(lease),
             Joined::Nothing | Joined::Waits(_) => None,
         }
     }
 
     /// A place on a server which [`Picker::find`] has found. If it has none, waits
-    /// for one up to `limit`. `None`: the balancer is to choose, because the server has gone away
+    /// for one as `stay` says. `None`: the balancer is to choose, because the server has gone away
     /// meanwhile or as many wait for it as may (`maxqueue`).
-    pub async fn wait_for(&self, server: &Seat, forced: bool, limit: Duration) -> Result<Option<Lease>, PickError> {
-        match self.for_one(server, forced, |s| forced || s.takes_its_own(), Patience::Waits) {
+    pub async fn wait_for(&self, server: &Seat, forced: bool, stay: impl Into<Stay>) -> Result<Option<Lease>, PickError> {
+        self.wait_while(server, if forced { |_| true } else { Server::takes_its_own }, stay.into()).await
+    }
+
+    /// The same, as long as the server is one that the request `takes`.
+    async fn wait_while(&self, server: &Seat, takes: Takes, Stay { limit, priority }: Stay) -> Result<Option<Lease>, PickError> {
+        match self.for_one(server, takes, Patience::Waits(priority)) {
             Joined::Has(lease) => Ok(Some(lease)),
             Joined::Nothing | Joined::Waits(None) => Ok(None),
             Joined::Waits(Some(waiting)) => self.wait(waiting, limit).await,
@@ -241,18 +248,18 @@ impl Picker {
         client: impl Into<Option<IpAddr>>,
         key: Option<u64>,
         avoid: &[u64],
-        limit: Duration,
+        stay: impl Into<Stay>,
     ) -> Result<Lease, PickError> {
-        let client = client.into();
+        let (client, stay) = (client.into(), stay.into());
         if self.pool.hash.affinity != Affinity::MaxConn
             && let Some(key) = self.key_of(client, key)
         {
-            return self.wait_for_own(key, avoid, limit).await;
+            return self.wait_for_own(key, avoid, stay).await;
         }
-        let got = match self.for_any(client, key, avoid, Patience::Waits) {
+        let got = match self.for_any(client, key, avoid, Patience::Waits(stay.priority)) {
             Joined::Has(lease) => Some(lease),
             Joined::Nothing | Joined::Waits(None) => None,
-            Joined::Waits(Some(waiting)) => self.wait(waiting, limit).await?,
+            Joined::Waits(Some(waiting)) => self.wait(waiting, stay.limit).await?,
         };
         got.ok_or(PickError::NoServer)
     }
@@ -260,21 +267,26 @@ impl Picker {
     /// What a balancer that hashes goes by; `None` for the others, and for a request without it.
     fn key_of(&self, client: Option<IpAddr>, key: Option<u64>) -> Option<u64> {
         match self.pool.algo {
-            Algo::Source => client.map(client_key),
+            Algo::Source => client.map(|ip| client_key(ip.to_canonical())),
             Algo::Hash => key,
             _ => None,
         }
     }
 
     /// The server that `key` belongs to, for which it waits when that one is full (`hash.affinity`).
-    async fn wait_for_own(&self, key: u64, avoid: &[u64], limit: Duration) -> Result<Lease, PickError> {
-        // The server may leave the pool while it is waited for, and then the key belongs to another. The
+    async fn wait_for_own(&self, key: u64, avoid: &[u64], stay: Stay) -> Result<Lease, PickError> {
+        // The server may be taken out of service while it is waited for, and then the key belongs to another. The
         // request does not get more time by that.
-        let by = uniproxy_rt::now() + limit;
+        let by = uniproxy_rt::now() + stay.limit;
         for _ in 0..=self.servers().len() {
             let seat = self.own_seat(key, avoid)?;
-            if let Some(lease) = self.wait_for(&seat, false, by.saturating_duration_since(uniproxy_rt::now())).await? {
+            let left = Stay { limit: by.saturating_duration_since(uniproxy_rt::now()), ..stay };
+            if let Some(lease) = self.wait_while(&seat, Server::usable, left).await? {
                 return Ok(lease);
+            }
+            // As many wait for it as may, and with `always` the key does not go to another: to look again gives the same.
+            if self.pool.hash.affinity == Affinity::Always && seat.usable() && seat.queue_is_full() {
+                break;
             }
         }
         Err(PickError::QueueFull)
@@ -319,10 +331,9 @@ impl Picker {
         self.pool.join_any(avoid, patience, || self.attempt(client, key, avoid))
     }
 
-    /// A place on the server of `seat`, for one who is new. `takes`: whether that one may have it.
-    fn for_one(&self, seat: &Seat, forced: bool, takes: impl Fn(&Server) -> bool, patience: Patience) -> Joined<'_> {
-        let takes = || !seat.is_gone() && takes(seat);
-        if !takes() {
+    /// A place on the server of `seat`, for one who is new, if that is one that it `takes`.
+    fn for_one(&self, seat: &Seat, takes: Takes, patience: Patience) -> Joined<'_> {
+        if seat.is_gone() || !takes(seat) {
             return Joined::Nothing;
         }
         if self.pool.queued_for_any() == 0
@@ -331,7 +342,7 @@ impl Picker {
         {
             return Joined::Has(self.has(lease));
         }
-        self.pool.join_one(seat, forced, takes, patience)
+        self.pool.join_one(seat, takes, patience)
     }
 
     /// One place more is held.

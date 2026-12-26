@@ -142,6 +142,11 @@ fn a_runtime_line_reaches_every_tcp_listener_that_uses_the_file() {
 
     let rows = api(admin, TOKEN, "show ssl sni");
     assert_eq!(rows.matches("new.test").count(), 2, "one row per listener: {rows}");
+    let of_one = api(admin, TOKEN, &format!("show ssl sni -f tcp:127.0.0.1:{a}"));
+    assert!(of_one.matches("new.test").count() == 1 && of_one.contains(&format!("\ntcp:127.0.0.1:{a}/")), "{of_one}");
+    assert_eq!(api(admin, TOKEN, "show ssl sni -f nobody"), "Couldn't find the specified frontend!\n");
+    // They hold for centuries.
+    assert_eq!(api(admin, TOKEN, "show ssl sni -A -t 30d").lines().count(), 1);
 
     api(admin, TOKEN, "del ssl crt-list web.list new.pem");
     assert_ne!(seen(a, "new.test"), Some(new.der.clone()), "gone from the first listener");

@@ -55,23 +55,26 @@ struct Turn {
     due: Instant,
 }
 
-/// Looks up the targets `share` of `table`, all of them at once to begin with.
-pub(super) fn start(table: Arc<Table>, share: Vec<usize>, lookup: Arc<Lookup>, pace: Pace) -> Arc<dyn Asker> {
+/// Will look up the targets `share` of `table`, all of them at once to begin with.
+pub(super) fn prepare(table: Arc<Table>, share: Vec<usize>, lookup: Arc<Lookup>, pace: Pace) -> Arc<dyn Asker> {
     let now = Instant::now();
     let turns: Vec<Turn> = share.into_iter().map(|target| Turn { target, busy: false, again: false, last: None, due: now }).collect();
-    let threads = turns.len().min(THREADS);
-    let system = Arc::new(System { table, lookup, pace, plan: Mutex::new(Plan { turns, stop: false }), due: Condvar::new() });
-    for _ in 0..threads {
-        let system = system.clone();
-        let thread = std::thread::Builder::new().name("uniproxy-names".into()).stack_size(512 * 1024);
-        if let Err(e) = thread.spawn(move || system.run()) {
-            note!("cannot start a thread to look up names: {e}");
-        }
-    }
-    system
+    Arc::new(System { table, lookup, pace, plan: Mutex::new(Plan { turns, stop: false }), due: Condvar::new() })
 }
 
 impl Asker for System {
+    fn begin(self: Arc<Self>) -> Result<(), String> {
+        let threads = self.plan().turns.len().min(THREADS);
+        for _ in 0..threads {
+            let system = self.clone();
+            let thread = std::thread::Builder::new().name("uniproxy-names".into()).stack_size(512 * 1024);
+            if let Err(e) = thread.spawn(move || system.run()) {
+                note!("cannot start a thread to look up names: {e}");
+            }
+        }
+        Ok(())
+    }
+
     fn hurry(&self, target: usize) {
         let mut plan = self.plan();
         let Some(turn) = plan.turns.iter_mut().find(|t| t.target == target) else { return };
@@ -126,10 +129,13 @@ impl System {
 
     fn look_up(&self, i: usize) {
         self.table.asking(i);
-        let (Target::One { host, port } | Target::Each { host, port, .. }) = &self.table.targets()[i] else {
-            unreachable!("the system is not asked about SRV records")
+        let (host, port) = match &self.table.targets()[i].target {
+            Target::One { host, port } | Target::Each { host, port, .. } => (host, *port),
+            // (Each of them has a port of its own.)
+            Target::Apart { host, .. } => (host, 0),
+            Target::Srv { .. } => unreachable!("the system is not asked about SRV records"),
         };
-        match (self.lookup)(host, *port) {
+        match (self.lookup)(host, port) {
             Ok(list) if !list.is_empty() => self.table.learn(i, Found::Addrs(list), None),
             Ok(_) => self.table.learn(i, Found::Nothing, Some("no addresses".into())),
             Err(e) => self.table.learn(i, Found::Nothing, Some(e.to_string())),

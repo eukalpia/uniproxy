@@ -15,7 +15,7 @@ use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name", "id", "guid", "non_stick", "redirect"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "resolve", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "pool_max_conn", "pool_purge_delay", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name", "id", "guid", "non_stick", "redirect"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -203,7 +203,9 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, around: &Around<'_>) -
         }
         out.push((backend, item.pos));
     }
-    Some(out.into_iter().map(|(b, _)| b).collect())
+    let mut out: Vec<Backend> = out.into_iter().map(|(b, _)| b).collect();
+    super::server_resolve::part(&mut out);
+    Some(out)
 }
 
 /// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
@@ -309,6 +311,14 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                 Some(e) => plain_typed(d, &e.value, "ожидалось -1 или целое число от 0", parse_max_reuse),
                 None => Some(None),
             };
+            let pool_max_conn = match get(entries, "pool_max_conn") {
+                Some(e) => super::proxy::decode_pool_max_conn(d, &e.value).map(Some),
+                None => Some(None),
+            };
+            let pool_purge_delay = match get(entries, "pool_purge_delay") {
+                Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
+                None => Some(None),
+            };
             let non_stick = match get(entries, "non_stick") {
                 Some(e) => bool_value(d, &e.value),
                 None => Some(false),
@@ -357,14 +367,6 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
             let (addr, srv) = addr?;
             let (tls, own_tls) = tls?;
             let (send_proxy, proxy_v2) = introduction?;
-            if max_reuse?.is_some() && http2? {
-                d.err(
-                    node.pos,
-                    "max_reuse с HTTP/2 к серверу не поддерживается: общее соединение не закрывается по счётчику",
-                    Some("уберите max_reuse или server по HTTP/1.1".into()),
-                );
-                return None;
-            }
             if strict? && max_connections?.is_none() {
                 d.err(node.pos, "strict_max_connections без max_connections ничего не ограничивает", Some("добавьте max_connections".into()));
                 return None;
@@ -381,6 +383,10 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
             if replicas != Replicas::One && !check_replicas(d, entries, &addr, node.pos) {
                 return None;
             }
+            let resolve = match get(entries, "resolve") {
+                Some(e) => Some(super::server_resolve::decode_server_resolve(d, &e.value, &addr, replicas)?),
+                None => None,
+            };
             let own_socket = own_socket?;
             if !leads_to(d, own_socket.as_deref().unwrap_or(&around.socket), &addr, node.pos) {
                 return None;
@@ -402,6 +408,7 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     name: name_of?,
                     minconn: minconn?,
                     replicas,
+                    resolve,
                     send_proxy,
                     proxy_v2,
                     disabled: disabled?,
@@ -411,6 +418,8 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     shutdown_when_down: shutdown_when_down?,
                     shutdown_backups_when_up: shutdown_backups_when_up?,
                     max_reuse: max_reuse?,
+                    pool_max_conn: pool_max_conn?,
+                    pool_purge_delay: pool_purge_delay?,
                     non_stick: non_stick?,
                     redirect: redirect?,
                     strict_max_connections: strict?,
@@ -506,7 +515,7 @@ fn websocket_h1(d: &mut Diags, node: &Node) -> Option<bool> {
 }
 
 /// `max_reuse`: -1 is no limit, otherwise the number of requests after the first one.
-fn parse_max_reuse(s: &str) -> Result<Option<u32>, ValueError> {
+pub(super) fn parse_max_reuse(s: &str) -> Result<Option<u32>, ValueError> {
     match s.parse::<i64>() {
         Ok(-1) => Ok(None),
         Ok(n) if (0..=i64::from(u32::MAX)).contains(&n) => Ok(Some(n as u32)),

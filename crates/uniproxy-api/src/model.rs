@@ -5,231 +5,25 @@ use std::collections::BTreeMap;
 
 use crate::command::ErrorSide;
 
-/// `show info` field names in HAProxy's order (`stat_cols_info` in `stats.c`). Output lists the
-/// fields a backend sets, in this order; a field name's position here is its typed-output index.
-pub const INFO_FIELDS: &[&str] = &[
-    "Name",
-    "Version",
-    "Release_date",
-    "Nbthread",
-    "Nbproc",
-    "Process_num",
-    "Pid",
-    "Uptime",
-    "Uptime_sec",
-    "Start_time_sec",
-    "Memmax_MB",
-    "Memmax_bytes",
-    "PoolAlloc_MB",
-    "PoolAlloc_bytes",
-    "PoolUsed_MB",
-    "PoolUsed_bytes",
-    "PoolFailed",
-    "Ulimit-n",
-    "Maxsock",
-    "Maxconn",
-    "Hard_maxconn",
-    "CurrConns",
-    "CumConns",
-    "CumReq",
-    "MaxSslConns",
-    "CurrSslConns",
-    "CumSslConns",
-    "Maxpipes",
-    "PipesUsed",
-    "PipesFree",
-    "ConnRate",
-    "ConnRateLimit",
-    "MaxConnRate",
-    "SessRate",
-    "SessRateLimit",
-    "MaxSessRate",
-    "SslRate",
-    "SslRateLimit",
-    "MaxSslRate",
-    "SslFrontendKeyRate",
-    "SslFrontendMaxKeyRate",
-    "SslFrontendSessionReuse_pct",
-    "SslBackendKeyRate",
-    "SslBackendMaxKeyRate",
-    "SslCacheLookups",
-    "SslCacheMisses",
-    "CompressBpsIn",
-    "CompressBpsOut",
-    "CompressBpsRateLim",
-    "ZlibMemUsage",
-    "MaxZlibMemUsage",
-    "Tasks",
-    "Run_queue",
-    "Idle_pct",
-    "node",
-    "description",
-    "Stopping",
-    "Jobs",
-    "Unstoppable Jobs",
-    "Listeners",
-    "ActivePeers",
-    "ConnectedPeers",
-    "DroppedLogs",
-    "BusyPolling",
-    "FailedResolutions",
-    "TotalBytesOut",
-    "TotalSplicedBytesOut",
-    "BytesOutRate",
-    "DebugCommandsIssued",
-    "CumRecvLogs",
-    "Build info",
-    "Tainted",
-    "TotalWarnings",
-    "MaxconnReached",
-    "BootTime_ms",
-    "Niced_tasks",
-    "CurrStreams",
-    "CumStreams",
-    "BlockedTrafficWarnings",
-    "PatternsAdded",
-    "PatternsFreed",
-    "NbThreadGroups",
-    "Master_id",
-    "Worker_id",
-    "FipsMode",
-    // Ours, after all of HAProxy's: its fields keep their numbers.
-    "CumIdleConnsEvicted",
-];
-
-/// `show stat` CSV columns, management.txt 9.1 static fields 0..=118, in order.
-pub const STAT_FIELDS: &[&str] = &[
-    "pxname",
-    "svname",
-    "qcur",
-    "qmax",
-    "scur",
-    "smax",
-    "slim",
-    "stot",
-    "bin",
-    "bout",
-    "dreq",
-    "dresp",
-    "ereq",
-    "econ",
-    "eresp",
-    "wretr",
-    "wredis",
-    "status",
-    "weight",
-    "act",
-    "bck",
-    "chkfail",
-    "chkdown",
-    "lastchg",
-    "downtime",
-    "qlimit",
-    "pid",
-    "iid",
-    "sid",
-    "throttle",
-    "lbtot",
-    "tracked",
-    "type",
-    "rate",
-    "rate_lim",
-    "rate_max",
-    "check_status",
-    "check_code",
-    "check_duration",
-    "hrsp_1xx",
-    "hrsp_2xx",
-    "hrsp_3xx",
-    "hrsp_4xx",
-    "hrsp_5xx",
-    "hrsp_other",
-    "hanafail",
-    "req_rate",
-    "req_rate_max",
-    "req_tot",
-    "cli_abrt",
-    "srv_abrt",
-    "comp_in",
-    "comp_out",
-    "comp_byp",
-    "comp_rsp",
-    "lastsess",
-    "last_chk",
-    "last_agt",
-    "qtime",
-    "ctime",
-    "rtime",
-    "ttime",
-    "agent_status",
-    "agent_code",
-    "agent_duration",
-    "check_desc",
-    "agent_desc",
-    "check_rise",
-    "check_fall",
-    "check_health",
-    "agent_rise",
-    "agent_fall",
-    "agent_health",
-    "addr",
-    "cookie",
-    "mode",
-    "algo",
-    "conn_rate",
-    "conn_rate_max",
-    "conn_tot",
-    "intercepted",
-    "dcon",
-    "dses",
-    "wrew",
-    "connect",
-    "reuse",
-    "cache_lookups",
-    "cache_hits",
-    "srv_icur",
-    "src_ilim",
-    "qtime_max",
-    "ctime_max",
-    "rtime_max",
-    "ttime_max",
-    "eint",
-    "idle_conn_cur",
-    "safe_conn_cur",
-    "used_conn_cur",
-    "need_conn_est",
-    "uweight",
-    "agg_server_status",
-    "agg_server_status_check",
-    "agg_check_status",
-    "srid",
-    "sess_other",
-    "h1_sess",
-    "h2_sess",
-    "h3_sess",
-    "req_other",
-    "h1req",
-    "h2req",
-    "h3req",
-    "proto",
-    "priv_idle_cur",
-    "reqbin",
-    "reqbout",
-    "resbin",
-    "resbout",
-    "cache_hint_hits",
-];
-
-/// What a `show info` dump is made of: the fields a backend knows, by HAProxy name.
+/// What a `show info` dump is made of: the fields a backend knows, by the names of [`crate::fields::INFO`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Info {
     values: BTreeMap<&'static str, String>,
+    /// Those that are no whole numbers, for `show info float`.
+    fractions: BTreeMap<&'static str, String>,
 }
 
 impl Info {
-    /// Sets (or replaces) one field. Names outside [`INFO_FIELDS`] are kept but never printed.
+    /// Sets (or replaces) one field. A name that is no field is kept but never printed.
     pub fn set(&mut self, name: &'static str, value: impl Into<String>) {
         self.values.insert(name, value.into());
+    }
+
+    /// A number that has a fraction. It is whole unless `float` is asked for.
+    pub fn set_fraction(&mut self, name: &'static str, value: f64) {
+        self.set(name, (value as u64).to_string());
+        let text = format!("{value:.6}");
+        self.fractions.insert(name, text.trim_end_matches('0').trim_end_matches('.').to_owned());
     }
 
     /// The value of a field, if set.
@@ -237,12 +31,8 @@ impl Info {
         self.values.get(name).map(String::as_str)
     }
 
-    /// Set fields in HAProxy's display order, with their positions in [`INFO_FIELDS`].
-    pub fn ordered(&self) -> impl Iterator<Item = (usize, &'static str, &str)> + '_ {
-        INFO_FIELDS
-            .iter()
-            .enumerate()
-            .filter_map(move |(pos, name)| self.values.get(name).map(|v| (pos, *name, v.as_str())))
+    pub(crate) fn fraction(&self, name: &str) -> Option<&str> {
+        self.fractions.get(name).map(String::as_str)
     }
 }
 
@@ -316,6 +106,10 @@ impl StatRow {
     /// Sets a column by its 9.1 name.
     pub fn set(&mut self, name: &'static str, value: impl Into<String>) {
         self.values.insert(name, value.into());
+    }
+
+    pub fn unset(&mut self, name: &str) {
+        self.values.remove(name);
     }
 
     /// The value of a column, if set.
@@ -473,12 +267,27 @@ pub struct ErrorReport {
     pub data: Vec<u8>,
 }
 
-/// What `show activity` and `show threads` report: the worst event-loop lag over the threads
-/// and the overload level derived from it. HAProxy's per-thread counters have no equivalent.
+/// What `show activity` and `show threads` report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activity {
-    pub threads: usize,
-    pub loop_lag_max_ms: u64,
+    pub up: std::time::Duration,
     /// `normal`, `pressure` or `overload`.
     pub overload: &'static str,
+    /// The threads that serve clients, in their order.
+    pub threads: Vec<ThreadActivity>,
+}
+
+/// One thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadActivity {
+    /// Turns of its loop since it began, and the tasks that it has run in them.
+    pub loops: u64,
+    pub ran: u64,
+    /// Its tasks, and those that are ready to run.
+    pub tasks: usize,
+    pub ready: usize,
+    /// How much of its time it is at work, percent.
+    pub busy: u8,
+    /// How late its loop came to a timer the last time.
+    pub lag_ms: u64,
 }

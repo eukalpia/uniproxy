@@ -1,10 +1,12 @@
 //! A file gets another one in its place while somebody is about to read it, or to hear of it: what is known of the new one
 //! stays, and none is left that nobody knows.
 
+use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use uniproxy_cache::Served;
-use uniproxy_cache::disk::Disk;
+use uniproxy_cache::disk::{Disk, Host};
 use uniproxy_io::file::Disk as Wait;
 
 use crate::common::on_disk::*;
@@ -131,4 +133,66 @@ fn a_file_of_another_process_is_known_when_it_is_met() {
     one.look_again();
     is_all_known(&dir, &one);
     assert!(ask(&one, &page()).unwrap().1 == letters(120_000));
+}
+
+/// Another process puts two files in the place of the old one, one after the other, before that is removed here. On
+/// Linux the second one gets the number that the old one had, as soon as nobody has that open any more.
+#[test]
+fn a_new_file_with_the_number_of_the_old_one_stays() {
+    let dir = Temp::new("replaced-number");
+    let ((one, faults), other) = (disk_with(&dir), dir.disk(config(20 * MB)));
+    for n in 0..20 {
+        let len = 5000 + 100 * n;
+        replace(&one, &letters(len));
+        let (d, is_read) = (other.clone(), n % 2 == 0);
+        let (told, done) = channel();
+        // (One of the same length, if the file was open here when it was seen to be past.)
+        let latest = letters(if is_read { len } else { len + 1 });
+        let body = latest.clone();
+        set(&faults.before_stat, move || {
+            replace(&d, &letters(len));
+            replace(&d, &body);
+            told.send(()).unwrap();
+        });
+        if is_read {
+            assert!(read_when(&one, &faults, 1000, || ()).is_none(), "it is past by then");
+        } else {
+            page().lookup(&cache_on(&one), now() + 1000);
+        }
+        done.recv_timeout(Duration::from_secs(10)).unwrap();
+        wait_for("the one has done its work", || one.stats().files == 0);
+        put_on(&one, &Req::get("a.test", "/b"), &fresh(), b"after it");
+        assert!(ask(&other, &page()).is_some_and(|(_, body)| body == latest), "round {n}");
+        for disk in [&one, &other] {
+            change(disk);
+            Req::get("a.test", "/b").method("POST").invalidate(&cache_on(disk));
+        }
+        wait_for("all is gone", || dir.files().is_empty());
+    }
+}
+
+/// The directory has a file that is past. It is removed by the one thread while another one stores the next answer.
+#[test]
+fn what_is_stored_while_the_old_file_is_removed_is_there() {
+    let dir = Temp::new("replaced-between");
+    put_on(&dir.disk(config(20 * MB)), &page(), &fresh(), b"old");
+    let faults = Arc::new(Faults::default());
+    let started = Arc::new(OnceLock::<Disk>::new());
+    let there = started.clone();
+    set(&faults.after_stat, move || {
+        wait_for("it has started", || there.get().is_some());
+        let (told, done) = channel();
+        std::thread::spawn(move || {
+            put_on(there.get().unwrap(), &page(), &fresh(), b"new");
+            told.send(())
+        });
+        // (It has to wait for this one, or would be done long before.)
+        let _ = done.recv_timeout(Duration::from_millis(200));
+    });
+    let late = Host { now: || now() + 1000, ..HOST };
+    let disk = Disk::start("a.test", Box::new(Faulty(dir.dir(), faults)), config(20 * MB), &memory(), late).unwrap();
+    started.set(disk.clone()).unwrap();
+    until(&disk, |now| !now.loading && now.stored == 1);
+    assert!(ask(&disk, &page()).is_some_and(|(_, body)| body == b"new"));
+    is_all_known(&dir, &disk);
 }

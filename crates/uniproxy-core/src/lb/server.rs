@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, O
 use super::checked::Hurry;
 use super::dyncookie::{Cookie, Dynamic, DynamicCookies};
 use super::history::{History, Past};
+use super::idle::Idle;
 use super::kept::Kept;
 use super::lease::Held;
 use super::keys::name_key;
@@ -121,6 +122,8 @@ pub struct Server {
     pub(super) send_proxy: Introduction,
     /// HAProxy `max-reuse`; `None` — no limit.
     pub(super) max_reuse: Option<u32>,
+    /// Connections to it that wait for a request.
+    pub idle: Idle,
     non_stick: bool,
     /// HAProxy `redir`: GET and HEAD are answered with a redirect to this place, followed by the path.
     pub redirect: Option<Arc<str>>,
@@ -130,6 +133,8 @@ pub struct Server {
     pub(super) history: History,
     /// What the state file keeps of it, see [`super::kept`].
     pub(super) kept: Kept,
+    /// Where its checks go instead, see [`super::elsewhere`].
+    pub(super) elsewhere: Mutex<super::elsewhere::Elsewhere>,
     /// Агент сервера ответил `down`, `fail` или `stopped` (HAProxy `agent-check`).
     pub(super) agent_down: AtomicBool,
     /// The server has an agent check in its configuration.
@@ -231,12 +236,14 @@ impl Server {
             rooms: spec.strict.then(|| Arc::new(Rooms::new(spec.max_connections.unwrap_or(0)))),
             send_proxy: spec.send_proxy,
             max_reuse: spec.max_reuse,
+            idle: Idle::new(spec.idle),
             non_stick: spec.non_stick,
             redirect: spec.redirect,
             active: AtomicU32::new(0),
             up: AtomicBool::new(true),
             history: History::from(monotonic_ms()),
             kept: Kept::new(spec.disabled),
+            elsewhere: Mutex::default(),
             agent_down: AtomicBool::new(false),
             agent_configured: AtomicBool::new(false),
             agent_enabled: AtomicBool::new(true),
@@ -358,6 +365,11 @@ impl Server {
         self.place.name()
     }
 
+    /// What the resolver of its name knows it by.
+    pub(crate) fn asked_as(&self) -> &str {
+        self.place.asked_as()
+    }
+
     /// Its host and port as a `Host` or an `:authority` has them, for a request of our own.
     pub fn authority(&self) -> String {
         self.place.authority()
@@ -404,6 +416,17 @@ impl Server {
             }
             Change::Gone => note!("server {name} is gone: its name has no address for it"),
         });
+        self.refresh_cookie();
+    }
+
+    /// The same for one that nobody uses yet: as if it had been made with these addresses. It has not come back, and
+    /// there is nothing to tell.
+    pub(crate) fn begin_at(&self, list: Vec<SocketAddr>) {
+        {
+            let _turn = self.turn();
+            let _ = self.place.set(list);
+        }
+        self.pass_on_quietly();
         self.refresh_cookie();
     }
 
@@ -478,6 +501,11 @@ impl Server {
     /// It does not change when servers come and go.
     pub fn stick_id(&self) -> i32 {
         self.stick_id
+    }
+
+    /// The same, or that of the address that it has now.
+    pub fn stick_id_as(&self, by_address: bool) -> i32 {
+        if by_address { stick_id(&self.addr().to_string()) } else { self.stick_id }
     }
 
     /// Меняет лимит соединений; 0 — без лимита. Новые места достаются тем, кто ждёт.
@@ -581,6 +609,11 @@ impl Server {
     /// How far its health check goes; `None`: nothing checks it.
     pub fn check_layer(&self) -> Option<CheckLayer> {
         CheckLayer::from_u8(self.checked.load(Relaxed))
+    }
+
+    /// Forgets how many checks have failed and how often it went down.
+    pub fn clear_past(&self) {
+        self.history.clear();
     }
 
     pub fn past(&self) -> Past {
@@ -739,6 +772,11 @@ impl Server {
     /// Requests that wait for this server and no other.
     pub fn queued(&self) -> usize {
         self.own_queue.now()
+    }
+
+    /// The most that may wait for it (`maxqueue`); 0: any number.
+    pub fn max_queued(&self) -> u32 {
+        self.maxqueue
     }
 
     /// Whether as many wait for it as may (`maxqueue`).

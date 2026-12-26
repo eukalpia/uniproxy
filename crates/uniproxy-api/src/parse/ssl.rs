@@ -67,3 +67,25 @@ pub(super) fn parse_cert(verb: &str, rest: &[&str], payload: Option<&str>) -> Co
         _ => invalid(format!("'{verb} ssl cert': unexpected arguments.")),
     }
 }
+
+/// `[-f <frontend>] [-A] [-t <offset>]`, as `cli_parse_show_sni` reads them. (`-t` counts with `-A` only.)
+pub(super) fn parse_sni(words: &[&str]) -> Command {
+    let (mut frontend, mut is_expired, mut offset) = (None, false, std::time::Duration::ZERO);
+    let mut rest = words.iter();
+    while let Some(word) = rest.next() {
+        match *word {
+            "-A" => is_expired = true,
+            "-f" => match rest.next() {
+                Some(name) => frontend = Some((*name).to_string()),
+                None => return invalid("'-f' requires a frontend name!"),
+            },
+            "-t" => match rest.next().map(|time| super::duration(time, 1_000_000)) {
+                Some(Some(time)) if !time.is_zero() => offset = time,
+                Some(_) => return invalid("'-t' expects a positive value"),
+                None => return invalid("'-t' requires an offset argument!"),
+            },
+            _ => return invalid("Invalid parameters, 'show ssl sni' only supports '-f', '-A' or '-t' options!"),
+        }
+    }
+    Command::ShowSslSni { frontend, expired: is_expired.then_some(offset) }
+}

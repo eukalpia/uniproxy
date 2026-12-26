@@ -51,7 +51,7 @@ fn a_handshake_keeps_only_what_a_rule_asked_for() {
         assert_eq!(kept(), Keep::default());
         let (s, c) = both_sides(&l, addr, cfg.clone(), client_cfg.clone()).await;
         assert!(s.client_hello().is_none());
-        assert!(s.peer_chain_der().is_none());
+        assert!(s.client_chain().is_none());
         assert!(s.presented().unwrap().name().is_none());
         assert!(c.sent_sni().is_none());
 

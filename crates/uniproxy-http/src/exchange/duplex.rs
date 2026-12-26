@@ -84,11 +84,15 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     }
 
     let started = Instant::now();
-    let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
+    // `option independent-streams`: what goes to one side does not count as a word of it. The server has its
+    // time from now on, whatever is still on its way to it.
+    let (client_alone, server_alone) = (times.tunnel.client_alone, times.tunnel.server_alone);
+    let head_by = server_alone.then(|| started + times.request);
+    let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(head_by), answered: Cell::new(false) };
     let limits = BodyLimits {
         framing: &w.svc.limits,
         max: plan.max_body,
-        idle: Idle::between(times.client, times.idle).sharing(&between.moved).at(&request.pace, Way::Up),
+        idle: Idle::between(times.client, times.idle).sharing(&between.moved, client_alone).at(&request.pace, Way::Up),
         trailers: conn.server.takes_trailers(),
     };
     let waits_for_100 = plan.expect_continue && request.sent == 0;
@@ -122,7 +126,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
                 false if waits_for_100 && between.moved.get() == started => Asked::HeadOnly,
                 false => Asked::Partly,
             };
-            let idle = times.towards_client().sharing(&between.moved);
+            let idle = times.towards_client().sharing(&between.moved, server_alone);
             respond(&mut to, plan, route, Answered { conn: &conn, from: &from, buf, head_len, asked, idle, pace: &request.pace }, pages, ex).await
         });
         let mut sent: Option<Result<(), BodyError>> = None;
@@ -135,7 +139,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
                 match &r {
                     Ok(()) => {
                         between.sent.set(true);
-                        between.head_by.set(Some(now + times.request));
+                        between.head_by.set(head_by.or(Some(now + times.request)));
                     }
                     // A server that stops reading may have answered already (413, 401): that
                     // answer is better than ours.

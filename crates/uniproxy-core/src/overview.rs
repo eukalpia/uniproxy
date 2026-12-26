@@ -8,6 +8,7 @@ use uniproxy_stats::{Admin, BackendId, BuildError, Registry, ServerState, Snapsh
 
 use crate::gate::Gate;
 use crate::lb::{AdminState, NameTaken, Pool, Server, ServerSpec, Stays};
+use crate::sockets::Socket;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -34,6 +35,8 @@ pub struct Overview {
     pub frontends: Vec<Arc<Gate>>,
     /// Backends that have servers, in the order of the counters.
     pub backends: Vec<Backend>,
+    /// The addresses of frontends that are counted one by one (HAProxy `option socket-stats`).
+    pub sockets: Vec<Arc<Socket>>,
 }
 
 #[derive(Clone)]

@@ -112,9 +112,9 @@ pub struct Staple<'a> {
 }
 
 impl Staple<'_> {
-    /// The certificate in PEM `cert` with its key, and all this.
-    pub(crate) fn on(&self, cert: &[u8], key: &[u8], now: i64) -> Result<crate::cert::Certified, Error> {
-        let mut certified = crate::cert::certified_from_pem(cert, key)?;
+    /// The certificate in PEM `cert` with its key, for `sites`, and all this.
+    pub(crate) fn on(&self, cert: &[u8], key: &[u8], sites: &[String], now: i64) -> Result<crate::cert::Certified, Error> {
+        let mut certified = crate::cert::certified_for(cert, key, sites)?;
         certified.ocsp_update = self.update;
         if let Some(issuer) = self.issuer {
             let issuer = CertificateDer::from_pem_slice(issuer).map_err(|e| Error::Pem(format!("issuer: {e}")))?;
@@ -200,7 +200,7 @@ impl ListenerCerts {
 
     /// As [`add_stapled`](Self::add_stapled), with what the configuration says of this file's OCSP.
     pub fn add_with(&self, name: &str, cert: &[u8], key: &[u8], sites: &[String], staple: Staple<'_>, now: i64) -> Result<Vec<String>, Error> {
-        let certified = staple.on(cert, key, now)?;
+        let certified = staple.on(cert, key, sites, now)?;
         let others = sites.iter().filter(|s| !certified.covers(s)).cloned().collect();
         self.all.state().book.put(self.shelf, name, certified, sites);
         Ok(others)

@@ -65,11 +65,7 @@ fn resolver(d: &mut Diags, entries: &[Entry], base: &Resolver) -> Option<Resolve
         None => Some(u32::from(base.packet_size)),
     };
     let prefer = match get(entries, "prefer") {
-        Some(e) => typed(d, &e.value, |s| match s {
-            "ipv4" => Ok(IpFamily::V4),
-            "ipv6" => Ok(IpFamily::V6),
-            _ => Err(ValueError { message: format!("prefer: ipv4 или ipv6, а не \"{s}\""), hint: None }),
-        }),
+        Some(e) => decode_family(d, &e.value),
         None => Some(base.prefer),
     };
     let networks = match get(entries, "networks") {
@@ -89,6 +85,15 @@ fn resolver(d: &mut Diags, entries: &[Entry], base: &Resolver) -> Option<Resolve
         networks: networks?,
         packet_size: packet_size? as u16,
         hold: hold?,
+    })
+}
+
+/// `prefer`
+pub(super) fn decode_family(d: &mut Diags, node: &Node) -> Option<IpFamily> {
+    typed(d, node, |s| match s {
+        "ipv4" => Ok(IpFamily::V4),
+        "ipv6" => Ok(IpFamily::V6),
+        _ => Err(ValueError { message: format!("prefer: ipv4 или ipv6, а не \"{s}\""), hint: None }),
     })
 }
 

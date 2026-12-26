@@ -2,12 +2,12 @@
 //! HAProxy's `server-state-file`).
 //!
 //! A process reads the file while it builds its services, before any check or request, and before
-//! it drops its rights or enters a chroot. The file is written by the master, never by a worker:
+//! it drops its rights or enters a chroot. The file is written by the master, which does neither, and never by a worker:
 //! a worker answers over its link (see `uniproxy_io::link`) with the text of its state. At a
 //! reload the master asks the running worker before it starts the new one, so the new one reads
 //! what the old one had; at a stop the worker answers without being asked. In between the master
 //! asks every few seconds and writes what has changed, for a crash gives no time to. A worker
-//! without a master (`--no-supervisor`) writes the file itself, when it stops.
+//! without a master (`--no-supervisor`) writes the file itself, when it stops; so with a chroot it reads it in there, too.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read};
@@ -44,40 +44,54 @@ pub(crate) fn path_of(config: &ServerStateFile, dir: Option<&Path>) -> PathBuf {
     }
 }
 
-/// Reads the file into the servers of `overviews` and keeps them, to answer for the file when the
-/// process stops or is replaced. A file that is missing, broken or too big changes nothing but
-/// what the warnings say. `tasks` are the health checks of each pool: they give the thresholds.
-pub(crate) fn start(config: &ServerStateFile, dir: Option<&Path>, overviews: Vec<Overview>, tasks: &[(Arc<Pool>, Checks)]) {
-    let path = path_of(config, dir);
-    load(&path, None, &overviews, tasks);
-    let _ = KEEP.set(Keep { path, save: config.save, overviews });
+/// A file, as it was read: that is done while this process has its rights still, and before the servers have the
+/// addresses of their names.
+pub(crate) struct Loaded {
+    path: PathBuf,
+    /// For the servers of this backend alone.
+    only: Option<String>,
+    content: Result<Option<(Vec<u8>, Duration)>, String>,
 }
 
-/// The routes and TCP pools with a state file of their own (`server_state`): each file is read into
-/// the servers of its own pool, by its statistics name. They are read only; the process does not
-/// write them.
-pub(crate) fn start_pools(files: &[(String, std::path::PathBuf)], dir: Option<&Path>, overviews: &[Overview], tasks: &[(Arc<Pool>, Checks)]) {
-    for (name, file) in files {
+/// The file of the configuration.
+pub(crate) fn read_own(config: &ServerStateFile, dir: Option<&Path>) -> Loaded {
+    let path = path_of(config, dir);
+    Loaded { content: read(&path), path, only: None }
+}
+
+/// The files of the routes and TCP pools that have one of their own (`server_state`): each is for the servers of its
+/// own pool, by its statistics name. The process does not write them.
+pub(crate) fn read_pools(files: Vec<(String, PathBuf)>, dir: Option<&Path>) -> Vec<Loaded> {
+    let of = |(name, file): (String, PathBuf)| {
         let path = match dir {
             Some(d) if file.is_relative() => d.join(file),
-            _ => file.clone(),
+            _ => file,
         };
-        load(&path, Some(name), overviews, tasks);
-    }
+        Loaded { content: read(&path), path, only: Some(name) }
+    };
+    files.into_iter().map(of).collect()
 }
 
-/// Reads `path` and applies it to the servers of the backend `only` (all when `None`). A file that
-/// is missing, broken or too big changes nothing but what the warnings say.
-fn load(path: &Path, only: Option<&str>, overviews: &[Overview], tasks: &[(Arc<Pool>, Checks)]) {
-    match read(path) {
-        Ok(None) => note!("server state: {} does not exist yet; the servers start as configured", path.display()),
-        Err(e) => note!("warning: server state {}: {e}; the servers start as configured", path.display()),
-        Ok(Some((bytes, age))) => match state_file::read(&bytes) {
-            Ok(file) => apply_file(path, &file, age, overviews, tasks, only),
-            Err(Refused::Empty) => note!("server state {}: the file is empty", path.display()),
-            Err(Refused::Version) => note!("warning: server state {}: not a version 1 state file; ignored", path.display()),
-            Err(Refused::TooBig) => note!("warning: server state {}: bigger than {MAX_FILE} bytes; ignored", path.display()),
-        },
+/// Keeps the servers of `overviews`, to answer for the file when the process stops or is replaced.
+pub(crate) fn keep(config: &ServerStateFile, dir: Option<&Path>, overviews: Vec<Overview>) {
+    let _ = KEEP.set(Keep { path: path_of(config, dir), save: config.save, overviews });
+}
+
+impl Loaded {
+    /// Applies it to the servers of `overviews`, before any check or request. A file that is missing, broken or too big
+    /// changes nothing but what the warnings say. `tasks` are the health checks of each pool: they give the thresholds.
+    pub(crate) fn apply(&self, overviews: &[Overview], tasks: &[(Arc<Pool>, Checks)]) {
+        let (path, only) = (&self.path, self.only.as_deref());
+        match &self.content {
+            Ok(None) => note!("server state: {} does not exist yet; the servers start as configured", path.display()),
+            Err(e) => note!("warning: server state {}: {e}; the servers start as configured", path.display()),
+            Ok(Some((bytes, age))) => match state_file::read(bytes) {
+                Ok(file) => apply_file(path, &file, *age, overviews, tasks, only),
+                Err(Refused::Empty) => note!("server state {}: the file is empty", path.display()),
+                Err(Refused::Version) => note!("warning: server state {}: not a version 1 state file; ignored", path.display()),
+                Err(Refused::TooBig) => note!("warning: server state {}: bigger than {MAX_FILE} bytes; ignored", path.display()),
+            },
+        }
     }
 }
 

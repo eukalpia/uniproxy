@@ -16,13 +16,17 @@ fn names_are_lowercased_and_checked() {
         vec!["bad-.example.com"],
         vec!["under_score.example.com"],
         vec!["double..dot.com"],
-        vec!["192.0.2.1"],
+        vec!["192.0.2"],
+        vec!["192.0.2.1.5"],
+        vec!["2001:DB8::1", "2001:db8:0::1"],
         vec!["example.com", "EXAMPLE.com"],
         vec![""],
         vec!["a.b"].into_iter().chain(std::iter::repeat_n("x.com", 100)).collect::<Vec<_>>(),
     ] {
         assert!(validate_names(&bad, false).is_err(), "accepted {bad:?}");
     }
+    assert_eq!(validate_names(&["192.0.2.1", "2001:DB8:0::1", "A.test"], false).unwrap(), ["192.0.2.1", "2001:db8::1", "a.test"]);
+    assert!(validate_names(&["192.0.2.1"], true).is_err(), "no record of the DNS proves an address");
     let long = format!("{}.com", "a".repeat(64));
     assert!(validate_names(&[long.as_str()], false).is_err());
 }

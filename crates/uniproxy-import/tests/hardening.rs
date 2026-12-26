@@ -145,16 +145,26 @@ fn chroot_is_run_chroot_and_a_required_verification_is_silent() {
 }
 
 #[test]
-fn bind_namespace_is_an_error() {
-    let src = "frontend web\n\
-        \x20   bind :8080 namespace blue\n\
-        \x20   mode http\n\
-        \x20   default_backend app\n\
-backend app\n\
-        \x20   mode http\n\
-        \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(has_error(&d, 2, "namespace"), "{d:#?}");
+fn network_namespaces_go_with_the_listener_and_the_servers() {
+    let src = |of_server: &str| format!("frontend web\n    bind :8080 namespace blue\n    mode http\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080 {of_server}\n");
+    let (cfg, _) = ok(&src("namespace red"));
+    assert_eq!(cfg.listen.http_opts.namespace.as_deref(), Some("blue"));
+    let uniproxy_config::model::Action::Proxy(p) = &cfg.sites[0].routes[0].action else { panic!("no proxy") };
+    assert_eq!(p.backends[0].socket_as(&p.server_socket).namespace.as_deref(), Some("red"));
+    assert_eq!(ok(&src("")).0.listen.https_opts.namespace, None);
+    // What would go elsewhere than it says is an error.
+    assert!(has_error(&fail(&src("namespace *")), 7, "PROXY"));
+}
+
+/// Without any effect on what is served: a warning that says why, and the rest is there.
+#[test]
+fn what_is_said_of_the_scheduler_is_left_out() {
+    let src = "frontend web\n    bind :8080 nice 5 thread 1/all\n    mode http\n    http-request set-nice 10 if { path /slow }\n    http-request set-header x-a b\n    default_backend app\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\n";
+    let (cfg, d) = ok(src);
+    for (line, word) in [(2, "\"nice\""), (2, "--threads"), (4, "set-nice")] {
+        assert!(d.iter().any(|x| x.line == line && x.message.contains(word)), "{line} {word}: {d:#?}");
+    }
+    assert!(!format!("{:?}", cfg.sites).contains("set-nice") && format!("{:?}", cfg.sites).contains("x-a"));
 }
 
 /// Warnings of a configuration that imports.

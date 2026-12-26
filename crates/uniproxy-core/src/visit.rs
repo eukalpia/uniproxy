@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_rt::Handle;
-use uniproxy_rules::{DoLog, Edits, LogLevel, Packets, Vars};
+use uniproxy_rules::{DoLog, Edits, LogLevel, Packets, Priority, Vars};
 
 use crate::agents::SpoeStreamState;
 use crate::front_rules::Guest;
@@ -61,6 +61,8 @@ pub struct Visit {
     pub said: Said,
     /// What the rules want of the packets to the server.
     pub packets: Packets,
+    /// Its place among those who wait for a server, as the rules want it.
+    pub priority: Priority,
     /// The variables that the rules have set, of any scope: a client is one session, and one
     /// transaction.
     pub vars: Vars,
@@ -126,6 +128,7 @@ impl Reported {
             datagrams: None,
             said: Said::default(),
             packets: Packets::default(),
+            priority: Priority::default(),
             vars,
             spoe: None,
             later: RefCell::default(),

@@ -170,7 +170,7 @@ impl ServedCerts {
 
     /// As [`crt_register`](Self::crt_register), with what the line says of the OCSP of its certificate.
     pub fn crt_register_with(&self, name: &str, cert: &[u8], key: &[u8], staple: Staple<'_>, now: i64) -> Result<bool, Error> {
-        let certified = staple.on(cert, key, now)?;
+        let certified = staple.on(cert, key, &[], now)?;
         Ok(self.state().book.register_line(name, certified))
     }
 

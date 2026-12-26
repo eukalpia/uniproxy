@@ -4,13 +4,13 @@
 //! a slow authority does not hold up the others.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use uniproxy_acme::{AcmeClient, AcmeConfig, CertRow, ChallengeStore, ChallengeType, Control, KeyCurve, RootsChoice, expiry_and_renewal, needs_renewal, pair_paths, temporary};
+use uniproxy_acme::{AcmeClient, AcmeConfig, CertRow, ChallengeStore, ChallengeType, Control, KeyCurve, ProviderConfig, Request, RootsChoice, expiry_and_renewal, needs_renewal, pair_paths, temporary};
 use uniproxy_config::model::{AcmeChallengeType, AcmeKeyCurve, AcmeSection};
 use uniproxy_rt::{self as rt, note};
 use uniproxy_tls::{ListenerCerts, ServedCerts};
@@ -18,11 +18,17 @@ use uniproxy_tls::{ListenerCerts, ServedCerts};
 use super::eab;
 use super::dns_txt;
 use super::files::Files;
+use super::on_demand::Shared;
+use super::on_demand::engine::Engine;
+use super::providers::{self, Providers};
+use super::renewals::{Renewals, TOO_NEW};
 
 const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 /// The section of the `tls.acme_*` keys, as `acme status` shows it.
 pub(super) const DEFAULT_SECTION: &str = "default";
 const RECHECK: Duration = Duration::from_secs(12 * 3600);
+/// Between two rounds of a section, whatever its authority asks for.
+const SOONEST: Duration = Duration::from_secs(60);
 /// How often the task looks for due rounds and for requests from `acme renew`.
 const TICK: Duration = Duration::from_secs(1);
 /// After a failed round the pause doubles from this, up to `RETRY_MAX`, so that a name that keeps
@@ -30,16 +36,41 @@ const TICK: Duration = Duration::from_secs(1);
 const RETRY_BASE: Duration = Duration::from_secs(10 * 60);
 const RETRY_MAX: Duration = Duration::from_secs(6 * 3600);
 
+/// What orders have left in the DNS is looked for at the start, a little later (a worker that was replaced has gone
+/// by then), and then after each hour.
+const SWEEPS: [Duration; 3] = [Duration::ZERO, Duration::from_secs(300), Duration::from_secs(3600)];
+
 /// The runtime's view of the ACME tasks: `acme status`, `acme renew`, `acme challenge_ready`.
-pub(crate) struct AcmeRuntime(pub(crate) Control);
+pub(crate) struct AcmeRuntime {
+    control: Control,
+    on_demand: Option<Arc<Shared>>,
+}
+
+impl AcmeRuntime {
+    /// The certificates on demand that are served now, after those of the configuration.
+    fn rows_on_demand(&self) -> Vec<uniproxy_api::acme::AcmeRow> {
+        use uniproxy_api::acme::{AcmeRow, AcmeState};
+        let Some(shared) = &self.on_demand else { return Vec::new() };
+        let mut all = shared.all();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        let row = |(name, kept): (String, Arc<super::on_demand::Kept>)| {
+            let due = kept.due.load(std::sync::atomic::Ordering::Relaxed);
+            let scheduled = (due != i64::MAX).then_some(due);
+            let state = match scheduled {
+                _ if shared.is_under_way(&name) => AcmeState::Running,
+                Some(_) => AcmeState::Scheduled,
+                None => AcmeState::Stopped,
+            };
+            AcmeRow { section: shared.sources[kept.source].section.clone(), name, state, expires: Some(kept.expires), scheduled }
+        };
+        all.into_iter().map(row).collect()
+    }
+}
 
 impl uniproxy_api::AcmeControl for AcmeRuntime {
     fn rows(&self) -> Vec<uniproxy_api::acme::AcmeRow> {
         use uniproxy_api::acme::{AcmeRow, AcmeState};
-        self.0
-            .rows()
-            .into_iter()
-            .map(|r| AcmeRow {
+        let of_config = self.control.rows().into_iter().map(|r| AcmeRow {
                 name: r.name,
                 section: r.section,
                 state: if r.running {
@@ -51,16 +82,17 @@ impl uniproxy_api::AcmeControl for AcmeRuntime {
                 },
                 expires: r.expires,
                 scheduled: r.scheduled,
-            })
-            .collect()
+            });
+        of_config.chain(self.rows_on_demand()).collect()
     }
 
     fn renew(&self, cert: &str) -> Result<String, String> {
-        self.0.request_renew(cert)
+        let on_demand = self.on_demand.as_ref().and_then(|shared| shared.renew(cert));
+        on_demand.unwrap_or_else(|| self.control.request_renew(cert))
     }
 
     fn challenge_ready(&self, cert: &str, domain: &str) -> Result<String, String> {
-        let left = self.0.challenge_ready(cert, domain)?;
+        let left = self.control.challenge_ready(cert, domain)?;
         Ok(format!("{left} authorization(s) still awaiting acknowledgement."))
     }
 }
@@ -79,8 +111,10 @@ pub(crate) struct Plan {
 pub(crate) struct Order {
     /// The certificate's name: its directory in the state, and its name in `acme status`.
     pub(crate) cert: String,
-    /// The names it is for; the first is the CN.
+    /// The names and IP addresses that it is for.
     pub(crate) domains: Vec<String>,
+    /// The label of the provider that proves it by dns-01, if its site has one (see [`providers`]).
+    pub(crate) provider: Option<String>,
     /// Served from the start as a self-signed certificate with this key, until the CA issues one
     /// (HAProxy's temporary pair for `acme`). `None`: nothing is served until it is issued.
     pub(crate) temporary: Option<KeyCurve>,
@@ -94,6 +128,14 @@ pub(super) struct Auto {
     pub(super) host: String,
     /// Where the site is: 0 for `listen.https`, then each of `listen.more`.
     pub(super) on: usize,
+    /// It has a provider of its own for dns-01.
+    pub(super) by_dns: bool,
+}
+
+impl Auto {
+    pub(super) fn of(site: &uniproxy_config::model::Site, section: &str, on: usize) -> Auto {
+        Auto { section: section.to_owned(), host: site.host.clone(), on, by_dns: site.dns_provider.is_some() }
+    }
 }
 
 pub(crate) struct Acme {
@@ -106,15 +148,15 @@ pub(crate) struct Acme {
     scheduler: bool,
     /// The servers of `dns`: where `challenge-ready dns` looks the TXT records up.
     dns: Vec<std::net::SocketAddr>,
+    /// Who writes the records of dns-01, by label.
+    providers: BTreeMap<String, ProviderConfig>,
+    on_demand: Option<Engine>,
 }
 
-/// The plans of the sections that the sites and the `crt_store` entries use, in the order of the
-/// configuration: `default` (the `tls.acme_*` keys) first. A host that a `crt_store` entry names is
-/// issued by that entry, not on its own; one that is at several addresses is issued once. `listeners`:
-/// their certificates, by [`Auto::on`]; an entry is served on `listen.https` as well.
-pub(super) fn plans(config: &uniproxy_config::Config, auto: &[Auto], listeners: &[Option<&ListenerCerts>], files: Files<'_>) -> Vec<Plan> {
+/// The settings of a section and the place where it keeps its state, both as the process uses them.
+fn sections<'a>(config: &'a uniproxy_config::Config, files: Files<'a>) -> impl Iterator<Item = (String, AcmeSection, PathBuf)> + 'a {
     let base = files.path(&config.tls.storage.clone().unwrap_or_else(default_storage));
-    let resolved = |mut settings: AcmeSection| {
+    let resolved = move |mut settings: AcmeSection| {
         settings.account_key = settings.account_key.map(|p| files.path(&p));
         if let Some(eab) = &mut settings.eab {
             eab.key_id_file = files.path(&eab.key_id_file);
@@ -122,21 +164,36 @@ pub(super) fn plans(config: &uniproxy_config::Config, auto: &[Auto], listeners: 
         }
         settings
     };
-    let sections = std::iter::once((DEFAULT_SECTION.to_string(), resolved(config.tls.default_acme()), base.clone())).chain(
-        config.acme.iter().map(|a| (a.name.clone(), resolved(a.section.clone()), base.join(&a.name))),
-    );
+    std::iter::once((DEFAULT_SECTION.to_string(), resolved(config.tls.default_acme()), base.clone())).chain(
+        config.acme.iter().map(move |a| (a.name.clone(), resolved(a.section.clone()), base.join(&a.name))),
+    )
+}
+
+/// A plan without orders for each of the sections that have certificates on demand.
+pub(super) fn plans_on_demand(config: &uniproxy_config::Config, shared: &Shared, files: Files<'_>) -> Vec<Plan> {
+    let plan = |wanted: &str| sections(config, files).find(|(name, ..)| name == wanted).map(|(name, settings, storage)| Plan { name, orders: Vec::new(), storage, settings });
+    // (The configuration has no site with a section that is not there.)
+    shared.sources.iter().filter_map(|s| plan(&s.section)).collect()
+}
+
+/// The plans of the sections that the sites and the `crt_store` entries use, in the order of the
+/// configuration: `default` (the `tls.acme_*` keys) first. A host that a `crt_store` entry names is
+/// issued by that entry, not on its own; one that is at several addresses is issued once. `listeners`:
+/// their certificates, by [`Auto::on`]; an entry is served on `listen.https` as well.
+pub(super) fn plans(config: &uniproxy_config::Config, auto: &[Auto], listeners: &[Option<&ListenerCerts>], files: Files<'_>) -> Vec<Plan> {
     let store = &config.tls.crt_store;
     let covered = |host: &str| store.iter().any(|e| e.domains.iter().any(|d| d == host));
     let certs = |on: BTreeSet<usize>| -> Vec<ListenerCerts> { on.into_iter().filter_map(|i| listeners.get(i).copied().flatten().cloned()).collect() };
     let of_entry = |domains: &[String]| certs(auto.iter().filter(|a| domains.contains(&a.host)).map(|a| a.on).chain([0]).collect());
-    sections
+    sections(config, files)
         .filter_map(|(name, settings, storage)| {
             let mut orders: Vec<Order> = store
                 .iter()
                 .filter(|e| e.section == name)
                 .map(|e| Order {
-                    cert: e.alias.clone().unwrap_or_else(|| e.domains.first().cloned().unwrap_or_default()),
-                    domains: e.domains.clone(),
+                    cert: e.cert_name(),
+                    domains: e.domains.iter().cloned().chain(e.ips.iter().map(|ip| ip.to_string())).collect(),
+                    provider: None,
                     temporary: Some(curve(e.key_curve)),
                     on: of_entry(&e.domains),
                 })
@@ -144,16 +201,17 @@ pub(super) fn plans(config: &uniproxy_config::Config, auto: &[Auto], listeners: 
                 .filter(|order| !order.on.is_empty())
                 .collect();
             // In the order of the sites.
-            let mut hosts: Vec<(&str, BTreeSet<usize>)> = Vec::new();
+            let mut hosts: Vec<(&str, BTreeSet<usize>, bool)> = Vec::new();
             let mut seen: HashMap<&str, usize> = HashMap::new();
             for a in auto.iter().filter(|a| a.section == name && !covered(&a.host)) {
                 let at = *seen.entry(&a.host).or_insert(hosts.len());
                 if at == hosts.len() {
-                    hosts.push((&a.host, BTreeSet::new()));
+                    hosts.push((&a.host, BTreeSet::new(), false));
                 }
                 hosts[at].1.insert(a.on);
+                hosts[at].2 |= a.by_dns;
             }
-            orders.extend(hosts.into_iter().map(|(host, on)| Order { cert: host.to_owned(), domains: vec![host.to_owned()], temporary: None, on: certs(on) }));
+            orders.extend(hosts.into_iter().map(|(host, on, by_dns)| Order { cert: host.to_owned(), domains: vec![host.to_owned()], provider: by_dns.then(|| providers::of_site(host)), temporary: None, on: certs(on) }));
             (!orders.is_empty()).then_some(Plan { name, orders, storage, settings })
         })
         .collect()
@@ -216,20 +274,32 @@ pub(super) fn asks_over_http(config: &uniproxy_config::Config, section: &str) ->
     challenge(config, section) == Some(AcmeChallengeType::Http01)
 }
 
+/// Whether the certificate of a site is proved without `listen.http`: by the provider that the site has, or as its
+/// section does it.
+pub(super) fn needs_http(config: &uniproxy_config::Config, site: &uniproxy_config::model::Site, section: &str) -> bool {
+    site.dns_provider.is_none() && asks_over_http(config, section)
+}
+
 /// The certificate chain and the key of `name` as they are now (see `uniproxy_acme::pair_paths`).
 fn cert_files(storage: &Path, name: &str) -> (PathBuf, PathBuf) {
     pair_paths(&storage.join(name))
 }
 
-fn now_secs() -> i64 {
+pub(super) fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Largest PEM file read from the ACME state directory or test CA root.
 const MAX_PEM_FILE: u64 = 64 << 20;
 
-fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(super) fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
     uniproxy_io::file::read_whole(path, MAX_PEM_FILE)
+}
+
+/// How long ago the file `path` was written. One of the future, or that cannot be seen, is old.
+pub(super) fn age(path: &Path) -> Duration {
+    let written = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    written.and_then(|at| at.elapsed().ok()).unwrap_or(Duration::MAX)
 }
 
 /// Takes the ACME certificates already on disk, and the temporary ones for the orders that have
@@ -255,7 +325,7 @@ fn serve_auto(orders: &[Order], storage: &Path) {
 }
 
 /// The pause after the `n`-th failed round in a row (`n` from 0): 10 minutes, doubled, at most 6 hours.
-fn retry_pause(n: u32) -> Duration {
+pub(super) fn retry_pause(n: u32) -> Duration {
     RETRY_BASE.checked_mul(1u32 << n.min(16)).unwrap_or(RETRY_MAX).min(RETRY_MAX)
 }
 
@@ -276,7 +346,22 @@ enum Round {
     NoRoom,
 }
 
+/// A round: what it has come to so far.
+struct Work<'a> {
+    plan: &'a Plan,
+    /// Made when the first certificate is ordered.
+    client: Option<AcmeClient>,
+    all_ok: bool,
+    no_room: bool,
+    changed: bool,
+}
+
 impl Plan {
+    /// The directory of the authority.
+    fn directory(&self) -> &str {
+        self.settings.ca.as_deref().unwrap_or(LETS_ENCRYPT)
+    }
+
     /// Whether the certificates of `orders` can be written where the section keeps them. A storage that is
     /// missing is made.
     fn has_room<'a>(&self, orders: impl IntoIterator<Item = &'a Order>) -> Result<(), String> {
@@ -288,6 +373,13 @@ impl Plan {
         };
         std::iter::once(self.storage.clone()).chain(of_names).try_for_each(try_dir)
     }
+}
+
+/// Test CAs (Pebble, a private ACME server) bring their own root.
+pub(super) fn roots() -> Result<RootsChoice, uniproxy_acme::Error> {
+    let Some(p) = std::env::var_os("UNIPROXY_ACME_CA_ROOT") else { return Ok(RootsChoice::WebPki) };
+    let pem = read_pem(Path::new(&p)).map_err(|e| uniproxy_acme::Error::Config(format!("UNIPROXY_ACME_CA_ROOT {}: {e}", Path::new(&p).display())))?;
+    Ok(RootsChoice::CustomCaPem(pem))
 }
 
 /// The state of a section while the task runs.
@@ -308,7 +400,7 @@ impl Section {
 
     /// A round of a section that is busy. If `moves`, the next one is due when it has ended, however that comes about.
     fn begins(&self, moves: bool) -> Running<'_> {
-        Running { section: self, moves, ended: Round::Failed }
+        Running { section: self, moves, ended: Round::Failed, next: None }
     }
 }
 
@@ -318,6 +410,8 @@ struct Running<'a> {
     section: &'a Section,
     moves: bool,
     ended: Round,
+    /// When something is due before the next ordinary round.
+    next: Option<i64>,
 }
 
 impl Drop for Running<'_> {
@@ -327,7 +421,8 @@ impl Drop for Running<'_> {
             let pause = match self.ended {
                 Round::Done => {
                     s.failures.set(0);
-                    RECHECK
+                    let until = self.next.map_or(RECHECK, |at| Duration::from_secs(u64::try_from(at - now_secs()).unwrap_or(0)));
+                    until.clamp(SOONEST, RECHECK)
                 }
                 Round::Failed => {
                     let n = s.failures.get();
@@ -360,7 +455,7 @@ impl Drop for Issuing<'_> {
 }
 
 /// Everything the rounds share, on this thread.
-struct Runner {
+pub(super) struct Runner {
     sections: Vec<Section>,
     challenges: ChallengeStore,
     control: Control,
@@ -369,12 +464,33 @@ struct Runner {
     waiting: RefCell<Vec<String>>,
     scheduler: bool,
     dns: Vec<std::net::SocketAddr>,
+    providers: Providers,
+    /// By the directory of the authority.
+    renewals: RefCell<HashMap<String, Rc<Renewals>>>,
+    /// The storages whose account is being read or made: of two that find none, one makes it.
+    accounts: RefCell<HashSet<PathBuf>>,
+}
+
+/// The account of a storage, until this is dropped.
+struct Account<'a>(&'a RefCell<HashSet<PathBuf>>, PathBuf);
+
+impl Drop for Account<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().remove(&self.1);
+    }
 }
 
 impl Acme {
     /// For the sections `plans`. Those with a certificate from before are served at once (after
     /// the caller publishes them).
-    pub(super) fn new(plans: Vec<Plan>, certs: Arc<ServedCerts>, scheduler: bool, dns: Vec<std::net::SocketAddr>) -> Acme {
+    pub(super) fn new(
+        plans: Vec<Plan>,
+        certs: Arc<ServedCerts>,
+        scheduler: bool,
+        dns: Vec<std::net::SocketAddr>,
+        providers: BTreeMap<String, ProviderConfig>,
+        on_demand: Option<Engine>,
+    ) -> Acme {
         let mut rows = Vec::new();
         for plan in &plans {
             serve_auto(&plan.orders, &plan.storage);
@@ -384,17 +500,18 @@ impl Acme {
                 if !scheduler {
                     scheduled = None;
                 }
-                let dns01 = plan.settings.challenge == AcmeChallengeType::Dns01;
+                // (With a provider there is nothing that an operator says.)
+                let dns01 = plan.settings.challenge == AcmeChallengeType::Dns01 && plan.settings.dns_provider.is_none() && order.provider.is_none();
                 rows.push(CertRow { name: order.cert.clone(), section: plan.name.clone(), running: false, expires, scheduled, dns01 });
             }
         }
-        Acme { challenges: ChallengeStore::new(), control: Control::new(rows), plans, certs, scheduler, dns }
+        Acme { challenges: ChallengeStore::new(), control: Control::new(rows), plans, certs, scheduler, dns, providers, on_demand }
     }
 
     /// The directories of the sections, for the user that will write there: `/var/lib` is closed to it. Called
     /// by root before it gives up its rights. What goes wrong is seen by [`Acme::check_storage`].
     pub(crate) fn make_storage(&self, uid: Option<u32>, gid: Option<u32>) {
-        for plan in &self.plans {
+        for plan in self.plans.iter().chain(self.on_demand.iter().flat_map(|e| &e.plans)) {
             let _ = uniproxy_io::file::make_dir_for(&plan.storage, uid, gid);
         }
     }
@@ -404,7 +521,7 @@ impl Acme {
     pub(crate) fn check_storage(&self, user: Option<&str>) {
         /// Certificates that are looked at: whoever is wrong about one is wrong about all, and there may be thousands.
         const SOME: usize = 20;
-        for plan in &self.plans {
+        for plan in self.plans.iter().chain(self.on_demand.iter().flat_map(|e| &e.plans)) {
             if let Err(e) = plan.has_room(plan.orders.iter().take(SOME)) {
                 let user = user.map_or_else(|| uniproxy_io::effective_uid().to_string(), str::to_owned);
                 note!(
@@ -417,9 +534,9 @@ impl Acme {
         }
     }
 
-    /// The control of the runtime commands. Taken before [`run`](Self::run) consumes the task.
-    pub(crate) fn control(&self) -> Control {
-        self.control.clone()
+    /// What the runtime commands act on. Taken before [`run`](Self::run) consumes the task.
+    pub(crate) fn runtime(&self) -> AcmeRuntime {
+        AcmeRuntime { control: self.control.clone(), on_demand: self.on_demand.as_ref().map(|e| e.shared.clone()) }
     }
 
     /// Schedules the rounds of every section. A round runs as a task of its own, one per section,
@@ -433,9 +550,18 @@ impl Acme {
             certs: self.certs,
             waiting: RefCell::new(Vec::new()),
             scheduler: self.scheduler,
+            providers: Providers::new(self.providers, self.dns.clone()),
             dns: self.dns,
+            renewals: RefCell::default(),
+            accounts: RefCell::default(),
         });
-        loop {
+        let storages = runner.sections.iter().map(|s| &s.plan).chain(self.on_demand.iter().flat_map(|e| &e.plans)).map(|p| p.storage.clone());
+        rt::spawn(runner.clone().sweep(storages.collect()));
+        if let Some(engine) = self.on_demand {
+            rt::spawn(engine.run(runner.clone()));
+        }
+        // (The next process has rounds of its own.)
+        while !rt::shutdown_requested() {
             let asked = runner.control.take_renew_requests();
             runner.waiting.borrow_mut().extend(asked);
             let now = now_secs();
@@ -469,15 +595,67 @@ impl Runner {
     async fn round(&self, i: usize, only: Option<Vec<String>>) {
         let section = &self.sections[i];
         let mut running = section.begins(only.is_none());
-        running.ended = self.issue_orders(&section.plan, only.as_deref()).await;
+        (running.ended, running.next) = self.issue_orders(&section.plan, only.as_deref()).await;
+    }
+
+    /// Takes away what orders have left behind in the DNS.
+    async fn sweep(self: Rc<Self>, storages: BTreeSet<PathBuf>) {
+        let last = SWEEPS[SWEEPS.len() - 1];
+        for pause in SWEEPS.into_iter().chain(std::iter::repeat(last)) {
+            rt::sleep(pause).await;
+            self.providers.sweep(storages.iter().map(PathBuf::as_path)).await;
+        }
+    }
+
+    /// When the certificates of a plan are renewed, by its authority.
+    pub(super) fn renewals(&self, plan: &Plan) -> Rc<Renewals> {
+        let url = plan.directory();
+        self.renewals.borrow_mut().entry(url.to_owned()).or_insert_with(|| Rc::new(Renewals::new(url.to_owned()))).clone()
+    }
+
+    /// Asks the authority when the certificate on demand `kept`, called `name`, is to be renewed.
+    pub(super) async fn ask_when(&self, plan: &Plan, name: &str, kept: &super::on_demand::Kept) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Ok(roots) = roots() else { return };
+        let renewals = self.renewals(plan);
+        let again = renewals.ask(&kept.leaf, name, &roots).await;
+        kept.ask_again.store(again.unwrap_or(i64::MAX), Relaxed);
+        if let Some(due) = renewals.due(&kept.leaf) {
+            kept.due.store(due, Relaxed);
+        }
+    }
+
+    /// Orders one certificate of `plan`. `provider`: the label of the one that proves it, if it is not that of the
+    /// section. `certs_dir`: where it is kept, if that is not the storage of the section.
+    pub(super) async fn order(&self, plan: &Plan, mut request: Request, provider: Option<&str>, certs_dir: Option<PathBuf>) -> Result<(), uniproxy_acme::Error> {
+        request.provider = provider.and_then(|label| self.providers.get(label));
+        self.client(plan, certs_dir).await?.order(request).await.map(drop)
+    }
+
+    /// One without sections, for the tests of what uses it.
+    #[cfg(test)]
+    pub(super) fn idle() -> Rc<Runner> {
+        Rc::new(Runner {
+            sections: Vec::new(),
+            challenges: ChallengeStore::new(),
+            control: Control::new(Vec::new()),
+            certs: Arc::default(),
+            waiting: RefCell::default(),
+            scheduler: true,
+            dns: Vec::new(),
+            providers: Providers::new(BTreeMap::new(), Vec::new()),
+            renewals: RefCell::default(),
+            accounts: RefCell::default(),
+        })
     }
 
     /// Refreshes the rows of `acme status` of `plan` from the files on disk.
     fn refresh_rows(&self, plan: &Plan) {
         for order in &plan.orders {
             let (cp, _) = cert_files(&plan.storage, &order.cert);
-            let (expires, scheduled) = read_pem(&cp).ok().and_then(|pem| expiry_and_renewal(&pem)).unzip();
-            let scheduled = scheduled.filter(|_| self.scheduler);
+            let pem = read_pem(&cp).unwrap_or_default();
+            let expires = expiry_and_renewal(&pem).map(|(expires, _)| expires);
+            let scheduled = self.renewals(plan).due(&pem).filter(|_| self.scheduler);
             self.control.update(&order.cert, |r| {
                 r.expires = expires;
                 r.scheduled = scheduled;
@@ -485,68 +663,115 @@ impl Runner {
         }
     }
 
-    async fn issue_orders(&self, plan: &Plan, only: Option<&[String]>) -> Round {
-        let mut client: Option<AcmeClient> = None;
-        let mut all_ok = true;
-        let mut no_room = false;
-        let mut changed = false;
+    /// Orders the certificates of `only`, or those that are due. With the end comes when something is due next.
+    async fn issue_orders(&self, plan: &Plan, only: Option<&[String]>) -> (Round, Option<i64>) {
+        let renewals = self.renewals(plan);
+        let stored = |order: &Order| read_pem(&cert_files(&plan.storage, &order.cert).0).ok();
+        let mut work = Work { plan, client: None, all_ok: true, no_room: false, changed: false };
         for order in &plan.orders {
-            let (cp, _) = cert_files(&plan.storage, &order.cert);
+            let old = stored(order);
             let wanted = match only {
                 Some(names) => names.contains(&order.cert),
-                None => !read_pem(&cp).is_ok_and(|pem| !needs_renewal(&pem, SystemTime::now())),
+                None => !old.as_deref().is_some_and(|pem| !needs_renewal(pem, SystemTime::now())),
             };
-            if !wanted {
-                continue;
+            if wanted && self.issue(&mut work, order, old.as_deref()).await.is_err() {
+                return (Round::Failed, None);
             }
-            let name = order.cert.as_str();
-            // An authority gives only so many certificates for the same names: none is asked for that would be lost.
-            if let Err(e) = plan.has_room([order]) {
-                note!("acme: {name}: {e}; its certificate is not ordered before that is put right");
-                no_room = true;
-                continue;
-            }
-            let issuing = Issuing::of(&self.control, name);
-            if client.is_none() {
-                match self.client(plan).await {
-                    Ok(c) => client = Some(c),
-                    Err(e) => {
-                        note!("acme: section {}: account at {}: {e}", plan.name, plan.settings.ca.as_deref().unwrap_or(LETS_ENCRYPT));
-                        return Round::Failed;
+        }
+        // Those that could wait: their authority may want them sooner. (After the others, for it is asked about each.)
+        let mut next: Option<i64> = None;
+        if only.is_none()
+            && let Ok(roots) = roots()
+        {
+            for order in &plan.orders {
+                let Some(pem) = stored(order).filter(|pem| !needs_renewal(pem, SystemTime::now())) else { continue };
+                if let Some(rest) = TOO_NEW.checked_sub(age(&cert_files(&plan.storage, &order.cert).0)) {
+                    let then = now_secs() + rest.as_secs() as i64 + 1;
+                    next = next.into_iter().chain([then]).chain(renewals.due(&pem)).min();
+                    continue;
+                }
+                let again = renewals.ask(&pem, &order.cert, &roots).await;
+                let due = renewals.due(&pem);
+                if due.is_some_and(|at| at <= now_secs()) {
+                    if self.issue(&mut work, order, Some(&pem)).await.is_err() {
+                        return (Round::Failed, None);
                     }
+                    continue;
                 }
+                next = next.into_iter().chain(again).chain(due).min();
             }
-            let c = client.as_mut().expect("client");
-            let domains: Vec<&str> = order.domains.iter().map(String::as_str).collect();
-            match c.issue_named(name, &domains).await {
-                Ok(_) => {
-                    note!("acme: certificate for {name} issued");
-                    note!("acme newcert {}", cp.display());
-                    changed = true;
-                }
-                Err(e) => {
-                    note!("acme: {name}: {e}");
-                    all_ok = false;
-                }
-            }
-            drop(issuing);
             self.refresh_rows(plan);
         }
-        if changed {
+        if work.changed {
             serve_auto(&plan.orders, &plan.storage);
             self.certs.publish();
         }
-        match (all_ok, no_room) {
+        let ended = match (work.all_ok, work.no_room) {
             (false, _) => Round::Failed,
             (true, true) => Round::NoRoom,
             (true, false) => Round::Done,
+        };
+        (ended, next)
+    }
+
+    /// Orders one certificate. `old`: the one that is there. An error: the authority itself cannot be used.
+    async fn issue(&self, work: &mut Work<'_>, order: &Order, old: Option<&[u8]>) -> Result<(), ()> {
+        let (plan, name) = (work.plan, order.cert.as_str());
+        // An authority gives only so many certificates for the same names: none is asked for that would be lost.
+        if let Err(e) = plan.has_room([order]) {
+            note!("acme: {name}: {e}; its certificate is not ordered before that is put right");
+            work.no_room = true;
+            return Ok(());
         }
+        let _issuing = Issuing::of(&self.control, name);
+        let client = match &mut work.client {
+            Some(client) => client,
+            none => match self.client(plan, None).await {
+                Ok(c) => none.insert(c),
+                Err(e) => {
+                    note!("acme: section {}: account at {}: {e}", plan.name, plan.directory());
+                    return Err(());
+                }
+            },
+        };
+        let request = Request {
+            cert: name.to_owned(),
+            names: order.domains.clone(),
+            provider: order.provider.as_deref().and_then(|label| self.providers.get(label)),
+            replaces: old.and_then(|pem| self.renewals(plan).replaced(pem)),
+        };
+        let is_asked_here = request.provider.is_none() && plan.settings.challenge != AcmeChallengeType::Dns01;
+        let ordered = client.order(request);
+        // The authority looks for its answer at our ports. When this process has been told to end they belong to the next
+        // one, which orders for itself: a validation that fails counts for the authority.
+        let ordered = if is_asked_here { rt::until_shutdown(std::pin::pin!(ordered)).await } else { Some(ordered.await) };
+        match ordered {
+            Some(Ok(_)) => {
+                note!("acme: certificate for {name} issued");
+                note!("acme newcert {}", cert_files(&plan.storage, name).0.display());
+                work.changed = true;
+            }
+            Some(Err(e)) => {
+                note!("acme: {name}: {e}");
+                work.all_ok = false;
+            }
+            None => return Err(()),
+        }
+        self.refresh_rows(plan);
+        Ok(())
     }
 
     /// The client of a section: its account is created or read here.
-    async fn client(&self, plan: &Plan) -> Result<AcmeClient, uniproxy_acme::Error> {
+    async fn client(&self, plan: &Plan, certs_dir: Option<PathBuf>) -> Result<AcmeClient, uniproxy_acme::Error> {
+        while !self.accounts.borrow_mut().insert(plan.storage.clone()) {
+            rt::sleep(Duration::from_millis(50)).await;
+        }
+        let _account = Account(&self.accounts, plan.storage.clone());
         let s = &plan.settings;
-        let mut cfg = AcmeConfig::new(s.ca.clone().unwrap_or_else(|| LETS_ENCRYPT.to_string()), plan.storage.clone(), self.challenges.clone());
+        let mut cfg = AcmeConfig::new(plan.directory(), plan.storage.clone(), self.challenges.clone());
+        cfg.certs_dir = certs_dir;
+        cfg.reuse_key = s.reuse_key;
+        cfg.provider = self.providers.get(&providers::of_section(&plan.name));
         cfg.contact = s.email.iter().map(|e| format!("mailto:{e}")).collect();
         cfg.profile = s.profile.clone();
         cfg.key_curve = curve(s.key_curve);
@@ -565,11 +790,7 @@ impl Runner {
         cfg.dns_check = s.dns_check;
         cfg.txt = Some(dns_txt::source(self.dns.clone()));
         cfg.vars = s.vars.clone();
-        // Test CAs (Pebble, a private ACME server) bring their own root.
-        cfg.roots = match std::env::var_os("UNIPROXY_ACME_CA_ROOT") {
-            Some(p) => RootsChoice::CustomCaPem(read_pem(Path::new(&p)).map_err(|e| uniproxy_acme::Error::Config(format!("UNIPROXY_ACME_CA_ROOT {}: {e}", Path::new(&p).display())))?),
-            None => RootsChoice::WebPki,
-        };
+        cfg.roots = roots()?;
         cfg.agree_to_terms = true;
         AcmeClient::new(cfg).await
     }
@@ -585,7 +806,7 @@ mod tests {
         let src = "tls: {acme_account_key: acct.key, acme_eab: {key_id_file: kid, mac_key_file: mac}, storage: st}\nsites:\n  a.example.com:\n    to: a:1\n";
         let cfg = uniproxy_config::from_yaml(src, "config.yaml").unwrap();
         let dir = Path::new("/etc/uniproxy");
-        let auto = [Auto { section: "default".into(), host: "a.example.com".into(), on: 0 }];
+        let auto = [Auto { section: "default".into(), host: "a.example.com".into(), on: 0, by_dns: false }];
         let plans = plans(&cfg, &auto, &[], Files::of(Some(dir)));
         let s = &plans[0].settings;
         assert_eq!(s.account_key, Some(PathBuf::from("/etc/uniproxy/acct.key")));
@@ -601,7 +822,7 @@ mod tests {
         let cfg = uniproxy_config::from_yaml(src, "config.yaml").unwrap();
         let all = Arc::<ServedCerts>::default();
         let listeners = [all.listener(), all.listener(), all.listener()];
-        let auto: Vec<Auto> = [("a", 0), ("a", 2), ("b", 1), ("d", 2)].map(|(h, on)| Auto { section: "default".into(), host: format!("{h}.example.com"), on }).into();
+        let auto: Vec<Auto> = [("a", 0), ("a", 2), ("b", 1), ("d", 2)].map(|(h, on)| Auto { section: "default".into(), host: format!("{h}.example.com"), on, by_dns: false }).into();
         let orders = |listeners: &[Option<&ListenerCerts>]| -> Vec<(String, usize)> {
             plans(&cfg, &auto, listeners, Files::of(None)).iter().flat_map(|p| &p.orders).map(|o| (o.cert.clone(), o.on.len())).collect()
         };

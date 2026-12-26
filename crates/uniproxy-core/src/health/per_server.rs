@@ -115,9 +115,9 @@ pub(super) fn needs_h2(probe: &Probe) -> bool {
     }
 }
 
-/// Whether a connection speaks HTTP/2 by ALPN: its probe does, or its link says `alpn h2`.
-pub(super) fn wants_h2(p: &CheckParams) -> bool {
-    p.alpn_h2 || needs_h2(&p.probe)
+/// Whether the TLS of a check offers something else than that of the traffic: HTTP/2, or what `alpn` says.
+pub(super) fn offers_its_own(p: &CheckParams) -> bool {
+    !p.alpn.is_empty() || needs_h2(&p.probe)
 }
 
 fn of_server(route: &CheckParams, host: Option<String>, b: &Backend, backend_tls: &BackendTls, tls: &mut TlsBuilder) -> Result<Option<CheckParams>, String> {
@@ -133,6 +133,10 @@ fn of_server(route: &CheckParams, host: Option<String>, b: &Backend, backend_tls
         p.send_proxy = own.send_proxy.or(p.send_proxy);
         p.socks4 = own.socks4.or(p.socks4);
         p.sni = own.sni.clone().or(p.sni);
+        if own.alpn.is_some() {
+            p.alpn = super::compile::protocols_of(own.alpn.as_deref());
+        }
+        p.reuse = own.reuse.unwrap_or(p.reuse);
         p.every = own.every.unwrap_or(p.every);
         p.timeout = own.timeout.unwrap_or(p.timeout);
         p.fastinter = own.fastinter.or(p.fastinter);
@@ -170,6 +174,9 @@ fn of_server(route: &CheckParams, host: Option<String>, b: &Backend, backend_tls
     let mut resolved = Vec::with_capacity(links.len());
     for link in links {
         let mut view = super::links::resolve(&p, link);
+        if !view.alpn.is_empty() && !wants_tls(view.tls, view.is_moved(), b.tls) {
+            return Err("alpn needs TLS on this connection".into());
+        }
         settle_tls(&mut view, b, backend_tls, tls)?;
         has_a_name(&view, b, backend_tls)?;
         resolved.push(view);
@@ -178,13 +185,12 @@ fn of_server(route: &CheckParams, host: Option<String>, b: &Backend, backend_tls
     Ok(Some(p))
 }
 
-/// The check's own TLS when the connection has none to use: HTTP/2 by ALPN takes TLS that offers
-/// `h2`, whatever the traffic speaks; a check to a server without TLS takes the route's TLS.
+/// The check's own TLS when the connection has none to use: one that offers what `alpn` says, or `h2` for a
+/// check over HTTP/2, whatever the traffic speaks; a check to a server without TLS takes the route's TLS.
 fn settle_tls(p: &mut CheckParams, b: &Backend, backend_tls: &BackendTls, tls: &mut TlsBuilder) -> Result<(), String> {
-    if p.alpn_h2 && !wants_tls(p.tls, p.is_moved(), b.tls) {
-        return Err("alpn h2 needs TLS on this connection".into());
-    }
-    if wants_h2(p) && wants_tls(p.tls, p.is_moved(), b.tls) {
+    if !p.alpn.is_empty() && wants_tls(p.tls, p.is_moved(), b.tls) {
+        p.own_tls = tls.offering(&Backend { tls: true, ..b.clone() }, backend_tls, p.alpn.to_vec())?;
+    } else if needs_h2(&p.probe) && wants_tls(p.tls, p.is_moved(), b.tls) {
         p.own_tls = tls.server(&Backend { tls: true, http2: true, ..b.clone() }, backend_tls)?;
     } else if !b.tls && wants_tls(p.tls, p.is_moved(), false) {
         p.own_tls = tls.server(&Backend { tls: true, ..b.clone() }, backend_tls)?;

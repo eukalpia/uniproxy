@@ -7,6 +7,7 @@
 //!
 //! Layers:
 //! - [`wire`]: RFC 1035 / 3596 / 2782 / 6891 message codec.
+//! - [`update`]: the message that changes a zone (RFC 2136).
 //! - [`validate`]: response checks (crate-internal).
 //! - [`resolver`]: the resolution state machine, hold rules and SRV slots.
 //! - [`resolv_conf`]: `parse-resolv-conf` reader.
@@ -22,6 +23,7 @@ mod resolver;
 mod rng;
 mod validate;
 pub mod txt;
+pub mod update;
 pub mod wire;
 
 pub use config::{

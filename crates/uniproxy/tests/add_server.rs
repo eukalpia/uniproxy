@@ -138,6 +138,7 @@ fn what_cannot_be_added_is_told_and_changes_nothing() {
         ("add server app/b 127.0.0.1:1 ssl ca-file /dev/zero", "within the configuration directory"),
         ("add server app/b 127.0.0.1:1 ssl ca-file ../escape.pem", "within the configuration directory"),
         ("add server app/b 127.0.0.1:1 ssl sni str(a),map(/etc/passwd)", "not allowed at runtime"),
+        ("add server app/b 127.0.0.1:1 ssl sni src,mmdb(/etc/passwd,city)", "not allowed at runtime"),
         ("del server app/b", "No such server."),
         ("del server nope/b", "No such backend."),
         ("disable server app/a; del server app/a", "cannot be removed at runtime due to other configuration elements"),

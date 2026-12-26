@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use uniproxy_config::Config;
 use uniproxy_rt::overload::MAX_THREADS;
 
+use crate::master_cli;
+
 pub(crate) const HELP: &str = "\
 uniproxy - reverse proxy and load balancer
 
@@ -22,6 +24,10 @@ Options:
       --to ADDR       servers for all requests: 127.0.0.1:3000, https://10.0.0.5, ...
       --listen ADDR   address for --to (default: :8080)
       --threads N     event-loop threads, 1024 at most (default: one per CPU)
+  -S, --master-socket ADDR[,OPTIONS]
+                      take commands for the master process there, as HAProxy does: show proc, reload,
+                      `@1 <command>` for the worker. ADDR: /run/uniproxy-master.sock (for its owner
+                      alone), or 127.0.0.1:9999. OPTIONS: mode,660 user,U group,G level,operator
       --no-supervisor one process: no reload and no restart after a crash
   -V, --version       print the version
   -h, --help          print this help
@@ -51,6 +57,8 @@ pub(crate) struct Args {
     pub threads: usize,
     /// Run a single process (no master): for containers whose runtime restarts it, or debugging.
     pub no_supervisor: bool,
+    /// The command socket of the master. A worker has it on its command line too, and leaves it alone.
+    pub master: Option<Box<master_cli::Spec>>,
 }
 
 /// Where the configuration comes from. It is read again on every reload.
@@ -109,7 +117,7 @@ pub(crate) fn of_worker(own: impl Iterator<Item = String>, threads: usize) -> Ve
 
 /// Parses the arguments (without the program name). `exists` tells whether a file is there.
 pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -> bool) -> Result<Command, String> {
-    let (mut config, mut to, mut listen) = (None, None, None);
+    let (mut config, mut to, mut listen, mut master) = (None, None, None, None);
     let (mut check, mut ca_cert, mut no_supervisor, mut threads) = (false, false, false, None);
     let mut args = args;
     while let Some(arg) = args.next() {
@@ -125,6 +133,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -
             "-c" | "--config" => config = Some(PathBuf::from(value("a file")?)),
             "--to" => to = Some(value("an address")?),
             "--listen" => listen = Some(value("an address")?),
+            "-S" | "--master-socket" => master = Some(Box::new(master_cli::Spec::parse(&value("an address")?)?)),
             "--threads" => {
                 let v = value("a number")?;
                 threads = Some(v.parse().ok().filter(|n| (1..=MAX_THREADS).contains(n)).ok_or(format!("bad --threads value: {v} (1 to {MAX_THREADS})"))?);
@@ -156,7 +165,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -
         return Err("--listen goes with --to; with a file, set listen: in it".into());
     }
     let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS)));
-    Ok(Command::Run(Args { source, check, ca_cert, threads, no_supervisor }))
+    Ok(Command::Run(Args { source, check, ca_cert, threads, no_supervisor, master }))
 }
 
 /// The configuration of `--to`: every request, whatever its host, goes to these servers.
@@ -210,6 +219,7 @@ mod tests {
             ("--threads 0", "bad --threads value: 0"),
             ("--threads 1025", "bad --threads value: 1025 (1 to 1024)"),
             ("--check=yes", "--check takes no value"),
+            ("-c a.yaml -S 10.0.0.1:9999", "no password"),
             ("-c a.yaml --to 127.0.0.1:1", "either -c or --to"),
             ("-c a.yaml --listen :1", "--listen goes with --to"),
         ] {

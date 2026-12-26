@@ -597,7 +597,9 @@ fn an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log() {
         format!(
             "  {name}:\n    to: [\"127.0.0.1:{backend}\"]\n    tls: {{ cert: {cert:?}, key: {key:?} }}\n    client_auth: {{ ca: {ca_file:?}{more} }}\n\
              \x20   http_request:\n      - 'deny deny_status 403 if {{ path /members }} {{ ssl_c_verify,x509_v_err_str -m str X509_V_ERR_CERT_HAS_EXPIRED }}'\n\
-             \x20     - 'set-header X-Errors \"%[ssl_c_err]/%[ssl_c_ca_err]/%[ssl_c_ca_err_depth]/%[ssl_c_verify]\"'\n"
+             \x20     - 'set-header X-Errors \"%[ssl_c_err]/%[ssl_c_ca_err]/%[ssl_c_ca_err_depth]/%[ssl_c_verify]\"'\n\
+             \x20     - 'set-header X-Way verified if {{ ssl_c_r_dn(cn) \"one CA\" }} {{ ssl_c_chain_der -m found }}'\n\
+             \x20     - 'set-header X-Way none unless {{ ssl_c_r_dn -m found }} or {{ ssl_c_chain_der -m found }}'\n"
         )
     };
     let text = format!(
@@ -613,11 +615,15 @@ fn an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log() {
     let expired = config(Some(&expired_client(&own, "alice", 7)));
     let answer = ask(https, "m.test", &expired, &get("m.test", "/open")).expect("she comes in");
     assert!(answer.to_ascii_lowercase().contains("x-errors: 10/0/0/10"), "{answer}");
+    assert!(answer.to_ascii_lowercase().contains("x-way: none"), "nobody has verified the way of hers: {answer}");
+    let answer = ask(https, "m.test", &expired, &get("m.test", "/open")).expect("again, with the session");
+    assert!(answer.to_ascii_lowercase().contains("x-way: none"), "{answer}");
     let answer = ask(https, "m.test", &expired, &get("m.test", "/members")).expect("a resumed session has the note, too");
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
     let good = config(Some(&client(&own, "bob", 8)));
     let answer = ask(https, "m.test", &good, &get("m.test", "/members")).expect("nothing is wrong with his");
     assert!(answer.to_ascii_lowercase().contains("x-errors: 0/0/0/0"), "{answer}");
+    assert!(answer.to_ascii_lowercase().contains("x-way: verified"), "{answer}");
     // Not at the site beside it, not with another error, and not without a certificate.
     assert_eq!(ask(https, "strict.test", &expired, &get("strict.test", "/open")), None);
     for who in [Some(client(&other, "mallory", 9)), None] {

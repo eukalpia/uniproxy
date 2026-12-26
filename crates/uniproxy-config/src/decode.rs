@@ -10,6 +10,7 @@
 mod backend;
 mod cache;
 mod captures;
+mod command_sockets;
 mod charset;
 mod check_rules;
 mod compress;
@@ -28,10 +29,12 @@ mod hash;
 mod http2;
 mod http3;
 mod health;
+mod health_external;
 mod health_links;
 mod health_udp;
 mod server_check;
 mod server_ids;
+mod server_resolve;
 mod server_socket;
 mod signed;
 mod sockets;
@@ -60,6 +63,7 @@ mod tls;
 mod tracing;
 mod udp;
 mod acme;
+mod acme_dns;
 mod userlists;
 mod util;
 mod listen_more;
@@ -146,9 +150,11 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     if let Some(e) = sites_entry {
         check_site_sections(d, &e.value, &sites, &acme);
+        check_on_demand(d, &e.value, &sites, tls.as_ref());
     }
     self::cache::check_disks(d, sites_entry.map(|e| &e.value));
     if let (Some(t), Some(e)) = (&tls, get(entries, "tls")) {
+        self::acme::check_ips(d, &e.value, t, &acme);
         for entry in &t.crt_store {
             if entry.section != self::acme::DEFAULT && !acme.iter().any(|a| a.name == entry.section) {
                 d.err(e.value.pos, format!("crt_store: нет секции acme.{}", entry.section), Some("объявите её в блоке acme".into()));
@@ -190,6 +196,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_run(d, &e.value),
         None => Some(RunAs::default()),
     };
+    if run.as_ref().is_some_and(|run| run.external_checks.is_none()) {
+        health_external::check_allowed(d, entries);
+    }
     let server_state = match get(entries, "server_state") {
         Some(e) => decode_server_state(d, &e.value).map(Some),
         None => Some(None),
@@ -308,7 +317,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     spoe::check_refs(d, spoe.as_deref().unwrap_or(&[]), &sites, &tcp, &active_listeners);
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
-    track::check_tracks(d, &sites);
+    track::check_tracks(d, &sites, &tcp[..only_tcp]);
     use_route::check(d, &sites);
     stats_page::check(d, &sites, &listen);
     let mailers = match get(entries, "mailers") {
@@ -362,6 +371,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             admin: listen.admin.map(|a| a.addr),
             admin_tls: listen.admin_tls,
             admin_names: listen.admin_names,
+            command_sockets: listen.command_sockets.into_iter().map(|(s, _)| s).collect(),
             http_opts: listen.sockets.http,
             https_opts: listen.sockets.https,
             admin_opts: listen.sockets.admin,
@@ -453,11 +463,12 @@ fn check_acme_names(d: &mut Diags, sites_node: Option<&Node>, sites: &[Site], tl
         && let Some(store) = get(entries, "crt_store")
         && let Kind::Seq(items) = &store.value.kind
     {
-        let mut taken: HashMap<&str, Pos> = HashMap::new();
+        let mut taken: HashMap<String, Pos> = HashMap::new();
         for (item, entry) in items.iter().zip(&tls.crt_store) {
-            let own = entry.alias.as_deref().or(entry.domains.first().map(String::as_str)).unwrap_or("?");
+            let own = entry.cert_name();
+            let own = own.as_str();
             // (Two without an alias that begin with the same name are told of below.)
-            if let Some(first) = taken.insert(own, item.pos).filter(|_| entry.alias.is_some() || !claims.iter().any(|c: &Claim| c.store && c.name == own)) {
+            if let Some(first) = taken.insert(own.to_owned(), item.pos).filter(|_| entry.alias.is_some() || !claims.iter().any(|c: &Claim| c.store && c.name == own)) {
                 d.err(item.pos, format!("crt_store: имя сертификата {own} уже занято ({})", first_at(first)), Some("задайте записи свой alias".into()));
             }
             let what = format!("crt_store {own}");
@@ -484,12 +495,25 @@ fn check_site_sections(d: &mut Diags, sites_node: &Node, sites: &[Site], acme: &
     // Not a block: decode_sites has said so already.
     let Kind::Map(entries) = &sites_node.kind else { return };
     for site in sites {
-        let TlsMode::Auto { section } = &site.tls else { continue };
+        let (TlsMode::Auto { section } | TlsMode::OnDemand { section }) = &site.tls else { continue };
         if section == self::acme::DEFAULT || acme.iter().any(|a| a.name == *section) {
             continue;
         }
         let pos = entries.iter().find(|e| e.key == site.key()).map_or(sites_node.pos, |e| e.key_pos);
         d.err(pos, format!("сайт {}: нет секции acme.{section}", site.key()), Some("объявите её в блоке acme".into()));
+    }
+}
+
+/// A site with `tls: on_demand` needs `tls.on_demand`, which says who is asked.
+fn check_on_demand(d: &mut Diags, sites_node: &Node, sites: &[Site], tls: Option<&GlobalTls>) {
+    let (Kind::Map(entries), Some(GlobalTls { on_demand: None, .. })) = (&sites_node.kind, tls) else { return };
+    for site in sites.iter().filter(|s| matches!(s.tls, TlsMode::OnDemand { .. })) {
+        let pos = entries.iter().find(|e| e.key == site.key()).map_or(sites_node.pos, |e| e.key_pos);
+        d.err(
+            pos,
+            format!("сайт {}: tls: on_demand нужен tls.on_demand с ask: без него сертификат получал бы любой, кто направит сюда своё имя", site.key()),
+            Some("tls: { on_demand: { ask: \"http://127.0.0.1:5555/check\" } }".into()),
+        );
     }
 }
 

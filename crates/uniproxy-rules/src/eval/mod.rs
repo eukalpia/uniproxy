@@ -25,6 +25,7 @@ use self::lists::change_list;
 use self::reply::{build_redirect, build_reply, put_quoted_string};
 use self::stick::{apply_stick, stick_value};
 use self::timing::{retries_of, suspension_of, time_of};
+use self::value::number;
 
 mod bandwidth;
 mod bin_headers;
@@ -378,6 +379,13 @@ impl RuleSet {
                 };
                 if let Some(n) = n {
                     edits.set_retries(n);
+                }
+            }
+            // As in TCP rules: a value that does not come changes nothing.
+            Action::SetPriority { part, value } => {
+                let asked = number(value, &EditedCtx::new(ctx, &*edits), scratch);
+                if let Ok(Some(n)) = asked {
+                    edits.set_priority(*part, n);
                 }
             }
             Action::DisableL7Retry => edits.disable_l7_retry(),

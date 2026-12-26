@@ -7,12 +7,14 @@ pub(crate) mod caches;
 mod certs;
 mod crt_lists;
 mod errors;
-mod events;
+pub(crate) mod events;
 mod frontends;
+mod info;
 mod libs;
 mod ocsp;
 mod lists;
 mod roster;
+mod server_status;
 mod servers;
 
 pub(crate) use servers::{ServerCtl, server_states};
@@ -20,17 +22,16 @@ mod quic;
 mod sess;
 pub(crate) mod stat;
 mod tables;
+pub(crate) mod trace;
 mod trust;
 mod wait;
 
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, ServerConns, ServerControl, ServerRef, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
+use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, Response, ServerConns, ServerControl, ServerRef, ServerState, Session, StatRow, TableSummary, TraceSettings, TraceSource, WaitCondition, SessQuery, SessionRows};
 use uniproxy_acl::sample::Sample;
-use uniproxy_core::gate::Fast;
 use uniproxy_core::lb::{Pool, Server};
 use uniproxy_core::overview;
 use uniproxy_core::sessions;
@@ -75,7 +76,7 @@ const MAX_COMMANDS: usize = 1024;
 
 /// Appends `piece` to `out` without exceeding `max_reply` or the shared in-flight byte budget.
 /// Returns `false` when either bound is reached and the rest of the batch must stop.
-fn append_bounded(out: &mut String, piece: &str, max_reply: usize, bytes: &mut BytesGuard) -> bool {
+pub(crate) fn append_bounded(out: &mut String, piece: &str, max_reply: usize, bytes: &mut BytesGuard) -> bool {
     let per_reply = max_reply.saturating_sub(out.len());
     let shared = bytes.available();
     let room = per_reply.min(shared);
@@ -103,14 +104,11 @@ fn append_bounded(out: &mut String, piece: &str, max_reply: usize, bytes: &mut B
 /// runs over the following lines of the body. Yields between commands so timeouts fire and other
 /// tasks on the admin thread keep making progress.
 pub(crate) async fn run(admin: &Admin, body: &str, level: Level, bytes: &mut BytesGuard) -> String {
-    let limits = uniproxy_api::Limits { max_payload_len: crate::request::body_limit(), ..uniproxy_api::Limits::default() };
+    let limits = uniproxy_api::Limits { max_commands: MAX_COMMANDS, max_payload_len: crate::request::body_limit(), ..uniproxy_api::Limits::default() };
     let commands = match uniproxy_api::parse_text_with_limits(body, &limits) {
         Ok(c) => c,
         Err(e) => return format!("{e}\n"),
     };
-    if commands.len() > MAX_COMMANDS {
-        return format!("{} commands in one request: at most {MAX_COMMANDS}\n", commands.len());
-    }
     let max_reply = if level >= Level::Admin { MAX_ADMIN_REPLY } else { MAX_UNAUTH_API_REPLY };
     let mut session = Session::new(level);
     let mut api = Api::new(admin);
@@ -119,28 +117,34 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level, bytes: &mut Byt
         if idx > 0 {
             uniproxy_rt::yield_now().await;
         }
-        let allowed = session.level() >= command.required_level();
-        match command {
-            Command::Wait { delay, condition, .. } if allowed => {
-                api.waited = Some(wait::run(&api, *delay, condition.as_ref()).await);
-            }
-            Command::ShowSess(query) if allowed => {
-                api.threads.sessions = Some(sess::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
-            }
-            Command::ShowQuic(query) if allowed => {
-                api.threads.quic = Some(quic::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
-            }
-            Command::ShutdownSession { id } if allowed => api.threads.killed = sessions::kill(*id).await,
-            Command::ShowCache if allowed => api.threads.caches = caches::show().await,
-            Command::ClearCache { site } if allowed => api.threads.cleared = Some(caches::clear(site.clone()).await),
-            _ => {}
-        }
-        let reply = uniproxy_api::execute(command, &mut session, &mut api);
+        let reply = run_one(&mut api, command, &mut session).await;
         if !append_bounded(&mut out, &reply.text, max_reply, bytes) || reply.close {
             break;
         }
     }
     out
+}
+
+/// Runs one command. What has to be waited for is asked before the command is executed: an answer of the threads of
+/// the proxy, or the time.
+pub(crate) async fn run_one(api: &mut Api<'_>, command: &Command, session: &mut Session) -> Response {
+    let allowed = session.level() >= command.required_level();
+    match command {
+        Command::Wait { delay, condition, .. } if allowed => {
+            api.waited = Some(wait::run(api, *delay, condition.as_ref()).await);
+        }
+        Command::ShowSess(query) if allowed => {
+            api.threads.sessions = Some(sess::list(api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
+        }
+        Command::ShowQuic(query) if allowed => {
+            api.threads.quic = Some(quic::list(api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
+        }
+        Command::ShutdownSession { id } if allowed => api.threads.killed = sessions::kill(*id).await,
+        Command::ShowCache if allowed => api.threads.caches = caches::show().await,
+        Command::ClearCache { site } if allowed => api.threads.cleared = Some(caches::clear(site.clone()).await),
+        _ => {}
+    }
+    uniproxy_api::execute(command, session, api)
 }
 
 /// One request's view of the proxy. Cheap to make.
@@ -185,50 +189,19 @@ impl<'a> Api<'a> {
 
 impl Backend for Api<'_> {
     fn info(&self) -> Info {
-        let mut i = Info::default();
-        i.set("Name", "UniProxy");
-        i.set("Version", env!("CARGO_PKG_VERSION"));
-        i.set("Nbproc", "1");
-        i.set("Process_num", "1");
-        i.set("Pid", std::process::id().to_string());
-        i.set("Nbthread", self.admin.threads.to_string());
-        let up = self.admin.started.elapsed().as_secs();
-        i.set("Uptime_sec", up.to_string());
-        i.set("Uptime", format!("{}d {}h{:02}m{:02}s", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60));
-        let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(up);
-        i.set("Start_time_sec", start.to_string());
-        i.set("Maxconn", self.admin.global.max_connections().to_string());
-        i.set("Hard_maxconn", self.admin.hard_maxconn.to_string());
-        // As the open-files sizing reckons it: two descriptors per connection and room for the rest.
-        i.set("Maxsock", (2 * u64::from(self.admin.hard_maxconn) + 1024).to_string());
-        if let Some(soft) = self.admin.open_files {
-            i.set("Ulimit-n", soft.to_string());
-        }
-        let g = &self.admin.global;
-        i.set("ConnRateLimit", g.max_per_second(Fast::Connections).to_string());
-        i.set("SessRateLimit", g.max_per_second(Fast::Sessions).to_string());
-        i.set("SslRateLimit", g.max_per_second(Fast::Tls).to_string());
-        i.set("CurrSslConns", g.open_tls().to_string());
-        i.set("MaxSslConns", g.max_tls_connections().unwrap_or(0).to_string());
-        i.set("MaxconnReached", g.was_full().to_string());
-        // Not HAProxy's: those that rested and were ended because all places were taken.
-        i.set("CumIdleConnsEvicted", g.evicted().to_string());
-        i.set("Idle_pct", overload::idle().to_string());
-        // Not set: Run_queue (no runnable-task count), Memmax_MB and PoolAlloc_MB (no allocator).
-        let all = self.admin.snapshot().frontends;
-        i.set("CurrConns", all.iter().map(|f| f.connections_current).sum::<i64>().max(0).to_string());
-        i.set("CumConns", all.iter().map(|f| f.connections_total).sum::<u64>().to_string());
-        i.set("ConnRate", all.iter().map(|f| f.connections_rate).sum::<u64>().to_string());
-        i.set("CumReq", all.iter().map(|f| f.requests_total).sum::<u64>().to_string());
-        i.set("node", self.admin.node.clone());
-        if let Some(d) = &self.admin.description {
-            i.set("description", d.clone());
-        }
-        i
+        info::of(self.admin)
     }
 
     fn stats(&self) -> Vec<StatRow> {
         stat::rows(&self.admin.proxies)
+    }
+
+    fn trace(&self) -> Option<TraceSource> {
+        Some(trace::source())
+    }
+
+    fn set_trace(&mut self, settings: TraceSettings) {
+        trace::set(settings);
     }
 
     fn wait_check(&self, condition: &WaitCondition) -> Result<bool, String> {
@@ -311,7 +284,7 @@ impl Backend for Api<'_> {
     }
 
     fn event_lines(&self, ring: &str) -> Option<Vec<Vec<u8>>> {
-        self.admin.events.lines(ring)
+        events::lines(&*self.admin.events, ring)
     }
 
     fn startup_logs(&self) -> String {
@@ -399,6 +372,7 @@ impl Backend for Api<'_> {
             CounterScope::Default => {
                 for p in &self.admin.proxies {
                     p.stats.clear_maxima();
+                    p.sockets.iter().for_each(|s| s.clear(false));
                     p.backends.iter().for_each(|b| b.pool.clear_queued_most());
                 }
                 Ok(())
@@ -406,7 +380,11 @@ impl Backend for Api<'_> {
             CounterScope::All => {
                 for p in &self.admin.proxies {
                     p.stats.clear_all();
-                    p.backends.iter().for_each(|b| b.pool.clear_queued_most());
+                    p.sockets.iter().for_each(|s| s.clear(true));
+                    for b in &p.backends {
+                        b.pool.clear_queued_most();
+                        b.pool.servers().iter().for_each(|s| s.clear_past());
+                    }
                 }
                 Ok(())
             }
@@ -416,6 +394,7 @@ impl Backend for Api<'_> {
                 if let Some(tally) = found.tally() {
                     tally.clear();
                 }
+                found.clear_past();
                 Ok(())
             }
         }
@@ -423,6 +402,9 @@ impl Backend for Api<'_> {
 
     fn frontend(&mut self, name: &str) -> Option<&mut dyn FrontendControl> {
         let admin = self.admin;
+        // `#<id>`, as `show stat` numbers them.
+        let by_number = numbered(name).and_then(|n| stat::frontend_of(&admin.proxies, n));
+        let name = by_number.as_deref().unwrap_or(name);
         // A frontend that was shut is gone for the runtime API, as it is for the statistics.
         let gate = admin.proxies.iter().flat_map(|p| &p.frontends).find(|g| g.name() == name && !g.is_shut())?;
         Some(self.frontend.insert(FrontendCtl(gate.clone())))
@@ -437,9 +419,7 @@ impl Backend for Api<'_> {
     }
 
     fn cli_sockets(&self) -> Vec<CliSocket> {
-        // The endpoint takes requests at user level, and at admin level with the token.
-        let level = if self.admin.token.is_some() { Level::Admin } else { Level::User };
-        vec![CliSocket { address: self.admin.listen.clone(), level }]
+        self.admin.sockets.clone()
     }
 
     fn roster(&mut self) -> Option<&mut dyn uniproxy_api::Roster> {
@@ -508,7 +488,15 @@ impl Backend for Api<'_> {
             overload::Level::Pressure => "pressure",
             overload::Level::Overload => "overload",
         };
-        Some(Activity { threads: self.admin.threads, loop_lag_max_ms: overload::max_lag().as_millis() as u64, overload })
+        let of = |t: uniproxy_rt::figures::Thread| uniproxy_api::ThreadActivity {
+            loops: t.work.turns,
+            ran: t.work.ran,
+            tasks: t.work.tasks,
+            ready: t.work.ready,
+            busy: 100 - t.idle.min(100),
+            lag_ms: t.lag.as_millis() as u64,
+        };
+        Some(Activity { up: self.admin.started.elapsed(), overload, threads: uniproxy_rt::figures::threads().into_iter().map(of).collect() })
     }
 }
 
@@ -535,8 +523,9 @@ mod tests {
             global: uniproxy_core::gate::Global::new(1024),
             hard_maxconn: 1024,
             open_files: None,
-            listen: "127.0.0.1:0".into(),
+            sockets: Vec::new(),
             started: Instant::now(),
+            released: "2026/12/26".into(),
             node: "test".into(),
             description: None,
             events: Arc::new(crate::NoEvents),

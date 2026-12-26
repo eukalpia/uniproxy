@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use super::acme_dns::{DnsProvider, OnDemand};
+
 /// Версия TLS: `1.2` или `1.3` (TLS 1.0 и 1.1 не поддерживаются).
 pub use uniproxy_tls::TlsVersion;
 /// The crt-list parser, which the importer uses to read the files that a `crt-list` names.
@@ -99,6 +101,12 @@ pub struct GlobalTls {
     /// `acme_dns_check`: before the CA is asked, the TXT record is looked up at the resolvers of
     /// `dns` until it has the value (HAProxy `challenge-ready dns`).
     pub acme_dns_check: bool,
+    /// `acme_dns_provider`: who writes the TXT records of `dns-01`. `None`: the operator does.
+    pub acme_dns_provider: Option<DnsProvider>,
+    /// `acme_reuse_key`: the next certificate has the key of the last one (HAProxy `reuse-key`).
+    pub acme_reuse_key: bool,
+    /// `on_demand`: for the sites with `tls: on_demand`.
+    pub on_demand: Option<OnDemand>,
     /// `acme_scheduler`: `auto` renews the certificates by itself; `off` only on `acme renew`
     /// (HAProxy `acme.scheduler`).
     pub acme_scheduler: AcmeScheduler,
@@ -142,6 +150,10 @@ pub struct AcmeSection {
     pub provider_name: Option<String>,
     /// `vars`: see `acme_vars`.
     pub vars: Option<String>,
+    /// `dns_provider`: see `acme_dns_provider`.
+    pub dns_provider: Option<DnsProvider>,
+    /// `reuse_key`: see `acme_reuse_key`.
+    pub reuse_key: bool,
 }
 
 /// `tls.crt_store`: a certificate that a section issues for the names given (HAProxy `load crt
@@ -155,13 +167,21 @@ pub struct CrtStoreAcme {
     pub section: String,
     /// `domains`: the DNS names in the certificate. The first one is the CN.
     pub domains: Vec<String>,
-    /// `ips`: IP addresses in the certificate as IP SANs.
+    /// `ips`: IP addresses in the certificate as IP SANs (RFC 8738).
     pub ips: Vec<std::net::IpAddr>,
     /// `keytype: ECDSA` with `curves`. The key of the certificate; `P-256` unless `curves` says otherwise.
     pub key_curve: AcmeKeyCurve,
     /// `generate_dummy`: the temporary certificate of the entry is made with the key given here, at
     /// once, and not with the default one (HAProxy `generate-dummy`).
     pub generate_dummy: bool,
+}
+
+impl CrtStoreAcme {
+    /// The name of the certificate: in the state, in `acme status` and in `acme renew`.
+    pub fn cert_name(&self) -> String {
+        let first_ip = || self.ips.first().map(|ip| ip.to_string());
+        self.alias.clone().or_else(|| self.domains.first().cloned()).or_else(first_ip).unwrap_or_default()
+    }
 }
 
 /// A section of the top-level `acme` block, with its name.
@@ -188,6 +208,8 @@ impl GlobalTls {
             dns_check: self.acme_dns_check,
             provider_name: self.acme_provider_name.clone(),
             vars: self.acme_vars.clone(),
+            dns_provider: self.acme_dns_provider.clone(),
+            reuse_key: self.acme_reuse_key,
         }
     }
 }
@@ -388,6 +410,9 @@ pub struct ClientAuth {
 pub enum TlsMode {
     /// The certificate is issued by ACME, in the section `section` (`default` for `tls: auto`).
     Auto { section: String },
+    /// Every name that a client asks for and `tls.on_demand.ask` allows gets a certificate of its own, by ACME in the
+    /// section `section`, at the first handshake.
+    OnDemand { section: String },
     /// The certificate is of an authority of this server's own, for names that no public one knows.
     Internal,
     /// Только HTTP для этого сайта.

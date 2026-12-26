@@ -22,7 +22,7 @@ mod text;
 use std::fmt;
 
 use crate::command::{
-    AdminState, BackendCmd, Command, CounterScope, ErrorSide, Format, FrontendCmd, InfoOpts, MapKind, PromptMode,
+    AdminState, BackendCmd, Command, CounterScope, ErrorSide, Format, FrontendCmd, InfoOpts, MapKind, PromptChange, PromptMode,
     RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, WaitCondition,
 };
 use crate::keywords;
@@ -170,6 +170,13 @@ pub fn payload_pattern(line: &str) -> Option<&str> {
     payload_marker(line).map(|(_, pattern)| pattern)
 }
 
+/// Parses the text of one command, without its payload marker, as [`crate::talk`] cuts them out of a line.
+/// `None`: there is no word in it.
+pub(crate) fn parse_command(text: &str, payload: Option<&str>, limits: &Limits) -> Result<Option<Command>, ParseError> {
+    let commands = split_commands(text, limits.max_commands)?;
+    Ok(commands.first().map(|words| build(words, payload, limits)))
+}
+
 /// Splits a trailing payload marker off `line`: returns the line without it and the pattern.
 fn payload_marker(line: &str) -> Option<(&str, &str)> {
     let t = line.trim_end_matches(['\r', ' ', '\t']);
@@ -260,15 +267,13 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["help", rest @ ..] => Command::Help((!rest.is_empty()).then(|| rest.join(" "))),
         ["quit"] => Command::Quit,
         ["echo", rest @ ..] => Command::Echo(rest.join(" ")),
-        ["prompt"] => Command::Prompt(None),
-        ["prompt", mode] => match *mode {
-            "n" => Command::Prompt(Some(PromptMode::NonInteractive)),
-            "i" => Command::Prompt(Some(PromptMode::Interactive)),
-            "p" => Command::Prompt(Some(PromptMode::Prompt)),
-            "timed" => Command::Prompt(Some(PromptMode::Timed)),
-            _ => invalid("'prompt' expects one of 'n', 'i', 'p' or 'timed'."),
-        },
-        ["expert-mode", ..] | ["experimental-mode", ..] => build_mode(&w),
+        ["auth", token] => Command::Auth((*token).into()),
+        ["prompt", rest @ ..] => parse_prompt(rest),
+        ["expert-mode" | "experimental-mode", _, "-"] | ["operator" | "user", "-"] | ["set", "severity-output", _, "-"] => {
+            Command::Glued(Box::new(build(&words[..words.len() - 1], None, limits)))
+        }
+        ["expert-mode", rest @ ..] => parse_mode("expert-mode", rest).map_or_else(|e| e, Command::ExpertMode),
+        ["experimental-mode", rest @ ..] => parse_mode("experimental-mode", rest).map_or_else(|e| e, Command::ExperimentalMode),
         ["operator"] => Command::SetLevel(Level::Operator),
         ["user"] => Command::SetLevel(Level::User),
         ["show", "cli", "level"] => Command::ShowCliLevel,
@@ -303,7 +308,7 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "libs"] => Command::ShowLibs,
         ["show", "filter", rest @ ..] if !rest.is_empty() => match crate::filters::parse(rest) {
             Ok(query) => Command::ShowFilter(query),
-            Err(message) => Command::Invalid { message },
+            Err(message) => invalid(message),
         },
         ["show", "version"] => Command::ShowVersion,
         ["show", "startup-logs"] => Command::ShowStartupLogs,
@@ -338,6 +343,9 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "vrrp", ..] => invalid("'show vrrp' takes at most one section."),
         ["show", "activity", rest @ ..] => parse_show_activity(rest),
         ["show", "threads"] => Command::ShowThreads,
+        ["trace", rest @ ..] => Command::Trace(rest.iter().map(|w| (*w).to_string()).collect()),
+        ["show", "trace"] => Command::ShowTrace(None),
+        ["show", "trace", source] => Command::ShowTrace(Some((*source).to_string())),
         ["show", "cache"] => Command::ShowCache,
         ["clear", "cache"] => Command::ClearCache { site: None },
         ["clear", "cache", site] => Command::ClearCache { site: Some((*site).to_string()) },
@@ -354,7 +362,7 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
             maps::parse(verb, MapKind::Acl, rest, payload)
         }
         ["show", "ssl", "crt-list", rest @ ..] => parse_crt_list(rest),
-        ["show", "ssl", "sni"] => Command::ShowSslSni,
+        ["show", "ssl", "sni", rest @ ..] => ssl::parse_sni(rest),
         ["show", "ssl", "jwt"] => Command::ShowSslJwt,
         [verb @ ("add" | "del"), "ssl", "jwt", rest @ ..] => match rest {
             [file] => Command::SetSslJwt { file: (*file).to_string(), on: *verb == "add" },
@@ -369,7 +377,6 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         }
         ["set", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_set(rest, payload),
         ["update", "ssl", "ocsp-response", rest @ ..] => ocsp::parse_update(rest),
-        ["show", "ssl", "sni", ..] => invalid("'show ssl sni': -f, -A and -t are not supported yet\n"),
         ["add", "ssl", "crt-list", rest @ ..] => parse_crt_list_add(rest, payload),
         ["del", "ssl", "crt-list", rest @ ..] => parse_crt_list_del(rest),
         ["show" | "new" | "set" | "commit" | "abort" | "del", "ssl", "cert", rest @ ..] => {
@@ -470,32 +477,36 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
 fn fallback(words: &[String]) -> Command {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     match keywords::longest_match(&w) {
-        Some((name, _)) => Command::Unsupported {
-            name: name.to_string(),
-        },
+        Some(k) => Command::Unsupported { name: k.name.to_string() },
         None => Command::Unknown {
             words: words.to_vec(),
         },
     }
 }
 
-fn build_mode(w: &[&str]) -> Command {
-    let (name, rest) = match w {
-        ["expert-mode", rest @ ..] => ("expert-mode", rest),
-        ["experimental-mode", rest @ ..] => ("experimental-mode", rest),
-        _ => unreachable!("build_mode is only called for the mode keywords"),
-    };
-    let value = match rest {
-        [] => None,
-        ["on"] => Some(true),
-        ["off"] => Some(false),
-        _ => return invalid(format!("'{name}' expects 'on' or 'off'.")),
-    };
-    if name == "expert-mode" {
-        Command::ExpertMode(value)
-    } else {
-        Command::ExperimentalMode(value)
+fn parse_mode(name: &str, rest: &[&str]) -> Result<Option<bool>, Command> {
+    match rest {
+        [] => Ok(None),
+        ["on"] => Ok(Some(true)),
+        ["off"] => Ok(Some(false)),
+        _ => Err(invalid(format!("'{name}' expects 'on' or 'off'."))),
     }
+}
+
+/// `prompt [help | n | i | p | timed]*`: the last mode counts.
+fn parse_prompt(rest: &[&str]) -> Command {
+    let mut change = PromptChange::default();
+    for word in rest {
+        match *word {
+            "n" => change.mode = Some(PromptMode::NonInteractive),
+            "i" => change.mode = Some(PromptMode::Interactive),
+            "p" => change.mode = Some(PromptMode::Prompt),
+            "timed" => change.timed = true,
+            "help" => return Command::PromptHelp,
+            _ => return invalid(crate::exec::PROMPT_USAGE),
+        }
+    }
+    Command::Prompt(change)
 }
 
 fn parse_info(opts: &[&str]) -> Command {

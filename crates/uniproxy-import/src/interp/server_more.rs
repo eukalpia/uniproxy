@@ -31,8 +31,12 @@ pub struct ServerMore {
     /// `port` (HAProxy check port) and `addr` (check address): where the checks go.
     pub check_port: Option<u16>,
     pub check_addr: Option<std::net::IpAddr>,
-    /// `check-proto h2` / `check-alpn h2` (true), `check-proto h1` / `check-alpn http/1.1` (false).
+    /// `check-proto h2` (true), `check-proto h1` (false).
     pub check_h2: Option<bool>,
+    /// `check-alpn`: what the TLS of the checks offers.
+    pub check_alpn: Option<String>,
+    /// `check-reuse-pool`
+    pub check_reuse: bool,
     pub agent_check: bool,
     pub agent_addr: Option<std::net::IpAddr>,
     pub agent_port: Option<u16>,
@@ -163,12 +167,7 @@ fn set_value(m: &mut ServerMore, opt: &str, v: &str) -> Result<(), String> {
             });
         }
         "check-alpn" => {
-            let list: Vec<&str> = v.split(',').collect();
-            m.check_h2 = Some(match list.as_slice() {
-                ["http/1.1"] => false,
-                protos if protos.iter().all(|p| matches!(*p, "h2" | "http/1.1")) && protos.contains(&"h2") => true,
-                _ => return Err(format!("check-alpn \"{v}\": ожидалось http/1.1 или список с h2")),
-            });
+            m.check_alpn = Some(super::check_connect::protocols(v).ok_or_else(|| format!("check-alpn \"{v}\": ожидались имена протоколов через запятую"))?);
         }
         "agent-addr" => {
             m.agent_addr = Some(v.trim_start_matches('[').trim_end_matches(']').parse().map_err(|_| format!("agent-addr \"{v}\": ожидался IP-адрес агента"))?)
@@ -208,7 +207,8 @@ fn set_value(m: &mut ServerMore, opt: &str, v: &str) -> Result<(), String> {
                 _ => return Err(format!("pool-max-conn \"{v}\": ожидалось -1 или число от 0")),
             });
         }
-        "pool-purge-delay" => m.pool_purge_delay = Some(parse_ms(v, opt)?),
+        // (0 keeps no idle connection.)
+        "pool-purge-delay" => m.pool_purge_delay = Some(time::parse_ms_or_none(v).map_err(|e| format!("{opt}: {e}"))?.unwrap_or(0)),
         "idle-ping" => m.idle_ping = time::parse_ms_or_none(v).map_err(|e| format!("{opt}: {e}"))?,
         _ => {}
     }

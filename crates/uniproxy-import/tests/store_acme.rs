@@ -143,11 +143,10 @@ fn generate_dummy_off_is_the_default() {
 
 #[test]
 fn every_load_option_that_is_not_carried_over_is_an_error_with_its_line() {
-    for option in ["ips \"192.0.2.1\"", "bits 2048"] {
+    for (option, says) in [("ips \"192.0.2.1\"", "только с acme"), ("bits 2048", "параметр \"bits\" не переносится")] {
         let src = format!("crt-store\n    load crt \"a.pem\" {option}\n{}", https(":443 ssl crt \"@/a.pem\""));
         let d = fail(&src);
-        let word = option.split(' ').next().unwrap();
-        assert!(has_error(&d, 2, &format!("параметр \"{word}\" не переносится")), "{option}: {d:#?}");
+        assert!(has_error(&d, 2, says), "{option}: {d:#?}");
     }
 }
 
@@ -229,7 +228,7 @@ fn acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line() {
         ("keytype RSA", "keytype RSA не переносится"),
         ("curves P-999", "curves P-999 не переносится"),
         ("bits 2048", "bits не переносится"),
-        ("reuse-key on", "reuse-key on не переносится"),
+        ("reuse-key maybe", "reuse-key"),
         ("eab-mac-alg HS999", "eab-mac-alg HS999"),
     ] {
         let src = format!("acme LE\n    directory https://ca.example/dir\n    {line}\n{}", https(":443 ssl crt /etc/a.pem"));
@@ -382,14 +381,25 @@ fn acme_scheduler_off_is_carried_and_another_word_is_an_error() {
 }
 
 #[test]
-fn ips_and_rsa_in_a_crt_store_acme_entry_are_errors_with_their_line() {
-    let src = format!(
-        "crt-store\n    load crt /etc/acme/a.pem acme LE domains a.example.com ips 192.0.2.1\n\
-         acme LE\n    directory https://ca.example/dir\n{}",
-        https(":443 ssl crt /etc/a.pem")
-    );
-    let d = fail(&src);
-    assert!(has_error(&d, 2, "IP-адреса"), "{d:?}");
+fn reuse_key_is_carried() {
+    let (cfg, _) = ok(&format!("acme LE\n    directory https://ca.example/dir\n    reuse-key on\n{}", https(":443 ssl crt /etc/a.pem")));
+    assert!(cfg.tls.acme_reuse_key);
+}
+
+#[test]
+fn ips_of_a_crt_store_acme_entry_are_carried() {
+    let load = |options: &str| {
+        format!("crt-store\n    load crt /etc/acme/a.pem acme LE {options}\nacme LE\n    directory https://ca.example/dir\n{}", https(":443 ssl crt /etc/a.pem"))
+    };
+    let (cfg, _) = ok(&load("domains a.example.com ips 192.0.2.1,2001:db8::1"));
+    assert_eq!(cfg.tls.crt_store[0].ips, ["192.0.2.1", "2001:db8::1"].map(|ip| ip.parse::<std::net::IpAddr>().unwrap()));
+    let (cfg, _) = ok(&load("ips 192.0.2.1"));
+    assert!(cfg.tls.crt_store[0].domains.is_empty() && cfg.tls.crt_store[0].cert_name() == "192.0.2.1");
+    assert!(has_error(&fail(&load("ips a.example.com")), 2, "не IP-адрес"));
+}
+
+#[test]
+fn rsa_in_a_crt_store_acme_entry_is_an_error_with_its_line() {
     let src = format!(
         "crt-store\n    load crt /etc/acme/a.pem acme LE domains a.example.com keytype RSA generate-dummy on\n\
          acme LE\n    directory https://ca.example/dir\n{}",
