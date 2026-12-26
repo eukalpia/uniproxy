@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use uniproxy_config::Config;
+use uniproxy_rt::overload::MAX_THREADS;
 
 pub(crate) const HELP: &str = "\
 uniproxy - reverse proxy and load balancer
@@ -126,7 +127,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -
             "--listen" => listen = Some(value("an address")?),
             "--threads" => {
                 let v = value("a number")?;
-                threads = Some(v.parse().ok().filter(|&n| n > 0).ok_or(format!("bad --threads value: {v}"))?);
+                threads = Some(v.parse().ok().filter(|n| (1..=MAX_THREADS).contains(n)).ok_or(format!("bad --threads value: {v} (1 to {MAX_THREADS})"))?);
             }
             "--check" => check = true,
             "--ca-cert" => ca_cert = true,
@@ -154,7 +155,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>, exists: impl Fn(&Path) -
     if listen.is_some() {
         return Err("--listen goes with --to; with a file, set listen: in it".into());
     }
-    let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS)));
     Ok(Command::Run(Args { source, check, ca_cert, threads, no_supervisor }))
 }
 
@@ -207,6 +208,7 @@ mod tests {
             ("--bogus", "unknown argument: --bogus"),
             ("-c", "-c needs a file"),
             ("--threads 0", "bad --threads value: 0"),
+            ("--threads 1025", "bad --threads value: 1025 (1 to 1024)"),
             ("--check=yes", "--check takes no value"),
             ("-c a.yaml --to 127.0.0.1:1", "either -c or --to"),
             ("-c a.yaml --listen :1", "--listen goes with --to"),

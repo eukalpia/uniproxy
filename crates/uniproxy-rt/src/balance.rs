@@ -86,8 +86,10 @@ struct Load {
 }
 
 impl Load {
-    fn of(index: usize) -> Load {
-        Load { conns: SERVED[index].0.load(Relaxed), busy: 100 - overload::idle_of(index), late: overload::is_late(index) }
+    /// `None`: nobody counts for this thread.
+    fn of(index: usize) -> Option<Load> {
+        let conns = SERVED.get(index)?.0.load(Relaxed);
+        Some(Load { conns, busy: 100 - overload::idle_of(index), late: overload::is_late(index) })
     }
 
     /// Whether a thread with this load gives a new connection to one with `other`. Waking another thread
@@ -192,7 +194,7 @@ impl Chooser {
             _ if threads < 2 => return Some((sock, peer)),
             0 => {
                 let other = (self.index + 1 + self.random() as usize % (threads - 1)) % threads;
-                if !Load::of(self.index).gives_to(Load::of(other)) {
+                if !Load::of(self.index).zip(Load::of(other)).is_some_and(|(own, other)| own.gives_to(other)) {
                     return Some((sock, peer));
                 }
                 other
@@ -256,5 +258,19 @@ mod tests {
         let full = Load { conns: 1, busy: 100, late: false };
         assert!(full.gives_to(Load { conns: 40, busy: 10, late: false }));
         assert!(!full.gives_to(Load { conns: 40, busy: 80, late: false }));
+    }
+
+    /// Of the threads beyond [`MAX_THREADS`] nothing is known: they keep what they accept.
+    #[test]
+    fn a_thread_that_nobody_counts_keeps_its_connections() {
+        let threads = MAX_THREADS + 2;
+        let hatches = Hatches::new(threads);
+        (0..threads).for_each(|i| hatches.open(i));
+        let sock = || uniproxy_io::sock::tcp_for(&([127, 0, 0, 1], 0).into()).unwrap();
+        let peer = Addr::from(std::net::SocketAddr::from(([127, 0, 0, 1], 9)));
+        for index in [MAX_THREADS, threads - 1] {
+            assert!(Chooser::new(index).keep(&hatches, sock(), peer).is_some());
+            assert!(!overload::is_late(index) && overload::idle_of(index) == 100);
+        }
     }
 }
