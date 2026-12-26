@@ -14,6 +14,7 @@ use uniproxy_rt::Runtime;
 
 mod advice;
 mod certs;
+mod doors;
 mod cli;
 mod lifecycle;
 mod open_files;

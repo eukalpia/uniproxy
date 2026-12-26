@@ -133,12 +133,11 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     let l = &config.listen;
     let mut wanted = Vec::new();
     let https = !config.sites.is_empty() && wants_https(config, Files::of(args.source.dir()));
-    if !config.sites.is_empty() {
-        wanted.extend(l.http.iter().map(|a| (a, threads, &l.http_opts)));
-    }
-    if https {
-        wanted.extend(l.https.iter().map(|a| (a, threads, &l.https_opts)));
-    }
+    // (Without sites none of them is opened, and `listen.more` has none.)
+    let main = [(l.http.as_ref(), &l.http_opts, !config.sites.is_empty()), (l.https.as_ref(), &l.https_opts, https)];
+    let main = main.into_iter().filter_map(|(first, opts, open)| Some((first.filter(|_| open)?, opts)));
+    let more = l.more.iter().map(|m| (&m.address, &m.opts));
+    wanted.extend(main.chain(more).flat_map(|(first, opts)| opts.all(first).map(move |a| (a, threads, opts))));
     let admin_opts = l.admin.as_ref().map(|a| crate::services::admin_unix_opts(a, &l.admin_opts).0);
     if let (Some(a), Some(opts)) = (&l.admin, &admin_opts) {
         wanted.push((a, 1, opts));
@@ -556,16 +555,16 @@ mod tests {
     /// The address of `vrrp` may be at another machine at the moment.
     #[test]
     fn a_shared_address_is_listened_on_whether_it_is_here_or_not() {
-        let text = "listen: {http: \"10.0.0.100:80\", admin: \"127.0.0.1:9000\"}\n\
+        let text = "listen: {http: [\"10.0.0.100:80\", \"10.0.0.1:80\"], admin: \"127.0.0.1:9000\", more: {x: {address: [\"10.0.0.2:81\", \"10.0.0.101:81\"]}}}\n\
                     vrrp:\n  web: {interface: eth0, id: 51, addresses: [\"10.0.0.100/24\", \"10.0.0.101/24\"]}\n\
-                    sites:\n  a.test:\n    tls: off\n    to: a:1\n\
+                    sites:\n  a.test:\n    tls: off\n    to: a:1\n  \"*@x\":\n    to: a:1\n\
                     tcp:\n  - {listen: \"10.0.0.101:25\", to: \"b:1\"}\n  - {listen: \"10.0.0.1:25\", to: \"b:1\"}\n  - {listen: \":26\", to: \"b:1\"}\n";
         let config = uniproxy_config::from_yaml(text, "t.yaml").unwrap();
         let args = Args { source: crate::cli::Source::Inline(text.into()), check: false, threads: 1, no_supervisor: false };
         let port_and_free = |(place, _, opts): &Want| (place.to_string(), opts.freebind);
         let all: Vec<_> = addresses(&config, &args).unwrap().iter().map(port_and_free).collect();
         let free: Vec<&str> = all.iter().filter(|(_, free)| *free).map(|(place, _)| place.as_str()).collect();
-        assert_eq!((all.len(), free), (5, vec!["10.0.0.100:80", "10.0.0.101:25"]), "{all:?}");
+        assert_eq!((all.len(), free), (8, vec!["10.0.0.100:80", "10.0.0.101:81", "10.0.0.101:25"]), "{all:?}");
     }
 
     #[test]

@@ -56,6 +56,7 @@ pub(super) fn build_site(
     Site {
         log: None,
         host: host.to_string(),
+        listener: None,
         tls: base.tls.clone(),
         rate_limit: None,
         routes,

@@ -119,6 +119,7 @@ fn backlog_note(config: &Config, kernel: Option<i32>) -> Option<String> {
     let l = &config.listen;
     let wanted = [&l.http_opts, &l.https_opts]
         .into_iter()
+        .chain(l.more.iter().map(|m| &m.opts))
         .chain(config.tcp.iter().map(|t| &t.listen_opts))
         .map(|o| listen_opts(o).backlog)
         .max()?;
@@ -150,8 +151,9 @@ pub(crate) fn check(config: &Config) -> Result<(), String> {
     }
     let l = &config.listen;
     let web = [("listen.http", &l.http, &l.http_opts), ("listen.https", &l.https, &l.https_opts), ("listen.admin", &l.admin, &l.admin_opts)];
-    for (name, address, o) in web {
-        if let Some(address) = address {
+    let web = web.into_iter().map(|(name, address, o)| (name.to_owned(), address.as_ref(), o));
+    for (name, address, o) in web.chain(l.more.iter().map(|m| (format!("listen.more.{}", m.name), Some(&m.address), &m.opts))) {
+        for address in address.into_iter().flat_map(|first| o.all(first)) {
             listener(address, o).map_err(|e| format!("{name}: {e}"))?;
         }
         probe_accepted(&accepted_opts(o)).map_err(|e| format!("{name}: {e}"))?;
@@ -174,7 +176,7 @@ fn to_servers(config: &Config) -> impl Iterator<Item = (String, &ServerSocket)> 
             Action::Proxy(p) => Some(p),
             _ => None,
         });
-        proxies.map(move |p| (site.host.to_string(), &p.server_socket, &p.backends))
+        proxies.map(move |p| (site.key().into_owned(), &p.server_socket, &p.backends))
     });
     let of_listeners = config.tcp.iter().enumerate().map(|(i, t)| (format!("tcp listener {}", i + 1), &t.pool.server_socket, &t.pool.backends));
     of_sites.chain(of_listeners).flat_map(|(whose, route, servers)| {

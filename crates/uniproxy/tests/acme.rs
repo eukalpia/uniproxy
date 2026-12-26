@@ -367,3 +367,24 @@ fn the_storage_belongs_to_the_user_that_writes_there_as_root() {
         }
     }
 }
+
+/// The authority asks at the main HTTP address whatever address the site is on, and one certificate is
+/// for all places of its name. The main HTTPS address does not show the certificate of the other one.
+#[test]
+fn a_site_on_another_address_gets_its_certificate_through_the_main_one() {
+    const ONLY_THERE: &str = "inside.uniproxy-e2e.com";
+    let other = free_port();
+    let sites = format!("{}  \"{SITE}@inside\": {{ to: [\"127.0.0.1:9\"] }}\n  \"{ONLY_THERE}@inside\": {{ to: [\"127.0.0.1:9\"] }}\n", site(SITE));
+    let main = one_ca(sites, String::new());
+    let s = setup("more", 1, |urls, storage, ports| main(urls, storage, ports).replacen(", admin:", &format!(", more: {{ inside: {{ address: \"127.0.0.1:{other}\", tls: true }} }}, admin:"), 1));
+    let (mut both, mut inside) = (None, None);
+    wait_for(60, "no certificates were served", || {
+        both = served_by_ca(s.https, s.ca(), SITE);
+        inside = served_by_ca(other, s.ca(), ONLY_THERE);
+        both.is_some() && inside.is_some()
+    });
+    assert_eq!(served_by_ca(other, s.ca(), SITE), both);
+    assert!(seen(s.https, ONLY_THERE).is_none(), "it is not for this address");
+    assert_eq!(s.ca().state.lock().unwrap().orders.len(), 2, "one order for each name");
+    assert!(status_row(s.admin, SITE).is_some() && status_row(s.admin, ONLY_THERE).is_some());
+}
