@@ -118,9 +118,8 @@ fn nobody_there_is_an_error_of_the_socket_that_asks() {
     assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
 }
 
-/// The server has answered and is gone: both are told, whatever comes with one call.
-#[test]
-fn an_error_that_comes_after_datagrams_is_not_lost() {
+/// A server that has answered `one` and is gone, as `s` hears of it: what it has received, and the error.
+fn last_words() -> (Vec<Vec<u8>>, Option<std::io::ErrorKind>) {
     let server = client("127.0.0.1:0");
     let s = datagrams_to(&server.local_addr().unwrap(), &ConnectOpts::default()).unwrap();
     datagrams::send(s.as_fd(), None, b"hello", 5).unwrap();
@@ -130,20 +129,28 @@ fn an_error_that_comes_after_datagrams_is_not_lost() {
     datagrams::send(s.as_fd(), None, b"hello", 5).unwrap();
     // (It takes a moment until the system says that nobody is there, and looking would take the answer.)
     std::thread::sleep(Duration::from_millis(100));
-    let (mut room, since, mut heard) = (Room::default(), Instant::now(), Vec::new());
-    let e = loop {
+    let (mut room, mut heard) = (Room::default(), Vec::new());
+    for _ in 0..3 {
         match room.recv(s.as_fd()) {
             Ok((pieces, _)) => heard.extend((0..pieces).map(|i| room.get(i).bytes.to_vec())),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(e) => break e,
+            Err(e) => return (heard, Some(e.kind())),
         }
         if let Some(e) = room.failed() {
-            break e;
+            assert!(room.failed().is_none(), "it is told once");
+            return (heard, Some(e.kind()));
         }
-        assert!(since.elapsed() < Duration::from_secs(5), "{heard:?}");
-    };
-    assert_eq!((e.kind(), heard), (std::io::ErrorKind::ConnectionRefused, vec![b"one".to_vec()]));
-    assert!(room.failed().is_none(), "it is told once");
+    }
+    (heard, None)
+}
+
+/// Both are told, whatever comes with one call.
+#[test]
+fn an_error_that_comes_after_datagrams_is_not_lost() {
+    // (A process that another test is just starting has a copy of the server's socket for a moment: then there is no
+    // error.)
+    let told = (0..10).map(|_| last_words()).find(|(_, e)| e.is_some());
+    assert_eq!(told, Some((vec![b"one".to_vec()], Some(std::io::ErrorKind::ConnectionRefused))));
 }
 
 /// Nobody has said to which address the client has spoken: that is so with a broadcast.

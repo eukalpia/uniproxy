@@ -206,12 +206,17 @@ fn is_for_many(ip: IpAddr) -> bool {
     ip.is_multicast() || ip == IpAddr::V4(Ipv4Addr::BROADCAST)
 }
 
+/// Whether an answer from a socket at `at` may say which address of this machine it comes from. FreeBSD refuses it if
+/// the socket has one address of IPv4 already (ip(4)); and then there is nothing to say.
+pub fn may_say_whence(at: &SocketAddr) -> bool {
+    !cfg!(target_os = "freebsd") || at.ip().to_canonical().is_ipv6() || at.ip().to_canonical().is_unspecified()
+}
+
 /// Has the system tell to which address of this machine each datagram was sent. That is to be said before the
 /// socket is bound to `at`: of what comes earlier it is not known.
 pub(crate) fn tell_where_to(s: &Sock, at: &SocketAddr) -> io::Result<()> {
     let fd = s.as_raw_fd();
-    // FreeBSD refuses an answer that names its address if the socket has one already (ip(4)); and then it is known.
-    if cfg!(target_os = "freebsd") && matches!(at.ip().to_canonical(), IpAddr::V4(ip) if !ip.is_unspecified()) {
+    if !may_say_whence(at) {
         return Ok(());
     }
     if at.is_ipv6() {
