@@ -55,3 +55,27 @@ fn what_cannot_be_said_about_a_monitor_is_told_with_its_line() {
     let (_, d) = ok(&web("    monitor fail if TRUE\n"));
     assert!(has_warning(&d, 4, "без monitor-uri"), "{d:#?}");
 }
+
+#[test]
+fn anonkey_and_the_refusal_of_privileged_ports_are_carried() {
+    let src = format!("global\n    anonkey 4294967295\n    harden.reject-privileged-ports.tcp on\n{}", web(""));
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.run.anon_key, u32::MAX);
+    let rules = format!("{cfg:?}");
+    assert!(rules.contains("reject if { src_port lt 1024 }"), "{rules}");
+    let (cfg, _) = ok(&format!("global\n    harden.reject-privileged-ports.tcp off\n{}", web("")));
+    assert!(!format!("{cfg:?}").contains("src_port lt 1024"));
+    let d = fail(&format!("global\n    anonkey many\n{}", web("")));
+    assert!(has_error(&d, 2, "anonkey"), "{d:#?}");
+}
+
+#[test]
+fn quic_turns_away_privileged_ports_when_the_line_says_so() {
+    let quic = |global: &str| {
+        format!("{global}{}", web("    bind :443 ssl crt /etc/a.pem\n    bind quic4@:443 ssl crt /etc/a.pem alpn h3\n"))
+    };
+    let (cfg, _) = ok(&quic("global\n    harden.reject-privileged-ports.quic on\n"));
+    assert!(format!("{cfg:?}").contains("reject if { src_port lt 1024 }"));
+    let (cfg, _) = ok(&quic(""));
+    assert!(!format!("{cfg:?}").contains("src_port lt 1024"));
+}

@@ -17,6 +17,9 @@ pub(super) fn run(out: &mut String, built: &Built) {
     if let Some(t) = &built.description {
         lines.push(format!("  description: {}", quote(t)));
     }
+    if let Some(key) = built.anon_key {
+        lines.push(format!("  anon_key: {key}"));
+    }
     if let Some(id) = &built.worker_id {
         lines.push(format!("  worker_id: {}", quote(id)));
     }

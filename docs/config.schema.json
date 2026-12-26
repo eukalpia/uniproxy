@@ -6782,6 +6782,13 @@
     "run": {
       "additionalProperties": false,
       "properties": {
+        "anon_key": {
+          "default": 0,
+          "description": "Ключ set anon on без своего ключа (anonkey в HAProxy). 0 — нет.",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "chroot": {
           "description": "Каталог chroot.",
           "pattern": "^/",

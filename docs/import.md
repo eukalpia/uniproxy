@@ -392,6 +392,12 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 условие `monitor fail`, и `return status 200` для `{ pathq -m str <uri> }`. Такие запросы, в
 отличие от HAProxy, попадают в журнал. Несколько строк `monitor fail unless` — ошибка.
 
+## `anonkey`, `harden.reject-privileged-ports`
+
+`anonkey N` — `run.anon_key: N`. `harden.reject-privileged-ports.tcp on` и `.quic on` — первое
+правило фронтендов `reject if { src_port lt 1024 }` (`tcp-request connection` и `quic-initial`).
+Защита QUIC, которая в HAProxy включена и без строки, без строки не добавляется.
+
 ## Приближения (с предупреждением)
 
 - `path_beg /x` (без `/` в конце): UniProxy сопоставляет по границе сегмента (`/x` и `/x/...`),

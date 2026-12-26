@@ -291,6 +291,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
+    reject_privileged_ports(&mut proxies, &globals);
     guids::check(&proxies, cx);
     routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
@@ -321,6 +322,23 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     built.cert_options = certstore::cert_options(&stores, &globals);
     built.acme_scheduler = globals.acme_scheduler.as_ref().map(|(v, _)| v.clone());
     Some(built)
+}
+
+/// `harden.reject-privileged-ports.* on`: the frontends turn away clients whose source port is below
+/// 1024. HAProxy does so on QUIC without being asked; here only when the line is written.
+fn reject_privileged_ports(proxies: &mut [Proxy], globals: &GlobalOpts) {
+    const LOW_PORT: &str = "reject if { src_port lt 1024 }";
+    for p in proxies.iter_mut().filter(|p| p.is_frontend()) {
+        let rule = |text: String| interp::TcpRule { text, inherited: false, line: p.line };
+        if globals.reject_privileged_tcp == Some(true) && !p.binds.is_empty() {
+            let rule = rule(format!("connection {LOW_PORT}"));
+            p.tcp_rules.insert(0, rule);
+        }
+        if globals.reject_privileged_quic == Some(true) && !p.quic.is_empty() {
+            let rule = rule(LOW_PORT.to_string());
+            p.quic_rules.insert(0, rule);
+        }
+    }
 }
 
 /// Директивы, которые секция наследует из `defaults`: явного `from NAME` или последней

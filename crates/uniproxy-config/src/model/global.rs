@@ -89,6 +89,8 @@ pub struct RunAs {
     /// HAProxy `worker-id`: the identifier of the worker process, as `worker_id` gives it. `None`:
     /// a UUID made at start.
     pub worker_id: Option<String>,
+    /// HAProxy `anonkey`: the key of `set anon on` when a session gives none. 0: no key.
+    pub anon_key: u32,
 }
 
 impl Default for RunAs {
@@ -108,6 +110,7 @@ impl Default for RunAs {
             strict_limits: false,
             mworker_max_reloads: 50,
             worker_id: None,
+            anon_key: 0,
         }
     }
 }

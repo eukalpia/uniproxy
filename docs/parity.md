@@ -10,8 +10,8 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 94 | 21 | 30 | 131 | 43 | 71.5% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 107 | 43 | 22 | 5 | 24 | 76.8% |
+| Глобальная секция (3.x) | 319 | 96 | 22 | 30 | 131 | 40 | 72.9% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 108 | 43 | 22 | 5 | 23 | 77.3% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
 | Опции server и default-server (5.2) | 129 | 94 | 16 | 2 | 5 | 12 | 83.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1373** | **220** | **77** | **228** | **137** | **86.3%** |
+| **Итого** | **2035** | **1376** | **221** | **77** | **228** | **133** | **86.5%** |
 
 ## Обозначения статусов
 
@@ -103,8 +103,8 @@
 | `h1-do-not-close-on-insecure-transfer-encoding` | 3.x (стр. 1841) | n/a | crates/uniproxy-h1/src/body.rs; тест request_with_content_length_and_transfer_encoding_is_rejected_in_either_order | запрос с Content-Length и Transfer-Encoding отвергается; смягчать нечего |
 | `h2-workaround-bogus-websocket-clients` | 3.x (стр. 1842) | done | limits.http2.websocket: false (crates/uniproxy-config/src/model/http2.rs, crates/uniproxy-http/src/h2/{settings,extended}.rs); crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тесты: uniproxy-http tests/websocket.rs it_can_be_switched_off, a_stream_of_http2_is_a_websocket; uniproxy-import tests/tune_h2.rs websocket_over_http2_can_be_switched_off | SETTINGS_ENABLE_CONNECT_PROTOCOL не объявляется, браузер открывает для WebSocket соединение HTTP/1.1 |
 | `hard-stop-after` | 3.x (стр. 1843) | done | run.hard_stop_after -> crates/uniproxy/src/main.rs (HARD_STOP, поток сигналов); тест hard_stop_after_cuts_a_long_request |  |
-| `harden.reject-privileged-ports.tcp` | 3.x (стр. 1844) | todo |  |  |
-| `harden.reject-privileged-ports.quic` | 3.x (стр. 1845) | todo |  |  |
+| `harden.reject-privileged-ports.tcp` | 3.x (стр. 1844) | done | импорт: первым правилом фронтендов reject if { src_port lt 1024 }; тест anonkey_and_the_refusal_of_privileged_ports_are_carried | за PROXY-заголовком проверяется объявленный порт клиента |
+| `harden.reject-privileged-ports.quic` | 3.x (стр. 1845) | partial | импорт: quic_initial reject if { src_port lt 1024 }; тест quic_turns_away_privileged_ports_when_the_line_says_so | только когда написано on; в HAProxy эта защита QUIC включена и без строки |
 | `insecure-fork-wanted` | 3.x (стр. 1846) | n/a | нет | снимает защиту HAProxy от fork; внешних программ UniProxy из рабочего процесса не запускает |
 | `insecure-setuid-wanted` | 3.x (стр. 1847) | n/a | нет | разрешение setuid для внешних программ; UniProxy их не запускает |
 | `issuers-chain-path` | 3.x (стр. 1848) | partial | crates/uniproxy-import/src/lib.rs (global_directive): ошибка с номером строки; тест tests/cert_files.rs issuers_chain_path_is_an_error_with_its_line | UniProxy не достраивает цепочку из каталога: без промежуточных сертификатов в файле клиенты не пройдут проверку. Импорт — ошибка, чтобы это не осталось тихо. Полная цепочка в файле работает |
@@ -338,7 +338,7 @@
 | `tune.vars.txn-max-size` | 3.x (стр. 2078) | done | limits.vars.txn -> crates/uniproxy-rules/src/vars.rs; тесты: uniproxy-rules tests/vars_limits.rs a_text_that_finds_no_room_is_false_until_there_is_some, a_variable_without_room_for_itself_does_not_come_into_being | Вместе с req. и res. |
 | `tune.zlib.memlevel` | 3.x (стр. 2079) | todo |  |  |
 | `tune.zlib.windowsize` | 3.x (стр. 2080) | todo |  |  |
-| `anonkey` | 3.x (стр. 2083) | todo |  |  |
+| `anonkey` | 3.x (стр. 2083) | done | run.anon_key (crates/uniproxy-admin: set_anon_key); тест anonkey_and_the_refusal_of_privileged_ports_are_carried |  |
 | `debug.counters` | 3.x (стр. 2084) | n/a | нет | отладочные счётчики в коде HAProxy |
 | `force-cfg-parser-pause` | 3.x (стр. 2085) | n/a | нет | отладка разбора конфига |
 | `quiet` | 3.x (стр. 2086) | todo |  |  |
@@ -561,7 +561,7 @@
 | `tcp-request inspect-delay` | 4.1 (стр. 6726) | done | tcp[].tcp_request (inspect-delay) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, wait_end_holds_a_client_until_the_delay_is_over, inspect_delay_units | только у tcp-слушателей; у сайтов вместо tcp-request content — http_request |
 | `tcp-request session` | 4.1 (стр. 6727) | done | listen.tcp_request, tcp[].tcp_request (session) -> crates/uniproxy-core/src/front_rules.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_session_rule_sees_what_the_handshake_has_told, what_the_first_rules_set_is_there_for_every_request; crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content |  |
 | `tcp-response content` | 4.1 (стр. 6728) | partial | tcp[].tcp_response -> crates/uniproxy-config/src/decode/tcp.rs, crates/uniproxy-core/src/tcp_response.rs (on_server, send_to_client), crates/uniproxy-core/src/tcp_rules.rs (compile_full, response_lines); импорт: crates/uniproxy-import/src/interp/tcp.rs; тесты crates/uniproxy/tests/tcp_response.rs: a_response_the_rules_reject_never_reaches_the_client, inspect_delay_lets_the_rules_wait_for_the_bytes_that_decide, without_inspect_delay_the_rules_decide_on_the_bytes_there_are; crates/uniproxy-import/tests/tcp_response.rs; mode http: http_response маршрута (crates/uniproxy-import/src/routes/tcp_content.rs, тест crates/uniproxy-import/tests/tcp_content_http.rs: a_backend_of_http_keeps_its_tcp_response_content_in_front_of_its_answer_rules; reject в ответе: crates/uniproxy-http/tests/rules.rs: reject_in_http_response_sends_no_answer_and_closes_the_connection) | у TCP-листенера — tcp_response; в backend mode http — первые правила http_response маршрута, reject закрывает соединение без ответа (расширение: HAProxy в http-response reject не знает). wait_end в правилах ответа не проверен. res.len, res.payload_lv, res.ssl_hello_type проверены (crates/uniproxy/tests/tcp_response_fetch.rs). Правила ответа видят первые байты сервера, которые уходят клиенту первыми. Без inspect-delay решают по первому пришедшему куску. set-bandwidth-limit в них действует на весь ответ, байты, прочитанные правилами, тоже ограничены |
-| `tcp-response inspect-delay` | 4.1 (стр. 6729) | todo |  |  |
+| `tcp-response inspect-delay` | 4.1 (стр. 6729) | done | tcp[].tcp_response (inspect-delay) -> crates/uniproxy-core/src/tcp_response.rs; тесты inspect_delay_lets_the_rules_wait_for_the_bytes_that_decide | только у tcp-слушателей |
 | `timeout check` | 4.1 (стр. 6730) | done | health.timeout -> crates/uniproxy-core/src/health.rs; тест unreachable_server_times_out_and_goes_down | таймаут проверки задаётся health.timeout |
 | `timeout client` | 4.1 (стр. 6731) | done | timeouts.client -> crates/uniproxy-core/src/pipe.rs (Patience), crates/uniproxy-http/src/io.rs (Idle); тесты a_client_that_stops_reading_is_given_up_by_its_own_limit, an_upload_that_stops_is_answered_408, the_one_that_may_be_silent_for_less_ends_it | без ключа — как timeouts.idle |
 | `timeout client-fin` | 4.1 (стр. 6732) | done | timeouts.client_fin -> crates/uniproxy-core/src/pipe.rs; тест half_closed_connections_have_limits_of_their_own | TCP и туннели HTTP |
@@ -2236,7 +2236,7 @@
 | `quit` | 9.3 (стр. 2660) | done | crates/uniproxy-api/src/exec.rs; тест quit_closes_the_connection |  |
 | `set anon` | 9.3 (стр. 2663) | partial | crates/uniproxy-api/src/exec/anon.rs (hide, hash); crates/uniproxy-api/src/exec.rs (execute); crates/uniproxy-admin/src/api/mod.rs (anon_names); тесты names_and_addresses_are_hashed_and_the_rest_is_kept; anonymized_mode_hides_names_and_addresses_under_the_session_key | имена прокси, серверов и адреса серверов, а также IPv4/IPv6 адреса в ответах скрываются 24-битным хешем под ключом сессии. Значения хеша не совпадают с HAProxy; совпадают между собой для одного ключа. Скрываются не все поля, а все совпавшие слова ответа. set anon требует уровня admin (в HAProxy включить и выключить может любой уровень). |
 | `set dynamic-cookie-key backend` | 9.3 (стр. 2679) | done | crates/uniproxy-api/src/parse.rs, crates/uniproxy-core/src/lb/pool.rs (set_dynamic_key), crates/uniproxy-admin/src/api/mod.rs; тесты enable_again_and_a_new_key_change_the_ids_given_out, the_dynamic_cookie_commands_need_admin (uniproxy-http/tests/api_dynamic_cookie.rs) | ключ ровно из одного слова; для бэкенда без cookie ошибка |
-| `set anon global-key` | 9.3 (стр. 2683) | done | crates/uniproxy-admin/src/api/mod.rs (GLOBAL_ANON_KEY); тесты set_anon_global_key_is_the_key_of_set_anon_on_without_one, set_anon_refuses_a_key_when_turning_off_and_a_bad_global_key | глобального ключа конфигурации anonkey нет (это отдельное слово) |
+| `set anon global-key` | 9.3 (стр. 2683) | done | crates/uniproxy-admin/src/api/mod.rs (GLOBAL_ANON_KEY); тесты set_anon_global_key_is_the_key_of_set_anon_on_without_one, set_anon_refuses_a_key_when_turning_off_and_a_bad_global_key | ключ из конфигурации — run.anon_key (anonkey) |
 | `set http-hardening` | 9.3 (стр. 2688) | todo |  |  |
 | `set map` | 9.3 (стр. 2701) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs |  |
 | `set maxconn frontend` | 9.3 (стр. 2706) | done | crates/uniproxy-core/src/gate.rs; тесты set_maxconn_frontend_shows_in_stats_and_global_is_bounded_by_the_configuration, max_connections_holds_the_excess_client_until_one_ends, a_change_of_the_limits_is_felt_at_once, the_limits_are_exact_across_threads | фронтенды: http, https, tcp:адрес. 0 не принимает никого |

@@ -386,6 +386,7 @@ fn run_schema() -> Value {
         "max_open_files": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Мягкий лимит открытых файлов (RLIMIT_NOFILE). По умолчанию — лимит системы." },
         "open_files_hard": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Жёсткий лимит открытых файлов." },
         "strict_limits": { "type": "boolean", "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false." },
+        "anon_key": { "type": "integer", "minimum": 0, "maximum": 4294967295u64, "default": 0, "description": "Ключ set anon on без своего ключа (anonkey в HAProxy). 0 — нет." },
         "worker_id": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте." },
         "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])

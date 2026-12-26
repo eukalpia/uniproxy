@@ -111,6 +111,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let quic = config.listen.http3.is_some();
     uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2, quic });
     // Without `worker-id` the worker is named by a UUID made at start, as HAProxy does.
+    uniproxy_admin::set_anon_key(config.run.anon_key);
     if let Some(id) = config.run.worker_id.clone().or_else(uniproxy_acl::fetch::uuid_v7) {
         uniproxy_acl::fetch::set_worker_id(id);
     }

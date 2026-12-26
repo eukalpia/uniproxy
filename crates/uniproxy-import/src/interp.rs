@@ -104,7 +104,8 @@ use self::server_template::server_template;
 use self::stick_table::{stick_line, stick_table};
 use self::tables::{IGNORED_PROXY, REFUSED_PROXY};
 
-use self::tcp::{TcpRule, tcp_request, tcp_response};
+pub(crate) use self::tcp::TcpRule;
+use self::tcp::{tcp_request, tcp_response};
 use self::timeouts::timeout;
 pub(crate) use self::use_backend::UseRule;
 use self::use_backend::{default_backend, use_backend};

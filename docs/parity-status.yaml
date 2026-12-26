@@ -17,6 +17,17 @@
 #   n/a      — неприменимо (ОС-специфика, проприетарная библиотека); в note причина.
 
 # ---------------------------------------------------------------- global (3.x)
+"global/harden.reject-privileged-ports.quic":
+  status: partial
+  ours: "импорт: quic_initial reject if { src_port lt 1024 }; тест quic_turns_away_privileged_ports_when_the_line_says_so"
+  note: "только когда написано on; в HAProxy эта защита QUIC включена и без строки"
+"global/harden.reject-privileged-ports.tcp":
+  status: done
+  ours: "импорт: первым правилом фронтендов reject if { src_port lt 1024 }; тест anonkey_and_the_refusal_of_privileged_ports_are_carried"
+  note: "за PROXY-заголовком проверяется объявленный порт клиента"
+"global/anonkey":
+  status: done
+  ours: "run.anon_key (crates/uniproxy-admin: set_anon_key); тест anonkey_and_the_refusal_of_privileged_ports_are_carried"
 "global/nbthread":
   status: replaced
   ours: "crates/uniproxy/src/main.rs: --threads (по умолчанию available_parallelism)"
@@ -862,6 +873,10 @@
   status: done
   ours: "ssl-default-bind-options -> crates/uniproxy-import/src/interp/tls_defaults.rs (bind_options), interp/bind_opts.rs (take_defaults); тесты no_tlsv13_in_the_defaults_caps_every_listener_at_tls12, a_bind_line_keeps_its_own_version_setting_over_the_default, a_force_of_sslv3_or_tls11_in_the_defaults_is_an_error_with_its_line, default_bind_options_do_not_touch_a_plain_bind_without_ssl"
   note: "ssl-min-ver, ssl-max-ver, no-tlsv12/13, force-tlsv12/13, tls-tickets, no-tls-tickets, strict-sni, no-strict-sni, prefer-client-ciphers; force-sslv3/tlsv10/tlsv11 — ошибка: TLS ниже 1.2 нет"
+"proxy/tcp-response inspect-delay":
+  status: done
+  ours: "tcp[].tcp_response (inspect-delay) -> crates/uniproxy-core/src/tcp_response.rs; тесты inspect_delay_lets_the_rules_wait_for_the_bytes_that_decide"
+  note: "только у tcp-слушателей"
 "proxy/monitor fail":
   status: done
   ours: "monitor fail -> return status 503 в http_request; тесты monitor_fail_answers_503_for_each_alternative_of_its_condition, monitor_fail_unless_answers_503_when_the_condition_does_not_hold"
@@ -2611,7 +2626,7 @@
 "cli/set anon global-key":
   status: done
   ours: "crates/uniproxy-admin/src/api/mod.rs (GLOBAL_ANON_KEY); тесты set_anon_global_key_is_the_key_of_set_anon_on_without_one, set_anon_refuses_a_key_when_turning_off_and_a_bad_global_key"
-  note: "глобального ключа конфигурации anonkey нет (это отдельное слово)"
+  note: "ключ из конфигурации — run.anon_key (anonkey)"
 "cli/show servers state":
   status: partial
   ours: "crates/uniproxy-admin/src/api/servers.rs (state, check_state); crates/uniproxy-core/src/lb/restore.rs (op_state, admin_bits); тесты runtime_api_shows_state_and_changes_servers_only_with_the_token, check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks, crates/uniproxy-api/tests/state_file.rs what_we_write_is_what_we_read"
