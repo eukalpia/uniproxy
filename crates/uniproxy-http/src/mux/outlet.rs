@@ -109,8 +109,12 @@ async fn send_piece(stream: impl Stream, mut data: &[u8], end: bool, limit: Idle
 }
 
 impl<S: Stream> Outlet for MuxOut<'_, S> {
-    async fn interim(&mut self, _: &Response<'_, '_>) -> Result<(), Gone> {
-        Ok(()) // not passed on: these clients do not wait for 100, and 103 is only advice
+    async fn interim(&mut self, head: &Response<'_, '_>) -> Result<(), Gone> {
+        let mut fields = Vec::with_capacity(head.headers.len());
+        crate::head::end_to_end(head, &[], false, |name, value| fields.push((name, value)));
+        // (It is only advice: whether the client is there is seen when the answer comes.)
+        let _ = self.send_head(head.status, fields.into_iter(), false);
+        Ok(())
     }
 
     async fn early_hints(&mut self, groups: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<(), Gone> {

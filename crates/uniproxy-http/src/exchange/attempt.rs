@@ -249,6 +249,11 @@ impl<'a> Interims<'a> {
         Interims { w, known: plan.interim, waits: plan.expect_continue, left: Self::MOST }
     }
 
+    /// Whether the client still waits for a 100.
+    pub fn waits(&self) -> bool {
+        self.waits
+    }
+
     /// Passes on the head in the first `len` bytes of `buf` if it is an interim one, and says
     /// whether it was. A 101 is final here. The client gets what we have read in it, not its bytes.
     pub async fn pass<O: Outlet>(&mut self, out: &mut O, buf: &mut Option<Buf>, len: usize) -> Result<bool, Fail> {

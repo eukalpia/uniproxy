@@ -83,15 +83,18 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         }
     }
 
+    let waits_for_100 = plan.expect_continue && request.sent == 0;
     let started = Instant::now();
-    let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
+    // A client that waits for the word of the server is not late as long as the server may take for an answer. (It may
+    // go on without that word, and mostly does after a while: RFC 9110 10.1.1.)
+    let moved = if waits_for_100 { started + times.request.saturating_sub(times.client) } else { started };
+    let between = Between { moved: Cell::new(moved), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
     let limits = BodyLimits {
         framing: &w.svc.limits,
         max: plan.max_body,
         idle: Idle::between(times.client, times.idle).sharing(&between.moved).at(&request.pace, Way::Up),
         trailers: conn.server.takes_trailers(),
     };
-    let waits_for_100 = plan.expect_continue && request.sent == 0;
 
     let ended = {
         let mut upload = pin!(async {
@@ -119,7 +122,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
             }
             let asked = match between.sent.get() {
                 true => Asked::Whole,
-                false if waits_for_100 && between.moved.get() == started => Asked::HeadOnly,
+                false if waits_for_100 && arrived.get() == 0 => Asked::HeadOnly,
                 false => Asked::Partly,
             };
             let idle = times.towards_client().sharing(&between.moved);
@@ -223,8 +226,13 @@ async fn answer<O: Outlet>(
             Some(Err(HeadError::Io(e))) if is_refusal(&e) => return Err(Fail::Refused),
             Some(Err(_)) => return Err(Fail::Answer(502, "SH")),
         };
+        let waited = interims.waits();
         if !interims.pass(out, buf, len).await? {
             return Ok(len);
+        }
+        if waited && !interims.waits() {
+            // Now it is the turn of the client.
+            between.moved.set(Instant::now());
         }
     }
 }

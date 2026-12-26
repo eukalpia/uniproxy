@@ -41,6 +41,7 @@ mod duplex;
 mod edited_pins;
 mod error_pages;
 mod errors;
+mod expect;
 mod facts;
 mod h1_case;
 mod fastcgi;
