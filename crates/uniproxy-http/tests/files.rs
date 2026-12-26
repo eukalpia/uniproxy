@@ -563,3 +563,24 @@ fn a_directory_may_give_any_of_its_files() {
         .await;
     });
 }
+
+#[test]
+fn several_names_are_tried_for_a_path_that_is_not_there() {
+    let site = Site::new("tried", &[("about.html", b"about"), ("blog/post.html", b"post"), ("blog/index.html", b"blog"), ("old/x.txt", b"old x"), ("sub/a", b"a"), ("404.html", b"custom"), (".env.html", b"no")]);
+    let root = site.root();
+    rt::block_on(async move {
+        let p = site.proxy(", fallback: [\"{path}.html\", \"/old/{path}\", \"=410\"]");
+        let b = backend(|r| ok(r.head.lines().next().unwrap()));
+        let with_servers = proxy(&format!("sites:\n  a.test:\n    files: {{ root: {}, fallback: \"{{path}}.html\" }}\n    to: [\"{}\"]\n", root.display(), b.addr), HttpOptions::default());
+        client(move || {
+            for (path, status, body) in [("/about", 200, "about"), ("/blog/post", 200, "post"), ("/blog/", 200, "blog"), ("/x.txt", 200, "old x"), ("/%61bout", 308, ""), ("/none", 410, ""), ("/", 410, ""), ("/.env", 404, "")] {
+                let r = get(p, path);
+                assert_eq!((r.status, status == 200 && r.body != body.as_bytes()), (status, false), "{path}: {}", String::from_utf8_lossy(&r.body));
+            }
+            assert_eq!(get(p, "/about").header("content-type").as_deref(), Some("text/html; charset=utf-8"));
+            assert_eq!(get(with_servers, "/about").body, b"about");
+            assert_eq!(get(with_servers, "/api").body, b"GET /api HTTP/1.1");
+        })
+        .await;
+    });
+}

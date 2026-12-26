@@ -8,9 +8,9 @@ pub struct Files {
     pub root: PathBuf,
     /// Names tried in this order for a path that ends with `/`.
     pub index: Vec<String>,
-    /// The file for a path that names nothing, below `root` and without a slash in front. Only on a
-    /// route without servers: with servers, what is not found goes to them.
-    pub fallback: Option<String>,
+    /// What a path gets that names nothing: the first of these that is there. On a route with servers they all
+    /// depend on the path: what is not found goes to the servers.
+    pub fallback: Vec<Fallback>,
     /// The prefix of the route's path is not part of the name on the disk.
     pub strip: bool,
     /// The compressed neighbours of a file that may be sent instead of it, the best first.
@@ -22,6 +22,25 @@ pub struct Files {
     pub symlinks: Symlinks,
     /// Some file of a directory is the index of it, another one every time. `index` is empty then.
     pub random_index: bool,
+}
+
+/// One of `fallback`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fallback {
+    /// A file below `root`, without a slash in front. [`Fallback::PATH`] in it stands for the name that was
+    /// asked for.
+    File(String),
+    /// `=404`: the page for this status. The last one.
+    Status(u16),
+}
+
+impl Fallback {
+    pub const PATH: &str = "{path}";
+
+    /// Whether it is another one for every path.
+    pub fn is_of_path(&self) -> bool {
+        matches!(self, Fallback::File(name) if name.contains(Fallback::PATH))
+    }
 }
 
 /// `a.css.br`, `a.css.zst` and `a.css.gz` beside `a.css`.
@@ -49,7 +68,7 @@ impl Files {
         Files {
             root: root.into(),
             index: vec!["index.html".to_owned()],
-            fallback: None,
+            fallback: Vec::new(),
             strip: false,
             precompressed: vec![Precompressed::Br, Precompressed::Zstd, Precompressed::Gzip],
             hidden: false,

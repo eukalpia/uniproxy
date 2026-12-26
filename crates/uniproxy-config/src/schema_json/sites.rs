@@ -106,7 +106,7 @@ fn files_conditions(route: bool) -> Vec<Value> {
         }),
         json!({
             "if": { "anyOf": [{ "required": ["to"] }, { "required": ["fastcgi"] }] },
-            "then": { "properties": { "files": { "not": { "type": "object", "required": ["fallback"] } } } }
+            "then": { "properties": { "files": { "properties": { "fallback": { "anyOf": [{ "type": "string", "pattern": "\\{path\\}" }, { "type": "array", "items": { "pattern": "\\{path\\}" } }] } } } } }
         }),
         json!({
             "if": { "required": ["files"], "properties": { "files": { "type": "object", "required": ["strip"], "properties": { "strip": { "const": true } } } } },
@@ -392,7 +392,10 @@ pub(super) fn files_schema() -> Value {
                         { "type": "array", "items": { "type": "string", "pattern": name, "not": { "enum": [".", ".."] } } }
                     ]
                 },
-                "fallback": { "type": "string", "minLength": 1, "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" }, "description": "Файл для пути, которого нет, со статусом 200: /index.html для одностраничных приложений. Только без to." },
+                "fallback": {
+                    "description": "Что получает путь, которого нет: /index.html для одностраничных приложений или список, где {path} — запрошенное имя, а последним может быть код: [\"{path}.html\", \"=404\"]. С to — только имена с {path}.",
+                    "anyOf": [{ "type": "string", "minLength": 1, "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" } }, { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "string", "minLength": 1, "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" } } }]
+                },
                 "strip": { "type": "boolean", "default": false, "description": "Префикс path маршрута не входит в имя на диске." },
                 "precompressed": {
                     "description": "a.css.br, a.css.zst, a.css.gz рядом с a.css отдаются тем, кто их берёт. true — все три; false или off — нет; список — в этом порядке.",

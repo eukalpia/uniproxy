@@ -1117,13 +1117,30 @@
           "additionalProperties": false,
           "properties": {
             "fallback": {
-              "description": "Файл для пути, которого нет, со статусом 200: /index.html для одностраничных приложений. Только без to.",
-              "minLength": 1,
-              "not": {
-                "pattern": "(^|/)\\.\\.?(/|$)"
-              },
-              "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$",
-              "type": "string"
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "not": {
+                    "pattern": "(^|/)\\.\\.?(/|$)"
+                  },
+                  "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$",
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "minLength": 1,
+                    "not": {
+                      "pattern": "(^|/)\\.\\.?(/|$)"
+                    },
+                    "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$",
+                    "type": "string"
+                  },
+                  "maxItems": 10,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ],
+              "description": "Что получает путь, которого нет: /index.html для одностраничных приложений или список, где {path} — запрошенное имя, а последним может быть код: [\"{path}.html\", \"=404\"]. С to — только имена с {path}."
             },
             "hidden": {
               "default": false,
@@ -4075,11 +4092,21 @@
           "then": {
             "properties": {
               "files": {
-                "not": {
-                  "required": [
-                    "fallback"
-                  ],
-                  "type": "object"
+                "properties": {
+                  "fallback": {
+                    "anyOf": [
+                      {
+                        "pattern": "\\{path\\}",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "pattern": "\\{path\\}"
+                        },
+                        "type": "array"
+                      }
+                    ]
+                  }
                 }
               }
             }
@@ -4928,11 +4955,21 @@
           "then": {
             "properties": {
               "files": {
-                "not": {
-                  "required": [
-                    "fallback"
-                  ],
-                  "type": "object"
+                "properties": {
+                  "fallback": {
+                    "anyOf": [
+                      {
+                        "pattern": "\\{path\\}",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "pattern": "\\{path\\}"
+                        },
+                        "type": "array"
+                      }
+                    ]
+                  }
                 }
               }
             }

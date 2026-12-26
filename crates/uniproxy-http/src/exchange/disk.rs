@@ -70,6 +70,7 @@ async fn find(ask: Ask, route: usize, files: &Arc<Files>, pages: Pages<'_>) -> O
         }
         Ok(Found::Dir) => elsewhere(&with_slash(&wanted)),
         Ok(Found::List(list)) => Some(Own::Page(list_page(&list))),
+        Ok(Found::Refused(status)) => page(status, &[]),
         Ok(Found::Nothing) if files.alone => page(404, &[]),
         Ok(Found::Nothing) => None,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => page(403, &[]),

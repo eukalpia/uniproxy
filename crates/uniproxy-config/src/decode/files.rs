@@ -68,6 +68,7 @@ pub(super) fn check_context(d: &mut Diags, entries: &[Entry], files: &Node, has_
     let Kind::Map(keys) = &files.kind else { return };
     if let Some(e) = get(keys, "fallback")
         && (has_to || get(entries, "fastcgi").is_some())
+        && !texts(&e.value).all(|t| t.contains(Fallback::PATH))
     {
         d.err(e.key_pos, "fallback нужен только без to: то, чего нет на диске, получают серверы", None);
     }
@@ -96,6 +97,12 @@ fn root_path(d: &mut Diags, node: &Node) -> Option<PathBuf> {
     Some(PathBuf::from(t))
 }
 
+/// The texts of a scalar or of a list of them.
+fn texts(node: &Node) -> impl Iterator<Item = &str> {
+    let items = if let Kind::Seq(items) = &node.kind { items.as_slice() } else { std::slice::from_ref(node) };
+    items.iter().filter_map(|n| if let Kind::Scalar { text, .. } = &n.kind { Some(text.as_str()) } else { None })
+}
+
 fn decode_block(d: &mut Diags, node: &Node) -> Option<Files> {
     let entries = fields(d, node, FILES_KEYS)?;
     let defaults = Files::new(PathBuf::new());
@@ -114,8 +121,8 @@ fn decode_block(d: &mut Diags, node: &Node) -> Option<Files> {
         None => Some(defaults.index),
     };
     let fallback = match get(entries, "fallback") {
-        Some(e) => decode_fallback(d, &e.value).map(Some),
-        None => Some(None),
+        Some(e) => decode_fallbacks(d, &e.value),
+        None => Some(Vec::new()),
     };
     let strip = flag(d, entries, "strip");
     let precompressed = match get(entries, "precompressed") {
@@ -187,19 +194,43 @@ fn decode_index(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
     ok.then_some(out)
 }
 
-/// `fallback`: a path, `/index.html` or `index.html`; stored without the slash in front.
-fn decode_fallback(d: &mut Diags, node: &Node) -> Option<String> {
+/// `fallback`: a file, or a list of files that are tried in this order and maybe a status at its end.
+fn decode_fallbacks(d: &mut Diags, node: &Node) -> Option<Vec<Fallback>> {
+    let Kind::Seq(items) = &node.kind else { return decode_fallback(d, node).map(|one| vec![one]) };
+    if items.is_empty() || items.len() > 10 {
+        d.err(node.pos, "fallback: от 1 до 10 файлов", None);
+        return None;
+    }
+    let all: Vec<Option<Fallback>> = items.iter().map(|item| decode_fallback(d, item)).collect();
+    let all: Vec<Fallback> = all.into_iter().collect::<Option<_>>()?;
+    if let Some(at) = all.iter().position(|f| matches!(f, Fallback::Status(_))).filter(|at| at + 1 < all.len()) {
+        d.err(items[at + 1].pos, "fallback: после кода ответа ничего не пробуется", None);
+        return None;
+    }
+    Some(all)
+}
+
+fn decode_fallback(d: &mut Diags, node: &Node) -> Option<Fallback> {
     let path = text(d, node)?;
+    if let Some(code) = path.strip_prefix('=') {
+        let known = code.parse().ok().filter(|code| (400..600).contains(code) && ERROR_CODES.contains(code));
+        if known.is_none() {
+            d.err(node.pos, format!("fallback: \"{path}\""), Some("код страницы ошибки от 400, например =404".into()));
+        }
+        return known.map(Fallback::Status);
+    }
     let rel = path.strip_prefix('/').unwrap_or(path);
-    if let Some(why) = rel.split('/').find_map(name_problem) {
+    // (What a path stands for has been checked when it comes.)
+    let example = rel.replace(Fallback::PATH, "x");
+    if let Some(why) = example.split('/').find_map(name_problem) {
         d.err(node.pos, format!("fallback: {why} в пути \"{path}\""), None);
         return None;
     }
-    if crate::model::is_program_source(rel.as_bytes()) {
+    if crate::model::is_program_source(example.as_bytes()) {
         d.err(node.pos, format!("fallback: \"{path}\" — исходный текст программы, такие файлы не отдаются"), None);
         return None;
     }
-    Some(rel.to_string())
+    Some(Fallback::File(rel.to_string()))
 }
 
 /// `precompressed`: `true` (br, zstd, gzip), `false` or `off` (none), or a list in order of preference.

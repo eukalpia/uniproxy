@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use uniproxy_config::from_yaml;
-use uniproxy_config::model::{Action, Config, Files, PathMatch, Precompressed, Proxy, Symlinks};
+use uniproxy_config::model::{Action, Config, Fallback, Files, PathMatch, Precompressed, Proxy, Symlinks};
 
 fn errs(src: &str) -> Vec<String> {
     match from_yaml(src, "config.yaml") {
@@ -62,7 +62,7 @@ fn the_block_form_with_only_root_has_every_default() {
     assert_eq!(f.index, vec!["index.html".to_owned()]);
     assert_eq!(f.precompressed, vec![Precompressed::Br, Precompressed::Zstd, Precompressed::Gzip]);
     assert_eq!(f.symlinks, Symlinks::Inside);
-    assert!(f.fallback.is_none() && !f.strip && !f.hidden && !f.listing);
+    assert!(f.fallback.is_empty() && !f.strip && !f.hidden && !f.listing);
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn every_key_of_the_block() {
         &Files {
             root: "/srv/app".into(),
             index: vec!["home.htm".into(), "index.html".into()],
-            fallback: Some("shell.html".into()),
+            fallback: vec![Fallback::File("shell.html".into())],
             strip: true,
             precompressed: vec![Precompressed::Zstd, Precompressed::Br],
             hidden: true,
@@ -165,12 +165,20 @@ fn index_names_are_plain() {
 #[test]
 fn fallback_is_a_plain_path_without_the_slash_in_front() {
     let src = |v: &str| asset_route(&format!("          root: /r\n          fallback: {v}\n"));
-    assert_eq!(files(&valid(&src("/index.html")), 0, 0).fallback.as_deref(), Some("index.html"));
-    assert_eq!(files(&valid(&src("a/b.html")), 0, 0).fallback.as_deref(), Some("a/b.html"));
+    assert_eq!(files(&valid(&src("/index.html")), 0, 0).fallback, [Fallback::File("index.html".into())]);
+    assert_eq!(files(&valid(&src("a/b.html")), 0, 0).fallback, [Fallback::File("a/b.html".into())]);
     one(&src("index.php"), "config.yaml:7:21: fallback: \"index.php\" — исходный текст программы, такие файлы не отдаются");
     one(&src("a/../b"), "config.yaml:7:21: fallback: «.» и «..» не имена файлов в пути \"a/../b\"");
     one(&src("a//b"), "config.yaml:7:21: fallback: пустое имя в пути \"a//b\"");
     one(&src("/"), "config.yaml:7:21: fallback: пустое имя в пути \"/\"");
+    let several = files(&valid(&src("[\"{path}.html\", \"/old/{path}\", 404.html, \"=410\"]")), 0, 0).fallback.clone();
+    let names = ["{path}.html", "old/{path}", "404.html"].map(|name| Fallback::File(name.into()));
+    assert_eq!((&several[..3], &several[3]), (&names[..], &Fallback::Status(410)));
+    one(&src("\"{path}.php\""), "config.yaml:7:21: fallback: \"{path}.php\" — исходный текст программы, такие файлы не отдаются");
+    one(&src("[a.html, ../b]"), "config.yaml:7:30: fallback: «.» и «..» не имена файлов в пути \"../b\"");
+    one(&src("[\"=404\", a.html]"), "config.yaml:7:30: fallback: после кода ответа ничего не пробуется");
+    one(&src("\"=200\""), "config.yaml:7:21: fallback: \"=200\" — код страницы ошибки от 400, например =404");
+    one(&src("[]"), "config.yaml:7:21: fallback: от 1 до 10 файлов");
 }
 
 #[test]
@@ -198,6 +206,9 @@ fn files_with_redirect_is_an_error_at_files() {
 fn fallback_with_to_or_fastcgi_is_an_error() {
     let with_to = "sites:\n  example.com:\n    routes:\n      - to: 127.0.0.1:3000\n        files: { root: /r, fallback: /index.html }\n";
     one(with_to, "config.yaml:5:28: fallback нужен только без to: то, чего нет на диске, получают серверы");
+    let of_path = with_to.replace("/index.html", "[\"{path}.html\"]");
+    assert!(errs(&of_path).is_empty(), "{:?}", errs(&of_path));
+    one(&with_to.replace("/index.html", "[\"{path}.html\", \"=404\"]"), "config.yaml:5:28: fallback нужен только без to: то, чего нет на диске, получают серверы");
     let with_fastcgi = "sites:\n  example.com:\n    routes:\n      - files: { root: /r, fallback: /index.html }\n        fastcgi: { docroot: /srv }\n";
     let errors = errs(with_fastcgi);
     assert!(errors.iter().any(|e| e.ends_with("fallback нужен только без to: то, чего нет на диске, получают серверы")), "{errors:#?}");
@@ -253,7 +264,7 @@ fn the_examples_of_the_design_and_the_docs_parse() {
         "sites:\n  example.com:\n    files: /srv/www\n  app.example.com:\n    routes:\n      - path: /assets/*\n        files: { root: /srv/app/public, strip: true }\n        response_headers: { set: { Cache-Control: \"public, max-age=31536000, immutable\" } }\n      - files: /srv/app/public\n        to: [\"127.0.0.1:3000\"]\n  spa.example.com:\n    files: { root: /srv/spa/dist, fallback: /index.html }\n",
     );
     assert_eq!(config.sites.len(), 3);
-    assert_eq!(files(&config, 2, 0).fallback.as_deref(), Some("index.html"));
+    assert_eq!(files(&config, 2, 0).fallback, [Fallback::File("index.html".into())]);
     assert!(files(&config, 1, 0).strip);
     assert_eq!(proxy(&config, 1, 1).backends.len(), 1);
 }

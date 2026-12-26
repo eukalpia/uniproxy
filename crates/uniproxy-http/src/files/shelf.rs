@@ -16,7 +16,7 @@ use uniproxy_files::{Answer, Asked, Coding, Codings, answer, content_type, listi
 use uniproxy_rt::file::{Dir, Disk, Facts, File, Opened, is_absent, is_refused_link};
 use uniproxy_rt::{self as rt, aside, note};
 
-use uniproxy_config::model::is_program_source;
+use uniproxy_config::model::{Fallback, is_program_source};
 
 use super::quick::Heads;
 use super::{Files, Wanted, is_svgz};
@@ -95,6 +95,8 @@ pub(crate) enum Found {
     Dir,
     /// The page that lists a directory.
     List(String),
+    /// The page for this status.
+    Refused(u16),
     Nothing,
 }
 
@@ -178,10 +180,21 @@ impl Shelf {
                 Got::Dir | Got::Nothing => {}
             }
         }
-        if let Some(fallback) = files.fallback.as_deref().filter(|f| !is_program_source(f.as_bytes()))
-            && let Got::File(sheaf) = self.get(route, files, fallback.as_bytes()).await?
-        {
-            return Ok(Found::File(sheaf.choose(wanted.codings)));
+        for fallback in &files.fallback {
+            let candidate = match fallback {
+                Fallback::Status(status) => return Ok(Found::Refused(*status)),
+                Fallback::File(name) => name,
+            };
+            // (The root itself has no name.)
+            if name.is_empty() && fallback.is_of_path() {
+                continue;
+            }
+            let candidate = candidate.split(Fallback::PATH).map(str::as_bytes).collect::<Vec<_>>().join(name.as_slice());
+            if !is_program_source(&candidate)
+                && let Got::File(sheaf) = self.get(route, files, &candidate).await?
+            {
+                return Ok(Found::File(sheaf.choose(wanted.codings)));
+            }
         }
         Ok(Found::Nothing)
     }
