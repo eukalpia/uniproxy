@@ -309,7 +309,7 @@ pub(crate) fn account_created() -> Vec<u8> {
 }
 
 #[test]
-fn bad_nonce_is_retried_once_with_the_nonce_from_the_error() {
+fn bad_nonce_is_retried_with_the_nonce_from_the_error() {
     block_on(async {
         let (addr, ca, state) = acme_ca(vec![
             raw("400 Bad Request", &[("Replay-Nonce", "fresh-from-error")], &problem("badNonce")),
@@ -339,17 +339,20 @@ fn a_redirect_is_not_followed_and_is_no_answer() {
 }
 
 #[test]
-fn second_bad_nonce_is_an_error() {
+fn a_ca_that_refuses_its_own_nonces_is_asked_for_others_but_not_for_ever() {
     block_on(async {
-        let (addr, ca, state) = acme_ca(vec![
-            raw("400 Bad Request", &[("Replay-Nonce", "n2")], &problem("badNonce")),
-            raw("400 Bad Request", &[("Replay-Nonce", "n3")], &problem("badNonce")),
-            account_created(),
-        ]);
+        let refused = |nonce: &str| raw("400 Bad Request", &[("Replay-Nonce", nonce)], &problem("badNonce"));
+        let (addr, ca, state) = acme_ca(vec![refused("n1"), refused("n2"), refused("n3"), account_created()]);
         let dir = state_dir("badnonce2");
-        let err = new_client(addr, &ca, &dir).await.err().expect("two badNonce must fail");
+        new_client(addr, &ca, &dir).await.expect("the fourth is good");
+        assert_eq!(*state.nonces_seen.borrow(), ["head-1", "n1", "head-2", "head-3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (addr, ca, state) = acme_ca((0..20).map(|_| refused("n")).collect());
+        let dir = state_dir("badnonce3");
+        let err = new_client(addr, &ca, &dir).await.err().expect("no nonce is good");
         assert!(matches!(&err, Error::Problem(p) if p.is_bad_nonce()), "{err:?}");
-        assert_eq!(state.nonces_seen.borrow().len(), 2);
+        assert_eq!(state.nonces_seen.borrow().len(), 6);
         let _ = std::fs::remove_dir_all(&dir);
     });
 }

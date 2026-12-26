@@ -2,7 +2,8 @@
 //!
 //! Every request is a JWS (RFC 8555 section 6.2) signed with the account key, carrying a fresh
 //! nonce. Responses carry `Replay-Nonce`, which is reused for the next request. A `badNonce`
-//! error is retried once with the nonce it came with. 429 and 5xx responses are retried with
+//! error is retried with the nonce it came with, and then with nonces that are asked for: a CA of several
+//! machines may not know its own. 429 and 5xx responses are retried with
 //! exponential backoff, honoring `Retry-After` in seconds. A `Retry-After` longer than five
 //! minutes is not waited out: the error is returned instead.
 
@@ -28,6 +29,8 @@ use crate::storage::{make_current, pair_paths, stage_pair};
 
 /// Attempts after the first for a throttled or failing response.
 const MAX_RETRIES: u32 = 4;
+/// ... and for a nonce that is refused.
+const NONCES: u32 = 5;
 /// Polling interval: starts at `POLL_MIN`, doubles, capped at `POLL_MAX`.
 const POLL_MIN: Duration = Duration::from_secs(1);
 const POLL_MAX: Duration = Duration::from_secs(10);
@@ -486,7 +489,7 @@ impl AcmeClient {
         };
         let target = parse_url(url)?;
         let mut retries = 0u32;
-        let mut nonce_retried = false;
+        let mut refused = 0;
         loop {
             let nonce = match self.nonce.take() {
                 Some(n) => n,
@@ -512,8 +515,11 @@ impl AcmeClient {
                 return Ok(resp);
             }
             let problem = parse_problem(resp.status, &resp.body);
-            if !nonce_retried && problem.as_ref().is_some_and(Problem::is_bad_nonce) {
-                nonce_retried = true;
+            if refused < NONCES && problem.as_ref().is_some_and(Problem::is_bad_nonce) {
+                refused += 1;
+                if refused > 1 {
+                    self.nonce = None;
+                }
                 continue;
             }
             let throttled = resp.status == 429 || problem.as_ref().is_some_and(Problem::is_rate_limited);
