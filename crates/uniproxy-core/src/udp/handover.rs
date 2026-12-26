@@ -38,6 +38,8 @@ pub const ENV: &str = "UNIPROXY_UDP_SESSIONS";
 const WAIT: Duration = Duration::from_secs(2);
 /// How long the old one tries to get rid of them.
 const LIMIT: Duration = Duration::from_secs(5);
+/// How often the new one goes on after an error of the system.
+const TRIES: u32 = 200;
 
 /// The master's end of the line to the worker that runs.
 #[derive(Default)]
@@ -48,6 +50,8 @@ pub struct Next {
     ours: Ferry,
     its: Ferry,
     before: Option<Ferry>,
+    /// It has listeners, and so something to give one day.
+    has: bool,
 }
 
 impl Line {
@@ -59,12 +63,13 @@ impl Line {
             return Ok(None);
         }
         let (ours, its) = ferry::pair()?;
-        Ok(Some(Next { ours, its, before }))
+        Ok(Some(Next { ours, its, before, has }))
     }
 
-    /// From now on it is this one that runs. (`None`: it has no use for a line.)
+    /// From now on it is this one that runs. (One without listeners has a line only to the one before it: nobody
+    /// is to wait for its word.)
     pub fn is_of(&mut self, worker: Option<Next>) {
-        self.0 = worker.map(|next| next.ours);
+        self.0 = worker.filter(|next| next.has).map(|next| next.ours);
     }
 }
 
@@ -174,7 +179,12 @@ impl Kin {
     fn hear(&self) -> MutexGuard<'_, Heir> {
         let mut heir = lock(&self.heir);
         let mut room = [0; LONGEST];
-        while let Ok((len, _)) = self.after.recv(&mut room) {
+        loop {
+            let len = match self.after.recv(&mut room) {
+                Ok((len, _)) => len,
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                Err(_) => break,
+            };
             match room[..len].split_first() {
                 Some((&HEIR, _)) => heir.reads = Some(HashSet::new()),
                 Some((&READS, addr)) => {
@@ -216,9 +226,22 @@ impl Kin {
     pub async fn receive(&self, threads: usize) {
         let Some(before) = lock(&self.before).take() else { return };
         let Ok(calls) = before.sock().map(OwnCalls::from_sock) else { return };
-        let mut room = [0; LONGEST];
-        // (When the last one has given up waiting, nobody wants any of it.)
-        while let Ok(Ok((len, socks))) = rt::timeout(WAIT + LIMIT, calls.read(|_| before.recv(&mut room))).await {
+        let (mut room, mut short) = ([0; LONGEST], 0);
+        loop {
+            // (When the last one has given up waiting, nobody wants any of it.)
+            let Ok(got) = rt::timeout(WAIT + LIMIT, calls.read(|_| before.recv(&mut room))).await else { return };
+            let (len, socks) = match got {
+                Ok(got) => got,
+                // The sessions in it are lost, and their clients begin others. Those that come after it are not.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                // It may be that this process has no room for more sockets at the moment.
+                Err(_) if short < TRIES => {
+                    short += 1;
+                    rt::sleep(Duration::from_millis(1)).await;
+                    continue;
+                }
+                Err(_) => return,
+            };
             if let Some((&ALL, place)) = room[..len].split_first() {
                 // Whatever was sent before it has been read before it.
                 let _ = before.send(&[&[HAS], place].concat(), &[]);
@@ -549,6 +572,41 @@ mod tests {
                 assert!(matches!(desk.recv().await, Some(Arrival::All)));
             }
         });
+    }
+
+    /// With a reload that takes all listeners away, and another one that brings them back.
+    #[test]
+    fn nobody_waits_for_one_that_has_no_listeners() {
+        let mut master = Line::default();
+        let first = master.next(true, false).unwrap();
+        master.is_of(first);
+        let without = master.next(false, true).unwrap().unwrap();
+        assert!(without.before.is_some(), "it tells the first one that nobody reads its sockets any more");
+        master.is_of(Some(without));
+        let third = master.next(true, true).unwrap().unwrap();
+        assert!(third.before.is_none());
+        assert!(!adopted(&third).replaces);
+        master.is_of(Some(third));
+        assert!(master.next(true, true).unwrap().unwrap().before.is_some());
+    }
+
+    #[test]
+    fn a_message_that_is_not_whole_costs_its_own_sessions_only() {
+        let (old, new) = two();
+        let place: Place = ("1.2.3.4:53".parse().unwrap(), 1);
+        let line = std::os::unix::net::UnixDatagram::from(old.after.sock().unwrap().as_fd().try_clone_to_owned().unwrap());
+        let too_long = [&place_word(&[SESSIONS, VERSION], place.0, 1)[..], &[0; LONGEST]].concat();
+        rt::block_on(async {
+            // (More than one, and also as the first word.)
+            for _ in 0..3 {
+                line.send(&too_long).unwrap();
+            }
+            old.after.send(&place_word(&[ALL], place.0, 1), &[]).unwrap();
+            rt::timeout(Duration::from_millis(50), new.receive(2)).await.unwrap_err();
+            let desk = new.desk(place, |desk| desk.from.take()).unwrap();
+            assert!(matches!(rt::timeout(Duration::from_secs(5), desk.recv()).await, Ok(Some(Arrival::All))));
+        });
+        assert_eq!(old.hear().has, HashSet::from([place]));
     }
 
     /// Until then the old one keeps its hold on them.
