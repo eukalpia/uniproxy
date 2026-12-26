@@ -1,6 +1,6 @@
 //! Блок `cache` сайта.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::{Diags, Pos};
@@ -86,16 +86,40 @@ fn below<'n>(node: &'n Node, key: &str) -> Option<&'n Node> {
     get(entries, key).map(|e| &e.value)
 }
 
+/// Путь без `.` и `..`.
+fn plain(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => _ = out.pop(),
+            Component::CurDir => {}
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+/// Лежит ли каталог там, где кеш в `cache` держит свои файлы: в `00`…`ff`. Рядом с ними он не мешает.
+fn is_part_of(dir: &Path, cache: &Path) -> bool {
+    let first = dir.strip_prefix(cache).ok().and_then(|rest| rest.components().next());
+    first.is_some_and(|name| {
+        let name = name.as_os_str().as_encoded_bytes();
+        name.len() == 2 && name.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 /// У каждого сайта свой каталог: иначе каждый считал бы место за двоих и удалял чужое.
 pub(super) fn check_disks(d: &mut Diags, sites: Option<&Node>) {
     let Some(Node { kind: Kind::Map(sites), .. }) = sites else { return };
+    // Относительный путь идёт от каталога конфига.
+    let base = std::path::absolute(d.file()).ok().and_then(|file| file.parent().map(Path::to_path_buf)).unwrap_or_default();
     let mut seen: Vec<(PathBuf, String)> = Vec::new();
     for site in sites {
         let Some(node) = below(&site.value, "cache").and_then(|n| below(n, "disk")).and_then(|n| below(n, "path")) else { continue };
         let Kind::Scalar { text, .. } = &node.kind else { continue };
-        let path: PathBuf = PathBuf::from(text).components().collect();
-        match seen.iter().find(|(other, _)| *other == path) {
-            Some((_, host)) => d.err(node.pos, format!("каталог {} уже занят кешем сайта {host}", path.display()), Some("укажите каждому сайту свой каталог".into())),
+        let path = plain(&base.join(text));
+        match seen.iter().find(|(other, _)| *other == path || is_part_of(&path, other) || is_part_of(other, &path)) {
+            Some((other, host)) => d.err(node.pos, format!("каталог {} уже занят кешем сайта {host}", other.display()), Some("укажите каждому сайту свой каталог".into())),
             None => seen.push((path, site.key.clone())),
         }
     }
