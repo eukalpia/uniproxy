@@ -39,6 +39,9 @@ pub(crate) struct Req {
     pub first: Option<u32>,
 }
 
+/// All the fields of a response, one of which has changed.
+type Fields = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// What `indirect` (or prefix removal) does to one request header.
 pub(crate) enum Rewrite {
     Keep,
@@ -184,7 +187,7 @@ impl CookieRt {
 
     /// What becomes of the cookie of this name in a response, as HAProxy does it, with its letter for
     /// the log: ours is added, or that of the server rewritten, or taken out where ours is inserted.
-    pub(crate) fn respond(&self, req: Option<&Req>, server_id: &[u8], now: u32, headers: &[Header<'_>], post: bool) -> (Option<Vec<(Vec<u8>, Vec<u8>)>>, u8) {
+    pub(crate) fn respond(&self, req: Option<&Req>, server_id: &[u8], now: u32, headers: &[Header<'_>], post: bool) -> (Option<Fields>, u8) {
         if let Some(all) = self.rewrite_response(headers, server_id) {
             return (Some(all), b'R');
         }
@@ -207,7 +210,7 @@ impl CookieRt {
 
     /// Rewrite and prefix modes: the response with the server's own cookie rewritten (the
     /// whole header list, owned). `None` when nothing matches or in insert mode.
-    fn rewrite_response(&self, headers: &[Header<'_>], server_id: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    fn rewrite_response(&self, headers: &[Header<'_>], server_id: &[u8]) -> Option<Fields> {
         let name = self.name.as_bytes();
         let mode = self.mode;
         // A server without a cookie value leaves its cookie as it is, as HAProxy does.

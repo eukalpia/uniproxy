@@ -105,9 +105,9 @@ impl StickTables for Fake {
     fn read(&self, entry: Entry<'_>, table: Option<&str>, item: Item<'_>) -> Found {
         let st = self.0.lock().unwrap();
         let (name, key) = match entry {
-            Entry::Tracked(n) => match &st.tracked[usize::from(n)] {
-                Some(t) => t.clone(),
-                None => return Found::Fail,
+            Entry::Tracked(n) => match st.tracked.get(usize::from(n)) {
+                Some(Some(t)) => t.clone(),
+                _ => return Found::Fail,
             },
             Entry::Key(s) => {
                 let name = table.unwrap_or("").to_string();
@@ -138,9 +138,9 @@ impl StickTables for Fake {
     fn change(&self, entry: Entry<'_>, table: Option<&str>, change: Change) -> Found {
         let mut st = self.0.lock().unwrap();
         let (name, key) = match entry {
-            Entry::Tracked(n) => match &st.tracked[usize::from(n)] {
-                Some(t) => t.clone(),
-                None => return Found::Fail,
+            Entry::Tracked(n) => match st.tracked.get(usize::from(n)) {
+                Some(Some(t)) => t.clone(),
+                _ => return Found::Fail,
             },
             Entry::Key(s) => {
                 let name = table.unwrap_or("").to_string();

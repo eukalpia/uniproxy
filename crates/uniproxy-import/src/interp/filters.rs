@@ -154,7 +154,7 @@ pub(super) fn sequence(args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     for word in moves {
         let parsed = word.text.split_once(':').and_then(|(what, how)| {
             let (how, of) = how.strip_suffix(')')?.split_once('(')?;
-            Some((what, how, of)).filter(|_| matches!(how, "before" | "after"))
+            matches!(how, "before" | "after").then_some((what, how, of))
         });
         let Some((what, how, of)) = parsed else {
             cx.diags.error(line, format!("filter-sequence: \"{}\": нужно КЛАСС[/ID]:before(КЛАСС[/ID]) или :after(...)", word.text));

@@ -44,6 +44,7 @@ fn counter_index_out_of_range_fails() {
     f.track(0, "ip4", "10.0.0.1");
     let ctx = f.ctx();
     assert_eq!(run("sc_conn_cnt", &ctx, &[i(3)]), None);
+    assert_eq!(run("sc_conn_cnt", &ctx, &[i(100)]), None);
     assert_eq!(run("sc_conn_cnt", &ctx, &[i(-1)]), None);
 }
 
