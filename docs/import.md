@@ -411,6 +411,8 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
   (предупреждение). `keytype RSA`, `bits` и `ips` — ошибка с номером строки.
 - Bind, который ссылается на запись ACME (`crt "@/NAME"`), — ошибка с номером строки: сертификат
   сайта задаётся `tls: {acme: NAME}` у самого сайта, а такой перенос пока не сделан.
+- `ips` записи становится `ips` в `crt_store`, `reuse-key on` — `reuse_key` секции. `keytype RSA` и `bits` — ошибка: ключи RSA UniProxy не
+  создаёт (но свой ключ возьмёт, см. `acme_reuse_key`).
 - `provider-name` и `acme-vars` переносятся как `provider_name` и `vars` секции (текст без кавычек).
 - `challenge-ready dns` переносится как `dns_check`: TXT-запись ищут у серверов `dns`.
 - `acme.scheduler auto|off` в глобальной секции — `tls.acme_scheduler`.
