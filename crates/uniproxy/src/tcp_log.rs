@@ -377,6 +377,7 @@ impl Ctx for Seen<'_> {
             Fact::ServerGlitches => self.visit.to_server.map(|_| Sample::Int(0)),
             Fact::ServerStream => self.visit.to_server.map(|_| Sample::Int(0)),
             Fact::ServerStreams => self.visit.to_server.map(|_| Sample::Int(1)),
+            Fact::Cost(what) => uniproxy_core::task_cost::sample(what),
             Fact::ServerName => Some(Sample::Str(self.server()?.name().as_bytes().into())),
             Fact::Retries => Some(Sample::Int(i64::from(self.visit.retries))),
             Fact::End => Some(Sample::Str(self.visit.end.as_bytes().into())),

@@ -408,6 +408,7 @@ impl<'a> Place<'a> {
             // Plain bytes come without streams, which is number 0 in HAProxy.
             Fact::ClientStream => Some(Sample::Int(0)),
             Fact::Aborted(_) => Some(Sample::Bool(false)),
+            Fact::Cost(what) => crate::task_cost::sample(what),
             _ => None,
         }
     }

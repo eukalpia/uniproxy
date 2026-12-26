@@ -342,3 +342,37 @@ fn the_log_names_the_rule_that_waited_in_vain() {
     });
     assert_eq!(lines, ["408 'http-buffer-request'"]);
 }
+
+/// Compressing a large answer is work, and it is counted for the request that wanted it only.
+#[test]
+fn the_log_says_what_a_request_has_cost() {
+    let body = "some text to compress ".repeat(20_000);
+    let b = answering(format!("HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    let format = "%[cpu_calls] %[cpu_ns_tot] %[cpu_ns_avg] %[lat_ns_tot] %[lat_ns_avg]";
+    let rest = format!("    to: [\"{b}\"]\n    compress: on\n    http_request:\n      - deny if {{ path /no }}\n");
+    let lines = log_lines_of(format, &rest, 2, async |svc, log| {
+        uniproxy_core::greeting::keep_what_rules_read();
+        let p = front(&svc, Some(log));
+        client(move || {
+            let (mut c, mut buf) = (connect(p), Vec::new());
+            let ask = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: a.test\r\nAccept-Encoding: gzip\r\n\r\n");
+            for (path, status) in [("/", 200), ("/no", 403)] {
+                std::io::Write::write_all(&mut c, ask(path).as_bytes()).unwrap();
+                assert_eq!(read_resp(&mut c, &mut buf, false).unwrap().status, status);
+            }
+        })
+        .await
+    });
+    let numbers = |line: &str| line.split(' ').map(|w| w.parse::<u64>().unwrap()).collect::<Vec<_>>();
+    // (The lines are sorted; the one with more calls is the first request.)
+    let (mut large, mut small) = (numbers(&lines[0]), numbers(&lines[1]));
+    if large[1] < small[1] {
+        std::mem::swap(&mut large, &mut small);
+    }
+    assert!(large[0] > small[0] && small[0] >= 1, "{lines:?}");
+    assert!(large[1] > 2 * small[1] && small[1] > 0, "the second request does not pay for the first: {lines:?}");
+    for n in [large, small] {
+        // (The clock goes on between the words of the line.)
+        assert!(n[2] >= n[1] / n[0] && n[2] < 2 * n[1] / n[0] && n[4] == n[3] / n[0], "{lines:?}");
+    }
+}

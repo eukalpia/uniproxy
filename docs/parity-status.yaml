@@ -5966,6 +5966,23 @@
   status: done
   ours: "crates/uniproxy-rules/src/rule.rs (RuleSet::waiting), crates/uniproxy-http/src/txn.rs (held_by); тест the_log_names_the_rule_that_waited_in_vain"
   note: "file:line правила; тело, которого ждут без правила, — http-buffer-request, служба forward_auth — forward_auth. Фильтров, которые держат запрос, нет"
+"fetch-internal/cpu_calls":
+  status: done
+  ours: "crates/uniproxy-rt/src/cost.rs, crates/uniproxy-core/src/task_cost.rs; тесты the_log_says_what_a_request_has_cost (crates/uniproxy-http/tests/facts.rs), a_line_has_the_way_to_the_client_and_to_the_server (TCP), a_task_knows_how_often_and_how_long_it_ran_and_waited"
+  note: "вместе с текущим вызовом; измерение включается, только если выборку читает правило или журнал"
+"fetch-internal/cpu_ns_tot":
+  status: done
+  ours: "crates/uniproxy-rt/src/cost.rs; тесты the_log_says_what_a_request_has_cost, a_task_knows_how_often_and_how_long_it_ran_and_waited, a_task_that_is_aborted_tells_its_own_cost"
+  note: "вместе с текущим вызовом"
+"fetch-internal/cpu_ns_avg":
+  status: done
+  ours: "crates/uniproxy-core/src/task_cost.rs; тест the_log_says_what_a_request_has_cost"
+"fetch-internal/lat_ns_tot":
+  status: done
+  ours: "crates/uniproxy-rt/src/cost.rs; тесты the_log_says_what_a_request_has_cost, a_task_knows_how_often_and_how_long_it_ran_and_waited"
+"fetch-internal/lat_ns_avg":
+  status: done
+  ours: "crates/uniproxy-core/src/task_cost.rs; тест the_log_says_what_a_request_has_cost"
 
 "fetch-l4/bc_be_queue":
   status: done

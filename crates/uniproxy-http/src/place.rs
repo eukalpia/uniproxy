@@ -166,6 +166,7 @@ impl<'a> Known<'a> {
         let last_rule = || self.txn?.last_rule();
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
+            Fact::Cost(what) => uniproxy_core::task_cost::sample(what),
             Fact::FirstRequest => Some(Sample::Bool(self.came.first)),
             Fact::Anomaly => self.ex.map(|ex| Sample::Bool(crate::access_log::is_anomalous(ex))),
             Fact::Forwarded => self.ex.map(|ex| Sample::Bool(ex.server.is_some())),

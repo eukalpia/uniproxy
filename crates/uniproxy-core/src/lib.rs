@@ -30,6 +30,7 @@ pub mod proxy_protocol;
 pub mod sessions;
 pub mod stick;
 pub mod stop;
+pub mod task_cost;
 pub mod tcp;
 pub mod tcp_pins;
 pub mod tcp_response;

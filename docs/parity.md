@@ -20,7 +20,7 @@
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 172 | 4 | 0 | 5 | 0 | 98.9% |
-| Выборки: внутреннее состояние (7.3.2) | 62 | 54 | 2 | 0 | 1 | 5 | 90.2% |
+| Выборки: внутреннее состояние (7.3.2) | 62 | 59 | 2 | 0 | 1 | 0 | 98.4% |
 | Выборки: уровень 4 (7.3.3) | 239 | 224 | 14 | 0 | 1 | 0 | 97.1% |
 | Выборки: уровень 5 (7.3.4) | 116 | 79 | 4 | 0 | 29 | 4 | 93.1% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 32 | 0 | 0 | 0 | 0 | 100.0% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1390** | **219** | **77** | **228** | **121** | **87.2%** |
+| **Итого** | **2035** | **1395** | **219** | **77** | **228** | **116** | **87.5%** |
 
 ## Обозначения статусов
 
@@ -1168,9 +1168,9 @@
 | `bin` | 7.3.2 (стр. 25177) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `bool` | 7.3.2 (стр. 25178) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `connslots` | 7.3.2 (стр. 25179) | done | crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs) |  |
-| `cpu_calls` | 7.3.2 (стр. 25180) | todo |  |  |
-| `cpu_ns_avg` | 7.3.2 (стр. 25181) | todo |  |  |
-| `cpu_ns_tot` | 7.3.2 (стр. 25182) | todo |  |  |
+| `cpu_calls` | 7.3.2 (стр. 25180) | done | crates/uniproxy-rt/src/cost.rs, crates/uniproxy-core/src/task_cost.rs; тесты the_log_says_what_a_request_has_cost (crates/uniproxy-http/tests/facts.rs), a_line_has_the_way_to_the_client_and_to_the_server (TCP), a_task_knows_how_often_and_how_long_it_ran_and_waited | вместе с текущим вызовом; измерение включается, только если выборку читает правило или журнал |
+| `cpu_ns_avg` | 7.3.2 (стр. 25181) | done | crates/uniproxy-core/src/task_cost.rs; тест the_log_says_what_a_request_has_cost |  |
+| `cpu_ns_tot` | 7.3.2 (стр. 25182) | done | crates/uniproxy-rt/src/cost.rs; тесты the_log_says_what_a_request_has_cost, a_task_knows_how_often_and_how_long_it_ran_and_waited, a_task_that_is_aborted_tells_its_own_cost | вместе с текущим вызовом |
 | `date` | 7.3.2 (стр. 25183) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест date_is_epoch_seconds_plus_offset |  |
 | `date_us` | 7.3.2 (стр. 25184) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест date_us_is_the_microsecond_part_of_the_second |  |
 | `env` | 7.3.2 (стр. 25185) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест env_reads_a_variable_that_is_set |  |
@@ -1185,8 +1185,8 @@
 | `last_entity` | 7.3.2 (стр. 25194) | done | crates/uniproxy-http/src/place.rs (LastEntity); тест the_log_names_the_last_rule_and_the_cache | file:line последнего окончательного правила; фильтров, которые прерывают запрос, нет |
 | `last_rule_file` | 7.3.2 (стр. 25195) | done | crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_names_the_last_rule_and_the_cache (crates/uniproxy-http/tests/facts.rs) |  |
 | `last_rule_line` | 7.3.2 (стр. 25196) | done | crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_names_the_last_rule_and_the_cache (crates/uniproxy-http/tests/facts.rs) |  |
-| `lat_ns_avg` | 7.3.2 (стр. 25197) | todo |  |  |
-| `lat_ns_tot` | 7.3.2 (стр. 25198) | todo |  |  |
+| `lat_ns_avg` | 7.3.2 (стр. 25197) | done | crates/uniproxy-core/src/task_cost.rs; тест the_log_says_what_a_request_has_cost |  |
+| `lat_ns_tot` | 7.3.2 (стр. 25198) | done | crates/uniproxy-rt/src/cost.rs; тесты the_log_says_what_a_request_has_cost, a_task_knows_how_often_and_how_long_it_ran_and_waited |  |
 | `master_id` | 7.3.2 (стр. 25199) | done | crates/uniproxy/src/supervisor.rs (UNIPROXY_MASTER_ID), crates/uniproxy-acl/src/fetch/process.rs; тесты worker_and_master_ids_are_the_ones_the_process_was_given (crates/uniproxy-acl/tests/fetch_ids.rs), a_supervised_worker_knows_its_master_and_its_own_identifier (crates/uniproxy/tests/cli.rs) | без мастера (--no-supervisor) значения нет, как в HAProxy; идентификатор один на весь запуск мастера и не меняется при перезагрузке |
 | `meth` | 7.3.2 (стр. 25200) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `nbsrv` | 7.3.2 (стр. 25201) | done | crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs) |  |

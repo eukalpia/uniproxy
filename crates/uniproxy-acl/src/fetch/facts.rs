@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::{ArgSpec, FetchDef};
 use crate::ctx::Ctx;
-use crate::fact::{Fact, Of, Peer, Stage};
+use crate::fact::{Cost, Fact, Of, Peer, Stage};
 use crate::sample::{Kind, Sample};
 
 macro_rules! facts {
@@ -62,6 +62,11 @@ pub(super) static FACTS: &[FetchDef] = facts![
     "res.cache_hit" Bool Fact::CacheHit;
     "res.cache_name" Str Fact::CacheName;
     "res.comp_algo" Str Fact::Compression;
+    "cpu_calls" Int Fact::Cost(Cost::Calls);
+    "cpu_ns_tot" Int Fact::Cost(Cost::Ran);
+    "cpu_ns_avg" Int Fact::Cost(Cost::RanPerCall);
+    "lat_ns_tot" Int Fact::Cost(Cost::Waited);
+    "lat_ns_avg" Int Fact::Cost(Cost::WaitedPerCall);
     "last_rule_file" Str Fact::LastRuleFile;
     "last_rule_line" Int Fact::LastRuleLine;
     "last_entity" Str Fact::LastEntity;

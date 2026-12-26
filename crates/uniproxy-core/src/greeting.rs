@@ -146,7 +146,7 @@ impl ClientTls {
 }
 
 /// Tells the TLS layer what the compiled rules, log formats and ACLs read, so that a handshake
-/// keeps only that (see `uniproxy_acl::wanted`). Call it once a configuration is compiled, before
+/// keeps only that, and the event loop whether to measure what the tasks cost (see `uniproxy_acl::wanted`). Call it once a configuration is compiled, before
 /// its listeners accept.
 pub fn keep_what_rules_read() {
     let w = uniproxy_acl::fetch::wanted();
@@ -156,6 +156,9 @@ pub fn keep_what_rules_read() {
         server_name: w.server_name,
         cert_name: w.cert_name,
     });
+    if w.task_cost {
+        uniproxy_rt::measure_tasks();
+    }
 }
 
 /// The TLS session of a completed handshake, as the rules see it.

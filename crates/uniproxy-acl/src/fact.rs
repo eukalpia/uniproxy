@@ -110,6 +110,8 @@ pub enum Fact {
     ServerGlitches,
     /// `bc_nb_streams`
     ServerStreams,
+    /// `cpu_calls`, `lat_ns_tot` and their kin: what the work on the request has cost.
+    Cost(Cost),
 }
 
 /// One side of a request.
@@ -130,6 +132,18 @@ pub enum Path {
     Retrans,
     Fackets,
     Reordering,
+}
+
+/// The cost of the task that works on a request. The times are in nanoseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cost {
+    /// How often it ran.
+    Calls,
+    Ran,
+    RanPerCall,
+    /// How long it was ready to run and others were at work.
+    Waited,
+    WaitedPerCall,
 }
 
 /// What a timeout is for.
