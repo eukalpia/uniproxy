@@ -796,6 +796,7 @@ fn tcp_listener_schema() -> Value {
         "server_state": { "type": "string", "description": "Откуда читается состояние серверов пула при старте: global, off или путь к файлу состояния." },
         "fullconn": { "type": "integer", "minimum": 1, "description": "Нагрузка, при которой серверы с minconn доходят до max_connections. Без неё: 10 % от max_connections слушателя." },
         "accept_proxy": { "anyOf": [{ "type": "boolean" }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Как track других серверов называет серверы самого слушателя (to)." },
         "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
         "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
         "bandwidth": { "$ref": "#/$defs/bandwidthNames" },

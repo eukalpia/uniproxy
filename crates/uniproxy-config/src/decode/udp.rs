@@ -131,6 +131,7 @@ fn decode_one(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(UdpListene
         return None;
     }
     let base = TcpListener {
+        name: None,
         ident: ident?,
         listen,
         listen_opts,

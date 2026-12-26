@@ -182,6 +182,7 @@ impl Services {
                 tcpl::build(&all, t, tls, &global)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        crate::tracks::link(http.as_ref().map(|h| &*h.svc), &tcp)?;
         let udp = Udps::build(&all)?;
         unread_lists(&acls)?;
         let front = http.as_ref().is_some_and(|h| h.svc.checks_certs());

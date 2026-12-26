@@ -39,6 +39,24 @@ fn what_cannot_be_tracked_is_an_error_with_its_line() {
     assert!(!d.is_empty(), "{d:#?}");
     let d = fail(&two_backends(web, "    server a1 10.0.0.1:81 track\n"));
     assert!(has_error(&d, 11, "track"), "{d:#?}");
-    let d = fail("listen t\n    bind :90\n    mode tcp\n    server a 10.0.0.1:81 check\n    server b 10.0.0.2:81 track a\n");
-    assert!(has_error(&d, 5, "mode tcp"), "{d:#?}");
+    let d = fail("listen t\n    bind :90\n    mode tcp\n    server a 10.0.0.1:81\n    server b 10.0.0.2:81 track nowhere/a\n");
+    assert!(has_error(&d, 5, "бэкенд \"nowhere\""), "{d:#?}");
+}
+
+/// Servers of TCP and of HTTP may track one another. A listener has a name only if somebody tracks one of its own.
+#[test]
+fn servers_of_tcp_are_tracked_and_track() {
+    let src = |track: &str| {
+        two_backends("    server w1 10.0.0.1:80 check\n", &format!("    server a1 10.0.0.1:81{track}\n"))
+            + "listen t\n    bind :90\n    mode tcp\n    server s1 10.0.0.1:90 track web/w1\n    server s2 10.0.0.2:90 track s1\n"
+    };
+    let (cfg, _) = ok(&src(" track t/s2"));
+    assert_eq!(cfg.tcp[0].name.as_deref(), Some("t"));
+    let of: Vec<_> = cfg.tcp[0].pool.backends.iter().map(|b| b.track.as_ref().map(|t| (t.route.as_deref(), t.server.as_str()))).collect();
+    assert_eq!(of, [Some((Some("web"), "w1")), Some((None, "s1"))]);
+    let api = cfg.sites.iter().flat_map(|s| &s.routes).filter_map(|r| r.action.proxy()).find_map(|p| p.backends[0].track.as_ref()).unwrap();
+    assert_eq!((api.route.as_deref(), api.server.as_str()), (Some("t"), "s2"));
+
+    let plain = "listen t\n    bind :90\n    mode tcp\n    server s1 10.0.0.1:90 check\n";
+    assert_eq!(ok(plain).0.tcp[0].name, None);
 }

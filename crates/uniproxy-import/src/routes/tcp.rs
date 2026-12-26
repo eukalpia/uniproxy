@@ -361,15 +361,12 @@ fn tcp_backend<'a>(backends: &HashMap<&str, &'a Proxy>, name: &str, line: usize,
 /// The pool of one backend: its servers, checks, pins, stick rules and timeouts to servers.
 fn pool_of(p: &Proxy, name: &str, line: usize, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -> Option<(TcpPool, TcpClientTimeouts)> {
     let (back, servers) = tcp_backend(backends, name, line, cx)?;
-    if let Some(s) = servers.iter().find(|s| s.params.track.is_some()) {
-        cx.diags.error(s.line, "track: в mode tcp не переносится, только у серверов HTTP");
-        return None;
-    }
     let mut backends_out = backend_list(&servers, cx)?;
     super::persist::minconns(&mut backends_out, &servers);
     let ListenerPins { use_server, force_persist, persist, redispatch } = tcp_pins(back, &servers, &mut backends_out, cx)?;
     backends_out.iter_mut().for_each(|b| (b.maxqueue, b.pool_name, b.redirect) = (0, None, None));
     let health = health_of(back, &servers, &mut backends_out, true, cx)?;
+    super::track::of_route(back, &servers, &mut backends_out, cx)?;
     let balance = tcp_balance(back, cx)?;
     let stick = tcp_stick(back, cx)?;
     let retries = tcp_retries(back, cx)?;
@@ -481,6 +478,8 @@ pub(super) fn tcp_frontend(
         }
     }
     let max_connections = limit(p.maxconn, "maxconn", cx).unwrap_or(100_000);
+    // Only where a server tracks one of it: nothing else asks for the name.
+    let name = targets.default.as_ref().map(|(n, _)| n).filter(|n| cx.tracked.iter().any(|(of, _)| of == *n)).cloned();
     for b in p.binds.iter().filter(|b| b.extra.sock.idle_ping.is_some()) {
         cx.diags.warn(b.line, "bind idle-ping в TCP опущен: он действует только по HTTP/2, как и в HAProxy");
     }
@@ -492,6 +491,7 @@ pub(super) fn tcp_frontend(
         .zip(tls)
         .enumerate()
         .map(|(k, (b, tls))| TcpListener {
+            name: name.clone(),
             log: None,
             // One proxy with several binds: the id and guid go to its first listener.
             ident: if k == 0 { p.ident.clone() } else { Default::default() },

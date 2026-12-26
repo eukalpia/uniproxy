@@ -325,6 +325,8 @@ pub struct HttpService {
     pub(crate) backends: Vec<overview::Backend>,
     /// The addresses that are counted by themselves (`socket_stats`).
     pub(crate) sockets: Vec<Arc<uniproxy_core::sockets::Socket>>,
+    /// The servers that take the state of one of a TCP listener (`track`).
+    pub(crate) tracks: Vec<build::Outside>,
     /// The counters of each route (by `RouteId::index`); redirects have some too.
     pub(crate) backend_ids: Vec<uniproxy_stats::BackendId>,
     pub(crate) router: Router,
@@ -490,6 +492,17 @@ impl HttpService {
     /// A listener of a frontend, which `shutdown frontend` closes.
     pub fn attach_listener(&self, front: FrontId, listener: uniproxy_rt::CloseHandle) {
         self.gate(front).attach(listener);
+    }
+
+    /// The servers that track one outside of the sites, for whoever has all of them.
+    pub fn outside_tracks(&self) -> &[(Arc<uniproxy_core::lb::Server>, uniproxy_config::model::Track)] {
+        &self.tracks
+    }
+
+    /// The server called `server` of the route called `route`.
+    pub fn server_called(&self, route: &str, server: &str) -> Option<Arc<uniproxy_core::lb::Server>> {
+        let RouteRt::Proxy(p) = &self.routes[*self.routes_by_name.get(route)?] else { return None };
+        p.pool.servers().iter().find(|s| s.name() == server).cloned()
     }
 
     /// One of its addresses that is counted by itself.

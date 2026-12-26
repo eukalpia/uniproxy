@@ -1,7 +1,7 @@
 //! Names that other servers refer to: route names (`name`) and `track`, with the checks of
 //! `track` across the whole configuration.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
@@ -35,42 +35,44 @@ pub(super) fn track_of(d: &mut Diags, node: &Node) -> Option<Track> {
     Some(Track { route: route.map(str::to_string), server: server.to_string(), line: node.pos.line, col: node.pos.col })
 }
 
-/// One route of the configuration, with its proxy part when it proxies to servers.
+/// Servers of a route, or of a TCP listener.
 struct Slot<'a> {
-    route: &'a Route,
-    proxy: Option<&'a Proxy>,
+    /// What a `track` calls them: the name of the route, or of the listener.
+    name: Option<&'a str>,
+    /// The number of the listener; `None`: a route of a site.
+    listener: Option<usize>,
+    /// `None`: it does not proxy to servers.
+    servers: Option<(&'a [Backend], &'a HealthCheck)>,
 }
 
 /// Checks `track` across the configuration, at each tracking server: the target route and server
 /// exist, the target is not the server itself, it has a check at the end of its chain, and no
 /// chain comes back to the server.
-pub(super) fn check_tracks(d: &mut Diags, sites: &[Site]) {
-    let slots: Vec<Slot> = sites
-        .iter()
-        .flat_map(|s| s.routes.iter())
-        .map(|r| Slot {
-            route: r,
-            proxy: match &r.action {
-                Action::Proxy(p) => Some(p),
-                _ => None,
-            },
-        })
-        .collect();
-
-    let mut by_name: HashMap<&str, usize> = HashMap::new();
-    for (i, s) in slots.iter().enumerate() {
-        let Some(n) = &s.route.name else { continue };
-        if by_name.contains_key(n.name.as_str()) {
+pub(super) fn check_tracks(d: &mut Diags, sites: &[Site], tcp: &[(TcpListener, Pos)]) {
+    let routes = || sites.iter().flat_map(|s| s.routes.iter());
+    let mut taken: HashSet<&str> = HashSet::new();
+    for n in routes().filter_map(|r| r.name.as_ref()) {
+        if !taken.insert(&n.name) {
             d.err(Pos { line: n.line, col: n.col }, format!("имя маршрута \"{}\" уже занято в конфиге", n.name), None);
-        } else {
-            by_name.insert(&n.name, i);
         }
     }
-    let names = Names { slots: &slots, by_name };
+    let mut slots: Vec<Slot> = routes()
+        .map(|r| Slot {
+            name: r.name.as_ref().map(|n| n.name.as_str()),
+            listener: None,
+            servers: r.action.proxy().map(|p| (p.backends.as_slice(), &p.health)),
+        })
+        .collect();
+    for (i, (l, _)) in tcp.iter().enumerate() {
+        let of = |name, pool| Slot { name, listener: Some(i), servers: Some(servers_of(pool)) };
+        slots.push(of(l.name.as_deref(), &l.pool));
+        slots.extend(l.routes.iter().filter(|r| r.use_route.is_none()).map(|r| of(r.name.as_deref(), &r.pool)));
+    }
+    let names = Names { slots: &slots };
 
     for (i, s) in slots.iter().enumerate() {
-        let Some(p) = s.proxy else { continue };
-        for (bi, b) in p.backends.iter().enumerate() {
+        let Some((servers, _)) = s.servers else { continue };
+        for (bi, b) in servers.iter().enumerate() {
             let Some(t) = &b.track else { continue };
             let at = Pos { line: t.line, col: t.col };
             let from = match names.resolve(t, i) {
@@ -91,10 +93,13 @@ pub(super) fn check_tracks(d: &mut Diags, sites: &[Site]) {
     }
 }
 
-/// The routes by name, for looking up `track` targets.
+fn servers_of(pool: &TcpPool) -> (&[Backend], &HealthCheck) {
+    (&pool.backends, &pool.health)
+}
+
+/// Where `track` looks for its targets.
 struct Names<'a, 'b> {
     slots: &'b [Slot<'a>],
-    by_name: HashMap<&'b str, usize>,
 }
 
 impl Names<'_, '_> {
@@ -102,15 +107,19 @@ impl Names<'_, '_> {
     fn resolve(&self, t: &Track, here: usize) -> Result<(usize, usize), String> {
         let slot = match &t.route {
             None => here,
-            Some(r) => *self.by_name.get(r.as_str()).ok_or_else(|| format!("track: маршрута \"{r}\" нет в конфиге"))?,
+            // Several listeners may have routes of one name: its own comes first, and then the sites.
+            Some(r) => {
+                let called = |mine: bool| self.slots.iter().position(|s| s.name == Some(r) && (!mine || s.listener == self.slots[here].listener));
+                called(true).or_else(|| called(false)).ok_or_else(|| format!("track: маршрута \"{r}\" нет в конфиге"))?
+            }
         };
-        let Some(p) = self.slots[slot].proxy else {
+        let Some((servers, _)) = self.slots[slot].servers else {
             return Err(format!("track: маршрут \"{}\" не проксирует на серверы", t.route.as_deref().unwrap_or("")));
         };
-        let Some(bi) = p.backends.iter().position(|b| b.name.as_deref() == Some(t.server.as_str())) else {
+        let Some(bi) = servers.iter().position(|b| b.name.as_deref() == Some(t.server.as_str())) else {
             return Err(format!("track: в маршруте нет сервера с name \"{}\"", t.server));
         };
-        if p.backends[bi].replicas != Replicas::One {
+        if servers[bi].replicas != Replicas::One {
             return Err(format!("track: сервер \"{}\" стоит за несколькими адресами (replicas): следить можно только за одним", t.server));
         }
         Ok((slot, bi))
@@ -131,16 +140,16 @@ impl Names<'_, '_> {
             }
             seen.push(cur);
             let (slot, bi) = cur;
-            let Some(next) = self.slots[slot].proxy.and_then(|p| p.backends[bi].track.as_ref()) else { break };
+            let Some(next) = self.slots[slot].servers.and_then(|(servers, _)| servers[bi].track.as_ref()) else { break };
             // An error in the next link is reported at that tracker.
             let Ok(n) = self.resolve(next, slot) else { return Ok(()) };
             cur = n;
         }
-        let p = self.slots[cur.0].proxy.expect("a tracked server belongs to a proxy route");
-        if p.health.enabled || p.health.agent.is_some() {
+        let last = &self.slots[cur.0];
+        if last.servers.is_some_and(|(_, health)| health.enabled || health.agent.is_some()) {
             return Ok(());
         }
-        let name = self.slots[cur.0].route.name.as_ref().map_or("без имени", |n| n.name.as_str());
+        let name = last.name.unwrap_or("без имени");
         Err((
             format!("track: у конечного сервера цепочки нет проверки здоровья (маршрут \"{name}\")"),
             Some("включите health в маршруте этого сервера, или следите за сервером с проверкой".into()),

@@ -16,6 +16,7 @@ use super::*;
 #[path = "track_links.rs"]
 mod track_links;
 use track_links::link_tracks;
+pub use track_links::Outside;
 #[path = "names.rs"]
 mod names;
 #[path = "agents.rs"]
@@ -90,7 +91,7 @@ impl HttpService {
                 _ => None,
             })
             .collect();
-        let mut routes = routes(&router, &opts, &acls, servers, &route_names, config)?;
+        let (mut routes, tracks) = routes(&router, &opts, &acls, servers, &route_names, config)?;
         let Statistics { registry: stats, frontends: counters, ids: backend_ids, backends } = statistics(config, &router, &routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
@@ -217,6 +218,7 @@ impl HttpService {
         Ok(HttpService {
             frontends: frontend::build(config, &counters, front_rules),
             sockets: Vec::new(),
+            tracks,
             route_after,
             errors: pages,
             site_ext,
@@ -274,7 +276,7 @@ impl HttpService {
     }
 }
 
-fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>, route_names: &[String], config: &Config) -> Result<Vec<RouteRt>, String> {
+fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>, route_names: &[String], config: &Config) -> Result<(Vec<RouteRt>, Vec<Outside>), String> {
     let mut tls = TlsBuilder::new(opts.config_dir.clone());
     let mut out = Vec::new();
     // Per proxy route: the index of its first server for each backend, for `track`.
@@ -305,8 +307,8 @@ fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'
             }
         }
     }
-    link_tracks(router, &out, &firsts)?;
-    Ok(out)
+    let outside = link_tracks(router, &out, &firsts)?;
+    Ok((out, outside))
 }
 
 /// `use_route`: the index of the route of that name, or the format that gives the name.

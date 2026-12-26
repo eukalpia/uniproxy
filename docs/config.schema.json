@@ -6765,6 +6765,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "name": {
+          "description": "Как track других серверов называет серверы самого слушателя (to).",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
         "pass": {
           "description": "Вместо to: соединение получает свой же адрес HTTP: http, https или имя из listen.more.",
           "minLength": 1,

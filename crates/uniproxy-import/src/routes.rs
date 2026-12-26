@@ -274,7 +274,7 @@ pub fn build(
     share::backends(&mut sites, proxies, cx);
     let names: HashMap<String, Vec<String>> = fronts.iter().enumerate().filter_map(|(i, f)| Some((f.p.name.clone()?, listeners.names_of(i)))).collect();
     stats_page::scopes(&mut sites, &tcp, proxies, &names, cx);
-    track::check(&sites, cx);
+    track::check(&sites, &tcp, cx);
     for compress in sites.iter_mut().filter_map(|s| s.compress.as_mut()) {
         compress.level = globals.tune.compress_level;
     }

@@ -549,6 +549,9 @@ fn site(out: &mut String, s: &Site) {
 
 fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     let _ = writeln!(out, "  - listen: {}", listen::tcp_listen(&l.listen, &l.listen_opts));
+    if let Some(name) = &l.name {
+        let _ = writeln!(out, "    name: {}", quote(name));
+    }
     ident_lines(out, "    ", &l.ident);
     let c: &TcpClientTimeouts = &l.client_timeouts;
     if let Some(t) = &l.tls {

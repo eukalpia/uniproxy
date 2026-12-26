@@ -14,6 +14,8 @@ use super::tls::TcpTls;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpListener {
     pub listen: Address,
+    /// `name`: as `track` calls the servers of the listener itself (`pool`).
+    pub name: Option<String>,
     /// HAProxy `id` и `guid` этого tcp-прокси (листенер с его бэкендами по умолчанию).
     pub ident: super::Ident,
     /// Таймауты клиента: `idle`, `client`, `client_fin`.

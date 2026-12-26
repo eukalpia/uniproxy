@@ -297,7 +297,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     spoe::check_refs(d, spoe.as_deref().unwrap_or(&[]), &sites, &tcp, &active_listeners);
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
-    track::check_tracks(d, &sites);
+    track::check_tracks(d, &sites, &tcp[..only_tcp]);
     use_route::check(d, &sites);
     stats_page::check(d, &sites, &listen);
     let mailers = match get(entries, "mailers") {

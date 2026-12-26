@@ -29,6 +29,7 @@ mod sockopts;
 mod supervisor;
 mod tcp_listeners;
 mod tcp_log;
+mod tracks;
 mod udp_listeners;
 mod http3;
 mod log_forward;

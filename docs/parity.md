@@ -14,7 +14,7 @@
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 150 | 27 | 15 | 6 | 3 | 91.5% |
 | Действия правил (4.3 / 4.4) | 82 | 71 | 3 | 4 | 1 | 3 | 94.4% |
 | Опции bind (5.1) | 82 | 45 | 11 | 8 | 9 | 9 | 80.1% |
-| Опции server и default-server (5.2) | 129 | 106 | 6 | 4 | 5 | 8 | 91.1% |
+| Опции server и default-server (5.2) | 129 | 107 | 5 | 4 | 5 | 8 | 91.5% |
 | Секция resolvers (5.3.2) | 7 | 4 | 2 | 1 | 0 | 0 | 85.7% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1495** | **175** | **73** | **226** | **66** | **91.5%** |
+| **Итого** | **2035** | **1496** | **174** | **73** | **226** | **66** | **91.5%** |
 
 ## Обозначения статусов
 
@@ -896,7 +896,7 @@
 | `tcp-md5sig` | 5.2 (стр. 21088) | done | server_socket.tcp_md5, to[].socket.tcp_md5 -> crates/uniproxy-io/src/md5.rs; тесты only_who_knows_the_password_gets_a_connection, packets_may_be_paced_and_signed | Linux; в других системах ошибка при загрузке |
 | `tcp-ut` | 5.2 (стр. 21100) | done | server_socket.tcp_user_timeout, to[].socket.tcp_user_timeout -> crates/uniproxy-io/src/connect.rs; тесты tcp_user_timeout_is_read_back_on_linux, the_nearest_source_counts | Linux; в других системах ошибка при загрузке |
 | `tfo` | 5.2 (стр. 21117) | done | server_socket.tfo, to[].socket.tfo -> crates/uniproxy-io/src/connect.rs; тесты tfo_connect_is_read_back_on_linux, fast_open_is_for_who_begins_to_speak, the_nearest_source_counts | Linux; в других системах ошибка при загрузке. Только когда нам есть что сказать сразу |
-| `track` | 5.2 (стр. 21127) | partial | to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors; импорт: crates/uniproxy-import/src/routes/track.rs; тесты a_server_takes_the_state_of_one_in_its_backend_or_in_another, what_cannot_be_tracked_is_an_error_with_its_line | только HTTP-маршруты: у серверов TCP — ошибка. Бэкенд, за сервером которого следят, должен получать запросы хотя бы одного сайта: иначе у него нет маршрута |
+| `track` | 5.2 (стр. 21127) | done | to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors; импорт: crates/uniproxy-import/src/routes/track.rs; тесты a_server_takes_the_state_of_one_in_its_backend_or_in_another, what_cannot_be_tracked_is_an_error_with_its_line; TCP: crates/uniproxy/src/tracks.rs; тесты a_server_of_a_listener_goes_with_one_of_a_site_and_the_other_way_round, servers_of_tcp_are_tracked_and_track | бэкенд, за сервером которого следят, должен получать запросы хотя бы одного сайта или слушателя: иначе у него нет маршрута |
 | `tls-tickets` | 5.2 (стр. 21145) | done | crates/uniproxy-import/src/interp/server_tls.rs (session_option); тест a_server_has_its_own_lists_versions_and_files | отменяет no-tls-tickets из default-server и ssl-default-server-options |
 | `verify` | 5.2 (стр. 21157) | done | backend_tls.verify, to[].tls.verify -> crates/uniproxy-config/src/decode/backend.rs; тесты unverifiable_backends_are_refused_by_default, each_server_is_verified_by_its_own_settings | значения none и required |
 | `verifyhost` | 5.2 (стр. 21174) | done | backend_tls.verify_host -> crates/uniproxy-tls/src/client.rs (VerifyAs); тест verify_host_is_checked_against_the_certificate_and_the_sni_stays | имя проверяется вместо SNI; SNI остаётся прежним; на маршрут или на сервер (to[].tls) |

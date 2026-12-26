@@ -20,10 +20,15 @@ use uniproxy_http::FrontId;
 use uniproxy_rt::{Runtime, SharedListener, note};
 
 use crate::services::{Common, alert_of};
+use crate::tracks::Tracker;
 use crate::{servers, sockopts};
 
 /// One TCP listener, resolved and ready to run on every thread.
 pub(crate) struct Tcp {
+    /// As `track` calls `pool`.
+    pub(crate) name: Option<String>,
+    /// Its servers that track another one.
+    pub(crate) trackers: Vec<Tracker>,
     /// The pools with a `server_state` file of their own, by their statistics name.
     pub(crate) state_files: Vec<(String, std::path::PathBuf)>,
     pub(crate) shared: SharedListener,
@@ -209,6 +214,13 @@ pub(crate) fn build_pool(all: &Common<'_>, label: &str, name: &str, t: &TcpListe
     Ok(Built { pool, checks: checks.done(), starts, wanted, tuning: tuning_of(t, p) })
 }
 
+/// The servers of `p` that have `track`, as they are in `b`, which was built of it.
+fn trackers_of(p: &TcpPool, b: &Built) -> Vec<Tracker> {
+    let servers = b.pool.servers();
+    let of = |(b_, first): (&uniproxy_config::model::Backend, &usize)| Some(Tracker { server: servers.get(*first)?.clone(), track: b_.track.clone()?, pool: b.pool.clone() });
+    p.backends.iter().zip(&b.starts).filter_map(of).collect()
+}
+
 /// Builds a TCP listener with its pools and rules. Fails with the message of the first error.
 pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, global: &Arc<uniproxy_core::gate::Global>) -> Result<Tcp, String> {
     warn_about_routes(t);
@@ -259,6 +271,7 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
     let limits = uniproxy_core::gate::Frontend { max_connections: t.max_connections, max_per_second: t.max_connections_per_second.unwrap_or(0), tls: tls.is_some() };
     let gate = uniproxy_core::gate::Gate::of(format!("tcp:{}", shared.local_addr()), limits, global.clone());
     gate.attach(shared.close_handle());
+    let trackers = std::iter::once(&t.pool).chain(own_pools(t).map(|r| &r.pool)).zip(&built).flat_map(|(p, b)| trackers_of(p, b)).collect();
     let mut built = built.into_iter();
     let default = built.next().ok_or("no default pool")?;
     let routes = own_pools(t)
@@ -283,6 +296,8 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
     let names = &t.listen_opts.names;
     let socket = t.listen_opts.socket_stats.then(|| Arc::new(Socket::alone(gate.name(), names.name.as_deref(), names.id, shared.local_addr())));
     Ok(Tcp {
+        name: t.name.clone(),
+        trackers,
         socket,
         state_files,
         filters: uniproxy_config::filters::of_listener(all.config, t),

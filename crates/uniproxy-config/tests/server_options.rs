@@ -113,7 +113,7 @@ fn tcp(option: &str) -> String {
 #[test]
 fn a_tcp_server_may_be_disabled_but_has_nothing_to_tell_clients_apart() {
     assert!(from_yaml(&tcp("disabled: true"), "config.yaml").unwrap().tcp[0].pool.backends[0].disabled);
-    for option in ["redirect: \"https://a.test\"", "maxqueue: 5", "cookie: a", "track: b"] {
+    for option in ["redirect: \"https://a.test\"", "maxqueue: 5", "cookie: a"] {
         let e = errors(&tcp(option));
         assert!(e.iter().any(|m| m.contains("maxqueue") && m.contains("tcp")), "{option}: {e:?}");
     }
@@ -225,11 +225,33 @@ fn track_chain_ends_at_a_check_and_loops_are_errors() {
 }
 
 #[test]
-fn route_names_are_unique_and_track_is_http_only() {
+fn route_names_are_unique_and_whom_a_server_tracks_is_there() {
     let dup = "sites:\n  a.test:\n    routes:\n      - name: r\n        to: 10.0.0.1:80\n  b.test:\n    routes:\n      - name: r\n        to: 10.0.0.2:80\n";
     assert!(errors(dup).iter().any(|m| m.contains("уже занято")));
     let tcp = "tcp:\n  - listen: \":5432\"\n    to:\n      - addr: 10.0.0.1:5432\n        track: rb/s2\n";
-    assert!(errors(tcp).iter().any(|m| m.contains("track")));
+    assert!(errors(tcp).iter().any(|m| m.contains("маршрута \"rb\" нет")));
+}
+
+/// Routes of several listeners may have one name: a server means that of its own, then the site's.
+#[test]
+fn servers_of_tcp_track_and_are_tracked() {
+    let load = |tcp: &str, site: &str| {
+        from_yaml(&format!("sites:\n  a.test:\n    routes:\n      - name: web\n        to: [{{addr: \"10.0.0.1:80\", name: w1{site}}}]\n        health: {{path: /}}\ntcp:\n{tcp}"), "config.yaml")
+    };
+    let listener = |port: u16, more: &str| format!("  - listen: \":{port}\"\n    name: db\n    to: [{{addr: \"10.0.0.2:90\", name: d1{more}}}]\n");
+    let c = load(&listener(90, ", track: web/w1"), "").unwrap();
+    assert_eq!(c.tcp[0].name.as_deref(), Some("db"));
+    assert_eq!(c.tcp[0].pool.backends[0].track.as_ref().map(|t| t.server.as_str()), Some("w1"));
+    assert!(load(&listener(90, ""), ", track: db/d1").is_ok(), "a site may follow a listener, whose servers are checked by default");
+    let of = |tcp: &str, site: &str| load(tcp, site).unwrap_err().iter().map(|e| e.to_string()).collect::<Vec<_>>();
+    let e = of(&listener(90, ", track: web/w1"), ", track: db/d1");
+    assert!(e.iter().any(|m| m.contains("замыкается")), "a loop through both: {e:?}");
+    let e = of(&(listener(90, "") + "    health: off\n"), ", track: db/d1");
+    assert!(e.iter().any(|m| m.contains("нет проверки здоровья")), "{e:?}");
+    // The one of its own listener has no such server, and it is meant all the same.
+    let own = "  - listen: \":91\"\n    name: x\n    to: [{addr: \"10.0.0.3:90\", track: web/w1}]\n    routes:\n      - name: web\n        to: [{addr: \"10.0.0.4:90\", name: other}]\n";
+    let e = of(own, "");
+    assert!(e.iter().any(|m| m.contains("нет сервера с name \"w1\"")), "{e:?}");
 }
 
 #[test]
