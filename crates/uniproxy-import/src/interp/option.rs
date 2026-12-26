@@ -74,8 +74,7 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         | "independent-streams"
         | "http-no-delay"
         | "http-pretend-keepalive"
-        | "http-ignore-probes"
-        | "h1-case-adjust-bogus-client" => cx.diags.warn(
+        | "http-ignore-probes" => cx.diags.warn(
             line,
             format!(
                 "option {} не переносится: на поведение маршрутов не влияет",

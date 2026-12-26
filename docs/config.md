@@ -3618,6 +3618,7 @@ sites:
 | `dontlog_normal` | `false` | `option dontlog-normal`: писать в журнал только то, что пошло не так: ответы 5xx, обрывы, таймауты, повторы и отказы по правилам. Ответ 404 от сервера — обычный |
 | `originalto` | `false` | `option originalto`: заголовок `X-Original-To` с адресом, на который пришло соединение |
 | `forwarded` | `false` | `option forwarded`: заголовок `Forwarded` (RFC 7239) для бэкенда. `true` — протокол и адрес клиента; или список из `proto`, `host`, `by`, `by_port`, `for`, `for_port` |
+| `h1_case_client`, `h1_case_server` | — | имена заголовков в нужном регистре для клиента и для сервера по HTTP/1 (HAProxy `h1-case-adjust`): `[X-API-Token, Content-Length]`. Остальные — как пришли |
 | `send_name_header` | нет | `http-send-name-header <имя>`: заголовок с адресом выбранного сервера |
 | `restrict_req_hdr_names` | `preserve`, для FastCGI `delete` | `option http-restrict-req-hdr-names`: `preserve` (без проверки), `delete` (убрать заголовки, чьи имена не из `[A-Za-z0-9-]`), `reject` (ответить 403) |
 

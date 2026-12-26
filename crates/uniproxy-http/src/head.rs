@@ -290,6 +290,31 @@ pub(crate) fn early_hint_head(fields: &[(Vec<u8>, Vec<u8>)], buf: &mut Vec<u8>) 
     buf.extend_from_slice(b"\r\n");
 }
 
+/// Writes each header name of a serialized head that is in `names` as `names` has it (HAProxy
+/// `h1-case-adjust`): only the case changes, so the head stays in its place.
+pub(crate) fn adjust_case(head: &mut [u8], names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    // The first line is the request or status line.
+    let mut at = head.iter().position(|&b| b == b'\n').map_or(head.len(), |i| i + 1);
+    while at < head.len() {
+        let rest = &mut head[at..];
+        let end = rest.iter().position(|&b| b == b'\n').map_or(rest.len(), |i| i + 1);
+        let line = &mut rest[..end];
+        // An empty line ends the head.
+        if line.starts_with(b"\r\n") {
+            return;
+        }
+        if let Some(colon) = line.iter().position(|&b| b == b':')
+            && let Some(name) = names.iter().find(|n| n.as_bytes().eq_ignore_ascii_case(&line[..colon]))
+        {
+            line[..colon].copy_from_slice(name.as_bytes());
+        }
+        at += end;
+    }
+}
+
 /// Adds one header line to a serialized request, whose head may be followed by a body.
 pub fn insert_header(request: &mut Vec<u8>, name: &[u8], value: &[u8]) {
     let Some(end) = memchr::memmem::find(request, b"\r\n\r\n") else { return };

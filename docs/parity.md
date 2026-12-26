@@ -10,8 +10,8 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 96 | 22 | 30 | 131 | 40 | 72.9% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 108 | 43 | 22 | 5 | 23 | 77.3% |
+| Глобальная секция (3.x) | 319 | 98 | 22 | 30 | 131 | 38 | 73.9% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 110 | 43 | 22 | 5 | 21 | 78.3% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
 | Опции server и default-server (5.2) | 129 | 94 | 16 | 2 | 5 | 12 | 83.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1378** | **219** | **77** | **228** | **133** | **86.6%** |
+| **Итого** | **2035** | **1382** | **219** | **77** | **228** | **129** | **86.8%** |
 
 ## Обозначения статусов
 
@@ -98,8 +98,8 @@
 | `grace` | 3.x (стр. 1836) | n/a | нет | устаревшая директива: задержка перед мягкой остановкой по SIGUSR1. У UniProxy SIGUSR1 запрашивает у рабочего его состояние (см. server_state), мягкая остановка по этому сигналу не делается; импорт предупреждает |
 | `group` | 3.x (стр. 1837) | done | run.group -> crates/uniproxy-io/src/privs.rs; импортёр: crates/uniproxy-import/src/interp/process.rs; тесты: uniproxy-import tests/process_keys.rs user_and_group_become_the_account_of_the_process, uniproxy tests/run_identity.rs numeric_user_and_group_pass_the_check | имя или числовой gid |
 | `h1-accept-payload-with-any-method` | 3.x (стр. 1838) | todo |  |  |
-| `h1-case-adjust` | 3.x (стр. 1839) | todo |  |  |
-| `h1-case-adjust-file` | 3.x (стр. 1840) | todo |  |  |
+| `h1-case-adjust` | 3.x (стр. 1839) | done | options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options | ответы самого прокси без сайта (ошибки разбора) не меняются |
+| `h1-case-adjust-file` | 3.x (стр. 1840) | done | options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options | файл читается импортом, имена переносятся в конфиг |
 | `h1-do-not-close-on-insecure-transfer-encoding` | 3.x (стр. 1841) | n/a | crates/uniproxy-h1/src/body.rs; тест request_with_content_length_and_transfer_encoding_is_rejected_in_either_order | запрос с Content-Length и Transfer-Encoding отвергается; смягчать нечего |
 | `h2-workaround-bogus-websocket-clients` | 3.x (стр. 1842) | done | limits.http2.websocket: false (crates/uniproxy-config/src/model/http2.rs, crates/uniproxy-http/src/h2/{settings,extended}.rs); crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тесты: uniproxy-http tests/websocket.rs it_can_be_switched_off, a_stream_of_http2_is_a_websocket; uniproxy-import tests/tune_h2.rs websocket_over_http2_can_be_switched_off | SETTINGS_ENABLE_CONNECT_PROTOCOL не объявляется, браузер открывает для WebSocket соединение HTTP/1.1 |
 | `hard-stop-after` | 3.x (стр. 1843) | done | run.hard_stop_after -> crates/uniproxy/src/main.rs (HARD_STOP, поток сигналов); тест hard_stop_after_cuts_a_long_request |  |
@@ -472,8 +472,8 @@
 | `option external-check` | 4.1 (стр. 6634) | todo |  |  |
 | `option forwardfor` | 4.1 (стр. 6635) | done | crates/uniproxy-http/src/head.rs (X-Forwarded-For всегда); тест hop_by_hop_and_spoofed_forwarding_headers_are_dropped | включено всегда; список клиента остаётся только от trusted_proxies; except, header и if-none импортёр пишет правилами |
 | `option forwarded` | 4.1 (стр. 6636) | partial | options.forwarded -> crates/uniproxy-http/src/site_opts.rs (forwarded); тесты option_forwarded_writes_the_rfc7239_parameters_chosen, forwarded_quotes_what_the_grammar_requires | нет вариантов *-expr; присланный клиентом заголовок заменяется, а не дополняется |
-| `option h1-case-adjust-bogus-client` | 4.1 (стр. 6637) | todo |  |  |
-| `option h1-case-adjust-bogus-server` | 4.1 (стр. 6638) | todo |  |  |
+| `option h1-case-adjust-bogus-client` | 4.1 (стр. 6637) | done | options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options | по сайтам фронтенда |
+| `option h1-case-adjust-bogus-server` | 4.1 (стр. 6638) | done | options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options | на сайт: если опция не у всех его backend, меняются имена для всех (предупреждение) |
 | `option http-buffer-request` | 4.1 (стр. 6639) | replaced | правила с req.body* сами ждут тело (первые 16 КиБ): crates/uniproxy-http/src/decide/mod.rs (NeedBody), crates/uniproxy-http/src/io.rs (peek_body); тест rules_see_the_request_body_on_both_protocols | отдельная опция не нужна: в HAProxy без неё такие правила молча не срабатывают |
 | `option http-drop-request-trailers` | 4.1 (стр. 6640) | replaced | тело переписывается без трейлеров всегда: crates/uniproxy-http/src/io.rs (forward_chunked); тест request_trailers_are_not_passed_on | передачи трейлеров пока нет вообще (понадобится для gRPC) |
 | `option http-drop-response-trailers` | 4.1 (стр. 6641) | replaced | crates/uniproxy-http/src/io.rs (forward_chunked); тест response_trailers_are_not_passed_on | передачи трейлеров пока нет вообще |

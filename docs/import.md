@@ -398,6 +398,12 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 правило фронтендов `reject if { src_port lt 1024 }` (`tcp-request connection` и `quic-initial`).
 Защита QUIC, которая в HAProxy включена и без строки, без строки не добавляется.
 
+## `h1-case-adjust`
+
+`h1-case-adjust` и `h1-case-adjust-file` дают список имён; `option h1-case-adjust-bogus-client`
+фронтенда ставит его в `options.h1_case_client` его сайтов, `-bogus-server` backend — в
+`options.h1_case_server`.
+
 ## Приближения (с предупреждением)
 
 - `path_beg /x` (без `/` в конце): UniProxy сопоставляет по границе сегмента (`/x` и `/x/...`),

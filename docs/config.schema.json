@@ -4532,6 +4532,24 @@
               ],
               "description": "Заголовок Forwarded (RFC 7239) для сервера. true: proto и for."
             },
+            "h1_case_client": {
+              "description": "Имена заголовков ответа клиенту по HTTP/1 в нужном регистре (h1-case-adjust).",
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "h1_case_server": {
+              "description": "То же для запроса к серверу по HTTP/1.",
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
             "originalto": {
               "default": false,
               "type": "boolean"

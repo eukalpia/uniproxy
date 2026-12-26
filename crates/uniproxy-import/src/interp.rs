@@ -45,6 +45,7 @@ mod run;
 pub(crate) mod stop;
 mod tune;
 mod global_vars;
+pub(crate) mod h1_case;
 mod http_codes;
 pub(crate) mod ocsp;
 pub(crate) mod tls_defaults;
@@ -131,6 +132,8 @@ pub struct Ctx<'a> {
     pub tls_defaults: tls_defaults::TlsDefaults,
     /// Some server is behind a SOCKS4 proxy: only then checks have to say whether they are as well.
     pub socks4: bool,
+    /// `h1-case-adjust`, `h1-case-adjust-file` of the global section.
+    pub h1_case: h1_case::H1Case,
     /// Header rules that may become the native `headers:` of a route, see `lift`.
     pub lift: crate::lift::Lift,
 }

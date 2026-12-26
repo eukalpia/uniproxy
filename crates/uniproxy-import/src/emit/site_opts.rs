@@ -49,6 +49,12 @@ fn options(o: &SiteOptions) -> Option<String> {
     if let Some(h) = &o.send_name_header {
         parts.push(format!("send_name_header: {}", quote(h)));
     }
+    for (key, names) in [("h1_case_client", &o.h1_case_client), ("h1_case_server", &o.h1_case_server)] {
+        if !names.is_empty() {
+            let names: Vec<String> = names.iter().map(|n| quote(n)).collect();
+            parts.push(format!("{key}: [{}]", names.join(", ")));
+        }
+    }
     match o.restrict_req_hdr_names {
         None => {}
         Some(RestrictHdrNames::Preserve) => parts.push("restrict_req_hdr_names: preserve".into()),

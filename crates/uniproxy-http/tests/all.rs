@@ -32,6 +32,7 @@ mod edited_pins;
 mod error_pages;
 mod errors;
 mod facts;
+mod h1_case;
 mod fastcgi;
 mod fastcgi_end;
 mod files;

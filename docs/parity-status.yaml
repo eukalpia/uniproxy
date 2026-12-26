@@ -17,6 +17,14 @@
 #   n/a      — неприменимо (ОС-специфика, проприетарная библиотека); в note причина.
 
 # ---------------------------------------------------------------- global (3.x)
+"global/h1-case-adjust-file":
+  status: done
+  ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
+  note: "файл читается импортом, имена переносятся в конфиг"
+"global/h1-case-adjust":
+  status: done
+  ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
+  note: "ответы самого прокси без сайта (ошибки разбора) не меняются"
 "global/harden.reject-privileged-ports.quic":
   status: partial
   ours: "импорт: quic_initial reject if { src_port lt 1024 }; тест quic_turns_away_privileged_ports_when_the_line_says_so"
@@ -873,6 +881,14 @@
   status: done
   ours: "ssl-default-bind-options -> crates/uniproxy-import/src/interp/tls_defaults.rs (bind_options), interp/bind_opts.rs (take_defaults); тесты no_tlsv13_in_the_defaults_caps_every_listener_at_tls12, a_bind_line_keeps_its_own_version_setting_over_the_default, a_force_of_sslv3_or_tls11_in_the_defaults_is_an_error_with_its_line, default_bind_options_do_not_touch_a_plain_bind_without_ssl"
   note: "ssl-min-ver, ssl-max-ver, no-tlsv12/13, force-tlsv12/13, tls-tickets, no-tls-tickets, strict-sni, no-strict-sni, prefer-client-ciphers; force-sslv3/tlsv10/tlsv11 — ошибка: TLS ниже 1.2 нет"
+"proxy/option h1-case-adjust-bogus-server":
+  status: done
+  ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
+  note: "на сайт: если опция не у всех его backend, меняются имена для всех (предупреждение)"
+"proxy/option h1-case-adjust-bogus-client":
+  status: done
+  ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
+  note: "по сайтам фронтенда"
 "proxy/tcp-response inspect-delay":
   status: done
   ours: "tcp[].tcp_response (inspect-delay) -> crates/uniproxy-core/src/tcp_response.rs; тесты inspect_delay_lets_the_rules_wait_for_the_bytes_that_decide"

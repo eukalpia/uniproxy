@@ -79,3 +79,25 @@ fn quic_turns_away_privileged_ports_when_the_line_says_so() {
     let (cfg, _) = ok(&quic(""));
     assert!(!format!("{cfg:?}").contains("src_port lt 1024"));
 }
+
+#[test]
+fn h1_case_adjust_is_turned_on_by_its_options() {
+    let dir = std::env::temp_dir().join(format!("uniproxy-h1-case-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("names");
+    std::fs::write(&list, "# comment\n\nx-api-token X-API-Token\n").unwrap();
+    let global = format!("global\n    h1-case-adjust content-length Content-Length\n    h1-case-adjust-file {}\n", list.display());
+    let src = format!("{global}{}    option h1-case-adjust-bogus-server\n", web("    option h1-case-adjust-bogus-client\n"));
+    let (cfg, _) = ok(&src);
+    let options = &site(&cfg, "*").options;
+    assert_eq!(options.h1_case_client, ["Content-Length", "X-API-Token"]);
+    assert_eq!(options.h1_case_server, options.h1_case_client);
+    let (cfg, _) = ok(&format!("{global}{}", web("")));
+    assert!(site(&cfg, "*").options.h1_case_client.is_empty(), "without the options nothing changes");
+    std::fs::write(&list, "X-Api x-api\n").unwrap();
+    let d = fail(&src);
+    assert!(has_error(&d, 3, "нижнем регистре"), "{d:#?}");
+    std::fs::remove_dir_all(&dir).ok();
+    let d = fail(&format!("global\n    h1-case-adjust a-b A-C\n{}", web("")));
+    assert!(has_error(&d, 2, "только регистром"), "{d:#?}");
+}

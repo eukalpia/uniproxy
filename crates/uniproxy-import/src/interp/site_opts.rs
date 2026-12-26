@@ -21,6 +21,9 @@ pub struct SiteOpts {
     /// Sites never log a connection without a request; TCP listeners do.
     pub dontlog_null: bool,
     pub originalto: Option<usize>,
+    /// `option h1-case-adjust-bogus-client` and `-server`.
+    pub case_client: Option<usize>,
+    pub case_server: Option<usize>,
     pub forwarded: Option<(Vec<ForwardedParam>, usize)>,
     pub send_name: Option<(String, usize)>,
     pub restrict: Option<(RestrictHdrNames, usize)>,
@@ -66,6 +69,8 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
                 site.originalto = (!negated).then_some(line);
             }
         }
+        "h1-case-adjust-bogus-client" => site.case_client = (!negated).then_some(line),
+        "h1-case-adjust-bogus-server" => site.case_server = (!negated).then_some(line),
         "forwarded" => forwarded(site, rest, line, cx, negated),
         _ => return false,
     }

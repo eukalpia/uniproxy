@@ -94,6 +94,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             acls: base_dir.map_or_else(AclSet::new, |dir| AclSet::new().with_base_dir(dir)),
             unix_bind: interp::UnixBind::default(),
             tls_defaults: Default::default(),
+            h1_case: Default::default(),
             socks4: sections.iter().flat_map(|s| &s.body).any(|d| d.words.iter().any(|w| w.is("socks4"))),
             lift: lift::Lift::of(&directives, sections.iter().any(|s| s.kind == Kind::Cache)),
         };
@@ -405,6 +406,9 @@ fn chain<'a>(
 fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
     let kw = d.words[0].text.as_str();
     let args = &d.words[1..];
+    if interp::h1_case::global(kw, args, d.line, cx) {
+        return;
+    }
     let known = [
         interp::global_opt,
         interp::global_place,
@@ -465,7 +469,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "zero-warning"
         | "prealloc-fd"
         | "no-memory-trimming"
-        | "h1-case-adjust"
         | "master-worker"
         | "grace"
         | "setcap"

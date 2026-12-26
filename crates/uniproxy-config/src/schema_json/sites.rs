@@ -173,6 +173,8 @@ pub(super) fn site_schema() -> Value {
                     ]
                 },
                 "send_name_header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+                "h1_case_client": { "type": "array", "maxItems": 256, "items": { "type": "string", "minLength": 1 }, "description": "Имена заголовков ответа клиенту по HTTP/1 в нужном регистре (h1-case-adjust)." },
+                "h1_case_server": { "type": "array", "maxItems": 256, "items": { "type": "string", "minLength": 1 }, "description": "То же для запроса к серверу по HTTP/1." },
                 "restrict_req_hdr_names": { "enum": ["preserve", "delete", "reject"], "description": "По умолчанию preserve, а для FastCGI delete." }
             }), &[])
         }
