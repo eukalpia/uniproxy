@@ -264,16 +264,20 @@ fn posts_reuse_a_live_server_connection_and_avoid_a_closed_one() {
         let status = client(move || post(&mut connect(p))).await;
         assert_eq!((status, b.connections.get()), (200, 2));
 
-        // This server closes 20 ms after each answer, without announcing it.
+        // This server closes 20 ms after each answer, without announcing it to anybody but this test.
         let l = StdListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
+        let (closed, is_closed) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             while let Ok((mut s, _)) = l.accept() {
+                let closed = closed.clone();
                 std::thread::spawn(move || {
                     let mut b = [0u8; 4096];
                     if s.read(&mut b).unwrap_or(0) > 0 {
                         let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
                         std::thread::sleep(Duration::from_millis(20));
+                        drop(s);
+                        let _ = closed.send(());
                     }
                 });
             }
@@ -284,7 +288,8 @@ fn posts_reuse_a_live_server_connection_and_avoid_a_closed_one() {
             (0..4)
                 .map(|_| {
                     let s = post(&mut c);
-                    std::thread::sleep(Duration::from_millis(100));
+                    is_closed.recv_timeout(Duration::from_secs(10)).expect("the server closes");
+                    std::thread::sleep(Duration::from_millis(50));
                     s
                 })
                 .collect::<Vec<_>>()
