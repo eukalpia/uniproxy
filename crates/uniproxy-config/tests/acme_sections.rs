@@ -151,3 +151,32 @@ fn dns_check_without_servers_in_dns_is_an_error_at_its_place() {
     let e = errors("tls:\n  acme_challenge: dns-01\n  acme_dns_check: true\n  acme_dns_delay: 1s\ndns: {servers: system}\nsites:\n  a.example.com:\n    to: a:1\n");
     assert!(e.contains("tls: acme_dns_check") && e.contains("config.yaml:3:"), "{e}");
 }
+
+fn store(entries: &[&str]) -> String {
+    let entries: String = entries.iter().map(|e| format!("    - {e}\n")).collect();
+    format!("acme:\n  one: {{ca: https://ca.internal/dir}}\n  two: {{ca: https://ca.internal/dir}}\ntls:\n  crt_store:\n{entries}sites:\n  a.com:\n    to: a:1\n")
+}
+
+#[test]
+fn the_names_of_a_store_entry_are_names_of_hosts() {
+    for bad in ["/etc/uniproxy", "../..", "..", ".", "a/b.example.com", "a..example.com", "a b.example.com", "a.*.example.com", "*", "", "a.example.com/", "-a.example.com"] {
+        let e = errors(&store(&[&format!("{{acme: one, domains: [b.example.com, \"{bad}\"]}}")]));
+        assert!(e.contains("config.yaml:6:") && e.contains(&format!("неверное имя \"{bad}\"")), "{bad}: {e}");
+    }
+    let c = load(&store(&["{acme: one, domains: [\"*.Example.com\", example.com, xn--e1afmkfd.example, localhost]}"]));
+    assert_eq!(c.tls.crt_store[0].domains, ["*.example.com", "example.com", "xn--e1afmkfd.example", "localhost"]);
+}
+
+/// The certificate is stored, shown and served under this name.
+#[test]
+fn two_store_entries_have_two_names() {
+    for (first, second, name) in [
+        ("{alias: shop, acme: one, domains: [b.example.com]}", "{alias: shop, acme: one, domains: [c.example.com]}", "shop"),
+        ("{alias: shop, acme: one, domains: [b.example.com]}", "{alias: shop, acme: two, domains: [c.example.com]}", "shop"),
+        ("{alias: shop, acme: one, domains: [b.example.com]}", "{acme: two, domains: [shop]}", "shop"),
+    ] {
+        let e = errors(&store(&[first, second]));
+        assert!(e.contains("config.yaml:7:") && e.contains(&format!("имя сертификата {name} уже занято")) && e.contains("первое объявление: 6:"), "{e}");
+    }
+    load(&store(&["{alias: shop, acme: one, domains: [b.example.com]}", "{alias: shop-2, acme: one, domains: [c.example.com]}", "{acme: one, domains: [d.example.com]}"]));
+}

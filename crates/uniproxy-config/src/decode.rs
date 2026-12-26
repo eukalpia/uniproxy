@@ -404,7 +404,8 @@ fn check_dns_checks(d: &mut Diags, entries: &[Entry], tls: &GlobalTls, acme: &[N
 
 /// A name that ACME would issue in two places is an error, with both places: two `crt_store`
 /// entries, or a site and an entry of another section. A site and an entry of its own section
-/// may name the same host: the entry serves it.
+/// may name the same host: the entry serves it. And two entries have two names, for the certificate
+/// is stored, shown and served under its name.
 fn check_acme_names(d: &mut Diags, sites_node: Option<&Node>, sites: &[Site], tls_node: Option<&Node>, tls: &GlobalTls) {
     struct Claim {
         name: String,
@@ -430,8 +431,14 @@ fn check_acme_names(d: &mut Diags, sites_node: Option<&Node>, sites: &[Site], tl
         && let Some(store) = get(entries, "crt_store")
         && let Kind::Seq(items) = &store.value.kind
     {
+        let mut taken: HashMap<&str, Pos> = HashMap::new();
         for (item, entry) in items.iter().zip(&tls.crt_store) {
-            let what = format!("crt_store {}", entry.alias.as_deref().or(entry.domains.first().map(String::as_str)).unwrap_or("?"));
+            let own = entry.alias.as_deref().or(entry.domains.first().map(String::as_str)).unwrap_or("?");
+            // (Two without an alias that begin with the same name are told of below.)
+            if let Some(first) = taken.insert(own, item.pos).filter(|_| entry.alias.is_some() || !claims.iter().any(|c: &Claim| c.store && c.name == own)) {
+                d.err(item.pos, format!("crt_store: имя сертификата {own} уже занято ({})", first_at(first)), Some("задайте записи свой alias".into()));
+            }
+            let what = format!("crt_store {own}");
             for name in entry.domains.iter().cloned().chain(entry.ips.iter().map(|ip| ip.to_string())) {
                 claims.push(Claim { name, section: entry.section.clone(), pos: item.pos, what: what.clone(), store: true });
             }
