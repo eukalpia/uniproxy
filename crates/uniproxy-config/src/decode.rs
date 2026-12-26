@@ -28,6 +28,7 @@ mod http2;
 mod http3;
 mod health;
 mod health_links;
+mod health_udp;
 mod server_check;
 mod server_ids;
 mod server_socket;
@@ -54,6 +55,7 @@ mod tcp_routes;
 mod timeouts;
 mod tls;
 mod tracing;
+mod udp;
 mod acme;
 mod userlists;
 mod util;
@@ -91,7 +93,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "vrrp", "set_vars", "http_err_codes", "http_fail_codes", "spoe", "tracing"];
+    &["listen", "tls", "acme", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stats_file", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "resolvers", "log_profiles", "loggers", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "vrrp", "set_vars", "http_err_codes", "http_fail_codes", "spoe", "tracing", "udp"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -198,19 +200,28 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_tcp_list(d, &e.value, &named, &tls.as_ref().map(|t| t.policy.clone()).unwrap_or_default()),
         None => Vec::new(),
     };
+    let udp_entry = get(entries, "udp");
+    let udp = match udp_entry {
+        Some(e) => udp::decode_udp_list(d, &e.value, &named),
+        None => Vec::new(),
+    };
 
     let forwards_entry = get(entries, "log_forwards");
-    let (log_forwards, forward_listeners) = match forwards_entry {
-        Some(e) => decode_log_forwards(d, &e.value, listen.http3.as_ref().map(http3::listener)),
-        None => (Vec::new(), Vec::new()),
+    let (log_forwards, forward_listeners, forward_datagrams) = match forwards_entry {
+        Some(e) => decode_log_forwards(d, &e.value),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
+    udp::check_ports(d, listen.http3.iter().map(http3::listener).chain(forward_datagrams).collect(), &udp);
 
     let has_certs = tls.as_ref().is_some_and(|t| !t.certs.is_empty() || !t.crt_lists.is_empty() || t.default_cert.is_some());
     match_sites(d, &listen, sites_entry, &mut sites, has_certs);
     let web = [listen.http.listener().is_some(), listen.https.listener().is_some()];
-    server_ids::check_names(d, &mut sites, &mut tcp, &mut listen.sockets, web);
     check_listeners(d, listen_pos, &listen, &sites, &tcp, forward_listeners);
-    if forwards_entry.is_none() {
+    // Numbers, names and references are checked for the listeners of both kinds together.
+    let only_tcp = tcp.len();
+    tcp.extend(udp.iter().map(|(l, pos)| (l.base.clone(), *pos)));
+    server_ids::check_names(d, &mut sites, &mut tcp, &mut listen.sockets, web);
+    if forwards_entry.is_none() && udp_entry.is_none() {
         check_not_empty(d, root, sites_entry, tcp_entry);
     }
 
@@ -256,7 +267,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     if let Some(l) = &listen.admin {
         active_listeners.push(&l.addr);
     }
-    active_listeners.extend(tcp.iter().map(|(t, _)| &t.listen));
+    active_listeners.extend(tcp[..only_tcp].iter().map(|(t, _)| &t.listen));
     spoe::check_refs(d, spoe.as_deref().unwrap_or(&[]), &sites, &tcp, &active_listeners);
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
@@ -299,7 +310,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     if let Some(dns) = &dns {
         check_dns_checks(d, entries, &tls, &acme, dns);
     }
+    let bases = tcp.split_off(only_tcp);
+    let udp = udp.into_iter().zip(bases).map(|((l, _), (base, _))| UdpListener { base, ..l }).collect();
     Some(Config {
+        udp,
         acme,
         global_vars,
         http_codes,

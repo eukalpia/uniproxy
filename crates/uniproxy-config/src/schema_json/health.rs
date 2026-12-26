@@ -31,7 +31,16 @@ pub(super) fn health_schema() -> Value {
                     "observe": { "enum": ["layer4", "layer7"], "description": "Пассивная проверка по трафику (observe)." },
                     "error_limit": { "type": "integer", "minimum": 1, "description": "Ошибок подряд до действия on_error. По умолчанию 10." },
                     "on_error": { "enum": ["fastinter", "fail-check", "sudden-death", "mark-down"], "description": "Действие при пороге ошибок. По умолчанию fail-check." },
-                    "type": { "enum": ["tcp", "http", "redis", "smtp", "mysql", "pgsql", "ldap", "ssl_hello", "grpc", "spop"], "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql; grpc — проверка grpc.health.v1 по HTTP/2 с service; spop — проверка агента SPOE (HELLO с healthcheck)." },
+                    "type": { "enum": ["tcp", "http", "redis", "smtp", "mysql", "pgsql", "ldap", "ssl_hello", "grpc", "spop", "udp", "dns"], "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql; grpc — проверка grpc.health.v1 по HTTP/2 с service; spop — проверка агента SPOE (HELLO с healthcheck)." },
+                    "dns": { "type": "string", "minLength": 1, "maxLength": 254, "description": "Запрос DNS по UDP об этом имени (вид dns): годится любой ответ на него." },
+                    "udp": super::object(json!({
+                        "send": { "type": "string", "description": "Датаграмма проверки: текст с \\r, \\n, \\t, \\xHH." },
+                        "send_binary": { "type": "string", "description": "То же в hex." },
+                        "begins": { "type": "string", "description": "С чего начинается ответ. Без begins и contains годится любой." },
+                        "begins_binary": { "type": "string", "description": "То же в hex." },
+                        "contains": { "type": "string", "description": "Что есть в ответе." },
+                        "contains_binary": { "type": "string", "description": "То же в hex." }
+                    }), &[]),
                     "service": { "type": "string", "maxLength": 127, "description": "Имя сервиса для grpc (пусто: весь сервер)." },
                     "h2": { "type": "boolean", "description": "HTTP-проверка по HTTP/2 (h2c, или h2 по ALPN с TLS)." },
                     "user": { "type": "string", "minLength": 1, "description": "Пользователь для mysql (необязательно; без него только приветствие) и pgsql (обязательно)." },

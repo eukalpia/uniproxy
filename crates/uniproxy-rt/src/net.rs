@@ -22,7 +22,7 @@ use uniproxy_io::ConnectOpts;
 use uniproxy_io::file::File;
 use uniproxy_io::flow::{Flow, Over, Stage};
 use uniproxy_io::splice::Pipe;
-use uniproxy_io::connect::socket_for;
+use uniproxy_io::connect::{datagrams_to, socket_for};
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Accepted, Datagram, Op, Parting, Sock, SockKey, Token};
 
@@ -658,6 +658,11 @@ impl UdpSocket {
     /// A socket with a port of its own; only datagrams from `addr` arrive on it.
     pub fn connect(addr: SocketAddr) -> io::Result<UdpSocket> {
         Ok(UdpSocket { sock: Registered::new(sock::udp_to(&addr)?) })
+    }
+
+    /// The same with those of `opts` that are not for TCP.
+    pub fn connect_with(addr: SocketAddr, opts: &ConnectOpts) -> io::Result<UdpSocket> {
+        Ok(UdpSocket { sock: Registered::new(datagrams_to(&addr, opts)?) })
     }
 
     /// Sends `buf.as_slice()` as one datagram.

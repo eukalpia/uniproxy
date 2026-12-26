@@ -1595,6 +1595,12 @@
               "description": "404 переводит сервер в drain, а не в DOWN.",
               "type": "boolean"
             },
+            "dns": {
+              "description": "Запрос DNS по UDP об этом имени (вид dns): годится любой ответ на него.",
+              "maxLength": 254,
+              "minLength": 1,
+              "type": "string"
+            },
             "downinter": {
               "$ref": "#/$defs/duration",
               "description": "Интервал, пока сервер DOWN. По умолчанию как every."
@@ -1756,8 +1762,41 @@
                 "ldap",
                 "ssl_hello",
                 "grpc",
-                "spop"
+                "spop",
+                "udp",
+                "dns"
               ]
+            },
+            "udp": {
+              "additionalProperties": false,
+              "properties": {
+                "begins": {
+                  "description": "С чего начинается ответ. Без begins и contains годится любой.",
+                  "type": "string"
+                },
+                "begins_binary": {
+                  "description": "То же в hex.",
+                  "type": "string"
+                },
+                "contains": {
+                  "description": "Что есть в ответе.",
+                  "type": "string"
+                },
+                "contains_binary": {
+                  "description": "То же в hex.",
+                  "type": "string"
+                },
+                "send": {
+                  "description": "Датаграмма проверки: текст с \\r, \\n, \\t, \\xHH.",
+                  "type": "string"
+                },
+                "send_binary": {
+                  "description": "То же в hex.",
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "type": "object"
             },
             "user": {
               "description": "Пользователь для mysql (необязательно; без него только приветствие) и pgsql (обязательно).",
@@ -5755,6 +5794,11 @@
       "required": [
         "tcp"
       ]
+    },
+    {
+      "required": [
+        "udp"
+      ]
     }
   ],
   "description": "Строгий YAML 1.2. Значения yes, no, on, off — строки; логические значения только true и false. Шаблон хоста с * берите в кавычки.",
@@ -7574,6 +7618,242 @@
         "pattern": "^([0-9a-fA-F:.]+(/[0-9]{1,3})?|unix)$",
         "type": "string"
       },
+      "type": "array"
+    },
+    "udp": {
+      "description": "UDP-листенеры: DNS, syslog, игры, WireGuard, QUIC насквозь.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "acls": {
+            "$ref": "#/$defs/acls"
+          },
+          "alerts": {
+            "$ref": "#/$defs/alerts",
+            "description": "Письма о смене состояния серверов этого листенера."
+          },
+          "allbackups": {
+            "default": false,
+            "description": "Все резервные серверы принимают клиентов, а не только первый свободный.",
+            "type": "boolean"
+          },
+          "balance": {
+            "$ref": "#/$defs/tcpBalance",
+            "description": "Сервер выбирается на первой датаграмме сеанса. По умолчанию round-robin."
+          },
+          "dontlog_normal": {
+            "description": "Не писать сеансы, которые закончились хорошо.",
+            "type": "boolean"
+          },
+          "dontlog_null": {
+            "description": "Не писать сеансы, в которых клиент не прислал ни байта.",
+            "type": "boolean"
+          },
+          "guid": {
+            "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации.",
+            "maxLength": 127,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9._:-]+$",
+            "type": "string"
+          },
+          "hash": {
+            "$ref": "#/$defs/hash",
+            "description": "Для balance source и hash: hash-type, hash-balance-factor."
+          },
+          "health": {
+            "$ref": "#/$defs/health",
+            "description": "По умолчанию проверок нет. dns: имя, udp: {send, contains}, port: порт TCP или type."
+          },
+          "id": {
+            "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации.",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "listen": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/address"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "address": {
+                    "$ref": "#/$defs/address"
+                  },
+                  "guid_prefix": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "id": {
+                    "maximum": 4294967295,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "interface": {
+                    "description": "Только с этого интерфейса (Linux).",
+                    "maxLength": 15,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "label": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "transparent": {
+                    "default": false,
+                    "description": "Адрес может быть чужим (Linux, CAP_NET_ADMIN).",
+                    "type": "boolean"
+                  },
+                  "v4v6": {
+                    "default": false,
+                    "description": "Сокет IPv6 принимает и IPv4.",
+                    "type": "boolean"
+                  },
+                  "v6only": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "address"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "log": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "off",
+                      "global"
+                    ]
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "error_format": {
+                        "description": "Вид строк о соединениях, которые сорвались до запроса.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "format": {
+                        "description": "Вид строк: default, json, httplog, clf или строка log-format.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "format_sd": {
+                        "description": "Structured data RFC 5424, строка log-format, начинающаяся с [.",
+                        "maxLength": 4096,
+                        "pattern": "^\\[",
+                        "type": "string"
+                      },
+                      "global": {
+                        "description": "Оставить общие цели и вывод журнала и добавить targets.",
+                        "type": "boolean"
+                      },
+                      "tag": {
+                        "description": "Syslog-тег строк сайта.",
+                        "pattern": "^[A-Za-z0-9_.-]{1,32}$",
+                        "type": "string"
+                      },
+                      "targets": {
+                        "description": "Директивы syslog, как в log.targets. Без global только они.",
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "to": {
+                        "description": "Имена секций loggers, куда уходят строки сайта.",
+                        "items": {
+                          "pattern": "^[A-Za-z0-9_.-]+$",
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [],
+                    "type": "object"
+                  }
+                ],
+                "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк."
+              }
+            ],
+            "description": "Писать в журнал доступа строку о каждом сеансе, когда он кончился. По умолчанию true."
+          },
+          "max_sessions": {
+            "description": "Наибольшее число сеансов. По умолчанию 65536, или меньше, если мало открытых файлов.",
+            "maximum": 10000000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_sessions_per_client": {
+            "description": "То же для одного адреса IPv4 или сети IPv6 /64. По умолчанию четверть от max_sessions, но не меньше 1024.",
+            "maximum": 10000000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Имя в статистике и журнале: udp:<имя>. Без него — udp:<адрес>.",
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+            "type": "string"
+          },
+          "responses": {
+            "description": "Сколько ответов ждать на каждую датаграмму клиента: после них сеанс кончается. Для DNS — 1.",
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "send_proxy": {
+            "description": "Заголовок PROXY protocol v2 перед первой датаграммой сеанса. По умолчанию off.",
+            "enum": [
+              "off",
+              "v2"
+            ]
+          },
+          "server_socket": {
+            "$ref": "#/$defs/serverSocket",
+            "description": "Только source, transparent и interface."
+          },
+          "server_state": {
+            "description": "Откуда читается состояние серверов при старте: global, off или путь к файлу состояния.",
+            "type": "string"
+          },
+          "tcp_request": {
+            "description": "Правила о клиенте на первой датаграмме сеанса: connection accept, reject, silent-drop, track-sc0 src ...",
+            "items": {
+              "pattern": "^\\s*connection\\s",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timeout": {
+            "$ref": "#/$defs/duration",
+            "description": "Сколько сеанс может молчать. По умолчанию 60s."
+          },
+          "to": {
+            "$ref": "#/$defs/backends"
+          }
+        },
+        "required": [
+          "listen",
+          "to"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
       "type": "array"
     },
     "userlists": {

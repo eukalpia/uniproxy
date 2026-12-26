@@ -54,8 +54,8 @@ pub(super) fn health(h: &HealthCheck, tcp: bool) -> String {
         CheckKind::Redis => out.push_str("type: redis, "),
         CheckKind::Smtp => out.push_str("type: smtp, "),
         CheckKind::Spop => out.push_str("type: spop, "),
-        // The default of a TCP listener; the importer makes no others.
-        CheckKind::Tcp => {}
+        // The default of a TCP listener; the importer makes no others. (HAProxy has none over UDP.)
+        CheckKind::Tcp | CheckKind::Udp { .. } | CheckKind::Dns { .. } => {}
     }
     let _ = write!(out, "every: {}, timeout: {}, rise: {}, fall: {}", ms(h.every), ms(h.timeout), h.rise, h.fall);
     extras(&mut out, h);

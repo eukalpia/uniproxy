@@ -62,6 +62,7 @@ mod tcp_routes;
 mod tls_params;
 mod stick;
 mod use_server;
+mod udp;
 mod unix_sockets;
 mod values;
 mod tracing;

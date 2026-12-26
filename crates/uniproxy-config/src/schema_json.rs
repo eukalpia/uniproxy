@@ -17,6 +17,7 @@ mod peers;
 mod sites;
 mod spoe;
 mod tracing;
+mod udp;
 mod vrrp;
 
 const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
@@ -131,7 +132,7 @@ fn schema() -> Value {
         "description": "Строгий YAML 1.2. Значения yes, no, on, off — строки; логические значения только true и false. Шаблон хоста с * берите в кавычки.",
         "type": "object",
         "additionalProperties": false,
-        "anyOf": [{ "required": ["sites"] }, { "required": ["tcp"] }],
+        "anyOf": [{ "required": ["sites"] }, { "required": ["tcp"] }, { "required": ["udp"] }],
         "properties": {
             "listen": { "$ref": "#/$defs/listen" },
             "tls": { "$ref": "#/$defs/globalTls" },
@@ -174,6 +175,7 @@ fn schema() -> Value {
             "tracing": tracing::tracing_schema(),
             "sites": sites::sites_schema(),
             "tcp": tcp_schema(),
+            "udp": udp::udp_schema(),
         },
         "$defs": {
             "duration": { "type": "string", "pattern": DURATION },

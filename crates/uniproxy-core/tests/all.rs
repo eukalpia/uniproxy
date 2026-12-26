@@ -32,6 +32,7 @@ mod health_expect_lf;
 mod health_no_host;
 mod health_version;
 mod health_target;
+mod health_udp;
 mod health_vars;
 mod health_word;
 mod lb;

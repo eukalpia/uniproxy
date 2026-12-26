@@ -8,7 +8,7 @@ use uniproxy_rt::{self as rt};
 
 use super::http_probe::{http_exchange, http_verdict, run_steps};
 use super::state::state_header;
-use super::{CheckParams, HttpProbe, Outcome, Probe, READ_LIMIT, Vars, fcgi_exchange, h2_exchange, links, protocols, request, target, with_comment};
+use super::{CheckParams, HttpProbe, Outcome, Probe, READ_LIMIT, Vars, fcgi_exchange, h2_exchange, links, protocols, request, target, udp_probe, with_comment};
 use crate::lb::Server;
 use crate::upstream::{Upstream, connect_first};
 
@@ -60,6 +60,9 @@ pub(super) async fn connection<'a>(
     progress: &Progress<'a>,
     vars: &mut Vars,
 ) -> Result<Outcome, String> {
+    if let Probe::Udp(probe) = &p.probe {
+        return udp_probe::run(server, p, probe).await;
+    }
     progress.connecting.set(true);
     let mut plan = target::plan(server, p)?;
     let conn = match connect_first(&plan.addrs, plan.tls.as_ref(), plan.announced.take(), p.timeout, &plan.way).await {
@@ -79,7 +82,7 @@ pub(super) async fn connection<'a>(
     progress.probe.set(Some(&p.probe));
     progress.step.set(None);
     match &p.probe {
-        Probe::Connect => Ok(Outcome::Pass),
+        Probe::Connect | Probe::Udp(_) => Ok(Outcome::Pass),
         Probe::Sequence(steps) => run_steps(&conn, steps, server.name(), &progress.step, vars).await,
         Probe::Protocol(proto) => protocols::run(&conn, proto).await.map(|()| Outcome::Pass),
         Probe::Http(h) => {

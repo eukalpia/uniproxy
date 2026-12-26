@@ -49,9 +49,11 @@ const KEYS: &[&str] = &[
     "then",
     "comment",
     "version",
+    "udp",
+    "dns",
 ];
 /// What only an HTTP check has: any of them makes it one, unless `type` says something else.
-const HTTP_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "version"];
+pub(super) const HTTP_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "version"];
 
 pub(super) fn default_http_health() -> HealthCheck {
     HealthCheck::default()
@@ -114,6 +116,7 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
             }
             decode_health_extra(d, entries, &mut hc, tcp);
             decode_wire_keys(d, node, entries, &mut hc);
+            super::health_udp::decode_udp_keys(d, entries, &mut hc);
             hc.then = decode_links(d, entries, &hc.kind);
             if let Some(e) = get(entries, "comment") {
                 hc.comment = text(d, &e.value).map(str::to_string);
@@ -320,7 +323,7 @@ pub(super) fn by_connection(mut check: HealthCheck) -> HealthCheck {
 /// Whether `health` says what kind of check it is.
 pub(super) fn names_a_kind(health: &Node, named: &[Named]) -> bool {
     match &health.kind {
-        Kind::Map(entries) => ["type", "tcp"].iter().chain(HTTP_KEYS).any(|k| get(entries, k).is_some()),
+        Kind::Map(entries) => ["type", "tcp", "udp", "dns"].iter().chain(HTTP_KEYS).any(|k| get(entries, k).is_some()),
         Kind::Scalar { text, .. } => named.iter().any(|n| n.name == *text && n.of_a_kind),
         _ => false,
     }
@@ -526,11 +529,14 @@ fn decode_check_kind(d: &mut Diags, node: &Node) -> Option<CheckKind> {
         "ssl_hello" => Some(CheckKind::SslHello),
         "grpc" => Some(CheckKind::Grpc { service: String::new() }),
         "spop" => Some(CheckKind::Spop),
+        // What is sent and what is expected come from their own keys; see health_udp.
+        "udp" => Some(CheckKind::Udp { send: Vec::new(), begins: Vec::new(), contains: Vec::new() }),
+        "dns" => Some(CheckKind::Dns { name: String::new() }),
         _ => {
             d.err(
                 node.pos,
                 format!("неизвестный вид проверки \"{t}\""),
-                Some("допустимо: tcp, http, redis, smtp, mysql, pgsql, ldap, ssl_hello, grpc, spop".into()),
+                Some("допустимо: tcp, http, redis, smtp, mysql, pgsql, ldap, ssl_hello, grpc, spop, udp, dns".into()),
             );
             None
         }
