@@ -7,14 +7,14 @@ use crate::support::check_all;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{AgentCheck, ExpectOpts, HttpRule, HttpTest, InitState, ObserveMode, OnError, Pattern, PatternHow};
 use uniproxy_core::health::{Begun, CheckParams, Checks, HttpProbe, Probe, Want, failure_line, http_expect_ok, next_interval, step_state, success_line};
-use uniproxy_core::lb::{AdminState, Algo, Pool};
+use uniproxy_core::lb::{AdminState, Algo, Pool, RUNNING, STARTING, STOPPED, Saved, Server};
 use uniproxy_rt::{self as rt, TcpListener};
 
 fn base(every_ms: u64, probe: Probe) -> CheckParams {
@@ -209,6 +209,8 @@ fn state_machine_matches_haproxy_counter() {
     // DOWN at 0: two successes bring it back to UP at full.
     assert_eq!(step_state(false, 0, 2, 3, true), (false, 1, false));
     assert_eq!(step_state(false, 1, 2, 3, true), (true, 4, true));
+    // Failures count in a row only: a success in between makes it full again.
+    assert_eq!(step_state(true, 2, 2, 3, true), (true, 4, false));
     // Successes saturate at full, failures at 0.
     assert_eq!(step_state(true, 4, 2, 3, true), (true, 4, false));
     assert_eq!(step_state(false, 0, 2, 3, false), (false, 0, false));
@@ -347,16 +349,113 @@ fn http_check_sends_its_method_host_and_headers() {
     });
 }
 
+/// Answers 200, or 404 while the flag is set.
+fn leaves_when(leaving: &Arc<AtomicBool>) -> SocketAddr {
+    let leaving = leaving.clone();
+    serve(move |s| {
+        let leaving = leaving.clone();
+        async move {
+            let _ = s.recv(rt::buf_pool().get()).await;
+            let status = if leaving.load(Ordering::SeqCst) { "404 Not Found" } else { "200 OK" };
+            let _ = s.send_all(Buf::from_vec(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").into_bytes())).await;
+        }
+    })
+}
+
+/// It is up and gets no new clients until the check passes again. That is another thing than the drain
+/// of the operator: neither ends the other.
 #[test]
 fn disable_on_404_drains_the_server_and_recovers_when_the_check_passes_again() {
     rt::block_on(async {
-        let not_found = canned(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-        let pool = Pool::new(vec![(not_found, 1, false)], Algo::RoundRobin);
-        rt::spawn(check_all(&pool, base(20, http_with(vec![], true))));
-        let s = pool.clone();
-        wait_for(Duration::from_secs(2), move || s.servers()[0].admin_state() == AdminState::Drain).await.expect("404 must drain");
-        assert!(pool.servers()[0].is_up(), "disable-on-404 drains, it does not mark DOWN");
+        let leaving = Arc::new(AtomicBool::new(true));
+        let pool = Pool::new(vec![(leaves_when(&leaving), 1, false)], Algo::RoundRobin);
+        rt::spawn(check_all(&pool, base(5, http_with(vec![], true))));
+        let s = pool.servers()[0].clone();
+        let becomes = async |what: &str, state: (bool, AdminState)| {
+            let got = || (s.is_stopping(), s.admin_state());
+            wait_for(Duration::from_secs(2), || got() == state).await.unwrap_or_else(|| panic!("{what}: {:?}", got()));
+        };
+        becomes("after a 404", (true, AdminState::Ready)).await;
+        assert!(s.is_up() && s.takes_its_own() && !s.usable());
+        s.set_admin_state(AdminState::Drain);
+        leaving.store(false, Ordering::SeqCst);
+        becomes("after a 200", (false, AdminState::Drain)).await;
+        assert!(!s.usable(), "the operator's drain stays");
+        s.set_admin_state(AdminState::Ready);
+        assert!(s.usable());
     });
+}
+
+/// What the state file keeps of `s`, as `show servers state` writes it.
+fn saved(s: &Server) -> Saved {
+    Saved {
+        op_state: s.op_state(),
+        admin_state: s.admin_bits(),
+        uweight: s.weight(),
+        iweight: s.initial_weight,
+        since_change: 0,
+        check_status: s.check_status(),
+        check_result: s.check_result(),
+        check_health: s.check_health(),
+        check_state: 6,
+        agent_state: 0,
+        addr: None,
+        port: 0,
+    }
+}
+
+/// A server that answers 404 while the configuration is loaded again is not lost for good: the next 200
+/// brings it back, in the new process too.
+#[test]
+fn a_server_that_a_404_has_drained_comes_back_after_a_reload() {
+    rt::block_on(async {
+        let leaving = Arc::new(AtomicBool::new(true));
+        let addr = leaves_when(&leaving);
+        for fall in [1, 3] {
+            leaving.store(true, Ordering::SeqCst);
+            let check = CheckParams { fall, ..base(5, http_with(vec![], true)) };
+            let old = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
+            rt::spawn(check_all(&old, check.clone()));
+            let s = old.servers()[0].clone();
+            wait_for(Duration::from_secs(2), || s.is_stopping()).await.expect("404 must drain");
+
+            let new = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
+            let s = new.servers()[0].clone();
+            s.restore(&saved(&old.servers()[0]), Some((check.rise, check.fall)));
+            assert!(s.is_up() && s.is_stopping(), "as it was");
+            rt::spawn(check_all(&new, check));
+            rt::sleep(Duration::from_millis(30)).await;
+            assert!(s.is_up() && s.is_stopping(), "it still says 404");
+            leaving.store(false, Ordering::SeqCst);
+            wait_for(Duration::from_secs(2), || s.usable()).await.expect("a 200 must bring it back");
+        }
+    });
+}
+
+/// The state file keeps how far a server is on its way down or up.
+#[test]
+fn a_restored_server_goes_on_from_its_counter() {
+    let after = |found: &[bool]| {
+        let s = Pool::new(vec![(dead_addr(), 1, false)], Algo::RoundRobin).servers()[0].clone();
+        s.watch(2, 3, None, 0);
+        let (up, health) = found.iter().fold((true, 4), |(up, health), &ok| {
+            let (up, health, _) = step_state(up, health, 2, 3, ok);
+            (up, health)
+        });
+        let new = Pool::new(vec![(dead_addr(), 1, false)], Algo::RoundRobin).servers()[0].clone();
+        let op_state = match (up, health) {
+            (true, _) => RUNNING,
+            (false, 0) => STOPPED,
+            (false, _) => STARTING,
+        };
+        new.restore(&Saved { op_state, check_health: health, ..saved(&s) }, Some((2, 3)));
+        assert_eq!((new.is_up(), new.check_health(), new.op_state()), (up, health, op_state), "{found:?}");
+    };
+    after(&[]);
+    after(&[false]);
+    after(&[false, false]);
+    after(&[false, false, false]);
+    after(&[false, false, false, true]);
 }
 
 #[test]

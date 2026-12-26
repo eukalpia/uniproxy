@@ -6,6 +6,7 @@
 //! потока свой. Подробности и обоснование — в `docs/learn/07-load-balancing.md`.
 
 mod algo;
+mod checked;
 mod counters;
 mod dyncookie;
 mod hashed;
@@ -27,6 +28,7 @@ mod strategy;
 mod track;
 
 pub use names::names;
+pub(crate) use checked::Finding;
 pub use algo::{Algo, UnsupportedBalance};
 pub use hashed::{HashMethod, HashOptions, hash_func, hash_options};
 pub use history::Past;

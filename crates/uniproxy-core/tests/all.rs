@@ -32,6 +32,7 @@ mod health_no_host;
 mod health_version;
 mod health_target;
 mod health_vars;
+mod health_word;
 mod lb;
 mod lb_hash;
 mod mail;

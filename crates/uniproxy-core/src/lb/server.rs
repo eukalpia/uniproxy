@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
+use super::checked::Hurry;
 use super::dyncookie::{Cookie, Dynamic, DynamicCookies};
 use super::history::{History, Past};
 use super::kept::Kept;
@@ -136,6 +137,8 @@ pub struct Server {
     pub(super) passive: crate::passive::Passive,
     /// Set when its health checks begin.
     pub(super) checked: AtomicU8,
+    /// Its next health check is to run at once.
+    pub(super) hurry: Hurry,
     /// Persistence cookie value that names this server (HAProxy `cookie <value>`); `None`
     /// when the route has no cookie persistence.
     pub(super) cookie: Option<Box<[u8]>>,
@@ -214,6 +217,7 @@ impl Server {
             maxqueue: spec.maxqueue,
             passive: crate::passive::Passive::default(),
             checked: AtomicU8::new(0),
+            hurry: Hurry::default(),
             leaving: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             changing: Mutex::new(()),
@@ -358,8 +362,14 @@ impl Server {
         let name = self.name();
         self.change(|| match self.place.set(list) {
             Change::Same => {}
-            Change::Appeared(at) => note!("server {name} is at {at}"),
-            Change::Moved { from, to } => note!("server {name} has moved from {from} to {to}"),
+            Change::Appeared(at) => {
+                note!("server {name} is at {at}");
+                self.comes_back();
+            }
+            Change::Moved { from, to } => {
+                note!("server {name} has moved from {from} to {to}");
+                self.is_another();
+            }
             Change::Gone => note!("server {name} is gone: its name has no address for it"),
         });
         self.refresh_cookie();
@@ -521,31 +531,9 @@ impl Server {
         self.shared.pool.upgrade()
     }
 
-    /// Итог проверок здоровья.
-    pub fn set_up(&self, up: bool) {
-        self.change(|| self.up.store(up, Relaxed));
-    }
-
     /// How far its health check goes; `None`: nothing checks it.
     pub fn check_layer(&self) -> Option<CheckLayer> {
         CheckLayer::from_u8(self.checked.load(Relaxed))
-    }
-
-    /// What it counts as until its first check. That is no change: the statistics do not count it.
-    pub(crate) fn begin(&self, up: bool, layer: CheckLayer) {
-        if self.is_tracking() {
-            return; // the state comes from the tracked server
-        }
-        self.checked.store(layer as u8, Relaxed);
-        if !self.kept.restored() {
-            self.up.store(up, Relaxed);
-        }
-        self.pass_on(true);
-    }
-
-    /// A check has failed, and the server was not down before.
-    pub(crate) fn check_failed(&self) {
-        self.history.check_failed();
     }
 
     pub fn past(&self) -> Past {
@@ -584,15 +572,19 @@ impl Server {
     /// before `how` is the one that the transitions are judged by, so two changes must not read it
     /// in between each other's writes (a short down that another thread has already undone would
     /// otherwise end no sessions).
-    pub(super) fn change(&self, how: impl FnOnce()) {
+    pub(super) fn change<T>(&self, how: impl FnOnce() -> T) -> T {
         let _turn = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let (was_up, was_in_service) = (self.is_up(), self.takes_its_own());
-        how();
+        let was_in_maintenance = self.admin_state() == AdminState::Maint;
+        let done = how();
+        if was_in_maintenance && self.admin_state() != AdminState::Maint {
+            self.comes_back();
+        }
         let (up, in_service) = (self.is_up(), self.takes_its_own());
         if up != was_up {
             self.history.changed(up, monotonic_ms());
         }
-        if up && !was_up && self.slowstart_ms > 0 {
+        if in_service && !was_in_service {
             self.up_at_ms.store(monotonic_ms(), Relaxed);
         }
         if was_in_service && !in_service && self.cut_when_down {
@@ -605,6 +597,7 @@ impl Server {
         }
         self.wake_waiting();
         self.pass_on(false);
+        done
     }
 
     /// Ends all its sessions, on every thread.

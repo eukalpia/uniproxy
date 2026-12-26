@@ -86,15 +86,15 @@ pub fn next_interval(p: &CheckParams, up: bool, health: u32) -> Duration {
     }
 }
 
-/// Counter after a check result, and whether the state flips: `(up, counter, changed)`.
+/// Counter after a check result, and whether the state flips: `(up, counter, changed)`. As in HAProxy
+/// only results in a row count: one success makes a server that is up as well as it can be.
 pub fn step_state(up: bool, health: u32, rise: u32, fall: u32, ok: bool) -> (bool, u32, bool) {
     let full = rise + fall.max(1) - 1;
     if ok {
-        let health = (health + 1).min(full);
-        if !up && health >= rise {
-            return (true, full, true);
+        match (health + 1).min(full) {
+            enough if up || enough >= rise => (true, full, !up),
+            health => (false, health, false),
         }
-        (up, health, false)
     } else {
         let health = health.saturating_sub(1);
         if up && health < rise {
