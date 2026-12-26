@@ -4,7 +4,8 @@ use std::fmt::Write;
 
 use uniproxy_config::model::{RuleText, SpoeEngine, SpoeTimeouts};
 
-use super::{addr, quote};
+use super::rules::acl_block;
+use super::{addr, quote, split_cond};
 use crate::time::format_ms;
 
 /// Emits `spoe: ["eng1", ...]` at `ind` when `list` is non-empty.
@@ -125,26 +126,10 @@ fn engine(out: &mut String, e: &SpoeEngine) {
                 let _ = writeln!(out, "        event: {}", quote(ev.as_str()));
             }
             if let Some(c) = &m.cond {
-                let (key, expr) = c.text.split_once(char::is_whitespace).unwrap_or(("if", &c.text));
-                let _ = writeln!(out, "        {key}: {}", quote(expr.trim()));
+                let (key, expr) = split_cond(&c.text).unwrap_or(("if", &c.text));
+                let _ = writeln!(out, "        {key}: {}", quote(expr));
             }
-            if !m.acls.is_empty() {
-                let _ = writeln!(out, "        acls:");
-                // Lines of one name are alternatives, and one key here.
-                let mut names: Vec<&str> = Vec::new();
-                for a in &m.acls {
-                    if !names.contains(&a.name.as_str()) {
-                        names.push(&a.name);
-                    }
-                }
-                for name in names {
-                    let lines: Vec<String> = m.acls.iter().filter(|a| a.name == name).map(|a| quote(&a.body.text)).collect();
-                    let _ = match &lines[..] {
-                        [one] => writeln!(out, "          {}: {one}", quote(name)),
-                        all => writeln!(out, "          {}: [{}]", quote(name), all.join(", ")),
-                    };
-                }
-            }
+            acl_block(out, "        ", &m.acls);
             if !m.args.is_empty() {
                 let items: Vec<String> = m
                     .args

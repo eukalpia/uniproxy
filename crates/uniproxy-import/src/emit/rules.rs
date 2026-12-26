@@ -1,6 +1,7 @@
 //! Header rules, rule lists and ACL blocks of a site, as written in YAML.
 
 use super::quote;
+use std::collections::HashMap;
 use std::fmt::Write;
 use uniproxy_config::model::{HeaderRules, NamedText, RuleText};
 
@@ -40,12 +41,20 @@ pub(super) fn acl_block(out: &mut String, indent: &str, acls: &[NamedText]) {
         return;
     }
     let _ = writeln!(out, "{indent}acls:");
-    // The lines of one ACL are next to each other.
-    for lines in acls.chunk_by(|a, b| a.name == b.name) {
-        let bodies: Vec<String> = lines.iter().map(|a| quote(&a.body.text)).collect();
+    // Lines of one name are alternatives, wherever they stand, and one key here.
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    let mut all: Vec<(&str, Vec<String>)> = Vec::new();
+    for a in acls {
+        let place = *places.entry(&a.name).or_insert(all.len());
+        if place == all.len() {
+            all.push((&a.name, Vec::new()));
+        }
+        all[place].1.push(quote(&a.body.text));
+    }
+    for (name, bodies) in all {
         let _ = match bodies.as_slice() {
-            [one] => writeln!(out, "{indent}  {}: {one}", quote(&lines[0].name)),
-            many => writeln!(out, "{indent}  {}: [{}]", quote(&lines[0].name), many.join(", ")),
+            [one] => writeln!(out, "{indent}  {}: {one}", quote(name)),
+            many => writeln!(out, "{indent}  {}: [{}]", quote(name), many.join(", ")),
         };
     }
 }

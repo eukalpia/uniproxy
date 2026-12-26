@@ -276,12 +276,7 @@ fn fastcgi_apps(out: &mut String, apps: &[FastcgiAppDef]) {
                 let _ = writeln!(out, "      - {{name: {}, value: {}{}}}", quote(&sp.name), quote(&sp.value), cond_suffix(&sp.cond));
             }
         }
-        if !a.app.acls.is_empty() {
-            let _ = writeln!(out, "    acls:");
-            for acl in &a.app.acls {
-                let _ = writeln!(out, "      {}: {}", quote(&acl.name), quote(&acl.body.text));
-            }
-        }
+        acl_block(out, "    ", &a.app.acls);
         if !a.app.keep_conn {
             let _ = writeln!(out, "    keep_conn: false");
         }
@@ -593,7 +588,7 @@ fn tcp_route(out: &mut String, r: &TcpRoute) {
     ident_lines(out, "        ", &r.ident);
     if let Some(c) = &r.cond {
         // The configuration keeps `if <expr>` or `unless <expr>`; the key is the first word.
-        let (key, expr) = c.text.split_once(' ').unwrap_or(("if", &c.text));
+        let (key, expr) = split_cond(&c.text).unwrap_or(("if", &c.text));
         let _ = writeln!(out, "        {key}: {}", quote(expr));
     }
     if let Some(u) = &r.use_route {
