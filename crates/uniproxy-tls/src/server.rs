@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::io;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use uniproxy_rt::TcpStream;
 
 use crate::cert::CertStore;
 use crate::crl_info::Terms;
+use crate::early::{self, EarlyData};
 use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
 use crate::faults::Ignored;
@@ -185,8 +187,13 @@ fn assemble(
     crate::cert_compression::set(&mut cfg, params.cert_compression);
     cfg.max_fragment_size = params.max_record.map(|n| usize::from(n) + RECORD_HEADER);
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
+    if params.early_data && client.is_none() {
+        // (rustls takes it only with sessions that it finds here, for each of them can be used once. A client that has
+        // to show a certificate is waited for.)
+        (cfg.max_early_data_size, cfg.send_half_rtt_data) = (early::MOST, true);
+    }
     let (rules, lifetime) = (Rules::of(client.as_ref(), &params.client_sigalgs).at(params.tickets_at.as_deref()), params.session_lifetime.min(WEEK));
-    if params.tickets {
+    if params.tickets && cfg.max_early_data_size == 0 {
         cfg.ticketer = match params.ticket_keys.clone() {
             Some(keys) => Arc::new(OfFile { keys, rules, lifetime }),
             None => Arc::new(Random::new(rules, lifetime)?),
@@ -258,8 +265,8 @@ pub(crate) fn client_verifier(
 /// thread; see the crate docs for the design. Dropping the stream closes the TCP socket without
 /// close_notify; call [`TlsStream::shutdown_write`] first for a clean end.
 pub struct TlsStream {
-    /// Boxed: it is large, and the stream goes from hand to hand.
-    eng: Box<Engine>,
+    /// Behind a pointer: it is large, and the stream goes from hand to hand.
+    eng: Rc<Engine>,
 }
 
 impl TlsStream {
@@ -273,7 +280,7 @@ impl TlsStream {
     ) -> io::Result<TlsStream> {
         let conn = ServerConnection::new(cfg)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)));
+        let eng = Rc::new(Engine::new(tcp, rustls::Connection::from(conn)));
         with_handshake_timeout(handshake_timeout, Box::pin(eng.handshake())).await?;
         refuse_validation(&eng)?;
         Ok(TlsStream { eng })
@@ -345,7 +352,7 @@ impl TlsStream {
                 }
             };
             let hello = keep_hello.then(|| exact_hello(hello));
-            let eng = Box::new(
+            let eng = Rc::new(
                 Engine::new(tcp, rustls::Connection::from(conn))
                     .presenting(cert)
                     .with_shown(shown.get())
@@ -415,6 +422,12 @@ impl TlsStream {
     /// Sends close_notify and half-closes TCP. Receiving keeps working.
     pub async fn shutdown_write(&self) -> io::Result<()> {
         self.eng.shutdown_write().await
+    }
+
+    /// The client has sent early data, and may be heard before its handshake is over. `None`: it has sent none, and the
+    /// handshake is over.
+    pub fn early_data(&self) -> Option<EarlyData> {
+        self.eng.pending().map(|_| EarlyData(self.eng.clone()))
     }
 
     /// The TCP connection underneath.

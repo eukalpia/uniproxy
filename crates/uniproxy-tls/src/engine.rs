@@ -33,6 +33,7 @@ use rustls::pki_types::CertificateDer;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 
+use crate::early::Pending;
 use crate::faults::Faults;
 use crate::lock::TxLock;
 use crate::presented::Presented;
@@ -129,6 +130,8 @@ pub(crate) struct Engine {
     /// Set before the handshake by whoever made the connection (see `with_hello`, `sending_sni`).
     hello: RefCell<Option<Vec<u8>>>,
     sent_sni: RefCell<Option<String>>,
+    /// Only of a connection whose client has sent early data (see `early`).
+    pending: OnceCell<Box<Pending>>,
 }
 
 /// Result of trying to read plaintext without touching the socket.
@@ -188,6 +191,7 @@ impl Engine {
             shown: Cell::new(None),
             hello: RefCell::new(None),
             sent_sni: RefCell::new(None),
+            pending: OnceCell::new(),
         }
     }
 
@@ -224,13 +228,17 @@ impl Engine {
             && conn.peer_certificates().is_some_and(|chain| !chain.is_empty() && is_over(chain))
     }
 
-    /// Runs the handshake to completion. Sends our flights as they are produced.
+    /// Runs the handshake to completion, or until there is early data. Sends our flights as they are produced.
     pub(crate) async fn handshake(&self) -> io::Result<()> {
         loop {
             // Client: the ClientHello is produced before any read. Server: the flight after
             // ClientHello. Both are flushed before we wait for more input.
             self.flush().await?;
             if !self.conn.borrow().is_handshaking() {
+                break;
+            }
+            if self.takes_early_data() {
+                let _ = self.pending.set(Box::default());
                 break;
             }
             self.read_more().await?;
@@ -262,6 +270,32 @@ impl Engine {
         drop(conn);
         // Set once; a second handshake on the same engine does not happen.
         let _ = self.info.set(info);
+        Ok(())
+    }
+
+    /// Whether the client has resumed a session that lets it send early data, and does.
+    fn takes_early_data(&self) -> bool {
+        match &mut *self.conn.borrow_mut() {
+            rustls::Connection::Server(server) => server.early_data().is_some(),
+            rustls::Connection::Client(_) => false,
+        }
+    }
+
+    pub(crate) fn pending(&self) -> Option<&Pending> {
+        self.pending.get().map(|pending| &**pending)
+    }
+
+    /// Goes on with a handshake whose client has sent early data, to its end. What comes after it stays here.
+    pub(crate) async fn finish_handshake(&self) -> io::Result<()> {
+        let Some(pending) = self.pending() else { return Ok(()) };
+        while !pending.is_over() {
+            if self.recv_busy.replace(true) {
+                pending.over().await;
+                return Ok(());
+            }
+            let _guard = ReadGuard(&self.recv_busy);
+            self.read_more().await?;
+        }
         Ok(())
     }
 
@@ -393,8 +427,29 @@ impl Engine {
         Ok(true)
     }
 
+    /// Early data that is here already.
+    fn early_read(&self, pending: &Pending, spare: &mut [u8]) -> io::Result<Plain> {
+        let mut conn = self.conn.borrow_mut();
+        if let rustls::Connection::Server(server) = &mut *conn
+            && let Some(mut early) = server.early_data()
+        {
+            let n = early.read(spare)?;
+            if n > 0 {
+                return Ok(Plain::Data(n));
+            }
+        }
+        pending.is_read.set(pending.is_over());
+        Ok(Plain::Pending)
+    }
+
     /// Reads plaintext without touching the socket.
     fn plain_read(&self, spare: &mut [u8]) -> io::Result<Plain> {
+        if let Some(pending) = self.pending().filter(|pending| !pending.is_read.get()) {
+            match self.early_read(pending, spare)? {
+                Plain::Pending if pending.is_read.get() => {}
+                read => return Ok(read),
+            }
+        }
         match self.conn.borrow_mut().reader().read(spare) {
             Ok(0) => Ok(Plain::Eof),
             Ok(n) => Ok(Plain::Data(n)),
@@ -448,6 +503,11 @@ impl Engine {
             }
             r
         };
+        if let Some(pending) = self.pending()
+            && !self.conn.borrow().is_handshaking()
+        {
+            pending.end();
+        }
         r.map(|_| ()).map_err(io_err)
     }
 

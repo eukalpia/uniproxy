@@ -6,6 +6,7 @@ mod bench;
 mod certificates;
 mod client_sessions;
 mod common;
+mod early_data;
 mod ignored_errors;
 mod keep;
 mod params;

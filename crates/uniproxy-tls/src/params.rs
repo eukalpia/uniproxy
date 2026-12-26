@@ -246,6 +246,9 @@ pub struct TlsParams {
     pub session_cache: usize,
     /// Of a server: its certificates go out compressed (`tune.ssl.certificate-compression`).
     pub cert_compression: bool,
+    /// Of a server: a client that comes back may send its first request before the handshake is over ([`crate::EarlyData`]).
+    /// Its session is kept here then, and not in a ticket (`allow-0rtt`).
+    pub early_data: bool,
     /// Of a server: the most bytes in one record (`tune.ssl.hard-maxrecord`). `None`: as many as TLS
     /// allows.
     pub max_record: Option<u16>,
@@ -267,6 +270,7 @@ impl Default for TlsParams {
             session_lifetime: Duration::from_secs(300),
             session_cache: 20_000,
             cert_compression: true,
+            early_data: false,
             max_record: None,
         }
     }
