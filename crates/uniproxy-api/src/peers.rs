@@ -162,7 +162,7 @@ pub fn prometheus(state: &PeersState, out: &mut String) {
 }
 
 /// A label value: quotes and backslashes escaped, line breaks replaced.
-fn prom_label(v: &str) -> String {
+pub fn prom_label(v: &str) -> String {
     v.chars()
         .map(|c| match c {
             '"' => "\\\"".to_string(),

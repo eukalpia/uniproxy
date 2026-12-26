@@ -101,6 +101,7 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
                      # TYPE uniproxy_mirror_requests_total counter\n",
                 );
                 for (route, ended) in read() {
+                    let route = uniproxy_api::peers::prom_label(&route);
                     for (outcome, n) in ["sent", "failed", "dropped"].into_iter().zip(ended) {
                         let _ = writeln!(out, "uniproxy_mirror_requests_total{{route=\"{route}\",outcome=\"{outcome}\"}} {n}");
                     }

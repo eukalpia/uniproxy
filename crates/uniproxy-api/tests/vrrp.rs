@@ -108,6 +108,12 @@ fn the_metrics_have_one_state_for_each_section() {
     ] {
         assert!(out.lines().any(|l| l == line), "{line} is not in\n{out}");
     }
+    // The system lets an interface have nearly any name.
+    let mut odd = state();
+    odd.sections[0].interface = r#"a"b\c"#.into();
+    let mut out = String::new();
+    prometheus(&odd, &mut out);
+    assert!(out.contains(r#"uniproxy_vrrp_adverts_sent_total{section="web",interface="a\"b\\c",id="51"} 73"#), "{out}");
     let mut out = String::new();
     prometheus(&VrrpState::default(), &mut out);
     assert_eq!(out, "", "nobody pays for what is not there");
