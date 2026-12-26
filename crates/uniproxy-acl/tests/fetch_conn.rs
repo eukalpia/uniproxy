@@ -68,8 +68,14 @@ fn src_is_local_is_an_address_of_this_machine() {
     assert_eq!(boolean(run("src_is_local", &c, &[])), Some(true));
     c.src = Some("[::ffff:127.0.0.1]:1".parse().unwrap());
     assert_eq!(boolean(run("src_is_local", &c, &[])), Some(true));
-    c.src = Some("192.0.2.1:1".parse().unwrap());
-    assert_eq!(boolean(run("src_is_local", &c, &[])), Some(false));
+    for of_another in ["192.0.2.1:1", "0.0.0.0:1", "[::]:1", "[::ffff:0.0.0.0]:1", "224.0.0.1:1", "[ff02::1]:1", "255.255.255.255:1"] {
+        c.src = Some(of_another.parse().unwrap());
+        c.dst = c.src;
+        for _ in 0..2 {
+            assert_eq!(boolean(run("src_is_local", &c, &[])), Some(false), "{of_another}");
+            assert_eq!(boolean(run("dst_is_local", &c, &[])), Some(false), "{of_another}");
+        }
+    }
 }
 
 #[test]

@@ -4,7 +4,9 @@
 //! is passed as the counter's argument: a frontend, backend or `backend/server` name. An
 //! integer argument makes the fetch fail, because it cannot be a name.
 
+use std::cell::RefCell;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::time::{Duration, Instant};
 
 use crate::ctx::Ctx;
 use crate::fact::Fact;
@@ -16,7 +18,45 @@ use crate::sample::{Arg, Sample};
 /// taken for a remote one.
 fn is_local(ip: IpAddr) -> bool {
     let ip = ip.to_canonical();
-    ip.is_loopback() || UdpSocket::bind((ip, 0)).is_ok_and(|s| s.local_addr().is_ok_and(|own| s.connect(own).is_ok()))
+    // The system lets sockets have some addresses that are those of no machine.
+    let is_nobodys = ip.is_unspecified() || ip.is_multicast();
+    !is_nobodys && (ip.is_loopback() || ASKED.with_borrow_mut(|asked| asked.whether(ip, Instant::now(), belongs_here)))
+}
+
+fn belongs_here(ip: IpAddr) -> bool {
+    UdpSocket::bind((ip, 0)).is_ok_and(|s| s.local_addr().is_ok_and(|own| s.connect(own).is_ok()))
+}
+
+thread_local! {
+    static ASKED: RefCell<Asked> = const { RefCell::new(Asked([None; KEPT])) };
+}
+
+/// Addresses that a thread remembers.
+const KEPT: usize = 64;
+/// How long an answer is good. A machine may get an address while it runs, or lose one (VRRP), and that is to be seen
+/// at once.
+const GOOD_FOR: Duration = Duration::from_millis(500);
+
+/// What the system has said a moment ago: the rules ask for every request, and it takes several calls to find out.
+struct Asked([Option<(IpAddr, bool, Instant)>; KEPT]);
+
+impl Asked {
+    /// Whether `ip` is one of this machine: as it was said before `now`, or as `ask` says.
+    fn whether(&mut self, ip: IpAddr, now: Instant, ask: impl FnOnce(IpAddr) -> bool) -> bool {
+        let last = match ip {
+            IpAddr::V4(ip) => ip.octets()[3],
+            IpAddr::V6(ip) => ip.octets().iter().fold(0, |sum, b| sum ^ b),
+        };
+        let place = &mut self.0[usize::from(last) % KEPT];
+        match *place {
+            Some((of, is, until)) if of == ip && now < until => is,
+            _ => {
+                let is = ask(ip);
+                *place = Some((ip, is, now + GOOD_FOR));
+                is
+            }
+        }
+    }
 }
 
 pub(super) fn src<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
@@ -396,4 +436,27 @@ counter_fetches! {
     act_conn => "act_conn",
     dst_conn => "dst_conn",
     thread => "thread",
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_asked_about_once_in_a_while() {
+        let (mut asked, start) = (Asked([None; KEPT]), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let never = |_| panic!("it is known");
+        assert!(!asked.whether(ip("10.0.0.7"), at(0), |_| false));
+        assert!(!asked.whether(ip("10.0.0.7"), at(400), never));
+        // The machine has taken it over.
+        assert!(asked.whether(ip("10.0.0.7"), at(900), |_| true));
+        assert!(asked.whether(ip("10.0.0.7"), at(1300), never));
+        // What is known of one is not said of another, wherever that is kept.
+        for other in ["10.0.1.7", "10.0.0.71", "::7", "10.0.0.8"] {
+            assert!(!asked.whether(ip(other), at(1300), |_| false), "{other}");
+        }
+        assert!(!asked.whether(ip("10.0.0.7"), at(1300), |_| false), "that place has another one now");
+    }
 }
