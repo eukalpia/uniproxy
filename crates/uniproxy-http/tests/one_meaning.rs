@@ -544,14 +544,17 @@ fn what_a_server_says_unasked_is_nobodys_answer() {
     use std::time::Duration;
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
+    let (said, hear) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for (n, mut s) in l.incoming().flatten().enumerate() {
+            let said = said.clone();
             std::thread::spawn(move || {
                 let mut buf = [0; 4096];
                 while s.read(&mut buf).is_ok_and(|n| n > 0) {
                     s.write_all(&ok(&n.to_string())).unwrap();
                     std::thread::sleep(Duration::from_millis(30));
                     let _ = s.write_all(&ok("not for you"));
+                    let _ = said.send(());
                 }
             });
         }
@@ -561,7 +564,9 @@ fn what_a_server_says_unasked_is_nobodys_answer() {
         let bodies = client(move || {
             [(); 3].map(|()| {
                 let body = one(p, b"GET / HTTP/1.1\r\nhost: a.test\r\n\r\n").unwrap().body;
-                std::thread::sleep(Duration::from_millis(100));
+                // The next request comes when it has been said. (What comes after a request is its answer.)
+                hear.recv_timeout(Duration::from_secs(10)).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
                 String::from_utf8(body).unwrap()
             })
         })

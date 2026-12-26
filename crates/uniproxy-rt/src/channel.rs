@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::poll_fn;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
@@ -14,6 +14,9 @@ struct State<T> {
 struct Chan<T> {
     state: Mutex<State<T>>,
     senders: AtomicUsize,
+    /// The receiver has gone. It says so itself: to compare the number of references with that of the
+    /// senders is wrong for the moment in which another thread takes a sender of its own.
+    abandoned: AtomicBool,
 }
 
 /// Sending half; clone it for more producers.
@@ -31,6 +34,7 @@ pub fn channel<T: Send>() -> (Sender<T>, Receiver<T>) {
     let chan = Arc::new(Chan {
         state: Mutex::new(State { queue: VecDeque::new(), waker: None }),
         senders: AtomicUsize::new(1),
+        abandoned: AtomicBool::new(false),
     });
     (Sender { chan: chan.clone() }, Receiver { chan })
 }
@@ -38,7 +42,7 @@ pub fn channel<T: Send>() -> (Sender<T>, Receiver<T>) {
 impl<T> Sender<T> {
     /// Whether there is a receiver.
     pub fn is_wanted(&self) -> bool {
-        Arc::strong_count(&self.chan) > self.chan.senders.load(Ordering::Acquire)
+        !self.chan.abandoned.load(Ordering::Acquire)
     }
 
     /// Queues `v` and wakes the receiver. Never blocks; delivery is silently dropped if
@@ -46,8 +50,9 @@ impl<T> Sender<T> {
     pub fn send(&self, v: T) {
         let waker = {
             let mut st = self.chan.state.lock().unwrap();
-            if Arc::strong_count(&self.chan) == self.chan.senders.load(Ordering::Acquire) {
-                return; // no receiver
+            // (It is set under the lock, so that nothing is queued behind the receiver's back.)
+            if self.chan.abandoned.load(Ordering::Acquire) {
+                return;
             }
             st.queue.push_back(v);
             st.waker.take()
@@ -73,6 +78,20 @@ impl<T> Drop for Sender<T> {
                 w.wake();
             }
         }
+    }
+}
+
+impl<T> Drop for Receiver<T> {
+    /// What nobody will take goes too: there may be somebody who waits for an answer to it.
+    fn drop(&mut self) {
+        let left = {
+            let mut st = self.chan.state.lock().unwrap_or_else(|p| p.into_inner());
+            self.chan.abandoned.store(true, Ordering::Release);
+            st.waker = None;
+            std::mem::take(&mut st.queue)
+        };
+        // Outside of the lock: these may have senders of this channel.
+        drop(left);
     }
 }
 

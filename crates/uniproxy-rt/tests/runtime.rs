@@ -203,3 +203,53 @@ fn large_buffers_are_limited_and_come_back() {
         assert!(rt::large_buf().is_some());
     });
 }
+
+/// Others may take a sender of their own, or give it back, while somebody sends.
+#[test]
+fn nothing_is_lost_while_senders_come_and_go() {
+    const EACH: usize = 100_000;
+    let (tx, rx) = rt::channel::<usize>();
+    let going = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let restless: Vec<_> = (0..2)
+        .map(|_| {
+            let (tx, going) = (tx.clone(), going.clone());
+            std::thread::spawn(move || {
+                while going.load(std::sync::atomic::Ordering::Relaxed) {
+                    let other = tx.clone();
+                    assert!(other.is_wanted(), "the receiver is there all the time");
+                }
+            })
+        })
+        .collect();
+    let senders: Vec<_> = (0..2)
+        .map(|_| {
+            let tx = tx.clone();
+            std::thread::spawn(move || (0..EACH).for_each(|n| tx.send(n)))
+        })
+        .collect();
+    senders.into_iter().for_each(|t| t.join().unwrap());
+    going.store(false, std::sync::atomic::Ordering::Relaxed);
+    let calm = restless.into_iter().map(std::thread::JoinHandle::join).filter(Result::is_ok).count();
+    drop(tx);
+    let got = rt::block_on(async {
+        let mut got = 0;
+        while rx.recv().await.is_some() {
+            got += 1;
+        }
+        got
+    });
+    assert_eq!((got, calm), (2 * EACH, 2));
+}
+
+#[test]
+fn a_receiver_that_goes_takes_what_it_was_sent_with_it() {
+    let (tx, rx) = rt::channel::<rt::Sender<u8>>();
+    let (inner, answer) = rt::channel();
+    tx.send(inner);
+    assert!(tx.is_wanted());
+    drop(rx);
+    assert!(!tx.is_wanted());
+    // Whoever waits for an answer to it hears that there will be none, although `tx` is still there.
+    assert_eq!(rt::block_on(answer.recv()), None);
+    tx.send(rt::channel().0);
+}
