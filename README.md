@@ -21,6 +21,8 @@ simpler configuration, memory safety, and more speed.
 - Load balancing with queues, weights, slow start, backup servers, cookie persistence, retries
 - Health checks: TCP, HTTP/1.1, HTTP/2, gRPC, FastCGI, scripted sequences, agent, live traffic
 - Compression (Brotli, gzip), response cache in memory and on disk, error pages, rate and bandwidth limits
+- The cache hides a slow or dead server: old answers while it is away or while they are renewed, one request for
+  many waiting clients, large files in pieces
 - Texts replaced in the bodies of answers, as they pass
 - Mirroring: copies of the requests, or of a share of them, for other servers; the client never waits for them
 - Distributed tracing with OpenTelemetry: W3C trace context, spans over OTLP/HTTP
