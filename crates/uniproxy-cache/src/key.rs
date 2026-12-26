@@ -142,8 +142,7 @@ impl Variants {
     }
 
     /// Encodes the values selected by `mask`, in a fixed order. Absent headers and empty
-    /// headers encode differently for referer and origin, but accept-encoding is always
-    /// present (an absent header normalizes to the empty list).
+    /// headers encode differently.
     pub(crate) fn encode(&self, mask: u8) -> Vec<u8> {
         let mut out = Vec::new();
         if mask & VARY_ACCEPT_ENCODING != 0 {

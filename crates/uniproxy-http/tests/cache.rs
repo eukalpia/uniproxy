@@ -232,6 +232,31 @@ fn a_compressed_answer_varies_whatever_the_rules_say() {
     });
 }
 
+/// Whether an answer is compressed hangs on all that the client says of codings: nobody gets the one of somebody else for
+/// whom it was decided in another way.
+#[test]
+fn an_answer_is_for_those_who_say_the_same_of_codings() {
+    rt::block_on(async {
+        let text = "a line of text\n".repeat(200);
+        let b = backend(move |_| resp("cache-control: max-age=60\r\nvary: accept-encoding\r\n", &text));
+        let p = proxy(&cached_site(b.addr, "    compress: on\n"), HttpOptions::default());
+        client(move || {
+            let coding = |list: &str| get(p, "/x", &format!("Accept-Encoding: {list}\r\n")).header("content-encoding");
+            // The odd ones come first, and get it as it is.
+            for list in ["gzip;level=1", "gzip;q=1;x", "gzip; q = 1", "gzip;q=1;q=1", "br;x, gzip", ""] {
+                assert_eq!(coding(list), None, "{list}");
+            }
+            for list in ["gzip", "gzip;q=1.0", "GZIP", "br;q=0, gzip;q=0.5"] {
+                assert_eq!(coding(list).as_deref(), Some("gzip"), "{list}");
+            }
+            for list in ["gzip;q=0", "gzip; q = 0", "gzip;level=1"] {
+                assert_eq!(coding(list), None, "{list}");
+            }
+        })
+        .await;
+    });
+}
+
 /// A rule makes a HEAD of a GET: the client still waits for what `Content-Length` says.
 #[test]
 fn a_method_that_a_rule_has_changed_does_not_mix_up_the_answers() {

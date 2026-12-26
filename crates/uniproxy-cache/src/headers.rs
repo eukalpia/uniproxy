@@ -142,51 +142,57 @@ fn shortest(slot: &mut Option<u64>, arg: Option<&[u8]>) {
 /// Codings are lowercased and sorted, so order and case do not matter. A weight of 1 is
 /// the default and is dropped, so `gzip;q=1.0` equals `gzip`. Other weights are kept,
 /// because the server may choose differently when weights differ.
+///
+/// That is for a list as RFC 9110 has it (12.5.3). How a server takes any other one nobody knows, nor one
+/// that says two things of a coding: such a list is only equal to itself, and to no other.
 pub(crate) fn normalize_accept_encoding(lines: &[&[u8]]) -> Vec<u8> {
-    let mut items: Vec<Vec<u8>> = Vec::new();
-    for line in lines {
-        for item in split_list(line) {
-            let mut parts = item.split(|b| *b == b';');
-            let coding = trim_ows(parts.next().unwrap_or(b"")).to_ascii_lowercase();
-            if coding.is_empty() {
-                continue;
-            }
-            let mut token = coding;
-            for param in parts {
-                let param = trim_ows(param);
-                if let Some(value) = weight_value(param) {
-                    if let Some(q) = canonical_q(value) {
-                        if q != 1000 {
-                            token.extend_from_slice(b";q=");
-                            token.extend_from_slice(format_q(q).as_bytes());
-                        }
-                    } else {
-                        // Not a valid weight: keep the raw text so it stays distinct.
-                        token.push(b';');
-                        token.extend_from_slice(&param.to_ascii_lowercase());
-                    }
-                }
-            }
-            items.push(token);
-        }
-    }
-    items.sort();
-    items.dedup();
+    let Some(items) = codings(lines) else {
+        // (No coding begins with this.)
+        return [b"?", &*lines.join(&b'\n')].concat();
+    };
     let mut out = Vec::new();
-    for (i, item) in items.iter().enumerate() {
+    for (i, (coding, q)) in items.iter().enumerate() {
         if i > 0 {
             out.push(b',');
         }
-        out.extend_from_slice(item);
+        out.extend_from_slice(coding);
+        if *q != 1000 {
+            out.extend_from_slice(b";q=");
+            out.extend_from_slice(format_q(*q).as_bytes());
+        }
     }
     out
 }
 
-/// The value of a `q` parameter. Some clients put white space around the `=`, and what they mean by
-/// `q = 0` is a refusal: it must not be read as an acceptance.
+/// The codings with their weights, sorted, each of them once. `None`: these lines are not a list of them.
+fn codings(lines: &[&[u8]]) -> Option<Vec<(Vec<u8>, u32)>> {
+    let mut items: Vec<(Vec<u8>, u32)> = Vec::new();
+    for item in lines.iter().flat_map(|line| split_list(line)) {
+        let (coding, q) = match item.iter().position(|b| *b == b';') {
+            Some(at) => (trim_ows(&item[..at]), canonical_q(weight_value(trim_ows(&item[at + 1..]))?)?),
+            None => (trim_ows(item), 1000),
+        };
+        if coding.is_empty() || !coding.iter().all(|b| is_tchar(*b)) {
+            return None;
+        }
+        items.push((coding.to_ascii_lowercase(), q));
+    }
+    items.sort();
+    items.dedup();
+    let is_said_twice = items.windows(2).any(|two| two[0].0 == two[1].0);
+    // (An empty list refuses all codings, and no list at all refuses none.)
+    let is_empty = items.is_empty() && !lines.is_empty();
+    (!is_said_twice && !is_empty).then_some(items)
+}
+
+/// RFC 9110 5.6.2.
+fn is_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+/// The value of a `q` parameter, which has no white space around its `=`.
 fn weight_value(param: &[u8]) -> Option<&[u8]> {
-    let rest = param.strip_prefix(b"q").or_else(|| param.strip_prefix(b"Q"))?;
-    Some(trim_ows(trim_ows(rest).strip_prefix(b"=")?))
+    param.strip_prefix(b"q=").or_else(|| param.strip_prefix(b"Q="))
 }
 
 /// Parses a qvalue (RFC 9110 section 12.4.2) into thousandths, or `None` if malformed.
@@ -242,13 +248,29 @@ mod tests {
         assert_eq!(items, vec![&br#""a,b""#[..], b"c", br#""d\",e""#]);
     }
 
+    /// One server reads such a list in one way and the next one in another.
     #[test]
-    fn a_refusal_is_kept_whatever_the_white_space_around_its_equals_sign() {
-        let refused = normalize_accept_encoding(&[b"gzip; q = 0"]);
-        assert_eq!(refused, normalize_accept_encoding(&[b"gzip;q=0"]));
-        assert_eq!(normalize_accept_encoding(&[b"gzip;q= 0"]), refused);
-        assert_eq!(normalize_accept_encoding(&[b"gzip ;Q =0"]), refused);
-        assert_ne!(refused, normalize_accept_encoding(&[b"gzip"]), "a refused coding is not an accepted one");
+    fn a_list_that_is_not_as_it_should_be_is_like_no_other() {
+        let odd: [&[&[u8]]; 20] = [
+            &[b"gzip; q = 0"], &[b"gzip;q= 0"], &[b"gzip ;Q =0"], &[b"gzip;q=2"], &[b"gzip;q=0.0001"], &[b"gzip;q="], &[b"gzip;"],
+            &[b"gzip;x=1"], &[b"gzip;level=9;q=1"], &[b"gzip;q=1;x"], &[b"gzip;q=0;q=1"], &[b"gzip;q=1;q=0"], &[b"gzip x"], &[b";q=1"],
+            &[b"\"gzip, br\""], &[b"gzip, gzip;q=0"], &[b"gzip;q=0, gzip"], &[b"gzip", b"GZIP;q=0.5"], &[b""], &[b", ,"],
+        ];
+        let good: [&[&[u8]]; 7] = [&[], &[b"gzip"], &[b"gzip;q=0"], &[b"gzip, br"], &[b"gzip;q=0.5"], &[b"br"], &[b"*"]];
+        for (i, one) in odd.iter().enumerate() {
+            let is = normalize_accept_encoding(one);
+            assert_eq!(is, normalize_accept_encoding(one));
+            for other in odd[..i].iter().chain(&good) {
+                assert_ne!(is, normalize_accept_encoding(other), "{:?} {:?}", String::from_utf8_lossy(&one.concat()), String::from_utf8_lossy(&other.concat()));
+            }
+        }
+        // One of many is enough.
+        assert_ne!(normalize_accept_encoding(&[b"br, gzip;x"]), normalize_accept_encoding(&[b"br, gzip"]));
+        assert_ne!(normalize_accept_encoding(&[b"br", b"gzip;x"]), normalize_accept_encoding(&[b"br"]));
+        // These say the same as others in another way.
+        for (one, other) in [(&b"gzip ; Q=0.500 ,, br"[..], &b"BR,gzip;q=0.5"[..]), (b"gzip, gzip;q=1.", b"gzip"), (b"gzip;q=0.0", b"gzip;q=0")] {
+            assert_eq!(normalize_accept_encoding(&[one]), normalize_accept_encoding(&[other]));
+        }
     }
 
     #[test]
