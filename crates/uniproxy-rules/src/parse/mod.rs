@@ -22,7 +22,7 @@ use self::headers::{bin_headers, capture, del_bin_headers, del_header, replace_u
 use self::lists::change_list;
 use self::normalize::normalize_uri;
 use self::reply::{auth, redirect, reply, silent_drop, status};
-use self::stick::{stick, stick_id, stick_ids, stick_value, track};
+use self::stick::{stick, stick_id, stick_ids, stick_value, track, tracked_by};
 use self::timing::{disable_l7_retry, pause, set_retries, set_timeout, wait_for_body};
 use self::vars::{set_var, set_var_fmt, set_vars_from_map, var_name};
 use self::words::{first_word_is, is_tchar, one_line, parse_inspect_delay};
@@ -167,7 +167,7 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
 
     let (name, inner) = split_keyword(kw)?;
     let known =
-        MATRIX.iter().any(|(k, _)| *k == name) || TCP_MATRIX.iter().any(|(k, _)| *k == name);
+        MATRIX.iter().any(|(k, _)| *k == in_matrix(name)) || TCP_MATRIX.iter().any(|(k, _)| *k == in_matrix(name));
     if !known {
         return perr(kw.pos, format!("unknown action '{name}'"));
     }
@@ -182,7 +182,7 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
         _ if phase.is_tcp() => TCP_IMPLEMENTED,
         _ => IMPLEMENTED,
     };
-    if !implemented.contains(&name) {
+    if !implemented.contains(&in_matrix(name)) {
         return perr(kw.pos, format!("not implemented yet: {name}"));
     }
     let cx = Cx {
@@ -202,8 +202,14 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
     Ok(Some(Rule { condition, action, pos: Arc::new(pos.clone()), asks, effects }))
 }
 
+/// The name of an action in the matrices: there is a row for the first counters only.
+fn in_matrix(name: &str) -> &str {
+    if tracked_by(name).is_some() { "track-sc0" } else { name }
+}
+
 /// Whether the action keyword `name` is valid in `phase`, by the matrix of that phase's family.
 fn valid_in(name: &str, phase: Phase) -> bool {
+    let name = in_matrix(name);
     match (phase.http_column(), phase.tcp_column()) {
         (Some(c), _) => MATRIX
             .iter()
@@ -456,7 +462,7 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
             Ok(Action::SendRetry)
         }
         "expect-proxy" => expect_proxy(cx),
-        "track-sc0" | "track-sc1" | "track-sc2" => track(cx),
+        name if let Some(counter) = tracked_by(name) => track(cx, counter),
         "sc-inc-gpc" => {
             let (index, counter) = stick_ids(cx)?;
             cx.no_more(0)?;

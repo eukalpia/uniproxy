@@ -26,6 +26,19 @@ pub struct Http2 {
     /// WebSocket over HTTP/2 (RFC 8441). `false`: browsers open an HTTP/1.1 connection for it
     /// (HAProxy `h2-workaround-bogus-websocket-clients`).
     pub websocket: bool,
+    /// Which errors of clients go to the access log (`tune.h2.log-errors`).
+    pub log_errors: H2Errors,
+}
+
+/// The errors of HTTP/2 clients that the log tells of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum H2Errors {
+    None,
+    /// Those that end the connection.
+    Connection,
+    /// These, and requests that are refused on their stream.
+    #[default]
+    Stream,
 }
 
 impl Default for Http2 {
@@ -41,6 +54,7 @@ impl Default for Http2 {
             glitches_threshold: 100,
             connection_window: 1024 * 1024,
             websocket: true,
+            log_errors: H2Errors::Stream,
         }
     }
 }

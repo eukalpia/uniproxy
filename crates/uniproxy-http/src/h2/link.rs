@@ -52,6 +52,14 @@ pub(super) trait Side: Sized + 'static {
 
     /// Something has arrived.
     fn heard(_: &Link<Self>) {}
+
+    /// Whether glitches are forgiven now, see [`Connection::forgive`].
+    fn forgives(&self) -> bool {
+        false
+    }
+
+    /// The peer has gone against the protocol so that the connection had to end.
+    fn failed(&self) {}
 }
 
 /// One connection.
@@ -261,7 +269,11 @@ impl<S: Side> Link<S> {
         let mut buf = first;
         loop {
             // Feed everything buffered; the connection may stop early under backpressure.
-            let fed = self.conn.borrow_mut().feed(buf.as_slice(), self.now_ms());
+            let fed = {
+                let mut conn = self.conn.borrow_mut();
+                conn.forgive(self.side.forgives());
+                conn.feed(buf.as_slice(), self.now_ms())
+            };
             if let Ok(n) = fed {
                 buf.advance(n);
             }
@@ -269,7 +281,7 @@ impl<S: Side> Link<S> {
             S::heard(self);
             self.flush_soon();
             // On an error a GOAWAY is queued; `run` flushes it.
-            let Ok(consumed) = fed else { return };
+            let Ok(consumed) = fed else { return self.side.failed() };
             if self.conn.borrow().is_closed() {
                 return;
             }

@@ -10,7 +10,7 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 108 | 23 | 30 | 131 | 27 | 79.5% |
+| Глобальная секция (3.x) | 319 | 111 | 23 | 30 | 131 | 24 | 81.1% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 116 | 43 | 22 | 5 | 15 | 81.4% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1418** | **220** | **77** | **228** | **92** | **88.8%** |
+| **Итого** | **2035** | **1421** | **220** | **77** | **228** | **89** | **89.0%** |
 
 ## Обозначения статусов
 
@@ -314,7 +314,7 @@
 | `tune.sndbuf.frontend` | 3.x (стр. 2054) | done | limits.sockets.client.sndbuf -> crates/uniproxy-io/src/sockbuf.rs; тест: uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides | принятые соединения |
 | `tune.sndbuf.server` | 3.x (стр. 2055) | done | limits.sockets.server.sndbuf; тест: uniproxy-import tests/tune_sockets.rs | синоним backend |
 | `tune.streams-elasticity` | 3.x (стр. 2056) | todo |  |  |
-| `tune.stick-counters` | 3.x (стр. 2057) | todo |  |  |
+| `tune.stick-counters` | 3.x (стр. 2057) | done | сто счётчиков есть всегда: crates/uniproxy-core/src/stick/state.rs (hold), crates/uniproxy-rules/src/parse/stick.rs (tracked_by); тесты counters_after_the_third_work_as_the_first, stick_counter_index_and_id_ranges, limits_of_the_process_and_its_api_are_carried | настройки нет: память под счётчики после третьего занимается, только если их ведут |
 | `tune.ssl.cachesize` | 3.x (стр. 2058) | done | uniproxy-import/src/interp/tls_defaults.rs (session_tune) -> tls.session_cache; тесты tune_ssl_lifetime_and_cachesize_are_the_sessions_of_every_listener, a_session_id_is_resumed_only_while_the_cache_keeps_it | считается сессиями, а не блоками по 200 байт; 0 — не помнить ни одной; память у каждого слушателя своя, а не одна на процесс |
 | `tune.ssl.capture-buffer-size` | 3.x (стр. 2059) | n/a | нет | отладочный захват данных OpenSSL; у rustls такого нет |
 | `tune.ssl.capture-cipherlist-size` | 3.x (стр. 2060) | n/a | нет | отладочный захват данных OpenSSL; у rustls такого нет |
@@ -372,8 +372,8 @@
 | `thread-groups` | 3.x (стр. 4049) | replaced | --threads -> crates/uniproxy/src/main.rs (parse_args) | групп потоков нет: один уровень потоков, по умолчанию по одному на ядро |
 | `thread-hard-limit` | 3.x (стр. 4058) | n/a | нет | группы потоков не используются: один уровень потоков (--threads) |
 | `wurfl-patch-file` | 3.x (стр. 4205) | n/a | нет | WURFL — проприетарная библиотека определения устройств; вне scope |
-| `tune.glitches.kill.cpu-usage` | 3.x (стр. 4741) | todo |  |  |
-| `tune.h2.log-errors` | 3.x (стр. 5072) | todo |  |  |
+| `tune.glitches.kill.cpu-usage` | 3.x (стр. 4741) | done | limits.glitches_cpu -> crates/uniproxy-http/src/mux/client.rs (forgives), crates/uniproxy-h2conn/src/conn/mod.rs (forgive); тесты glitches_that_are_forgiven_end_nothing_until_that_is_over, errors_and_glitches_of_clients_are_carried | HTTP/2 и HTTP/3 клиентов; занятость измеряется у потока соединения за последние полсекунды |
+| `tune.h2.log-errors` | 3.x (стр. 5072) | done | limits.http2.log_errors -> crates/uniproxy-http/src/h2/serve.rs (heard, failed); тесты the_log_hears_of_errors_as_far_as_it_wants_to, a_client_with_many_requests_is_counted, errors_and_glitches_of_clients_are_carried | строка журнала доступа с <BADREQ> и статусом 400; только HTTP/2 от клиентов |
 | `tune.listener.default-shards` | 3.x (стр. 5175) | replaced | по сокету на поток с SO_REUSEPORT (crates/uniproxy-io/src/sock.rs) | всегда by-thread |
 | `tune.listener.multi-queue` | 3.x (стр. 5200) | done | limits.spread_connections (load, even, off) -> crates/uniproxy-rt/src/balance.rs; тесты a_thread_that_gets_all_connections_shares_them, what_a_thread_has_been_given_is_served_when_the_listener_closes; импорт crates/uniproxy-import/tests/rates.rs (the_queue_of_the_listeners_says_how_connections_are_spread) | load смотрит не только на число соединений, как on в HAProxy, но и на то, насколько поток занят |
 | `tune.notsent-lowat.client` | 3.x (стр. 5472) | done | limits.sockets.client.notsent_lowat -> crates/uniproxy-io/src/sockbuf.rs; тест: uniproxy-import tests/tune_sockets.rs notsent_lowat_has_its_own_side_setting; uniproxy-config tests/http2_limits.rs socket_buffers_are_read_per_side_and_bounded | только Linux; на других ОС ошибка выставления |

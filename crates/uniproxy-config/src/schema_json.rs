@@ -617,6 +617,7 @@ fn limits_schema() -> Value {
         "max_compressions": count_schema("Одновременно сжимаемых ответов на процесс. По умолчанию 256."),
         "spread_connections": { "enum": ["load", "even", "off"], "description": "Как новые соединения делятся между потоками: load — потоку, у которого меньше дел (по умолчанию), even — по очереди, off — как раздало ядро." },
         "max_pipes": { "type": "integer", "minimum": 0, "maximum": 1000000, "description": "Каналов системы, через которые большие тела идут без копирования (Linux). 0 — копировать всё. По умолчанию — сколько позволяет лимит открытых файлов." },
+        "glitches_cpu": { "type": "integer", "minimum": 0, "maximum": 100, "default": 0, "description": "Соединение, набравшее glitches_threshold нарушений, закрывать, только когда его поток занят хотя бы на столько процентов (tune.glitches.kill.cpu-usage в HAProxy). 0 — закрывать всегда." },
         "peers_max_updates": count_schema("Обновлений таблиц peers, которые одна сессия шлёт подряд (tune.peers.max-updates-at-once). По умолчанию 200."),
         "max_compression_rate": { "$ref": "#/$defs/size", "description": "Сколько байт ответов сжимать за секунду. По умолчанию без предела." },
         "max_compression_cpu": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100." },
@@ -692,6 +693,7 @@ fn http2_schema() -> Value {
         "max_resets_per_second": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "RST_STREAM от клиента в секунду, сверх — соединение закрывается. По умолчанию 100." },
         "glitches_threshold": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Нарушений протокола на соединение, затем оно закрывается. По умолчанию 100." },
         "connection_window": { "$ref": "#/$defs/size", "description": "Окно соединения, от 64k до 4m: сколько данных одного клиента держит прокси. По умолчанию 1m." },
+        "log_errors": { "enum": ["none", "connection", "stream"], "default": "stream", "description": "О каких ошибках клиентов HTTP/2 писать в журнал доступа: connection — о тех, что закрыли соединение, stream — ещё и о запросах, отвергнутых в своём потоке (tune.h2.log-errors в HAProxy)." },
         "websocket": { "type": "boolean", "description": "WebSocket внутри соединения HTTP/2 (RFC 8441). false: браузер открывает для него соединение HTTP/1.1. По умолчанию true." }
     }), &[])
 }

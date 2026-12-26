@@ -172,16 +172,28 @@ impl Request {
         Some(Request { head, came, ended })
     }
 
-    /// Logs and counts a stream head that [`Request::of`] refused before it could be served.
-    pub fn rejected(client: &Client, id: u64, fields: &Fields) {
+    /// Logs and counts a stream head that [`Request::of`] refused before it could be served. `told`:
+    /// the log wants to hear of it.
+    pub fn rejected(client: &Client, id: u64, fields: &Fields, told: bool) {
         let now = rt::now();
         let came = Arrival::new(&client.w, &client.conn, id, client.last_request.replace(Some(now)), now, Some(now));
         client.conn.session.count_request();
-        let line = client.w.log.as_ref().map(|_| LogLine::unread());
-        let mut ex = Exchange::new(fields.size());
+        Request::bad(client, &came, fields.size(), told);
+    }
+
+    /// Logs what has ended a connection: bytes that are no protocol, or too much against it.
+    pub fn unread(client: &Client) {
+        let now = rt::now();
+        let came = Arrival::new(&client.w, &client.conn, 0, client.last_request.replace(Some(now)), now, None);
+        Request::bad(client, &came, 0, true);
+    }
+
+    fn bad(client: &Client, came: &Arrival, size: usize, told: bool) {
+        let line = client.w.log.as_ref().filter(|_| told).map(|_| LogLine::unread());
+        let mut ex = Exchange::new(size);
         ex.status = 400;
         ex.term = "PR";
-        access_log::finished(&client.w, &client.conn, Reached { site: None, route: None }, line.as_ref(), &mut ex, None, &came);
+        access_log::finished(&client.w, &client.conn, Reached { site: None, route: None }, line.as_ref(), &mut ex, None, came);
     }
 
     /// Serves it to the end. A client that leaves, or resets the stream, ends the whole task.

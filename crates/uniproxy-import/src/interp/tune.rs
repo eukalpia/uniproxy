@@ -31,6 +31,10 @@ pub struct Tune {
     pub max_spread_checks: Option<std::time::Duration>,
     /// `tune.max-checks-per-thread`: limits.max_checks.
     pub max_checks: Option<u32>,
+    /// `tune.h2.log-errors`: limits.http2.log_errors.
+    pub h2_log_errors: Option<String>,
+    /// `tune.glitches.kill.cpu-usage`: limits.glitches_cpu.
+    pub glitches_cpu: Option<u32>,
     pub connections_per_second: Option<u32>,
     pub sessions_per_second: Option<u32>,
     pub tls_per_second: Option<u32>,
@@ -149,6 +153,27 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             }
             return true;
         }
+        // A hundred of them can be used without a word.
+        "tune.stick-counters" => {
+            if !matches!(args, [n] if n.text.parse::<u32>().is_ok_and(|n| n <= 100)) {
+                cx.diags.error(line, "tune.stick-counters: нужно число от 0 до 100");
+            }
+            return true;
+        }
+        "tune.h2.log-errors" => {
+            match args.first().map(|w| uniproxy_config::value::parse_h2_errors(&w.text)) {
+                Some(Ok(_)) => t.h2_log_errors = args.first().map(|w| w.text.clone()),
+                _ => cx.diags.error(line, "tune.h2.log-errors: нужно none, connection или stream"),
+            }
+            return true;
+        }
+        "tune.glitches.kill.cpu-usage" => {
+            match args {
+                [n] if n.text.parse::<u8>().is_ok_and(|n| n <= 100) => t.glitches_cpu = n.text.parse().ok(),
+                _ => cx.diags.error(line, "tune.glitches.kill.cpu-usage: нужно число от 0 до 100"),
+            }
+            return true;
+        }
         "tune.max-checks-per-thread" => {
             match args {
                 [n] if n.text.parse::<u32>().is_ok_and(|n| n <= 1_000_000) => t.max_checks = n.text.parse().ok(),
@@ -240,7 +265,6 @@ fn not_taken(kw: &str) -> Option<&'static str> {
     Some(match kw {
         "tune.h2.fe.max-rst-at-once" => "соединение, которое сбрасывает потоки слишком часто, UniProxy закрывает (limits.http2.max_resets_per_second)",
         "tune.h2.fe.max-frames-at-once" | "tune.h2.be.max-frames-at-once" => "очерёдность соединений задаёт планировщик UniProxy",
-        "tune.h2.log-errors" => "ошибки HTTP/2 пока не пишутся в журнал",
         "tune.http.cookielen" => "длину захвата задаёт сам захват (captures, len)",
         "tune.http.logurilen" => "адрес запроса в журнале не обрезается, его длину ограничивает limits.max_header",
         "tune.maxaccept" => "сколько соединений принять за один проход, решает планировщик UniProxy",

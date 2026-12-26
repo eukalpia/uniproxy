@@ -1847,6 +1847,13 @@
     "limits": {
       "additionalProperties": false,
       "properties": {
+        "glitches_cpu": {
+          "default": 0,
+          "description": "Соединение, набравшее glitches_threshold нарушений, закрывать, только когда его поток занят хотя бы на столько процентов (tune.glitches.kill.cpu-usage в HAProxy). 0 — закрывать всегда.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
         "handshake_timeout": {
           "$ref": "#/$defs/duration",
           "description": "За сколько клиент должен закончить рукопожатие TLS. По умолчанию как header_timeout."
@@ -1879,6 +1886,15 @@
             "initial_window": {
               "$ref": "#/$defs/size",
               "description": "Окно потока, от 64k до 1m. По умолчанию 64k."
+            },
+            "log_errors": {
+              "default": "stream",
+              "description": "О каких ошибках клиентов HTTP/2 писать в журнал доступа: connection — о тех, что закрыли соединение, stream — ещё и о запросах, отвергнутых в своём потоке (tune.h2.log-errors в HAProxy).",
+              "enum": [
+                "none",
+                "connection",
+                "stream"
+              ]
             },
             "max_frame_size": {
               "$ref": "#/$defs/size",

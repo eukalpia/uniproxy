@@ -59,6 +59,7 @@ const LIMITS_KEYS: &[&str] = &[
     "max_pipes",
     "spread_connections",
     "peers_max_updates",
+    "glitches_cpu",
     "header_timeout",
     "keepalive_timeout",
     "handshake_timeout",
@@ -364,6 +365,10 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "spread_checks", 0, 50).map(|v| v as u8)),
         None => Some(base.spread_checks),
     };
+    let glitches_cpu = match get(entries, "glitches_cpu") {
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "glitches_cpu", 0, 100).map(|v| v as u8)),
+        None => Some(base.glitches_cpu),
+    };
     let max_checks = match get(entries, "max_checks") {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "max_checks", 0, 1_000_000)),
         None => Some(base.max_checks),
@@ -418,6 +423,7 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         max_pipes: max_pipes?,
         spread_connections: spread_connections?,
         peers_max_updates: peers_max_updates?,
+        glitches_cpu: glitches_cpu?,
         max_connections: max_connections?,
         max_tls_connections,
         max_connections_per_second: connections.unwrap_or(0),

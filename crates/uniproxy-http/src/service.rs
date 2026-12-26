@@ -71,6 +71,11 @@ pub struct HttpOptions {
     pub h2_client: uniproxy_h2conn::Settings,
     /// `false`: no HTTP/2 to clients, neither in ALPN nor with prior knowledge.
     pub h2_enabled: bool,
+    /// `tune.h2.log-errors`
+    pub h2_log_errors: uniproxy_config::model::H2Errors,
+    /// `tune.glitches.kill.cpu-usage`: a connection with too many glitches ends only when its thread is as
+    /// busy as that, in percent. 0: always.
+    pub glitches_cpu: u8,
     /// HTTP/3 of our side of a client connection (`limits.http3`).
     pub h3: crate::h3::settings::Http3,
     /// The `mailers` sections: the alerts of the routes are queued here. `None`: no section.
@@ -104,6 +109,8 @@ impl Default for HttpOptions {
             h2: uniproxy_h2conn::Settings::default(),
             h2_client: uniproxy_h2conn::Settings::client(),
             h2_enabled: true,
+            h2_log_errors: Default::default(),
+            glitches_cpu: 0,
             h3: Default::default(),
             mail: None,
         }

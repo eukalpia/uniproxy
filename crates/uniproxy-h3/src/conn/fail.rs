@@ -56,6 +56,9 @@ impl Connection {
     fn glitch(&mut self) -> Result<(), ConnError> {
         self.glitches = self.glitches.saturating_add(1);
         let (so_far, most) = (u64::from(self.glitches), u64::from(self.cfg.abuse.glitches_threshold));
+        if self.forgives {
+            return Ok(());
+        }
         if so_far >= most {
             return Err(self.shut(ErrorCode::H3_EXCESSIVE_LOAD, "glitch threshold reached"));
         }

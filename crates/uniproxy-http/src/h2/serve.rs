@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
+use uniproxy_config::model::H2Errors;
 use uniproxy_h2conn::{Connection, ErrorCode, Fields};
 use uniproxy_rt::{self as rt, AsyncStream, JoinHandle};
 
@@ -31,7 +32,7 @@ impl Side for Client {
     /// Starts serving a request in a task of its own; a reset of the stream ends the task.
     fn head(link: &Rc<Link<Self>>, id: u32, headers: Fields, end: bool) {
         let Some(request) = Request::of(&link.side, id.into(), &headers, end) else {
-            Request::rejected(&link.side, id.into(), &headers);
+            Request::rejected(&link.side, id.into(), &headers, link.side.w.svc.opts.h2_log_errors == H2Errors::Stream);
             link.conn.borrow_mut().reject_stream(id, ErrorCode::PROTOCOL_ERROR);
             link.side.heard_glitches(link.glitches());
             link.flush_soon();
@@ -51,7 +52,23 @@ impl Side for Client {
     }
 
     fn heard(link: &Link<Self>) {
+        // What the state machine has refused by itself: nothing else tells of it. (What ends the connection
+        // is told in `failed`.)
+        let news = link.glitches() > link.side.known_glitches() && !link.conn.borrow().is_closed();
+        if news && link.side.w.svc.opts.h2_log_errors == H2Errors::Stream {
+            Request::unread(&link.side);
+        }
         link.side.heard_glitches(link.glitches());
+    }
+
+    fn forgives(&self) -> bool {
+        Client::forgives(self)
+    }
+
+    fn failed(&self) {
+        if self.w.svc.opts.h2_log_errors != H2Errors::None {
+            Request::unread(self);
+        }
     }
 
     /// Nobody waits for the response any more: the task ends wherever it is.

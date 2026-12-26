@@ -24,12 +24,14 @@ impl std::fmt::Debug for StickState {
 /// One tracked counter: the table and the held entry.
 type Slot = Option<(Arc<StickTable>, TrackGuard)>;
 
-/// The entries one request tracks (`sc0`..`sc2`), from its rules to the end of its response.
+/// The entries one request tracks (`sc0`, `sc1`, ...), from its rules to the end of its response.
 pub struct StickState {
     tables: Arc<Tables>,
     /// Where the clock of the tables starts.
     epoch: Instant,
     slots: RefCell<[Slot; 3]>,
+    /// The counters after these, as far as one is tracked. Few configurations have them.
+    more: RefCell<Vec<Slot>>,
     /// The status of the response has been counted.
     answered: Cell<bool>,
     /// An HTTP request: `track-sc` counts it as one (HAProxy counts it on HTTP rules only).
@@ -41,7 +43,7 @@ pub struct StickState {
 
 impl StickState {
     pub fn new(tables: Arc<Tables>, epoch: Instant) -> Self {
-        StickState { tables, epoch, slots: RefCell::new([None, None, None]), answered: Cell::new(false), http: true, session: None }
+        StickState { tables, epoch, slots: RefCell::new([None, None, None]), more: RefCell::default(), answered: Cell::new(false), http: true, session: None }
     }
 
     /// The state of a request on a connection that tracks the entries of `session`: they count the
@@ -93,17 +95,37 @@ impl StickState {
 
     /// Every tracked entry.
     fn each(&self, f: impl Fn(&StickEntry)) {
-        for counter in 0..self.slots.borrow().len() {
+        for counter in 0..self.counters() {
             self.slot(counter, |_, guard| f(guard));
         }
     }
 
     /// Runs `f` on the tracked entry of `counter`, if there is one, and on its table.
     fn slot<R>(&self, counter: usize, f: impl FnOnce(&Arc<StickTable>, &TrackGuard) -> R) -> Option<R> {
-        match self.slots.borrow().get(counter)? {
-            Some((table, guard)) => Some(f(table, guard)),
-            None => self.session.as_ref()?.slot(counter, f),
+        let (slots, more) = (self.slots.borrow(), self.more.borrow());
+        match slots.get(counter).or_else(|| more.get(counter - slots.len())) {
+            Some(Some((table, guard))) => Some(f(table, guard)),
+            _ => self.session.as_ref()?.slot(counter, f),
         }
+    }
+
+    /// No counter from this one on is tracked, here or by the connection.
+    fn counters(&self) -> usize {
+        let own = self.slots.borrow().len() + self.more.borrow().len();
+        self.session.as_ref().map_or(own, |s| s.counters().max(own))
+    }
+
+    fn hold(&self, counter: usize, slot: Slot) {
+        let mut slots = self.slots.borrow_mut();
+        if let Some(place) = slots.get_mut(counter) {
+            *place = slot;
+            return;
+        }
+        let (mut more, at) = (self.more.borrow_mut(), counter - slots.len());
+        if more.len() <= at {
+            more.resize_with(at + 1, || None);
+        }
+        more[at] = slot;
     }
 
     /// The response is here, with `status`: every tracked entry counts a 4xx or a 5xx. Only the
@@ -139,6 +161,7 @@ impl StickState {
     /// Lets go of the tracked entries (`conn_cur`). Those of the connection stay with it.
     pub fn release(&self) {
         *self.slots.borrow_mut() = [None, None, None];
+        self.more.borrow_mut().clear();
     }
 
     /// The named table. With no name, the only table, when there is exactly one.
@@ -201,7 +224,7 @@ impl StickState {
     fn track(&self, counter: u8, table: Option<&str>, key: &Sample<'_>, status: Option<u16>) -> bool {
         let now = self.now();
         let i = usize::from(counter);
-        if i >= self.slots.borrow().len() || self.slot(i, |_, _| ()).is_some() {
+        if self.slot(i, |_, _| ()).is_some() {
             return false; // HAProxy: an already tracked counter is left alone
         }
         let Some(t) = self.table(table) else { return false };
@@ -215,7 +238,7 @@ impl StickState {
         if let Some(status) = status {
             count_status(&guard, status, now);
         }
-        self.slots.borrow_mut()[i] = Some((Arc::clone(t), guard));
+        self.hold(i, Some((Arc::clone(t), guard)));
         true
     }
 

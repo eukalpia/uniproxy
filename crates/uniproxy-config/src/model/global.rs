@@ -191,6 +191,8 @@ pub struct Limits {
     /// Обновлений таблиц, которые одна сессия `peers` отправляет подряд (HAProxy
     /// `tune.peers.max-updates-at-once`). По умолчанию 200.
     pub peers_max_updates: u32,
+    /// `tune.glitches.kill.cpu-usage`: 0 to 100 percent.
+    pub glitches_cpu: u8,
     /// За сколько клиент должен прислать заголовки запроса (HAProxy `timeout http-request`).
     /// По умолчанию 10 секунд.
     pub header_timeout: Duration,
@@ -270,6 +272,7 @@ impl Default for Limits {
             max_pipes: None,
             spread_connections: SpreadConnections::default(),
             peers_max_updates: 200,
+            glitches_cpu: 0,
             header_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),
             handshake_timeout: None,

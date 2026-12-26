@@ -132,6 +132,8 @@ pub struct Connection {
     unknown_frames: WindowCounter,
     /// How often the peer has gone against the protocol.
     glitches: u32,
+    /// See [`Connection::forgive`].
+    forgives: bool,
 }
 
 /// A recently reset stream, with the in-flight DATA budget tolerated when we reset it.
@@ -266,6 +268,7 @@ impl Connection {
             empty_frames: WindowCounter::default(),
             unknown_frames: WindowCounter::default(),
             glitches: 0,
+            forgives: false,
             cfg: settings,
         };
         let s = &conn.cfg;
@@ -386,6 +389,12 @@ impl Connection {
             return Err(self.fail(ErrorCode::SETTINGS_TIMEOUT, "SETTINGS not acknowledged"));
         }
         Ok(())
+    }
+
+    /// From now on the glitches are only counted (`true`), and the threshold is that of the first one
+    /// after that is over.
+    pub fn forgive(&mut self, on: bool) {
+        self.forgives = on;
     }
 
     /// How often the peer has gone against the protocol: with streams beyond the limit, with

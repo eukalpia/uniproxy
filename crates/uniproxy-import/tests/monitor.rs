@@ -122,6 +122,9 @@ fn limits_of_the_process_and_its_api_are_carried() {
     let cfg = of("    jwt.decrypt_alg_list ALL:!dir\n    jwt.decrypt_enc_list A256GCM\n");
     assert_eq!(cfg.run.jwt_decrypt_alg.unwrap(), ["A128KW", "A192KW", "A256KW", "A128GCMKW", "A256GCMKW"]);
     assert_eq!(cfg.run.jwt_decrypt_enc.unwrap(), ["A256GCM"]);
+    let (_, told) = ok(&format!("global\n    tune.stick-counters 12\n{}", web("")));
+    assert!(!told.iter().any(|d| d.message.contains("stick-counters")), "{told:?}");
+    assert!(has_error(&fail(&format!("global\n    tune.stick-counters 101\n{}", web(""))), 2, "от 0 до 100"));
     // An algorithm that is not managed here is told of, and nothing else is let in for it.
     let (cfg, told) = ok(&format!("global\n    jwt.decrypt_alg_list ECDH-ES:dir\n{}", web("")));
     assert_eq!(cfg.run.jwt_decrypt_alg.unwrap(), ["dir"]);

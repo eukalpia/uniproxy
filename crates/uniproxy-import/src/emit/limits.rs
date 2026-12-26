@@ -24,6 +24,7 @@ pub(super) fn limits(built: &Built) -> Option<String> {
         ("spread_checks", number(t.spread_checks)),
         ("max_spread_checks", time(t.max_spread_checks)),
         ("max_checks", number(t.max_checks)),
+        ("glitches_cpu", number(t.glitches_cpu)),
         ("max_connections_per_second", number(t.connections_per_second)),
         ("max_sessions_per_second", number(t.sessions_per_second)),
         ("max_tls_per_second", number(t.tls_per_second)),
@@ -72,6 +73,7 @@ fn http2(t: &Tune) -> Option<String> {
         ("header_table_size", bytes(t.header_table_size)),
         ("max_total_streams", number(t.max_total_streams)),
         ("glitches_threshold", number(t.client.glitches)),
+        ("log_errors", t.h2_log_errors.clone()),
         ("connection_window", bytes(t.client.connection_window)),
         ("websocket", t.websocket.map(|on| on.to_string())),
     ])

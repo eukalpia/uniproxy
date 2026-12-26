@@ -716,6 +716,16 @@ pub fn parse_accept_family(s: &str) -> Result<AcceptFamily, ValueError> {
     }
 }
 
+/// `limits.http2.log_errors`: the words of `tune.h2.log-errors`.
+pub fn parse_h2_errors(s: &str) -> Result<H2Errors, ValueError> {
+    match s {
+        "none" => Ok(H2Errors::None),
+        "connection" => Ok(H2Errors::Connection),
+        "stream" => Ok(H2Errors::Stream),
+        _ => Err(ValueError::with_hint(format!("log_errors: неизвестное значение \"{s}\""), "none, connection или stream")),
+    }
+}
+
 /// `hash.affinity`: the words of HAProxy's `hash-preserve-affinity`.
 pub fn parse_affinity(s: &str) -> Result<Affinity, ValueError> {
     match s {

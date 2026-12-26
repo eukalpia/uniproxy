@@ -7150,6 +7150,18 @@
   status: done
   ours: "limits.max_checks -> crates/uniproxy-core/src/health/crowd.rs; тесты so_many_checks_run_at_a_time_and_every_one_has_its_turn, limits_of_the_process_and_its_api_are_carried"
   note: "все проверки ведёт один поток, поэтому предел — на процесс; тайм-аут проверки начинается, когда подошла её очередь. Опросы агентов в счёт не идут"
+"global/tune.stick-counters":
+  status: done
+  ours: "сто счётчиков есть всегда: crates/uniproxy-core/src/stick/state.rs (hold), crates/uniproxy-rules/src/parse/stick.rs (tracked_by); тесты counters_after_the_third_work_as_the_first, stick_counter_index_and_id_ranges, limits_of_the_process_and_its_api_are_carried"
+  note: "настройки нет: память под счётчики после третьего занимается, только если их ведут"
+"global/tune.h2.log-errors":
+  status: done
+  ours: "limits.http2.log_errors -> crates/uniproxy-http/src/h2/serve.rs (heard, failed); тесты the_log_hears_of_errors_as_far_as_it_wants_to, a_client_with_many_requests_is_counted, errors_and_glitches_of_clients_are_carried"
+  note: "строка журнала доступа с <BADREQ> и статусом 400; только HTTP/2 от клиентов"
+"global/tune.glitches.kill.cpu-usage":
+  status: done
+  ours: "limits.glitches_cpu -> crates/uniproxy-http/src/mux/client.rs (forgives), crates/uniproxy-h2conn/src/conn/mod.rs (forgive); тесты glitches_that_are_forgiven_end_nothing_until_that_is_over, errors_and_glitches_of_clients_are_carried"
+  note: "HTTP/2 и HTTP/3 клиентов; занятость измеряется у потока соединения за последние полсекунды"
 
 # ---------------------------------------------------------------- proxy: keep-alive and checks (4.1)
 "proxy/max-keep-alive-queue":

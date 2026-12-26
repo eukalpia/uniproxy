@@ -102,6 +102,8 @@ pub struct Connection {
     qpack_decoder_instructions: WindowCounter,
     /// How often the peer has gone against the protocol.
     glitches: u32,
+    /// See [`Connection::forgive`].
+    forgives: bool,
 }
 
 impl Connection {
@@ -146,6 +148,7 @@ impl Connection {
             unknown_streams: WindowCounter::default(),
             qpack_decoder_instructions: WindowCounter::default(),
             glitches: 0,
+            forgives: false,
         };
         c.open_local_uni_streams();
         c
@@ -289,6 +292,11 @@ impl Connection {
             }
         }
         Ok(())
+    }
+
+    /// As that of HTTP/2: from now on the glitches are only counted (`true`).
+    pub fn forgive(&mut self, on: bool) {
+        self.forgives = on;
     }
 
     /// How often the peer has gone against the protocol: with messages that had to be reset, and

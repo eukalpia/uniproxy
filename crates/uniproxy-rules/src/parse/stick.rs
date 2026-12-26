@@ -5,9 +5,15 @@ use uniproxy_acl::cond::ParseError;
 use crate::rule::{Action, StickAction, Value};
 use super::{Cx, PResult, perr};
 
+/// The counter of a `track-sc<N>`: 0 to 99, as many as `tune.stick-counters` of HAProxy allows.
+pub(super) fn tracked_by(name: &str) -> Option<u8> {
+    let digits = name.strip_prefix("track-sc")?;
+    let plain = !digits.is_empty() && digits.len() <= 2 && digits.bytes().all(|b| b.is_ascii_digit()) && (digits == "0" || !digits.starts_with('0'));
+    digits.parse().ok().filter(|_| plain)
+}
+
 /// `track-sc<N> <key> [table <table>]`.
-pub(super) fn track(cx: &Cx) -> PResult<Action> {
-    let counter = cx.name.as_bytes()[cx.name.len() - 1] - b'0';
+pub(super) fn track(cx: &Cx, counter: u8) -> PResult<Action> {
     let expr = cx.expr(cx.arg(0, "<key>")?)?;
     let mut table = None;
     if let Some(w) = cx.args.get(1) {
@@ -31,7 +37,7 @@ pub(super) fn stick(counter: u8, op: StickAction) -> Action {
     Action::Stick { counter, op }
 }
 
-/// A stick-counter id in `0..=2`, from the parentheses of `sc-*0(<sc-id>)`-style keywords.
+/// A number of `0..=max`, from the parentheses of `sc-*0(<sc-id>)`-style keywords.
 fn bounded_id(cx: &Cx, text: &str, max: u32, what: &str) -> PResult<u8> {
     match text.parse::<u32>() {
         Ok(v) if v <= max => Ok(v as u8),
@@ -41,7 +47,7 @@ fn bounded_id(cx: &Cx, text: &str, max: u32, what: &str) -> PResult<u8> {
 
 pub(super) fn stick_id(cx: &Cx) -> PResult<u8> {
     let inner = cx.inner()?;
-    bounded_id(cx, inner, 2, "the stick-counter id must be 0..2")
+    bounded_id(cx, inner, 99, "the stick-counter id must be 0..99")
 }
 
 /// `(<idx>,<sc-id>)` of `sc-inc-gpc`, `sc-add-gpc` and `sc-set-gpt`. Returns `(index, counter)`.
@@ -51,7 +57,7 @@ pub(super) fn stick_ids(cx: &Cx) -> PResult<(u8, u8)> {
         return perr(cx.kw_pos, format!("'{}' needs (<idx>,<sc-id>)", cx.name));
     };
     let index = bounded_id(cx, index, 99, "the gpc index must be 0..99")?;
-    let counter = bounded_id(cx, counter, 2, "the stick-counter id must be 0..2")?;
+    let counter = bounded_id(cx, counter, 99, "the stick-counter id must be 0..99")?;
     Ok((index, counter))
 }
 

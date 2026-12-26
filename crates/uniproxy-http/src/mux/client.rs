@@ -27,6 +27,18 @@ impl Client {
         Client { w, conn: Rc::new(conn), last_server: Cell::new(None), last_request: Cell::new(None), glitches: Cell::new(0) }
     }
 
+    /// Whether too many glitches are no reason to end the connection at the moment, as the thread has
+    /// little to do (`limits.glitches_cpu`).
+    pub fn forgives(&self) -> bool {
+        let busy_from = self.w.svc.opts.glitches_cpu;
+        busy_from > 0 && 100 - uniproxy_rt::overload::idle_here().min(100) < busy_from
+    }
+
+    /// How many of its glitches have been heard of.
+    pub fn known_glitches(&self) -> u32 {
+        self.glitches.get()
+    }
+
     /// The client has gone `all` times against its protocol so far: what the connection tracks
     /// counts those that are new.
     pub fn heard_glitches(&self, all: u32) {
