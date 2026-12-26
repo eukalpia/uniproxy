@@ -116,6 +116,7 @@ fn site_cache(
         max_object: ByteSize(def.max_object),
         max_age: def.max_age,
         vary: def.vary,
+        disk: None,
     })
 }
 

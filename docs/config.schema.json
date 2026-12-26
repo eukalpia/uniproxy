@@ -3945,6 +3945,33 @@
         "cache": {
           "additionalProperties": false,
           "properties": {
+            "disk": {
+              "additionalProperties": false,
+              "properties": {
+                "max_object": {
+                  "$ref": "#/$defs/size",
+                  "description": "По умолчанию size/10, но не больше 1g; не больше size/2."
+                },
+                "min_free": {
+                  "$ref": "#/$defs/size",
+                  "description": "Пока на диске свободно меньше, новое не сохраняется. По умолчанию 1g."
+                },
+                "path": {
+                  "description": "Каталог только для кеша этого сайта. Создаётся с правами 0700 для пользователя run.user.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "size": {
+                  "$ref": "#/$defs/size",
+                  "description": "Сколько места могут занять все файлы."
+                }
+              },
+              "required": [
+                "path",
+                "size"
+              ],
+              "type": "object"
+            },
             "max_age": {
               "$ref": "#/$defs/duration",
               "description": "По умолчанию 60s."
