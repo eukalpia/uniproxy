@@ -5,7 +5,7 @@
 //! functions, so that the limits are tested without a socket.
 
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
@@ -165,7 +165,7 @@ pub(crate) async fn post(url: &Url, proxy: Option<&Url>, body: &[u8], timeout: D
     .into_bytes();
     request.extend_from_slice(body);
     let exchange = async {
-        let stream = connect(via).await?;
+        let stream = connect(via, |ip| proxy.is_some() || may_answer(ip)).await?;
         let (sent, _) = stream.send_all(Buf::from_vec(request)).await;
         sent.map_err(|e| Failure::Transport(e.to_string()))?;
         read_answer(&stream).await
@@ -173,9 +173,19 @@ pub(crate) async fn post(url: &Url, proxy: Option<&Url>, body: &[u8], timeout: D
     uniproxy_rt::timeout(timeout, exchange).await.map_err(|_| Failure::Timeout)?
 }
 
+/// Whether a responder may have this address. The certificate names it, and not the operator. That of a private CA may
+/// be in any network of theirs, or on this machine; but there is none behind an address that only the neighbours on the
+/// link know (clouds tell a machine about itself there), nor behind one that is not of a single host.
+fn may_answer(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(a) => !(a.is_link_local() || a.is_unspecified() || a.is_multicast() || a.is_broadcast()),
+        IpAddr::V6(a) => !(a.is_unicast_link_local() || a.is_unspecified() || a.is_multicast()),
+    }
+}
+
 /// Resolves the name without waiting on the loop (the resolver blocks), and connects to the first
-/// address that accepts.
-async fn connect(via: &Url) -> Result<TcpStream, Failure> {
+/// address that `may` be used and accepts.
+async fn connect(via: &Url, may: impl Fn(IpAddr) -> bool) -> Result<TcpStream, Failure> {
     let (host, port) = (via.host.clone(), via.port);
     let looked = uniproxy_rt::aside(move || (host.as_str(), port).to_socket_addrs().map(|all| all.collect::<Vec<SocketAddr>>())).await;
     let addrs = looked
@@ -183,6 +193,10 @@ async fn connect(via: &Url) -> Result<TcpStream, Failure> {
         .map_err(|e| Failure::Transport(e.to_string()))?;
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("no address for {}", via.host));
     for addr in addrs {
+        if !may(addr.ip()) {
+            last = io::Error::new(io::ErrorKind::AddrNotAvailable, format!("no responder has the address {}", addr.ip()));
+            continue;
+        }
         match TcpStream::connect(addr).await {
             Ok(stream) => return Ok(stream),
             Err(e) => last = e,
@@ -246,6 +260,19 @@ mod tests {
         ] {
             assert!(matches!(parse_http_url(bad), Err(Failure::Unsupported(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_responder_has_the_address_of_a_host() {
+        for ip in ["203.0.113.1", "10.0.0.1", "192.168.0.1", "127.0.0.1", "::1", "fd00::1", "2001:db8::1"] {
+            assert!(may_answer(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["169.254.169.254", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::", "fe80::1", "ff02::1", "::ffff:169.254.169.254"] {
+            assert!(!may_answer(ip.parse().unwrap()), "{ip}");
+        }
+        let url = parse_http_url("http://169.254.169.254/ocsp").unwrap();
+        let asked = uniproxy_rt::block_on(post(&url, None, b"", Duration::from_secs(5)));
+        assert!(matches!(&asked, Err(Failure::Transport(why)) if why.contains("no responder")), "{asked:?}");
     }
 
     const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
