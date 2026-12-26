@@ -2,9 +2,10 @@
 //! stored, with what lifetime. No state lives here, so every rule is testable on its own.
 
 use crate::config::CacheConfig;
-use crate::date::parse_http_date;
-use crate::headers::{CacheControl, is, parse_u64, split_list, trim_ows};
+use crate::date::{format_http_date, parse_http_date};
+use crate::headers::{CacheControl, etag_weak_eq, is, parse_u64, split_list, trim_ows};
 use crate::key::{Primary, Variants, parse_vary};
+use crate::shown::{Life, Shown, Validators};
 use crate::view::{Header, RequestView, ResponseView};
 
 /// HAProxy caps stored and served ages at 2^31 (CACHE_ENTRY_MAX_AGE).
@@ -30,12 +31,16 @@ const DROPPED: [&str; 10] = [
 pub(crate) struct RequestInfo {
     pub head: bool,
     pub may_lookup: bool,
+    /// The client does not forbid it. (What a HEAD gets is stored in no case: it is no answer to a GET.)
     pub may_store: bool,
     pub authorization: bool,
     pub primary: Primary,
     pub variants: Variants,
     pub if_none_match: Vec<Vec<u8>>,
     pub if_modified_since: Option<u64>,
+    /// Which part of the answer is asked for; empty for a HEAD, and if nobody can tell under what condition.
+    pub range: Vec<Vec<u8>>,
+    pub if_range: Option<Vec<u8>>,
 }
 
 impl RequestInfo {
@@ -63,6 +68,7 @@ impl RequestInfo {
         let mut origin = Vec::new();
         let mut if_none_match = Vec::new();
         let mut if_modified_since = None;
+        let (mut range, mut if_range) = (Vec::new(), Vec::new());
         let mut for_the_server = false;
 
         for (name, value) in req.headers {
@@ -93,6 +99,10 @@ impl RequestInfo {
                 if_none_match.push(value.to_vec());
             } else if is(name, "if-modified-since") && if_modified_since.is_none() {
                 if_modified_since = Some(value.to_vec());
+            } else if is(name, "range") {
+                range.push(value.to_vec());
+            } else if is(name, "if-range") {
+                if_range.push(value.to_vec());
             }
         }
 
@@ -111,15 +121,21 @@ impl RequestInfo {
             origin.first().copied(),
         );
 
+        if head || if_range.len() > 1 {
+            range = Vec::new();
+        }
+
         Some(Self {
             head,
             may_lookup: !authorization && !skip_lookup && !for_the_server,
-            may_store: !head && !cc.no_store,
+            may_store: !cc.no_store,
             authorization,
             primary: Primary::of(req),
             variants,
             if_none_match,
             if_modified_since: if_modified_since.as_deref().and_then(parse_http_date),
+            range,
+            if_range: if_range.pop(),
         })
     }
 }
@@ -127,19 +143,33 @@ impl RequestInfo {
 /// Everything the cache keeps for a response it has decided to store.
 #[derive(Debug)]
 pub(crate) struct Decision {
-    pub headers: Vec<Header>,
-    pub etag: Option<Vec<u8>>,
-    pub last_modified: Option<u64>,
+    pub shown: Shown,
     pub vary: u8,
-    pub initial_age: u64,
-    pub lifetime: u64,
     pub content_length: Option<u64>,
     /// Sum of stored header name and value lengths: the object size before the body.
     pub header_bytes: usize,
 }
 
-/// Decides whether a 200 response to a GET may be stored, and how long it lives. `most` is the
-/// largest object, headers and body, for which there is a place in memory or on the disk.
+/// Up to which age an answer with the status `status` is of use, when it is fresh up to the age `fresh`.
+fn life_of(cfg: &CacheConfig, cc: &CacheControl, status: u16, fresh: u64, can_be_renewed: bool) -> Life {
+    let window = |told: Option<u64>, own: u64| match told {
+        _ if !cfg.stale.on || cc.is_strict => 0,
+        Some(told) => told.min(cfg.stale.most),
+        // (`s-maxage` is as strict as `proxy-revalidate` for us, unless the server says more: RFC 9111 5.2.2.10.)
+        None if cc.s_maxage.is_some() => 0,
+        None => own,
+    };
+    // An old error is no better than a new one. And one that says that there is nothing is not given for
+    // longer than it has to be: there may be something by now.
+    let updating = fresh.saturating_add(if status < 400 { window(cc.stale_while_revalidate, cfg.stale.while_revalidate) } else { 0 });
+    let error = fresh.saturating_add(if status < 500 { window(cc.stale_if_error, cfg.stale.if_error) } else { 0 });
+    let renewed = if can_be_renewed && status < 400 { fresh.saturating_add(cfg.keep) } else { fresh };
+    Life { fresh, updating, error, kept: updating.max(error).max(renewed) }
+}
+
+/// Decides whether a response to a GET may be stored, and how long it lives. `most` is the
+/// largest object, headers and body, for which there is a place in memory or on the disk. `origin`: how the
+/// server names the version.
 ///
 /// `now` is the time the head was received, which stands in for the request time (no
 /// response delay is measured, so the corrected age uses only Date and Age).
@@ -149,8 +179,10 @@ pub(crate) fn evaluate(
     now: u64,
     authorization: bool,
     most: u64,
+    origin: Validators,
 ) -> Option<Decision> {
-    if resp.status != 200 {
+    // (A part comes here only if a part was asked for: see `slice`.)
+    if !cfg.valid.takes(resp.status) && resp.status != 206 {
         return None;
     }
 
@@ -260,10 +292,11 @@ pub(crate) fn evaluate(
         })
     };
     let has_validator = etag.is_some() || has_last_modified;
-    let lifetime = match explicit {
+    let of_status = if resp.status == 206 { 200 } else { resp.status };
+    let lifetime = match explicit.or_else(|| cfg.valid.time(of_status)) {
         Some(l) => l.min(cfg.max_age),
         // HAProxy: without explicit freshness, a validator buys the max-age heuristic.
-        None if has_validator => cfg.max_age,
+        None if has_validator && of_status == 200 => cfg.max_age,
         None => return None,
     };
     if lifetime == 0 {
@@ -281,16 +314,44 @@ pub(crate) fn evaluate(
         return None;
     }
 
-    Some(Decision {
-        headers,
-        etag,
-        last_modified,
-        vary,
-        initial_age,
-        lifetime,
-        content_length,
-        header_bytes,
-    })
+    let life = life_of(cfg, &cc, of_status, lifetime, origin.is_any());
+    let shown = Shown { status: resp.status, headers, etag, last_modified, origin, life, initial_age, response_time: now };
+    Some(Decision { shown, vary, content_length, header_bytes })
+}
+
+/// These fields of a 304 are not taken over: they are about the bytes that are here already, which may be
+/// others than the server's (compressed ones), or tell which version that is, which has not changed.
+const OF_THE_BODY: [&str; 6] = ["content-encoding", "content-range", "content-type", "etag", "last-modified", "vary"];
+
+/// The answer `old` after the server has said with the fields of `resp`, a 304, that it is still good (RFC 9111
+/// 4.3.4). `None`: what the server says does not go with it, and it has to be fetched anew. `vary` as in the
+/// key of the old one.
+pub(crate) fn renewed(cfg: &CacheConfig, old: &Shown, vary: u8, resp: &ResponseView<'_>, now: u64, origin: &Validators) -> Option<Shown> {
+    // Another version than the one that it was asked for is not ours.
+    if !origin.etag.is_empty() && !etag_weak_eq(&origin.etag, &old.origin.etag) {
+        return None;
+    }
+    // Nor is one that depends on more of the request than was known.
+    let lines: Vec<&[u8]> = resp.headers.iter().filter(|(n, _)| is(n, "vary")).map(|(_, v)| *v).collect();
+    if parse_vary(&lines)? & !vary != 0 {
+        return None;
+    }
+    let has = |name: &[u8]| resp.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
+    let is_of_body = |name: &[u8]| OF_THE_BODY.iter().any(|n| is(name, n));
+    let is_told = |name: &[u8]| {
+        // How long it is fresh is told by both of these together, and by when it was said.
+        let about_time = is(name, "cache-control") || is(name, "expires");
+        !is_of_body(name) && (has(name) || (about_time && (has(b"cache-control") || has(b"expires"))) || is(name, "date"))
+    };
+    let date = format_http_date(now);
+    let mut headers: Vec<(&[u8], &[u8])> = old.headers.iter().filter(|h| !is_told(&h.name)).map(|h| (&h.name[..], &h.value[..])).collect();
+    headers.extend(resp.headers.iter().filter(|(name, _)| !is_of_body(name) && !is(name, "content-length")));
+    if !has(b"date") {
+        headers.push((b"date", date.as_bytes()));
+    }
+    // (What a 304 forbids to keep is not kept: these are the rules for every answer.)
+    let decision = evaluate(cfg, &ResponseView { status: old.status, headers: &headers }, now, false, u64::MAX, old.origin.clone())?;
+    (decision.vary == vary).then_some(decision.shown)
 }
 
 /// The entity tag and the time of the last change among stored `headers`, as [`evaluate`] reads them.
@@ -340,9 +401,11 @@ mod tests {
             1000,
             false,
             1 << 20,
+            Validators::default(),
         )
-        .unwrap();
-        assert_eq!(d.lifetime, 10);
+        .unwrap()
+        .shown;
+        assert_eq!(d.life, Life::of(10));
         assert_eq!(d.initial_age, 0);
     }
 }

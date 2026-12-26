@@ -141,7 +141,7 @@ impl Resp {
         self
     }
 
-    pub fn accept(&self, ticket: StoreTicket, now: u64) -> Option<Writer> {
+    pub fn accept(&self, ticket: impl Into<Box<StoreTicket>>, now: u64) -> Option<Writer> {
         let pairs: Vec<(&[u8], &[u8])> = self
             .headers
             .iter()
@@ -151,7 +151,7 @@ impl Resp {
             status: self.status,
             headers: &pairs,
         };
-        ticket.accept_head(&view, now)
+        ticket.into().accept_head(&view, now)
     }
 }
 
@@ -194,7 +194,7 @@ pub fn kind(l: &Lookup) -> &'static str {
 
 pub fn expect_miss(l: Lookup) -> StoreTicket {
     match l {
-        Lookup::Miss(t) => t,
+        Lookup::Miss(t) => *t,
         other => panic!("expected Miss, got {}", kind(&other)),
     }
 }

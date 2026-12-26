@@ -593,7 +593,7 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edi
             }
             Err(reply::after_response_with_body(&ctx, &ex, head, body, d.close))
         }
-        Lookup::Miss(t) => Ok(Cached { ticket: Some(Box::new(t)), ..Cached::default() }),
+        Lookup::Miss(t) => Ok(Cached { ticket: Some(t), ..Cached::default() }),
         Lookup::OnDisk(found) => Ok(Cached { stored: Some(found), ..Cached::default() }),
         Lookup::Bypass => {
             let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);

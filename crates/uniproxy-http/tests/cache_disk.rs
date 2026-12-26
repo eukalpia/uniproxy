@@ -514,6 +514,9 @@ fn wait(stuck: &AtomicBool) {
 }
 
 impl Target for SlowFile {
+    fn stat(&self) -> std::io::Result<Stat> {
+        self.0.stat()
+    }
     fn write(&mut self, bytes: &[u8], at: u64) -> std::io::Result<()> {
         wait(&self.1);
         self.0.write(bytes, at)
@@ -529,6 +532,9 @@ impl Target for SlowFile {
 impl Volume for Slow {
     fn create(&self, name: &str) -> std::io::Result<Box<dyn Target>> {
         Volume::create(&self.0, name).map(|file| Box::new(SlowFile(file, self.1.clone())) as Box<dyn Target>)
+    }
+    fn change(&self, name: &str) -> std::io::Result<Box<dyn Target>> {
+        Volume::change(&self.0, name).map(|file| Box::new(SlowFile(file, self.1.clone())) as Box<dyn Target>)
     }
     fn read(&self, name: &str, how: Wait) -> std::io::Result<File> {
         if how == Wait::Never {

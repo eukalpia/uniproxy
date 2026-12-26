@@ -95,7 +95,7 @@ pub fn until(disk: &Disk, is: impl Fn(&DiskStats) -> bool) -> DiskStats {
 }
 
 /// Waits until `is` holds.
-pub fn wait_for(what: &str, is: impl Fn() -> bool) {
+pub fn wait_for(what: &str, mut is: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !is() {
         assert!(Instant::now() < end, "in vain: {what}");
@@ -122,7 +122,7 @@ pub fn put_on(disk: &Disk, req: &Req, resp: &Resp, body: &[u8]) {
 /// The same without waiting. Whether it was taken.
 pub fn give(c: &Cache, req: &Req, resp: &Resp, body: &[u8]) -> bool {
     let ticket = match req.lookup(c, now()) {
-        Lookup::Miss(ticket) => ticket,
+        Lookup::Miss(ticket) => *ticket,
         other => panic!("{}: expected Miss, got {}", req.target, kind(&other)),
     };
     let Some(mut writer) = resp.accept(ticket, now()) else { return false };
@@ -209,6 +209,10 @@ impl Faults {
 }
 
 impl Target for FaultyFile {
+    fn stat(&self) -> io::Result<Stat> {
+        self.0.stat()
+    }
+
     fn write(&mut self, bytes: &[u8], at: u64) -> io::Result<()> {
         self.1.wait();
         if self.1.is_full.load(SeqCst) {
@@ -238,6 +242,10 @@ impl Volume for Faulty {
     fn create(&self, name: &str) -> io::Result<Box<dyn Target>> {
         self.1.created.fetch_add(1, SeqCst);
         Volume::create(&self.0, name).map(|file| Box::new(FaultyFile(file, self.1.clone())) as Box<dyn Target>)
+    }
+
+    fn change(&self, name: &str) -> io::Result<Box<dyn Target>> {
+        Volume::change(&self.0, name).map(|file| Box::new(FaultyFile(file, self.1.clone())) as Box<dyn Target>)
     }
 
     fn read(&self, name: &str, wait: Wait) -> io::Result<File> {

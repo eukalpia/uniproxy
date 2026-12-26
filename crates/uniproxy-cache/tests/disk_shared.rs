@@ -29,7 +29,7 @@ fn what_one_thread_stores_the_others_give() {
                     let body = letters(1000 * i + 1);
                     match page(targets[i]).lookup(&c, now()) {
                         Lookup::Hit(r) => assert!(r.body.as_deref() == Some(&body[..])),
-                        Lookup::Miss(ticket) => drop(store(ticket, &fresh(), &body, now())),
+                        Lookup::Miss(ticket) => drop(store(*ticket, &fresh(), &body, now())),
                         Lookup::OnDisk(found) => {
                             let stored = found.open().or_else(|| found.question(now()).unwrap().read(uniproxy_io::file::Disk::Wait).unwrap());
                             if let Some(stored) = stored {
@@ -202,7 +202,7 @@ fn only_files_of_ours_are_removed_at_the_start() {
     let left = dir.files().len();
     // These are ours: of another version, of a process that has died, in a place where nobody looks,
     // and in a directory that was given up.
-    write(place.join(name.replace(".1", ".7")));
+    write(place.join(name.replace(".2", ".7")));
     write(place.join(format!("{name}.00000000000000aa.1.tmp")));
     write(dir.0.join("ab/cd").join(&name));
     write(dir.0.join(format!("ab.00000000000000aa.1.old/cd/{name}")));

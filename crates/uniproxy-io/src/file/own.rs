@@ -154,6 +154,14 @@ impl OwnDir {
         create()
     }
 
+    /// Opens the file `name`, which is there, for writing. No link is followed, and nothing but a file is opened.
+    pub fn change(&self, name: &str) -> io::Result<std::fs::File> {
+        // (To open a pipe must not hold us up.)
+        let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        let file = std::fs::File::from(openat(self.fd().as_raw_fd(), &checked(name)?, flags)?);
+        if file.metadata()?.is_file() { Ok(file) } else { Err(io::ErrorKind::NotFound.into()) }
+    }
+
     /// Opens the file `name` for reading. No link is followed.
     pub fn read(&self, name: &str, disk: Disk) -> io::Result<File> {
         match self.0.open(name.as_bytes(), Links::Refuse, &|_| false, disk)? {

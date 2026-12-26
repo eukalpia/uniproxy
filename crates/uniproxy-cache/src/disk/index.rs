@@ -17,6 +17,9 @@ const NIL: u32 = u32::MAX;
 /// Files of one resource: the scopes and the variants of a URL that somebody asks for in many ways
 /// must not make every lookup of it long.
 const MOST_OF_ONE: usize = 128;
+/// The same if large files are stored in pieces: a video of 4 GB has a thousand of 4 MB. Whoever asks for a
+/// piece goes through them once.
+const MOST_IN_PIECES: usize = 4096;
 
 /// A file that the index does not know any more, and which has to go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +37,11 @@ pub(super) struct Known {
     pub inode: u64,
     /// The bytes that it takes on the disk.
     pub takes: u64,
+    /// For a file that was found on the disk, until when it is of use: whether it is fresh as long as that is
+    /// seen when it is read.
     pub fresh_until: u64,
+    /// So many seconds more it is of use.
+    pub keeps: u32,
     /// When the server was asked for it, for `Forgotten`.
     pub asked: u64,
     /// This process has written it, or has compared its body with the checksum. (The files of an earlier one
@@ -168,6 +175,8 @@ pub(super) struct Rules<'a> {
     pub now: u64,
     /// So many variants of an answer are kept.
     pub variants: usize,
+    /// Large files are stored in pieces.
+    pub in_pieces: bool,
     /// Which resources have changed, by [`change_of`].
     pub changes: &'a Forgotten,
 }
@@ -177,9 +186,22 @@ pub(super) fn change_of(resource: u128, changes: &Forgotten) -> u64 {
     changes.hash(&resource.to_ne_bytes())
 }
 
+impl Known {
+    pub fn is_fresh(&self, now: u64) -> bool {
+        now < self.fresh_until
+    }
+}
+
 impl Rules<'_> {
+    /// It is of no use any more.
     fn is_past(&self, known: &Known) -> bool {
-        known.fresh_until <= self.now || self.changes.has_changed(change_of(known.name.place.resource, self.changes), known.asked)
+        known.fresh_until.saturating_add(u64::from(known.keeps)) <= self.now || self.changes.has_changed(change_of(known.name.place.resource, self.changes), known.asked)
+    }
+}
+
+impl Rules<'_> {
+    fn most_of_one(&self) -> usize {
+        if self.in_pieces { MOST_IN_PIECES } else { MOST_OF_ONE }
     }
 }
 
@@ -223,12 +245,12 @@ impl Index {
         Gone { name: known.name, inode: Some(known.inode) }
     }
 
-    /// The fresh file for a request, and what is open of it. `variant_of` tells the variant of the
+    /// The file for a request, a fresh one if there is any, and what is open of it. `variant_of` tells the variant of the
     /// request for what an answer varies on. Those that are not good any more go to `gone`.
     pub fn find(&self, place: Place, rules: &Rules<'_>, variant_of: impl Fn(u8) -> u64, gone: &mut Vec<Gone>) -> Option<(Known, Option<Arc<Stored>>)> {
         let mut shard = self.shard(place.resource);
         shard.first.get(&place.resource)?;
-        let (mut chosen, mut old) = (None, Vec::new());
+        let (mut chosen, mut old): (Option<(u32, (Known, _))>, _) = (None, Vec::new());
         // Most answers vary on nothing, or all of a resource on the same.
         let mut variant = (0, None);
         for (id, slot) in shard.of(place.resource) {
@@ -243,11 +265,17 @@ impl Index {
             if variant.1 != Some(known.name.variant) {
                 continue;
             }
-            if !rules.is_past(known) {
+            if rules.is_past(known) {
+                old.push(id);
+                continue;
+            }
+            let is_better = |than: &(u32, (Known, _))| known.fresh_until > than.1.0.fresh_until;
+            if chosen.as_ref().is_none_or(is_better) {
                 chosen = Some((id, (*known, slot.open.upgrade())));
+            }
+            if known.is_fresh(rules.now) {
                 break;
             }
-            old.push(id);
         }
         gone.extend(old.into_iter().filter_map(|id| shard.remove(id)).map(|known| self.counted(known)));
         let (id, found) = chosen?;
@@ -265,8 +293,23 @@ impl Index {
         let mut shard = self.shard(name.place.resource);
         if let Some(slot) = shard.named(name).and_then(|id| shard.slot_mut(id)) {
             slot.open = Arc::downgrade(stored);
-            slot.known.checked |= stored.body.is_some() && stored.file.facts().inode == slot.known.inode;
+            if stored.file.facts().inode == slot.known.inode {
+                slot.known.checked |= stored.body.is_some();
+                (slot.known.fresh_until, slot.known.keeps) = stored.until();
+            }
         }
+    }
+
+    /// The file has got a new head, and is what `now` says from now on. False: it is not known any more.
+    pub fn renewed(&self, now: Known) -> bool {
+        let mut shard = self.shard(now.name.place.resource);
+        let Some(slot) = shard.named(now.name).and_then(|id| shard.slot_mut(id)).filter(|slot| slot.known.inode == now.inode) else { return false };
+        self.bytes.fetch_add(now.takes, Relaxed);
+        self.bytes.fetch_sub(slot.known.takes, Relaxed);
+        slot.known = Known { checked: slot.known.checked, ..now };
+        // (Who has it open goes on with what he knows.)
+        slot.open = Weak::new();
+        true
     }
 
     /// A file was seen on the disk. False: it is not known. Another process may have put it in the place
@@ -309,7 +352,7 @@ impl Index {
         let least = |ids: &[(u32, u64)]| ids.iter().min_by_key(|(_, used)| *used).map(|(id, _)| *id);
         let too_many = if same.len() >= rules.variants { least(&same) } else { None };
         others.extend(same);
-        out.extend(too_many.or_else(|| least(&others).filter(|_| others.len() >= MOST_OF_ONE)));
+        out.extend(too_many.or_else(|| least(&others).filter(|_| others.len() >= rules.most_of_one())));
         for known in out.into_iter().filter_map(|id| shard.remove(id)) {
             let old = self.counted(known);
             // The new file has its name already: there is nothing left to remove.
@@ -323,14 +366,14 @@ impl Index {
 
     /// A file that was found on the disk. Nobody knows when it was last asked for: it is the first to
     /// go. False: it is known already, or there are too many of its resource.
-    pub fn found(&self, known: Known) -> bool {
+    pub fn found(&self, known: Known, rules: &Rules<'_>) -> bool {
         let mut shard = self.shard(known.name.place.resource);
         let (mut n, mut is_known) = (0, false);
         for (_, slot) in shard.of(known.name.place.resource) {
             n += 1;
             is_known |= slot.known.name == known.name;
         }
-        if is_known || n >= MOST_OF_ONE {
+        if is_known || n >= rules.most_of_one() {
             return false;
         }
         self.add(&mut shard, known, None);
@@ -418,11 +461,11 @@ mod tests {
 
     fn rules(now: u64) -> Rules<'static> {
         static NONE: std::sync::LazyLock<Forgotten> = std::sync::LazyLock::new(Forgotten::new);
-        Rules { now, variants: 3, changes: &NONE }
+        Rules { now, variants: 3, in_pieces: false, changes: &NONE }
     }
 
     fn known(resource: u128, scope: u64, vary: u8, variant: u64, takes: u64) -> Known {
-        Known { name: Name { place: Place { resource, scope }, vary, variant }, inode: 1, takes, fresh_until: 100, asked: 0, checked: true }
+        Known { name: Name { place: Place { resource, scope }, vary, variant }, inode: 1, takes, fresh_until: 100, keeps: 0, asked: 0, checked: true }
     }
 
     fn find(index: &Index, resource: u128, scope: u64, variant: u64, now: u64) -> Option<Name> {
@@ -456,6 +499,38 @@ mod tests {
         let changed = Rules { changes: &changes, ..rules(0) };
         assert!(index.find(Place { resource: 1, scope: 1 }, &changed, |_| 0, &mut gone).is_none());
         assert_eq!((gone.len(), index.files()), (2, 0));
+    }
+
+    #[test]
+    fn what_is_of_some_use_is_found_after_what_is_fresh() {
+        let index = Index::new();
+        let past = Known { fresh_until: 50, keeps: 100, ..known(1, 1, 0, 0, 10) };
+        index.stored(past, &rules(0));
+        assert_eq!(find(&index, 1, 1, 0, 60), Some(past.name));
+        // Another process has stored it for everybody, and this one for a coding. Both are there.
+        let fresh = Known { fresh_until: 200, ..known(1, 1, 1, 7, 10) };
+        assert!(index.found(fresh, &rules(0)));
+        assert_eq!(find(&index, 1, 1, 7, 60), Some(fresh.name));
+        assert_eq!(find(&index, 1, 1, 8, 60), Some(past.name));
+        assert_eq!(find(&index, 1, 1, 8, 149), Some(past.name));
+        assert_eq!(find(&index, 1, 1, 8, 150), None);
+        assert_eq!((index.files(), index.bytes()), (1, 10));
+        // A new head: the same file is fresh again. Not if another one has the name by now.
+        let again = Known { fresh_until: 300, keeps: 5, takes: 12, ..fresh };
+        assert!(!index.renewed(Known { inode: 9, ..again }) && index.renewed(again));
+        assert_eq!((find(&index, 1, 1, 7, 304), index.bytes()), (Some(fresh.name), 12));
+        assert_eq!((find(&index, 1, 1, 7, 305), index.bytes()), (None, 0));
+    }
+
+    #[test]
+    fn a_file_in_pieces_has_more_of_them() {
+        let index = Index::new();
+        let rules = Rules { in_pieces: true, ..rules(0) };
+        for piece in 0..2 * MOST_IN_PIECES as u64 {
+            index.stored(known(1, piece, 0, 0, 1), &rules);
+        }
+        assert_eq!(index.files(), MOST_IN_PIECES);
+        assert_eq!(index.remove_all(1, |_| true).len(), MOST_IN_PIECES, "a change is of all of them");
     }
 
     #[test]
@@ -499,7 +574,7 @@ mod tests {
             assert!(find(&index, 1, 0, 0, 0).is_some(), "the one that is asked for stays ({scope})");
         }
         assert_eq!((index.files(), index.bytes()), (MOST_OF_ONE, MOST_OF_ONE as u64));
-        assert!(!index.found(known(1, 5000, 0, 0, 1)));
+        assert!(!index.found(known(1, 5000, 0, 0, 1), &rules(0)));
     }
 
     #[test]
@@ -508,7 +583,7 @@ mod tests {
         for resource in 0..64 {
             index.stored(known(resource, 0, 0, 0, 10), &rules(0));
         }
-        assert!(index.found(known(100, 0, 0, 0, 10)) && !index.found(known(5, 0, 0, 0, 10)));
+        assert!(index.found(known(100, 0, 0, 0, 10), &rules(0)) && !index.found(known(5, 0, 0, 0, 10), &rules(0)));
         assert!(find(&index, 0, 0, 0, 0).is_some());
         let mut gone = Vec::new();
         assert!(index.reserve(35, 650, &mut gone));

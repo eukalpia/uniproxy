@@ -8,7 +8,7 @@
 use crate::key::Primary;
 
 /// Of the format of a file. One with another number is not read, and removed.
-pub(super) const VERSION: u32 = 1;
+pub(super) const VERSION: u32 = 2;
 
 /// Where the answers to a request are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -173,7 +173,7 @@ mod tests {
     fn what_is_not_ours_is_told_apart() {
         let path = name().path();
         let ours = &path[6..];
-        assert_eq!(kind(format!("{}.2", ours.strip_suffix(".1").unwrap()).as_bytes()), Kind::Old);
+        assert_eq!(kind(format!("{}.1", ours.strip_suffix(".2").unwrap()).as_bytes()), Kind::Old);
         let upper = ours.to_uppercase();
         let long = format!("{ours}x");
         let short = &ours[1..];

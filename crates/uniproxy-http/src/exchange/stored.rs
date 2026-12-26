@@ -67,7 +67,7 @@ async fn open(found: &Found) -> Option<Arc<Stored>> {
 async fn send<O: Outlet>(out: &mut O, found: Found, stored: Arc<Stored>, plan: &mut Plan, session: &Session, pages: Pages<'_>, ex: &mut Exchange) -> Result<bool, Fail> {
     let w = pages.w;
     let close = plan.client_close || has_body(plan);
-    let Served { head, file } = found.served(&stored, unix_now());
+    let Served { head, file, .. } = found.served(&stored, unix_now());
     let (content, at, len) = match (head.body, file) {
         (Some(body), _) => {
             let len = body.len() as u64;

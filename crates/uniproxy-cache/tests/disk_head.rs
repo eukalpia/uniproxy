@@ -2,7 +2,7 @@
 
 use proptest::collection::vec;
 use proptest::prelude::*;
-use uniproxy_cache::Header;
+use uniproxy_cache::{Header, Life, Validators};
 use uniproxy_cache::disk::{Head, name_again};
 
 fn check(bytes: &[u8]) -> Option<Head> {
@@ -14,12 +14,12 @@ fn check(bytes: &[u8]) -> Option<Head> {
         assert!(!field.name.is_empty() && !field.name.contains(&b':'));
         assert!(![&field.name, &field.value].iter().any(|part| part.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))));
     }
-    assert!(head.fresh_until() >= head.response_time);
+    assert!(head.kept_until() >= head.response_time && head.life.fresh <= head.life.kept);
     Some(head)
 }
 
 fn sealed(data: &[u8]) -> Vec<u8> {
-    let mut sealed = b"UPcache\n\x01\0\0\0".to_vec();
+    let mut sealed = b"UPcache\n\x02\0\0\0".to_vec();
     sealed.extend_from_slice(&u32::try_from(16 + data.len() + 32).unwrap().to_le_bytes());
     sealed.extend_from_slice(data);
     let sum = blake3::hash(&sealed);
@@ -29,10 +29,15 @@ fn sealed(data: &[u8]) -> Vec<u8> {
 
 fn head() -> impl Strategy<Value = Head> {
     let headers = vec(("[a-z][a-z0-9-]{0,12}", "[ -~]{0,30}"), 0..6);
-    (vec(any::<u8>(), 0..60), any::<u8>(), vec(any::<u8>(), 0..30), headers, any::<[u64; 3]>(), 1u64..1 << 40).prop_map(|(primary, vary, variant, headers, [response_time, age, len], life)| {
+    let lives = (1u64..1 << 40, 0u64..1 << 40, 0u64..1 << 40, 0u64..1 << 40);
+    let numbers = (any::<[u64; 3]>(), lives, 200u16..600, "[ -~]{0,20}");
+    (vec(any::<u8>(), 0..60), any::<u8>(), vec(any::<u8>(), 0..30), headers, numbers).prop_map(|(primary, vary, variant, headers, ([response_time, age, len], (life, updating, error, kept), status, etag))| {
         let headers = headers.into_iter().map(|(n, v)| Header { name: n.into_bytes(), value: v.into_bytes() }).collect();
         let initial_age = age >> 1;
-        Head { primary, vary, variant, headers, response_time, initial_age, lifetime: initial_age + life, len, sum: [3; 16] }
+        let fresh = initial_age + life;
+        let life = Life { fresh, updating: fresh + updating, error: fresh + error, kept: fresh + updating.max(error) + kept };
+        let origin = Validators { etag: etag.into_bytes(), last_modified: Vec::new() };
+        Head { primary, vary, variant, status, headers, origin, response_time, initial_age, life, len, sum: [3; 16] }
     })
 }
 

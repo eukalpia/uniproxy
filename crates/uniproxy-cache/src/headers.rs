@@ -69,6 +69,12 @@ pub(crate) struct CacheControl {
     pub no_store: bool,
     pub max_age: Option<u64>,
     pub s_maxage: Option<u64>,
+    /// Without having asked the server again, nobody gets the answer once it is not fresh any more
+    /// (`must-revalidate`, `proxy-revalidate`).
+    pub is_strict: bool,
+    /// RFC 5861. What is no number is none at all: 0.
+    pub stale_if_error: Option<u64>,
+    pub stale_while_revalidate: Option<u64>,
     /// A numeric directive did not parse, or repeated with conflicting values.
     pub invalid: bool,
     /// Request only: `max-age`, `max-stale` or `min-fresh` is present. HAProxy skips the
@@ -98,6 +104,12 @@ impl CacheControl {
                 self.absorb_seconds(arg, true);
             } else if is(name, "max-stale") || is(name, "min-fresh") {
                 self.request_bypass = true;
+            } else if is(name, "must-revalidate") || is(name, "proxy-revalidate") {
+                self.is_strict = true;
+            } else if is(name, "stale-if-error") {
+                shortest(&mut self.stale_if_error, arg);
+            } else if is(name, "stale-while-revalidate") {
+                shortest(&mut self.stale_while_revalidate, arg);
             }
         }
     }
@@ -117,6 +129,12 @@ impl CacheControl {
             _ => *slot = Some(value),
         }
     }
+}
+
+/// Of a directive that comes more than once, the shortest time counts.
+fn shortest(slot: &mut Option<u64>, arg: Option<&[u8]>) {
+    let told = arg.and_then(|a| parse_u64(unquote(trim_ows(a)))).unwrap_or(0);
+    *slot = Some(slot.map_or(told, |before| before.min(told)));
 }
 
 /// Normalizes one or more accept-encoding lines into a canonical byte string.

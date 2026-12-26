@@ -14,10 +14,12 @@ use std::sync::Arc;
 use crate::config::{CacheConfig, ConfigError};
 use crate::disk::Disk;
 use crate::dump::{BLOCK, Dump, DumpEntry};
-use crate::found::{Copied, Found};
+use crate::flight::Flights;
+use crate::found::Found;
 use crate::forgotten::Forgotten;
 use crate::key::Primary;
-use crate::policy::{self, RequestInfo};
+use crate::old::{Body, Old};
+use crate::policy::RequestInfo;
 use crate::store::{Entry, Store};
 use crate::view::{CachedResponse, RequestView};
 use crate::writer::StoreTicket;
@@ -43,6 +45,51 @@ pub struct Stats {
     pub bytes: usize,
     /// The part of `bytes` held by in-flight writers.
     pub reserved_bytes: usize,
+    /// Requests by what the cache has done for them, as [`Status`] numbers them. (Hits in memory are in `hits` and
+    /// `not_modified`.)
+    pub told: [u64; Status::ALL.len()],
+}
+
+impl Stats {
+    /// How many requests have ended as `status`.
+    pub fn of(&self, status: Status) -> u64 {
+        let in_memory = if status == Status::Hit { self.hits + self.not_modified } else { 0 };
+        in_memory + self.told[status as usize]
+    }
+}
+
+/// What the cache has done for a request (`$upstream_cache_status` of nginx).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// It had the answer, or got it with one that was on its way already.
+    Hit,
+    Miss,
+    /// It had an old one, in the place of which the server has sent another.
+    Expired,
+    /// The server had no answer, and the client got the old one.
+    Stale,
+    /// The client got the old one, which is being renewed.
+    Updating,
+    /// The server has said that the old one is still good.
+    Revalidated,
+    /// It was not asked.
+    Bypass,
+}
+
+impl Status {
+    pub const ALL: [Status; 7] = [Status::Hit, Status::Miss, Status::Expired, Status::Stale, Status::Updating, Status::Revalidated, Status::Bypass];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Hit => "HIT",
+            Status::Miss => "MISS",
+            Status::Expired => "EXPIRED",
+            Status::Stale => "STALE",
+            Status::Updating => "UPDATING",
+            Status::Revalidated => "REVALIDATED",
+            Status::Bypass => "BYPASS",
+        }
+    }
 }
 
 /// Outcome of [`Cache::lookup`].
@@ -54,8 +101,9 @@ pub enum Lookup {
     /// current. Serve the 304.
     NotModified(CachedResponse),
     /// No usable entry, but this request may be stored. Forward it, then pass the origin
-    /// response head to [`StoreTicket::accept_head`].
-    Miss(StoreTicket),
+    /// response head to [`StoreTicket::accept_head`]. There may be an old one that is of some use
+    /// ([`StoreTicket::has_old`]), also for a HEAD, whose own answer must not be stored.
+    Miss(Box<StoreTicket>),
     /// It is on the disk, as far as is known here: whoever may wait for it has to look.
     OnDisk(Box<Found>),
     /// Neither lookup nor store is allowed for this request. Forward it and do nothing.
@@ -84,6 +132,7 @@ pub(crate) struct Counters {
     pub stores: u64,
     pub evictions: u64,
     pub abandoned: u64,
+    pub told: [u64; Status::ALL.len()],
 }
 
 /// Identifies a response being written: the primary key plus the variant it is stored
@@ -106,6 +155,8 @@ pub(crate) struct Inner {
     pub counters: Counters,
     /// What does not fit in here, and what is to be there after a restart.
     pub disk: Option<Disk>,
+    /// What is being fetched, by any thread. `None`: nobody waits for anybody.
+    pub flights: Option<Arc<Flights>>,
 }
 
 impl Inner {
@@ -149,6 +200,11 @@ impl Cache {
 
     /// The same in front of a cache on the disk, which the threads share.
     pub fn on_disk(cfg: CacheConfig, forgotten: Arc<Forgotten>, disk: Option<Disk>) -> Result<Self, ConfigError> {
+        Self::with(cfg, forgotten, disk, Arc::default())
+    }
+
+    /// The same, which waits for what the other threads with the same `flights` fetch, if `cfg` says so.
+    pub fn with(cfg: CacheConfig, forgotten: Arc<Forgotten>, disk: Option<Disk>, flights: Arc<Flights>) -> Result<Self, ConfigError> {
         cfg.validate()?;
         Ok(Self {
             inner: Rc::new(RefCell::new(Inner {
@@ -159,6 +215,7 @@ impl Cache {
                 pending: HashSet::new(),
                 counters: Counters::default(),
                 disk,
+                flights: cfg.shares().then_some(flights),
             })),
         })
     }
@@ -171,9 +228,12 @@ impl Cache {
         let mut inner = self.inner.borrow_mut();
         let bucket = inner.bucket(&info.primary);
 
+        let mut old = None;
         if info.may_lookup {
-            if let Some(response) = find_usable(&mut inner, bucket, &info, now) {
-                return response;
+            match find_usable(&mut inner, bucket, &info, now) {
+                Usable::Now(response) => return response,
+                Usable::Once(past) => old = Some(past),
+                Usable::Nothing => {}
             }
             inner.counters.misses += 1;
         }
@@ -183,13 +243,18 @@ impl Cache {
         // What is asked for with credentials never comes to the disk.
         let is_for_disk = !info.authorization && (info.may_lookup || may_store);
         let disk = inner.disk.as_ref().filter(|_| is_for_disk).map(|disk| disk.asked(&info.primary));
-        let ticket = StoreTicket { inner: Rc::clone(&self.inner), asked: inner.forgotten.now(), info, disk };
+        let ticket = StoreTicket { inner: Rc::clone(&self.inner), asked: inner.forgotten.now(), info, disk, old, origin: None, slice: None };
         drop(inner);
         match ticket.on_disk(now) {
-            Some(candidate) => Lookup::OnDisk(Box::new(Found::new(ticket, candidate, may_store, req))),
-            None if may_store => Lookup::Miss(ticket),
+            Some(candidate) => Lookup::OnDisk(Box::new(Found::new(ticket, candidate))),
+            None if ticket.is_of_use() => Lookup::Miss(Box::new(ticket)),
             None => Lookup::Bypass,
         }
+    }
+
+    /// Counts a request for which the cache has done this, unless it was a hit in memory.
+    pub fn count(&self, status: Status) {
+        self.inner.borrow_mut().counters.told[status as usize] += 1;
     }
 
     /// Forgets the request's URI in every scope, here and in the caches of the other threads, with
@@ -224,14 +289,14 @@ impl Cache {
         let most = inner.store.len().min(*left);
         *left -= most;
         let shown = |entry: &Entry| {
-            let age = policy::current_age(entry.initial_age, entry.response_time, now);
-            (age < entry.lifetime && !inner.forgotten.has_changed(entry.bucket, entry.asked)).then(|| DumpEntry {
+            let (age, life) = (entry.shown.age(now), &entry.shown.life);
+            (age < life.kept && !inner.forgotten.has_changed(entry.bucket, entry.asked)).then(|| DumpEntry {
                 hash: entry.bucket as u32,
                 vary: if entry.vary == 0 { 0 } else { inner.forgotten.hash(&entry.variant) },
                 size: entry.body.len(),
                 blocks: entry.cost.div_ceil(BLOCK),
                 refcount: Rc::strong_count(&entry.body) - 1,
-                expire: entry.lifetime - age,
+                expire: life.fresh.saturating_sub(age),
             })
         };
         Dump {
@@ -254,41 +319,64 @@ impl Cache {
             entries: inner.store.len(),
             bytes: inner.used(),
             reserved_bytes: inner.reserved,
+            told: inner.counters.told,
         }
     }
 }
 
-/// Finds a fresh entry for the request. Stale entries met on the way are removed.
-fn find_usable(inner: &mut Inner, bucket: u64, info: &RequestInfo, now: u64) -> Option<Lookup> {
-    let mut chosen = None;
-    let mut stale = Vec::new();
+impl StoreTicket {
+    /// Whether the answer of the server may be stored for this request, or there is an old one.
+    pub(crate) fn is_of_use(&self) -> bool {
+        self.info.may_store && (!self.info.head || self.old.is_some())
+    }
+}
+
+/// What there is for a request.
+enum Usable {
+    Now(Lookup),
+    /// It is not fresh any more.
+    Once(Old),
+    Nothing,
+}
+
+/// Finds an entry for the request, a fresh one if there is any. Entries met on the way that are of no use
+/// any more are removed.
+fn find_usable(inner: &mut Inner, bucket: u64, info: &RequestInfo, now: u64) -> Usable {
+    let (mut chosen, mut past) = (None, None);
+    let mut gone = Vec::new();
     for id in inner.store.find(bucket, &info.primary.key) {
         let entry = inner.store.get(id);
         if !variant_matches(info, entry) {
             continue;
         }
-        let is_fresh = policy::current_age(entry.initial_age, entry.response_time, now) < entry.lifetime;
-        if is_fresh && !inner.forgotten.has_changed(bucket, entry.asked) {
+        let (age, life) = (entry.shown.age(now), &entry.shown.life);
+        if age >= life.kept || inner.forgotten.has_changed(bucket, entry.asked) {
+            gone.push(id);
+        } else if age < life.fresh {
             chosen = Some(id);
             break;
+        } else {
+            past = Some(id);
         }
-        stale.push(id);
     }
-    for id in stale {
+    for id in gone {
         inner.store.remove(id);
     }
-    let id = chosen?;
+    let Some(id) = chosen.or(past) else { return Usable::Nothing };
     inner.store.touch(id);
     let entry = inner.store.get(id);
-    let copy = Copied::of_entry(entry);
-    if copy.is_current(info) {
+    if chosen.is_none() {
+        let Entry { shown, vary, variant, body, .. } = entry;
+        return Usable::Once(Old { shown: shown.clone(), vary: *vary, variant: variant.clone(), body: Body::Memory(Rc::clone(body)) });
+    }
+    Usable::Now(if entry.shown.is_current(info) {
         inner.counters.not_modified += 1;
-        Some(Lookup::NotModified(copy.not_modified(now)))
+        Lookup::NotModified(entry.shown.not_modified(now))
     } else {
         inner.counters.hits += 1;
         let body = (!info.head).then(|| Rc::clone(&entry.body));
-        Some(Lookup::Hit(CachedResponse { body, ..copy.whole(entry.body.len() as u64, now) }))
-    }
+        Lookup::Hit(CachedResponse { body, ..entry.shown.whole(Some(entry.body.len() as u64), now) })
+    })
 }
 
 fn variant_matches(info: &RequestInfo, entry: &Entry) -> bool {

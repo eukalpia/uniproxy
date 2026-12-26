@@ -29,13 +29,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use uniproxy_io::file::File;
 
 use crate::config::{CacheConfig, ConfigError};
+use crate::flight::{Flight, Lead};
 use crate::forgotten::Forgotten;
 use crate::found::SMALL;
 use crate::key::Primary;
-use crate::policy::{Decision, RequestInfo};
+use crate::old::Old;
+use crate::policy::RequestInfo;
+use crate::shown::{Life, Shown, Validators};
 use index::{Gone, Index, Rules, change_of};
 use name::{Name, Place, variant_hash};
-use write::{Job, Writer};
+use write::{Job, Renewal, Writer};
 
 pub use head::Head;
 pub use read::{Question, Stored};
@@ -49,8 +52,6 @@ pub const MOST_FILES: usize = 500_000;
 const MOST_AT_ONCE: usize = 16 * 1024;
 /// Resources whose files are looked for on the disk to be removed.
 const MOST_SOUGHT: usize = 64 * 1024;
-/// Seconds. A file has the end of its freshness for its time, and not every file system knows far times.
-const LONGEST_LIFE: u64 = 365 * 24 * 3600;
 /// For so many seconds nobody asks a disk that did not answer in time.
 const REST: u64 = 5;
 /// The operator is told of trouble once in so many seconds.
@@ -115,9 +116,8 @@ struct Limits {
     size: u64,
     max_object: u64,
     min_free: u64,
-    max_age: u64,
-    vary: bool,
-    variants: usize,
+    /// Those of the cache in memory.
+    rules: CacheConfig,
 }
 
 #[derive(Default)]
@@ -212,9 +212,7 @@ impl Disk {
                 size: config.size,
                 max_object: config.max_object,
                 min_free: config.min_free,
-                max_age: memory.max_age,
-                vary: memory.process_vary,
-                variants: memory.max_secondary_entries,
+                rules: *memory,
             },
             host,
             index: Index::new(),
@@ -260,7 +258,7 @@ impl Disk {
         self.0.jobs.send(job).is_ok()
     }
 
-    fn remove(&self, gone: Vec<Gone>) {
+    fn remove_all(&self, gone: Vec<Gone>) {
         if !gone.is_empty() {
             self.send(Job::Remove(gone));
         }
@@ -276,7 +274,7 @@ impl Disk {
         let (shared, resource) = (self.shared(), Place::of(primary).resource);
         shared.changes.forget(change_of(resource, &shared.changes));
         // (Whichever file has the name by now: it was stored before the change.)
-        self.remove(shared.index.remove_all(resource, |_| true).into_iter().map(|gone| Gone { inode: None, ..gone }).collect());
+        self.remove_all(shared.index.remove_all(resource, |_| true).into_iter().map(|gone| Gone { inode: None, ..gone }).collect());
         // Another process may have stored it, or an earlier one, and it is not known here.
         if !shared.settled.load(Relaxed) || (shared.host.stopping)() {
             let mut sought = lock(&shared.sought);
@@ -339,14 +337,16 @@ impl Disk {
 }
 
 impl Asked {
-    /// The file that may be the answer to the request. This looks at no disk.
-    pub fn find(&self, info: &RequestInfo, now: u64) -> Option<Candidate> {
+    /// The file that may be the answer to the request. `only_fresh`: nothing else would help. This looks at no
+    /// disk.
+    pub fn find(&self, info: &RequestInfo, now: u64, only_fresh: bool) -> Option<Candidate> {
         let shared = self.disk.shared();
         let mut gone = Vec::new();
         let is_asked = shared.rests_until.load(Relaxed) <= now && shared.index.files() > 0;
         let variant_of = |vary| variant_hash(&info.variants.encode(vary));
         let found = if is_asked { shared.index.find(self.place, &shared.rules(now), variant_of, &mut gone) } else { None };
-        self.disk.remove(gone);
+        self.disk.remove_all(gone);
+        let found = found.filter(|(known, _)| !only_fresh || known.is_fresh(now));
         if found.is_none() {
             self.missed();
         }
@@ -371,28 +371,31 @@ impl Asked {
     }
 
     /// Begins to store an answer that may be stored. `None`: another one is being stored for the same
-    /// request, or this one is too large, or the disk has too much to do.
-    pub fn begin(&self, info: &RequestInfo, answer: &Decision, now: u64) -> Option<Saving> {
+    /// request, or this one is too large, or the disk has too much to do. `flight`: those who read it meanwhile.
+    pub fn begin(&self, info: &RequestInfo, (shown, vary): (&Shown, u8), header_bytes: usize, content_length: Option<u64>, flight: Option<Arc<Flight>>) -> Option<Saving> {
         let shared = self.disk.shared();
-        let told = (answer.header_bytes as u64).saturating_add(answer.content_length.unwrap_or(0));
+        let told = (header_bytes as u64).saturating_add(content_length.unwrap_or(0));
         // (Who is refused here has been refused by `lookup` already.)
         let is_personal = info.authorization;
         if is_personal || told > shared.limits.max_object || (shared.host.stopping)() || shared.has_changed(self.place.resource, self.asked) {
             return None;
         }
-        let variant = info.variants.encode(answer.vary);
-        let name = Name::new(self.place, answer.vary, &variant);
-        let head = Head {
+        let variant = info.variants.encode(vary);
+        let name = Name::new(self.place, vary, &variant);
+        let nothing = Head {
             primary: info.primary.key.clone(),
-            vary: answer.vary,
+            vary,
             variant,
-            headers: answer.headers.clone(),
-            response_time: now,
-            initial_age: answer.initial_age,
-            lifetime: answer.lifetime.min(answer.initial_age.saturating_add(LONGEST_LIFE)),
+            status: 0,
+            headers: Vec::new(),
+            origin: Validators::default(),
+            response_time: 0,
+            initial_age: 0,
+            life: Life::of(0),
             len: 0,
             sum: [0; 16],
         };
+        let head = nothing.saying(shown);
         {
             let mut writing = lock(&shared.writing);
             if writing.len() >= MOST_AT_ONCE {
@@ -400,12 +403,26 @@ impl Asked {
                 return None;
             }
             let of_request = writing.entry(self.place).or_default();
-            if of_request.contains(&name) || (answer.vary != 0 && of_request.len() >= shared.limits.variants) {
+            if of_request.contains(&name) || (vary != 0 && of_request.len() >= shared.limits.rules.max_secondary_entries) {
                 return None;
             }
             of_request.push(name);
         }
-        Some(Saving::new(self.disk.clone(), shared.drafts.fetch_add(1, Relaxed), name, head, self.asked))
+        Some(Saving::new(self.disk.clone(), shared.drafts.fetch_add(1, Relaxed), name, head, self.asked, flight))
+    }
+
+    /// The server has said that the answer which `old` was is still good, and it says of itself what stands there
+    /// now: so does its file from soon on. `lead` is held until then.
+    pub fn renew(&self, old: &Old, lead: Option<Lead>) {
+        let name = Name::new(self.place, old.vary, &old.variant);
+        self.disk.send(Job::Renew(Box::new(Renewal { name, shown: old.shown.clone(), asked: self.asked, lead })));
+    }
+
+    /// The answer in this file is of no use any more.
+    pub fn remove(&self, stored: &Stored) {
+        let inode = stored.file.facts().inode;
+        self.disk.shared().index.remove(stored.name, inode);
+        self.disk.remove_all(vec![Gone { name: stored.name, inode: Some(inode) }]);
     }
 }
 
@@ -415,7 +432,8 @@ impl Shared {
     }
 
     fn rules(&self, now: u64) -> Rules<'_> {
-        Rules { now, variants: self.limits.variants, changes: &self.changes }
+        let rules = &self.limits.rules;
+        Rules { now, variants: rules.max_secondary_entries, in_pieces: rules.slice.is_some(), changes: &self.changes }
     }
 
     /// The answer `name` is not being written any more.
