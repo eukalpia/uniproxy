@@ -7,6 +7,7 @@
 mod hub;
 mod link;
 mod mirror;
+mod seats;
 mod tls;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
