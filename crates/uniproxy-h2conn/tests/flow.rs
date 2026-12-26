@@ -373,3 +373,25 @@ fn output_nobody_reads_is_bounded_and_streams_go_on_when_it_drains() {
     assert!(most <= MOST + 1000, "{most}");
     assert_eq!(conn.open_streams(), 0);
 }
+
+/// RFC 9113 section 6.9.2: a change is for the streams on which we may still send.
+#[test]
+fn a_new_initial_window_does_not_touch_streams_that_we_have_ended() {
+    const MOST: u32 = MAX_WINDOW_SIZE;
+    let (mut conn, mut client) = (Connection::server(Settings::default()), Client::new());
+    handshake(&mut conn);
+    feed_all(&mut conn, &client.headers(1, POST, false)).unwrap();
+    conn.send_headers(1, RESPONSE_200, true).unwrap();
+    // The client has given all the window there can be, and then has a larger one for new streams.
+    feed_all(&mut conn, &Client::window_update(1, MOST - 65_535)).unwrap();
+    feed_all(&mut conn, &Client::settings(&[(setting_id::INITIAL_WINDOW_SIZE, 1 << 20)])).unwrap();
+    // Nor does it matter what more it gives.
+    feed_all(&mut conn, &Client::window_update(1, MOST)).unwrap();
+    feed_all(&mut conn, &Client::data(1, b"the rest", true)).unwrap();
+    assert_eq!((conn.open_streams(), conn.glitches(), conn.is_closed()), (0, 0, false));
+    // One on which we may still send is another matter.
+    feed_all(&mut conn, &client.headers(3, POST, false)).unwrap();
+    feed_all(&mut conn, &Client::window_update(3, MOST - (1 << 20))).unwrap();
+    let err = conn.feed(&Client::settings(&[(setting_id::INITIAL_WINDOW_SIZE, 1 << 21)]), 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::FLOW_CONTROL_ERROR);
+}

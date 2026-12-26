@@ -102,7 +102,8 @@ impl Connection {
                     let delta = i64::from(value) - self.peer_initial_window;
                     self.peer_initial_window = i64::from(value);
                     let mut overflow = false;
-                    for st in self.streams.values_mut() {
+                    // (Those that we have ended have no window any more: RFC 9113 section 6.9.2.)
+                    for st in self.streams.values_mut().filter(|st| st.state != State::HalfClosedLocal) {
                         st.send_window += delta;
                         overflow |= st.send_window > i64::from(MAX_WINDOW_SIZE);
                     }
@@ -196,6 +197,9 @@ impl Connection {
             return Ok(());
         }
         if let Some(st) = self.streams.get_mut(&sid) {
+            if st.state == State::HalfClosedLocal {
+                return Ok(()); // nothing more is sent on it
+            }
             st.send_window += i64::from(increment);
             if st.send_window > i64::from(MAX_WINDOW_SIZE) {
                 return self.stream_error(sid, ErrorCode::FLOW_CONTROL_ERROR);
