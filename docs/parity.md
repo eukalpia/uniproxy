@@ -2331,6 +2331,6 @@
 | `hard-reload` | 9.4.1 (стр. 5030) | todo |  |  |
 | `mcli-debug-mode` | 9.4.1 (стр. 5038) | n/a | нет | режимы сессии master CLI, которого здесь нет |
 | `prompt` | 9.4.1 (стр. 5045) | n/a | нет | режимы сессии master CLI, которого здесь нет |
-| `reload` | 9.4.1 (стр. 5066) | replaced | SIGHUP мастеру (crates/uniproxy/src/supervisor.rs); тест sighup_reloads_without_failing_a_single_request | CLI у мастера нет, поэтому ответа с выводом запуска на команду нет |
+| `reload` | 9.4.1 (стр. 5066) | replaced | SIGHUP или SIGUSR2 мастеру (crates/uniproxy/src/supervisor.rs); тесты sighup_reloads_without_failing_a_single_request, sigusr2_reloads_and_sigusr1_does_no_harm | CLI у мастера нет, поэтому ответа с выводом запуска на команду нет |
 | `show proc` | 9.4.1 (стр. 5109) | todo |  |  |
 | `show startup-logs` | 9.4.1 (стр. 5131) | replaced | show startup-logs админ-API (crates/uniproxy-api/src/exec.rs); тест show_startup_logs_gives_what_was_told_before_the_start_was_marked_done | вывод рабочего процесса, CLI у мастера нет |

@@ -185,3 +185,20 @@ fn a_master_that_dies_while_it_starts_leaves_no_worker() {
     wait_for("nobody is left", Duration::from_secs(5), || processes_of(&config).is_empty());
     drop(start(&config));
 }
+
+/// `docker pause`, a snapshot of the machine: the process did not run, and that is not the fault of a thread.
+#[test]
+fn a_worker_that_was_frozen_goes_on() {
+    let port = free_port();
+    let m = Master::start(&write_config("master-frozen", &text(port, "")));
+    let mut held = connect(port);
+    assert!(echoes(&mut held, b"before"));
+    let worker = m.worker();
+    kill("-STOP", worker);
+    std::thread::sleep(Duration::from_secs(12));
+    kill("-CONT", worker);
+    assert!(echoes(&mut held, b"after"));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(echoes(&mut held, b"later") && m.times("watchdog") == 0, "{:?}", m.said());
+    assert_eq!(m.worker(), worker);
+}
