@@ -8,6 +8,8 @@ pub use uniproxy_tls::TlsVersion;
 pub use uniproxy_tls::parse_crt_list;
 /// Чей порядок решает, какой из общих наборов шифров берётся (`cipher_order`).
 pub use uniproxy_tls::CipherOrder;
+/// The errors of client certificates, in the words of OpenSSL.
+pub use uniproxy_tls::{CertErrors, Ignored};
 pub use uniproxy_tls::{
     ListRead, curve_canonical_name, curve_names, read_ciphers, read_ciphersuites, read_curves, read_sigalgs, sigalg_names, suite_iana_name, suite_version,
     suites_of_version,
@@ -371,6 +373,9 @@ pub struct ClientAuth {
     /// `true` (по умолчанию): CertificateRequest называет CA файла, как HAProxy. `false`
     /// (`ca_names: false`, bind `no-ca-names`): названий нет, клиент шлёт любой свой сертификат.
     pub ca_names: bool,
+    /// `ignore_errors` и `ignore_ca_errors`: ошибки сертификатов, с которыми клиента пускают (bind
+    /// `crt-ignore-err`, `ca-ignore-err`). По умолчанию — никакие.
+    pub ignored: Ignored,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

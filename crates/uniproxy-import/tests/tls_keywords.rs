@@ -41,10 +41,27 @@ fn bind_force_of_an_old_version_is_an_error_with_its_line() {
 }
 
 #[test]
-fn ignoring_certificate_errors_is_refused_so_nothing_passes_that_was_not_verified() {
-    for word in ["crt-ignore-err all", "ca-ignore-err all", "crt-ignore-err 10,20"] {
-        let d = fail(&https(&format!(":443 ssl {CERT} {word}")));
-        assert!(has_error(&d, 2, word.split(' ').next().unwrap()), "{word}: {d:#?}");
+fn errors_of_client_certificates_that_are_ignored_there_are_ignored_here() {
+    let ignored = |words: &str| {
+        let (cfg, notes) = ok(&https(&format!(":443 ssl {CERT} ca-file /etc/ca.pem verify optional {words}")));
+        let ignored = site(&cfg, "a.example.com").client_auth.clone().expect("client_auth").ignored;
+        ((ignored.leaf.names(), ignored.ca.names()), notes)
+    };
+    assert_eq!(ignored("crt-ignore-err all ca-ignore-err all").0, (vec!["all"], vec!["all"]));
+    let two = "crt-ignore-err X509_V_ERR_CERT_REVOKED,X509_V_ERR_CERT_HAS_EXPIRED ca-ignore-err 10,20";
+    assert_eq!(ignored(two).0, (vec!["CERT_HAS_EXPIRED", "CERT_REVOKED"], vec!["CERT_HAS_EXPIRED", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"]));
+    // Each word adds to those before it.
+    assert_eq!(ignored("crt-ignore-err 10 crt-ignore-err 23").0, (vec!["CERT_HAS_EXPIRED", "CERT_REVOKED"], vec![]));
+    // One that rustls does not tell apart goes on keeping clients out, and is named.
+    let (names, notes) = ignored("crt-ignore-err 10,X509_V_ERR_EXCLUDED_VIOLATION");
+    assert_eq!(names, (vec!["CERT_HAS_EXPIRED"], vec![]));
+    assert!(notes.iter().any(|d| d.line == 2 && d.message.contains("X509_V_ERR_EXCLUDED_VIOLATION")), "{notes:#?}");
+    // Without `verify` nobody is asked for a certificate.
+    let (_, notes) = ok(&https(&format!(":443 ssl {CERT} crt-ignore-err all")));
+    assert!(notes.iter().any(|d| d.line == 2 && d.message.contains("crt-ignore-err")), "{notes:#?}");
+    for wrong in ["X509_V_ERR_NOTHING", "0", "CERT_HAS_EXPIRED", "1000"] {
+        let d = fail(&https(&format!(":443 ssl {CERT} ca-file /etc/ca.pem verify optional crt-ignore-err {wrong}")));
+        assert!(has_error(&d, 2, wrong), "{wrong}: {d:#?}");
     }
 }
 

@@ -64,6 +64,7 @@ mod when;
 mod x509_err;
 
 pub use debug::DEBUG_MAX;
+pub use x509_err::is_error as is_x509_error;
 pub use effect::Effect;
 pub use hash::{crc32c, xxh64};
 pub use json::{JsonPath, JsonStep};

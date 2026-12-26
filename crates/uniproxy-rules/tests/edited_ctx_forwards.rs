@@ -35,7 +35,7 @@ impl Ctx for Base {
         Some(FrontConn { http_major: 2, received_proxy: false, streams_limit: None })
     }
     fn tls_session(&self) -> Option<TlsSession> {
-        Some(TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: Some(128), resumed: true, curve: Some("X25519") })
+        Some(TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: Some(128), resumed: true, curve: Some("X25519"), faults: Default::default() })
     }
     fn backend_conn(&self) -> Option<BackConn> {
         Some(BackConn {
@@ -47,7 +47,7 @@ impl Ctx for Base {
             weight: 0,
             reused: true,
             http2_streams: Some(100),
-            tls: Some(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false, curve: None }),
+            tls: Some(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false, curve: None, faults: Default::default() }),
         })
     }
     fn backend_alpn(&self) -> Option<&[u8]> {

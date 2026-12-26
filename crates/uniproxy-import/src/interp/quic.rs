@@ -162,10 +162,11 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
         || extra.crl_file.is_some()
         || extra.ca_verify.is_some()
         || extra.no_ca_names.is_some()
+        || extra.ignored.is_some()
     {
         cx.diags.error(
             line,
-            "bind quic: проверка клиентских сертификатов (verify, ca-file, crl-file, ca-verify-file, no-ca-names) на HTTP/3 не переносится: UniProxy не запрашивает клиентские сертификаты по QUIC и отвечает 421 на сайтах с client_auth",
+            "bind quic: проверка клиентских сертификатов (verify, ca-file, crl-file, ca-verify-file, no-ca-names, crt-ignore-err, ca-ignore-err) на HTTP/3 не переносится: UniProxy не запрашивает клиентские сертификаты по QUIC и отвечает 421 на сайтах с client_auth",
         );
         return;
     }

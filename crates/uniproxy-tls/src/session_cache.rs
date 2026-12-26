@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use rustls::server::StoresServerSessions;
 
-use crate::tickets::{NO_CERT_EXPIRY, current_cert_expiry, note_cert_expiry, now_secs_u64};
+use crate::tickets::{Shown, note_shown, shown};
 
-type Half = HashMap<Vec<u8>, (Instant, u64, Vec<u8>)>;
+type Half = HashMap<Vec<u8>, (Instant, Shown, Vec<u8>)>;
 
 /// Two halves: a session goes to the young one, and when that is full it becomes the old one, whose
 /// sessions are gone.
@@ -31,23 +31,22 @@ impl SessionCache {
     }
 }
 
-impl SessionCache {
-    fn valid_cert(cert_until: u64) -> bool {
-        if cert_until == NO_CERT_EXPIRY {
-            return true;
-        }
-        let ok = now_secs_u64().is_some_and(|n| n <= cert_until);
-        if ok {
-            note_cert_expiry(cert_until);
-        }
-        ok
+/// Whether the session of a client that has shown this may go on.
+fn may_go_on(shown: Shown) -> bool {
+    if shown == Shown::NOTHING {
+        return true;
     }
+    let is_current = shown.is_current_now();
+    if is_current {
+        note_shown(shown);
+    }
+    is_current
 }
 
 impl StoresServerSessions for SessionCache {
     fn put(&self, id: Vec<u8>, session: Vec<u8>) -> bool {
-        let cert_until = current_cert_expiry();
-        if cert_until != NO_CERT_EXPIRY && now_secs_u64().is_none_or(|n| n > cert_until) {
+        let shown = shown();
+        if shown != Shown::NOTHING && !shown.is_current_now() {
             return false;
         }
         let mut halves = self.halves();
@@ -55,21 +54,21 @@ impl StoresServerSessions for SessionCache {
         if young.len() >= self.half && !young.contains_key(&id) {
             *old = std::mem::take(young);
         }
-        young.insert(id, (Instant::now(), cert_until, session));
+        young.insert(id, (Instant::now(), shown, session));
         true
     }
 
     fn get(&self, id: &[u8]) -> Option<Vec<u8>> {
         let halves = self.halves();
-        let (since, cert_until, session) = halves.iter().find_map(|half| half.get(id))?;
-        (since.elapsed() < self.lifetime && Self::valid_cert(*cert_until)).then(|| session.clone())
+        let (since, shown, session) = halves.iter().find_map(|half| half.get(id))?;
+        (since.elapsed() < self.lifetime && may_go_on(*shown)).then(|| session.clone())
     }
 
     fn take(&self, id: &[u8]) -> Option<Vec<u8>> {
         let mut halves = self.halves();
         let [young, old] = halves.each_mut().map(|half| half.remove(id));
-        let (since, cert_until, session) = young.or(old)?;
-        (since.elapsed() < self.lifetime && Self::valid_cert(cert_until)).then_some(session)
+        let (since, shown, session) = young.or(old)?;
+        (since.elapsed() < self.lifetime && may_go_on(shown)).then_some(session)
     }
 
     fn can_cache(&self) -> bool {
@@ -120,14 +119,21 @@ mod tests {
     fn a_session_with_an_expired_client_certificate_is_refused() {
         use std::cell::Cell;
         let cache = SessionCache::new(4, HOUR);
-        let now = now_secs_u64().unwrap();
-        let valid_slot = Cell::new(Some(now + 600));
-        assert!(crate::tickets::with_cert_expiry(&valid_slot, || cache.put(vec![1], vec![11])));
-        let expired_slot = Cell::new(Some(now.saturating_sub(10)));
-        assert!(!crate::tickets::with_cert_expiry(&expired_slot, || cache.put(vec![2], vec![22])));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let valid_slot = Cell::new(Some(Shown::good(now + 600)));
+        assert!(crate::tickets::with_shown(&valid_slot, || cache.put(vec![1], vec![11])));
+        let expired_slot = Cell::new(Some(Shown::good(now - 10)));
+        assert!(!crate::tickets::with_shown(&expired_slot, || cache.put(vec![2], vec![22])));
+
+        // What was wrong with a certificate is known again when its session goes on.
+        let noted = Shown { until: now + 600, faults: crate::faults::Faults { leaf: 10, ca: 0, ca_depth: 0, last: 10 } };
+        assert!(crate::tickets::with_shown(&Cell::new(Some(noted)), || cache.put(vec![4], vec![44])));
+        let slot = Cell::new(None);
+        assert!(crate::tickets::with_shown(&slot, || cache.take(&[4])).is_some());
+        assert_eq!(slot.get(), Some(noted));
 
         // Direct check of a cached entry whose cert_until has passed.
-        cache.halves()[0].insert(vec![3], (Instant::now(), now.saturating_sub(1), vec![33]));
+        cache.halves()[0].insert(vec![3], (Instant::now(), Shown::good(now - 1), vec![33]));
         assert_eq!(cache.get(&[3]), None);
         assert_eq!(cache.take(&[3]), None);
         assert_eq!(cache.get(&[1]), Some(vec![11]));

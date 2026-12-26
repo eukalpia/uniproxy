@@ -108,7 +108,7 @@ fn proxy_sites(
         let resolver = Arc::new(CrtResolver::new(shared.clone(), i + 1));
         let cfg = match &g.ca_pem {
             Some(ca) => {
-                let auth = ClientAuthPem { ca_pem: ca.as_bytes(), required: g.required, crl_pem: None, verify_pem: None };
+                let auth = ClientAuthPem { ca_pem: ca.as_bytes(), required: g.required, crl_pem: None, verify_pem: None, ignored: Default::default() };
                 server_config_params(resolver, ALPN, &params, Some(auth)).unwrap()
             }
             None => server_config_params(resolver, ALPN, &params, None).unwrap(),

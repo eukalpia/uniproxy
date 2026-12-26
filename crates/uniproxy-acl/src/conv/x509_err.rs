@@ -116,6 +116,11 @@ static CODES: &[(i64, &str)] = &[
     (104, "X509_V_ERR_DUPLICATE_EXTENSION"),
 ];
 
+/// Whether OpenSSL has an error of this name (`X509_V_ERR_CERT_HAS_EXPIRED`) or of this number.
+pub fn is_error(word: &str) -> bool {
+    CODES.iter().filter(|(code, _)| *code != 0).any(|(code, name)| *name == word || word.parse() == Ok(*code))
+}
+
 /// The name of the code, or its decimal text when OpenSSL has no code of that number.
 pub(super) fn c_x509_v_err_str<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
     let Sample::Int(code) = s else { return None };

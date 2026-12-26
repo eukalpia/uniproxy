@@ -3423,8 +3423,8 @@
   ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_used); тест client_certificates_are_required_only_for_the_site_that_asks"
 "fetch-l5/ssl_c_verify":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_verify); тесты ssl_c_verify_is_zero_on_tls_because_a_failed_check_ends_the_handshake"
-  note: "всегда 0 на TLS: проверка строгая, неверный сертификат срывает рукопожатие до правил; crt-ignore-err не переносится (ошибка импорта), поэтому 0 — правда"
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты the_client_errors_are_those_that_were_let_pass_and_absent_without_tls, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log, ssl_c_verify_is_zero_on_tls_for_a_certificate_that_was_verified_and_without_one"
+  note: "последняя найденная ошибка, как в OpenSSL; её же несёт поле SSL заголовка PROXY версии 2"
 "fetch-l5/ssl_c_der":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_der); тест ssl_c_der_is_the_client_certificate_as_der_and_only_on_tls"
@@ -4799,17 +4799,17 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
 "fetch-l5/ssl_c_err":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
-  note: "0 на TLS: неверный сертификат срывает рукопожатие до правил; crt-ignore-err не переносится"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты the_client_errors_are_those_that_were_let_pass_and_absent_without_tls, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log"
+  note: "0 без ignore_errors: с ошибкой никто не входит. У возобновлённой сессии ошибка та же, что была (в HAProxy — 0): тест a_session_that_is_resumed_has_the_note_and_no_other_server_takes_it"
 "fetch-l5/ssl_c_ca_err":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
-  note: "0 на TLS, см. ssl_c_err; ca-ignore-err не переносится"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты the_client_errors_are_those_that_were_let_pass_and_absent_without_tls, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log"
+  note: "см. ssl_c_err"
 "fetch-l5/ssl_c_ca_err_depth":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
-  note: "0 на TLS, см. ssl_c_err"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты the_client_errors_are_those_that_were_let_pass_and_absent_without_tls, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log"
+  note: "см. ssl_c_err"
 "fetch-l5/ssl_c_chain_der":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert/chain.rs; тесты uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
@@ -6343,7 +6343,7 @@
   ours: "импорт: crates/uniproxy-import/src/interp/bandwidth.rs; тест the_filter_of_a_fastcgi_application_cannot_be_off"
   note: "приложение задаёт use-fcgi-app; без enabled — ошибка: приложение не узнало бы параметров запроса"
 
-# --- TLS: что осталось у bind и server (этот проход); без строки ключ todo: ca-verify-file, crt-ignore-err, ca-ignore-err (ошибки конфигурации)
+# --- TLS: что осталось у bind и server
 "bind/force-tlsv12":
   status: done
   ours: "ssl_min и ssl_max -> crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_tlsv12_and_tlsv13_pin_the_listener_to_one_version"
@@ -6799,6 +6799,14 @@
   status: done
   ours: "client_auth.ca_verify -> crates/uniproxy-tls/src/server.rs (verify_pem); тесты a_ca_verify_file_trusts_its_certificates_and_is_not_named_to_the_client (crates/uniproxy/tests/client_ca.rs), ca_verify_file_is_kept_next_to_ca_file (импорт)"
   note: "без ca-file — ошибка с номером строки"
+"bind/crt-ignore-err":
+  status: done
+  ours: "client_auth.ignore_errors -> crates/uniproxy-tls/src/forgiving.rs; тесты an_error_of_the_clients_own_certificate_passes_only_when_it_is_ignored_and_is_noted, an_error_that_is_ignored_is_told_to_the_rules_the_server_and_the_log, nobody_comes_in_with_the_certificate_of_somebody_else, errors_of_client_certificates_that_are_ignored_there_are_ignored_here"
+  note: "различаются 12 ошибок (сроки, отзыв, списки отзыва, неизвестный или самоподписанный издатель, подпись, назначение); остальные коды OpenSSL rustls не различает: импорт предупреждает с номером строки, и клиент с такой ошибкой получает отказ, пока не стоит all в crt-ignore-err и ca-ignore-err вместе. Владение ключом проверяется всегда. HTTP/3 клиентских сертификатов не спрашивает"
+"bind/ca-ignore-err":
+  status: done
+  ours: "client_auth.ignore_ca_errors -> crates/uniproxy-tls/src/forgiving.rs; тесты an_error_of_a_ca_passes_only_when_it_is_ignored_for_cas_and_is_noted_with_its_depth, an_error_that_cannot_be_told_apart_passes_only_with_everything"
+  note: "см. bind/crt-ignore-err; срок самого корня из ca-file не проверяется, как и без этого ключа"
 "global/limited-quic":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: limited_quic_is_nothing"

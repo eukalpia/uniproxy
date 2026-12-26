@@ -72,7 +72,7 @@ fn openssl_and_iana_spellings_of_suites_are_accepted() {
 fn client_auth_crl_is_kept_per_site() {
     let c = load("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, crl: /etc/crl.pem }\n  b.com:\n    to: b:1\n    client_auth: { ca: /etc/ca.pem }\n");
     let of = |i: usize| c.sites[i].client_auth.clone().expect("client_auth");
-    let auth = |crl| ClientAuth { ca: PathBuf::from("/etc/ca.pem"), required: true, crl, ca_names: true, ca_verify: None };
+    let auth = |crl| ClientAuth { ca: PathBuf::from("/etc/ca.pem"), required: true, crl, ca_names: true, ca_verify: None, ignored: Default::default() };
     assert_eq!((of(0), of(1)), (auth(Some(PathBuf::from("/etc/crl.pem"))), auth(None)));
 }
 
@@ -92,6 +92,24 @@ fn client_auth_ca_names_is_on_by_default_and_can_be_off() {
     let c = load("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, ca_names: false }\n  b.com:\n    to: b:1\n    client_auth: { ca: /etc/ca.pem }\n");
     assert_eq!((c.sites[0].client_auth.as_ref().unwrap().ca_names, c.sites[1].client_auth.as_ref().unwrap().ca_names), (false, true));
     assert_error("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, ca_names: 0 }\n", "true");
+}
+
+#[test]
+fn errors_of_client_certificates_are_ignored_only_when_they_are_named() {
+    let of = |keys: &str| format!("sites:\n  a.com:\n    to: a:1\n    client_auth: {{ ca: /etc/ca.pem{keys} }}\n");
+    let ignored = |keys: &str| load(&of(keys)).sites[0].client_auth.clone().unwrap().ignored;
+    assert!(ignored("").is_none());
+    let some = ignored(", ignore_errors: [CERT_HAS_EXPIRED, X509_V_ERR_CERT_REVOKED], ignore_ca_errors: [10]");
+    assert_eq!((some.leaf.names(), some.ca.names()), (vec!["CERT_HAS_EXPIRED", "CERT_REVOKED"], vec!["CERT_HAS_EXPIRED"]));
+    let all = ignored(", ignore_errors: all");
+    assert_eq!((all.leaf.names(), all.ca.names()), (vec!["all"], vec![]));
+    assert_error(&of(", ignore_errors: [CERT_IS_OLD]"), "неизвестная ошибка сертификата \"CERT_IS_OLD\"");
+    assert_error(&of(", ignore_ca_errors: some"), "ignore_ca_errors: ожидался список");
+    // Whoever gets to the admin endpoint may do everything there.
+    assert_error(
+        "listen: { admin: { address: \"127.0.0.1:9000\", tls: { cert: /a.pem, key: /a.key }, client_auth: { ca: /ca.pem, ignore_errors: all } } }\nsites: { a.com: { to: a:1 } }\n",
+        "listen.admin: ignore_errors",
+    );
 }
 
 #[test]

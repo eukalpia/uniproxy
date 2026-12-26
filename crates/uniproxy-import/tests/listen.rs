@@ -135,7 +135,7 @@ fn verify_required_maps_to_client_auth_of_the_site() {
     let src = web(":8443 ssl crt /etc/ssl/a.pem verify required ca-file /etc/ssl/ca.pem");
     let (cfg, _) = ok(&src);
     let auth = site(&cfg, "a.example.com").client_auth.clone().expect("client_auth");
-    assert_eq!(auth, ClientAuth { ca: PathBuf::from("/etc/ssl/ca.pem"), required: true, crl: None, ca_names: true, ca_verify: None });
+    assert_eq!(auth, ClientAuth { ca: PathBuf::from("/etc/ssl/ca.pem"), required: true, crl: None, ca_names: true, ca_verify: None, ignored: Default::default() });
 }
 
 #[test]

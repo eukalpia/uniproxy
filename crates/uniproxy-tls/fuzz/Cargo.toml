@@ -49,5 +49,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "client_errors"
+path = "fuzz_targets/client_errors.rs"
+test = false
+doc = false
+bench = false
+
 # Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
 [workspace]

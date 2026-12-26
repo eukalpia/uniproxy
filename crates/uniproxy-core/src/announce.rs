@@ -243,7 +243,8 @@ impl More {
             ];
             let known_of: Vec<_> = more.into_iter().filter(|(_, v)| !v.is_empty()).collect();
             let shown = if session.is_some_and(|s| s.resumed) { Shown::Before } else { Shown::Now };
-            v2.ssl(Ssl { used: known.ssl_fc(), cert: known.ssl_client_cert().map(|_| shown) }, &known_of);
+            let fault = session.map_or(0, |s| u32::from(s.faults.last));
+            v2.ssl(Ssl { used: known.ssl_fc(), cert: known.ssl_client_cert().map(|_| shown), fault }, &known_of);
         }
         for (kind, fmt) in &self.fields {
             v2.field(*kind, &value(fmt));

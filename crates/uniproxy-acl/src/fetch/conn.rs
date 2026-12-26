@@ -6,7 +6,7 @@
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 
-use crate::ctx::Ctx;
+use crate::ctx::{CertFaults, Ctx};
 use crate::fact::Fact;
 use crate::sample::{Arg, Sample};
 
@@ -53,10 +53,30 @@ pub(super) fn ssl_c_used<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'
     ctx.ssl_fc().then(|| Sample::Bool(ctx.ssl_client_cert().is_some()))
 }
 
-/// `ssl_c_verify`: 0 when the certificate verified. A certificate that fails verification
-/// fails the handshake here (no `crt-ignore-err`), so a TLS connection always reports 0.
+/// What is wrong with the certificate of the client. (One that the operator does not let pass has
+/// ended the handshake.)
+fn fault(ctx: &dyn Ctx, which: fn(CertFaults) -> u8) -> Option<Sample<'_>> {
+    ctx.ssl_fc().then(|| Sample::Int(ctx.tls_session().map_or(0, |s| i64::from(which(s.faults)))))
+}
+
+/// `ssl_c_verify`: 0 when the certificate verified, or when there is none.
 pub(super) fn ssl_c_verify<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.ssl_fc().then_some(Sample::Int(0))
+    fault(ctx, |f| f.last)
+}
+
+/// `ssl_c_err`: the first error of the certificate itself.
+pub(super) fn ssl_c_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    fault(ctx, |f| f.leaf)
+}
+
+/// `ssl_c_ca_err`: the first error of those above it.
+pub(super) fn ssl_c_ca_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    fault(ctx, |f| f.ca)
+}
+
+/// `ssl_c_ca_err_depth`: how far above the client's own that one is.
+pub(super) fn ssl_c_ca_err_depth<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    fault(ctx, |f| f.ca_depth)
 }
 
 /// `ssl_c_der`: the client certificate, DER.

@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_acl::conn_error::ConnError;
-use uniproxy_acl::ctx::TlsSession;
+use uniproxy_acl::ctx::{CertFaults, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
@@ -104,7 +104,7 @@ pub fn handshake_error(e: &io::Error) -> ConnError {
 pub struct ClientTls {
     pub sni: Option<String>,
     pub alpn: Option<Vec<u8>>,
-    /// The client's verified certificate (DER), with mutual TLS.
+    /// The client's certificate (DER), with mutual TLS: verified, or let pass with the errors that `session` tells.
     pub cert: Option<Vec<u8>>,
     pub session: Option<TlsSession>,
     /// The certificate that the client was shown.
@@ -170,5 +170,7 @@ pub fn keep_what_rules_read() {
 
 /// The TLS session of a completed handshake, as the rules see it.
 pub fn session_of(n: Negotiated) -> TlsSession {
-    TlsSession { protocol: n.protocol, cipher: n.cipher, key_bits: n.key_bits, resumed: n.resumed, curve: n.curve }
+    let uniproxy_tls::Faults { leaf, ca, ca_depth, last } = n.faults;
+    let faults = CertFaults { leaf, ca, ca_depth, last };
+    TlsSession { protocol: n.protocol, cipher: n.cipher, key_bits: n.key_bits, resumed: n.resumed, curve: n.curve, faults }
 }

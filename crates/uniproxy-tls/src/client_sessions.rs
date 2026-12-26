@@ -13,15 +13,15 @@ use rustls::{DigitallySignedStruct, DistinguishedName, NamedGroup, SignatureSche
 
 use crate::crl_info::Terms;
 use crate::ocsp_der as der;
-use crate::tickets::{note_cert_expiry, now_secs_u64, term_of_step};
+use crate::tickets::{Shown, note_shown, shown_in_step};
 
 /// Names of servers that are remembered. (As many as rustls keeps.)
 const NAMES: usize = 32;
 /// Tickets of each: one is used once, so as many connections can be resumed at the same time.
 const TICKETS: usize = 8;
 
-/// A session, and the last second (Unix) in which it is resumed.
-type Until<T> = (u64, T);
+/// A session, and what is known of the certificate that it began with.
+type Until<T> = (Shown, T);
 
 /// What is known of the servers behind one name.
 #[derive(Default)]
@@ -69,12 +69,12 @@ impl Sessions {
     }
 }
 
-/// Whether a session with this end is resumed now. The handshake that does it knows the end from then on, for the new
-/// tickets that it brings.
-fn is_current(until: u64) -> bool {
-    let current = now_secs_u64().is_some_and(|now| now <= until);
+/// Whether a session is resumed now. The handshake that does it knows its end from then on, for the new tickets that it
+/// brings.
+fn is_current(shown: Shown) -> bool {
+    let current = shown.is_current_now();
     if current {
-        note_cert_expiry(until);
+        note_shown(shown);
     }
     current
 }
@@ -89,14 +89,14 @@ impl ClientSessionStore for Sessions {
     }
 
     fn set_tls12_session(&self, name: ServerName<'static>, session: Tls12ClientSessionValue) {
-        if let Some(until) = term_of_step() {
-            self.names().entry(name).tls12 = Some((until, session));
+        if let Some(shown) = shown_in_step() {
+            self.names().entry(name).tls12 = Some((shown, session));
         }
     }
 
     fn tls12_session(&self, name: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
         // (One that is over stays until the next takes its place.)
-        self.names().known.get(name)?.tls12.as_ref().filter(|(until, _)| is_current(*until)).map(|(_, session)| session.clone())
+        self.names().known.get(name)?.tls12.as_ref().filter(|(shown, _)| is_current(*shown)).map(|(_, session)| session.clone())
     }
 
     fn remove_tls12_session(&self, name: &ServerName<'static>) {
@@ -106,20 +106,20 @@ impl ClientSessionStore for Sessions {
     }
 
     fn insert_tls13_ticket(&self, name: ServerName<'static>, session: Tls13ClientSessionValue) {
-        let Some(until) = term_of_step() else { return };
+        let Some(shown) = shown_in_step() else { return };
         let mut names = self.names();
         let tickets = &mut names.entry(name).tls13;
         if tickets.len() >= TICKETS {
             tickets.pop_front();
         }
-        tickets.push_back((until, session));
+        tickets.push_back((shown, session));
     }
 
     fn take_tls13_ticket(&self, name: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
         let mut names = self.names();
         let tickets = &mut names.known.get_mut(name)?.tls13;
         // (The newest: it has the longest to live.)
-        std::iter::from_fn(|| tickets.pop_back()).find(|(until, _)| is_current(*until)).map(|(_, session)| session)
+        std::iter::from_fn(|| tickets.pop_back()).find(|(shown, _)| is_current(*shown)).map(|(_, session)| session)
     }
 }
 
@@ -151,7 +151,7 @@ impl ServerCertVerifier for NotingServer {
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let verified = self.inner.verify_server_cert(leaf, others, name, ocsp, now)?;
-        note_cert_expiry(term(leaf, others, &self.lists, now.as_secs()));
+        note_shown(Shown::good(term(leaf, others, &self.lists, now.as_secs())));
         Ok(verified)
     }
 

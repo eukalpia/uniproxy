@@ -42,6 +42,8 @@ mod crt_list;
 mod crt_resolver;
 mod engine;
 mod error;
+mod faults;
+mod forgiving;
 mod info;
 mod issuers;
 mod ocsp;
@@ -96,6 +98,7 @@ pub use crt_control::{CrtControl, SniRow};
 pub use crt_resolver::{CrtResolver, CrtRouter, CrtShared};
 pub use engine::Negotiated;
 pub use error::Error;
+pub use faults::{CertErrors, Faults, Ignored};
 pub use rustls::pki_types::ServerName;
 pub use rustls::{ClientConfig, ServerConfig, SignatureScheme};
 pub use params::{
@@ -181,7 +184,8 @@ pub mod fuzz {
     use rustls::pki_types::CertificateDer;
     use rustls::server::ProducesTickets;
 
-    use crate::{ClientAuthPem, Details, TicketKeys, info, ocsp, ocsp_der, tickets};
+    use crate::forgiving::Forgiving;
+    use crate::{ClientAuthPem, Details, Faults, Ignored, TicketKeys, info, ocsp, ocsp_der, tickets};
 
     pub fn read_der(mut input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         let tlv = ocsp_der::read(&mut input)?;
@@ -211,6 +215,15 @@ pub mod fuzz {
         Some((good.this_update, good.next_update))
     }
 
+    /// What is found in a chain that is let pass with `ignored`. Nobody is trusted.
+    pub fn pardon(leaf: &[u8], others: &[&[u8]], now: u64, ignored: Ignored) -> Option<Faults> {
+        let algorithms = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let forgiving = Forgiving::new(ignored, Vec::new(), Arc::new(rustls::RootCertStore::empty()), None, algorithms).ok()?;
+        let others: Vec<CertificateDer<'_>> = others.iter().map(|der| CertificateDer::from(*der)).collect();
+        let now = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(now));
+        forgiving.pardon(&CertificateDer::from(leaf), &others, now).map(|shown| shown.faults)
+    }
+
     #[allow(clippy::type_complexity)] // the same session as four readers see it
     pub fn ticket_roundtrip(
         keys: &Arc<TicketKeys>,
@@ -220,11 +233,11 @@ pub mod fuzz {
         raw_ticket: &[u8],
     ) -> (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) {
         let rules_a = tickets::Rules::of(
-            Some(&ClientAuthPem { ca_pem: ca_a, required: true, crl_pem: None, verify_pem: None }),
+            Some(&ClientAuthPem { ca_pem: ca_a, required: true, crl_pem: None, verify_pem: None, ignored: Ignored::default() }),
             &[],
         );
         let rules_b = tickets::Rules::of(
-            Some(&ClientAuthPem { ca_pem: ca_b, required: true, crl_pem: None, verify_pem: None }),
+            Some(&ClientAuthPem { ca_pem: ca_b, required: true, crl_pem: None, verify_pem: None, ignored: Ignored::default() }),
             &[],
         );
         let of_a = tickets::OfFile { keys: keys.clone(), rules: rules_a, lifetime: Duration::from_secs(3600) };

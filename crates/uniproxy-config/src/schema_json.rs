@@ -273,10 +273,19 @@ fn schema() -> Value {
                 "verify": { "enum": ["required", "optional"], "default": "required" },
                 "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." },
                 "ca_names": { "type": "boolean", "default": true, "description": "Называть CA в запросе сертификата клиента (как HAProxy); false — не называть (bind no-ca-names)." },
-                "ca_verify": { "type": "string", "minLength": 1, "description": "PEM с дополнительными CA для проверки цепочки клиентского сертификата (ca-verify-file)." }
+                "ca_verify": { "type": "string", "minLength": 1, "description": "PEM с дополнительными CA для проверки цепочки клиентского сертификата (ca-verify-file)." },
+                "ignore_errors": cert_errors("Ошибки сертификата клиента, с которыми его пускают (crt-ignore-err)."),
+                "ignore_ca_errors": cert_errors("Ошибки CA над ним, с которыми его пускают (ca-ignore-err).")
             }), &["ca"]),
             "hash": sites::hash_schema(),
         }
+    })
+}
+
+fn cert_errors(desc: &str) -> Value {
+    json!({
+        "description": format!("{desc} Имена OpenSSL, с X509_V_ERR_ или без, номера или all. По умолчанию никакие. Ошибку показывают ssl_c_err, ssl_c_ca_err, ssl_c_verify."),
+        "anyOf": [{ "const": "all" }, { "type": "array", "minItems": 1, "items": { "type": ["string", "integer"] } }]
     })
 }
 

@@ -331,6 +331,7 @@ pub(super) fn build(
         ca: (&ca_name, &ca_pem),
         crl: crl.as_ref().map(|(name, pem)| (name.as_str(), pem.as_slice())),
         required: eff.client == ClientCert::Required,
+        ignored: inherit.client.as_ref().map(|c| c.ignored).unwrap_or_default(),
         ca_names: eff.ca_names,
         verify: None,
         alpn: &alpn,

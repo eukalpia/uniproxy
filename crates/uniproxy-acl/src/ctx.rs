@@ -238,6 +238,21 @@ pub struct TlsSession {
     pub resumed: bool,
     /// The key exchange curve as rustls names it (`X25519`, `P-256`); a resumed session has none.
     pub curve: Option<&'static str>,
+    /// What is wrong with the certificate of the client.
+    pub faults: CertFaults,
+}
+
+/// The errors of a client certificate that the operator lets pass, by the numbers of OpenSSL
+/// (`X509_V_ERR_*`). All of them are 0 for a good one, and without one: any other keeps the client out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CertFaults {
+    /// `ssl_c_err`: the first error of the client's own certificate.
+    pub leaf: u8,
+    /// `ssl_c_ca_err` and `ssl_c_ca_err_depth`: the first one of a CA above it.
+    pub ca: u8,
+    pub ca_depth: u8,
+    /// `ssl_c_verify`: the last error that was found.
+    pub last: u8,
 }
 
 /// The frontend connection of a request (`fc_http_major`, `fc_rcvd_proxy`, ...).

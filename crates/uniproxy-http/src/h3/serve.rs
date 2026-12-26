@@ -141,7 +141,7 @@ fn known(quic: &Connection, guest: Guest, session: Session) -> ClientConn {
     let tls = ClientTls {
         sni: quic.server_name(),
         alpn: quic.protocol(),
-        session: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None }),
+        session: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None, faults: Default::default() }),
         ..ClientTls::default()
     };
     ClientConn {

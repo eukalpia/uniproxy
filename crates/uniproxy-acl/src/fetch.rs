@@ -358,9 +358,9 @@ static TABLE: &[FetchDef] = &[
     fetch!("ssl_c_sig_alg", NONE, Str, cert::sig_alg),
     fetch!("ssl_c_key_alg", NONE, Str, cert::key_alg),
     fetch!("ssl_c_san", NONE, Str, cert::san),
-    fetch!("ssl_c_err", NONE, Int, cert::zero),
-    fetch!("ssl_c_ca_err", NONE, Int, cert::zero),
-    fetch!("ssl_c_ca_err_depth", NONE, Int, cert::zero),
+    fetch!("ssl_c_err", NONE, Int, conn::ssl_c_err),
+    fetch!("ssl_c_ca_err", NONE, Int, conn::ssl_c_ca_err),
+    fetch!("ssl_c_ca_err_depth", NONE, Int, conn::ssl_c_ca_err_depth),
     fetch!("ssl_c_policies", upto(0, 1), Str, cert::policies),
     // The chains (7.3.4): the client's as sent, the root CA of the client's, the server's as sent.
     fetch!("ssl_c_chain_der", NONE, Bin, cert::chain::client),

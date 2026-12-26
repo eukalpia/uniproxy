@@ -101,7 +101,7 @@ fn told(intro: &Introduction, client: Option<Client<'_>>, known: &TestCtx) -> (b
 const ANN: fn() -> Client<'static> = || Client { alpn: Some(b"h2"), ..Client::new("10.0.0.1:1000".parse().unwrap(), "10.0.0.2:443".parse().unwrap()) };
 
 fn over_tls() -> TestCtx {
-    let session = TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: None, resumed: false, curve: None };
+    let session = TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: None, resumed: false, curve: None, faults: Default::default() };
     TestCtx { ssl: true, sni: Some(b"a.test".to_vec()), tls_session: Some(session), ..TestCtx::default() }
 }
 

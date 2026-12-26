@@ -165,7 +165,7 @@ fn sni_to_the_backend_and_the_certificate_name() {
         weight: 1,
         reused: false,
         http2_streams: None,
-        tls: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None }),
+        tls: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None, faults: Default::default() }),
     };
     let ctx = TestCtx {
         ssl: true,
@@ -189,11 +189,14 @@ fn backend_of(ctx: &TestCtx) -> uniproxy_acl::ctx::BackConn {
 }
 
 #[test]
-fn the_client_errors_are_zero_on_tls_and_absent_without_it() {
-    // A certificate that fails the check ends the handshake before any rule: 0 is the value.
-    let tls = TestCtx { ssl: true, ..TestCtx::default() };
-    for name in ["ssl_c_err", "ssl_c_ca_err", "ssl_c_ca_err_depth"] {
-        assert_eq!(int(run(name, &tls, &[])), Some(0), "{name}");
+fn the_client_errors_are_those_that_were_let_pass_and_absent_without_tls() {
+    let good = TestCtx { ssl: true, ..TestCtx::default() };
+    let faults = uniproxy_acl::ctx::CertFaults { leaf: 23, ca: 19, ca_depth: 2, last: 10 };
+    let session = uniproxy_acl::ctx::TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None, faults };
+    let faulty = TestCtx { ssl: true, tls_session: Some(session), ..TestCtx::default() };
+    for (name, code) in [("ssl_c_err", 23), ("ssl_c_ca_err", 19), ("ssl_c_ca_err_depth", 2), ("ssl_c_verify", 10)] {
+        assert_eq!(int(run(name, &good, &[])), Some(0), "{name}");
+        assert_eq!(int(run(name, &faulty, &[])), Some(code), "{name}");
+        assert!(run(name, &TestCtx::default(), &[]).is_none(), "{name}");
     }
-    assert!(run("ssl_c_err", &TestCtx::default(), &[]).is_none());
 }

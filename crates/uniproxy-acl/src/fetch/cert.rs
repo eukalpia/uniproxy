@@ -272,13 +272,6 @@ pub(super) fn policies<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>>
     (!text.is_empty()).then(|| Sample::Str(Cow::Owned(text.into_bytes())))
 }
 
-/// `ssl_c_err`, `ssl_c_ca_err`, `ssl_c_ca_err_depth`: 0 on any TLS connection. HAProxy reports
-/// the first verification error, and none can occur here: a failed verification aborts the
-/// handshake.
-pub(super) fn zero<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.ssl_fc().then_some(Sample::Int(0))
-}
-
 /// Short name of a signature or key algorithm (`OBJ_nid2sn`). OIDs outside this table have no
 /// sample here: OpenSSL knows more of them than are listed, and printing its name for them
 /// is not done.

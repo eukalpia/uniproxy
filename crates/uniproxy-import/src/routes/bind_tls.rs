@@ -83,7 +83,9 @@ pub(super) fn client_auth(b: &Bind, cx: &mut Ctx<'_>) -> Result<Option<ClientAut
         cx.diags.warn(*line_ca, "bind: ca-file @system-ca принимает любой клиентский сертификат, подписанный CA системы; так делает и HAProxy");
     }
     let crl = b.extra.crl_file.as_ref().map(|(path, _)| PathBuf::from(path));
-    Ok(Some(ClientAuth { ca: PathBuf::from(ca), required, crl, ca_names: b.extra.no_ca_names.is_none(), ca_verify: b.extra.ca_verify.as_ref().map(|(p, _)| PathBuf::from(p)) }))
+    let ca_verify = b.extra.ca_verify.as_ref().map(|(p, _)| PathBuf::from(p));
+    let ignored = b.extra.ignored.map(|(ignored, _)| ignored).unwrap_or_default();
+    Ok(Some(ClientAuth { ca: PathBuf::from(ca), required, crl, ca_names: b.extra.no_ca_names.is_none(), ca_verify, ignored }))
 }
 
 /// The block `tls` of a TCP listener; `None` in it: the bind has no `ssl`.

@@ -33,8 +33,10 @@ use rustls::pki_types::CertificateDer;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 
+use crate::faults::Faults;
 use crate::lock::TxLock;
 use crate::presented::Presented;
+use crate::tickets::Shown;
 
 /// The session a completed handshake negotiated, named as OpenSSL names it (HAProxy's
 /// `ssl_fc_protocol`, `ssl_fc_cipher`, ... print these names).
@@ -50,6 +52,8 @@ pub struct Negotiated {
     pub resumed: bool,
     /// The key exchange curve (`X25519`, `P-256`, `P-384`); `None` for a resumed session.
     pub curve: Option<&'static str>,
+    /// What is wrong with the certificate of the client, which was let pass: now, or when the session began.
+    pub faults: Faults,
 }
 
 /// OpenSSL name and key size of a rustls cipher suite. Only suites rustls ships are listed.
@@ -86,6 +90,7 @@ fn negotiated_of(conn: &rustls::Connection) -> Option<Negotiated> {
         key_bits,
         resumed: conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed),
         curve: conn.negotiated_key_exchange_group().and_then(|g| crate::params::curve_name(g.name())),
+        faults: Faults::default(),
     })
 }
 
@@ -119,9 +124,8 @@ pub(crate) struct Engine {
     expected: Cell<usize>,
     info: OnceCell<HandshakeInfo>,
     presented: Cell<Option<Presented>>,
-    /// The last second (Unix) in which a full handshake would take the certificate chain that the peer has
-    /// shown, now or in the session that is resumed.
-    cert_expiry: Cell<Option<u64>>,
+    /// What was found out about the certificate that the peer has shown, now or in the session that is resumed.
+    shown: Cell<Option<Shown>>,
     /// Set before the handshake by whoever made the connection (see `with_hello`, `sending_sni`).
     hello: RefCell<Option<Vec<u8>>>,
     sent_sni: RefCell<Option<String>>,
@@ -181,7 +185,7 @@ impl Engine {
             expected: Cell::new(0),
             info: OnceCell::new(),
             presented: Cell::new(None),
-            cert_expiry: Cell::new(None),
+            shown: Cell::new(None),
             hello: RefCell::new(None),
             sent_sni: RefCell::new(None),
         }
@@ -193,9 +197,9 @@ impl Engine {
         self
     }
 
-    /// The end of the certificate of a session that is being resumed, if `conn` was made with one.
-    pub(crate) fn with_cert_expiry(self, until: Option<u64>) -> Engine {
-        self.cert_expiry.set(until);
+    /// What is known of the certificate of a session that is being resumed, if `conn` was made with one.
+    pub(crate) fn with_shown(self, shown: Option<Shown>) -> Engine {
+        self.shown.set(shown);
         self
     }
 
@@ -212,10 +216,12 @@ impl Engine {
     /// Whether a client has resumed a session with a certificate that a full handshake would not take any more.
     fn has_resumed_expired(&self) -> bool {
         let conn = self.conn.borrow();
-        let is_over = || self.cert_expiry.get().is_some_and(|until| crate::tickets::now_secs_u64().is_none_or(|now| now > until));
+        let shown = self.shown.get().unwrap_or(Shown::NOTHING);
+        // (One that was let pass with an error may have expired long ago.)
+        let is_over = |chain| !shown.is_current_now() || (shown.faults.is_none() && !crate::tickets::chain_valid_now(chain));
         matches!(&*conn, rustls::Connection::Server(_))
             && negotiated_of(&conn).is_some_and(|n| n.resumed)
-            && conn.peer_certificates().is_some_and(|chain| !chain.is_empty() && (is_over() || !crate::tickets::chain_valid_now(chain)))
+            && conn.peer_certificates().is_some_and(|chain| !chain.is_empty() && is_over(chain))
     }
 
     /// Runs the handshake to completion. Sends our flights as they are produced.
@@ -236,7 +242,8 @@ impl Engine {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "resumed client certificate has expired"));
         }
         let conn = self.conn.borrow();
-        let negotiated = negotiated_of(&conn);
+        let faults = self.shown.get().map(|shown| shown.faults).unwrap_or_default();
+        let negotiated = negotiated_of(&conn).map(|n| Negotiated { faults, ..n });
         let peers = conn.peer_certificates();
         let sni = match &*conn {
             rustls::Connection::Server(s) => s.server_name().map(str::to_owned),
@@ -431,9 +438,9 @@ impl Engine {
     /// Lets rustls process what it has; its replies (an alert on failure) join the queue.
     fn process(&self) -> io::Result<()> {
         let r = if self.info.get().is_some() {
-            crate::tickets::with_cert_expiry(&self.cert_expiry, || self.conn.borrow_mut().process_new_packets())
+            crate::tickets::with_shown(&self.shown, || self.conn.borrow_mut().process_new_packets())
         } else {
-            let (r, cert) = crate::tickets::with_cert_expiry(&self.cert_expiry, || {
+            let (r, cert) = crate::tickets::with_shown(&self.shown, || {
                 Presented::by(|| self.conn.borrow_mut().process_new_packets())
             });
             if cert.is_some() {

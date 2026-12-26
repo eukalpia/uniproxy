@@ -14,8 +14,8 @@ use rustls::SignatureScheme;
 use rustls::pki_types::ServerName;
 use uniproxy_rt::{TcpListener, TcpStream};
 use uniproxy_tls::{
-    CertStore, ClientAuthPem, ClientConfig, ClientOptions, ClientSetup, RootsChoice, ServedCerts, ServerConfig, TicketKeys, TlsClientStream,
-    TlsParams, TlsStream, TlsVersion, TrustKind, client_config_with, server_config_params,
+    CertStore, ClientAuthPem, ClientConfig, ClientOptions, ClientSetup, Ignored, RootsChoice, ServedCerts, ServerConfig, TicketKeys,
+    TlsClientStream, TlsParams, TlsStream, TlsVersion, TrustKind, client_config_with, server_config_params,
 };
 
 /// A key of `len` random bytes, in base64 as `openssl base64 -A` writes it.
@@ -141,7 +141,7 @@ fn a_ticket_does_not_open_a_server_that_asks_clients_for_more() {
         for (min, max) in BOTH {
             let open = server(&srv, &params(Some(keys_of(&text)), min, max));
             let store = CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).expect("store");
-            let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None };
+            let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None, ignored: Ignored::default() };
             let closed = server_config_params(Arc::new(store), &[], &params(Some(keys_of(&text)), min, max), Some(auth)).unwrap();
             let client = client(&ca, min, max);
             assert!(resumes(open.clone(), open, client.clone()).await, "{min:?}");
@@ -276,7 +276,7 @@ fn a_ticket_does_not_open_under_stricter_client_sigalgs() {
         let p256_client = leaf(&ca, &["client.test"]);
         let text = file(&[&key(80), &key(80), &key(80)]);
         for (min, max) in BOTH {
-            let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None };
+            let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None, ignored: Ignored::default() };
             let loose_store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());
             let strict_store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());
             let loose = server_config_params(loose_store, &[], &params(Some(keys_of(&text)), min, max), Some(auth)).unwrap();
@@ -314,6 +314,7 @@ fn committing_a_new_crl_invalidates_tickets_for_revoked_clients() {
                 crl: Some(("crl.pem", empty_crl.as_bytes())),
                 verify: None,
                 required: true,
+                ignored: Ignored::default(),
                 ca_names: true,
                 alpn: &[],
                 params: &p,
@@ -352,7 +353,7 @@ fn a_session_with_a_certificate_is_resumed_only_while_the_revocation_list_is_cur
                 let p = TlsParams { tickets, session_cache: if tickets { 0 } else { 100 }, session_lifetime: Duration::from_secs(3600), ..params(Some(keys_of(&text)), min, max) };
                 let make = |crl: &str| {
                     let store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());
-                    let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: Some(crl.as_bytes()), verify_pem: None };
+                    let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: Some(crl.as_bytes()), verify_pem: None, ignored: Ignored::default() };
                     server_config_params(store, &[], &p, Some(auth)).unwrap()
                 };
                 let of = |crl: &str| (make(crl), client_with_cert(&ca, &cli, min, max));
@@ -401,7 +402,7 @@ fn an_expired_client_certificate_does_not_resume_while_a_valid_one_does() {
         let short_cert = leaf_validity(&ca, &["short.test"], now - time::Duration::seconds(60), short_end);
         let long_cert = leaf_validity(&ca, &["long.test"], now - time::Duration::seconds(60), now + time::Duration::hours(1));
         let text = file(&[&key(80), &key(80), &key(80)]);
-        let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None };
+        let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None, ignored: Ignored::default() };
 
         let make = |p: &TlsParams| {
             let store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());

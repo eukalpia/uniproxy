@@ -13,6 +13,8 @@ use rustls::{DigitallySignedStruct, DistinguishedName, PeerMisbehaved, Signature
 
 use crate::crl_info::Terms;
 use crate::error::Error;
+use crate::forgiving::Forgiving;
+use crate::tickets::Shown;
 
 /// All that rustls has with `ring`: the name of OpenSSL and that of TLS.
 const NAMES: &[(&str, &str, SignatureScheme)] = &[
@@ -173,20 +175,23 @@ fn allowed(schemes: &[SignatureScheme], dss: &DigitallySignedStruct) -> Result<(
 }
 
 /// Wraps a client certificate verifier so that the end of every verified chain, and of the revocation
-/// lists that it needs, is recorded for the handshake's session ticket or cache entry.
+/// lists that it needs, is recorded for the handshake's session ticket or cache entry. So are the errors of a
+/// certificate that the operator lets pass.
 #[derive(Debug)]
-pub(crate) struct NotingExpiry {
+pub(crate) struct NotingClients {
     inner: Arc<dyn ClientCertVerifier>,
     lists: Terms,
+    /// `None`: no error is ignored.
+    forgiving: Option<Forgiving>,
 }
 
-impl NotingExpiry {
-    pub fn new(inner: Arc<dyn ClientCertVerifier>, lists: Terms) -> NotingExpiry {
-        NotingExpiry { inner, lists }
+impl NotingClients {
+    pub fn new(inner: Arc<dyn ClientCertVerifier>, lists: Terms, forgiving: Option<Forgiving>) -> NotingClients {
+        NotingClients { inner, lists, forgiving }
     }
 }
 
-impl ClientCertVerifier for NotingExpiry {
+impl ClientCertVerifier for NotingClients {
     fn offer_client_auth(&self) -> bool {
         self.inner.offer_client_auth()
     }
@@ -205,9 +210,16 @@ impl ClientCertVerifier for NotingExpiry {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        let verified = self.inner.verify_client_cert(end_entity, intermediates, now)?;
-        crate::tickets::note_cert_expiry(crate::tickets::chain_until(end_entity, intermediates, &self.lists));
-        Ok(verified)
+        let shown = match self.inner.verify_client_cert(end_entity, intermediates, now) {
+            Ok(_) => Shown::good(crate::tickets::chain_until(end_entity, intermediates, &self.lists)),
+            Err(why) => {
+                let pardoned = self.forgiving.as_ref().and_then(|forgiving| forgiving.pardon(end_entity, intermediates, now));
+                pardoned.ok_or(why)?
+            }
+        };
+        crate::tickets::note_shown(shown);
+        // (Whether the client holds its key is checked after this, by the signatures below.)
+        Ok(ClientCertVerified::assertion())
     }
 
     fn verify_tls12_signature(

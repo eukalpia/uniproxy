@@ -424,11 +424,7 @@ pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
         parts.push(format!("alpn: [{}]", names.join(", ")));
     }
     if let Some(c) = &t.client_auth {
-        let verify = if c.required { "required" } else { "optional" };
-        let crl = c.crl.as_ref().map(|p| format!(", crl: {}", path(p))).unwrap_or_default();
-        let names = if c.ca_names { "" } else { ", ca_names: false" };
-        let verify_ca = c.ca_verify.as_ref().map(|p| format!(", ca_verify: {}", path(p))).unwrap_or_default();
-        parts.push(format!("client_auth: {{ca: {}, verify: {verify}{crl}{names}{verify_ca}}}", path(&c.ca)));
+        parts.push(format!("client_auth: {}", super::site_opts::client_auth(c)));
     }
     format!("{{{}}}", parts.join(", "))
 }

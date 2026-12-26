@@ -71,7 +71,7 @@ const TCP_TLS_KEYS: &[&str] = &[
     "strict_sni",
 ];
 
-const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl", "ca_names", "ca_verify"];
+const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl", "ca_names", "ca_verify", "ignore_errors", "ignore_ca_errors"];
 
 const MANUAL_TLS_KEYS: &[&str] = &["cert", "key"];
 
@@ -386,7 +386,21 @@ pub(super) fn decode_client_auth(d: &mut Diags, node: &Node) -> Option<ClientAut
         Some(e) => Some(path_text(d, &e.value)?),
         None => None,
     };
-    Some(ClientAuth { ca: ca?, required: required_?, crl, ca_names, ca_verify })
+    let mut errors = |key: &str| get(entries, key).map_or(Some(CertErrors::NONE), |e| decode_cert_errors(d, &e.value, key));
+    let ignored = Ignored { leaf: errors("ignore_errors")?, ca: errors("ignore_ca_errors")? };
+    Some(ClientAuth { ca: ca?, required: required_?, crl, ca_names, ca_verify, ignored })
+}
+
+/// `ignore_errors: [CERT_HAS_EXPIRED]`: the errors by their names in OpenSSL or by their numbers, or `all`.
+fn decode_cert_errors(d: &mut Diags, node: &Node, key: &str) -> Option<CertErrors> {
+    if let Kind::Scalar { text, .. } = &node.kind
+        && text == "all"
+    {
+        return Some(CertErrors::ALL);
+    }
+    let known = || CertErrors::known().map(str::to_owned).collect();
+    let names = decode_names(d, node, key, "неизвестная ошибка сертификата", |word| CertErrors::read(word).is_some(), known)?;
+    Some(names.iter().filter_map(|word| CertErrors::read(word)).fold(CertErrors::NONE, |all, one| all | one))
 }
 
 /// `listen.admin: {tls: {cert, key}, client_auth: {...}}`. Outer `None`: an error, already
@@ -414,7 +428,15 @@ pub(super) fn decode_admin_tls(d: &mut Diags, node: &Node) -> Option<Option<Admi
         }
     };
     let client_auth = match get(entries, "client_auth") {
-        Some(e) => Some(decode_client_auth(d, &e.value)?),
+        Some(e) => {
+            let client = decode_client_auth(d, &e.value)?;
+            if !client.ignored.is_none() {
+                // Nobody looks at the errors there: whoever comes in may do everything.
+                d.err(e.key_pos, "listen.admin: ignore_errors и ignore_ca_errors пустили бы к управлению клиента с непроверенным сертификатом", Some("уберите эти ключи".into()));
+                return None;
+            }
+            Some(client)
+        }
         None => None,
     };
     Some(Some(AdminTls { cert, key, client_auth }))

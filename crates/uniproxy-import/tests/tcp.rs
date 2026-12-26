@@ -175,7 +175,7 @@ fn ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener() {
     assert_eq!(t.cert, Some("/etc/d.pem".into()));
     assert_eq!(t.certs, [CertRef::Path("/etc/a.pem".into()), CertRef::Path("/etc/certs/".into())]);
     assert_eq!(t.alpn, ["imap", "pop3"]);
-    assert_eq!(t.client_auth, Some(ClientAuth { ca: "/etc/ca.pem".into(), required: false, crl: None, ca_names: true, ca_verify: None }));
+    assert_eq!(t.client_auth, Some(ClientAuth { ca: "/etc/ca.pem".into(), required: false, crl: None, ca_names: true, ca_verify: None, ignored: Default::default() }));
     assert_eq!((t.policy.min_version, t.policy.tickets), (TlsVersion::Tls13, false));
 
     let strict = tls_with("ssl crt /etc/a.pem strict-sni");

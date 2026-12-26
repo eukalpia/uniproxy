@@ -4,8 +4,7 @@ use std::cell::Cell;
 use std::io;
 use std::sync::Arc;
 
-use rustls::client::ClientConnection;
-use rustls::client::WebPkiServerVerifier;
+use rustls::client::{ClientConnection, Resumption, WebPkiServerVerifier};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::pem::PemObject;
@@ -102,6 +101,7 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
     let builder = ClientConfig::builder_with_provider(provider.clone()).with_protocol_versions(&versions)?;
     let sigalgs = &o.params.sigalgs;
     let custom = o.crl_pem.is_some() || o.verify_host.is_some() || !sigalgs.is_empty();
+    let unchecked = matches!(o.roots, RootsChoice::DangerousInsecureSkipVerifyForTestBackends);
     let mut lists = Terms::default();
     let builder = match o.roots {
         RootsChoice::DangerousInsecureSkipVerifyForTestBackends => {
@@ -142,8 +142,10 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
     };
     cfg.alpn_protocols = o.alpn;
     cfg.resumption = match o.session_reuse {
-        true => rustls::client::Resumption::store(Arc::new(Sessions::default())),
-        false => rustls::client::Resumption::disabled(),
+        false => Resumption::disabled(),
+        // No certificate was checked, so there is none that could end.
+        true if unchecked => Resumption::default(),
+        true => Resumption::store(Arc::new(Sessions::default())),
     };
     Ok(Arc::new(cfg))
 }
@@ -254,10 +256,10 @@ impl TlsClientStream {
             ServerName::DnsName(name) => name.as_ref().to_owned(),
             _ => String::new(),
         });
-        let cert_expiry = Cell::new(None);
-        let conn = crate::tickets::with_cert_expiry(&cert_expiry, || ClientConnection::new(cfg, server_name))
+        let shown = Cell::new(None);
+        let conn = crate::tickets::with_shown(&shown, || ClientConnection::new(cfg, server_name))
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let eng = Engine::new(tcp, rustls::Connection::from(conn)).with_cert_expiry(cert_expiry.get());
+        let eng = Engine::new(tcp, rustls::Connection::from(conn)).with_shown(shown.get());
         let eng = Box::new(eng.sending_sni(sent.filter(|n| !n.is_empty())));
         eng.handshake().await.map_err(crate::reason::explained)?;
         Ok(TlsClientStream { eng })

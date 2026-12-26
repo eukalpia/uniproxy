@@ -15,7 +15,7 @@ fn tls_ctx() -> TestCtx {
     let mut ctx = TestCtx::get("/index.html");
     ctx.sni = Some(b"1wt.eu".to_vec());
     ctx.ssl = true;
-    ctx.tls_session = Some(TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_256_GCM_SHA384"), key_bits: None, resumed: false, curve: None });
+    ctx.tls_session = Some(TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_256_GCM_SHA384"), key_bits: None, resumed: false, curve: None, faults: Default::default() });
     ctx.front = Some(FrontConn { http_major: 1, received_proxy: false, streams_limit: None });
     ctx
 }

@@ -39,9 +39,10 @@ fn v6(a: SocketAddr) -> Ipv6Addr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ssl {
     pub used: bool,
-    /// It has shown a certificate, which was verified: on this connection, or on an earlier one
-    /// whose session goes on.
+    /// It has shown a certificate: on this connection, or on an earlier one whose session goes on.
     pub cert: Option<Shown>,
+    /// What is wrong with it, by the number of OpenSSL. 0: it was verified.
+    pub fault: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +129,7 @@ impl V2 {
         let mut value = vec![if ssl.used { SSL | cert } else { 0 }];
         // Zero for a certificate that was verified, and only then: a server that looks at
         // nothing else must not take a client without one for a verified one.
-        value.extend_from_slice(&u32::from(ssl.cert.is_none()).to_be_bytes());
+        value.extend_from_slice(&if ssl.cert.is_none() { 1 } else { ssl.fault }.to_be_bytes());
         debug_assert_eq!(value.len(), SSL_FIXED);
         for (kind, v) in more.iter().filter(|(_, v)| v.len() <= MAX_V2_HEADER) {
             push(&mut value, *kind, v);

@@ -698,7 +698,6 @@ sites:
   действуют рядом с `ssl-min-ver`, `ssl-max-ver` и `force-…`, как в HAProxy.
   `force-sslv3`, `force-tlsv10` и `force-tlsv11` — ошибка: UniProxy не говорит на этих версиях.
   Ошибкой названы и те `bind`-параметры, которые меняют, кто войдёт: `ca-verify-file` (второго набора CA нет),
-  `crt-ignore-err` и `ca-ignore-err` (пропуск ошибок пропустил бы непроверенный сертификат),
   `ca-sign-file`, `ca-sign-pass`, `generate-certificates` (выпуск на лету отклонён).
   `no-ca-names` переносится на bind с `verify` и `ca-file` (`client_auth.ca_names: false`); без
   `verify` — предупреждение, ничего не меняется.
@@ -1426,7 +1425,7 @@ sites:
 
 **Поведение собеседника (7.3.3).** `fc_glitches`, `bc_glitches` — сколько раз клиент или сервер нарушил протокол на этом соединении: лишние потоки, сообщения, которые пришлось сбросить. Кадры, разминувшиеся с концом потока, нарушением не считаются. `fc_nb_streams`, `bc_nb_streams` — сколько запросов сейчас на соединении, этот включительно. По HTTP/1.1 и TCP это `0` и `1`: ошибочное сообщение HTTP/1.1 сразу закрывает соединение. Порог, после которого закрывается и соединение HTTP/2 или HTTP/3, — `glitches_threshold` в `limits`.
 
-**Выборки TLS в правилах (7.3.4).** `ssl_c_chain_der` и `ssl_c_r_dn` — цепочка клиента как он её прислал и имя корневого CA, к которому она ведёт. `ssl_s_*` (`ssl_s_der`, `ssl_s_s_dn`, `ssl_s_chain_der` и др.) — сертификат бэкенда; их видят правила `http-response` и журнал, у TCP-правил бэкенда нет. `ssl_bc_sni` — SNI, посланный бэкенду. `ssl_fc_crtname` — имя сертификата, как оно записано в конфигурации. `ssl_fc_cipherlist_bin/hex/str/xxh`, `ssl_fc_extlist_bin`, `ssl_fc_eclist_bin`, `ssl_fc_ecformats_bin`, `ssl_fc_sigalgs_bin`, `ssl_fc_supported_versions_bin`, `ssl_fc_protocol_hello_id` — ClientHello, как его прислал клиент; аргумент `1` убирает GREASE. Прокси хранит ClientHello и цепочки только тогда, когда правило, формат журнала или ACL их читает; иначе рукопожатие ничего лишнего не копирует. `ssl_c_err`, `ssl_c_ca_err` и `ssl_c_ca_err_depth` всегда 0: неверный сертификат срывает рукопожатие раньше правил, а `crt-ignore-err` и `ca-ignore-err` не переносятся.
+**Выборки TLS в правилах (7.3.4).** `ssl_c_chain_der` и `ssl_c_r_dn` — цепочка клиента как он её прислал и имя корневого CA, к которому она ведёт. `ssl_s_*` (`ssl_s_der`, `ssl_s_s_dn`, `ssl_s_chain_der` и др.) — сертификат бэкенда; их видят правила `http-response` и журнал, у TCP-правил бэкенда нет. `ssl_bc_sni` — SNI, посланный бэкенду. `ssl_fc_crtname` — имя сертификата, как оно записано в конфигурации. `ssl_fc_cipherlist_bin/hex/str/xxh`, `ssl_fc_extlist_bin`, `ssl_fc_eclist_bin`, `ssl_fc_ecformats_bin`, `ssl_fc_sigalgs_bin`, `ssl_fc_supported_versions_bin`, `ssl_fc_protocol_hello_id` — ClientHello, как его прислал клиент; аргумент `1` убирает GREASE. Прокси хранит ClientHello и цепочки только тогда, когда правило, формат журнала или ACL их читает; иначе рукопожатие ничего лишнего не копирует. `ssl_c_err`, `ssl_c_ca_err`, `ssl_c_ca_err_depth` и `ssl_c_verify` не равны 0 только у клиента, которого впустили с ошибкой в сертификате (`ignore_errors`, ниже): любая другая ошибка срывает рукопожатие раньше правил.
 
 `client_auth.crl: ./clients.crl.pem` — список отзыва (CRL) этих CA, PEM (`crl-file` в HAProxy).
 Запрос сертификата называет CA файла, как в HAProxy; после commit — новые CA. `client_auth.ca_names: false`
@@ -1435,6 +1434,38 @@ sites:
 с `crl-file` в HAProxy. Просроченный список (`nextUpdate` в прошлом) отказывает всем
 сертификатам, которые он покрывает, как OpenSSL. Файл, который не читается или не разбирается,
 останавливает запуск. Файлы перечитываются при перезагрузке (`HUP`) вместе с сертификатами.
+
+**Впустить с ошибкой (`ignore_errors`, `ignore_ca_errors`).** Клиента с неверным сертификатом можно
+впустить и решить правилом, что ему показать: например, страницу «сертификат истёк».
+`ignore_errors` (bind `crt-ignore-err`) — ошибки сертификата самого клиента, `ignore_ca_errors`
+(`ca-ignore-err`) — тех, что над ним. Не задано — не пропускается ничего.
+
+```yaml
+sites:
+  a.example.com:
+    to: 10.0.0.1:8080
+    client_auth: { ca: clients-ca.pem, crl: clients.crl.pem, ignore_errors: [CERT_HAS_EXPIRED, CERT_REVOKED] }
+    http_request:
+      - redirect location /renew.html if { ssl_c_verify,x509_v_err_str -m str X509_V_ERR_CERT_HAS_EXPIRED } !{ path /renew.html }
+      - deny if { ssl_c_err 23 }
+```
+
+- Ошибки называются как в OpenSSL (`CERT_HAS_EXPIRED` или `X509_V_ERR_CERT_HAS_EXPIRED`) или по
+  номеру. Различаются: `CERT_NOT_YET_VALID`, `CERT_HAS_EXPIRED`, `CERT_REVOKED`, `UNABLE_TO_GET_CRL`,
+  `CRL_HAS_EXPIRED`, `CRL_SIGNATURE_FAILURE`, `DEPTH_ZERO_SELF_SIGNED_CERT`,
+  `SELF_SIGNED_CERT_IN_CHAIN`, `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, `UNABLE_TO_VERIFY_LEAF_SIGNATURE`,
+  `CERT_SIGNATURE_FAILURE`, `INVALID_PURPOSE`. Сертификат неизвестного CA, как и в OpenSSL, даёт две
+  ошибки: `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` и `UNABLE_TO_VERIFY_LEAF_SIGNATURE`; пропустить надо обе.
+- Клиент входит, только если пропускается каждая найденная ошибка. Чего здесь нет в списке
+  (нарушенные ограничения имён, неизвестное критическое расширение), пропускает только `all` в обоих
+  ключах сразу.
+- Что клиент владеет ключом своего сертификата, проверяется всегда: с чужим сертификатом не войти и
+  при `all`. Но при `all` сертификат может выпустить себе кто угодно: имени в нём без правила с
+  `ssl_c_verify` верить нельзя.
+- Ошибку знают правила и журнал: `ssl_c_err` (первая у сертификата клиента), `ssl_c_ca_err` и
+  `ssl_c_ca_err_depth` (первая выше него), `ssl_c_verify` (последняя). Сервер узнаёт её из заголовка
+  PROXY (`proxy_v2`, поле `tls`). Возобновлённая сессия помнит ошибку; в HAProxy `ssl_c_err` у неё 0.
+- У `listen.admin` этих ключей нет.
 
 **Кеш (`cache`).** Кеширует ответы на GET/HEAD по RFC 9111, как секция `cache` HAProxy:
 `size` — объём на поток (обязателен), `max_object` — наибольший ответ (по умолчанию `size/256`,

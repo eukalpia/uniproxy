@@ -885,8 +885,9 @@ fn the_field_on_tls_says_who_was_verified() {
         v2.ssl(ssl, &[(kind::SSL_CN, b"ann")]);
         fields(&v2.done()).get(kind::SSL).unwrap()[..5].to_vec()
     };
-    assert_eq!(of(Ssl { used: true, cert: Some(Shown::Now) }), [7, 0, 0, 0, 0]);
-    assert_eq!(of(Ssl { used: true, cert: Some(Shown::Before) }), [5, 0, 0, 0, 0]);
-    assert_eq!(of(Ssl { used: true, cert: None }), [1, 0, 0, 0, 1]);
-    assert_eq!(of(Ssl { used: false, cert: None }), [0, 0, 0, 0, 1]);
+    assert_eq!(of(Ssl { used: true, cert: Some(Shown::Now), fault: 0 }), [7, 0, 0, 0, 0]);
+    assert_eq!(of(Ssl { used: true, cert: Some(Shown::Before), fault: 0 }), [5, 0, 0, 0, 0]);
+    assert_eq!(of(Ssl { used: true, cert: Some(Shown::Now), fault: 10 }), [7, 0, 0, 0, 10], "it has expired, and was let pass");
+    assert_eq!(of(Ssl { used: true, cert: None, fault: 0 }), [1, 0, 0, 0, 1]);
+    assert_eq!(of(Ssl { used: false, cert: None, fault: 0 }), [0, 0, 0, 0, 1]);
 }

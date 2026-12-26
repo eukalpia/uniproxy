@@ -18,7 +18,7 @@ use fetch_common::{boolean, int, run, s, text};
 const HAPROXY_CLIENT1: &[u8] = include_bytes!("fixtures/haproxy-client1.der");
 
 fn session() -> TlsSession {
-    TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: Some(128), resumed: false, curve: None }
+    TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: Some(128), resumed: false, curve: None, faults: Default::default() }
 }
 
 fn on(curve: &'static str) -> TlsSession {
@@ -306,8 +306,7 @@ fn ssl_c_der_is_the_client_certificate_as_der_and_only_on_tls() {
 }
 
 #[test]
-fn ssl_c_verify_is_zero_on_tls_because_a_failed_check_ends_the_handshake() {
-    // Strict verification: a certificate that fails never reaches the rules, so 0 is the truth.
+fn ssl_c_verify_is_zero_on_tls_for_a_certificate_that_was_verified_and_without_one() {
     let c = tls_with_client_cert(HAPROXY_CLIENT1.to_vec());
     assert_eq!(int(run("ssl_c_verify", &c, &[])), Some(0));
     let no_cert = TestCtx { ssl: true, ..TestCtx::default() };

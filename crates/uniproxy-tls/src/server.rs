@@ -14,6 +14,8 @@ use crate::cert::CertStore;
 use crate::crl_info::Terms;
 use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
+use crate::faults::Ignored;
+use crate::forgiving::Forgiving;
 use crate::params::{CipherOrder, TlsParams};
 use crate::presented::Presented;
 use crate::session_cache::SessionCache;
@@ -65,7 +67,7 @@ pub fn server_config_client_auth(
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let auth = ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None };
+    let auth = ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None, ignored: Ignored::default() };
     let verifier = client_verifier(provider.clone(), &auth, true)?;
     let protocols = crate::alpn_challenge::with_protocol(alpn);
     let mut cfg = ServerConfig::builder_with_provider(provider)
@@ -129,6 +131,9 @@ pub struct ClientAuthPem<'a> {
     /// CAs that complete a chain but are not named to the client (HAProxy `ca-verify-file`): the
     /// request names only the CAs of `ca_pem`. `None`: none.
     pub verify_pem: Option<&'a [u8]>,
+    /// Errors of certificates that keep nobody out (`crt-ignore-err`, `ca-ignore-err`): the connection has them noted
+    /// ([`crate::Negotiated::faults`]). The client has to hold the key of its certificate all the same.
+    pub ignored: Ignored,
 }
 
 /// The full server configuration: versions, suites, curves and tickets from `params`, ALPN, and
@@ -203,29 +208,37 @@ pub(crate) fn client_verifier(
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, Error> {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     let mut roots = rustls::RootCertStore::empty();
-    let mut n = 0;
+    let mut trusted: Vec<CertificateDer<'static>> = Vec::new();
     for der in CertificateDer::pem_slice_iter(c.ca_pem) {
-        roots.add(der.map_err(|e| Error::Pem(e.to_string()))?)?;
-        n += 1;
+        let der = der.map_err(|e| Error::Pem(e.to_string()))?;
+        roots.add(der.clone())?;
+        trusted.push(der);
     }
-    if n == 0 {
+    if trusted.is_empty() {
         return Err(Error::Roots("no CA certificate in the client CA file".into()));
     }
     // The names of the request are those of `ca_pem` alone; `verify_pem` only adds trust anchors.
     let named = roots.subjects();
     if let Some(verify) = c.verify_pem {
         for der in CertificateDer::pem_slice_iter(verify) {
-            roots.add(der.map_err(|e| Error::Pem(e.to_string()))?)?;
+            let der = der.map_err(|e| Error::Pem(e.to_string()))?;
+            roots.add(der.clone())?;
+            trusted.push(der);
         }
     }
-    let mut builder = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+    let roots = Arc::new(roots);
+    let algorithms = provider.signature_verification_algorithms;
+    let mut builder = rustls::server::WebPkiClientVerifier::builder_with_provider(roots.clone(), provider);
     if c.verify_pem.is_some() && ca_names {
         builder = builder.clear_root_hint_subjects().add_root_hint_subjects(named);
     }
-    let mut terms = Terms::default();
-    if let Some(pem) = c.crl_pem {
-        let lists = crate::params::crls_from_pem(pem)?;
-        terms = Terms::of(&lists);
+    let lists = c.crl_pem.map(crate::params::crls_from_pem).transpose()?;
+    let terms = lists.as_deref().map(Terms::of).unwrap_or_default();
+    let forgiving = match c.ignored.is_none() {
+        true => None,
+        false => Some(Forgiving::new(c.ignored, trusted, roots, lists.as_deref(), algorithms)?),
+    };
+    if let Some(lists) = lists {
         // Expired lists are refused: rustls-webpki ignores nextUpdate unless asked.
         builder = builder.with_crls(lists).enforce_revocation_expiration();
     }
@@ -236,7 +249,7 @@ pub(crate) fn client_verifier(
         builder = builder.clear_root_hint_subjects();
     }
     let verifier = builder.build().map_err(|e| Error::Roots(e.to_string()))?;
-    Ok(Arc::new(crate::sigalgs::NotingExpiry::new(verifier, terms)))
+    Ok(Arc::new(crate::sigalgs::NotingClients::new(verifier, terms, forgiving)))
 }
 
 /// A server-side TLS connection on top of an accepted [`TcpStream`].
@@ -318,8 +331,8 @@ impl TlsStream {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
             let cfg = choose(accepted.client_hello().server_name());
-            let cert_expiry = Cell::new(None);
-            let (conn, cert) = crate::tickets::with_cert_expiry(&cert_expiry, || {
+            let shown = Cell::new(None);
+            let (conn, cert) = crate::tickets::with_shown(&shown, || {
                 Presented::by(|| accepted.into_connection(cfg))
             });
             let conn = match conn {
@@ -335,7 +348,7 @@ impl TlsStream {
             let eng = Box::new(
                 Engine::new(tcp, rustls::Connection::from(conn))
                     .presenting(cert)
-                    .with_cert_expiry(cert_expiry.get())
+                    .with_shown(shown.get())
                     .with_hello(hello),
             );
             eng.handshake().await?;
