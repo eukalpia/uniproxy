@@ -129,22 +129,22 @@ fn last_words() -> (Vec<Vec<u8>>, Option<std::io::ErrorKind>) {
     datagrams::send(s.as_fd(), None, b"hello", 5).unwrap();
     // (It takes a moment until the system says that nobody is there, and looking would take the answer.)
     std::thread::sleep(Duration::from_millis(100));
-    let (mut room, mut heard) = (Room::default(), Vec::new());
+    let (mut room, mut heard, mut failed) = (Room::default(), Vec::new(), None);
     for _ in 0..3 {
         match room.recv(s.as_fd()) {
             Ok((pieces, _)) => heard.extend((0..pieces).map(|i| room.get(i).bytes.to_vec())),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(e) => return (heard, Some(e.kind())),
+            Err(e) => assert!(failed.replace(e.kind()).is_none(), "it is told once"),
         }
         if let Some(e) = room.failed() {
-            assert!(room.failed().is_none(), "it is told once");
-            return (heard, Some(e.kind()));
+            assert!(failed.replace(e.kind()).is_none(), "it is told once");
         }
     }
-    (heard, None)
+    (heard, failed)
 }
 
-/// Both are told, whatever comes with one call.
+/// Both are told, whatever comes with one call and in which order: Linux says the error first, and what had come before it with the
+/// next call.
 #[test]
 fn an_error_that_comes_after_datagrams_is_not_lost() {
     // (A process that another test is just starting has a copy of the server's socket for a moment: then there is no

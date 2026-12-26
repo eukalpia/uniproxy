@@ -51,8 +51,14 @@ impl Strangers {
     }
 
     /// Has another thread end one, if it has more than twice as many as this one. (With about as many on both it is
-    /// cheaper to end one here.) False: there is no such thread.
-    pub fn end_one_elsewhere(&self, thread: usize) -> bool {
+    /// cheaper to end one here.) False: there is no such thread, or so many as `most_wanted` are to end already.
+    ///
+    /// It is told first, and only then its place is taken: so there are never more places than the limit and what is
+    /// [`wanted`](Self::wanted), whoever looks.
+    pub fn end_one_elsewhere(&self, thread: usize, most_wanted: usize) -> bool {
+        if self.wanted() >= most_wanted {
+            return false;
+        }
         let Some(most) = self.others(thread).max_by_key(|t| t.left()) else { return false };
         if most.left() <= self.0[thread].left().saturating_mul(2) {
             return false;
@@ -67,6 +73,11 @@ impl Strangers {
             Ok(_) => true,
             Err(_) => false,
         }
+    }
+
+    /// How many `thread` is to end.
+    pub fn wanted_of(&self, thread: usize) -> u32 {
+        self.0[thread].wanted.load(SeqCst)
     }
 
     /// How many are to end on all threads.
@@ -101,14 +112,15 @@ mod tests {
     #[test]
     fn the_thread_with_the_most_is_asked_and_never_for_more_than_it_has() {
         let all = Strangers::new(3);
-        assert!(!all.elsewhere(0) && !all.end_one_elsewhere(0));
+        assert!(!all.elsewhere(0) && !all.end_one_elsewhere(0, 100));
         all.are(1, 2);
         all.are(2, 5);
         assert!(all.elsewhere(0) && all.elsewhere(1));
         let wanted = |all: &Strangers| [0, 1, 2].map(|i| all.0[i].wanted.load(Relaxed));
-        assert!((0..7).all(|_| all.end_one_elsewhere(0)));
+        assert!((0..7).all(|_| all.end_one_elsewhere(0, 100)));
         assert_eq!((wanted(&all), all.wanted()), ([0, 2, 5], 7));
-        assert!(!all.elsewhere(0) && !all.end_one_elsewhere(0));
+        assert!(!all.elsewhere(0) && !all.end_one_elsewhere(0, 100));
+        assert_eq!((all.wanted_of(1), all.wanted_of(2)), (2, 5));
         all.have_ended(2, 5);
         all.are(2, 0);
         assert_eq!(all.wanted(), 2);
@@ -119,9 +131,18 @@ mod tests {
         let all = Strangers::new(2);
         all.are(0, 4);
         all.are(1, 8);
-        assert!(!all.end_one_elsewhere(0));
+        assert!(!all.end_one_elsewhere(0, 100));
         all.are(1, 9);
-        assert!(all.end_one_elsewhere(0));
-        assert!(!all.end_one_elsewhere(0), "that one is counted");
+        assert!(all.end_one_elsewhere(0, 100));
+        assert!(!all.end_one_elsewhere(0, 100), "that one is counted");
+    }
+
+    #[test]
+    fn no_more_are_told_at_a_time_than_may_be() {
+        let all = Strangers::new(2);
+        all.are(1, 50);
+        assert_eq!((0..10).filter(|_| all.end_one_elsewhere(0, 3)).count(), 3);
+        all.have_ended(1, 1);
+        assert!(all.end_one_elsewhere(0, 3) && !all.end_one_elsewhere(0, 3));
     }
 }

@@ -467,9 +467,14 @@ fn a_flood_on_all_threads_leaves_new_clients_their_turn() {
     let (stop, addrs) = (Arc::new(AtomicUsize::new(0)), p.addrs.clone());
     let floods: Vec<JoinHandle<()>> = (0..4)
         .map(|i| {
-            let (stop, addrs) = (stop.clone(), addrs.clone());
+            let (stop, addrs, passed, heard) = (stop.clone(), addrs.clone(), p.listener.clone(), s.count.clone());
             std::thread::spawn(move || {
                 while stop.load(Ordering::Relaxed) == 0 {
+                    // (A server that is seconds behind answers when the places have gone to others, and nobody is served.)
+                    if passed.counts().passed().0 as usize > heard.load(Ordering::Relaxed) + 10 {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
                     // (Most of it goes to one of them.)
                     (0..5).for_each(|n| assert!(client(addrs[if n < 4 { 0 } else { i }]).0.send(b"flood").is_ok()));
                     std::thread::sleep(Duration::from_millis(1));
@@ -486,7 +491,8 @@ fn a_flood_on_all_threads_leaves_new_clients_their_turn() {
             c.0.send(b"hello").unwrap();
             c.0.recv(&mut [0; 64]).is_ok()
         });
-        assert!(served, "client {i}");
+        let lost = Lost::ALL.map(|(why, name)| (name, p.lost(why)));
+        assert!(served, "client {i}: lost {lost:?}, {:?} passed, {} evicted, {} open", p.listener.counts().passed(), p.listener.counts().evicted(), p.gate.open());
         talk.push(c);
     }
     assert!(p.gate.open() <= 64 + 8, "{}", p.gate.open());

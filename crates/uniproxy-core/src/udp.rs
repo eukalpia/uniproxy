@@ -106,8 +106,9 @@ const ATTEMPTS: usize = 4;
 const SHUNNED: Duration = Duration::from_secs(5);
 /// Sessions that end in one go. The others have their turn between.
 const AT_ONCE: usize = 256;
-/// So many more than `max_sessions` there may be for a moment: another thread is about to end as many.
-const AHEAD: u32 = 32;
+/// So many more than `max_sessions` there may be for a moment, an eighth of it between these two: other threads are about to
+/// end as many.
+const AHEAD: (u32, u32) = (4, 32);
 
 thread_local! {
     /// Room for what comes. The listeners of a thread and their sessions share it, one after another.
@@ -380,6 +381,8 @@ impl Here {
         if rt::shutdown_requested() || !gate.enabled() {
             return lost(Lost::Closed);
         }
+        // A thread that has a flood gives the places that others were promised before it looks for one of its own.
+        self.give_up(AT_ONCE as u32);
         // Before anything else, for a flood is to cost little.
         let place = gate.try_enter();
         if place.is_none() && self.table.borrow().unanswered().is_none() && !self.of.strangers.elsewhere(self.thread) {
@@ -459,36 +462,51 @@ impl Here {
     fn make_room(&self) -> Option<Open> {
         let Settings { gate, .. } = &self.of.settings;
         let most = gate.max_connections();
-        if let Some(place) = gate.enter_ahead((most / 8).clamp(1, AHEAD))
-            && self.of.strangers.end_one_elsewhere(self.thread)
-        {
-            return Some(place);
+        if gate.enabled() && self.of.strangers.end_one_elsewhere(self.thread, (most / 8).clamp(AHEAD.0, AHEAD.1) as usize) {
+            return gate.enter_instead();
         }
-        let live = self.table.borrow().unanswered().cloned()?;
         // The place goes from hand to hand: given back, it would be anybody's.
-        let place = live.guards.place.take();
-        self.end(&live, "RD");
-        self.counts().evicted();
+        let place = self.end_unanswered()?.guards.place.take();
         if gate.open() <= most as usize + self.of.strangers.wanted() {
             return place;
         }
-        // (There may be fewer than there are: the limit was changed.)
+        // There are more than there may be: the limit was changed, or two threads were at it at the same moment. So another one
+        // goes as well, and not the one who has just come.
+        if self.end_unanswered().is_some() {
+            return place;
+        }
         drop(place);
         gate.try_enter()
+    }
+
+    /// Ends the session that has been silent for the longest time of those without an answer, if there is one here.
+    fn end_unanswered(&self) -> Option<Rc<Live>> {
+        let live = self.table.borrow().unanswered().cloned()?;
+        self.end(&live, "RD");
+        self.counts().evicted();
+        Some(live)
     }
 
     /// Ends sessions whose places the other threads have given to their clients.
     async fn give_way(self: Rc<Self>) {
         loop {
-            let n = self.of.strangers.are_wanted(self.thread).await.min(AT_ONCE as u32);
-            for _ in 0..n {
-                // (None: they have been answered meanwhile. Then there is one more than the limit until somebody goes.)
-                let Some(live) = self.table.borrow().unanswered().cloned() else { break };
-                self.end(&live, "RD");
-                self.counts().evicted();
-            }
-            self.of.strangers.have_ended(self.thread, n);
+            self.of.strangers.are_wanted(self.thread).await;
+            self.give_up(AT_ONCE as u32);
             rt::yield_now().await;
+        }
+    }
+
+    /// The same at once, `most` of them.
+    fn give_up(&self, most: u32) {
+        let n = self.of.strangers.wanted_of(self.thread).min(most);
+        for _ in 0..n {
+            // (None: they have been answered meanwhile. Then there is one more than the limit until somebody goes.)
+            if self.end_unanswered().is_none() {
+                break;
+            }
+        }
+        if n > 0 {
+            self.of.strangers.have_ended(self.thread, n);
         }
     }
 

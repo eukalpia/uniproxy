@@ -212,6 +212,8 @@ fn a_program_is_looked_for_where_the_process_will_be() {
         assert!(e.contains(why) && e.contains("(run.chroot)"), "{command}: {e}");
     }
     let here = |command: &str| ExternalProbe { command: command.into(), path: "/usr/bin:/bin".into() }.find(None);
-    assert_eq!(here("sh"), Ok("/bin/sh".into()));
+    // (On many systems `/bin` is `/usr/bin` by now, and the first directory that has it counts.)
+    let first = ["/usr/bin/sh", "/bin/sh"].into_iter().find(|path| std::path::Path::new(path).exists()).unwrap();
+    assert_eq!(here("sh"), Ok(first.into()));
     assert!(here("no-such-program-at-all").is_err());
 }
