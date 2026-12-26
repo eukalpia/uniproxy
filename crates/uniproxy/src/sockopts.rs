@@ -109,7 +109,7 @@ pub(crate) fn accepted_opts(o: &ListenOptions) -> StreamOpts {
     StreamOpts {
         keepalive: o.keepalive.as_ref().map(keepalive),
         nolinger: o.nolinger,
-        user_timeout: o.tcp_user_timeout.map(|d| d.as_millis() as u32),
+        user_timeout: o.tcp_user_timeout.map(|d| u32::try_from(d.as_millis()).unwrap_or(u32::MAX)),
     }
 }
 
@@ -181,18 +181,18 @@ fn to_servers(config: &Config) -> impl Iterator<Item = (String, &ServerSocket)> 
         });
         proxies.map(move |p| (site.key().into_owned(), &p.server_socket, &p.backends))
     });
-    let of_listeners = config.streams().enumerate().map(|(i, t)| {
+    let of_listeners = config.streams().enumerate().flat_map(|(i, t)| {
         let whose = i.checked_sub(config.tcp.len()).map_or_else(|| format!("tcp listener {}", i + 1), |i| format!("udp listener {}", i + 1));
-        (whose, &t.pool.server_socket, &t.pool.backends)
+        t.pools().map(move |pool| (whose.clone(), &pool.server_socket, &pool.backends))
     });
     of_sites.chain(of_listeners).flat_map(|(whose, route, servers)| {
         servers.iter().map(move |b| b.socket_as(route)).filter(|s| **s != ServerSocket::default()).map(move |s| (whose.clone(), s))
     })
 }
 
-/// The rights of root that these connections need.
-pub(crate) fn servers_need(config: &Config) -> Rights {
-    let mut need = Rights::default();
+/// The rights of root that a process needs which makes these connections. `marks`: and which marks packets.
+pub(crate) fn rights(config: &Config, marks: bool) -> Rights {
+    let mut need = Rights { net_admin: marks, ..Rights::default() };
     for (_, s) in to_servers(config) {
         let ports = s.source.map(|s| s.ports.map_or(s.addr.port(), |(first, _)| first));
         // (A client may come from such a port itself.)
@@ -281,6 +281,27 @@ mod tests {
             true => assert_eq!(lowat, Ok(())),
             false => assert!(lowat.unwrap_err().starts_with("limits.sockets.server: "), ""),
         }
+    }
+
+    #[test]
+    fn the_rights_are_those_of_every_pool_and_of_the_rules_together() {
+        let of = |route: &str, marks: bool| {
+            let text = format!(
+                "tcp:\n  - listen: \":25\"\n    to: \"10.0.0.1:25\"\n    routes:\n      - {{ if: \"{{ src 10.0.0.0/8 }}\", name: near, to: \"10.0.0.2:25\", server_socket: {route} }}\n"
+            );
+            rights(&uniproxy_config::from_yaml(&text, "t.yaml").unwrap_or_else(|e| panic!("{e:?}")), marks)
+        };
+        assert_eq!(of("{ tfo: true }", false), Rights::default());
+        assert_eq!(of("{ interface: eth1 }", true), Rights { net_raw: true, net_admin: true, ..Rights::default() });
+        assert_eq!(of("{ source: \"10.0.0.9:1000\" }", false), Rights { net_bind_service: true, ..Rights::default() });
+        // (Only Linux says which are for everybody.)
+        assert_eq!(of("{ congestion_control: no-such }", false).net_admin, cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn a_very_long_timeout_is_not_a_short_one() {
+        let of = |days: u64| accepted_opts(&ListenOptions { tcp_user_timeout: Some(std::time::Duration::from_secs(days * 86400)), ..ListenOptions::default() }).user_timeout;
+        assert_eq!([of(1), of(49), of(50), of(100)], [Some(86_400_000), Some(4_233_600_000), Some(u32::MAX), Some(u32::MAX)]);
     }
 
     #[test]

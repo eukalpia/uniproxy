@@ -346,7 +346,7 @@ impl Services {
     /// What of the rights of root the rules and the servers of `config` need while it runs.
     pub(crate) fn rights(&self, config: &Config) -> Rights {
         let marks = self.http.as_ref().is_some_and(|h| h.svc.marks_packets()) || self.tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.marks_packets()));
-        Rights { net_admin: marks, ..sockopts::servers_need(config) }
+        sockopts::rights(config, marks)
     }
 
     /// Whether this process, as the user that it runs as from now on, has these rights.
