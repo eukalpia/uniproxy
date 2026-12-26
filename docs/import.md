@@ -392,6 +392,37 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 условие `monitor fail`, и `return status 200` для `{ pathq -m str <uri> }`. Такие запросы, в
 отличие от HAProxy, попадают в журнал. Несколько строк `monitor fail unless` — ошибка.
 
+## `stats enable`, `stats uri` и остальные
+
+Страница статистики секции становится маршрутом `stats` (см. `docs/config.md`):
+
+| HAProxy | UniProxy |
+|---|---|
+| `stats enable` в `frontend`, `listen` | первый маршрут каждого сайта фронтенда, после `http-request` и `http-request redirect` |
+| то же в `backend` | маршрут с условием каждого `use_backend` на этот бэкенд, перед маршрутом на серверы; `http-request` бэкенда — его правила. Бэкенду, где есть только страница, серверы не нужны |
+| то же в `defaults` | у каждой секции. Первая своя строка `stats` в секции отменяет все из `defaults`, как в HAProxy |
+| `stats uri` | `uri`; без него `/haproxy?stats` |
+| `stats auth`, `stats realm` | список `stats-<секция>` в `userlists` (пароли открытым текстом, с предупреждением) и правило `auth realm ...` маршрута |
+| `stats http-request` | правила `http_request` маршрута |
+| `stats admin if\|unless` | `admin` |
+| `stats scope` | `scope`: `web` → `http` и `https` по его `bind`, бэкенд — имя маршрута, секция TCP — `tcp:<адрес>`, `.` — сама секция |
+| `stats refresh`, `show-node`, `show-desc`, `show-legends`, `show-version`, `hide-version` | `refresh`, `node`, `description`, `legends`, `version` |
+
+Если в конфиге есть страница, серверы сохраняют имена из `haproxy.cfg`.
+
+О чём предупреждает:
+
+- страница без `stats auth`, без `stats http-request` и без условия по адресу получает `public: true`: её видят все;
+- `stats admin` на такой странице не переносится: менять серверы мог бы кто угодно;
+- **`listen stats` со своим адресом (`bind :8404`) рядом с другим фронтендом HTTP не переносится**: UniProxy слушает
+  один адрес HTTP и один HTTPS. Остальной конфиг переносится. Поставьте маршрут `stats` на нужный сайт или
+  включите `listen.admin`. Рядом с TCP-секциями и с фронтендом только на HTTPS такая секция переносится;
+- `stats show-modules`: счётчиков модулей HAProxy нет; `show-legends` не показывает адреса серверов и cookie;
+- `redirect` (не `http-request redirect`) в HAProxy на страницу не действует, здесь перенаправляет и её;
+- имя в `scope`, которого нет в статистике.
+
+Скрипту, который шлёт форму HAProxy (`s=...&action=...&b=...`), нужен ещё `token` из формы на странице.
+
 ## `anonkey`, `harden.reject-privileged-ports`
 
 `anonkey N` — `run.anon_key: N`. `harden.reject-privileged-ports.tcp on` и `.quic on` — первое
@@ -440,7 +471,7 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 | `.if`, `.endif`, `.notice` | препроцессор: результат зависит от окружения |
 | `peers`, `ring` и др. секции | не поддержаны |
 | `monitor-uri`, `monitor` | ответ на мониторинг не переносится |
-| `stats` и административный сокет | панели и сокеты UniProxy не переносит (предупреждение) |
+| `stats socket`, `stats timeout`, `stats maxconn` | сокета управления нет, его место занимает `listen.admin` (предупреждение) |
 | `option tcplog` | TCP-журнал не переносится (предупреждение) |
 
 ## Тесты
