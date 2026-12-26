@@ -352,6 +352,8 @@ def doors(stand, until):
                 socket.create_connection(("127.0.0.1", stand.third), 1).close()
             except ConnectionRefusedError:
                 break
+            except TimeoutError:
+                pass  # пакет попал на сокет, который как раз закрывается; ядро повторит его только через секунду
             except OSError as e:
                 stand.wrong.append(f"порт, которого нет в конфиге, не закрыт: {type(e).__name__}")
                 break
