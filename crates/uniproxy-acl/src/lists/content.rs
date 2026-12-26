@@ -99,8 +99,8 @@ impl Content {
         Ok(())
     }
 
-    /// Matches the list in one more way. The entries have to be patterns in that way too.
-    pub(super) fn add_way(&mut self, way: Way) -> Result<(), String> {
+    /// What it takes to match these entries in one more way. They have to be patterns in that way too.
+    pub(super) fn index_for(&self, way: Way) -> Result<Index, String> {
         let mut index = way.index();
         let mut entries: Vec<(At, &Entry)> = self.placed().collect();
         entries.sort_by_key(|(at, _)| at.seq);
@@ -108,9 +108,13 @@ impl Content {
             index.add(way.parse(&e.key)?, at);
         }
         index.loaded();
+        Ok(index)
+    }
+
+    /// Matches the list in one more way, with an [index](Content::index_for) of what is in it now.
+    pub(super) fn add_way(&mut self, way: Way, index: Index) {
         self.indexes.push((way, index));
         self.loaded = self.size();
-        Ok(())
     }
 
     /// To be called after many entries have been added.

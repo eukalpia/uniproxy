@@ -108,7 +108,14 @@ impl List {
         if let Some(i) = changes.ways.iter().position(|w| *w == way) {
             return Ok(i);
         }
-        self.content.write(|c| c.add_way(way)).map_err(|e| format!("'{}': {e}", self.name))?;
+        // A version that is being prepared may come into force, so it is matched in every way as well.
+        let failed = |e| format!("'{}': {e}", self.name);
+        let index = self.content.read(|c| c.index_for(way)).map_err(failed)?;
+        let prepared: Vec<_> = changes.prepared.iter().map(|(_, c)| c.index_for(way)).collect::<Result<_, _>>().map_err(failed)?;
+        self.content.write(|c| c.add_way(way, index));
+        for ((_, content), index) in changes.prepared.iter_mut().zip(prepared) {
+            content.add_way(way, index);
+        }
         changes.ways.push(way);
         Ok(changes.ways.len() - 1)
     }
@@ -155,38 +162,54 @@ impl List {
         }
     }
 
-    /// Runs `change` on a version, or on the one in use.
-    fn change<R>(&self, version: Option<u32>, change: impl FnOnce(&mut Content) -> R) -> Result<R, String> {
+    /// Runs `change` on a version, or on the one in use. It hears in which ways the list is matched, which stays so
+    /// until it is done.
+    fn change<R>(&self, version: Option<u32>, change: impl FnOnce(&mut Content, &[Way]) -> R) -> Result<R, String> {
         let mut changes = self.changes();
+        let Changes { ways, version: in_use, prepared, .. } = &mut *changes;
         match version {
-            Some(v) if v != changes.version => match changes.prepared.iter_mut().find(|(n, _)| *n == v) {
-                Some((_, c)) => Ok(change(c)),
+            Some(v) if v != *in_use => match prepared.iter_mut().find(|(n, _)| *n == v) {
+                Some((_, c)) => Ok(change(c, ways)),
                 None => Err(no_version(v)),
             },
-            _ => Ok(self.content.write(change)),
+            _ => Ok(self.content.write(|c| change(c, ways))),
         }
     }
 
     /// Adds entries. The ones before the first that is no pattern stay added.
     pub fn add<'a>(&self, version: Option<u32>, entries: impl IntoIterator<Item = (&'a [u8], &'a [u8])>) -> Result<(), String> {
-        let ways = self.changes().ways.clone();
+        let mut ways = self.changes().ways.clone();
         let mut entries = entries.into_iter();
         loop {
-            let mut wrong = None;
-            let mut batch = Vec::new();
-            for (key, value) in entries.by_ref().take(BATCH) {
-                match Ready::new(key, value, &ways) {
-                    Ok(r) => batch.push(r),
-                    Err(e) => {
-                        wrong = Some(e);
-                        break;
+            let next: Vec<_> = entries.by_ref().take(BATCH).collect();
+            let wrong = loop {
+                let mut wrong = None;
+                let mut batch = Vec::new();
+                for (key, value) in &next {
+                    match Ready::new(key, value, &ways) {
+                        Ok(r) => batch.push(r),
+                        Err(e) => {
+                            wrong = Some(e);
+                            break;
+                        }
                     }
                 }
-            }
-            if batch.is_empty() {
-                return wrong.map_or(Ok(()), Err);
-            }
-            self.change(version, |c| batch.into_iter().try_for_each(|r| c.add(r)))??;
+                if batch.is_empty() {
+                    return wrong.map_or(Ok(()), Err);
+                }
+                // They are made ready before the others have to wait. If the list is matched in another way meanwhile,
+                // they are not ready for that one.
+                let more = self.change(version, |c, now| {
+                    if *now != *ways {
+                        return Ok(Some(now.to_vec()));
+                    }
+                    batch.into_iter().try_for_each(|r| c.add(r)).map(|()| None)
+                })??;
+                match more {
+                    Some(now) => ways = now,
+                    None => break wrong,
+                }
+            };
             if let Some(e) = wrong {
                 return Err(e);
             }
@@ -281,9 +304,8 @@ impl List {
 
     /// Removes all entries of a version, or of the one in use.
     pub fn clear(&self, version: Option<u32>) -> Result<(), String> {
-        let empty = Content::new(&self.changes().ways);
         // The old entries are freed after the lock is given back.
-        self.change(version, |c| std::mem::replace(c, empty)).map(drop)
+        self.change(version, |c, ways| std::mem::replace(c, Content::new(ways))).map(drop)
     }
 
     /// The version in use, and the last one that was begun.
