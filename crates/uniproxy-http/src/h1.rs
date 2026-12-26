@@ -155,9 +155,10 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
         // `proto` decides before anything else: `h1` refuses the preface, `h2` refuses a request line.
         let preface = first && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice());
         let refused = match conn.proto {
+        // Over TLS the handshake has settled the protocol (RFC 9113 3.3), and it was not this one.
             Some(uniproxy_config::model::HttpProto::H1) => preface,
             Some(uniproxy_config::model::HttpProto::H2) => first && !preface,
-            None => false,
+            None => preface && conn.tls.is_some(),
         };
         if refused {
             let page = w.svc.errors.generated(None, 400, &[], true);
