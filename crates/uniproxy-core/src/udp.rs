@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -116,7 +117,10 @@ pub async fn serve(sock: Sock, listener: Arc<Listener>, thread: usize, picker: P
     if let Some(kin) = kin {
         here.take_in(kin).await;
     }
-    let sweeper = rt::spawn(here.clone().sweep());
+    // (Not before: whoever had the socket until now may read each datagram by itself.)
+    datagrams::take_in_pieces(here.io.sock(), true);
+    let sweeping = here.clone();
+    let sweeper = rt::spawn(async move { rt::keep_running("the end of silent UDP sessions", LAST_WORDS, || sweeping.clone().sweep()).await });
     while rt::until_shutdown(pin!(here.take())).await.is_some() {}
     match kin.map(|kin| (kin.after(here.addr), kin)) {
         Some((After::Followed, kin)) => {
@@ -155,7 +159,6 @@ struct Here {
 
 impl Here {
     fn new(sock: Sock, of: Arc<Listener>, thread: usize, picker: Picker, meter: Meter, journal: Option<Journal>) -> io::Result<Rc<Here>> {
-        datagrams::take_in_pieces(&sock, true);
         datagrams::may_be_cut(&sock);
         let (addr, door) = (sock::local_addr(&sock)?, Door::of(&of.settings.gate));
         Ok(Rc::new(Here {
@@ -189,9 +192,16 @@ impl Here {
     async fn take(self: &Rc<Self>) {
         let got = self.io.read_all(|fd| ROOM.with_borrow_mut(|room| room.recv(fd))).await;
         match got {
-            Ok(pieces) => ROOM.with_borrow(|room| (0..pieces).for_each(|i| self.from_client(&room.get(i)))),
+            Ok(pieces) => ROOM.with_borrow(|room| (0..pieces).for_each(|i| self.alone(|| self.from_client(&room.get(i))))),
             // Out of memory, or the like. The socket is as good as before.
             Err(_) => rt::sleep(Duration::from_millis(10)).await,
+        }
+    }
+
+    /// A bug that some datagrams run into costs these and no others: nobody else reads the socket.
+    fn alone(&self, work: impl FnOnce()) {
+        if catch_unwind(AssertUnwindSafe(work)).is_err() {
+            self.counts().lost(Lost::Refused, 1);
         }
     }
 

@@ -161,7 +161,7 @@ impl Live {
             let got = self.io.read_all(|fd| ROOM.with_borrow_mut(|room| room.recv(fd))).await;
             match got {
                 Ok(pieces) => {
-                    ROOM.with_borrow(|room| (0..pieces).for_each(|i| here.down(&self, &room.get(i))));
+                    ROOM.with_borrow(|room| (0..pieces).for_each(|i| here.alone(|| here.down(&self, &room.get(i)))));
                     if self.has_all_answers() {
                         return here.end(&self, "--");
                     }

@@ -8,6 +8,7 @@ use uniproxy_config::model::{
 
 pub fn config(sites: Vec<Site>) -> Config {
     Config {
+        udp: Vec::new(),
         spoe: Vec::new(),
         http_errors: Vec::new(),
         fastcgi_apps: Vec::new(),
