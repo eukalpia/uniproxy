@@ -76,6 +76,11 @@ fn listen(svc: Arc<HttpService>, tls: TlsConfigs) -> SocketAddr {
 
 /// One request; `Err` when the TLS handshake fails.
 async fn request(pki: &Pki, addr: SocketAddr, sni: Option<&str>, host: &str, with_cert: bool) -> Result<Vec<u8>, String> {
+    answer(pki, addr, sni, with_cert, format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")).await
+}
+
+/// The answer to `req`, the last request of its connection.
+async fn answer(pki: &Pki, addr: SocketAddr, sni: Option<&str>, with_cert: bool, req: String) -> Result<Vec<u8>, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(pki.server_cert_der.clone()).unwrap();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -92,7 +97,6 @@ async fn request(pki: &Pki, addr: SocketAddr, sni: Option<&str>, host: &str, wit
     let tcp = TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
     let name = ServerName::try_from(sni.unwrap_or("a.test").to_string()).unwrap();
     let c = TlsClientStream::connect(tcp, name, Arc::new(cfg)).await.map_err(|e| e.to_string())?;
-    let req = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     c.send_all(Buf::from_vec(req.into_bytes())).await.0.map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     let mut buf = rt::buf_pool().get();
@@ -169,5 +173,33 @@ fn the_rules_see_the_session_and_the_certificate_that_the_client_is_shown() {
         let shown: String = pki.server_cert_der.iter().map(|b| format!("{b:02x}")).collect();
         assert!(said.ends_with(&format!("{shown} x25519")), "{said}");
         assert!(said.contains("\r\nx-names: rcgen self signed cert,x25519,\r\n"), "{said}");
+    });
+}
+
+/// Who shows a certificate is known by it: a form of the statistics page is good for whom the page was made.
+#[test]
+fn a_form_of_the_statistics_is_for_the_certificate_that_the_page_was_shown_to() {
+    rt::block_on(async {
+        let (ann, other) = (pki(), pki());
+        let cas = format!("{}{}", ann.ca_pem, other.ca_pem);
+        let mut tls = TlsConfigs::new(server_config(ann.store.clone(), ALPN).unwrap());
+        tls.add("m.test", asking(&ann, &cas, true));
+        // (The same server, seen by another client.)
+        let bob = Pki { server_cert_der: ann.server_cert_der.clone(), ..other };
+        let yaml = "sites:\n  m.test:\n    client_auth: { ca: /unused.pem }\n    routes:\n      - stats: { uri: /stats, admin: [\"if { ssl_c_used }\"] }\n      - { name: api, path: /*, health: off, to: [{ addr: \"127.0.0.1:1\", name: web1 }] }\n";
+        let svc = service(yaml, HttpOptions::default());
+        svc.show_statistics(Arc::new(uniproxy_admin::StatsKeeper::new(vec![svc.overview()], 1))).unwrap();
+        let p = listen(svc, tls);
+        let ask = async |who: &Pki, line: &str, body: &str| {
+            let req = format!("{line} HTTP/1.1\r\nHost: m.test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            String::from_utf8(answer(who, p, Some("m.test"), true, req).await.expect("an answer")).unwrap()
+        };
+        let page = ask(&ann, "GET /stats", "").await;
+        let token = page.split_once("name=\"token\" value=\"").expect("a form").1.split_once('"').unwrap().0;
+        let form = format!("s=web1&b=api&action=drain&token={token}");
+        for (who, told) in [(&bob, ";st=DENY"), (&ann, ";st=DONE")] {
+            let said = ask(who, "POST /stats", &form).await;
+            assert!(said.starts_with("HTTP/1.1 303") && said.contains(told), "{told}: {said}");
+        }
     });
 }
