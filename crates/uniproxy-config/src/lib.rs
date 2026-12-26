@@ -16,6 +16,7 @@ mod decode;
 mod error;
 pub mod log_routes;
 mod schema_json;
+mod snippets;
 pub mod stats_guard;
 mod syntax;
 
@@ -30,7 +31,7 @@ pub fn from_yaml(src: &str, file_name: &str) -> Result<Config, Vec<ConfigError>>
     let mut diags = Diags::new(file_name);
     let root = syntax::parse(src, &mut diags);
     let config = match root {
-        Some(root) if !diags.is_full() => decode::decode(&root, &mut diags),
+        Some(root) if !diags.is_full() => decode::decode(&snippets::expand(root, &mut diags), &mut diags),
         _ => None,
     };
     if diags.has_errors() {

@@ -60,6 +60,7 @@ mod names;
 mod server_ids;
 mod replace;
 mod signed;
+mod snippets;
 mod ssi;
 mod server_cookie;
 mod server_options;

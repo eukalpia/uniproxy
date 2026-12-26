@@ -61,6 +61,9 @@
           "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$",
           "type": "string"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "level": {
           "default": "alert",
           "description": "Самый серьёзный уровень, который уходит письмом. alert: письма о падении серверов.",
@@ -267,6 +270,9 @@
               "$ref": "#/$defs/duration",
               "description": "HTTP/2: сервер, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
             },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "max_connections": {
               "maximum": 10000000,
               "minimum": 1,
@@ -329,6 +335,9 @@
                     "pattern": "^(0x[0-9a-fA-F]{1,2}|[0-9]{1,3})$"
                   },
                   "type": "object"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "send": {
                   "description": "Поля о клиенте, HAProxy proxy-v2-options: tls — был ли TLS и проверен ли сертификат, tls_cn — имя из сертификата клиента, tls_cipher — шифр, cert_sig_alg и cert_key_alg — подпись и ключ показанного сертификата, authority — имя из SNI, checksum — CRC32C, unique_id.",
@@ -465,6 +474,9 @@
           "minItems": 1,
           "type": "array"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "key": {
           "description": "PEM ключа к cert.",
           "minLength": 1,
@@ -565,6 +577,9 @@
           "pattern": "^[A-Za-z0-9_-]+$",
           "type": "string"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "len": {
           "maximum": 4096,
           "minimum": 1,
@@ -614,6 +629,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "name": {
               "description": "Имя кодировки, например utf-8; off — ничего не добавлять.",
               "pattern": "^[A-Za-z0-9_.:-]{1,40}$",
@@ -793,6 +811,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "verify": {
           "default": "required",
           "enum": [
@@ -844,6 +865,9 @@
         "httponly": {
           "default": false,
           "type": "boolean"
+        },
+        "import": {
+          "$ref": "#/$defs/import"
         },
         "indirect": {
           "default": false,
@@ -931,6 +955,9 @@
           "default": false,
           "description": "Временный сертификат делается с ключом из keytype и curves.",
           "type": "boolean"
+        },
+        "import": {
+          "$ref": "#/$defs/import"
         },
         "ips": {
           "description": "IP-адреса как IP SAN (RFC 8738).",
@@ -1103,6 +1130,9 @@
               "description": "Имена с точкой в начале отдаются. /.well-known/ отдаётся всегда.",
               "type": "boolean"
             },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "index": {
               "anyOf": [
                 {
@@ -1213,6 +1243,9 @@
               },
               "type": "array"
             },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "route": {
               "description": "Имя маршрута (name), серверы которого спрашивают.",
               "pattern": "^[A-Za-z0-9_.-]{1,64}$",
@@ -1276,6 +1309,9 @@
         "acme_eab": {
           "additionalProperties": false,
           "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "key_id_file": {
               "description": "Файл с ключом EAB (key id), одна строка ASCII (eab-key-id в HAProxy).",
               "minLength": 1,
@@ -1350,6 +1386,9 @@
                 "description": "Путь сертификата так, как он записан в certs, default_cert или у сайта.",
                 "minLength": 1,
                 "type": "string"
+              },
+              "import": {
+                "$ref": "#/$defs/import"
               },
               "issuer": {
                 "description": "PEM издателя, если его нет в цепочке.",
@@ -1437,6 +1476,9 @@
           "$ref": "#/$defs/certRef",
           "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}."
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "issuers": {
           "description": "Каталог (или файл) с цепочками (issuers-chain-path в HAProxy): сертификат без промежуточных получает цепочку того, кто его подписал. В каждом файле сначала сам издатель, за ним те, кто выше.",
           "type": "string"
@@ -1468,6 +1510,9 @@
         "ocsp": {
           "additionalProperties": false,
           "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "max_delay": {
               "description": "Самое длинное время между двумя запросами (1h).",
               "type": "string"
@@ -1569,6 +1614,9 @@
             "none"
           ]
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "key": {
           "default": "name",
           "description": "Из чего точки сервера на кольце consistent (hash-key в HAProxy).",
@@ -1598,6 +1646,9 @@
     "headerRules": {
       "additionalProperties": false,
       "properties": {
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "remove": {
           "items": {
             "type": "string"
@@ -1862,6 +1913,9 @@
           "$ref": "#/$defs/duration",
           "description": "По умолчанию 60s."
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "queue": {
           "$ref": "#/$defs/duration",
           "description": "Ожидание в очереди, когда все бэкенды заняты. По умолчанию 5s."
@@ -1885,6 +1939,37 @@
       },
       "required": [],
       "type": "object"
+    },
+    "import": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "type": "object"
+        },
+        {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": {
+                  "type": "object"
+                },
+                "type": "object"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      ],
+      "description": "Вставить сюда содержимое snippets: имя, { имя: { аргумент: значение } } или список."
     },
     "limits": {
       "additionalProperties": false,
@@ -1929,6 +2014,9 @@
             "header_table_size": {
               "$ref": "#/$defs/size",
               "description": "Таблица HPACK, до 64k. По умолчанию 4k."
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             },
             "initial_window": {
               "$ref": "#/$defs/size",
@@ -1986,6 +2074,9 @@
               "minimum": 1,
               "type": "integer"
             },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "initial_window": {
               "$ref": "#/$defs/size",
               "description": "Окно потока, от 64k до 1m. По умолчанию 128k."
@@ -2029,6 +2120,9 @@
             "idle_timeout": {
               "$ref": "#/$defs/duration",
               "description": "Тишина, после которой соединение закончено, от 1s до 10m. По умолчанию 30s."
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             },
             "max_handshakes": {
               "description": "Рукопожатий на поток одновременно, сверх — без ответа. По умолчанию 1000.",
@@ -2089,6 +2183,9 @@
           },
           "required": [],
           "type": "object"
+        },
+        "import": {
+          "$ref": "#/$defs/import"
         },
         "keepalive_timeout": {
           "$ref": "#/$defs/duration",
@@ -2198,6 +2295,9 @@
               },
               "type": "object"
             },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "server": {
               "additionalProperties": false,
               "properties": {
@@ -2274,6 +2374,9 @@
                 }
               ],
               "description": "Байт на переменные всех областей вместе (HAProxy tune.vars.global-max-size). 0, как и по умолчанию, — без предела."
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             },
             "proc": {
               "anyOf": [
@@ -2394,6 +2497,9 @@
                   "minimum": 1,
                   "type": "integer"
                 },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
                   "maxLength": 15,
@@ -2496,6 +2602,9 @@
                       "description": "PEM сертификата эндпоинта (цепочка).",
                       "minLength": 1,
                       "type": "string"
+                    },
+                    "import": {
+                      "$ref": "#/$defs/import"
                     },
                     "key": {
                       "description": "PEM ключа эндпоинта.",
@@ -2616,6 +2725,9 @@
                 "idle_ping": {
                   "$ref": "#/$defs/duration",
                   "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
@@ -2806,6 +2918,9 @@
                   "default": "on",
                   "description": "Сообщать о HTTP/3 в поле alt-svc ответов по HTTPS. Порт — если снаружи он другой."
                 },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
                   "maxLength": 15,
@@ -2910,6 +3025,9 @@
                 "idle_ping": {
                   "$ref": "#/$defs/duration",
                   "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
@@ -3064,6 +3182,9 @@
             }
           ]
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "more": {
           "additionalProperties": {
             "anyOf": [
@@ -3144,6 +3265,9 @@
                   "idle_ping": {
                     "$ref": "#/$defs/duration",
                     "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
+                  },
+                  "import": {
+                    "$ref": "#/$defs/import"
                   },
                   "interface": {
                     "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
@@ -3392,6 +3516,9 @@
           "pattern": "^\\[",
           "type": "string"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "send_hostname": {
           "description": "Имя узла в заголовке syslog: default (run.node или имя компьютера), off (без имени) или своё имя. По умолчанию default.",
           "pattern": "^[!-~]{1,255}$",
@@ -3477,6 +3604,9 @@
           "description": "Копировать и тело. false — копия без тела.",
           "type": "boolean"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "max_body": {
           "$ref": "#/$defs/size",
           "description": "У запроса с телом больше этого копии нет. По умолчанию 64k, до 64m."
@@ -3528,6 +3658,9 @@
             308
           ]
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "to": {
           "pattern": "^https?://[^\\s]+$",
           "type": "string"
@@ -3565,6 +3698,9 @@
                 "maxLength": 1024,
                 "minLength": 1,
                 "type": "string"
+              },
+              "import": {
+                "$ref": "#/$defs/import"
               },
               "once": {
                 "default": false,
@@ -3622,6 +3758,9 @@
               "description": "Не различать регистр латинских букв.",
               "type": "boolean"
             },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "strings": {
               "items": {
                 "additionalProperties": false,
@@ -3631,6 +3770,9 @@
                     "maxLength": 1024,
                     "minLength": 1,
                     "type": "string"
+                  },
+                  "import": {
+                    "$ref": "#/$defs/import"
                   },
                   "once": {
                     "default": false,
@@ -4172,6 +4314,9 @@
           },
           "type": "array"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "max_body": {
           "$ref": "#/$defs/maxBody"
         },
@@ -4327,6 +4472,9 @@
           "description": "ACL только этого приложения: имя → условие в синтаксисе HAProxy.",
           "type": "object"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "mount": {
           "description": "Под каким путём стоит приложение (SCRIPT_NAME): /app. PATH_INFO — то, что после него.",
           "pattern": "^(/[^/]+)+$",
@@ -4371,6 +4519,9 @@
           "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
           "pattern": "^[A-Za-z0-9_-]{1,15}$",
           "type": "string"
+        },
+        "import": {
+          "$ref": "#/$defs/import"
         },
         "interface": {
           "description": "Интерфейс, через который идти к серверам (Linux).",
@@ -4509,6 +4660,9 @@
               "default": false,
               "description": "Подписан и адрес клиента: по чужому адресу ссылка не откроется.",
               "type": "boolean"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             },
             "keys": {
               "anyOf": [
@@ -4874,6 +5028,9 @@
             "disk": {
               "additionalProperties": false,
               "properties": {
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "max_object": {
                   "$ref": "#/$defs/size",
                   "description": "По умолчанию size/10, но не больше 1g; не больше size/2."
@@ -4897,6 +5054,9 @@
                 "size"
               ],
               "type": "object"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             },
             "max_age": {
               "$ref": "#/$defs/duration",
@@ -4923,6 +5083,9 @@
         "captures": {
           "additionalProperties": false,
           "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "request": {
               "items": {
                 "$ref": "#/$defs/captureSpec"
@@ -4976,6 +5139,9 @@
                   "type": "array",
                   "uniqueItems": true
                 },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "level": {
                   "maximum": 11,
                   "minimum": 1,
@@ -5017,6 +5183,9 @@
                 "algorithms": {
                   "const": "off",
                   "description": "off — ответы не сжимаются, сжимаются только запросы (requests)."
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "level": {
                   "maximum": 11,
@@ -5078,6 +5247,9 @@
                   "type": "array",
                   "uniqueItems": true
                 },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "max_ratio": {
                   "anyOf": [
                     {
@@ -5130,6 +5302,9 @@
                   "minItems": 1,
                   "type": "array",
                   "uniqueItems": true
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "max_ratio": {
                   "anyOf": [
@@ -5194,6 +5369,9 @@
                       303
                     ]
                   },
+                  "import": {
+                    "$ref": "#/$defs/import"
+                  },
                   "loc": {
                     "minLength": 1,
                     "type": "string"
@@ -5216,6 +5394,9 @@
                       "type": "string"
                     },
                     "type": "object"
+                  },
+                  "import": {
+                    "$ref": "#/$defs/import"
                   },
                   "text": {
                     "type": "string"
@@ -5337,6 +5518,9 @@
           },
           "type": "array"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "log": {
           "anyOf": [
             {
@@ -5367,6 +5551,9 @@
                 "global": {
                   "description": "Оставить общие цели и вывод журнала и добавить targets.",
                   "type": "boolean"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "tag": {
                   "description": "Syslog-тег строк сайта.",
@@ -5462,6 +5649,9 @@
               },
               "maxItems": 256,
               "type": "array"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             },
             "originalto": {
               "default": false,
@@ -5585,6 +5775,9 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "key": {
                   "minLength": 1,
                   "type": "string"
@@ -5603,6 +5796,9 @@
                   "description": "Имя секции блока acme (default — tls.acme_*).",
                   "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
                   "type": "string"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 }
               },
               "required": [
@@ -5632,6 +5828,9 @@
               "description": "Заголовок, в который уходит id на бэкенд.",
               "pattern": "^[A-Za-z0-9_-]+$",
               "type": "string"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             }
           },
           "required": [
@@ -5692,6 +5891,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "max_includes": {
               "default": 100,
               "description": "Сколько вставок может быть в одном ответе, вместе с вложенными.",
@@ -5752,6 +5954,9 @@
             }
           ],
           "description": "Описание под заголовком: true — run.description, или свой текст. По умолчанию не показывается."
+        },
+        "import": {
+          "$ref": "#/$defs/import"
         },
         "legends": {
           "default": false,
@@ -5936,6 +6141,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "listen": {
           "anyOf": [
             {
@@ -5983,6 +6191,9 @@
                   "maximum": 4294967295,
                   "minimum": 1,
                   "type": "integer"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
@@ -6133,6 +6344,9 @@
                       "description": "Оставить общие цели и вывод журнала и добавить targets.",
                       "type": "boolean"
                     },
+                    "import": {
+                      "$ref": "#/$defs/import"
+                    },
                     "tag": {
                       "description": "Syslog-тег строк сайта.",
                       "pattern": "^[A-Za-z0-9_.-]{1,32}$",
@@ -6277,6 +6491,9 @@
               "$ref": "#/$defs/duration",
               "description": "Допустимое молчание сервера, и клиента, если у него нет своего client."
             },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "queue": {
               "$ref": "#/$defs/duration"
             },
@@ -6379,6 +6596,9 @@
               },
               "minItems": 1,
               "type": "array"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             },
             "key": {
               "description": "Ключ cert, если он не в том же файле и не в <файл>.key.",
@@ -6550,6 +6770,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "name": {
           "description": "Имя маршрута: без пробелов, уникально в листенере. В статистике: <листенер>/<имя>.",
           "minLength": 1,
@@ -6624,6 +6847,9 @@
               "$ref": "#/$defs/duration",
               "description": "Допустимое молчание сервера этого маршрута."
             },
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "queue": {
               "$ref": "#/$defs/duration"
             },
@@ -6670,6 +6896,9 @@
           "additionalProperties": false,
           "description": "off — не трассировать (заголовки клиента идут как есть) или своя доля.",
           "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "sample": {
               "anyOf": [
                 {
@@ -6714,6 +6943,9 @@
           },
           "description": "ACL только этого приложения: имя → условие в синтаксисе HAProxy.",
           "type": "object"
+        },
+        "import": {
+          "$ref": "#/$defs/import"
         },
         "modifier1": {
           "default": 0,
@@ -6786,6 +7018,9 @@
               "default": true,
               "description": "Скрипты страницы cookie не видят.",
               "type": "boolean"
+            },
+            "import": {
+              "$ref": "#/$defs/import"
             },
             "max_age": {
               "anyOf": [
@@ -6900,6 +7135,9 @@
           "eab": {
             "additionalProperties": false,
             "properties": {
+              "import": {
+                "$ref": "#/$defs/import"
+              },
               "key_id_file": {
                 "description": "Файл с ключом EAB (key id).",
                 "minLength": 1,
@@ -6931,6 +7169,9 @@
             "description": "Почта для ACME.",
             "format": "email",
             "type": "string"
+          },
+          "import": {
+            "$ref": "#/$defs/import"
           },
           "key_curve": {
             "default": "P-256",
@@ -6969,6 +7210,9 @@
     "api": {
       "additionalProperties": false,
       "properties": {
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "max_payload": {
           "$ref": "#/$defs/size",
           "description": "Сколько байт команд с их данными может быть в одном запросе, от 1k до 64m (tune.cli.max-payload-size в HAProxy). По умолчанию 64k."
@@ -7056,6 +7300,9 @@
         "hold": {
           "additionalProperties": false,
           "properties": {
+            "import": {
+              "$ref": "#/$defs/import"
+            },
             "nx": {
               "anyOf": [
                 {
@@ -7116,6 +7363,9 @@
           "required": [],
           "type": "object"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "networks": {
           "description": "Адреса из этих сетей идут первыми.",
           "items": {
@@ -7174,6 +7424,9 @@
               "hold": {
                 "additionalProperties": false,
                 "properties": {
+                  "import": {
+                    "$ref": "#/$defs/import"
+                  },
                   "nx": {
                     "anyOf": [
                       {
@@ -7233,6 +7486,9 @@
                 },
                 "required": [],
                 "type": "object"
+              },
+              "import": {
+                "$ref": "#/$defs/import"
               },
               "networks": {
                 "description": "Адреса из этих сетей идут первыми.",
@@ -7318,6 +7574,9 @@
                     303
                   ]
                 },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "loc": {
                   "description": "Адрес для Location.",
                   "minLength": 1,
@@ -7343,6 +7602,9 @@
                   },
                   "description": "Дополнительные заголовки ответа (hdr).",
                   "type": "object"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "text": {
                   "description": "Тело страницы (http-error string).",
@@ -7452,6 +7714,9 @@
               "append"
             ]
           },
+          "import": {
+            "$ref": "#/$defs/import"
+          },
           "log": {
             "description": "Цели журнала, как у log.targets: udp@, tcp@, unix:, ring@имя.",
             "items": {
@@ -7526,6 +7791,9 @@
               }
             },
             "type": "object"
+          },
+          "import": {
+            "$ref": "#/$defs/import"
           },
           "steps": {
             "additionalProperties": false,
@@ -7649,6 +7917,9 @@
                   }
                 },
                 "type": "object"
+              },
+              "import": {
+                "$ref": "#/$defs/import"
               },
               "quic_init": {
                 "additionalProperties": false,
@@ -7787,6 +8058,9 @@
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
+          "import": {
+            "$ref": "#/$defs/import"
+          },
           "servers": {
             "description": "Каждое письмо отправляется каждому серверу по очереди.",
             "items": {
@@ -7823,6 +8097,9 @@
             },
             "type": "array"
           },
+          "import": {
+            "$ref": "#/$defs/import"
+          },
           "localpeer": {
             "description": "Имя члена, который это машина. По умолчанию имя хоста.",
             "minLength": 1,
@@ -7836,6 +8113,9 @@
                   "description": "IP:порт или :порт (локальный член, все адреса).",
                   "minLength": 1,
                   "type": "string"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "shard": {
                   "description": "Доля члена, 1..shards секции; 0 или нет — член получает все записи.",
@@ -7876,6 +8156,9 @@
                 "minLength": 1,
                 "type": "string"
               },
+              "import": {
+                "$ref": "#/$defs/import"
+              },
               "key": {
                 "description": "PEM ключа машины.",
                 "minLength": 1,
@@ -7915,6 +8198,9 @@
           "hold": {
             "additionalProperties": false,
             "properties": {
+              "import": {
+                "$ref": "#/$defs/import"
+              },
               "nx": {
                 "anyOf": [
                   {
@@ -7974,6 +8260,9 @@
             },
             "required": [],
             "type": "object"
+          },
+          "import": {
+            "$ref": "#/$defs/import"
           },
           "networks": {
             "description": "Адреса из этих сетей идут первыми.",
@@ -8048,6 +8337,9 @@
               "timed"
             ]
           },
+          "import": {
+            "$ref": "#/$defs/import"
+          },
           "maxlen": {
             "$ref": "#/$defs/size",
             "description": "Строки длиннее обрезаются, от 80b до 64k."
@@ -8060,6 +8352,9 @@
                   "description": "Адрес host:port по TCP, например 127.0.0.1:6514.",
                   "minLength": 1,
                   "type": "string"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
                 },
                 "log_proto": {
                   "default": "legacy",
@@ -8088,6 +8383,9 @@
               "connect": {
                 "$ref": "#/$defs/duration",
                 "description": "Соединение с сервером. По умолчанию 1s."
+              },
+              "import": {
+                "$ref": "#/$defs/import"
               },
               "server": {
                 "$ref": "#/$defs/duration",
@@ -8154,6 +8452,9 @@
         "hard_stop_after": {
           "$ref": "#/$defs/duration",
           "description": "Сколько ждать соединения после SIGTERM/SIGINT, по умолчанию 30s."
+        },
+        "import": {
+          "$ref": "#/$defs/import"
         },
         "jwt_decrypt_alg": {
           "description": "Какие алгоритмы ключа принимают конвертеры jwt_decrypt_* (jwt.decrypt_alg_list в HAProxy). По умолчанию все.",
@@ -8277,6 +8578,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "save": {
           "default": true,
           "description": "true: процесс сам пишет файл при остановке и при перезагрузке. false: файл только читается (его пишет оператор командой show servers state).",
@@ -8315,6 +8619,9 @@
             "minLength": 1,
             "type": "string"
           },
+          "import": {
+            "$ref": "#/$defs/import"
+          },
           "name": {
             "pattern": "^proc\\.[A-Za-z0-9_.-]+$",
             "type": "string"
@@ -8332,6 +8639,16 @@
         "$ref": "#/$defs/site"
       },
       "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон \"*.example.com\" берите в кавычки; \"*\" — все остальные хосты. Сайт на дополнительном адресе: \"example.com@имя\" (имя из listen.more).",
+      "type": "object"
+    },
+    "snippets": {
+      "additionalProperties": {
+        "type": [
+          "object",
+          "array"
+        ]
+      },
+      "description": "Повторяющиеся части конфига: имя и блок или список. Вставляются ключом import, ${имя} в них — аргументы.",
       "type": "object"
     },
     "spoe": {
@@ -8387,6 +8704,9 @@
                     "minimum": 1,
                     "type": "integer"
                   },
+                  "import": {
+                    "$ref": "#/$defs/import"
+                  },
                   "rise": {
                     "default": 2,
                     "minimum": 1,
@@ -8402,6 +8722,9 @@
               }
             ],
             "description": "Активные SPOP-проверки серверов агента (HELLO с флагом healthcheck). По умолчанию выключены."
+          },
+          "import": {
+            "$ref": "#/$defs/import"
           },
           "log": {
             "anyOf": [
@@ -8424,6 +8747,9 @@
                   "global": {
                     "default": false,
                     "type": "boolean"
+                  },
+                  "import": {
+                    "$ref": "#/$defs/import"
                   },
                   "tag": {
                     "pattern": "^[A-Za-z0-9_.-]{1,32}$",
@@ -8501,6 +8827,9 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "unless": {
                   "description": "Обратное условие отправки сообщения. Вместе с if нельзя.",
                   "minLength": 1,
@@ -8558,6 +8887,9 @@
                 "$ref": "#/$defs/duration",
                 "description": "Сколько держится простаивающее соединение с агентом. По умолчанию 30s."
               },
+              "import": {
+                "$ref": "#/$defs/import"
+              },
               "processing": {
                 "$ref": "#/$defs/duration",
                 "description": "Таймаут обработки события целиком, включая ожидание соединения. По умолчанию 5s."
@@ -8610,6 +8942,9 @@
         "properties": {
           "expire": {
             "$ref": "#/$defs/duration"
+          },
+          "import": {
+            "$ref": "#/$defs/import"
           },
           "len": {
             "maximum": 1024,
@@ -8703,6 +9038,9 @@
           "maxProperties": 64,
           "type": "object"
         },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
         "queue": {
           "default": 32768,
           "description": "Сколько спанов может ждать отправки; лишние отбрасываются и считаются.",
@@ -8777,6 +9115,9 @@
                   "minItems": 1,
                   "type": "array"
                 },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
                 "insecure_password": {
                   "type": "string"
                 },
@@ -8822,6 +9163,9 @@
             "maximum": 255,
             "minimum": 1,
             "type": "integer"
+          },
+          "import": {
+            "$ref": "#/$defs/import"
           },
           "interface": {
             "description": "Интерфейс, на котором будут адреса и на котором машины слышат друг друга.",

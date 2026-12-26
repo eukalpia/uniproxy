@@ -112,6 +112,9 @@ impl Diags {
     /// Ошибки по возрастанию позиции; при равной позиции порядок появления.
     pub(crate) fn into_sorted(mut self) -> Vec<ConfigError> {
         self.list.sort_by_key(|e| (e.line, e.col));
+        // (A mistake in a snippet is found wherever that is used.)
+        let mut told = std::collections::HashSet::new();
+        self.list.retain(|e| told.insert((e.file.clone(), e.line, e.col, e.message.clone())));
         self.list
     }
 }

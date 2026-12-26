@@ -113,7 +113,9 @@ fn keepalive_schema(desc: &str) -> Value {
     })
 }
 
-fn object(props: Value, required: &[&str]) -> Value {
+fn object(mut props: Value, required: &[&str]) -> Value {
+    // (Snippets fit into every block.)
+    props["import"] = json!({ "$ref": "#/$defs/import" });
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -179,6 +181,7 @@ fn schema() -> Value {
             "tracing": tracing::tracing_schema(),
             "sites": sites::sites_schema(),
             "tcp": tcp_schema(),
+            "snippets": { "type": "object", "additionalProperties": { "type": ["object", "array"] }, "description": "Повторяющиеся части конфига: имя и блок или список. Вставляются ключом import, ${имя} в них — аргументы." },
         },
         "$defs": {
             "duration": { "type": "string", "pattern": DURATION },
@@ -211,6 +214,14 @@ fn schema() -> Value {
             "replace": sites::replace_schema(),
             "visitorId": sites::visitor_id_schema(),
             "charset": sites::charset_schema(),
+            "import": {
+                "description": "Вставить сюда содержимое snippets: имя, { имя: { аргумент: значение } } или список.",
+                "anyOf": [
+                    { "type": "string" },
+                    { "type": "object", "additionalProperties": { "type": "object" } },
+                    { "type": "array", "minItems": 1, "items": { "anyOf": [{ "type": "string" }, { "type": "object", "additionalProperties": { "type": "object" } }] } }
+                ]
+            },
             "signed": signed::signed_schema(),
             "ssi": ssi::ssi_schema(),
             "traceUse": tracing::trace_use_schema(),

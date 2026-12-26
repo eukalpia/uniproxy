@@ -125,6 +125,7 @@ pub(super) fn site_schema() -> Value {
         ],
         "allOf": files_conditions(false),
         "properties": {
+            "import": { "$ref": "#/$defs/import" },
             "to": { "$ref": "#/$defs/backends", "description": "Короткая форма: один маршрут /*." },
             "files": { "$ref": "#/$defs/files", "description": "Короткая форма: файлы с диска на всех путях. С to — то же, а что не найдено, идёт серверам." },
             "balance": { "$ref": "#/$defs/balance", "description": "Только вместе с to. По умолчанию round-robin." },
@@ -279,6 +280,7 @@ pub(super) fn route_schema() -> Value {
         ],
         "allOf": files_conditions(true),
         "properties": {
+            "import": { "$ref": "#/$defs/import" },
             "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя маршрута: по нему другой сервер ставит track. Уникально в конфиге." },
             "id": { "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации; без него выдаётся по порядку с 2, пропуская записанные." },
             "guid": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации: и у серверов, и у прокси, и у слушателей." },
