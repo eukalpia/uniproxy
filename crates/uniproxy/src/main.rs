@@ -20,6 +20,7 @@ mod server_state;
 mod stats_file;
 mod servers;
 mod newcomers;
+mod notify;
 mod services;
 mod sockopts;
 mod supervisor;
@@ -157,6 +158,11 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     // Tell the workers before this one (if any), and the master, that this one serves.
     services.take_over();
     uniproxy_io::inherit::signal_ready();
+    if !worker {
+        let systemd = notify::Systemd::from_env();
+        systemd.tell("READY=1");
+        systemd.keep_telling();
+    }
     uniproxy_rt::note::mark_serving();
     let services = Arc::new(services);
     runtime

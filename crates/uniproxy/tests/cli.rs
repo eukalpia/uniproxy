@@ -516,6 +516,39 @@ fn a_killed_worker_is_restarted_and_waiting_clients_are_served() {
     assert_eq!(st.code(), Some(0));
 }
 
+/// The words of `sd_notify(3)`: when it serves, that it lives, and when it stops.
+#[test]
+fn systemd_is_told_what_the_process_does() {
+    let b = fixed_backend("ok");
+    for one_process in [false, true] {
+        let port = free_port();
+        let c = write_config(&format!("notify-{one_process}"), &format!("listen: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{b}\"]\n    tls: off\n    health: off\n"));
+        // (The path of a socket may not be long.)
+        let path = std::env::temp_dir().join(format!("up-notify-{}-{one_process}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let systemd = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        systemd.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut run = Command::new(BIN);
+        run.arg("-c").arg(&c).args(["--threads", "1"]).args(one_process.then_some("--no-supervisor")).stderr(Stdio::null());
+        let child = run.env("NOTIFY_SOCKET", &path).env("WATCHDOG_USEC", "600000").env_remove("WATCHDOG_PID").spawn().unwrap();
+        let mut process = Reap(child);
+        let heard = || {
+            let mut buf = [0; 100];
+            let n = systemd.recv(&mut buf).expect("a word");
+            String::from_utf8(buf[..n].to_vec()).unwrap()
+        };
+        assert_eq!(heard(), "READY=1");
+        assert_eq!(get_body(format!("127.0.0.1:{port}").parse().unwrap()).as_deref(), Some("ok"), "it has said that it serves");
+        assert_eq!((heard(), heard()), ("WATCHDOG=1".to_owned(), "WATCHDOG=1".to_owned()));
+        let _ = Command::new("kill").args(["-TERM", &process.0.id().to_string()]).status();
+        if !one_process {
+            while heard() != "STOPPING=1" {}
+        }
+        assert_eq!(process.0.wait().unwrap().code(), Some(0));
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 /// What stands in the file at the time takes effect with SIGHUP, and not because the worker has crashed.
 #[test]
 fn a_crash_does_not_bring_up_a_file_that_somebody_is_writing() {

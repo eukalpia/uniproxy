@@ -51,6 +51,9 @@ YAML
 target/release/uniproxy
 ```
 
+On a server run it as a service: [contrib/uniproxy.service](contrib/uniproxy.service) starts it with the
+machine, and again if it should ever end or hang.
+
 `uniproxy --check` validates the configuration without starting; `kill -HUP` reloads it without
 dropping connections. All keys are in
 [docs/config.md](docs/config.md) (Russian); [docs/config.schema.json](docs/config.schema.json)

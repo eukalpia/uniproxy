@@ -1,0 +1,44 @@
+# systemd unit. Install:
+#   install -m 755 target/release/uniproxy /usr/local/bin/
+#   install -Dm 644 contrib/uniproxy.service /etc/systemd/system/uniproxy.service
+#   systemctl daemon-reload && systemctl enable --now uniproxy
+# Reload after a change of the configuration: systemctl reload uniproxy
+[Unit]
+Description=UniProxy, reverse proxy and web server
+Documentation=https://github.com/eukalpia/uniproxy
+Wants=network-online.target
+After=network-online.target
+# However often it has failed, it is started again.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/uniproxy -c /etc/uniproxy/uniproxy.yaml
+# A file with an error is refused here, with the error as the answer of the command.
+ExecReload=/usr/local/bin/uniproxy -c /etc/uniproxy/uniproxy.yaml --check
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=1
+# The master says that it is alive; it may take 30 s to start a worker.
+WatchdogSec=120
+# Longer than run.hard_stop_after.
+TimeoutStopSec=60
+# The master ends its workers. If it dies, they finish their requests while the next one starts.
+KillMode=process
+LimitNOFILE=1048576
+OOMScoreAdjust=-500
+
+# It needs root to open ports and files, and gives it up afterwards (`run: { user: ... }`).
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

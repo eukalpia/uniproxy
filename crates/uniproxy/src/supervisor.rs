@@ -34,6 +34,7 @@ use uniproxy_quic::generation::{self, Generation, Generations};
 
 use crate::certs::{Files, wants_https};
 use crate::cli::Args;
+use crate::notify::{self, Systemd};
 use crate::{http3, log_forward, sockopts};
 use uniproxy_rt::note;
 
@@ -246,6 +247,7 @@ fn start_worker(args: &[String], env: &str, text: &Arc<str>, place: Option<Gener
     let wfd = InheritableFd(wfd);
     let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
     command.args(args).env(WORKER_ENV, "1").env(MASTER_ENV, master_id);
+    notify::ENV.iter().for_each(|name| _ = command.env_remove(name));
     if reload {
         command.env(RELOAD_ENV, "1");
     }
@@ -343,6 +345,8 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     drop(config);
     let mut worker = workers.start(&listeners, &text, false)?;
     note!("master {} running worker {}", std::process::id(), worker.id());
+    let mut systemd = Systemd::from_env();
+    systemd.tell("READY=1");
     let mut started = Instant::now();
     let mut backoff = Duration::ZERO;
     // The last start after a crash has failed.
@@ -350,6 +354,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     let mut retiring: Vec<Worker> = Vec::new();
     loop {
         std::thread::sleep(Duration::from_millis(50));
+        systemd.alive();
         for i in (0..retiring.len()).rev() {
             if !matches!(retiring[i].process.try_wait(), Ok(None)) {
                 let old = retiring.swap_remove(i);
@@ -400,6 +405,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             }
             sig => {
                 note!("signal {sig}: stopping the worker");
+                systemd.tell("STOPPING=1");
                 worker.signal(libc::SIGTERM);
                 keeper.save_last(&mut worker.link);
                 let status = worker.process.wait().map_err(|e| format!("waiting for the worker: {e}"))?;
