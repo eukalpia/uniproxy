@@ -2,6 +2,7 @@
 //! failed attempt means for the next one.
 
 use std::net::IpAddr;
+use std::ops::Deref;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use uniproxy_core::sessions::Session;
 use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_rt as rt;
 use uniproxy_rules::Packets;
+use uniproxy_stats::{BackendCounters, BackendId, ThreadStats};
 
 use super::respond::backend_view;
 use super::{Ahead, Back, Exchange, Fail, From, Watch};
@@ -29,6 +31,7 @@ use crate::timeline::Stages;
 pub(super) struct Choice<'a> {
     pub w: &'a Worker,
     pub route: &'a ProxyRoute,
+    pub backend: BackendId,
     pub pages: Pages<'a>,
     pub picker: &'a Picker,
     pub client_ip: Option<IpAddr>,
@@ -63,10 +66,48 @@ pub(super) enum Kept {
     No,
 }
 
+/// A place on a server that a request has. It is counted while it has it, as in HAProxy, for the most at
+/// once.
+pub(super) struct Place {
+    lease: Lease,
+    stats: Rc<ThreadStats>,
+    backend: BackendId,
+}
+
+impl Place {
+    fn new(lease: Lease, stats: &Rc<ThreadStats>, backend: BackendId) -> Place {
+        let place = Place { lease, stats: stats.clone(), backend };
+        place.counters(|c| c.place_taken());
+        place
+    }
+
+    /// Of the backend and of the server.
+    fn counters(&self, count: impl Fn(BackendCounters<'_>)) {
+        count(self.stats.backend(self.backend));
+        if let Some(tally) = self.lease.server().tally() {
+            count(self.stats.server(tally));
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.counters(|c| c.session_closed());
+    }
+}
+
+impl Deref for Place {
+    type Target = Lease;
+
+    fn deref(&self) -> &Lease {
+        &self.lease
+    }
+}
+
 /// A connection to a server, for one request.
 pub(super) struct Acquired {
     pub server: ServerConn,
-    pub lease: Lease,
+    pub lease: Place,
     /// The connection was kept from an earlier request: the server may have closed it.
     pub reused: bool,
 }
@@ -82,7 +123,7 @@ impl Acquired {
         }
     }
 
-    fn new(w: &Worker, server: ServerConn, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
+    fn new(w: &Worker, server: ServerConn, lease: Place, reused: bool, ex: &mut Exchange) -> Acquired {
         let transport = server.transport();
         if w.svc.log_asks_of_server {
             let view = backend_view(&server, &lease, reused);
@@ -116,6 +157,7 @@ impl<'a> Choice<'a> {
         Choice {
             w: pages.w,
             route,
+            backend: pages.w.svc.ids.backends[plan.route],
             pages,
             picker: pages.w.pickers[plan.route].as_ref().expect("a picker for every proxy route"),
             client_ip: from.peer.ip(),
@@ -210,7 +252,7 @@ impl<'a> Choice<'a> {
                 Err(Fail::Answer(_, "SC")) => {} // there was nothing to wait for
                 _ => ex.stages = Stages { queued: Some(rt::now()), ..Stages::default() },
             }
-            let lease = lease?;
+            let lease = Place::new(lease?, &self.w.stats, self.backend);
             let server = lease.server();
             self.session.asks(server);
             ex.retries = tries.used;

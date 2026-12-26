@@ -203,6 +203,14 @@ impl BackendCounters<'_> {
         rate::record(self.block, self.base + be::REQ_RATE, now_ms, 1);
     }
 
+    /// A request holds a place from now on, until [`session_closed`](Self::session_closed). For those that
+    /// are counted by [`request`](Self::request) when they are over: this only keeps the most at once.
+    #[inline]
+    pub fn place_taken(&self) {
+        self.add(be::SESSIONS_CURRENT, 1);
+        self.raise_max(be::SESSIONS_CURRENT, be::SESSIONS_MAX);
+    }
+
     /// A session that was started by this thread ended.
     #[inline]
     pub fn session_closed(&self) {
