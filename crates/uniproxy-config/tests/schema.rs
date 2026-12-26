@@ -408,6 +408,15 @@ fn a_site_that_needs_a_listener_that_is_off_is_rejected() {
     for tls in ["certs: [/etc/certs/]", "crt_lists: [/etc/web.list]", "default_cert: /etc/a.pem"] {
         uniproxy_config::from_yaml(&format!("{}tls: {{ {tls} }}\n", site("http: off", "")), "config.yaml").unwrap();
     }
+    // Only http-01 asks over HTTP.
+    let sections = "acme:\n  dns: { ca: \"https://ca.test/dir\", challenge: dns-01, dns_cli: true }\n  web: { ca: \"https://ca.test/dir\" }\n";
+    let load = |text: String| uniproxy_config::from_yaml(&text, "config.yaml");
+    for tls in ["acme_challenge: tls-alpn-01", "acme_challenge: dns-01, acme_dns_cli: true"] {
+        load(format!("{}tls: {{ {tls} }}\n", site("http: off", ""))).unwrap();
+    }
+    load(format!("{}{sections}", site("http: off", "    tls: { acme: dns }\n"))).unwrap();
+    let refused = load(format!("{}{sections}", site("http: off", "    tls: { acme: web }\n"))).unwrap_err();
+    assert!(refused.len() == 1 && refused[0].to_string().starts_with("config.yaml:4:10: автоматический сертификат выдаётся через HTTP"), "{refused:?}");
     one(
         &site("http: off, https: off", ""),
         "config.yaml:4:5: сайт недоступен: listen.http и listen.https выключены",

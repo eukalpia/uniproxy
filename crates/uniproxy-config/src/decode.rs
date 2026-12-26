@@ -89,7 +89,7 @@ use self::errors_pages::decode_http_errors;
 use self::rings::{check_ring_targets, decode_rings};
 use self::log_forward::decode_log_forwards;
 use self::global::{decode_api, decode_limits, decode_run, decode_server_state, decode_stats_file, decode_trusted_proxies};
-use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
+use self::listen::{CertSources, ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
 use self::log::{DEFAULT_LOG_TAG, decode_log};
 use self::mail::{check_references, decode_mailers};
 use self::peers::{decode_peers, check_refs as check_peer_refs};
@@ -223,11 +223,18 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     udp::check_ports(d, listen.http3.iter().map(http3::listener).chain(for_logs.udp).collect(), &udp);
 
-    let has_certs = tls.as_ref().is_some_and(|t| !t.certs.is_empty() || !t.crt_lists.is_empty() || t.default_cert.is_some());
-    match_sites(d, &listen, sites_entry, &mut sites, has_certs);
-    listen_more::match_sites(d, &listen, sites_entry, &mut sites, has_certs);
+    let shared = tls.as_ref().is_some_and(|t| !t.certs.is_empty() || !t.crt_lists.is_empty() || t.default_cert.is_some());
+    let certs = CertSources { shared, tls: tls.as_ref(), acme: &acme };
+    match_sites(d, &listen, sites_entry, &mut sites, &certs);
+    listen_more::match_sites(d, &listen, sites_entry, &mut sites, &certs);
+    let peers = match get(entries, "peers") {
+        Some(e) => decode_peers(d, &e.value),
+        None => Vec::new(),
+    };
+    // What this process listens on beside the sites and `tcp`.
+    let others: Vec<(Listener, Pos)> = for_logs.tcp.into_iter().chain(self::peers::opened(&peers, &stick_tables)).collect();
     let web = [listen.http.listener().is_some(), listen.https.listener().is_some()];
-    check_listeners(d, listen_pos, &listen, &sites, &tcp, for_logs.tcp);
+    check_listeners(d, listen_pos, &listen, &sites, &tcp, others.clone());
     tcp_pool::check_passes(d, &tcp, (web, &listen.more), !sites.is_empty());
     // Numbers, names and references are checked for the listeners of both kinds together.
     let only_tcp = tcp.len();
@@ -279,6 +286,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         active_listeners.push(&l.addr);
     }
     active_listeners.extend(tcp[..only_tcp].iter().map(|(t, _)| &t.listen));
+    active_listeners.extend(others.iter().map(|(l, _)| &l.addr));
     spoe::check_refs(d, spoe.as_deref().unwrap_or(&[]), &sites, &tcp, &active_listeners);
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
@@ -287,10 +295,6 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     stats_page::check(d, &sites, &listen);
     let mailers = match get(entries, "mailers") {
         Some(e) => decode_mailers(d, &e.value),
-        None => Vec::new(),
-    };
-    let peers = match get(entries, "peers") {
-        Some(e) => decode_peers(d, &e.value),
         None => Vec::new(),
     };
     check_peer_refs(d, &peers, &stick_tables);
@@ -508,8 +512,8 @@ fn opened<'a>(listen: &'a ListenBlock, sites: &[Site]) -> [Option<&'a Listener>;
 }
 
 /// Конфликты портов слушателей: http, https, admin, их дальнейшие адреса, `more`, затем tcp в порядке
-/// объявления. Порты сайтов по умолчанию считаются, только если их откроют (см. [`opened`]).
-fn check_listeners(d: &mut Diags, listen_pos: Pos, listen: &ListenBlock, sites: &[Site], tcp: &[(TcpListener, Pos)], logs: Vec<(Listener, Pos)>) {
+/// объявления, затем `others`. Порты сайтов по умолчанию считаются, только если их откроют (см. [`opened`]).
+fn check_listeners(d: &mut Diags, listen_pos: Pos, listen: &ListenBlock, sites: &[Site], tcp: &[(TcpListener, Pos)], others: Vec<(Listener, Pos)>) {
     let web = opened(listen, sites);
     let further = listen.further(web.each_ref().map(Option::is_some));
     let mut listeners: Vec<(Listener, Pos)> = web.into_iter().flatten().chain(&listen.admin).cloned().chain(further).map(|l| (l, listen_pos)).collect();
@@ -523,7 +527,7 @@ fn check_listeners(d: &mut Diags, listen_pos: Pos, listen: &ListenBlock, sites: 
             *pos,
         ));
     }
-    listeners.extend(logs);
+    listeners.extend(others);
     check_listener_conflicts(&listeners, d);
 }
 

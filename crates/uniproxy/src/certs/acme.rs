@@ -197,11 +197,23 @@ pub(super) fn publicly_certifiable(host: &str) -> bool {
         .any(|z| h == *z || h.ends_with(&format!(".{z}")))
 }
 
+fn challenge(config: &uniproxy_config::Config, section: &str) -> Option<AcmeChallengeType> {
+    if section == DEFAULT_SECTION {
+        return Some(config.tls.default_acme().challenge);
+    }
+    config.acme.iter().find(|a| a.name == section).map(|a| a.section.challenge)
+}
+
 /// Whether the section gets certificates for `*.example.com`: only the records of the domain prove that
 /// all of its names are ours (RFC 8555 7.4.1).
 pub(super) fn proves_wildcards(config: &uniproxy_config::Config, section: &str) -> bool {
-    let of = |s: &AcmeSection| s.challenge == AcmeChallengeType::Dns01;
-    if section == DEFAULT_SECTION { of(&config.tls.default_acme()) } else { config.acme.iter().any(|a| a.name == section && of(&a.section)) }
+    challenge(config, section) == Some(AcmeChallengeType::Dns01)
+}
+
+/// Whether the authority of the section asks over `listen.http`: the others look at the records of the domain,
+/// or ask over `listen.https`.
+pub(super) fn asks_over_http(config: &uniproxy_config::Config, section: &str) -> bool {
+    challenge(config, section) == Some(AcmeChallengeType::Http01)
 }
 
 /// The certificate chain and the key of `name` as they are now (see `uniproxy_acme::pair_paths`).

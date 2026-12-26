@@ -192,10 +192,36 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
     let certs = all.listener();
     fill(&certs, &config.tls, files)?;
     certs.publish();
+    let crt = crt_lines(config, params, all, files, &certs)?;
+    let mut hosts = Vec::new();
+    for site in main_sites(config) {
+        let host = || site.host.clone();
+        match answer(config, site, |host| set_covers(&certs, host) || crt_covers(crt.as_ref(), host))? {
+            Answer::Https => hosts.push(host()),
+            Answer::Ordered(section) => {
+                hosts.push(host());
+                wanted.auto.push(Auto { section: section.to_owned(), host: host(), on: 0 });
+            }
+            Answer::Internal => {
+                hosts.push(host());
+                wanted.own.push((host(), 0));
+            }
+            Answer::Http(why) => why.into_iter().for_each(|why| note!("{why}")),
+        }
+    }
+    if hosts.is_empty() {
+        return Ok(None);
+    }
+    add_own(&certs, main_sites(config), files, |_, _| {})?;
+    Ok(Some(OfSites { certs, hosts, crt }))
+}
+
+/// The lines of `tls.crt_lists`, for the main addresses. `certs`: what they fall back to.
+fn crt_lines(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>, certs: &ListenerCerts) -> Result<Option<crt_lists::Loaded>, String> {
     let alpn = alpn(config, config.listen.https_opts.proto).iter().map(|p| (*p).to_owned()).collect();
     let inherit = crt_lists::Inherit { alpn, params: params.clone(), client: None, place: "tls".into() };
     let client_sites: Vec<String> = main_sites(config).filter(|s| s.client_auth.is_some()).map(|s| s.host.clone()).collect();
-    let crt = crt_lists::load(
+    crt_lists::load(
         all,
         &crt_lists::Listener {
             place: "https",
@@ -207,53 +233,53 @@ fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: 
             strict: config.tls.strict_sni,
             client_sites: &client_sites,
         },
-    )?;
+    )
+}
 
-    let mut hosts = Vec::new();
-    for site in main_sites(config) {
-        match &site.tls {
-            TlsMode::Manual { .. } => hosts.push(site.host.clone()),
-            TlsMode::Auto { .. } if set_covers(&certs, &site.host) || crt_covers(crt.as_ref(), &site.host) => {
-                hosts.push(site.host.clone())
-            }
-            // Nothing would answer for it: HTTP is what it falls back to, and what ACME asks over.
-            TlsMode::Auto { .. } if config.listen.http.is_none() => {
-                return Err(format!(
-                    "site {}: no certificate of tls.certs or tls.crt_lists is for this name, and listen.http is off, so \
-                     none can be issued: give it tls: {{ cert, key }}, or turn listen.http on",
-                    site.host
-                ));
-            }
-            TlsMode::Auto { .. } if site.host == "*" => note!(
-                "note: site \"*\": there is no name to get a certificate for; serving HTTP only \
-                 (set tls: {{ cert, key }} for HTTPS)"
-            ),
-            TlsMode::Auto { section } if site.host.starts_with("*.") && !acme::proves_wildcards(config, section) => note!(
-                "warning: site {}: only acme_challenge: dns-01 gets a certificate for a wildcard; \
-                 set it, or give the site tls: {{ cert, key }} or tls: off",
-                site.host
-            ),
-            TlsMode::Auto { .. } if !publicly_certifiable(&site.host) => note!(
-                "note: site {}: no public certificate possible for this name; serving HTTP only \
-                 (set tls: {{ cert, key }} for HTTPS)",
-                site.host
-            ),
-            TlsMode::Auto { section } => {
-                hosts.push(site.host.clone());
-                wanted.auto.push(Auto { section: section.clone(), host: site.host.clone(), on: 0 });
-            }
-            TlsMode::Internal => {
-                hosts.push(site.host.clone());
-                wanted.own.push((site.host.clone(), 0));
-            }
-            TlsMode::Off => {}
-        }
+/// How a site on the main addresses is served.
+enum Answer<'a> {
+    /// With a certificate that is there.
+    Https,
+    /// With one that the authority of this section is to issue.
+    Ordered(&'a str),
+    /// With one of our own authority.
+    Internal,
+    /// Over HTTP only, and why, if the operator may wonder.
+    Http(Option<String>),
+}
+
+/// `covers`: whether one of the certificates that are for all sites is for a host.
+fn answer<'a>(config: &Config, site: &'a Site, covers: impl Fn(&str) -> bool) -> Result<Answer<'a>, String> {
+    let host = site.host.as_str();
+    let section = match &site.tls {
+        TlsMode::Off => return Ok(Answer::Http(None)),
+        TlsMode::Internal => return Ok(Answer::Internal),
+        TlsMode::Manual { .. } => return Ok(Answer::Https),
+        TlsMode::Auto { .. } if covers(host) => return Ok(Answer::Https),
+        TlsMode::Auto { section } => section,
+    };
+    let why = if host == "*" {
+        "note: site \"*\": there is no name to get a certificate for; serving HTTP only (set tls: { cert, key } for HTTPS)".to_owned()
+    } else if host.starts_with("*.") && !acme::proves_wildcards(config, section) {
+        format!(
+            "warning: site {host}: only acme_challenge: dns-01 gets a certificate for a wildcard; \
+             set it, or give the site tls: {{ cert, key }} or tls: off"
+        )
+    } else if !publicly_certifiable(host) {
+        format!("note: site {host}: no public certificate possible for this name; serving HTTP only (set tls: {{ cert, key }} for HTTPS)")
+    } else if config.listen.http.is_some() || !acme::asks_over_http(config, section) {
+        return Ok(Answer::Ordered(section));
+    } else {
+        String::new()
+    };
+    // Nothing would answer for it: HTTP is what it falls back to, and what most authorities ask over.
+    if config.listen.http.is_none() {
+        return Err(format!(
+            "site {host}: no certificate of tls.certs or tls.crt_lists is for this name, and listen.http is off, so \
+             none can be issued: give it tls: {{ cert, key }}, or turn listen.http on"
+        ));
     }
-    if hosts.is_empty() {
-        return Ok(None);
-    }
-    add_own(&certs, main_sites(config), files, |_, _| {})?;
-    Ok(Some(OfSites { certs, hosts, crt }))
+    Ok(Answer::Http(Some(why)))
 }
 
 /// The certificates that `sites` have of their own. `added` hears of each, with its sites.
@@ -281,28 +307,24 @@ fn add_own<'a>(certs: &ListenerCerts, sites: impl Iterator<Item = &'a Site>, fil
     Ok(())
 }
 
-/// Whether the config serves HTTPS on the main address (some site there has a certificate file or a public ACME name):
-/// exactly when the worker opens the HTTPS listener (crt-list lines count for every site that is not off).
+/// Whether the worker will open the HTTPS listener: some site of the main addresses has a certificate or will
+/// get one. What cannot be read is told by the worker, and until then the listener is wanted.
 pub(crate) fn wants_https(config: &Config, files: Files<'_>) -> bool {
-    // The lines of crt-list can name any site: the listener is wanted for every site that is not off.
-    if !config.tls.crt_lists.is_empty() && main_sites(config).any(|s| !matches!(s.tls, TlsMode::Off)) {
+    let any = |covers: &dyn Fn(&str) -> bool| main_sites(config).any(|s| matches!(answer(config, s, covers), Ok(Answer::Https | Answer::Ordered(_) | Answer::Internal)));
+    if any(&|_| false) {
         return true;
     }
-    let certs = Arc::new(ServedCerts::default()).listener();
-    // A set that does not read is an error at the start; then the listener is wanted.
-    if fill(&certs, &config.tls, files).is_err() {
-        return true;
+    // Only now the files count, of which there may be very many.
+    if !main_sites(config).any(|s| matches!(s.tls, TlsMode::Auto { .. })) {
+        return false;
     }
-    certs.publish();
-    main_sites(config).any(|s| match &s.tls {
-        TlsMode::Manual { .. } | TlsMode::Internal => true,
-        TlsMode::Auto { section } => {
-            set_covers(&certs, &s.host)
-                || (publicly_certifiable(&s.host) && (!s.host.starts_with('*') || acme::proves_wildcards(config, section)))
-                || (s.host == "*" && !config.tls.crt_lists.is_empty())
-        }
-        TlsMode::Off => false,
-    })
+    let all = Arc::new(ServedCerts::default());
+    let certs = all.listener();
+    let crt = fill(&certs, &config.tls, files).and_then(|()| {
+        certs.publish();
+        crt_lines(config, &params(&config.tls.policy, files, "tls")?, &all, files, &certs)
+    });
+    crt.is_err() || any(&|host| set_covers(&certs, host) || crt.as_ref().is_ok_and(|crt| crt_covers(crt.as_ref(), host)))
 }
 
 /// Whether the crt-list lines serve a site's host: `*` takes any line, a name takes a line that names it.
@@ -433,6 +455,45 @@ pub(crate) fn admin(admin: &AdminTls, all: &Arc<ServedCerts>, policy: &TlsPolicy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The master opens the port if and only if a worker will listen there: nobody would answer else.
+    #[test]
+    fn the_port_of_https_is_wanted_exactly_when_it_is_served() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-wants-https-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let signed = rcgen::generate_simple_self_signed(vec!["b.test".to_string()]).unwrap();
+        std::fs::write(dir.join("b.crt"), signed.cert.pem()).unwrap();
+        std::fs::write(dir.join("b.key"), signed.signing_key.serialize_pem()).unwrap();
+        std::fs::write(dir.join("both.pem"), signed.cert.pem() + &signed.signing_key.serialize_pem()).unwrap();
+        std::fs::write(dir.join("b.list"), "both.pem\n").unwrap();
+        for (tls, http, sites, wanted) in [
+            // No authority gives a certificate for a.test, and those that are there are for another name.
+            ("{}", "", "a.test: { to: x:1 }", false),
+            ("{ crt_lists: [b.list] }", "", "a.test: { to: x:1 }", false),
+            ("{ certs: [b.crt], key_del_ext: true }", "", "a.test: { to: x:1 }", false),
+            ("{ certs: [b.crt], key_del_ext: true }", "", "b.test: { to: x:1 }", true),
+            ("{ crt_lists: [b.list] }", "", "b.test: { to: x:1 }", true),
+            ("{ crt_lists: [b.list] }", "", "\"*\": { to: x:1 }", true),
+            ("{ crt_lists: [b.list] }", "", "b.test: { to: x:1, tls: off }", false),
+            ("{ certs: [both.pem] }", "http: off", "b.test: { to: x:1 }", true),
+            ("{}", "", "\"*\": { to: x:1 }", false),
+            ("{}", "", "a.example.com: { to: x:1 }", true),
+            ("{}", "", "\"*.example.com\": { to: x:1 }", false),
+            ("{ acme_challenge: dns-01, acme_dns_cli: true }", "", "\"*.example.com\": { to: x:1 }", true),
+            ("{ acme_challenge: tls-alpn-01 }", "http: off", "a.example.com: { to: x:1 }", true),
+            ("{ acme_challenge: dns-01, acme_dns_cli: true }", "http: off", "a.example.com: { to: x:1 }", true),
+            ("{}", "", "a.test: { to: x:1, tls: internal }", true),
+            ("{}", "", "a.test: { to: x:1, tls: { cert: both.pem, key: both.pem } }", true),
+        ] {
+            let text = format!("tls: {tls}\nlisten: {{ {http} }}\nsites:\n  {sites}\n");
+            let config = uniproxy_config::from_yaml(&text, "t.yaml").unwrap_or_else(|e| panic!("{text}{e:?}"));
+            let none = uniproxy_tls::Issuers::default();
+            let files = Files::of_config(Some(&dir), &config.tls, &none);
+            let served = https(&config, &Arc::default(), files).unwrap_or_else(|e| panic!("{text}{e}")).main.is_some();
+            assert_eq!((wants_https(&config, files), served), (wanted, wanted), "{text}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_file_of_ticket_keys_is_beside_the_configuration() {

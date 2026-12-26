@@ -11,7 +11,7 @@ use uniproxy_http::TlsConfigs;
 use uniproxy_rt::note;
 use uniproxy_tls::{ListenerCerts, ServedCerts, TlsParams};
 
-use super::acme::{Auto, proves_wildcards, publicly_certifiable};
+use super::acme::{Auto, asks_over_http, proves_wildcards, publicly_certifiable};
 use super::files::Pair;
 use super::{Files, Wanted, add, add_own, alpn, configs};
 
@@ -59,7 +59,7 @@ pub(super) fn certs(config: &Config, l: &MoreListen, on: usize, all: &Arc<Served
             "на шаблон его выдают только по acme_challenge: dns-01"
         } else if !publicly_certifiable(&site.host) {
             "на такое имя его не выдаст ни один публичный центр"
-        } else if config.listen.http.is_none() {
+        } else if config.listen.http.is_none() && asks_over_http(config, section) {
             "ACME спрашивает через listen.http, а он выключен"
         } else {
             wanted.auto.push(Auto { section: section.clone(), host: site.host.clone(), on });

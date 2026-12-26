@@ -186,3 +186,14 @@ fn a_guid_is_one_for_all_listeners() {
     let names = &c.listen.more[0].opts.names;
     assert_eq!((names.id, names.name.as_deref(), names.guid.as_ref().map(|g| g.value.as_str())), (7, Some("in"), Some("own-0")));
 }
+
+#[test]
+fn a_certificate_that_is_not_asked_for_over_http_needs_no_port_for_it() {
+    let text = |tls: &str, of_site: &str| {
+        format!("tls: {{ {tls} }}\nacme:\n  web: {{ ca: \"https://ca.test/dir\" }}\nlisten:\n  http: off\n  https: off\n  more: {{ out: {{ address: \":8443\", tls: true }} }}\nsites:\n  a.com@out: {{ to: \"10.0.0.1:80\"{of_site} }}\n")
+    };
+    load(&text("acme_challenge: tls-alpn-01", "")).unwrap();
+    for (tls, of_site) in [("acme_challenge: http-01", ""), ("acme_challenge: tls-alpn-01", ", tls: { acme: web }")] {
+        refused(&text(tls, of_site), &["автоматический сертификат выдаётся через listen.http, а он не открыт"]);
+    }
+}

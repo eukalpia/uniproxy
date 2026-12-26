@@ -201,6 +201,15 @@ tcp:
 "#,
     );
     assert!(errs.iter().any(|e| e.contains("цикл")), "{errs:?}");
+    // The other listeners of this process are no agents either.
+    let agent = "spoe:\n  loop_agent:\n    to: 127.0.0.1:19999\n    messages:\n      m: { event: on-client-session }\ntcp:\n  - { listen: \"127.0.0.1:1\", spoe: [loop_agent], to: \"127.0.0.1:8080\" }\n";
+    for own in [
+        "log_forwards:\n  f: { bind: \"127.0.0.1:19999\", log: [\"stdout local0\"] }\n",
+        "peers:\n  pp: { localpeer: pa, members: { pa: { address: \":19999\" } } }\nstick_tables:\n  t: { type: ip, size: 1k, peers: pp }\n",
+    ] {
+        let errs = errors(&format!("{agent}{own}"));
+        assert!(errs.iter().any(|e| e.contains("цикл")), "{own}: {errs:?}");
+    }
 }
 
 #[test]
