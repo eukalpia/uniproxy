@@ -97,6 +97,8 @@ impl BindExtra {
                     backlog: all.backlog,
                     max_connections: all.max_connections,
                     idle_ping: all.idle_ping,
+                    proto: all.proto,
+                    names: all.names.clone(),
                     ..ListenOptions::default()
                 };
                 if a.path().is_some() {
