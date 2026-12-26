@@ -50,6 +50,7 @@ mod master;
 mod mirror;
 #[cfg(target_os = "linux")]
 mod marks;
+mod mmdb;
 mod peers;
 mod peers_bulk;
 mod peers_memory;
