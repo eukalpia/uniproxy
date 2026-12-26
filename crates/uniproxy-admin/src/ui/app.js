@@ -9,8 +9,9 @@
   var REFRESH_MS = 2000;
   var HISTORY = 150; // 150 samples at 2 s: five minutes
   var TOKEN_KEY = 'uniproxy.apiToken';
-  // Names go into API command lines: only characters that can neither split nor end a command.
-  var SAFE_NAME = /^[A-Za-z0-9._:#\[\]-]{1,200}$/;
+  // Names go into API command lines: only characters that can neither split nor end a command. (The
+  // backend of a TCP route is <listener>/<route>, and a server may be called by the path of its socket.)
+  var SAFE_NAME = /^[A-Za-z0-9._:#\/\[\]-]{1,200}$/;
   var ERROR_WORDS = /denied|no such|too high|not supported|unknown|invalid|error|usage|cannot|failed/i;
 
   function $(id) {
