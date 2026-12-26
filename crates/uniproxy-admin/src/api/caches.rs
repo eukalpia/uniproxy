@@ -5,7 +5,7 @@ use std::fmt::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use uniproxy_cache::disk::{self, DiskStats};
-use uniproxy_cache::{Dump, clear_mine, dump_mine};
+use uniproxy_cache::{Dump, Status, clear_mine, dump_mine, requests};
 
 /// The most entries in an answer.
 const MOST: usize = 1000;
@@ -14,6 +14,10 @@ pub(super) async fn show() -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let of_threads = uniproxy_core::ask_threads(move || dump_mine(now, MOST)).await;
     let mut out = render(of_threads.into_iter().flatten());
+    for (site, ended) in requests() {
+        let of: Vec<String> = Status::ALL.iter().zip(ended).map(|(status, n)| format!("{}:{n}", status.as_str().to_ascii_lowercase())).collect();
+        let _ = writeln!(out, "# {site} requests {}", of.join(", "));
+    }
     for disk in disk::all() {
         let DiskStats { hits, misses, stored, given_up, evicted, files, bytes, size, loading } = disk.stats();
         let _ = write!(out, "{} (disk, files:{files}, bytes:{bytes}, size:{size}, hits:{hits}, misses:{misses}", disk.name());
@@ -52,8 +56,17 @@ const FAMILIES: [Family; 8] = [
     ("evicted_total", "counter", "Answers removed to make room for others", |s| s.evicted),
 ];
 
-/// Nothing if there is no cache on the disk.
+/// Nothing if there is no cache.
 pub(crate) fn prometheus(out: &mut String) {
+    let sites = requests();
+    if !sites.is_empty() {
+        let _ = writeln!(out, "# HELP uniproxy_cache_requests_total Requests by what the cache has done for them\n# TYPE uniproxy_cache_requests_total counter");
+    }
+    for (site, ended) in sites {
+        for (status, n) in Status::ALL.iter().zip(ended) {
+            let _ = writeln!(out, "uniproxy_cache_requests_total{{site=\"{site}\",status=\"{}\"}} {n}", status.as_str().to_ascii_lowercase());
+        }
+    }
     let all: Vec<_> = disk::all().into_iter().map(|disk| (disk.name().to_owned(), disk.stats())).collect();
     if all.is_empty() {
         return;

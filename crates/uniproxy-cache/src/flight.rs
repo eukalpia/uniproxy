@@ -24,9 +24,9 @@ use crate::shown::Shown;
 
 const SHARDS: usize = 16;
 /// Keys that are told apart by [`Marks`]. Two that share a place cost each other the mark, no more.
-const MARKS: usize = 1 << 12;
-/// So many seconds nobody waits for an answer that was not for others the last time.
-const UNSHARED: u64 = 10;
+const MARKS: usize = 1 << 14;
+/// So many seconds nobody waits for an answer that was not for others the last time, unless one is stored sooner.
+const UNSHARED: u64 = 60;
 /// For so many seconds the server is not asked again for what it has just failed to give, if there is an old
 /// answer.
 const REST: u64 = 5;
@@ -141,6 +141,13 @@ impl Flights {
     /// For a while nobody waits for this.
     pub(crate) fn keep_apart(&self, key: &PendingKey, now: u64) {
         self.unshared.set(self.hash(key), now + UNSHARED);
+    }
+
+    /// An answer to this is being stored.
+    pub(crate) fn is_for_all(&self, key: &PendingKey, now: u64) {
+        let hash = self.hash(key);
+        self.unshared.clear(hash, now);
+        self.failed.clear(hash, now);
     }
 
     /// Whether the server has just failed to answer this.
@@ -422,9 +429,7 @@ impl Lead {
 
     /// The answer may be stored: these are its first fields.
     pub(crate) fn comes(&self, coming: Coming, keeps: Keeps, now: u64) {
-        let hash = self.flights.hash(&self.flight.key);
-        self.flights.unshared.clear(hash, now);
-        self.flights.failed.clear(hash, now);
+        self.flights.is_for_all(&self.flight.key, now);
         self.flight.change(|state| {
             state.tape.keeps = keeps;
             state.stage = Some(Heard::Comes(Arc::new(coming)));

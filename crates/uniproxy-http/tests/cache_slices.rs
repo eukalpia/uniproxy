@@ -263,7 +263,8 @@ fn a_server_that_knows_no_ranges() {
         client(move || {
             let file = film(0)[..3 * MB].to_vec();
             let r = at.part(p, "/film", "2000000-2000009");
-            assert!(r.status == 200 && r.body == file, "{}", r.head);
+            same(&r.body, &file, "/film");
+            assert_eq!(r.status, 200);
             std::thread::sleep(Duration::from_millis(500));
             let r = at.part(p, "/film", "2000000-2000009");
             assert_eq!((r.status, r.header("x-cache").as_deref()), (206, Some("HIT")), "{}", r.head);

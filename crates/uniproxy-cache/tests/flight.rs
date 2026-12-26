@@ -163,11 +163,15 @@ fn what_is_not_for_others_is_remembered_for_a_moment() {
     let ticket = expect_miss(page().lookup(&a, NOW));
     leads(&ticket).0.unshared(true, NOW);
     let shares = |at| expect_miss(page().lookup(&b, at)).may_share(at);
-    assert!(!shares(NOW) && !shares(NOW + 9) && shares(NOW + 10));
+    assert!(!shares(NOW) && !shares(NOW + 59) && shares(NOW + 60));
     assert!(expect_miss(Req::get("a.test", "/b").lookup(&b, NOW)).may_share(NOW));
-    // The answer is for all now.
+    // The answer is for all now, whoever has asked for it.
     let (lead, _seat) = leads(&ticket);
-    drop(accept(ticket, &fresh(), lead, NOW).unwrap());
+    drop(accept(ticket.clone(), &fresh(), lead, NOW).unwrap());
+    assert!(shares(NOW));
+    leads(&ticket).0.unshared(true, NOW);
+    assert!(!shares(NOW));
+    drop(fresh().accept(ticket, NOW).unwrap());
     assert!(shares(NOW));
 }
 

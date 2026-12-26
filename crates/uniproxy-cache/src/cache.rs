@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::config::{CacheConfig, ConfigError};
 use crate::disk::Disk;
@@ -46,17 +47,6 @@ pub struct Stats {
     pub bytes: usize,
     /// The part of `bytes` held by in-flight writers.
     pub reserved_bytes: usize,
-    /// Requests by what the cache has done for them, as [`Status`] numbers them. (Hits in memory are in `hits` and
-    /// `not_modified`.)
-    pub told: [u64; Status::ALL.len()],
-}
-
-impl Stats {
-    /// How many requests have ended as `status`.
-    pub fn of(&self, status: Status) -> u64 {
-        let in_memory = if status == Status::Hit { self.hits + self.not_modified } else { 0 };
-        in_memory + self.told[status as usize]
-    }
 }
 
 /// What the cache has done for a request (`$upstream_cache_status` of nginx).
@@ -125,15 +115,43 @@ impl fmt::Debug for Cache {
     }
 }
 
+/// A number that one thread counts and others may read: that costs the thread no more than any other number.
+#[derive(Debug, Default)]
+pub(crate) struct Tick(AtomicU64);
+
+impl Tick {
+    fn count(&self) {
+        self.0.store(self.get() + 1, Relaxed);
+    }
+
+    pub fn get(&self) -> u64 {
+        self.0.load(Relaxed)
+    }
+}
+
+/// What has become of the requests of one site on one thread.
+#[derive(Debug, Default)]
+pub(crate) struct Tally {
+    hits: Tick,
+    not_modified: Tick,
+    told: [Tick; Status::ALL.len()],
+}
+
+impl Tally {
+    /// How many requests have ended as `status`.
+    pub fn of(&self, status: Status) -> u64 {
+        let in_memory = if status == Status::Hit { self.hits.get() + self.not_modified.get() } else { 0 };
+        in_memory + self.told[status as usize].get()
+    }
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct Counters {
-    pub hits: u64,
-    pub not_modified: u64,
+    pub tally: Arc<Tally>,
     pub misses: u64,
     pub stores: u64,
     pub evictions: u64,
     pub abandoned: u64,
-    pub told: [u64; Status::ALL.len()],
 }
 
 /// Identifies a response being written: the primary key plus the variant it is stored
@@ -254,7 +272,7 @@ impl Cache {
 
     /// Counts a request for which the cache has done this, unless it was a hit in memory.
     pub fn count(&self, status: Status) {
-        self.inner.borrow_mut().counters.told[status as usize] += 1;
+        self.inner.borrow().counters.tally.told[status as usize].count();
     }
 
     /// Forgets the request's URI in every scope, here and in the caches of the other threads, with
@@ -310,8 +328,8 @@ impl Cache {
     pub fn stats(&self) -> Stats {
         let inner = self.inner.borrow();
         Stats {
-            hits: inner.counters.hits,
-            not_modified: inner.counters.not_modified,
+            hits: inner.counters.tally.hits.get(),
+            not_modified: inner.counters.tally.not_modified.get(),
             misses: inner.counters.misses,
             stores: inner.counters.stores,
             evictions: inner.counters.evictions,
@@ -319,7 +337,6 @@ impl Cache {
             entries: inner.store.len(),
             bytes: inner.used(),
             reserved_bytes: inner.reserved,
-            told: inner.counters.told,
         }
     }
 }
@@ -399,10 +416,10 @@ pub(crate) fn find_usable(inner: &mut Inner, info: &RequestInfo, now: u64) -> Us
 fn hit(inner: &mut Inner, id: u32, info: &RequestInfo, now: u64) -> Lookup {
     let entry = inner.store.get(id);
     if entry.shown.is_current(info) {
-        inner.counters.not_modified += 1;
+        inner.counters.tally.not_modified.count();
         Lookup::NotModified(entry.shown.not_modified(now))
     } else {
-        inner.counters.hits += 1;
+        inner.counters.tally.hits.count();
         let body = (!info.head).then(|| Rc::clone(&entry.body));
         Lookup::Hit(CachedResponse { body, ..entry.shown.whole(Some(entry.body.len() as u64), now) })
     }

@@ -289,6 +289,28 @@ fn streams_of_one_connection_wait_together() {
     });
 }
 
+/// The same over QUIC. A client that gives up takes nothing along.
+#[test]
+fn clients_of_http3_wait_like_the_others() {
+    rt::block_on(async {
+        let body = letters(400_000);
+        let of_server = body.clone();
+        let b = origin(move |_, _| vec![Step::Wait(300), answer("200 OK", "cache-control: max-age=1\r\n", &of_server)]);
+        let yaml = site(b.addr, ", stale: { while_revalidate: 1h }", "");
+        let p = front3::front3(&service(&yaml, HttpOptions::default()), &["a.test"], None, uniproxy_quic::Settings::default());
+        let h3 = h3c::Client::connect(p, "a.test").await;
+        let ids: Vec<_> = (0..20).map(|_| h3.send("GET", "a.test", "/a", &[], None)).collect();
+        for id in ids {
+            let r = h3.read(id).await;
+            assert!(r.status == 200 && r.body == body, "{:?}", r.headers);
+        }
+        assert_eq!(b.asked(), 1);
+        rt::sleep(Duration::from_millis(1100)).await;
+        let r = h3.read(h3.send("GET", "a.test", "/a", &[], None)).await;
+        assert_eq!((r.header("x-cache"), r.body.len()), (Some("UPDATING"), 400_000), "{:?}", r.headers);
+    });
+}
+
 /// The rules on answers run once for all, and those on what goes out for each.
 #[test]
 fn rules_run_where_they_belong() {

@@ -34,7 +34,7 @@ mod writer;
 pub use cache::{Cache, Lookup, Stats, Status};
 pub use config::{CacheConfig, ConfigError, STATUSES, Stale, Valid};
 pub use date::{format_http_date, parse_http_date};
-pub use dump::{Dump, DumpEntry, clear_mine, dump_mine, register};
+pub use dump::{Dump, DumpEntry, clear_mine, dump_mine, register, requests};
 pub use flight::{Alone, Coming, Flights, Got, Heard, Lead, Renewed, Seat, Watch};
 pub use forgotten::Forgotten;
 pub use found::Found;

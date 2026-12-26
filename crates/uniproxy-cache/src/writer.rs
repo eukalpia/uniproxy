@@ -101,6 +101,9 @@ impl StoreTicket {
     }
 
     fn begin(self, decision: Decision, now: u64, lead: Option<Lead>) -> Result<Writer, Option<Lead>> {
+        if let Some(flights) = &self.inner.borrow().flights {
+            flights.is_for_all(&self.key(0), now);
+        }
         let StoreTicket { inner, info, asked, disk, .. } = self;
         let flight = lead.as_ref().map(|lead| lead.flight().clone());
         let Decision { shown, vary, content_length, header_bytes } = decision;

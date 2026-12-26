@@ -21,6 +21,7 @@ mod cache;
 mod cache_disk;
 mod cache_slices;
 mod cache_stale;
+mod cache_status;
 mod cache_together;
 mod captures;
 mod client_left;

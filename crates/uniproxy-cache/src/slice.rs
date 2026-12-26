@@ -251,11 +251,11 @@ impl StoreTicket {
     /// The server has not sent the piece that it was asked for. If that is the whole answer, it is stored as that.
     pub(crate) fn not_in_pieces(self, resp: &ResponseView<'_>, now: u64, lead: Lead) -> Refused {
         let whole = self.whole_again();
+        // (All but this one are the same whatever part is asked for.)
+        let writer = if resp.status == 416 { None } else { whole.clone().accept_head(resp, now).map(Box::new) };
         if resp.status == 200 {
             whole.is_not_in_pieces(now);
         }
-        // (All but this one are the same whatever part is asked for.)
-        let writer = if resp.status == 416 { None } else { whole.accept_head(resp, now).map(Box::new) };
         Refused { lead, lasts: false, whole: writer }
     }
 
