@@ -5,7 +5,7 @@ use super::server_socket::{keepalive, signed_and_paced};
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, MoreListen, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, suites_of_version};
+use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, MoreListen, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, sigalg_names, suites_of_version};
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
@@ -180,10 +180,10 @@ fn policy_keys(policy: &TlsPolicy, base: &TlsPolicy) -> Vec<String> {
         parts.push(format!("cipher_order: {}", policy.cipher_order.as_str()));
     }
     if policy.sigalgs != base.sigalgs {
-        parts.push(format!("sigalgs: [{}]", quoted_list(policy.sigalgs.clone())));
+        parts.push(format!("sigalgs: [{}]", quoted_list(all_if_empty(&policy.sigalgs, sigalg_names))));
     }
     if policy.client_sigalgs != base.client_sigalgs {
-        parts.push(format!("client_sigalgs: [{}]", quoted_list(policy.client_sigalgs.clone())));
+        parts.push(format!("client_sigalgs: [{}]", quoted_list(all_if_empty(&policy.client_sigalgs, sigalg_names))));
     }
     if policy.curves != base.curves {
         parts.push(format!("curves: [{}]", quoted_list(all_if_empty(&policy.curves, curve_names))));
@@ -193,8 +193,8 @@ fn policy_keys(policy: &TlsPolicy, base: &TlsPolicy) -> Vec<String> {
 
 /// The list as it is written where it differs from that of the top-level `tls`: an empty one there
 /// would mean that of the top level, not all that there is.
-fn all_if_empty(list: &[String], all: fn() -> Vec<&'static str>) -> Vec<String> {
-    if list.is_empty() { all().into_iter().map(str::to_owned).collect() } else { list.to_vec() }
+fn all_if_empty<T: Into<String>>(list: &[String], all: fn() -> Vec<T>) -> Vec<String> {
+    if list.is_empty() { all().into_iter().map(Into::into).collect() } else { list.to_vec() }
 }
 
 fn all_suites() -> Vec<&'static str> {

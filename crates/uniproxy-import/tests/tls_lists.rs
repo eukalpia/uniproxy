@@ -165,3 +165,15 @@ fn sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own() {
     let (cfg, _) = ok(&conf(global, "sigalgs ED25519", ""));
     assert_eq!(cfg.tls.policy.sigalgs, ["ED25519"], "a bind line says its own");
 }
+
+/// A TCP listener without lists of its own has all that there is, and not those of the top level.
+#[test]
+fn a_tcp_listener_without_signature_lists_has_them_all() {
+    let src = "frontend web\n    bind :443 ssl crt /a.pem sigalgs ECDSA+SHA256 client-sigalgs ECDSA+SHA384\n    mode http\n    default_backend app\n\
+               backend app\n    mode http\n    server s1 10.0.0.1:80\n\
+               listen db\n    bind :5432 ssl crt /b.pem\n    mode tcp\n    server d1 10.0.0.2:5432\n";
+    let (cfg, _) = ok(src);
+    assert_eq!((cfg.tls.policy.sigalgs.len(), cfg.tls.policy.client_sigalgs.len()), (1, 1));
+    let of_tcp = &cfg.tcp[0].tls.as_ref().unwrap().policy;
+    assert!(of_tcp.sigalgs.len() > 3 && of_tcp.sigalgs == of_tcp.client_sigalgs, "{of_tcp:?}");
+}

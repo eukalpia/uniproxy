@@ -9,7 +9,7 @@ pub use uniproxy_tls::parse_crt_list;
 /// Чей порядок решает, какой из общих наборов шифров берётся (`cipher_order`).
 pub use uniproxy_tls::CipherOrder;
 pub use uniproxy_tls::{
-    ListRead, curve_canonical_name, curve_names, read_ciphers, read_ciphersuites, read_curves, read_sigalgs, suite_iana_name, suite_version,
+    ListRead, curve_canonical_name, curve_names, read_ciphers, read_ciphersuites, read_curves, read_sigalgs, sigalg_names, suite_iana_name, suite_version,
     suites_of_version,
 };
 
