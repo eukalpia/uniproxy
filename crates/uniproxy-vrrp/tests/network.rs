@@ -302,6 +302,45 @@ fn a_reload_does_not_move_the_address() {
     assert!(m.system.addresses.is_empty() && m.node.reports().is_empty());
 }
 
+/// The system takes the other addresses of a network away together with the first one of it.
+#[test]
+fn a_reload_that_takes_an_address_away_leaves_the_others() {
+    let of = |id, last: &[u8]| Section { name: format!("s{id}"), id, addresses: last.iter().map(|n| Shared { ip: [10, 0, 0, *n].into(), prefix: 24 }).collect(), ..section(100) };
+    let before = vec![of(51, &[100, 101]), of(52, &[102])];
+    for (after, left) in [
+        // One address less, a section less, and an address that goes to another section.
+        (vec![of(51, &[101]), of(52, &[102])], &["10.0.0.101", "10.0.0.102"][..]),
+        (vec![of(52, &[102])], &["10.0.0.102"]),
+        (vec![of(52, &[102]), of(53, &[100])], &["10.0.0.102"]),
+    ] {
+        let mut lan = Lan::new(vec![before.clone()]);
+        lan.pass(secs(5));
+        let now = lan.now;
+        let m = &mut lan.machines[0];
+        m.system.first_of_all = Some(ip("10.0.0.100"));
+        m.node.configure(now, &mut m.system, after);
+        // With the same turn of the thread, and not when they are renewed for the next time.
+        m.node.run(now, &mut m.system);
+        assert!(left.iter().all(|a| m.has(a)) && !m.has("10.0.0.100"), "{left:?}: {:?}", m.system.addresses);
+    }
+}
+
+/// It does not listen to others any more, so there is nothing to wait for.
+#[test]
+fn a_backup_that_becomes_the_owner_takes_the_address_at_once() {
+    let mut lan = pair();
+    let now = lan.now;
+    let m = &mut lan.machines[1];
+    m.node.configure(now, &mut m.system, vec![section(255)]);
+    lan.pass(ms(100));
+    assert_eq!(lan.phases(), [BACKUP, MASTER]);
+    let of = |i: usize| (lan.machines[i].node.reports()[0].why.clone(), lan.machines[i].system.said.join("\n"));
+    assert_eq!(of(1).0, "the addresses belong to this machine");
+    // (The one that yields has said once more that it was the master.)
+    assert!(of(1).1.matches("wants to be the master").count() <= 1, "{}", of(1).1);
+    assert!(lan.twice <= ms(20), "{:?}", lan.twice);
+}
+
 #[test]
 fn a_reload_can_give_the_address_to_the_other_machine() {
     let mut lan = pair();

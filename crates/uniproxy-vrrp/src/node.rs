@@ -453,19 +453,21 @@ impl Router {
         changed
     }
 
-    /// The same router with a new configuration.
-    fn change(&mut self, section: Section, now: Instant, world: &mut dyn World) {
+    /// The same router with a new configuration. Whether an address was taken off the interface.
+    fn change(&mut self, section: Section, now: Instant, world: &mut dyn World) -> bool {
         let gone: Vec<Shared> = self.section.addresses.iter().filter(|a| !section.addresses.contains(a)).copied().collect();
         let more = section.addresses.iter().any(|a| !self.section.addresses.contains(a));
         self.machine.change(section.settings.clone(), now);
         self.section = section;
-        if self.held.is_some() {
-            self.remove(now, world, &gone);
-            if more {
-                self.held = Some((now, 0));
-                self.round = Some((0, now));
-            }
+        if self.held.is_none() {
+            return false;
         }
+        self.remove(now, world, &gone);
+        if more {
+            self.held = Some((now, 0));
+            self.round = Some((0, now));
+        }
+        !gone.is_empty()
     }
 
     fn report(&self) -> Report {
@@ -510,21 +512,27 @@ impl Node {
                 None => fresh.push((place, section)),
             }
         }
+        // Where an address may have been taken away.
+        let mut lost: Vec<String> = fresh.iter().map(|(_, section): &(_, Section)| section.interface.clone()).collect();
         // First those go that are no longer there: another one may get their addresses.
         for mut old in before {
+            lost.push(old.section.interface.clone());
             let steps = old.machine.stop();
             old.act(now, world, steps);
         }
         let mut routers: Vec<(usize, Router)> = kept
             .into_iter()
             .map(|(place, mut router, section)| {
-                router.change(section, now, world);
+                if router.change(section, now, world) {
+                    lost.push(router.section.interface.clone());
+                }
                 (place, router)
             })
             .collect();
         routers.extend(fresh.into_iter().map(|(place, section)| (place, Router::new(section, now, world))));
         routers.sort_by_key(|(place, _)| *place);
         self.routers = routers.into_iter().map(|(_, router)| router).collect();
+        self.renew_beside(now, world, &lost);
     }
 
     /// Whether there is somebody on this machine who serves.
