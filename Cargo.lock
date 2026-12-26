@@ -1682,6 +1682,7 @@ dependencies = [
  "uniproxy-config",
  "uniproxy-core",
  "uniproxy-import-base",
+ "uniproxy-import-caddy",
  "uniproxy-rules",
 ]
 
@@ -1690,6 +1691,22 @@ name = "uniproxy-import-base"
 version = "0.0.0"
 dependencies = [
  "uniproxy-config",
+]
+
+[[package]]
+name = "uniproxy-import-caddy"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "regex",
+ "uniproxy-acl",
+ "uniproxy-buf",
+ "uniproxy-config",
+ "uniproxy-h1",
+ "uniproxy-http",
+ "uniproxy-import-base",
+ "uniproxy-rt",
+ "uniproxy-rules",
 ]
 
 [[package]]
