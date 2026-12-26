@@ -234,6 +234,24 @@ fn req_ssl_alpn_is_the_first_name_and_each_name_in_order() {
     assert_eq!(each("req.ssl_alpn", &c), vec!["h2", "http/1.1"]);
 }
 
+/// Each of the names counts also where the bytes of the client may still be on their way.
+#[test]
+fn a_condition_sees_every_protocol_of_a_hello_that_is_waited_for() {
+    use uniproxy_acl::cond::{AclSet, Tri};
+    let holds = |ctx: &TestCtx, text: &str| AclSet::new().condition(text).unwrap().eval_tri(ctx, &mut uniproxy_acl::conv::Scratch::default());
+    let sent = hello(&[alpn_extension(&[b"x", b"h2", b"http/1.1"])]);
+    for may_change in [false, true] {
+        let whole = TestCtx { may_change, ..with_request(sent.clone()) };
+        for name in ["x", "h2", "http/1.1"] {
+            assert_eq!(holds(&whole, &format!("{{ req.ssl_alpn {name} }}")), Tri::Pass, "{name}");
+            assert_eq!(holds(&whole, &format!("!{{ req.ssl_alpn {name} }}")), Tri::Fail, "{name}");
+        }
+        assert_eq!(holds(&whole, "{ req.ssl_alpn h3 }"), Tri::Fail);
+        let part = TestCtx { may_change, ..with_request(sent[..20].to_vec()) };
+        assert_eq!(holds(&part, "{ req.ssl_alpn h2 }"), if may_change { Tri::Miss } else { Tri::Fail });
+    }
+}
+
 #[test]
 fn req_ssl_alpn_skips_names_with_a_zero_byte() {
     let c = with_request(hello(&[alpn_extension(&[b"a\0b", b"h2"])]));

@@ -43,8 +43,7 @@ impl Test {
                 if expr.volatility() == Volatility::Stable {
                     return Tri::from(expr.eval_any(ctx, scratch, &mut |s| set.matches(s)));
                 }
-                let (sample, changing) = expr.eval_with_change(ctx, scratch);
-                let matched = sample.is_some_and(|s| set.matches(s));
+                let (matched, changing) = expr.eval_any_with_change(ctx, scratch, &mut |s| set.matches(s));
                 if matched {
                     Tri::Pass
                 } else if changing {
