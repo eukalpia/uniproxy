@@ -95,7 +95,8 @@ impl Socket {
             self.full.set(true);
             rt::spawn(self.clone().has_room());
         }
-        self.waiting.borrow_mut().extend(then.cloned());
+        // Once, however often it tries meanwhile.
+        self.waiting.borrow_mut().extend(then.filter(|w| !w.in_line.replace(true)).cloned());
         false
     }
 
@@ -103,6 +104,7 @@ impl Socket {
         self.io.writable().await;
         self.full.set(false);
         for w in self.waiting.take() {
+            w.in_line.set(false);
             w.notify();
         }
     }
@@ -118,5 +120,37 @@ impl Room {
                 then(arrival, datagram);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A connection that tries again and again while the system takes nothing is told once.
+    #[test]
+    fn who_waits_for_room_waits_once() {
+        rt::block_on(async {
+            let own = uniproxy_io::sock::udp_open(([127, 0, 0, 1], 0).into(), 1, &uniproxy_io::sock::ListenOpts::default()).unwrap();
+            let to = uniproxy_io::sock::local_addr(&own[0]).unwrap();
+            let socket = Rc::new(Socket::new(own.into_iter().next().unwrap()).unwrap());
+            let (one, other) = (Rc::<Notify>::default(), Rc::<Notify>::default());
+            let t = Transmit { destination: to, ecn: None, size: 1, segment_size: None, src_ip: None };
+            for _ in 0..2 {
+                socket.full.set(true);
+                for _ in 0..1000 {
+                    assert!(!socket.send(&t, b"x", Some(&one)));
+                }
+                assert!(!socket.send(&t, b"x", Some(&other)));
+                assert_eq!(socket.waiting.borrow().len(), 2);
+                socket.clone().has_room().await;
+                assert!(socket.waiting.borrow().is_empty());
+                for w in [&one, &other] {
+                    assert!(w.is_set());
+                    w.wait().await;
+                }
+                assert!(socket.send(&t, b"x", Some(&one)));
+            }
+        });
     }
 }
