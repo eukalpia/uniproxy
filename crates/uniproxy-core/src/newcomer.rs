@@ -29,8 +29,8 @@ pub struct Newcomer {
     pub alert: Option<Alert>,
 }
 
-/// Refuses converters that open files from disk (`map*`, `jwt_verify*`) in expressions supplied
-/// over the runtime API (`add server`).
+/// Refuses converters that open files from disk (`map*`, `mmdb`, `jwt_verify*`) in expressions supplied
+/// over the runtime API (`add server`). (Nothing else that is compiled there opens one: see `without_file_reads`.)
 pub fn reject_file_converters(text: &str, what: &str) -> Result<(), String> {
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -46,7 +46,7 @@ pub fn reject_file_converters(text: &str, what: &str) -> Result<(), String> {
             }
             if i > start {
                 let name = text[start..i].to_ascii_lowercase();
-                if name == "map" || name.starts_with("map_") || name == "jwt_verify" || name == "jwt_verify_cert" {
+                if name.starts_with("map_") || matches!(name.as_str(), "map" | "mmdb" | "jwt_verify" | "jwt_verify_cert") {
                     return Err(format!("{what}: file-reading converter '{name}' is not allowed at runtime"));
                 }
             }
@@ -184,11 +184,14 @@ mod tests {
         // File-reading converter in runtime SNI expression must be refused.
         let map_file = root.0.join("secret.map");
         fs::write(&map_file, "a b\n").unwrap();
-        let sni = Sni::Format(format!("%[str(a),map({})]", map_file.display()));
-        let err = Newcomer::new(&base_wanted(None, Some(sni)), addr, (&shared.0, &shared.1), &acls, Some(cfg_dir))
-            .err()
-            .expect("runtime SNI with map() must be refused");
-        assert!(!err.contains(&root.0.display().to_string()), "error leaked path: {err}");
+        for reading in ["str(a),map(FILE)", "src,mmdb(FILE,city)", "src, mmdb(FILE,city)", "str(a),jwt_verify(RS256,FILE)"] {
+            let sni = Sni::Format(format!("%[{}]", reading.replace("FILE", &map_file.display().to_string())));
+            let err = Newcomer::new(&base_wanted(None, Some(sni)), addr.clone(), (&shared.0, &shared.1), &acls, Some(cfg_dir.clone()))
+                .err()
+                .unwrap_or_else(|| panic!("a file is read at runtime: {reading}"));
+            assert!(err.contains("not allowed at runtime"), "{reading}: {err}");
+            assert!(!err.contains(&root.0.display().to_string()), "error leaked path: {err}");
+        }
     }
 
     #[test]
