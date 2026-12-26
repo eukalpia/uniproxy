@@ -5083,7 +5083,7 @@ sites:
 | `connection` | `keep-alive` | `keep-alive` (`option http-keep-alive`); `close` (`option httpclose`): `Connection: close` клиенту и бэкенду, соединения закрываются после ответа; `server-close` (`option http-server-close`): клиентское соединение живёт, серверное не используется повторно |
 | `dontlog_normal` | `false` | `option dontlog-normal`: писать в журнал только то, что пошло не так: ответы 5xx, обрывы, таймауты, повторы и отказы по правилам. Ответ 404 от сервера — обычный |
 | `originalto` | `false` | `option originalto`: заголовок `X-Original-To` с адресом, на который пришло соединение |
-| `proxy_headers` | `false` | `option http-use-proxy-header`, для сайта перед другим прокси: запрос, в первой строке которого адрес (`GET http://…`), несёт пароль в `Proxy-Authorization` — его и читают `http_auth` и правило `auth`, которое отвечает `407`, — а желание закрыть соединение в `Proxy-Connection` |
+| `proxy_headers` | `false` | `option http-use-proxy-header`, для сайта перед другим прокси: запрос, в первой строке которого адрес (`GET http://…`), несёт пароль в `Proxy-Authorization` — его и читают `http_auth` и правило `auth`, которое отвечает `407`, что бы правила ни сделали потом с адресом, — а желание закрыть соединение в `Proxy-Connection` |
 | `forwarded` | `false` | `option forwarded`: заголовок `Forwarded` (RFC 7239) для бэкенда. `true` — протокол и адрес клиента; или список из `proto`, `host`, `by`, `by_port`, `for`, `for_port` |
 | `h1_case_client`, `h1_case_server` | — | имена заголовков в нужном регистре для клиента и для сервера по HTTP/1 (HAProxy `h1-case-adjust`): `[X-API-Token, Content-Length]`. Остальные — как пришли |
 | `send_name_header` | нет | `http-send-name-header <имя>`: заголовок с адресом выбранного сервера |
