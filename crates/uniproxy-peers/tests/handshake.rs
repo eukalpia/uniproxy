@@ -209,3 +209,32 @@ fn invalid_names_are_rejected_at_construction() {
     assert!(Session::new(Role::Connect, "a b", "b").is_err());
     assert!(Session::new(Role::Connect, "a", "b\n").is_err());
 }
+
+/// Only the process that has our own name teaches without being asked. Another member that says "this was
+/// everything" on its own is not believed.
+#[test]
+fn only_our_own_name_teaches_unasked() {
+    for (name, partial, learns) in [("b", 1, true), ("b", 2, true), ("peer1", 1, false)] {
+        let mut s = accept(&["peer1", "b"]);
+        s.feed(b"HAProxyS 2.1\nb\n");
+        assert!(!s.is_learning(), "nobody has said who it is");
+        s.feed(format!("{name} 1 1\n").as_bytes());
+        assert_eq!(s.is_learning(), learns, "{name}");
+        let told = s.feed(&[0, partial]);
+        assert_eq!(told.contains(&Event::ResyncFinished { partial: partial == 2 }), learns, "{name}");
+    }
+}
+
+/// A peer whose session must stay is not let in, and gets no answer: that is what makes a HAProxy try again.
+#[test]
+fn a_peer_that_has_a_session_to_keep_is_closed_without_an_answer() {
+    let mut s = accept(&["peer1", "peer2"]);
+    s.set_kept_peers(vec!["peer1".to_owned()]);
+    s.feed(b"HAProxyS 2.1\nb\npeer1 1 1\n");
+    assert_eq!(s.close_reason(), Some(&CloseReason::KeptPeer { claimed: "peer1".to_owned() }));
+    assert!(drain(&mut s).is_empty());
+    let mut s = accept(&["peer1", "peer2"]);
+    s.set_kept_peers(vec!["peer1".to_owned()]);
+    s.feed(b"HAProxyS 2.1\nb\npeer2 1 1\n");
+    assert!(s.is_established());
+}

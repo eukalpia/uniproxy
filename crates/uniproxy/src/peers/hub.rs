@@ -5,6 +5,9 @@
 //! - Of two sessions with the same remote member, the one that was accepted last stays; the older
 //!   one is closed (`superseded`). A connect side that lost its session waits a random delay
 //!   before it connects again.
+//! - Unlike there, a session with a member at its address of the configuration is not given up for a
+//!   connection from elsewhere that only says that it is this member. (Behind a NAT a member never comes from its
+//!   address: then each connection is as good as the other, and the last one stays.)
 //! - Our own name is accepted only from the machine itself: a loopback address, or the address we
 //!   listen on. Such a session is the old process of a reload teaching the new one. With TLS the
 //!   client certificate decides, as it names the holder: the name the handshake gives must be one
@@ -77,6 +80,10 @@ pub(crate) struct Hub {
     asked: RefCell<String>,
     asked_at: Cell<Instant>,
     heard_at: Cell<Instant>,
+    /// For a while there has been nobody to ask: what is here is all there is, as far as one can know.
+    settled: Cell<bool>,
+    /// When that will be, if nothing happens before (hub clock, ms).
+    settles_at: Cell<u64>,
     /// The table is complete: a teacher or a remote member said it had everything.
     complete: Cell<bool>,
     /// Connections accepted and not yet closed.
@@ -88,6 +95,8 @@ pub(crate) struct Hub {
     /// Sessions opened so far, and the id of the current session for each remote member.
     serial: Cell<u64>,
     current: RefCell<HashMap<String, u64>>,
+    /// Where the sessions come from that others have opened, unless a certificate names them.
+    origins: RefCell<HashMap<u64, IpAddr>>,
     /// What `show peers` shows about each member, by name.
     stats: RefCell<HashMap<String, Stat>>,
     /// The members in the order of the configuration: name, is this machine, address as written.
@@ -125,12 +134,15 @@ impl Hub {
             asked: RefCell::default(),
             asked_at: Cell::new(rt::now()),
             heard_at: Cell::new(rt::now()),
+            settled: Cell::new(false),
+            settles_at: Cell::new(hold_until.unwrap_or(0) + RESYNC_TIMEOUT_MS),
             complete: Cell::new(false),
             seats: Seats::default(),
             full_at: Cell::new(None),
             accept_closed: Cell::new(false),
             serial: Cell::new(0),
             current: RefCell::new(HashMap::new()),
+            origins: RefCell::default(),
             stats: RefCell::new(HashMap::new()),
             member_list: parts.member_list,
             shared: parts.shared,
@@ -233,6 +245,25 @@ impl Hub {
         }
     }
 
+    /// Nothing but its address `from` tells who has opened the session `serial`.
+    pub(super) fn comes_from(&self, serial: u64, from: IpAddr) {
+        self.origins.borrow_mut().insert(serial, from);
+    }
+
+    /// The members whose sessions the session `serial` may not replace.
+    pub(super) fn kept_from(&self, serial: u64) -> Vec<String> {
+        let origins = self.origins.borrow();
+        let Some(&from) = origins.get(&serial) else { return Vec::new() };
+        let is_kept = |name: &str, session: u64| {
+            origins.get(&session).is_none_or(|&ip| self.is_address_of(name, ip)) && !self.is_address_of(name, from)
+        };
+        self.current.borrow().iter().filter(|&(name, &session)| is_kept(name, session)).map(|(name, _)| name.clone()).collect()
+    }
+
+    fn is_address_of(&self, name: &str, ip: IpAddr) -> bool {
+        self.addresses(name).is_some_and(|(list, _)| list.iter().any(|a| a.ip().to_canonical() == ip.to_canonical()))
+    }
+
     /// Whether a session with the remote member `name` is open. A connect side does not connect
     /// then: the peer's own connection is the one that counts (peers.c, `peer->appctx`).
     pub(super) fn has_live(&self, name: &str) -> bool {
@@ -241,6 +272,7 @@ impl Hub {
 
     /// The session `serial` has ended: it no longer counts for its remote member.
     pub(super) fn ended(&self, name: &str, serial: u64) {
+        self.origins.borrow_mut().remove(&serial);
         let mut current = self.current.borrow_mut();
         if current.get(name) == Some(&serial) {
             current.remove(name);
@@ -291,10 +323,12 @@ impl Hub {
 
     /// Whether the member `name` may be asked for the table now: the hold is over, the table is
     /// not complete, nobody else is asked, and the member has more to tell. A member of a shard that
-    /// has answered is not asked (peers.c flags its shard as up to date).
+    /// has answered is not asked (peers.c flags its shard as up to date). Nor is this machine: its old
+    /// process teaches unasked, and its new one has nothing to teach.
     fn askable(&self, name: &str) -> bool {
         let shard = self.shard_of_member(name);
-        !self.complete.get()
+        name != self.local
+            && !self.complete.get()
             && !self.asking.get()
             && self.may_ask()
             && (shard == 0 || !self.covered.borrow().contains(&shard))
@@ -304,6 +338,7 @@ impl Hub {
     /// Asks `s` for the whole table if it is askable.
     fn ask(&self, s: &mut Session, serial: u64) {
         if self.askable(s.remote_name()) && s.request_resync() {
+            self.is_settled();
             self.asking.set(true);
             self.asker.set(serial);
             s.remote_name().clone_into(&mut self.asked.borrow_mut());
@@ -312,22 +347,44 @@ impl Hub {
         }
     }
 
+    /// Whether `member`, when it asks, may be told that it has got all there is: a full answer has come here, or
+    /// for a while there was nobody to ask (peers.c, `PEERS_RESYNC_FINISHED`). But not while another
+    /// member is telling what it has. (That `member` itself is asked does not matter: it knows what it has.)
+    pub(super) fn is_up_to_date(&self, member: &str) -> bool {
+        self.complete.get() || (self.is_settled() && !(self.asking.get() && *self.asked.borrow() != member))
+    }
+
+    fn is_settled(&self) -> bool {
+        let is_alone = || !self.asking.get() && self.may_ask();
+        if !self.settled.get() && is_alone() && (self.remotes.is_empty() || self.now() >= self.settles_at.get()) {
+            self.settled.set(true);
+        }
+        self.settled.get()
+    }
+
+    /// Nobody is asked now. Without an answer (`is_cut`) there is something that this machine does not know.
+    fn stop_asking(&self, is_cut: bool) {
+        self.asking.set(false);
+        self.settled.set(self.settled.get() && !is_cut);
+        self.settles_at.set(self.now() + RESYNC_TIMEOUT_MS);
+    }
+
     /// Lets the next one be asked when the one that is asked does not answer. It is not asked again while it stays
     /// connected; what still comes from it counts.
     fn give_up_waiting(&self) {
         let since = |at: &Cell<Instant>| rt::now().saturating_duration_since(at.get());
         if self.asking.get() && (since(&self.heard_at) >= SILENT || since(&self.asked_at) >= LONGEST_ANSWER) {
-            self.asking.set(false);
+            self.stop_asking(true);
             let name = self.asked.take();
             note!("peers {}: {name} has not sent its whole table, another member is asked", self.name);
             self.told_in_part.borrow_mut().insert(name);
         }
     }
 
-    /// The session `serial` does not owe an answer any more.
-    fn answered(&self, serial: u64) {
-        if self.asker.get() == serial {
-            self.asking.set(false);
+    /// The session `serial` does not owe an answer any more: it has given one, or it has ended (`is_cut`).
+    fn answered(&self, serial: u64, is_cut: bool) {
+        if self.asking.get() && self.asker.get() == serial {
+            self.stop_asking(is_cut);
         }
     }
 
@@ -354,7 +411,7 @@ impl Hub {
                 // with a shard it is that shard only: the table is complete when every shard of
                 // the remote members has answered (peers.c, `peer->srv->shard`).
                 Event::ResyncFinished { partial } => {
-                    self.answered(serial);
+                    self.answered(serial, false);
                     if partial {
                         self.told_in_part.borrow_mut().insert(s.remote_name().to_owned());
                     } else {
@@ -396,6 +453,12 @@ impl Hub {
                             note!("{}", uncertified_peer_text(&self.name, &claimed, &names));
                         }
                     }
+                    CloseReason::KeptPeer { claimed } => {
+                        let from = self.origins.borrow().get(&serial).copied();
+                        if let Some(from) = from.filter(|_| may_note(&self.handshake_refusal_at)) {
+                            note!("{}", kept_peer_text(&self.name, &claimed, from));
+                        }
+                    }
                     CloseReason::Timeout | CloseReason::Shutdown => {}
                 },
                 Event::TableDefined { matched: false, name, .. } => {
@@ -408,7 +471,7 @@ impl Hub {
         }
         // A session that ends before its table is complete gives the question back.
         if s.is_closed() {
-            self.answered(serial);
+            self.answered(serial, true);
         }
     }
 }
@@ -594,6 +657,13 @@ pub(super) fn unknown_peer_text(section: &str, claimed: &str) -> String {
 pub(super) fn uncertified_peer_text(section: &str, claimed: &str, names: &[String]) -> String {
     format!(
         "peers {section}: {claimed:?} is a member, but its certificate names {names:?}, not {claimed:?}, so its handshake is refused; the way out: a certificate that names {claimed:?} (a DNS name in its SAN, or its CN without SAN), or any_name: true in the tls of this section to accept any certificate of the CA"
+    )
+}
+
+/// What is told when a connection from elsewhere says that it is a member that has a session already.
+pub(super) fn kept_peer_text(section: &str, claimed: &str, from: IpAddr) -> String {
+    format!(
+        "peers {section}: a connection from {from} says that it is {claimed:?} and is closed: the session with {claimed:?} at its own address stays"
     )
 }
 

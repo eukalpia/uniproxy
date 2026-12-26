@@ -304,15 +304,14 @@ fn teach_on_connect_resyncs_a_new_process_then_resumes_normal_push() {
             s.upsert(1000, &key, values).unwrap();
         }
     }
-    let mut a = Session::new(Role::Connect, "a", "b")
+    let mut a = Session::new(Role::Connect, "b", "b")
         .unwrap()
         .with_teach_on_connect();
-    let mut b = Session::new(Role::Accept, "b", "a")
+    let mut b = Session::new(Role::Accept, "b", "b")
         .unwrap()
-        .with_known_peers(&["a"]);
+        .with_known_peers(&["a", "b"]);
     a.add_table(Arc::clone(&a_t)).unwrap();
     b.add_table(Arc::clone(&b_t)).unwrap();
-    b.expect_resync();
     a.on_tick(1000);
     b.on_tick(1000);
     let (ea, eb) = pump(&mut a, &mut b);

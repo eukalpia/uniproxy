@@ -290,3 +290,42 @@ fn a_member_that_does_not_answer_does_not_keep_the_others_from_being_asked() {
         let _ = mute.0.read(&mut [0; 4096]);
     }
 }
+
+/// A proxy that has just started, and has asked nobody yet, says to who asks that it does not know everything.
+/// When it has had nobody to ask for a while, it knows what there is.
+#[test]
+fn a_proxy_that_has_just_started_does_not_say_that_it_knows_everything() {
+    let pa = free_port();
+    let _a = start(&write_config("young-a", &config("pa", free_port(), free_port(), [pa, free_port()], backend())));
+    let began = Instant::now();
+    let mut link = connect(pa);
+    link.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let mut s = Session::new(Role::Connect, "pb", "pa").unwrap().with_up_to_date(false);
+    let mut buf = [0; 65536];
+    let mut turn = |s: &mut Session| {
+        assert!(began.elapsed() < Duration::from_secs(30));
+        let mut events = s.on_tick(began.elapsed().as_millis() as u64);
+        while let Some(frame) = s.poll_output() {
+            link.write_all(&frame).unwrap();
+        }
+        match link.read(&mut buf) {
+            Ok(0) => panic!("the proxy closed the link"),
+            Ok(n) => events.extend(s.feed(&buf[..n])),
+            Err(_) => {}
+        }
+        events.into_iter().find_map(|e| if let Event::ResyncFinished { partial } = e { Some(partial) } else { None })
+    };
+    let mut ask = |s: &mut Session| {
+        while !s.request_resync() {
+            turn(s);
+        }
+        loop {
+            if let Some(partial) = turn(s) {
+                return partial;
+            }
+        }
+    };
+    assert!(ask(&mut s), "it cannot know yet");
+    while ask(&mut s) {}
+    assert!(began.elapsed() > Duration::from_secs(4), "{:?}", began.elapsed());
+}

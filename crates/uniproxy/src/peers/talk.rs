@@ -1,0 +1,308 @@
+//! Tests of what the machines of a section learn from each other: several of them in one thread, with
+//! no sockets between them, so that each may be as slow as the test wants.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use uniproxy_api::peers::PeersShared;
+use uniproxy_peers::{Role, Session};
+use uniproxy_rt as rt;
+use uniproxy_stick::{DataType, Key, KeyType, StickTable, TableSchema, Value};
+
+use super::hub::{Hub, Parts, Remote};
+use super::link::{frames, receive};
+use super::mirror::Mirror;
+
+/// Frames of one turn; the tables of these tests are many times larger.
+const ROUND: usize = 200;
+const ENTRIES: u32 = 3_000;
+
+struct Node {
+    name: &'static str,
+    hub: Hub,
+    table: Arc<StickTable>,
+}
+
+/// The address of the member `name` in the configuration of all.
+fn address(name: &str) -> IpAddr {
+    IpAddr::from([10, 0, 0, name.as_bytes()[0]])
+}
+
+/// A machine that has been up for `age`, with these other members and their shards.
+fn node(name: &'static str, others: &[(&str, u32)], age: Duration, reloading: bool) -> Node {
+    let schema = TableSchema {
+        name: "t".into(),
+        key_type: KeyType::Ip,
+        key_len: 0,
+        size: 100_000,
+        expire: Duration::from_secs(3_600),
+        nopurge: false,
+        peers: true,
+        data: vec![(DataType::Gpc0, None)],
+        gpc_rate_len: 0,
+    };
+    let table = Arc::new(StickTable::new(schema, 1).unwrap());
+    let shards = others.iter().map(|(_, s)| *s).max().unwrap_or(0);
+    let hub = Hub::new(Parts {
+        name: "pp".into(),
+        local: name.into(),
+        epoch: Instant::now().checked_sub(age).unwrap(),
+        mirrors: vec![Mirror::new(table.clone(), false, shards).unwrap()],
+        remotes: others.iter().map(|(n, _)| (n.to_string(), Remote::Fixed(SocketAddr::new(address(n), 1024)))).collect(),
+        names: None,
+        member_shards: others.iter().map(|(n, s)| (n.to_string(), *s)).collect(),
+        listen_ip: Some(address(name)),
+        tls: None,
+        max_frames: ROUND,
+        allow: Vec::new(),
+        reloading,
+        member_list: Vec::new(),
+        shared: PeersShared::default(),
+    });
+    Node { name, hub, table }
+}
+
+impl Node {
+    /// Counts something for `n` keys.
+    fn count(&self, n: u32) {
+        let now = self.hub.now();
+        for i in 0..n {
+            let key = Key::Ip(IpAddr::V4(Ipv4Addr::from(0x0b00_0000 + i)));
+            self.table.lookup_or_insert(&key, now).unwrap().inc_gpc(0, now);
+        }
+        while self.hub.mirrors[0].push_local(now, now, 256) {}
+    }
+
+    /// How many of the first `n` keys it knows with the count they have elsewhere.
+    fn knows(&self, n: u32) -> usize {
+        let now = self.hub.now();
+        let is_known = |i: &u32| {
+            let key = Key::Ip(IpAddr::V4(Ipv4Addr::from(0x0b00_0000 + i)));
+            self.table.lookup(&key).unwrap().is_some_and(|e| e.get(DataType::Gpc0, now) == Some(Value::Uint(1)))
+        };
+        (0..n).filter(is_known).count()
+    }
+}
+
+/// A connection between two machines: the session that each of them has.
+struct Link<'a>([(&'a Node, Session, u64); 2]);
+
+impl<'a> Link<'a> {
+    /// `a` has connected to `b` from the address `from`.
+    fn from(from: IpAddr, a: &'a Node, b: &'a Node) -> Link<'a> {
+        let (out, one) = a.hub.session(Role::Connect, b.name, false, false).unwrap();
+        let (in_, two) = b.hub.session(Role::Accept, b.name, false, false).unwrap();
+        b.hub.comes_from(two, from);
+        Link::begin([(a, out, one), (b, in_, two)])
+    }
+
+    fn begin(mut sides: [(&'a Node, Session, u64); 2]) -> Link<'a> {
+        for (node, s, _) in &mut sides {
+            s.on_tick(node.hub.now());
+        }
+        Link(sides)
+    }
+
+    fn new(a: &'a Node, b: &'a Node) -> Link<'a> {
+        Link::from(address(a.name), a, b)
+    }
+
+    /// The old process `a` of a machine teaches the new one.
+    fn handover(a: &'a Node, b: &'a Node) -> Link<'a> {
+        let (out, one) = a.hub.session(Role::Connect, b.name, true, true).unwrap();
+        let (in_, two) = b.hub.session(Role::Accept, b.name, true, false).unwrap();
+        b.hub.comes_from(two, address(a.name));
+        Link::begin([(a, out, one), (b, in_, two)])
+    }
+
+    /// Each side has one turn, and hears what the other says in it. Whether anything was said.
+    fn turn(&mut self) -> bool {
+        let mut said = false;
+        for side in 0..2 {
+            let (node, s, serial) = &mut self.0[side];
+            if node.hub.superseded(s.remote_name(), *serial) {
+                s.close();
+            }
+            let events = s.on_tick(node.hub.now());
+            node.hub.handle(s, *serial, events);
+            node.hub.tick_ask(s, *serial);
+            let batch = frames(&node.hub, s);
+            said |= !batch.is_empty() || s.more_work();
+            let (node, s, serial) = &mut self.0[1 - side];
+            receive(&node.hub, s, *serial, &batch);
+        }
+        said
+    }
+
+    fn talk(&mut self) {
+        for _ in 0..10_000 {
+            if !self.turn() {
+                return;
+            }
+        }
+        panic!("they talk for ever");
+    }
+
+    fn is_open(&self) -> bool {
+        self.0.iter().all(|(_, s, _)| s.is_established())
+    }
+
+    /// The connection is gone.
+    fn close(mut self) {
+        for (node, s, serial) in &mut self.0 {
+            s.close();
+            let events = s.on_tick(node.hub.now());
+            node.hub.handle(s, *serial, events);
+            node.hub.ended(s.remote_name(), *serial);
+        }
+    }
+}
+
+const NEW: Duration = Duration::ZERO;
+const OLD: Duration = Duration::from_secs(60);
+
+/// `a` knows everything, but only as another machine told it: it says it to who asks for the whole table,
+/// and to nobody else.
+fn full_by_hearsay(others: &[(&str, u32)]) -> Node {
+    let source = node("z", &[("a", 0)], OLD, false);
+    source.count(ENTRIES);
+    let a = node("a", others, OLD, false);
+    let mut link = Link::new(&source, &a);
+    link.talk();
+    link.close();
+    assert_eq!(a.knows(ENTRIES), ENTRIES as usize);
+    a
+}
+
+#[test]
+fn a_new_machine_does_not_take_the_answer_of_another_new_one_for_the_whole() {
+    rt::block_on(async {
+        let a = full_by_hearsay(&[("b", 0), ("c", 0), ("d", 0), ("z", 0)]);
+        let others = |me: &str| ["a", "b", "c", "d"].into_iter().filter(|n| *n != me).map(|n| (n, 0)).collect::<Vec<_>>();
+        let (b, c, d) = (node("b", &others("b"), NEW, false), node("c", &others("c"), NEW, false), node("d", &others("d"), NEW, false));
+        // The two new ones find each other first, and neither has anything.
+        let mut new_ones = Link::new(&b, &c);
+        new_ones.talk();
+        assert!(new_ones.is_open() && !b.hub.is_up_to_date("") && !c.hub.is_up_to_date(""));
+
+        // The slow one is there at last. While it still tells `c`, `d` comes and asks `c`.
+        let mut slow = Link::new(&a, &c);
+        for _ in 0..4 {
+            slow.turn();
+        }
+        let part = c.knows(ENTRIES);
+        assert!(part > 0 && part < ENTRIES as usize, "{part}");
+        let mut late = Link::new(&d, &c);
+        late.talk();
+        assert!(!d.hub.is_up_to_date(""), "it was told a part");
+        slow.talk();
+        assert!(c.hub.is_up_to_date("") && c.knows(ENTRIES) == ENTRIES as usize);
+
+        for new in [&b, &d] {
+            let mut slow = Link::new(new, &a);
+            slow.talk();
+            assert!(new.hub.is_up_to_date(""));
+            assert_eq!(new.knows(ENTRIES), ENTRIES as usize, "{}", new.name);
+        }
+    });
+}
+
+#[test]
+fn a_machine_gets_the_whole_of_its_shard_before_the_answer_ends() {
+    rt::block_on(async {
+        // `b` has one shard of two hundred: `a` passes over hundreds of entries for one that it sends.
+        let a = node("a", &[("b", 1), ("c", 200)], OLD, false);
+        a.count(ENTRIES);
+        let store = a.hub.mirrors[0].store.lock().unwrap().clone();
+        let of_b = |i: &u32| store.shard_of(&(0x0b00_0000 + i).to_be_bytes()) == 1;
+        let wanted = (0..ENTRIES).filter(of_b).count();
+        let b = node("b", &[("a", 0), ("c", 200)], NEW, false);
+        let mut link = Link::new(&b, &a);
+        while !b.hub.is_up_to_date("") {
+            assert!(link.turn(), "the answer never ends");
+        }
+        assert!(wanted > 5);
+        assert_eq!(b.knows(ENTRIES), wanted);
+    });
+}
+
+#[test]
+fn a_reload_gives_all_entries_and_tells_if_they_are_all_there_are() {
+    rt::block_on(async {
+        let others = [("b", 0), ("c", 0)];
+        for (age, has_all) in [(OLD, true), (NEW, false)] {
+            let old = node("a", &others, age, false);
+            old.count(ENTRIES);
+            assert_eq!(old.hub.is_up_to_date(""), has_all);
+            let new = node("a", &others, NEW, true);
+            let mut link = Link::handover(&old, &new);
+            link.talk();
+            assert!(!link.0[0].1.is_teaching(), "the new process has confirmed the end");
+            assert_eq!(new.knows(ENTRIES), ENTRIES as usize);
+            assert_eq!(new.hub.is_up_to_date(""), has_all);
+        }
+    });
+}
+
+#[test]
+fn who_has_nobody_to_ask_for_a_while_has_what_there_is() {
+    rt::block_on(async {
+        let secs = Duration::from_secs;
+        for (age, reloading, others, expected) in [
+            (secs(3), false, &[("b", 0)][..], false),
+            (secs(6), false, &[("b", 0)], true),
+            (secs(6), true, &[("b", 0)], false),
+            (secs(11), true, &[("b", 0)], true),
+            (secs(0), false, &[], true),
+            (secs(3), true, &[], false),
+        ] {
+            assert_eq!(node("a", others, age, reloading).hub.is_up_to_date(""), expected, "{age:?} {reloading} {others:?}");
+        }
+        // One that is asked and goes away has not answered.
+        let (a, b) = (node("a", &[("b", 0)], secs(6), false), node("b", &[("a", 0)], OLD, false));
+        b.count(ENTRIES);
+        let mut link = Link::new(&a, &b);
+        for _ in 0..4 {
+            link.turn();
+        }
+        assert!(!a.hub.is_up_to_date(""));
+        link.close();
+        assert!(!a.hub.is_up_to_date(""));
+    });
+}
+
+#[test]
+fn a_session_with_a_member_at_its_address_is_not_given_up_for_one_from_elsewhere() {
+    rt::block_on(async {
+        let elsewhere = IpAddr::from([192, 0, 2, 1]);
+        let (a, b) = (node("a", &[("b", 0)], OLD, false), node("b", &[("a", 0)], OLD, false));
+        let mut own = Link::new(&b, &a);
+        own.talk();
+        assert!(own.is_open());
+        let mut other = Link::from(elsewhere, &b, &a);
+        other.turn();
+        assert!(!other.is_open());
+        assert!(!a.hub.superseded("b", own.0[1].2), "the session at the member's address stays");
+        // A new connection from the same address takes the place, as ever: the member has started again.
+        let b = node("b", &[("a", 0)], NEW, false);
+        let mut again = Link::new(&b, &a);
+        again.turn();
+        assert!(a.hub.superseded("b", own.0[1].2));
+
+        // Behind a NAT no connection comes from the member's address: the last one counts.
+        let (a, b) = (node("a", &[("b", 0)], OLD, false), node("b", &[("a", 0)], OLD, false));
+        let mut first = Link::from(elsewhere, &b, &a);
+        first.talk();
+        assert!(first.is_open());
+        let b = node("b", &[("a", 0)], NEW, false);
+        let mut second = Link::from(elsewhere, &b, &a);
+        second.talk();
+        assert!(second.is_open() && a.hub.superseded("b", first.0[1].2));
+        // One from the member's own address is taken instead of it.
+        let b = node("b", &[("a", 0)], NEW, false);
+        let mut own = Link::new(&b, &a);
+        own.turn();
+        assert!(a.hub.superseded("b", second.0[1].2));
+    });
+}

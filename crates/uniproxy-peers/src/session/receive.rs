@@ -131,6 +131,12 @@ impl Session {
                     self.refuse(STATUS_TRY_AGAIN);
                     return false;
                 }
+                if self.kept_peers.contains(&known) {
+                    self.fail(CloseReason::KeptPeer { claimed: known }, None);
+                    return false;
+                }
+                // Our own name is the old process of a reload: it teaches without being asked.
+                self.learning = known == self.local_name;
                 self.member_shard = self.shard_of_peers.iter().find(|(n, _)| *n == known).map_or(0, |(_, s)| *s);
                 self.remote_name = known;
                 self.out.push_back(handshake::encode_status(STATUS_OK));
