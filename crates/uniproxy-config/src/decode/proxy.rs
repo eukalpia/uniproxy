@@ -367,6 +367,7 @@ fn decode_retry_on(d: &mut Diags, node: &Node) -> Option<RetryOn> {
     let mut r = RetryOn {
         conn_failure: false,
         empty_response: false,
+        safe_empty_response: false,
         junk_response: false,
         response_timeout: false,
         zero_rtt_rejected: false,
@@ -378,6 +379,7 @@ fn decode_retry_on(d: &mut Diags, node: &Node) -> Option<RetryOn> {
             "none" => {}
             "conn-failure" => r.conn_failure = true,
             "empty-response" => r.empty_response = true,
+            "safe-empty-response" => r.safe_empty_response = true,
             "junk-response" => r.junk_response = true,
             "response-timeout" => r.response_timeout = true,
             "0rtt-rejected" => r.zero_rtt_rejected = true,
@@ -398,7 +400,7 @@ fn decode_retry_on(d: &mut Diags, node: &Node) -> Option<RetryOn> {
                     d.err(
                         node.pos,
                         format!("неизвестное значение retry_on \"{t}\""),
-                        Some("допустимо: none, conn-failure, empty-response, junk-response, response-timeout, 0rtt-rejected, all-retryable-errors или код 401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504".into()),
+                        Some("допустимо: none, conn-failure, safe-empty-response, empty-response, junk-response, response-timeout, 0rtt-rejected, all-retryable-errors или код 401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504".into()),
                     );
                     ok = false;
                 }

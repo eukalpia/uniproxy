@@ -112,7 +112,7 @@ async fn ask<O: Outlet>(
                     return Ok((conn, got));
                 }
                 conn.lease.server().passive().report_response((!junk).then_some(status));
-                tries.failed(conn.lease.server().number(), choice.is_pinned(&conn.lease));
+                choice.missed(&mut tries, &conn.lease);
                 continue;
             }
             Err(m) => m,
@@ -128,7 +128,7 @@ async fn ask<O: Outlet>(
             }
             Miss::NotSent => (retry_on.conn_failure, Fail::Answer(502, "SH")),
             Miss::Refused => (retry_on.conn_failure, Fail::Answer(503, "SC")),
-            Miss::Empty => (answers && retry_on.empty_response, Fail::Answer(502, "SH")),
+            Miss::Empty => (answers && (retry_on.empty_response || (retry_on.safe_empty_response && plan.safe)), Fail::Answer(502, "SH")),
             Miss::Timeout => (answers && retry_on.response_timeout, Fail::Answer(504, "sH")),
             Miss::Final(f) => (false, f),
         };
@@ -137,7 +137,7 @@ async fn ask<O: Outlet>(
         if !(retry && tries.left()) {
             return failed;
         }
-        tries.failed(conn.lease.server().number(), choice.is_pinned(&conn.lease));
+        choice.missed(&mut tries, &conn.lease);
     }
 }
 

@@ -80,10 +80,12 @@ fn half_an_answer_does_not_look_like_a_whole_one() {
 
 #[test]
 fn a_request_without_an_answer_fails_or_is_asked_elsewhere() {
-    let (got, line) = cut("/wait", "");
+    let (got, line) = cut("/wait", "    retry_on: [conn-failure]\n");
     assert!(got.contains("HTTP/1.1 502"), "{got}");
     assert_eq!(line, "/wait 502 DH\n");
-    let (got, line) = cut("/wait", "    retry_on: [conn-failure, empty-response]\n");
-    assert!(got.contains("HTTP/1.1 200") && got.ends_with("from b"), "{got}");
-    assert_eq!(line, "/wait 200 --\n");
+    for options in ["", "    retry_on: [conn-failure, empty-response]\n"] {
+        let (got, line) = cut("/wait", options);
+        assert!(got.contains("HTTP/1.1 200") && got.ends_with("from b"), "{got}");
+        assert_eq!(line, "/wait 200 --\n");
+    }
 }

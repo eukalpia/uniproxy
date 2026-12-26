@@ -30,10 +30,10 @@ fn proxy(c: &Config) -> &Proxy {
 const BASE: &str = "sites:\n  a.test:\n    to: [10.0.0.1:8080]\n";
 
 #[test]
-fn retry_on_defaults_to_connection_failures_only() {
+fn by_default_only_what_can_do_no_harm_is_sent_again() {
     let p = proxy(&load(BASE)).clone();
     assert!(p.retry_on.conn_failure);
-    assert!(!p.retry_on.empty_response && p.retry_on.statuses.is_empty());
+    assert!(p.retry_on.safe_empty_response && !p.retry_on.empty_response && p.retry_on.statuses.is_empty());
     assert_eq!(p.redispatch, None, "option redispatch is off by default, as in HAProxy");
     assert!(!p.persist, "option persist is off by default");
 }
@@ -42,7 +42,7 @@ fn retry_on_defaults_to_connection_failures_only() {
 fn retry_on_reads_keywords_and_status_codes_as_a_list_or_a_string() {
     let a = load(&format!("{BASE}    retry_on: [empty-response, 503, 504]\n"));
     let r = &proxy(&a).retry_on;
-    assert!(r.empty_response && !r.conn_failure);
+    assert!(r.empty_response && !r.conn_failure && !r.safe_empty_response);
     assert_eq!(r.statuses, vec![503, 504]);
 
     let b = load(&format!("{BASE}    retry_on: \"conn-failure response-timeout 502\"\n"));
@@ -55,7 +55,7 @@ fn retry_on_reads_keywords_and_status_codes_as_a_list_or_a_string() {
 fn retry_on_none_disables_everything() {
     let c = load(&format!("{BASE}    retry_on: none\n"));
     let r = &proxy(&c).retry_on;
-    assert!(!r.conn_failure && !r.empty_response && r.statuses.is_empty());
+    assert!(!r.conn_failure && !r.empty_response && !r.safe_empty_response && r.statuses.is_empty());
 }
 
 #[test]

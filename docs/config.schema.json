@@ -3038,6 +3038,7 @@
                 "enum": [
                   "none",
                   "conn-failure",
+                  "safe-empty-response",
                   "empty-response",
                   "junk-response",
                   "response-timeout",

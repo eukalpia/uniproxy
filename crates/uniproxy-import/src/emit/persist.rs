@@ -131,6 +131,7 @@ fn retry_words(r: &RetryOn) -> Vec<String> {
     let flags = [
         (r.conn_failure, "conn-failure"),
         (r.empty_response, "empty-response"),
+        (r.safe_empty_response, "safe-empty-response"),
         (r.junk_response, "junk-response"),
         (r.response_timeout, "response-timeout"),
         (r.zero_rtt_rejected, "0rtt-rejected"),

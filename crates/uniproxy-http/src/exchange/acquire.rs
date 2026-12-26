@@ -198,7 +198,12 @@ impl<'a> Choice<'a> {
     /// A connection to a server; connect failures use up `tries`.
     async fn connection(&self, tries: &mut Tries, kept: Kept, ex: &mut Exchange) -> Result<Acquired, Fail> {
         loop {
-            let lease = self.server(tries, &mut ex.ahead).await;
+            let mut lease = self.server(tries, &mut ex.ahead).await;
+            if matches!(lease, Err(Fail::Answer(_, "SC"))) && tries.begin_again() {
+                // Every one of them has failed this request. They may all be starting at the moment.
+                rt::sleep(self.times.connect.min(Duration::from_secs(1))).await;
+                lease = self.server(tries, &mut ex.ahead).await;
+            }
             let stays = ex.stages.queued.is_some() && ex.stages.connected.is_none();
             match &lease {
                 Ok(l) if stays && tries.last == Some(l.server().number()) => {}
@@ -250,14 +255,7 @@ impl<'a> Choice<'a> {
                         return Err(Fail::Answer(503, "SC"));
                     }
                     let pinned = self.is_pinned(&lease);
-                    let alone = server.pool().is_some_and(|p| p.servers().iter().filter(|s| s.usable()).count() <= 1);
-                    // The only server is retried, not avoided: there is nothing else to pick.
-                    if alone {
-                        tries.spent();
-                    } else {
-                        tries.failed(server.number(), pinned);
-                    }
-                    if alone || (pinned && !tries.redispatch_now()) {
+                    if self.missed(tries, &lease) || (pinned && !tries.redispatch_now()) {
                         // The same one again, which would mostly fail in the same way at once. (HAProxy
                         // waits as long. Nobody else has to wait for this place meanwhile.)
                         drop(lease);
@@ -290,6 +288,19 @@ impl<'a> Choice<'a> {
         }
     }
 
+    /// Records that the attempt at the server of `lease` has failed. The only server is not avoided from now
+    /// on, there is nothing else to pick: `true` then.
+    pub(super) fn missed(&self, tries: &mut Tries, lease: &Lease) -> bool {
+        let server = lease.server();
+        let alone = server.pool().is_some_and(|p| p.servers().iter().filter(|s| s.usable()).count() <= 1);
+        if alone {
+            tries.spent();
+        } else {
+            tries.failed(server.number(), self.is_pinned(lease));
+        }
+        alone
+    }
+
     /// Whether `lease` is for the server the client's cookie names, or the one a stick match
     /// found. Such a server stays the target of the retries, unless one of them redispatches.
     pub(super) fn is_pinned(&self, lease: &Lease) -> bool {
@@ -319,6 +330,12 @@ impl Tries {
         self.used < self.max
     }
 
+    /// Avoids nobody any more. `false`: it did not anyway.
+    fn begin_again(&mut self) -> bool {
+        self.last = None;
+        !std::mem::take(&mut self.avoid).is_empty()
+    }
+
     /// Whether the next attempt leaves the cookie's server. The first one never does.
     fn redispatch_now(&self) -> bool {
         self.used > 0 && self.redispatch.is_some_and(|n| redispatch_due(n, self.used, self.max))
@@ -326,14 +343,14 @@ impl Tries {
 
     /// An attempt that failed where no other server could have been picked: it uses up one
     /// retry, and the server stays the one to try.
-    pub(super) fn spent(&mut self) {
+    fn spent(&mut self) {
         self.used += 1;
     }
 
     /// Records a failed attempt on the server with this number. The balancer avoids it from now on; the
     /// cookie's server stays the target unless the next attempt redispatches (HAProxy: retries
     /// stay on the same server).
-    pub(super) fn failed(&mut self, server: u64, on_cookie: bool) {
+    fn failed(&mut self, server: u64, on_cookie: bool) {
         self.used += 1;
         self.last = Some(server);
         if !on_cookie || self.redispatch_now() {

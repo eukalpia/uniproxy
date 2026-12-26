@@ -92,6 +92,7 @@ pub(super) fn retry_on(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'
     let mut r = RetryOn {
         conn_failure: false,
         empty_response: false,
+        safe_empty_response: false,
         junk_response: false,
         response_timeout: false,
         zero_rtt_rejected: false,

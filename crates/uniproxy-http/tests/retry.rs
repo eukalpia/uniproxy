@@ -130,11 +130,60 @@ fn empty_response_is_retried_only_when_asked() {
         let dead = closing_backend();
         let live = backend(|_| ok("live"));
         let with = proxy(&two(&dead.to_string(), live.addr, "    retry_on: [empty-response]\n"), opts());
-        let without = proxy(&two(&dead.to_string(), live.addr, ""), opts());
+        let without = proxy(&two(&dead.to_string(), live.addr, "    retry_on: [conn-failure]\n"), opts());
         let (a, b) = client(move || (one(with, &get()).unwrap(), one(without, &get()).unwrap())).await;
         assert_eq!(a.status, 200);
         assert_eq!(a.body, b"live");
         assert_eq!(b.status, 502, "without empty-response an empty answer is a 502");
+    });
+}
+
+/// Nothing tells whether the server that has died acted on the request: only one that changes nothing goes
+/// to another server by itself.
+#[test]
+fn a_get_survives_the_death_of_its_server_and_a_post_is_not_done_twice() {
+    rt::block_on(async {
+        for (method, rest, status) in [
+            ("GET", "\r\n", 200),
+            ("HEAD", "\r\n", 200),
+            ("OPTIONS", "\r\n", 200),
+            ("POST", "content-length: 2\r\n\r\nhi", 502),
+            ("PUT", "content-length: 2\r\n\r\nhi", 502),
+            ("DELETE", "\r\n", 502),
+        ] {
+            let live = backend(|_| ok("live"));
+            let p = proxy(&two(&closing_backend().to_string(), live.addr, ""), opts());
+            let request = format!("{method} / HTTP/1.1\r\nHost: a.test\r\n{rest}");
+            let got = client(move || {
+                let mut s = connect(p);
+                s.write_all(request.as_bytes()).unwrap();
+                read_resp(&mut s, &mut Vec::new(), method == "HEAD").unwrap().status
+            })
+            .await;
+            assert_eq!((got, live.seen.borrow().len()), (status, usize::from(status == 200)), "{method}");
+        }
+    });
+}
+
+/// All servers of a site are started again at the same time, or its only one.
+#[test]
+fn a_request_waits_for_servers_that_are_all_starting() {
+    rt::block_on(async {
+        let addr = || StdListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        for servers in [vec![addr()], vec![addr(), addr()], vec![closing_backend(), addr()]] {
+            let back = *servers.last().unwrap();
+            let list: Vec<String> = servers.iter().map(|s| format!("\"{s}\"")).collect();
+            let p = proxy(&format!("sites:\n  a.test:\n    to: [{}]\n    balance: first\n    health: off\n    timeouts: {{ connect: 400ms }}\n", list.join(", ")), opts());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                for mut s in StdListener::bind(back).unwrap().incoming().flatten() {
+                    let _ = std::io::Read::read(&mut s, &mut [0; 1024]);
+                    let _ = s.write_all(&ok("back"));
+                }
+            });
+            let r = client(move || one(p, &get()).unwrap()).await;
+            assert_eq!((r.status, r.body.as_slice()), (200, &b"back"[..]), "{servers:?}");
+        }
     });
 }
 

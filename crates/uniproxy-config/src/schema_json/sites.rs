@@ -303,7 +303,7 @@ pub(super) fn retry_on_schema() -> Value {
         "anyOf": [
             { "type": "string" },
             { "type": "array", "items": { "anyOf": [
-                { "enum": ["none", "conn-failure", "empty-response", "junk-response", "response-timeout", "0rtt-rejected", "all-retryable-errors"] },
+                { "enum": ["none", "conn-failure", "safe-empty-response", "empty-response", "junk-response", "response-timeout", "0rtt-rejected", "all-retryable-errors"] },
                 { "enum": [401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504] },
                 { "type": "string", "enum": ["401", "403", "404", "408", "425", "429", "500", "501", "502", "503", "504"] }
             ] } }

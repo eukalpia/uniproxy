@@ -128,7 +128,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `force-persist if\|unless УСЛОВИЕ` / `ignore-persist if\|unless УСЛОВИЕ` | `force_persist` / `ignore_persist` | условие целиком, как в haproxy.cfg |
 | `use-server NAME [if\|unless УСЛОВИЕ]` | `use_server` маршрута и `name:` сервера | `name:` ставится только тем серверам, на которые ссылаются |
 | `retries N` | `retries` маршрута | 0..10, по умолчанию 3 |
-| `retry-on КЛЮЧ...` | `retry_on` | `conn-failure`, `empty-response`, `response-timeout`, `all-retryable-errors`, `none`, коды 401–504 из списка; `junk-response`, `0rtt-rejected` — предупреждение |
+| `retry-on КЛЮЧ...` | `retry_on` | без `retry-on` GET, HEAD, OPTIONS и TRACE повторяются и тогда, когда сервер умер, не ответив; `conn-failure`, `empty-response`, `response-timeout`, `all-retryable-errors`, `none`, коды 401–504 из списка; `junk-response`, `0rtt-rejected` — предупреждение |
 | `option redispatch [N]` / `no option redispatch` | `redispatch` | без `N` — `-1` (последний повтор), как в HAProxy |
 | `option allbackups`, `option prefer-last-server` | `allbackups`, `prefer_last_server` | в TCP `allbackups` — ошибка, `prefer-last-server` — предупреждение |
 | `option abortonclose` / `no option abortonclose` | `abort_on_close` | без опции — как в HAProxy: в HTTP включено, в TCP выключено. Во фронтенде опция касается только рукопожатий TLS: для ушедших клиентов UniProxy не делает их никогда |

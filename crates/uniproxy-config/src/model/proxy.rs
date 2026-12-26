@@ -133,6 +133,8 @@ pub struct RetryOn {
     pub conn_failure: bool,
     /// Сервер закрыл соединение после отправки запроса и ничего не ответил.
     pub empty_response: bool,
+    /// То же, но только для запросов, которые ничего не меняют: GET, HEAD, OPTIONS, TRACE.
+    pub safe_empty_response: bool,
     /// Ответ не похож на HTTP-ответ.
     pub junk_response: bool,
     /// Сервер не ответил за таймаут запроса.
@@ -148,6 +150,7 @@ impl Default for RetryOn {
         RetryOn {
             conn_failure: true,
             empty_response: false,
+            safe_empty_response: true,
             junk_response: false,
             response_timeout: false,
             zero_rtt_rejected: false,
