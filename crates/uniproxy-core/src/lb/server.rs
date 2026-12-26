@@ -591,6 +591,11 @@ impl Server {
         self.agent_configured.store(true, Relaxed);
     }
 
+    /// Whether its agent has taken it down.
+    pub fn agent_says_down(&self) -> bool {
+        self.agent_down.load(Relaxed)
+    }
+
     /// Whether the agent is enabled (`enable agent`): the default when it is configured.
     pub fn agent_enabled(&self) -> bool {
         self.agent_enabled.load(Relaxed)

@@ -31,10 +31,16 @@ pub struct StateFile {
     /// `# moved <backend> <server> <configured address>` lines of this process's own file: the
     /// server's address was set at run time, when the configuration had the address given here.
     pub moved: HashMap<(String, String), String>,
+    /// `# agent-down <backend> <server>` lines, also of its own file: the agent of the server has said
+    /// that it is down. The columns do not tell this from a failed check.
+    pub agent_down: HashSet<(String, String)>,
 }
 
 /// The start of a comment line that records a run-time address, see [`StateFile::moved`].
 pub const MOVED: &str = "# moved ";
+
+/// The start of a comment line that records what an agent has said, see [`StateFile::agent_down`].
+pub const AGENT_DOWN: &str = "# agent-down ";
 
 /// Why a whole file is refused. A file that is refused changes nothing.
 #[derive(Debug, PartialEq, Eq)]
@@ -60,9 +66,18 @@ pub fn read(text: &[u8]) -> Result<StateFile, Refused> {
     let mut seen = HashSet::new();
     for line in lines {
         if let Some(text) = line.strip_prefix(MOVED.as_bytes()) {
-            match moved_of(text) {
-                Some((key, host)) => {
-                    out.moved.insert(key, host);
+            match words_of(text) {
+                Some([be, srv, host]) => {
+                    out.moved.insert((be, srv), host);
+                }
+                None => out.broken += 1,
+            }
+            continue;
+        }
+        if let Some(text) = line.strip_prefix(AGENT_DOWN.as_bytes()) {
+            match words_of(text) {
+                Some([be, srv]) => {
+                    out.agent_down.insert((be, srv));
                 }
                 None => out.broken += 1,
             }
@@ -83,17 +98,13 @@ pub fn read(text: &[u8]) -> Result<StateFile, Refused> {
     Ok(out)
 }
 
-/// `<backend> <server> <configured address>\n` after [`MOVED`].
-fn moved_of(text: &[u8]) -> Option<((String, String), String)> {
+/// The words of a comment line of ours, if it has so many.
+fn words_of<const N: usize>(text: &[u8]) -> Option<[String; N]> {
     if text.len() > MAX_LINE || !text.ends_with(b"\n") {
         return None;
     }
-    let text = std::str::from_utf8(text).ok()?;
-    let f: Vec<&str> = text.split_whitespace().collect();
-    match f.as_slice() {
-        [be, srv, host] => Some(((be.to_string(), srv.to_string()), host.to_string())),
-        _ => None,
-    }
+    let words: Vec<String> = std::str::from_utf8(text).ok()?.split_whitespace().map(str::to_owned).collect();
+    words.try_into().ok()
 }
 
 fn dash(s: &str) -> Option<&str> {

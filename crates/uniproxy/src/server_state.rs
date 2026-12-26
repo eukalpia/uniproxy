@@ -98,13 +98,16 @@ fn apply_file(path: &Path, file: &StateFile, age: Duration, overviews: &[Overvie
                 let key = (backend.name.clone(), server.name().to_owned());
                 let Some(row) = rows.get(&key) else { continue };
                 used.insert(key.clone());
-                let check = checks.and_then(|c| c.of(i)).map(|p| (p.rise, p.fall));
+                let params = checks.and_then(|c| c.of(i));
+                let check = params.map(|p| (p.rise, p.fall));
                 // A literal address the operator moved counts only while the configuration still
                 // has the address it had when the move was saved.
                 let host = server.host();
                 let literal = host.parse::<std::net::SocketAddr>().is_ok();
                 let mut state = saved(row);
                 state.since_change = state.since_change.saturating_add(age.as_secs());
+                // Without an agent nobody could take it back.
+                state.agent_down = file.agent_down.contains(&key) && params.is_some_and(|p| p.agent.is_some());
                 if literal && file.moved.get(&key).map(String::as_str) != Some(host) {
                     state.addr = None;
                 }
@@ -130,6 +133,7 @@ fn saved(row: &ServerState) -> Saved {
         check_health: row.srv_check_health,
         check_state: row.srv_check_state as u8,
         agent_state: row.srv_agent_state as u8,
+        agent_down: false,
         addr: row.srv_addr.parse().ok(),
         port: row.srv_port,
     }
@@ -150,14 +154,18 @@ fn read(path: &Path) -> Result<Option<(Vec<u8>, Duration)>, String> {
     Ok(Some((bytes, age)))
 }
 
-/// The text of this process's state: what `show servers state` shows, and a `# moved` line for each
-/// literal address that differs from the configuration. Empty when it keeps no file.
+/// The text of this process's state: what `show servers state` shows, a `# moved` line for each
+/// literal address that differs from the configuration, and a `# agent-down` line for each server that
+/// its agent has taken down. Empty when it keeps no file.
 fn snapshot() -> Vec<u8> {
     let Some(keep) = KEEP.get().filter(|k| k.save) else { return Vec::new() };
     let mut text = uniproxy_admin::server_state_text(&keep.overviews);
     for overview in &keep.overviews {
         for backend in &overview.backends {
             for server in backend.pool.servers().iter() {
+                if server.agent_says_down() {
+                    text.push_str(&format!("{}{} {}\n", uniproxy_admin::state_file::AGENT_DOWN, backend.name, server.name()));
+                }
                 let Ok(configured) = server.host().parse::<std::net::SocketAddr>() else { continue };
                 let moved = match server.addr() {
                     uniproxy_addr::Addr::Ip(now) => now != configured,

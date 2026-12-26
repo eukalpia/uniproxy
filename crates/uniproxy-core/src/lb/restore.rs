@@ -36,6 +36,8 @@ pub struct Saved {
     pub check_health: u32,
     pub check_state: u8,
     pub agent_state: u8,
+    /// Its agent, which it still has, has said that it is down.
+    pub agent_down: bool,
     /// The address, when the file has one, and the port (0: none).
     pub addr: Option<IpAddr>,
     pub port: u16,
@@ -67,6 +69,8 @@ impl Server {
         }
         if saved.agent_state & CONFIGURED != 0 && saved.agent_state & ENABLED == 0 {
             self.set_agent_enabled(false);
+        } else {
+            self.agent_down.store(saved.agent_down, Relaxed);
         }
         self.restore_address(saved);
         self.pass_on_quietly();
@@ -116,7 +120,7 @@ impl Server {
         if self.admin_state() == AdminState::Maint {
             return STOPPED;
         }
-        let coming = self.kept.thresholds().is_some() && self.kept.health() > 0;
+        let coming = self.kept.thresholds().is_some_and(|(rise, _)| (1..rise).contains(&self.kept.health()));
         match self.is_up() {
             true if self.is_stopping() => STOPPING,
             true => RUNNING,

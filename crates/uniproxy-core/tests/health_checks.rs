@@ -399,6 +399,7 @@ fn saved(s: &Server) -> Saved {
         check_health: s.check_health(),
         check_state: 6,
         agent_state: 0,
+        agent_down: false,
         addr: None,
         port: 0,
     }

@@ -134,3 +134,13 @@ fn check_state_and_agent_bits_outside_the_known_ones_are_refused() {
     let text = format!("1\n{}", line(&[(9, "64")]));
     assert_eq!(state_file::read(text.as_bytes()).unwrap().broken, 1);
 }
+
+/// Lines of our own files are comments to HAProxy. One that is cut or has another number of words is
+/// counted like any other.
+#[test]
+fn what_an_agent_has_said_is_in_a_line_of_its_own() {
+    let text = format!("1\n{}# agent-down app a\n# agent-down app\n# agent-down app a b\n# agent-down app c", line(&[]));
+    let file = state_file::read(text.as_bytes()).unwrap();
+    assert_eq!((file.rows.len(), file.broken), (1, 3));
+    assert_eq!(file.agent_down, [("app".to_owned(), "a".to_owned())].into());
+}
