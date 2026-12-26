@@ -465,6 +465,7 @@ pub(crate) fn seen<'a>(at: &'a Place<'a>, visit: &'a Visit) -> ClientCtx<'a> {
         response: None,
         may_change: false,
         spoe: visit.spoe.as_deref(),
+        priority: visit.priority,
     }
 }
 
@@ -515,6 +516,7 @@ pub(crate) async fn on_session_and_content(
             verdict => {
                 visit.follow(&edits);
                 visit.packets = edits.to_server();
+                visit.priority = edits.priority().unwrap_or_default();
                 pace.follow(edits.bandwidth());
                 let said = &mut visit.said;
                 said.level = edits.log_level();

@@ -49,6 +49,7 @@ mod sessions;
 mod proxy_protocol;
 mod queue;
 mod queue_order;
+mod queue_priority;
 mod server_options;
 mod socks4;
 mod strict;

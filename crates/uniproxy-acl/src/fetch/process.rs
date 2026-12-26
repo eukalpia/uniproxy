@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::ctx::Ctx;
+use crate::fact::Fact;
 use crate::sample::{Arg, Sample};
 
 /// What only the program knows.
@@ -78,14 +79,14 @@ pub(super) fn master_id<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'
     Some(Sample::Str(Cow::Borrowed(MASTER_ID.get()?.as_bytes())))
 }
 
-/// `prio_class` / `prio_offset`: the rules cannot set a priority (`set-priority-*` is
-/// rejected at load), so these keep HAProxy's default of 0.
-pub(super) fn prio_class<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    Some(Sample::Int(0))
+/// `prio_class`, `prio_offset`: what `set-priority-class` and `set-priority-offset` have set, and 0
+/// before that.
+pub(super) fn prio_class<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.fact(Fact::PriorityClass).or(Some(Sample::Int(0)))
 }
 
-pub(super) fn prio_offset<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    Some(Sample::Int(0))
+pub(super) fn prio_offset<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.fact(Fact::PriorityOffset).or(Some(Sample::Int(0)))
 }
 
 /// `uptime`: whole seconds since the process started.

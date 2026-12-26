@@ -14,7 +14,7 @@ use crate::edits::{EditedCtx, Edits, StickOp};
 use crate::rule::{Action, RuleSet, StickAction};
 use super::bandwidth::bandwidth_of;
 use super::client::change_client;
-use super::value::Unsettled;
+use super::value::{Unsettled, number};
 use super::stick::{apply_stick, stick_value};
 
 /// The outcome of evaluating a TCP rule set (`tcp-request connection|session|content`,
@@ -227,6 +227,15 @@ impl RuleSet {
                 let asked = bandwidth_of(arg, &tcp_view(ctx, edits, may_change), scratch);
                 match asked {
                     Ok(Some(limit)) => edits.set_bandwidth(limit),
+                    Ok(None) => {}
+                    Err(Unsettled) => return TcpFlow::Wait,
+                }
+                TcpFlow::Next
+            }
+            Action::SetPriority { part, value } => {
+                let asked = number(value, &tcp_view(ctx, edits, may_change), scratch);
+                match asked {
+                    Ok(Some(n)) => edits.set_priority(*part, n),
                     Ok(None) => {}
                     Err(Unsettled) => return TcpFlow::Wait,
                 }

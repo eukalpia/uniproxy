@@ -1387,6 +1387,14 @@
   status: done
   ours: "crates/uniproxy-rules/src/parse/timing.rs; тест set_timeout_takes_a_known_timeout_and_a_time_or_expression; crates/uniproxy-http/tests/timing_rules.rs: тесты set_timeout_tarpit_replaces_the_route_delay, set_timeout_server_ends_the_wait_for_a_silent_server; crates/uniproxy-http/tests/client_timeouts.rs: a_client_that_stops_reading_is_given_up_by_its_own_limit"
   note: "server меняет и timeouts.request, и timeouts.idle; в http-response — server и client"
+"action/set-priority-class":
+  status: done
+  ours: "crates/uniproxy-core/src/lb/ranks.rs, crates/uniproxy-core/src/lb/queue.rs; тесты a_lower_class_is_served_first_and_the_offset_moves_within_it, a_place_is_never_free_while_somebody_waits_who_could_have_it, the_rules_say_who_of_those_in_the_queue_is_served_first, a_content_rule_puts_a_connection_before_others_in_the_queue, the_priority_in_the_queue_goes_with_the_request"
+  note: "число за пределами 32 бит обрезается до границы класса (HAProxy берёт младшие 32 бита)"
+"action/set-priority-offset":
+  status: done
+  ours: "crates/uniproxy-core/src/lb/ranks.rs, crates/uniproxy-core/src/lb/queue.rs; тесты an_offset_is_a_matter_of_time, a_rank_goes_by_class_then_by_time_then_by_turn, a_priority_is_an_expression_and_is_cut_to_its_limits"
+  note: "время в очереди не переполняется: кто ждёт дольше 8 минут, не становится первым, как в HAProxy"
 "action/set-retries":
   status: done
   ours: "crates/uniproxy-rules/src/parse/timing.rs; crates/uniproxy-http/tests/timing_rules.rs: тест set_retries_replaces_the_route_count"
@@ -3361,13 +3369,11 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/process.rs (quic из listen.http3: crates/uniproxy/src/main.rs); тест what_the_program_says_of_itself (crates/uniproxy-acl/tests/fetch_process.rs)"
 "fetch-internal/prio_class":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
-  note: "set-priority-class не реализован (отвергается при загрузке), значение всегда 0 (значение по умолчанию HAProxy)"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/process.rs; тесты the_rules_say_who_of_those_in_the_queue_is_served_first, a_priority_is_an_expression_and_is_cut_to_its_limits"
 "fetch-internal/prio_offset":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
-  note: "set-priority-offset не реализован (отвергается при загрузке), значение всегда 0 (значение по умолчанию HAProxy)"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/process.rs; тесты the_rules_say_who_of_those_in_the_queue_is_served_first, a_priority_is_an_expression_and_is_cut_to_its_limits"
 "fetch-internal/hostname":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/process.rs; тест hostname_is_the_system_name"
@@ -3498,7 +3504,7 @@
 "proxy/tcp-request content":
   status: partial
   ours: "tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content, crates/uniproxy-core/tests/tcp_spoe.rs: tcp_send_spoe_group_in_session_content_response_and_continue_on_error; во фронтенде и в бэкенде mode http -> http_request сайта и маршрута (crates/uniproxy-import/src/routes/tcp_content.rs; тесты crates/uniproxy-import/tests/tcp_content_http.rs)"
-  note: "у TCP-листенера — tcp_request; в mode http — http_request (accept -> unless, WAIT_END опущен, req.payload/req.len/req.ssl_hello_type — ошибка). В backend mode tcp — tcp_request слушателя, только без маршрутов. Не реализованы (ошибка в конфиге): switch-mode, use-service, set-nice, set-priority-*, set-retries"
+  note: "у TCP-листенера — tcp_request; в mode http — http_request (accept -> unless, WAIT_END опущен, req.payload/req.len/req.ssl_hello_type — ошибка). В backend mode tcp — tcp_request слушателя, только без маршрутов. Не реализованы (ошибка в конфиге): switch-mode, use-service, set-nice, set-retries"
 "proxy/tcp-request inspect-delay":
   status: done
   ours: "tcp[].tcp_request (inspect-delay) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, wait_end_holds_a_client_until_the_delay_is_over, inspect_delay_units"

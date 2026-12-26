@@ -24,6 +24,9 @@ pub enum Fact {
     Timeout(Stage, Of),
     /// `be_max_retries`, `cur_max_retries`
     MaxRetries(Of),
+    /// `prio_class`, `prio_offset`: of the request in the queue of its servers.
+    PriorityClass,
+    PriorityOffset,
     /// `http_first_req`
     FirstRequest,
     /// `fs.id`: the number of the stream of an HTTP/2 client, or how many requests an HTTP/1

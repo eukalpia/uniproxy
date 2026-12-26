@@ -12,7 +12,7 @@
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 120 | 20 | 30 | 133 | 16 | 86.0% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 139 | 33 | 15 | 6 | 8 | 87.4% |
-| Действия правил (4.3 / 4.4) | 82 | 69 | 3 | 4 | 1 | 5 | 92.0% |
+| Действия правил (4.3 / 4.4) | 82 | 71 | 3 | 4 | 1 | 3 | 94.4% |
 | Опции bind (5.1) | 82 | 45 | 11 | 8 | 9 | 9 | 80.1% |
 | Опции server и default-server (5.2) | 129 | 98 | 14 | 2 | 5 | 10 | 86.3% |
 | Секция resolvers (5.3.2) | 7 | 4 | 2 | 1 | 0 | 0 | 85.7% |
@@ -20,7 +20,7 @@
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 172 | 4 | 0 | 5 | 0 | 98.9% |
-| Выборки: внутреннее состояние (7.3.2) | 62 | 59 | 2 | 0 | 1 | 0 | 98.4% |
+| Выборки: внутреннее состояние (7.3.2) | 62 | 61 | 0 | 0 | 1 | 0 | 100.0% |
 | Выборки: уровень 4 (7.3.3) | 239 | 224 | 14 | 0 | 1 | 0 | 97.1% |
 | Выборки: уровень 5 (7.3.4) | 116 | 79 | 4 | 0 | 29 | 4 | 93.1% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 32 | 0 | 0 | 0 | 0 | 100.0% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1466** | **195** | **70** | **228** | **76** | **90.4%** |
+| **Итого** | **2035** | **1470** | **193** | **70** | **228** | **74** | **90.6%** |
 
 ## Обозначения статусов
 
@@ -557,7 +557,7 @@
 | `tcp-check set-var` | 4.1 (стр. 6722) | done | crates/uniproxy-import/src/interp/check_vars.rs, crates/uniproxy-config/src/decode/check_rules.rs; тест a_session_variable_in_a_tcp_check_is_accepted (crates/uniproxy-import/tests/health_vars.rs) | области check., proc. и sess. (sess живёт один прогон проверки), все условия, unset-var; значение, которого нет, не задаёт переменную, как в HAProxy |
 | `tcp-check unset-var` | 4.1 (стр. 6723) | done | health.tcp (unset_var) -> crates/uniproxy-core/src/health/vars.rs; импорт: crates/uniproxy-import/src/interp/check_vars.rs | удаляет переменную своей области |
 | `tcp-request connection` | 4.1 (стр. 6724) | done | listen.tcp_request, tcp[].tcp_request (connection) -> crates/uniproxy-core/src/front_rules.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_client_that_is_not_wanted_is_turned_away_before_it_says_a_word, clients_of_http3_pass_the_same_rules; crates/uniproxy-core/tests/front_rules.rs: a_client_that_is_turned_away_gets_a_reset_whichever_rule_does_it; crates/uniproxy-core/tests/tcp_stick.rs |  |
-| `tcp-request content` | 4.1 (стр. 6725) | partial | tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content, crates/uniproxy-core/tests/tcp_spoe.rs: tcp_send_spoe_group_in_session_content_response_and_continue_on_error; во фронтенде и в бэкенде mode http -> http_request сайта и маршрута (crates/uniproxy-import/src/routes/tcp_content.rs; тесты crates/uniproxy-import/tests/tcp_content_http.rs) | у TCP-листенера — tcp_request; в mode http — http_request (accept -> unless, WAIT_END опущен, req.payload/req.len/req.ssl_hello_type — ошибка). В backend mode tcp — tcp_request слушателя, только без маршрутов. Не реализованы (ошибка в конфиге): switch-mode, use-service, set-nice, set-priority-*, set-retries |
+| `tcp-request content` | 4.1 (стр. 6725) | partial | tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content, crates/uniproxy-core/tests/tcp_spoe.rs: tcp_send_spoe_group_in_session_content_response_and_continue_on_error; во фронтенде и в бэкенде mode http -> http_request сайта и маршрута (crates/uniproxy-import/src/routes/tcp_content.rs; тесты crates/uniproxy-import/tests/tcp_content_http.rs) | у TCP-листенера — tcp_request; в mode http — http_request (accept -> unless, WAIT_END опущен, req.payload/req.len/req.ssl_hello_type — ошибка). В backend mode tcp — tcp_request слушателя, только без маршрутов. Не реализованы (ошибка в конфиге): switch-mode, use-service, set-nice, set-retries |
 | `tcp-request inspect-delay` | 4.1 (стр. 6726) | done | tcp[].tcp_request (inspect-delay) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, wait_end_holds_a_client_until_the_delay_is_over, inspect_delay_units | только у tcp-слушателей; у сайтов вместо tcp-request content — http_request |
 | `tcp-request session` | 4.1 (стр. 6727) | done | listen.tcp_request, tcp[].tcp_request (session) -> crates/uniproxy-core/src/front_rules.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_session_rule_sees_what_the_handshake_has_told, what_the_first_rules_set_is_there_for_every_request; crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content |  |
 | `tcp-response content` | 4.1 (стр. 6728) | partial | tcp[].tcp_response -> crates/uniproxy-config/src/decode/tcp.rs, crates/uniproxy-core/src/tcp_response.rs (on_server, send_to_client), crates/uniproxy-core/src/tcp_rules.rs (compile_full, response_lines); импорт: crates/uniproxy-import/src/interp/tcp.rs; тесты crates/uniproxy/tests/tcp_response.rs: a_response_the_rules_reject_never_reaches_the_client, inspect_delay_lets_the_rules_wait_for_the_bytes_that_decide, without_inspect_delay_the_rules_decide_on_the_bytes_there_are; crates/uniproxy-import/tests/tcp_response.rs; mode http: http_response маршрута (crates/uniproxy-import/src/routes/tcp_content.rs, тест crates/uniproxy-import/tests/tcp_content_http.rs: a_backend_of_http_keeps_its_tcp_response_content_in_front_of_its_answer_rules; reject в ответе: crates/uniproxy-http/tests/rules.rs: reject_in_http_response_sends_no_answer_and_closes_the_connection) | у TCP-листенера — tcp_response; в backend mode http — первые правила http_response маршрута, reject закрывает соединение без ответа (расширение: HAProxy в http-response reject не знает). wait_end в правилах ответа не проверен. res.len, res.payload_lv, res.ssl_hello_type проверены (crates/uniproxy/tests/tcp_response_fetch.rs). Правила ответа видят первые байты сервера, которые уходят клиенту первыми. Без inspect-delay решают по первому пришедшему куску. set-bandwidth-limit в них действует на весь ответ, байты, прочитанные правилами, тоже ограничены |
@@ -653,8 +653,8 @@
 | `set-nice` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16235) | todo |  |  |
 | `set-path` | 4.3: HTTP Req (стр. 16236) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_path_keeps_the_query_and_set_query_edits_it | пробел, #, ? и байты вне ASCII кодируются в проценты |
 | `set-pathq` | 4.3: HTTP Req (стр. 16237) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_pathq_removes_the_query_when_empty_path_is_given |  |
-| `set-priority-class` | 4.3: TCP RqCnt, HTTP Req (стр. 16238) | todo |  |  |
-| `set-priority-offset` | 4.3: TCP RqCnt, HTTP Req (стр. 16239) | todo |  |  |
+| `set-priority-class` | 4.3: TCP RqCnt, HTTP Req (стр. 16238) | done | crates/uniproxy-core/src/lb/ranks.rs, crates/uniproxy-core/src/lb/queue.rs; тесты a_lower_class_is_served_first_and_the_offset_moves_within_it, a_place_is_never_free_while_somebody_waits_who_could_have_it, the_rules_say_who_of_those_in_the_queue_is_served_first, a_content_rule_puts_a_connection_before_others_in_the_queue, the_priority_in_the_queue_goes_with_the_request | число за пределами 32 бит обрезается до границы класса (HAProxy берёт младшие 32 бита) |
+| `set-priority-offset` | 4.3: TCP RqCnt, HTTP Req (стр. 16239) | done | crates/uniproxy-core/src/lb/ranks.rs, crates/uniproxy-core/src/lb/queue.rs; тесты an_offset_is_a_matter_of_time, a_rank_goes_by_class_then_by_time_then_by_turn, a_priority_is_an_expression_and_is_cut_to_its_limits | время в очереди не переполняется: кто ждёт дольше 8 минут, не становится первым, как в HAProxy |
 | `set-query` | 4.3: HTTP Req (стр. 16241) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_query_with_empty_value_keeps_the_question_mark |  |
 | `set-retries` | 4.3: TCP RqCnt, HTTP Req (стр. 16242) | done | crates/uniproxy-rules/src/parse/timing.rs; crates/uniproxy-http/tests/timing_rules.rs: тест set_retries_replaces_the_route_count |  |
 | `set-src` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16243) | done | crates/uniproxy-rules/src/edits/client.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_rule_can_say_who_the_client_is, the_word_of_a_rule_goes_before_that_of_a_trusted_proxy; crates/uniproxy-core/tests/front_rules.rs: the_server_is_told_of_the_addresses_that_the_rules_have_set |  |
@@ -1191,8 +1191,8 @@
 | `meth` | 7.3.2 (стр. 25200) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `nbsrv` | 7.3.2 (стр. 25201) | done | crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs) |  |
 | `pid` | 7.3.2 (стр. 25202) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест pid_is_this_process |  |
-| `prio_class` | 7.3.2 (стр. 25203) | partial | crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group | set-priority-class не реализован (отвергается при загрузке), значение всегда 0 (значение по умолчанию HAProxy) |
-| `prio_offset` | 7.3.2 (стр. 25204) | partial | crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group | set-priority-offset не реализован (отвергается при загрузке), значение всегда 0 (значение по умолчанию HAProxy) |
+| `prio_class` | 7.3.2 (стр. 25203) | done | crates/uniproxy-acl/src/fetch/process.rs; тесты the_rules_say_who_of_those_in_the_queue_is_served_first, a_priority_is_an_expression_and_is_cut_to_its_limits |  |
+| `prio_offset` | 7.3.2 (стр. 25204) | done | crates/uniproxy-acl/src/fetch/process.rs; тесты the_rules_say_who_of_those_in_the_queue_is_served_first, a_priority_is_an_expression_and_is_cut_to_its_limits |  |
 | `proc` | 7.3.2 (стр. 25205) | done | crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group |  |
 | `queue` | 7.3.2 (стр. 25206) | done | crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs) |  |
 | `quic_enabled` | 7.3.2 (стр. 25207) | done | crates/uniproxy-acl/src/fetch/process.rs (quic из listen.http3: crates/uniproxy/src/main.rs); тест what_the_program_says_of_itself (crates/uniproxy-acl/tests/fetch_process.rs) |  |

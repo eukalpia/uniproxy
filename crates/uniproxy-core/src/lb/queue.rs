@@ -3,17 +3,17 @@
 //! and for all threads.
 //!
 //! A place that gets free is given to the first in line who can use it, in the moment in which it gets
-//! free: it does not look free to anybody else, and there is no wake-up that could get lost. One who
-//! leaves with a place gives it back like any other, to the next. So there is never a free place while
-//! somebody waits who could have it, and who comes late may take what is free: it is of no use to
-//! those in line.
+//! free: it does not look free to anybody else, and there is no wake-up that could get lost. The first
+//! is who has waited longest, unless rules have given [priorities](super::ranks). One who leaves
+//! with a place gives it back like any other, to the next. So there is never a free place while somebody
+//! waits who could have it, and who comes late may take what is free: it is of no use to those in line.
 //!
 //! While nobody waits, all this costs a request a few plain loads. Whoever gets in line does so under
 //! the lock, counts itself first and looks for a place after that; whoever frees a place, or changes a
 //! server, does that first and looks for those who wait after that. One of the two sees the other.
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
@@ -22,11 +22,13 @@ use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use uniproxy_rt::{self as rt, Sleep};
+use uniproxy_rules::Priority;
 
 use super::lease::{Held, Lease};
 use super::list::Seat;
 use super::picker::Attempt;
 use super::pool::Pool;
+use super::ranks::{Queue, Rank, Ranks, Waiter};
 use super::server::{Server, monotonic_ms};
 
 /// Runs `pick`. If it has to wait, `ahead` becomes the number of those that wait already: the
@@ -92,8 +94,7 @@ impl Line {
 
 #[derive(Default)]
 struct Waiters {
-    /// The number of the next one. Numbers go up, so the front of each queue has waited longest.
-    next: u64,
+    ranks: Ranks,
     /// Those who avoid no server.
     plain: Queue,
     /// Those who avoid the same servers wait together, however many they are: a place is offered once to
@@ -101,15 +102,6 @@ struct Waiters {
     picky: Vec<(Box<[u64]>, Queue)>,
     /// Those who wait for one server, by its [number](Server::number). None is empty.
     own: HashMap<u64, (Arc<Server>, Queue)>,
-}
-
-type Queue = VecDeque<Waiter>;
-
-struct Waiter {
-    number: u64,
-    /// It waits for its server whatever the state of that one is (`option persist`).
-    forced: bool,
-    ticket: Arc<Ticket>,
 }
 
 /// What has become of one who waits.
@@ -123,7 +115,7 @@ enum Fate {
     Told,
 }
 
-struct Ticket(Mutex<Fate>);
+pub(super) struct Ticket(Mutex<Fate>);
 
 impl Ticket {
     fn lock(&self) -> MutexGuard<'_, Fate> {
@@ -146,7 +138,7 @@ enum Of<'a> {
 /// next one.
 pub(super) struct Waiting<'a> {
     pool: &'a Pool,
-    number: u64,
+    rank: Rank,
     avoid: Box<[u64]>,
     /// `None`: any server will do.
     server: Option<Arc<Server>>,
@@ -200,7 +192,7 @@ impl Drop for Waiting<'_> {
             Some(server) => Of::One(server),
             None => Of::Any { avoid: &self.avoid },
         };
-        Turn::of(self.pool).leaves(of, self.number);
+        Turn::of(self.pool).leaves(of, self.rank);
         if let Fate::Has(server, held) = self.ticket.take() {
             server.free(held);
         }
@@ -216,11 +208,11 @@ pub(super) enum Joined<'a> {
     Waits(Option<Waiting<'a>>),
 }
 
-/// Whether a request waits if there is no place.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Whether a request waits if there is no place, and with which priority.
+#[derive(Clone, Copy)]
 pub(super) enum Patience {
     None,
-    Waits,
+    Waits(Priority),
 }
 
 /// Wakes when dropped.
@@ -293,13 +285,14 @@ impl Pool {
         let mut turn = Turn::of(self);
         let of = Of::Any { avoid: &avoid };
         turn.count(of, 1);
+        let rank = turn.rank(patience);
         // Where somebody waits already who may go to the same servers there is nothing for this one.
         while !turn.waits_alike(&avoid) {
             match attempt() {
-                Attempt::Got(lease) => match turn.first_for(lease.server()) {
+                Attempt::Got(lease) => match turn.first_for(lease.server()).filter(|(before, _)| *before < rank) {
                     None => return turn.has(of, lease),
                     // It has been free for a moment only: whoever has freed it is about to offer it.
-                    Some(first) => {
+                    Some((_, first)) => {
                         let server = lease.server().clone();
                         lease.give_on().into_iter().for_each(|held| turn.give(first, &server, held));
                     }
@@ -311,7 +304,7 @@ impl Pool {
                 Attempt::Full => break,
             }
         }
-        turn.join(of, false, patience)
+        turn.join(of, false, patience, rank)
     }
 
     /// A place on the server of `seat`, as long as it `takes` this request.
@@ -324,18 +317,19 @@ impl Pool {
             turn.count(of, -1);
             return Joined::Nothing;
         }
-        turn.fill(server);
-        if turn.first_for(server).is_none()
+        let rank = turn.rank(patience);
+        turn.fill_before(server, rank);
+        if turn.first_for(server).is_none_or(|(first, _)| rank < first)
             && let Some(lease) = Lease::try_new(seat.clone())
         {
             return turn.has(of, lease);
         }
         // It counts itself already.
-        if patience == Patience::Waits && server.maxqueue > 0 && server.own_queue.now() > server.maxqueue as usize {
+        if matches!(patience, Patience::Waits(_)) && server.maxqueue > 0 && server.own_queue.now() > server.maxqueue as usize {
             turn.count(of, -1);
             return Joined::Nothing;
         }
-        turn.join(of, forced, patience)
+        turn.join(of, forced, patience, rank)
     }
 }
 
@@ -384,41 +378,49 @@ impl<'a> Turn<'a> {
         primaries.iter().all(|n| avoid.contains(n)) && (self.pool.allbackups || is_next())
     }
 
-    /// The first in line who can use a place on `server`: its number, and the queue at whose front it is.
-    fn first_for(&self, server: &Arc<Server>) -> Option<First> {
-        let first = |queue: &Queue| queue.front().map(|w| w.number);
+    /// The place in the order of one who comes now. Who does not wait is behind those who do.
+    fn rank(&mut self, patience: Patience) -> Rank {
+        match patience {
+            Patience::None => Rank::LAST,
+            Patience::Waits(priority) => self.waiters.ranks.next(priority, monotonic_ms()),
+        }
+    }
+
+    /// The first in line who can use a place on `server`: its rank, and the queue at whose front it is.
+    fn first_for(&self, server: &Arc<Server>) -> Option<(Rank, First)> {
+        let first = |queue: &Queue| queue.first().map(|w| w.rank);
         // The server may have gone down a moment ago, and those who wait for it be told next.
         let has_it = |w: &&Waiter| !server.is_gone() && (w.forced || server.takes_its_own());
-        let own = self.waiters.own.get(&server.number()).and_then(|(_, queue)| queue.front()).filter(has_it);
-        let mut found = own.map(|w| (w.number, First::Own(server.number())));
-        let mut offer = |number: Option<u64>, who: First, avoid: &[u64]| {
-            if let Some(number) = number
-                && found.is_none_or(|(before, _)| number < before)
+        let own = self.waiters.own.get(&server.number()).and_then(|(_, queue)| queue.first()).filter(has_it);
+        let mut found = own.map(|w| (w.rank, First::Own(server.number())));
+        let mut offer = |rank: Option<Rank>, who: First, avoid: &[u64]| {
+            if let Some(rank) = rank
+                && found.is_none_or(|(before, _)| rank < before)
                 && self.may_use(avoid, server)
             {
-                found = Some((number, who));
+                found = Some((rank, who));
             }
         };
         offer(first(&self.waiters.plain), First::Plain, &[]);
         for (at, (avoid, queue)) in self.waiters.picky.iter().enumerate() {
             offer(first(queue), First::Picky(at), avoid);
         }
-        found.map(|(_, who)| who)
+        found
     }
 
     /// Gives a place on `server` to `first`, who leaves the line with it.
     fn give(&mut self, first: First, server: &Arc<Server>, held: Held) {
         let (length, waiter) = match first {
-            First::Plain => (&self.pool.line().any, pop(&mut self.waiters.plain)),
+            First::Plain => (&self.pool.line().any, self.waiters.plain.pop()),
             First::Picky(at) => {
-                let waiter = self.waiters.picky.get_mut(at).and_then(|(_, queue)| queue.pop_front());
+                let waiter = self.waiters.picky.get_mut(at).and_then(|(_, queue)| queue.pop());
                 if self.waiters.picky.get(at).is_some_and(|(_, queue)| queue.is_empty()) {
                     self.waiters.picky.swap_remove(at);
                 }
                 (&self.pool.line().any, waiter)
             }
             First::Own(number) => {
-                let waiter = self.waiters.own.get_mut(&number).and_then(|(_, queue)| queue.pop_front());
+                let waiter = self.waiters.own.get_mut(&number).and_then(|(_, queue)| queue.pop());
                 if self.waiters.own.get(&number).is_some_and(|(_, queue)| queue.is_empty()) {
                     self.waiters.own.remove(&number);
                 }
@@ -439,8 +441,14 @@ impl<'a> Turn<'a> {
 
     /// Gives the free places of `server` to those who wait for them.
     fn fill(&mut self, server: &Arc<Server>) {
+        self.fill_before(server, Rank::LAST);
+    }
+
+    /// The same, but only to those who are before one with this `rank`.
+    fn fill_before(&mut self, server: &Arc<Server>, rank: Rank) {
         while server.has_room()
-            && let Some(first) = self.first_for(server)
+            && let Some((before, first)) = self.first_for(server)
+            && before < rank
             && let Some(held) = server.try_take()
         {
             self.give(first, server, held);
@@ -460,8 +468,8 @@ impl<'a> Turn<'a> {
     /// Wakes all, to see that they have to [look](Pool::offer_as_it_warms) from now on.
     fn rouse(&mut self) {
         let waiters = &self.waiters;
-        let any = waiters.plain.iter().chain(waiters.picky.iter().flat_map(|(_, queue)| queue));
-        for waiter in any.chain(waiters.own.values().flat_map(|(_, queue)| queue)) {
+        let any = waiters.plain.iter().chain(waiters.picky.iter().flat_map(|(_, queue)| queue.iter()));
+        for waiter in any.chain(waiters.own.values().flat_map(|(_, queue)| queue.iter())) {
             if let Fate::Waits(waker) = &*waiter.ticket.lock() {
                 self.wakes.0.push(waker.clone());
             }
@@ -472,24 +480,23 @@ impl<'a> Turn<'a> {
     fn send_away(&mut self) {
         let mut sent = Vec::new();
         self.waiters.own.retain(|_, (server, queue)| {
-            let before = queue.len();
+            let before = sent.len();
             if server.is_gone() {
-                sent.extend(queue.drain(..).map(|w| w.ticket));
+                queue.send_away(|_| false, &mut sent);
             } else if !server.takes_its_own() {
-                queue.iter().filter(|w| !w.forced).for_each(|w| sent.push(w.ticket.clone()));
-                queue.retain(|w| w.forced);
+                queue.send_away(|w| w.forced, &mut sent);
             }
-            server.own_queue.now.fetch_sub(before - queue.len(), Ordering::SeqCst);
+            server.own_queue.now.fetch_sub(sent.len() - before, Ordering::SeqCst);
             !queue.is_empty()
         });
         let own = sent.len();
         let hopeless = |turn: &Turn<'_>, avoid: &[u64]| !turn.servers().iter().any(|s| turn.may_use(avoid, s));
         if !self.waiters.plain.is_empty() && hopeless(self, &[]) {
-            sent.extend(std::mem::take(&mut self.waiters.plain).into_iter().map(|w| w.ticket));
+            std::mem::take(&mut self.waiters.plain).send_away(|_| false, &mut sent);
         }
         for at in (0..self.waiters.picky.len()).rev() {
             if hopeless(self, &self.waiters.picky[at].0) {
-                sent.extend(self.waiters.picky.swap_remove(at).1.into_iter().map(|w| w.ticket));
+                self.waiters.picky.swap_remove(at).1.send_away(|_| false, &mut sent);
             }
         }
         self.pool.line().any.now.fetch_sub(sent.len() - own, Ordering::SeqCst);
@@ -513,30 +520,28 @@ impl<'a> Turn<'a> {
         }
     }
 
-    /// The end of the line for one who has been counted and has found nothing.
-    fn join(mut self, of: Of<'_>, forced: bool, patience: Patience) -> Joined<'a> {
-        if patience == Patience::None {
+    /// A place in the line for one who has been counted and has found nothing.
+    fn join(mut self, of: Of<'_>, forced: bool, patience: Patience, rank: Rank) -> Joined<'a> {
+        let Patience::Waits(priority) = patience else {
             self.count(of, -1);
             return Joined::Waits(None);
-        }
-        let number = self.waiters.next;
-        self.waiters.next += 1;
+        };
         let ticket = Arc::new(Ticket(Mutex::new(Fate::Waits(Waker::noop().clone()))));
-        let waiter = Waiter { number, forced, ticket: ticket.clone() };
+        let waiter = Waiter { rank, overtakes: priority != Priority::default(), forced, ticket: ticket.clone() };
         let (avoid, server) = match of {
             Of::Any { avoid: [] } => {
-                self.waiters.plain.push_back(waiter);
+                self.waiters.plain.push(waiter);
                 (Box::default(), None)
             }
             Of::Any { avoid } => {
                 match self.waiters.picky.iter_mut().find(|(theirs, _)| **theirs == *avoid) {
-                    Some((_, queue)) => queue.push_back(waiter),
-                    None => self.waiters.picky.push((avoid.into(), VecDeque::from([waiter]))),
+                    Some((_, queue)) => queue.push(waiter),
+                    None => self.waiters.picky.push((avoid.into(), Queue::of(waiter))),
                 }
                 (avoid.into(), None)
             }
             Of::One(server) => {
-                self.waiters.own.entry(server.number()).or_insert_with(|| (server.clone(), Queue::new())).1.push_back(waiter);
+                self.waiters.own.entry(server.number()).or_insert_with(|| (server.clone(), Queue::default())).1.push(waiter);
                 (Box::default(), Some(server.clone()))
             }
         };
@@ -546,21 +551,17 @@ impl<'a> Turn<'a> {
         };
         length.most.fetch_max(length.now(), Ordering::Relaxed);
         self.has_risen();
-        Joined::Waits(Some(Waiting { pool: self.pool, number, avoid, server, ticket }))
+        Joined::Waits(Some(Waiting { pool: self.pool, rank, avoid, server, ticket }))
     }
 
-    /// The one with this `number` waits no longer, if it still does.
-    fn leaves(&mut self, of: Of<'_>, number: u64) {
-        fn remove(queue: &mut Queue, number: u64) -> bool {
-            let at = queue.binary_search_by_key(&number, |w| w.number);
-            at.is_ok_and(|at| queue.remove(at).is_some())
-        }
+    /// The one with this `rank` waits no longer, if it still does.
+    fn leaves(&mut self, of: Of<'_>, rank: Rank) {
         let was_there = match of {
-            Of::Any { avoid: [] } => remove(&mut self.waiters.plain, number),
+            Of::Any { avoid: [] } => self.waiters.plain.remove(rank),
             Of::Any { avoid } => match self.waiters.picky.iter().position(|(theirs, _)| **theirs == *avoid) {
                 None => false,
                 Some(at) => {
-                    let was_there = remove(&mut self.waiters.picky[at].1, number);
+                    let was_there = self.waiters.picky[at].1.remove(rank);
                     if self.waiters.picky[at].1.is_empty() {
                         self.waiters.picky.swap_remove(at);
                     }
@@ -570,7 +571,7 @@ impl<'a> Turn<'a> {
             Of::One(server) => match self.waiters.own.get_mut(&server.number()) {
                 None => false,
                 Some((_, queue)) => {
-                    let (was_there, empty) = (remove(queue, number), queue.is_empty());
+                    let (was_there, empty) = (queue.remove(rank), queue.is_empty());
                     if empty {
                         self.waiters.own.remove(&server.number());
                     }
@@ -592,16 +593,6 @@ enum First {
     Picky(usize),
     /// The number of its server.
     Own(u64),
-}
-
-/// The first of a queue that stays when it is empty. The memory of a long line does not stay with it.
-fn pop(queue: &mut Queue) -> Option<Waiter> {
-    const KEPT: usize = 1024;
-    let first = queue.pop_front();
-    if queue.is_empty() && queue.capacity() > KEPT {
-        *queue = Queue::new();
-    }
-    first
 }
 
 #[cfg(test)]

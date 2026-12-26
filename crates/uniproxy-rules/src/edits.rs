@@ -25,6 +25,7 @@ mod client;
 mod do_log;
 pub use do_log::DoLog;
 mod lookup;
+mod priority;
 mod spoe;
 mod timing;
 
@@ -33,6 +34,8 @@ pub(crate) use client::{End, Peer};
 pub use client::{ClientEdits, Moved, Packets};
 pub use lookup::{AgentCall, AgentOutcome, Answer, Lookup, Question};
 use lookup::Lookups;
+pub use priority::Priority;
+pub(crate) use priority::PriorityPart;
 pub use spoe::SpoeEdits;
 pub use timing::{MOST_BODY, Suspend, TimeoutKind};
 
@@ -141,6 +144,8 @@ pub struct Edits {
     retries: Option<u32>,
     /// `disable-l7-retry`.
     l7_retry_off: bool,
+    /// `set-priority-class`, `set-priority-offset`.
+    priority: Option<Priority>,
     /// `set-bandwidth-limit`: each limit at most once.
     bandwidth: Vec<Bandwidth>,
     /// The wait that stopped the evaluation, if one did.
@@ -441,6 +446,8 @@ impl Edits {
             Fact::LastRuleLine => return Some(Sample::Int(i64::from(self.last_rule()?.line))),
             Fact::LastEntity => return self.last_rule().map(|r| Sample::Str(format!("{}:{}", r.file, r.line).into_bytes().into())),
             Fact::MaxRetries(Of::Request) => return self.retries.map(|n| Sample::Int(i64::from(n))),
+            Fact::PriorityClass => return self.priority.map(|p| Sample::Int(p.class().into())),
+            Fact::PriorityOffset => return self.priority.map(|p| Sample::Int(p.offset_ms().into())),
             Fact::Timeout(Stage::Connect, Of::Request) => TimeoutKind::Connect,
             Fact::Timeout(Stage::Queue, Of::Request) => TimeoutKind::Queue,
             Fact::Timeout(Stage::Server, Of::Request) => TimeoutKind::Server,

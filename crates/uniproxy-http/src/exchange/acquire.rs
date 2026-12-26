@@ -239,21 +239,21 @@ impl<'a> Choice<'a> {
             PickError::NoServer => Fail::Answer(503, "SC"),
         };
         if let Some(server) = self.meant(tries)
-            && let pick = picker.wait_for(&server, self.persistence.forced, self.times.queue)
+            && let pick = picker.wait_for(&server, self.persistence.forced, self.times.in_queue())
             && let Some(l) = in_line(pick, || server.queued(), &mut ahead.server).await.map_err(failure)?
         {
             return Ok(l);
         }
         if let Some(n) = self.prefer.filter(|&n| tries.last != Some(n))
             && let Some(server) = picker.kept_seat(n, &tries.avoid, self.route.max_keep_alive_queue)
-            && let pick = picker.wait_for(&server, false, self.times.queue)
+            && let pick = picker.wait_for(&server, false, self.times.in_queue())
             && let Some(l) = in_line(pick, || server.queued(), &mut ahead.server).await.map_err(failure)?
         {
             return Ok(l);
         }
         let mut avoid = tries.avoid.clone();
         avoid.extend(tries.last);
-        let pick = pin!(picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue));
+        let pick = pin!(picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.in_queue()));
         in_line(pick, || self.route.pool.queued_for_any(), &mut ahead.pool).await.map_err(failure)
     }
 

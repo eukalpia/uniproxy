@@ -15,7 +15,7 @@ use uniproxy_acl::conv::Scratch;
 use uniproxy_config::model::{NamedText, RuleText};
 use uniproxy_rt::Parting;
 use uniproxy_rules::spoe::{CompiledSpoeEngine, SpoeRegistry};
-use uniproxy_rules::{Edits, Phase, Pos, RuleSet, Suspend, TcpVerdict, Vars};
+use uniproxy_rules::{Edits, Phase, Pos, Priority, RuleSet, Suspend, TcpVerdict, Vars};
 
 use crate::client_ctx::{Around, ClientCtx, Wire};
 use crate::greeting::Ends;
@@ -62,6 +62,7 @@ impl Guest {
             response: None,
             may_change: false,
             spoe: None,
+            priority: Priority::default(),
         }
     }
 }
