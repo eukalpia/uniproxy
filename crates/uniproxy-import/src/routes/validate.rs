@@ -37,6 +37,14 @@ pub(super) fn validate_site(site: &Site, front: &Proxy, used: &[&Proxy], lists: 
         check_auth(&c.text, c.line, lists, cx);
     }
     for r in &site.routes {
+        if let Action::Stats(page) = &r.action {
+            for c in &page.admin {
+                if let Err(e) = acls.condition(&c.text) {
+                    cx.diags.error(c.line, format!("stats admin: условие «{}» не принимает UniProxy: {}", c.text, e.message));
+                }
+                check_auth(&c.text, c.line, lists, cx);
+            }
+        }
         if let Action::Proxy(p) = &r.action {
             report(&p.stick, parse_sticks(&positions(&p.stick), &acls).err(), cx);
             for s in &p.stick {

@@ -249,7 +249,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     }
 
     let caches = extras::caches(sections, cx.diags);
-    let userlists = extras::userlists(sections, cx.diags);
+    let mut userlists = extras::userlists(sections, cx.diags);
     let pages = error_pages::error_pages(sections, cx);
     let resolvers = resolvers::build(sections, cx.diags);
     let rings = rings::build(sections, cx.diags);
@@ -292,6 +292,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
+    interp::stats::logins(&mut proxies, &mut userlists);
     reject_privileged_ports(&mut proxies, &globals);
     guids::check(&proxies, cx);
     routes::health_named::resolve(&mut proxies, &named_checks, cx);

@@ -10,6 +10,7 @@ use super::rules::{cache_use_order, check_front_native, header_order, route_dnf,
 use super::listen::client_auth_of;
 use super::site::{build_site, tls_of, SiteBase};
 use super::share;
+use super::stats_page;
 use super::site_opts;
 use super::timeouts::http_timeouts;
 use super::validate::validate_site;
@@ -34,6 +35,8 @@ enum AltAction {
     Use(String),
     /// The name of the backend comes out of this format.
     Named(String),
+    /// The statistics page of the frontend.
+    Stats(Box<Route>),
 }
 
 struct FrontRules {
@@ -125,6 +128,7 @@ pub(super) fn http_frontend(
     let front_rules: Vec<&HttpRule> = p.http_rules.iter().filter(|r| r.frontend).collect();
     header_order(&front_rules, cx);
     let FrontRules { mut alts, http_request, http_response } = front_alternatives(p, &front_rules, cx);
+    page_alternative(p, &mut alts, cx);
     use_alternatives(p, &mut alts, cx);
 
     if alts.is_empty() {
@@ -147,7 +151,9 @@ pub(super) fn http_frontend(
         Err(()) => return Vec::new(),
     };
     let headers_front = frontend_header_rules(p);
-    let base = SiteBase { tls, http_request, http_response };
+    let page_acls = alts.iter().filter_map(|a| if let AltAction::Use(name) = &a.action { backends.get(name.as_str()) } else { None });
+    let page_acls = page_acls.filter(|b| b.servers.is_empty() && b.stats.line.is_some()).map(|b| b.acls.as_slice()).collect();
+    let base = SiteBase { tls, http_request, http_response, page_acls };
     let mut sites = Vec::new();
     let mut named = nameable(p, &alts, backends, &headers_front, cx);
     let named_backs: Vec<&Proxy> = named.iter().map(|(_, back)| *back).collect();
@@ -242,6 +248,19 @@ fn front_alternatives(p: &Proxy, front_rules: &[&HttpRule], cx: &mut Ctx<'_>) ->
     FrontRules { alts, http_request: site_req, http_response: site_resp }
 }
 
+/// The statistics page of the frontend: for every host, after what `http-request redirect` sends away
+/// and before the `redirect` lines and the choice of a backend.
+fn page_alternative(p: &Proxy, alts: &mut Vec<Alt>, cx: &mut Ctx<'_>) {
+    // Nobody gets past a frontend that sends everybody to HTTPS.
+    if super::plain::to_https(p).is_some_and(|r| r.always) {
+        return;
+    }
+    if let (Some(page), Some(line)) = (stats_page::route_of(p, cx), p.stats.line) {
+        let at = alts.iter().position(|a| p.stats.redirects.contains(&a.line)).unwrap_or(alts.len());
+        alts.insert(at, Alt { dnf: vec![Vec::new()], action: AltAction::Stats(Box::new(page)), line });
+    }
+}
+
 fn use_alternatives(p: &Proxy, alts: &mut Vec<Alt>, cx: &mut Ctx<'_>) {
 
     for u in &p.uses {
@@ -313,7 +332,17 @@ fn host_routes<'a>(
                 continue;
             }
             let matcher = matcher_of(set, alt.line);
+            if let AltAction::Use(name) = &alt.action
+                && let Some(back) = backends.get(name.as_str()).filter(|b| b.mode == Mode::Http)
+            {
+                let page = stats_page::of_backend(p, back, &matcher, cx);
+                routes.extend(page.filter(|page| !routes.contains(page)));
+                if back.servers.is_empty() && back.stats.line.is_some() {
+                    continue;
+                }
+            }
             let route = match &alt.action {
+                AltAction::Stats(page) => Some(Route { matcher, ..(**page).clone() }),
                 AltAction::Named(format) => Some(share::reference(matcher, format, alt.line)),
                 AltAction::Redirect { to, code } => Some(Route {
                     name: None,

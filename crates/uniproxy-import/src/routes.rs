@@ -31,6 +31,7 @@ mod share;
 mod site;
 pub(crate) mod tcp_content;
 mod site_compress;
+mod stats_page;
 mod stick;
 mod site_opts;
 mod tcp;
@@ -147,6 +148,7 @@ pub fn build(
     resolvers: &HashMap<String, ResolversDef>,
     cx: &mut Ctx<'_>,
 ) -> Built {
+    let proxies = &*stats_page::with_an_address(proxies, cx);
     let page_names: HashSet<String> = pages.iter().map(|p| p.name.clone()).collect();
     let lists: HashSet<String> = userlists.iter().map(|u| u.name.clone()).collect();
     let backends: HashMap<&str, &Proxy> = proxies
@@ -241,6 +243,7 @@ pub fn build(
                 let front_tls = p.binds.iter().any(|b| b.ssl);
                 for (mut site, line) in http_frontend(p, &backends, caches, &lists, &page_names, cx) {
                     site.log = logs.clone();
+                    stats_page::guard(&mut site, &front, cx);
                     if let Some(first) = site_line.get(&site.host) {
                         // Пара фронтендов HTTP и HTTPS с одинаковыми правилами — один сайт.
                         let twin_idx = sites.iter().position(|s| s.host == site.host);
@@ -252,6 +255,17 @@ pub fn build(
                             }
                             site_transport[idx].0 |= front_plain;
                             site_transport[idx].1 |= front_tls;
+                            continue;
+                        }
+                        if let Some(idx) = twin_idx
+                            && (stats_page::is_page_only(&site) || stats_page::is_page_only(&sites[idx]))
+                        {
+                            let same_transport = (front_plain, front_tls) == (site_transport[idx].0, site_transport[idx].1);
+                            if !stats_page::is_page_only(&site) {
+                                std::mem::swap(&mut sites[idx], &mut site);
+                                site_transport[idx] = (front_plain, front_tls, line);
+                            }
+                            stats_page::is_lost(&site, &sites[idx], same_transport, cx);
                             continue;
                         }
                         let msg = format!(
@@ -317,6 +331,7 @@ pub fn build(
         }
     }
     share::backends(&mut sites);
+    stats_page::scopes(&mut sites, &tcp, proxies, cx);
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
     let dns = dns::build(proxies, resolvers, globals.acme_dns_check, cx);

@@ -286,6 +286,11 @@ fn group(d: &Directive, args: &[Word], diags: &mut Diags) -> Option<Group> {
     })
 }
 
+/// A password as `uniproxy_auth` reads it, in a line of a userlist.
+pub(crate) fn valid_password(password: &str) -> bool {
+    !password.is_empty() && !password.bytes().any(|b| b.is_ascii_whitespace() || b == b'#' || b == b'\\')
+}
+
 /// Проверка тем же путём, что сервис: строки `group` и `user` уходят в `uniproxy_auth`.
 fn validate(name: &str, list_line: usize, users: &[UserDef], diags: &mut Diags) -> bool {
     let mut group_names: Vec<String> = users
@@ -301,10 +306,7 @@ fn validate(name: &str, list_line: usize, users: &[UserDef], diags: &mut Diags) 
             UserPassword::Hash(h) => ("password", h),
             UserPassword::Insecure(p) => ("insecure-password", p),
         };
-        if pw
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b == b'#' || b == b'\\')
-        {
+        if !pw.is_empty() && !valid_password(pw) {
             diags.error(
                 u.line,
                 format!(
@@ -343,7 +345,7 @@ fn validate(name: &str, list_line: usize, users: &[UserDef], diags: &mut Diags) 
     }
 }
 
-fn valid_ident(s: &str) -> bool {
+pub(crate) fn valid_ident(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()

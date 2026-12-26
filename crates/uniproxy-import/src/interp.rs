@@ -55,6 +55,7 @@ mod server_template;
 mod server_tls;
 mod site_opts;
 mod spoe;
+pub(crate) mod stats;
 mod stick_table;
 mod tables;
 pub(crate) mod tcp;
@@ -228,6 +229,8 @@ pub struct Proxy {
     pub sockets: SocketOpts,
     /// `monitor-uri`, `monitor fail` (see monitor.rs).
     pub monitor: monitor::Monitor,
+    /// `stats ...` (see stats.rs).
+    pub stats: stats::Stats,
 }
 
 impl Proxy {
@@ -268,6 +271,7 @@ impl Proxy {
             stick_tables: Vec::new(),
             stick: Vec::new(),
             monitor: Default::default(),
+            stats: Default::default(),
             bandwidth: Vec::new(),
             spoe_filters: Vec::new(),
             spoe_engines: Vec::new(),
@@ -342,6 +346,7 @@ pub fn interpret(
         }
         apply(&mut p, &d, cx, i < own_from);
     }
+    let lines = redirects.iter().map(|(d, _)| d.line).collect();
     // HAProxy runs the `redirect` lines after every `http-request` rule of the section.
     for (d, inherited) in redirects {
         if !wrong_section(&p, &d, cx, inherited, &[Kind::Frontend, Kind::Backend, Kind::Listen]) {
@@ -349,6 +354,7 @@ pub fn interpret(
         }
     }
     monitor::rules(&mut p, cx);
+    stats::finish(&mut p, lines, cx);
     p
 }
 
@@ -451,6 +457,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "acl" => acl(p, d, cx),
         "monitor-uri" => monitor::uri(p, d, cx, inherited),
         "monitor" => monitor::fail(p, d, cx, inherited),
+        "stats" => stats::directive(p, d, cx, inherited),
         "http-request" => http_request(p, d, cx, inherited),
         "http-response" => http_response(p, d, cx, inherited),
         "tcp-request" => tcp_request(p, d, cx, inherited),
