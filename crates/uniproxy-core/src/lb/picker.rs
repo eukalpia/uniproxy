@@ -162,7 +162,12 @@ impl Picker {
     /// (ждать места — [`Picker::pick_wait`]).
     /// Without an address (a client of a unix socket) [`Algo::Source`] takes the servers in turn.
     pub fn pick(&self, client: impl Into<Option<IpAddr>>, avoid: &[u64]) -> Option<Lease> {
-        match self.for_any(client.into(), None, avoid, Patience::None) {
+        self.pick_for(client, None, avoid)
+    }
+
+    /// The same with the key for [`Algo::Hash`].
+    pub fn pick_for(&self, client: impl Into<Option<IpAddr>>, key: Option<u64>, avoid: &[u64]) -> Option<Lease> {
+        match self.for_any(client.into(), key, avoid, Patience::None) {
             Joined::Has(lease) => Some(lease),
             Joined::Nothing | Joined::Waits(_) => None,
         }
@@ -206,6 +211,17 @@ impl Picker {
         let servers = self.servers();
         let at = servers.iter().position(|s| meant.is(s) && !avoid.contains(&s.number()) && (forced || s.takes_its_own()))?;
         Some(Seat::new(&servers, at))
+    }
+
+    /// A place on the server of this name for somebody who is there already, if it is still at `addr`: whether
+    /// it takes others does not matter.
+    pub fn place_at(&self, name: &str, addr: std::net::SocketAddr) -> Option<Lease> {
+        let servers = self.servers();
+        let at = servers.iter().position(|s| s.name() == name && s.addr().inet() == Some(addr))?;
+        match self.for_one(&Seat::new(&servers, at), true, |_| true, Patience::None) {
+            Joined::Has(lease) => Some(lease),
+            Joined::Nothing | Joined::Waits(_) => None,
+        }
     }
 
     /// A place on a server which [`Picker::find`] has found. If it has none, waits

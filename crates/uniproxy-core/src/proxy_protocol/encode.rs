@@ -94,6 +94,18 @@ impl V2 {
         V2 { bytes, checksum: None }
     }
 
+    /// The same for a client that sends datagrams.
+    pub fn to_datagrams(h: Option<&ProxyHeader>) -> V2 {
+        /// Where the family and the kind of transport stand; the lower half is the kind.
+        const TRANSPORT: usize = 13;
+        const DGRAM: u8 = 2;
+        let mut v2 = V2::to(h);
+        if h.is_some() {
+            v2.bytes[TRANSPORT] = v2.bytes[TRANSPORT] & 0xf0 | DGRAM;
+        }
+        v2
+    }
+
     /// Adds a field. False: there is no room for it.
     pub fn field(&mut self, kind: u8, value: &[u8]) -> bool {
         let fits = self.bytes.len() + 3 + value.len() <= MAX_V2_HEADER;

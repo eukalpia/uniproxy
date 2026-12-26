@@ -68,6 +68,7 @@ mod tls_internal;
 mod tls_params;
 mod stick;
 mod use_server;
+mod udp;
 mod unix_sockets;
 mod values;
 mod tracing;

@@ -28,6 +28,7 @@ mod sockopts;
 mod supervisor;
 mod tcp_listeners;
 mod tcp_log;
+mod udp_listeners;
 mod http3;
 mod log_forward;
 mod log_servers;
@@ -152,6 +153,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let _ = lifecycle::HARD_STOP.set(config.run.hard_stop_after);
     let room = open_files::divide(&config)?;
     config.limits.max_connections = room.connections;
+    config.udp.iter_mut().zip(&room.sessions).for_each(|(u, n)| u.max_sessions = Some(*n));
     uniproxy_rt::limit_pipes(room.pipes.div_ceil(args.threads.max(1)));
     uniproxy_rt::spread(match config.limits.spread_connections {
         SpreadConnections::Load => uniproxy_rt::Spread::Load,

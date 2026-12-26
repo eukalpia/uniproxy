@@ -49,8 +49,10 @@ use compile::compile_rule;
 mod http_probe;
 mod per_server;
 mod target;
+mod udp_probe;
 pub use per_server::{Checks, ChecksBuilder};
 pub use http_probe::http_expect_ok;
+pub use udp_probe::UdpProbe;
 pub use state::{failure_line, initial_state, next_interval, set_node, step_state, success_line};
 use connect::check_once;
 use agent_check::agent_loop;
@@ -148,6 +150,8 @@ pub enum Probe {
     Protocol(Arc<Protocol>),
     /// gRPC health over HTTP/2.
     Grpc(Arc<GrpcProbe>),
+    /// A datagram and its answer: there is no connection before it.
+    Udp(Arc<UdpProbe>),
 }
 
 /// The gRPC health check: `grpc.health.v1.Health/Check` for `service` (empty: the whole server).

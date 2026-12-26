@@ -64,6 +64,9 @@ pub struct Made {
 /// The routes with a `mirror`, and how many copies were sent, have failed and were dropped.
 pub type Copies = Vec<(String, [u64; 3])>;
 
+/// Adds something to a text.
+pub type Saying = Box<dyn Fn(&mut String) + Send>;
+
 /// What the endpoint shows and controls.
 pub struct Admin {
     /// The sites and the TCP listeners.
@@ -108,6 +111,8 @@ pub struct Admin {
     pub mirrors: Option<Box<dyn Fn() -> Copies + Send>>,
     /// The root certificate of `tls: internal` in PEM, once there is one; `None`: no site needs it.
     pub internal_ca: Option<Arc<std::sync::OnceLock<String>>>,
+    /// What `/metrics` says of the UDP listeners beside their statistics; `None` without them.
+    pub udp: Option<Saying>,
     /// Reads the state of the addresses that are shared with other machines (`vrrp`); `None` without them.
     pub vrrp: Option<Box<dyn Fn() -> uniproxy_api::vrrp::VrrpState + Send>>,
     /// The ACME certificates for `acme status`, `acme renew` and `acme challenge_ready`; `None`
@@ -337,6 +342,7 @@ mod tests {
             traces: None,
             mirrors: None,
             internal_ca: None,
+            udp: None,
             vrrp: None,
             acme: None,
         }

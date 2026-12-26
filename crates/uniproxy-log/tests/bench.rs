@@ -20,6 +20,7 @@ fn log_call_cost_default_format() {
         request: Some(Request { method: "GET", path: "/v1/items?id=7&page=2", status: 200 }),
         bytes_in: 123,
         bytes_out: 4567,
+        datagrams: None,
         duration: Duration::from_micros(12_345),
         termination: "--",
     };

@@ -33,6 +33,11 @@ pub(crate) fn of(config: &Config) -> Vec<String> {
             }
         }
     }
+    for u in &config.udp {
+        if u.base.listen.port() == Some(53) && u.responses.is_none() {
+            found.push(format!("udp {}: для DNS задайте responses: 1. Без него сеанс каждого запроса живёт после ответа ещё timeout ({:?}), и под нагрузкой мест для новых не хватит", u.base.listen, u.timeout));
+        }
+    }
     found
 }
 
@@ -115,6 +120,12 @@ mod tests {
         assert_eq!(site("stats: { uri: /s }, http_request: [\"auth unless { http_auth(x) }\"]"), [""; 0]);
         let behind = "sites:\n  a.test:\n    tls: off\n    routes:\n      - { to: 127.0.0.1:1 }\n      - { if: \"{ src 10.0.0.0/8 }\", stats: { uri: /s } }\n";
         assert!(advice(behind)[0].contains("не попадут"));
+    }
+
+    #[test]
+    fn dns_that_keeps_its_sessions_is_told_of() {
+        let with = |port: u16, more: &str| advice(&format!("udp:\n  - {{ listen: \":{port}\", to: \"10.0.0.1:53\"{more} }}\n")).len();
+        assert_eq!([with(53, ""), with(53, ", responses: 1"), with(514, "")], [1, 0, 0]);
     }
 
     #[test]

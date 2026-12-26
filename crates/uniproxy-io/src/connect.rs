@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use uniproxy_addr::Addr;
 
 use crate::sock::{self, Sock, StreamOpts};
-use crate::{Md5Key, md5, parting, sockbuf, sockopt, unix};
+use crate::{Md5Key, datagrams, md5, parting, sockbuf, sockopt, unix};
 
 /// How a TCP connection is opened. A unix socket has none of these.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -55,11 +55,27 @@ pub fn socket_for(addr: Addr, opts: &ConnectOpts) -> io::Result<Sock> {
         Addr::Ip(addr) => tcp_for(&addr, opts),
         Addr::Unix(_) => unix::socket(),
     };
-    made.map_err(|e| match e.raw_os_error() {
-        // (These have no kind of their own.)
+    made.map_err(of_its_kind)
+}
+
+/// (These have no kind of their own.)
+fn of_its_kind(e: io::Error) -> io::Error {
+    match e.raw_os_error() {
         Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS) => io::Error::new(io::ErrorKind::OutOfMemory, e),
         _ => e,
-    })
+    }
+}
+
+/// A socket that exchanges datagrams with `addr` only: the system drops what others send. Of `opts` count
+/// those that are not for TCP.
+pub fn datagrams_to(addr: &SocketAddr, opts: &ConnectOpts) -> io::Result<Sock> {
+    let open = || {
+        let s = sock::for_datagrams(addr)?;
+        opts.of_every_kind(&s, addr)?;
+        datagrams::connect(&s, addr)?;
+        Ok(s)
+    };
+    open().map_err(of_its_kind)
 }
 
 /// Whether a connection has failed for want of something here, and nothing is known of the other
@@ -77,26 +93,35 @@ fn tcp_for(addr: &SocketAddr, opts: &ConnectOpts) -> io::Result<Sock> {
     if opts.tfo {
         sockopt::set_tfo_connect(fd)?;
     }
-    if let Some(name) = &opts.interface {
-        sockopt::bind_to_device(fd, name)?;
-    }
     if let Some(name) = &opts.congestion {
         sockopt::set_congestion(fd, name)?;
     }
     if let Some(key) = &opts.md5 {
         md5::sign_for(fd, key, addr.ip())?;
     }
-    // The first packet has them as well: it decides on the way of all the others.
-    if let Some(mark) = opts.mark {
-        parting::set_mark(fd, mark)?;
-    }
-    if let Some(tos) = opts.tos {
-        parting::set_tos(fd, tos)?;
-    }
-    if let Some(source) = &opts.source {
-        source.take(&s, addr).map_err(|e| io::Error::new(e.kind(), format!("cannot connect from {}: {e}", source.addr)))?;
-    }
+    opts.of_every_kind(&s, addr)?;
     Ok(s)
+}
+
+impl ConnectOpts {
+    /// Applies what is not for TCP alone to `s`, which is to connect to `to`.
+    fn of_every_kind(&self, s: &Sock, to: &SocketAddr) -> io::Result<()> {
+        let fd = s.as_raw_fd();
+        if let Some(name) = &self.interface {
+            sockopt::bind_to_device(fd, name)?;
+        }
+        // The first packet has them as well: it decides on the way of all the others.
+        if let Some(mark) = self.mark {
+            parting::set_mark(fd, mark)?;
+        }
+        if let Some(tos) = self.tos {
+            parting::set_tos(fd, tos)?;
+        }
+        if let Some(source) = &self.source {
+            source.take(s, to).map_err(|e| io::Error::new(e.kind(), format!("cannot connect from {}: {e}", source.addr)))?;
+        }
+        Ok(())
+    }
 }
 
 impl Source {

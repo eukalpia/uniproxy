@@ -525,6 +525,7 @@ mod tests {
             traces: None,
             mirrors: None,
             internal_ca: None,
+            udp: None,
             vrrp: None,
             acme: None,
         }

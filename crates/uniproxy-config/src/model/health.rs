@@ -281,6 +281,11 @@ pub enum CheckKind {
     Grpc { service: String },
     /// SPOP health (`option spop-check`): HAPROXY-HELLO with `healthcheck: true`, expects AGENT-HELLO.
     Spop,
+    /// A datagram, and an answer that begins with `begins` and has `contains` in it (empty: any answer).
+    /// Not an HAProxy kind.
+    Udp { send: Vec<u8>, begins: Vec<u8>, contains: Vec<u8> },
+    /// A DNS query for the addresses of `name` over UDP: any answer to it is good. Not an HAProxy kind.
+    Dns { name: String },
 }
 
 /// `health.mysql`: форма пакета входа MySQL (HAProxy `post-41` / `pre-41`).

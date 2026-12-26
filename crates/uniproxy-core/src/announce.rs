@@ -163,7 +163,16 @@ impl Introduction {
     /// What a connection on behalf of `client` says, of which `known` is known; `None`: the same as
     /// for everybody. Without both (health checks) it names no address, and has our own.
     pub fn announce(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>) -> Option<Announce> {
-        let header = self.header(client, known);
+        self.announce_as(client, known, V2::to)
+    }
+
+    /// The same for a client that sends datagrams. (Only version 2 of the header can say that.)
+    pub fn announce_datagrams(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>) -> Option<Announce> {
+        self.announce_as(client, known, V2::to_datagrams)
+    }
+
+    fn announce_as(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>, v2: fn(Option<&ProxyHeader>) -> V2) -> Option<Announce> {
+        let header = self.header(client, known, v2);
         let name = known.and_then(|known| self.name.as_ref()?.of(known));
         let origin = self.mask.as_ref().filter(|_| client.is_some() || known.is_some()).map(|m| m.of(client, known));
         let group = known.and_then(|known| self.group.as_ref()?.of(known));
@@ -171,7 +180,7 @@ impl Introduction {
         own.then_some(Announce { header, name, origin, packets: Packets::default(), group })
     }
 
-    fn header(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>) -> Option<Rc<[u8]>> {
+    fn header(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>, v2: fn(Option<&ProxyHeader>) -> V2) -> Option<Rc<[u8]>> {
         let ends = client.and_then(|c| c.header());
         let mut line = Vec::new();
         match (self.version, &ends) {
@@ -179,7 +188,7 @@ impl Introduction {
             (SendProxy::V1, Some(h)) => proxy_protocol::encode_v1(h, &mut line),
             (SendProxy::V1, None) => proxy_protocol::encode_v1_unknown(&mut line),
             (SendProxy::V2, h) => {
-                let mut v2 = V2::to(h.as_ref());
+                let mut v2 = v2(h.as_ref());
                 if self.more.as_ref().is_some_and(|m| m.wants.checksum) {
                     v2.checksum();
                 }

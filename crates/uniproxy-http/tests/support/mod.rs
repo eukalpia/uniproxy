@@ -226,6 +226,7 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         traces: None,
         mirrors: None,
         internal_ca: None,
+        udp: None,
         vrrp: None,
     };
     rt::spawn(uniproxy_admin::serve(l, admin, |tcp| async move { Some(tcp) }));

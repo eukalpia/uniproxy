@@ -36,6 +36,12 @@ pub enum Sent {
 }
 
 pub fn pair() -> io::Result<(Outbox, Inbox)> {
+    let (to, from) = both_ways()?;
+    Ok((Outbox(to), Inbox(from)))
+}
+
+/// The two ends of it, each of which could do both.
+pub(crate) fn both_ways() -> io::Result<(UnixDatagram, UnixDatagram)> {
     let (to, from) = UnixDatagram::pair()?;
     for end in [&to, &from] {
         end.set_nonblocking(true)?;
@@ -43,7 +49,7 @@ pub fn pair() -> io::Result<(Outbox, Inbox)> {
             let _ = setsockopt_int(end.as_raw_fd(), libc::SOL_SOCKET, buffer, ROOM);
         }
     }
-    Ok((Outbox(to), Inbox(from)))
+    Ok((to, from))
 }
 
 impl Outbox {
@@ -99,7 +105,7 @@ impl AsRawFd for Inbox {
     }
 }
 
-fn adopt(fd: RawFd) -> Option<UnixDatagram> {
+pub(crate) fn adopt(fd: RawFd) -> Option<UnixDatagram> {
     if fd < 0 {
         return None;
     }

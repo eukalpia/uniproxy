@@ -47,7 +47,7 @@ pub struct LogRoutes {
     pub global: Option<LineRoute>,
     /// By site index. `None`: the site writes no line (`no log`, or no writer to write to).
     pub sites: Vec<Option<LineRoute>>,
-    /// By TCP listener index. A listener without settings keeps `tcp_format`.
+    /// By the index among [`Config::streams`]. A listener without settings keeps `tcp_format`.
     pub tcp: Vec<Option<LineRoute>>,
     /// The `loggers` lists, by name, with their handle under the global tag: where `do-log to`
     /// writes.
@@ -61,7 +61,7 @@ impl Config {
     pub fn log_targets(&self) -> impl Iterator<Item = &RuleText> {
         let lists = self.loggers.iter().flat_map(|(_, targets)| targets);
         let sites = self.sites.iter().filter_map(|s| s.log.as_ref()).flat_map(|l| &l.targets);
-        let tcp = self.tcp.iter().filter_map(|t| t.log.as_ref()).flat_map(|l| &l.targets);
+        let tcp = self.streams().filter_map(|t| t.log.as_ref()).flat_map(|l| &l.targets);
         let spoe = self.spoe.iter().flat_map(|e| &e.log.targets);
         let forwards = self.log_forwards.iter().flat_map(|f| &f.targets);
         self.log.targets.iter().chain(lists).chain(sites).chain(tcp).chain(spoe).chain(forwards)
@@ -169,8 +169,7 @@ impl Config {
         let sites = self.sites.iter().map(|s| route(s.log.as_ref(), false)).collect::<Result<Vec<_>, _>>()?;
         // `log: false` on a TCP listener is the same as `no log`.
         let tcp = self
-            .tcp
-            .iter()
+            .streams()
             .map(|t| if t.logging.on { route(t.log.as_ref(), true) } else { Ok(None) })
             .collect::<Result<Vec<_>, _>>()?;
         // A profile's tag is a handle of its own, written through the global writer.

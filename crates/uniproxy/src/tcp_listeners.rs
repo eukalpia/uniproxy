@@ -101,7 +101,7 @@ pub(crate) fn listen(runtime: &Runtime, address: &Address, opts: &ListenOptions)
 }
 
 /// The ACLs with the names of the servers in them, as the rules of a listener read them.
-fn with_servers(acls: &AclSet, servers: impl IntoIterator<Item = String>) -> AclSet {
+pub(crate) fn with_servers(acls: &AclSet, servers: impl IntoIterator<Item = String>) -> AclSet {
     let servers = uniproxy_core::lb::names(servers).into_iter().collect();
     let backends = std::collections::HashMap::from([(String::new(), servers)]);
     acls.clone().with_names(uniproxy_acl::names::Names { backends, ..Default::default() })
@@ -115,7 +115,7 @@ pub(crate) fn check_resolvers<'a>(config: &Config, used: impl Iterator<Item = (&
 
 /// The pins of a pool that has any: each `use_server` with the first server of its backend.
 /// `None` when the pool has none, so that it pays nothing for them.
-fn pin_lines<'a>(p: &'a TcpPool, starts: &[usize], servers: &'a [Arc<uniproxy_core::lb::Server>]) -> Option<uniproxy_core::tcp_rules::PinLines<'a>> {
+pub(crate) fn pin_lines<'a>(p: &'a TcpPool, starts: &[usize], servers: &'a [Arc<uniproxy_core::lb::Server>]) -> Option<uniproxy_core::tcp_rules::PinLines<'a>> {
     let hashes = matches!(p.balance, Balance::Hash(_) | Balance::RdpCookie(_));
     let rdp = p.persist_rdp_cookie.is_some();
     if p.use_server.is_empty() && p.force_persist.is_empty() && !p.persist && p.redispatch.is_none() && !hashes && !rdp {
@@ -139,11 +139,11 @@ fn pin_lines<'a>(p: &'a TcpPool, starts: &[usize], servers: &'a [Arc<uniproxy_co
 
 /// A pool built from its configuration: its servers, its checks, and where each backend starts in
 /// its servers (`use_server` names a backend).
-struct Built {
-    pool: Arc<Pool>,
-    checks: Checks,
-    starts: Vec<usize>,
-    wanted: Vec<String>,
+pub(crate) struct Built {
+    pub(crate) pool: Arc<Pool>,
+    pub(crate) checks: Checks,
+    pub(crate) starts: Vec<usize>,
+    pub(crate) wanted: Vec<String>,
     tuning: Tuning,
 }
 
@@ -159,7 +159,7 @@ fn tuning_of(t: &TcpListener, p: &TcpPool) -> Tuning {
 }
 
 /// Builds the servers and the checks of one pool. `label` names the pool in messages and alerts.
-fn build_pool(all: &Common<'_>, label: &str, name: &str, t: &TcpListener, p: &TcpPool, tls: &mut uniproxy_core::upstream::TlsBuilder, acls: &AclSet) -> Result<Built, String> {
+pub(crate) fn build_pool(all: &Common<'_>, label: &str, name: &str, t: &TcpListener, p: &TcpPool, tls: &mut uniproxy_core::upstream::TlsBuilder, acls: &AclSet) -> Result<Built, String> {
     let names = all.names;
     let algo = Algo::try_from(&p.balance).map_err(|e| format!("balance {} is not available for tcp", e.0))?;
     let mut specs = Vec::new();
@@ -251,8 +251,9 @@ pub(crate) fn build(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, g
         })
         .collect();
     let tuning = default.tuning;
-    let state_files = std::iter::once((t.listen.to_string(), &t.pool.server_state))
-        .chain(own_pools(t).map(|r| (format!("{}/{}", t.listen, r.name.as_deref().unwrap_or("-")), &r.pool.server_state)))
+    // By the names that the pools have in the statistics.
+    let state_files = std::iter::once((gate.name().to_owned(), &t.pool.server_state))
+        .chain(own_pools(t).map(|r| (format!("{}/{}", gate.name(), r.name.as_deref().unwrap_or_default()), &r.pool.server_state)))
         .filter_map(|(name, state)| match state {
             uniproxy_config::model::PoolState::File(file) => Some((name, file.clone())),
             _ => None,

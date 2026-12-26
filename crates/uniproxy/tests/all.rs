@@ -79,6 +79,7 @@ mod tcp_tls;
 mod tcp_tls_facts;
 mod tls_internal;
 mod tracing;
+mod udp;
 mod reload_listeners;
 mod server_state;
 mod start_options;

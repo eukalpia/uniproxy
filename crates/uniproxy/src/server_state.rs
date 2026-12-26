@@ -88,6 +88,9 @@ fn apply_file(path: &Path, file: &StateFile, age: Duration, overviews: &[Overvie
         note!("warning: server state {}: {} line(s) not valid, skipped", path.display(), file.broken);
     }
     let rows: HashMap<(String, String), &ServerState> = file.rows.iter().map(|r| ((r.be_name.clone(), r.srv_name.clone()), r)).collect();
+    // A file of one backend alone is for the pool that has it, whatever that is called there: HAProxy writes its
+    // own name of the backend, and a TCP listener is called by its address here.
+    let named_there = only.filter(|only| !file.rows.iter().any(|r| r.be_name == *only)).and(file.rows.first()).map(|r| &r.be_name).filter(|one| file.rows.iter().all(|r| r.be_name == **one));
     let by_pool: HashMap<*const Pool, &Checks> = tasks.iter().map(|(pool, c)| (Arc::as_ptr(pool), c)).collect();
     let mut used = HashSet::new();
     for overview in overviews {
@@ -95,7 +98,7 @@ fn apply_file(path: &Path, file: &StateFile, age: Duration, overviews: &[Overvie
             let checks = by_pool.get(&Arc::as_ptr(&backend.pool)).copied();
             let servers = backend.pool.servers();
             for (i, server) in servers.iter().enumerate() {
-                let key = (backend.name.clone(), server.name().to_owned());
+                let key = (named_there.unwrap_or(&backend.name).clone(), server.name().to_owned());
                 let Some(row) = rows.get(&key) else { continue };
                 used.insert(key.clone());
                 let params = checks.and_then(|c| c.of(i));

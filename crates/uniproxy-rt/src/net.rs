@@ -22,7 +22,7 @@ use uniproxy_io::ConnectOpts;
 use uniproxy_io::file::File;
 use uniproxy_io::flow::{Flow, Over, Stage};
 use uniproxy_io::splice::Pipe;
-use uniproxy_io::connect::socket_for;
+use uniproxy_io::connect::{datagrams_to, socket_for};
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Accepted, Datagram, Op, Parting, Sock, SockKey, Token};
 
@@ -595,6 +595,16 @@ impl OwnCalls {
         }
     }
 
+    /// Like [`OwnCalls::read`], with a `read` that knows whether it has left something: that is the second
+    /// of what it gives, and it saves the call that would find nothing.
+    pub async fn read_all<R>(&self, mut read: impl FnMut(BorrowedFd<'_>) -> io::Result<(R, bool)>) -> io::Result<R> {
+        let (got, drained) = self.read(&mut read).await?;
+        if drained {
+            with(|rt| rt.driver.borrow_mut().is_drained(self.sock.get()));
+        }
+        Ok(got)
+    }
+
     /// Writes with `write` at once, or not at all: `None`, and [`OwnCalls::writable`] waits.
     pub fn write_now<R>(&self, write: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
         with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), write))
@@ -648,6 +658,11 @@ impl UdpSocket {
     /// A socket with a port of its own; only datagrams from `addr` arrive on it.
     pub fn connect(addr: SocketAddr) -> io::Result<UdpSocket> {
         Ok(UdpSocket { sock: Registered::new(sock::udp_to(&addr)?) })
+    }
+
+    /// The same with those of `opts` that are not for TCP.
+    pub fn connect_with(addr: SocketAddr, opts: &ConnectOpts) -> io::Result<UdpSocket> {
+        Ok(UdpSocket { sock: Registered::new(datagrams_to(&addr, opts)?) })
     }
 
     /// Sends `buf.as_slice()` as one datagram.

@@ -298,6 +298,11 @@ pub fn tcp_for(addr: &SocketAddr) -> io::Result<Sock> {
     Ok(s)
 }
 
+/// A UDP socket of `addr`'s family that is not bound to anything yet.
+pub(crate) fn for_datagrams(addr: &SocketAddr) -> io::Result<Sock> {
+    new_socket_of(family(addr), libc::SOCK_DGRAM)
+}
+
 /// A UDP socket that exchanges datagrams with `addr` only: the kernel drops what others send.
 /// Its port is new and picked by the system.
 pub fn udp_to(addr: &SocketAddr) -> io::Result<Sock> {
@@ -333,6 +338,7 @@ fn udp_with(addr: &SocketAddr, opts: &ListenOpts) -> io::Result<Sock> {
     let s = new_socket_of(family(addr), libc::SOCK_DGRAM)?;
     let fd = s.as_raw_fd();
     prepare_bind(fd, addr, opts)?;
+    crate::datagrams::tell_where_to(&s, addr.is_ipv6())?;
     // Room for a burst. A system that does not give so much gives what it can, or its default.
     let _ = setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, DATAGRAM_ROOM);
     let (storage, len) = sys::inet_from(addr);

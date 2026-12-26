@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
-use super::listen::{Listener, check_listener_conflicts, decode_listen_addr};
+use super::listen::{Listener, decode_listen_addr};
 use super::log::decode_log_targets;
 use super::util::{block, bool_value, fields, get, typed, valid_ident};
 
@@ -14,18 +14,16 @@ const KEYS: &[&str] = &["bind", "dgram_bind", "log", "global", "maxconn", "timeo
 
 /// Адреса, которые открывает `log_forwards`: TCP делит порты с сайтами и `tcp`, у UDP они свои.
 #[derive(Default)]
-struct Opened {
-    tcp: Vec<(Listener, Pos)>,
-    udp: Vec<(Listener, Pos)>,
+pub(super) struct Opened {
+    pub tcp: Vec<(Listener, Pos)>,
+    pub udp: Vec<(Listener, Pos)>,
 }
 
-/// `log_forwards: { <имя>: { ... } }`, в порядке файла, и TCP-адреса для проверки конфликтов.
-/// `udp`: кто уже занял порты UDP.
-pub(super) fn decode_log_forwards(d: &mut Diags, node: &Node, udp: Option<(Listener, Pos)>) -> (Vec<LogForwardDef>, Vec<(Listener, Pos)>) {
-    let mut opened = Opened { udp: udp.into_iter().collect(), ..Opened::default() };
+/// `log_forwards: { <имя>: { ... } }`, в порядке файла, и адреса TCP и UDP для проверки конфликтов.
+pub(super) fn decode_log_forwards(d: &mut Diags, node: &Node) -> (Vec<LogForwardDef>, Opened) {
+    let mut opened = Opened::default();
     let forwards = block(d, node).unwrap_or(&[]).iter().filter_map(|e| decode_one(d, e, &mut opened)).collect();
-    check_listener_conflicts(&opened.udp, d);
-    (forwards, opened.tcp)
+    (forwards, opened)
 }
 
 fn decode_one(d: &mut Diags, e: &Entry, opened: &mut Opened) -> Option<LogForwardDef> {

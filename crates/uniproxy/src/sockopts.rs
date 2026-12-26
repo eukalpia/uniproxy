@@ -166,6 +166,9 @@ pub(crate) fn check(config: &Config) -> Result<(), String> {
         listener(&t.listen, &t.listen_opts).map_err(|e| format!("tcp listener {n}: {e}"))?;
         probe_accepted(&accepted_opts(&t.listen_opts)).map_err(|e| format!("tcp listener {n}: {e}"))?;
     }
+    for (i, u) in config.udp.iter().enumerate() {
+        crate::udp_listeners::place(u).map_err(|e| format!("udp listener {}: {e}", i + 1))?;
+    }
     check_servers(config, false)
 }
 
@@ -178,7 +181,10 @@ fn to_servers(config: &Config) -> impl Iterator<Item = (String, &ServerSocket)> 
         });
         proxies.map(move |p| (site.key().into_owned(), &p.server_socket, &p.backends))
     });
-    let of_listeners = config.tcp.iter().enumerate().map(|(i, t)| (format!("tcp listener {}", i + 1), &t.pool.server_socket, &t.pool.backends));
+    let of_listeners = config.streams().enumerate().map(|(i, t)| {
+        let whose = i.checked_sub(config.tcp.len()).map_or_else(|| format!("tcp listener {}", i + 1), |i| format!("udp listener {}", i + 1));
+        (whose, &t.pool.server_socket, &t.pool.backends)
+    });
     of_sites.chain(of_listeners).flat_map(|(whose, route, servers)| {
         servers.iter().map(move |b| b.socket_as(route)).filter(|s| **s != ServerSocket::default()).map(move |s| (whose.clone(), s))
     })

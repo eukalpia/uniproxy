@@ -634,3 +634,26 @@ fn a_server_that_its_agent_has_taken_down_stays_down_after_a_reload() {
     let line = std::fs::read_to_string(&state).unwrap();
     assert!(line.contains("# agent-down app a\n"), "{line}");
 }
+
+/// A TCP listener with a file of its own, under its name here, and as HAProxy has written it, where the
+/// backend had another name.
+#[test]
+fn the_own_file_of_a_tcp_listener_is_read() {
+    let line = |backend: &str, server: &str, weight| state_line(server, 9, weight).replace(" app ", &format!(" {backend} "));
+    let head = "1\n# be_id be_name srv_id srv_name srv_addr srv_op_state srv_admin_state srv_uweight srv_iweight srv_time_since_last_change srv_check_status srv_check_result srv_check_health srv_check_state srv_agent_state bk_f_forced_id srv_f_forced_id srv_fqdn srv_port srvrecord srv_use_ssl srv_check_port srv_check_addr srv_agent_addr srv_agent_port\n";
+    let (port, admin) = (free_port(), free_port());
+    let name = format!("tcp:127.0.0.1:{port}");
+    let of_two = line("db", "a", 7) + &line("other", "a", 8);
+    for (what, text, weight) in [("ours", line(&name, "a", 7) + &line("db", "a", 8), "7"), ("haproxys", line("db", "a", 7), "7"), ("nobody-knows", of_two, "1")] {
+        let file = file_of(&format!("tcp-{what}"));
+        std::fs::write(&file, format!("{head}{text}")).unwrap();
+        let config = write_config(
+            &format!("state-tcp-{what}"),
+            &format!("listen: {{ admin: \"127.0.0.1:{admin}\" }}\napi: {{token: {TOKEN}}}\ntcp:\n  - listen: \"127.0.0.1:{port}\"\n    to: [{{addr: \"127.0.0.1:9\", name: a}}]\n    health: off\n    server_state: {file:?}\n"),
+        );
+        let running = start(&config);
+        let state = api(admin, TOKEN, &format!("show servers state {name}"));
+        assert_eq!(row(&state, "a")[7], weight, "{what}: {state}");
+        drop(running);
+    }
+}

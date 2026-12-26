@@ -12,6 +12,8 @@ simpler configuration, memory safety, and more speed.
 
 - HTTP/1.1, HTTP/2 and HTTP/3 to clients, HTTP/1.1 and HTTP/2 to servers (gRPC with trailers and
   streaming both ways), FastCGI servers, WebSocket, raw TCP, unix sockets
+- UDP (DNS, syslog, game servers, WireGuard, QUIC passed through): sessions that a flood of forged
+  addresses cannot push out, and that go on over a reload
 - Files from the disk as a web server: ranges, conditions, precompressed files, listings
 - TLS with SNI, automatic certificates (ACME), certificates of its own for internal names, client
   certificates (mTLS), TLS to servers
@@ -19,7 +21,7 @@ simpler configuration, memory safety, and more speed.
 - HAProxy ACLs, sample fetches and converters; `http-request`, `http-response`,
   `http-after-response` and `tcp-request` rules; stick tables
 - Load balancing with queues, weights, slow start, backup servers, cookie persistence, retries
-- Health checks: TCP, HTTP/1.1, HTTP/2, gRPC, FastCGI, scripted sequences, agent, live traffic
+- Health checks: TCP, UDP, DNS, HTTP/1.1, HTTP/2, gRPC, FastCGI, scripted sequences, agent, live traffic
 - Compression (Brotli, gzip), response cache in memory and on disk, error pages, rate and bandwidth limits
 - Texts replaced in the bodies of answers, as they pass
 - Mirroring: copies of the requests, or of a share of them, for other servers; the client never waits for them

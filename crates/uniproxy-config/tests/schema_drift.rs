@@ -47,6 +47,8 @@ const PROBES: &[(&str, &str)] = &[
     ("tcp:\n  - listen: 127.0.0.1:1\n    KEY: 1\n", "p:tcp/[]"),
     ("tcp:\n  - listen: 127.0.0.1:1\n    tls:\n      KEY: 1\n", "p:tcp/[]/p:tls"),
     ("tcp:\n  - listen: 127.0.0.1:1\n    routes:\n      - KEY: 1\n", "p:tcp/[]/p:routes/[]"),
+    ("udp:\n  - listen: 127.0.0.1:1\n    KEY: 1\n", "p:udp/[]"),
+    ("udp:\n  - listen: 127.0.0.1:1\n    to: 127.0.0.1:2\n    health:\n      udp:\n        KEY: 1\n", "d:health/p:udp"),
     ("sites:\n  a.com:\n    KEY: 1\n", "p:sites/*"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    client_auth:\n      KEY: 1\n", "d:clientAuth"),
     ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    cache:\n      KEY: 1\n", "p:sites/*/p:cache"),

@@ -14,6 +14,7 @@ fn record<'a>(path: &'a str, method: &'a str) -> AccessRecord<'a> {
         request: Some(Request { method, path, status: 200 }),
         bytes_in: 0,
         bytes_out: 42,
+        datagrams: None,
         duration: Duration::from_micros(1_250),
         termination: "--",
     }

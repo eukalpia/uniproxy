@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_config::model::ListenOptions;
+use uniproxy_core::udp::handover;
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{ListenOpts, Sock};
 use uniproxy_io::unix::SocketFile;
@@ -37,7 +38,7 @@ use crate::certs::{Files, wants_https};
 use crate::cli::{self, Args};
 use crate::notify::{self, Systemd};
 use crate::vrrp::{self, Vrrp};
-use crate::{http3, log_forward, sockopts};
+use crate::{http3, log_forward, sockopts, udp_listeners};
 use uniproxy_rt::note;
 
 use state::{Keeper, Link};
@@ -148,6 +149,7 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     wanted.extend(crate::peers::local_addresses(config).into_iter().map(|a| (a, 1, &plain)));
     let streams = wanted.into_iter().map(|(a, n, o)| sockopts::listener(a, o).map(|(addr, opts)| (Place::Stream(addr), n, opts)));
     let datagrams = config.log_forwards.iter().flat_map(|f| &f.dgram_bind).map(|a| log_forward::datagram_place(a).map(|(addr, opts)| (Place::Udp(addr), 1, opts)));
+    let udp = config.udp.iter().map(|u| udp_listeners::place(u).map(|(addr, opts)| (Place::Udp(addr), threads, opts)));
     let http3 = l.http3.iter().filter(|_| https).map(|h| http3::place(h).map(|(addr, opts)| (Place::Udp(addr), threads, opts)));
     let shared = |want: Result<Want, String>| {
         want.map(|(place, n, mut opts)| {
@@ -159,7 +161,7 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
             (place, n, opts)
         })
     };
-    streams.chain(datagrams).chain(http3).map(shared).collect()
+    streams.chain(datagrams).chain(udp).chain(http3).map(shared).collect()
 }
 
 /// The sockets of one address. The file of a unix socket goes before them: nobody finds a file that
@@ -188,6 +190,8 @@ struct Listeners {
     open: Vec<Rc<Open>>,
     /// Some of them are for HTTP/3.
     http3: bool,
+    /// ... and some for `udp`.
+    udp: bool,
 }
 
 impl Listeners {
@@ -201,7 +205,7 @@ impl Listeners {
             None => Open::new(want).map(Rc::new),
         };
         let open = addresses(config, args)?.into_iter().map(open).collect::<Result<_, _>>()?;
-        Ok(Listeners { open, http3: config.listen.http3.is_some() })
+        Ok(Listeners { open, http3: config.listen.http3.is_some(), udp: !config.udp.is_empty() })
     }
 
     /// These are closed for good in the worker.
@@ -249,6 +253,8 @@ enum Why {
 struct Workers {
     args: Vec<String>,
     generations: Generations,
+    /// The line to the worker that runs, for the sessions of `udp`.
+    sessions: handover::Line,
     master_id: String,
     /// Where a worker reads the state of the shared addresses.
     vrrp: Option<(&'static str, RawFd)>,
@@ -262,11 +268,16 @@ impl Workers {
         command.args(&self.args).env(MASTER_ENV, &self.master_id).envs(self.vrrp.map(|(name, fd)| (name, fd.to_string())));
         let place = listeners.http3.then(|| self.generations.of_next_worker()).transpose().map_err(|e| format!("http3: {e}"))?;
         let generation = place.as_ref().map(Generation::number);
-        let started = start_worker(command, &listeners.fds(), self.vrrp.map(|(_, fd)| fd), text, place, why);
+        let next = self.sessions.next(listeners.udp, why == Why::Reload).map_err(|e| format!("udp: {e}"))?;
+        let (of_sessions, mut more) = next.as_ref().map(handover::Next::pass_on).unzip();
+        command.env_remove(handover::ENV).envs(of_sessions.map(|text| (handover::ENV, text)));
+        more.get_or_insert_default().extend(self.vrrp.map(|(_, fd)| fd));
+        let started = start_worker(command, &listeners.fds(), more.unwrap_or_default(), text, place, why);
         if started.is_err() {
             self.forget(generation);
         }
         let (process, link) = started?;
+        self.sessions.is_of(next);
         Ok(Worker { process, generation, link: Link::new(link), reloads: 0 })
     }
 
@@ -279,8 +290,8 @@ impl Workers {
 }
 
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
-/// `more`: a descriptor that it gets beside its sockets.
-fn start_worker(mut command: Command, listeners: &[(Place, Vec<RawFd>)], more: Option<RawFd>, text: &Arc<str>, place: Option<Generation>, why: Why) -> Result<(Child, File), String> {
+/// `more`: descriptors that it gets beside its sockets.
+fn start_worker(mut command: Command, listeners: &[(Place, Vec<RawFd>)], more: Vec<RawFd>, text: &Arc<str>, place: Option<Generation>, why: Why) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let mut fds: Vec<RawFd> = listeners.iter().flat_map(|(_, fds)| fds).copied().chain([wfd.as_raw_fd()]).chain(more).collect();
     command.env(WORKER_ENV, "1").env(crate::lifecycle::MASTER_PID_ENV, std::process::id().to_string());
@@ -395,7 +406,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     // addresses from it, and the file of the state.
     let args_of_worker = cli::of_worker(std::env::args().skip(1), args.threads);
     let master_id = uniproxy_acl::fetch::uuid_v7().ok_or("master_id: the clock is before 1970")?;
-    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), master_id, vrrp: None };
+    let mut workers = Workers { args: args_of_worker, generations: Generations::default(), sessions: handover::Line::default(), master_id, vrrp: None };
     // The text that the worker runs with.
     let mut text: Arc<str> = args.source.read()?.into();
     let config = args.source.parse(&text)?;
@@ -558,13 +569,13 @@ mod tests {
         let text = "listen: {http: [\"10.0.0.100:80\", \"10.0.0.1:80\"], admin: \"127.0.0.1:9000\", more: {x: {address: [\"10.0.0.2:81\", \"10.0.0.101:81\"]}}}\n\
                     vrrp:\n  web: {interface: eth0, id: 51, addresses: [\"10.0.0.100/24\", \"10.0.0.101/24\"]}\n\
                     sites:\n  a.test:\n    tls: off\n    to: a:1\n  \"*@x\":\n    to: a:1\n\
-                    tcp:\n  - {listen: \"10.0.0.101:25\", to: \"b:1\"}\n  - {listen: \"10.0.0.1:25\", to: \"b:1\"}\n  - {listen: \":26\", to: \"b:1\"}\n";
+                    tcp:\n  - {listen: \"10.0.0.101:25\", to: \"b:1\"}\n  - {listen: \"10.0.0.1:25\", to: \"b:1\"}\n  - {listen: \":26\", to: \"b:1\"}\nudp:\n  - {listen: \"10.0.0.100:53\", to: \"b:1\"}\n";
         let config = uniproxy_config::from_yaml(text, "t.yaml").unwrap();
         let args = Args { source: crate::cli::Source::Inline(text.into()), check: false, ca_cert: false, threads: 1, no_supervisor: false };
         let port_and_free = |(place, _, opts): &Want| (place.to_string(), opts.freebind);
         let all: Vec<_> = addresses(&config, &args).unwrap().iter().map(port_and_free).collect();
         let free: Vec<&str> = all.iter().filter(|(_, free)| *free).map(|(place, _)| place.as_str()).collect();
-        assert_eq!((all.len(), free), (8, vec!["10.0.0.100:80", "10.0.0.101:81", "10.0.0.101:25"]), "{all:?}");
+        assert_eq!((all.len(), free), (9, vec!["10.0.0.100:80", "10.0.0.101:81", "10.0.0.101:25", "udp:10.0.0.100:53"]), "{all:?}");
     }
 
     #[test]

@@ -41,6 +41,7 @@ mod tcp;
 mod timeouts;
 mod tls;
 mod tracing;
+mod udp;
 mod userlists;
 mod vrrp;
 
@@ -81,6 +82,7 @@ pub use self::tcp::*;
 pub use self::timeouts::*;
 pub use self::tls::*;
 pub use self::tracing::*;
+pub use self::udp::*;
 pub use self::userlists::*;
 pub use self::vrrp::*;
 
@@ -108,6 +110,8 @@ pub struct Config {
     pub sites: Vec<Site>,
     /// TCP-listener-ы в порядке объявления в файле.
     pub tcp: Vec<TcpListener>,
+    /// UDP-листенеры (`udp`) в порядке объявления в файле.
+    pub udp: Vec<UdpListener>,
     /// Списки пользователей для `http_auth(<список>)` и `http-request auth` (HAProxy 3.4).
     pub userlists: Vec<UserlistDef>,
     /// От чьего имени работать после открытия портов (HAProxy `user`, `group`, `chroot`).
@@ -147,4 +151,11 @@ pub struct Config {
     pub tracing: Option<Tracing>,
     /// Top-level `spoe` engines (external agents spoken to over SPOP), in declaration order.
     pub spoe: Vec<SpoeEngine>,
+}
+
+impl Config {
+    /// TCP-листенеры, а за ними то, что с ними общего у UDP-листенеров.
+    pub fn streams(&self) -> impl Iterator<Item = &TcpListener> + Clone {
+        self.tcp.iter().chain(self.udp.iter().map(|u| &u.base))
+    }
 }

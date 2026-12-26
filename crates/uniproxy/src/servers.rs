@@ -20,7 +20,7 @@ const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// until it is.
 pub(crate) fn names(config: &Config) -> Result<Names, String> {
     let of_sites = config.sites.iter().flat_map(|s| &s.routes).filter_map(|r| r.action.proxy()).map(|p| &p.backends);
-    let backends = of_sites.chain(config.tcp.iter().flat_map(|t| t.pools()).map(|p| &p.backends)).flatten();
+    let backends = of_sites.chain(config.streams().flat_map(|t| t.pools()).map(|p| &p.backends)).flatten();
     warn_of_files(config, backends.clone());
     // The mail servers that are named are followed too: an alert is sent to what they are now.
     let mail = config.mailers.iter().flat_map(|m| &m.servers).filter_map(|a| match a {
