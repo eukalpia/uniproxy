@@ -27,7 +27,7 @@ pub struct TlsDefaults {
 
 /// Handles a keyword of this module. `false`: not one of them.
 pub(crate) fn global(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
-    if matches!(kw, "tune.ssl.lifetime" | "tune.ssl.cachesize" | "tune.ssl.keylog" | "tune.ssl.keyupdate-rate-limit" | "tune.ssl.certificate-compression" | "tune.ssl.hard-maxrecord" | "tune.ssl.maxrecord") {
+    if matches!(kw, "tune.ssl.lifetime" | "tune.ssl.cachesize" | "tune.ssl.keylog" | "tune.ssl.keyupdate-rate-limit" | "tune.ssl.ktls-unsafe" | "tune.ssl.certificate-compression" | "tune.ssl.hard-maxrecord" | "tune.ssl.maxrecord") {
         session_tune(kw, args, line, cx);
         return true;
     }
@@ -82,6 +82,7 @@ fn session_tune(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
             Ok(_) => cx.diags.warn(line, format!("{kw} опущен: соединение, которое прислало больше 32 KeyUpdate подряд без данных, UniProxy закрывает всегда")),
             Err(_) => cx.diags.error(line, format!("{kw}: \"{}\" — ожидалось число в секунду", word.text)),
         },
+        "tune.ssl.ktls-unsafe" => ktls("tune.ssl.ktls-unsafe", &word.text, line, cx),
         "tune.ssl.certificate-compression" => match word.text.as_str() {
             "auto" => cx.tls_defaults.all.certificate_compression = true,
             "off" => cx.tls_defaults.all.certificate_compression = false,
@@ -131,4 +132,13 @@ fn server_option(kw: &str, opt: &str, args: &[Word], i: &mut usize, line: usize,
     let known = server.versions.option(kw, opt, args, i, line, cx) || server_tls::session_option(&mut server, kw, opt, line, cx);
     cx.tls_defaults.server = server;
     known
+}
+
+/// `ktls on|off` of a bind, a server, or the global section. HAProxy goes on without it as well where the kernel has none.
+pub(super) fn ktls(who: &str, word: &str, line: usize, cx: &mut Ctx<'_>) {
+    match word {
+        "off" => {}
+        "on" => cx.diags.warn(line, format!("{who}: ktls опущен: UniProxy шифрует записи TLS сам, а не в ядре; соединения работают так же")),
+        other => cx.diags.error(line, format!("{who}: ktls: \"{other}\" — ожидалось on или off")),
+    }
 }

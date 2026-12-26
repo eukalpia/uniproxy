@@ -27,6 +27,7 @@ use crate::generation::{Generation, Whose, Word};
 use crate::link::Link;
 use crate::listener::Accepting;
 use crate::notify::Notify;
+use crate::memory::Pool;
 use crate::settings::{Keys, Settings};
 use crate::socket::{Arrival, Socket};
 
@@ -45,6 +46,10 @@ pub(crate) struct Shared {
     threads: Vec<Thread>,
     /// How many threads may still have connections.
     busy: AtomicUsize,
+    /// Handshakes of all threads that are under way, if somebody wants to know ([`Settings::retry_from_total`]).
+    pub handshakes: Option<Arc<AtomicUsize>>,
+    /// See [`Settings::send_memory`].
+    pub send_memory: Option<Arc<Pool>>,
 }
 
 struct Thread {
@@ -88,7 +93,9 @@ impl Shared {
         });
         let threads: Vec<_> = threads.collect();
         let busy = AtomicUsize::new(threads.len());
-        Ok(Shared { addr, settings, generation, cids, spread, threads, busy })
+        let handshakes = settings.retry_from_total.map(|_| Arc::default());
+        let send_memory = settings.send_memory.map(|most| Arc::new(Pool::new(most)));
+        Ok(Shared { addr, settings, generation, cids, spread, threads, busy, handshakes, send_memory })
     }
 
     /// The thread for a datagram whose identifier does not tell it. If one thread receives for all,

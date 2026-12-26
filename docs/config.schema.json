@@ -2271,9 +2271,19 @@
               "minimum": 0,
               "type": "integer"
             },
+            "retry_from_total": {
+              "description": "То же, что retry_from, но рукопожатия считаются на всех потоках вместе (tune.quic.fe.sec.retry-threshold в HAProxy). Без ключа считает только retry_from.",
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer"
+            },
             "segmentation": {
               "description": "Много датаграмм одним системным вызовом. По умолчанию true.",
               "type": "boolean"
+            },
+            "send_memory": {
+              "$ref": "#/$defs/size",
+              "description": "Неподтверждённых ответов у всех соединений HTTP/3 вместе, от 1m (tune.quic.mem.tx-max в HAProxy). Без ключа каждое соединение ограничено только send_window."
             },
             "send_window": {
               "$ref": "#/$defs/size",

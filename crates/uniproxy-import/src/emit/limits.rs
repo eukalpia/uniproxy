@@ -111,6 +111,8 @@ fn http3(h: &Http3Limits) -> Option<String> {
         ("idle_timeout", h.idle_timeout.map(|d| quote(&format_ms(d.as_millis() as u64)))),
         ("congestion", congestion),
         ("retry_from", number(h.retry_from)),
+        ("retry_from_total", number(h.retry_from_total)),
+        ("send_memory", h.send_memory.map(|n| quote(&size(n)))),
         ("segmentation", h.segmentation.map(|on| on.to_string())),
     ])
 }

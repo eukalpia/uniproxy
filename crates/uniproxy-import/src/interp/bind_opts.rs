@@ -252,6 +252,16 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
             }
             cx.diags.error(line, format!("bind: {opt} не переносится: UniProxy не выпускает сертификаты на лету, клиент с любым SNI получил бы новый сертификат"));
         }
+        "ktls" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                super::tls_defaults::ktls("bind", &v.text, line, cx);
+            }
+        }
+        // (To go on without it would send the names that ECH hides in the clear again.)
+        "ech" => {
+            let _ = value(args, i, opt, line, cx);
+            cx.diags.error(line, "bind: ech не переносится: rustls умеет ECH только как клиент; уберите ech и записи HTTPS с ключами ECH из DNS");
+        }
         "strict-sni" => b.strict_sni = Some((true, line)),
         "no-strict-sni" => b.strict_sni = Some((false, line)),
         "ecdhe" | "npn" => {

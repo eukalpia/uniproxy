@@ -11,6 +11,7 @@ use quinn_proto::{ConnectionEvent, ConnectionHandle, Transmit};
 use uniproxy_rt as rt;
 
 use crate::endpoint::Inner;
+use crate::memory::Part;
 use crate::notify::Notify;
 
 /// Datagrams in one call, at most, so that the pace of sending stays even.
@@ -52,11 +53,14 @@ pub(crate) struct Link {
     unsent: RefCell<Option<(Transmit, Vec<u8>)>>,
     /// While nobody has let the client in, and so nobody takes what it sends: what is kept for it.
     waits: Cell<Option<usize>>,
+    /// What it may keep of the memory that all connections share, if that is limited.
+    memory: Option<Part>,
 }
 
 impl Link {
     pub fn new(quic: quinn_proto::Connection, handle: ConnectionHandle, endpoint: Rc<Inner>) -> Link {
-        Link { quic: RefCell::new(quic), endpoint, handle, since: rt::now(), woken: Rc::default(), unsent: RefCell::default(), waits: Cell::default() }
+        let memory = endpoint.shared.send_memory.as_ref().map(Part::of);
+        Link { quic: RefCell::new(quic), endpoint, handle, since: rt::now(), woken: Rc::default(), unsent: RefCell::default(), waits: Cell::default(), memory }
     }
 
     /// A datagram of `size` bytes.
@@ -94,6 +98,11 @@ impl Link {
     /// Sends what may be sent now. True: there may be more, but others should have their turn.
     pub fn flush(&self) -> bool {
         let mut quic = self.quic.borrow_mut();
+        if let Some(memory) = &self.memory {
+            // What is on its way, and as much again to go on with.
+            let wanted = quic.congestion_state().window().saturating_mul(2);
+            quic.set_send_window(memory.ask(wanted.min(self.endpoint.shared.settings.send_window.into())));
+        }
         while let Some(event) = quic.poll_endpoint_events() {
             if let Some(answer) = self.endpoint.concerning(self.handle, event) {
                 quic.handle_event(answer);

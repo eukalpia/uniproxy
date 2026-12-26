@@ -453,9 +453,10 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 
 ## `anonkey`, `harden.reject-privileged-ports`
 
-`anonkey N` — `run.anon_key: N`. `harden.reject-privileged-ports.tcp on` и `.quic on` — первое
-правило фронтендов `reject if { src_port lt 1024 }` (`tcp-request connection` и `quic-initial`).
-Защита QUIC, которая в HAProxy включена и без строки, без строки не добавляется.
+`anonkey N` — `run.anon_key: N`. `harden.reject-privileged-ports.tcp on` — первое правило фронтенда,
+`connection reject if { src_port lt 1024 }`. На QUIC HAProxy отвергает такие порты и без строки, поэтому у фронтенда с
+`bind quic4@` первым правилом `listen.quic_initial` становится `dgram-drop if { src_port lt 1024 }`; его убирает
+`harden.reject-privileged-ports.quic off`.
 
 ## `h1-case-adjust`
 
@@ -541,3 +542,15 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 - `cli.rs` — коды выхода и вывод.
 
 Каждый тест, который выдаёт YAML, загружает его через `from_yaml`.
+
+## Чего в TLS-библиотеке нет
+
+UniProxy работает на rustls, а не на OpenSSL. Со строкой и причиной об этом говорит сам импорт:
+
+- `ktls on` (bind, server, `tune.ssl.ktls-unsafe`), `renegotiate`, `pha`, `quic-cc-algo` у сервера — предупреждение:
+  соединения работают и без них.
+- `ech` у bind — ошибка: без него имена, которые скрывал ECH, пошли бы открытыми. Уберите `ech` и ключи ECH из
+  записей HTTPS в DNS.
+- `sctl` в crt-store и crt-list — ошибка: метки SCT отдельным расширением rustls не отдаёт; метки внутри самого
+  сертификата работают.
+- `npn` — ошибка: вместо него ALPN.

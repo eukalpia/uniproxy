@@ -12,7 +12,7 @@ use uniproxy_quic::{Failed, Lost, Settings, Verdict};
 use uniproxy_rt as rt;
 
 use crate::relay::{Network, relay};
-use crate::support::{NAME, Pair, ask, echo, everybody, lost, some_bytes, tls, until};
+use crate::support::{NAME, Pair, ask, echo, everybody, listener, lost, some_bytes, tls, until};
 
 fn hasty() -> Settings {
     Settings { handshake_timeout: Duration::from_millis(400), ..Settings::default() }
@@ -32,6 +32,93 @@ fn a_client_proves_its_address_when_it_is_asked() {
         assert_eq!(*seen.borrow(), [false, true]);
         rt::spawn(async { drop(echo(server).await) });
         assert_eq!(ask(&client, b"hello".to_vec()).await, b"hello");
+    });
+}
+
+/// Six clients begin and hear nothing. With a count over all threads, only so many of them are taken at their word.
+#[test]
+fn the_handshakes_of_all_threads_may_be_counted_together() {
+    rt::block_on(async {
+        for (total, begun) in [(Some(3), 3), (None, 6)] {
+            let (server_tls, client_tls) = tls();
+            let listener = listener(2, server_tls, Settings { retry_from_total: total, ..Settings::default() });
+            let seen = Rc::new(Cell::new(0));
+            let endpoints = [0, 1].map(|index| {
+                let seen = seen.clone();
+                let admit = move |_: &uniproxy_quic::Attempt| {
+                    seen.set(seen.get() + 1);
+                    Verdict::Accept
+                };
+                Rc::new(listener.local(&rt::ThreadCtx { index, threads: 2 }, admit).unwrap())
+            });
+            for endpoint in &endpoints {
+                let endpoint = endpoint.clone();
+                rt::spawn(async move { while endpoint.accept().await.is_some() {} });
+            }
+            let relays: Vec<_> = (0..6).map(|_| relay(listener.local_addr())).collect();
+            let got_in = Rc::new(Cell::new(0));
+            for relay in &relays {
+                relay.network.holds.store(true, Ordering::Relaxed);
+                let (to, client_tls, got_in) = (relay.addr, client_tls.clone(), got_in.clone());
+                rt::spawn(async move {
+                    let dialer = uniproxy_quic::Dialer::new(false, Settings::default()).unwrap();
+                    let tls = dialer.tls(client_tls).unwrap();
+                    let client = dialer.connect(to, NAME, &tls).await.unwrap();
+                    got_in.set(got_in.get() + 1);
+                    until(&client, lost).await;
+                });
+            }
+            while seen.get() < 6 {
+                rt::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(endpoints.iter().map(|e| e.connections()).sum::<usize>(), begun, "{total:?}");
+            // The others show that they are where they say, and get in as well.
+            relays.iter().for_each(|relay| relay.network.holds.store(false, Ordering::Relaxed));
+            while got_in.get() < 6 {
+                rt::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    });
+}
+
+/// What a server writes at once and no client has acknowledged.
+#[test]
+fn all_connections_together_keep_no_more_than_they_may() {
+    const MOST: usize = 128 << 10;
+    const CLIENTS: usize = 12;
+    rt::block_on(async {
+        let kept = async |send_memory: Option<u64>| {
+            let pair = Pair::new(Settings { send_memory, ..Settings::default() }, Settings::default(), everybody);
+            let mut ends = Vec::new();
+            for _ in 0..CLIENTS {
+                ends.push(pair.connect().await);
+            }
+            let block = vec![7; 64 << 10];
+            let of_one = |server: &uniproxy_quic::Connection| {
+                let id = server.open(true).unwrap();
+                std::iter::from_fn(|| server.write_copy(id, &block).ok().filter(|n| *n > 0)).sum::<usize>()
+            };
+            let kept: Vec<usize> = ends.iter().map(|(_, server)| of_one(server)).collect();
+            assert!(kept.iter().all(|n| *n > 0), "{kept:?}");
+            // However little it is, everything gets where it has to.
+            let done = Rc::new(Cell::new(0));
+            for (client, server) in ends {
+                let done = done.clone();
+                rt::spawn(async { drop(echo(server).await) });
+                rt::spawn(async move {
+                    let message = some_bytes(300_000);
+                    assert!(ask(&client, message.clone()).await == message);
+                    done.set(done.get() + 1);
+                });
+            }
+            while done.get() < CLIENTS {
+                rt::sleep(Duration::from_millis(5)).await;
+            }
+            kept.iter().sum::<usize>()
+        };
+        let limited = kept(Some(MOST as u64)).await;
+        assert!(limited <= MOST + CLIENTS * 4096, "{limited}");
+        assert!(kept(None).await > 4 * MOST, "each has its own window only");
     });
 }
 

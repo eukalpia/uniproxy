@@ -34,6 +34,9 @@ fn line_of(src: &str, needle: &str) -> usize {
 const TLS: &str = "bind 0.0.0.0:443 ssl crt /x.pem";
 const QUIC: &str = "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3";
 
+/// What HAProxy does on QUIC without being asked (`harden.reject-privileged-ports.quic`).
+const LOW_PORTS: &str = "dgram-drop if { src_port lt 1024 }";
+
 fn initial(cfg: &uniproxy_config::model::Config) -> Vec<&str> {
     cfg.listen.quic_initial.iter().map(|r| r.text.as_str()).collect()
 }
@@ -42,7 +45,7 @@ fn initial(cfg: &uniproxy_config::model::Config) -> Vec<&str> {
 fn the_rules_on_the_first_packet_go_to_the_listener() {
     let rules = ["stick-table type ip size 1k expire 1m store conn_rate(10s)", "acl bad src 192.0.2.0/24", "quic-initial dgram-drop if bad", "quic-initial send-retry if { src_conn_rate gt 10 }"];
     let (cfg, _) = ok(&doc(&[], &[&[TLS, QUIC], &rules[..]].concat()));
-    assert_eq!(initial(&cfg), ["dgram-drop if bad", "send-retry if { src_conn_rate(web) gt 10 }"]);
+    assert_eq!(initial(&cfg), [LOW_PORTS, "dgram-drop if bad", "send-retry if { src_conn_rate(web) gt 10 }"]);
     assert_eq!((cfg.listen.acls[0].name.as_str(), cfg.listen.acls.len()), ("bad", 1));
     assert!(cfg.listen.tcp_request.is_empty());
 }
@@ -67,7 +70,8 @@ fn frontends_that_share_the_listener_for_quic_want_the_same_of_it() {
         };
         front("one", "a.test", "quic-initial send-retry") + &front("two", "b.test", second) + "backend app\n    mode http\n    server s1 10.0.0.1:8080\n"
     };
-    assert_eq!(initial(&ok(&two("quic-initial send-retry")).0), ["send-retry"]);
+    assert_eq!(initial(&ok(&two("quic-initial send-retry")).0), [LOW_PORTS, "send-retry"]);
+    assert_eq!(initial(&ok(&two("acl other path /x").replace("    quic-initial send-retry\n", "")).0), [LOW_PORTS], "without rules their ACLs may differ");
     let src = two("quic-initial reject if { src 192.0.2.1 }");
     assert!(has_error(&fail(&src), line_of(&src, "quic-initial reject"), "listen.quic_initial"));
 }
@@ -183,7 +187,7 @@ fn the_older_names_mean_the_same() {
     let src = doc(&global, &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
     let (cfg, d) = ok(&src);
     let h = &cfg.limits.http3;
-    assert_eq!((h.idle_timeout, h.max_streams, h.retry_from), (Duration::from_secs(45), 250, 50));
+    assert_eq!((h.idle_timeout, h.max_streams, h.retry_from_total), (Duration::from_secs(45), 250, Some(50)));
     assert_eq!((h.connection_window, h.send_window, h.segmentation), (2 << 20, 300 << 10, false));
     // What is not taken is named as the file names it.
     assert!(has_warning(&d, line_of(&src, "socket-owner"), "tune.quic.socket-owner"), "{d:#?}");
@@ -201,11 +205,15 @@ fn no_idle_timeout_becomes_the_longest() {
 }
 
 #[test]
-fn the_retry_threshold_is_counted_per_thread_and_says_so() {
-    let src = doc(&["tune.quic.fe.sec.retry-threshold 50"], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
-    let (cfg, d) = ok(&src);
-    assert_eq!(cfg.limits.http3.retry_from, 50);
-    assert!(has_warning(&d, 2, "по каждому потоку"), "{d:#?}");
+fn the_retry_threshold_and_the_memory_are_of_all_connections_together() {
+    let bind = "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3";
+    let (cfg, _) = ok(&doc(&["tune.quic.fe.sec.retry-threshold 50", "tune.quic.mem.tx-max 3g"], &[TLS, bind]));
+    let h = &cfg.limits.http3;
+    assert_eq!((h.retry_from, h.retry_from_total, h.send_memory), (100, Some(50), Some(3 << 30)));
+    let (cfg, d) = ok(&doc(&["tune.quic.frontend.max-tx-mem 64k"], &[TLS, bind]));
+    assert!(cfg.limits.http3.send_memory == Some(1 << 20) && has_warning(&d, 2, "взято 1048576"), "{d:#?}");
+    assert_eq!(ok(&doc(&["tune.quic.mem.tx-max 0"], &[TLS, bind])).0.limits.http3.send_memory, None);
+    assert!(has_error(&fail(&doc(&["tune.quic.mem.tx-max much"], &[TLS, bind])), 2, "much"));
 }
 
 #[test]

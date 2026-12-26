@@ -354,8 +354,10 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
     Some(built)
 }
 
-/// `harden.reject-privileged-ports.* on`: the frontends turn away clients whose source port is below
-/// 1024. HAProxy does so on QUIC without being asked; here only when the line is written.
+const LOW_QUIC_PORTS: &str = "dgram-drop if { src_port lt 1024 }";
+
+/// `harden.reject-privileged-ports.*`: the frontends turn away clients whose source port is below 1024. On QUIC, HAProxy
+/// does so without being asked, and says nothing to them: the address may be that of somebody else.
 fn reject_privileged_ports(proxies: &mut [Proxy], globals: &GlobalOpts) {
     const LOW_PORT: &str = "reject if { src_port lt 1024 }";
     for p in proxies.iter_mut().filter(|p| p.is_frontend()) {
@@ -364,8 +366,8 @@ fn reject_privileged_ports(proxies: &mut [Proxy], globals: &GlobalOpts) {
             let rule = rule(format!("connection {LOW_PORT}"));
             p.tcp_rules.insert(0, rule);
         }
-        if globals.reject_privileged_quic == Some(true) && !p.quic.is_empty() {
-            let rule = rule(LOW_PORT.to_string());
+        if globals.reject_privileged_quic != Some(false) && globals.tune.quic.listen != Some(false) && !p.quic.is_empty() {
+            let rule = rule(LOW_QUIC_PORTS.to_string());
             p.quic_rules.insert(0, rule);
         }
     }

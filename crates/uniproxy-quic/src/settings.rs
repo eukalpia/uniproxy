@@ -50,6 +50,11 @@ pub struct Settings {
     /// While as many handshakes of a thread are under way, a client has to show that its address
     /// is its own, which costs it a round trip (RFC 9000, section 8.1.2). 0: always.
     pub retry_from: usize,
+    /// The same for so many on all threads of a listener together, whatever `retry_from` says. `None`: not counted.
+    pub retry_from_total: Option<usize>,
+    /// Bytes that all connections of a listener may keep because they are not sent, or not acknowledged. `None`: only
+    /// `send_window` limits each of them.
+    pub send_memory: Option<u64>,
     /// Handshakes of a thread that may be under way at once. More are not answered.
     pub handshakes: usize,
     /// How often in a second a listener tells one that it knows no connection of theirs (RFC 9000,
@@ -95,6 +100,8 @@ impl Default for Settings {
             segmentation: true,
             migration: true,
             retry_from: 100,
+            retry_from_total: None,
+            send_memory: None,
             handshakes: 1000,
             resets_per_second: None,
             cluster: None,

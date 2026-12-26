@@ -161,3 +161,24 @@ fn allow_0rtt_of_a_server_and_of_a_quic_bind_are_carried() {
     };
     assert!(quic("allow-0rtt") && !quic(""));
 }
+
+/// What rustls has no part of: left out with the reason where the connections go on as well without it, and refused
+/// where they would not.
+#[test]
+fn what_the_tls_library_cannot_do_is_said_with_its_line() {
+    let of = |bind: &str, server: &str| format!("frontend f\n    mode http\n    bind :443 ssl crt /a.pem {bind}\n    default_backend b\nbackend b\n    mode http\n    server s 10.0.0.1:443 ssl verify none {server}\n");
+    for (bind, server, line, says) in [
+        ("ktls on", "", 3, "ktls опущен"),
+        ("", "ktls on", 7, "ktls опущен"),
+        ("", "pha", 7, "после рукопожатия"),
+        ("", "renegotiate", 7, "no_renegotiation"),
+        ("", "quic-cc-algo bbr", 7, "к серверам по QUIC не ходит"),
+    ] {
+        let (_, d) = ok(&of(bind, server));
+        assert!(has_warning(&d, line, says), "{bind}{server}: {d:#?}");
+    }
+    let (_, d) = ok(&of("ktls off", "ktls off no-pha no-renegotiate"));
+    assert!(!d.iter().any(|x| x.message.contains("ktls") || x.message.contains("pha") || x.message.contains("reneg")), "{d:#?}");
+    assert!(has_error(&fail(&of("ech /etc/ech", "")), 3, "ech не переносится"));
+    assert!(has_error(&fail(&of("ktls maybe", "")), 3, "on или off"));
+}

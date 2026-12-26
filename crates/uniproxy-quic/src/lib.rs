@@ -26,6 +26,7 @@ mod figures;
 pub mod generation;
 mod link;
 mod listener;
+mod memory;
 mod notify;
 mod settings;
 mod socket;

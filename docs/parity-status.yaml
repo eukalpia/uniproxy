@@ -26,9 +26,9 @@
   ours: "options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options"
   note: "ответы самого прокси без сайта (ошибки разбора) не меняются"
 "global/harden.reject-privileged-ports.quic":
-  status: partial
-  ours: "импорт: quic_initial reject if { src_port lt 1024 }; тест quic_turns_away_privileged_ports_when_the_line_says_so"
-  note: "только когда написано on; в HAProxy эта защита QUIC включена и без строки"
+  status: done
+  ours: "импорт: quic_initial dgram-drop if { src_port lt 1024 }; тест quic_does_not_talk_to_privileged_ports_unless_the_line_says_so"
+  note: "как в HAProxy, действует и без строки; off убирает правило. Проверяется первый пакет соединения, а не каждая датаграмма. В своей конфигурации UniProxy правило пишут сами"
 "global/harden.reject-privileged-ports.tcp":
   status: done
   ours: "импорт: первым правилом фронтендов reject if { src_port lt 1024 }; тест anonkey_and_the_refusal_of_privileged_ports_are_carried"
@@ -1490,8 +1490,12 @@
   note: "Linux 4.13. Подпись нужна от клиента с любым адресом; HAProxy ставит ключ на адрес самого слушателя, и под него подходит только клиент с этим адресом"
 "bind/ktls":
   status: n/a
-  ours: "нет"
-  note: "kTLS — ОС-специфика"
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs (ktls); тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "ядро Linux шифровало бы записи вместо нас. rustls отдаёт для этого ключи, но не предел записей на ключ, KeyUpdate и alert: их пришлось бы вести самим, и ошибка в них — это ошибка в шифровании. Не сделано; соединения работают так же, импорт предупреждает"
+"bind/ech":
+  status: n/a
+  ours: "ошибка импорта: crates/uniproxy-import/src/interp/bind_opts.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "bind/transparent":
   status: done
   ours: "listen.*.transparent -> crates/uniproxy-io/src/sockopt.rs set_transparent; тест transparent_is_read_back_or_refused_without_privilege"
@@ -1786,6 +1790,10 @@
   status: n/a
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs"
   note: "NPN устарел, ALPN его заменил; rustls NPN не реализует"
+"server/ktls":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "ядро Linux шифровало бы записи вместо нас. rustls отдаёт для этого ключи, но не предел записей на ключ, KeyUpdate и alert: их пришлось бы вести самим, и ошибка в них — это ошибка в шифровании. Не сделано; соединения работают так же, импорт предупреждает"
 "server/alpn":
   status: partial
   ours: "http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест alpn_takes_h2_and_http11_and_nothing_else"
@@ -5506,6 +5514,10 @@
   status: done
   ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs; тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, jwt_on_names_the_certificate_for_tokens_as_haproxy_does"
   note: "имена как в HAProxy: @STORE/ALIAS, @STORE/FILE, путь; вместе с acme — ошибка. Отличие: файл, который правило называет само, годится этому правилу и без jwt on, но не переменной"
+"crt-store/sctl":
+  status: n/a
+  ours: "ошибка импорта: crates/uniproxy-import/src/certstore.rs, в crt-list — crates/uniproxy-tls/src/crt_line.rs; тесты a_store_load_option_that_is_not_supported_is_an_error, a_bad_line_of_a_crt_list_is_an_import_error_with_its_line"
+  note: "rustls 0.23 не отдаёт расширение signed_certificate_timestamp (в нём есть только его номер); метки SCT внутри самого сертификата, которыми пользуются все публичные центры, работают"
 "crt-store/key":
   status: done
   ours: "crates/uniproxy-import/src/certstore.rs (load, apply) -> crates/uniproxy/src/certs/files.rs (pair); тесты tests/cert_files.rs a_crt_store_key_elsewhere_becomes_a_site_certificate_with_its_key, the_convention_key_next_to_the_file_is_not_a_pair; uniproxy/tests/cert_pairs.rs"
@@ -6478,10 +6490,18 @@
   status: done
   ours: "crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет"
   note: "rustls не перезапускает рукопожатие никогда"
+"server/renegotiate":
+  status: n/a
+  ours: "предупреждение импорта: crates/uniproxy-import/src/interp/server_tls.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "на просьбу сервера rustls отвечает no_renegotiation и продолжает соединение, вторая просьба его закрывает; в TLS 1.3 этого нет вовсе"
 "server/no-pha":
   status: done
   ours: "crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет"
   note: "rustls не проверяет клиента после рукопожатия никогда"
+"server/pha":
+  status: n/a
+  ours: "предупреждение импорта: crates/uniproxy-import/src/interp/server_tls.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "в rustls нет ни расширения post_handshake_auth, ни ответа на CertificateRequest после рукопожатия: сервер, который просит сертификат только для части адресов, должен просить его при рукопожатии"
 "cli/add server":
   status: partial
   ours: "add server <backend>/<name> <addr> [слова] -> crates/uniproxy-admin/src/api/roster.rs, crates/uniproxy-core/src/lb/pool.rs, crates/uniproxy-import/src/server_line.rs, crates/uniproxy/src/newcomers.rs; тесты a_server_comes_and_goes_while_requests_are_served, a_new_server_is_checked_as_its_route_says, every_keyword_of_the_list_works"
@@ -6653,6 +6673,10 @@
   status: done
   ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-api/src/exec/ssl.rs (show_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens"
   note: "показывает и файлы, которые правила называют сами"
+"cli/show ssl ech":
+  status: n/a
+  ours: "команда отвечает, что не реализована (crates/uniproxy-api/src/keywords.rs)"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "cli/add ssl crt-list":
   status: partial
   ours: "uniproxy/src/certs/crt_lists/control.rs (add), uniproxy-admin/src/api/crt_lists.rs (по всем листенерам, откат); тесты: uniproxy/src/certs/crt_lists.rs (runtime_lines_are_added_shown_and_deleted_and_a_refused_one_changes_nothing, add_takes_no_file_from_the_disk), uniproxy/tests/tcp_crt_lists.rs (a_runtime_line_reaches_every_tcp_listener_that_uses_the_file)"
@@ -6661,6 +6685,10 @@
   status: done
   ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-admin/src/api/certs.rs (set_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, a_key_that_is_taken_away_is_good_for_no_token"
   note: "берёт сертификат, который процесс держит; снятый del ssl jwt возвращается с прежним ключом"
+"cli/add ssl ech":
+  status: n/a
+  ours: "команда отвечает, что не реализована (crates/uniproxy-api/src/keywords.rs)"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "cli/del ssl crt-list":
   status: partial
   ours: "uniproxy-tls/src/crt_registry.rs (crt_del, plan_del); uniproxy/src/certs/crt_lists.rs (тест deleting_the_default_line_is_refused_unless_strict); тест a_runtime_line_reaches_every_tcp_listener_that_uses_the_file (crates/uniproxy/tests/tcp_crt_lists.rs)"
@@ -6669,10 +6697,18 @@
   status: done
   ours: "tls.jwt_certs -> crates/uniproxy-acl/src/conv/token_keys.rs, crates/uniproxy-admin/src/api/certs.rs (set_jwt); тесты a_token_is_good_only_with_a_certificate_that_is_for_tokens_now, a_variable_names_only_a_certificate_that_is_for_tokens, a_key_that_is_taken_away_is_good_for_no_token"
   note: "jwt_verify_cert отвечает -7, как HAProxy; del ssl cert такого сертификата отказывает, пока он нужен токенам"
+"cli/del ssl ech":
+  status: n/a
+  ours: "команда отвечает, что не реализована (crates/uniproxy-api/src/keywords.rs)"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "cli/set ssl ocsp-response":
   status: partial
   ours: "crates/uniproxy-api/src/parse/ocsp.rs, crates/uniproxy-api/src/exec/ocsp.rs, crates/uniproxy-tls/src/served.rs (set_staple_by_id, set_staple_base64); тест a_response_set_at_run_time_is_served_to_new_handshakes_and_listed (uniproxy-tls ocsp::tests)"
   note: "ответ ищется по CertID, как в HAProxy; сертификат, для которого он не годен, не меняется; подписи и сроки проверяются как при загрузке; новые рукопожатия получают его сразу, открытые — прежний. Payload и строка base64 — оба; пробелы и переводы строк убираются"
+"cli/set ssl ech":
+  status: n/a
+  ours: "команда отвечает, что не реализована (crates/uniproxy-api/src/keywords.rs)"
+  note: "rustls умеет ECH только как клиент. Сделать поверх него нельзя: ответ, что ECH принят, лежит в ServerHello.random, а его rustls выбирает сам и не показывает"
 "cli/show ssl ocsp-response":
   status: partial
   ours: "crates/uniproxy-api/src/ocsp.rs (render_list, render_one), crates/uniproxy-api/src/parse/ocsp.rs, crates/uniproxy-admin/src/api/ocsp.rs; тест the_list_gives_the_key_the_path_and_the_hashes_as_haproxy_prints_them (uniproxy-api ocsp)"
@@ -6856,9 +6892,9 @@
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.connection_window"
   note: "окно всего соединения, не окно одного потока; 0 (авто в HAProxy) не переносится"
 "global/tune.quic.fe.sec.retry-threshold":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_retry_threshold_is_counted_per_thread_and_says_so; limits.http3.retry_from"
-  note: "HAProxy считает полуоткрытые рукопожатия по фронтенду, UniProxy по каждому потоку: порог применён к каждому"
+  status: done
+  ours: "limits.http3.retry_from_total -> crates/uniproxy-quic/src/listener.rs (are_many); тесты the_handshakes_of_all_threads_may_be_counted_together, the_retry_threshold_and_the_memory_are_of_all_connections_together (импорт)"
+  note: "считаются рукопожатия всех потоков; без строки порог 100 у каждого потока (retry_from), в HAProxy 100 на все; cluster-secret для Retry не нужен"
 "global/tune.quic.fe.tx.udp-gso":
   status: done
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.segmentation"
@@ -6866,6 +6902,10 @@
   status: done
   ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.send_window"
   note: "предел окна соединения; память передачи на все соединения — отдельная настройка (mem.tx-max)"
+"global/tune.quic.mem.tx-max":
+  status: done
+  ours: "limits.http3.send_memory -> crates/uniproxy-quic/src/memory.rs; тесты all_connections_together_keep_no_more_than_they_may, many_connections_share_what_there_is_and_none_stands_still, the_retry_threshold_and_the_memory_are_of_all_connections_together (импорт)"
+  note: "доля соединения следует за его окном перегрузки, как в HAProxy, но не меньше 4 КиБ, поэтому сумма может немного превысить предел; меньше 1m берётся как 1m"
 "global/tune.quic.fe.sock-per-conn":
   status: replaced
   ours: "crates/uniproxy-import/src/interp/quic.rs (предупреждение), crates/uniproxy-import/tests/quic.rs: the_socket_and_the_algorithm_only_tuning_are_warnings"
@@ -6877,19 +6917,19 @@
 "global/tune.quic.fe.cc.hystart":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
-  note: "HyStart++ UniProxy не переключает; при импорте предупреждение с именем"
+  note: "HyStart++ в quinn-proto нет (в HAProxy по умолчанию выключен); при импорте предупреждение с именем"
 "global/tune.quic.fe.cc.max-frame-loss":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
-  note: "предел потерянных кадров UniProxy не задаёт; при импорте предупреждение с именем"
+  note: "quinn-proto не считает потери отдельного кадра; соединение, по которому ничего не проходит, закрывает idle_timeout; при импорте предупреждение с именем"
 "global/tune.quic.fe.cc.reorder-ratio":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
-  note: "порог переупорядочивания UniProxy задаёт сам; при импорте предупреждение с именем"
+  note: "порог переупорядочивания у quinn-proto — постоянное число пакетов (3, RFC 9002), доли от пакетов в пути он не знает; при импорте предупреждение с именем"
 "global/tune.quic.fe.tx.pacing":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
-  note: "темп отправки UniProxy задаёт сам; при импорте предупреждение с именем"
+  note: "quinn-proto распределяет отправку во времени всегда, выключателя нет (в HAProxy по умолчанию тоже включено); при импорте предупреждение с именем"
 "global/tune.quic.interop":
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
@@ -7070,8 +7110,8 @@
   note: "рабочий процесс один: делить кеш сессий между процессами нечего"
 "global/tune.ssl.ktls-unsafe":
   status: n/a
-  ours: "нет"
-  note: "обход ошибки OpenSSL с kTLS; здесь rustls и без kTLS"
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs; тест what_the_tls_library_cannot_do_is_said_with_its_line"
+  note: "обход ошибки OpenSSL с kTLS; здесь rustls и без kTLS; импорт предупреждает"
 "global/quick-exit":
   status: n/a
   ours: "нет"
