@@ -262,6 +262,13 @@ fn source_is_stable_and_moves_only_affected_clients() {
     let picker0 = p.picker(0);
     let picker1 = p.picker(1);
 
+    // However its address is written, it is the same client.
+    for i in 0..200 {
+        let std::net::IpAddr::V4(ip) = client(i) else { panic!("an address of IPv4") };
+        let mapped = std::net::IpAddr::V6(ip.to_ipv6_mapped());
+        assert_eq!(picker0.pick(mapped, &[]).unwrap().index(), picker0.pick(client(i), &[]).unwrap().index());
+    }
+
     let before: Vec<usize> = (0..n)
         .map(|i| {
             let a = picker0.pick(client(i), &[]).expect("a").index();

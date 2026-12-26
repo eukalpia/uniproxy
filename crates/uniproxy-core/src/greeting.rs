@@ -45,10 +45,10 @@ impl Ends {
         if by.src.is_moved()
             && let Some(client) = by.src.over(self.client.inet())
         {
-            self.client = client.into();
+            self.client = canonical(client);
         }
         if by.dst.is_moved() {
-            self.local = by.dst.over(self.local.and_then(Addr::inet)).map(Addr::from);
+            self.local = by.dst.over(self.local.and_then(Addr::inet)).map(canonical);
         }
     }
 }

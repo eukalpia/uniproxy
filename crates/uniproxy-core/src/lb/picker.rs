@@ -260,7 +260,7 @@ impl Picker {
     /// What a balancer that hashes goes by; `None` for the others, and for a request without it.
     fn key_of(&self, client: Option<IpAddr>, key: Option<u64>) -> Option<u64> {
         match self.pool.algo {
-            Algo::Source => client.map(client_key),
+            Algo::Source => client.map(|ip| client_key(ip.to_canonical())),
             Algo::Hash => key,
             _ => None,
         }
