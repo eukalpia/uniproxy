@@ -1,18 +1,15 @@
 //! Unix sockets: names, rights, and what is left of a listener that is gone.
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_io::sock::{self, ListenOpts};
 use uniproxy_io::unix::{Access, SocketFile};
-use uniproxy_rt::{self as rt, ConnectOpts, Runtime, StreamOpts, TcpListener, TcpStream};
+use uniproxy_rt::{self as rt, ConnectOpts, StreamOpts, TcpListener, TcpStream};
 
 /// A path for a socket; the file is removed in the end.
 struct Path(PathBuf);
@@ -139,43 +136,6 @@ fn a_full_queue_refuses() {
         };
         assert_eq!(refused.kind(), ErrorKind::ConnectionRefused);
     });
-}
-
-#[test]
-fn every_thread_gets_connections() {
-    let path = Path::new("shared");
-    let rt = Runtime::new(3);
-    let shared = rt.listen_with(path.addr(), &ListenOpts::default(), StreamOpts::default()).unwrap();
-    assert_eq!(shared.local_addr(), path.addr());
-    let served: Arc<[AtomicUsize; 3]> = Arc::default();
-    let (counts, file) = (served.clone(), path.0.clone());
-    std::thread::spawn(move || {
-        rt.run(move |ctx| {
-            let (accept, counts) = (shared.local(&ctx), counts.clone());
-            async move {
-                loop {
-                    let (s, _) = accept.accept().await.unwrap();
-                    counts[ctx.index].fetch_add(1, Ordering::SeqCst);
-                    s.send_all(Buf::from_vec(b"ok".to_vec())).await.0.unwrap();
-                }
-            }
-        })
-    });
-    let ask = || {
-        let mut c = UnixStream::connect(&file).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        c.write_all(b"x").unwrap();
-        let mut got = [0; 2];
-        c.read_exact(&mut got).unwrap();
-        assert_eq!(&got, b"ok");
-    };
-    let so_far = || [0, 1, 2].map(|i| served[i].load(Ordering::SeqCst));
-    // (Who gets how many depends on what all threads of the process have to do, and other tests run in it.)
-    let begun = std::time::Instant::now();
-    while so_far().contains(&0) {
-        assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", so_far());
-        ask();
-    }
 }
 
 #[cfg(target_os = "linux")]

@@ -18,5 +18,9 @@ name = "all"
 path = "tests/all.rs"
 
 [[test]]
+name = "deal" # counts the connections of its whole process
+path = "tests/deal.rs"
+
+[[test]]
 name = "shutdown" # stops every loop of its process
 path = "tests/shutdown.rs"
