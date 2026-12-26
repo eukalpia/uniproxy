@@ -3,8 +3,10 @@
 use std::net::SocketAddr;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
+
+use uniproxy_addr::Addr;
 
 use super::Algo;
 use super::dyncookie::DynamicCookies;
@@ -178,6 +180,18 @@ pub struct Pool {
     introduces: AtomicBool,
     /// What each server gets of the pool.
     pub(super) shared: Shared,
+    origin: OnceLock<Origin>,
+}
+
+/// The backend whose servers a pool has, as the configuration has it.
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    pub name: String,
+    /// Its number (HAProxy `id`).
+    pub id: u32,
+    pub is_http: bool,
+    /// Where its clients come in, if that is one with it.
+    pub listener: Option<Addr>,
 }
 
 /// Why a server cannot be [added](Pool::add).
@@ -253,10 +267,20 @@ impl Pool {
                 tables: Arc::default(),
                 introduces: introduces.into(),
                 shared,
+                origin: OnceLock::new(),
             }
         });
         pool.picker(0).prepare();
         pool
+    }
+
+    /// Says which backend it is of. Only the first call counts.
+    pub fn is_of(&self, origin: Origin) {
+        let _ = self.origin.set(origin);
+    }
+
+    pub fn origin(&self) -> Option<&Origin> {
+        self.origin.get()
     }
 
     /// How many hash tables the pool has had (`hash-type map-based` and `consistent`).

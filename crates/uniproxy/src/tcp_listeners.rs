@@ -200,6 +200,8 @@ pub(crate) fn build_pool(all: &Common<'_>, label: &str, name: &str, t: &TcpListe
         hash: uniproxy_core::lb::hash_options(&p.hash),
     };
     let pool = Pool::with_options(specs, algo, opts);
+    let id = own_pools(t).find(|r| std::ptr::eq(&r.pool, p)).map_or(t.ident.id, |r| r.ident.id);
+    pool.is_of(uniproxy_core::lb::Origin { name: name.into(), id, is_http: false, listener: sockopts::listener(&t.listen, &t.listen_opts).ok().map(|(addr, _)| addr) });
     Ok(Built { pool, checks: checks.done(), starts, wanted, tuning: tuning_of(t, p) })
 }
 

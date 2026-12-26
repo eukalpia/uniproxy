@@ -20,6 +20,7 @@ mod health_body;
 mod health_checks;
 mod health_comments;
 mod health_expect;
+mod health_external;
 mod health_fcgi;
 mod health_links;
 mod health_h2;

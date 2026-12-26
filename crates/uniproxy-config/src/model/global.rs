@@ -120,6 +120,26 @@ pub struct RunAs {
     /// decrypted. `None`: all that there are.
     pub jwt_decrypt_alg: Option<Vec<String>>,
     pub jwt_decrypt_enc: Option<Vec<String>>,
+    /// HAProxy `external-check`: health checks may start programs. `None`: they may not.
+    pub external_checks: Option<ExternalChecks>,
+}
+
+/// How the programs of health checks run (`run.external_checks`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalChecks {
+    /// They get the environment of the process as well (HAProxy `preserve-env`).
+    pub preserve_env: bool,
+    /// A file with the setuid mark or with capabilities gives them to a program (HAProxy
+    /// `insecure-setuid-wanted`). Only on Linux it can be kept from doing so.
+    pub setuid: bool,
+    /// So many at a time in the whole process; the others wait.
+    pub at_once: u32,
+}
+
+impl Default for ExternalChecks {
+    fn default() -> ExternalChecks {
+        ExternalChecks { preserve_env: false, setuid: false, at_once: 32 }
+    }
 }
 
 /// What is said of a rule that refuses a request for a pattern in its path, which is easy to get around.
@@ -161,6 +181,7 @@ impl Default for RunAs {
             cluster_secret: None,
             jwt_decrypt_alg: None,
             jwt_decrypt_enc: None,
+            external_checks: None,
         }
     }
 }

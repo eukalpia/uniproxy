@@ -1022,6 +1022,17 @@
   status: done
   ours: "keep-alive на обеих сторонах (crates/uniproxy-http/src/exchange/mod.rs, pool.rs); тест get_with_keepalive_reuses_one_backend_connection"
   note: "включено всегда"
+"proxy/option external-check":
+  status: done
+  ours: "health.external -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты the_code_of_the_program_is_the_state_of_the_server, a_program_that_takes_too_long_is_ended_with_its_children, no_more_than_so_many_run_at_once_and_all_have_their_turn, a_program_that_is_not_there_stops_the_start"
+  note: "по таймауту SIGTERM и через секунду SIGKILL всей группе процессов (HAProxy шлёт только SIGTERM одному процессу); программа ищется при старте, и внутри chroot"
+"proxy/external-check command":
+  status: done
+  ours: "health.external (command) -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты the_program_gets_the_arguments_and_the_variables_of_haproxy, what_haproxy_refuses_is_refused_at_its_line"
+"proxy/external-check path":
+  status: done
+  ours: "health.external.path -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты a_program_is_looked_for_where_the_process_will_be, the_program_and_its_path_become_the_check"
+  note: "без path — /usr/bin:/bin (в HAProxy PATH пустой); пустые и относительные каталоги не берутся"
 "proxy/option httpchk":
   status: partial
   ours: "health.path, health.method, health.host, health.headers, health.expect -> crates/uniproxy-core/src/health.rs; у TCP-listener тоже (тест clients_go_with_the_primary); тест http_check_500_goes_down_and_200_stays_up; тест http_check_sends_its_method_host_and_headers; импорт без версии и host: HTTP/1.0 без Host (тест option_httpchk_alone_sends_http_1_0_and_no_host, crates/uniproxy-import/tests/check_defaults.rs; пустой host — an_empty_host_sends_http_1_0_without_a_host_header в crates/uniproxy-core/tests/health_no_host.rs); у маршрута с FastCGI: health.fcgi -> crates/uniproxy-core/src/health/fcgi_exchange.rs, crates/uniproxy-config/src/decode/fastcgi.rs (attach_checks); тесты a_fastcgi_ping_that_answers_200_passes_and_sends_the_script_name, a_fastcgi_ping_that_answers_503_takes_the_server_down (crates/uniproxy-core/tests/health_fcgi.rs)"
@@ -7070,14 +7081,18 @@
   status: n/a
   ours: "нет"
   note: "выбор внутреннего API фильтров HAProxy"
+"global/external-check":
+  status: done
+  ours: "run.external_checks: true или {preserve_env, setuid, at_once} -> crates/uniproxy/src/programs.rs, crates/uniproxy-core/src/health/external.rs; тесты no_program_runs_without_a_word_that_allows_it, a_program_that_checks_ends_with_the_proxy, how_they_run_is_said_for_the_process"
+  note: "без него конфиг с health.external не загружается; одновременно не больше at_once программ (в HAProxy предела нет)"
 "global/insecure-fork-wanted":
-  status: n/a
-  ours: "нет"
-  note: "снимает защиту HAProxy от fork; внешних программ UniProxy из рабочего процесса не запускает"
+  status: replaced
+  ours: "run.external_checks: программы запускает только проверка здоровья, и разрешает их одно это слово"
+  note: "при импорте строка принимается и ничего не меняет"
 "global/insecure-setuid-wanted":
-  status: n/a
-  ours: "нет"
-  note: "разрешение setuid для внешних программ; UniProxy их не запускает"
+  status: done
+  ours: "run.external_checks.setuid -> crates/uniproxy-io/src/program.rs (keep_rights); тесты it_gets_no_more_rights_than_this_process (Linux), the_program_and_its_path_become_the_check"
+  note: "запрет действует только на Linux, как в HAProxy"
 "global/stats":
   status: n/a
   ours: "нет"

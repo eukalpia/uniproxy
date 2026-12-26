@@ -26,6 +26,7 @@ mod md5;
 pub mod path;
 mod parting;
 pub mod privs;
+pub mod program;
 pub mod rlimit;
 pub mod sockbuf;
 pub mod signal;

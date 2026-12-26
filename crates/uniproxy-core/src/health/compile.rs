@@ -124,6 +124,9 @@ impl CheckParams {
             CheckKind::Ldap => Probe::Protocol(Arc::new(Protocol::Ldap)),
             CheckKind::SslHello => Probe::Protocol(Arc::new(Protocol::SslHello)),
             CheckKind::Spop => Probe::Protocol(Arc::new(Protocol::Spop)),
+            CheckKind::External { command, path } => {
+                Probe::External(Arc::new(ExternalProbe { command: command.clone(), path: path.clone() }))
+            }
             kind @ (CheckKind::Udp { .. } | CheckKind::Dns { .. }) => match UdpProbe::of(kind) {
                 Some(probe) => Probe::Udp(Arc::new(probe?)),
                 None => Probe::Connect,

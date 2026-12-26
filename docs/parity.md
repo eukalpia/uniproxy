@@ -10,8 +10,8 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 120 | 20 | 30 | 133 | 16 | 86.0% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 139 | 33 | 15 | 6 | 8 | 87.4% |
+| Глобальная секция (3.x) | 319 | 122 | 20 | 31 | 131 | 15 | 86.7% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 142 | 33 | 15 | 6 | 5 | 89.0% |
 | Действия правил (4.3 / 4.4) | 82 | 71 | 3 | 4 | 1 | 3 | 94.4% |
 | Опции bind (5.1) | 82 | 45 | 11 | 8 | 9 | 9 | 80.1% |
 | Опции server и default-server (5.2) | 129 | 98 | 14 | 2 | 5 | 10 | 86.3% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1470** | **193** | **70** | **228** | **74** | **90.6%** |
+| **Итого** | **2035** | **1475** | **193** | **71** | **226** | **70** | **90.8%** |
 
 ## Обозначения статусов
 
@@ -91,7 +91,7 @@
 | `dns-accept-family` | 3.x (стр. 1829) | done | dns.accept -> crates/uniproxy-core/src/names/family.rs, crates/uniproxy-dns/src/config.rs (Accept); тесты a_family_that_is_not_accepted_is_not_asked_for, known_addresses_of_a_family_go_when_it_is_not_accepted_any_more, the_setting_says_which_addresses_count, dns_accept_family_is_of_the_whole_process | по умолчанию у нас обе семьи (в HAProxy 3.5 auto); действует и там, где имя ищет система |
 | `expose-deprecated-directives` | 3.x (стр. 1830) | n/a | нет: устаревших директив в конфиге нет (строгая схема) | ключи, которых нет в схеме, отвергаются |
 | `expose-experimental-directives` | 3.x (стр. 1831) | n/a | нет: экспериментальных директив нет (строгая схема) | ключи, которых нет в схеме, отвергаются |
-| `external-check` | 3.x (стр. 1832) | todo |  |  |
+| `external-check` | 3.x (стр. 1832) | done | run.external_checks: true или {preserve_env, setuid, at_once} -> crates/uniproxy/src/programs.rs, crates/uniproxy-core/src/health/external.rs; тесты no_program_runs_without_a_word_that_allows_it, a_program_that_checks_ends_with_the_proxy, how_they_run_is_said_for_the_process | без него конфиг с health.external не загружается; одновременно не больше at_once программ (в HAProxy предела нет) |
 | `filter-api` | 3.x (стр. 1833) | n/a | нет | выбор внутреннего API фильтров HAProxy |
 | `fd-hard-limit` | 3.x (стр. 1834) | done | run.open_files_hard -> crates/uniproxy-io/src/rlimit.rs; тест: uniproxy-import tests/process_keys.rs ulimit_n_fd_hard_limit_and_strict_limits_come_across | жёсткий предел; повысить его без root нельзя, это ошибка системы |
 | `gid` | 3.x (стр. 1835) | done | run.group; импортёр: crates/uniproxy-import/src/interp/process.rs; тест: uniproxy-import tests/process_keys.rs uid_and_gid_take_numbers | синоним group |
@@ -105,8 +105,8 @@
 | `hard-stop-after` | 3.x (стр. 1843) | done | run.hard_stop_after -> crates/uniproxy/src/main.rs (HARD_STOP, поток сигналов); тест hard_stop_after_cuts_a_long_request |  |
 | `harden.reject-privileged-ports.tcp` | 3.x (стр. 1844) | done | импорт: первым правилом фронтендов reject if { src_port lt 1024 }; тест anonkey_and_the_refusal_of_privileged_ports_are_carried | за PROXY-заголовком проверяется объявленный порт клиента |
 | `harden.reject-privileged-ports.quic` | 3.x (стр. 1845) | partial | импорт: quic_initial reject if { src_port lt 1024 }; тест quic_turns_away_privileged_ports_when_the_line_says_so | только когда написано on; в HAProxy эта защита QUIC включена и без строки |
-| `insecure-fork-wanted` | 3.x (стр. 1846) | n/a | нет | снимает защиту HAProxy от fork; внешних программ UniProxy из рабочего процесса не запускает |
-| `insecure-setuid-wanted` | 3.x (стр. 1847) | n/a | нет | разрешение setuid для внешних программ; UniProxy их не запускает |
+| `insecure-fork-wanted` | 3.x (стр. 1846) | replaced | run.external_checks: программы запускает только проверка здоровья, и разрешает их одно это слово | при импорте строка принимается и ничего не меняет |
+| `insecure-setuid-wanted` | 3.x (стр. 1847) | done | run.external_checks.setuid -> crates/uniproxy-io/src/program.rs (keep_rights); тесты it_gets_no_more_rights_than_this_process (Linux), the_program_and_its_path_become_the_check | запрет действует только на Linux, как в HAProxy |
 | `issuers-chain-path` | 3.x (стр. 1848) | done | tls.issuers -> crates/uniproxy-tls/src/issuers.rs, crates/uniproxy/src/certs/files.rs (Files::issuers); тесты a_certificate_alone_gets_the_chain_of_the_one_that_signed_it, a_certificate_alone_is_shown_with_the_chain_of_its_issuer (crates/uniproxy/tests/cert_dirs.rs), issuers_chain_path_is_the_directory_of_the_chains (импорт) | издатель проверяется по подписи, а не по идентификатору ключа; файл без сертификата в каталоге — ошибка загрузки; сертификат из set ssl cert должен нести цепочку сам |
 | `jwt.allow_none_alg` | 3.x (стр. 1849) | replaced | crates/uniproxy-acl/src/conv/jwt.rs; crates/uniproxy-acl/tests/jwt.rs | неподписанные токены отвергаются всегда, намеренно |
 | `jwt.decrypt_alg_list` | 3.x (стр. 1850) | done | run.jwt_decrypt_alg -> crates/uniproxy-acl/src/conv/jwe.rs (allow_only); тесты only_what_is_allowed_is_decrypted, the_lists_know_every_algorithm_that_is_managed, limits_of_the_process_and_its_api_are_carried | из алгоритмов HAProxy здесь нет RSA*, ECDH-ES* и A192GCMKW: импорт о них предупреждает |
@@ -419,8 +419,8 @@
 | `errorloc302` | 4.1 (стр. 6579) | done | crates/uniproxy-http/src/errors.rs (redirect 302); тест errorloc_without_a_code_is_302 |  |
 | `errorloc303` | 4.1 (стр. 6581) | done | crates/uniproxy-http/src/errors.rs (redirect 303); тест errorloc303_redirects_a_generated_503 |  |
 | `error-log-format` | 4.1 (стр. 6582) | done | log.error_format -> crates/uniproxy-http/src/failure_log.rs, crates/uniproxy/src/tcp_log.rs (TcpFormat), crates/uniproxy-acl/src/conn_error.rs (причины HAProxy); тесты each_failure_has_its_reason_and_who_only_looks_is_left_out, syslog_gets_the_short_line_with_its_structured_data (crates/uniproxy/tests/failed_connections.rs) | один формат на процесс; без него — короткая строка HAProxy |
-| `external-check command` | 4.1 (стр. 6583) | todo |  |  |
-| `external-check path` | 4.1 (стр. 6584) | todo |  |  |
+| `external-check command` | 4.1 (стр. 6583) | done | health.external (command) -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты the_program_gets_the_arguments_and_the_variables_of_haproxy, what_haproxy_refuses_is_refused_at_its_line |  |
+| `external-check path` | 4.1 (стр. 6584) | done | health.external.path -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты a_program_is_looked_for_where_the_process_will_be, the_program_and_its_path_become_the_check | без path — /usr/bin:/bin (в HAProxy PATH пустой); пустые и относительные каталоги не берутся |
 | `force-persist` | 4.1 (стр. 6585) | done | force_persist -> crates/uniproxy-http/src/exchange/respond.rs (plan.force_persist), exchange/attempt.rs и duplex.rs (redispatch выключен); TCP: tcp[].force_persist -> crates/uniproxy-core/src/tcp_pins.rs; тесты force_persist_takes_the_down_cookie_server_only_when_the_condition_holds, force_persist_keeps_every_retry_on_the_cookie_server_even_with_redispatch; TCP: force_persist_takes_a_down_server_while_its_condition_holds (crates/uniproxy-core/tests/tcp_pins.rs) | HTTP и TCP (TCP: сервер из use_server и stick); действует на cookie, use-server и stick; при выполненном условии повторы не уходят на другой сервер, даже с option redispatch (как SF_FORCE_PRST в HAProxy); в TCP повторы и так не возвращаются к упавшему серверу |
 | `force-be-switch` | 4.1 (стр. 6586) | done | crates/uniproxy-config/src/decode/proxy.rs (force_be_switch), crates/uniproxy-http/src/decide/rules.rs (takes_requests), crates/uniproxy-import/src/routes/http.rs; тесты uniproxy-http/tests/api_publish.rs force_be_switch_lets_an_unpublished_route_take_the_matching_requests; uniproxy-config/tests/publish.rs force_be_switch_needs_if_or_unless; uniproxy-import/tests/publish.rs force_be_switch_of_a_frontend_goes_to_the_routes_it_makes | условие стоит у маршрута; импорт ставит правило фронтенда каждому его маршруту |
 | `filter` | 4.1 (стр. 6587) | done | crates/uniproxy-import/src/interp/bandwidth.rs, interp/spoe.rs; тесты filters_that_only_name_what_is_done_anyway_change_nothing, what_cannot_be_kept_is_an_error_with_its_line, spoe_txt_section_2_5_example_imports_and_roundtrips | есть bwlim-in/out, spoe, compression, comp-res, comp-req, decomp-req, decomp-res, cache, fcgi-app; отладочный filter trace — n/a |
@@ -469,7 +469,7 @@
 | `option disable-h2-upgrade` | 4.1 (стр. 6630) | done | UniProxy не делает переход по Upgrade: h2c (Upgrade: h2c не передаётся бэкенду: crates/uniproxy-http/src/decide/plan.rs, тест an_h2c_upgrade_never_reaches_the_server); импорт: crates/uniproxy-import/src/interp/option.rs; тест option_disable_h2_upgrade_is_a_warning_that_changes_nothing (crates/uniproxy-import/tests/h2_upgrade.rs) | опция принимается и ничего не меняет: переход по h2c у UniProxy выключен всегда. Предупреждение импорта говорит это |
 | `option dontlog-normal` | 4.1 (стр. 6631) | done | crates/uniproxy-http/src/access_log.rs (level); тест dontlog_normal_leaves_only_what_went_wrong; TCP: crates/uniproxy/src/tcp_log.rs (level) |  |
 | `option dontlognull` | 4.1 (стр. 6632) | done | TCP: dontlog_null, crates/uniproxy/src/tcp_log.rs; тест a_connection_without_a_byte_can_be_left_out. HTTP: соединения без запроса не журналируются (crates/uniproxy-http/src/service.rs, Worker::lost); тест each_failure_has_its_reason_and_who_only_looks_is_left_out |  |
-| `option external-check` | 4.1 (стр. 6634) | todo |  |  |
+| `option external-check` | 4.1 (стр. 6634) | done | health.external -> crates/uniproxy-core/src/health/external.rs, crates/uniproxy-io/src/program.rs; импорт: crates/uniproxy-import/src/interp/external.rs; тесты the_code_of_the_program_is_the_state_of_the_server, a_program_that_takes_too_long_is_ended_with_its_children, no_more_than_so_many_run_at_once_and_all_have_their_turn, a_program_that_is_not_there_stops_the_start | по таймауту SIGTERM и через секунду SIGKILL всей группе процессов (HAProxy шлёт только SIGTERM одному процессу); программа ищется при старте, и внутри chroot |
 | `option forwardfor` | 4.1 (стр. 6635) | done | crates/uniproxy-http/src/head.rs (X-Forwarded-For всегда); тест hop_by_hop_and_spoofed_forwarding_headers_are_dropped | включено всегда; список клиента остаётся только от trusted_proxies; except, header и if-none импортёр пишет правилами |
 | `option forwarded` | 4.1 (стр. 6636) | partial | options.forwarded -> crates/uniproxy-http/src/site_opts.rs (forwarded); тесты option_forwarded_writes_the_rfc7239_parameters_chosen, forwarded_quotes_what_the_grammar_requires | нет вариантов *-expr; присланный клиентом заголовок заменяется, а не дополняется |
 | `option h1-case-adjust-bogus-client` | 4.1 (стр. 6637) | done | options.h1_case_client/h1_case_server (crates/uniproxy-http/src/head.rs: adjust_case); тесты names_are_written_as_the_list_has_them_to_the_side_that_asks, h1_case_adjust_is_turned_on_by_its_options | по сайтам фронтенда |

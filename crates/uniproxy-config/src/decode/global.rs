@@ -40,6 +40,7 @@ const RUN_KEYS: &[&str] = &[
     "cluster_secret",
     "jwt_decrypt_alg",
     "jwt_decrypt_enc",
+    "external_checks",
 ];
 
 const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
@@ -293,6 +294,12 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
                 ok = false;
             }
             None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "external_checks") {
+        match super::health_external::decode_allowed(d, &e.value) {
+            Ok(allowed) => r.external_checks = allowed,
+            Err(()) => ok = false,
         }
     }
     if let Some(e) = get(entries, "unreliable_rules") {

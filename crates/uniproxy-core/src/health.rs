@@ -5,6 +5,7 @@
 //! - [`Probe::Connect`]: the connect is the whole check;
 //! - [`Probe::Http`]: `GET path`, then the `expect` rules (default: status 2xx/3xx);
 //! - [`Probe::Sequence`]: tcp-check `send`/`expect` steps (also the `redis` and `smtp` kinds);
+//! - [`Probe::External`]: no connect, a program does the whole check;
 //! - [`Probe::Protocol`]: a wire check of `mysql`, `pgsql`, `ldap`, `ssl_hello` (see `protocols`).
 //!
 //! State follows HAProxy's health counter: it runs from 0 to `rise + fall - 1`; a server is UP
@@ -34,6 +35,7 @@ pub mod spread;
 mod agent_check;
 mod compile;
 pub mod crowd;
+pub mod external;
 mod connect;
 mod fcgi_exchange;
 mod fmt;
@@ -49,12 +51,14 @@ use compile::compile_rule;
 mod http_probe;
 mod per_server;
 mod target;
+mod turns;
 mod udp_probe;
 pub use per_server::{Checks, ChecksBuilder};
 pub use http_probe::http_expect_ok;
 pub use udp_probe::UdpProbe;
 pub use state::{failure_line, initial_state, next_interval, set_node, step_state, success_line};
 use connect::check_once;
+use external::ExternalProbe;
 use agent_check::agent_loop;
 use http_probe::contains;
 use protocols::Protocol;
@@ -72,18 +76,21 @@ pub enum CheckLayer {
     Four = 4,
     /// Something is asked and the answer judged: HTTP, `tcp-check` steps, MySQL and the like.
     Seven = 7,
+    /// A program has looked.
+    Program = 20,
 }
 
 impl CheckLayer {
     fn of(probe: &Probe) -> CheckLayer {
         match probe {
             Probe::Connect => CheckLayer::Four,
+            Probe::External(_) => CheckLayer::Program,
             _ => CheckLayer::Seven,
         }
     }
 
     pub(crate) fn from_u8(layer: u8) -> Option<CheckLayer> {
-        [CheckLayer::Four, CheckLayer::Seven].into_iter().find(|l| *l as u8 == layer)
+        [CheckLayer::Four, CheckLayer::Seven, CheckLayer::Program].into_iter().find(|l| *l as u8 == layer)
     }
 }
 
@@ -152,6 +159,8 @@ pub enum Probe {
     Grpc(Arc<GrpcProbe>),
     /// A datagram and its answer: there is no connection before it.
     Udp(Arc<UdpProbe>),
+    /// A program of the operator.
+    External(Arc<ExternalProbe>),
 }
 
 /// The gRPC health check: `grpc.health.v1.Health/Check` for `service` (empty: the whole server).
@@ -420,7 +429,7 @@ async fn check_loop(server: &Server, p: &CheckParams, alert: Option<&Alert>) {
         }
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
-        let place = crowd::Place::wait().await;
+        let place = crowd::place().await;
         let result = Box::pin(check_once(server, p, server.health())).await;
         drop(place);
         let took = rt::now().saturating_duration_since(started);
@@ -480,7 +489,7 @@ async fn sleep_until_or_passive(server: &Server, until: std::time::Instant) {
 fn apply_result(server: &Server, p: &CheckParams, era: u32, found: Finding, why: &str, alert: Option<&Alert>) -> Option<(bool, u32)> {
     let was_leaving = is_leaving(server);
     let counted = server.count(found, era)?;
-    let (status, result) = check_codes(&p.probe, found != Finding::Bad);
+    let (status, result) = check_codes(&p.probe, found != Finding::Bad, why);
     server.record_check(status, result);
     if counted.changed {
         announce(server, alert, counted.up, was_leaving, why);
@@ -489,12 +498,16 @@ fn apply_result(server: &Server, p: &CheckParams, era: u32, found: Finding, why:
 }
 
 /// The `HCHK_STATUS_*` and `CHK_RES_*` codes HAProxy shows for a check that passed or failed, from
-/// the layer of the check: L4 for a connection, L7 for a request and its answer.
-fn check_codes(probe: &Probe, ok: bool) -> (u8, u8) {
+/// the layer of the check: L4 for a connection, L7 for a request and its answer; of a program it is known
+/// `why` it failed.
+fn check_codes(probe: &Probe, ok: bool, why: &str) -> (u8, u8) {
     const L4OK: u8 = 6;
     const L4CON: u8 = 8;
     const L7OKD: u8 = 15;
     const L7STS: u8 = 17;
+    const PROCERR: u8 = 18;
+    const PROCTOUT: u8 = 19;
+    const PROCOK: u8 = 20;
     const FAILED: u8 = 2;
     const PASSED: u8 = 3;
     match (CheckLayer::of(probe), ok) {
@@ -502,6 +515,9 @@ fn check_codes(probe: &Probe, ok: bool) -> (u8, u8) {
         (CheckLayer::Four, false) => (L4CON, FAILED),
         (CheckLayer::Seven, true) => (L7OKD, PASSED),
         (CheckLayer::Seven, false) => (L7STS, FAILED),
+        (CheckLayer::Program, true) => (PROCOK, PASSED),
+        (CheckLayer::Program, false) if why == external::TIMED_OUT => (PROCTOUT, FAILED),
+        (CheckLayer::Program, false) => (PROCERR, FAILED),
     }
 }
 

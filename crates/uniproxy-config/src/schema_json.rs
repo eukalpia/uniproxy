@@ -381,6 +381,17 @@ fn run_schema() -> Value {
         "proxy_v2_never_local": { "type": "boolean", "default": false, "description": "Проверка здоровья шлёт в заголовке PROXY v2 команду PROXY без адресов, а не LOCAL: для серверов, которые LOCAL не понимают (pp2-never-send-local в HAProxy)." },
         "jwt_decrypt_alg": { "type": "array", "items": { "enum": ["dir", "A128KW", "A192KW", "A256KW", "A128GCMKW", "A256GCMKW"] }, "description": "Какие алгоритмы ключа принимают конвертеры jwt_decrypt_* (jwt.decrypt_alg_list в HAProxy). По умолчанию все." },
         "jwt_decrypt_enc": { "type": "array", "items": { "enum": ["A128GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"] }, "description": "Какие шифры содержимого принимают конвертеры jwt_decrypt_* (jwt.decrypt_enc_list в HAProxy). По умолчанию все." },
+        "external_checks": {
+            "description": "Проверкам здоровья можно запускать программы (health.external; external-check в HAProxy). По умолчанию нельзя.",
+            "anyOf": [
+                { "type": "boolean" },
+                object(json!({
+                    "preserve_env": { "type": "boolean", "default": false, "description": "Программа получает и окружение прокси, кроме его служебных переменных." },
+                    "setuid": { "type": "boolean", "default": false, "description": "Программа получает права из своего файла: setuid, capabilities (insecure-setuid-wanted в HAProxy). По умолчанию на Linux не получает." },
+                    "at_once": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 32, "description": "Столько программ сразу на весь процесс, остальные ждут очереди." }
+                }), &[])
+            ]
+        },
         "worker_id": { "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "HAProxy worker-id: идентификатор рабочего процесса, см. worker_id в выражениях. По умолчанию — UUID, сделанный при старте." },
         "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])

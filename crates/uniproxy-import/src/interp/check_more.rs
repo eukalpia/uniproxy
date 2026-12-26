@@ -17,6 +17,8 @@ pub struct CheckExtra {
     pub comment: Option<String>,
     /// `http-check send-state`.
     pub send_state: Option<usize>,
+    /// `external-check command` and `path`.
+    pub external: super::external::External,
 }
 
 pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
@@ -29,6 +31,7 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
                 _ => cx.diags.error(line, "option smtpchk с аргументами не переносится: проверка UniProxy шлёт HELO localhost"),
             }
         }
+        "external-check" => wire(p, super::external::kind(), rest, line, cx, "external-check"),
         "log-health-checks" => p.checks.log_checks = Some(line),
         _ => return false,
     }

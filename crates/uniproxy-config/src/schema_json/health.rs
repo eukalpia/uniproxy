@@ -31,8 +31,18 @@ pub(super) fn health_schema() -> Value {
                     "observe": { "enum": ["layer4", "layer7"], "description": "Пассивная проверка по трафику (observe)." },
                     "error_limit": { "type": "integer", "minimum": 1, "description": "Ошибок подряд до действия on_error. По умолчанию 10." },
                     "on_error": { "enum": ["fastinter", "fail-check", "sudden-death", "mark-down"], "description": "Действие при пороге ошибок. По умолчанию fail-check." },
-                    "type": { "enum": ["tcp", "http", "redis", "smtp", "mysql", "pgsql", "ldap", "ssl_hello", "grpc", "spop", "udp", "dns"], "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql; grpc — проверка grpc.health.v1 по HTTP/2 с service; spop — проверка агента SPOE (HELLO с healthcheck)." },
+                    "type": { "enum": ["tcp", "http", "redis", "smtp", "mysql", "pgsql", "ldap", "ssl_hello", "grpc", "spop", "udp", "dns", "external"], "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql; grpc — проверка grpc.health.v1 по HTTP/2 с service; spop — проверка агента SPOE (HELLO с healthcheck)." },
                     "dns": { "type": "string", "minLength": 1, "maxLength": 254, "description": "Запрос DNS по UDP об этом имени (вид dns): годится любой ответ на него." },
+                    "external": {
+                        "description": "Проверка программой (вид external, option external-check): сервер здоров, если она кончилась с кодом 0 за timeout. Нужно run.external_checks.",
+                        "anyOf": [
+                            { "type": "string", "minLength": 1, "description": "Путь от корня или имя программы. Без аргументов и без оболочки." },
+                            super::object(json!({
+                                "command": { "type": "string", "minLength": 1, "description": "Путь от корня или имя, которое ищется в path (external-check command)." },
+                                "path": { "type": "string", "minLength": 1, "description": "PATH программы (external-check path). По умолчанию /usr/bin:/bin." }
+                            }), &["command"])
+                        ]
+                    },
                     "udp": super::object(json!({
                         "send": { "type": "string", "description": "Датаграмма проверки: текст с \\r, \\n, \\t, \\xHH." },
                         "send_binary": { "type": "string", "description": "То же в hex." },

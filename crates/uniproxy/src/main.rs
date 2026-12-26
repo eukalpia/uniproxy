@@ -23,6 +23,7 @@ mod stats_file;
 mod servers;
 mod newcomers;
 mod notify;
+mod programs;
 mod services;
 mod sockopts;
 mod supervisor;

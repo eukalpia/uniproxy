@@ -28,6 +28,7 @@ mod hash;
 mod http2;
 mod http3;
 mod health;
+mod health_external;
 mod health_links;
 mod health_udp;
 mod server_check;
@@ -177,6 +178,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_run(d, &e.value),
         None => Some(RunAs::default()),
     };
+    if run.as_ref().is_some_and(|run| run.external_checks.is_none()) {
+        health_external::check_allowed(d, entries);
+    }
     let server_state = match get(entries, "server_state") {
         Some(e) => decode_server_state(d, &e.value).map(Some),
         None => Some(None),

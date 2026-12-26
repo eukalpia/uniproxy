@@ -319,6 +319,7 @@ fn run(sections: &[Section], env: &env::Env, cx: &mut Ctx<'_>) -> Option<routes:
 
     interp::stats::logins(&mut proxies, &mut userlists);
     reject_privileged_ports(&mut proxies, &globals);
+    interp::external::settle(&mut proxies, &mut globals, cx);
     guids::check(&proxies, cx);
     routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
@@ -529,8 +530,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         // Read by the `peers` sections, which name the member that is this machine.
         "localpeer" => {}
         "lua-load"
-        | "lua-load-per-thread"
-        | "external-check" => {
+        | "lua-load-per-thread" => {
             cx.diags.error(d.line, format!("глобальная директива \"{kw}\" меняет пути, окружение или выполняет код: не переносится"));
         }
         other => cx.diags.error(

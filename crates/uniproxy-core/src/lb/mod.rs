@@ -41,7 +41,7 @@ pub use queue::in_line;
 pub use ranks::Stay;
 pub use redispatch::redispatch_due;
 pub use dyncookie::{Cookie, DynamicCookies, hash_of};
-pub use pool::{NameTaken, Pool, PoolOptions, ServerSpec, Stays, auto_fullconn};
+pub use pool::{NameTaken, Origin, Pool, PoolOptions, ServerSpec, Stays, auto_fullconn};
 pub use place::Addrs;
 pub use restore::{RUNNING, STARTING, STOPPED, STOPPING, Saved};
 pub(crate) use rooms::Room;

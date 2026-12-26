@@ -298,7 +298,7 @@ fn a_content_rule_puts_a_connection_before_others_in_the_queue() {
             let mut held = asks(b'5');
             named(&mut held);
             let order = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let clients: Vec<_> = *b"752"
+            let clients: Vec<_> = (*b"752")
                 .into_iter()
                 .map(|class| {
                     let (mut s, order) = (asks(class), order.clone());

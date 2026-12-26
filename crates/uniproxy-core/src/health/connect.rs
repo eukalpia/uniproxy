@@ -8,7 +8,7 @@ use uniproxy_rt::{self as rt};
 
 use super::http_probe::{http_exchange, http_verdict, run_steps};
 use super::state::state_header;
-use super::{CheckParams, HttpProbe, Outcome, Probe, READ_LIMIT, Vars, fcgi_exchange, h2_exchange, links, protocols, request, target, udp_probe, with_comment};
+use super::{CheckParams, HttpProbe, Outcome, Probe, READ_LIMIT, Vars, external, fcgi_exchange, h2_exchange, links, protocols, request, target, udp_probe, with_comment};
 use crate::lb::Server;
 use crate::upstream::{Upstream, connect_first};
 
@@ -42,6 +42,10 @@ impl Progress<'_> {
 /// Runs the whole check: every connection of it, under the check's one timeout. The `Err` text is
 /// the reason (HAProxy's `Layer4`/`Layer7` wording).
 pub(super) async fn check_once(server: &Server, p: &CheckParams, state: (bool, u32)) -> Result<Outcome, String> {
+    if let Probe::External(probe) = &p.probe {
+        // It may have to wait for its turn, and its time begins after that.
+        return external::run(server, p, probe).await;
+    }
     let progress = Progress::default();
     // One set of variables for the whole run: a connection sets what the next one reads.
     let mut vars = Vars::default();
@@ -82,7 +86,7 @@ pub(super) async fn connection<'a>(
     progress.probe.set(Some(&p.probe));
     progress.step.set(None);
     match &p.probe {
-        Probe::Connect | Probe::Udp(_) => Ok(Outcome::Pass),
+        Probe::Connect | Probe::Udp(_) | Probe::External(_) => Ok(Outcome::Pass),
         Probe::Sequence(steps) => run_steps(&conn, steps, server.name(), &progress.step, vars).await,
         Probe::Protocol(proto) => protocols::run(&conn, proto).await.map(|()| Outcome::Pass),
         Probe::Http(h) => {

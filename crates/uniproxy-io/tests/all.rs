@@ -10,6 +10,7 @@ mod link;
 mod own_dir;
 mod privs;
 mod privs_root;
+mod program;
 mod sock;
 #[cfg(target_os = "linux")]
 mod vrrp_root;

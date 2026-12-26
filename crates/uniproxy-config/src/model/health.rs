@@ -286,7 +286,13 @@ pub enum CheckKind {
     Udp { send: Vec<u8>, begins: Vec<u8>, contains: Vec<u8> },
     /// A DNS query for the addresses of `name` over UDP: any answer to it is good. Not an HAProxy kind.
     Dns { name: String },
+    /// A program of the operator (`option external-check`), a path or a name that is looked for in the
+    /// directories of `path`, which is also its `PATH`. Needs `run.external_checks`.
+    External { command: String, path: String },
 }
+
+/// Where a program is looked for whose place is not given, and its `PATH`. (HAProxy leaves `PATH` empty.)
+pub const EXTERNAL_PATH: &str = "/usr/bin:/bin";
 
 /// `health.mysql`: форма пакета входа MySQL (HAProxy `post-41` / `pre-41`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

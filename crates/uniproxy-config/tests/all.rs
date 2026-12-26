@@ -17,6 +17,7 @@ mod forward_auth;
 mod fastcgi;
 mod gateway;
 mod hash;
+mod health_external;
 mod health_keys;
 mod health_links;
 mod health_named;

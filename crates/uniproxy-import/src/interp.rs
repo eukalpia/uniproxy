@@ -23,6 +23,7 @@ pub(crate) mod decompression;
 pub(crate) mod email_alert;
 mod cookie;
 mod errorpages;
+pub(crate) mod external;
 mod filters;
 mod forwardfor;
 mod http_reuse;
@@ -637,6 +638,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         },
         "http-check" if check_vars::is_var_rule(args.first()) => check_vars::var_rule(p, d, true, cx),
         "tcp-check" if check_vars::is_var_rule(args.first()) => check_vars::var_rule(p, d, false, cx),
+        "external-check" => external::directive(p, args, line, cx, inherited),
         "http-check" => http_check(p, args, line, cx),
         "tcp-check" => tcp_check(p, args, line, cx),
         "max-session-srv-conns" => {

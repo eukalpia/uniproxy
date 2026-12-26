@@ -152,7 +152,7 @@ fn handled(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'
     }
     // Backend checks. An inherited option is ignored in a frontend, as in HAProxy.
     if inherited && !p.is_backend() {
-        return matches!(name, "redis-check" | "smtpchk" | "log-health-checks");
+        return matches!(name, "redis-check" | "smtpchk" | "external-check" | "log-health-checks");
     }
     super::check_more::option(p, name, rest, line, cx)
 }
@@ -182,7 +182,7 @@ pub(super) fn no_option(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<
     }
     match rest.first().map(|w| w.text.as_str()) {
         // (HAProxy refuses these lines. What they ask for is clear.)
-        Some("httpchk" | "tcp-check" | "spop-check" | "mysql-check" | "pgsql-check" | "ldap-check" | "ssl-hello-chk" | "redis-check" | "smtpchk") => {
+        Some("httpchk" | "tcp-check" | "spop-check" | "mysql-check" | "pgsql-check" | "ldap-check" | "ssl-hello-chk" | "redis-check" | "smtpchk" | "external-check") => {
             p.check = None;
             p.checks.drop_implicit();
         }

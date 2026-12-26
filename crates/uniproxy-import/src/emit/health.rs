@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::time::Duration;
 use uniproxy_config::model::{
-    AgentCheck, Backend, CheckKind, CheckLink, ExpectOpts, HealthCheck, HttpRule, HttpTest, InitState, LinkConnect, MysqlMode, ObserveMode, OnError, Pattern, ServerCheck, TcpExpect, TcpStep,
+    AgentCheck, Backend, CheckKind, CheckLink, EXTERNAL_PATH, ExpectOpts, HealthCheck, HttpRule, HttpTest, InitState, LinkConnect, MysqlMode, ObserveMode, OnError, Pattern, ServerCheck, TcpExpect, TcpStep,
     HttpBody, VarAction, VarCond, VarValue,
 };
 
@@ -54,6 +54,12 @@ pub(super) fn health(h: &HealthCheck, tcp: bool) -> String {
         CheckKind::Redis => out.push_str("type: redis, "),
         CheckKind::Smtp => out.push_str("type: smtp, "),
         CheckKind::Spop => out.push_str("type: spop, "),
+        CheckKind::External { command, path } if path == EXTERNAL_PATH => {
+            let _ = write!(out, "external: {}, ", quote(command));
+        }
+        CheckKind::External { command, path } => {
+            let _ = write!(out, "external: {{command: {}, path: {}}}, ", quote(command), quote(path));
+        }
         // The default of a TCP listener; the importer makes no others. (HAProxy has none over UDP.)
         CheckKind::Tcp | CheckKind::Udp { .. } | CheckKind::Dns { .. } => {}
     }

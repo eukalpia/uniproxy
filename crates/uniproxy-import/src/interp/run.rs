@@ -100,6 +100,14 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             [] => set(g, if kw == "quiet" { "quiet" } else { "zero_warning" }, "true".into()),
             _ => cx.diags.error(line, format!("{kw}: без аргументов")),
         },
+        "external-check" => match args {
+            [] => g.external_check = Some(false),
+            [keep] if keep.is("preserve-env") => g.external_check = Some(true),
+            _ => cx.diags.error(line, "external-check: без аргументов или с preserve-env"),
+        },
+        // Programs are started for health checks only, and for them external-check is the word.
+        "insecure-fork-wanted" => {}
+        "insecure-setuid-wanted" => g.setuid = true,
         "warn-blocked-traffic-after" => match args {
             [t] => match time::parse_ms(&t.text) {
                 Ok(ms @ 1..=1000) => set(g, "warn_blocked_after", format!("{ms}ms")),

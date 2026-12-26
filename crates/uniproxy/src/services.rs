@@ -143,6 +143,8 @@ impl Services {
         uniproxy_core::proxy_protocol::never_send_local(config.run.proxy_v2_never_local);
         uniproxy_admin::set_max_payload(config.api.max_payload.0 as usize);
         jwt_algorithms(config)?;
+        crate::programs::allow(config);
+        lifecycle::unless_after_crash(crate::programs::find(config))?;
         uniproxy_core::health::set_node(&config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()));
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
@@ -538,6 +540,8 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<Vec<String>, 
         certs::https(config, &certs, files)?;
     }
     unread_lists(&acls)?;
+    // It may be checked on another machine than the one that it is for.
+    said.extend(crate::programs::find(config).err());
     Ok(said)
 }
 

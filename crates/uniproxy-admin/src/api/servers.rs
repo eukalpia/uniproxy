@@ -14,6 +14,7 @@ use uniproxy_core::overview::{Backend, Overview};
 /// L4OK is 6, L7OK (a layer-7 check that passed) is 15.
 const HCHK_L4OK: u32 = 6;
 const HCHK_L7OKD: u32 = 15;
+const HCHK_PROCOK: u32 = 20;
 /// `CHK_ST_CONFIGURED`, `CHK_ST_ENABLED` and `CHK_ST_PAUSED`.
 const CHK_CONFIGURED: u32 = 2;
 const CHK_ENABLED: u32 = 4;
@@ -28,6 +29,7 @@ pub(super) fn check_of(srv: &Server) -> Option<(&'static str, u32)> {
     Some(match layer {
         CheckLayer::Four => ("L4OK", HCHK_L4OK),
         CheckLayer::Seven => ("L7OK", HCHK_L7OKD),
+        CheckLayer::Program => ("PROCOK", HCHK_PROCOK),
     })
 }
 

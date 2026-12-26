@@ -402,6 +402,7 @@ fn proxy_route(
         ssi: None,
         published: Arc::new(std::sync::atomic::AtomicBool::new(!p.be_unpublished)),
     };
+    route.pool.is_of(uniproxy_core::lb::Origin { name: name.into(), id: p.ident.id, is_http: true, listener: None });
     Ok((route, first))
 }
 

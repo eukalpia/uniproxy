@@ -1747,6 +1747,38 @@
               },
               "type": "array"
             },
+            "external": {
+              "anyOf": [
+                {
+                  "description": "Путь от корня или имя программы. Без аргументов и без оболочки.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "description": "Путь от корня или имя, которое ищется в path (external-check command).",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "import": {
+                      "$ref": "#/$defs/import"
+                    },
+                    "path": {
+                      "description": "PATH программы (external-check path). По умолчанию /usr/bin:/bin.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "command"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "Проверка программой (вид external, option external-check): сервер здоров, если она кончилась с кодом 0 за timeout. Нужно run.external_checks."
+            },
             "fall": {
               "minimum": 1,
               "type": "integer"
@@ -1889,7 +1921,8 @@
                 "grpc",
                 "spop",
                 "udp",
-                "dns"
+                "dns",
+                "external"
               ]
             },
             "udp": {
@@ -8684,6 +8717,41 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "external_checks": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "at_once": {
+                  "default": 32,
+                  "description": "Столько программ сразу на весь процесс, остальные ждут очереди.",
+                  "maximum": 1000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "import": {
+                  "$ref": "#/$defs/import"
+                },
+                "preserve_env": {
+                  "default": false,
+                  "description": "Программа получает и окружение прокси, кроме его служебных переменных.",
+                  "type": "boolean"
+                },
+                "setuid": {
+                  "default": false,
+                  "description": "Программа получает права из своего файла: setuid, capabilities (insecure-setuid-wanted в HAProxy). По умолчанию на Linux не получает.",
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "type": "object"
+            }
+          ],
+          "description": "Проверкам здоровья можно запускать программы (health.external; external-check в HAProxy). По умолчанию нельзя."
         },
         "group": {
           "description": "Группа; по умолчанию основная группа user.",
