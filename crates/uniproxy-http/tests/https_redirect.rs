@@ -50,3 +50,20 @@ fn https_redirect_with_a_host_keeps_it() {
         assert_eq!(r.header("location").as_deref(), Some("https://a.test:8443//evil.com/"));
     });
 }
+
+/// `*` is no path, and what CONNECT names is none: neither becomes a part of the host.
+#[test]
+fn https_redirect_takes_only_a_path_behind_the_host() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let p = plain_proxy(&format!("sites:\n  \"*\":\n    to: [\"{}\"]\n", b.addr), &["*"]);
+        let ask = move |line: &'static str| client(move || one(p, format!("{line} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap());
+        let star = ask("OPTIONS *").await;
+        assert_eq!((star.status, star.header("location").as_deref()), (308, Some("https://a.test:8443")), "{}", star.head);
+        let page = ask("OPTIONS /x?y").await;
+        assert_eq!((page.status, page.header("location").as_deref()), (308, Some("https://a.test:8443/x?y")));
+        let connect = ask("CONNECT a.test:443").await;
+        assert_eq!((connect.status, connect.header("location")), (501, None), "{}", connect.head);
+        assert!(b.seen.borrow().is_empty());
+    });
+}

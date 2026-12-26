@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use uniproxy_h1::{BodyKind, Request, check_host};
+use uniproxy_h1::{BodyKind, Method, Request, check_host};
 use uniproxy_route::{SiteId, is_suspicious_path};
 use uniproxy_rt as rt;
 use uniproxy_stick::StickKey;
@@ -88,6 +88,9 @@ fn https_redirect(d: &Deciding<'_>) -> Result<(), Halt> {
     {
         return Ok(());
     }
+    if d.parts.req.method == Method::Connect {
+        return Err(d.error(None, 501)); // as over HTTPS: there is no page to go to
+    }
     let host = host_without_port(d.target.host);
     // Without a valid host the Location could point to another host.
     if host.is_empty() || check_host(d.target.host).is_err() {
@@ -97,7 +100,10 @@ fn https_redirect(d: &Deciding<'_>) -> Result<(), Halt> {
     if port != 443 {
         location.push_str(&format!(":{port}"));
     }
-    location.push_str(&String::from_utf8_lossy(&d.target.origin));
+    // (`OPTIONS *` is about the server itself, which is an address without a path: RFC 9112 3.2.4.)
+    if d.target.origin.starts_with(b"/") {
+        location.push_str(&String::from_utf8_lossy(&d.target.origin));
+    }
     Err(d.answer(None, own_response(308, &[("location", &location)], d.close), d.close))
 }
 
