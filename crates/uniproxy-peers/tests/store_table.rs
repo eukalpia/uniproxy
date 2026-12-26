@@ -80,7 +80,7 @@ fn definition_rejects_bad_data_specs() {
             KeyType::Str,
             4,
             1,
-            vec![DataSpec::new(DataType::Gpt).with_nbelem(65)]
+            vec![DataSpec::new(DataType::Gpt).with_nbelem(101)]
         )
         .is_err()
     );

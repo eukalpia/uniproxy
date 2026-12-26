@@ -183,7 +183,7 @@ fn define_without_expire_is_a_protocol_error() {
 
 #[test]
 fn define_array_with_zero_or_too_many_elements_is_rejected() {
-    for n in [0u64, 65] {
+    for n in [0u64, 101] {
         let (mut b, _) = receiver();
         let body = define_body(1, b"t", 6, 4, 1 << 22, Some(1), &[22, n as u8]);
         b.feed(&frame(0x0a, 0x82, &body));
@@ -320,7 +320,8 @@ fn update_with_trailing_bytes_is_accepted() {
     // peers.c skips unknown trailing bytes after a message (forward compatibility).
     let (mut b, store) = receiver();
     b.feed(&frame(0x0a, 0x82, &matching_define(1)));
-    // id 1 (explicit), key "abcd", gpc0 = 5, Gpt = [1, 2], then two extra bytes.
+    // id 1 (explicit), key "abcd" (kept as "abc": the length of the keys counts a NUL), gpc0 = 5,
+    // Gpt = [1, 2], then two extra bytes.
     let body = [0, 0, 0, 1, 4, b'a', b'b', b'c', b'd', 5, 1, 2, 0xaa, 0xbb];
     let ev = b.feed(&frame(0x0a, 0x80, &body));
     assert!(
@@ -329,7 +330,7 @@ fn update_with_trailing_bytes_is_accepted() {
         "{ev:?}"
     );
     assert_eq!(
-        store.lock().unwrap().get(b"abcd").unwrap()[0],
+        store.lock().unwrap().get(b"abc").unwrap()[0],
         vec![Scalar::Uint(5)]
     );
 }
@@ -350,7 +351,7 @@ fn server_key_data_type_is_parsed_and_dropped() {
     b.feed(&frame(0x0a, 0x80, &upd));
     assert!(b.is_established());
     assert_eq!(
-        store.lock().unwrap().get(b"abcd").unwrap()[0],
+        store.lock().unwrap().get(b"abc").unwrap()[0],
         vec![Scalar::Uint(9)]
     );
 }

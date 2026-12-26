@@ -7,8 +7,9 @@ use crate::error::Error;
 pub const MAX_NAME_LEN: usize = 256;
 /// Longest string or binary key accepted for a table.
 pub const MAX_KEY_LEN: usize = 1024;
-/// Largest element count of an array data type (gpt, gpc, gpc_rate).
-pub const MAX_ARRAY_LEN: u32 = 64;
+/// Largest element count of an array data type (gpt, gpc, gpc_rate): that of the stick tables here and in
+/// HAProxy (`STKTABLE_MAX_DT_ARRAY_SIZE`).
+pub const MAX_ARRAY_LEN: u32 = 100;
 
 /// Key type of a table. Numbers are the network values of `peer_net_key_type` (peers.c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -461,6 +462,13 @@ impl TableDef {
             })
             .collect()
     }
+}
+
+/// A string key as a table of keys of `key_len` bytes keeps it: up to its first NUL, with room for one
+/// after it (HAProxy, `peer_treat_updatemsg`). Two strings that are the same here are one entry.
+pub fn string_key(key: &[u8], key_len: usize) -> &[u8] {
+    let end = key.iter().position(|&b| b == 0).unwrap_or(key.len());
+    &key[..end.min(key_len.saturating_sub(1))]
 }
 
 /// Table and peer names: 1 to 256 bytes, no spaces, no control characters.

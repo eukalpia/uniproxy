@@ -6,7 +6,7 @@
 use crate::error::Error;
 use crate::table::{
     DATA_TYPE_COUNT, DataType, Freq, KeyType, MAX_ARRAY_LEN, MAX_NAME_LEN, Scalar, StdType,
-    TableDef,
+    TableDef, string_key,
 };
 use crate::varint::{decode_varint, encode_varint};
 
@@ -425,7 +425,7 @@ pub fn parse_update(
             if n > layout.key_len as u64 {
                 return Err(Error::Malformed("key longer than table key"));
             }
-            c.bytes(n as usize)?.to_vec()
+            string_key(c.bytes(n as usize)?, layout.key_len).to_vec()
         }
         KeyType::Bin => c.bytes(layout.key_len)?.to_vec(),
         KeyType::Sint | KeyType::Ipv4 => c.bytes(4)?.to_vec(),

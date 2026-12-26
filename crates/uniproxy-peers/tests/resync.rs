@@ -114,3 +114,61 @@ fn an_update_after_one_that_is_not_sent_says_its_number() {
     assert_eq!(a.table_cursors()[0].acked, 20);
     assert_eq!(copy.lock().unwrap().len(), 20);
 }
+
+fn strings(key_len: usize) -> Shared {
+    let def = TableDef::new("t", KeyType::Str, key_len, 3_600_000, vec![DataSpec::new(DataType::Gpc0)]).unwrap();
+    Arc::new(Mutex::new(TableStore::with_capacity(def, 4)))
+}
+
+/// A string ends at its first NUL, and at one byte less than the length of the table's keys, as in the
+/// stick table itself: what is one entry there is one entry here.
+#[test]
+fn strings_that_are_the_same_key_are_one_entry() {
+    let (from, to) = (strings(5), strings(5));
+    let (mut a, mut b) = pair(&from, &to, 0);
+    for key in [&b"honest"[..4], b"b", b"c"] {
+        to.lock().unwrap().upsert(1_000, key, vec![vec![Scalar::Uint(9)]]).unwrap();
+    }
+    talk(&mut a, &mut b);
+    // The definition of the table, then updates with keys as this crate would not write them.
+    from.lock().unwrap().upsert(1_000, b"k", vec![vec![Scalar::Uint(1)]]).unwrap();
+    talk(&mut a, &mut b);
+    let mut told = Vec::new();
+    for (n, key) in [&b"k\0\x01"[..], b"k\0\x02", b"k\0\x03\x04", b"k\0\0\0\0", b"k"].into_iter().enumerate() {
+        let mut body = vec![key.len() as u8];
+        body.extend_from_slice(key);
+        body.push(n as u8 + 10);
+        let mut frame = vec![10, 0x81, body.len() as u8];
+        frame.extend(body);
+        told.extend(b.feed(&frame));
+    }
+    let store = to.lock().unwrap();
+    assert_eq!(store.snapshot().into_keys().collect::<Vec<_>>(), [&b"b"[..], b"c", b"hone", b"k"], "nothing was pushed out");
+    assert_eq!(store.get(b"k"), Some(vec![vec![Scalar::Uint(14)]]), "the last one counts");
+    assert!(told.iter().all(|e| matches!(e, Event::EntryUpdated { key, .. } if key == b"k")), "{told:?}");
+    drop(store);
+    // A key that fills the whole length has lost its last byte.
+    let mut frame = vec![10, 0x81, 7, 5];
+    frame.extend(b"hones");
+    frame.push(5);
+    b.feed(&frame);
+    assert_eq!(to.lock().unwrap().get(b"hone"), Some(vec![vec![Scalar::Uint(5)]]));
+    assert_eq!(to.lock().unwrap().len(), 4);
+}
+
+/// The longest arrays that a table may have (HAProxy: 100 elements).
+#[test]
+fn a_table_may_have_arrays_of_a_hundred_elements() {
+    let def = |n: u32| {
+        let arrays = vec![DataSpec::new(DataType::Gpt).with_nbelem(n), DataSpec::new(DataType::GpcRate).with_nbelem(n).with_period(1_000)];
+        TableDef::new("t", KeyType::Ipv4, 4, 3_600_000, arrays)
+    };
+    assert!(def(101).is_err());
+    let (full, empty) = [(); 2].map(|()| Arc::new(Mutex::new(TableStore::new(def(100).unwrap())))).into();
+    let values = vec![(0..100).map(Scalar::Uint).collect::<Vec<_>>(), vec![Scalar::Freq(Default::default()); 100]];
+    full.lock().unwrap().upsert(1_000, &[10, 0, 0, 1], values.clone()).unwrap();
+    let (mut a, mut b) = pair(&full, &empty, 0);
+    talk(&mut a, &mut b);
+    assert!(a.is_established() && b.is_established());
+    assert_eq!(empty.lock().unwrap().get(&[10, 0, 0, 1]).unwrap()[0], values[0]);
+}
