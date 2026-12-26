@@ -96,12 +96,27 @@ pub struct DataFilter {
     pub value: String,
 }
 
-/// `show table [<name> [filters] [key <key>]]`.
+/// Which entry of a table is meant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableKey {
+    /// `key <key>`, as it is typed.
+    Key(String),
+    /// `ptr <0x...>`, as `show table` prints it at the beginning of a line.
+    Ptr(u64),
+}
+
+impl From<&str> for TableKey {
+    fn from(key: &str) -> TableKey {
+        TableKey::Key(key.to_owned())
+    }
+}
+
+/// `show table [<name> [filters] [key <key> | ptr <ptr>]]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TableQuery {
     pub name: Option<String>,
     pub filters: Vec<DataFilter>,
-    pub key: Option<String>,
+    pub key: Option<TableKey>,
 }
 
 /// `<backend>/<server>`.
@@ -416,11 +431,11 @@ pub enum Command {
     ClearTable {
         name: String,
         filters: Vec<DataFilter>,
-        key: Option<String>,
+        key: Option<TableKey>,
     },
     SetTable {
         name: String,
-        key: String,
+        key: TableKey,
         data: Vec<(String, String)>,
     },
     ClearCounters(CounterScope),

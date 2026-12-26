@@ -176,6 +176,35 @@ fn clear_counters_server_resets_one_server_and_names_it_or_refuses() {
     assert_eq!(unknown_backend, "No such backend.\n");
 }
 
+/// `chkdown` is no counter of requests, and begins again all the same.
+#[test]
+fn clear_counters_forgets_how_often_a_server_went_down() {
+    let [before, one, again, all] = rt::block_on(async {
+        let r = start_tracking();
+        client(move || {
+            let downs = || {
+                let stat = api(r.admin, "show stat rb 4 -1", None);
+                let column = stat.lines().next().unwrap().split(',').position(|c| c == "chkdown").unwrap();
+                stat.lines().find(|l| l.starts_with("rb,s2,")).unwrap().split(',').nth(column).unwrap().to_owned()
+            };
+            let goes_down = || {
+                assert_eq!(api(r.admin, "set server rb/s2 health up", Some(TOKEN)), "");
+                assert_eq!(api(r.admin, "set server rb/s2 health down", Some(TOKEN)), "");
+                downs()
+            };
+            let before = goes_down();
+            api(r.admin, "clear counters server rb/s2", Some(TOKEN));
+            let one = downs();
+            let again = goes_down();
+            api(r.admin, "clear counters all", Some(TOKEN));
+            [before, one, again, downs()]
+        })
+        .await
+    });
+    assert!(before != "0" && again != "0", "{before} {again}");
+    assert_eq!([one, all], ["0", "0"]);
+}
+
 #[test]
 fn clear_counters_server_with_force_is_accepted() {
     let out = with_rig(|r| api(r.admin, &format!("clear counters server {} force", r.server), Some(TOKEN)));
@@ -415,7 +444,10 @@ fn a_disabled_frontend_takes_no_new_connections_until_enabled() {
         assert_eq!(off, "", "disable frontend is silent on success");
         let refused_while_off = !answered_within(r.front, Duration::from_millis(400));
         let status_off = frontend_cell(&api(r.admin, "show stat", None), "http", "status");
-        let enabled = api(r.admin, "enable frontend http", Some(TOKEN));
+        // By the number that the statistics give it.
+        let number = frontend_cell(&api(r.admin, "show stat", None), "http", "iid").unwrap();
+        assert_eq!(api(r.admin, "enable frontend #99", Some(TOKEN)), "No such frontend.\n");
+        let enabled = api(r.admin, &format!("enable frontend #{number}"), Some(TOKEN));
         let served_after = answered_within(r.front, Duration::from_secs(5));
         let status_on = frontend_cell(&api(r.admin, "show stat", None), "http", "status");
         (refused_while_off, status_off, enabled, served_after, status_on)

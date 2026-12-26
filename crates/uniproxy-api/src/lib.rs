@@ -57,7 +57,7 @@ pub use backend::{
 pub use command::{
     AdminState, BackendCmd, Command, CounterScope, DataFilter, ErrorSide, EventsOptions, Format, WaitCondition, FrontendCmd, HealthState, InfoOpts,
     MapCmd, MapEntry, MapKind, PromptChange, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
-    StatOpts, StatTarget, TableQuery, TrustOp, Weight,
+    StatOpts, StatTarget, TableKey, TableQuery, TrustOp, Weight,
 };
 pub use talk::{Raw, RawPayload, RawStep, Step, Talk};
 pub use exec::{MAX_SESSIONS_SHOWN, MAX_SHOW_BYTES, OF_OPERATORS, Response, Session, WAIT_USAGE, execute, execute_alone, is_left_out};

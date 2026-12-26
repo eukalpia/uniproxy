@@ -179,12 +179,12 @@ fn show_table_forms() {
             value: "10".into()
         }]
     );
-    assert_eq!(t.key.as_deref(), Some("10.0.0.1"));
+    assert_eq!(t.key, Some("10.0.0.1".into()));
 
     let Command::ShowTable(t) = one("show table tbl key abc") else {
         panic!()
     };
-    assert_eq!(t.key.as_deref(), Some("abc"));
+    assert_eq!(t.key, Some("abc".into()));
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn clear_and_set_table() {
     let Command::ClearTable { name, key, .. } = one("clear table tbl key 1.2.3.4") else {
         panic!()
     };
-    assert_eq!((name.as_str(), key.as_deref()), ("tbl", Some("1.2.3.4")));
+    assert_eq!((name.as_str(), key), ("tbl", Some("1.2.3.4".into())));
 
     assert_eq!(
         one("set table tbl key 1.2.3.4 data.conn_cnt 7 data.http_req_rate 3"),

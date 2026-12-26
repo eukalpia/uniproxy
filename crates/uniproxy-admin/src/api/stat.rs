@@ -68,6 +68,17 @@ pub(crate) fn each(proxies: &[Overview], put: &mut dyn FnMut(StatRow)) {
     }
 }
 
+/// The frontend whose `iid` is `number`.
+pub(crate) fn frontend_of(proxies: &[Overview], number: u32) -> Option<String> {
+    let (number, mut found) = (number.to_string(), None);
+    each(proxies, &mut |row| {
+        if row.get("iid") == Some(number.as_str()) && row.get("svname") == Some("FRONTEND") {
+            found = row.get("pxname").map(str::to_owned);
+        }
+    });
+    found
+}
+
 struct Out<'p> {
     put: &'p mut dyn FnMut(StatRow),
     mode: Mode,

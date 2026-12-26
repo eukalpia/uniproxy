@@ -1,12 +1,18 @@
 //! `show table`, `set table`, `clear table`: the names, filters and data of stick tables.
 
 use super::invalid;
-use crate::command::{Command, DataFilter, TableQuery};
+use crate::command::{Command, DataFilter, TableKey, TableQuery};
 
 const MAX_DATA_FILTERS: usize = 4;
 
-/// Parses `data.<type> <op> <value>` and `key <key>` filters, in any order.
-pub(super) fn parse_filters(rest: &[&str]) -> Result<(Vec<DataFilter>, Option<String>), Command> {
+/// The word after `ptr`.
+fn parse_ptr(text: Option<&&str>) -> Result<TableKey, Command> {
+    let digits = text.and_then(|t| t.strip_prefix("0x")).ok_or_else(|| invalid("Pointer expected (0xffff notation)"))?;
+    u64::from_str_radix(digits, 16).map(TableKey::Ptr).map_err(|_| invalid("Malformed ptr."))
+}
+
+/// Parses `data.<type> <op> <value>`, `key <key>` and `ptr <ptr>` filters, in any order.
+pub(super) fn parse_filters(rest: &[&str]) -> Result<(Vec<DataFilter>, Option<TableKey>), Command> {
     let mut filters = Vec::new();
     let mut key = None;
     let mut i = 0;
@@ -39,7 +45,10 @@ pub(super) fn parse_filters(rest: &[&str]) -> Result<(Vec<DataFilter>, Option<St
             let Some(k) = rest.get(i + 1) else {
                 return Err(invalid("'key' expects a key value."));
             };
-            key = Some((*k).to_string());
+            key = Some(TableKey::from(*k));
+            i += 2;
+        } else if tok == "ptr" {
+            key = Some(parse_ptr(rest.get(i + 1))?);
             i += 2;
         } else {
             return Err(invalid(format!("Unexpected argument '{tok}'.")));
@@ -50,7 +59,7 @@ pub(super) fn parse_filters(rest: &[&str]) -> Result<(Vec<DataFilter>, Option<St
 
 pub(super) fn parse_show_table(rest: &[&str]) -> Command {
     let (name, tail) = match rest.first() {
-        Some(&first) if first != "key" && !first.starts_with("data.") => {
+        Some(&first) if !matches!(first, "key" | "ptr") && !first.starts_with("data.") => {
             (Some(first.to_string()), &rest[1..])
         }
         _ => (None, rest),
@@ -63,12 +72,11 @@ pub(super) fn parse_show_table(rest: &[&str]) -> Command {
 
 pub(super) fn parse_set_table(name: &str, rest: &[&str]) -> Command {
     let (key, pairs) = match rest {
-        ["key", key, pairs @ ..] => (*key, pairs),
-        ["ptr", ..] => {
-            return Command::Unsupported {
-                name: "set table ptr".into(),
-            };
-        }
+        ["key", key, pairs @ ..] => (TableKey::from(*key), pairs),
+        ["ptr", rest @ ..] => match parse_ptr(rest.first()) {
+            Ok(ptr) => (ptr, rest.get(1..).unwrap_or_default()),
+            Err(e) => return e,
+        },
         _ => return invalid("'set table' expects <table> key <key> [data.<type> <value>]*."),
     };
     if pairs.len() % 2 != 0 {
@@ -86,7 +94,7 @@ pub(super) fn parse_set_table(name: &str, rest: &[&str]) -> Command {
     }
     Command::SetTable {
         name: name.into(),
-        key: key.into(),
+        key,
         data,
     }
 }

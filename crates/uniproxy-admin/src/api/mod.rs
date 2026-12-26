@@ -382,7 +382,10 @@ impl Backend for Api<'_> {
             CounterScope::All => {
                 for p in &self.admin.proxies {
                     p.stats.clear_all();
-                    p.backends.iter().for_each(|b| b.pool.clear_queued_most());
+                    for b in &p.backends {
+                        b.pool.clear_queued_most();
+                        b.pool.servers().iter().for_each(|s| s.clear_past());
+                    }
                 }
                 Ok(())
             }
@@ -392,6 +395,7 @@ impl Backend for Api<'_> {
                 if let Some(tally) = found.tally() {
                     tally.clear();
                 }
+                found.clear_past();
                 Ok(())
             }
         }
@@ -399,6 +403,9 @@ impl Backend for Api<'_> {
 
     fn frontend(&mut self, name: &str) -> Option<&mut dyn FrontendControl> {
         let admin = self.admin;
+        // `#<id>`, as `show stat` numbers them.
+        let by_number = numbered(name).and_then(|n| stat::frontend_of(&admin.proxies, n));
+        let name = by_number.as_deref().unwrap_or(name);
         // A frontend that was shut is gone for the runtime API, as it is for the statistics.
         let gate = admin.proxies.iter().flat_map(|p| &p.frontends).find(|g| g.name() == name && !g.is_shut())?;
         Some(self.frontend.insert(FrontendCtl(gate.clone())))

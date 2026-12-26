@@ -586,6 +586,11 @@ impl Server {
         CheckLayer::from_u8(self.checked.load(Relaxed))
     }
 
+    /// Forgets how many checks have failed and how often it went down.
+    pub fn clear_past(&self) {
+        self.history.clear();
+    }
+
     pub fn past(&self) -> Past {
         self.history.read(monotonic_ms())
     }

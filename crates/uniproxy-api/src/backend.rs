@@ -345,6 +345,17 @@ pub trait StickTable {
     fn entry(&self, key: &str) -> Option<TableEntry> {
         self.entries().into_iter().find(|e| e.key == key)
     }
+    /// The entry that `show table` prints with this number.
+    fn entry_at(&self, ptr: u64) -> Option<TableEntry> {
+        let (ptr, mut found) = (format!("0x{ptr:016x}"), None);
+        self.for_each_entry(&mut |e| {
+            if e.ptr == ptr {
+                found = Some(e);
+            }
+            found.is_none()
+        });
+        found
+    }
     /// Streams entries to `f` until exhausted or `f` returns `false`, so bounded commands do not
     /// have to allocate the whole table at once.
     fn for_each_entry(&self, f: &mut dyn FnMut(TableEntry) -> bool) {
@@ -357,6 +368,10 @@ pub trait StickTable {
     /// Creates or updates the entry for `key` with the given `<type> <value>` pairs (the
     /// `data.` prefix already removed).
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String>;
+    /// The same for an entry whose key is as `entries` prints it.
+    fn set_printed(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String> {
+        self.set(key, data)
+    }
     /// Removes the entry for `key`, as `entries` prints it. Returns false when there was none.
     fn remove(&mut self, key: &str) -> bool;
     /// Removes the entries that `is_doomed` names. A table that is large does it while it looks at them,

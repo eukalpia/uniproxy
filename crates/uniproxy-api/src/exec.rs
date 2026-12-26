@@ -20,9 +20,9 @@ pub use session::Session;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::backend::{Backend, TableEntry, TableValue, not_implemented};
+use crate::backend::{Backend, StickTable, TableEntry, TableValue, not_implemented};
 use crate::command::{
-    Command, CounterScope, DataFilter, FrontendCmd, ServerCmd, ServerRef, StatOpts,
+    Command, CounterScope, DataFilter, FrontendCmd, ServerCmd, ServerRef, StatOpts, TableKey,
 };
 use crate::level::Level;
 use crate::model::{DATA_TYPES, ProxyKind, StatRow, TableSummary};
@@ -305,14 +305,21 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             }
         }
         Command::ClearTable { name, filters, key } => {
-            clear_table(name, filters, key.as_deref(), backend)
+            clear_table(name, filters, key.as_ref(), backend)
         }
         Command::SetTable { name, key, data } => match backend.table(name) {
             None => Response::err("No such table\n"),
-            Some(t) => match t.set(key, data) {
-                Ok(()) => Response::ok(""),
-                Err(e) => Response::err(with_newline(e)),
-            },
+            Some(t) => {
+                let set = match key {
+                    TableKey::Key(key) => t.set(key, data),
+                    TableKey::Ptr(_) => match entry_of(t, key) {
+                        Ok(Some(e)) => t.set_printed(&e.key, data),
+                        Ok(None) => Ok(()),
+                        Err(why) => Err(why.into()),
+                    },
+                };
+                set.map_or_else(|e| Response::err(with_newline(e)), |()| Response::ok(""))
+            }
         },
 
         Command::ClearCounters(scope) => {
@@ -572,7 +579,11 @@ fn show_table(query: &crate::command::TableQuery, level: Level, backend: &mut dy
         return Response::ok(out);
     }
     if let Some(k) = &query.key {
-        if let Some(entry) = table.entry(k)
+        let entry = match entry_of(table, k) {
+            Ok(entry) => entry,
+            Err(why) => return Response::err(why),
+        };
+        if let Some(entry) = entry
             && filters_match(&entry.data, &query.filters)
         {
             out.push_str(&entry_line(&entry));
@@ -643,7 +654,15 @@ fn check_filters(filters: &[DataFilter], summary: &TableSummary, what: &str) -> 
 
 /// `clear table <name>`: everything without arguments, else the entries that match the key and
 /// the data filters (all of them when given).
-fn clear_table(name: &str, filters: &[DataFilter], key: Option<&str>, backend: &mut dyn Backend) -> Response {
+/// The entry that a command names. A key may have none, and a pointer has been read from a list.
+fn entry_of(table: &dyn StickTable, key: &TableKey) -> Result<Option<TableEntry>, &'static str> {
+    match key {
+        TableKey::Key(key) => Ok(table.entry(key)),
+        TableKey::Ptr(ptr) => table.entry_at(*ptr).map(Some).ok_or("No entry can be found matching ptr.\n"),
+    }
+}
+
+fn clear_table(name: &str, filters: &[DataFilter], key: Option<&TableKey>, backend: &mut dyn Backend) -> Response {
     let Some(table) = backend.table(name) else {
         return Response::err("No such table\n");
     };
@@ -659,8 +678,10 @@ fn clear_table(name: &str, filters: &[DataFilter], key: Option<&str>, backend: &
         table.remove_those(&mut |e| filters_match(&e.data, filters));
         return Response::ok("");
     };
-    if let Some(e) = table.entry(key).filter(|e| filters_match(&e.data, filters)) {
-        table.remove(&e.key);
+    match entry_of(table, key) {
+        Err(why) => return Response::err(why),
+        Ok(Some(e)) if filters_match(&e.data, filters) => _ = table.remove(&e.key),
+        Ok(_) => {}
     }
     Response::ok("")
 }
