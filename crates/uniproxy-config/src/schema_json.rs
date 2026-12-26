@@ -9,6 +9,7 @@ mod dns;
 mod log_profile;
 mod health;
 mod http3;
+mod listen_more;
 mod log_forward;
 mod mail;
 mod rings;
@@ -63,6 +64,7 @@ fn listen_object(web: bool) -> Value {
         "group": { "type": ["string", "integer"], "description": "Группа файла unix-сокета." }
     });
     if web {
+        props["address"] = listen_more::addresses();
         props["proxy_protocol"] = json!({ "anyOf": [{ "enum": ["accept"] }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента." });
         props["max_connections"] = count_schema("Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.");
         props["max_connections_per_second"] = count_schema("Новых соединений через этот listener за секунду. По умолчанию без предела.");
@@ -440,12 +442,13 @@ fn tcp_schema() -> Value {
 
 fn listen_schema() -> Value {
     object(json!({
-        "http": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
-        "https": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
+        "http": { "anyOf": [{ "enum": ["off"] }, listen_more::addresses(), listen_object(true)] },
+        "https": { "anyOf": [{ "enum": ["off"] }, listen_more::addresses(), listen_object(true)] },
+        "more": listen_more::schema(listen_object(true)),
         "http3": http3::listen_schema(),
         "admin": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, admin_listen_object()] },
         "acls": { "$ref": "#/$defs/acls", "description": "Именованные ACL для tcp_request и quic_initial." },
-        "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила о клиенте до первого запроса, для всех слушателей сайтов: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS)." },
+        "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила о клиенте до первого запроса, для http, https и http3: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS)." },
         "quic_initial": { "type": "array", "items": { "type": "string" }, "description": "Правила о первом пакете клиента HTTP/3, до рукопожатия: accept, reject, dgram-drop, send-retry." }
     }), &[])
 }

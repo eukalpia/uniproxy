@@ -673,14 +673,15 @@ pub(super) fn check_refs(
     }
 
     for site in sites {
+        let key = &*site.key();
         let site_has_servers = site.routes.iter().any(|r| r.action.proxy().is_some_and(|p| !p.backends.is_empty()));
         for r in &site.spoe {
             let pos = Pos { line: r.line, col: r.col };
             let Some(engine) = engines.iter().find(|e| e.name == r.text) else {
-                d.err(pos, format!("сайт \"{}\": неизвестный SPOE-движок \"{}\"", site.host, r.text), Some("объявите его в блоке spoe верхнего уровня".into()));
+                d.err(pos, format!("сайт \"{}\": неизвестный SPOE-движок \"{}\"", key, r.text), Some("объявите его в блоке spoe верхнего уровня".into()));
                 continue;
             };
-            check_site_events(d, &site.host, engine, pos, site_has_servers);
+            check_site_events(d, key, engine, pos, site_has_servers);
         }
         for route in &site.routes {
             let route_has_servers = route.action.proxy().is_some_and(|p| !p.backends.is_empty());
@@ -689,16 +690,16 @@ pub(super) fn check_refs(
                 if let Some(first) = site.spoe.iter().find(|s| s.text == r.text) {
                     d.err(
                         pos,
-                        format!("маршрут сайта \"{}\": SPOE-движок \"{}\" уже подключён к самому сайту", site.host, r.text),
+                        format!("маршрут сайта \"{}\": SPOE-движок \"{}\" уже подключён к самому сайту", key, r.text),
                         Some(first_at(Pos { line: first.line, col: first.col })),
                     );
                     continue;
                 }
                 let Some(engine) = engines.iter().find(|e| e.name == r.text) else {
-                    d.err(pos, format!("маршрут сайта \"{}\": неизвестный SPOE-движок \"{}\"", site.host, r.text), Some("объявите его в блоке spoe верхнего уровня".into()));
+                    d.err(pos, format!("маршрут сайта \"{}\": неизвестный SPOE-движок \"{}\"", key, r.text), Some("объявите его в блоке spoe верхнего уровня".into()));
                     continue;
                 };
-                check_route_events(d, &site.host, engine, pos, route_has_servers);
+                check_route_events(d, key, engine, pos, route_has_servers);
             }
         }
     }

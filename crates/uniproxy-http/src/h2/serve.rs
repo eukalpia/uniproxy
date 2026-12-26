@@ -215,7 +215,7 @@ mod tests {
             let peer: SocketAddr = ([127, 0, 0, 1], 40000).into();
             let local: SocketAddr = ([127, 0, 0, 1], 80).into();
             let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
-            let conn = ClientConn::of(guest, rt::now(), Session::unlisted(peer.into()));
+            let conn = ClientConn::of(crate::FrontId::HTTP, guest, rt::now(), Session::unlisted(peer.into()));
             let link = Link::new(Connection::server(Settings::default()), Client::new(worker, conn), rt::now(), None);
 
             // Exercise the `Request::of == None` rejection path in `Client::head` for 101 open streams.

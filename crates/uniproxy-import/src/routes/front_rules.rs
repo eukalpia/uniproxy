@@ -1,7 +1,7 @@
-//! `tcp-request connection` and `session` of the HTTP frontends. All sites share their listeners, so
-//! the rules are one list (`listen.tcp_request`). Where frontends have rules of their own, each rule
-//! says which listener it is for. The rules of `quic-initial` (`listen.quic_initial`) are those of
-//! the one HTTP/3 listener.
+//! `tcp-request connection` and `session` of the HTTP frontends. The sites on the main addresses share
+//! them, so the rules are one list (`listen.tcp_request`). Where frontends have rules of their own, each
+//! rule says which listener it is for. The rules of `quic-initial` (`listen.quic_initial`) are those of
+//! the one HTTP/3 listener. An address of `listen.more` has the rules of its own frontends.
 
 use std::collections::HashSet;
 
@@ -11,7 +11,7 @@ use uniproxy_core::front_rules::FrontRules as Compiled;
 use super::rules::{rule_text, select_acls};
 use super::tcp::locate;
 use super::validate::check_auth;
-use crate::interp::{Ctx, Mode, Proxy};
+use crate::interp::{Ctx, Proxy};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrontRules {
@@ -30,10 +30,10 @@ struct Front<'a> {
     rules: Vec<RuleText>,
 }
 
-/// `quic_listens`: there is a listener for the frontends with `bind quic4@...`.
-pub(super) fn of(proxies: &[Proxy], quic_listens: bool, lists: &HashSet<String>, cx: &mut Ctx<'_>) -> FrontRules {
-    let is_front = |p: &&Proxy| p.is_frontend() && p.mode == Mode::Http && !(p.binds.is_empty() && p.quic.is_empty());
-    let fronts: Vec<Front<'_>> = proxies.iter().filter(is_front).map(|p| front(p, cx)).collect();
+/// Those of the main addresses. `mains`: the frontends there, with whether each is on `listen.http` and
+/// whether it is on `listen.https`. `quic_listens`: there is a listener for those with `bind quic4@...`.
+pub(super) fn of(mains: &[(&Proxy, (bool, bool))], quic_listens: bool, lists: &HashSet<String>, cx: &mut Ctx<'_>) -> FrontRules {
+    let fronts: Vec<Front<'_>> = mains.iter().map(|(p, on)| front(p, *on, cx)).collect();
     let Some(rules) = one_list(&fronts, cx) else { return FrontRules::default() };
     let first_of_quic = quic_front(&fronts, quic_listens, cx);
     let quic: Vec<RuleText> = first_of_quic.iter().flat_map(|p| &p.quic_rules).map(|r| rule_text(&r.text, r.line)).collect();
@@ -49,6 +49,12 @@ pub(super) fn of(proxies: &[Proxy], quic_listens: bool, lists: &HashSet<String>,
         }
     }
     FrontRules { acls, rules, quic }
+}
+
+/// Those of an address of `listen.more`, for all of its frontends.
+pub(super) fn of_address(proxies: &[&Proxy], lists: &HashSet<String>, cx: &mut Ctx<'_>) -> FrontRules {
+    let mains: Vec<_> = proxies.iter().map(|p| (*p, (true, false))).collect();
+    of(&mains, false, lists, cx)
 }
 
 /// The frontend whose `quic-initial` rules are those of the HTTP/3 listener. All that share it must
@@ -70,7 +76,7 @@ fn quic_front<'a>(fronts: &[Front<'a>], quic_listens: bool, cx: &mut Ctx<'_>) ->
     Some(first)
 }
 
-fn front<'a>(proxy: &'a Proxy, cx: &mut Ctx<'_>) -> Front<'a> {
+fn front<'a>(proxy: &'a Proxy, (http, https): (bool, bool), cx: &mut Ctx<'_>) -> Front<'a> {
     let mut rules = Vec::new();
     for r in &proxy.tcp_rules {
         match r.text.split_whitespace().next() {
@@ -78,10 +84,9 @@ fn front<'a>(proxy: &'a Proxy, cx: &mut Ctx<'_>) -> Front<'a> {
             _ => cx.diags.error(r.line, "tcp-request content и inspect-delay в HTTP-фронтенде не переносятся: то же делают правила http-request"),
         }
     }
-    let has = |ssl: bool| proxy.binds.iter().any(|b| b.ssl == ssl);
     let mut listeners = Vec::new();
-    listeners.extend(has(false).then_some(HTTP));
-    listeners.extend((has(true) || !proxy.quic.is_empty()).then_some(HTTPS));
+    listeners.extend(http.then_some(HTTP));
+    listeners.extend(https.then_some(HTTPS));
     Front { proxy, listeners, rules }
 }
 
@@ -99,7 +104,7 @@ fn one_list(fronts: &[Front<'_>], cx: &mut Ctx<'_>) -> Option<Vec<RuleText>> {
         for b in &fronts[i + 1..] {
             if a.listeners.iter().any(|name| b.listeners.contains(name)) {
                 let line = b.rules.iter().chain(&a.rules).map(|r| r.line).next().unwrap_or(b.proxy.line);
-                cx.diags.error(line, "у фронтендов с одним адресом разные tcp-request: UniProxy держит один набор listen.tcp_request");
+                cx.diags.error(line, "у фронтендов с одним адресом разные tcp-request: UniProxy держит один набор listen.tcp_request на адрес");
                 return None;
             }
         }

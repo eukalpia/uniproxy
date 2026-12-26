@@ -9,6 +9,7 @@ use uniproxy_rt::overload;
 
 use super::Owned;
 use super::recode::{Bounds, Change, Recoded, Recoder};
+use crate::frontend::FrontId;
 use crate::service::{HttpService, ProxyRoute};
 
 /// Bodies being compressed right now in the process (each holds a few hundred KiB).
@@ -53,7 +54,7 @@ fn encoder(svc: &HttpService, policy: &Policy, algo: Algo) -> Option<Coding> {
         return None;
     }
     let level = policy.level.map_or(algo.default_level(), |l| algo.clamp_level(l));
-    Some(Coding { encoder: uniproxy_compress::Encoder::new(algo, level), global: svc.gate(false).global().clone() })
+    Some(Coding { encoder: uniproxy_compress::Encoder::new(algo, level), global: svc.gate(FrontId::HTTP).global().clone() })
 }
 
 /// Which bodies of a route are opened (`decompress`).
@@ -167,7 +168,7 @@ fn request_recoding<'a>(svc: &HttpService, route: &ProxyRoute, headers: &[Header
 /// Whether the limits let one more body be compressed now.
 fn is_affordable(svc: &HttpService) -> bool {
     let busy = 100 - overload::idle_here();
-    busy <= svc.opts.max_compression_cpu && svc.gate(false).global().may_compress()
+    busy <= svc.opts.max_compression_cpu && svc.gate(FrontId::HTTP).global().may_compress()
 }
 
 impl Drop for Coding {

@@ -17,6 +17,7 @@ use uniproxy_h1::{Header, check_host};
 use uniproxy_rules::ClientEdits;
 
 use crate::ctx::ConnInfo;
+use crate::frontend::FrontId;
 use crate::stick::StickState;
 use crate::txn::{SessionBox, SessionVars};
 
@@ -41,6 +42,8 @@ impl Speaks {
 /// A client connection, shared by its requests (`Rc`: they never leave the thread).
 #[derive(Clone, Debug)]
 pub(crate) struct ClientConn {
+    /// The address that it has come to, which says what sites its requests may be for.
+    pub front: FrontId,
     /// The client address: the other end of the connection, or the one that a PROXY header or
     /// a trusted proxy gave.
     pub peer: Addr,
@@ -97,20 +100,21 @@ pub(crate) fn canonical_ends(ends: Ends) -> Ends {
 
 impl ClientConn {
     /// A plain HTTP/1 connection of a client that was let in.
-    pub(crate) fn of(guest: Guest, accepted: Instant, session: Session) -> ClientConn {
+    pub(crate) fn of(front: FrontId, guest: Guest, accepted: Instant, session: Session) -> ClientConn {
         // The `do-log` calls of connection rules of a site are not written (TCP listeners only).
         let Guest { ends, vars, stick, expects_proxy: _, asked: _ } = guest;
         ClientConn {
             vars: Rc::new(SessionBox { vars, spoe_done: None }.into()),
             stick,
-            ..ClientConn::plain(ends, accepted, session)
+            ..ClientConn::plain(front, ends, accepted, session)
         }
     }
 
     /// A plain HTTP/1 connection.
-    pub(crate) fn plain(ends: Ends, accepted: Instant, session: Session) -> ClientConn {
+    pub(crate) fn plain(front: FrontId, ends: Ends, accepted: Instant, session: Session) -> ClientConn {
         let ends = canonical_ends(ends);
         ClientConn {
+            front,
             peer: ends.client,
             local: ends.local,
             tls: None,
@@ -231,7 +235,7 @@ mod tests {
         let nets = trusted.iter().map(|(a, p)| IpNet::new(a.parse().unwrap(), *p).unwrap()).collect();
         let hs: Vec<Header<'_>> = headers.iter().map(|(n, v)| Header { name: n.as_bytes(), value: v.as_bytes() }).collect();
         let ends = Ends { client: peer.parse().unwrap(), local: None };
-        Rc::new(ClientConn::plain(ends, Instant::now(), Session::unlisted(ends.client))).of_request(&hs, &Trusted { nets, unix: true })
+        Rc::new(ClientConn::plain(FrontId::HTTP, ends, Instant::now(), Session::unlisted(ends.client))).of_request(&hs, &Trusted { nets, unix: true })
     }
 
     const TEN: &[(&str, u8)] = &[("10.0.0.0", 8)];
@@ -298,7 +302,7 @@ mod tests {
     fn ipv4_mapped_peer_and_local_addresses_are_canonicalized_on_entry() {
         let mapped: Addr = "[::ffff:203.0.113.5]:4000".parse().unwrap();
         let local: Addr = "[::ffff:10.0.0.1]:443".parse().unwrap();
-        let conn = ClientConn::plain(Ends { client: mapped, local: Some(local) }, Instant::now(), Session::unlisted(mapped));
+        let conn = ClientConn::plain(FrontId::HTTP, Ends { client: mapped, local: Some(local) }, Instant::now(), Session::unlisted(mapped));
         assert_eq!(conn.peer, "203.0.113.5:4000".parse().unwrap());
         assert_eq!(conn.local, Some("10.0.0.1:443".parse().unwrap()));
 

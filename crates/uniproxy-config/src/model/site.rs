@@ -1,5 +1,6 @@
 //! Сайт: хост, TLS, сжатие, кэш.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -15,6 +16,8 @@ use super::tls::{ClientAuth, TlsMode};
 pub struct Site {
     /// Имя хоста в нижнем регистре, например `example.com` или `*.example.com`.
     pub host: String,
+    /// На каком из `listen.more` он стоит (`"example.com@имя"`). `None`: на главных адресах.
+    pub listener: Option<String>,
     /// По умолчанию `Auto`.
     pub tls: TlsMode,
     /// Ограничение частоты запросов. `None` значит без ограничения.
@@ -62,6 +65,17 @@ pub struct Site {
     pub forward_auth: super::forward_auth::AuthUse,
     /// `tracing` маршрутов без своего: `None` — как у всех.
     pub tracing: Option<super::tracing::TraceUse>,
+}
+
+impl Site {
+    /// Как в ключе блока `sites`: `example.com` или `example.com@internal`. Двух сайтов с одним ключом
+    /// нет, а с одним именем хоста — могут быть.
+    pub fn key(&self) -> Cow<'_, str> {
+        match &self.listener {
+            None => Cow::Borrowed(&self.host),
+            Some(listener) => Cow::Owned(format!("{}@{listener}", self.host)),
+        }
+    }
 }
 
 /// Сжатие ответов (`compress: on` или блок).

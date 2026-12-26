@@ -96,14 +96,16 @@ pub(super) fn fields<'n>(d: &mut Diags, node: &'n Node, allowed: &[&str]) -> Opt
     Some(entries)
 }
 
+/// The one of `names` that `word` is a misspelling of.
+pub(super) fn nearest<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
+    let best = names.iter().map(|n| (edit_distance(word, n), *n)).min_by_key(|(dist, _)| *dist);
+    best.filter(|(dist, _)| *dist <= 2).map(|(_, name)| name)
+}
+
 fn unknown_key(d: &mut Diags, entry: &Entry, allowed: &[&str]) {
-    let best = allowed
-        .iter()
-        .map(|a| (edit_distance(&entry.key, a), *a))
-        .min_by_key(|(dist, _)| *dist);
-    let hint = match best {
-        Some((dist, name)) if dist <= 2 => format!("может быть, \"{name}\"?"),
-        _ => format!("допустимые ключи: {}", allowed.join(", ")),
+    let hint = match nearest(&entry.key, allowed) {
+        Some(name) => format!("может быть, \"{name}\"?"),
+        None => format!("допустимые ключи: {}", allowed.join(", ")),
     };
     d.err(
         entry.key_pos,

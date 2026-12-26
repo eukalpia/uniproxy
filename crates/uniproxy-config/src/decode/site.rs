@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::error::{Diags, Pos, first_at};
+use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::{Entry, Node};
 use crate::value::{self, ValueError};
@@ -19,6 +19,7 @@ use super::files::{check_context, decode_files, file_only};
 use super::options::decode_site_options;
 use super::proxy::decode_proxy;
 use super::health::Named;
+use super::listen_more::{listener_name, repeated, split_key};
 use super::route::decode_routes;
 use super::rules::{decode_acls, decode_header_rules, decode_rule_list};
 use super::forward_auth::decode_forward_auth;
@@ -69,24 +70,22 @@ pub(super) fn decode_sites(d: &mut Diags, node: &Node, named: &[Named]) -> Vec<S
     let mut seen: HashMap<String, Pos> = HashMap::new();
     let mut sites = Vec::new();
     for entry in entries {
-        let host = match normalize_host(&entry.key) {
-            Ok(h) => h,
+        let (host, listener) = split_key(&entry.key);
+        let (host, listener) = match normalize_host(host).and_then(|h| Ok((h, listener.map(listener_name).transpose()?))) {
+            Ok(both) => both,
             Err(e) => {
                 d.err(entry.key_pos, e.message, e.hint);
                 continue;
             }
         };
-        if let Some(first) = seen.get(&host) {
-            d.err(
-                entry.key_pos,
-                format!("сайт \"{host}\" уже объявлен"),
-                Some(first_at(*first)),
-            );
+        let key = listener.as_ref().map_or_else(|| host.clone(), |l| format!("{host}@{l}"));
+        if let Some(first) = seen.get(&key) {
+            repeated(d, entry.key_pos, &key, *first);
             continue;
         }
-        seen.insert(host.clone(), entry.key_pos);
+        seen.insert(key, entry.key_pos);
         if let Some(site) = decode_site(d, host, entry.key_pos, &entry.value, named) {
-            sites.push(site);
+            sites.push(Site { listener, ..site });
         }
     }
     sites
@@ -229,6 +228,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         cache: cache?,
         client_auth: client_auth?,
         host,
+        listener: None,
         tls: tls?,
         rate_limit: rate_limit?,
         routes: routes?,

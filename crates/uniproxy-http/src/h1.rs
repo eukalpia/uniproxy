@@ -20,6 +20,7 @@ use crate::client_conn::{ClientConn, Speaks};
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet, Source};
 use crate::fields::Room;
+use crate::frontend::FrontId;
 use crate::files::{Quick, post_parts, send_file, send_parts};
 use crate::io::{self, WORTH_A_PIPE, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_soon, send, send_bytes};
 use crate::reply::{self, Halt, Over, OwnReply, Shared};
@@ -387,20 +388,19 @@ fn refused(w: &Worker, conn: &ClientConn, head: &[u8], error: H1Error) -> Halt {
 /// A client connection counted in the statistics while it is open.
 pub(crate) struct Counted {
     w: Rc<Worker>,
-    frontend: uniproxy_stats::FrontendId,
+    front: FrontId,
 }
 
 impl Counted {
     pub(crate) fn open(w: &Rc<Worker>, conn: &ClientConn) -> Counted {
-        let frontend = w.frontend(conn);
-        w.stats.frontend(frontend).connection_opened(w.svc.stats.now_ms());
-        Counted { w: w.clone(), frontend }
+        w.counters(conn.front).connection_opened(w.svc.stats.now_ms());
+        Counted { w: w.clone(), front: conn.front }
     }
 }
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        self.w.stats.frontend(self.frontend).connection_closed();
+        self.w.counters(self.front).connection_closed();
     }
 }
 

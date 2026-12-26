@@ -17,6 +17,7 @@ use uniproxy_rt::{self as rt, PathState, ThreadCtx};
 
 use super::link::Link;
 use crate::client_conn::{ClientConn, Speaks};
+use crate::frontend::FrontId;
 use crate::h1::Counted;
 use crate::mux::{Client, attend};
 use crate::service::Worker;
@@ -38,7 +39,7 @@ pub fn serve_http3(listener: &Listener, thread: &ThreadCtx, worker: Rc<Worker>) 
 
 async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
     let _alive = rt::AcceptLoop::enter();
-    let door = Door::of(worker.svc.gate(true));
+    let door = Door::of(worker.svc.gate(FrontId::HTTPS));
     loop {
         let next = match closing.until(pin!(endpoint.accept())).await {
             Some(next) => next,
@@ -52,7 +53,7 @@ async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, fu
             None => return,
             Some(Ok(quic)) => Rc::new(quic),
             Some(Err(Failed { from, to, why })) => {
-                worker.lost(Ends { client: from.into(), local: Some(to.into()) }, true, handshake_error(&why));
+                worker.lost(Ends { client: from.into(), local: Some(to.into()) }, FrontId::HTTPS, handshake_error(&why));
                 continue;
             }
         };
@@ -66,7 +67,7 @@ async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, fu
         full.set(true);
         // Nobody can wait here as long as with HTTPS, where the system keeps the queue. A client that is let go
         // knows that none of its requests was served, and goes on with HTTPS.
-        let admitted = rt::timeout(quic.patience(), worker.admit(true, Wire::NewOver(&way), ends, &uniproxy_config::model::AcceptProxy::No)).await;
+        let admitted = rt::timeout(quic.patience(), worker.admit(FrontId::HTTPS, Wire::NewOver(&way), ends, &uniproxy_config::model::AcceptProxy::No)).await;
         full.set(false);
         // (There is only one way to end a connection of QUIC, whatever the rule asks for.)
         let Ok(Ok((place, guest))) = admitted else {
@@ -147,7 +148,7 @@ fn known(quic: &Connection, guest: Guest, session: Session) -> ClientConn {
         tls: Some(Rc::new(tls)),
         speaks: Speaks::Http3,
         ready: rt::now(),
-        ..ClientConn::of(guest, quic.since(), session)
+        ..ClientConn::of(FrontId::HTTPS, guest, quic.since(), session)
     }
 }
 

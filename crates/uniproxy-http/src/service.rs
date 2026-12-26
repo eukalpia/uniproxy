@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_config::Config;
-use uniproxy_config::model::{Action, Address, CloseSpread, RateKey};
+use uniproxy_config::model::{Action, Address, CloseSpread, RateKey, Site};
 use uniproxy_core::greeting::Ends;
 use uniproxy_core::health::Checks;
 use uniproxy_core::lb::{Addrs, Algo, Picker, Pool};
@@ -18,6 +18,7 @@ use uniproxy_route::Router;
 
 use uniproxy_stick::{RateLimiter, StickKey};
 
+use crate::frontend::{FrontId, Frontend};
 use crate::pool::IdlePool;
 use crate::stats_page::{Office, StatsRoute};
 
@@ -313,31 +314,16 @@ pub(crate) struct SiteLimit {
     pub key: RateKey,
 }
 
-/// Stats ids, decided at config load.
-pub(crate) struct StatIds {
-    pub http: uniproxy_stats::FrontendId,
-    pub https: uniproxy_stats::FrontendId,
-    /// Per route (by `RouteId::index`); redirects get a backend too (for counts).
-    pub backends: Vec<uniproxy_stats::BackendId>,
-}
-
-/// What the `bind` line of a frontend says of itself: its number and its name (`so_id`, `so_name`).
-pub(crate) struct Listener {
-    pub id: u32,
-    pub name: Option<String>,
-}
-
 pub struct HttpService {
     pub(crate) stats: Arc<uniproxy_stats::Registry>,
     /// The routes to servers, for the statistics and the runtime API.
     pub(crate) backends: Vec<overview::Backend>,
-    pub(crate) ids: StatIds,
+    /// The counters of each route (by `RouteId::index`); redirects have some too.
+    pub(crate) backend_ids: Vec<uniproxy_stats::BackendId>,
     pub(crate) router: Router,
     pub(crate) routes: Vec<RouteRt>,
-    /// The plain-HTTP and the HTTPS frontend, in that order.
-    pub(crate) gates: [Arc<uniproxy_core::gate::Gate>; 2],
-    /// The listener of each frontend, in the order of `gates`.
-    pub(crate) listeners: [Listener; 2],
+    /// By [`FrontId`].
+    pub(crate) frontends: Vec<Frontend>,
     pub(crate) opts: HttpOptions,
     pub(crate) limits: Limits,
     /// Per site (by `SiteId::index`).
@@ -356,8 +342,8 @@ pub struct HttpService {
     pub(crate) state_files: Vec<(String, std::path::PathBuf)>,
     /// The routes by those names.
     pub(crate) routes_by_name: std::collections::HashMap<String, usize>,
-    /// Host per site (by `SiteId::index`).
-    pub(crate) site_hosts: Vec<String>,
+    /// What each site is called (by `SiteId::index`): its host, or `<host>@<address>`.
+    pub(crate) site_keys: Vec<String>,
     /// Proxies before us whose word about the client counts.
     pub(crate) trusted_proxies: uniproxy_config::model::Trusted,
     /// Origin of the millisecond clock the rate limiters use.
@@ -368,8 +354,6 @@ pub struct HttpService {
     pub(crate) lookups: Arc<uniproxy_core::names::lookup::LookupSet>,
     /// Per site: does it have HTTPS (for the HTTP→HTTPS redirect)?
     pub(crate) https_sites: Vec<bool>,
-    /// The crt-list lines of the HTTPS listener: what a client for a name must show (see `admission`).
-    pub(crate) crt: Option<std::sync::Arc<uniproxy_tls::CrtShared>>,
     /// The HTTPS listener's port, when there is one.
     pub(crate) https_port: Option<u16>,
     /// The `alt-svc` field that tells of HTTP/3, if it is there.
@@ -385,8 +369,6 @@ pub struct HttpService {
     pub(crate) route_marks: Vec<caches::Mark>,
     /// Stick tables by name, shared by all threads.
     pub(crate) stick_tables: Arc<crate::stick::Tables>,
-    /// The rules on clients before their first request.
-    pub(crate) front: Option<crate::front::Front>,
     /// Requests have state that outlives their rules (`crate::txn`).
     pub(crate) keeps_state: bool,
     /// `tracing`; `None` without the block.
@@ -463,43 +445,40 @@ impl HttpService {
         self
     }
 
-    /// The crt-list lines that the HTTPS listener serves with.
+    /// The crt-list lines that the HTTPS listener serves with. (The sites behind it are those of plain
+    /// HTTP as well, where nobody can show a certificate.)
     pub fn with_crt_lists(mut self, list: std::sync::Arc<uniproxy_tls::CrtShared>) -> Self {
-        self.crt = Some(list);
+        for front in [FrontId::HTTP, FrontId::HTTPS] {
+            self.frontends[front.index()].crt = Some(list.clone());
+        }
         self
     }
 
-    /// Declares which sites are served over HTTPS on `port`; plain-HTTP requests for them
-    /// are redirected unless the site says `http: serve`.
+    /// Declares which sites of the main addresses are served over HTTPS on `port`; plain-HTTP requests
+    /// for them are redirected unless the site says `http: serve`.
     pub fn with_https(mut self, hosts_with_https: &[String], port: u16) -> Self {
-        self.https_sites = (0..self.route_count_sites())
-            .map(|i| hosts_with_https.iter().any(|h| *h == self.site_host(i)))
-            .collect();
+        let is_there = |site: &Site| site.listener.is_none() && hosts_with_https.contains(&site.host);
+        self.https_sites = self.router.sites().iter().map(is_there).collect();
         self.https_port = Some(port);
         self
     }
 
-    fn route_count_sites(&self) -> usize {
-        self.rate_limits.len()
-    }
-
-    fn site_host(&self, i: usize) -> &str {
-        &self.site_hosts[i]
-    }
-
     /// The limits shared by the frontends of the process, as the runtime API changes them.
     pub fn global(&self) -> Arc<uniproxy_core::gate::Global> {
-        self.gates[0].global().clone()
+        self.gate(FrontId::HTTP).global().clone()
     }
 
-    /// The frontend of the clients that speak TLS, or of the others.
-    pub(crate) fn gate(&self, tls: bool) -> &Arc<uniproxy_core::gate::Gate> {
-        &self.gates[usize::from(tls)]
+    pub(crate) fn frontend(&self, front: FrontId) -> &Frontend {
+        &self.frontends[front.index()]
     }
 
-    /// A listener of the frontend for HTTP or for HTTPS, which `shutdown frontend` closes.
-    pub fn attach_listener(&self, tls: bool, listener: uniproxy_rt::CloseHandle) {
-        self.gate(tls).attach(listener);
+    pub(crate) fn gate(&self, front: FrontId) -> &Arc<uniproxy_core::gate::Gate> {
+        &self.frontend(front).gate
+    }
+
+    /// A listener of a frontend, which `shutdown frontend` closes.
+    pub fn attach_listener(&self, front: FrontId, listener: uniproxy_rt::CloseHandle) {
+        self.gate(front).attach(listener);
     }
 
     /// The counters and the servers, for the statistics and the runtime API.
@@ -507,14 +486,14 @@ impl HttpService {
         Overview {
             mode: overview::Mode::Http,
             stats: self.stats.clone(),
-            frontends: self.gates.to_vec(),
+            frontends: self.frontends.iter().map(|f| f.gate.clone()).collect(),
             backends: self.backends.clone(),
         }
     }
 
     /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`), which takes a right that few processes have.
     pub fn marks_packets(&self) -> bool {
-        self.front.as_ref().is_some_and(|f| f.rules.marks_packets())
+        self.frontends.iter().filter_map(|f| f.rules.as_ref()).any(|f| f.rules.marks_packets())
             || self.site_rules.iter().any(|s| s.req.marks_packets())
             || self.route_rules.iter().any(|(req, _)| req.marks_packets())
     }
@@ -601,12 +580,12 @@ impl Worker {
     /// The client at `ends` got no further than its PROXY header or its TLS handshake. Who left by
     /// itself is not worth a line: it is a port scanner, or a load balancer that looks whether the
     /// port is open.
-    pub(crate) fn lost(&self, ends: Ends, tls: bool, error: ConnError) {
+    pub(crate) fn lost(&self, ends: Ends, front: FrontId, error: ConnError) {
         if let (Some(logs), Some(spec)) = (self.log.as_ref(), self.svc.log.global.as_ref())
             && !error.left()
             && let Some(log) = logs.get(spec.handle)
         {
-            spec.failures.write(log, self.svc.gate(tls).name(), ends, error);
+            spec.failures.write(log, self.svc.gate(front).name(), ends, error);
         }
     }
 
@@ -621,7 +600,7 @@ impl Worker {
         let idle = IdlePool::new(svc.opts.max_idle_per_server);
         let stats = Rc::new(svc.stats.thread(thread_index).expect("one HTTP worker per thread index"));
         let caches: Vec<Option<uniproxy_cache::Cache>> = svc.site_caches.iter().map(|c| c.as_ref()?.of_thread()).collect();
-        uniproxy_cache::register(svc.site_hosts.iter().zip(&caches).filter_map(|(host, cache)| Some((host.clone(), cache.clone()?))).collect());
+        uniproxy_cache::register(svc.site_keys.iter().zip(&caches).filter_map(|(host, cache)| Some((host.clone(), cache.clone()?))).collect());
         let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));
         let shelf = crate::files::Shelf::new(svc.opts.threads, svc.opts.open_files);
         let sizes = svc.routes.iter().map(|_| Default::default()).collect();
@@ -644,8 +623,8 @@ impl Worker {
         }
     }
 
-    /// The statistics frontend a client connection belongs to.
-    pub(crate) fn frontend(&self, conn: &crate::client_conn::ClientConn) -> uniproxy_stats::FrontendId {
-        if conn.tls.is_some() { self.svc.ids.https } else { self.svc.ids.http }
+    /// The counters of a frontend.
+    pub(crate) fn counters(&self, front: FrontId) -> uniproxy_stats::FrontendCounters<'_> {
+        self.stats.frontend(self.svc.frontend(front).counters)
     }
 }

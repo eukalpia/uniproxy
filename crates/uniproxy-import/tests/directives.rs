@@ -675,7 +675,7 @@ fn unterminated_quote_is_error() {
 }
 
 #[test]
-fn two_distinct_http_binds_are_error() {
+fn two_distinct_http_binds_are_two_listeners() {
     let src = "frontend a\n\
                \x20   bind :8080\n\
                \x20   mode http\n\
@@ -689,8 +689,9 @@ fn two_distinct_http_binds_are_error() {
                backend app\n\
                \x20   mode http\n\
                \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(has_error(&d, 7, "HTTP"), "{d:#?}");
+    let (cfg, _) = ok(src);
+    assert_eq!((cfg.listen.http, cfg.listen.more[0].address.to_string()), (Some(Address::Any { port: 8080 }), ":9090".into()));
+    assert_eq!(cfg.sites.iter().map(|s| s.key().into_owned()).collect::<Vec<_>>(), ["a.example.com", "b.example.com@b"]);
 }
 
 #[test]

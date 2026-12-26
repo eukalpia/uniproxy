@@ -2506,15 +2506,39 @@
               ]
             },
             {
-              "$ref": "#/$defs/listenAddress"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/listenAddress"
+                },
+                {
+                  "items": {
+                    "$ref": "#/$defs/listenAddress"
+                  },
+                  "maxItems": 64,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ],
+              "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
             },
             {
               "additionalProperties": false,
               "properties": {
                 "address": {
-                  "description": "Адрес слушателя: :порт, IP:порт или unix:/путь.",
-                  "minLength": 1,
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/listenAddress"
+                    },
+                    {
+                      "items": {
+                        "$ref": "#/$defs/listenAddress"
+                      },
+                      "maxItems": 64,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ],
+                  "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
                 },
                 "backlog": {
                   "description": "Очередь listen(2). По умолчанию 1024.",
@@ -2776,15 +2800,39 @@
               ]
             },
             {
-              "$ref": "#/$defs/listenAddress"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/listenAddress"
+                },
+                {
+                  "items": {
+                    "$ref": "#/$defs/listenAddress"
+                  },
+                  "maxItems": 64,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ],
+              "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
             },
             {
               "additionalProperties": false,
               "properties": {
                 "address": {
-                  "description": "Адрес слушателя: :порт, IP:порт или unix:/путь.",
-                  "minLength": 1,
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/listenAddress"
+                    },
+                    {
+                      "items": {
+                        "$ref": "#/$defs/listenAddress"
+                      },
+                      "maxItems": 64,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ],
+                  "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
                 },
                 "backlog": {
                   "description": "Очередь listen(2). По умолчанию 1024.",
@@ -2978,6 +3026,264 @@
             }
           ]
         },
+        "more": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/listenAddress"
+                  },
+                  {
+                    "items": {
+                      "$ref": "#/$defs/listenAddress"
+                    },
+                    "maxItems": 64,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                ],
+                "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "acls": {
+                    "$ref": "#/$defs/acls",
+                    "description": "Именованные ACL для tcp_request этого адреса."
+                  },
+                  "address": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/listenAddress"
+                      },
+                      {
+                        "items": {
+                          "$ref": "#/$defs/listenAddress"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    ],
+                    "description": "Адрес слушателя: :порт, IP:порт или unix:/путь; или список адресов: у них общие сайты, лимиты и счётчики."
+                  },
+                  "backlog": {
+                    "description": "Очередь listen(2). По умолчанию 1024.",
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "congestion_control": {
+                    "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
+                    "pattern": "^[A-Za-z0-9_-]{1,15}$",
+                    "type": "string"
+                  },
+                  "defer_accept": {
+                    "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                    "type": "boolean"
+                  },
+                  "group": {
+                    "description": "Группа файла unix-сокета.",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "guid_prefix": {
+                    "description": "Префикс глобального имени слушателя: префикс-0 (HAProxy guid-prefix).",
+                    "maxLength": 125,
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z0-9._:-]+$",
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "Номер слушателя в прокси (HAProxy bind id).",
+                    "maximum": 4294967295,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "idle_ping": {
+                    "$ref": "#/$defs/duration",
+                    "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
+                  },
+                  "interface": {
+                    "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
+                    "maxLength": 15,
+                    "type": "string"
+                  },
+                  "keepalive": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "maximum": 100,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "idle": {
+                            "$ref": "#/$defs/duration"
+                          },
+                          "interval": {
+                            "$ref": "#/$defs/duration"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "Keep-alive принятых соединений."
+                  },
+                  "label": {
+                    "description": "Надпись слушателя (HAProxy bind label).",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "max_connections": {
+                    "description": "Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.",
+                    "maximum": 10000000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "max_connections_per_second": {
+                    "description": "Новых соединений через этот listener за секунду. По умолчанию без предела.",
+                    "maximum": 10000000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "mode": {
+                    "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
+                    "pattern": "^0?[0-7]{3}$",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "mss": {
+                    "description": "TCP_MAXSEG слушающего сокета (Linux).",
+                    "maximum": 65535,
+                    "minimum": 88,
+                    "type": "integer"
+                  },
+                  "name": {
+                    "description": "Имя слушателя в статистике (HAProxy bind name).",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "nolinger": {
+                    "description": "Принятые соединения закрываются сбросом.",
+                    "type": "boolean"
+                  },
+                  "proto": {
+                    "description": "Только HTTP/1.1 (h1: без h2 в ALPN, преамбула HTTP/2 без TLS — 400) или только HTTP/2 (h2: всё, кроме преамбулы, отказ).",
+                    "enum": [
+                      "h1",
+                      "h2"
+                    ]
+                  },
+                  "proxy_protocol": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "accept"
+                        ]
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "from": {
+                            "description": "Адреса и сети прокси перед нами (10.0.0.0/8, 192.0.2.7, unix); соединения с других адресов закрываются.",
+                            "items": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "from"
+                        ],
+                        "type": "object"
+                      }
+                    ],
+                    "description": "Читать заголовок PROXY protocol от клиента."
+                  },
+                  "save_syn": {
+                    "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
+                    "enum": [
+                      "ip",
+                      "ethernet",
+                      "off"
+                    ]
+                  },
+                  "tcp_md5": {
+                    "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "tcp_request": {
+                    "description": "Правила о клиенте до первого запроса на этом адресе. Правила listen.tcp_request сюда не относятся.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "tcp_user_timeout": {
+                    "$ref": "#/$defs/duration"
+                  },
+                  "tfo": {
+                    "description": "TCP Fast Open на слушающем сокете.",
+                    "type": "boolean"
+                  },
+                  "tls": {
+                    "default": false,
+                    "description": "true: только TLS, сертификаты — у сайтов этого адреса. false: только открытый HTTP.",
+                    "type": "boolean"
+                  },
+                  "transparent": {
+                    "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
+                    "type": "boolean"
+                  },
+                  "user": {
+                    "description": "Владелец файла unix-сокета.",
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "v4v6": {
+                    "description": "IPv4 и IPv6 на одном сокете.",
+                    "type": "boolean"
+                  },
+                  "v6only": {
+                    "description": "Только IPv6. По умолчанию для IPv6-адресов.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "address"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "description": "Дополнительные адреса HTTP и HTTPS по имени: у каждого свои сайты (\"example.com@имя\"), лимиты, счётчики и правила. Запрос видит только сайты того адреса, на который пришёл.",
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "http",
+                "https"
+              ]
+            },
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          },
+          "type": "object"
+        },
         "quic_initial": {
           "description": "Правила о первом пакете клиента HTTP/3, до рукопожатия: accept, reject, dgram-drop, send-retry.",
           "items": {
@@ -2986,7 +3292,7 @@
           "type": "array"
         },
         "tcp_request": {
-          "description": "Правила о клиенте до первого запроса, для всех слушателей сайтов: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS).",
+          "description": "Правила о клиенте до первого запроса, для http, https и http3: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS).",
           "items": {
             "type": "string"
           },
@@ -7299,7 +7605,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/site"
       },
-      "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон \"*.example.com\" берите в кавычки; \"*\" — все остальные хосты.",
+      "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон \"*.example.com\" берите в кавычки; \"*\" — все остальные хосты. Сайт на дополнительном адресе: \"example.com@имя\" (имя из listen.more).",
       "type": "object"
     },
     "spoe": {

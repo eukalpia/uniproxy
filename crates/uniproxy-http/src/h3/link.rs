@@ -584,7 +584,7 @@ mod tests {
         let svc = Arc::new(HttpService::build(&config, HttpOptions::default(), address).unwrap());
         let worker = Rc::new(Worker::new(svc, 0, None));
         let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
-        let conn = ClientConn::of(guest, rt::now(), Session::unlisted(peer.into()));
+        let conn = ClientConn::of(crate::FrontId::HTTPS, guest, rt::now(), Session::unlisted(peer.into()));
         Client::new(worker, conn)
     }
 

@@ -6,6 +6,7 @@ use crate::stats_guard;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
+use super::listen::ListenBlock;
 use super::rules::decode_rule_list;
 use super::util::{bool_value, fields, get, has_ctl, required, string_list, text, typed};
 
@@ -116,8 +117,9 @@ fn line(d: &mut Diags, node: &Node) -> Option<String> {
 
 /// A page that nobody has to log in for is there only when it says so, and it lets nobody change
 /// anything.
-pub(super) fn check(d: &mut Diags, sites: &[Site], front: &[RuleText], front_acls: &[NamedText]) {
+pub(super) fn check(d: &mut Diags, sites: &[Site], listen: &ListenBlock) {
     for site in sites {
+        let (front, front_acls) = listen.rules_before(site);
         for route in &site.routes {
             let Action::Stats(page) = &route.action else { continue };
             let at = Pos { line: page.line, col: page.col };

@@ -489,7 +489,7 @@ pub(crate) fn site_text(s: &Site) -> String {
 }
 
 fn site(out: &mut String, s: &Site) {
-    let _ = writeln!(out, "  {}:", quote(&s.host));
+    let _ = writeln!(out, "  {}:", quote(&s.key()));
     match &s.tls {
         TlsMode::Off => {
             let _ = writeln!(out, "    tls: off");
@@ -673,10 +673,11 @@ fn pool_keys(out: &mut String, ind: &str, p: &TcpPool, timeouts: &str, with_to: 
 /// Полный YAML без шапки. Шапку с предупреждениями добавляет вызывающий код.
 pub fn render(built: &Built) -> String {
     let mut out = String::new();
-    out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts, &built.http3));
+    out.push_str(&listen::listen(&built.http, &built.https, &built.http3));
     acl_block(&mut out, "  ", &built.front.acls);
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
+    listen::more(&mut out, &built.more);
     if let Some(t) = listen::tls(built) {
         out.push_str(&t);
     }

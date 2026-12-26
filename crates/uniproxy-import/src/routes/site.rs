@@ -1,6 +1,6 @@
 //! Сайт: сборка из маршрутов, TLS фронтенда, сжатие и кеш.
 
-use super::rules::select_acls;
+use super::rules::{rule_text, select_acls};
 use super::site_compress::{site_compress, site_decompress};
 use super::timeouts::tarpit_of;
 use crate::extras::CacheDef;
@@ -9,7 +9,7 @@ use super::bind_tls;
 use super::listen::SniPolicy;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use uniproxy_config::model::{Action, ByteSize, CertRef, HeaderRules, Route, RuleText, Site, SiteCache, TlsMode};
+use uniproxy_config::model::{Action, ByteSize, CertRef, HeaderRules, Matcher, Redirect, Route, RuleText, Site, SiteCache, TlsMode};
 
 /// Общее для всех сайтов фронтенда: TLS, лимит и правила сайта.
 pub(super) struct SiteBase<'a> {
@@ -56,6 +56,7 @@ pub(super) fn build_site(
     Site {
         log: None,
         host: host.to_string(),
+        listener: None,
         tls: base.tls.clone(),
         rate_limit: None,
         routes,
@@ -80,6 +81,14 @@ pub(super) fn build_site(
         forward_auth: Default::default(),
         tracing: None,
     }
+}
+
+/// A site for every host that has one rule, which answers every request. (A site has to have a route.)
+pub(super) fn of_rule(p: &Proxy, text: &str, line: usize, cx: &mut Ctx<'_>) -> Site {
+    let base = SiteBase { tls: TlsMode::Off, http_request: vec![rule_text(text, line)], http_response: Vec::new(), page_acls: Vec::new() };
+    let nowhere = Action::Redirect(Redirect { to: "https://localhost/".into(), code: 302 });
+    let route = Route { action: nowhere, ..super::share::reference(Matcher::default(), "", line) };
+    build_site(p, &base, "*", vec![route], &[], &HashMap::new(), cx)
 }
 
 /// Кеш сайта из `cache-use` / `cache-store` фронтенда и бэкендов. Одна секция на сайт.

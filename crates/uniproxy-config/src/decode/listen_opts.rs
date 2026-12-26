@@ -56,6 +56,8 @@ const IP_KEYS: &[&str] = &[
     "nolinger",
 ];
 const FILE_KEYS: &[&str] = &["mode", "user", "group"];
+/// Ключи, которые есть только у `listen.more`: протокол и правила самого адреса (см. `listen_more`).
+const MORE_EXTRA_KEYS: &[&str] = &["tls", "acls", "tcp_request"];
 /// Ключи, которые есть только у `listen.admin`: TLS эндпоинта.
 const ADMIN_EXTRA_KEYS: &[&str] = &["tls", "client_auth", "names"];
 const KEEPALIVE_KEYS: &[&str] = &["idle", "interval", "count"];
@@ -67,10 +69,19 @@ const KEEPALIVE_HINT: &str = "например: keepalive: {idle: 2m, interval: 
 pub(crate) enum Role {
     /// `listen.http` и `listen.https`: принимают `proxy_protocol`.
     Web,
+    /// Один из `listen.more`: то же, и свои правила.
+    More,
     /// `listen.admin`: без `proxy_protocol`.
     Admin,
     /// `listen` tcp-листенера: PROXY protocol включается `accept_proxy`.
     Tcp,
+}
+
+impl Role {
+    /// За слушателем стоят сайты.
+    fn is_web(self) -> bool {
+        matches!(self, Role::Web | Role::More)
+    }
 }
 
 /// Параметры сокетов трёх слушателей `listen`.
@@ -84,33 +95,62 @@ pub(crate) struct ListenSockets {
 /// Адрес слушателя (строка) или объект с `address` и параметрами сокета.
 pub(crate) fn decode_listener(d: &mut Diags, node: &Node, role: Role) -> Option<(Address, ListenOptions)> {
     if !matches!(node.kind, Kind::Map(_)) {
-        let addr = decode_listen_addr(d, node)?;
-        return Some((addr, ListenOptions::default()));
+        let (addr, also) = decode_addresses(d, node, role)?;
+        return Some((addr, ListenOptions { also, ..ListenOptions::default() }));
     }
     let mut keys = OBJECT_KEYS.to_vec();
-    if role == Role::Admin {
-        keys.extend_from_slice(ADMIN_EXTRA_KEYS);
-    } else {
-        keys.extend_from_slice(LISTENER_NAME_KEYS);
+    keys.extend_from_slice(match role {
+        Role::Admin => ADMIN_EXTRA_KEYS,
+        _ => LISTENER_NAME_KEYS,
+    });
+    if role == Role::More {
+        keys.extend_from_slice(MORE_EXTRA_KEYS);
     }
     let entries = fields(d, node, &keys)?;
-    let addr = required(d, entries, node.pos, "address").and_then(|n| decode_listen_addr(d, n));
+    let addr = required(d, entries, node.pos, "address").and_then(|n| decode_addresses(d, n, role));
     let opts = decode_listen_options(d, entries, role);
     // The admin endpoint is no bind of a proxy: it takes no names.
     let names = if role == Role::Admin { Some(ListenerNames::default()) } else { listener_names(d, entries) };
     let (opts, names) = (opts?, names?);
-    let opts = ListenOptions { names, ..opts };
-    let addr = addr?;
-    let foreign = match &addr {
-        Address::Unix(a) if a.path().is_some() => IP_KEYS.to_vec(),
-        Address::Unix(_) => [IP_KEYS, FILE_KEYS].concat(),
-        _ => FILE_KEYS.to_vec(),
-    };
-    if let Some(e) = entries.iter().find(|e| foreign.contains(&e.key.as_str())) {
-        d.err(e.key_pos, format!("у сокета {addr} нет параметра {}", e.key), None);
+    let (addr, also) = addr?;
+    for addr in std::iter::once(&addr).chain(&also) {
+        let foreign = match addr {
+            Address::Unix(a) if a.path().is_some() => IP_KEYS.to_vec(),
+            Address::Unix(_) => [IP_KEYS, FILE_KEYS].concat(),
+            _ => FILE_KEYS.to_vec(),
+        };
+        if let Some(e) = entries.iter().find(|e| foreign.contains(&e.key.as_str())) {
+            d.err(e.key_pos, format!("у сокета {addr} нет параметра {}", e.key), None);
+            return None;
+        }
+    }
+    Some((addr, ListenOptions { names, also, ..opts }))
+}
+
+/// Больше не бывает нужно, а каждый адрес — это сокет на каждый поток.
+const MAX_ADDRESSES: usize = 64;
+
+/// `address`: адрес или, у слушателей сайтов, список адресов.
+fn decode_addresses(d: &mut Diags, node: &Node, role: Role) -> Option<(Address, Vec<Address>)> {
+    let Kind::Seq(items) = &node.kind else { return Some((decode_listen_addr(d, node)?, Vec::new())) };
+    if !role.is_web() {
+        d.err(node.pos, "несколько адресов бывает только у слушателей сайтов", Some("здесь нужен один адрес; для ещё одного порта объявите ещё один слушатель".into()));
         return None;
     }
-    Some((addr, opts))
+    if items.is_empty() || items.len() > MAX_ADDRESSES {
+        d.err(node.pos, format!("в списке адресов должно быть от 1 до {MAX_ADDRESSES}"), None);
+        return None;
+    }
+    let read: Vec<Option<Address>> = items.iter().map(|item| decode_listen_addr(d, item)).collect();
+    let mut all = read.into_iter().collect::<Option<Vec<_>>>()?;
+    for (i, item) in items.iter().enumerate() {
+        if let Some(j) = (0..i).find(|&j| all[j].overlaps(&all[i])) {
+            d.err(item.pos, format!("адрес {} уже занят адресом {} этого же списка", all[i], all[j]), None);
+            return None;
+        }
+    }
+    let first = all.remove(0);
+    Some((first, all))
 }
 
 /// Значение ключа, если он есть; иначе `default`.
@@ -128,7 +168,7 @@ fn field<T>(
 }
 
 pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role) -> Option<ListenOptions> {
-    if role != Role::Web && let Some(e) = get(entries, "proxy_protocol") {
+    if !role.is_web() && let Some(e) = get(entries, "proxy_protocol") {
         let (msg, hint) = match role {
             Role::Tcp => ("в tcp-listener PROXY protocol включается ключом accept_proxy", Some("например: accept_proxy: true".into())),
             _ => ("proxy_protocol поддерживается только для listen.http и listen.https", None),
@@ -137,7 +177,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         return None;
     }
     let of_web = |e: &&Entry| matches!(e.key.as_str(), "max_connections" | "max_connections_per_second" | "idle_ping");
-    if role != Role::Web && let Some(e) = entries.iter().find(of_web) {
+    if !role.is_web() && let Some(e) = entries.iter().find(of_web) {
         let msg = match role {
             Role::Tcp if e.key != "idle_ping" => format!("{} пишется рядом с listen, а не внутри", e.key),
             _ => format!("{} есть только у listen.http и listen.https", e.key),
@@ -185,6 +225,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     }
     Some(ListenOptions {
         names: ListenerNames::default(),
+        also: Vec::new(),
         backlog: backlog?,
         defer_accept: defer_accept?,
         tfo: tfo?,

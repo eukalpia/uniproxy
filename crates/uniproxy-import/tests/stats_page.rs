@@ -132,13 +132,21 @@ fn a_page_of_defaults_does_not_break_frontends_with_other_hosts() {
 }
 
 #[test]
-fn a_page_with_an_address_of_its_own_beside_others_is_left_out_and_said() {
+fn a_page_with_an_address_of_its_own_beside_others_keeps_it() {
     for src in [format!("{}{}", web(""), listen("    stats enable\n")), format!("{}{}", listen("    stats enable\n"), web(""))] {
-        let (cfg, d) = ok(&src);
+        let (cfg, _) = ok(&src);
         assert_eq!(cfg.listen.http.as_ref().map(|a| a.to_string()).as_deref(), Some(":80"));
         assert!(site(&cfg, "*").routes.iter().all(|r| !matches!(r.action, Action::Stats(_))));
-        assert!(d.iter().any(|d| d.message.contains(":8404") && d.message.contains("на отдельном адресе")), "{d:#?}");
+        let [stats] = cfg.listen.more.as_slice() else { panic!("{:?}", cfg.listen.more) };
+        assert_eq!((stats.name.as_str(), stats.address.to_string(), stats.tls), ("stats", ":8404".into(), false));
+        let page = cfg.sites.iter().find(|s| s.key() == "*@stats").expect("a site for the page");
+        assert!(matches!(&page.routes[..], [Route { action: Action::Stats(_), .. }]), "{page:#?}");
     }
+    // Also where the other frontend has nothing but TLS, and takes every host itself.
+    let secure = web("").replace("bind :80", "bind :443 ssl crt /etc/a.pem");
+    let (cfg, d) = ok(&format!("{secure}{}", listen("    stats enable\n    stats auth a:b\n")));
+    assert_eq!((cfg.listen.http.is_none(), cfg.listen.more[0].name.as_str()), (true, "stats"));
+    assert!(!d.iter().any(|d| d.message.contains("не переносится")), "{d:#?}");
     // Beside HTTPS it has its place.
     let secure = web("").replace("bind :80", "bind :443 ssl crt /etc/a.pem").replace("default_backend app", "use_backend app if { hdr(host) -i a.test }");
     let (cfg, _) = ok(&format!("{secure}{}", listen("    stats enable\n    stats auth a:b\n")));

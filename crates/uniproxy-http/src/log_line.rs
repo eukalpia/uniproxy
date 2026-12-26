@@ -78,9 +78,9 @@ pub(crate) struct LogLayouts {
     pub global: Option<Arc<LineSpec>>,
     /// Some layout asks of the connection to the server, so the request must keep it.
     pub asks_of_server: bool,
-    /// The lines that each frontend has written (plain HTTP, HTTPS), if some layout has `%lc`: all threads
-    /// count them in one place, which nobody else shall pay for.
-    pub written: Option<[AtomicU64; 2]>,
+    /// The lines that each frontend has written, if some layout has `%lc`: all threads count them in one
+    /// place, which nobody else shall pay for.
+    pub written: Option<Box<[AtomicU64]>>,
     /// The `loggers` lists, by name, with their handles: where `do-log to` writes.
     pub loggers: Vec<(String, usize)>,
 }
@@ -93,8 +93,9 @@ impl LogLayouts {
 }
 
 impl LogLayouts {
-    /// `hosts` are the names of the sites, by index, for the errors. Errors name the site.
-    pub(crate) fn of(routes: &LogRoutes, hosts: &[String], separate_errors: bool, acls: &AclSet) -> Result<LogLayouts, String> {
+    /// `hosts` are the names of the sites, by index, for the errors. Errors name the site. `frontends`: how
+    /// many there are.
+    pub(crate) fn of(routes: &LogRoutes, hosts: &[String], frontends: usize, separate_errors: bool, acls: &AclSet) -> Result<LogLayouts, String> {
         // Routes are compared once: sites with the same settings share one compiled layout.
         let mut made: Vec<(LineRoute, Arc<LineSpec>)> = Vec::new();
         let mut layout = |route: &LineRoute| -> Result<Arc<LineSpec>, String> {
@@ -116,7 +117,7 @@ impl LogLayouts {
         let global = routes.global.as_ref().map(&mut layout).transpose()?;
         let asks_of_server = made.iter().any(|(_, s)| s.asks_of_server());
         let counted = made.iter().any(|(_, s)| s.counts_lines());
-        Ok(LogLayouts { sites, global, asks_of_server, written: counted.then(Default::default), loggers: routes.loggers.clone() })
+        Ok(LogLayouts { sites, global, asks_of_server, written: counted.then(|| (0..frontends).map(|_| AtomicU64::new(0)).collect()), loggers: routes.loggers.clone() })
     }
 
     /// The layout of a request of `site`, or of the global one when no site matched it.

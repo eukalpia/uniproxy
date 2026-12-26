@@ -38,7 +38,7 @@ fn servers_of(r: &Route) -> Route {
 /// The first route of each backend keeps its name. The others name it, if they are the same: the
 /// timeouts and the headers of another frontend make another route.
 pub(super) fn backends(sites: &mut [Site]) {
-    let hosts: Vec<String> = sites.iter().map(|s| s.host.clone()).collect();
+    let hosts: Vec<String> = sites.iter().map(|s| s.key().into_owned()).collect();
     // A route without a name is called as its host, `<host>_2` and so on.
     let may_be = |name: &str| {
         let plain = name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));

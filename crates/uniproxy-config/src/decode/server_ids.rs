@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{Diags, Pos};
-use crate::model::{Backend, Guid, Ident, ListenerNames, Proxy, Site, TcpListener};
+use crate::model::{Backend, Guid, Ident, ListenerNames, MoreListen, Proxy, Site, TcpListener};
 use crate::syntax::{Entry, Node};
 
 use super::listen_opts::ListenSockets;
@@ -109,8 +109,9 @@ pub(super) const LISTENER_NAME_KEYS: &[&str] = &["id", "name", "label", "guid_pr
 /// Checks the numbers and names of the configuration: proxy and listener numbers (automatic ones
 /// in order, skipping the written ones), the numbers of servers in each route, and the `guid` of
 /// every object, which is unique among all of them.
-/// `web` says which of `listen.http` and `listen.https` are on: an off one takes no number.
-pub(super) fn check_names(d: &mut Diags, sites: &mut [Site], tcp: &mut [(TcpListener, Pos)], listen: &mut ListenSockets, web: [bool; 2]) {
+/// `web` says which of `listen.http` and `listen.https` are on: an off one takes no number. `more`:
+/// `listen.more`.
+pub(super) fn check_names(d: &mut Diags, sites: &mut [Site], tcp: &mut [(TcpListener, Pos)], listen: &mut ListenSockets, web: [bool; 2], more: &mut [(MoreListen, Pos)]) {
     let mut routes: Vec<&mut Proxy> = sites
         .iter_mut()
         .flat_map(|s| s.routes.iter_mut())
@@ -127,10 +128,10 @@ pub(super) fn check_names(d: &mut Diags, sites: &mut [Site], tcp: &mut [(TcpList
         }
         assign_numbers(d, idents, 2, "прокси");
     }
-    // A listener's number is per proxy: a tcp proxy has one listener; http and https are one frontend.
-    for t in tcps.iter_mut() {
-        let mut one = vec![&mut t.listen_opts.names];
-        assign_numbers_in_group(d, &mut one, 1, "слушатель");
+    // A listener's number is per proxy: a tcp proxy has one listener, and so has each of `listen.more`;
+    // http and https are one frontend.
+    for names in tcps.iter_mut().map(|t| &mut t.listen_opts.names).chain(more.iter_mut().map(|(l, _)| &mut l.opts.names)) {
+        assign_numbers_in_group(d, &mut [names], 1, "слушатель");
     }
     {
         let mut group: Vec<&mut ListenerNames> = Vec::new();
@@ -148,7 +149,8 @@ pub(super) fn check_names(d: &mut Diags, sites: &mut [Site], tcp: &mut [(TcpList
         check_server_numbers(d, backends.into_iter());
     }
     // `guid-prefix` makes the guid of the listener: `<prefix>-0`, as HAProxy's bind_generate_guid.
-    for names in tcps.iter_mut().map(|t| &mut t.listen_opts.names).chain([&mut listen.http.names, &mut listen.https.names]) {
+    let of_more = more.iter_mut().map(|(l, _)| &mut l.opts.names);
+    for names in tcps.iter_mut().map(|t| &mut t.listen_opts.names).chain([&mut listen.http.names, &mut listen.https.names]).chain(of_more) {
         if let Some(p) = names.guid_prefix.clone() {
             names.guid = Some(Guid { value: format!("{}-0", p.value), line: p.line, col: p.col });
         }
@@ -173,8 +175,9 @@ pub(super) fn check_names(d: &mut Diags, sites: &mut [Site], tcp: &mut [(TcpList
             }
         }
     }
-    check_guid(d, &mut seen, listen.http.names.guid.as_ref());
-    check_guid(d, &mut seen, listen.https.names.guid.as_ref());
+    for names in [&listen.http.names, &listen.https.names].into_iter().chain(more.iter().map(|(l, _)| &l.opts.names)) {
+        check_guid(d, &mut seen, names.guid.as_ref());
+    }
 }
 
 /// Written numbers are unique among `idents`, and the others get the next free number from `from`.

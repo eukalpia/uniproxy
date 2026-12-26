@@ -12,6 +12,8 @@ const UNKNOWN: &str = "zzzzzzzz";
 const PROBES: &[(&str, &str)] = &[
     ("KEY: 1\n", ""),
     ("listen:\n  KEY: 1\n", "p:listen"),
+    ("listen:\n  http:\n    address: :1\n    KEY: 1\n", "p:listen/p:http"),
+    ("listen:\n  more:\n    a:\n      address: :1\n      KEY: 1\n", "p:listen/p:more/*"),
     ("limits:\n  KEY: 1\n", "p:limits"),
     ("limits:\n  http2:\n    KEY: 1\n", "p:limits/p:http2"),
     ("limits:\n  http3:\n    KEY: 1\n", "p:limits/p:http3"),

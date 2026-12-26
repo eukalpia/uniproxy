@@ -11,14 +11,15 @@ use uniproxy_stick::StickKey;
 
 use super::{Deciding, Target, error, header};
 use crate::client_conn::{ClientConn, Speaks};
+use crate::frontend::FrontId;
 use crate::head::own_response;
 use crate::reply::{Halt, plain};
 use crate::service::Worker;
 
 /// The site of a request. ACME challenges are answered here: they come over plain HTTP, for
-/// any host, before routing and limits (RFC 8555 8.3).
+/// any host, before routing and limits (RFC 8555 8.3), and only to `listen.http`.
 pub(super) fn site(w: &Worker, conn: &ClientConn, req: &Request<'_, '_>, target: &Target<'_>, close: bool) -> Result<SiteId, Halt> {
-    if conn.tls.is_none()
+    if conn.front == FrontId::HTTP
         && let Some(store) = &w.svc.acme
         && let Some(token) = target.path().strip_prefix(b"/.well-known/acme-challenge/")
     {
@@ -30,7 +31,7 @@ pub(super) fn site(w: &Worker, conn: &ClientConn, req: &Request<'_, '_>, target:
     }
     // The rules that normalize the target get to fix it first: the route check after them refuses
     // what is left.
-    let found = w.svc.router.site(target.host);
+    let found = w.svc.router.site_in(conn.front.scope(), target.host);
     if is_suspicious_path(target.path()) && !found.is_some_and(|s| w.svc.site_ext[s.index()].normalizes_uri) {
         return Err(error(w, 400));
     }
@@ -176,7 +177,7 @@ fn tls_identity(d: &Deciding<'_>) -> Result<(), Halt> {
         return if svc.client_auth[d.site.index()] == Some(true) { Err(d.error(None, 421)) } else { Ok(()) };
     };
     // The site that the handshake was with: without a name it is `*`, if there is one.
-    let here = svc.router.site(tls.sni.as_ref().map_or(b"", |s| s.as_bytes())) == Some(d.site);
+    let here = svc.router.site_in(d.conn.front.scope(), tls.sni.as_ref().map_or(b"", |s| s.as_bytes())) == Some(d.site);
     let no_certificate = match svc.client_auth[d.site.index()] {
         Some(_) if d.conn.speaks == Speaks::Http3 => true,
         Some(_) if tls.cert.is_some() => !here,

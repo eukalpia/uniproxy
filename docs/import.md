@@ -66,14 +66,15 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `email-alert` в `backend`, `listen` (и в `defaults`) | `alerts` маршрута или TCP-листенера | без `mailers`, `from` или `to` — предупреждение и без писем, как в HAProxy; `email-alert` во `frontend` — предупреждение; имя хоста `mailer` в имени не сохраняется |
 | `listen` | фронтенд и бэкенд в одной секции | если правил по хосту нет, маршрут ведёт на сам `listen` |
 | `mode http` / `mode tcp` / `mode spop` | режим секции; без `mode` — `tcp` (как в HAProxy); `mode spop` — только в `backend` для агентов SPOE | режимы фронтенда и бэкенда должны совпадать; `mode spop` во фронтенде — ошибка |
-| `bind :80`, `bind IP:PORT` | `listen.http` (единственный адрес) | несколько разных HTTP-адресов — ошибка |
-| `bind :443 ssl crt FILE` | `listen.https` и `tls: {cert: FILE, key: FILE}` у сайтов | предупреждение: PEM с ключом должен приниматься UniProxy |
+| `bind :80`, `bind IP:PORT` | `listen.http`; у остальных фронтендов — `listen.more.<имя фронтенда>` | см. «Фронтенды на разных портах» |
+| несколько `bind` одного вида во фронтенде | список адресов одного слушателя | параметры сокета у них должны совпадать; `:80` и `[::]:80` — один адрес |
+| `bind :443 ssl crt FILE` | `listen.https` (или `listen.more.<имя>` с `tls: true`) и `tls: {cert: FILE, key: FILE}` у сайтов | предупреждение: PEM с ключом должен приниматься UniProxy |
 | `bind :993 ssl crt ...` во фронтенде `mode tcp` | `tls` TCP-листенера: `cert`, `certs`, `alpn`, `client_auth`, версии | у каждого `bind` свой набор |
 | `default-crt FILE`, первый `crt` | `tls.default_cert` (в TCP — `tls.cert`) | его получает клиент с незнакомым именем или без SNI; у HTTPS-фронтендов он один, у остальных предупреждение; если первым в `bind` стоит `crt-list`, `default_cert` не пишется: действует первая строка списка |
 | `crt-list FILE` | `tls.crt_lists` (в TCP — `tls.crt_lists` листенера) | файл читает сам UniProxy; строки, которых он не разбирает, — ошибка с номером строки |
 | `strict-sni`, `no-strict-sni` | `strict_sni: true` / `default_cert` | у всех HTTPS-фронтендов одинаково, иначе ошибка |
 | `alpn h2,http/1.1` | так и есть | для HTTPS другое — предупреждение; в TCP любое, в `tls.alpn` |
-| `bind ... backlog N`, `defer-accept`, `tfo`, `mss N`, `interface X`, `v4v6`, `v6only`, `transparent`, `tcp-ut T`, `idle-ping T` | `listen.http` / `listen.https` (объектная форма) или `listen` TCP-листенера | сокетные параметры; у HTTP-`bind` одного вида все должны совпадать, иначе ошибка |
+| `bind ... backlog N`, `defer-accept`, `tfo`, `mss N`, `interface X`, `v4v6`, `v6only`, `transparent`, `tcp-ut T`, `idle-ping T` | `listen.http` / `listen.https` (объектная форма) или `listen` TCP-листенера | сокетные параметры; у HTTP-`bind` одного вида на одном слушателе все должны совпадать, иначе ошибка |
 | `bind ... accept-proxy` | `listen.http.proxy_protocol` / `listen.https` или `tcp.accept_proxy: true` | |
 | `bind ... ssl-min-ver`, `ssl-max-ver`, `no-tlsv12`, `no-tlsv13`, `tls-tickets`, `no-tls-tickets` | `tls: {min_version, max_version, tickets}` | у всех TLS-`bind` одно значение (`bind` без этих ключей — умолчания); `TLSv1.0`, `TLSv1.1`, `SSLv3` — ошибка (UniProxy не принимает TLS ниже 1.2); `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют; `npn`, `ecdhe` — ошибка |
 | `bind ... verify required\|optional ca-file FILE` | `client_auth: {ca, verify}` сайта или TCP-листенера | на HTTP-фронтенд один набор; `verify` без `ca-file` — ошибка; `crl-file` — `client_auth.crl` |
@@ -87,7 +88,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `acl ... \|\| ...` в `use_backend` | несколько маршрутов | |
 | `use_backend B if COND`, `unless COND` | маршрут на `B` в порядке объявления | первое совпадение побеждает. Хост, путь, метод и заголовок становятся условиями маршрута, остальное идёт в его `if` или `unless` как есть. Бэкенд, на который ведут несколько правил или сайтов, — один маршрут с именем бэкенда, остальные берут его через `use_route`: серверы, их пределы и проверки остаются общими; в `mode tcp` — маршрут TCP-листенера (`routes`) со своим пулом, условие переносится как есть |
 | `default_backend B` | последний маршрут каждого сайта и сайт `"*"` для остальных хостов | с лимитом частоты сайт `"*"` не создаётся: лимит в HAProxy один на все хосты, предупреждение |
-| фронтенды HTTP и HTTPS с одинаковыми правилами | один сайт на обоих портах | если правила различаются — ошибка |
+| фронтенды HTTP и HTTPS с одинаковыми правилами | один сайт на обоих портах | если правила одного хоста различаются, один из фронтендов уходит на свой адрес в `listen.more` |
 | фронтенд HTTP, который только перенаправляет на HTTPS (`redirect scheme https`) | то же правило у сайтов HTTPS, `unless { ssl_fc }` | если у него есть и другие правила, предупреждение: для сайтов HTTPS действует только перенаправление |
 | сайт только на фронтенде HTTPS (или только HTTP), когда открыты оба порта | правило `deny unless { ssl_fc }` (`deny if { ssl_fc }`) | предупреждение: у UniProxy сайты общие для обоих портов, и без правила сайт отвечал бы и там, где HAProxy его не отдаёт |
 | `acl NAME КРИТЕРИЙ` в правилах | `acls` сайта: `NAME: "КРИТЕРИЙ"` | см. «ACL и правила» ниже |
@@ -139,7 +140,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `timeout http-request`, `timeout http-keep-alive`, `timeout client-hs` | `limits.header_timeout`, `keepalive_timeout`, `handshake_timeout` | одни на процесс: у фронтендов с разными значениями берётся меньшее, с предупреждением. Без `http-keep-alive` берётся `http-request`, потом `client`, как в HAProxy |
 | `timeout server` | `timeouts.request` и `timeouts.idle` | |
 | `timeout client` | `timeouts.client` | и в HTTP, и в TCP |
-| `maxconn N` во фронтенде | `max_connections` у TCP-слушателя, `listen.http` или `listen.https` | `0` — без своего предела |
+| `maxconn N` во фронтенде | `max_connections` у TCP-слушателя, `listen.http`, `listen.https` или адреса из `listen.more` | `0` — без своего предела |
 | `rate-limit sessions N` | `max_connections_per_second` там же | `0` — без предела |
 | `maxsslconn`, `maxconnrate`, `maxsessrate`, `maxsslrate` | `limits.max_tls_connections`, `max_connections_per_second`, `max_sessions_per_second`, `max_tls_per_second` | `0` — без предела |
 | `maxcomprate`, `maxcompcpuusage`, `maxzlibmem` | `limits.max_compression_rate`, `max_compression_cpu`, `max_compressions` | память переводится в число ответов, по 300 КиБ на каждый |
@@ -179,7 +180,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `use_backend %[req.hdr(host),lower,map(FILE)]` | сайт на каждую запись файла | `map_dom` — приближение; значение по умолчанию карты получают остальные хосты |
 | `use_backend %[...]` с другим выражением | `use_route: "%[...]"` | бэкенды, имя которых может получиться, переносятся маршрутами с `by_name` |
 | `tcp-request connection\|session\|content\|inspect-delay` во фронтенде `mode tcp` | `tcp.tcp_request` | как есть; `acl`, на которые они ссылаются, — в `tcp.acls` |
-| `tcp-request connection\|session` во фронтенде `mode http` | `listen.tcp_request` | один список на все сайты: у фронтендов с разными адресами каждое правило получает условие `{ fe_name http }` или `{ fe_name https }`; разные правила на одном адресе — ошибка, как и `content` |
+| `tcp-request connection\|session` во фронтенде `mode http` | `listen.tcp_request` | у адреса из `listen.more` — свой список; у главных адресов он общий: при разных фронтендах каждое правило получает условие `{ fe_name http }` или `{ fe_name https }`; разные правила на одном адресе — ошибка, как и `content` |
 | `tcp-request content` во фронтенде `mode http` | первые правила `http_request` каждого сайта фронтенда | как HAProxy, для каждого запроса, до `http-request`; `inspect-delay` пропускается; `accept` кончает правила, стоящие за ним, и даёт им `unless` с его условием (если условие с `\|\|`, это ошибка с номером строки); условие только из `WAIT_END` опускается; `req.payload`, `req.len`, `req.ssl_hello_type` — ошибка |
 | `tcp-request content` в backend `mode http` | первые правила `http_request` маршрута этого бэкенда | как во фронтенде |
 | `tcp-response content` в backend `mode http` | первые правила `http_response` маршрута | `reject` в ответе закрывает соединение без ответа клиенту (расширение UniProxy: HAProxy такого не знает) |
@@ -196,6 +197,26 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 `track-sc0` с `deny if { sc_http_req_rate(0) gt N }` остаётся такими же правилами. Наш `rate_limit`
 короче, но это не то же самое: он считает иначе и отвечает 429, а `deny` — 403. Перейти на него можно
 потом, вручную.
+
+## Фронтенды на разных портах
+
+У HAProxy каждый фронтенд живёт сам по себе. Здесь главные адреса `listen.http` и `listen.https` делят
+один набор сайтов, а остальные стоят в `listen.more`, каждый со своими сайтами (`"example.com@internal"`),
+правилами `tcp-request`, `maxconn` и счётчиками. Имя адреса — имя фронтенда; если у фронтенда есть и
+открытый `bind`, и `ssl`, второй называется `<имя>-tls`, а занятые имена `http` и `https` получают порт
+(`https-8443`).
+
+Главным становится:
+
+- единственный адрес своего вида (открытый или с TLS);
+- из нескольких — тот, где есть HTTP/3 или `crt-list`, потом порты 80 и 443, потом первый по файлу;
+- секция, в которой только страница статистики, — последней, и только если никому не мешает.
+
+Если фронтенды на :80 и :443 хотят разного от одного и того же хоста, один из них уходит в `listen.more`:
+открытый, а когда сертификаты выдаёт ACME — тот, что с TLS, потому что ACME спрашивает через
+`listen.http`. Два фронтенда на одном адресе с разными правилами для одного хоста — по-прежнему ошибка.
+Фронтенд, который только перенаправляет на HTTPS со своего порта, получает сайт `*` с этим правилом.
+Фронтенд без единого сайта порта не открывает (предупреждение).
 
 ## ACL и правила (`acls`, `http_request`, `http_response`, `http_after_response`, `tcp.acls`, `tcp.tcp_request`)
 
@@ -363,8 +384,11 @@ HAProxy выбирает секцию `resolvers` для каждого серв
    сводятся в одно значение: берётся первое, о других — предупреждение. Цели `log` берутся только из `global`.
 5. **Страницы ошибок и клиентские сертификаты на сайт.** `errorfile`, `errorfiles` и `verify`
    относятся к фронтенду; в бэкенде — ошибка.
-6. **Сокет HTTP на процесс.** Параметры сокета `listen.http` и `listen.https` общие для всех
-   `bind` одного вида; разные значения — ошибка.
+6. **Параметры сокета одни на слушатель.** `bind` одного вида у фронтенда становятся одним слушателем
+   со списком адресов; разные параметры у них — ошибка.
+7. **TLS один на процесс.** Версии, шифры, `strict-sni`, набор сертификатов из каталога (`crt DIR`) и
+   `crt-list` общие для всех адресов; фронтенды, у которых они разные, — ошибка. HTTP/3 и `crt-list`
+   есть только у `listen.https`.
 
 ## `crt-store`: `ocsp`, `issuer`, `ocsp-update`, `jwt`
 
@@ -405,18 +429,16 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 | `stats auth`, `stats realm` | список `stats-<секция>` в `userlists` (пароли открытым текстом, с предупреждением) и правило `auth realm ...` маршрута |
 | `stats http-request` | правила `http_request` маршрута |
 | `stats admin if\|unless` | `admin` |
-| `stats scope` | `scope`: `web` → `http` и `https` по его `bind`, бэкенд — имя маршрута, секция TCP — `tcp:<адрес>`, `.` — сама секция |
+| `stats scope` | `scope`: `web` → `http` и `https` по его `bind` или имя его адреса в `listen.more`, бэкенд — имя маршрута, секция TCP — `tcp:<адрес>`, `.` — сама секция |
 | `stats refresh`, `show-node`, `show-desc`, `show-legends`, `show-version`, `hide-version` | `refresh`, `node`, `description`, `legends`, `version` |
 
-Если в конфиге есть страница, серверы сохраняют имена из `haproxy.cfg`.
+Если в конфиге есть страница, серверы сохраняют имена из `haproxy.cfg`. `listen stats` со своим
+адресом (`bind :8404`) остаётся на нём: `listen.more.stats` и сайт `"*@stats"`.
 
 О чём предупреждает:
 
 - страница без `stats auth`, без `stats http-request` и без условия по адресу получает `public: true`: её видят все;
 - `stats admin` на такой странице не переносится: менять серверы мог бы кто угодно;
-- **`listen stats` со своим адресом (`bind :8404`) рядом с другим фронтендом HTTP не переносится**: UniProxy слушает
-  один адрес HTTP и один HTTPS. Остальной конфиг переносится. Поставьте маршрут `stats` на нужный сайт или
-  включите `listen.admin`. Рядом с TCP-секциями и с фронтендом только на HTTPS такая секция переносится;
 - `stats show-modules`: счётчиков модулей HAProxy нет; `show-legends` не показывает адреса серверов и cookie;
 - `redirect` (не `http-request redirect`) в HAProxy на страницу не действует, здесь перенаправляет и её;
 - имя в `scope`, которого нет в статистике.
@@ -491,6 +513,7 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 - `compress_cache.rs` — `compression` → `compress`, `cache` → `cache`, `cache-use` / `cache-store`;
 - `tcp_rules.rs` — `tcp-request` и ACL TCP-фронтенда → `tcp.tcp_request` и `tcp.acls`;
 - `front_rules.rs` — то же у HTTP-фронтендов → `listen.tcp_request` и `listen.acls`;
+- `listeners.rs` — фронтенды на разных портах → `listen.more`: имена, сайты, правила, лимиты, выбор главных;
 - `persistence.rs` — `cookie`, `persist`, `force/ignore-persist`, `use-server`, `retry-on`,
   `redispatch`, `fullconn`/`minconn`, пул серверов;
 - `health_more.rs` — параметры серверов для проверок, агент, `observe`, `http-check`, `tcp-check`,

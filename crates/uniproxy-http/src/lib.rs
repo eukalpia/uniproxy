@@ -28,6 +28,7 @@ mod fastcgi;
 mod files;
 mod forward_auth;
 mod front;
+mod frontend;
 mod h1;
 mod h2;
 mod h3;
@@ -52,8 +53,9 @@ mod trace;
 mod txn;
 mod websocket;
 
+pub use frontend::FrontId;
 pub use h3::serve_http3;
 pub use h3::settings::{Http3, transport as http3_transport};
-pub use serve::{Entrance, TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with};
+pub use serve::{Entrance, TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with, serve_more};
 pub use service::{HttpOptions, HttpService, Worker};
 pub use stick::{Tables as StickTables, build_tables as build_stick_tables};

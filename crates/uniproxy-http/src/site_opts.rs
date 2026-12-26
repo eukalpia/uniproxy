@@ -244,7 +244,7 @@ mod tests {
         use ForwardedParam::*;
         let conn = |client: &str| {
             let ends = Ends { client: client.parse().unwrap(), local: "192.0.2.1:443".parse().ok() };
-            ClientConn::plain(ends, std::time::Instant::now(), uniproxy_core::sessions::Session::unlisted(ends.client))
+            ClientConn::plain(crate::FrontId::HTTP, ends, std::time::Instant::now(), uniproxy_core::sessions::Session::unlisted(ends.client))
         };
         let v4 = conn("198.51.100.7:60138");
         assert_eq!(forwarded(&[Proto, For], &v4, b"a.test"), "proto=http;for=198.51.100.7");

@@ -13,7 +13,7 @@ use crate::service::Worker;
 #[cold]
 pub(crate) fn request(w: &Worker, conn: &ClientConn, head: &[u8], error: H1Error) {
     let limits = &w.svc.limits;
-    errors::record(w.svc.gate(conn.tls.is_some()).name(), Side::Request, || Bad {
+    errors::record(w.svc.gate(conn.front).name(), Side::Request, || Bad {
         message: head,
         position: bad_line(head, |n| parse_request(&head[..n], limits, Room::within(&head[..n], limits).get()).is_err()),
         reason: error.to_string(),

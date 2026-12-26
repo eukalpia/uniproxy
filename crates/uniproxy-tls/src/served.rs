@@ -225,6 +225,11 @@ impl ListenerCerts {
 }
 
 impl ServedCerts {
+    /// The handshakes that start from now on use the files as they are, at every listener.
+    pub fn publish(&self) {
+        self.state().publish();
+    }
+
     /// The certificates of one more listener. There are none at first.
     pub fn listener(self: &Arc<Self>) -> ListenerCerts {
         let resolver = Arc::new(ReloadableCerts::new(CertStore::new()));

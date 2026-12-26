@@ -1,5 +1,5 @@
 //! What a frontend without TLS says to the clients of the sites that only a frontend with TLS has.
-//! UniProxy has one set of sites for both listeners, so each such site has to say it itself.
+//! UniProxy has one set of sites for both main addresses, so each such site has to say it itself.
 
 use uniproxy_config::model::Site;
 

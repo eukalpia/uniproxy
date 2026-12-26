@@ -126,9 +126,11 @@ fn twin_http_and_https_frontends_become_one_site() {
     assert_eq!(hosts(&cfg), ["a.example.com"]);
     let s = site(&cfg, "a.example.com");
     assert!(matches!(s.tls, TlsMode::Manual { .. }) && s.http == HttpMode::Serve, "{s:?}");
-    // Правила разошлись: какое из двух имел в виду автор, решать не нам.
-    let d = fail(&src.replace("crt /etc/ssl/a.pem\n    mode http\n    acl h", "crt /etc/ssl/a.pem\n    mode http\n    http-request deny if { path /x }\n    acl h"));
-    assert!(d.iter().any(|x| x.message.contains("a.example.com уже обслуживается")), "{d:#?}");
+    // Правила разошлись: у каждого адреса остаются свои.
+    let (cfg, _) = ok(&src.replace("crt /etc/ssl/a.pem\n    mode http\n    acl h", "crt /etc/ssl/a.pem\n    mode http\n    http-request deny if { path /x }\n    acl h"));
+    let rules: Vec<_> = cfg.sites.iter().map(|s| (s.key().into_owned(), s.http_request.len())).collect();
+    assert_eq!(rules, [("a.example.com".into(), 1), ("a.example.com@http-80".into(), 0)]);
+    assert_eq!((cfg.listen.http, cfg.listen.more[0].address.to_string()), (None, ":80".into()));
 }
 
 #[test]

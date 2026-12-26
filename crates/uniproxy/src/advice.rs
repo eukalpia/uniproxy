@@ -8,20 +8,21 @@ use uniproxy_config::{Config, stats_guard};
 pub(crate) fn of(config: &Config) -> Vec<String> {
     let mut found = Vec::new();
     for site in &config.sites {
+        let (key, (front, front_acls)) = (site.key(), config.listen.rules_before(site));
         for (i, route) in site.routes.iter().enumerate() {
             let name = called(route, i);
             if let Some(p) = route.action.proxy()
                 && unused_tls(&p.backend_tls, &p.backends, &p.health)
             {
-                found.push(format!("сайт {}, {name}: backend_tls задан, но ни у одного сервера нет TLS: соединения идут открытым текстом. Нужно https:// в адресе или tls: true", site.host));
+                found.push(format!("сайт {}, {name}: backend_tls задан, но ни у одного сервера нет TLS: соединения идут открытым текстом. Нужно https:// в адресе или tls: true", key));
             }
             if let Action::Stats(page) = &route.action
-                && !stats_guard::is_guarded(site, route, &config.listen.tcp_request, &config.listen.acls)
+                && !stats_guard::is_guarded(site, route, front, front_acls)
             {
-                found.push(format!("сайт {}: страница статистики {} открыта всем (public: true): имена серверов и нагрузку видит любой, кто дойдёт до сайта. Поставьте вход или условие по адресу", site.host, page.uri));
+                found.push(format!("сайт {}: страница статистики {} открыта всем (public: true): имена серверов и нагрузку видит любой, кто дойдёт до сайта. Поставьте вход или условие по адресу", key, page.uri));
             }
             if let Some(j) = site.routes[..i].iter().position(|before| takes_all_of(before, route)) {
-                found.push(format!("сайт {}, {name}: запросы сюда не попадут, их раньше берёт {}: порядок маршрутов решает", site.host, called(&site.routes[j], j)));
+                found.push(format!("сайт {}, {name}: запросы сюда не попадут, их раньше берёт {}: порядок маршрутов решает", key, called(&site.routes[j], j)));
             }
         }
     }

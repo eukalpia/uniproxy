@@ -85,8 +85,8 @@ impl ServerMaker for Maker {
     }
 }
 
-/// Every `guid` of the configuration that is not a server's: of its routes, its TCP listeners, and its HTTP
-/// and HTTPS listeners.
+/// Every `guid` of the configuration that is not a server's: of its routes, its TCP listeners, and the
+/// listeners of its sites.
 pub(crate) fn config_guids(config: &uniproxy_config::model::Config) -> std::collections::HashSet<String> {
     use uniproxy_config::model::{Action, Guid};
     let mut out = std::collections::HashSet::new();
@@ -102,6 +102,7 @@ pub(crate) fn config_guids(config: &uniproxy_config::model::Config) -> std::coll
     }
     add(config.listen.http_opts.names.guid.as_ref());
     add(config.listen.https_opts.names.guid.as_ref());
+    config.listen.more.iter().for_each(|m| add(m.opts.names.guid.as_ref()));
     out
 }
 

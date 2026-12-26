@@ -125,7 +125,7 @@ pub(crate) fn finished(
         }
         // `%lc` of the next line counts this one (log.c increments after the line is built).
         if let Some(written) = &w.svc.log.written {
-            written[usize::from(conn.tls.is_some())].fetch_add(1, Relaxed);
+            written[conn.front.index()].fetch_add(1, Relaxed);
         }
     }
     if let Some(t) = txn {
@@ -150,7 +150,7 @@ fn level(w: &Worker, site: Option<SiteId>, spec: &LineSpec, ex: &Exchange, txn: 
 
 fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchange, came: &Arrival) {
     let now_ms = w.svc.stats.now_ms();
-    let fe = w.stats.frontend(w.frontend(conn));
+    let fe = w.counters(conn.front);
     fe.request(now_ms);
     fe.response(ex.status);
     fe.bytes_in(ex.bytes_in);
@@ -200,7 +200,7 @@ fn count_at_servers(w: &Worker, r: usize, ex: &Exchange, now_ms: u64, total: std
         }
         c.total_time(total);
     };
-    apply(w.stats.backend(w.svc.ids.backends[r]));
+    apply(w.stats.backend(w.svc.backend_ids[r]));
     if let Some(tally) = ex.tried.as_ref().and_then(|server| server.tally()) {
         apply(w.stats.server(tally));
     }
@@ -220,8 +220,8 @@ fn write_log(
     came: &Arrival,
     over: Option<&LogFmt>,
 ) {
-    let (peer, tls) = (conn.peer, conn.tls.is_some());
-    let place = Place { w, tls, site: reached.site.map(SiteId::index), route: reached.route };
+    let (peer, front) = (conn.peer, conn.front);
+    let place = Place { w, front, site: reached.site.map(SiteId::index), route: reached.route };
     let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
     // Structured data is only for syslog targets; without them nothing is rendered for it.
     let sd = spec.sd.as_ref().filter(|_| log.wants_sd());
@@ -259,7 +259,7 @@ fn write_log(
             let rec = uniproxy_log::AccessRecord {
                 ts: std::time::SystemTime::now(),
                 client: peer,
-                frontend: w.svc.gate(tls).name(),
+                frontend: w.svc.gate(front).name(),
                 backend: place.backend().unwrap_or("-"),
                 server: ex.server,
                 request: Some(uniproxy_log::Request { method, path: target, status: ex.status }),
@@ -348,7 +348,7 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         Some(self.ex.bytes_in)
     }
     fn frontend_name(&self) -> Option<&[u8]> {
-        Some(self.place.w.svc.gate(self.place.tls).name().as_bytes())
+        Some(self.place.w.svc.gate(self.place.front).name().as_bytes())
     }
     fn frontend_ssl(&self) -> bool {
         self.conn.tls.is_some()
@@ -370,7 +370,7 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         Some(self.place.w.svc.global().open() as u64)
     }
     fn feconn(&self) -> Option<u64> {
-        Some(self.place.w.svc.gate(self.place.tls).open() as u64)
+        Some(self.place.w.svc.gate(self.place.front).open() as u64)
     }
     fn retries(&self) -> Option<u32> {
         Some(self.ex.retries)
@@ -401,7 +401,7 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     }
     fn log_counter(&self) -> Option<u64> {
         let written = self.place.w.svc.log.written.as_ref()?;
-        Some(written[usize::from(self.place.tls)].load(Relaxed))
+        Some(written[self.place.front.index()].load(Relaxed))
     }
     fn beconn(&self) -> Option<u64> {
         let active = |p: &Pool| p.servers().iter().map(|s| u64::from(s.active())).sum::<u64>();

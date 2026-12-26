@@ -19,7 +19,7 @@ use uniproxy_core::names::Names;
 use uniproxy_core::names::lookup::LookupSet;
 use uniproxy_core::stick;
 use uniproxy_core::tcp::{Handshake, serve_pools};
-use uniproxy_http::{Entrance, HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
+use uniproxy_http::{FrontId, HttpOptions, HttpService, Worker, serve_http3};
 use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_io::privs::Rights;
 use uniproxy_log::{Around, LogHandle, LogOptions, Logger, Sink};
@@ -27,6 +27,7 @@ use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 use uniproxy_tls::ServedCerts;
 
 use crate::certs::Files;
+use crate::doors::Door;
 use crate::newcomers::{Maker, Shared};
 use crate::log_forward::{self, Forwarder};
 use crate::peers::{self, Peers};
@@ -100,11 +101,9 @@ struct TcpLogs {
 
 struct Http {
     svc: Arc<HttpService>,
-    /// `None`: `listen.http: off`.
-    shared: Option<SharedListener>,
-    /// What the listeners of HTTP and of HTTPS have of their own.
-    own: (Entrance, Entrance),
-    https: Option<(SharedListener, Arc<uniproxy_http::TlsConfigs>)>,
+    doors: Vec<Door>,
+    /// Somebody of its clients speaks TLS.
+    has_tls: bool,
     http3: Option<uniproxy_quic::Listener>,
     /// Gets and renews certificates; runs on one thread.
     acme: Mutex<Option<certs::Acme>>,
@@ -152,7 +151,7 @@ impl Services {
         let all = Common { files, config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick, lookups: &lookups, spoe: &spoe };
         let mut certs = Arc::new(ServedCerts::default());
         let http = if config.sites.is_empty() { None } else { Some(http(&all, &certs)?) };
-        if http.as_ref().is_none_or(|h| h.https.is_none()) {
+        if http.as_ref().is_none_or(|h| !h.has_tls) {
             // What was read to see whether a site wants HTTPS is served by nobody.
             certs = Arc::default();
         }
@@ -356,17 +355,12 @@ impl Services {
             let log = self.logs[ctx.index].lock().unwrap().take();
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
-            if let Some((shared, tls)) = &h.https {
-                rt::spawn(serve_https_with(shared.local(ctx), worker.clone(), tls.clone(), h.own.1.clone()));
-            }
+            h.doors.iter().for_each(|door| door.serve(ctx, worker.clone()));
             if let Some(listener) = &h.http3 {
-                match serve_http3(listener, ctx, worker.clone()) {
+                match serve_http3(listener, ctx, worker) {
                     Ok(serving) => drop(rt::spawn(serving)),
                     Err(e) => note!("http3 {}: thread {}: {e}", listener.local_addr(), ctx.index),
                 }
-            }
-            if let Some(shared) = &h.shared {
-                rt::spawn(serve_http_with(shared.local(ctx), worker, h.own.0.clone()));
             }
         }
         let tcp_log = self.tcp_logs.handles[ctx.index].lock().unwrap().take().map(Rc::new);
@@ -597,38 +591,43 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     let opts = HttpOptions { threads, open_files, stick: Some(all.stick.clone()), ..http_options(all.acls, dir, all.mail.cloned()) };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?.with_lookups(all.lookups.clone());
     svc.warnings.iter().for_each(|w| note!("warning: {w}"));
-    let (mut https, mut http3, mut acme) = (None, None, None);
+    let certs::Https { main, more, acme } = certs::https(config, certs, all.files)?;
+    if let Some(a) = &acme {
+        svc = svc.with_acme_challenges(a.challenges.clone());
+    }
+    let has_tls = main.is_some() || more.iter().any(Option::is_some);
+    let (l, mut doors, mut http3) = (&config.listen, Vec::new(), None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
-    if let Some((h, address)) = certs::https(config, certs, all.files)?.zip(config.listen.https.as_ref()) {
-        if let Some(a) = &h.acme {
-            svc = svc.with_acme_challenges(a.challenges.clone());
-        }
-        let shared = listen(runtime, address, &config.listen.https_opts)?;
-        note!("https {}", shared.local_addr());
-        svc.attach_listener(true, shared.close_handle());
-        svc = svc.with_https(&h.hosts, shared.local_addr().port().unwrap_or(443));
+    if let Some((h, address)) = main.zip(l.https.as_ref()) {
+        doors = Door::open(runtime, FrontId::HTTPS, address, &l.https_opts, Some(h.tls))?;
+        doors.iter().for_each(|d| note!("https {}", d.address()));
+        svc = svc.with_https(&h.hosts, doors.first().and_then(|d| d.address().port()).unwrap_or(443));
         if let Some(list) = &h.crt {
             svc = svc.with_crt_lists(list.clone());
         }
-        if let Some((listen, tls)) = config.listen.http3.as_ref().zip(h.http3) {
+        if let Some((listen, tls)) = l.http3.as_ref().zip(h.http3) {
             let listener = http3::open(listen, config, tls, threads)?;
             if let Some(port) = http3::advertised(listen, &listener) {
                 svc = svc.with_http3(port);
             }
-            svc.attach_listener(true, listener.close_handle());
+            svc.attach_listener(FrontId::HTTPS, listener.close_handle());
             http3 = Some(listener);
         }
-        acme = h.acme;
-        https = Some((shared, Arc::new(h.tls)));
     }
-    let shared = config.listen.http.as_ref().map(|a| listen(runtime, a, &config.listen.http_opts)).transpose()?;
-    if let Some(s) = &shared {
-        note!("http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
-        svc.attach_listener(false, s.close_handle());
+    if let Some(address) = &l.http {
+        let plain = Door::open(runtime, FrontId::HTTP, address, &l.http_opts, None)?;
+        let sites = config.sites.iter().filter(|s| s.listener.is_none()).count();
+        plain.iter().for_each(|d| note!("http {} -> {sites} site(s), {threads} thread(s)", d.address()));
+        doors.extend(plain);
     }
-    let of = |o: &ListenOptions| Entrance { proxy_protocol: o.proxy_protocol.clone(), idle_ping: o.idle_ping, proto: o.proto };
-    let own = (of(&config.listen.http_opts), of(&config.listen.https_opts));
-    if config.listen.http3.is_some() && http3.is_none() {
+    for ((i, m), tls) in l.more.iter().enumerate().zip(more) {
+        let (scheme, sites) = (if m.tls { "https" } else { "http" }, config.sites.iter().filter(|s| s.listener.as_ref() == Some(&m.name)).count());
+        let own = Door::open(runtime, FrontId::more(i), &m.address, &m.opts, tls).map_err(|e| format!("listen.more.{}: {e}", m.name))?;
+        own.iter().for_each(|d| note!("{}: {scheme} {} -> {sites} site(s)", m.name, d.address()));
+        doors.extend(own);
+    }
+    doors.iter().for_each(|d| d.attach_to(&svc));
+    if l.http3.is_some() && http3.is_none() {
         note!("note: listen.http3: no site is served over HTTPS, so none is over HTTP/3");
     }
     let svc = Arc::new(svc);
@@ -637,7 +636,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         let traced = svc.clone();
         lifecycle::at_the_end(move || _ = traced.flush_traces(Duration::from_millis(1500)));
     }
-    Ok(Http { svc, shared, own, https, http3, acme: Mutex::new(acme) })
+    Ok(Http { svc, doors, has_tls, http3, acme: Mutex::new(acme) })
 }
 
 /// The hostname of the syslog headers: `log-send-hostname`.

@@ -4,14 +4,16 @@
 //! a slow authority does not hold up the others.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use uniproxy_acme::{AcmeClient, AcmeConfig, CertRow, ChallengeStore, ChallengeType, Control, KeyCurve, RootsChoice, expiry_and_renewal, needs_renewal, pair_paths, temporary};
 use uniproxy_config::model::{AcmeChallengeType, AcmeKeyCurve, AcmeSection};
 use uniproxy_rt::{self as rt, note};
-use uniproxy_tls::ListenerCerts;
+use uniproxy_tls::{ListenerCerts, ServedCerts};
 
 use super::eab;
 use super::dns_txt;
@@ -82,6 +84,16 @@ pub(crate) struct Order {
     /// Served from the start as a self-signed certificate with this key, until the CA issues one
     /// (HAProxy's temporary pair for `acme`). `None`: nothing is served until it is issued.
     pub(crate) temporary: Option<KeyCurve>,
+    /// The listeners that serve it.
+    pub(crate) on: Vec<ListenerCerts>,
+}
+
+/// A site whose certificate an authority is to issue.
+pub(super) struct Auto {
+    pub(super) section: String,
+    pub(super) host: String,
+    /// Where the site is: 0 for `listen.https`, then each of `listen.more`.
+    pub(super) on: usize,
 }
 
 pub(crate) struct Acme {
@@ -89,7 +101,7 @@ pub(crate) struct Acme {
     /// What `acme status` shows and `acme renew` and `acme challenge_ready` act on.
     control: Control,
     plans: Vec<Plan>,
-    certs: ListenerCerts,
+    certs: Arc<ServedCerts>,
     /// `acme_scheduler: auto`: due rounds run by themselves. Off: only `acme renew` starts one.
     scheduler: bool,
     /// The servers of `dns`: where `challenge-ready dns` looks the TXT records up.
@@ -97,9 +109,10 @@ pub(crate) struct Acme {
 }
 
 /// The plans of the sections that the sites and the `crt_store` entries use, in the order of the
-/// configuration: `default` (the `tls.acme_*` keys) first. `auto` pairs each site's host with its
-/// section. A host that a `crt_store` entry names is issued by that entry, not on its own.
-pub(super) fn plans(config: &uniproxy_config::Config, auto: &[(String, String)], files: Files<'_>) -> Vec<Plan> {
+/// configuration: `default` (the `tls.acme_*` keys) first. A host that a `crt_store` entry names is
+/// issued by that entry, not on its own; one that is at several addresses is issued once. `listeners`:
+/// their certificates, by [`Auto::on`]; an entry is served on `listen.https` as well.
+pub(super) fn plans(config: &uniproxy_config::Config, auto: &[Auto], listeners: &[Option<&ListenerCerts>], files: Files<'_>) -> Vec<Plan> {
     let base = files.path(&config.tls.storage.clone().unwrap_or_else(default_storage));
     let resolved = |mut settings: AcmeSection| {
         settings.account_key = settings.account_key.map(|p| files.path(&p));
@@ -114,6 +127,8 @@ pub(super) fn plans(config: &uniproxy_config::Config, auto: &[(String, String)],
     );
     let store = &config.tls.crt_store;
     let covered = |host: &str| store.iter().any(|e| e.domains.iter().any(|d| d == host));
+    let certs = |on: BTreeSet<usize>| -> Vec<ListenerCerts> { on.into_iter().filter_map(|i| listeners.get(i).copied().flatten().cloned()).collect() };
+    let of_entry = |domains: &[String]| certs(auto.iter().filter(|a| domains.contains(&a.host)).map(|a| a.on).chain([0]).collect());
     sections
         .filter_map(|(name, settings, storage)| {
             let mut orders: Vec<Order> = store
@@ -123,13 +138,22 @@ pub(super) fn plans(config: &uniproxy_config::Config, auto: &[(String, String)],
                     cert: e.alias.clone().unwrap_or_else(|| e.domains.first().cloned().unwrap_or_default()),
                     domains: e.domains.clone(),
                     temporary: Some(curve(e.key_curve)),
+                    on: of_entry(&e.domains),
                 })
+                // Nobody would be shown it.
+                .filter(|order| !order.on.is_empty())
                 .collect();
-            orders.extend(
-                auto.iter()
-                    .filter(|(s, host)| *s == name && !covered(host))
-                    .map(|(_, host)| Order { cert: host.clone(), domains: vec![host.clone()], temporary: None }),
-            );
+            // In the order of the sites.
+            let mut hosts: Vec<(&str, BTreeSet<usize>)> = Vec::new();
+            let mut seen: HashMap<&str, usize> = HashMap::new();
+            for a in auto.iter().filter(|a| a.section == name && !covered(&a.host)) {
+                let at = *seen.entry(&a.host).or_insert(hosts.len());
+                if at == hosts.len() {
+                    hosts.push((&a.host, BTreeSet::new()));
+                }
+                hosts[at].1.insert(a.on);
+            }
+            orders.extend(hosts.into_iter().map(|(host, on)| Order { cert: host.to_owned(), domains: vec![host.to_owned()], temporary: None, on: certs(on) }));
             (!orders.is_empty()).then_some(Plan { name, orders, storage, settings })
         })
         .collect()
@@ -198,19 +222,20 @@ fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
 
 /// Takes the ACME certificates already on disk, and the temporary ones for the orders that have
 /// none. A damaged pair is issued again by the next round.
-fn serve_auto(certs: &ListenerCerts, orders: &[Order], storage: &Path) {
+fn serve_auto(orders: &[Order], storage: &Path) {
     for order in orders {
         let (cp, kp) = cert_files(storage, &order.cert);
         // The key is the certificate's name, not its path: a renewal writes another generation, and
         // that one must replace this certificate, not sit beside it.
         let key = format!("acme:{}", order.cert);
+        let add = |cert: &[u8], private: &[u8]| order.on.iter().try_for_each(|certs| certs.add(&key, cert, private, &order.domains).map(drop));
         if let (Ok(c), Ok(k)) = (read_pem(&cp), read_pem(&kp)) {
-            if let Err(e) = certs.add(&key, &c, &k, &order.domains) {
+            if let Err(e) = add(&c, &k) {
                 note!("warning: {}: {e}; it will be issued again", cp.display());
             }
         } else if let Some(curve) = order.temporary
             && let Ok((c, k)) = temporary(&order.domains, curve)
-            && let Err(e) = certs.add(&key, c.as_bytes(), k.as_bytes(), &order.domains)
+            && let Err(e) = add(c.as_bytes(), k.as_bytes())
         {
             note!("warning: {}: temporary certificate: {e}", cp.display());
         }
@@ -269,7 +294,7 @@ struct Runner {
     sections: Vec<Section>,
     challenges: ChallengeStore,
     control: Control,
-    certs: ListenerCerts,
+    certs: Arc<ServedCerts>,
     /// `acme renew` requests for a section whose round is running: they wait for it.
     waiting: RefCell<Vec<String>>,
     scheduler: bool,
@@ -279,10 +304,10 @@ struct Runner {
 impl Acme {
     /// For the sections `plans`. Those with a certificate from before are served at once (after
     /// the caller publishes them).
-    pub(super) fn new(plans: Vec<Plan>, certs: ListenerCerts, scheduler: bool, dns: Vec<std::net::SocketAddr>) -> Acme {
+    pub(super) fn new(plans: Vec<Plan>, certs: Arc<ServedCerts>, scheduler: bool, dns: Vec<std::net::SocketAddr>) -> Acme {
         let mut rows = Vec::new();
         for plan in &plans {
-            serve_auto(&certs, &plan.orders, &plan.storage);
+            serve_auto(&plan.orders, &plan.storage);
             for order in &plan.orders {
                 let (cp, _) = cert_files(&plan.storage, &order.cert);
                 let (expires, mut scheduled) = read_pem(&cp).ok().and_then(|pem| expiry_and_renewal(&pem)).unzip();
@@ -455,7 +480,7 @@ impl Runner {
             self.refresh_rows(plan);
         }
         if changed {
-            serve_auto(&self.certs, &plan.orders, &plan.storage);
+            serve_auto(&plan.orders, &plan.storage);
             self.certs.publish();
         }
         match (all_ok, no_room) {
@@ -507,12 +532,30 @@ mod tests {
         let src = "tls: {acme_account_key: acct.key, acme_eab: {key_id_file: kid, mac_key_file: mac}, storage: st}\nsites:\n  a.example.com:\n    to: a:1\n";
         let cfg = uniproxy_config::from_yaml(src, "config.yaml").unwrap();
         let dir = Path::new("/etc/uniproxy");
-        let plans = plans(&cfg, &[("default".to_string(), "a.example.com".to_string())], Files::of(Some(dir)));
+        let auto = [Auto { section: "default".into(), host: "a.example.com".into(), on: 0 }];
+        let plans = plans(&cfg, &auto, &[], Files::of(Some(dir)));
         let s = &plans[0].settings;
         assert_eq!(s.account_key, Some(PathBuf::from("/etc/uniproxy/acct.key")));
         let eab = s.eab.as_ref().unwrap();
         assert_eq!((eab.key_id_file.clone(), eab.mac_key_file.clone()), (PathBuf::from("/etc/uniproxy/kid"), PathBuf::from("/etc/uniproxy/mac")));
         assert_eq!(plans[0].storage, PathBuf::from("/etc/uniproxy/st"));
+    }
+
+    /// A site at two addresses is one name for the authority, which gives only so many certificates for it.
+    #[test]
+    fn a_host_at_several_addresses_is_ordered_once_and_served_at_each() {
+        let src = "tls: {crt_store: [{acme: default, domains: [b.example.com, c.example.com]}]}\nsites:\n  a.example.com:\n    to: a:1\n";
+        let cfg = uniproxy_config::from_yaml(src, "config.yaml").unwrap();
+        let all = Arc::<ServedCerts>::default();
+        let listeners = [all.listener(), all.listener(), all.listener()];
+        let auto: Vec<Auto> = [("a", 0), ("a", 2), ("b", 1), ("d", 2)].map(|(h, on)| Auto { section: "default".into(), host: format!("{h}.example.com"), on }).into();
+        let orders = |listeners: &[Option<&ListenerCerts>]| -> Vec<(String, usize)> {
+            plans(&cfg, &auto, listeners, Files::of(None)).iter().flat_map(|p| &p.orders).map(|o| (o.cert.clone(), o.on.len())).collect()
+        };
+        let of = |all: &[(&str, usize)]| all.iter().map(|(h, n)| (format!("{h}.example.com"), *n)).collect::<Vec<_>>();
+        assert_eq!(orders(&listeners.each_ref().map(Some)), of(&[("b", 2), ("a", 2), ("d", 1)]));
+        // Nothing is served on listen.https: its share is left out.
+        assert_eq!(orders(&[None, Some(&listeners[1]), Some(&listeners[2])]), of(&[("b", 1), ("a", 1), ("d", 1)]));
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! Top-level keys: `listen` with socket options, `tls`, `limits` and `log`, and the `listen`
 //! of a TCP listener.
+use super::rules::{acl_block, rule_list};
 use super::server_socket::{keepalive, signed_and_paced};
 use super::{addr, quote};
 use crate::time::format_ms;
-use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, suites_of_version};
+use std::fmt::Write;
+use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, MoreListen, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, suites_of_version};
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
@@ -86,17 +88,36 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     f
 }
 
-fn web_value(a: &Option<Address>, o: &ListenOptions) -> String {
-    match a {
-        None => "off".into(),
-        Some(a) => {
-            let fields = sock_fields(o);
-            if fields.is_empty() {
-                quote(&addr(a))
-            } else {
-                format!("{{address: {}, {}}}", quote(&addr(a)), fields.join(", "))
-            }
+fn web_value(listener: &Option<(Address, ListenOptions)>) -> String {
+    let Some((first, o)) = listener else { return "off".into() };
+    let fields = sock_fields(o);
+    if fields.is_empty() { addresses(first, o) } else { format!("{{address: {}, {}}}", addresses(first, o), fields.join(", ")) }
+}
+
+/// The address, or the list of them.
+fn addresses(first: &Address, o: &ListenOptions) -> String {
+    match o.also.is_empty() {
+        true => quote(&addr(first)),
+        false => format!("[{}]", o.all(first).map(|a| quote(&addr(a))).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// `listen.more`.
+pub(super) fn more(out: &mut String, all: &[MoreListen]) {
+    if all.is_empty() {
+        return;
+    }
+    out.push_str("  more:\n");
+    for l in all {
+        let _ = writeln!(out, "    {}:\n      address: {}", quote(&l.name), addresses(&l.address, &l.opts));
+        if l.tls {
+            out.push_str("      tls: true\n");
         }
+        for field in sock_fields(&l.opts) {
+            let _ = writeln!(out, "      {field}");
+        }
+        acl_block(out, "      ", &l.acls);
+        rule_list(out, "      ", "tcp_request", &l.tcp_request);
     }
 }
 
@@ -106,13 +127,13 @@ fn network(o: &ListenOptions) -> ListenOptions {
 }
 
 /// `listen`. `http3`: `on` when HTTP/3 listens where HTTPS does, else its address.
-pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts: &ListenOptions, https_opts: &ListenOptions, http3: &Option<(Address, ListenOptions)>) -> String {
+pub(super) fn listen(http: &Option<(Address, ListenOptions)>, https: &Option<(Address, ListenOptions)>, http3: &Option<(Address, ListenOptions)>) -> String {
     let h3 = match (http3, https) {
         (None, _) => String::new(),
-        (Some((a, o)), Some(https_addr)) if a == https_addr && network(o) == network(https_opts) => "  http3: on\n".to_string(),
-        (Some((a, o)), _) => format!("  http3: {}\n", web_value(&Some(a.clone()), &network(o))),
+        (Some((a, o)), Some((of_https, https_opts))) if a == of_https && network(o) == network(https_opts) => "  http3: on\n".to_string(),
+        (Some((a, o)), _) => format!("  http3: {}\n", web_value(&Some((a.clone(), network(o))))),
     };
-    format!("listen:\n  http: {}\n  https: {}\n{h3}", web_value(http, http_opts), web_value(https, https_opts))
+    format!("listen:\n  http: {}\n  https: {}\n{h3}", web_value(http), web_value(https))
 }
 
 /// A `certs` entry: a path, or `{cert: ..., key: ...}` for a certificate with its key elsewhere.
