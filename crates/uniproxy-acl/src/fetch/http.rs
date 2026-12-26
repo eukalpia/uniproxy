@@ -447,14 +447,17 @@ fn url_param_value<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<&'c [u8]> {
         Some("i") => true,
         Some(_) => return None,
     };
-    params(
-        url,
-        false,
-        move |b| b == b'?' || b == delim,
-        move |b| b == b'&' || b == b';' || b == delim,
-    )
-    .find(|segment| name_matches(name_value(segment).0, name, ci))
-    .map(|segment| name_value(segment).1)
+    // Locate the parameter list once: after the first `?` for standard query strings, or
+    // after the first `?` or custom delimiter (e.g. `;` in `/foo;JSESSIONID=abc`).
+    let start = if delim == b'&' || delim == b'?' {
+        url.iter().position(|&b| b == b'?')?
+    } else {
+        url.iter().position(|&b| b == b'?' || b == delim)?
+    };
+    let sep = if delim == b'?' { b'&' } else { delim };
+    params(&url[start + 1..], sep, |b| b == b'&' || b == b';')
+        .find(|segment| name_matches(name_value(segment).0, name, ci))
+        .map(|segment| name_value(segment).1)
 }
 
 pub(super) fn url_param<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
@@ -516,7 +519,7 @@ pub(super) fn req_body_param<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sampl
         Some("i") => true,
         Some(_) => return None,
     };
-    params(body, true, |b| b == b'&', |b| b == b'&')
+    params(body, b'&', |_| false)
         .find(|segment| name_matches(name_value(segment).0, name, ci))
         .and_then(|segment| borrowed(name_value(segment).1))
 }

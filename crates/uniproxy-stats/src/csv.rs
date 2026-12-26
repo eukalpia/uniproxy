@@ -166,7 +166,7 @@ fn server_cells(s: &ServerStats) -> Vec<String> {
     let mut c = vec![s.backend.clone(), s.name.clone(), "2".into()];
     c.extend(traffic_cells(t));
     c.push(String::new()); // rate
-    c.push(if s.up { "UP" } else { "DOWN" }.into());
+    c.push(s.status().into());
     c.push(s.weight.to_string());
     c.push(u8::from(s.backup).to_string());
     c.push(s.check_failures.to_string());

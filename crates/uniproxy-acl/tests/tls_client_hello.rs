@@ -220,6 +220,9 @@ fn handshake_length_must_match_the_record() {
     let body = client_hello_body(0x0303, &[], &[0x13, 0x01], None);
     let mut rec = handshake_record(0x0303, 1, &body);
     rec[8] = rec[8].wrapping_add(1); // handshake length low byte, one more than the body
+    // Waiting for a continuation handshake record: partial on its own, invalid if followed by junk.
+    assert!(matches!(tls::client_hello(&rec), Parse::Partial));
+    rec.push(0x17); // application data record instead of continuation handshake record
     assert!(is_invalid(&rec));
     let mut rec = handshake_record(0x0303, 1, &body);
     rec.push(0); // extra byte inside the record, after the message
@@ -336,4 +339,43 @@ fn builder_output_round_trips() {
     );
     let rec = client_hello(None);
     assert_eq!(complete(tls::client_hello(&rec)), (0x0303, None));
+}
+
+#[test]
+fn multi_record_client_hello_reassembles_across_handshake_records() {
+    // Split a real TLS 1.3 ClientHello handshake payload across multiple TLS records,
+    // including splitting right inside the 4-byte handshake header and inside SNI.
+    let single = unhex(CH_TLS13);
+    let payload = &single[5..];
+    let mut split = Vec::new();
+    for chunk in [
+        &payload[..2],
+        &payload[2..20],
+        &payload[20..payload.len() - 10],
+        &payload[payload.len() - 10..],
+    ] {
+        split.extend_from_slice(&[0x16, 0x03, 0x03]);
+        split.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
+        split.extend_from_slice(chunk);
+    }
+    assert_eq!(
+        complete(tls::client_hello(&split)),
+        (0x0303, Some(b"example.test".to_vec()))
+    );
+    assert_eq!(tls::handshake_type(&split), Parse::Complete(1));
+    // Every strict prefix of a valid multi-record ClientHello is Partial.
+    for k in 0..split.len() {
+        assert!(
+            matches!(tls::client_hello(&split[..k]), Parse::Partial),
+            "prefix {k} of {} should be Partial",
+            split.len()
+        );
+    }
+    // A non-handshake second record is rejected as Invalid.
+    let mut bad_next = Vec::new();
+    bad_next.extend_from_slice(&[0x16, 0x03, 0x03, 0x00, 0x10]);
+    bad_next.extend_from_slice(&payload[..16]);
+    bad_next.extend_from_slice(&[0x17, 0x03, 0x03, 0x00, 0x01, 0x00]);
+    assert!(is_invalid(&bad_next));
+    assert!(matches!(tls::handshake_type(&bad_next), Parse::Invalid));
 }

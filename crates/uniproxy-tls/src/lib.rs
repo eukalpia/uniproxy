@@ -167,3 +167,74 @@ pub(crate) fn served_for_tests(pki: &ocsp_vectors::Pki) -> std::sync::Arc<Served
     listener.publish();
     served
 }
+
+/// Internal entry points exposed for fuzz targets.
+#[doc(hidden)]
+pub mod fuzz {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rustls::pki_types::CertificateDer;
+    use rustls::server::ProducesTickets;
+
+    use crate::{ClientAuthPem, Details, TicketKeys, info, ocsp, ocsp_der, tickets};
+
+    pub fn read_der(mut input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+        let tlv = ocsp_der::read(&mut input)?;
+        Some((tlv.tag, tlv.value, tlv.raw))
+    }
+
+    pub fn encode_der(tag: u8, content: &[u8]) -> Vec<u8> {
+        ocsp_der::tlv(tag, content)
+    }
+
+    pub fn parse_der_cert(der: &[u8]) -> Option<(usize, usize, Option<String>)> {
+        let cert = ocsp_der::cert(der)?;
+        Some((cert.tbs.len(), cert.serial.len(), ocsp_der::aia_ocsp_uri(&cert)))
+    }
+
+    pub fn describe_cert(der: &[u8]) -> Details {
+        info::describe(&CertificateDer::from(der))
+    }
+
+    pub fn parse_ocsp_response(resp: &[u8]) -> Option<(u8, i64, Option<i64>, usize)> {
+        let parts = ocsp::Parts::read(resp).ok()?;
+        Some((parts.status, parts.this_update, parts.next_update, parts.certs.len()))
+    }
+
+    pub fn check_ocsp(resp: &[u8], leaf: &[u8], issuer: &[u8], now: i64) -> Option<(i64, i64)> {
+        let good = ocsp::check(resp, leaf, issuer, now).ok()?;
+        Some((good.this_update, good.next_update))
+    }
+
+    #[allow(clippy::type_complexity)] // the same session as four readers see it
+    pub fn ticket_roundtrip(
+        keys: &Arc<TicketKeys>,
+        payload: &[u8],
+        ca_a: &[u8],
+        ca_b: &[u8],
+        raw_ticket: &[u8],
+    ) -> (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) {
+        let rules_a = tickets::Rules::of(
+            Some(&ClientAuthPem { ca_pem: ca_a, required: true, crl_pem: None, verify_pem: None }),
+            &[],
+        );
+        let rules_b = tickets::Rules::of(
+            Some(&ClientAuthPem { ca_pem: ca_b, required: true, crl_pem: None, verify_pem: None }),
+            &[],
+        );
+        let of_a = tickets::OfFile { keys: keys.clone(), rules: rules_a, lifetime: Duration::from_secs(3600) };
+        let of_b = tickets::OfFile { keys: keys.clone(), rules: rules_b, lifetime: Duration::from_secs(3600) };
+        let sealed = of_a.encrypt(payload);
+        let same = sealed.as_deref().and_then(|t| of_a.decrypt(t));
+        let other = sealed.as_deref().and_then(|t| of_b.decrypt(t));
+        let tampered = sealed.and_then(|mut t| {
+            if let Some(last) = t.last_mut() {
+                *last ^= 1;
+            }
+            of_a.decrypt(&t)
+        });
+        let raw = of_a.decrypt(raw_ticket);
+        (same, other, tampered, raw)
+    }
+}

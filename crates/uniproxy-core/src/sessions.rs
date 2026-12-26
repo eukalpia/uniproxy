@@ -335,6 +335,12 @@ impl Session {
         }
     }
 
+    /// The number under which a connection to a server is kept for this client alone. `None` if it
+    /// carries many requests at a time, which may be of several users, or is on no list.
+    pub fn as_owner(&self) -> Option<u64> {
+        (self.0.id != 0 && self.0.manners.borrow().is_none()).then_some(self.0.id)
+    }
+
     pub fn prefers_last_server(&self) -> bool {
         self.0.private.get()
     }

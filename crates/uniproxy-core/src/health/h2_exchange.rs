@@ -6,10 +6,10 @@ use uniproxy_buf::Buf;
 use uniproxy_h2conn::{Connection, Event, Settings};
 use uniproxy_rt::{self as rt, AsyncStream};
 
-use super::http_probe::recv_into;
-
-/// Most bytes of the response headers a check accepts.
+/// Most bytes of the response headers and trailers a check accepts.
 pub(super) const HEADERS_LIMIT: usize = 16 * 1024;
+/// Most unparsed bytes held in the HTTP/2 input buffer at once.
+const MAX_INBUF: usize = 64 * 1024;
 
 /// What the server answered. Header names are lowercase.
 #[derive(Debug, Default)]
@@ -39,17 +39,28 @@ pub(super) async fn exchange<S: AsyncStream>(conn: &S, req: Request<'_>, body_li
             return Err("HTTP/2 body does not fit the window of a check".into());
         }
     }
+    let wire_limit = body_limit.saturating_add(HEADERS_LIMIT).saturating_mul(4).max(256 * 1024);
     let mut reply = Reply::default();
     let mut inbuf: Vec<u8> = Vec::new();
     let mut header_bytes = 0usize;
+    let mut wire_bytes = 0usize;
     let mut done = false;
     while !done {
         flush(conn, &mut h2).await?;
-        let mut incoming = Vec::new();
-        if recv_into(conn, &mut incoming, 16 * 1024).await? == 0 {
+        let (r, buf) = conn.recv(rt::buf_pool().get()).await;
+        let n = r.map_err(|e| format!("Layer4 read error: {e}"))?;
+        if n == 0 {
             return Err("Layer4 closed before the end of the HTTP/2 reply".into());
         }
-        inbuf.extend_from_slice(&incoming);
+        let data = buf.as_slice();
+        wire_bytes = wire_bytes.saturating_add(data.len());
+        if wire_bytes > wire_limit {
+            return Err("Layer7 invalid response: HTTP/2 reply too large".into());
+        }
+        inbuf.extend_from_slice(data);
+        if inbuf.len() > MAX_INBUF {
+            return Err("Layer7 invalid response: HTTP/2 frame buffer too large".into());
+        }
         loop {
             let used = h2.feed(&inbuf, now_ms()).map_err(|e| format!("HTTP/2 reply: {e:?}"))?;
             inbuf.drain(..used);
@@ -61,7 +72,7 @@ pub(super) async fn exchange<S: AsyncStream>(conn: &S, req: Request<'_>, body_li
             match event {
                 Event::Response { stream: s, headers, end_stream } if s == stream => {
                     let fields = to_strings(&headers);
-                    header_bytes += fields.iter().map(|(n, v)| n.len() + v.len()).sum::<usize>();
+                    header_bytes = header_bytes.saturating_add(fields.iter().map(|(n, v)| n.len() + v.len()).sum::<usize>());
                     if header_bytes > HEADERS_LIMIT {
                         return Err("Layer7 invalid response: headers too large".into());
                     }
@@ -82,7 +93,12 @@ pub(super) async fn exchange<S: AsyncStream>(conn: &S, req: Request<'_>, body_li
                     done |= end_stream;
                 }
                 Event::Trailers { stream: s, headers } if s == stream => {
-                    reply.trailers = to_strings(&headers);
+                    let fields = to_strings(&headers);
+                    header_bytes = header_bytes.saturating_add(fields.iter().map(|(n, v)| n.len() + v.len()).sum::<usize>());
+                    if header_bytes > HEADERS_LIMIT {
+                        return Err("Layer7 invalid response: trailers too large".into());
+                    }
+                    reply.trailers = fields;
                     done = true;
                 }
                 Event::Reset { stream: s, code, .. } if s == stream => return Err(format!("Layer7 reset by the server: {code:?}")),

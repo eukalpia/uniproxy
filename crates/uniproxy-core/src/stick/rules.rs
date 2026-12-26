@@ -213,7 +213,9 @@ fn match_rule(rule: &StickRule, ctx: &dyn Ctx, scratch: &mut Scratch, now: u64, 
     }
     let Some(sample) = rule.expr.eval(ctx, scratch) else { return };
     let table = &rule.table;
-    let found = with_key(table.schema().key_type, &sample, |k| table.lookup(k).ok().flatten()).flatten();
+    let found = with_key(table.schema().key_type, &sample, |k| table.lookup(k).ok().flatten())
+        .flatten()
+        .filter(|e| super::state::is_live(e, now));
     let Some(entry) = found else { return };
     entry.touch(now);
     if let Some(Value::Sint(id)) = entry.get(DataType::ServerId, now) {

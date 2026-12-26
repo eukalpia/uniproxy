@@ -105,13 +105,19 @@ enum Value<'a> {
     Int(i64),
 }
 
-/// Decodes the varint at the front of `buf` and advances past it. An empty buffer gives 0 with
-/// nothing consumed, as in C; a varint cut short, or longer than 10 bytes, is an error.
+/// Decodes the varint at the front of `buf` and advances past it. An empty buffer, a varint cut
+/// short, or a varint overflowing 64 bits is rejected.
 fn decode_varint(buf: &mut &[u8]) -> Option<u64> {
+    if buf.is_empty() {
+        return None;
+    }
     let mut val = 0u64;
     let mut shift = 0u32;
     while let Some((&b, rest)) = buf.split_first() {
         *buf = rest;
+        if shift == 63 && b > 1 {
+            return None;
+        }
         val |= u64::from(b & 0x7f) << shift;
         if b & 0x80 == 0 {
             return Some(val);
@@ -124,7 +130,7 @@ fn decode_varint(buf: &mut &[u8]) -> Option<u64> {
             return None;
         }
     }
-    Some(val)
+    None
 }
 
 /// The number of bytes of the varint at the front of `buf` (its raw encoding), or `None`.

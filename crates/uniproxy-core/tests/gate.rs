@@ -329,3 +329,41 @@ fn whoever_waits_when_a_frontend_is_shut_is_let_in() {
         assert!(!gate.enabled(), "it stays shut");
     });
 }
+
+#[test]
+fn a_rate_limited_waiter_does_not_steal_wakeups_from_room_waiters() {
+    rt::block_on(async {
+        let global = Global::new(1);
+        let a = Gate::of("a", Frontend { max_connections: 1, max_per_second: 1, tls: false }, global.clone());
+        let b = Gate::new("b", 1, global.clone());
+
+        // Exhaust `a`'s 1/s rate budget and immediately free the slot.
+        drop(a.enter().await);
+        // Occupy the only global slot via `b`.
+        let held = b.enter().await;
+
+        let (b_tx, b_rx) = rt::channel();
+        // `a` enters the wait loop first, hits rate-limiting, and sleeps in `pause()`.
+        rt::spawn({
+            let a = a.clone();
+            async move {
+                let _p = a.enter().await;
+            }
+        });
+        rt::sleep(Duration::from_millis(10)).await;
+        // `b` joins behind `a`, blocked only on global room.
+        rt::spawn({
+            let b = b.clone();
+            async move {
+                let _p = b.enter().await;
+                b_tx.send(());
+            }
+        });
+        rt::sleep(Duration::from_millis(10)).await;
+
+        // Releasing `held` must wake `b` immediately (well below the 250 ms fallback timer).
+        drop(held);
+        let got = rt::timeout(Duration::from_millis(80), b_rx.recv()).await;
+        assert!(got.is_ok(), "room-starved waiter must be woken promptly instead of losing wakeup to rate-limited waiter");
+    });
+}

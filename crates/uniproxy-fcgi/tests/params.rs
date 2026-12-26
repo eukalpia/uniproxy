@@ -204,3 +204,36 @@ fn a_long_header_value_is_split_over_records_and_still_reads_back() {
     let p = crate::common::params_of(&out);
     assert_eq!(get(&p, "HTTP_X_BIG").map(|v| v.len()), Some(100_000));
 }
+
+#[test]
+fn content_length_with_underscore_is_not_passed_as_http_header() {
+    let mut r = Req::get("/a").header("Content_Length", "999");
+    r.content_length = 3;
+    let p = params_of(&r);
+    assert_eq!(get(&p, "CONTENT_LENGTH"), Some(&b"3"[..]));
+    assert_eq!(get(&p, "HTTP_CONTENT_LENGTH"), None);
+}
+
+#[test]
+fn script_name_and_path_info_overrides_and_splits_must_start_with_slash_and_avoid_traversal() {
+    let mut out = Vec::new();
+    for (param, bad) in [
+        (&b"SCRIPT_NAME"[..], &b"relative.php"[..]),
+        (b"SCRIPT_NAME", b"/../etc/passwd"),
+        (b"PATH_INFO", b"relative"),
+        (b"PATH_INFO", b"/a/../b"),
+    ] {
+        let mut r = Req::get("/a");
+        r.extra = vec![(param.to_vec(), bad.to_vec())];
+        assert_eq!(r.write_into(&mut out), Err(uniproxy_fcgi::FcgiError::BadPath), "{param:?}={bad:?}");
+    }
+    let mut bad_script_split = Req::get("/app/index.php/extra");
+    bad_script_split.path = b"/app/index.php/extra".to_vec();
+    bad_script_split.split = Some((1..14, None));
+    assert_eq!(bad_script_split.write_into(&mut out), Err(uniproxy_fcgi::FcgiError::BadSplit));
+
+    let mut bad_info_split = Req::get("/app/index.php/extra");
+    bad_info_split.path = b"/app/index.php/extra".to_vec();
+    bad_info_split.split = Some((0..14, Some(15..20)));
+    assert_eq!(bad_info_split.write_into(&mut out), Err(uniproxy_fcgi::FcgiError::BadSplit));
+}

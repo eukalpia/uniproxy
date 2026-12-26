@@ -13,6 +13,9 @@ pub(super) struct RrState {
     pub(super) mask: Vec<bool>,
     /// Текущие веса smooth-WRR по индексам серверов.
     pub(super) current: Vec<i64>,
+    /// Total effective weight of the tier at the previous pick: when weights drop, credits are
+    /// scaled proportionally so no server is starved, while upward ramps keep their phase.
+    pub(super) last_total: i64,
 }
 
 /// Один шаг smooth-WRR по допустимым серверам (как в nginx): каждому прибавить вес,
@@ -62,7 +65,7 @@ impl Picker {
     /// the state, so retries do not disturb the rotation.
     pub(super) fn pick_round_robin(&self, servers: &[Arc<Server>], tier: &[bool], elig: &[bool]) -> Option<usize> {
         let mut st = self.rr.borrow_mut();
-        let RrState { mask, current } = &mut *st;
+        let RrState { mask, current, last_total } = &mut *st;
 
         let total: usize = servers
             .iter()
@@ -70,13 +73,25 @@ impl Picker {
             .filter(|(_, t)| **t)
             .map(|(s, _)| usize::from(s.effective_weight()))
             .sum();
+        let total_i64 = total as i64;
         if mask.as_slice() != tier {
             mask.copy_from_slice(tier);
             current.iter_mut().for_each(|c| *c = 0);
             for _ in 0..self.thread_index % total.max(1) {
                 wrr_step(servers, current, tier);
             }
+        } else if total_i64 < *last_total && *last_total > 0 {
+            // Scale accumulated credits down proportionally with the smaller total weight so a
+            // weight reduction keeps the relative phase instead of starving a reduced server.
+            let old = i128::from(*last_total);
+            let new = i128::from(total_i64);
+            for (c, &in_tier) in current.iter_mut().zip(tier) {
+                if in_tier {
+                    *c = (i128::from(*c) * new / old) as i64;
+                }
+            }
         }
+        *last_total = total_i64;
         // Every server of the tier comes up within one full cycle of `total` steps, unless a weight has
         // changed meanwhile: then the one that would come up next is taken.
         for _ in 0..total.max(1) {

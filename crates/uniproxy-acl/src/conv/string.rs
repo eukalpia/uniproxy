@@ -163,9 +163,12 @@ pub(super) fn c_secure_memcmp<'s>(s: Sample<'s>, p: &Prepared, c: &dyn Ctx, _: &
     if left.len() != right.len() {
         return bool_out(false);
     }
-    // No early exit: the time depends on the length only.
-    let diff = left.iter().zip(right.iter()).fold(0u8, |acc, (a, b)| acc | (a ^ b));
-    bool_out(diff == 0)
+    // No early exit: black_box prevents the optimizer from turning the loop into a branch.
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    bool_out(std::hint::black_box(diff) == 0)
 }
 
 /// `nbsrv`: the usable servers of the backend named by the input. The count comes from the

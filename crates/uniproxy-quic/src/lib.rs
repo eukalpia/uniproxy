@@ -36,3 +36,51 @@ pub use dialer::{Dialer, Tls};
 pub use figures::Figures;
 pub use listener::{Attempt, Endpoint, Failed, Listener, Verdict};
 pub use settings::{Congestion, Settings};
+
+/// Internal parsers exposed for fuzz targets.
+#[doc(hidden)]
+pub mod fuzz {
+    use crate::{cid, generation};
+
+    pub const CID_LEN: usize = cid::LEN;
+    pub const THREADS: usize = cid::THREADS;
+    pub const GENERATION_COUNT: u8 = generation::COUNT;
+    pub const MAX_WORD: usize = uniproxy_io::inbox::LONGEST;
+
+    pub fn cid_of(datagram: &[u8]) -> Option<&[u8]> {
+        cid::of(datagram)
+    }
+
+    pub fn cid_read(key: &[u8; 16], id: &[u8]) -> Option<(u8, usize)> {
+        let k = cid::Cids::new(key).read(id)?;
+        Some((k.generation, k.thread))
+    }
+
+    pub fn cid_roundtrip(key: &[u8; 16], gen_num: u8, thread: usize) -> Option<(u8, usize)> {
+        let cids = cid::Cids::new(key);
+        let id = cids.make(cid::Keeper { generation: gen_num, thread });
+        let k = cids.read(&id)?;
+        Some((k.generation, k.thread))
+    }
+
+    #[allow(clippy::type_complexity)] // the parts of what is private outside of the fuzz targets
+    pub fn parse_env(text: &str) -> Option<((u8, i32), Vec<(u8, i32)>)> {
+        generation::parse_env(text)
+    }
+
+    pub fn word_roundtrip(data: &[u8]) -> Option<(String, Option<(String, usize)>)> {
+        let word = generation::Word::read(data)?;
+        let first = format!("{word:?}");
+        let fits = match word {
+            generation::Word::Reads(_) => true,
+            generation::Word::Datagram(_, bytes) => bytes.len() <= MAX_WORD - generation::BEFORE_DATAGRAM,
+        };
+        if !fits {
+            return Some((first, None));
+        }
+        let mut out = Vec::new();
+        word.write(&mut out);
+        let second = generation::Word::read(&out).map(|w| (format!("{w:?}"), out.len()));
+        Some((first, second))
+    }
+}

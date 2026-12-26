@@ -100,8 +100,9 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     if https {
         wanted.extend(l.https.iter().map(|a| (a, threads, &l.https_opts)));
     }
-    if let Some(a) = &l.admin {
-        wanted.push((a, 1, &l.admin_opts));
+    let admin_opts = l.admin.as_ref().map(|a| crate::services::admin_unix_opts(a, &l.admin_opts).0);
+    if let (Some(a), Some(opts)) = (&l.admin, &admin_opts) {
+        wanted.push((a, 1, opts));
     }
     wanted.extend(config.tcp.iter().map(|t| (&t.listen, threads, &t.listen_opts)));
     let plain = ListenOptions::default();
@@ -214,9 +215,19 @@ impl Workers {
     }
 }
 
+/// Closes an inheritable descriptor when dropped so error paths never leak it.
+struct InheritableFd(std::os::fd::RawFd);
+
+impl Drop for InheritableFd {
+    fn drop(&mut self) {
+        inherit::close(self.0);
+    }
+}
+
 /// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
 fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: bool, master_id: &str) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
+    let wfd = InheritableFd(wfd);
     let mut command = Command::new(PROGRAM.get().ok_or("the path of the program is not known")?);
     command.args(args).env(WORKER_ENV, "1").env(MASTER_ENV, master_id);
     if reload {
@@ -227,11 +238,11 @@ fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: b
     }
     let mut child = command
         .env(inherit::ENV, env)
-        .env(inherit::READY_ENV, wfd.to_string())
+        .env(inherit::READY_ENV, wfd.0.to_string())
         .spawn()
         .map_err(|e| format!("cannot start the worker: {e}"))?;
     drop(place);
-    inherit::close(wfd);
+    drop(wfd);
     // The pipe reads 1 when the worker is serving, EOF if it dies before. It stays open after
     // that: it is the link on which the worker answers for its state.
     let (tx, rx) = std::sync::mpsc::channel();

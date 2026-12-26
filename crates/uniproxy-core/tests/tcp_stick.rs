@@ -259,3 +259,63 @@ fn a_rule_that_names_no_table_is_a_load_error_with_its_line() {
     let e = TcpRules::compile(&[], &[rule], set).expect_err("accepted");
     assert!(e.contains("proxy.yaml:7") && e.contains("nosuch"), "{e}");
 }
+
+#[test]
+fn an_expired_entry_is_not_read_by_table_fetches_or_in_table() {
+    let schema = TableSchema {
+        name: "t".into(),
+        key_type: KeyType::Ip,
+        key_len: 0,
+        size: 100,
+        expire: Duration::from_millis(200),
+        nopurge: false,
+        peers: false,
+        data: vec![(DataType::Gpt0, None), (DataType::Gpc0, None)],
+        gpc_rate_len: 0,
+    };
+    let t = Arc::new(StickTable::new(schema, 1).unwrap());
+    let entry = t.lookup_or_insert(&Key::Ip(LOOPBACK), 0).unwrap();
+    assert!(entry.set_gpt(0, 1, 0));
+    assert_eq!(entry.inc_gpc(0, 0), Some(1));
+    let r = rules(&[
+        "connection reject if { src_get_gpt0(t) eq 1 }",
+        "connection reject if { src,in_table(t) }",
+    ]);
+    serving(echo_server(), cfg(r, &t), move |addr| {
+        // Before expiry the entry is live and both rules reject.
+        let mut c1 = open(addr);
+        assert!(closed(&mut c1), "live entry must reject");
+        // Wait past the 200ms expiry without calling purge: the entry is still in the shard,
+        // but rules must treat it as absent.
+        std::thread::sleep(Duration::from_millis(300));
+        let mut c2 = open(addr);
+        assert!(ping(&mut c2), "expired entry must not match src_get_gpt0 or in_table");
+    });
+}
+
+#[test]
+fn a_pinned_entry_stays_live_past_its_expire_window() {
+    let schema = TableSchema {
+        name: "t".into(),
+        key_type: KeyType::Ip,
+        key_len: 0,
+        size: 100,
+        expire: Duration::from_millis(200),
+        nopurge: false,
+        peers: false,
+        data: vec![(DataType::ConnCur, None), (DataType::Gpt0, None)],
+        gpc_rate_len: 0,
+    };
+    let t = Arc::new(StickTable::new(schema, 1).unwrap());
+    let guard = t.track(&Key::Ip(LOOPBACK), 0).unwrap();
+    assert!(guard.set_gpt(0, 1, 0));
+    let r = rules(&["connection reject if { src_get_gpt0(t) eq 1 }"]);
+    serving(echo_server(), cfg(r, &t), move |addr| {
+        std::thread::sleep(Duration::from_millis(300));
+        let mut c = open(addr);
+        assert!(closed(&mut c), "pinned entry must remain visible while tracked");
+        drop(guard);
+        let mut c2 = open(addr);
+        assert!(ping(&mut c2), "unpinned expired entry becomes absent immediately");
+    });
+}

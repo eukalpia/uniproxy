@@ -13,7 +13,7 @@ use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_core::sessions::{Door, Session};
 use uniproxy_rt::{self as rt, LocalAccept};
 
-use crate::client_conn::{ClientConn, Speaks};
+use crate::client_conn::{ClientConn, Speaks, canonical_ends};
 use crate::h1::serve_connection;
 use crate::service::Worker;
 
@@ -41,7 +41,7 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, own: Entra
     let door = Door::of(worker.svc.gate(false));
     let (has_header, idle_ping, proto) = (own.proxy_protocol.is_on(), own.idle_ping, own.proto);
     while let Some((client, peer)) = accept.accept_until_shutdown().await {
-        let ends = Ends { client: peer, local: client.bound_to() };
+        let ends = canonical_ends(Ends { client: peer, local: client.bound_to() });
         let (place, guest) = match worker.admit(false, Wire::New(&client), ends, &own.proxy_protocol).await {
             Ok(admitted) => admitted,
             Err(how) => {
@@ -81,7 +81,7 @@ pub async fn serve_https_with(
     let door = Door::of(worker.svc.gate(true));
     let (has_header, idle_ping, proto) = (own.proxy_protocol.is_on(), own.idle_ping, own.proto);
     while let Some((tcp, peer)) = accept.accept_until_shutdown().await {
-        let ends = Ends { client: peer, local: tcp.bound_to() };
+        let ends = canonical_ends(Ends { client: peer, local: tcp.bound_to() });
         let (place, guest) = match worker.admit(true, Wire::New(&tcp), ends, &own.proxy_protocol).await {
             Ok(admitted) => admitted,
             Err(how) => {
@@ -210,7 +210,7 @@ async fn meet(client: &rt::TcpStream, guest: Guest, proxy_protocol: bool, tls: b
         return Some(Met { guest, announced: None, early: None });
     }
     match read_greeting(client, guest.ends, w.svc.opts.head_timeout).await {
-        Ok(Greeting { ends, tlvs, rest }) => Some(Met { guest: Guest { ends, ..guest }, announced: Some(tlvs), early: rest }),
+        Ok(Greeting { ends, tlvs, rest }) => Some(Met { guest: Guest { ends: canonical_ends(ends), ..guest }, announced: Some(tlvs), early: rest }),
         Err(e) => {
             w.lost(guest.ends, tls, e);
             None

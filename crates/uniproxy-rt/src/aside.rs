@@ -13,10 +13,36 @@ use crate::channel::channel;
 /// Threads at work at the same time. They wait more than they compute, so that this has nothing to
 /// do with the number of processors.
 const MOST: usize = 16;
+/// Most waiting jobs kept in memory at once: when every helper is busy on slow I/O, new callers
+/// get `None` instead of growing the queue without bound. Generous enough for heavy concurrent
+/// static-file bursts.
+const MAX_QUEUED: usize = 8192;
 /// How long a thread waits for more.
 const IDLE: Duration = Duration::from_secs(30);
 
-type Job = Box<dyn FnOnce() + Send>;
+trait Task: Send {
+    fn is_wanted(&self) -> bool;
+    fn run(self: Box<Self>);
+}
+
+struct Work<F, T> {
+    work: F,
+    done: crate::channel::Sender<T>,
+}
+
+impl<F: FnOnce() -> T + Send, T: Send> Task for Work<F, T> {
+    fn is_wanted(&self) -> bool {
+        self.done.is_wanted()
+    }
+
+    fn run(self: Box<Self>) {
+        if self.done.is_wanted() {
+            self.done.send((self.work)());
+        }
+    }
+}
+
+type Job = Box<dyn Task>;
 
 struct Helpers {
     jobs: VecDeque<Job>,
@@ -32,22 +58,23 @@ fn helpers() -> MutexGuard<'static, Helpers> {
     HELPERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Does `work` on another thread. `None` if it panicked, or if there is no thread to do it. Who
-/// waits for a request has at most one of these under way: that bounds their number. What nobody
-/// waits for any more when its turn comes is not done.
+/// Does `work` on another thread. `None` if it panicked, if the helper queue is full, or if there
+/// is no thread to do it. What nobody waits for any more when its turn comes is not done.
 pub async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (done, result) = channel();
-    // A panic, and a job that nobody takes, drop `done`: that ends the wait below.
-    submit(Box::new(move || {
-        if done.is_wanted() {
-            done.send(work());
-        }
-    }));
+    // A panic, a full queue, and a job that nobody takes drop `done`: that ends the wait below.
+    submit(Box::new(Work { work, done }));
     result.recv().await
 }
 
 fn submit(job: Job) {
     let mut all = helpers();
+    if all.jobs.len() >= MAX_QUEUED {
+        all.jobs.retain(|j| j.is_wanted());
+        if all.jobs.len() >= MAX_QUEUED {
+            return;
+        }
+    }
     all.jobs.push_back(job);
     if all.jobs.len() <= all.idle {
         drop(all);
@@ -69,7 +96,7 @@ fn help() {
     loop {
         if let Some(job) = all.jobs.pop_front() {
             drop(all);
-            let _ = catch_unwind(AssertUnwindSafe(job));
+            let _ = catch_unwind(AssertUnwindSafe(|| job.run()));
             all = helpers();
             continue;
         }
@@ -90,8 +117,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::time::Instant;
 
+    // Tests here share the process-wide `HELPERS` pool; serialize tests that saturate it.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn the_loop_goes_on_while_others_work() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         crate::block_on(async {
             let (done, results) = channel();
             for i in 0..40u32 {
@@ -117,6 +148,7 @@ mod tests {
 
     #[test]
     fn a_panic_is_an_answer_and_costs_no_thread() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         crate::block_on(async {
             for _ in 0..2 * MOST {
                 assert_eq!(aside(|| -> u32 { panic!("on purpose") }).await, None);
@@ -127,6 +159,7 @@ mod tests {
 
     #[test]
     fn what_nobody_waits_for_is_not_done() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         static DONE: AtomicUsize = AtomicUsize::new(0);
         crate::block_on(async {
             let slow = || std::thread::sleep(Duration::from_millis(50));
@@ -141,6 +174,7 @@ mod tests {
 
     #[test]
     fn who_leaves_does_not_stop_the_work_of_others() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         static DONE: AtomicUsize = AtomicUsize::new(0);
         crate::block_on(async {
             let gone = crate::timeout(Duration::from_millis(1), aside(|| std::thread::sleep(Duration::from_millis(50)))).await;
@@ -148,5 +182,95 @@ mod tests {
             aside(|| DONE.fetch_add(1, SeqCst)).await;
         });
         assert_eq!(DONE.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn queue_is_bounded_when_all_helpers_are_busy() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        use std::sync::Arc;
+        struct Release(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let (m, cv) = &*self.0;
+                *m.lock().unwrap() = true;
+                cv.notify_all();
+            }
+        }
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let _release = Release(gate.clone());
+        let entered = Arc::new(AtomicUsize::new(0));
+        // Hold every helper thread busy on a condition variable.
+        let mut busy = Vec::new();
+        for _ in 0..MOST {
+            let gate = gate.clone();
+            let entered = entered.clone();
+            let (done, rx) = channel();
+            submit(Box::new(Work {
+                work: move || {
+                    entered.fetch_add(1, SeqCst);
+                    let (m, cv) = &*gate;
+                    let mut open = m.lock().unwrap();
+                    while !*open {
+                        open = cv.wait(open).unwrap();
+                    }
+                },
+                done,
+            }));
+            busy.push(rx);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while entered.load(SeqCst) < MOST {
+            assert!(Instant::now() < deadline, "helpers did not start");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Enqueue far more wanted jobs than a bounded queue should hold: overflow must return None.
+        const EXCESS: usize = MAX_QUEUED + 200;
+        let submitted = Arc::new(AtomicUsize::new(0));
+        let mut results = Vec::with_capacity(EXCESS);
+        crate::block_on(async {
+            let (done, rx) = channel();
+            for _ in 0..EXCESS {
+                let done = done.clone();
+                let submitted = submitted.clone();
+                crate::spawn(async move {
+                    submitted.fetch_add(1, SeqCst);
+                    done.send(aside(|| 1u8).await);
+                });
+            }
+            while submitted.load(SeqCst) < EXCESS {
+                crate::yield_now().await;
+            }
+            // One more yield so every spawned task has reached its first poll of `aside`.
+            crate::yield_now().await;
+            let queued = helpers().jobs.len();
+            assert!(queued <= MAX_QUEUED, "aside queue grew unboundedly to {queued}");
+            drop(_release);
+            for _ in 0..EXCESS {
+                results.push(rx.recv().await.unwrap());
+            }
+        });
+        assert!(results.iter().any(Option::is_none), "overflowing jobs must be refused with None");
+        assert!(results.contains(&Some(1)), "queued jobs must still complete");
+    }
+
+    #[test]
+    fn honest_burst_of_many_concurrent_jobs_all_complete() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        const BURST: usize = 500;
+        crate::block_on(async {
+            let (done, rx) = channel();
+            for i in 0..BURST {
+                let done = done.clone();
+                crate::spawn(async move {
+                    done.send(aside(move || i * 2).await);
+                });
+            }
+            let mut got = 0usize;
+            for _ in 0..BURST {
+                assert!(rx.recv().await.unwrap().is_some());
+                got += 1;
+            }
+            assert_eq!(got, BURST);
+        });
     }
 }

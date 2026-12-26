@@ -72,9 +72,17 @@ pub struct Vars {
     reqres: usize,
     /// What the transactions of this session take.
     below: usize,
+    /// Bytes this table has actually added to `ALL`, so `set_limits` changes cannot underflow `ALL`.
+    counted_all: usize,
 }
 
-static PROCESS: RwLock<Vars> = RwLock::new(Vars { list: Vec::new(), size: 0, reqres: 0, below: 0 });
+static PROCESS: RwLock<Vars> = RwLock::new(Vars {
+    list: Vec::new(),
+    size: 0,
+    reqres: 0,
+    below: 0,
+    counted_all: 0,
+});
 
 fn of_process(name: &str) -> bool {
     name.starts_with("proc.")
@@ -99,7 +107,10 @@ pub fn set_process_value(name: &str, value: Option<Sample<'static>>) -> Result<(
 /// beyond the limit is refused, and nothing changes.
 fn put_process(name: &str, value: Option<Sample<'static>>) -> Result<(), &'static str> {
     let mut table = PROCESS.write().unwrap_or_else(PoisonError::into_inner);
-    if table.list.len() >= MAX_PROCESS_NAMES && !table.list.iter().any(|(n, _)| n == name) {
+    if value.is_some()
+        && table.list.len() >= MAX_PROCESS_NAMES
+        && !table.list.iter().any(|(n, _)| n == name)
+    {
         return Err("Too many process-wide variables.");
     }
     table.put_own(name, value, None);
@@ -192,11 +203,16 @@ impl Vars {
             return false;
         }
         if counts_all(&most) {
-            let all = ALL.fetch_add(n, Relaxed);
-            if !fits(most.global, all) || !fits(most.proc, all) {
-                ALL.fetch_sub(n, Relaxed);
+            let ok = ALL
+                .try_update(Relaxed, Relaxed, |all| {
+                    let next = all.checked_add(n)?;
+                    (fits(most.global, all) && fits(most.proc, all)).then_some(next)
+                })
+                .is_ok();
+            if !ok {
                 return false;
             }
+            self.counted_all += n;
         }
         self.size += n;
         self.reqres += if reqres { n } else { 0 };
@@ -208,21 +224,25 @@ impl Vars {
 
     /// Gives `n` bytes of the variable `name` back.
     fn release(&mut self, name: &str, n: usize, session: Option<&mut Vars>) {
-        self.size -= n;
-        self.reqres -= if is_reqres(name) { n } else { 0 };
+        self.size = self.size.saturating_sub(n);
+        if is_reqres(name) {
+            self.reqres = self.reqres.saturating_sub(n);
+        }
         if let Some(session) = session {
             session.below = session.below.saturating_sub(n);
         }
-        if n > 0 && counts_all(&limits()) {
-            ALL.fetch_sub(n, Relaxed);
+        let drop_all = n.min(self.counted_all);
+        if drop_all > 0 {
+            self.counted_all -= drop_all;
+            ALL.fetch_sub(drop_all, Relaxed);
         }
     }
 }
 
 impl Drop for Vars {
     fn drop(&mut self) {
-        if self.size > 0 && counts_all(&limits()) {
-            ALL.fetch_sub(self.size, Relaxed);
+        if self.counted_all > 0 {
+            ALL.fetch_sub(self.counted_all, Relaxed);
         }
     }
 }

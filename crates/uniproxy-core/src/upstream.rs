@@ -52,7 +52,17 @@ pub struct Upstream {
     pub announced: Option<Announce>,
     /// Requests it has carried that ended cleanly (see [`Upstream::count_ended_request`]).
     requests: Cell<u32>,
+    serves: Cell<Serves>,
     link: Rc<Link>,
+}
+
+/// Whose requests a connection to a server may carry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Serves {
+    Everybody,
+    /// The client connection with this number ([`Session::id`](crate::sessions::Session::id)).
+    Client(u64),
+    Nobody,
 }
 
 /// The part of a connection that the list of [`cut`] knows, too.
@@ -122,7 +132,7 @@ impl Drop for Link {
 impl Upstream {
     fn new(addr: Addr, announced: Option<Announce>, transport: Transport) -> Upstream {
         let link = Rc::new(Link { transport, servers: RefCell::default(), fate: Fate::default(), rests: Cell::new(false), room: RefCell::default() });
-        Upstream { addr, announced, requests: Cell::new(0), link }
+        Upstream { addr, announced, requests: Cell::new(0), serves: Cell::new(Serves::Everybody), link }
     }
 
     /// The TCP socket underneath.
@@ -148,6 +158,28 @@ impl Upstream {
     /// Whether it has been cut; to be asked now or when it is gone.
     pub fn fate(&self) -> &Fate {
         &self.link.fate
+    }
+
+    /// The server takes it for the user who has proved who he is on it (NTLM, Negotiate), and not for
+    /// whoever sends a request. From now on it is for the client connection `client` alone. `None`: for
+    /// nobody after this request, because more than one user may be behind that client connection.
+    pub fn keep_for(&self, client: Option<u64>) {
+        self.serves.set(client.map_or(Serves::Nobody, Serves::Client));
+    }
+
+    /// Whether it may carry a request of `client`.
+    pub fn may_serve(&self, client: Option<u64>) -> bool {
+        self.serves.get() == Serves::Everybody || self.is_own_of(client)
+    }
+
+    /// Whether it is [kept for](Self::keep_for) `client`.
+    pub fn is_own_of(&self, client: Option<u64>) -> bool {
+        client.is_some_and(|id| self.serves.get() == Serves::Client(id))
+    }
+
+    /// Whether anybody may use it again.
+    pub fn is_of_use(&self) -> bool {
+        self.serves.get() != Serves::Nobody
     }
 
     /// Counts one request that ended cleanly on it and returns how many have ended so far.
@@ -361,23 +393,105 @@ async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<&Anno
 /// `backend_tls` (and `http2`). Files named there are read here, so a reload reads them again.
 pub struct TlsBuilder {
     base_dir: Option<std::path::PathBuf>,
+    confined: bool,
     configs: std::collections::HashMap<(BackendTls, bool), (Arc<ClientConfig>, u64)>,
 }
 
 impl TlsBuilder {
     /// `base_dir`: relative paths in `backend_tls` are resolved against it (the config file's directory).
     pub fn new(base_dir: Option<std::path::PathBuf>) -> TlsBuilder {
-        TlsBuilder { base_dir, configs: std::collections::HashMap::new() }
+        TlsBuilder { base_dir, confined: false, configs: std::collections::HashMap::new() }
+    }
+
+    /// For runtime `add server`: reads only regular files within `base_dir` (no absolute paths,
+    /// no `..`, no links leaving the directory), capped at 16 MiB, without echoing host paths.
+    pub fn confined(base_dir: Option<std::path::PathBuf>) -> TlsBuilder {
+        TlsBuilder { base_dir, confined: true, configs: std::collections::HashMap::new() }
     }
 
     /// Reads a file of `backend_tls`, resolving a relative path against the config directory.
     fn read(&self, p: &std::path::Path) -> Result<Vec<u8>, String> {
+        if self.confined {
+            return self.read_confined(p);
+        }
         let full = match (&self.base_dir, p.is_relative()) {
             (Some(base), true) => base.join(p),
             _ => p.to_path_buf(),
         };
-        // (`add server` comes here as well, on a thread that serves clients.)
-        uniproxy_io::file::read_whole(&full, 16 << 20).map_err(|e| format!("backend_tls {}: {e}", full.display()))
+        uniproxy_io::file::read_whole(&full, 64 << 20).map_err(|e| format!("backend_tls {}: {e}", full.display()))
+    }
+
+    /// Confined read for runtime `add server`: rejects paths outside `base_dir` before opening,
+    /// never blocks on FIFOs, and does not reveal the host directory in errors.
+    fn read_confined(&self, p: &std::path::Path) -> Result<Vec<u8>, String> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Component;
+        use uniproxy_io::file::{Dir, Disk, Links, Opened, is_refused_link};
+
+        const MAX_RUNTIME_FILE: u64 = 16 << 20;
+        if p.is_absolute() {
+            return Err("backend_tls: runtime file path must stay within the configuration directory".into());
+        }
+        let mut rel = Vec::new();
+        for comp in p.components() {
+            match comp {
+                Component::CurDir => {}
+                Component::Normal(part) => {
+                    let bytes = part.as_bytes();
+                    if bytes.is_empty() || bytes.contains(&0) || bytes.contains(&b'/') {
+                        return Err("backend_tls: invalid runtime file path".into());
+                    }
+                    if !rel.is_empty() {
+                        rel.push(b'/');
+                    }
+                    rel.extend_from_slice(bytes);
+                }
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err("backend_tls: runtime file path must stay within the configuration directory".into());
+                }
+            }
+        }
+        if rel.is_empty() {
+            return Err("backend_tls: empty runtime file path".into());
+        }
+        let Some(base) = &self.base_dir else {
+            return Err("backend_tls: runtime TLS files require a configuration directory".into());
+        };
+        let dir = Dir::at(base, Disk::Wait)
+            .map_err(|_| "backend_tls: configuration directory is not accessible".to_string())?;
+        let opened = dir.open(&rel, Links::Inside, &|_| true, Disk::Wait).map_err(|e| {
+            if is_refused_link(&e) {
+                "backend_tls: runtime file path must stay within the configuration directory".to_string()
+            } else if e.kind() == io::ErrorKind::NotFound {
+                "backend_tls: runtime TLS file not found".to_string()
+            } else {
+                "backend_tls: runtime TLS file cannot be opened".to_string()
+            }
+        })?;
+        let file = match opened {
+            Opened::File(f) => f,
+            Opened::Dir | Opened::Other => return Err("backend_tls: not a regular file".into()),
+        };
+        if file.facts().len > MAX_RUNTIME_FILE {
+            return Err(format!("backend_tls: longer than {MAX_RUNTIME_FILE} bytes"));
+        }
+        let mut out = Vec::with_capacity(usize::try_from(file.facts().len).unwrap_or(0));
+        let mut at = 0u64;
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            let n = file
+                .read_at(&mut chunk, at, Disk::Wait)
+                .map_err(|_| "backend_tls: runtime TLS file read failed".to_string())?;
+            if n == 0 {
+                break;
+            }
+            at = at.saturating_add(n as u64);
+            if at > MAX_RUNTIME_FILE {
+                return Err(format!("backend_tls: longer than {MAX_RUNTIME_FILE} bytes"));
+            }
+            out.extend_from_slice(&chunk[..n]);
+        }
+        Ok(out)
     }
 
     /// TLS settings for backend `b`, or `None` for a plain one.

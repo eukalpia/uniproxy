@@ -12,11 +12,12 @@ mod plan;
 mod rules;
 mod settle;
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use uniproxy_h1::{BodyKind, Header, Request, Version, connection_tokens};
+use uniproxy_h1::{BodyKind, ConnFlags, Header, Request, Version};
 use uniproxy_route::SiteId;
 use uniproxy_rules::ClientEdits;
 
@@ -71,6 +72,10 @@ pub(crate) struct Memo {
     resume: Option<Box<Resume>>,
     /// The protocol can send a file without an exchange.
     pub(crate) quick: bool,
+    /// `100 Continue` was already sent to the client while waiting for its body.
+    pub(crate) sent_continue: bool,
+    /// A wait during [`settle`] failed with this status; render the site's error page with it.
+    pub(crate) refused: Option<u16>,
 }
 
 impl Memo {
@@ -89,6 +94,8 @@ impl Memo {
             site: None,
             resume: None,
             quick: false,
+            sent_continue: false,
+            refused: None,
         }
     }
 
@@ -96,12 +103,28 @@ impl Memo {
     const MAX_ROUNDS: usize = 16;
 
     /// Checks `header` against the userlist off the event loop and remembers the answer.
-    async fn verify(&mut self, w: &Worker, list: String, header: Option<Vec<u8>>) {
-        let user = match w.svc.userlists.get(&list) {
-            Some(ul) if self.auth.len() < Memo::MAX_ROUNDS => crate::authpool::verify(ul.clone(), header).await,
-            _ => None,
+    /// Returns `false` when the pool is overloaded so the caller can answer 503.
+    pub(super) async fn verify(&mut self, w: &Worker, list: String, header: Option<Vec<u8>>) -> bool {
+        let client = self.client_ip();
+        let outcome = match w.svc.userlists.get(&list) {
+            Some(ul) if self.auth.len() < Memo::MAX_ROUNDS => crate::authpool::verify(ul.clone(), header, client).await,
+            _ => crate::authpool::Outcome::Wrong,
         };
-        self.auth.push((list, user));
+        match outcome {
+            crate::authpool::Outcome::User(u) => {
+                self.auth.push((list, Some(u)));
+                true
+            }
+            crate::authpool::Outcome::Wrong => {
+                self.auth.push((list, None));
+                true
+            }
+            crate::authpool::Outcome::Overloaded => false,
+        }
+    }
+
+    pub(super) fn client_ip(&self) -> Option<std::net::IpAddr> {
+        self.client.as_ref().and_then(|c| c.peer.ip())
     }
 
     /// Who the request is from, once it has been decided; `conn` is its connection.
@@ -119,6 +142,38 @@ impl Memo {
     }
 }
 
+/// What every request is asked about some of its fields, found in one pass over them.
+#[derive(Default)]
+struct Glance {
+    connection: ConnFlags,
+    /// How many `Authorization` fields there are.
+    credentials: usize,
+    /// They prove who the connection is ([`crate::head::proves_connection`]).
+    proves_connection: bool,
+    has_expect: bool,
+    has_te: bool,
+}
+
+impl Glance {
+    fn at(headers: &[Header<'_>]) -> Glance {
+        let mut seen = Glance::default();
+        for h in headers {
+            // (The length alone tells most of them apart.)
+            match h.name.len() {
+                2 if h.name.eq_ignore_ascii_case(b"te") => seen.has_te = true,
+                6 if h.name.eq_ignore_ascii_case(b"expect") => seen.has_expect = true,
+                10 if h.name.eq_ignore_ascii_case(b"connection") => seen.connection.add(h.value),
+                13 if h.name.eq_ignore_ascii_case(b"authorization") => {
+                    seen.credentials += 1;
+                    seen.proves_connection |= crate::head::proves_connection(h.value);
+                }
+                _ => {}
+            }
+        }
+        seen
+    }
+}
+
 /// The request target, taken apart.
 struct Target<'a> {
     /// The authority of an absolute-form target.
@@ -126,16 +181,20 @@ struct Target<'a> {
     /// The host the request is for: the target's authority, else the `Host` field.
     host: &'a [u8],
     /// Path and query.
-    origin: &'a [u8],
-    path: &'a [u8],
+    origin: Cow<'a, [u8]>,
+    path_len: usize,
 }
 
 impl<'a> Target<'a> {
     fn of(req: &Request<'a, 'a>) -> Target<'a> {
         let (authority, origin) = split_target(req.target);
         let host = authority.or_else(|| header(req.headers, b"host")).unwrap_or(b"");
-        let path = origin.iter().position(|&b| b == b'?').map_or(origin, |i| &origin[..i]);
-        Target { authority, host, origin, path }
+        let path_len = origin.iter().position(|&b| b == b'?').unwrap_or(origin.len());
+        Target { authority, host, origin, path_len }
+    }
+
+    fn path(&self) -> &[u8] {
+        &self.origin[..self.path_len]
     }
 }
 
@@ -155,6 +214,10 @@ struct Deciding<'a> {
     close: bool,
     /// See [`Memo::quick`].
     quick: bool,
+    /// See [`Memo::sent_continue`].
+    sent_continue: bool,
+    /// Of the fields as received.
+    seen: Glance,
     parts: ReqParts<'a>,
 }
 
@@ -193,19 +256,25 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     let client = memo.client.get_or_insert_with(|| conn.of_request(req.headers, &w.svc.trusted_proxies)).clone();
     let conn = &client;
     let target = Target::of(req);
-    let close = connection_tokens(req.headers).close || req.version == Version::Http10;
+    let seen = Glance::at(req.headers);
+    let close = seen.connection.close || req.version == Version::Http10;
     let site = admission::site(w, conn, req, &target, close)?;
     memo.site = Some(site);
     let ext = &w.svc.site_ext[site.index()];
+    let stripped = if seen.connection.others { crate::head::strip_client_connection_fields(req.headers) } else { None };
+    let cleaned = match &stripped {
+        Some(headers) => Request { headers, ..*req },
+        None => *req,
+    };
     if w.svc.keeps_state && memo.txn.is_none() {
         let txn = Txn::new(&w.svc, conn);
-        txn.capture(false, &ext.captures[0], req.headers);
+        txn.capture(false, &ext.captures[0], cleaned.headers);
         memo.txn = Some(Rc::new(txn));
     }
     let parts = ReqParts {
         conn,
         came: memo.came,
-        req: *req,
+        req: cleaned,
         place: Place { w, tls: conn.tls.is_some(), site: Some(site.index()), route: None },
         txn: memo.txn.clone(),
     };
@@ -213,7 +282,10 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
         txn.identify(|| crate::site_opts::render_unique_id(u, &parts.ctx()));
     }
     let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
-    let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, parts };
+    let d = Deciding { w, conn, target, body, site, close, quick: memo.quick, sent_continue: memo.sent_continue, seen, parts };
+    if let Some(status) = memo.refused {
+        return Err(d.error(memo.resume.as_ref().and_then(|r| r.route), status));
+    }
     admission::admit(&d, memo.first_round())?;
     if body != BodyKind::None
         && memo.sought < BODY_SEEN

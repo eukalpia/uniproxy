@@ -11,6 +11,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod api;
+mod budget;
 mod guard;
 mod pages;
 mod request;
@@ -23,8 +24,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
+use budget::{Budget, SMALL_REPLY_EXEMPT};
 use pages::Reply;
 use uniproxy_acl::lists::Lists;
+use uniproxy_api::Level;
 use uniproxy_buf::Buf;
 use uniproxy_core::names::Resolver;
 use uniproxy_core::newcomer::Newcomer;
@@ -167,13 +170,14 @@ where
     Fut: Future<Output = Option<S>> + 'static,
 {
     let (accept, admin, clients) = (accept.into(), Rc::new(admin), Rc::new(Cell::new(0)));
+    let budget = Budget::default();
     let handshake = Rc::new(handshake);
     while let Ok((tcp, _)) = accept.accept().await {
         if let Some(place) = Place::take(&clients) {
-            let (admin, handshake) = (admin.clone(), handshake.clone());
+            let (admin, budget, handshake) = (admin.clone(), budget.clone(), handshake.clone());
             rt::spawn(async move {
                 if let Some(s) = handshake(tcp).await {
-                    answer(&s, &admin).await;
+                    answer(&s, &admin, &budget).await;
                 }
                 drop(place);
             });
@@ -213,21 +217,305 @@ impl Drop for Place {
     }
 }
 
-async fn answer<S: AsyncStream>(s: &S, admin: &Admin) {
-    let reply = match request::read(s).await {
-        Ok(request) => match (guard::refusal(&request, &admin.names), &request.what) {
-            (Some(why), _) => Reply::forbidden(why),
-            (None, request::What::Commands(line)) => {
-                let level = pages::level(admin, &request);
-                let text = rt::timeout(RUN_TIMEOUT, api::run(admin, line, level))
-                    .await
-                    .unwrap_or_else(|_| "the commands did not finish within 120s\n".to_owned());
-                Reply::ok(pages::TEXT, text)
-            }
-            (None, _) => pages::reply(admin, &request),
-        },
+async fn answer<S: AsyncStream>(s: &S, admin: &Admin, budget: &Budget) {
+    let request = match request::read(s).await {
+        Ok(request) => request,
         Err(request::Unread::Gone) => return,
-        Err(request::Unread::Bad(why)) => pages::bad_request(why),
+        Err(request::Unread::Bad(why)) => {
+            send_reply(s, pages::bad_request(why).into_bytes()).await;
+            return;
+        }
     };
-    let _ = rt::timeout(SEND_TIMEOUT, s.send_all(Buf::from_vec(reply.into_bytes()))).await;
+    if let Some(why) = guard::refusal(&request, &admin.names) {
+        send_reply(s, Reply::forbidden(why).into_bytes()).await;
+        return;
+    }
+    if matches!(&request.what, request::What::Get(p) if p == b"/healthz") {
+        send_reply(s, pages::reply(admin, &request).into_bytes()).await;
+        return;
+    }
+    let level = pages::level(admin, &request);
+    let _unauth = if level < Level::Admin {
+        match budget.take_unauth_slot() {
+            Some(slot) => Some(slot),
+            None => {
+                send_reply(s, Reply::busy("too many concurrent unauthenticated admin requests\n").into_bytes()).await;
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let mut bytes = budget.reserve(level);
+    let wire = match &request.what {
+        request::What::Commands(line) => {
+            if bytes.available() == 0 {
+                Reply::busy("admin reply memory budget is full\n").into_bytes()
+            } else {
+                let text = match rt::timeout(RUN_TIMEOUT, api::run(admin, line, level, &mut bytes)).await {
+                    Ok(text) => text,
+                    Err(_) => {
+                        bytes.release();
+                        "the commands did not finish within 120s\n".to_owned()
+                    }
+                };
+                Reply::ok(pages::TEXT, text).into_bytes()
+            }
+        }
+        _ => {
+            if pages::is_snapshot_page(&request.what) && bytes.available() == 0 {
+                Reply::busy("admin reply memory budget is full\n").into_bytes()
+            } else {
+                let wire = pages::reply(admin, &request).into_bytes();
+                if wire.len() > SMALL_REPLY_EXEMPT && !bytes.set_exact(wire.len()) {
+                    drop(wire);
+                    Reply::busy("admin reply memory budget is full\n").into_bytes()
+                } else {
+                    wire
+                }
+            }
+        }
+    };
+    send_reply(s, wire).await;
+    drop(bytes);
+}
+
+async fn send_reply<S: AsyncStream>(s: &S, wire: Vec<u8>) {
+    let _ = rt::timeout(SEND_TIMEOUT, s.send_all(Buf::from_vec(wire))).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn test_admin(token: Option<&str>) -> Admin {
+        Admin {
+            proxies: Vec::new(),
+            maker: None,
+            tables: Arc::new(HashMap::new()),
+            tables_epoch: Instant::now(),
+            lists: Arc::new(Lists::default()),
+            certs: Arc::new(ServedCerts::default()),
+            resolvers: Vec::new(),
+            token: token.map(str::to_owned),
+            names: HostNames::default(),
+            threads: 1,
+            global: uniproxy_core::gate::Global::new(1024),
+            hard_maxconn: 1024,
+            open_files: None,
+            listen: "127.0.0.1:0".into(),
+            started: Instant::now(),
+            node: "test".into(),
+            description: None,
+            events: Arc::new(NoEvents),
+            peers: None,
+            acme: None,
+        }
+    }
+
+    struct MockStream {
+        rx: RefCell<Vec<u8>>,
+        pos: Cell<usize>,
+        tx: Rc<RefCell<Vec<u8>>>,
+        hold_send: Option<Rc<Cell<bool>>>,
+    }
+
+    impl MockStream {
+        fn new(req: &str, hold_send: Option<Rc<Cell<bool>>>) -> (Self, Rc<RefCell<Vec<u8>>>) {
+            let tx = Rc::new(RefCell::new(Vec::new()));
+            let stream = Self {
+                rx: RefCell::new(req.as_bytes().to_vec()),
+                pos: Cell::new(0),
+                tx: tx.clone(),
+                hold_send,
+            };
+            (stream, tx)
+        }
+    }
+
+    impl AsyncStream for MockStream {
+        async fn recv(&self, mut buf: Buf) -> (std::io::Result<usize>, Buf) {
+            let rx = self.rx.borrow();
+            let pos = self.pos.get();
+            if pos >= rx.len() {
+                return (Ok(0), buf);
+            }
+            let spare = buf.spare_mut();
+            let n = (rx.len() - pos).min(spare.len());
+            spare[..n].copy_from_slice(&rx[pos..pos + n]);
+            buf.commit(n);
+            self.pos.set(pos + n);
+            (Ok(n), buf)
+        }
+
+        async fn send_all(&self, buf: Buf) -> (std::io::Result<()>, Buf) {
+            if buf.as_slice().len() > 1024
+                && let Some(hold) = &self.hold_send
+            {
+                while hold.get() {
+                    rt::yield_now().await;
+                }
+            }
+            self.tx.borrow_mut().extend_from_slice(buf.as_slice());
+            (Ok(()), buf)
+        }
+
+        async fn shutdown_write(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn unauth_slow_reader_flood_is_bounded_while_healthz_and_admin_succeed() {
+        rt::block_on(async {
+            let admin = Rc::new(test_admin(Some("secret-token")));
+            let budget = Budget::default();
+            let hold = Rc::new(Cell::new(true));
+            let body = "show info;".repeat(64);
+            let post = format!(
+                "POST /api HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+
+            // Spawn 64 unauthenticated slow readers at once.
+            let finished = Rc::new(Cell::new(0usize));
+            let mut outputs = Vec::new();
+            for _ in 0..64 {
+                let (stream, tx) = MockStream::new(&post, Some(hold.clone()));
+                outputs.push(tx);
+                let (admin, budget, finished) = (admin.clone(), budget.clone(), finished.clone());
+                rt::spawn(async move {
+                    answer(&stream, &admin, &budget).await;
+                    finished.set(finished.get() + 1);
+                });
+            }
+
+            // Let all 64 tasks read their request; excess 48 must fail fast with 503 while 16
+            // remain active and stalled inside `send_all`.
+            for _ in 0..200 {
+                rt::yield_now().await;
+                if finished.get() == 64 - budget::MAX_UNAUTH_ACTIVE
+                    && budget.unauth_active() == budget::MAX_UNAUTH_ACTIVE
+                    && budget.unauth_bytes() > 0
+                {
+                    break;
+                }
+            }
+            assert_eq!(budget.unauth_active(), budget::MAX_UNAUTH_ACTIVE);
+            assert!(budget.unauth_bytes() > 0 && budget.unauth_bytes() <= budget::MAX_UNAUTH_BYTES);
+            assert_eq!(finished.get(), 64 - budget::MAX_UNAUTH_ACTIVE);
+            let rejected = outputs
+                .iter()
+                .filter(|tx| tx.borrow().starts_with(b"HTTP/1.1 503 "))
+                .count();
+            assert_eq!(rejected, 64 - budget::MAX_UNAUTH_ACTIVE);
+
+            // `/healthz` still succeeds immediately during an unauthenticated flood.
+            let (health_s, health_tx) = MockStream::new(
+                "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                None,
+            );
+            answer(&health_s, &admin, &budget).await;
+            assert!(health_tx.borrow().starts_with(b"HTTP/1.1 200 "));
+
+            // An authenticated operator bypasses the unauthenticated cap and gets 200 immediately.
+            let (adm_s, adm_tx) = MockStream::new(
+                "POST /api HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nContent-Length: 9\r\n\r\nshow info",
+                None,
+            );
+            answer(&adm_s, &admin, &budget).await;
+            let adm_text = String::from_utf8_lossy(&adm_tx.borrow()).into_owned();
+            assert!(adm_text.starts_with("HTTP/1.1 200 "), "{adm_text}");
+            assert!(adm_text.contains("Name: UniProxy"), "{adm_text}");
+
+            // Unblock the 16 slow readers and confirm every slot and byte is returned.
+            hold.set(false);
+            for _ in 0..200 {
+                rt::yield_now().await;
+                if finished.get() == 64 {
+                    break;
+                }
+            }
+            assert_eq!(finished.get(), 64);
+            let ok = outputs
+                .iter()
+                .filter(|tx| tx.borrow().starts_with(b"HTTP/1.1 200 "))
+                .count();
+            assert_eq!(ok, budget::MAX_UNAUTH_ACTIVE);
+            assert_eq!(budget.unauth_active(), 0);
+            assert_eq!(budget.unauth_bytes(), 0);
+            assert_eq!(budget.total_bytes(), 0);
+        });
+    }
+
+    #[test]
+    fn honest_concurrent_unauthenticated_monitoring_requests_all_succeed() {
+        rt::block_on(async {
+            let admin = Rc::new(test_admin(None));
+            let budget = Budget::default();
+            let paths = [
+                "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                "GET /stats.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                "GET /stats.csv HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                "POST /api HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n\r\nshow info",
+            ];
+            let done = Rc::new(Cell::new(0usize));
+            let mut outputs = Vec::new();
+            for i in 0..budget::MAX_UNAUTH_ACTIVE {
+                let (stream, tx) = MockStream::new(paths[i % paths.len()], None);
+                outputs.push(tx);
+                let (admin, budget, done) = (admin.clone(), budget.clone(), done.clone());
+                rt::spawn(async move {
+                    answer(&stream, &admin, &budget).await;
+                    done.set(done.get() + 1);
+                });
+            }
+            for _ in 0..200 {
+                rt::yield_now().await;
+                if done.get() == budget::MAX_UNAUTH_ACTIVE {
+                    break;
+                }
+            }
+            assert_eq!(done.get(), budget::MAX_UNAUTH_ACTIVE);
+            for tx in &outputs {
+                assert!(tx.borrow().starts_with(b"HTTP/1.1 200 "));
+            }
+            assert_eq!(budget.total_bytes(), 0);
+            assert_eq!(budget.unauth_active(), 0);
+        });
+    }
+}
+
+/// Internal request parser exposed for fuzz targets.
+#[doc(hidden)]
+pub mod fuzz {
+    use crate::{HostNames, guard, request};
+
+    pub enum Parsed {
+        Partial,
+        Bad,
+        Complete {
+            head_len: usize,
+            body_len: Option<usize>,
+            get_path: Option<Vec<u8>>,
+            is_commands: bool,
+        },
+    }
+
+    pub fn parse_request(data: &[u8]) -> Parsed {
+        match request::parse(data) {
+            Ok(None) => Parsed::Partial,
+            Err(_) => Parsed::Bad,
+            Ok(Some((req, head_len, body_len))) => {
+                let _ = guard::refusal(&req, &HostNames::default());
+                let (get_path, is_commands) = match req.what {
+                    request::What::Get(path) => (Some(path), false),
+                    request::What::Commands(_) => (None, true),
+                    request::What::Other => (None, false),
+                };
+                Parsed::Complete { head_len, body_len, get_path, is_commands }
+            }
+        }
+    }
 }

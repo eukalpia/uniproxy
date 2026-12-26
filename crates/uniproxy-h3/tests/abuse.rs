@@ -113,3 +113,62 @@ fn unknown_unidirectional_streams_are_counted() {
     }
     assert_eq!(err, Some(ErrorCode::H3_EXCESSIVE_LOAD));
 }
+
+#[test]
+fn incomplete_head_times_out_and_releases_resources() {
+    let settings = Settings { max_header_block_bytes: 1000, max_collected_bytes: 1500, ..Settings::default() };
+    let mut c = uniproxy_h3::Connection::client(Settings::client());
+    drain_outputs(&mut c);
+    c.open(&pairs(&get_request()), false).unwrap();
+    let complete_head: Vec<u8> = drain_outputs(&mut c)
+        .into_iter()
+        .filter_map(|o| match o {
+            uniproxy_h3::Output::Data { stream: 0, data, .. } => Some(data.to_vec()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+
+    let mut s = uniproxy_h3::Connection::server(settings);
+    drain_outputs(&mut s);
+    // Stream 0: complete request head (still open for body).
+    feed(&mut s, 0, &complete_head, false, 100).unwrap();
+    assert_eq!(s.open_streams(), 1);
+    // Stream 4: partial HEADERS announcing 1000 bytes, stalling after 10 bytes.
+    let partial = &frame(HEADERS_T, &[0; 1000])[..10];
+    feed(&mut s, 4, partial, false, 1000).unwrap();
+    assert_eq!(s.open_streams(), 2);
+    // Before head_timeout: stream 4 stays open.
+    s.expire_incomplete_heads(10_000, 10_999).unwrap();
+    assert_eq!(s.open_streams(), 2);
+    // At head_timeout: stream 4 is reset as incomplete while stream 0 continues.
+    s.expire_incomplete_heads(10_000, 11_000).unwrap();
+    assert_eq!(s.open_streams(), 1);
+    assert_eq!(s.glitches(), 1);
+    let outs = drain_outputs(&mut s);
+    assert!(outs.contains(&uniproxy_h3::Output::Reset { stream: 4, code: ErrorCode::H3_REQUEST_INCOMPLETE }));
+    assert!(outs.contains(&uniproxy_h3::Output::StopSending { stream: 4, code: ErrorCode::H3_REQUEST_INCOMPLETE }));
+    // Its collecting budget was released: stream 8 can announce another 1000-byte head.
+    feed(&mut s, 8, partial, false, 11_000).unwrap();
+    assert_eq!(s.open_streams(), 2);
+}
+
+#[test]
+fn qpack_encoder_stream_flood_is_limited() {
+    let mut s = server_after_settings();
+    // Stream 6 is a peer QPACK encoder stream (type 0x02), followed by repeated capacity-0 (0x20) instructions.
+    let mut payload = vec![0x02];
+    payload.extend(std::iter::repeat_n(0x20, 64));
+    let err = feed(&mut s, 6, &payload, false, 0).expect_err("QPACK encoder stream flood must close");
+    assert_eq!(err.code, ErrorCode::H3_EXCESSIVE_LOAD);
+}
+
+#[test]
+fn qpack_decoder_stream_flood_is_limited() {
+    let mut s = server_after_settings();
+    // Stream 10 is a peer QPACK decoder stream (type 0x03), followed by repeated stream cancellations (0x41).
+    let mut payload = vec![0x03];
+    payload.extend(std::iter::repeat_n(0x41, 300));
+    let err = feed(&mut s, 10, &payload, false, 0).expect_err("QPACK decoder stream flood must close");
+    assert_eq!(err.code, ErrorCode::H3_EXCESSIVE_LOAD);
+}

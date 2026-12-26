@@ -16,8 +16,9 @@ pub struct DynamicCookies {
 }
 
 impl DynamicCookies {
-    /// On if there is a key.
+    /// On if there is a non-empty key.
     pub fn new(key: Option<&str>) -> DynamicCookies {
+        let key = key.filter(|k| !k.is_empty());
         DynamicCookies { on: AtomicBool::new(key.is_some()), key: Mutex::new(key.map(|k| k.as_bytes().into())) }
     }
 

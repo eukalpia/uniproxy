@@ -106,14 +106,16 @@ async fn watch(held: &impl Held) {
     let mut since = rt::now();
     while !held.is_over() {
         rt::sleep(held.next_tick()).await;
-        let unused = held.served() == 0 && !held.is_behind(); // before we write something ourselves
+        // Before any request arrives, pending control output (SETTINGS/PING) must not delay head_timeout.
+        let had_request = last_request.get().is_some();
+        let unused = held.served() == 0 && (!had_request || !held.is_behind()); // before we write something ourselves
         let sound = held.tick();
         let now = rt::now();
         since = if unused { last_request.get().map_or(since, |last| since.max(last)) } else { now };
         if unused {
             conn.session.rests(since); // until the next request counts itself
         }
-        let limit = if last_request.get().is_some() { opts.keepalive_timeout } else { opts.head_timeout };
+        let limit = if had_request { opts.keepalive_timeout } else { opts.head_timeout };
         let stopping = conn.session.stops(opts.close_spread);
         let idle = unused && now.saturating_duration_since(since) >= limit;
         if !sound || idle || (stopping && unused) {

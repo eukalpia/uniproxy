@@ -91,14 +91,16 @@ pub(super) fn http_error(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
                 cx.diags.error(line, "http-error file: нужен content-type");
                 return;
             };
-            // Read now, as HAProxy does at its start; the page is kept as text.
-            let full = match cx.base_dir {
-                Some(dir) => dir.join(&path),
-                None => std::path::PathBuf::from(&path),
+            // Read only when a config directory is given, through the bounded regular-file reader,
+            // so in-memory imports cannot read local files and special files cannot hang or fill memory.
+            let Some(dir) = cx.base_dir else {
+                cx.diags.error(line, format!("http-error file: \"{path}\" не читается: каталог конфига не задан"));
+                return;
             };
-            match std::fs::read(&full).map(String::from_utf8) {
-                Ok(Ok(body)) => ErrorAction::Text { content_type, body, headers },
-                Ok(Err(_)) => {
+            let full = dir.join(&path);
+            match crate::read_file::text(&full) {
+                Ok(body) => ErrorAction::Text { content_type, body, headers },
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                     cx.diags.error(line, format!("http-error file: \"{path}\" не текст UTF-8: страница переносится только текстовая"));
                     return;
                 }

@@ -39,6 +39,40 @@ impl TableCtl {
         };
         TableValue { name: ty.name().to_string(), index: idx, label, value: value.as_i128() }
     }
+
+    fn format_entry(&self, e: StickEntry, now: u64) -> TableEntry {
+        let kt = self.table.schema().key_type;
+        // HAProxy prints an entry's address first; that is not exposed here, so the
+        // pointer is a stable identifier of the key instead.
+        let mut h = DefaultHasher::new();
+        e.key().hash(&mut h);
+        let mut values: Vec<(DataType, u32, Value)> = e.snapshot(now);
+        // HAProxy dumps data types in their id order, array elements in index order.
+        values.sort_by_key(|(t, i, _)| (t.id(), *i));
+        let data = values
+            .into_iter()
+            .map(|(t, idx, v)| {
+                let label = if t.is_array() {
+                    // `gpc3_rate` for `gpc_rate` element 3: the index goes after the prefix.
+                    let name = t.name();
+                    match name.split_once('_') {
+                        Some((base, sfx)) => format!("{base}{idx}_{sfx}"),
+                        None => format!("{name}{idx}"),
+                    }
+                } else {
+                    t.name().to_string()
+                };
+                self.value_of(t, idx, v, &label)
+            })
+            .collect();
+        TableEntry {
+            ptr: format!("0x{:016x}", h.finish()),
+            key: key_text(kt, e.key()),
+            use_count: e.conn_cur(),
+            expire_ms: e.expire_at().saturating_sub(now),
+            data,
+        }
+    }
 }
 
 fn key_type_name(kt: KeyType) -> &'static str {
@@ -212,44 +246,23 @@ impl uniproxy_api::StickTable for TableCtl {
 
     fn entries(&self) -> Vec<TableEntry> {
         let now = self.now();
-        let schema = self.table.schema();
-        let kt = schema.key_type;
         self.table
             .entries_matching(&Filter::default(), now)
             .into_iter()
-            .map(|e: StickEntry| {
-                // HAProxy prints an entry's address first; that is not exposed here, so the
-                // pointer is a stable identifier of the key instead.
-                let mut h = DefaultHasher::new();
-                e.key().hash(&mut h);
-                let mut values: Vec<(DataType, u32, Value)> = e.snapshot(now);
-                // HAProxy dumps data types in their id order, array elements in index order.
-                values.sort_by_key(|(t, i, _)| (t.id(), *i));
-                let data = values
-                    .into_iter()
-                    .map(|(t, idx, v)| {
-                        let label = if t.is_array() {
-                            // `gpc3_rate` for `gpc_rate` element 3: the index goes after the prefix.
-                            let name = t.name();
-                            match name.split_once('_') {
-                                Some((base, sfx)) => format!("{base}{idx}_{sfx}"),
-                                None => format!("{name}{idx}"),
-                            }
-                        } else {
-                            t.name().to_string()
-                        };
-                        self.value_of(t, idx, v, &label)
-                    })
-                    .collect();
-                TableEntry {
-                    ptr: format!("0x{:016x}", h.finish()),
-                    key: key_text(kt, e.key()),
-                    use_count: e.conn_cur(),
-                    expire_ms: e.expire_at().saturating_sub(now),
-                    data,
-                }
-            })
+            .map(|e| self.format_entry(e, now))
             .collect()
+    }
+
+    fn entry(&self, key: &str) -> Option<TableEntry> {
+        let owned = OwnedKey::parse(self.table.schema().key_type, key).ok()?;
+        let now = self.now();
+        let e = self.table.lookup_live(&owned.as_key(), now).ok()??;
+        Some(self.format_entry(e, now))
+    }
+
+    fn for_each_entry(&self, f: &mut dyn FnMut(TableEntry) -> bool) {
+        let now = self.now();
+        self.table.visit_live_entries(now, |e| f(self.format_entry(e, now)));
     }
 
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String> {
@@ -324,9 +337,13 @@ mod tests {
     fn clear_table_removes_the_entry_that_show_table_printed() {
         let table = table();
         let mut ctl = TableCtl::new(&table, Instant::now());
-        // `show table` prints the key `a b` as `a\ b`. Removing by the printed text must not touch
-        // the other entry, whose key is the backslash, the space and `b`.
+        // `show table` prints the key `a b` as `a\ b`. Looking up or removing by the typed/printed
+        // text must target the exact entry without touching `a\ b`.
         assert_eq!(ctl.printed_key("a b"), "a\\ b");
+        rt::block_on(async {
+            assert_eq!(ctl.entry("a b").map(|e| e.key), Some("a\\ b".to_string()));
+            assert_eq!(ctl.entry("a\\ b").map(|e| e.key), Some("a\\\\\\ b".to_string()));
+        });
         assert!(ctl.remove("a\\ b"));
         assert!(table.clear_key(&Key::Str(b"a\\ b")).unwrap(), "the other entry was removed");
         assert_eq!(table.len(), 0);
@@ -343,6 +360,37 @@ mod tests {
             assert_eq!(table.len(), 0);
             ctl.set("a", &pairs("gpc[1]")).unwrap();
             assert_eq!(table.len(), 1);
+        });
+    }
+
+    #[test]
+    fn expired_entries_are_absent_from_table_api_while_pinned_entries_remain() {
+        let schema = TableSchema {
+            name: "t".into(),
+            key_type: KeyType::String,
+            key_len: 16,
+            size: 16,
+            expire: Duration::from_millis(500),
+            nopurge: false,
+            peers: false,
+            gpc_rate_len: 0,
+            data: vec![],
+        };
+        let table = Arc::new(uniproxy_stick::StickTable::new(schema, 1).unwrap());
+        table.lookup_or_insert(&Key::Str(b"stale"), 0).unwrap();
+        let _pin = table.track(&Key::Str(b"pinned"), 0).unwrap();
+        // Epoch 2 seconds in the past so `now()` is well past the 500 ms expiry.
+        let ctl = TableCtl::new(&table, Instant::now() - Duration::from_secs(2));
+        rt::block_on(async {
+            assert!(ctl.entry("stale").is_none(), "expired unpinned entry is absent");
+            assert!(ctl.entry("pinned").is_some(), "pinned entry remains visible");
+            let mut seen = Vec::new();
+            ctl.for_each_entry(&mut |e| {
+                seen.push(e.key);
+                true
+            });
+            assert_eq!(seen, vec!["pinned"]);
+            assert_eq!(ctl.entries().len(), 1);
         });
     }
 }

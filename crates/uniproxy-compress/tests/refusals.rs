@@ -283,6 +283,20 @@ fn min_size_is_configurable() {
     assert_eq!(ex.run(&policy), Some(Algo::Brotli));
 }
 
+#[test]
+fn empty_body_is_never_compressed_even_at_min_size_zero() {
+    let policy = Policy {
+        min_size: 0,
+        requests: Some(Algo::Gzip),
+        ..Policy::default()
+    };
+    let ex = baseline().replace_resp("Content-Length", "0");
+    assert_eq!(ex.run(&policy), None);
+    let headers = [uniproxy_compress::Header::new(b"content-type", b"text/plain")];
+    assert_eq!(policy.for_request(&headers, Some(0)), None);
+    assert_eq!(policy.for_request(&headers, Some(1)), Some(Algo::Gzip));
+}
+
 // ---- media types (flt_http_comp.c: no multipart; only listed types; no Content-Type = no) ----
 
 #[test]

@@ -522,7 +522,7 @@
       "description": "Один адрес, один блок или непустой список."
     },
     "balance": {
-      "pattern": "^(round-robin|least-conn|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+)$",
+      "pattern": "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+|hash .+|rdp-cookie(\\([^)]+\\))?)$",
       "type": "string"
     },
     "bandwidthNames": {
@@ -739,6 +739,11 @@
           "default": true,
           "description": "Называть CA в запросе сертификата клиента (как HAProxy); false — не называть (bind no-ca-names).",
           "type": "boolean"
+        },
+        "ca_verify": {
+          "description": "PEM с дополнительными CA для проверки цепочки клиентского сертификата (ca-verify-file).",
+          "minLength": 1,
+          "type": "string"
         },
         "crl": {
           "description": "PEM со списками отзыва (CRL) для этих CA.",
@@ -4598,7 +4603,7 @@
       "type": "string"
     },
     "tcpBalance": {
-      "pattern": "^(round-robin|least-conn|random( draws [0-9]+)?|source|first)$",
+      "pattern": "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|first|hash .+|rdp-cookie(\\([^)]+\\))?)$",
       "type": "string"
     },
     "tcpListener": {
@@ -5221,6 +5226,18 @@
     },
     "tcpRoute": {
       "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "to"
+          ]
+        },
+        {
+          "required": [
+            "use_route"
+          ]
+        }
+      ],
       "properties": {
         "abort_on_close": {
           "default": false,
@@ -5242,6 +5259,14 @@
         "balance": {
           "$ref": "#/$defs/tcpBalance"
         },
+        "by_name": {
+          "description": "Формат use_route другого маршрута может назвать этот; only — и сам по себе он не выбирается.",
+          "enum": [
+            true,
+            false,
+            "only"
+          ]
+        },
         "force_persist": {
           "description": "Условия, при которых сервер из use_server и stick берётся даже недоступный.",
           "items": {
@@ -5255,6 +5280,13 @@
           "minimum": 1,
           "type": "integer"
         },
+        "guid": {
+          "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации.",
+          "maxLength": 127,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]+$",
+          "type": "string"
+        },
         "hash": {
           "$ref": "#/$defs/hash",
           "description": "Для balance hash и rdp-cookie: hash-type, hash-balance-factor."
@@ -5262,6 +5294,12 @@
         "health": {
           "$ref": "#/$defs/health",
           "description": "По умолчанию проверка соединением (type: tcp)."
+        },
+        "id": {
+          "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации.",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
         },
         "if": {
           "description": "Условие ACL-выражением, например \"{ req.ssl_sni -i mail.example.com }\". Без него маршрут подходит всем.",
@@ -5346,6 +5384,16 @@
         "to": {
           "$ref": "#/$defs/backends"
         },
+        "unless": {
+          "description": "Условие наоборот: маршрут подходит, если оно не выполняется. Вместе с if нельзя.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "use_route": {
+          "description": "Вместо to: соединение берёт пул маршрута с этим именем (или формат %[...] для маршрутов с by_name).",
+          "minLength": 1,
+          "type": "string"
+        },
         "use_server": {
           "description": "Строки «имя [if|unless условие]»: сервер по имени бэкенда для соединения, которое подходит под условие.",
           "items": {
@@ -5354,9 +5402,7 @@
           "type": "array"
         }
       },
-      "required": [
-        "to"
-      ],
+      "required": [],
       "type": "object"
     }
   },

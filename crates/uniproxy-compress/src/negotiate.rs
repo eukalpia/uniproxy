@@ -212,7 +212,7 @@ pub fn is_eligible(policy: &Policy, resp: &ResponseHead<'_>) -> bool {
         (None, false) => return false,
         (None, true) if !chunked_is_last(h) => return false,
         (None, true) => {}
-        (Some(len), false) if len < policy.min_size => return false,
+        (Some(len), false) if len == 0 || len < policy.min_size => return false,
         (Some(_), false) => {}
     }
     let mut content_types = values(h, b"content-type");

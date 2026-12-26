@@ -185,7 +185,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         resp,
         rules: [&router.sites()[plan.site].response_headers, &router.route_config(id).response_headers],
         body: if coding.is_some() { BodyKind::Chunked } else { kind },
-        keep_length: (kind == BodyKind::None && !bodyless).then_some(length.as_bytes()),
+        keep_length: (kind == BodyKind::None && !bodyless && resp.status != 204 && resp.status >= 200).then_some(length.as_bytes()),
         close: close || session.stops(w.svc.opts.close_spread),
         upgrade: false,
         alt_svc: plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten(),

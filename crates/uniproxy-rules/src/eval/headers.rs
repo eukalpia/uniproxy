@@ -110,13 +110,17 @@ fn replace_each_value(
     changed.then_some(out)
 }
 
-/// The request target with one part replaced by `value`.
-pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Vec<u8> {
+/// The request target with one part replaced by `value`, or `None` when the result would not be a
+/// valid HTTP request-target.
+pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Option<Vec<u8>> {
     let value = uri::encode_target(&value, in_path(part));
+    if matches!(part, UriPart::Path | UriPart::PathQ) && !value.starts_with(b"/") {
+        return None;
+    }
     let url = view.url().unwrap_or(b"");
     let parts = uri::split(url);
     let no_path = parts.path.is_empty() || parts.path == b"*";
-    match part {
+    let new = match part {
         UriPart::Uri => value,
         UriPart::Path if no_path => value,
         UriPart::Path => uri::join(parts.prefix, &value, parts.query),
@@ -126,10 +130,18 @@ pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Vec
             if parts.query.is_none() && value.is_empty() {
                 uri::join(parts.prefix, parts.path, None)
             } else {
-                uri::join(parts.prefix, parts.path, Some(&value))
+                // An absolute-form target without a path needs a leading '/' before '?'.
+                let path = if parts.path.is_empty() && !parts.prefix.is_empty() {
+                    b"/"
+                } else {
+                    parts.path
+                };
+                uri::join(parts.prefix, path, Some(&value))
             }
         }
-    }
+    };
+    let method = view.method().unwrap_or(b"GET");
+    uri::is_valid_target(method, &new).then_some(new)
 }
 
 /// Whether the part is only the path: a `?` written there would start the query. The path and
@@ -139,7 +151,8 @@ fn in_path(part: UriPart) -> bool {
 }
 
 /// `replace-path`, `replace-pathq`, `replace-uri`: the regex is matched against the part, and a
-/// match replaces the whole part with the format. `None` when there is no match.
+/// match replaces the whole part with the format. `None` when there is no match or the result
+/// would not be a valid HTTP request-target.
 pub(super) fn replace_uri_part(
     view: &dyn Ctx,
     part: UriPart,
@@ -153,19 +166,27 @@ pub(super) fn replace_uri_part(
         let value = render(fmt, view, scratch, Some(caps));
         uri::encode_target(&value, in_path(part))
     };
-    match part {
-        UriPart::Uri => re.captures(url).map(|caps| put(&caps, scratch)),
+    let new = match part {
+        UriPart::Uri => re.captures(url).map(|caps| put(&caps, scratch))?,
         UriPart::Path => {
             let caps = re.captures(parts.path)?;
             let new_path = put(&caps, scratch);
-            Some(uri::join(parts.prefix, &new_path, parts.query))
+            if !new_path.starts_with(b"/") {
+                return None;
+            }
+            uri::join(parts.prefix, &new_path, parts.query)
         }
         UriPart::PathQ => {
             let subject = uri::join(b"", parts.path, parts.query);
             let caps = re.captures(&subject)?;
             let new = put(&caps, scratch);
-            Some(uri::join(parts.prefix, &new, None))
+            if !new.starts_with(b"/") {
+                return None;
+            }
+            uri::join(parts.prefix, &new, None)
         }
-        UriPart::Query => None,
-    }
+        UriPart::Query => return None,
+    };
+    let method = view.method().unwrap_or(b"GET");
+    uri::is_valid_target(method, &new).then_some(new)
 }

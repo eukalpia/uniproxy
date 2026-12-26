@@ -93,32 +93,56 @@ pub fn encode(listeners: &[(Place, Vec<RawFd>)]) -> String {
 
 static INHERITED: Mutex<Option<HashMap<Place, Vec<Sock>>>> = Mutex::new(None);
 
+fn is_open_fd(fd: RawFd) -> bool {
+    // SAFETY: `fcntl(F_GETFD)` queries descriptor validity without mutating anything.
+    fd > 2 && unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+}
+
+fn is_pipe_fd(fd: RawFd) -> bool {
+    if fd <= 2 {
+        return false;
+    }
+    // SAFETY: `libc::stat` is a plain C struct; zeroed bytes are valid before `fstat` writes it.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstat` checks whether `fd` is open and what file type it is; `st` is writable.
+    unsafe { libc::fstat(fd, &raw mut st) == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFIFO }
+}
+
+fn parse_inherited(raw: &str) -> HashMap<Place, Vec<Sock>> {
+    let (mut map, mut seen) = (HashMap::<Place, Vec<Sock>>::new(), HashSet::new());
+    for item in raw.split(',').filter(|s| !s.is_empty()) {
+        let Some((place, fds)) = item.rsplit_once('=') else { continue };
+        let Some(place) = Place::parse(place) else { continue };
+        let mut socks = Vec::new();
+        // (0 to 2 are never listeners, closed fds are ignored, and no number belongs to two sockets.)
+        for fd in fds.split(':').filter_map(|f| f.parse::<RawFd>().ok()) {
+            if !is_open_fd(fd) || seen.contains(&fd) {
+                continue;
+            }
+            // Valid only if the fd really is a socket of `place` (never trust
+            // the environment blindly: a stale variable must not adopt a random fd).
+            // SAFETY: `is_open_fd` confirmed `fd > 2` is open; we take ownership only after
+            // checking it is a socket of that kind on that address, forgetting it otherwise.
+            let s = unsafe { Sock::from_raw(fd) };
+            if Place::of(&s) == Some(place) {
+                seen.insert(fd);
+                let _ = set_cloexec(fd, true);
+                socks.push(s);
+            } else {
+                std::mem::forget(s);
+            }
+        }
+        if !socks.is_empty() {
+            map.entry(place).or_default().extend(socks);
+        }
+    }
+    map
+}
+
 fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<Place, Vec<Sock>>>> {
     let mut g = INHERITED.lock().unwrap_or_else(|p| p.into_inner());
     if g.is_none() {
-        let (mut map, mut seen) = (HashMap::new(), HashSet::new());
-        if let Ok(v) = std::env::var(ENV) {
-            for item in v.split(',').filter(|s| !s.is_empty()) {
-                let Some((place, fds)) = item.rsplit_once('=') else { continue };
-                let Some(place) = Place::parse(place) else { continue };
-                let mut socks = Vec::new();
-                // (0 to 2 are never listeners, and no number belongs to two sockets.)
-                for fd in fds.split(':').filter_map(|f| f.parse::<RawFd>().ok()).filter(|fd| *fd > 2 && seen.insert(*fd)) {
-                    // Valid only if the fd really is a socket of `place` (never trust
-                    // the environment blindly: a stale variable must not adopt a random fd).
-                    // SAFETY: we take ownership only after checking it is a socket of that kind
-                    // on that address; nothing else in the process uses inherited fds.
-                    let s = unsafe { Sock::from_raw(fd) };
-                    if Place::of(&s) == Some(place) {
-                        let _ = set_cloexec(fd, true);
-                        socks.push(s);
-                    } else {
-                        std::mem::forget(s);
-                    }
-                }
-                map.insert(place, socks);
-            }
-        }
+        let map = std::env::var(ENV).map_or_else(|_| HashMap::new(), |v| parse_inherited(&v));
         *g = Some(map);
     }
     g
@@ -138,16 +162,21 @@ fn take_from(place: Place) -> Option<Vec<Sock>> {
     inherited().as_mut()?.remove(&place).filter(|v| !v.is_empty())
 }
 
+fn validated_ready_fd(raw: Option<&str>) -> Option<RawFd> {
+    let fd = raw?.parse::<RawFd>().ok()?;
+    is_pipe_fd(fd).then_some(fd)
+}
+
 /// Tells the master this worker is serving (writes to the inherited readiness pipe).
 pub fn signal_ready() {
-    let Some(fd) = std::env::var(READY_ENV).ok().and_then(|v| v.parse::<RawFd>().ok()) else { return };
-    // SAFETY: writes one byte from a static buffer to the pipe fd we were given.
+    let Some(fd) = validated_ready_fd(std::env::var(READY_ENV).ok().as_deref()) else { return };
+    // SAFETY: `validated_ready_fd` verified `fd > 2` is an open pipe; writes one byte from a static buffer.
     unsafe {
         let _ = libc::write(fd, b"1".as_ptr().cast(), 1);
     }
     // The pipe stays open: it is the link to the master (see `link`).
     if crate::link::keep(fd).is_err() {
-        // SAFETY: closing the fd we were given, which we no longer use.
+        // SAFETY: closing the pipe fd we were given, which we no longer use.
         unsafe {
             libc::close(fd);
         }
@@ -186,4 +215,52 @@ pub fn parent_pid() -> u32 {
 pub fn kill(pid: u32, sig: i32) -> io::Result<()> {
     // SAFETY: plain syscall.
     if unsafe { libc::kill(pid as libc::pid_t, sig) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::IntoRawFd;
+
+    #[test]
+    fn ready_fd_rejects_stdio_negative_closed_and_non_pipe_descriptors() {
+        for bad in [None, Some(""), Some("-1"), Some("0"), Some("1"), Some("2"), Some("999999")] {
+            assert_eq!(validated_ready_fd(bad), None, "{bad:?}");
+        }
+        // A regular file descriptor is not a readiness pipe.
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert_eq!(validated_ready_fd(Some(&file.as_raw_fd().to_string())), None);
+        // A real pipe write end is accepted.
+        let (read, wfd) = ready_pipe().unwrap();
+        assert_eq!(validated_ready_fd(Some(&wfd.to_string())), Some(wfd));
+        close(wfd);
+        drop(read);
+    }
+
+    #[test]
+    fn parse_inherited_ignores_bad_duplicate_and_non_matching_fds_and_merges_places() {
+        let l1 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = l1.local_addr().unwrap();
+        let l2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = l2.local_addr().unwrap();
+        let (read_pipe, wfd) = ready_pipe().unwrap();
+
+        // Duplicate entries, stdio fds, closed fds, wrong-type pipe fd, and duplicate place names.
+        let fd1 = l1.into_raw_fd();
+        let fd2 = l2.into_raw_fd();
+        let raw = format!(
+            "{addr1}=0:1:2:-1:999999:{wfd}:{fd1}:{fd1},{addr1}={fd2},{addr2}={fd2}"
+        );
+        let mut adopted = parse_inherited(&raw);
+        let got1 = adopted.remove(&Place::Stream(addr1.into())).unwrap_or_default();
+        assert_eq!(got1.len(), 1);
+        assert_eq!(got1[0].as_raw_fd(), fd1);
+        // Because `fd2` was bound to `addr2`, it must NOT be adopted under `addr1`, and IS adopted under `addr2`.
+        assert!(is_open_fd(wfd), "pipe fd must not have been closed");
+        close(wfd);
+        drop(read_pipe);
+        let got2 = adopted.remove(&Place::Stream(addr2.into())).unwrap_or_default();
+        assert_eq!(got2.len(), 1);
+        assert_eq!(got2[0].as_raw_fd(), fd2);
+    }
 }

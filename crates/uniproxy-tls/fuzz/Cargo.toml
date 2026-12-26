@@ -28,5 +28,26 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "cert_der"
+path = "fuzz_targets/cert_der.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ocsp"
+path = "fuzz_targets/ocsp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tickets"
+path = "fuzz_targets/tickets.rs"
+test = false
+doc = false
+bench = false
+
 # Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
 [workspace]

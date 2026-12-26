@@ -236,6 +236,86 @@ fn frames_after_the_peers_own_reset_are_glitches() {
     assert_eq!(conn.glitches(), before);
 }
 
+#[test]
+fn repeated_headers_after_our_reset_are_glitches() {
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(1, POST, false)).unwrap();
+    conn.send_reset(1, ErrorCode::CANCEL).unwrap();
+    let before = conn.glitches();
+    // One crossing HEADERS is tolerated; further HEADERS on the same reset stream are glitches.
+    feed_all(&mut conn, &client.headers(1, &[(b"a", b"b")], false)).unwrap();
+    assert_eq!(conn.glitches(), before);
+    let err = (0..limits().glitches_threshold)
+        .find_map(|_| conn.feed(&client.headers(1, &[(b"a", b"b")], false), 0).err());
+    assert_eq!(err.expect("flood must close the connection").code, ErrorCode::ENHANCE_YOUR_CALM);
+}
+
+#[test]
+fn excess_data_after_our_reset_are_glitches() {
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(1, POST, false)).unwrap();
+    conn.send_reset(1, ErrorCode::CANCEL).unwrap();
+    let chunk = vec![b'x'; 16_384];
+    // Up to the stream receive window (65535 bytes) may have been in flight.
+    let err = (0..limits().glitches_threshold + 10)
+        .find_map(|_| conn.feed(&Client::data(1, &chunk, false), 0).err());
+    assert_eq!(err.expect("DATA flood on locally-reset stream must close").code, ErrorCode::ENHANCE_YOUR_CALM);
+}
+
+#[test]
+fn incomplete_header_block_records_start_time() {
+    let (mut conn, mut client) = server();
+    let block = client.block(GET);
+    let mut wire = Vec::new();
+    encode_headers(&mut wire, 1, true, false, None, &block[..1]).unwrap();
+    conn.feed(&wire, 1_000).unwrap();
+    assert_eq!(conn.incomplete_head_since(), Some(1_000));
+    // Subsequent CONTINUATION frames do not reset the header start time.
+    conn.feed(&Client::raw(frame_type::CONTINUATION, 0, 1, &block[1..2]), 5_000).unwrap();
+    assert_eq!(conn.incomplete_head_since(), Some(1_000));
+    conn.feed(&Client::raw(frame_type::CONTINUATION, flags::END_HEADERS, 1, &block[2..]), 6_000).unwrap();
+    assert_eq!(conn.incomplete_head_since(), None);
+}
+
+#[test]
+fn unknown_frame_flood_is_limited() {
+    let (mut conn, _client) = server();
+    let frame = Client::raw(0x99, 0, 0, &[]);
+    let err = (0..10 * limits().empty_frames_per_window + 5)
+        .find_map(|_| conn.feed(&frame, 0).err());
+    assert_eq!(
+        err.expect("unknown frame flood must close").code,
+        ErrorCode::ENHANCE_YOUR_CALM
+    );
+}
+
+#[test]
+fn a_busy_client_may_give_credit_to_streams_that_have_ended() {
+    let (mut conn, mut client) = server();
+    // Three thousand answers in one moment, and the credit for each comes after its end.
+    for stream in (1..6000).step_by(2) {
+        feed_all(&mut conn, &client.headers(stream, GET, true)).unwrap();
+        conn.send_headers(stream, RESPONSE_200, true).unwrap();
+        conn.feed(&Client::window_update(stream, 1), 0).unwrap();
+        while conn.poll_event().is_some() {}
+        let sent = conn.pending_output().len();
+        conn.consume_output(sent);
+    }
+}
+
+#[test]
+fn even_stream_id_in_window_update_and_rst_is_protocol_error() {
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(3, GET, true)).unwrap();
+    let err = conn.feed(&Client::window_update(2, 1), 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PROTOCOL_ERROR);
+
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(3, GET, true)).unwrap();
+    let err = conn.feed(&Client::rst(2, ErrorCode::CANCEL), 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PROTOCOL_ERROR);
+}
+
 /// A block that nobody reads leaves the table of the reader behind that of the writer: the next request
 /// would have the fields of another one.
 #[test]
@@ -361,4 +441,22 @@ fn settings_ack_clock_starts_at_the_first_call_not_at_zero() {
         conn.tick(late).unwrap_err().code,
         ErrorCode::SETTINGS_TIMEOUT
     );
+}
+
+#[test]
+fn a_stream_of_small_messages_is_no_abuse() {
+    let (mut conn, mut client) = server();
+    feed_all(&mut conn, &client.headers(1, POST, false)).unwrap();
+    // Twenty thousand gRPC messages of five bytes in one moment.
+    for _ in 0..20_000 {
+        conn.feed(&Client::data(1, &[0; 5], false), 0).unwrap();
+        while let Some(event) = conn.poll_event() {
+            if let Event::Data { stream, data, .. } = event {
+                conn.consumed(stream, data.len());
+            }
+        }
+        let sent = conn.pending_output().len();
+        conn.consume_output(sent);
+    }
+    assert_eq!(conn.glitches(), 0);
 }

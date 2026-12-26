@@ -167,6 +167,10 @@ pub fn drop_privileges(d: &Drop) -> io::Result<()> {
     if let Some(g) = gid {
         // SAFETY: plain syscall.
         check(unsafe { libc::setgid(g) }, "setgid")?;
+        // SAFETY: plain syscalls with no preconditions.
+        if unsafe { libc::getgid() } != g || unsafe { libc::getegid() } != g {
+            return Err(io::Error::other("privilege drop ineffective: group id did not change"));
+        }
     }
     // After the groups: who is in them stands outside of the new root. Before the user: it takes root.
     if let Some(dir) = &d.chroot {
@@ -178,9 +182,19 @@ pub fn drop_privileges(d: &Drop) -> io::Result<()> {
             d.keep.hold()?;
         }
         // SAFETY: plain syscall.
-        check(unsafe { libc::setuid(u.uid) }, "setuid")?;
+        let changed = check(unsafe { libc::setuid(u.uid) }, "setuid");
+        #[cfg(target_os = "linux")]
+        if changed.is_err() && was_root && u.uid != 0 && d.keep != Rights::default() {
+            // SAFETY: this option takes a number.
+            unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 0 as libc::c_ulong) };
+        }
+        changed?;
         if was_root && u.uid != 0 {
             d.keep.take()?;
+        }
+        // SAFETY: plain syscalls with no preconditions.
+        if unsafe { libc::getuid() } != u.uid || unsafe { libc::geteuid() } != u.uid {
+            return Err(io::Error::other("privilege drop ineffective: user id did not change"));
         }
         if u.uid != 0 {
             // Regaining root must fail now; if it works, the drop was ineffective.

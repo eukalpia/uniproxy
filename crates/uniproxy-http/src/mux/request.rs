@@ -132,14 +132,26 @@ impl Waiting for Asked<'_> {
     /// `enough` is at most half of what a stream takes: a client can always send as much, also
     /// one that pads its frames (what padding took comes back when it is half of the window).
     async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken> {
-        let arrived = async {
-            while !self.inbox.has_ended() && self.inbox.waiting() < enough {
-                self.inbox.arrived.wait().await;
-            }
-        };
-        rt::timeout(time, pin!(arrived)).await.map_err(|_| Broken::Refused(408))?;
-        Ok(self.inbox.peek())
+        wait_body(self.inbox, enough, self.w.svc.opts.max_body, time).await
     }
+}
+
+async fn wait_body(inbox: &Inbox, enough: usize, max_body: Option<u64>, time: Duration) -> Result<Vec<u8>, Broken> {
+    let over = || max_body.is_some_and(|m| inbox.waiting() as u64 > m);
+    let arrived = async {
+        while !inbox.has_ended() && inbox.waiting() < enough {
+            if over() {
+                return Err(Broken::Refused(413));
+            }
+            inbox.arrived.wait().await;
+        }
+        if over() {
+            return Err(Broken::Refused(413));
+        }
+        Ok(())
+    };
+    rt::timeout(time, pin!(arrived)).await.map_err(|_| Broken::Refused(408))??;
+    Ok(inbox.peek())
 }
 
 /// A request that has come on a stream.
@@ -158,6 +170,18 @@ impl Request {
         let now = rt::now();
         let came = Arrival::new(&client.w, &client.conn, id, client.last_request.replace(Some(now)), now, Some(now));
         Some(Request { head, came, ended })
+    }
+
+    /// Logs and counts a stream head that [`Request::of`] refused before it could be served.
+    pub fn rejected(client: &Client, id: u64, fields: &Fields) {
+        let now = rt::now();
+        let came = Arrival::new(&client.w, &client.conn, id, client.last_request.replace(Some(now)), now, Some(now));
+        client.conn.session.count_request();
+        let line = client.w.log.as_ref().map(|_| LogLine::unread());
+        let mut ex = Exchange::new(fields.size());
+        ex.status = 400;
+        ex.term = "PR";
+        access_log::finished(&client.w, &client.conn, Reached { site: None, route: None }, line.as_ref(), &mut ex, None, &came);
     }
 
     /// Serves it to the end. A client that leaves, or resets the stream, ends the whole task.
@@ -212,13 +236,19 @@ impl Request {
                 done.ex.parted();
             }
             Err(Over::File(_)) => unreachable!("a stream asks for no quick file"),
-            Err(Over::Reply(OwnReply { bytes, denied, delay, cached, pace, .. })) => {
+            Err(Over::Reply(OwnReply { bytes, shared, denied, delay, cached, pace, .. })) => {
                 if let Some(d) = delay {
                     rt::sleep(d).await;
                 }
+                let head_only = head.line().0 == b"HEAD";
                 done.ex.answered(&bytes);
+                if let Some(b) = &shared
+                    && !head_only
+                {
+                    done.ex.bytes_out.set(done.ex.bytes_out.get() + b.len() as u64);
+                }
                 (done.ex.cached, done.ex.denied) = (cached, denied);
-                let _ = exchange::Outlet::answer(&mut out, bytes, head.line().0 == b"HEAD", &pace).await;
+                let _ = out.answer_shared(bytes, shared, head_only, &pace).await;
             }
         }
         out.close();
@@ -246,5 +276,33 @@ impl Drop for Finished<'_> {
             self.ex.term = self.ex.abandoned();
         }
         access_log::finished(self.w, self.who, self.reached, self.line.as_ref(), &mut self.ex, self.txn, &self.came);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_body_rejects_oversized_body_with_413() {
+        rt::block_on(async {
+            // Unended body exceeding max_body must fail with 413 immediately, not 408 timeout.
+            let inbox = Inbox::default();
+            inbox.push(vec![b'a'; 200], false);
+            let res = wait_body(&inbox, 4096, Some(100), Duration::from_millis(50)).await;
+            assert!(matches!(res, Err(Broken::Refused(413))), "unended oversized body must return 413");
+
+            // Ended body exceeding max_body must also fail with 413.
+            let inbox = Inbox::default();
+            inbox.push(vec![b'a'; 200], true);
+            let res = wait_body(&inbox, 4096, Some(100), Duration::from_millis(50)).await;
+            assert!(matches!(res, Err(Broken::Refused(413))), "ended oversized body must return 413");
+
+            // Ended body within max_body succeeds.
+            let inbox = Inbox::default();
+            inbox.push(vec![b'a'; 100], true);
+            let res = wait_body(&inbox, 4096, Some(100), Duration::from_millis(50)).await;
+            assert!(matches!(res, Ok(b) if b.len() == 100));
+        });
     }
 }

@@ -71,7 +71,7 @@ fn server_value(s: &ServerStats) -> Value {
     let mut m = Map::new();
     m.insert("backend".into(), json!(s.backend.as_str()));
     m.insert("name".into(), json!(s.name.as_str()));
-    m.insert("status".into(), json!(if s.up { "UP" } else { "DOWN" }));
+    m.insert("status".into(), json!(s.status()));
     m.insert("up".into(), json!(s.up));
     m.insert("weight".into(), json!(s.weight));
     m.insert("backup".into(), json!(s.backup));

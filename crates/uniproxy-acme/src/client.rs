@@ -305,7 +305,11 @@ impl AcmeClient {
     /// [`Error::Config`] if `cert` is not a plain name, and the errors of [`issue`](Self::issue).
     pub async fn issue_named(&mut self, cert: &str, names: &[&str]) -> Result<Issued, Error> {
         let names = validate_names(names, self.challenge == ChallengeType::Dns01)?;
-        if cert.is_empty() || cert.starts_with('.') || cert.contains(['/', '\\']) {
+        if cert.is_empty()
+            || cert.starts_with('.')
+            || cert.contains(['/', '\\'])
+            || cert.bytes().any(|b| b.is_ascii_control())
+        {
             return Err(Error::Config(format!("certificate name {cert:?} is not a plain file name")));
         }
         self.issue_as(cert, names).await

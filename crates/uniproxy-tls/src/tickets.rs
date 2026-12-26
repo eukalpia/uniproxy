@@ -8,6 +8,7 @@
 //! rustls does not ask who comes back with a ticket for a certificate, it believes the ticket. So one
 //! that was given under other rules for clients must not open: the key of a ticket depends on them.
 
+use std::cell::Cell;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,13 +19,88 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce};
 use ring::digest::{self, Digest};
 use ring::hkdf;
 use ring::rand::{SecureRandom, SystemRandom};
+use rustls::SignatureScheme;
 use rustls::server::ProducesTickets;
 
 use crate::error::Error;
 use crate::server::ClientAuthPem;
 
 /// The first byte of a ticket.
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+/// Sentinel stored in a ticket or cached session when no client certificate was presented.
+pub(crate) const NO_CERT_EXPIRY: u64 = u64::MAX;
+
+thread_local! {
+    /// Earliest `notAfter` (Unix seconds) of the verified client certificate chain for the
+    /// handshake step currently running on this thread.
+    static CERT_EXPIRY: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Runs `step` with `slot` as the active handshake's client-certificate expiry, saving any value
+/// recorded during `step` (by certificate verification or session resumption) back into `slot`.
+pub(crate) fn with_cert_expiry<T>(slot: &Cell<Option<u64>>, step: impl FnOnce() -> T) -> T {
+    struct Guard<'a> {
+        slot: &'a Cell<Option<u64>>,
+        prev: Option<u64>,
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            let current = CERT_EXPIRY.with(|c| c.replace(self.prev));
+            self.slot.set(current);
+        }
+    }
+    let prev = CERT_EXPIRY.with(|c| c.replace(slot.get()));
+    let _guard = Guard { slot, prev };
+    step()
+}
+
+/// Records the client certificate chain's earliest `notAfter` for the active handshake.
+pub(crate) fn note_cert_expiry(until: u64) {
+    CERT_EXPIRY.with(|c| c.set(Some(until)));
+}
+
+/// Client certificate expiry of the active handshake, or [`NO_CERT_EXPIRY`] when there is none.
+pub(crate) fn current_cert_expiry() -> u64 {
+    CERT_EXPIRY.with(Cell::get).unwrap_or(NO_CERT_EXPIRY)
+}
+
+/// Earliest `notAfter` (Unix seconds) across a verified client certificate chain.
+/// Fails closed (`0`) if any certificate does not parse or predates the Unix epoch.
+pub(crate) fn chain_not_after(
+    end_entity: &rustls::pki_types::CertificateDer<'_>,
+    intermediates: &[rustls::pki_types::CertificateDer<'_>],
+) -> u64 {
+    let mut earliest = u64::MAX;
+    for cert in std::iter::once(end_entity).chain(intermediates.iter()) {
+        let Ok((_, parsed)) = x509_parser::parse_x509_certificate(cert.as_ref()) else {
+            return 0;
+        };
+        let not_after = u64::try_from(parsed.validity().not_after.timestamp()).unwrap_or(0);
+        earliest = earliest.min(not_after);
+    }
+    earliest
+}
+
+/// Whether every certificate in `chain` is within its validity window right now.
+pub(crate) fn chain_valid_now(chain: &[rustls::pki_types::CertificateDer<'_>]) -> bool {
+    let Some(now) = now_secs_u64() else {
+        return false;
+    };
+    let Ok(now_i64) = i64::try_from(now) else {
+        return false;
+    };
+    chain.iter().all(|cert| {
+        x509_parser::parse_x509_certificate(cert.as_ref()).is_ok_and(|(_, parsed)| {
+            let v = parsed.validity();
+            v.not_before.timestamp() <= now_i64 && now_i64 <= v.not_after.timestamp()
+        })
+    })
+}
+
+/// Current Unix timestamp in seconds (`None` if the system clock predates 1970).
+pub(crate) fn now_secs_u64() -> Option<u64> {
+    now()
+}
 const NAME: usize = 16;
 /// When it was made, in seconds since the epoch.
 const ISSUED: usize = 8;
@@ -42,7 +118,7 @@ const FEWEST: usize = 3;
 pub(crate) struct Rules(Digest);
 
 impl Rules {
-    pub fn of(client: Option<&ClientAuthPem<'_>>) -> Rules {
+    pub fn of(client: Option<&ClientAuthPem<'_>>, client_sigalgs: &[SignatureScheme]) -> Rules {
         let mut all = digest::Context::new(&digest::SHA256);
         // (All fields by their names: one that is new here must not be forgotten.)
         if let Some(ClientAuthPem { ca_pem, required, crl_pem, verify_pem }) = client {
@@ -50,6 +126,15 @@ impl Rules {
             for pem in [Some(*ca_pem), *crl_pem, *verify_pem].into_iter().flatten() {
                 all.update(&(pem.len() as u64).to_be_bytes());
                 all.update(pem);
+            }
+            // Client signature algorithms restrict which certificates may authenticate; rustls
+            // skips verification on resumption, so the allowed set is part of the ticket rules.
+            let mut sigs: Vec<u16> = client_sigalgs.iter().map(|&s| u16::from(s)).collect();
+            sigs.sort_unstable();
+            sigs.dedup();
+            all.update(&(sigs.len() as u64).to_be_bytes());
+            for s in sigs {
+                all.update(&s.to_be_bytes());
             }
         }
         Rules(all.finish())
@@ -79,11 +164,17 @@ impl Key {
         Some(LessSafeKey::new(self.secret.expand(&[salt, rules.0.as_ref()], &AES_256_GCM).ok()?.into()))
     }
 
-    fn seal(&self, session: &[u8], rules: &Rules, now: u64) -> Option<Vec<u8>> {
+    fn seal(&self, session: &[u8], rules: &Rules, now: u64, cert_until: u64) -> Option<Vec<u8>> {
+        if cert_until != NO_CERT_EXPIRY && now > cert_until {
+            return None;
+        }
         let mut salt = [0; SALT];
         SystemRandom::new().fill(&mut salt).ok()?;
         let head = [&[VERSION][..], &self.name, &now.to_be_bytes(), &salt].concat();
-        let mut ticket = [&head, session].concat();
+        let mut ticket = Vec::with_capacity(HEAD + 8 + session.len() + 16);
+        ticket.extend_from_slice(&head);
+        ticket.extend_from_slice(&cert_until.to_be_bytes());
+        ticket.extend_from_slice(session);
         // The key is used once, so the nonce need not differ.
         let nonce = Nonce::assume_unique_for_key([0; 12]);
         let tag = self.of(&salt, rules)?.seal_in_place_separate_tag(nonce, Aad::from(&head), &mut ticket[HEAD..]).ok()?;
@@ -92,21 +183,30 @@ impl Key {
     }
 }
 
-/// What is in `ticket`, if one of `keys` has sealed it under these rules less than `lifetime` ago.
+/// What is in `ticket`, if one of `keys` has sealed it under these rules less than `lifetime` ago
+/// and any client certificate bound to it has not expired.
 fn open<'k>(mut keys: impl Iterator<Item = &'k Key>, ticket: &[u8], rules: &Rules, lifetime: Duration, now: u64) -> Option<Vec<u8>> {
     let (head, sealed) = ticket.split_at_checked(HEAD)?;
     let (version, rest) = head.split_first()?;
     let (name, rest) = rest.split_at(NAME);
     let (issued, salt) = rest.split_first_chunk()?;
     let issued = u64::from_be_bytes(*issued);
-    if *version != VERSION || issued > now + SKEW || now.saturating_sub(issued) >= lifetime.as_secs() {
+    if *version != VERSION || issued > now.saturating_add(SKEW) || now.saturating_sub(issued) >= lifetime.as_secs() {
         return None;
     }
     let key = keys.find(|key| key.name == name)?;
-    let mut session = sealed.to_vec();
-    let len = key.of(salt, rules)?.open_in_place(Nonce::assume_unique_for_key([0; 12]), Aad::from(head), &mut session).ok()?.len();
-    session.truncate(len);
-    Some(session)
+    let mut plain = sealed.to_vec();
+    let len = key.of(salt, rules)?.open_in_place(Nonce::assume_unique_for_key([0; 12]), Aad::from(head), &mut plain).ok()?.len();
+    plain.truncate(len);
+    let (until, session) = plain.split_first_chunk::<8>()?;
+    let cert_until = u64::from_be_bytes(*until);
+    if cert_until != NO_CERT_EXPIRY {
+        if now > cert_until {
+            return None;
+        }
+        note_cert_expiry(cert_until);
+    }
+    Some(session.to_vec())
 }
 
 fn now() -> Option<u64> {
@@ -168,7 +268,7 @@ impl ProducesTickets for OfFile {
     }
 
     fn encrypt(&self, session: &[u8]) -> Option<Vec<u8>> {
-        self.keys.0.iter().nth_back(1)?.seal(session, &self.rules, now()?)
+        self.keys.0.iter().nth_back(1)?.seal(session, &self.rules, now()?, current_cert_expiry())
     }
 
     fn decrypt(&self, ticket: &[u8]) -> Option<Vec<u8>> {
@@ -213,19 +313,25 @@ impl ProducesTickets for Random {
     }
 
     fn encrypt(&self, session: &[u8]) -> Option<Vec<u8>> {
+        if self.lifetime.is_zero() {
+            return None;
+        }
         let is_over = |turn: &Turn| Instant::now() >= turn.until;
         let turn = self.turn.read().unwrap_or_else(PoisonError::into_inner);
         if !is_over(&turn) {
-            return turn.current.seal(session, &self.rules, now()?);
+            return turn.current.seal(session, &self.rules, now()?, current_cert_expiry());
         }
         drop(turn);
         let next = Key::random()?;
         let mut turn = self.turn.write().unwrap_or_else(PoisonError::into_inner);
         if is_over(&turn) {
-            turn.previous = Some(std::mem::replace(&mut turn.current, next));
-            turn.until = Instant::now() + self.lifetime;
+            let now_inst = Instant::now();
+            let keep_prev = turn.until.checked_add(self.lifetime).is_some_and(|end| now_inst < end);
+            let old = std::mem::replace(&mut turn.current, next);
+            turn.previous = keep_prev.then_some(old);
+            turn.until = now_inst + self.lifetime;
         }
-        turn.current.seal(session, &self.rules, now()?)
+        turn.current.seal(session, &self.rules, now()?, current_cert_expiry())
     }
 
     fn decrypt(&self, ticket: &[u8]) -> Option<Vec<u8>> {
@@ -241,13 +347,13 @@ mod tests {
     const HOUR: Duration = Duration::from_secs(3600);
 
     fn everybody() -> Rules {
-        Rules::of(None)
+        Rules::of(None, &[])
     }
 
     #[test]
     fn only_a_whole_ticket_is_opened_and_only_with_its_key() {
         let (key, other) = (Key::random().unwrap(), Key::random().unwrap());
-        let ticket = key.seal(b"session", &everybody(), 1000).unwrap();
+        let ticket = key.seal(b"session", &everybody(), 1000, NO_CERT_EXPIRY).unwrap();
         let opens = |keys: &[&Key], ticket: &[u8]| open(keys.iter().copied(), ticket, &everybody(), HOUR, 1000);
         assert_eq!(opens(&[&other, &key], &ticket).as_deref(), Some(&b"session"[..]));
         assert!(opens(&[&other], &ticket).is_none());
@@ -257,13 +363,17 @@ mod tests {
             assert!(opens(&[&key], &changed).is_none(), "byte {i}");
             assert!(opens(&[&key], &ticket[..i]).is_none(), "{i} bytes");
         }
-        assert_ne!(ticket, key.seal(b"session", &everybody(), 1000).unwrap());
+        assert_ne!(ticket, key.seal(b"session", &everybody(), 1000, NO_CERT_EXPIRY).unwrap());
     }
 
     #[test]
     fn a_ticket_opens_only_under_the_rules_for_clients_that_it_was_given_under() {
-        let with = |ca_pem, required, crl_pem, verify_pem| Rules::of(Some(&ClientAuthPem { ca_pem, required, crl_pem, verify_pem }));
-        let of = |ca_pem, required, crl_pem| with(ca_pem, required, crl_pem, None);
+        let with = |ca_pem, required, crl_pem, verify_pem, sigs: &[SignatureScheme]| {
+            Rules::of(Some(&ClientAuthPem { ca_pem, required, crl_pem, verify_pem }), sigs)
+        };
+        let of = |ca_pem, required, crl_pem| with(ca_pem, required, crl_pem, None, &[]);
+        let p256 = SignatureScheme::ECDSA_NISTP256_SHA256;
+        let p384 = SignatureScheme::ECDSA_NISTP384_SHA384;
         let all = [
             everybody(),
             of(b"ca", false, None),
@@ -271,26 +381,46 @@ mod tests {
             of(b"c", true, Some(b"a")),
             of(b"ca", true, Some(b"")),
             of(b"cb", true, None),
-            with(b"ca", true, None, Some(b"root")),
-            with(b"ca", true, None, Some(b"other")),
-            with(b"ca", true, Some(b"root"), None),
+            with(b"ca", true, None, Some(b"root"), &[]),
+            with(b"ca", true, None, Some(b"other"), &[]),
+            with(b"ca", true, Some(b"root"), None, &[]),
+            with(b"ca", true, None, None, &[p384]),
+            with(b"ca", true, None, None, &[p256, p384]),
         ];
         let key = Key::random().unwrap();
         for (i, given) in all.iter().enumerate() {
-            let ticket = key.seal(b"session", given, 1000).unwrap();
+            let ticket = key.seal(b"session", given, 1000, NO_CERT_EXPIRY).unwrap();
             for (j, now) in all.iter().enumerate() {
                 assert_eq!(open([&key].into_iter(), &ticket, now, HOUR, 1000).is_some(), i == j, "{i} {j}");
             }
         }
+        // Same allowed client_sigalgs set in a different order shares tickets across nodes.
+        let a = with(b"ca", true, None, None, &[p256, p384]);
+        let b = with(b"ca", true, None, None, &[p384, p256, p384]);
+        let ticket = key.seal(b"session", &a, 1000, NO_CERT_EXPIRY).unwrap();
+        assert_eq!(open([&key].into_iter(), &ticket, &b, HOUR, 1000).as_deref(), Some(&b"session"[..]));
     }
 
     #[test]
     fn a_ticket_has_its_time() {
         let key = Key::random().unwrap();
-        let ticket = key.seal(b"session", &everybody(), 10_000).unwrap();
+        let ticket = key.seal(b"session", &everybody(), 10_000, NO_CERT_EXPIRY).unwrap();
         let opens = |now| open([&key].into_iter(), &ticket, &everybody(), HOUR, now).is_some();
         assert!(opens(10_000) && opens(13_599) && !opens(13_600));
         assert!(opens(9_940) && !opens(9_939), "the clock of who has made it may be a little ahead");
+    }
+
+    #[test]
+    fn a_ticket_bound_to_a_client_certificate_stops_opening_after_not_after() {
+        let key = Key::random().unwrap();
+        let ticket = key.seal(b"session", &everybody(), 10_000, 10_500).unwrap();
+        let slot = Cell::new(None);
+        let opens = |now| with_cert_expiry(&slot, || open([&key].into_iter(), &ticket, &everybody(), HOUR, now));
+        assert_eq!(opens(10_000).as_deref(), Some(&b"session"[..]));
+        assert_eq!(slot.get(), Some(10_500));
+        assert_eq!(opens(10_500).as_deref(), Some(&b"session"[..]));
+        assert!(opens(10_501).is_none(), "expired client cert must not open even within ticket lifetime");
+        assert!(key.seal(b"session", &everybody(), 10_501, 10_500).is_none());
     }
 
     #[test]
@@ -306,5 +436,17 @@ mod tests {
         end_turn();
         tickets.encrypt(b"third").unwrap();
         assert!(tickets.decrypt(&first).is_none() && tickets.decrypt(&second).is_some());
+    }
+
+    #[test]
+    fn a_random_key_is_dropped_immediately_after_long_idle() {
+        let tickets = Random::new(everybody(), Duration::from_secs(2)).unwrap();
+        let old = tickets.encrypt(b"old").unwrap();
+        // Simulate idle longer than two lifetimes past the key's turn.
+        tickets.turn.write().unwrap().until = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+        let fresh = tickets.encrypt(b"fresh").unwrap();
+        assert!(tickets.turn.read().unwrap().previous.is_none(), "stale key must not stay in previous");
+        assert!(tickets.decrypt(&old).is_none());
+        assert_eq!(tickets.decrypt(&fresh).as_deref(), Some(&b"fresh"[..]));
     }
 }

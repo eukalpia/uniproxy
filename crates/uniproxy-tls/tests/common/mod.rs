@@ -206,6 +206,21 @@ pub fn leaf_serial(ca: &Ca, names: &[&str], serial: u8) -> Leaf {
     }
 }
 
+/// A leaf whose validity window is `[not_before, not_after]`.
+pub fn leaf_validity(ca: &Ca, names: &[&str], not_before: time::OffsetDateTime, not_after: time::OffsetDateTime) -> Leaf {
+    let key = KeyPair::generate().expect("keygen");
+    let mut params = CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+        .expect("params");
+    params.not_before = not_before;
+    params.not_after = not_after;
+    let cert = params.signed_by(&key, &ca.issuer).expect("sign leaf");
+    Leaf {
+        cert_pem: cert.pem(),
+        key_pem: key.serialize_pem(),
+        cert_der: cert.der().to_vec(),
+    }
+}
+
 /// A CRL signed by `ca` that revokes the leaves with these serial numbers (one byte each).
 /// `next_update` in the past makes it expired.
 pub fn crl(ca: &Ca, revoked: &[u8], next_update: time::OffsetDateTime) -> String {

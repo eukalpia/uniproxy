@@ -170,16 +170,18 @@ impl StickState {
                     return None;
                 }
                 let key = key_from_stored(a.key_type, held.key())?;
-                let found = other.lookup(&key).ok()?;
+                let now = self.now();
+                let found = other.lookup(&key).ok()?.filter(|e| is_live(e, now));
                 Some((Arc::clone(other), found))
             }
             Entry::Key(sample) => {
                 let t = self.table(table)?;
+                let now = self.now();
                 let found = with_key(t.schema().key_type, sample, |key| {
                     if create {
-                        t.lookup_or_insert(key, self.now()).ok()
+                        t.lookup_or_insert(key, now).ok()
                     } else {
-                        t.lookup(key).ok().flatten()
+                        t.lookup(key).ok().flatten().filter(|e| is_live(e, now))
                     }
                 })
                 .flatten();
@@ -232,6 +234,11 @@ impl StickState {
             }
         }
     }
+}
+
+/// Whether an entry is live at `now`: pinned by a tracked connection, or not yet expired.
+pub(crate) fn is_live(entry: &StickEntry, now: u64) -> bool {
+    entry.conn_cur() > 0 || entry.expire_at() > now
 }
 
 /// Milliseconds until the entry expires; 0 once it has.

@@ -66,6 +66,8 @@ pub(super) struct Link<S: Side> {
     /// Asks the reader to stop.
     stop: Notify,
     closed: Cell<bool>,
+    /// The flusher could not write to the peer.
+    write_failed: Cell<bool>,
     /// Loop time of the last bytes from the peer.
     last_read: Cell<Instant>,
     /// Zero of the state machine's clock.
@@ -88,6 +90,7 @@ impl<S: Side> Link<S> {
             flushed: Notify::default(),
             stop: Notify::default(),
             closed: Cell::new(false),
+            write_failed: Cell::new(false),
             last_read: Cell::new(rt::now()),
             epoch,
             ping_every,
@@ -234,16 +237,21 @@ impl<S: Side> Link<S> {
         for (_, st) in left {
             S::ended(&st, End::Lost);
         }
-        self.flush_soon();
-        let _ = rt::timeout(Duration::from_secs(1), async {
-            while !self.conn.borrow().pending_output().is_empty() {
-                self.flushed.wait().await;
-            }
-        })
-        .await;
+        if !self.write_failed.get() {
+            self.flush_soon();
+            let _ = rt::timeout(Duration::from_secs(1), async {
+                while !self.write_failed.get() && !self.conn.borrow().pending_output().is_empty() {
+                    self.flushed.wait().await;
+                }
+            })
+            .await;
+        }
         flusher.abort();
-        // (Over TLS that writes too, and a peer that takes nothing would never let it end.)
-        let _ = rt::timeout(Duration::from_secs(1), pin!(io.shutdown_write())).await;
+        // Do not attempt shutdown_write when the peer already stopped taking bytes.
+        if !self.write_failed.get() && self.conn.borrow().pending_output().is_empty() {
+            // (Over TLS that writes too, and a peer that takes nothing would never let it end.)
+            let _ = rt::timeout(Duration::from_secs(1), pin!(io.shutdown_write())).await;
+        }
     }
 
     async fn read<C: AsyncStream>(self: &Rc<Self>, io: &C, first: Buf) {
@@ -265,8 +273,8 @@ impl<S: Side> Link<S> {
             if !buf.is_empty() && (consumed > 0 || events > 0) {
                 continue; // more complete frames may follow (or the event queue had filled up)
             }
-            if !buf.is_empty() && !self.conn.borrow().pending_output().is_empty() {
-                // `feed` held input back because our output is not written yet: wait for the
+            if !buf.is_empty() && self.conn.borrow().is_output_full() {
+                // `feed` held input back because our output is full: wait for the
                 // flusher, not for the peer (which is waiting for us).
                 let (mut flushed, mut stop) = (pin!(self.flushed.wait()), pin!(self.stop.wait()));
                 let stopped = poll_fn(|cx| match stop.as_mut().poll(cx) {
@@ -322,6 +330,7 @@ async fn flush<S: Side, C: AsyncStream>(link: Rc<Link<S>>, io: Rc<C>, limit: Dur
         };
         let n = bytes.len();
         if crate::io::send(&*io, Buf::from_vec(bytes), limit.into()).await.is_err() {
+            link.write_failed.set(true);
             link.closed.set(true);
             link.stop.notify();
             link.flushed.notify();
@@ -330,5 +339,135 @@ async fn flush<S: Side, C: AsyncStream>(link: Rc<Link<S>>, io: Rc<C>, limit: Dur
         link.conn.borrow_mut().consume_output(n);
         link.dispatch(); // streams that waited for room in the output
         link.flushed.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+    use std::io;
+
+    use uniproxy_h2conn::Settings;
+
+    use super::*;
+
+    struct DummySide;
+
+    impl Side for DummySide {
+        type Stream = Inbox;
+        fn inbox(stream: &Inbox) -> &Inbox {
+            stream
+        }
+        fn head(_: &Rc<Link<Self>>, _: u32, _: Fields, _: bool) {}
+        fn ended(_: &Inbox, _: End) {}
+    }
+
+    struct StalledPeer {
+        stall_writes: bool,
+        shutdown_called: Cell<bool>,
+    }
+
+    impl AsyncStream for StalledPeer {
+        async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+            if self.stall_writes {
+                pending::<()>().await;
+                unreachable!()
+            }
+            (Ok(0), buf)
+        }
+
+        async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
+            if self.stall_writes {
+                pending::<()>().await;
+                unreachable!()
+            }
+            (Ok(()), buf)
+        }
+
+        async fn shutdown_write(&self) -> io::Result<()> {
+            self.shutdown_called.set(true);
+            pending().await
+        }
+    }
+
+    #[test]
+    fn write_timeout_skips_drain_and_shutdown_write() {
+        rt::block_on(async {
+            let io = Rc::new(StalledPeer { stall_writes: true, shutdown_called: Cell::new(false) });
+            let link = Link::new(Connection::server(Settings::default()), DummySide, rt::now(), None);
+            let started = Instant::now();
+            link.run(io.clone(), rt::buf_pool().get(), Duration::from_millis(50)).await;
+            let elapsed = started.elapsed();
+            assert!(!io.shutdown_called.get(), "shutdown_write must not run after a write failure");
+            assert!(elapsed < Duration::from_millis(500), "wind-down took too long: {elapsed:?}");
+        });
+    }
+
+    #[test]
+    fn shutdown_write_is_bounded_on_normal_close() {
+        rt::block_on(async {
+            let io = Rc::new(StalledPeer { stall_writes: false, shutdown_called: Cell::new(false) });
+            let link = Link::new(Connection::server(Settings::default()), DummySide, rt::now(), None);
+            let started = Instant::now();
+            link.run(io.clone(), rt::buf_pool().get(), Duration::from_millis(50)).await;
+            let elapsed = started.elapsed();
+            assert!(io.shutdown_called.get());
+            assert!(elapsed < Duration::from_millis(1800), "shutdown_write hung: {elapsed:?}");
+        });
+    }
+
+    struct SplitFramePeer {
+        chunks: RefCell<std::collections::VecDeque<Vec<u8>>>,
+    }
+
+    impl AsyncStream for SplitFramePeer {
+        async fn recv(&self, mut buf: Buf) -> (io::Result<usize>, Buf) {
+            if let Some(chunk) = self.chunks.borrow_mut().pop_front() {
+                let n = buf.append(&chunk);
+                return (Ok(n), buf);
+            }
+            (Ok(0), buf)
+        }
+
+        async fn send_all(&self, _buf: Buf) -> (io::Result<()>, Buf) {
+            pending().await
+        }
+
+        async fn shutdown_write(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct CountingSide {
+        heads: Cell<usize>,
+    }
+
+    impl Side for CountingSide {
+        type Stream = Inbox;
+        fn inbox(stream: &Inbox) -> &Inbox {
+            stream
+        }
+        fn head(link: &Rc<Link<Self>>, _: u32, _: Fields, _: bool) {
+            link.side.heads.set(link.side.heads.get() + 1);
+        }
+        fn ended(_: &Inbox, _: End) {}
+    }
+
+    #[test]
+    fn partial_frame_continues_reading_while_output_is_not_full() {
+        rt::block_on(async {
+            // Client preface + empty SETTINGS + minimal indexed GET request (stream 1),
+            // split mid-frame while the server's initial SETTINGS is still unflushed (< max_pending_output).
+            let mut client = Connection::client(Settings::default());
+            client.open(&[(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/"), (b":authority", b"example.com")], true).unwrap();
+            let wire = client.pending_output().to_vec();
+            let split = 28; // inside the 9-byte SETTINGS frame header after the 24-byte preface
+            let io = Rc::new(SplitFramePeer {
+                chunks: RefCell::new(std::collections::VecDeque::from([wire[..split].to_vec(), wire[split..].to_vec()])),
+            });
+            let link = Link::new(Connection::server(Settings::default()), CountingSide { heads: Cell::new(0) }, rt::now(), None);
+            link.run(io, rt::buf_pool().get(), Duration::from_millis(200)).await;
+            assert_eq!(link.side.heads.get(), 1, "reader stalled on partial frame instead of reading remaining bytes");
+        });
     }
 }

@@ -14,7 +14,7 @@
 //! caller fails closed.
 
 use std::hash::{BuildHasher, Hash, RandomState};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -219,7 +219,11 @@ pub struct Table<K> {
     hasher: RandomState,
     expire_ms: u64,
     rate_period: Duration,
+    purge_cursor: AtomicUsize,
 }
+
+/// Minimum entries per shard for [`Table::new`].
+const MIN_TABLE_PER_SHARD: usize = 16;
 
 impl<K: Hash + Eq + Clone + Send> Table<K> {
     /// Creates an empty table.
@@ -231,8 +235,9 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
         let expire_ms = assert_config(&cfg);
 
         let mut shards = (4 * cfg.threads.max(1)).next_power_of_two();
-        // Never more shards than entries, so every shard holds at least one entry.
-        while shards > cfg.max_entries {
+        // Never more shards than entries, and keep small tables in fewer shards so uneven
+        // hashing does not evict keys far below `max_entries`.
+        while shards > 1 && cfg.max_entries / shards < MIN_TABLE_PER_SHARD {
             shards /= 2;
         }
         let per_shard_cap = cfg.max_entries / shards;
@@ -245,6 +250,7 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
             hasher: RandomState::new(),
             expire_ms,
             rate_period: cfg.rate_period,
+            purge_cursor: AtomicUsize::new(0),
         }
     }
 
@@ -320,8 +326,38 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
         let mut drop_hook = |_: &Entry| {};
         self.shards
             .iter()
-            .map(|m| lock(m).purge(usize::MAX, now_ms, &expired, &never_refresh, &mut drop_hook))
+            .map(|m| lock(m).purge(usize::MAX, now_ms, &expired, &never_refresh, &mut drop_hook).0)
             .sum()
+    }
+
+    /// Incremental purge: inspects at most `budget` idle entries across shards, starting where
+    /// the last call stopped.
+    pub fn purge_some(&self, now_ms: u64, budget: usize) -> usize {
+        let expired = idle_expired(self.expire_ms);
+        let mut drop_hook = |_: &Entry| {};
+        let n = self.shards.len();
+        let start = self.purge_cursor.load(Ordering::Relaxed) % n;
+        let mut removed = 0;
+        let mut inspected = 0;
+        let mut at = start;
+        for step in 0..n {
+            if inspected >= budget {
+                break;
+            }
+            at = (start + step) % n;
+            let (got, seen) = lock(&self.shards[at]).purge(
+                budget - inspected,
+                now_ms,
+                &expired,
+                &never_refresh,
+                &mut drop_hook,
+            );
+            removed += got;
+            inspected += seen;
+        }
+        let next = if inspected >= budget && removed > 0 { at } else { (at + 1) % n };
+        self.purge_cursor.store(next, Ordering::Relaxed);
+        removed
     }
 }
 

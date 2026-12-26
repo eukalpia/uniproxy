@@ -138,14 +138,52 @@ impl Revocations {
     }
 }
 
+/// True when `parent` (DER certificate) is the issuer of `child` and its signature verifies.
+fn signed_by(child: &der::Cert<'_>, parent: &[u8]) -> bool {
+    der::cert(parent).is_some_and(|p| p.subject == child.issuer)
+        && ocsp::verify(parent, child.sig_alg, child.tbs, child.sig)
+}
+
+/// True when `cand` chains via valid signatures (through `sent`, at most [`MOST_IN_CHAIN`] links)
+/// to a certificate in `trusted`.
+fn chains_to_trusted(cand: &[u8], sent: &[&[u8]], trusted: &[Vec<u8>]) -> bool {
+    let mut cur = cand;
+    let mut visited = [false; MOST_IN_CHAIN];
+    for _ in 0..=MOST_IN_CHAIN {
+        let Some(cert) = der::cert(cur) else { return false };
+        if trusted.iter().any(|root| signed_by(&cert, root)) {
+            return true;
+        }
+        let Some((idx, next)) = sent
+            .iter()
+            .enumerate()
+            .find(|&(i, c)| !visited[i] && signed_by(&cert, c))
+        else {
+            return false;
+        };
+        visited[idx] = true;
+        cur = next;
+    }
+    false
+}
+
 /// The issuer of what is shown and the address of its responder, or what is to be said without asking.
 fn question(shown: &Shown, issuers: &impl Fn() -> Vec<Vec<u8>>) -> Result<(Vec<u8>, Url), Checked> {
     let cert = der::cert(&shown.leaf).ok_or(Checked::unknown(INVALID))?;
     let url = der::aia_ocsp_uri(&cert).ok_or(Checked::INAPPLICABLE)?;
-    let signed = |by: &[u8]| der::cert(by).is_some_and(|c| c.subject == cert.issuer) && ocsp::verify(by, cert.sig_alg, cert.tbs, cert.sig);
-    let sent = der::elements(&shown.chain).unwrap_or_default();
-    let sent = sent.iter().skip(1).take(MOST_IN_CHAIN).map(|c| c.raw.to_vec());
-    let issuer = issuers().into_iter().chain(sent).find(|c| signed(c)).ok_or(Checked::unknown(NO_ISSUER))?;
+    let trusted = issuers();
+    let issuer = if let Some(found) = trusted.iter().find(|c| signed_by(&cert, c)) {
+        found.clone()
+    } else {
+        // A client-sent intermediate is accepted only if it chains to a configured trust anchor.
+        let elements = der::elements(&shown.chain).unwrap_or_default();
+        let sent: Vec<&[u8]> = elements.iter().skip(1).take(MOST_IN_CHAIN).map(|c| c.raw).collect();
+        sent.iter()
+            .copied()
+            .find(|c| signed_by(&cert, c) && chains_to_trusted(c, &sent, &trusted))
+            .map(ToOwned::to_owned)
+            .ok_or(Checked::unknown(NO_ISSUER))?
+    };
     Ok((issuer, ocsp_http::parse_http_url(&url).map_err(|_| Checked::unknown(NO_ANSWER))?))
 }
 

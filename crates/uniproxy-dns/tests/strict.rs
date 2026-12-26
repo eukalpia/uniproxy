@@ -53,6 +53,20 @@ fn answer_record_of_another_class_is_not_an_address() {
 }
 
 #[test]
+fn cname_record_of_another_class_is_not_followed() {
+    let base = Instant::now();
+    let mut r = resolver_for("www.github.com");
+    let id = first_id(&mut r, base);
+    // Rewrite only the CNAME record's class from IN (1) to CH (3); the target A record stays IN.
+    let text = captured::CNAME_WWW_GITHUB.replacen("c00c00050001", "c00c00050003", 1);
+    let bytes = with_id(&hex(&text), id);
+    assert_eq!(
+        r.on_datagram(0, &bytes, base),
+        Verdict::Failed(Failure::NoAnswer)
+    );
+}
+
+#[test]
 fn srv_record_with_the_root_target_is_not_a_server() {
     // RFC 2782: target "." means that the service is not available here.
     let base = Instant::now();

@@ -4,7 +4,7 @@ use crate::error::Diags;
 use crate::model::*;
 use crate::syntax::{Kind, Node};
 
-use super::util::{LIST_MSG, fields, get, has_ctl, null_error, parse_count, plain_typed, required, text, valid_header_name};
+use super::util::{LIST_MSG, fields, get, has_ctl, is_reserved_header, null_error, parse_count, plain_typed, required, text, valid_header_name};
 
 const UNIQUE_ID_KEYS: &[&str] = &["format", "header"];
 const CAPTURES_KEYS: &[&str] = &["request", "response"];
@@ -30,6 +30,10 @@ pub(super) fn decode_unique_id(d: &mut Diags, node: &Node) -> Option<UniqueId> {
             let h = text(d, &e.value)?;
             if !valid_header_name(h) {
                 d.err(e.value.pos, format!("неверное имя заголовка \"{h}\""), None);
+                return None;
+            }
+            if is_reserved_header(h) {
+                d.err(e.value.pos, format!("заголовок {h} пишет сам прокси: его нельзя задать в unique_id.header"), None);
                 return None;
             }
             Some(h.to_string())

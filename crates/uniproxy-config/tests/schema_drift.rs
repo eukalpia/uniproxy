@@ -13,22 +13,52 @@ const PROBES: &[(&str, &str)] = &[
     ("KEY: 1\n", ""),
     ("listen:\n  KEY: 1\n", "p:listen"),
     ("limits:\n  KEY: 1\n", "p:limits"),
+    ("limits:\n  http2:\n    KEY: 1\n", "p:limits/p:http2"),
+    ("limits:\n  http3:\n    KEY: 1\n", "p:limits/p:http3"),
+    ("limits:\n  vars:\n    KEY: 1\n", "p:limits/p:vars"),
     ("tls:\n  KEY: 1\n", "p:tls"),
+    ("tls:\n  ocsp:\n    KEY: 1\n", "p:tls/p:ocsp"),
+    ("acme:\n  a:\n    KEY: 1\n", "p:acme/*"),
     ("log:\n  KEY: 1\n", "p:log"),
     ("run:\n  KEY: 1\n", "p:run"),
     ("api:\n  KEY: 1\n", "p:api"),
     ("dns:\n  KEY: 1\n", "p:dns"),
+    ("resolvers:\n  r:\n    KEY: 1\n", "p:resolvers/*"),
+    ("stick_tables:\n  t:\n    KEY: 1\n", "p:stick_tables/*"),
+    ("bandwidth:\n  b:\n    KEY: 1\n", "p:bandwidth/*"),
+    ("fastcgi_apps:\n  f:\n    KEY: 1\n", "p:fastcgi_apps/*"),
+    ("mailers:\n  m:\n    KEY: 1\n", "p:mailers/*"),
+    ("log_forwards:\n  f:\n    KEY: 1\n", "p:log_forwards/*"),
+    ("log_profiles:\n  p:\n    KEY: 1\n", "p:log_profiles/*"),
+    ("server_state:\n  KEY: 1\n", "p:server_state"),
     ("peers:\n  p:\n    KEY: 1\n", "p:peers/*"),
+    ("peers:\n  p:\n    tls:\n      KEY: 1\n", "p:peers/*/p:tls"),
     ("rings:\n  r:\n    KEY: 1\n", "p:rings/*"),
     ("listen:\n  admin:\n    address: 127.0.0.1:1\n    KEY: 1\n", "p:listen/p:admin"),
     ("peers:\n  p:\n    members:\n      m:\n        address: :1\n        KEY: 1\n", "p:peers/*/p:members/*"),
     ("tcp:\n  - listen: 127.0.0.1:1\n    KEY: 1\n", "p:tcp/[]"),
     ("tcp:\n  - listen: 127.0.0.1:1\n    tls:\n      KEY: 1\n", "p:tcp/[]/p:tls"),
+    ("tcp:\n  - listen: 127.0.0.1:1\n    routes:\n      - KEY: 1\n", "p:tcp/[]/p:routes/[]"),
+    ("sites:\n  a.com:\n    KEY: 1\n", "p:sites/*"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    client_auth:\n      KEY: 1\n", "d:clientAuth"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    cache:\n      KEY: 1\n", "p:sites/*/p:cache"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    compress:\n      KEY: 1\n", "p:sites/*/p:compress"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    decompress:\n      KEY: 1\n", "p:sites/*/p:decompress"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    files:\n      KEY: 1\n", "d:files"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    cookie:\n      KEY: 1\n", "d:cookie"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    hash:\n      KEY: 1\n", "d:hash"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    backend_tls:\n      KEY: 1\n", "d:backendTls"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    server_socket:\n      KEY: 1\n", "d:serverSocket"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    timeouts:\n      KEY: 1\n", "d:httpTimeouts"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    options:\n      KEY: 1\n", "p:sites/*/p:options"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    log:\n      KEY: 1\n", "p:sites/*/p:log"),
+    ("sites:\n  a.com:\n    to: 1.2.3.4:80\n    alerts:\n      KEY: 1\n", "d:alerts"),
     ("sites:\n  a.com:\n    routes:\n      - KEY: 1\n", "p:sites/*/p:routes/[]"),
     (
         "sites:\n  a.com:\n    routes:\n      - path: /\n        to: 1.2.3.4:80\n        health:\n          KEY: 1\n",
         "p:sites/*/p:routes/[]/p:health",
     ),
+    ("sites:\n  a.com:\n    to:\n      - addr: 1.2.3.4:80\n        KEY: 1\n", "d:backendItem"),
     ("sites:\n  a.com:\n    to:\n      - addr: 1.2.3.4:80\n        check:\n          KEY: 1\n", "d:backendItem/p:check"),
 ];
 
@@ -140,10 +170,14 @@ fn every_key_the_decoder_accepts_is_in_the_schema() {
 
 #[test]
 fn the_tcp_balance_pattern_takes_what_the_decoder_takes() {
-    // `random draws N` is valid for tcp listeners (`parse_balance`), so the schema must allow it.
+    // Every balance mode accepted for tcp listeners must match the schema pattern.
     let schema: Value = serde_json::from_str(&uniproxy_config::json_schema()).expect("schema is JSON");
     let pattern = schema["$defs"]["tcpBalance"]["pattern"].as_str().expect("tcpBalance has a pattern");
-    assert_eq!(pattern, "^(round-robin|least-conn|random( draws [0-9]+)?|source|first)$");
-    let src = "tcp:\n  - listen: 127.0.0.1:1\n    to: 127.0.0.1:2\n    balance: random draws 2\n";
-    assert!(uniproxy_config::from_yaml(src, "config.yaml").is_ok(), "the decoder refuses it");
+    for token in ["static-rr", "random( draws [0-9]+)?", "hash .+", "rdp-cookie"] {
+        assert!(pattern.contains(token), "tcpBalance pattern missing {token}: {pattern}");
+    }
+    for bal in ["round-robin", "least-conn", "static-rr", "random draws 2", "source", "first", "hash src", "rdp-cookie", "rdp-cookie(msts)"] {
+        let src = format!("tcp:\n  - listen: 127.0.0.1:1\n    to: 127.0.0.1:2\n    balance: {bal}\n");
+        assert!(uniproxy_config::from_yaml(&src, "config.yaml").is_ok(), "the decoder refuses {bal}");
+    }
 }

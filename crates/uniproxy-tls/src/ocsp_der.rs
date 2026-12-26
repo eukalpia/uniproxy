@@ -191,6 +191,9 @@ impl<'a> Cert<'a> {
     pub(crate) fn extension(&self, oid: &[u8]) -> Option<&'a [u8]> {
         let mut found = None;
         for ext in elements(self.extensions?)? {
+            if ext.tag != SEQUENCE {
+                return None;
+            }
             let mut body = ext.value;
             let id = expect(&mut body, OID)?;
             if id != oid {
@@ -203,7 +206,11 @@ impl<'a> Cert<'a> {
             if body.first() == Some(&BOOLEAN) {
                 expect(&mut body, BOOLEAN)?;
             }
-            found = Some(expect(&mut body, OCTET_STRING)?);
+            let val = expect(&mut body, OCTET_STRING)?;
+            if !body.is_empty() {
+                return None;
+            }
+            found = Some(val);
         }
         found
     }
@@ -217,9 +224,15 @@ pub(crate) fn aia_ocsp_uri(cert: &Cert<'_>) -> Option<String> {
     const URI: u8 = 0x86;
     let descriptions = whole(cert.extension(AIA)?, SEQUENCE)?;
     for description in elements(descriptions)? {
+        if description.tag != SEQUENCE {
+            return None;
+        }
         let mut body = description.value;
         let method = expect(&mut body, OID)?;
         let location = read(&mut body)?;
+        if !body.is_empty() {
+            return None;
+        }
         if method == OCSP && location.tag == URI {
             return String::from_utf8(location.value.to_vec()).ok();
         }
@@ -430,5 +443,42 @@ mod tests {
         for cut in 0..leaf.len() {
             assert!(cert(&leaf[..cut]).is_none(), "cut at {cut}");
         }
+    }
+
+    #[test]
+    fn malformed_extension_and_aia_tags_or_trailing_bytes_are_refused() {
+        let mut v = crate::ocsp_vectors::Pki::new();
+        let parsed = cert(&v.leaf).unwrap();
+        assert!(aia_ocsp_uri(&parsed).is_some());
+
+        // An AIA AccessDescription with trailing bytes after accessLocation must not parse.
+        let method = tlv(OID, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01]);
+        let loc = tlv(0x86, b"http://ocsp.test/");
+        let junk = tlv(INTEGER, &[1]);
+        let bad_desc = tlv(SEQUENCE, &[method.clone(), loc.clone(), junk.clone()].concat());
+        let bad_aia_val = tlv(SEQUENCE, &bad_desc);
+        let ext_oid = tlv(OID, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x01]);
+        let ext_ok = tlv(SEQUENCE, &[ext_oid.clone(), tlv(OCTET_STRING, &bad_aia_val)].concat());
+        let fake = Cert {
+            tbs: parsed.tbs,
+            sig_alg: parsed.sig_alg,
+            sig: parsed.sig,
+            serial: parsed.serial,
+            issuer: parsed.issuer,
+            subject: parsed.subject,
+            key: parsed.key,
+            not_before: parsed.not_before,
+            not_after: parsed.not_after,
+            extensions: Some(&ext_ok),
+        };
+        assert_eq!(aia_ocsp_uri(&fake), None, "trailing bytes in AccessDescription must be rejected");
+
+        // An Extension element with wrong outer tag (SET 0x31 instead of SEQUENCE 0x30) must be rejected.
+        let good_desc = tlv(SEQUENCE, &[method, loc].concat());
+        let good_aia_val = tlv(SEQUENCE, &good_desc);
+        let wrong_tag_ext = tlv(0x31, &[ext_oid, tlv(OCTET_STRING, &good_aia_val)].concat());
+        let fake_wrong_tag = Cert { extensions: Some(&wrong_tag_ext), ..fake };
+        assert_eq!(aia_ocsp_uri(&fake_wrong_tag), None, "non-SEQUENCE Extension must be rejected");
+        let _ = &mut v;
     }
 }

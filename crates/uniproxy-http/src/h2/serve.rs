@@ -31,7 +31,10 @@ impl Side for Client {
     /// Starts serving a request in a task of its own; a reset of the stream ends the task.
     fn head(link: &Rc<Link<Self>>, id: u32, headers: Fields, end: bool) {
         let Some(request) = Request::of(&link.side, id.into(), &headers, end) else {
-            let _ = link.conn.borrow_mut().send_reset(id, ErrorCode::PROTOCOL_ERROR);
+            Request::rejected(&link.side, id.into(), &headers);
+            link.conn.borrow_mut().reject_stream(id, ErrorCode::PROTOCOL_ERROR);
+            link.side.heard_glitches(link.glitches());
+            link.flush_soon();
             return;
         };
         let served = Rc::new(Served::default());
@@ -127,7 +130,14 @@ impl Held for Link<Client> {
     }
 
     fn tick(&self) -> bool {
-        Link::tick(self)
+        if !Link::tick(self) {
+            return false;
+        }
+        let limit = self.side.w.svc.opts.head_timeout.as_millis().min(u128::from(u64::MAX)) as u64;
+        let stalled = self.conn.borrow().incomplete_head_since().is_some_and(|since| {
+            self.now_ms().saturating_sub(since) >= limit
+        });
+        !stalled
     }
 
     fn go_away(&self) {
@@ -157,4 +167,73 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, co
 pub(crate) fn is_preface(b: &[u8]) -> bool {
     const P: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
     b.len() >= 16 && P.starts_with(&b[..b.len().min(P.len())])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+
+    use uniproxy_core::front_rules::Guest;
+    use uniproxy_core::greeting::Ends;
+    use uniproxy_core::sessions::Session;
+    use uniproxy_h2conn::Settings;
+
+    use super::*;
+    use crate::{HttpOptions, HttpService};
+
+    #[test]
+    fn repeated_rejected_requests_count_glitches_and_close_connection() {
+        rt::block_on(async {
+            let config = uniproxy_config::from_yaml("sites: { a.test: { to: [\"127.0.0.1:1\"] } }", "test.yaml").unwrap();
+            let address = |_: &uniproxy_config::model::Address| Ok(SocketAddr::from(([127, 0, 0, 1], 1)));
+            let svc = Arc::new(HttpService::build(&config, HttpOptions::default(), address).unwrap());
+            let worker = Rc::new(Worker::new(svc, 0, None));
+            let peer: SocketAddr = ([127, 0, 0, 1], 40000).into();
+            let local: SocketAddr = ([127, 0, 0, 1], 80).into();
+            let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
+            let conn = ClientConn::of(guest, rt::now(), Session::unlisted(peer.into()));
+            let link = Link::new(Connection::server(Settings::default()), Client::new(worker, conn), rt::now(), None);
+
+            // Exercise the `Request::of == None` rejection path in `Client::head` for 101 open streams.
+            let mut client = Connection::client(Settings { max_concurrent_streams: 200, ..Settings::client() });
+            for _ in 0..101 {
+                client
+                    .open(
+                        &[(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/"), (b":authority", b"a.test")],
+                        true,
+                    )
+                    .unwrap();
+            }
+            let wire = client.pending_output().to_vec();
+            let mut bad = Fields::new();
+            bad.push(b":method", b"GET");
+            bad.push(b":path", b"/");
+            bad.push(b":authority", b"bad host");
+            let mut pos = 0;
+            while pos < wire.len() && !link.conn.borrow().is_closed() {
+                let Ok(n) = link.conn.borrow_mut().feed(&wire[pos..], 0) else { break };
+                pos += n;
+                let mut got = 0;
+                loop {
+                    let ev = link.conn.borrow_mut().poll_event();
+                    let Some(ev) = ev else { break };
+                    got += 1;
+                    if let uniproxy_h2conn::Event::Request { stream, end_stream, .. } = ev {
+                        Client::head(&link, stream, bad.clone(), end_stream);
+                    }
+                }
+                let out_len = link.conn.borrow().pending_output().len();
+                link.conn.borrow_mut().consume_output(out_len);
+                if n == 0 && got == 0 {
+                    break;
+                }
+            }
+            assert!(link.glitches() >= 75, "expected glitches >= 75, got {}", link.glitches());
+            assert!(
+                link.conn.borrow().is_closed(),
+                "expected connection to close with GOAWAY after repeated bad requests"
+            );
+        });
+    }
 }

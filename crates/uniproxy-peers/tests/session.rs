@@ -508,3 +508,75 @@ fn first_log_update_after_a_full_resync_carries_its_id() {
         .collect();
     assert_eq!(kinds, [STKT_UPDATE_TIMED], "the id is explicit");
 }
+
+#[test]
+fn full_peer_table_evicts_oldest_and_delivers_new_keys() {
+    let def = TableDef::new(
+        "bans",
+        KeyType::Ipv4,
+        4,
+        60_000,
+        vec![DataSpec::new(DataType::Gpc0)],
+    )
+    .unwrap();
+    let a_store = Arc::new(Mutex::new(TableStore::with_capacity(def.clone(), 100)));
+    let b_store = Arc::new(Mutex::new(TableStore::with_capacity(def, 100)));
+    let (mut a, mut b) = connected(1_000);
+    a.add_table(Arc::clone(&a_store)).unwrap();
+    b.add_table(Arc::clone(&b_store)).unwrap();
+    pump(&mut a, &mut b);
+
+    // Fill both stores with 100 keys.
+    for i in 0..100u32 {
+        a_store
+            .lock()
+            .unwrap()
+            .upsert(1_000 + u64::from(i), &i.to_be_bytes(), vec![vec![Scalar::Uint(1)]])
+            .unwrap();
+    }
+    a.on_tick(1_200);
+    b.on_tick(1_200);
+    pump(&mut a, &mut b);
+    assert_eq!(b_store.lock().unwrap().len(), 100);
+
+    // The 101st key must evict the oldest key and reach the peer.
+    let key100 = 100u32.to_be_bytes();
+    a_store
+        .lock()
+        .unwrap()
+        .upsert(1_500, &key100, vec![vec![Scalar::Uint(42)]])
+        .unwrap();
+    a.on_tick(1_500);
+    b.on_tick(1_500);
+    let (_, eb) = pump(&mut a, &mut b);
+    assert!(
+        eb.iter().any(|e| matches!(e, Event::EntryUpdated { key, .. } if key == &key100)),
+        "peer must report the new key even when full: {eb:?}"
+    );
+    assert_eq!(b_store.lock().unwrap().len(), 100);
+    assert_eq!(
+        b_store.lock().unwrap().get(&key100),
+        Some(vec![vec![Scalar::Uint(42)]])
+    );
+    assert!(b_store.lock().unwrap().get(&0u32.to_be_bytes()).is_none());
+
+    // Honest heavy churn: 400 more keys in batches stay synced and bounded at 100.
+    for i in 101..501u32 {
+        let now = 2_000 + u64::from(i);
+        a_store
+            .lock()
+            .unwrap()
+            .upsert(now, &i.to_be_bytes(), vec![vec![Scalar::Uint(i)]])
+            .unwrap();
+        if i % 25 == 0 {
+            a.on_tick(now);
+            b.on_tick(now);
+            pump(&mut a, &mut b);
+        }
+    }
+    a.on_tick(3_000);
+    b.on_tick(3_000);
+    pump(&mut a, &mut b);
+    assert_eq!(a_store.lock().unwrap().len(), 100);
+    assert_eq!(a_store.lock().unwrap().snapshot(), b_store.lock().unwrap().snapshot());
+}

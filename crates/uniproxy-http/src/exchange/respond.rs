@@ -96,10 +96,17 @@ pub(super) async fn respond<O: Outlet>(
         Err(e) => return Err(refused(e)),
     };
     let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(refused)?;
-    // Whether the server may mean another place by the end of its response than we do.
-    let doubtful = (kind == BodyKind::Chunked || resp.status == 204) && resp.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"content-length") && h.value != b"0");
+    // Whether the server may mean another place by the end of its response than we do: any
+    // Content-Length alongside chunked encoding is ambiguous (RFC 9112 6.3), and a non-zero
+    // Content-Length on 204 contradicts the bodyless status.
+    let mut lengths = resp.headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"content-length"));
+    let doubtful = match kind {
+        BodyKind::Chunked => lengths.next().is_some(),
+        _ if resp.status == 204 => lengths.any(|h| h.value.is_empty() || !h.value.iter().all(|&b| b == b'0')),
+        _ => false,
+    };
     let upgrade = resp.status == 101;
-    if upgrade && !(plan.upgrade && takes_up(&plan.offers, resp.headers)) {
+    if upgrade && !plan.upgrade_info.as_deref().is_some_and(|asked| takes_up(asked, resp.headers)) {
         return Err(BAD);
     }
     w.sizes[plan.route].learn(head_len, kind);
@@ -109,15 +116,26 @@ pub(super) async fn respond<O: Outlet>(
         back.usage = server.usage();
     }
     lease.server().passive().report_response(Some(resp.status));
-    if asks_for_the_connection(&resp) {
+    let asks = asks_for_the_connection(&resp);
+    if asks {
         session.pin_last_server();
+    }
+    if asks || plan.proves_connection {
+        server.transport().keep_for(session.as_owner());
     }
     if let Some(txn) = &plan.txn {
         txn.stick.answered(resp.status);
         txn.capture(true, &w.svc.site_ext[plan.site].captures[1], resp.headers);
     }
     stick_stores(&pages, plan, &resp, server, lease, *reused, ex);
-    let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
+    let named = connection_tokens(resp.headers);
+    let server_close = named.close || resp.version == Version::Http10;
+    let hides_cache = named.others && plan.cache_ticket.is_some() && head::hides_from_caches(resp.headers);
+    let stripped_fields = if named.others && !upgrade { head::strip_server_connection_fields(resp.headers) } else { None };
+    let resp = match &stripped_fields {
+        Some(fields) => Response { headers: fields, ..resp },
+        None => resp,
+    };
     let cut_request = match asked {
         Asked::Whole => false,
         Asked::Partly => server_close,
@@ -184,7 +202,13 @@ pub(super) async fn respond<O: Outlet>(
     let mut shown_kind = if upgrade { shown_kind } else { kind_after(resp.status, shown_kind, plan.client_head) };
     let mut muted = shown_kind == BodyKind::None && kind != BodyKind::None;
     ex.status = resp.status;
-    if route.checkcache && checkcache::blocks(plan.safe, resp.status, resp.headers) {
+    let with_cookie = if upgrade { None } else { persistence_cookie(plan, route, lease, &resp) };
+    let with_cookie = with_cookie.as_deref().map(borrowed);
+    if let Some(f) = &with_cookie {
+        resp.headers = f;
+    }
+
+    if !upgrade && route.checkcache && checkcache::blocks(plan.safe, resp.status, resp.headers) {
         note!("server {}: a cookie that a cache could keep, the response is blocked", lease.server().name());
         return Err(Fail::Answer(502, "PH"));
     }
@@ -206,12 +230,6 @@ pub(super) async fn respond<O: Outlet>(
         resp.headers = f;
     }
 
-    let with_cookie = if upgrade { None } else { persistence_cookie(plan, route, lease, &resp) };
-    let with_cookie = with_cookie.as_deref().map(borrowed);
-    if let Some(f) = &with_cookie {
-        resp.headers = f;
-    }
-
     let id = RouteId::from_index(plan.route);
     let router = &w.svc.router;
     let shown = Head {
@@ -227,7 +245,7 @@ pub(super) async fn respond<O: Outlet>(
     let close_client = shown.close;
     // A response with a persistence cookie is never stored: others would get the cookie. Nor is one
     // that nobody can tell from a cut one, or whose head does not say to the end what a cache may do.
-    let is_whole = kind != BodyKind::UntilClose && !head::hides_from_caches(resp.headers);
+    let is_whole = kind != BodyKind::UntilClose && !hides_cache;
     let ticket = plan.cache_ticket.take().filter(|_| with_cookie.is_none() && !upgrade && !muted && is_whole);
     // What the cache keeps is the response before `http-after-response`, as HAProxy's cache-store
     // (which runs among the http-response rules) keeps it.
@@ -240,6 +258,14 @@ pub(super) async fn respond<O: Outlet>(
         && let Some(cache) = w.caches[plan.site].as_ref()
     {
         cache.invalidate(&key.view());
+        // RFC 9111 4.4: invalidate same-origin Location and Content-Location targets too.
+        for h in shown.resp.headers.iter().filter(|h| {
+            h.name.eq_ignore_ascii_case(b"location") || h.name.eq_ignore_ascii_case(b"content-location")
+        }) {
+            if let Some(target) = key.same_origin_target(h.value) {
+                cache.invalidate(&key.view_for(&target));
+            }
+        }
     }
     // `http-after-response` over the head that goes out. (Boxed: only a site with such rules has their
     // future, but every connection has the state of this one.)
@@ -360,8 +386,7 @@ fn asks_for_the_connection(resp: &Response<'_, '_>) -> bool {
         407 => b"proxy-authenticate",
         _ => return false,
     };
-    let scheme = |value: &[u8]| value.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(b"nego") || s.eq_ignore_ascii_case(b"ntlm"));
-    resp.headers.iter().any(|h| h.name.eq_ignore_ascii_case(name) && scheme(h.value))
+    resp.headers.iter().any(|h| h.name.eq_ignore_ascii_case(name) && head::proves_connection(h.value))
 }
 
 /// The stick entries of the request are written with the server that answered, as HAProxy does
@@ -511,7 +536,7 @@ async fn run_rules(
         return ruled(Some(Edited::Reply(bytes)));
     }
     // (An interim status would leave the client waiting for the real one.)
-    let (status, reason, headers) = (edits.status().filter(|s| *s >= 200), edits.reason(), edits.response_headers());
+    let (status, reason, headers) = (edits.status().filter(|s| (200..=599).contains(s)), edits.reason(), edits.response_headers());
     if status.is_none() && reason.is_none() && headers.is_none() {
         return ruled(None);
     }

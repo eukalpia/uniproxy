@@ -139,10 +139,32 @@ fn write_inner(out: &mut Vec<u8>, id: RequestId, app: &Application<'_>, req: &Re
 
 fn check_request(app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiError> {
     check_decoded(req.path)?;
+    let script_override = extra_value(req, b"SCRIPT_NAME");
+    let info_override = extra_value(req, b"PATH_INFO");
+    if let Some(val) = script_override {
+        check_decoded(val)?;
+    }
+    if let Some(val) = info_override {
+        check_decoded(val)?;
+    }
     if let Some(split) = &req.split {
         let in_path = |r: &Range<usize>| r.start <= r.end && r.end <= req.path.len();
         if !in_path(&split.script) || split.info.as_ref().is_some_and(|r| !in_path(r)) {
             return Err(FcgiError::BadSplit);
+        }
+        // SCRIPT_NAME and non-empty PATH_INFO are joined onto DOCUMENT_ROOT; require a leading `/`
+        // and reject `..` segments whenever the split values are used.
+        if script_override.is_none() {
+            if check_decoded(&req.path[split.script.clone()]).is_err() {
+                return Err(FcgiError::BadSplit);
+            }
+            if info_override.is_none()
+                && let Some(r) = &split.info
+                && !r.is_empty()
+                && check_decoded(&req.path[r.clone()]).is_err()
+            {
+                return Err(FcgiError::BadSplit);
+            }
         }
     }
     let bad_text = |b: &[u8]| b.iter().any(|&c| c < 0x20 || c == 0x7F);
@@ -168,7 +190,7 @@ fn check_request(app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiErr
 /// The client's headers. Headers with one FastCGI name are one parameter. They are brought
 /// together by sorting: comparing each with each would let a client choose how long it takes.
 fn write_headers(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) -> Result<(), FcgiError> {
-    let mut shown: Vec<&Header<'_>> = req.headers.iter().filter(|h| !name_eq(h.name, b"content-length") && !is_hidden(app, h)).collect();
+    let mut shown: Vec<&Header<'_>> = req.headers.iter().filter(|h| !same_name(h.name, b"content-length") && !is_hidden(app, h)).collect();
     shown.sort_by(|a, b| by_param(a, b));
     for group in shown.chunk_by(|a, b| by_param(a, b).is_eq()) {
         let name = group[0].name;

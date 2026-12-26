@@ -1,0 +1,35 @@
+[package]
+name = "uniproxy-acme-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-2.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.uniproxy-acme]
+path = ".."
+
+[dependencies.uniproxy-h1]
+path = "../../uniproxy-h1"
+
+[[bin]]
+name = "url"
+path = "fuzz_targets/url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ca_response"
+path = "fuzz_targets/ca_response.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
+[workspace]

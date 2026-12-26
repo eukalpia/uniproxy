@@ -19,11 +19,12 @@ pub(crate) struct DecoderStream {
 const MAX_CONTINUATION: u8 = 10;
 
 impl DecoderStream {
-    /// Checks the peer's decoder instructions (4.4). Section Acknowledgment and Insert Count
-    /// Increment both refer to dynamic table entries, which we never create, so they are errors
-    /// (4.4.1 and 4.4.3). Stream Cancellation (4.4.2) is accepted and ignored: nothing of ours
-    /// waits on it. `Err` means QPACK_DECODER_STREAM_ERROR.
-    pub(crate) fn accept(&mut self, bytes: &[u8]) -> Result<(), ()> {
+    /// Checks the peer's decoder instructions (4.4) and returns how many instructions started.
+    /// Section Acknowledgment and Insert Count Increment both refer to dynamic table entries,
+    /// which we never create, so they are errors (4.4.1 and 4.4.3). Stream Cancellation (4.4.2)
+    /// is accepted and ignored: nothing of ours waits on it. `Err` means QPACK_DECODER_STREAM_ERROR.
+    pub(crate) fn accept(&mut self, bytes: &[u8]) -> Result<usize, ()> {
+        let mut count = 0;
         for &b in bytes {
             if let Some(n) = self.continuation {
                 if b & 0x80 == 0 {
@@ -37,6 +38,7 @@ impl DecoderStream {
             }
             match b >> 6 {
                 0b01 => {
+                    count += 1;
                     if b & 0x3f == 0x3f {
                         self.continuation = Some(0);
                     }
@@ -44,7 +46,7 @@ impl DecoderStream {
                 _ => return Err(()),
             }
         }
-        Ok(())
+        Ok(count)
     }
 }
 

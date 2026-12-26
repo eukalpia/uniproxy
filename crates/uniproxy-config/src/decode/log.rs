@@ -28,6 +28,10 @@ pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
                     }
                     None
                 }
+                Some(path) if path.chars().any(char::is_control) => {
+                    d.err(e.value.pos, "в пути не может быть управляющих символов", None);
+                    None
+                }
                 Some(path) => Some(AccessLog::File(PathBuf::from(path))),
             }
         }

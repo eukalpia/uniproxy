@@ -160,13 +160,16 @@ pub struct PrepEnv<'a> {
     pub lists: Option<&'a Lists>,
     /// The named ACLs, for `when(acl,<name>)`.
     pub acls: Option<&'a HashMap<String, Arc<crate::cond::Acl>>>,
+    /// When true, compiling an expression may not open new files from disk (already-loaded lists
+    /// and `virt@` lists remain usable). Set for runtime-compiled expressions.
+    pub no_file_reads: bool,
 }
 
 impl PrepEnv<'_> {
     pub(crate) fn list(&self, name: &str, columns: Columns) -> Result<Arc<List>, String> {
         match self.lists {
-            Some(lists) => lists.open(name, self.base_dir, columns),
-            None => Lists::default().open(name, self.base_dir, columns),
+            Some(lists) => lists.open(name, self.base_dir, columns, self.no_file_reads),
+            None => Lists::default().open(name, self.base_dir, columns, self.no_file_reads),
         }
     }
 

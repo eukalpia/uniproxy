@@ -4,7 +4,7 @@ use crate::error::Diags;
 use crate::model::*;
 use crate::syntax::{Kind, Node};
 
-use super::util::{bool_value, fields, get, text, valid_header_name};
+use super::util::{bool_value, fields, get, is_reserved_header, text, valid_header_name};
 
 const SITE_OPTIONS_KEYS: &[&str] =
     &["connection", "dontlog_normal", "originalto", "forwarded", "send_name_header", "restrict_req_hdr_names"];
@@ -81,11 +81,15 @@ pub(super) fn decode_site_options(d: &mut Diags, node: &Node) -> Option<SiteOpti
     }
     if let Some(e) = get(entries, "send_name_header") {
         match text(d, &e.value) {
-            Some(h) if valid_header_name(h) => o.send_name_header = Some(h.to_string()),
-            Some(h) => {
+            Some(h) if !valid_header_name(h) => {
                 d.err(e.value.pos, format!("неверное имя заголовка \"{h}\""), None);
                 ok = false;
             }
+            Some(h) if is_reserved_header(h) => {
+                d.err(e.value.pos, format!("заголовок {h} пишет сам прокси: его нельзя задать в send_name_header"), None);
+                ok = false;
+            }
+            Some(h) => o.send_name_header = Some(h.to_string()),
             None => ok = false,
         }
     }

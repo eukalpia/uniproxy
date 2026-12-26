@@ -272,9 +272,14 @@ fn parse_at_least_1s(s: &str) -> Result<Duration, ValueError> {
     Ok(v)
 }
 
-/// Имя интерфейса: непустое, до 15 символов, без пробелов и косых черт.
+/// Имя интерфейса: непустое, до 15 символов, без пробелов, управляющих символов и косых черт.
 pub(super) fn parse_interface(s: &str) -> Result<String, ValueError> {
-    if s.is_empty() || s.len() > 15 || s.contains(char::is_whitespace) || s.contains('/') {
+    if s.is_empty()
+        || s.len() > 15
+        || s.contains(char::is_whitespace)
+        || s.chars().any(char::is_control)
+        || s.contains('/')
+    {
         return Err(ValueError {
             message: format!("имя интерфейса должно быть до 15 символов без пробелов: \"{s}\""),
             hint: None,

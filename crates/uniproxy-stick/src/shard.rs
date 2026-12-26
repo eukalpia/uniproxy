@@ -86,6 +86,21 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
         self.index.iter().map(|(k, &i)| (k, self.value(i)))
     }
 
+    /// Up to `max` live values starting at slot index `from`, with the next index to resume at.
+    /// Callers can release the shard lock between batches and stop early without copying the shard.
+    pub(crate) fn page_values(&self, from: usize, max: usize) -> (Vec<Arc<V>>, Option<usize>) {
+        let mut out = Vec::with_capacity(max.min(self.slots.len().saturating_sub(from)));
+        let mut i = from;
+        while i < self.slots.len() && out.len() < max {
+            if let Some(slot) = &self.slots[i] {
+                out.push(Arc::clone(&slot.value));
+            }
+            i += 1;
+        }
+        let next = (i < self.slots.len()).then_some(i);
+        (out, next)
+    }
+
     fn slot(&self, i: usize) -> &Slot<K, V> {
         self.slots[i].as_ref().expect("live slot index")
     }
@@ -232,7 +247,7 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
         if self.len() < cap {
             return true;
         }
-        self.purge(TAIL_PURGE, now, is_expired, refresh, hook);
+        let _ = self.purge(TAIL_PURGE, now, is_expired, refresh, hook);
         if self.len() < cap {
             return true;
         }
@@ -258,10 +273,11 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
         false
     }
 
-    /// Removes up to `limit` expired, unpinned entries from the head. A pinned expired entry
-    /// is given a fresh order by `refresh` (which returns `true` when the order changed) and
-    /// moved, as HAProxy requeues an entry that is still in use. The walk stops at the first
-    /// fresh entry, because the list is sorted by order.
+    /// Removes up to `limit` expired, unpinned entries from the head, inspecting at most
+    /// `limit.min(self.len())` entries so budgeted purges cannot scan an unbounded run of pinned
+    /// entries or loop when `now == u64::MAX`. A pinned expired entry is given a fresh order by
+    /// `refresh` (which returns `true` when the order changed) and moved, as HAProxy requeues an
+    /// entry that is still in use. Returns `(removed, inspected)`.
     pub(crate) fn purge(
         &mut self,
         limit: usize,
@@ -269,10 +285,12 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
         is_expired: &dyn Fn(&V, u64) -> bool,
         refresh: &dyn Fn(&V, u64) -> bool,
         hook: &mut dyn FnMut(&V),
-    ) -> usize {
+    ) -> (usize, usize) {
+        let max_steps = limit.min(self.len());
         let mut removed = 0;
+        let mut inspected = 0;
         let mut cur = self.lru;
-        while cur != NIL && removed < limit {
+        while cur != NIL && inspected < max_steps {
             let next = self.slot(cur).newer;
             let (expired, pinned) = {
                 let v = self.value(cur);
@@ -281,6 +299,7 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
             if !expired {
                 break;
             }
+            inspected += 1;
             if pinned {
                 let moved = refresh(self.value(cur), now);
                 if moved {
@@ -292,7 +311,7 @@ impl<K: Hash + Eq + Clone, V: Lru> Shard<K, V> {
             }
             cur = next;
         }
-        removed
+        (removed, inspected)
     }
 
     /// Removes every value.

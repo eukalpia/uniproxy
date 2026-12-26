@@ -34,9 +34,41 @@ fn an_empty_prefix_does_not_make_a_protocol_relative_location() {
 
 #[test]
 fn a_host_that_is_not_a_host_refuses_the_redirect_with_400() {
-    for bad in ["evil.com/@x", "evil.com?x", "u@evil.com", "a b", "e\u{e9}.test", "h\\x"] {
+    for bad in [
+        "",
+        "evil.com/@x",
+        "evil.com?x",
+        "u@evil.com",
+        "a b",
+        "e\u{e9}.test",
+        "h\\x",
+        "evil.com:99999",
+        "evil.com:80:80",
+        "[::1",
+        "evil.com%2f",
+        ":80",
+    ] {
         let rs = parse(Phase::Request, &["redirect scheme https"]).expect("parses");
-        let (v, _) = run(&rs, &TestCtx::get("/a").header("Host", bad));
+        let (v, _) = run(&rs, &TestCtx::get("//evil.com/a").header("Host", bad));
+        assert_eq!(respond_status(&v), 400, "{bad:?}");
+    }
+    // Missing Host header on redirect scheme must also refuse with 400 rather than emitting https:////...
+    let rs = parse(Phase::Request, &["redirect scheme https"]).expect("parses");
+    let (v, _) = run(&rs, &TestCtx::get("//evil.com/a"));
+    assert_eq!(respond_status(&v), 400);
+}
+
+#[test]
+fn redirect_prefix_slash_on_bare_absolute_target_keeps_root_slash() {
+    assert_eq!(location("redirect prefix /", &TestCtx::get("http://example.com")), b"/".to_vec());
+    assert_eq!(location("redirect prefix /", &TestCtx::get("http://example.com?a=1")), b"/?a=1".to_vec());
+}
+
+#[test]
+fn redirect_scheme_refuses_an_invalid_scheme_from_format() {
+    for bad in ["", "http://evil.com?", "1http", "ht tp"] {
+        let rs = parse(Phase::Request, &["redirect scheme %[req.hdr(s)]"]).expect("parses");
+        let (v, _) = run(&rs, &TestCtx::get("/a").header("Host", "h.test").header("s", bad));
         assert_eq!(respond_status(&v), 400, "{bad:?}");
     }
 }

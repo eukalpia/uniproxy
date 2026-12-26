@@ -119,6 +119,8 @@ pub(crate) struct Engine {
     expected: Cell<usize>,
     info: OnceCell<HandshakeInfo>,
     presented: Cell<Option<Presented>>,
+    /// Earliest `notAfter` (Unix seconds) of the peer's verified/resumed client certificate chain.
+    cert_expiry: Cell<Option<u64>>,
     /// Set before the handshake by whoever made the connection (see `with_hello`, `sending_sni`).
     hello: RefCell<Option<Vec<u8>>>,
     sent_sni: RefCell<Option<String>>,
@@ -178,6 +180,7 @@ impl Engine {
             expected: Cell::new(0),
             info: OnceCell::new(),
             presented: Cell::new(None),
+            cert_expiry: Cell::new(None),
             hello: RefCell::new(None),
             sent_sni: RefCell::new(None),
         }
@@ -186,6 +189,12 @@ impl Engine {
     /// The certificate was chosen before `conn` came here.
     pub(crate) fn presenting(self, cert: Option<Presented>) -> Engine {
         self.presented.set(cert);
+        self
+    }
+
+    /// The resumed client certificate's expiry, if established during `Acceptor::into_connection`.
+    pub(crate) fn with_cert_expiry(self, until: Option<u64>) -> Engine {
+        self.cert_expiry.set(until);
         self
     }
 
@@ -199,6 +208,14 @@ impl Engine {
         self
     }
 
+    /// Whether a client has resumed a session with a certificate that is no longer valid.
+    fn has_resumed_expired(&self) -> bool {
+        let conn = self.conn.borrow();
+        matches!(&*conn, rustls::Connection::Server(_))
+            && negotiated_of(&conn).is_some_and(|n| n.resumed)
+            && conn.peer_certificates().is_some_and(|chain| !chain.is_empty() && !crate::tickets::chain_valid_now(chain))
+    }
+
     /// Runs the handshake to completion. Sends our flights as they are produced.
     pub(crate) async fn handshake(&self) -> io::Result<()> {
         loop {
@@ -210,20 +227,27 @@ impl Engine {
             }
             self.read_more().await?;
         }
+        // A session is not resumed when the certificate of the client has expired; it may have done so
+        // during the handshake, too.
+        if self.has_resumed_expired() {
+            let _ = self.shutdown_write().await;
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "resumed client certificate has expired"));
+        }
         let conn = self.conn.borrow();
+        let negotiated = negotiated_of(&conn);
+        let peers = conn.peer_certificates();
         let sni = match &*conn {
             rustls::Connection::Server(s) => s.server_name().map(str::to_owned),
             rustls::Connection::Client(_) => self.sent_sni.borrow_mut().take(),
         };
         let kept = crate::keep::kept();
-        let peers = conn.peer_certificates();
         let info = HandshakeInfo {
             sni,
             alpn: conn.alpn_protocol().map(<[u8]>::to_vec),
             peer_cert: peers.and_then(|c| c.first()).map(|c| c.clone().into_owned()),
             chain: peers.filter(|_| kept.certs).map(|c| c.iter().flat_map(|d| d.as_ref().iter().copied()).collect()),
             hello: self.hello.borrow_mut().take(),
-            negotiated: negotiated_of(&conn),
+            negotiated,
             presented: self.presented.take(),
         };
         drop(conn);
@@ -405,9 +429,11 @@ impl Engine {
     /// Lets rustls process what it has; its replies (an alert on failure) join the queue.
     fn process(&self) -> io::Result<()> {
         let r = if self.info.get().is_some() {
-            self.conn.borrow_mut().process_new_packets()
+            crate::tickets::with_cert_expiry(&self.cert_expiry, || self.conn.borrow_mut().process_new_packets())
         } else {
-            let (r, cert) = Presented::by(|| self.conn.borrow_mut().process_new_packets());
+            let (r, cert) = crate::tickets::with_cert_expiry(&self.cert_expiry, || {
+                Presented::by(|| self.conn.borrow_mut().process_new_packets())
+            });
             if cert.is_some() {
                 self.presented.set(cert);
             }

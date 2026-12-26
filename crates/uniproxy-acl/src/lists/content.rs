@@ -168,6 +168,21 @@ impl Content {
         }
     }
 
+    /// The net change in stored bytes if every entry with `key` gets a value of length `new_len`.
+    /// `None` when `key` is not in the list.
+    pub(super) fn set_key_bytes_delta(&self, key: &[u8], new_len: usize) -> Option<isize> {
+        let slots = self.by_key.get(key)?.all();
+        let mut delta: isize = 0;
+        for at in slots {
+            if let Some(e) = self.at(*at) {
+                let diff = isize::try_from(new_len).unwrap_or(isize::MAX)
+                    .saturating_sub(isize::try_from(e.value.len()).unwrap_or(isize::MAX));
+                delta = delta.saturating_add(diff);
+            }
+        }
+        Some(delta)
+    }
+
     /// Gives all entries with the key another value. Returns whether there were any.
     pub(super) fn set_key(&mut self, key: &[u8], value: &Arc<[u8]>) -> bool {
         let all = self.with_key(key);

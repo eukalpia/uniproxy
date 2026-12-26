@@ -54,13 +54,19 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
                     // What is here has to do.
                     body = request.body(0, time).await;
                 }
+                if let Ok(b) = &body
+                    && w.svc.opts.max_body.is_some_and(|max| b.len() as u64 > max)
+                {
+                    body = Err(Broken::Refused(413));
+                }
                 body.map(|b| memo.body = Some(b))
             }
-            Wait::Password { list, header } => {
-                memo.verify(w, list, header).await;
-                Ok(())
-            }
-            Wait::Lookup(question) => match request.unless_gone(w.svc.lookups.answer(&question)).await {
+            Wait::Password { list, header } => match request.unless_gone(memo.verify(w, list, header)).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(Broken::Refused(503)),
+                Err(gone) => Err(gone),
+            },
+            Wait::Lookup(question) => match request.unless_gone(w.svc.lookups.answer_for(&question, memo.client_ip())).await {
                 Ok(answer) => {
                     if let Some(resume) = memo.resume.as_mut() {
                         resume.edits.learn(question, answer);
@@ -73,7 +79,15 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
         match waited {
             Ok(()) => {}
             Err(Broken::Gone) => return None,
-            Err(Broken::Refused(status)) => return Some(Err(Over::Reply(own_error(w, status)))),
+            Err(Broken::Refused(status)) => {
+                if memo.site.is_some() {
+                    memo.refused = Some(status);
+                    if let Err(Halt::Over(over)) = request.decide(memo) {
+                        return Some(Err(over));
+                    }
+                }
+                return Some(Err(Over::Reply(own_error(w, status))));
+            }
         }
         match request.decide(memo) {
             Ok(plan) => return Some(Ok(plan)),

@@ -215,6 +215,11 @@ impl Core {
         Ok(())
     }
 
+    /// Whether `ty[idx]` addresses an existing cell in this table.
+    pub(super) fn has_index(&self, ty: DataType, idx: u32) -> bool {
+        self.check_index(ty, idx).is_ok()
+    }
+
     /// Whether `ty[idx]` can be set to `value`.
     pub(super) fn check_set(&self, ty: DataType, idx: u32, value: &Value) -> Result<(), StickError> {
         if ty.is_rate() || ty.is_local() {

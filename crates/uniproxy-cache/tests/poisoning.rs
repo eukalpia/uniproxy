@@ -129,3 +129,17 @@ fn a_request_for_one_host_cannot_store_into_another_hosts_key() {
         b"b"
     );
 }
+
+#[test]
+fn connection_naming_a_cache_directive_refuses_caching() {
+    let c = cache(1 << 20);
+    for nominated in ["cache-control", "pragma", "expires", "age", "date", "vary", "set-cookie"] {
+        let req = Req::get("a.test", TARGET);
+        let resp = Resp::ok()
+            .h("cache-control", "max-age=60")
+            .h("etag", "\"e1\"")
+            .h("connection", nominated);
+        let ticket = expect_miss(req.lookup(&c, NOW));
+        assert!(resp.accept(ticket, NOW).is_none(), "connection: {nominated} must prevent caching");
+    }
+}

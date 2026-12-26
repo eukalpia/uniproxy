@@ -21,16 +21,28 @@ impl Lift {
     pub fn of(directives: &[&Directive], caches: bool) -> Lift {
         let lines: Vec<String> = directives.iter().map(|d| d.src.to_ascii_lowercase()).collect();
         let natives: Vec<Option<String>> = directives.iter().map(|d| native_name(d)).collect();
-        // A reader that does not name the header: every header stays in place.
-        if caches || lines.iter().any(|l| reads_every_header(l)) || directives.iter().any(|d| deletes_by_pattern(d)) {
+        // A reader that does not name the header, a dynamic header block, or an early `allow`:
+        // every header stays in place so rule order and short-circuits are preserved.
+        if caches
+            || lines.iter().any(|l| reads_every_header(l))
+            || directives.iter().any(|d| stops_or_mutates_dynamically(d))
+        {
             return Lift::default();
         }
         let auth = lines.iter().any(|l| is_auth_rule(l));
+        let cookies = lines.iter().any(|l| reads_cookies(l));
+        let coding = lines.iter().any(|l| uses_coding(l));
         let mut names = HashSet::new();
         for name in natives.iter().flatten() {
-            // The authorization check reads the request as it came in, not the rules' edits.
-            // X-Forwarded-For is written by the forwardfor rules and by the proxy itself: never lifted.
-            if name == "host" || name.starts_with("x-forwarded-") || (auth && name == "authorization") {
+            // Headers that UniProxy handles or validates before route headers, or that are read
+            // implicitly by auth, cookies, or compression/decompression, stay in `http_request`.
+            if name == "host"
+                || name.starts_with("x-forwarded-")
+                || is_framing_or_hop(name)
+                || (auth && name == "authorization")
+                || (cookies && name == "cookie")
+                || (coding && matches!(name.as_str(), "accept-encoding" | "content-encoding"))
+            {
                 continue;
             }
             // Any other line that mentions the name may read it, through a name or a condition.
@@ -52,17 +64,50 @@ impl Lift {
 
 /// A line that reads all headers, or uses the cache, whose key can be built from any header.
 fn reads_every_header(line: &str) -> bool {
-    ["hdrs", "hdr_cnt", "hdr_names", "cache-use", "cache-store"]
+    ["hdrs", "hdr_cnt", "fhdr_cnt", "hdr_names", "cache-use", "cache-store"]
         .iter()
         .any(|w| line.contains(w))
 }
 
-/// `del-header NAME -m beg|end|sub|reg` (and `del-headers-bin`) removes the headers it matches, not
-/// only the one it names: a header set before it may be the one it removes.
-fn deletes_by_pattern(d: &Directive) -> bool {
+/// Rules that stop `http-request` evaluation while forwarding (`allow`), or touch headers chosen at
+/// runtime (`*-headers-bin`, pattern `del-header`).
+fn stops_or_mutates_dynamically(d: &Directive) -> bool {
     let words = &d.words;
-    words.iter().any(|w| w.is("del-headers-bin"))
-        || (words.iter().any(|w| w.is("del-header")) && words.windows(2).any(|p| p[0].is("-m") && !p[1].is("str")))
+    let is_allow = words.first().is_some_and(|w| w.is("http-request"))
+        && words.get(1).is_some_and(|w| w.is("allow"));
+    is_allow
+        || words.iter().any(|w| {
+            w.is("del-headers-bin") || w.is("set-headers-bin") || w.is("add-headers-bin")
+        })
+        || (words.iter().any(|w| w.is("del-header"))
+            && words.windows(2).any(|p| p[0].is("-m") && !p[1].is("str")))
+}
+
+/// Framing and hop-by-hop headers rejected in native `headers.set`.
+fn is_framing_or_hop(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "content-length"
+            | "keep-alive"
+            | "proxy-connection"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+fn reads_cookies(line: &str) -> bool {
+    line.contains("cook(")
+        || line.contains("cook_")
+        || line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            .any(|w| w == "cookie" || w == "rdp-cookie")
+}
+
+fn uses_coding(line: &str) -> bool {
+    matches!(line.split_whitespace().next(), Some("compression" | "decompression"))
 }
 
 /// Whether `line` names the header `name` as a word: `hdr(x-a)`, `set-header X-A`, `balance hdr(x-a)`.

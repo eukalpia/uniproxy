@@ -125,3 +125,63 @@ fn a_strict_limit_is_for_all_threads_together() {
     assert!(*had.lock().unwrap() > 2);
     done.wait();
 }
+
+/// A server that signs a user in for the connection, as with NTLM: it knows him without credentials
+/// from then on.
+fn signs_connections_in() -> SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            std::thread::spawn(move || {
+                let (mut known, mut bytes, mut part) = (None, Vec::new(), [0; 4096]);
+                while let Ok(n @ 1..) = s.read(&mut part) {
+                    bytes.extend_from_slice(&part[..n]);
+                    while let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8(bytes.drain(..end + 4).collect()).unwrap();
+                        let sent = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("authorization: ").map(str::to_owned));
+                        // The last message of the handshake names the user.
+                        known = sent.and_then(|v| v.split_once("user=").map(|(_, u)| u.to_owned())).or(known);
+                        let answer = match &known {
+                            Some(user) => ok(user),
+                            None => b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        };
+                        let _ = s.write_all(&answer);
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+#[test]
+fn a_connection_that_a_user_has_signed_in_is_for_no_other_client() {
+    rt::block_on(async {
+        let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    health: off\n", signs_connections_in()), HttpOptions::default());
+        let all = client(move || {
+            let open = || (connect(p), Vec::new());
+            let ask = |c: &mut (std::net::TcpStream, Vec<u8>), more: &str| {
+                write!(c.0, "GET / HTTP/1.1\r\nHost: a.test\r\n{more}\r\n").unwrap();
+                let r = read_resp(&mut c.0, &mut c.1, false).unwrap();
+                format!("{} {}", r.status, String::from_utf8(r.body).unwrap())
+            };
+            let (mut ann, mut bob, mut eve) = (open(), open(), open());
+            vec![
+                // The handshake, all of it on one connection; then without credentials.
+                ask(&mut ann, ""),
+                ask(&mut ann, "Authorization: NTLM hello\r\n"),
+                ask(&mut ann, "Authorization: NTLM user=ann\r\n"),
+                ask(&mut ann, ""),
+                ask(&mut eve, ""),
+                // Credentials with the first request, without a question before.
+                ask(&mut bob, "Authorization: Negotiate user=bob\r\n"),
+                ask(&mut eve, ""),
+                ask(&mut ann, ""),
+            ]
+        })
+        .await;
+        assert_eq!(all, ["401 ", "401 ", "200 ann", "200 ann", "401 ", "200 bob", "401 ", "200 ann"]);
+    });
+}

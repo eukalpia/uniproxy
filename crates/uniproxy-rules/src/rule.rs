@@ -174,7 +174,19 @@ impl RuleSet {
     /// Whether a rule leaves something for later: a variable, or the level of the log line.
     pub fn leaves_state(&self) -> bool {
         self.rules.iter().any(|r| {
-            r.effects.vars || !r.effects.captures.is_empty() || matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_) | Action::SetLogLevel(_) | Action::Resolve(_) | Action::CheckCert { .. } | Action::DoLog(..))
+            r.effects.vars
+                || !r.effects.captures.is_empty()
+                || matches!(
+                    r.action,
+                    Action::SetVar { .. }
+                        | Action::SetVarFmt { .. }
+                        | Action::SetVarsFromMap { .. }
+                        | Action::UnsetVar(_)
+                        | Action::SetLogLevel(_)
+                        | Action::Resolve(_)
+                        | Action::CheckCert { .. }
+                        | Action::DoLog(..)
+                )
         })
     }
 

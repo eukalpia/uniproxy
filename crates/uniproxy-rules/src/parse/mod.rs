@@ -5,7 +5,7 @@
 //! carries the byte offset of the word it concerns in the line. A word that is quoted or escaped
 //! has its offset at its first character in the raw line.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
 use uniproxy_acl::conv::Effect;
@@ -194,10 +194,10 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
         args: &words[1..args_end],
         end: text.len(),
         effects: RefCell::new(effects),
+        asks: Cell::new(false),
     };
     let action = dispatch(&cx)?;
-    // The fetch `acl(...)`, once it is there, may look at a password as well.
-    let asks = cx.args.iter().any(|w| w.text.contains("http_auth") || w.text.contains("acl("));
+    let asks = cx.asks.get();
     let effects = cx.effects.into_inner();
     Ok(Some(Rule { condition, action, pos: Arc::new(pos.clone()), asks, effects }))
 }
@@ -241,6 +241,8 @@ struct Cx<'a> {
     end: usize,
     /// What its converters do, gathered while its expressions are compiled.
     effects: RefCell<Effects>,
+    /// Whether any compiled expression or format in the action may ask for an off-thread answer.
+    asks: Cell<bool>,
 }
 
 impl Cx<'_> {
@@ -268,12 +270,25 @@ impl Cx<'_> {
         }
     }
 
+    pub(super) fn note_fmt(&self, fmt: &LogFmt) {
+        if fmt.asks_async() {
+            self.asks.set(true);
+        }
+    }
+
+    pub(super) fn note_expr(&self, expr: &Expr) {
+        if matches!(expr.fetch_name(), "http_auth" | "http_auth_group" | "acl") {
+            self.asks.set(true);
+        }
+    }
+
     fn fmt(&self, w: &Word, backrefs: bool) -> PResult<LogFmt> {
         let fmt = LogFmt::compile_rule(&w.text, self.acls, backrefs).map_err(|e| ParseError {
             pos: w.pos,
             message: e.message,
         })?;
         self.effects.borrow_mut().note(self.phase, w.pos, |f| fmt.effects(f))?;
+        self.note_fmt(&fmt);
         Ok(fmt)
     }
 
@@ -283,6 +298,7 @@ impl Cx<'_> {
             message: e.message,
         })?;
         self.effects.borrow_mut().note(self.phase, w.pos, |f| expr.effects(f))?;
+        self.note_expr(&expr);
         Ok(expr)
     }
 

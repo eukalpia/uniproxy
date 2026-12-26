@@ -177,6 +177,9 @@ fn prep_public(args: &[Arg], env: &PrepEnv) -> Result<Data, String> {
     if is_var_name(&file) {
         return Err("the file of the key must be written in the configuration, not in a variable".into());
     }
+    if env.no_file_reads {
+        return Err(format!("reading key file '{file}' from disk is not allowed here"));
+    }
     let path = env.base_dir.map_or_else(|| file.clone().into(), |dir| dir.join(&file));
     spec(alg, Key::Public(jwt_key::read(&path)?))
 }
@@ -194,6 +197,7 @@ fn prep_any(args: &[Arg], env: &PrepEnv) -> Result<Data, String> {
 /// The parts of a compact JWS.
 struct Token<'t> {
     header: &'t [u8],
+    payload: &'t [u8],
     /// The header, a dot and the payload.
     signed: &'t [u8],
     signature: &'t [u8],
@@ -209,7 +213,12 @@ fn parts(token: &[u8]) -> Option<Token<'_>> {
     if dots.next().is_some() || second + 1 == token.len() {
         return None;
     }
-    Some(Token { header: token.get(..first)?, signed: token.get(..second)?, signature: token.get(second + 1..)? })
+    Some(Token {
+        header: token.get(..first)?,
+        payload: token.get(first + 1..second)?,
+        signed: token.get(..second)?,
+        signature: token.get(second + 1..)?,
+    })
 }
 
 /// The bytes of a segment, if the segment is spelled the one way that its bytes have. The decoder
@@ -231,10 +240,15 @@ fn header_agrees(header: &[u8], alg: Algorithm) -> Option<bool> {
 fn status(spec: &Spec, token: &[u8], ctx: &dyn Ctx) -> Option<i64> {
     let alg = match &spec.alg {
         Named::Lit(a) => *a,
-        Named::Var(name) => match Algorithm::parse(&bytes_of(ctx.var(name)?)?) {
-            Some(a) => a,
-            None => return Some(UNKNOWN_ALG),
-        },
+        Named::Var(name) => {
+            let Some(bytes) = ctx.var(name).and_then(bytes_of) else {
+                return Some(UNKNOWN_ALG);
+            };
+            match Algorithm::parse(&bytes) {
+                Some(a) => a,
+                None => return Some(UNKNOWN_ALG),
+            }
+        }
     };
     let Some(check) = spec.key.check(alg) else { return Some(UNMANAGED_ALG) };
     let Some(token) = parts(token) else { return Some(INVALID_TOKEN) };
@@ -243,12 +257,17 @@ fn status(spec: &Spec, token: &[u8], ctx: &dyn Ctx) -> Option<i64> {
         Some(false) => return Some(KO),
         None => return Some(INVALID_TOKEN),
     }
+    if canonical(token.payload).is_none() {
+        return Some(INVALID_TOKEN);
+    }
     let Some(signature) = canonical(token.signature) else { return Some(INVALID_TOKEN) };
     let good = match check {
         Check::Hmac(how, secret) => {
-            let secret = match secret {
-                Operand::Lit(v) => Cow::Borrowed(v.as_slice()),
-                Operand::Var(name) => bytes_of(ctx.var(name)?)?,
+            let Some(secret) = (match secret {
+                Operand::Lit(v) => Some(Cow::Borrowed(v.as_slice())),
+                Operand::Var(name) => ctx.var(name).and_then(bytes_of),
+            }) else {
+                return Some(KO);
             };
             // Anybody can sign with an empty secret: a variable that was not filled proves nothing.
             // The comparison takes the same time for every tag.

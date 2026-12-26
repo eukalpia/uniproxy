@@ -14,7 +14,7 @@ pub enum CookieMode {
 }
 
 /// `cookie:` маршрута: сервер, выбранный один раз, запоминается клиентом в cookie.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CookiePersist {
     /// Имя cookie. Буквы, цифры, `_`, `-`, `.`; до 64 символов.
     pub name: String,
@@ -43,4 +43,25 @@ pub struct CookiePersist {
     pub maxlife: Option<Duration>,
     /// Ключ для id серверов, считаемых по адресу (HAProxy `dynamic` + `dynamic_cookie_key`).
     pub dynamic_cookie_key: Option<String>,
+}
+
+impl std::fmt::Debug for CookiePersist {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The dynamic cookie key is a secret: a debug print of the config must not expose it.
+        f.debug_struct("CookiePersist")
+            .field("name", &self.name)
+            .field("mode", &self.mode)
+            .field("preserve", &self.preserve)
+            .field("indirect", &self.indirect)
+            .field("nocache", &self.nocache)
+            .field("httponly", &self.httponly)
+            .field("secure", &self.secure)
+            .field("domains", &self.domains)
+            .field("attrs", &self.attrs)
+            .field("postonly", &self.postonly)
+            .field("maxidle", &self.maxidle)
+            .field("maxlife", &self.maxlife)
+            .field("dynamic_cookie_key", &self.dynamic_cookie_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }

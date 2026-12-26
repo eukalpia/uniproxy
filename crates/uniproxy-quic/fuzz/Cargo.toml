@@ -1,0 +1,32 @@
+[package]
+name = "uniproxy-quic-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-2.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.uniproxy-quic]
+path = ".."
+
+[[bin]]
+name = "cid"
+path = "fuzz_targets/cid.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reload"
+path = "fuzz_targets/reload.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
+[workspace]

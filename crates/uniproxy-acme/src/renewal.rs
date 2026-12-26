@@ -40,11 +40,15 @@ pub fn needs_renewal(cert_pem: &[u8], now: SystemTime) -> bool {
 pub fn expiry_and_renewal(cert_pem: &[u8]) -> Option<(i64, i64)> {
     let der = CertificateDer::from_pem_slice(cert_pem).ok()?;
     let (_, cert) = x509_parser::parse_x509_certificate(&der).ok()?;
-    let not_before = cert.validity().not_before.timestamp();
-    let not_after = cert.validity().not_after.timestamp();
+    let not_before = i128::from(cert.validity().not_before.timestamp());
+    let not_after = i128::from(cert.validity().not_after.timestamp());
     let lifetime = not_after - not_before;
+    if lifetime <= 0 {
+        return None;
+    }
     // Renewal is due once less than a third remains: not_after - lifetime / 3.
-    Some((not_after, not_after - lifetime / 3))
+    let renewal = i64::try_from(not_after - lifetime / 3).ok()?;
+    Some((i64::try_from(not_after).ok()?, renewal))
 }
 
 #[cfg(test)]
@@ -116,5 +120,6 @@ mod tests {
     fn inverted_validity_window_renews() {
         let pem = cert_pem(NOT_BEFORE + 90 * DAY, NOT_BEFORE);
         assert!(needs_renewal(&pem, at(NOT_BEFORE)));
+        assert_eq!(expiry_and_renewal(&pem), None, "inverted validity window has no valid schedule");
     }
 }

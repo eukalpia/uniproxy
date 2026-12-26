@@ -32,7 +32,9 @@ fn page_file(name: &str, text: &str) -> PathBuf {
 fn http_error_file_is_read_and_kept_as_a_text_page() {
     let path = page_file("http-error-down.html", "<p>down for maintenance</p>");
     let front = format!("    http-error status 503 content-type text/html file {}\n", path.display());
-    let (cfg, _) = ok(&site_with(&front));
+    let c = uniproxy_import::convert(&site_with(&front), "haproxy.cfg", path.parent());
+    let yaml = c.yaml.expect("при отсутствии ошибок YAML должен быть");
+    let cfg = uniproxy_config::from_yaml(&yaml, "uniproxy.yaml").expect("YAML должен загрузиться");
     let entry = site(&cfg, "a.example.com").errors.iter().find(|e| e.code == 503).expect("страница 503");
     assert_eq!(
         entry.action,

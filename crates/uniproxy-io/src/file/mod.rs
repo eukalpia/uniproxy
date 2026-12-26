@@ -7,6 +7,7 @@
 
 mod list;
 mod open;
+pub(crate) mod safe;
 mod send;
 
 use std::io;
@@ -17,6 +18,10 @@ use std::path::Path;
 use crate::sys::uninterrupted_io;
 
 pub use list::{Entry, Listed};
+pub use safe::{
+    check_dir_writable, create_dir_all_no_follow, open_append_no_follow, open_regular_read,
+    remove_subdir_files_no_follow, replace_symlink_no_follow, write_atomic_no_follow,
+};
 
 /// Whether a call may wait for the disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,20 +122,9 @@ impl Dir {
 }
 
 /// The bytes of the regular file at `path`, `most` at most: a pipe that nobody writes to does not hold up
-/// the thread, and a device without an end does not fill the memory.
+/// the thread, a device without an end does not fill the memory, and symbolic links are followed.
 pub fn read_whole(path: &Path, most: u64) -> io::Result<Vec<u8>> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    let mut bytes = Vec::new();
-    file.take(most + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > most {
-        return Err(io::Error::other(format!("longer than {most} bytes")));
-    }
-    Ok(bytes)
+    safe::read_whole_safe(path, most)
 }
 
 /// Whether `e` is of [`Dir::open`] and says that there is nothing under this name. A link that is
@@ -183,8 +177,14 @@ impl File {
     /// reads ahead, and forgets, in larger pieces than there are between these.
     pub fn is_in_memory(&self, at: u64, len: u64) -> bool {
         const APART: usize = 128 * 1024;
-        let there = |at| send::read_in_memory(self.file.as_fd(), &mut [0], at).is_ok();
-        len == 0 || there(at + (len - 1)) && (0..len - 1).step_by(APART).all(|n| there(at + n))
+        if len == 0 {
+            return true;
+        }
+        let Some(last) = at.checked_add(len - 1) else {
+            return false;
+        };
+        let there = |pos| send::read_in_memory(self.file.as_fd(), &mut [0], pos).is_ok();
+        there(last) && (0..len - 1).step_by(APART).all(|n| at.checked_add(n).is_some_and(there))
     }
 
     /// Whether the file has the bytes that it had when it was opened, as far as its length and its
@@ -218,7 +218,7 @@ impl File {
     /// The process must ignore `SIGPIPE`, as every Rust program does.
     pub fn send_to(&self, to: BorrowedFd<'_>, head: &[u8], at: u64, most: usize) -> io::Result<usize> {
         if most == 0 {
-            return if head.is_empty() { Ok(0) } else { crate::send::send_before_more(to.as_raw_fd(), head) };
+            return if head.is_empty() { Ok(0) } else { crate::send::send_now(to.as_raw_fd(), head) };
         }
         let gone = if head.is_empty() { 0 } else { crate::send::send_before_more(to.as_raw_fd(), head)? };
         if gone < head.len() {

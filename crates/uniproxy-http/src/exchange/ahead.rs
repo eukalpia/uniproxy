@@ -47,7 +47,7 @@ impl<'a> Ahead<'a> {
     /// Waits until `enough` bytes are here, or all of it.
     pub async fn wait(&mut self, enough: usize, time: Duration) -> Result<(), BodyError> {
         let source = self.opened.as_deref().map_or(Source::Server(self.server), Source::Opened);
-        self.seen = peek_body(&source, &mut self.buf, 0, self.kind, enough, &self.limits, time).await?;
+        self.seen = peek_body(&source, &mut self.buf, 0, self.kind, enough, None, &self.limits, time).await?;
         Ok(())
     }
 

@@ -32,3 +32,26 @@ impl std::fmt::Debug for Shared {
         f.debug_struct("Shared").field("tables", &self.tables.len()).finish_non_exhaustive()
     }
 }
+
+/// Periodically purges expired entries from every configured stick table in small bounded batches
+/// so expired unpinned entries do not stay in memory indefinitely.
+pub async fn purge_loop(shared: Shared) {
+    const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+    const BATCH: usize = 256;
+    const ROUNDS: usize = 16;
+    if shared.tables.is_empty() {
+        return;
+    }
+    loop {
+        uniproxy_rt::sleep(TICK).await;
+        let now = rules::clock(shared.epoch);
+        for table in shared.tables.values() {
+            for _ in 0..ROUNDS {
+                if table.purge_some(now, BATCH) < BATCH {
+                    break;
+                }
+                uniproxy_rt::yield_now().await;
+            }
+        }
+    }
+}

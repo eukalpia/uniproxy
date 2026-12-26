@@ -19,6 +19,9 @@ pub struct ChallengeStore {
     inner: Arc<RwLock<HashMap<String, String>>>,
 }
 
+/// Most pending HTTP-01 tokens held at once.
+const MAX_CHALLENGES: usize = 1024;
+
 impl ChallengeStore {
     /// An empty store.
     pub fn new() -> ChallengeStore {
@@ -41,10 +44,11 @@ impl ChallengeStore {
         if !valid {
             return Err(Error::Config(format!("challenge token is not base64url: {token:?}")));
         }
-        self.inner
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(token.to_string(), key_authorization.to_string());
+        let mut map = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_CHALLENGES && !map.contains_key(token) {
+            return Err(Error::Failed("too many HTTP-01 challenges waiting".into()));
+        }
+        map.insert(token.to_string(), key_authorization.to_string());
         Ok(())
     }
 

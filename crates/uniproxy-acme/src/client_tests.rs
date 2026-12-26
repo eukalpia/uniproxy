@@ -91,3 +91,77 @@ fn order_and_authz_objects_parse() {
     let http = a.challenges.iter().find(|c| c.kind == "http-01").unwrap();
     assert_eq!((http.url.as_str(), http.token.as_str()), ("u2", "t2"));
 }
+
+#[test]
+fn parse_order_rejects_excessive_authorizations() {
+    let urls: Vec<String> = (0..205).map(|i| format!("https://ca/authz/{i}")).collect();
+    let order = json!({
+        "status": "pending",
+        "authorizations": urls,
+        "finalize": "https://ca/order/1/finalize"
+    });
+    assert!(parse_order(&order).is_err(), "an order with >200 authorizations must be refused");
+}
+
+#[test]
+fn check_chain_rejects_expired_intermediate_and_corrupt_tail() {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    use time::{Duration as TimeDuration, OffsetDateTime};
+
+    let now = OffsetDateTime::now_utc();
+    // Expired intermediate CA.
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.not_before = now - TimeDuration::days(60);
+    ca_params.not_after = now - TimeDuration::days(1);
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::from_params(&ca_params, &ca_key);
+
+    // Valid leaf signed by the expired intermediate.
+    let leaf_key = KeyPair::generate().unwrap();
+    let mut leaf_params = CertificateParams::new(vec!["example.com".to_string()]).unwrap();
+    leaf_params.not_before = now - TimeDuration::hours(1);
+    leaf_params.not_after = now + TimeDuration::days(90);
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
+
+    let mut expired_chain = leaf_cert.pem();
+    expired_chain.push_str(&ca_cert.pem());
+    let names = vec!["example.com".to_string()];
+    assert!(
+        check_chain(expired_chain.as_bytes(), &names, leaf_key.public_key_raw()).is_err(),
+        "an expired intermediate in the chain must be rejected"
+    );
+
+    let mut corrupt_tail = leaf_cert.pem();
+    corrupt_tail.push_str("-----BEGIN CERTIFICATE-----\nnot-valid-base64!!!\n-----END CERTIFICATE-----\n");
+    assert!(
+        check_chain(corrupt_tail.as_bytes(), &names, leaf_key.public_key_raw()).is_err(),
+        "corrupt trailing PEM in the chain must be rejected"
+    );
+}
+
+#[test]
+fn authorization_wildcard_flag_must_match_requested_names() {
+    let exact_authz = Authz {
+        identifier: "example.com".into(),
+        wildcard: false,
+        status: "pending".into(),
+        challenges: Vec::new(),
+    };
+    let wild_authz = Authz {
+        identifier: "example.com".into(),
+        wildcard: true,
+        status: "pending".into(),
+        challenges: Vec::new(),
+    };
+    let exact_only = vec!["example.com".to_string()];
+    let wild_only = vec!["*.example.com".to_string()];
+    let both = vec!["example.com".to_string(), "*.example.com".to_string()];
+
+    assert!(authorization_was_requested(&exact_only, &exact_authz));
+    assert!(!authorization_was_requested(&exact_only, &wild_authz));
+    assert!(authorization_was_requested(&wild_only, &wild_authz));
+    assert!(authorization_was_requested(&both, &exact_authz));
+    assert!(authorization_was_requested(&both, &wild_authz));
+}

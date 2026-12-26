@@ -189,6 +189,13 @@ fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// Largest PEM file read from the ACME state directory or test CA root.
+const MAX_PEM_FILE: u64 = 64 << 20;
+
+fn read_pem(path: &Path) -> std::io::Result<Vec<u8>> {
+    uniproxy_io::file::read_whole(path, MAX_PEM_FILE)
+}
+
 /// Takes the ACME certificates already on disk, and the temporary ones for the orders that have
 /// none. A damaged pair is issued again by the next round.
 fn serve_auto(certs: &ListenerCerts, orders: &[Order], storage: &Path) {
@@ -197,7 +204,7 @@ fn serve_auto(certs: &ListenerCerts, orders: &[Order], storage: &Path) {
         // The key is the certificate's name, not its path: a renewal writes another generation, and
         // that one must replace this certificate, not sit beside it.
         let key = format!("acme:{}", order.cert);
-        if let (Ok(c), Ok(k)) = (std::fs::read(&cp), std::fs::read(&kp)) {
+        if let (Ok(c), Ok(k)) = (read_pem(&cp), read_pem(&kp)) {
             if let Err(e) = certs.add(&key, &c, &k, &order.domains) {
                 note!("warning: {}: {e}; it will be issued again", cp.display());
             }
@@ -254,7 +261,7 @@ impl Acme {
             serve_auto(&certs, &plan.orders, &plan.storage);
             for order in &plan.orders {
                 let (cp, _) = cert_files(&plan.storage, &order.cert);
-                let (expires, mut scheduled) = std::fs::read(&cp).ok().and_then(|pem| expiry_and_renewal(&pem)).unzip();
+                let (expires, mut scheduled) = read_pem(&cp).ok().and_then(|pem| expiry_and_renewal(&pem)).unzip();
                 if !scheduler {
                     scheduled = None;
                 }
@@ -335,7 +342,7 @@ impl Runner {
     fn refresh_rows(&self, plan: &Plan) {
         for order in &plan.orders {
             let (cp, _) = cert_files(&plan.storage, &order.cert);
-            let (expires, scheduled) = std::fs::read(&cp).ok().and_then(|pem| expiry_and_renewal(&pem)).unzip();
+            let (expires, scheduled) = read_pem(&cp).ok().and_then(|pem| expiry_and_renewal(&pem)).unzip();
             let scheduled = scheduled.filter(|_| self.scheduler);
             self.control.update(&order.cert, |r| {
                 r.expires = expires;
@@ -352,7 +359,7 @@ impl Runner {
             let (cp, _) = cert_files(&plan.storage, &order.cert);
             let wanted = match only {
                 Some(names) => names.contains(&order.cert),
-                None => !std::fs::read(&cp).is_ok_and(|pem| !needs_renewal(&pem, SystemTime::now())),
+                None => !read_pem(&cp).is_ok_and(|pem| !needs_renewal(&pem, SystemTime::now())),
             };
             if !wanted {
                 continue;
@@ -416,7 +423,7 @@ impl Runner {
         cfg.vars = s.vars.clone();
         // Test CAs (Pebble, a private ACME server) bring their own root.
         cfg.roots = match std::env::var_os("UNIPROXY_ACME_CA_ROOT") {
-            Some(p) => RootsChoice::CustomCaPem(std::fs::read(&p).map_err(|e| uniproxy_acme::Error::Config(format!("UNIPROXY_ACME_CA_ROOT {}: {e}", Path::new(&p).display())))?),
+            Some(p) => RootsChoice::CustomCaPem(read_pem(Path::new(&p)).map_err(|e| uniproxy_acme::Error::Config(format!("UNIPROXY_ACME_CA_ROOT {}: {e}", Path::new(&p).display())))?),
             None => RootsChoice::WebPki,
         };
         cfg.agree_to_terms = true;

@@ -85,3 +85,36 @@ fn updt_conn_cnt_adds_one_and_needs_the_counter() {
     let e = none.lookup_or_insert(&key(), 0).unwrap();
     assert_eq!(e.updt_conn_cnt(0), None);
 }
+
+#[test]
+fn gpc_rate_only_array_supports_indices_and_rejects_out_of_bounds_without_touching() {
+    let schema = TableSchema {
+        name: "t".into(),
+        key_type: KeyType::Ip,
+        key_len: 0,
+        size: 16,
+        expire: Duration::from_secs(60),
+        nopurge: false,
+        peers: false,
+        gpc_rate_len: 3,
+        data: vec![(DataType::GpcRate, Some(P))],
+    };
+    let t = StickTable::with_shards(schema, 1).unwrap();
+    let e = t.lookup_or_insert(&key(), 0).unwrap();
+    assert_eq!(e.inc_gpc(2, 10), Some(1));
+    assert!(e.add_gpc(2, 4, 10));
+    assert_eq!(e.get_elem(DataType::GpcRate, 2, 10), Some(Value::Uint(5)));
+    let exp_before = e.expire_at();
+    // Out-of-bounds index must fail without refreshing expiry or recording a write.
+    assert_eq!(e.inc_gpc(3, 5_000), None);
+    assert!(!e.add_gpc(3, 1, 5_000));
+    assert_eq!(e.expire_at(), exp_before);
+
+    // Same for gpc and gpt arrays.
+    let t2 = table(vec![(DataType::Gpc, Some(2)), (DataType::Gpt, Some(2))]);
+    let e2 = t2.lookup_or_insert(&key(), 0).unwrap();
+    let exp2 = e2.expire_at();
+    assert!(!e2.add_gpc(2, 1, 5_000));
+    assert!(!e2.set_gpt(2, 9, 5_000));
+    assert_eq!(e2.expire_at(), exp2);
+}

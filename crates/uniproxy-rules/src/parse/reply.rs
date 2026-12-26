@@ -106,19 +106,13 @@ pub(super) fn reply(cx: &Cx, kind: ReplyKind) -> PResult<Action> {
             "file" => {
                 i += 1;
                 let p = value(cx, args, i, "<file>")?;
-                let bytes = std::fs::read(&p.text).map_err(|e| ParseError {
-                    pos: p.pos,
-                    message: format!("cannot read '{}': {e}", p.text),
-                })?;
+                let bytes = read_regular_file(&p.text, p.pos, cx.acls)?;
                 set_payload(&mut payload, Payload::Raw(bytes), w, "file")?;
             }
             "lf-file" => {
                 i += 1;
                 let p = value(cx, args, i, "<file>")?;
-                let bytes = std::fs::read(&p.text).map_err(|e| ParseError {
-                    pos: p.pos,
-                    message: format!("cannot read '{}': {e}", p.text),
-                })?;
+                let bytes = read_regular_file(&p.text, p.pos, cx.acls)?;
                 let text = String::from_utf8(bytes).map_err(|_| ParseError {
                     pos: p.pos,
                     message: format!("'{}' is not UTF-8", p.text),
@@ -128,6 +122,7 @@ pub(super) fn reply(cx: &Cx, kind: ReplyKind) -> PResult<Action> {
                     message: e.message,
                 })?;
                 cx.effects.borrow_mut().note(cx.phase, p.pos, |f| fmt.effects(f))?;
+                cx.note_fmt(&fmt);
                 set_payload(&mut payload, Payload::Fmt(fmt), w, "lf-file")?;
             }
             "string" => {
@@ -188,6 +183,35 @@ pub(super) fn reply(cx: &Cx, kind: ReplyKind) -> PResult<Action> {
         payload,
         headers,
     }))
+}
+
+/// Maximum bytes read for a `return file` / `return lf-file` payload.
+const MAX_REPLY_FILE: u64 = 16 * 1024 * 1024;
+
+fn read_regular_file(path: &str, pos: usize, acls: &uniproxy_acl::cond::AclSet) -> PResult<Vec<u8>> {
+    use std::io::Read as _;
+    if !acls.file_reads_allowed() {
+        return perr(pos, format!("reading '{path}' from disk is not allowed here"));
+    }
+    let unreadable = |e: std::io::Error| ParseError {
+        pos,
+        message: format!("cannot read '{path}': {e}"),
+    };
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return perr(pos, format!("'{path}' is not a regular file"));
+    }
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return perr(pos, format!("'{path}' is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_REPLY_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_REPLY_FILE {
+        return perr(pos, format!("'{path}' is larger than {MAX_REPLY_FILE} bytes"));
+    }
+    Ok(bytes)
 }
 
 fn set_payload(

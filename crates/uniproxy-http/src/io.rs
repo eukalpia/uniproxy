@@ -14,8 +14,6 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::exchange::Coding;
 
-mod cut_off;
-use cut_off::cut_off;
 
 /// The longest silence allowed while bytes are being passed on, and how fast they may go.
 #[derive(Clone, Copy)]
@@ -324,18 +322,38 @@ pub(crate) fn last_chunk<'a>(trailers: impl Iterator<Item = (&'a [u8], &'a [u8])
     out.extend_from_slice(b"\r\n");
 }
 
+/// Why sending a whole buffer to a peer did not finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendError {
+    /// Failed before writing a single byte of the buffer.
+    NothingSent,
+    /// Failed after at least one byte was written.
+    Partial,
+    Timeout,
+}
+
 /// Sends all of `buf` within `idle`: a peer that stops reading must not hold the sender
 /// forever. Returns the buffer for reuse.
 pub async fn send<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
+    send_checked(to, buf, idle).await.map_err(|e| match e {
+        SendError::Timeout => BodyError::SinkTimeout,
+        SendError::NothingSent | SendError::Partial => BodyError::Sink,
+    })
+}
+
+/// Like [`send`], reporting whether any byte left `buf` before a write error.
+pub async fn send_checked<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Buf, SendError> {
     if idle.is_limited() {
         // Boxed: few exchanges are limited, and every one would carry the state of it.
         return Box::pin(send_in_turns(to, buf, idle)).await;
     }
+    let total = buf.len();
     let sending = pin!(to.send_all(buf));
-    sent(idle.write(sending).await)
+    sent_checked(idle.write(sending).await, total, false)
 }
 
-async fn send_in_turns<T: AsyncStream>(to: &T, mut buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
+async fn send_in_turns<T: AsyncStream>(to: &T, mut buf: Buf, idle: Idle<'_>) -> Result<Buf, SendError> {
+    let mut sent_any = false;
     while !buf.is_empty() {
         let n = idle.turn(buf.len()).await;
         if n == buf.len() {
@@ -343,16 +361,19 @@ async fn send_in_turns<T: AsyncStream>(to: &T, mut buf: Buf, idle: Idle<'_>) -> 
         }
         let piece = Buf::from_vec(buf.as_slice()[..n].to_vec());
         buf.advance(n);
-        sent(idle.write(pin!(to.send_all(piece))).await)?;
+        sent_checked(idle.write(pin!(to.send_all(piece))).await, n, sent_any)?;
+        sent_any = true;
     }
-    sent(idle.write(pin!(to.send_all(buf))).await)
+    let left = buf.len();
+    sent_checked(idle.write(pin!(to.send_all(buf))).await, left, sent_any)
 }
 
-fn sent(done: Result<(io::Result<()>, Buf), rt::Elapsed>) -> Result<Buf, BodyError> {
+fn sent_checked(done: Result<(io::Result<()>, Buf), rt::Elapsed>, total: usize, sent_any: bool) -> Result<Buf, SendError> {
     match done {
         Ok((Ok(()), b)) => Ok(b),
-        Ok((Err(_), _)) => Err(BodyError::Sink),
-        Err(_) => Err(BodyError::SinkTimeout),
+        Ok((Err(_), rest)) if !sent_any && rest.len() == total => Err(SendError::NothingSent),
+        Ok((Err(_), _)) => Err(SendError::Partial),
+        Err(_) => Err(SendError::Timeout),
     }
 }
 
@@ -671,18 +692,24 @@ const MOST_FRAMING: usize = 64 * 1024;
 /// Reads until `buf`, which holds a request head of `head_len` bytes, also holds the body or
 /// `enough` bytes of it, and returns what is there of the body (unframed). `buf` keeps
 /// everything, and grows with what arrives: a client that only announces a body costs nothing, and one
-/// that frames single bytes with long chunk extensions is refused.
+/// that frames single bytes with long chunk extensions or sends more than `max_body` is refused.
 /// The work is linear in what arrives, however small the pieces.
+#[allow(clippy::too_many_arguments)]
 pub async fn peek_body<S: AsyncStream>(
     conn: &S,
     buf: &mut Option<Buf>,
     head_len: usize,
     body: BodyKind,
     enough: usize,
+    max_body: Option<u64>,
     limits: &Limits,
     limit: Duration,
 ) -> Result<Vec<u8>, BodyError> {
-    let read = async |buf: &mut Option<Buf>| {
+    let max_wire = enough.saturating_mul(2).saturating_add(MOST_FRAMING);
+    let read = async {
+        // A read that is cut off takes its buffer with it. This one is empty then: what has come is in
+        // `buf` already, and none of it is lost when the time is up.
+        let mut piece = None;
         let mut dec = ChunkedDecoder::new(*limits);
         // Chunked: the data so far, and how far the framing has been read.
         let (mut data, mut pos) = (Vec::new(), head_len);
@@ -691,6 +718,9 @@ pub async fn peek_body<S: AsyncStream>(
             let all = buf.as_ref().expect("buffer").as_slice();
             match body {
                 BodyKind::Length(n) => {
+                    if max_body.is_some_and(|max| n > max) {
+                        return Err(BodyError::TooLarge);
+                    }
                     let here = n.min((all.len() - head_len) as u64) as usize;
                     if here as u64 == n || here >= enough {
                         return Ok(all[head_len..head_len + here].to_vec());
@@ -701,6 +731,9 @@ pub async fn peek_body<S: AsyncStream>(
                         let d = dec.decode(&all[pos..]).map_err(BodyError::Framing)?;
                         if let Some(r) = &d.data {
                             data.extend_from_slice(&all[pos + r.start..pos + r.end]);
+                            if max_body.is_some_and(|max| data.len() as u64 > max) {
+                                return Err(BodyError::TooLarge);
+                            }
                         }
                         pos += d.consumed;
                         if d.done {
@@ -713,27 +746,44 @@ pub async fn peek_body<S: AsyncStream>(
                     if data.len() >= enough {
                         return Ok(data);
                     }
-                    if all.len() - head_len > 2 * enough + MOST_FRAMING {
-                        return Err(BodyError::TooLarge);
+                    if all.len() - head_len > max_wire {
+                        return Err(BodyError::Framing(H1Error::ChunkExtensionTooLong));
                     }
                 }
-                BodyKind::UntilClose if ended || all.len() - head_len >= enough => return Ok(all[head_len..].to_vec()),
-                BodyKind::UntilClose => {}
+                BodyKind::UntilClose => {
+                    let body_len = all.len() - head_len;
+                    if max_body.is_some_and(|max| body_len as u64 > max) {
+                        return Err(BodyError::TooLarge);
+                    }
+                    if ended || body_len >= enough {
+                        return Ok(all[head_len..].to_vec());
+                    }
+                }
                 BodyKind::None => return Ok(Vec::new()),
             }
-            let mut b = buf.take().expect("buffer");
-            if b.spare_mut().is_empty() {
-                let bigger = 2 * b.capacity().max(1024);
-                b = grow(b, bigger);
-            }
-            *buf = Some(b);
-            ended = !fill(conn, buf).await?;
+            piece.get_or_insert_with(|| rt::buf_pool().get());
+            ended = !fill(conn, &mut piece).await?;
             if ended && body != BodyKind::UntilClose {
                 return Err(BodyError::Source);
             }
+            if let Some(p) = piece.as_mut() {
+                add(buf, p.as_slice());
+                p.clear();
+            }
         }
     };
-    cut_off(buf, limit, read).await.unwrap_or(Err(BodyError::Timeout))
+    rt::timeout(limit, read).await.unwrap_or(Err(BodyError::Timeout))
+}
+
+/// Puts `bytes` behind what `buf` holds, which grows for them.
+fn add(buf: &mut Option<Buf>, bytes: &[u8]) {
+    let mut b = buf.take().expect("buffer");
+    if b.spare_mut().len() < bytes.len() {
+        let bigger = b.capacity().max(1024).saturating_mul(2).max(b.len() + bytes.len());
+        b = grow(b, bigger);
+    }
+    b.append(bytes);
+    *buf = Some(b);
 }
 
 /// Reads a body of at most `max` bytes and throws it away; what follows it stays in `buf`.
@@ -872,4 +922,38 @@ pub async fn linger<S: AsyncStream>(conn: &S) {
         }
     };
     let _ = rt::timeout(LINGER, drain).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PartialSink {
+        allow: usize,
+    }
+
+    impl AsyncStream for PartialSink {
+        async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+            (Ok(0), buf)
+        }
+        async fn send_all(&self, mut buf: Buf) -> (io::Result<()>, Buf) {
+            let n = self.allow.min(buf.len());
+            buf.advance(n);
+            (Err(io::ErrorKind::BrokenPipe.into()), buf)
+        }
+        async fn shutdown_write(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn send_checked_distinguishes_zero_bytes_from_partial_write() {
+        rt::block_on(async {
+            let idle = Duration::from_secs(1).into();
+            let err0 = send_checked(&PartialSink { allow: 0 }, Buf::from_vec(b"POST /".to_vec()), idle).await;
+            assert_eq!(err0.unwrap_err(), SendError::NothingSent);
+            let err1 = send_checked(&PartialSink { allow: 4 }, Buf::from_vec(b"POST /".to_vec()), idle).await;
+            assert_eq!(err1.unwrap_err(), SendError::Partial);
+        });
+    }
 }

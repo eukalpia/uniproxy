@@ -91,3 +91,59 @@ fn set_method_that_is_not_a_token_has_no_effect() {
         assert_eq!(edits.method(), None, "{bad:?}");
     }
 }
+
+#[test]
+fn target_rewrites_never_produce_an_empty_or_malformed_request_target() {
+    // Missing or non-root path must not clear the target or break origin-form.
+    for (rule, ctx) in [
+        ("set-path %[req.hdr(p)]", request()),
+        ("set-path %[req.hdr(p)]", TestCtx::get("/a").header("p", "noslash")),
+        ("set-path %[req.hdr(p)]", TestCtx::get("http://example.com/a").header("p", "noslash")),
+        ("set-pathq %[req.hdr(p)]", request()),
+        ("set-pathq %[req.hdr(p)]", TestCtx::get("/a").header("p", "noslash?q=1")),
+        ("set-uri %[req.hdr(u)]", request()),
+        ("set-uri %[req.hdr(u)]", TestCtx::get("/a").header("u", "noslash")),
+        ("set-uri %[req.hdr(u)]", TestCtx::get("/a").header("u", "*")),
+        ("set-uri %[req.hdr(u)]", TestCtx::get("/a").header("u", "http://example.com?q=1")),
+        ("set-uri %[req.hdr(u)]", TestCtx::get("/a").header("u", "http://user@example.com/x")),
+        ("replace-path ^/a$ ''", TestCtx::get("/a")),
+        ("replace-path ^/a$ noslash", TestCtx::get("/a")),
+        ("replace-uri ^/a$ ''", TestCtx::get("/a")),
+        ("replace-uri ^/a$ noslash", TestCtx::get("/a")),
+    ] {
+        let rs = parse(Phase::Request, &[rule]).expect("parses");
+        let (_, edits) = run(&rs, &ctx);
+        assert_eq!(edits.uri(), None, "{rule}");
+    }
+    // Setting a query on a bare absolute-form target inserts the root slash before '?'.
+    let rs = parse(Phase::Request, &["set-query k=v"]).expect("parses");
+    let (_, edits) = run(&rs, &TestCtx::get("http://example.com"));
+    assert_eq!(edits.uri(), Some(&b"http://example.com/?k=v"[..]));
+    // Asterisk-form cannot receive a query or a non-OPTIONS method.
+    let mut opt = TestCtx::get("*");
+    opt.method = Some(b"OPTIONS".to_vec());
+    let rs = parse(Phase::Request, &["set-query k=v", "set-method GET"]).expect("parses");
+    let (_, edits) = run(&rs, &opt);
+    assert_eq!(edits.uri(), None);
+    assert_eq!(edits.method(), None);
+}
+
+#[test]
+fn set_header_host_refuses_an_invalid_host_value() {
+    for bad in ["", "evil.com foo", "user@evil.com", "evil.com/path", "evil.com:99999", "[::1"] {
+        let rs = parse(Phase::Request, &["set-header Host %[req.hdr(h)]"]).expect("parses");
+        let (_, edits) = run(&rs, &request().header("h", bad));
+        let host = edits
+            .request_headers()
+            .and_then(|hs| hs.iter().find(|(n, _)| n.eq_ignore_ascii_case(b"host")))
+            .map(|(_, v)| v.as_slice());
+        assert_ne!(host, Some(bad.as_bytes()), "{bad:?}");
+    }
+    let rs = parse(Phase::Request, &["set-header Host api.example.com:8443"]).expect("parses");
+    let (_, edits) = run(&rs, &request());
+    let host = edits
+        .request_headers()
+        .and_then(|hs| hs.iter().find(|(n, _)| n.eq_ignore_ascii_case(b"host")))
+        .map(|(_, v)| v.as_slice());
+    assert_eq!(host, Some(&b"api.example.com:8443"[..]));
+}

@@ -17,16 +17,16 @@ pub(super) fn ip_fingerprint(b: &[u8], mode: u64) -> Option<Vec<u8>> {
     }
     let ttl_class = ttl_class_bits(ipttl);
     let iplen = ip_header_length(b);
-    if iplen == 0 || iplen > usize::from(pktlen) {
+    if iplen == 0 || iplen > pktlen {
         return None;
     }
     let seg = &b[iplen..];
-    pktlen -= iplen as u16;
+    pktlen -= iplen;
     let tcplen = tcp_header_length(seg);
-    if tcplen == 0 || tcplen > usize::from(pktlen) {
+    if tcplen == 0 || tcplen > pktlen {
         return None;
     }
-    pktlen -= tcplen as u16;
+    pktlen -= tcplen;
     let tcpflags = seg[13];
     let tcpwin = be16(seg, 14);
     fp[1] = (u8::from(ver == 6) << 7)
@@ -51,7 +51,7 @@ pub(super) fn ip_fingerprint(b: &[u8], mode: u64) -> Option<Vec<u8>> {
 
 /// The header fields the fingerprint reads: (ext, tos, packet length, DF, TTL or hop limit,
 /// source address).
-type IpFields<'a> = (bool, u8, u16, bool, u8, &'a [u8]);
+type IpFields<'a> = (bool, u8, usize, bool, u8, &'a [u8]);
 
 /// The header fields the fingerprint reads, for an IPv4 (`ver` 4) or IPv6 (`ver` 6) packet.
 fn ip_fields(b: &[u8], ver: u8) -> Option<IpFields<'_>> {
@@ -61,10 +61,10 @@ fn ip_fields(b: &[u8], ver: u8) -> Option<IpFields<'_>> {
                 return None;
             }
             let iplen = usize::from(b[0] & 0xf) * 4;
-            if b.len() < iplen {
+            if iplen < 20 || b.len() < iplen {
                 return None;
             }
-            Some(((b[0] & 0xf) != 5, b[1], be16(b, 2), b[6] & 0x40 != 0, b[8], &b[12..16]))
+            Some(((b[0] & 0xf) != 5, b[1], usize::from(be16(b, 2)), b[6] & 0x40 != 0, b[8], &b[12..16]))
         }
         6 => {
             if b.len() < 40 {
@@ -74,7 +74,7 @@ fn ip_fields(b: &[u8], ver: u8) -> Option<IpFields<'_>> {
             Some((
                 next != 6 && next != 17,
                 (be16(b, 0) >> 4) as u8,
-                40u16.wrapping_add(be16(b, 4)),
+                40 + usize::from(be16(b, 4)),
                 true,
                 b[7],
                 &b[8..24],
@@ -121,9 +121,9 @@ fn tcp_options(seg: &[u8], tcplen: usize, mode: u64, fp: &mut Vec<u8>) -> (u16, 
         if mode & 2 != 0 {
             fp.push(opt);
         }
-        if opt == 2 && ofs + 3 < tcplen {
+        if opt == 2 && next - ofs == 4 {
             tcpmss = be16(seg, ofs + 2);
-        } else if opt == 3 && ofs + 2 < tcplen {
+        } else if opt == 3 && next - ofs == 3 {
             // The window scale, stored as 1..15 (0 when absent).
             let ws = seg[ofs + 2];
             tcpws = if ws > 14 { 15 } else { ws + 1 };

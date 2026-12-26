@@ -25,6 +25,11 @@ pub(crate) fn send(fd: RawFd, data: &[u8]) -> Sent {
     sent(send_with(fd, data, 0), data.len())
 }
 
+/// Sends `data` or a part of it, without `MSG_MORE`, returning the kernel result directly.
+pub(crate) fn send_now(fd: RawFd, data: &[u8]) -> io::Result<usize> {
+    send_with(fd, data, 0)
+}
+
 /// Sends `data`, or a part of it, which something else follows at once: the system may wait for
 /// that and fill the packet.
 pub(crate) fn send_before_more(fd: RawFd, data: &[u8]) -> io::Result<usize> {

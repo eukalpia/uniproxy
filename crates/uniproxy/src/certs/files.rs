@@ -76,7 +76,9 @@ impl<'a> Files<'a> {
 
     /// `what`: the setting that names the file, for the error.
     pub(super) fn read(&self, path: &Path, what: &str) -> Result<Vec<u8>, String> {
-        std::fs::read(self.dir.join(path)).map_err(|e| format!("{what}: {}: {e}", path.display()))
+        const MAX_CERT_FILE: u64 = 64 << 20;
+        uniproxy_io::file::read_whole(&self.dir.join(path), MAX_CERT_FILE)
+            .map_err(|e| format!("{what}: {}: {e}", path.display()))
     }
 
     /// The certificate `cert` with its key: in `key`, or without that in the same file or in

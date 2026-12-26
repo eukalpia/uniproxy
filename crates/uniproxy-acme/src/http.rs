@@ -60,8 +60,8 @@ impl Response {
 pub(crate) fn parse_url(s: &str) -> Result<Url, Error> {
     let bad = |why: &str| Error::Config(format!("{why}: {s:?}"));
     let rest = s.strip_prefix("https://").ok_or_else(|| bad("not an https URL"))?;
-    if s.bytes().any(|b| b.is_ascii_control() || b == b' ') {
-        return Err(bad("control character or space in URL"));
+    if s.bytes().any(|b| b.is_ascii_control() || b == b' ' || b == b'#') {
+        return Err(bad("control character, space or fragment in URL"));
     }
     let (authority, target) = match rest.find(['/', '?']) {
         Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], rest[i..].to_string()),
@@ -81,10 +81,20 @@ pub(crate) fn parse_url(s: &str) -> Result<Url, Error> {
         }
         None => (authority, 443),
     };
-    // A DNS name: letters, digits, '-' and '.', with at least one letter (so IPv4 literals
-    // are refused).
-    let dns_chars = host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
-    if host.is_empty() || !dns_chars || !host.bytes().any(|b| b.is_ascii_alphabetic()) {
+    // A DNS name: valid labels of letters, digits and '-', with at least one letter (so IPv4
+    // literals are refused) and total length within 253 bytes.
+    let valid_label = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if host.is_empty()
+        || host.len() > 253
+        || !host.bytes().any(|b| b.is_ascii_alphabetic())
+        || !host.split('.').all(valid_label)
+    {
         return Err(bad("host is not a DNS name"));
     }
     Ok(Url { host: host.to_ascii_lowercase(), port, target })
@@ -368,9 +378,17 @@ mod tests {
             "https://exa mple.com/",
             "https://example.com/a b",
             "https://example.com/a\r\nX: y",
+            "https://example.com/#frag",
+            "https://a..b/",
+            "https://-bad.example.com/",
+            "https://bad-.example.com/",
+            "https://.example.com/",
+            "https://example.com./",
         ] {
             assert!(parse_url(bad).is_err(), "accepted {bad:?}");
         }
+        let long_label = format!("https://{}.com/", "a".repeat(64));
+        assert!(parse_url(&long_label).is_err(), "accepted >63-byte DNS label");
     }
 
     #[test]

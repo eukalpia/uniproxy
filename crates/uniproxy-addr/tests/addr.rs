@@ -12,6 +12,8 @@ fn what_is_written_can_be_read_again() {
 fn an_address_is_either_ip_or_unix() {
     let ip: Addr = "127.0.0.1:80".parse().unwrap();
     assert_eq!((ip.port(), ip.unix(), ip.is_local()), (Some(80), None, true));
+    assert!("[::ffff:127.0.0.1]:80".parse::<Addr>().unwrap().is_local());
+    assert!(!"[::ffff:10.0.0.1]:80".parse::<Addr>().unwrap().is_local());
     assert!(!"10.0.0.1:80".parse::<Addr>().unwrap().is_local());
     let unix: Addr = "unix:/a".parse().unwrap();
     assert_eq!((unix.inet(), unix.ip(), unix.port(), unix.is_local()), (None, None, None, true));

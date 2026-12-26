@@ -51,9 +51,13 @@ impl DynamicTable {
             self.size = 0;
             return;
         }
-        // Reuse the allocation of the last evicted entry.
+        // Reuse the allocation of the last evicted entry unless its capacity is much larger
+        // than the new entry, so large buffers cannot stay pinned to tiny table slots.
         let recycled = self.evict_to(self.max_size - need);
-        let mut entry = recycled.unwrap_or_default();
+        let max_cap = need.saturating_mul(2).max(256);
+        let mut entry = recycled
+            .filter(|e| e.name.capacity() + e.value.capacity() <= max_cap)
+            .unwrap_or_default();
         entry.name.clear();
         entry.name.extend_from_slice(name);
         entry.value.clear();
@@ -75,6 +79,14 @@ impl DynamicTable {
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn allocated_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .map(|e| e.name.capacity() + e.value.capacity())
+            .sum()
     }
 
     /// Entry at 0-based dynamic position `pos` (0 is the newest).

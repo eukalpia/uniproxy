@@ -153,14 +153,19 @@ pub(crate) fn evaluate(
     }
 
     // Connection can name extra hop-by-hop fields, so collect them first.
+    const CACHE_FIELDS: [&[u8]; 7] = [b"cache-control", b"pragma", b"expires", b"age", b"date", b"vary", b"set-cookie"];
     let mut named_hop_by_hop: Vec<Vec<u8>> = Vec::new();
     for (name, value) in resp.headers {
         if is(name, "connection") {
-            named_hop_by_hop.extend(
-                split_list(value)
-                    .into_iter()
-                    .map(|t| t.to_ascii_lowercase()),
-            );
+            for token in split_list(value) {
+                let lower = token.to_ascii_lowercase();
+                // A response whose Connection header nominates a cache-controlling field would
+                // lose that directive when stored or forwarded; refuse to cache it.
+                if CACHE_FIELDS.contains(&lower.as_slice()) {
+                    return None;
+                }
+                named_hop_by_hop.push(lower);
+            }
         }
     }
 
@@ -270,8 +275,9 @@ pub(crate) fn evaluate(
     }
 
     let header_bytes: usize = headers.iter().map(|h| h.name.len() + h.value.len()).sum();
-    if content_length
-        .is_some_and(|n| (header_bytes as u64).saturating_add(n) > cfg.max_object_size as u64)
+    if header_bytes > cfg.max_object_size
+        || content_length
+            .is_some_and(|n| (header_bytes as u64).saturating_add(n) > cfg.max_object_size as u64)
     {
         return None;
     }

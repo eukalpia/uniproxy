@@ -429,7 +429,10 @@ impl Request {
     /// (`http-send-name-header`).
     fn bytes_for(&self, addr: Addr, plan: &Plan, w: &Worker) -> Buf {
         let mut head = self.head.clone();
-        if let Some(name) = w.svc.site_ext[plan.site].options.send_name_header.as_deref() {
+        if let Some(name) = w.svc.site_ext[plan.site].options.send_name_header.as_deref()
+            && !crate::head::is_framing_or_hop(name.as_bytes())
+            && !name.eq_ignore_ascii_case("host")
+        {
             crate::head::insert_header(&mut head, name.as_bytes(), addr.to_string().as_bytes());
         }
         Buf::from_vec(head)

@@ -14,6 +14,12 @@ use crate::http::Response;
 
 /// Longest `Retry-After` we are willing to sleep for.
 const MAX_RETRY_AFTER_SECS: u64 = 300;
+/// Most authorizations accepted in one ACME order (orders hold at most 100 names).
+const MAX_AUTHORIZATIONS: usize = 200;
+/// Most challenges accepted in one authorization.
+const MAX_CHALLENGES: usize = 32;
+/// Most certificates accepted in an issued PEM chain.
+const MAX_CHAIN_CERTS: usize = 16;
 
 pub(crate) struct Order {
     pub(crate) status: String,
@@ -39,10 +45,14 @@ pub(crate) struct Challenge {
 }
 
 pub(crate) fn parse_order(v: &Value) -> Result<Order, Error> {
-    let authorizations = v
+    let raw = v
         .get("authorizations")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Protocol("order has no authorizations".into()))?
+        .ok_or_else(|| Error::Protocol("order has no authorizations".into()))?;
+    if raw.len() > MAX_AUTHORIZATIONS {
+        return Err(Error::Protocol(format!("order has more than {MAX_AUTHORIZATIONS} authorizations")));
+    }
+    let authorizations = raw
         .iter()
         .map(|a| a.as_str().map(str::to_string).ok_or_else(|| Error::Protocol("authorization is not a URL".into())))
         .collect::<Result<Vec<_>, _>>()?;
@@ -64,10 +74,14 @@ pub(crate) fn parse_authz(v: &Value) -> Result<Authz, Error> {
         .and_then(Value::as_str)
         .ok_or_else(|| Error::Protocol("authorization has no identifier value".into()))?
         .to_ascii_lowercase();
-    let challenges = v
+    let raw_challenges = v
         .get("challenges")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Protocol("authorization has no challenges".into()))?
+        .ok_or_else(|| Error::Protocol("authorization has no challenges".into()))?;
+    if raw_challenges.len() > MAX_CHALLENGES {
+        return Err(Error::Protocol(format!("authorization has more than {MAX_CHALLENGES} challenges")));
+    }
+    let challenges = raw_challenges
         .iter()
         .map(|c| {
             Ok(Challenge {
@@ -81,6 +95,16 @@ pub(crate) fn parse_authz(v: &Value) -> Result<Authz, Error> {
         .collect::<Result<Vec<_>, Error>>()?;
     let wildcard = v.get("wildcard").and_then(Value::as_bool).unwrap_or(false);
     Ok(Authz { identifier, wildcard, status: str_field(v, "status")?.to_string(), challenges })
+}
+
+/// True only when the CA's authorization matches one of the names we actually asked for.
+/// A wildcard authorization (`wildcard: true`) is accepted only when `*.<identifier>` was asked.
+pub(crate) fn authorization_was_requested(names: &[String], authz: &Authz) -> bool {
+    if authz.wildcard {
+        names.iter().any(|n| n.strip_prefix("*.") == Some(authz.identifier.as_str()))
+    } else {
+        names.iter().any(|n| n.strip_prefix("*.").unwrap_or(n) == authz.identifier)
+    }
 }
 
 pub(crate) fn challenge_failure(authz: &Authz) -> String {
@@ -202,38 +226,53 @@ pub(crate) fn status_error(resp: &Response) -> Error {
     }
 }
 
-/// Checks that the leaf covers every name and that its key is ours. Without this a CA bug, or
-/// a mix-up between orders, would store a certificate that does not match what we ask for.
+/// Checks every certificate in the chain: valid PEM/X.509, bounded length, none expired, and the
+/// leaf covers every requested name and matches our generated key.
 pub(crate) fn check_chain(chain: &[u8], names: &[String], public_point: &[u8]) -> Result<(), Error> {
-    let leaf = CertificateDer::pem_slice_iter(chain)
-        .next()
-        .ok_or_else(|| Error::Crypto("CA returned no certificate".into()))?
-        .map_err(|e| Error::Crypto(format!("CA returned bad PEM: {e}")))?;
-    let (_, cert) = x509_parser::parse_x509_certificate(&leaf)
-        .map_err(|e| Error::Crypto(format!("CA returned a bad certificate: {e}")))?;
-    let sans: Vec<String> = match cert.subject_alternative_name() {
-        Ok(Some(ext)) => ext
-            .value
-            .general_names
-            .iter()
-            .filter_map(|g| match g {
-                GeneralName::DNSName(d) => Some(d.to_ascii_lowercase()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    for name in names {
-        if !sans.contains(name) {
-            return Err(Error::Crypto(format!("issued certificate does not cover {name}")));
+    let now = x509_parser::time::ASN1Time::now();
+    let mut count = 0usize;
+    for item in CertificateDer::pem_slice_iter(chain) {
+        count += 1;
+        if count > MAX_CHAIN_CERTS {
+            return Err(Error::Crypto(format!("CA returned more than {MAX_CHAIN_CERTS} certificates")));
+        }
+        let der = item.map_err(|e| Error::Crypto(format!("CA returned bad PEM: {e}")))?;
+        let (_, cert) = x509_parser::parse_x509_certificate(&der)
+            .map_err(|e| Error::Crypto(format!("CA returned a bad certificate: {e}")))?;
+        // (Not when it begins: the clock here may be behind.)
+        if cert.validity().not_after < now {
+            let msg = if count == 1 {
+                "the issued certificate has expired already"
+            } else {
+                "an intermediate certificate in the chain has expired"
+            };
+            return Err(Error::Crypto(msg.into()));
+        }
+        if count == 1 {
+            let sans: Vec<String> = match cert.subject_alternative_name() {
+                Ok(Some(ext)) => ext
+                    .value
+                    .general_names
+                    .iter()
+                    .filter_map(|g| match g {
+                        GeneralName::DNSName(d) => Some(d.to_ascii_lowercase()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for name in names {
+                if !sans.contains(name) {
+                    return Err(Error::Crypto(format!("issued certificate does not cover {name}")));
+                }
+            }
+            if cert.public_key().subject_public_key.data.as_ref() != public_point {
+                return Err(Error::Crypto("issued certificate does not match the key we generated".into()));
+            }
         }
     }
-    // (Not when it begins: the clock here may be behind.)
-    if cert.validity().not_after < x509_parser::time::ASN1Time::now() {
-        return Err(Error::Crypto("the issued certificate has expired already".into()));
-    }
-    if cert.public_key().subject_public_key.data.as_ref() != public_point {
-        return Err(Error::Crypto("issued certificate does not match the key we generated".into()));
+    if count == 0 {
+        return Err(Error::Crypto("CA returned no certificate".into()));
     }
     Ok(())
 }

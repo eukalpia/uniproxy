@@ -612,6 +612,31 @@ fn return_file_is_read_at_parse_time() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(unix)]
+#[test]
+fn return_file_and_lf_file_refuse_non_regular_files() {
+    let err = parse(Phase::Request, &["return content-type text/plain file /dev/null"]).unwrap_err();
+    assert!(err[0].message.contains("regular file"), "{err:?}");
+    let err = parse(Phase::Request, &["return content-type text/plain lf-file /dev/null"]).unwrap_err();
+    assert!(err[0].message.contains("regular file"), "{err:?}");
+}
+
+#[test]
+fn return_file_is_refused_when_file_reads_are_disabled() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("uniproxy-rules-no-file-reads-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("payload.txt");
+    std::fs::write(&path, b"secret").expect("write");
+    let restricted = uniproxy_acl::cond::AclSet::new().without_file_reads();
+    let line_raw = format!("return content-type text/plain file {}", path.display());
+    let line_lf = format!("return content-type text/plain lf-file {}", path.display());
+    let pos = uniproxy_rules::Pos { file: "test".to_string(), line: 1 };
+    assert!(uniproxy_rules::RuleSet::parse(&[(line_raw.as_str(), pos.clone())], &restricted, Phase::Request).is_err());
+    assert!(uniproxy_rules::RuleSet::parse(&[(line_lf.as_str(), pos)], &restricted, Phase::Request).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn tarpit_responds_with_a_delay_and_500_by_default() {
     let rs = parse(Phase::Request, &["tarpit"]).expect("parses");
@@ -724,10 +749,10 @@ fn redirect_scheme_code_drop_query_and_append_slash() {
 }
 
 #[test]
-fn redirect_scheme_without_host_has_an_empty_host_and_no_path_means_slash() {
+fn redirect_scheme_without_host_is_refused_and_no_path_means_slash() {
     let rs = parse(Phase::Request, &["redirect scheme https"]).expect("parses");
     let (v, _) = run(&rs, &TestCtx::get("/a"));
-    assert_eq!(reply(&v).headers[0].1, b"https:///a");
+    assert_eq!(respond_status(&v), 400);
 
     let rs = parse(Phase::Request, &["redirect scheme https"]).expect("parses");
     let (v, _) = run(&rs, &TestCtx::get("*").header("Host", "h"));

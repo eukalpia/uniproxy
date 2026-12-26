@@ -54,7 +54,7 @@ fn walk(path: &[u8], mut put: impl FnMut(u8)) -> Option<()> {
         }
         before = [before[1], b];
         match (b, escaped.is_some()) {
-            (0 | b'\\', _) | (b'.' | b'/', true) | (b'#', false) => return None,
+            (0x00..=0x1f | 0x7f, false) | (0 | b'\\', _) | (b'.' | b'/', true) | (b'#', false) => return None,
             (b'/', false) => {
                 segment.end()?;
                 in_parameters = false;
@@ -101,7 +101,7 @@ fn escape(rest: &[u8]) -> Option<Option<u8>> {
 fn is_too_long(before: [u8; 2], b: u8) -> bool {
     let follows = |b: u8| (0x80..0xc0).contains(&b);
     match before {
-        [_, 0xc0 | 0xc1] => follows(b),
+        [_, 0xc0 | 0xc1 | 0xf8..=0xfd] => follows(b),
         [0xe0, 0x80..=0x9f] | [0xf0, 0x80..=0x8f] => follows(b),
         _ => false,
     }

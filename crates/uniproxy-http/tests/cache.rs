@@ -230,3 +230,44 @@ fn a_method_that_a_rule_has_changed_does_not_mix_up_the_answers() {
         .await;
     });
 }
+
+#[test]
+fn unsafe_method_invalidates_same_origin_location_and_content_location() {
+    rt::block_on(async {
+        let b = backend(|s| {
+            if s.head.starts_with("POST /items ") {
+                resp(
+                    "location: /items/1#frag\r\ncontent-location: http://a.test/summary\r\n",
+                    "created",
+                )
+            } else if s.head.starts_with("POST /cross ") {
+                resp(
+                    "location: https://a.test/items/2\r\ncontent-location: http://other.test/items/3\r\n",
+                    "cross",
+                )
+            } else {
+                resp("cache-control: max-age=60\r\n", "v")
+            }
+        });
+        let p = proxy(&cached_site(b.addr, ""), HttpOptions::default());
+        client(move || {
+            // Prime all target entries.
+            for path in ["/items", "/items/1", "/summary", "/items/2", "/items/3"] {
+                assert!(get(p, path, "").header("age").is_none(), "prime {path}");
+                assert!(get(p, path, "").header("age").is_some(), "hit {path}");
+            }
+            // Same-origin Location and Content-Location must be invalidated alongside /items.
+            let r = one(p, b"POST /items HTTP/1.1\r\nHost: a.test\r\nContent-Length: 0\r\n\r\n").unwrap();
+            assert_eq!(r.status, 200);
+            for path in ["/items", "/items/1", "/summary"] {
+                assert!(get(p, path, "").header("age").is_none(), "{path} must be invalidated");
+            }
+            // Cross-scheme and cross-host URIs must NOT invalidate entries of this origin.
+            let r = one(p, b"POST /cross HTTP/1.1\r\nHost: a.test\r\nContent-Length: 0\r\n\r\n").unwrap();
+            assert_eq!(r.status, 200);
+            assert!(get(p, "/items/2", "").header("age").is_some(), "different scheme must not invalidate");
+            assert!(get(p, "/items/3", "").header("age").is_some(), "different host must not invalidate");
+        })
+        .await;
+    });
+}

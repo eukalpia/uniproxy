@@ -60,6 +60,10 @@ const PERMISSION_DENIED: &str = "Permission denied\n";
 /// make the endpoint write out everything.
 pub const MAX_SESSIONS_SHOWN: usize = 1000;
 
+/// Largest output produced by a single `show table`, `show map`, or `show acl` command.
+/// Keeping each listing bounded ensures one command cannot exhaust memory before the caller caps the batch.
+pub const MAX_SHOW_BYTES: usize = 16 * 1024 * 1024;
+
 /// `get var <name>`: the type and the text of a process-wide variable, as HAProxy prints it.
 /// Only `proc.` names are looked at; the text is shown with the printable characters only.
 fn get_var(name: &str, backend: &mut dyn Backend) -> Response {
@@ -507,13 +511,28 @@ fn show_table(query: &crate::command::TableQuery, level: Level, backend: &mut dy
         out.push_str("# contents not dumped due to insufficient privileges\n");
         return Response::ok(out);
     }
-    for entry in table.entries() {
-        if query.key.as_ref().is_some_and(|k| *k != entry.key) {
-            continue;
-        }
-        if filters_match(&entry.data, &query.filters) {
+    if let Some(k) = &query.key {
+        if let Some(entry) = table.entry(k)
+            && filters_match(&entry.data, &query.filters)
+        {
             out.push_str(&entry_line(&entry));
         }
+        return Response::ok(out);
+    }
+    let mut truncated = false;
+    table.for_each_entry(&mut |entry| {
+        if filters_match(&entry.data, &query.filters) {
+            let line = entry_line(&entry);
+            if out.len() + line.len() > MAX_SHOW_BYTES {
+                truncated = true;
+                return false;
+            }
+            out.push_str(&line);
+        }
+        true
+    });
+    if truncated {
+        out.push_str(&format!("# output truncated at {MAX_SHOW_BYTES} bytes\n"));
     }
     Response::ok(out)
 }

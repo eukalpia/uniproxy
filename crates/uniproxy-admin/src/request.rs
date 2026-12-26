@@ -71,7 +71,7 @@ async fn receive<S: AsyncStream>(s: &S, data: &mut Vec<u8>) -> Result<(), Unread
 
 /// The request in `data`, the length of its head, and for commands that of the body. `None`: the
 /// head is not complete.
-fn parse(data: &[u8]) -> Result<Option<(Request, usize, Option<usize>)>, Unread> {
+pub(crate) fn parse(data: &[u8]) -> Result<Option<(Request, usize, Option<usize>)>, Unread> {
     let limits = Limits { max_head_bytes: MAX_HEAD, ..Limits::default() };
     let mut headers = [Header::default(); 101];
     let (request, head) = match parse_request(data, &limits, &mut headers) {
@@ -79,8 +79,8 @@ fn parse(data: &[u8]) -> Result<Option<(Request, usize, Option<usize>)>, Unread>
         Ok(Status::Partial) => return Ok(None),
         Err(_) => return Err(Unread::Bad("bad request\n")),
     };
-    let authorization = request.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"authorization"));
-    let bearer = authorization.and_then(|h| h.value.strip_prefix(b"Bearer ")).map(<[u8]>::to_vec);
+    let authorization = single(request.headers, b"authorization")?;
+    let bearer = authorization.as_deref().and_then(|v| v.strip_prefix(b"Bearer ")).map(<[u8]>::to_vec);
     let host = single(request.headers, b"host")?;
     let origin = single(request.headers, b"origin")?;
     let fetch_site = single(request.headers, b"sec-fetch-site")?;
@@ -144,5 +144,6 @@ mod tests {
     #[test]
     fn a_header_sent_twice_is_refused() {
         assert!(refused("GET /ui HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"));
+        assert!(refused("POST /api HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n\r\n"));
     }
 }

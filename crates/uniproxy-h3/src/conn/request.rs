@@ -61,6 +61,8 @@ pub(crate) struct Request {
     pub(super) received: u64,
     /// An event with `end_stream` was already sent for this message.
     pub(super) end_emitted: bool,
+    /// When this stream entered `Phase::Head` (monotonic ms from the caller).
+    pub(super) head_since: u64,
     /// The field section of the HEADERS being collected, and its announced length, which is
     /// at most `max_header_block_bytes`.
     pub(super) collect: Vec<u8>,
@@ -74,6 +76,7 @@ impl Request {
         send_open: bool,
         head_sent: bool,
         no_content: bool,
+        head_since: u64,
     ) -> Self {
         Self {
             framer: Framer::default(),
@@ -87,6 +90,7 @@ impl Request {
             content_length: None,
             received: 0,
             end_emitted: false,
+            head_since,
             collect: Vec::new(),
             collecting: 0,
         }

@@ -5,8 +5,7 @@
 //! key it was created with, so a swapped key file is noticed instead of signing with a `kid`
 //! that belongs to someone else.
 
-use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 use base64::Engine;
@@ -23,6 +22,8 @@ use crate::storage::write_atomic;
 pub(crate) const KEY_FILE: &str = "account.key.pem";
 /// File name of the account metadata inside the state directory.
 pub(crate) const META_FILE: &str = "account.json";
+/// Most bytes read for an account key or metadata file.
+const MAX_ACCOUNT_FILE: usize = 64 * 1024;
 
 /// What `account.json` records about the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,17 +39,27 @@ pub(crate) struct Meta {
 /// Loads the account key at `path` (PKCS#8 PEM), or `None` if there is no file. A key that
 /// others can read is a note, not an error: the file may be a deliberate choice of the operator.
 pub(crate) fn load_key_at(path: &Path) -> Result<Option<AccountKey>, Error> {
-    let pem = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let file = match uniproxy_rt::file::open_regular_read(path) {
+        Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::Storage(format!("reading {}", path.display()), e)),
     };
     #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
+    if let Ok(meta) = file.metadata() {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o077 != 0 {
             uniproxy_rt::note!("acme: the account key {} can be read by others; chmod 600 it", path.display());
         }
+    }
+    let mut pem = Vec::new();
+    file.take(MAX_ACCOUNT_FILE as u64 + 1)
+        .read_to_end(&mut pem)
+        .map_err(|e| Error::Storage(format!("reading {}", path.display()), e))?;
+    if pem.len() > MAX_ACCOUNT_FILE {
+        return Err(Error::Storage(
+            format!("reading {}", path.display()),
+            io::Error::new(io::ErrorKind::FileTooLarge, format!("exceeds {MAX_ACCOUNT_FILE} bytes")),
+        ));
     }
     let key = PrivateKeyDer::from_pem_slice(&pem)
         .map_err(|e| Error::Crypto(format!("{}: {e}", path.display())))?;
@@ -66,7 +77,7 @@ pub(crate) fn save_key_at(path: &Path, key: &AccountKey) -> Result<(), Error> {
 /// Loads the account metadata, or `None` if there is none.
 pub(crate) fn load_meta(dir: &Path) -> Result<Option<Meta>, Error> {
     let path = dir.join(META_FILE);
-    let bytes = match fs::read(&path) {
+    let bytes = match uniproxy_rt::file::read_whole(&path, MAX_ACCOUNT_FILE as u64) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::Storage(format!("reading {}", path.display()), e)),
@@ -102,6 +113,8 @@ fn pkcs8_pem(der: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn tmp_dir(tag: &str) -> std::path::PathBuf {
@@ -148,6 +161,12 @@ mod tests {
         assert_eq!(mode(&dir.join(META_FILE)), 0o600);
         fs::write(dir.join(META_FILE), b"{\"url\": 3}").unwrap();
         assert!(matches!(load_meta(&dir), Err(Error::Config(_))));
+        let padded = format!(
+            "{{\"directory\":\"https://ca.test/dir\",\"url\":\"https://ca.test/acct/1\",\"thumbprint\":\"abc\",\"pad\":\"{}\"}}",
+            "x".repeat(70 * 1024)
+        );
+        fs::write(dir.join(META_FILE), padded).unwrap();
+        assert!(load_meta(&dir).is_err(), "oversized account metadata must be rejected");
         let _ = fs::remove_dir_all(&dir);
     }
 

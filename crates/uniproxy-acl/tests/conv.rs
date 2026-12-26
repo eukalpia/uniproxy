@@ -945,6 +945,10 @@ fn protobuf_fields_by_type() {
     check("bin(1a03089601),protobuf(3.2,uint32)", None);
     check("bin(089601),protobuf(1.1)", None);
     check("str(),protobuf(1)", None);
+    // Truncated payloads after a field tag and overflowing 10th-byte varints must fail, not fabricate 0.
+    check("bin(08),protobuf(1,uint32)", None);
+    check("bin(12),protobuf(2)", None);
+    check("bin(08ffffffffffffffffff02),protobuf(1,uint64)", None);
 }
 
 #[test]
@@ -1036,6 +1040,18 @@ fn ipv6_header_fields() {
     check(&format!("bin({IP6_EXT_PACKET}),ip.proto"), int(6));
     check(&format!("bin({IP6_EXT_PACKET}),ip.data"), bin(&unhex(TCP_SEGMENT)));
     check(&format!("bin({IP6_EXT_PACKET}),ip.hdr"), bin(&unhex(&IP6_EXT_PACKET[..96])));
+    // IPv4 header with IHL < 5 (< 20 bytes) is malformed and yields no header or fingerprint.
+    let short_ihl = "410000140000000040060000c0000201c0000202";
+    check(&format!("bin({short_ihl}),ip.hdr"), None);
+    check(&format!("bin({short_ihl}),ip.fp"), None);
+    // IPv6 packet with payload length 65520 (0xfff0): 40 + 65520 must not wrap u16.
+    let v6_huge_payload = format!("60200000fff0068020010db800000000000000000000000120010db8000000000000000000000002{TCP_SEGMENT}");
+    let ctx = TestCtx::get("/");
+    let fp = set()
+        .expr(&format!("bin({v6_huge_payload}),ip.fp"))
+        .unwrap()
+        .eval(&ctx, &mut Scratch::default());
+    assert!(fp.is_some());
 }
 
 #[test]

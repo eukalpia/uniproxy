@@ -3,8 +3,7 @@
 
 use std::net::SocketAddr;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use uniproxy_acme::{LookupFuture, TxtLookup, TxtSource};
 use uniproxy_buf::Buf;
@@ -30,11 +29,9 @@ impl TxtLookup for Servers {
     }
 }
 
-/// A transaction id that differs from the last one, from the clock and a counter.
+/// Cryptographically random DNS transaction id so replies cannot be guessed on-path.
 fn next_id() -> u16 {
-    static COUNTER: AtomicU16 = AtomicU16::new(0);
-    let clock = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u16);
-    clock ^ COUNTER.fetch_add(0x9e37, Ordering::Relaxed)
+    uniproxy_core::names::random_u16()
 }
 
 async fn lookup(servers: &[SocketAddr], name: &str) -> Result<Vec<Vec<u8>>, String> {
@@ -102,5 +99,14 @@ mod tests {
     fn no_configured_server_is_an_error_at_once() {
         let got = rt::block_on(async { source(Vec::new()).0.lookup("_acme-challenge.example.com").await });
         assert!(got.is_err());
+    }
+
+    #[test]
+    fn next_id_produces_non_predictable_ids() {
+        let ids: Vec<u16> = (0..64).map(|_| next_id()).collect();
+        let distinct: std::collections::HashSet<u16> = ids.iter().copied().collect();
+        assert!(distinct.len() >= 32, "expected random 16-bit ids, got {} distinct", distinct.len());
+        let all_stride = ids.windows(2).all(|w| w[1].wrapping_sub(w[0]) == 0x9e37);
+        assert!(!all_stride, "ids must not follow a fixed counter stride");
     }
 }

@@ -220,7 +220,7 @@ impl<'a> Choice<'a> {
                 return Ok(Acquired::new(self.w, ServerConn::http2(call), lease, true, ex));
             }
             if kept != Kept::No
-                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, proxy.as_ref())
+                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, self.session, proxy.as_ref())
             {
                 return Ok(Acquired::new(self.w, self.alone(c), lease, true, ex));
             }

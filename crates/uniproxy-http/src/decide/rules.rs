@@ -65,9 +65,8 @@ fn edited_headers<'h>(edits: Option<&'h Edits>, req: &Request<'h, 'h>) -> Cow<'h
     }
 }
 
-/// The path and the query of a request target.
-fn split_path(target: &[u8]) -> (&[u8], &[u8]) {
-    let origin = split_target(target).1;
+/// The path and the query of an origin-form target.
+fn split_origin(origin: &[u8]) -> (&[u8], &[u8]) {
     match origin.iter().position(|&b| b == b'?') {
         Some(i) => (&origin[..i], &origin[i + 1..]),
         None => (origin, b""),
@@ -105,18 +104,21 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     };
     let mut e = Eval { d, memo, ctx, auth: &auth, edits: None, scratch: Scratch::default() };
     // A request that waited in a rule goes on from that rule, with the edits made so far.
-    let (site_from, route_from) = match &memo.resume {
-        None => (Some(0), 0),
+    let (site_from, route, route_from) = match &memo.resume {
+        None => (Some(0), None, 0),
         Some(r) => {
             e.edits = Some(r.edits.clone());
-            if r.in_route { (None, r.next) } else { (Some(r.next), 0) }
+            if r.route.is_some() { (None, r.route, r.next) } else { (Some(r.next), None, 0) }
         }
     };
     e.rules(&svc.site_rules[d.site.index()].req, None, site_from)?;
     if svc.site_ext[d.site.index()].asks_for_routes {
         e.keep();
     }
-    let route = e.route()?;
+    let route = match route {
+        Some(route) => route,
+        None => e.route()?,
+    };
     let proxy = svc.routes[route].proxy();
     e.ctx.place.route = Some(route);
     if d.body != BodyKind::None
@@ -124,12 +126,12 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         && route_from == 0
         && let Some(why) = svc.route_body[route].wait(svc.opts.head_timeout)
     {
-        return Err(e.wait(why, true, 0));
+        return Err(e.wait(why, Some(route), 0));
     }
     e.rules(&svc.route_rules[route].0, Some(route), Some(route_from))?;
     e.keep();
     // The rules of the route may have made a confusing path out of a clear one.
-    if e.edits.as_ref().and_then(Edits::uri).is_some_and(|u| is_suspicious_path(split_path(u).0)) {
+    if e.edits.as_ref().and_then(Edits::uri).is_some_and(|u| is_suspicious_path(split_origin(&split_target(u).1).0)) {
         return Err(d.error(Some(route), 400));
     }
     // After the rules, as HAProxy evaluates it.
@@ -145,12 +147,12 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     let all_ran = svc.route_rules[route].0.len();
     if app.is_some() && d.body == BodyKind::Chunked && memo.sought < BODY_SEEN {
         // The application is told the size of the body, which is known when all of it is here.
-        return Err(e.wait(Wait::Body { enough: BODY_SEEN, time: svc.opts.head_timeout, no_fail: false }, true, all_ran));
+        return Err(e.wait(Wait::Body { enough: BODY_SEEN, time: svc.opts.head_timeout, no_fail: false }, Some(route), all_ran));
     }
     let persistence = proxy.map(|p| e.persistence(route, p)).unwrap_or_default();
     let fastcgi = app.map(|app| e.asked(app, kept.as_deref(), memo));
     if e.ctx.undecided() {
-        return Err(e.wait(e.password(), true, all_ran));
+        return Err(e.wait(e.password(), Some(route), all_ran));
     }
     let fastcgi = match fastcgi {
         Some(None) => return Err(d.error(Some(route), 400)),
@@ -176,7 +178,7 @@ impl Eval<'_> {
                 Suspend::Lookup => self.lookup(),
             };
             let next = self.edits.as_ref().map_or(0, Edits::resume_at);
-            return Err(self.wait(why, route.is_some(), next));
+            return Err(self.wait(why, route, next));
         }
         self.edits.iter().for_each(|e| self.memo.moved.set(*e.client()));
         let r = match verdict {
@@ -226,9 +228,9 @@ impl Eval<'_> {
     }
 
     /// Stops here until `why` is over. The rules go on with rule `next` of the list.
-    fn wait(&mut self, why: Wait, in_route: bool, next: usize) -> Halt {
+    fn wait(&mut self, why: Wait, route: Option<usize>, next: usize) -> Halt {
         let edits = self.edits.take().unwrap_or_default();
-        Halt::Wait { why, resume: Some(Box::new(Resume { in_route, next, edits })) }
+        Halt::Wait { why, resume: Some(Box::new(Resume { route, next, edits })) }
     }
 
     /// Calls `f` with the request as the rules have left it, and the scratch space of the rules. The
@@ -252,7 +254,8 @@ impl Eval<'_> {
     fn route(&mut self) -> Result<usize, Halt> {
         let (d, edits) = (self.d, self.edits.as_ref());
         let target = edits.and_then(Edits::uri).unwrap_or(d.parts.req.target);
-        let (path, query) = split_path(target);
+        let origin = split_target(target).1;
+        let (path, query) = split_origin(&origin);
         if is_suspicious_path(path) {
             return Err(d.error(None, 400)); // a rewrite must not produce a confusing path either
         }
@@ -283,7 +286,7 @@ impl Eval<'_> {
         if self.ctx.undecided() {
             // A condition wants to know who the user is. The rules of the site are done.
             let all_ran = svc.site_rules[d.site.index()].req.len();
-            return Err(self.wait(self.password(), false, all_ran));
+            return Err(self.wait(self.password(), None, all_ran));
         }
         match chosen {
             Some(route) => Ok(route),
@@ -305,6 +308,7 @@ impl Eval<'_> {
         // The client as the rules left it, too (`set-src`, `set-dst`).
         let mut ends = Ends { client: self.ctx.conn.peer, local: self.ctx.conn.local };
         edits.iter().for_each(|e| ends.moved(e.client()));
+        let ends = crate::client_conn::canonical_ends(ends);
         let conn = ConnInfo { peer: ends.client, local: ends.local, ..self.ctx.conn };
         let ctx = ReqCtx { conn, req: &req, ..self.ctx };
         app.asked(&ctx, self.d.conn.https(), memo.user.get().cloned(), &mut self.scratch)

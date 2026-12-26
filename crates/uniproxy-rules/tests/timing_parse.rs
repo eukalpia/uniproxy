@@ -237,6 +237,30 @@ fn a_rule_that_waits_for_an_answer_has_no_effect_until_it_is_here() {
 }
 
 #[test]
+fn an_lf_file_that_reads_http_auth_waits_for_the_answer() {
+    use uniproxy_acl::conv::Scratch;
+    use uniproxy_rules::Edits;
+    let path = std::env::temp_dir().join(format!("uniproxy-rules-lffile-{}.txt", std::process::id()));
+    std::fs::write(&path, "user=%[http_auth_group(users)]").unwrap();
+    let line = format!("return status 200 content-type text/plain lf-file {}", path.display());
+    let rs = parse(Phase::Request, &[&line]).unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    let ctx = Checking { base: TestCtx::get("/a"), known: false.into(), asked: false.into() };
+    let (mut scratch, mut edits) = (Scratch::default(), Edits::default());
+    assert_eq!(rs.eval(&ctx, &mut scratch, &mut edits), Verdict::Continue);
+    assert_eq!((edits.suspended(), edits.resume_at()), (Some(Suspend::Answer), 0));
+
+    ctx.known.set(true);
+    ctx.asked.set(false);
+    let next = edits.resume_at();
+    match rs.eval_from(&ctx, &mut scratch, &mut edits, next) {
+        Verdict::Respond(reply) => assert_eq!(reply.body, b"user=bob"),
+        other => panic!("expected response after answer arrives, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_strict_normalizer_refuses_a_bad_percent_sign_with_400() {
     let rs = parse_ok(Phase::Request, "normalize-uri percent-to-uppercase strict");
     match run(&rs, &TestCtx::get("/%zz")).0 {

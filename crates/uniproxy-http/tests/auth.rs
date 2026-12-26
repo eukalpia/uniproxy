@@ -2,12 +2,16 @@
 
 use crate::support;
 
+use base64::Engine as _;
+use support::h2c::Client as H2Client;
 use support::*;
 use uniproxy_http::{HttpOptions, HttpService};
 use uniproxy_rt as rt;
 
 /// sha-crypt test vector: password "foobar".
 const HASH: &str = "$6$bbe605c2cce4c642$BiBOywFAm9kdv6ZPpj2GaKVqeh/.c21pf1uFBaq.e59KEE2Ej74iJleXaLXURYV6uh5LF4K7dDc4vtRtPiiKB/";
+/// sha-crypt 100k rounds vector: password "foobar" (slow enough in tests for concurrent overlap).
+const SLOW_HASH: &str = "$6$rounds=100000$exn6tVc2j/MZD8uG$BI1Xh8qQSK9J4m14uwy7abn.ctj/TIAzlaVCto0MQrOFIeTXsc1iwzH16XEWo/a7c7Y9eVJvufVzYAs4EsPOy0";
 
 fn cfg(b: std::net::SocketAddr) -> String {
     format!(
@@ -90,4 +94,86 @@ fn unknown_userlist_and_bad_hashes_are_config_errors() {
     assert!(e.contains("t.yaml:8") && e.contains("stafff"), "{e}");
     let e = build("userlists:\n  staff:\n    bob: \"$1$saltsalt$Tr28OVxBsMASC43Zk2Dh9/\"\nsites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n").expect("md5-crypt accepted");
     assert!(e.contains("t.yaml:3"), "{e}");
+}
+
+#[test]
+fn forty_concurrent_requests_with_one_uncached_password_all_pass_200() {
+    rt::block_on(async {
+        let b = backend(|_| ok("in"));
+        let yaml = format!(
+            "userlists:\n  staff:\n    alice: {{ password: \"{SLOW_HASH}\" }}\nsites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"auth realm Staff if !{{ http_auth(staff) }}\"\n",
+            b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        let statuses: Vec<u16> = client(move || {
+            let mut h2 = H2Client::connect(p);
+            let ids: Vec<u32> = (0..40)
+                .map(|_| h2.send("GET", "a.test", "/private", &[("authorization", "Basic YWxpY2U6Zm9vYmFy")], None))
+                .collect();
+            ids.into_iter().map(|id| h2.read(id).status).collect()
+        })
+        .await;
+        assert_eq!(statuses.len(), 40);
+        assert!(statuses.iter().all(|&s| s == 200), "expected 40x 200, got: {statuses:?}");
+    });
+}
+
+#[test]
+fn flood_from_one_address_returns_503_over_bound_while_another_address_logs_in() {
+    rt::block_on(async {
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("auth_503");
+        std::fs::create_dir_all(&dir).unwrap();
+        let err503 = dir.join("503.http");
+        std::fs::write(&err503, b"HTTP/1.1 503 Service Unavailable\r\nContent-length: 10\r\nContent-Type: text/plain\r\n\r\nauth busy\n").unwrap();
+
+        let b = backend(|_| ok("in"));
+        let yaml = format!(
+            "trusted_proxies: [127.0.0.0/8]\nuserlists:\n  staff:\n    alice: {{ password: \"{SLOW_HASH}\" }}\nsites:\n  a.test:\n    to: [\"{}\"]\n    errors:\n      503: {}\n    http_request:\n      - \"auth realm Staff if !{{ http_auth(staff) }}\"\n    http_after_response:\n      - \"set-header X-After yes\"\n",
+            b.addr,
+            err503.display()
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        let (good, overloaded_count, saw_site_503) = client(move || {
+            let mut flooders: Vec<(H2Client, Vec<u32>)> = Vec::new();
+            for conn_idx in 0..7 {
+                let mut h2 = H2Client::connect(p);
+                let mut ids = Vec::with_capacity(100);
+                for j in 0..100 {
+                    let n = conn_idx * 100 + j;
+                    let raw = format!("alice:wrong-{n}");
+                    let auth = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(raw));
+                    let id = h2.send("GET", "a.test", "/private", &[("x-forwarded-for", "198.51.100.1"), ("authorization", &auth)], None);
+                    ids.push(id);
+                }
+                flooders.push((h2, ids));
+            }
+            // A legitimate client from another address must pass promptly in round-robin order.
+            let good = one(
+                p,
+                b"GET /private HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-For: 198.51.100.2\r\nAuthorization: Basic YWxpY2U6Zm9vYmFy\r\n\r\n",
+            )
+            .unwrap();
+            // The last 10 streams (690..700) are well past the 512 per-address bound and receive
+            // 503 immediately with the site's 503 page and after-response header.
+            let (last_h2, last_ids) = flooders.last_mut().unwrap();
+            let mut overloaded = 0usize;
+            let mut site_503 = false;
+            for &id in &last_ids[90..] {
+                let r = last_h2.read(id);
+                if r.status == 503 {
+                    overloaded += 1;
+                    if r.body == b"auth busy\n" && r.header("x-after") == Some("yes") {
+                        site_503 = true;
+                    }
+                }
+            }
+            // Drop flooder sockets so workers skip remaining cancelled jobs without hashing them.
+            drop(flooders);
+            (good, overloaded, site_503)
+        })
+        .await;
+        assert_eq!(good.status, 200, "good client from another IP must not be starved: {}", good.head);
+        assert!(overloaded_count > 0, "requests over the per-address auth bound must get 503, got 0");
+        assert!(saw_site_503, "503 must use the site's 503 error page and http-after-response");
+    });
 }

@@ -96,6 +96,14 @@ fn password_bytes_need_not_be_utf8() {
     assert_eq!(c.password(), &[0xff, 0xfe]);
 }
 
+#[test]
+fn nul_bytes_in_credentials_are_refused() {
+    let user_nul = format!("Basic {}", encode(b"u\0ser:pass"));
+    assert_eq!(err(user_nul.as_bytes()), BasicAuthError::Malformed);
+    let pass_nul = format!("Basic {}", encode(b"user:pa\0ss"));
+    assert_eq!(err(pass_nul.as_bytes()), BasicAuthError::Malformed);
+}
+
 fn encode(input: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();

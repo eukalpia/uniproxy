@@ -71,12 +71,17 @@ fn show(kind: MapKind, version: Option<u32>, map: &dyn MapTable) -> Option<Strin
     while let Some(at) = from {
         let (entries, next) = map.page(version, at, PAGE)?;
         for e in entries {
-            out.push_str(&format!("0x{:x} {}", e.id, printable(&e.key)));
+            let mut line = format!("0x{:x} {}", e.id, printable(&e.key));
             if kind == MapKind::Map {
-                out.push(' ');
-                out.push_str(&printable(&e.value));
+                line.push(' ');
+                line.push_str(&printable(&e.value));
             }
-            out.push('\n');
+            line.push('\n');
+            if out.len() + line.len() > super::MAX_SHOW_BYTES {
+                out.push_str(&format!("# output truncated at {} bytes\n", super::MAX_SHOW_BYTES));
+                return Some(out);
+            }
+            out.push_str(&line);
         }
         from = next;
     }

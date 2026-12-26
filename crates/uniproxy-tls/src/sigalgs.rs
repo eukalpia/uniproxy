@@ -167,6 +167,66 @@ fn allowed(schemes: &[SignatureScheme], dss: &DigitallySignedStruct) -> Result<(
     }
 }
 
+/// Wraps a client certificate verifier so that every verified chain's earliest `notAfter` is
+/// recorded for the handshake's session ticket or cache entry.
+#[derive(Debug)]
+pub(crate) struct NotingExpiry {
+    inner: Arc<dyn ClientCertVerifier>,
+}
+
+impl NotingExpiry {
+    pub fn new(inner: Arc<dyn ClientCertVerifier>) -> NotingExpiry {
+        NotingExpiry { inner }
+    }
+}
+
+impl ClientCertVerifier for NotingExpiry {
+    fn offer_client_auth(&self) -> bool {
+        self.inner.offer_client_auth()
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        self.inner.client_auth_mandatory()
+    }
+
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        self.inner.root_hint_subjects()
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        let verified = self.inner.verify_client_cert(end_entity, intermediates, now)?;
+        crate::tickets::note_cert_expiry(crate::tickets::chain_not_after(end_entity, intermediates));
+        Ok(verified)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct LimitedClients {
     inner: Arc<dyn ClientCertVerifier>,

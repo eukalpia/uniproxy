@@ -17,25 +17,12 @@ pub(crate) static HARD_STOP: OnceLock<Duration> = OnceLock::new();
 pub(crate) static CONNECTIONS: OnceLock<Arc<Global>> = OnceLock::new();
 
 /// Writes this process's pid to `path` and remembers the file for removal. The pid goes to a new
-/// file beside `path`, which then replaces `path`: a link at `path` is replaced, not followed.
+/// file beside `path`, which then replaces `path`: a link at `path` is replaced, not followed, and
+/// as root no parent link of another user is followed.
 pub(crate) fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let fail = |e: std::io::Error| format!("run.pidfile {}: {e}", path.display());
-    let name = path.file_name().ok_or_else(|| format!("run.pidfile {}: not a file name", path.display()))?;
-    let mut temp_name = name.to_os_string();
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = path.with_file_name(temp_name);
-    // One that was left behind, or that somebody has put there. `create_new` fails on any name that
-    // exists, a link included: nothing is written through it.
-    let _ = std::fs::remove_file(&temp);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&temp).map_err(fail)?;
-    let written = file.write_all(format!("{}\n", std::process::id()).as_bytes());
-    drop(file);
-    if let Err(e) = written.and_then(|()| std::fs::rename(&temp, path)) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(fail(e));
-    }
+    let body = format!("{}\n", std::process::id());
+    uniproxy_io::file::write_atomic_no_follow(path, body.as_bytes(), 0o644, false)
+        .map_err(|e| format!("run.pidfile {}: {e}", path.display()))?;
     let _ = PIDFILE.set(path.to_path_buf());
     Ok(())
 }

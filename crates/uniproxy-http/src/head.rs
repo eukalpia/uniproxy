@@ -5,6 +5,7 @@
 //! read differently (duplicate lengths, odd whitespace, hop-by-hop tricks) never leaves
 //! the proxy, because the bytes the server sees are produced here, in one canonical form.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::net::IpAddr;
 
@@ -15,26 +16,49 @@ use crate::client_conn::ClientConn;
 /// The fields that the `Connection` headers of a message name. They are hop-by-hop too (RFC 9110 7.6.1)
 /// and must not be forwarded.
 struct Listed<'a> {
-    headers: &'a [Header<'a>],
-    /// They name more than what a connection is to do. Few do.
-    fields: bool,
+    /// Sorted, deduplicated custom tokens named in `Connection`. Empty (zero allocation) on the
+    /// common path where `Connection` is absent or only names `keep-alive`/`close`.
+    tokens: Vec<&'a [u8]>,
+}
+
+fn cmp_ascii_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    a.iter().map(u8::to_ascii_lowercase).cmp(b.iter().map(u8::to_ascii_lowercase))
 }
 
 impl<'a> Listed<'a> {
     fn of(headers: &'a [Header<'a>]) -> Listed<'a> {
-        let fields = Listed::tokens(headers).any(|t| !(t.is_empty() || t.eq_ignore_ascii_case(b"keep-alive") || t.eq_ignore_ascii_case(b"close")));
-        Listed { headers, fields }
+        let mut tokens = Vec::new();
+        for t in Listed::tokens(headers) {
+            if !(t.is_empty() || t.eq_ignore_ascii_case(b"keep-alive") || t.eq_ignore_ascii_case(b"close")) {
+                tokens.push(t);
+            }
+        }
+        if tokens.len() > 1 {
+            tokens.sort_unstable_by(|a, b| cmp_ascii_ci(a, b));
+            tokens.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        }
+        Listed { tokens }
     }
 
     fn tokens<'h>(headers: &'h [Header<'h>]) -> impl Iterator<Item = &'h [u8]> {
         headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"connection")).flat_map(|h| h.value.split(|&b| b == b',')).map(trim)
     }
 
+    fn has_fields(&self) -> bool {
+        !self.tokens.is_empty()
+    }
+
     /// (A field `Close` or `Keep-Alive` goes as well: the second is hop-by-hop by itself, and the first is
     /// none that anybody knows.)
     fn has(&self, name: &[u8]) -> bool {
-        self.fields && Listed::tokens(self.headers).any(|t| t.eq_ignore_ascii_case(name))
+        !self.tokens.is_empty() && self.tokens.binary_search_by(|t| cmp_ascii_ci(t, name)).is_ok()
     }
+}
+
+/// Whether an authentication scheme (the start of `value`) proves who a connection is, and not who a
+/// request is from: NTLM and Negotiate.
+pub(crate) fn proves_connection(value: &[u8]) -> bool {
+    value.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(b"nego") || s.eq_ignore_ascii_case(b"ntlm"))
 }
 
 /// Whether `Connection` names a field that says what a cache may do with the message: nobody behind
@@ -42,7 +66,55 @@ impl<'a> Listed<'a> {
 pub(crate) fn hides_from_caches(headers: &[Header<'_>]) -> bool {
     const FOR_CACHES: [&[u8]; 7] = [b"cache-control", b"pragma", b"expires", b"age", b"date", b"vary", b"set-cookie"];
     let listed = Listed::of(headers);
-    listed.fields && FOR_CACHES.iter().any(|name| listed.has(name))
+    listed.has_fields() && FOR_CACHES.iter().any(|name| listed.has(name))
+}
+
+/// Drops client fields named in `Connection` (other than framing, `Host`, `TE` and `Upgrade`) before
+/// `http-request` rules run, so hop-by-hop client fields cannot survive alongside `add-header`.
+/// Returns `None` on the common path where `Connection` names no custom fields.
+pub(crate) fn strip_client_connection_fields<'a>(headers: &[Header<'a>]) -> Option<Vec<Header<'a>>> {
+    let listed = Listed::of(headers);
+    if !listed.has_fields() {
+        return None;
+    }
+    let drop_req = |name: &[u8]| {
+        listed.has(name)
+            && !name.eq_ignore_ascii_case(b"connection")
+            && !name.eq_ignore_ascii_case(b"keep-alive")
+            && !name.eq_ignore_ascii_case(b"close")
+            && !name.eq_ignore_ascii_case(b"upgrade")
+            // (Whoever sends it has to name it there. It goes no further, but it is for us to read.)
+            && !name.eq_ignore_ascii_case(b"te")
+            && !name.eq_ignore_ascii_case(b"host")
+            && !name.eq_ignore_ascii_case(b"content-length")
+            && !name.eq_ignore_ascii_case(b"transfer-encoding")
+    };
+    if !headers.iter().any(|h| drop_req(h.name)) {
+        return None;
+    }
+    Some(headers.iter().copied().filter(|h| !drop_req(h.name)).collect())
+}
+
+/// Drops a backend response's `Connection` header and the fields it nominates (except framing
+/// fields still needed locally) before response rules, compression and cookies add headers, so a
+/// backend cannot cause the proxy to strip its own added headers.
+pub(crate) fn strip_server_connection_fields<'a>(headers: &[Header<'a>]) -> Option<Vec<Header<'a>>> {
+    let listed = Listed::of(headers);
+    if !listed.has_fields() {
+        return None;
+    }
+    Some(
+        headers
+            .iter()
+            .copied()
+            .filter(|h| {
+                !h.name.eq_ignore_ascii_case(b"connection")
+                    && (!listed.has(h.name)
+                        || h.name.eq_ignore_ascii_case(b"content-length")
+                        || h.name.eq_ignore_ascii_case(b"transfer-encoding"))
+            })
+            .collect(),
+    )
 }
 
 fn trim(mut s: &[u8]) -> &[u8] {
@@ -53,6 +125,11 @@ fn trim(mut s: &[u8]) -> &[u8] {
         s = rest;
     }
     s
+}
+
+/// Whether `name` is a framing or hop-by-hop header that the proxy writes itself.
+pub(crate) fn is_framing_or_hop(name: &[u8]) -> bool {
+    is_hop_by_hop(name) || name.eq_ignore_ascii_case(b"content-length")
 }
 
 /// What a client says about the hops before it is dropped, so that it cannot be spoofed: the
@@ -92,19 +169,35 @@ pub fn method_from(m: &[u8]) -> Method<'_> {
     }
 }
 
-/// Splits an absolute-form target into (authority, origin-form path). Origin-form and
-/// `*` come back unchanged with no authority.
-pub fn split_target(target: &[u8]) -> (Option<&[u8]>, &[u8]) {
-    // A path may name an address in its query: `/login?next=https://example.com/`.
-    let scheme = target.iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')).count();
-    if scheme == 0 || !target[scheme..].starts_with(b"://") {
-        return (None, target);
+/// Splits an absolute-form target into `(authority, origin-form path)`. Origin-form and `*`
+/// come back unchanged with no authority. An absolute-form target with a query and no path
+/// (`http://example.com?a=1`) gets a leading `/` so the forwarded request line is valid.
+pub fn split_target(target: &[u8]) -> (Option<&[u8]>, Cow<'_, [u8]>) {
+    if target.starts_with(b"/") || target == b"*" {
+        return (None, Cow::Borrowed(target));
     }
-    let sep = scheme;
-    let rest = &target[sep + 3..];
+    // RFC 3986 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+    if !target.first().is_some_and(u8::is_ascii_alphabetic) {
+        return (None, Cow::Borrowed(target));
+    }
+    let scheme = target.iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')).count();
+    if !target[scheme..].starts_with(b"://") {
+        return (None, Cow::Borrowed(target));
+    }
+    let rest = &target[scheme + 3..];
     let end = rest.iter().position(|&b| b == b'/' || b == b'?').unwrap_or(rest.len());
     let path = &rest[end..];
-    (Some(&rest[..end]), if path.is_empty() { b"/" } else { path })
+    let origin = if path.is_empty() {
+        Cow::Borrowed(&b"/"[..])
+    } else if path[0] == b'?' {
+        let mut owned = Vec::with_capacity(1 + path.len());
+        owned.push(b'/');
+        owned.extend_from_slice(path);
+        Cow::Owned(owned)
+    } else {
+        Cow::Borrowed(path)
+    };
+    (Some(&rest[..end]), origin)
 }
 
 /// What the server needs to know about the request being forwarded.
@@ -116,6 +209,8 @@ pub(crate) struct Outgoing<'a> {
     pub body: BodyKind,
     /// Keep `Upgrade` and `Connection: upgrade` (WebSocket and friends).
     pub upgrade: bool,
+    /// Drop the client's `Expect` header because `100 Continue` was already sent.
+    pub strip_expect: bool,
     /// What the rules have made of the request.
     pub edits: Option<&'a uniproxy_rules::Edits>,
     /// Route rules: set / remove.
@@ -132,7 +227,7 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
     let host = out.set.iter().rev().find(|(n, _)| is_host(n)).map_or(out.host, |(_, v)| v.as_bytes());
     buf.extend_from_slice(method_bytes(&req.method));
     buf.push(b' ');
-    buf.extend_from_slice(path);
+    buf.extend_from_slice(&path);
     buf.extend_from_slice(b" HTTP/1.1\r\nhost: ");
     buf.extend_from_slice(host);
     buf.extend_from_slice(b"\r\n");
@@ -143,6 +238,7 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
         let keep_upgrade = out.upgrade && name.eq_ignore_ascii_case(b"upgrade");
         if name.eq_ignore_ascii_case(b"host")
             || name.eq_ignore_ascii_case(b"content-length")
+            || (out.strip_expect && name.eq_ignore_ascii_case(b"expect") && !ruled(name))
             || (!keep_upgrade && is_hop_by_hop(name))
             || ((listed.has(name) || DROPPED.iter().any(|o| name.eq_ignore_ascii_case(o))) && !keep_upgrade && !ruled(name))
             || out.remove.iter().any(|r| name.eq_ignore_ascii_case(r.as_bytes()))
@@ -171,7 +267,15 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
         header(buf, b"x-forwarded-host", via.and_then(|v| v.host.as_deref()).unwrap_or(out.host));
     }
     // An upgrade keeps its own `Connection` field: `close` from a site option would end it.
-    for (n, v) in out.set.iter().filter(|(n, _)| !is_host(n) && !(out.upgrade && n.eq_ignore_ascii_case("connection"))) {
+    // Other framing or hop-by-hop headers are owned by the proxy and never emitted from `set`.
+    for (n, v) in out.set.iter().filter(|(n, v)| {
+        !is_host(n)
+            && if n.eq_ignore_ascii_case("connection") {
+                !out.upgrade && v.eq_ignore_ascii_case("close")
+            } else {
+                !is_framing_or_hop(n.as_bytes())
+            }
+    }) {
         header(buf, n.as_bytes(), v.as_bytes());
     }
     buf.extend_from_slice(b"\r\n");
@@ -220,6 +324,9 @@ pub fn end_to_end<'a>(
     }
     for (i, r) in rules.iter().enumerate() {
         for (n, v) in &r.set {
+            if is_framing_or_hop(n.as_bytes()) {
+                continue;
+            }
             let overridden = rules[i + 1..].iter().any(|later| {
                 later.set.iter().any(|(m, _)| m.eq_ignore_ascii_case(n)) || later.remove.iter().any(|m| m.eq_ignore_ascii_case(n))
             });
@@ -400,4 +507,27 @@ pub fn reason(status: u16) -> &'static str {
 /// Is this an HTTP/1.0 exchange that cannot be kept alive?
 pub fn http10(v: Version) -> bool {
     v == Version::Http10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listed_skips_alloc_on_common_connection_and_dedups_custom_tokens() {
+        let common = [Header { name: b"connection", value: b"keep-alive, close" }];
+        let listed = Listed::of(&common);
+        assert!(!listed.has_fields());
+        assert_eq!(listed.tokens.capacity(), 0);
+        assert!(!listed.has(b"x-custom"));
+
+        let repeated = format!("{}X-Custom", "a, ".repeat(4000));
+        let headers = [Header { name: b"Connection", value: repeated.as_bytes() }];
+        let listed = Listed::of(&headers);
+        assert!(listed.has_fields());
+        assert_eq!(listed.tokens.len(), 2);
+        assert!(listed.has(b"x-custom"));
+        assert!(listed.has(b"A"));
+        assert!(!listed.has(b"x-other"));
+    }
 }

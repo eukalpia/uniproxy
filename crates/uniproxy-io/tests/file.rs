@@ -98,6 +98,15 @@ fn a_file_is_read_from_any_place() {
 }
 
 #[test]
+fn is_in_memory_does_not_overflow_at_high_offset() {
+    let t = Temp::new("high-offset");
+    fs::write(t.0.join("f"), "abc").unwrap();
+    let f = file(&t.dir(), "f");
+    assert!(!f.is_in_memory(u64::MAX, 2));
+    assert!(!f.is_in_memory(u64::MAX - 10, 100));
+}
+
+#[test]
 fn a_change_is_noticed() {
     let t = Temp::new("change");
     fs::write(t.0.join("f"), "one").unwrap();

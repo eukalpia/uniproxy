@@ -93,8 +93,9 @@ impl Lists {
     }
 
     /// The list `name`, which is read from its file when it is named for the first time. A
-    /// relative path starts at `dir`.
-    pub(crate) fn open(&self, name: &str, dir: Option<&Path>, columns: Columns) -> Result<Arc<List>, String> {
+    /// relative path starts at `dir`. When `no_file_reads` is set, only already-loaded lists and
+    /// `virt@` lists are returned; opening a new file from disk is refused.
+    pub(crate) fn open(&self, name: &str, dir: Option<&Path>, columns: Columns, no_file_reads: bool) -> Result<Arc<List>, String> {
         let (path, optional) = plain(name);
         if path.is_empty() {
             return Err("the name of the list is empty".into());
@@ -112,6 +113,8 @@ impl Lists {
         // An explicit `file@` allows a file whose name starts with `virt@`.
         let text = if path.starts_with("virt@") && !name.starts_with("file@") {
             Vec::new()
+        } else if no_file_reads {
+            return Err(format!("reading '{path}' from disk is not allowed here"));
         } else {
             let path = Path::new(path);
             file::read(&dir.map_or_else(|| path.to_path_buf(), |d| d.join(path)), optional)?

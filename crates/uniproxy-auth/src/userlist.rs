@@ -218,7 +218,17 @@ impl Userlist {
         let password = creds.password();
         let (name, user) = std::str::from_utf8(creds.user()).ok().and_then(|n| self.users.get_key_value(n))?;
         match &user.secret {
-            Secret::Plain(stored) => Some(plain_eq(password, stored.as_bytes()).then_some(name.as_str())),
+            Secret::Plain(stored) => {
+                if plain_eq(password, stored.as_bytes()) {
+                    Some(Some(name.as_str()))
+                } else if self.dummy.is_some() {
+                    // Defer to the slow path in a mixed list so a wrong plaintext password pays
+                    // the same dummy hash cost as an unknown user or hashed account.
+                    None
+                } else {
+                    Some(None)
+                }
+            }
             Secret::Hashed(hash) => {
                 let cache = self.cache.as_ref()?;
                 cache.contains(&credential_key(name, password, hash.text())).then_some(Some(name.as_str()))
@@ -260,7 +270,16 @@ impl Userlist {
 
     fn verify_user(&self, name: &str, user: &User, password: &[u8]) -> bool {
         match &user.secret {
-            Secret::Plain(stored) => plain_eq(password, stored.as_bytes()),
+            Secret::Plain(stored) => {
+                if plain_eq(password, stored.as_bytes()) {
+                    true
+                } else {
+                    if self.dummy.is_some() {
+                        self.verify_dummy(password);
+                    }
+                    false
+                }
+            }
             Secret::Hashed(hash) => match &self.cache {
                 None => hash.verify(password),
                 Some(cache) => {
@@ -490,5 +509,25 @@ mod tests {
         let shown = format!("{l:?}");
         assert!(shown.contains("scott"));
         assert!(!shown.contains("elgato"));
+    }
+
+    #[test]
+    fn mixed_list_wrong_plain_password_runs_dummy_verification() {
+        let hash = bcrypt::hash("hashed-pw", 4).unwrap();
+        let hashed_line = format!("user alice password {hash}");
+        let l = Userlist::parse([hashed_line.as_str(), "user bob insecure-password plain-pw"]).unwrap();
+
+        // Correct plaintext password still succeeds on the fast path.
+        assert_eq!(l.check_cached(Some(basic("bob:plain-pw").as_bytes())), Some(Some("bob")));
+
+        // Wrong plaintext password in a mixed list must defer to the slow path and run dummy hash.
+        assert_eq!(
+            l.check_cached(Some(basic("bob:wrong").as_bytes())),
+            None,
+            "wrong plaintext password must not short-circuit ahead of hashed users"
+        );
+        let before = verify_calls();
+        assert_eq!(l.check(Some(basic("bob:wrong").as_bytes())), None);
+        assert_eq!(verify_calls() - before, 1, "wrong plaintext password in mixed list must run dummy verification");
     }
 }

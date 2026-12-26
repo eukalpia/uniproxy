@@ -21,6 +21,10 @@ pub struct Connection {
     link: Rc<Link>,
     /// [`Connection::close`] was called, and [`Lost::ByUs`] was not told yet.
     closed_by_us: Cell<bool>,
+    /// The peer address proven during the handshake.
+    accepted_from: SocketAddr,
+    /// Our local address that the handshake arrived on.
+    accepted_to: SocketAddr,
 }
 
 /// What has happened.
@@ -84,7 +88,15 @@ fn code(n: u64) -> VarInt {
 
 impl Connection {
     pub(crate) fn new(link: Rc<Link>) -> Connection {
-        Connection { link, closed_by_us: Cell::new(false) }
+        let accepted_from = link.quic.borrow().remote_address();
+        let accepted_to = link.endpoint.local_addr(link.quic.borrow().local_ip());
+        Connection { link, closed_by_us: Cell::new(false), accepted_from, accepted_to }
+    }
+
+    pub(crate) fn with_accepted(mut self, from: SocketAddr, to: SocketAddr) -> Connection {
+        self.accepted_from = from;
+        self.accepted_to = to;
+        self
     }
 
     /// Whether the peer sends on a stream.
@@ -272,9 +284,19 @@ impl Connection {
         self.link.quic.borrow().remote_address()
     }
 
+    /// The peer address proven during the handshake, unchanged by later path migration.
+    pub fn accepted_from(&self) -> SocketAddr {
+        self.accepted_from
+    }
+
     /// Our address that the peer talks to: the one of the socket, if the system does not tell more.
     pub fn local_addr(&self) -> SocketAddr {
         self.link.endpoint.local_addr(self.link.quic.borrow().local_ip())
+    }
+
+    /// Our address that the handshake arrived on.
+    pub fn accepted_to(&self) -> SocketAddr {
+        self.accepted_to
     }
 
     /// The name of the server that the client asked for (SNI).

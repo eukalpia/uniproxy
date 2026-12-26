@@ -112,3 +112,18 @@ fn dropped_writer_releases_its_bytes_and_key() {
     assert_eq!(c.stats().abandoned, 1);
     assert!(put(&c, &req, &resp, b"second writer gets the key", NOW));
 }
+
+#[test]
+fn zero_byte_chunked_response_with_oversize_headers_is_refused() {
+    let c = small_object_cache();
+    let req = Req::get("example.test", TARGET);
+    let pad = "a".repeat(1200);
+    let resp = Resp::ok()
+        .h("cache-control", "max-age=60")
+        .h("x-pad", &pad);
+    let ticket = match req.lookup(&c, NOW) {
+        Lookup::Miss(t) => t,
+        other => panic!("{}", kind(&other)),
+    };
+    assert!(resp.accept(ticket, NOW).is_none(), "headers alone exceed max_object_size even without Content-Length");
+}

@@ -119,15 +119,6 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
     }
 
     let body = emit::render(&built);
-    if let Err(errors) = uniproxy_config::from_yaml(&body, "uniproxy.yaml") {
-        let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
-        diags.error(
-            0,
-            format!("{OWN_BUG}: {}", text.join("; ")),
-        );
-        return failed(diags);
-    }
-
     let diagnostics = diags.into_sorted();
     let mut yaml = String::new();
     yaml.push_str(&format!(
@@ -152,6 +143,20 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
         }
     }
     yaml.push_str(&body);
+    // Validate the final YAML with its comment header included, so the importer never emits text
+    // that uniproxy-config did not accept.
+    if let Err(errors) = uniproxy_config::from_yaml(&yaml, "uniproxy.yaml") {
+        let mut diags = Diags::new();
+        for d in diagnostics {
+            match d.severity {
+                Severity::Warning => diags.warn(d.line, d.message),
+                Severity::Error => diags.error(d.line, d.message),
+            }
+        }
+        let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
+        diags.error(0, format!("{OWN_BUG}: {}", text.join("; ")));
+        return failed(diags);
+    }
     Conversion {
         yaml: Some(yaml),
         diagnostics,

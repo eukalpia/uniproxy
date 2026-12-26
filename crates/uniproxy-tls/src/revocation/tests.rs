@@ -82,10 +82,51 @@ fn nobody_is_asked_about_a_certificate_whose_issuer_did_not_sign_it() {
         assert_eq!(known.of(&pki.leaf, None).await, Checked::unknown(NO_ISSUER));
         assert_eq!(known.of(&pki.leaf, Some(&[&pki.leaf[..], &other.issuer].concat())).await, Checked::unknown(NO_ISSUER));
         assert_eq!(known.of(&pki.leaf, Some(b"\x30\x03not")).await, Checked::unknown(NO_ISSUER));
-        // The client has sent the right one.
+        // An untrusted CA sent by the client must not trigger an OCSP lookup or be accepted.
         let sent = [&pki.leaf[..], &other.issuer, &pki.issuer].concat();
-        assert_eq!(known.of(&pki.leaf, Some(&sent)).await.standing, Standing::Good);
+        assert_eq!(known.of(&pki.leaf, Some(&sent)).await, Checked::unknown(NO_ISSUER));
         assert_eq!(known.of(b"no certificate", None).await, Checked::unknown(INVALID));
+    });
+}
+
+#[test]
+fn a_client_sent_intermediate_is_trusted_only_when_it_chains_to_a_known_issuer() {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    use crate::ocsp_der::{OID, SEQUENCE, tlv};
+
+    let (url, mode) = responder();
+    let root_key = KeyPair::generate().unwrap();
+    let mut root_p = CertificateParams::new(vec!["root.test".into()]).unwrap();
+    root_p.distinguished_name.push(DnType::CommonName, "root.test");
+    root_p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let root_issuer = Issuer::new(root_p.clone(), &root_key);
+    let root = root_p.self_signed(&root_key).unwrap();
+
+    let inter_key = KeyPair::generate().unwrap();
+    let mut inter_p = CertificateParams::new(vec!["inter.test".into()]).unwrap();
+    inter_p.distinguished_name.push(DnType::CommonName, "inter.test");
+    inter_p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let inter_issuer = Issuer::new(inter_p.clone(), &inter_key);
+    let inter = inter_p.signed_by(&inter_key, &root_issuer).unwrap();
+
+    let leaf_key = KeyPair::generate().unwrap();
+    let mut leaf_p = CertificateParams::new(vec!["leaf.test".into()]).unwrap();
+    leaf_p.distinguished_name.push(DnType::CommonName, "leaf.test");
+    let method = tlv(OID, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01]);
+    let location = tlv(0x86, url.as_bytes());
+    let desc = tlv(SEQUENCE, &[method, location].concat());
+    leaf_p.custom_extensions.push(rcgen::CustomExtension::from_oid_content(&[1, 3, 6, 1, 5, 5, 7, 1, 1], tlv(SEQUENCE, &desc)));
+    let leaf = leaf_p.signed_by(&leaf_key, &inter_issuer).unwrap();
+
+    // Build a valid OCSP response signed by `inter` for `leaf`.
+    let pki = Pki::from_parts(inter.der().to_vec(), inter_key.serialize_der(), leaf.der().to_vec(), leaf_key.serialize_der());
+    *mode.lock().unwrap() = Mode::Answer(respond(&pki, &current(Status::Good)));
+
+    let known = knowing(root.der());
+    let leaf_der = leaf.der().to_vec();
+    let chain = [leaf.der().as_ref(), inter.der().as_ref()].concat();
+    uniproxy_rt::block_on(async move {
+        assert_eq!(known.of(&leaf_der, Some(&chain)).await.standing, Standing::Good);
     });
 }
 

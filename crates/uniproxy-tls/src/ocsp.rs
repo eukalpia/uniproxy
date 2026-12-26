@@ -141,7 +141,7 @@ pub(crate) fn word(resp: &[u8], leaf: &[u8], issuer: &[u8], now: i64) -> Result<
 }
 
 /// The parts of a response that the checks need, each read from the DER.
-struct Parts<'a> {
+pub(crate) struct Parts<'a> {
     /// The whole tbsResponseData, which the signer signed.
     tbs: &'a [u8],
     /// The whole AlgorithmIdentifier of the signature.
@@ -151,12 +151,12 @@ struct Parts<'a> {
     responder_by_name: bool,
     responder: &'a [u8],
     /// The certificates the response carries, each whole.
-    certs: Vec<&'a [u8]>,
+    pub(crate) certs: Vec<&'a [u8]>,
     cert_id: RawCertId<'a>,
     /// certStatus: 0 for good, 1 revoked, 2 unknown.
-    status: u8,
-    this_update: i64,
-    next_update: Option<i64>,
+    pub(crate) status: u8,
+    pub(crate) this_update: i64,
+    pub(crate) next_update: Option<i64>,
 }
 
 struct RawCertId<'a> {
@@ -167,7 +167,7 @@ struct RawCertId<'a> {
 }
 
 impl<'a> Parts<'a> {
-    fn read(resp: &'a [u8]) -> Result<Parts<'a>, Refusal> {
+    pub(crate) fn read(resp: &'a [u8]) -> Result<Parts<'a>, Refusal> {
         let bad = || Refusal::Malformed;
         let body = der::whole(resp, SEQUENCE).ok_or_else(bad)?;
         let mut rest = body;
@@ -246,6 +246,9 @@ impl<'a> Parts<'a> {
         }
         let singles = der::elements(responses).ok_or_else(bad)?;
         let [single] = singles.as_slice() else { return Err(Refusal::Responses) };
+        if single.tag != SEQUENCE {
+            return Err(bad());
+        }
         let (cert_id, status, this_update, next_update) = read_single(single.value)?;
         Ok(Parts {
             tbs: tbs.raw,

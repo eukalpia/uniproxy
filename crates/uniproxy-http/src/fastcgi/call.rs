@@ -63,6 +63,8 @@ struct Receiving {
     form: Form,
     /// The application has closed its STDOUT.
     closed: bool,
+    /// The application ended the request with `REQUEST_COMPLETE`.
+    completed: bool,
     /// Text that comes before anything else: a head, a chunk's framing.
     text: Vec<u8>,
     text_at: usize,
@@ -94,6 +96,7 @@ impl Call {
             head: Vec::new(),
             form: Form::Head,
             closed: false,
+            completed: false,
             text: Vec::new(),
             text_at: 0,
             stderr: Stderr::default(),
@@ -263,7 +266,10 @@ impl Receiving {
             Some(Event::End(EndRequest { protocol, .. })) => {
                 self.stderr.end(&app.name);
                 match protocol {
-                    Protocol::RequestComplete => self.finish()?,
+                    Protocol::RequestComplete => {
+                        self.completed = true;
+                        self.finish()?;
+                    }
                     Protocol::Overloaded | Protocol::CantMultiplexConn if self.form == Form::Head && self.head.is_empty() => {
                         return Err(io::Error::other(Refusal));
                     }
@@ -328,13 +334,23 @@ impl Receiving {
         self.raw.advance(self.piece);
         loop {
             let Ok(step) = self.decoder.decode(self.raw.as_slice()) else { return false };
-            if let (Some(Event::Stderr(at)), true) = (&step.event, asked.app.log_stderr) {
-                self.stderr.add(&asked.app.name, &self.raw.as_slice()[at.clone()]);
+            match &step.event {
+                Some(Event::Stderr(at)) if asked.app.log_stderr => {
+                    self.stderr.add(&asked.app.name, &self.raw.as_slice()[at.clone()]);
+                }
+                Some(Event::End(EndRequest { protocol: Protocol::RequestComplete, .. })) => {
+                    self.completed = true;
+                }
+                Some(Event::End(_)) => {
+                    self.stderr.end(&asked.app.name);
+                    return false;
+                }
+                _ => {}
             }
             self.raw.advance(step.consumed);
             if step.event.is_none() {
                 self.stderr.end(&asked.app.name);
-                return self.decoder.is_done() && self.raw.is_empty();
+                return self.completed && self.decoder.is_done() && self.raw.is_empty();
             }
         }
     }
@@ -416,5 +432,35 @@ impl AsyncStream for Call {
 
     async fn shutdown_write(&self) -> io::Result<()> {
         Ok(()) // a request ends by its framing
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn end_record(protocol: u8) -> Vec<u8> {
+        vec![1, 3, 0, 1, 0, 8, 0, 0, 0, 0, 0, 0, protocol, 0, 0, 0]
+    }
+
+    #[test]
+    fn is_over_rejects_non_complete_end_request_status() {
+        let app = std::sync::Arc::new(super::super::App::for_test());
+        let asked = Asked::for_test(app);
+        for (protocol, want) in [(0u8, true), (1, false), (2, false), (3, false), (9, false)] {
+            let mut r = Receiving {
+                decoder: Decoder::new(RequestId::ONE),
+                raw: Buf::from_vec(end_record(protocol)),
+                piece: 0,
+                head: Vec::new(),
+                form: Form::Raw,
+                closed: true,
+                completed: false,
+                text: Vec::new(),
+                text_at: 0,
+                stderr: Stderr::default(),
+            };
+            assert_eq!(r.is_over(&asked), want, "protocol status {protocol}");
+        }
     }
 }

@@ -39,6 +39,8 @@ pub struct AclSet {
     /// Compiled once per process for the standard registry and shared by every set (a config
     /// with 500 sites has 500 sets); compiled per set for a custom registry.
     predefined: Arc<Predefined>,
+    /// Disables opening new files from disk when compiling runtime expressions.
+    no_file_reads: bool,
 }
 
 type Predefined = HashMap<&'static str, Result<Arc<Acl>, String>>;
@@ -58,7 +60,7 @@ impl AclSet {
     pub fn with_registry(registry: Registry) -> Self {
         static SHARED: std::sync::OnceLock<Arc<Predefined>> = std::sync::OnceLock::new();
         let standard = registry.fetches.is_empty() && registry.convs.is_empty();
-        let mut set = AclSet { registry, base_dir: None, tables: None, names: None, lists: Arc::default(), bandwidth: Arc::default(), named: HashMap::new(), predefined: Arc::default() };
+        let mut set = AclSet { registry, base_dir: None, tables: None, names: None, lists: Arc::default(), bandwidth: Arc::default(), named: HashMap::new(), predefined: Arc::default(), no_file_reads: false };
         set.predefined = if standard {
             SHARED.get_or_init(|| Arc::new(set.compile_predefined())).clone()
         } else {
@@ -124,8 +126,20 @@ impl AclSet {
         self.env().list(name, columns)
     }
 
+    /// Forbids opening new files from disk during compilation (for runtime-supplied expressions).
+    /// Already-loaded lists in `self.lists()` and `virt@` lists remain usable.
+    pub fn without_file_reads(mut self) -> Self {
+        self.no_file_reads = true;
+        self
+    }
+
+    /// Whether compiling rules or expressions with this set may read new files from disk.
+    pub fn file_reads_allowed(&self) -> bool {
+        !self.no_file_reads
+    }
+
     fn env(&self) -> PrepEnv<'_> {
-        PrepEnv { base_dir: self.base_dir.as_deref(), tables: self.tables.as_deref(), names: self.names.as_deref(), lists: Some(&self.lists), acls: Some(&self.named) }
+        PrepEnv { base_dir: self.base_dir.as_deref(), tables: self.tables.as_deref(), names: self.names.as_deref(), lists: Some(&self.lists), acls: Some(&self.named), no_file_reads: self.no_file_reads }
     }
 
     /// Checks the table of `track-sc`: it has to exist, and without a name there has to be

@@ -277,3 +277,18 @@ fn resolvers_are_shown_as_by_haproxy() {
     assert_eq!(text(&mut be, Level::User, "show resolvers other"), "Can't find that resolvers section\n");
     assert!(!matches!(parse_line("show resolvers a b").unwrap()[0], Command::ShowResolvers { .. }));
 }
+
+#[test]
+fn show_table_stops_at_the_output_bound() {
+    let big_key = "k".repeat(4096);
+    let mut be = Mock {
+        table: MockTable {
+            entries: (0..5000).map(|_| entry(&big_key, vec![])).collect(),
+        },
+        activity: None,
+        resolvers: Vec::new(),
+    };
+    let out = text(&mut be, Level::Operator, "show table t");
+    assert!(out.len() <= 16 * 1024 * 1024 + 128, "len={}", out.len());
+    assert!(out.ends_with("# output truncated at 16777216 bytes\n"));
+}

@@ -460,7 +460,7 @@ impl Writer {
         if self.state != WriterState::Open {
             return false;
         }
-        let new_len = self.body.len() + chunk.len();
+        let new_len = self.body.len().saturating_add(chunk.len());
         let object_size = self.header_bytes.saturating_add(new_len);
         let too_long = self.content_length.is_some_and(|cl| new_len as u64 > cl);
         if object_size > self.max_object_size || too_long {
@@ -520,15 +520,24 @@ impl Writer {
             cost,
         };
 
-        let mut inner = self.inner.borrow_mut();
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
         inner.reserved -= self.reserved;
         self.reserved = 0;
         inner.pending.remove(&self.key);
-        // A fresh response replaces the stored one for the same variant, and those that tell what the
-        // resource varies on in another way. The other variants keep their places, except the one
-        // that nobody has asked for longest when there are too many.
+        // A fresh response replaces the stored one for the same variant, those that tell what the
+        // resource varies on in another way, and any expired or forgotten variants so stale slots
+        // never evict fresh ones. The remaining variants keep their places, except the one that
+        // nobody has asked for longest when there are still too many.
         let PendingKey { primary, vary, variant } = &self.key;
-        inner.store.remove_all(self.bucket, |e| e.primary == *primary && (e.vary != *vary || e.variant == *variant));
+        let forgotten = &inner.forgotten;
+        inner.store.remove_all(self.bucket, |e| {
+            e.primary == *primary
+                && (e.vary != *vary
+                    || e.variant == *variant
+                    || policy::current_age(e.initial_age, e.response_time, now) >= e.lifetime
+                    || forgotten.has_changed(e.bucket, e.asked))
+        });
         let others = inner.store.find(self.bucket, primary);
         if others.len() >= inner.cfg.max_secondary_entries
             && let Some(id) = inner.store.least_used(&others)
@@ -538,7 +547,7 @@ impl Writer {
         }
         inner.store.insert(entry);
         inner.counters.stores += 1;
-        drop(inner);
+        drop(guard);
         self.state = WriterState::Done;
         true
     }

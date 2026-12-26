@@ -23,7 +23,9 @@ pub(super) fn load(t: &PeersTls, dir: Option<&Path>) -> Result<Tls, String> {
             Some(d) if p.is_relative() => d.join(p),
             _ => p.to_path_buf(),
         };
-        std::fs::read(&full).map_err(|e| format!("peers tls: {}: {e}", full.display()))
+        const MAX_PEER_TLS_FILE: u64 = 64 << 20;
+        uniproxy_io::file::read_whole(&full, MAX_PEER_TLS_FILE)
+            .map_err(|e| format!("peers tls: {}: {e}", full.display()))
     };
     let cert = read(&t.cert)?;
     let key = read(&t.key)?;
@@ -44,7 +46,7 @@ pub(super) fn load(t: &PeersTls, dir: Option<&Path>) -> Result<Tls, String> {
 /// Whether `ip` is one that only this machine or its own network reaches. A section with a member
 /// on any other address and no TLS gets a warning: its tables go in the clear.
 pub(super) fn private(ip: std::net::IpAddr) -> bool {
-    match ip {
+    match ip.to_canonical() {
         std::net::IpAddr::V4(v) => v.is_loopback() || v.is_private() || v.is_link_local(),
         std::net::IpAddr::V6(v) => v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80,
     }

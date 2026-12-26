@@ -78,6 +78,23 @@ pub(crate) struct Via {
     pub host: Option<Vec<u8>>,
 }
 
+/// Turns an IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) into its IPv4 form so rate limits,
+/// trusted-proxy checks, stick tables and logs see one address for a dual-stack client.
+pub(crate) fn canonical(addr: Addr) -> Addr {
+    match addr {
+        Addr::Ip(SocketAddr::V6(v6)) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => Addr::Ip(SocketAddr::new(IpAddr::V4(v4), v6.port())),
+            None => addr,
+        },
+        other => other,
+    }
+}
+
+/// Canonicalizes both ends of a connection.
+pub(crate) fn canonical_ends(ends: Ends) -> Ends {
+    Ends { client: canonical(ends.client), local: ends.local.map(canonical) }
+}
+
 impl ClientConn {
     /// A plain HTTP/1 connection of a client that was let in.
     pub(crate) fn of(guest: Guest, accepted: Instant, session: Session) -> ClientConn {
@@ -88,6 +105,7 @@ impl ClientConn {
 
     /// A plain HTTP/1 connection.
     pub(crate) fn plain(ends: Ends, accepted: Instant, session: Session) -> ClientConn {
+        let ends = canonical_ends(ends);
         ClientConn {
             peer: ends.client,
             local: ends.local,
@@ -130,6 +148,7 @@ impl ClientConn {
         }
         let mut ends = Ends { client: self.peer, local: self.local };
         ends.moved(by);
+        let ends = canonical_ends(ends);
         let mut conn = ClientConn { peer: ends.client, local: ends.local, ..self.clone() };
         // What trusted proxies say about the client is not about this one.
         if let (Some(via), Some(ip)) = (&mut conn.via, ends.client.ip())
@@ -264,5 +283,21 @@ mod tests {
         ] {
             assert_eq!(through("[::ffff:10.0.0.1]:1", TEN, &[("x-forwarded-for", entry)]).peer.ip(), ip.parse().ok(), "{entry}");
         }
+    }
+
+    #[test]
+    fn ipv4_mapped_peer_and_local_addresses_are_canonicalized_on_entry() {
+        let mapped: Addr = "[::ffff:203.0.113.5]:4000".parse().unwrap();
+        let local: Addr = "[::ffff:10.0.0.1]:443".parse().unwrap();
+        let conn = ClientConn::plain(Ends { client: mapped, local: Some(local) }, Instant::now(), Session::unlisted(mapped));
+        assert_eq!(conn.peer, "203.0.113.5:4000".parse().unwrap());
+        assert_eq!(conn.local, Some("10.0.0.1:443".parse().unwrap()));
+
+        let proxied = through("[::ffff:10.0.0.1]:1", TEN, &[]);
+        assert_eq!(proxied.peer, "10.0.0.1:1".parse().unwrap());
+        assert_eq!(proxied.via.as_ref().unwrap().chain, "10.0.0.1");
+
+        let moved = canonical_ends(Ends { client: "[::ffff:198.51.100.7]:999".parse().unwrap(), local: None });
+        assert_eq!(moved.client, "198.51.100.7:999".parse().unwrap());
     }
 }

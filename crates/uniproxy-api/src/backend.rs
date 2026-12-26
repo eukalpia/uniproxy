@@ -292,6 +292,20 @@ pub struct TableValue {
 pub trait StickTable {
     fn summary(&self) -> TableSummary;
     fn entries(&self) -> Vec<TableEntry>;
+    /// Looks up one entry by the key as typed on the command line.
+    fn entry(&self, key: &str) -> Option<TableEntry> {
+        let wanted = self.printed_key(key);
+        self.entries().into_iter().find(|e| e.key == wanted)
+    }
+    /// Streams entries to `f` until exhausted or `f` returns `false`, so bounded commands do not
+    /// have to allocate the whole table at once.
+    fn for_each_entry(&self, f: &mut dyn FnMut(TableEntry) -> bool) {
+        for e in self.entries() {
+            if !f(e) {
+                break;
+            }
+        }
+    }
     /// Creates or updates the entry for `key` with the given `<type> <value>` pairs (the
     /// `data.` prefix already removed).
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String>;

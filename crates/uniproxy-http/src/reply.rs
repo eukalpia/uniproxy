@@ -44,6 +44,8 @@ pub(crate) enum Over {
 /// An answer of the proxy itself, as an HTTP/1.1 message.
 pub(crate) struct OwnReply {
     pub bytes: Vec<u8>,
+    /// The body, if others have it too (it is in the cache): `bytes` is only the head then.
+    pub shared: Option<Rc<[u8]>>,
     /// A rule has refused the request.
     pub denied: bool,
     /// The connection ends afterwards.
@@ -68,10 +70,13 @@ pub(crate) enum Wait {
     Lookup(uniproxy_rules::Question),
 }
 
-/// Where a rule evaluation stopped to wait: the list it was in (`in_route`: the route's rules,
-/// else the site's), the rule that goes on next, and what the rules have changed so far.
+/// Where a rule evaluation stopped to wait: the list it was in, the rule of it that goes on next, and
+/// what the rules have changed so far.
 pub(crate) struct Resume {
-    pub in_route: bool,
+    /// The route whose rules were running; `None`: those of the site. The request keeps this route:
+    /// what its rules have rewritten, or a condition that has changed meanwhile, must not take it to
+    /// another one, whose rules would then begin at `next`.
+    pub route: Option<usize>,
     pub next: usize,
     pub edits: uniproxy_rules::Edits,
 }
@@ -84,7 +89,7 @@ impl Halt {
 
 impl OwnReply {
     pub(crate) fn of(bytes: Vec<u8>, close: bool) -> OwnReply {
-        OwnReply { bytes, denied: false, close, delay: None, cached: false, pace: Pace::default() }
+        OwnReply { bytes, shared: None, denied: false, close, delay: None, cached: false, pace: Pace::default() }
     }
 }
 
@@ -195,6 +200,29 @@ pub(crate) fn after_response(ctx: &ReqCtx<'_>, ex: &Exchange, bytes: Vec<u8>, cl
     apply_after(sets().copied(), ctx, ex, &bytes, close, slots).unwrap_or_else(|| w.svc.errors.generated(Some(site), 500, &[], close))
 }
 
+/// `http-after-response` for a response whose body is kept separate in a shared `Rc<[u8]>`
+/// (cache hits on HTTP/2 and HTTP/3). Runs the rules over the head alone without copying the body.
+pub(crate) fn after_response_with_body(
+    ctx: &ReqCtx<'_>,
+    ex: &Exchange,
+    head: Vec<u8>,
+    body: Option<Rc<[u8]>>,
+    close: bool,
+) -> (Vec<u8>, Option<Rc<[u8]>>) {
+    let Place { w, site: Some(site), route, .. } = ctx.place else { return (head, body) };
+    let own = [route.map(|r| &w.svc.route_after[r]), Some(&w.svc.site_rules[site].after)];
+    let sets = || own.iter().flatten().filter(|s| !s.is_empty());
+    if sets().next().is_none() {
+        return (head, body);
+    }
+    let [_, slots] = &w.svc.site_ext[site].captures;
+    let body_len = body.as_deref().map_or(0, |b| b.len());
+    match apply_after_head(sets().copied(), ctx, ex, &head, body_len, close, slots) {
+        Some((new_head, keep_body)) => (new_head, keep_body.then_some(body).flatten()),
+        None => (w.svc.errors.generated(Some(site), 500, &[], close), None),
+    }
+}
+
 /// The after-response sets over a complete response. `None` when the result is not a final
 /// response (a rule answered, or the status is outside 200..=599) or the bytes do not parse.
 fn apply_after<'s>(
@@ -205,8 +233,27 @@ fn apply_after<'s>(
     close: bool,
     slots: &CaptureSlots,
 ) -> Option<Vec<u8>> {
-    let (mut hs, limits) = Room::for_own(bytes);
-    let Ok(Status::Complete { value: resp, head_len }) = parse_response(bytes, &limits, hs.get()) else {
+    let head_len = head_len(bytes);
+    let body = bytes.get(head_len..).unwrap_or(b"");
+    let (mut out, keep_body) = apply_after_head(sets, ctx, ex, &bytes[..head_len], body.len(), close, slots)?;
+    if keep_body {
+        out.extend_from_slice(body);
+    }
+    Some(out)
+}
+
+/// Evaluates `http-after-response` over `head_bytes` and returns `(serialized_head, keep_body)`.
+fn apply_after_head<'s>(
+    sets: impl Iterator<Item = &'s uniproxy_rules::RuleSet>,
+    ctx: &ReqCtx<'_>,
+    ex: &Exchange,
+    head_bytes: &[u8],
+    body_len: usize,
+    close: bool,
+    slots: &CaptureSlots,
+) -> Option<(Vec<u8>, bool)> {
+    let (mut hs, limits) = Room::for_own(head_bytes);
+    let Ok(Status::Complete { value: resp, .. }) = parse_response(head_bytes, &limits, hs.get()) else {
         return None;
     };
     if let Some(txn) = ctx.txn {
@@ -233,11 +280,13 @@ fn apply_after<'s>(
         None if status == resp.status => resp.reason,
         None => crate::head::reason(status).as_bytes(),
     };
-    let body = &bytes[head_len..];
-    Some(match edits.response_headers() {
-        Some(list) => serialize(status, reason, list.iter().map(|(n, v)| (n.as_slice(), v.as_slice())), body, close),
-        None => serialize(status, reason, resp.headers.iter().map(|h| (h.name, h.value)), body, close),
-    })
+    let keep_body = status >= 200 && !matches!(status, 204 | 304);
+    let len = if keep_body { body_len } else { 0 };
+    let head = match edits.response_headers() {
+        Some(list) => serialize_head(status, reason, list.iter().map(|(n, v)| (n.as_slice(), v.as_slice())), len, close),
+        None => serialize_head(status, reason, resp.headers.iter().map(|h| (h.name, h.value)), len, close),
+    };
+    Some((head, keep_body))
 }
 
 /// A reply built by a rule (deny, return, redirect, auth, tarpit).
@@ -258,6 +307,20 @@ pub(crate) fn serialize<'h>(
     body: &[u8],
     close: bool,
 ) -> Vec<u8> {
+    // Interim, 204 and 304 responses carry no body, whatever a rule gives them.
+    let body = if status < 200 || matches!(status, 204 | 304) { &[][..] } else { body };
+    let mut out = serialize_head(status, reason, headers, body.len(), close);
+    out.extend_from_slice(body);
+    out
+}
+
+fn serialize_head<'h>(
+    status: u16,
+    reason: &[u8],
+    headers: impl Iterator<Item = (&'h [u8], &'h [u8])>,
+    body_len: usize,
+    close: bool,
+) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {status} ").into_bytes();
     out.extend_from_slice(reason);
     out.extend_from_slice(b"\r\n");
@@ -273,16 +336,13 @@ pub(crate) fn serialize<'h>(
         out.extend_from_slice(v);
         out.extend_from_slice(b"\r\n");
     }
-    // These have no body, whatever a rule gives them.
-    let body = if matches!(status, 204 | 304) { &[][..] } else { body };
-    if status != 204 {
-        out.extend_from_slice(format!("content-length: {}\r\n", body.len()).as_bytes());
+    if status >= 200 && status != 204 {
+        out.extend_from_slice(format!("content-length: {body_len}\r\n").as_bytes());
     }
     if close {
         out.extend_from_slice(b"connection: close\r\n");
     }
     out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(body);
     out
 }
 
@@ -291,9 +351,9 @@ pub(crate) fn plain(body: &str, close: bool) -> Vec<u8> {
     serialize(200, b"OK", std::iter::once((&b"content-type"[..], &b"text/plain"[..])), body.as_bytes(), close)
 }
 
-/// A cache hit (or a 304 from the cache). Its headers already hold `Content-Length` and `Age`.
-/// `alt_svc`: the proxy's own, for a response without one.
-pub(crate) fn cached(c: &uniproxy_cache::CachedResponse, alt_svc: Option<&[u8]>, close: bool) -> Vec<u8> {
+/// A cache hit's head alone, paired with the shared `Rc<[u8]>` body so concurrent streams share
+/// one allocation without copying.
+pub(crate) fn cached_head(c: &uniproxy_cache::CachedResponse, alt_svc: Option<&[u8]>, close: bool) -> (Vec<u8>, Option<Rc<[u8]>>) {
     let reason = uniproxy_rules::eval::reason_phrase(c.status);
     let mut out = format!("HTTP/1.1 {} {}\r\n", c.status, if reason.is_empty() { "-" } else { reason }).into_bytes();
     for h in &c.headers {
@@ -311,10 +371,7 @@ pub(crate) fn cached(c: &uniproxy_cache::CachedResponse, alt_svc: Option<&[u8]>,
         out.extend_from_slice(b"connection: close\r\n");
     }
     out.extend_from_slice(b"\r\n");
-    if let Some(b) = &c.body {
-        out.extend_from_slice(b);
-    }
-    out
+    (out, c.body.clone())
 }
 
 /// The status of a serialized response (0 when it is not one).

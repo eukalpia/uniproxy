@@ -116,7 +116,7 @@ impl Reader {
                 Err(on_disk) => on_disk,
             }
         };
-        if at > 0 && !file.has_same_bytes() {
+        if !file.has_same_bytes() {
             return (Err(io::Error::other("the file has changed")), buf);
         }
         let room = buf.spare_mut();
@@ -186,19 +186,23 @@ pub(crate) async fn send_file<T: AsyncStream>(to: &T, head: &mut &[u8], body: &R
     };
     // Up to here the file is in memory: the call that sends it must not wait for the disk.
     let mut there = 0;
+    let mut sent_body = false;
     while let Some((at, left)) = body.only() {
         match only {
             // Its bytes are at hand as they were when their length was told. (That the kernel has
             // them as well was seen when the file was opened, less than a second ago.)
             Err(held) => {
-                if !held.is_unchanged() {
-                    return Ok(false);
+                let same = if sent_body { held.file.has_same_bytes() } else { held.is_unchanged() };
+                if !same {
+                    // Falling back to memory after body bytes left the disk would splice two
+                    // versions under one ETag; cut the transfer instead.
+                    return if sent_body { Err(BodyError::Source) } else { Ok(false) };
                 }
                 there = at + left;
             }
             Ok(file) if at >= there => {
                 // Half of one file and half of another is no answer, least of all under one ETag.
-                if there > 0 && !file.has_same_bytes() {
+                if (there > 0 || sent_body) && !file.has_same_bytes() {
                     return Err(BodyError::Source);
                 }
                 let most = left.min(GO);
@@ -217,9 +221,13 @@ pub(crate) async fn send_file<T: AsyncStream>(to: &T, head: &mut &[u8], body: &R
             Ok(n) => {
                 let of_head = n.min(head.len());
                 *head = &head[of_head..];
-                body.first().iter_mut().for_each(|first| first.forward(n - of_head));
+                let of_body = n - of_head;
+                sent_body |= of_body > 0;
+                body.first().iter_mut().for_each(|first| first.forward(of_body));
             }
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                return if sent_body { Err(BodyError::Source) } else { Ok(false) };
+            }
             Err(_) => return Err(BodyError::Sink),
         }
     }
@@ -249,5 +257,69 @@ impl Piece {
             Piece::Text { from, .. } => *from += n,
             Piece::Stretch { at, left } => (*at, *left) = (*at + n as u64, left.saturating_sub(n as u64)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use uniproxy_rt::file::{Dir, Disk, Links, Opened};
+
+    use super::*;
+
+    struct MutatingSocket {
+        path: PathBuf,
+        calls: Cell<usize>,
+    }
+
+    impl AsyncStream for MutatingSocket {
+        async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+            (Ok(0), buf)
+        }
+        async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
+            (Ok(()), buf)
+        }
+        async fn shutdown_write(&self) -> io::Result<()> {
+            Ok(())
+        }
+        async fn send_file(&self, head: &[u8], _file: &uniproxy_rt::file::File, _at: u64, _most: usize) -> io::Result<usize> {
+            let n = self.calls.get();
+            self.calls.set(n + 1);
+            if n == 0 {
+                // Send the head and 4 body bytes from disk, then modify the file on disk.
+                fs::write(&self.path, b"modified-different-length-content").unwrap();
+                rt::sleep(Duration::from_millis(5)).await;
+                return Ok(head.len() + 4);
+            }
+            Ok(4)
+        }
+    }
+
+    #[test]
+    fn send_file_aborts_instead_of_splicing_memory_after_disk_change() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-read-splice-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("a.txt");
+        let original = vec![b'A'; 32];
+        fs::write(&file_path, &original).unwrap();
+        rt::block_on(async {
+            let root = Dir::at(&dir, Disk::Wait).unwrap();
+            let Opened::File(file) = root.open(b"a.txt", Links::Inside, &|_| true, Disk::Wait).unwrap() else { panic!() };
+            let held = Rc::new(Held::new_for_test(file));
+            let reader = Reader {
+                open: Some(held),
+                ..Reader::new(Content::Memory(original.into()), &uniproxy_files::Content::Stretch { from: 0, len: 32 })
+            };
+            let sock = MutatingSocket { path: file_path.clone(), calls: Cell::new(0) };
+            let mut head = &b"HTTP/1.1 200 OK\r\n\r\n"[..];
+            let res = send_file(&sock, &mut head, &reader, Duration::from_secs(1).into()).await;
+            assert!(matches!(res, Err(BodyError::Source)), "must abort rather than fall back to memory: {res:?}");
+        });
+        let _ = fs::remove_dir_all(&dir);
     }
 }

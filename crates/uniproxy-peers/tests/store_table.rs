@@ -207,16 +207,84 @@ fn expiry_removes_entries_and_their_log_records() {
 }
 
 #[test]
-fn capacity_bounds_new_keys_but_not_updates() {
+fn capacity_evicts_oldest_expiring_entry_and_zero_capacity_refuses() {
     let mut s = TableStore::with_capacity(def_gpc0(KeyType::Str, 8), 2);
-    s.upsert(0, b"a", vec![vec![Scalar::Uint(1)]]).unwrap();
-    s.upsert(0, b"b", vec![vec![Scalar::Uint(1)]]).unwrap();
+    s.upsert(100, b"a", vec![vec![Scalar::Uint(1)]]).unwrap();
+    s.upsert(200, b"b", vec![vec![Scalar::Uint(2)]]).unwrap();
+    // Inserting a third key evicts the earliest-expiring one ("a"), not refusing the write.
+    s.upsert(300, b"c", vec![vec![Scalar::Uint(3)]]).unwrap();
+    assert_eq!(s.len(), 2);
+    assert!(s.get(b"a").is_none());
+    assert_eq!(s.get(b"b"), Some(vec![vec![Scalar::Uint(2)]]));
+    assert_eq!(s.get(b"c"), Some(vec![vec![Scalar::Uint(3)]]));
+    // Updating "b" refreshes its expiry past "c", so "c" is evicted next.
+    s.upsert(400, b"b", vec![vec![Scalar::Uint(9)]]).unwrap();
+    s.upsert(500, b"d", vec![vec![Scalar::Uint(4)]]).unwrap();
+    assert_eq!(s.len(), 2);
+    assert!(s.get(b"c").is_none());
+    assert_eq!(s.get(b"b"), Some(vec![vec![Scalar::Uint(9)]]));
+    assert_eq!(s.get(b"d"), Some(vec![vec![Scalar::Uint(4)]]));
+
+    let mut empty = TableStore::with_capacity(def_gpc0(KeyType::Str, 8), 0);
     assert_eq!(
-        s.upsert(0, b"c", vec![vec![Scalar::Uint(1)]]),
+        empty.upsert(0, b"a", vec![vec![Scalar::Uint(1)]]),
         Err(StoreError::Full)
     );
-    assert!(s.upsert(0, b"a", vec![vec![Scalar::Uint(9)]]).is_ok());
-    assert_eq!(s.len(), 2);
+}
+
+#[test]
+fn expire_is_sublinear_when_few_entries_are_due_in_a_large_store() {
+    let def = TableDef::new(
+        "big",
+        KeyType::Ipv4,
+        4,
+        100_000,
+        vec![DataSpec::new(DataType::Gpc0)],
+    )
+    .unwrap();
+    let mut s = TableStore::with_capacity(def, 200_000);
+    for i in 0..100_000u32 {
+        s.upsert(u64::from(i), &i.to_be_bytes(), vec![vec![Scalar::Uint(1)]])
+            .unwrap();
+    }
+    // 50 ticks where one entry expires on each tick must touch only the due entry, not scan 100k.
+    let started = std::time::Instant::now();
+    for i in 0..50u64 {
+        assert_eq!(s.expire(100_000 + i), 1);
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(50),
+        "50 single-entry expiries took {elapsed:?}"
+    );
+    assert_eq!(s.len(), 99_950);
+
+    // Honest heavy churn: 5,000 keys through a 100-entry store keep the latest 100 keys.
+    let mut churn = TableStore::with_capacity(def_gpc0(KeyType::Ipv4, 4), 100);
+    for i in 0..5_000u32 {
+        churn
+            .upsert(u64::from(i), &i.to_be_bytes(), vec![vec![Scalar::Uint(i)]])
+            .unwrap();
+    }
+    assert_eq!(churn.len(), 100);
+    for i in 4_900..5_000u32 {
+        assert_eq!(churn.get(&i.to_be_bytes()), Some(vec![vec![Scalar::Uint(i)]]));
+    }
+
+    // Budgeted expiry drains a wave of simultaneous expiries incrementally.
+    let mut wave = TableStore::with_capacity(def_gpc0(KeyType::Ipv4, 4), 2_000);
+    for i in 0..2_000u32 {
+        wave.upsert(0, &i.to_be_bytes(), vec![vec![Scalar::Uint(1)]]).unwrap();
+    }
+    assert_eq!(wave.expire_some(10_000, 256), 256);
+    assert_eq!(wave.len(), 1_744);
+    let mut drained = 256;
+    while drained < 2_000 {
+        let got = wave.expire_some(10_000, 256);
+        assert!(got > 0 && got <= 256);
+        drained += got;
+    }
+    assert!(wave.is_empty());
 }
 
 #[test]

@@ -37,6 +37,7 @@ use uniproxy_core::sessions;
 use uniproxy_rt::overload;
 
 use crate::Admin;
+use crate::budget::{BytesGuard, MAX_ADMIN_REPLY, MAX_UNAUTH_API_REPLY};
 use frontends::FrontendCtl;
 use servers::ServerCtl;
 use tables::TableCtl;
@@ -68,13 +69,36 @@ pub(crate) fn names(b: &overview::Backend, name: &str) -> bool {
 /// Commands in one request: enough to change every server of a large backend at once.
 const MAX_COMMANDS: usize = 1024;
 
-/// The reply of one request. What comes after the command that passes it is not run.
-const MAX_REPLY: usize = 16 * 1024 * 1024;
+/// Appends `piece` to `out` without exceeding `max_reply` or the shared in-flight byte budget.
+/// Returns `false` when either bound is reached and the rest of the batch must stop.
+fn append_bounded(out: &mut String, piece: &str, max_reply: usize, bytes: &mut BytesGuard) -> bool {
+    let per_reply = max_reply.saturating_sub(out.len());
+    let shared = bytes.available();
+    let room = per_reply.min(shared);
+    if piece.len() <= room && bytes.try_grow(piece.len()) {
+        out.push_str(piece);
+        return true;
+    }
+    let mut cut = piece.floor_char_boundary(room);
+    if let Some(nl) = piece[..cut].rfind('\n') {
+        cut = nl + 1;
+    }
+    if cut > 0 && bytes.try_grow(cut) {
+        out.push_str(&piece[..cut]);
+    }
+    let notice = if shared < per_reply {
+        "the admin reply memory budget is full: the rest is not run\n".to_owned()
+    } else {
+        format!("the reply is longer than {max_reply} bytes: the rest is not run\n")
+    };
+    out.push_str(&notice);
+    false
+}
 
 /// Runs the commands of a request body at `level` and returns the reply text. A payload (`<<`)
-/// runs over the following lines of the body. The executor does not wait: a `wait` is run here,
-/// and what only the threads can say or do is asked of them before it.
-pub(crate) async fn run(admin: &Admin, body: &str, level: Level) -> String {
+/// runs over the following lines of the body. Yields between commands so timeouts fire and other
+/// tasks on the admin thread keep making progress.
+pub(crate) async fn run(admin: &Admin, body: &str, level: Level, bytes: &mut BytesGuard) -> String {
     let commands = match uniproxy_api::parse_text(body) {
         Ok(c) => c,
         Err(e) => return format!("{e}\n"),
@@ -82,18 +106,21 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level) -> String {
     if commands.len() > MAX_COMMANDS {
         return format!("{} commands in one request: at most {MAX_COMMANDS}\n", commands.len());
     }
+    let max_reply = if level >= Level::Admin { MAX_ADMIN_REPLY } else { MAX_UNAUTH_API_REPLY };
     let mut session = Session::new(level);
     let mut api = Api::new(admin);
     let mut out = String::new();
-    for command in &commands {
-        if out.len() > MAX_REPLY {
-            out.push_str(&format!("the reply is longer than {MAX_REPLY} bytes: the rest is not run\n"));
-            break;
+    for (idx, command) in commands.iter().enumerate() {
+        if idx > 0 {
+            uniproxy_rt::yield_now().await;
         }
         let allowed = session.level() >= command.required_level();
         match command {
             Command::Wait { delay, condition, .. } if allowed => {
-                out.push_str(&wait::run(&mut api, *delay, condition.as_ref()).await);
+                let text = wait::run(&mut api, *delay, condition.as_ref()).await;
+                if !append_bounded(&mut out, &text, max_reply, bytes) {
+                    break;
+                }
                 continue;
             }
             Command::ShowSess(query) if allowed => {
@@ -106,7 +133,10 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level) -> String {
             Command::ShowCache if allowed => api.threads.caches = caches::show().await,
             _ => {}
         }
-        out.push_str(&uniproxy_api::execute(command, &mut session, &mut api).text);
+        let reply = uniproxy_api::execute(command, &mut session, &mut api);
+        if !append_bounded(&mut out, &reply.text, max_reply, bytes) || reply.close {
+            break;
+        }
     }
     out
 }
@@ -436,5 +466,96 @@ impl Backend for Api<'_> {
             overload::Level::Overload => "overload",
         };
         Some(Activity { threads: self.admin.threads, loop_lag_max_ms: overload::max_lag().as_millis() as u64, overload })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    use std::time::Instant;
+
+    fn test_admin(token: Option<&str>) -> Admin {
+        Admin {
+            proxies: Vec::new(),
+            maker: None,
+            tables: Arc::new(HashMap::new()),
+            tables_epoch: Instant::now(),
+            lists: Arc::new(uniproxy_acl::lists::Lists::default()),
+            certs: Arc::new(uniproxy_tls::ServedCerts::default()),
+            resolvers: Vec::new(),
+            token: token.map(str::to_owned),
+            names: crate::HostNames::default(),
+            threads: 1,
+            global: uniproxy_core::gate::Global::new(1024),
+            hard_maxconn: 1024,
+            open_files: None,
+            listen: "127.0.0.1:0".into(),
+            started: Instant::now(),
+            node: "test".into(),
+            description: None,
+            events: Arc::new(crate::NoEvents),
+            peers: None,
+            acme: None,
+        }
+    }
+
+    #[test]
+    fn append_bounded_caps_even_a_single_oversized_piece_on_a_line_boundary() {
+        let budget = crate::budget::Budget::default();
+        let mut bytes = budget.reserve(Level::Admin);
+        let mut out = String::from("ok\n");
+        let huge = format!("{}\nrest\n", "a".repeat(MAX_ADMIN_REPLY + 100));
+        assert!(!append_bounded(&mut out, &huge, MAX_ADMIN_REPLY, &mut bytes));
+        assert!(out.len() <= MAX_ADMIN_REPLY + 128, "len={}", out.len());
+        assert!(out.ends_with("the rest is not run\n"));
+    }
+
+    #[test]
+    fn unauthenticated_api_reply_caps_at_user_limit_while_admin_keeps_full_limit() {
+        let budget = crate::budget::Budget::default();
+        let mut user_bytes = budget.reserve(Level::User);
+        let mut user_out = String::new();
+        let chunk = format!("{}\n", "x".repeat(512 * 1024));
+        let mut appends = 0;
+        while append_bounded(&mut user_out, &chunk, MAX_UNAUTH_API_REPLY, &mut user_bytes) {
+            appends += 1;
+        }
+        assert!(appends <= 4, "unauth batch must stop at {MAX_UNAUTH_API_REPLY}, got {appends}");
+        assert!(user_out.len() <= MAX_UNAUTH_API_REPLY + 128);
+        assert!(budget.unauth_bytes() <= MAX_UNAUTH_API_REPLY);
+
+        let mut admin_bytes = budget.reserve(Level::Admin);
+        let mut admin_out = String::new();
+        assert!(append_bounded(&mut admin_out, &chunk, MAX_ADMIN_REPLY, &mut admin_bytes));
+        assert_eq!(admin_out.len(), chunk.len());
+    }
+
+    #[test]
+    fn batch_commands_yield_between_commands_so_other_tasks_run() {
+        let admin = test_admin(None);
+        let budget = crate::budget::Budget::default();
+        let ticks = Rc::new(Cell::new(0usize));
+        let ran = uniproxy_rt::block_on(async {
+            let ticks_bg = ticks.clone();
+            let done = Rc::new(Cell::new(false));
+            let done_bg = done.clone();
+            uniproxy_rt::spawn(async move {
+                while !done_bg.get() {
+                    ticks_bg.set(ticks_bg.get() + 1);
+                    uniproxy_rt::yield_now().await;
+                }
+            });
+            let batch = "show info;".repeat(20);
+            let mut bytes = budget.reserve(Level::User);
+            let out = run(&admin, &batch, Level::User, &mut bytes).await;
+            done.set(true);
+            assert!(!out.is_empty());
+            ticks.get()
+        });
+        assert!(ran >= 10, "sibling task must run between batch commands, got {ran} ticks");
+        assert_eq!(budget.total_bytes(), 0);
     }
 }

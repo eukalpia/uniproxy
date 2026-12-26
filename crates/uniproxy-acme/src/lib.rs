@@ -61,3 +61,61 @@ pub use storage::pair_paths;
 pub use temp::temporary;
 pub use txt::{LookupFuture, TxtLookup, TxtSource};
 pub use uniproxy_tls::RootsChoice;
+
+/// Internal parsers exposed for fuzz targets.
+#[doc(hidden)]
+pub mod fuzz {
+    use std::time::Duration;
+
+    use crate::{Error, http, parse};
+
+    pub struct ParsedUrl {
+        pub host: String,
+        pub port: u16,
+        pub target: String,
+    }
+
+    pub fn parse_url(s: &str) -> Result<ParsedUrl, Error> {
+        let u = http::parse_url(s)?;
+        Ok(ParsedUrl { host: u.host, port: u.port, target: u.target })
+    }
+
+    pub fn build_get_request(s: &str) -> Result<Vec<u8>, Error> {
+        let u = http::parse_url(s)?;
+        http::build_request("GET", &u, &[], None)
+    }
+
+    #[allow(clippy::type_complexity)] // the parts of what is private outside of the fuzz targets
+    pub fn parse_message(
+        acc: &[u8],
+        method: &str,
+        eof: bool,
+        clean: bool,
+    ) -> Result<Option<(u16, Vec<(String, String)>, Vec<u8>)>, Error> {
+        Ok(http::parse_message(acc, method, eof, clean)?.map(|r| (r.status, r.headers, r.body)))
+    }
+
+    pub fn parse_ca_json(body: &[u8]) -> Option<(Option<usize>, Option<usize>, bool)> {
+        let v = parse::parse_json(body).ok()?;
+        let order_authzs = parse::parse_order(&v).ok().map(|o| o.authorizations.len());
+        let authz_challs = parse::parse_authz(&v).ok().map(|a| a.challenges.len());
+        let has_problem = parse::parse_problem(400, body).is_some();
+        Some((order_authzs, authz_challs, has_problem))
+    }
+
+    pub fn check_dns_name(name: &str, wildcards: bool) -> bool {
+        parse::check_dns_name(name, wildcards).is_ok()
+    }
+
+    pub fn poll_wait(retry_after: Option<&str>, delay: Duration) -> Duration {
+        parse::poll_wait(retry_after, delay)
+    }
+
+    pub fn backoff(attempt: u32, retry_after: Option<&str>) -> Option<Duration> {
+        parse::backoff(attempt, retry_after)
+    }
+
+    pub fn check_chain(chain: &[u8], names: &[String], public_point: &[u8]) -> bool {
+        parse::check_chain(chain, names, public_point).is_ok()
+    }
+}

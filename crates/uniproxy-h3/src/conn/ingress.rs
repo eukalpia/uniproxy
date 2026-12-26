@@ -97,7 +97,7 @@ impl Connection {
             self.begin_shutdown();
             self.complete_shutdown();
         }
-        let req = Box::new(Request::new(Phase::Head, true, true, false, false));
+        let req = Box::new(Request::new(Phase::Head, true, true, false, false, now));
         self.recv_request(stream, req, data, fin, now)
     }
 
@@ -209,6 +209,14 @@ impl Connection {
                         "encoder instruction other than capacity 0",
                     ));
                 }
+                for _ in 0..data.len() {
+                    if !self.within(Counter::Control, now) {
+                        return Err(self.fail(
+                            ErrorCode::H3_EXCESSIVE_LOAD,
+                            "too many QPACK encoder instructions",
+                        ));
+                    }
+                }
                 self.streams.insert(stream, Slot::Encoder);
                 data.clear();
                 Ok(())
@@ -217,11 +225,20 @@ impl Connection {
                 if fin {
                     return Err(self.fail(ErrorCode::H3_CLOSED_CRITICAL_STREAM, "QPACK decoder stream ended"));
                 }
-                if decoder.accept(data).is_err() {
+                let Ok(instructions) = decoder.accept(data) else {
                     return Err(self.fail(
                         ErrorCode::QPACK_DECODER_STREAM_ERROR,
                         "decoder instruction that refers to no dynamic entry",
                     ));
+                };
+                let limit = self.cfg.abuse.peer_resets_per_window.saturating_mul(2).max(200);
+                for _ in 0..instructions {
+                    if self.qpack_decoder_instructions.hit(now, self.cfg.abuse.window_ms) > limit {
+                        return Err(self.fail(
+                            ErrorCode::H3_EXCESSIVE_LOAD,
+                            "too many QPACK decoder instructions",
+                        ));
+                    }
                 }
                 self.streams.insert(stream, Slot::Decoder(decoder));
                 data.clear();

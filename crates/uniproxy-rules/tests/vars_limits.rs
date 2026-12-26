@@ -119,6 +119,7 @@ fn the_global_limit_is_for_the_variables_of_all_and_what_is_dropped_makes_room()
 #[test]
 fn a_rule_cannot_add_process_names_beyond_the_table() {
     use uniproxy_rules::vars::MAX_PROCESS_NAMES;
+    let _limited = limited(Limits::default());
     let mut rule = Vars::default();
     for i in 0..MAX_PROCESS_NAMES {
         rule.put(&format!("proc.n{i}"), Some(Sample::Int(i as i64)));
@@ -126,4 +127,19 @@ fn a_rule_cannot_add_process_names_beyond_the_table() {
     rule.put("proc.one_more", Some(Sample::Int(1)));
     assert_eq!(rule.get("proc.one_more"), None);
     assert_eq!(rule.get("proc.n0"), Some(Sample::Int(0)));
+    for i in 0..MAX_PROCESS_NAMES {
+        rule.put(&format!("proc.n{i}"), None);
+    }
+}
+
+#[test]
+fn enabling_a_global_limit_after_variables_exist_does_not_underflow_accounting() {
+    let _limited = limited(Limits::default());
+    let mut before = Vars::default();
+    before.put("txn.old", text(100));
+    set_limits(Limits { global: 2 * ENTRY, ..Limits::default() });
+    drop(before);
+    let mut after = Vars::default();
+    after.put("txn.new", text(10));
+    assert_eq!(after.get("txn.new"), text(10));
 }

@@ -252,28 +252,17 @@ pub(super) fn name_value(segment: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
-/// Parameter segments of `src`, with the HAProxy rules of `url_param` / `body_param`:
-///
-/// - a segment starts right after a byte for which `is_start` holds (and at offset 0 when
-///   `from_start` is set);
-/// - it ends before the first byte for which `is_end` holds;
-/// - empty segments are not parameters and are skipped by callers.
+/// Parameter segments of `src` in a single linear pass: splits on `sep`, ends each segment
+/// before any earlier `is_end` byte (such as `;` when `sep == b'&'`), and skips empty segments.
 pub(super) fn params<'c>(
     src: &'c [u8],
-    from_start: bool,
-    is_start: impl Fn(u8) -> bool + Copy + 'c,
+    sep: u8,
     is_end: impl Fn(u8) -> bool + Copy + 'c,
 ) -> impl Iterator<Item = &'c [u8]> + 'c {
-    let starts = from_start.then_some(0).into_iter().chain(
-        src.iter()
-            .enumerate()
-            .filter_map(move |(i, &b)| is_start(b).then_some(i + 1)),
-    );
-    starts
-        .map(move |p| {
-            let rest = &src[p..];
-            let end = rest.iter().position(|&b| is_end(b)).unwrap_or(rest.len());
-            &rest[..end]
+    src.split(move |&b| b == sep)
+        .map(move |piece| {
+            let end = piece.iter().position(|&b| is_end(b)).unwrap_or(piece.len());
+            &piece[..end]
         })
         .filter(|segment| !segment.is_empty())
 }

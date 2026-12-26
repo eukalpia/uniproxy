@@ -250,3 +250,20 @@ fn an_answer_that_varies_takes_the_place_of_one_that_did_not() {
     assert_eq!(body(&expect_hit(before.lookup(&c, NOW))), b"for a");
     assert!(matches!(of("https://b.test").lookup(&c, NOW), Lookup::Miss(_)));
 }
+
+#[test]
+fn expired_secondary_entries_do_not_evict_fresh_variants() {
+    let c = vary_cache(2);
+    let fresh = Resp::ok().h("cache-control", "max-age=60").h("vary", "accept-encoding");
+    let short = Resp::ok().h("cache-control", "max-age=5").h("vary", "accept-encoding");
+    let br = Req::get("example.test", TARGET).h("accept-encoding", "br");
+    let gzip = Req::get("example.test", TARGET).h("accept-encoding", "gzip");
+    let zstd = Req::get("example.test", TARGET).h("accept-encoding", "zstd");
+    // Store long-lived `br` first (older LRU), then short-lived `gzip` (newer LRU).
+    assert!(put(&c, &br, &fresh, b"br", NOW));
+    assert!(put(&c, &gzip, &short, b"gzip", NOW + 1));
+    // After `gzip` expires, storing `zstd` must prune expired `gzip` instead of evicting fresh `br`.
+    assert!(put(&c, &zstd, &fresh, b"zstd", NOW + 10));
+    assert_eq!(body(&expect_hit(br.lookup(&c, NOW + 10))), b"br");
+    assert_eq!(body(&expect_hit(zstd.lookup(&c, NOW + 10))), b"zstd");
+}

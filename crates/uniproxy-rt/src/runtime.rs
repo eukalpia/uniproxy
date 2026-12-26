@@ -20,12 +20,15 @@ use crate::exec::{block_on, spawn};
 use crate::net::{TcpListener, TcpStream};
 
 /// Runs `work` in an event loop on a thread of its own, for what takes long now and then and is not
-/// for clients: those of the [`Runtime`] do not wait for it. The watchdog watches it as well. There is
-/// one such thread in a process.
+/// for clients: those of the [`Runtime`] do not wait for it. Each call gets its own thread watched
+/// independently by the watchdog.
 pub fn beside<F: Future<Output = ()>>(name: &str, work: impl FnOnce() -> F + Send + 'static) -> io::Result<()> {
+    let thread_name = name.to_owned();
     let body = move || {
+        let watch = crate::overload::BesideWatch::enter(&thread_name);
+        let slot = watch.slot();
         block_on(async move {
-            spawn(crate::overload::beat_beside());
+            spawn(crate::overload::beat_beside(slot));
             work().await
         });
     };
@@ -474,5 +477,30 @@ mod tests {
             threads.join().unwrap();
             assert!(clients.into_iter().map(|c| c.join().unwrap()).sum::<usize>() > 0);
         }
+    }
+
+    #[test]
+    fn multiple_beside_threads_are_isolated_from_each_other() {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (fast_tx, fast_rx) = std::sync::mpsc::channel();
+        // Thread A blocks its event loop for 300ms (simulating a heavy/stalled admin request).
+        beside("beside-slow", move || async move {
+            let _ = started_tx.send(());
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = done_tx.send(());
+        })
+        .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Thread B (simulating health checks / peers) must finish immediately while Thread A stalls.
+        let begin = std::time::Instant::now();
+        beside("beside-fast", move || async move {
+            crate::sleep(Duration::from_millis(10)).await;
+            let _ = fast_tx.send(());
+        })
+        .unwrap();
+        fast_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(begin.elapsed() < Duration::from_millis(200), "fast beside thread stalled behind slow one");
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     }
 }

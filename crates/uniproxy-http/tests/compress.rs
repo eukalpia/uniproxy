@@ -136,3 +136,30 @@ fn above_the_rate_nothing_is_compressed() {
         assert_eq!(answers[3].body, page());
     });
 }
+
+#[test]
+fn empty_response_at_min_size_zero_is_uncompressed_and_finishes_over_http2() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncache-control: public, max-age=60\r\ncontent-length: 0\r\n\r\n".to_vec());
+        let yaml = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    compress: {{ algorithms: [gzip], min_size: 1b }}\n    cache: {{ size: 1m }}\n    http_request:\n      - \"set-method HEAD if {{ path /as-head }}\"\n",
+            b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || {
+            let mut c = support::h2c::Client::connect(p);
+            for path in ["/empty", "/empty", "/as-head"] {
+                let id = c.send("GET", "a.test", path, &[("accept-encoding", "gzip")], None);
+                let r = c.read(id);
+                assert_eq!(r.status, 200, "{path}");
+                assert_eq!(r.reset, None, "{path}");
+                assert!(r.body.is_empty(), "{path}");
+                assert_eq!(r.header("content-encoding"), None, "{path}: {:?}", r.headers);
+                assert_eq!(r.header("vary"), None, "{path}: {:?}", r.headers);
+            }
+        })
+        .await;
+        // First `/empty` cached, second `/empty` served from cache, `/as-head` bypassed cache.
+        assert_eq!(b.seen.borrow().len(), 2);
+    });
+}

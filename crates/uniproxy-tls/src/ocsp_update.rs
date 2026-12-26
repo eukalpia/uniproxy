@@ -46,10 +46,12 @@ const JITTER: i64 = 30;
 /// the earlier of `max_delay` from now and a minute before the expiry, and not before `min_delay`
 /// from now when the certificate already has a response.
 pub fn next_after_success(policy: &OcspPolicy, now: i64, expires: i64, has_response: bool) -> i64 {
+    let max_delay = policy.max_delay.max(0);
+    let min_delay = policy.min_delay.max(0);
     let margin = if expires >= MARGIN { MARGIN } else { 0 };
-    let mut next = (now + policy.max_delay).min(expires - margin);
+    let mut next = now.saturating_add(max_delay).min(expires.saturating_sub(margin));
     if has_response {
-        next = next.max(now + policy.min_delay);
+        next = next.max(now.saturating_add(min_delay));
     }
     next
 }
@@ -58,7 +60,7 @@ pub fn next_after_success(policy: &OcspPolicy, now: i64, expires: i64, has_respo
 /// `max_delay`.
 pub fn next_after_failure(policy: &OcspPolicy, now: i64, failures: u32) -> i64 {
     let shift = failures.min(20);
-    now + (REPLAY << shift).min(policy.max_delay)
+    now.saturating_add((REPLAY << shift).min(policy.max_delay.max(0)))
 }
 
 /// A spread of up to [`JITTER`] seconds, from the name of the certificate: the same for the same
@@ -112,14 +114,14 @@ impl OcspUpdater {
                     Some(expires) => next_after_success(&self.policy, now, expires, true),
                     None => now,
                 };
-                self.due.insert(c.name.clone(), when + jitter(&c.name));
+                self.due.insert(c.name.clone(), when.saturating_add(jitter(&c.name)));
             }
         }
         let Some((name, when)) = self.due.iter().min_by_key(|(_, when)| **when).map(|(n, w)| (n.clone(), *w)) else {
             return 60;
         };
         if when > now {
-            return when - now;
+            return when.saturating_sub(now);
         }
         if let Some(candidate) = candidates.iter().find(|c| c.name == name) {
             self.update(candidate, now).await;
@@ -156,9 +158,9 @@ impl OcspUpdater {
                     return self.failed(c, now, UpdateStatus::Insertion, &why);
                 }
                 self.failures.remove(&c.name);
-                self.due.insert(c.name.clone(), next_after_success(&self.policy, now, good.expires(), true) + jitter(&c.name));
+                self.due.insert(c.name.clone(), next_after_success(&self.policy, now, good.expires(), true).saturating_add(jitter(&c.name)));
                 let prev = self.served.update_state(&c.name).unwrap_or_default();
-                let state = UpdateState { status: UpdateStatus::Successful, successes: prev.successes + 1, failures: prev.failures, last_update: Some(now) };
+                let state = UpdateState { status: UpdateStatus::Successful, successes: prev.successes.saturating_add(1), failures: prev.failures, last_update: Some(now) };
                 self.served.record_update(&c.name, state);
             }
             Err(Refusal::NotGood) => {
@@ -174,11 +176,11 @@ impl OcspUpdater {
     /// Records a failed request and plans the retry. The counts in the listing are all-time.
     fn failed(&mut self, c: &OcspCandidate, now: i64, status: UpdateStatus, why: &str) {
         uniproxy_rt::note!("ocsp-update {}: {why}", c.name);
-        let streak = self.failures.get(&c.name).copied().unwrap_or(0) + 1;
+        let streak = self.failures.get(&c.name).copied().unwrap_or(0).saturating_add(1);
         self.failures.insert(c.name.clone(), streak);
-        self.due.insert(c.name.clone(), next_after_failure(&self.policy, now, streak) + jitter(&c.name));
+        self.due.insert(c.name.clone(), next_after_failure(&self.policy, now, streak).saturating_add(jitter(&c.name)));
         let prev = self.served.update_state(&c.name).unwrap_or_default();
-        let state = UpdateState { status, successes: prev.successes, failures: prev.failures + 1, last_update: prev.last_update };
+        let state = UpdateState { status, successes: prev.successes, failures: prev.failures.saturating_add(1), last_update: prev.last_update };
         self.served.record_update(&c.name, state);
     }
 }

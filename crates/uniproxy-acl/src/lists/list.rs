@@ -214,23 +214,47 @@ impl List {
 
     fn insert_by_rule(&self, key: &[u8], value: &[u8]) -> Result<(), String> {
         check_entry(key, value)?;
-        let changes = self.changes();
-        let added = self.content.read(Content::added);
-        if added.bytes + key.len() + value.len() > MAX_BYTES_BY_RULES {
-            return Err(format!("rules may add no more than {MAX_BYTES_BY_RULES} bytes"));
+        let mut prepared: Option<(Vec<Way>, Ready)> = None;
+        loop {
+            // Prepare regex/pattern entries outside the `changes` mutex so compilation never blocks
+            // other writers or readers.
+            if prepared.is_none() && !self.has_key(key) {
+                let ways = self.changes().ways.clone();
+                let ready = Ready::new(key, value, &ways)?;
+                prepared = Some((ways, ready));
+            }
+            let changes = self.changes();
+            let (added, delta) = self
+                .content
+                .read(|c| (c.added(), c.set_key_bytes_delta(key, value.len())));
+            if let Some(delta) = delta {
+                if delta > 0 && added.bytes.saturating_add(delta as usize) > MAX_BYTES_BY_RULES {
+                    return Err(format!("rules may add no more than {MAX_BYTES_BY_RULES} bytes"));
+                }
+                self.content.write(|c| c.set_key(key, &value.into()));
+                return Ok(());
+            }
+            if added.bytes.saturating_add(key.len()).saturating_add(value.len()) > MAX_BYTES_BY_RULES {
+                return Err(format!("rules may add no more than {MAX_BYTES_BY_RULES} bytes"));
+            }
+            if added.entries >= MAX_BY_RULES {
+                return Err(format!("rules may add no more than {MAX_BY_RULES} entries"));
+            }
+            let ready = match prepared.take() {
+                Some((ways, ready)) if ways == changes.ways => ready,
+                _ => {
+                    let ways = changes.ways.clone();
+                    drop(changes);
+                    let ready = Ready::new(key, value, &ways)?;
+                    prepared = Some((ways, ready));
+                    continue;
+                }
+            };
+            if ready.is_regex() && added.regexes >= MAX_REGEXES_BY_RULES {
+                return Err(format!("rules may add no more than {MAX_REGEXES_BY_RULES} regular expressions"));
+            }
+            return self.content.write(|c| c.add(ready));
         }
-        if self.has_key(key) {
-            self.content.write(|c| c.set_key(key, &value.into()));
-            return Ok(());
-        }
-        let ready = Ready::new(key, value, &changes.ways)?;
-        if added.entries >= MAX_BY_RULES {
-            return Err(format!("rules may add no more than {MAX_BY_RULES} entries"));
-        }
-        if ready.is_regex() && added.regexes >= MAX_REGEXES_BY_RULES {
-            return Err(format!("rules may add no more than {MAX_REGEXES_BY_RULES} regular expressions"));
-        }
-        self.content.write(|c| c.add(ready))
     }
 
     /// Removes entries. Returns whether there were any.

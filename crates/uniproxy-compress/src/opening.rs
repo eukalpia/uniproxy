@@ -51,7 +51,7 @@ impl Policy {
         let mut types = values(headers, b"content-type");
         let fits = matches!((types.next(), types.next()), (Some(only), None) if self.content_type_allowed(only));
         let plain = values(headers, b"content-encoding").next().is_none() && !forbids_changes(headers);
-        (fits && plain && length.is_none_or(|n| n >= self.min_size)).then_some(algo)
+        (fits && plain && length.is_none_or(|n| n > 0 && n >= self.min_size)).then_some(algo)
     }
 }
 

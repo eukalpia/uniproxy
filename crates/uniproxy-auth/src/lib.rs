@@ -26,3 +26,9 @@ pub use basic::{BasicAuthError, Credentials, parse_basic};
 pub use error::ConfigError;
 pub use realm::{Realm, www_authenticate};
 pub use userlist::{Options, Userlist};
+
+/// Strict base64 decoder, exposed for fuzz targets.
+#[doc(hidden)]
+pub fn fuzz_decode_b64(input: &[u8]) -> Option<Vec<u8>> {
+    b64::decode_strict(input).ok()
+}

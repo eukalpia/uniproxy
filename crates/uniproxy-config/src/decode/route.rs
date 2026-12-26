@@ -302,7 +302,7 @@ fn is_http_url(s: &str) -> bool {
         .strip_prefix("https://")
         .or_else(|| s.strip_prefix("http://"));
     match rest {
-        Some(r) => !r.is_empty() && !s.chars().any(char::is_whitespace),
+        Some(r) => !r.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control()),
         None => false,
     }
 }

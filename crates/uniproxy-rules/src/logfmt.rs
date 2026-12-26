@@ -207,6 +207,15 @@ impl LogFmt {
         })
     }
 
+    /// Whether the format reads a fetch that may need an off-thread answer (`http_auth`,
+    /// `http_auth_group`, or an ACL check).
+    pub(crate) fn asks_async(&self) -> bool {
+        self.nodes.iter().any(|n| match &n.what {
+            What::Expr(e) => matches!(e.fetch_name(), "http_auth" | "http_auth_group" | "acl"),
+            _ => false,
+        })
+    }
+
     /// Whether it has the number of the lines written so far (`%lc`): somebody must count them then.
     pub fn counts_lines(&self) -> bool {
         self.nodes.iter().any(|n| matches!(&n.what, What::Alias(Alias::LogCount)))

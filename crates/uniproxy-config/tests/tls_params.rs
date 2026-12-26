@@ -81,6 +81,10 @@ fn a_site_that_asks_for_certificates_has_tls() {
     let of = |more: &str| format!("sites:\n  a.com:\n    to: a:1\n    client_auth: {{ ca: /etc/ca.pem }}\n    {more}\n");
     assert_error(&of("tls: off"), "tls: off");
     load(&of("http: serve")); // over plain HTTP nobody gets in
+    assert_error(
+        "listen:\n  https: off\nsites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem }\n",
+        "listen.https",
+    );
 }
 
 #[test]

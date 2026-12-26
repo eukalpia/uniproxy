@@ -12,7 +12,7 @@ use uniproxy_acl::wire::Parse;
 
 fn summary(p: &Parse<ClientHello<'_>>) -> Option<(u16, Option<Vec<u8>>)> {
     match p {
-        Parse::Complete(ch) => Some((ch.legacy_version, ch.sni.map(|s| s.to_vec()))),
+        Parse::Complete(ch) => Some((ch.legacy_version, ch.sni.as_deref().map(<[u8]>::to_vec))),
         _ => None,
     }
 }

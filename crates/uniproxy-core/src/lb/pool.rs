@@ -254,6 +254,9 @@ impl Pool {
     /// `set dynamic-cookie-key`. (A server that is just being added may still have a cookie of the key
     /// before; it is in maintenance until somebody enables it.)
     pub fn set_dynamic_key(&self, key: &[u8]) -> Result<(), &'static str> {
+        if key.is_empty() {
+            return Err("Dynamic cookie key must not be empty.");
+        }
         self.dynamic_cookies().ok_or("This backend has no cookie.")?.set_key(key);
         self.servers().iter().for_each(|server| server.refresh_cookie());
         Ok(())

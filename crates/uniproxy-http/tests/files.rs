@@ -320,7 +320,7 @@ fn a_changed_file_is_seen_soon() {
 #[test]
 fn a_file_that_is_written_over_while_it_is_sent_is_cut() {
     const LEN: usize = 24 << 20;
-    let site = Site::new("over", &[("a", &vec![b'a'; LEN]), ("b", &vec![b'a'; LEN]), ("c", &vec![b'b'; LEN])]);
+    let site = Site::new("over-mid", &[("a", &vec![b'a'; LEN]), ("b", &vec![b'a'; LEN]), ("c", &vec![b'b'; LEN])]);
     let root = site.root();
     rt::block_on(async {
         let p = site.proxy("");

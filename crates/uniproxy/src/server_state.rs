@@ -10,9 +10,7 @@
 //! without a master (`--no-supervisor`) writes the file itself, when it stops.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -137,21 +135,17 @@ fn saved(row: &ServerState) -> Saved {
     }
 }
 
-/// The whole file and how long ago it was written, or `None` when there is none. Only a regular file is read: a directory or a
-/// FIFO in its place is an error, and a FIFO is never opened.
+/// The whole file and how long ago it was written, or `None` when there is none. Opened without
+/// blocking on a FIFO and checked on the open descriptor; as root no link of another user is followed.
 fn read(path: &Path) -> Result<Option<(Vec<u8>, Duration)>, String> {
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
+    let file = match uniproxy_io::file::open_regular_read(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    if !meta.is_file() {
-        return Err("it is not a regular file".into());
-    }
+    let meta = file.metadata().map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|f| f.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| e.to_string())?;
+    file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     let age = meta.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
     Ok(Some((bytes, age)))
 }
@@ -220,43 +214,13 @@ pub(crate) fn check_dir(path: &Path) -> Result<(), String> {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
-    let probe = dir.join(format!(".uniproxy-state-check.{}", std::process::id()));
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&probe)
-        .and_then(|_| fs::remove_file(&probe))
+    uniproxy_io::file::check_dir_writable(path)
         .map_err(|e| format!("server_state.file {}: the directory {} is not writable: {e}", path.display(), dir.display()))
 }
 
-/// Writes `bytes` to `path` through a file of its own in the same directory, renamed over it. The
-/// temporary name has the pid, the time and a counter in it, so a file that a crash left behind
-/// (or one a previous start of the same pid left) never stands in its way. The file is created new,
-/// which never follows a symlink in its place, with mode 0600; a symlink at `path` is replaced.
+/// Writes `bytes` to `path` through an exclusive temporary file in the verified parent directory,
+/// renamed over it with mode 0600. A link at `path` is replaced; as root no parent link of another
+/// user is followed.
 pub(crate) fn store(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    };
-    let name = path.file_name().ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "no file name"))?;
-    let mut tries = 0;
-    let (tmp, mut file) = loop {
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let tmp = dir.join(format!(".{}.{:x}.{nanos:x}.{n:x}.tmp", name.to_string_lossy(), std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp) {
-            Ok(file) => break (tmp, file),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists && tries < 8 => tries += 1,
-            Err(e) => return Err(e),
-        }
-    };
-    // From here on the temporary file is ours: a failure leaves no file of ours behind.
-    let written = file.write_all(bytes).and_then(|()| file.sync_all()).and_then(|()| fs::rename(&tmp, path));
-    drop(file);
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    uniproxy_io::file::write_atomic_no_follow(path, bytes, 0o600, true)
 }

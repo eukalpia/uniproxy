@@ -77,11 +77,6 @@ impl<'a> Reader<'a> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
-
-    pub(crate) fn u24(&mut self) -> Step<usize> {
-        let b = self.take(3)?;
-        Ok((usize::from(b[0]) << 16) | (usize::from(b[1]) << 8) | usize::from(b[2]))
-    }
 }
 
 /// Maps a step result onto the public outcome.

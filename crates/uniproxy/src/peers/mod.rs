@@ -1,7 +1,8 @@
 //! The `peers` sections at run time: stick tables that several proxies keep the same. Each
 //! section with tables has one task for its copy, one for each member that is connected to, one
 //! for the connections that members open to this machine, and one that hands the tables to a new
-//! process at shutdown. All of them run on thread 0.
+//! process at shutdown. All of them run on a dedicated background thread (`uniproxy-peers`) so
+//! peer traffic and table expiry never block client threads.
 
 mod hub;
 mod link;
@@ -49,7 +50,7 @@ struct Section {
     teach: Duration,
 }
 
-/// Every `peers` section of the configuration that has a table, until thread 0 starts them.
+/// Every `peers` section of the configuration that has a table, until the peers thread starts them.
 pub(crate) struct Peers {
     sections: Mutex<Option<Vec<Section>>>,
     /// The snapshot `show peers` reads.
@@ -157,40 +158,44 @@ impl Peers {
         Ok((!sections.is_empty()).then(|| Peers { sections: Mutex::new(Some(sections)), shared: PeersShared::default() }))
     }
 
-    /// Starts the sections. Only thread 0 does anything.
-    pub(crate) fn run_on(&self, ctx: &ThreadCtx) {
-        if ctx.index != 0 {
-            return;
-        }
-        let Some(sections) = self.sections.lock().unwrap().take() else { return };
-        for s in sections {
-            let listen_ip = s.listen.as_ref().and_then(|(l, _)| l.local_addr().ip());
-            let names_of: Vec<String> = s.remotes.iter().map(|(n, _)| n.clone()).collect();
-            let hub = Rc::new(Hub::new(Parts {
-                name: s.name,
-                local: s.local,
-                epoch: s.epoch,
-                mirrors: s.mirrors,
-                remotes: s.remotes,
-                names: s.names,
-                member_shards: s.member_shards,
-                listen_ip,
-                tls: s.tls,
-                max_frames: s.max_frames,
-                allow: s.allow,
-                reloading: s.reloading,
-                member_list: s.member_list,
-                shared: self.shared.clone(),
-            }));
-            rt::spawn(link::bridge(hub.clone()));
-            if let Some((l, own)) = s.listen {
-                rt::spawn(link::accept(hub.clone(), l.local(&ThreadCtx { index: 0, threads: 1 })));
-                rt::spawn(link::handover(hub.clone(), own, s.teach));
+    /// Starts every peers section on its own background event-loop thread so peer sync and expiry
+    /// never compete with client-serving threads.
+    pub(crate) fn start(&self) -> std::io::Result<()> {
+        let Some(sections) = self.sections.lock().unwrap().take() else {
+            return Ok(());
+        };
+        let shared = self.shared.clone();
+        rt::beside("uniproxy-peers", move || async move {
+            for s in sections {
+                let listen_ip = s.listen.as_ref().and_then(|(l, _)| l.local_addr().ip());
+                let names_of: Vec<String> = s.remotes.iter().map(|(n, _)| n.clone()).collect();
+                let hub = Rc::new(Hub::new(Parts {
+                    name: s.name,
+                    local: s.local,
+                    epoch: s.epoch,
+                    mirrors: s.mirrors,
+                    remotes: s.remotes,
+                    names: s.names,
+                    member_shards: s.member_shards,
+                    listen_ip,
+                    tls: s.tls,
+                    max_frames: s.max_frames,
+                    allow: s.allow,
+                    reloading: s.reloading,
+                    member_list: s.member_list,
+                    shared: shared.clone(),
+                }));
+                rt::spawn(link::bridge(hub.clone()));
+                if let Some((l, own)) = s.listen {
+                    rt::spawn(link::accept(hub.clone(), l.local(&ThreadCtx { index: 0, threads: 1 })));
+                    rt::spawn(link::handover(hub.clone(), own, s.teach));
+                }
+                for name in names_of {
+                    rt::spawn(link::connect(hub.clone(), name));
+                }
             }
-            for name in names_of {
-                rt::spawn(link::connect(hub.clone(), name));
-            }
-        }
+            std::future::pending::<()>().await
+        })
     }
 }
 

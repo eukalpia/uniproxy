@@ -7,12 +7,14 @@ use uniproxy_fcgi::{
     Application, Decoder, Event, Header, HttpVersion, Request, RequestId, Status, begin_request, decode_path, end_stdin,
     parse_cgi_head, split_target, write_params,
 };
-use uniproxy_rt::AsyncStream;
-
-use super::http_probe::recv_into;
+use uniproxy_rt::{self as rt, AsyncStream};
 
 /// Most bytes of the application's STDOUT a check reads: the head and the body together.
 const STDOUT_LIMIT: usize = 64 * 1024;
+/// Most total wire bytes read across all FastCGI records of one check.
+const WIRE_LIMIT: usize = STDOUT_LIMIT * 4;
+/// Most unparsed bytes held in the FastCGI input buffer at once (a full record is <= 64 KiB + 263 B).
+const MAX_INPUT: usize = 128 * 1024;
 /// Most bytes of the CGI head.
 const HEAD_LIMIT: usize = 16 * 1024;
 /// Most header fields of the CGI head.
@@ -68,11 +70,21 @@ pub(super) async fn exchange<S: AsyncStream>(
     let mut decoder = Decoder::new(id);
     let mut stdout = Vec::new();
     let mut input: Vec<u8> = Vec::new();
+    let mut wire_bytes = 0usize;
     'reading: loop {
-        // The cap is on the whole buffer: a partial record left from before stays in it.
-        let cap = input.len() + 16 * 1024;
-        if recv_into(conn, &mut input, cap).await? == 0 {
+        let (r, buf) = conn.recv(rt::buf_pool().get()).await;
+        let n = r.map_err(|e| format!("Layer4 read error: {e}"))?;
+        if n == 0 {
             return Err("Layer4 closed before the end of the FastCGI reply".into());
+        }
+        let data = buf.as_slice();
+        wire_bytes = wire_bytes.saturating_add(data.len());
+        if wire_bytes > WIRE_LIMIT {
+            return Err("Layer7 invalid response: FastCGI reply too large".into());
+        }
+        input.extend_from_slice(data);
+        if input.len() > MAX_INPUT {
+            return Err("Layer7 invalid response: FastCGI record buffer too large".into());
         }
         while !input.is_empty() {
             let step = decoder.decode(&input).map_err(|e| format!("FastCGI reply: {e}"))?;

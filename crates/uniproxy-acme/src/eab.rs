@@ -5,7 +5,6 @@
 //! ties the new account to the credential. Only account creation needs it.
 
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::PathBuf;
 
@@ -109,9 +108,16 @@ impl EabFiles {
     }
 }
 
+/// Most bytes read from an EAB credential file.
+const MAX_EAB_FILE: u64 = 4096;
+
 /// The file's text without its final newline (and a `\r` before it). Nothing else is trimmed.
+/// Bounded and opened as a regular file so a FIFO or oversized file cannot block or exhaust memory.
 fn read_line(path: &std::path::Path) -> Result<String, Error> {
-    let text = fs::read_to_string(path).map_err(|e: io::Error| Error::Config(format!("{}: {e}", path.display())))?;
+    let raw = uniproxy_rt::file::read_whole(path, MAX_EAB_FILE)
+        .map_err(|e: io::Error| Error::Config(format!("{}: {e}", path.display())))?;
+    let text = String::from_utf8(raw)
+        .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
     let text = text.strip_suffix('\n').unwrap_or(&text);
     Ok(text.strip_suffix('\r').unwrap_or(text).to_string())
 }
@@ -226,6 +232,9 @@ mod tests {
         std::fs::remove_file(&kid).unwrap();
         let err = files.load().unwrap_err().to_string();
         assert!(err.contains("kid"), "{err}");
+        let big = dir.join("big");
+        std::fs::write(&big, vec![b'a'; 8192]).unwrap();
+        assert!(read_line(&big).is_err(), "oversized EAB file must be rejected");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

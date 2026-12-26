@@ -53,6 +53,7 @@ impl Connection {
                 !end_stream,
                 true,
                 head_request,
+                0,
             ))),
         );
         self.out.push_back(crate::event::Output::Open { stream });
@@ -190,6 +191,17 @@ impl Connection {
                 }
                 Err(SendError::StreamNotOpen)
             }
+        }
+    }
+
+    /// Cancels a request stream that was rejected as malformed, counting toward own-reset and
+    /// glitch limits so repeated bad requests close the connection.
+    pub fn reject_stream(&mut self, stream: u64, code: ErrorCode, now: u64) {
+        if self.closed.is_some() {
+            return;
+        }
+        if let Some(Slot::Request(r)) = self.streams.remove(&stream) {
+            let _ = self.stream_error(stream, &r, code, false, now);
         }
     }
 

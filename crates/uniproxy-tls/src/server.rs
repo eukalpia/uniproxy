@@ -1,5 +1,6 @@
 //! Server side: TLS termination for accepted TCP connections.
 
+use std::cell::Cell;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,13 +63,16 @@ pub fn server_config_client_auth(
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = client_verifier(provider.clone(), &ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None }, true)?;
+    let auth = ClientAuthPem { ca_pem, required, crl_pem: None, verify_pem: None };
+    let verifier = client_verifier(provider.clone(), &auth, true)?;
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_client_cert_verifier(verifier)
         .with_cert_resolver(Arc::new(Presenter::new(resolver, &[])));
     cfg.alpn_protocols = crate::alpn_challenge::with_protocol(alpn);
-    cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
+    let lifetime = Duration::from_secs(24 * 3600);
+    cfg.ticketer = Arc::new(Random::new(Rules::of(Some(&auth), &[]), lifetime)?);
+    cfg.session_storage = Arc::new(SessionCache::new(20_000, lifetime));
     Ok(Arc::new(cfg))
 }
 
@@ -172,7 +176,7 @@ fn assemble(
     crate::cert_compression::set(&mut cfg, params.cert_compression);
     cfg.max_fragment_size = params.max_record.map(|n| usize::from(n) + RECORD_HEADER);
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
-    let (rules, lifetime) = (Rules::of(client.as_ref()), params.session_lifetime.min(WEEK));
+    let (rules, lifetime) = (Rules::of(client.as_ref(), &params.client_sigalgs), params.session_lifetime.min(WEEK));
     if params.tickets {
         cfg.ticketer = match params.ticket_keys.clone() {
             Some(keys) => Arc::new(OfFile { keys, rules, lifetime }),
@@ -224,7 +228,8 @@ pub(crate) fn client_verifier(
     if !ca_names {
         builder = builder.clear_root_hint_subjects();
     }
-    builder.build().map_err(|e| Error::Roots(e.to_string()))
+    let verifier = builder.build().map_err(|e| Error::Roots(e.to_string()))?;
+    Ok(Arc::new(crate::sigalgs::NotingExpiry::new(verifier)))
 }
 
 /// A server-side TLS connection on top of an accepted [`TcpStream`].
@@ -306,7 +311,10 @@ impl TlsStream {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
             let cfg = choose(accepted.client_hello().server_name());
-            let (conn, cert) = Presented::by(|| accepted.into_connection(cfg));
+            let cert_expiry = Cell::new(None);
+            let (conn, cert) = crate::tickets::with_cert_expiry(&cert_expiry, || {
+                Presented::by(|| accepted.into_connection(cfg))
+            });
             let conn = match conn {
                 Ok(c) => c,
                 Err((e, mut alert)) => {
@@ -317,7 +325,12 @@ impl TlsStream {
                 }
             };
             let hello = keep_hello.then(|| exact_hello(hello));
-            let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)).presenting(cert).with_hello(hello));
+            let eng = Box::new(
+                Engine::new(tcp, rustls::Connection::from(conn))
+                    .presenting(cert)
+                    .with_cert_expiry(cert_expiry.get())
+                    .with_hello(hello),
+            );
             eng.handshake().await?;
             Ok(eng)
         });

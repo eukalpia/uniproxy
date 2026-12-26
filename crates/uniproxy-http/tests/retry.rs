@@ -281,3 +281,63 @@ fn a_client_that_leaves_during_the_retry_wait_ends_the_wait() {
     let total: u64 = fields[2].parse().unwrap();
     assert!(total < 1000, "the retry wait ended with the client: {}", lines[0]);
 }
+
+#[test]
+fn retried_status_and_junk_responses_report_to_passive_health() {
+    rt::block_on(async {
+        for (mode, bad_reply) in [
+            ("503", status_503("bad")),
+            ("junk-response", b"NOT-HTTP\r\n\r\n".to_vec()),
+        ] {
+            let b0 = backend(move |s| {
+                if s.head.starts_with("GET /up ") {
+                    ok("up")
+                } else {
+                    bad_reply.clone()
+                }
+            });
+            let b1 = backend(|_| ok("b1"));
+            let yaml = format!(
+                "sites:\n  a.test:\n    balance: first\n    health: {{ path: /up, every: 1h }}\n    retry_on: [{mode}]\n    to:\n      - {{ addr: \"{}\", check: {{ observe: layer7, error_limit: 1, on_error: mark-down }} }}\n      - {{ addr: \"{}\", backup: true }}\n",
+                b0.addr, b1.addr
+            );
+            let svc = service(&yaml, opts());
+            check_servers(&svc);
+            let p = front(&svc, None);
+            let (r1, r2) = client(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let r1 = one(p, &get()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let r2 = one(p, &get()).unwrap();
+                (r1, r2)
+            })
+            .await;
+            assert_eq!((r1.status, r2.status), (200, 200), "{mode}");
+            let app_hits = b0.seen.borrow().iter().filter(|s| !s.head.starts_with("GET /up ")).count();
+            assert_eq!(app_hits, 1, "{mode}: b0 should be marked down after the retried failure");
+            let b1_hits = b1.seen.borrow().iter().filter(|s| !s.head.starts_with("GET /up ")).count();
+            assert_eq!(b1_hits, 2, "{mode}");
+        }
+    });
+}
+
+#[test]
+fn non_idempotent_post_is_not_retried_under_default_conn_failure_or_disable_l7_retry() {
+    rt::block_on(async {
+        let dead = closing_backend();
+        let live = backend(|_| ok("live"));
+        let default_p = proxy(&two(&dead.to_string(), live.addr, ""), opts());
+        let disabled_p = proxy(
+            &two(
+                &dead.to_string(),
+                live.addr,
+                "    retry_on: [empty-response]\n    http_request: [\"disable-l7-retry\"]\n",
+            ),
+            opts(),
+        );
+        let post = b"POST /pay HTTP/1.1\r\nHost: a.test\r\nContent-Length: 4\r\n\r\n100$";
+        let (a, b) = client(move || (one(default_p, post).unwrap(), one(disabled_p, post).unwrap())).await;
+        assert_eq!((a.status, b.status), (502, 502));
+        assert_eq!(live.seen.borrow().len(), 0);
+    });
+}

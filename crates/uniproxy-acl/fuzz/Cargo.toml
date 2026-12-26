@@ -37,3 +37,24 @@ path = "fuzz_targets/converters.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mqtt"
+path = "fuzz_targets/mqtt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_jwt"
+path = "fuzz_targets/json_jwt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proto_ip"
+path = "fuzz_targets/proto_ip.rs"
+test = false
+doc = false
+bench = false

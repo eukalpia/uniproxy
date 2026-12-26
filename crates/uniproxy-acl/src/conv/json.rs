@@ -1,6 +1,5 @@
 //! JSON converters: `json`, `json_query`, and the JWT header and payload extraction.
 
-use super::encode::b64_url_decode;
 use super::{Data, PrepEnv, Prepared, Scratch, arg_literal, bytes_of, int_out, str_out};
 
 use crate::ctx::Ctx;
@@ -312,7 +311,11 @@ pub(super) fn c_json_query<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut
 /// The decoded first (header) or second (payload) segment of a compact JWT.
 fn jwt_segment(token: &[u8], index: usize) -> Option<Vec<u8>> {
     let seg = token.split(|&c| c == b'.').nth(index)?;
-    b64_url_decode(seg)
+    // Cap before allocating the decoded buffer so an oversized segment cannot blow up memory.
+    if seg.len() > MAX_DOC / 3 * 4 + 4 || seg.contains(&b'=') {
+        return None;
+    }
+    super::jwt::canonical(seg)
 }
 
 fn jwt_query<'s>(s: Sample<'s>, p: &Prepared, index: usize) -> Option<Sample<'s>> {

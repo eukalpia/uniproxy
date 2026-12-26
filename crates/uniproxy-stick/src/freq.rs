@@ -42,6 +42,9 @@ pub struct FreqCounter {
     period_ms: u64,
     /// Start of the current bucket (ms). Bit 63 is the rotation lock.
     tick: AtomicU64,
+    /// Generation bumped while `ROTATING` is held, so readers retry if a snapshot
+    /// overwrites the buckets with the same `tick` value.
+    seq: AtomicU64,
     /// Events in the current bucket.
     curr: AtomicU64,
     /// Events in the previous bucket.
@@ -62,6 +65,7 @@ impl FreqCounter {
         Self {
             period_ms,
             tick: AtomicU64::new(0),
+            seq: AtomicU64::new(0),
             curr: AtomicU64::new(0),
             prev: AtomicU64::new(0),
         }
@@ -79,6 +83,7 @@ impl FreqCounter {
 
     /// Records `n` events at time `now_ms`.
     pub fn add(&self, now_ms: u64, n: u64) {
+        let now_ms = now_ms & !ROTATING;
         let t = self.tick.load(Ordering::Acquire);
         if t & ROTATING == 0 && now_ms.saturating_sub(t) < self.period_ms {
             self.curr.fetch_add(n, Ordering::Relaxed);
@@ -90,6 +95,7 @@ impl FreqCounter {
     /// Slow path: the bucket must rotate (or a rotation is in progress).
     #[cold]
     fn add_slow(&self, now_ms: u64, n: u64) {
+        let now_ms = now_ms & !ROTATING;
         let p = self.period_ms;
         loop {
             let t = self.tick.load(Ordering::Acquire);
@@ -111,23 +117,26 @@ impl FreqCounter {
             }
             // The rotation bit is visible before any bucket write below.
             fence(Ordering::Release);
-            let mut start = t + p;
+            let mut start = t.saturating_add(p);
             // Swapping in `n` keeps concurrent fetch_adds, each lands in exactly one bucket.
             let mut prev = self.curr.swap(n, Ordering::Relaxed);
-            if now_ms.saturating_sub(start) >= p {
+            if start & ROTATING != 0 || now_ms.saturating_sub(start) >= p {
                 // Idle for two or more periods: the old bucket is outside the window.
                 prev = 0;
                 start = now_ms;
             }
             self.prev.store(prev, Ordering::Relaxed);
-            self.tick.store(start, Ordering::Release);
+            self.seq.fetch_add(1, Ordering::Release);
+            // Top bit is the rotation flag; clearing it ensures no timestamp locks the counter.
+            self.tick.store(start & !ROTATING, Ordering::Release);
             return;
         }
     }
 
-    /// Consistent `(bucket start, prev, curr)` read, retried across rotations.
+    /// Consistent `(bucket start, prev, curr)` read, retried across rotations and snapshots.
     fn load(&self) -> (u64, u64, u64) {
         loop {
+            let s1 = self.seq.load(Ordering::Acquire);
             let t1 = self.tick.load(Ordering::Acquire);
             if t1 & ROTATING != 0 {
                 hint::spin_loop();
@@ -136,9 +145,9 @@ impl FreqCounter {
             let prev = self.prev.load(Ordering::Relaxed);
             let curr = self.curr.load(Ordering::Relaxed);
             fence(Ordering::Acquire);
-            let t2 = self.tick.load(Ordering::Relaxed);
-            // `tick` only increases on rotation, so equal values mean no rotation.
-            if t1 == t2 {
+            let t2 = self.tick.load(Ordering::Acquire);
+            let s2 = self.seq.load(Ordering::Relaxed);
+            if t1 == t2 && s1 == s2 {
                 return (t1, prev, curr);
             }
         }
@@ -147,6 +156,7 @@ impl FreqCounter {
     /// Sliding-window total scaled by the period: `rate * period_ms`, one event
     /// counts `period_ms`.
     pub fn total(&self, now_ms: u64) -> u64 {
+        let now_ms = now_ms & !ROTATING;
         let (start, prev, curr) = self.load();
         total_at(self.period_ms, now_ms.saturating_sub(start), prev, curr)
     }
@@ -163,6 +173,7 @@ impl FreqCounter {
     /// The total is continuous and non-increasing in time, so the answer is found
     /// by solving the linear pieces, with no search. Used for `Retry-After`.
     pub fn ms_until_total_at_most(&self, now_ms: u64, target: u64) -> u64 {
+        let now_ms = now_ms & !ROTATING;
         let p = self.period_ms;
         let (start, prev, curr) = self.load();
         let e = now_ms.saturating_sub(start);
@@ -227,8 +238,10 @@ impl FreqCounter {
             }
             hint::spin_loop();
         }
+        fence(Ordering::Release);
         self.curr.store(u64::from(s.curr), Ordering::Relaxed);
         self.prev.store(u64::from(s.prev), Ordering::Relaxed);
+        self.seq.fetch_add(1, Ordering::Release);
         // The top bit is the rotation flag: a tick that has it would stop every reader.
         self.tick.store(s.tick_ms & !ROTATING, Ordering::Release);
     }
@@ -239,6 +252,7 @@ impl FreqCounter {
     /// total is `prev * period`, so a single event reads as one per period instead of
     /// flapping to zero.
     pub fn total_flap(&self, now_ms: u64) -> u64 {
+        let now_ms = now_ms & !ROTATING;
         // Transcription of `_freq_ctr_total_from_values` with pend = -1, signed like the C.
         let p = i128::from(self.period_ms);
         let (start, prev, curr) = self.load();

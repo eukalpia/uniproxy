@@ -188,25 +188,20 @@ fn is_absolute_form(target: &[u8]) -> bool {
     scheme_ok && !authority.is_empty() && check_host(authority).is_ok() && after.first() != Some(&b'?')
 }
 
-/// The proxy routes on `Host`, so anything two components could read differently is
-/// rejected: only `reg-name` made of ALPHA / DIGIT / "-" / "." / "_" / "~", an IPv4
-/// address, or a bracketed IPv6 literal, then an optional port 0..=65535. No
-/// percent-encoding, sub-delims (",", ";", ...), userinfo, or whitespace. An empty value
-/// is allowed (RFC 9112 3.2, for targets without an authority).
-pub fn check_host(value: &[u8]) -> Result<(), H1Error> {
+/// Parses `host [ ":" port ]`, requiring a valid IPv6 literal inside brackets,
+/// reg-name characters otherwise, and a numeric port in `0..=65535`.
+fn split_host_port(value: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
     if value.is_empty() {
-        return Ok(());
+        return None;
     }
     let (host, port) = if value[0] == b'[' {
-        let close = value.iter().position(|&b| b == b']').ok_or(H1Error::InvalidHost)?;
-        let inner = &value[1..close];
-        if inner.is_empty() || !inner.iter().all(|&b| b.is_ascii_hexdigit() || b == b':' || b == b'.') {
-            return Err(H1Error::InvalidHost);
-        }
+        let close = value.iter().position(|&b| b == b']')?;
+        let inner = std::str::from_utf8(&value[1..close]).ok()?;
+        inner.parse::<std::net::Ipv6Addr>().ok()?;
         match &value[close + 1..] {
             [] => (&value[..=close], None),
             [b':', port @ ..] => (&value[..=close], Some(port)),
-            _ => return Err(H1Error::InvalidHost),
+            _ => return None,
         }
     } else {
         match value.iter().position(|&b| b == b':') {
@@ -218,45 +213,36 @@ pub fn check_host(value: &[u8]) -> Result<(), H1Error> {
         && (host.is_empty()
             || !host.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')))
     {
-        return Err(H1Error::InvalidHost);
+        return None;
     }
     if let Some(port) = port {
         let digits_ok = !port.is_empty() && port.len() <= 5 && port.iter().all(u8::is_ascii_digit);
         if !digits_ok || port.iter().fold(0u32, |a, &d| a * 10 + u32::from(d - b'0')) > 65_535 {
-            return Err(H1Error::InvalidHost);
+            return None;
         }
     }
-    Ok(())
+    Some((host, port))
+}
+
+/// The proxy routes on `Host`, so anything two components could read differently is
+/// rejected: only `reg-name` made of ALPHA / DIGIT / "-" / "." / "_" / "~", an IPv4
+/// address, or a bracketed IPv6 literal, then an optional port 0..=65535. No
+/// percent-encoding, sub-delims (",", ";", ...), userinfo, or whitespace. An empty value
+/// is allowed (RFC 9112 3.2, for targets without an authority).
+pub fn check_host(value: &[u8]) -> Result<(), H1Error> {
+    if value.is_empty() || split_host_port(value).is_some() {
+        Ok(())
+    } else {
+        Err(H1Error::InvalidHost)
+    }
 }
 
 /// `host ":" port` with an optional bracketed IPv6 host. The port is 1 to 5 digits and at most 65535.
 fn validate_authority(target: &[u8]) -> Result<(), H1Error> {
-    let colon = target
-        .iter()
-        .rposition(|&b| b == b':')
-        .ok_or(H1Error::InvalidTarget)?;
-    let host = &target[..colon];
-    let port = &target[colon + 1..];
-    if host.is_empty() {
-        return Err(H1Error::InvalidTarget);
+    match split_host_port(target) {
+        Some((_, Some(_))) => Ok(()),
+        _ => Err(H1Error::InvalidTarget),
     }
-    let host_bytes_ok = host
-        .iter()
-        .all(|&b| b.is_ascii_alphanumeric() || b"-._~%!$&'()*+,;=[]:".contains(&b));
-    let ipv6_ok = !host.contains(&b':') || host.first() == Some(&b'[');
-    if !host_bytes_ok || !ipv6_ok {
-        return Err(H1Error::InvalidTarget);
-    }
-    if port.is_empty() || port.len() > 5 || !port.iter().all(u8::is_ascii_digit) {
-        return Err(H1Error::InvalidTarget);
-    }
-    let port_value = port
-        .iter()
-        .fold(0u32, |acc, &d| acc * 10 + u32::from(d - b'0'));
-    if port_value > 65_535 {
-        return Err(H1Error::InvalidTarget);
-    }
-    Ok(())
 }
 
 /// Maps a version token to [`Version`]. Only `HTTP/1.0` and `HTTP/1.1` are accepted.

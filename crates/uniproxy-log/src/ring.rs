@@ -218,7 +218,14 @@ impl LogHandle {
             ring.dropped.fetch_add(1, Relaxed);
             return;
         }
+        struct BusyGuard<'a>(&'a Cell<bool>);
+        impl Drop for BusyGuard<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
         self.busy.set(true);
+        let _busy = BusyGuard(&self.busy);
         let mut lb = LineBuf {
             target: Target::Ring(RingCursor::new(
                 ring,
@@ -235,7 +242,7 @@ impl LogHandle {
         }
         f(&mut lb);
         lb.put(b"\n");
-        self.busy.set(false);
+        drop(_busy);
         let Target::Ring(cur) = lb.target else {
             unreachable!("log() always formats into the ring");
         };

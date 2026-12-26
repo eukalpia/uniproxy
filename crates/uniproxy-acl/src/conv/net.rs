@@ -103,7 +103,7 @@ pub(super) fn ip_header_length(b: &[u8]) -> usize {
     match b.first().map(|v| v >> 4) {
         Some(4) => {
             let len = usize::from(b[0] & 0xf) * 4;
-            if b.len() < len { 0 } else { len }
+            if len < 20 || b.len() < len { 0 } else { len }
         }
         Some(6) => ipv6_walk(b).map_or(0, |(len, _)| len),
         _ => 0,

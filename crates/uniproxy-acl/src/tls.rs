@@ -9,36 +9,58 @@
 //! the first ClientHello of the stream is read, and SSLv2-compatible hellos are not parsed. The
 //! parser never panics: every read goes through [`Reader`](crate::wire).
 
+use std::borrow::Cow;
+
 use crate::wire::{Parse, Reader, Step, Stop, outcome};
 
 /// The content of a complete ClientHello that the fetches use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientHello<'a> {
     /// `legacy_version` of the hello: 0x0300 (SSL 3.0) to 0x0303 (TLS 1.2, and TLS 1.3 clients).
     pub legacy_version: u16,
     /// The first `host_name` of the `server_name` extension, if the client sent one.
-    pub sni: Option<&'a [u8]>,
+    pub sni: Option<Cow<'a, [u8]>>,
     /// The data of the ALPN extension: the protocol name list (see [`alpn_names`]).
-    pub alpn: Option<&'a [u8]>,
+    pub alpn: Option<Cow<'a, [u8]>>,
     /// The client sent the elliptic curves extension (type 10), `req.ssl_ec_ext`.
     pub ec_ext: bool,
     /// The SessionTicket extension (type 35): the length of its data, when it is present.
     pub ticket_len: Option<usize>,
     /// The cipher suites the client offers, two bytes each (`req.ssl_cipherlist`).
-    pub cipher_suites: &'a [u8],
+    pub cipher_suites: Cow<'a, [u8]>,
     /// The supported groups list (`req.ssl_supported_groups`); `None` if the extension is absent
     /// or its list does not fit.
-    pub supported_groups: Option<&'a [u8]>,
+    pub supported_groups: Option<Cow<'a, [u8]>>,
     /// The signature algorithms list (`req.ssl_sigalgs`); `None` as for the groups.
-    pub sigalgs: Option<&'a [u8]>,
+    pub sigalgs: Option<Cow<'a, [u8]>>,
     /// The data of the key_share extension (type 51), read by [`keyshare_groups`].
-    pub keyshare: Option<&'a [u8]>,
+    pub keyshare: Option<Cow<'a, [u8]>>,
     /// The extensions block as sent, without its length (`ssl_fc_extlist_bin` reads its types).
-    pub extensions: &'a [u8],
+    pub extensions: Cow<'a, [u8]>,
     /// The point formats list (`ssl_fc_ecformats_bin`); `None` if absent or not fitting.
-    pub ec_formats: Option<&'a [u8]>,
+    pub ec_formats: Option<Cow<'a, [u8]>>,
     /// The supported versions list (`ssl_fc_supported_versions_bin`); `None` as for the formats.
-    pub supported_versions: Option<&'a [u8]>,
+    pub supported_versions: Option<Cow<'a, [u8]>>,
+}
+
+impl ClientHello<'_> {
+    fn into_owned(self) -> ClientHello<'static> {
+        let own = |c: Cow<'_, [u8]>| Cow::Owned(c.into_owned());
+        ClientHello {
+            legacy_version: self.legacy_version,
+            sni: self.sni.map(own),
+            alpn: self.alpn.map(own),
+            ec_ext: self.ec_ext,
+            ticket_len: self.ticket_len,
+            cipher_suites: own(self.cipher_suites),
+            supported_groups: self.supported_groups.map(own),
+            sigalgs: self.sigalgs.map(own),
+            keyshare: self.keyshare.map(own),
+            extensions: own(self.extensions),
+            ec_formats: self.ec_formats.map(own),
+            supported_versions: self.supported_versions.map(own),
+        }
+    }
 }
 
 /// The extensions the fetches read, from one pass over the block.
@@ -57,6 +79,8 @@ struct Extensions<'a> {
 
 /// Maximum length of a TLS record payload (RFC 8446 section 5.1, 2^14).
 const MAX_RECORD: usize = 1 << 14;
+/// Maximum reassembled handshake message size (4 full TLS records, matching `uniproxy-tls`).
+const MAX_HELLO_MSG: usize = 4 * MAX_RECORD;
 const CONTENT_HANDSHAKE: u8 = 22;
 const HANDSHAKE_CLIENT_HELLO: u8 = 1;
 const EXT_SERVER_NAME: u16 = 0;
@@ -81,8 +105,11 @@ pub fn handshake_type(buf: &[u8]) -> Parse<u8> {
     outcome(parse_hello_type(buf))
 }
 
-fn parse_hello(buf: &[u8]) -> Step<ClientHello<'_>> {
-    let mut r = Reader::stream(buf);
+fn u24(bytes: &[u8]) -> usize {
+    (usize::from(bytes[0]) << 16) | (usize::from(bytes[1]) << 8) | usize::from(bytes[2])
+}
+
+fn read_record_header<'a>(r: &mut Reader<'a>) -> Step<usize> {
     if r.u8()? != CONTENT_HANDSHAKE {
         return Err(Stop::Invalid);
     }
@@ -94,20 +121,59 @@ fn parse_hello(buf: &[u8]) -> Step<ClientHello<'_>> {
     if !(1..=MAX_RECORD).contains(&record_len) {
         return Err(Stop::Invalid);
     }
+    Ok(record_len)
+}
+
+fn parse_hello(buf: &[u8]) -> Step<ClientHello<'_>> {
+    let mut r = Reader::stream(buf);
+    let record_len = read_record_header(&mut r)?;
     // The whole record must be here: the hello cannot be read from a cut record.
     let record = r.take(record_len)?;
 
-    let mut body = Reader::frame(record);
-    if body.u8()? != HANDSHAKE_CLIENT_HELLO {
-        return Err(Stop::Invalid);
+    // Fast path: the entire ClientHello fits in one TLS record (no allocation).
+    if record.len() >= 4 {
+        if record[0] != HANDSHAKE_CLIENT_HELLO {
+            return Err(Stop::Invalid);
+        }
+        let total = 4 + u24(&record[1..4]);
+        if total > MAX_HELLO_MSG || record.len() > total {
+            return Err(Stop::Invalid);
+        }
+        if record.len() == total {
+            return parse_hello_body(&record[4..]);
+        }
     }
-    let hs_len = body.u24()?;
-    // One handshake message fills the record. A hello spread over records is not read.
-    if hs_len + 4 != record_len {
-        return Err(Stop::Invalid);
+
+    // Slow path (RFC 8446 section 5.1): a ClientHello fragmented across consecutive
+    // handshake records is reassembled up to MAX_HELLO_MSG.
+    let mut assembled = Vec::with_capacity(record.len());
+    assembled.extend_from_slice(record);
+    loop {
+        if assembled.len() >= 4 {
+            if assembled[0] != HANDSHAKE_CLIENT_HELLO {
+                return Err(Stop::Invalid);
+            }
+            let total = 4 + u24(&assembled[1..4]);
+            if total > MAX_HELLO_MSG || assembled.len() > total {
+                return Err(Stop::Invalid);
+            }
+            if assembled.len() == total {
+                return Ok(parse_hello_body(&assembled[4..])?.into_owned());
+            }
+        }
+        let next_len = read_record_header(&mut r)?;
+        if assembled.len() + next_len > MAX_HELLO_MSG {
+            return Err(Stop::Invalid);
+        }
+        if assembled.len() >= 4 {
+            let total = 4 + u24(&assembled[1..4]);
+            if assembled.len() + next_len > total {
+                return Err(Stop::Invalid);
+            }
+        }
+        let next = r.take(next_len)?;
+        assembled.extend_from_slice(next);
     }
-    let hello = body.take(hs_len)?;
-    parse_hello_body(hello)
 }
 
 fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
@@ -145,17 +211,17 @@ fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
     };
     Ok(ClientHello {
         legacy_version,
-        sni: ext.sni,
-        alpn: ext.alpn,
+        sni: ext.sni.map(Cow::Borrowed),
+        alpn: ext.alpn.map(Cow::Borrowed),
         ec_ext: ext.ec_ext,
         ticket_len: ext.ticket_len,
-        cipher_suites,
-        supported_groups: ext.supported_groups,
-        sigalgs: ext.sigalgs,
-        keyshare: ext.keyshare,
-        extensions: block,
-        ec_formats: ext.ec_formats,
-        supported_versions: ext.supported_versions,
+        cipher_suites: Cow::Borrowed(cipher_suites),
+        supported_groups: ext.supported_groups.map(Cow::Borrowed),
+        sigalgs: ext.sigalgs.map(Cow::Borrowed),
+        keyshare: ext.keyshare.map(Cow::Borrowed),
+        extensions: Cow::Borrowed(block),
+        ec_formats: ext.ec_formats.map(Cow::Borrowed),
+        supported_versions: ext.supported_versions.map(Cow::Borrowed),
     })
 }
 
@@ -296,21 +362,35 @@ fn parse_server_name(data: &[u8]) -> Step<Option<&[u8]>> {
 
 fn parse_hello_type(buf: &[u8]) -> Step<u8> {
     let mut r = Reader::stream(buf);
-    if r.u8()? != CONTENT_HANDSHAKE {
+    let mut rec_rem = read_record_header(&mut r)?;
+    // Reassemble the 4-byte handshake header (type + 24-bit length), even if split across records.
+    let mut hdr = [0u8; 4];
+    let mut got = 0usize;
+    while got < 4 {
+        if rec_rem == 0 {
+            rec_rem = read_record_header(&mut r)?;
+        }
+        let take = (4 - got).min(rec_rem);
+        hdr[got..got + take].copy_from_slice(r.take(take)?);
+        got += take;
+        rec_rem -= take;
+    }
+    let msg_type = hdr[0];
+    let hs_len = u24(&hdr[1..4]);
+    if hs_len + 4 > MAX_HELLO_MSG {
         return Err(Stop::Invalid);
     }
-    if r.u8()? != 3 {
-        return Err(Stop::Invalid);
+    // HAProxy waits for the whole handshake message before reporting its type.
+    let mut need = hs_len;
+    let in_cur = need.min(rec_rem);
+    r.take(in_cur)?;
+    need -= in_cur;
+    while need > 0 {
+        let next_len = read_record_header(&mut r)?;
+        let take = need.min(next_len);
+        r.take(take)?;
+        need -= take;
     }
-    let _minor = r.u8()?;
-    let record_len = usize::from(r.u16()?);
-    if !(4..=MAX_RECORD).contains(&record_len) {
-        return Err(Stop::Invalid);
-    }
-    let msg_type = r.u8()?;
-    let hs_len = r.u24()?;
-    // HAProxy waits for the whole handshake message before it reports its type.
-    r.take(hs_len)?;
     Ok(msg_type)
 }
 
@@ -330,5 +410,12 @@ mod tests {
         assert_eq!(handshake_type(&buf), Parse::Partial);
         let buf = [0x16, 3, 3, 0, 10, 1, 0, 0, 6, 0, 0, 0, 0, 0, 0];
         assert_eq!(handshake_type(&buf), Parse::Complete(1));
+    }
+
+    #[test]
+    fn handshake_type_refuses_length_beyond_its_record() {
+        // Record length 4 cannot hold a 6-byte handshake body; it is invalid immediately, not partial.
+        let buf = [0x16, 3, 3, 0, 4, 1, 0, 0, 6, 0, 0, 0, 0, 0, 0];
+        assert_eq!(handshake_type(&buf), Parse::Invalid);
     }
 }

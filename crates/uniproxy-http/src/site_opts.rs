@@ -169,11 +169,12 @@ impl CaptureSlots {
 }
 
 /// The id of a request: the `unique_id` format rendered against the request as it is
-/// when the rules start.
+/// when the rules start. Control bytes are removed so the id is safe in headers and logs.
 pub(crate) fn render_unique_id(u: &UniqueIdRt, ctx: &dyn Ctx) -> Vec<u8> {
     let mut out = Vec::new();
     let mut scratch = Scratch::default();
     u.fmt.render(ctx, &RuleInfo(ctx), &mut scratch, &mut out);
+    out.retain(|&b| b >= 0x20 && b != 0x7f);
     out
 }
 

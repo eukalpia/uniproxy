@@ -60,7 +60,7 @@ pub(crate) fn check(msg: &Message, qname: &Name, qtype: u16) -> Result<Answers, 
     let mut current = qname.clone();
     let mut hops = 0usize;
     while let Some(target) = msg.answers.iter().find_map(|rr| match &rr.data {
-        RData::Cname(t) if rr.name == current => Some(t.clone()),
+        RData::Cname(t) if rr.name == current && rr.class == CLASS_IN => Some(t.clone()),
         _ => None,
     }) {
         hops += 1;

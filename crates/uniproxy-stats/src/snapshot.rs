@@ -138,6 +138,19 @@ pub struct ServerStats {
     pub traffic: Traffic,
 }
 
+impl ServerStats {
+    /// Status word as HAProxy reports it (`MAINT`, `DRAIN`, `UP`, or `DOWN`).
+    /// `MAINT` takes precedence over health checks; `DRAIN` applies while the server is up.
+    pub fn status(&self) -> &'static str {
+        match self.admin {
+            Admin::Maint => "MAINT",
+            Admin::Drain if self.up => "DRAIN",
+            _ if self.up => "UP",
+            _ => "DOWN",
+        }
+    }
+}
+
 /// A consistent-enough copy of all statistics at one moment. Owned and `Send`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {

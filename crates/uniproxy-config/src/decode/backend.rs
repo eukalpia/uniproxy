@@ -1,7 +1,5 @@
 //! Бэкенды: адреса, веса, TLS к бэкенду.
 
-use std::path::PathBuf;
-
 use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
@@ -56,9 +54,9 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node, base: BackendTls) -
         (t.cert, t.key) = (None, None);
     }
     if let Some(e) = get(entries, "ca") {
-        match text(d, &e.value) {
-            Some(p) if p.starts_with('/') || p.starts_with('.') || !p.is_empty() => t.ca = Some(PathBuf::from(p)),
-            _ => ok = false,
+        match path_text(d, &e.value) {
+            Some(p) => t.ca = Some(p),
+            None => ok = false,
         }
     }
     if let Some(e) = get(entries, "sni") {

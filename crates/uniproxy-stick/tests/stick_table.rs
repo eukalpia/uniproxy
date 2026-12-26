@@ -469,3 +469,97 @@ fn a_remote_lifetime_is_capped_by_the_table_expiry() {
     assert_eq!(t.purge(1000), 1, "the table's expiry, not the peer's");
     assert!(t.is_empty());
 }
+
+#[test]
+fn small_table_on_many_threads_keeps_distinct_keys_without_premature_eviction() {
+    // 100-entry table across 16 threads must not shatter into 64 1-entry shards.
+    let small = StickTable::new(
+        schema(100, 60_000, false, false, vec![(DataType::HttpReqCnt, None)]),
+        16,
+    )
+    .unwrap();
+    assert_eq!(small.shards(), 1);
+    for i in 0..50u32 {
+        small.lookup_or_insert(&ip(i), 0).unwrap().on_http_req(0);
+    }
+    assert_eq!(small.len(), 50);
+    for i in 0..50u32 {
+        let e = small.lookup(&ip(i)).unwrap().expect("key must not be evicted");
+        assert_eq!(e.get(DataType::HttpReqCnt, 0), Some(Value::Uint(1)));
+    }
+
+    // Honest heavy table still fans out across all 4 * threads shards.
+    let large = StickTable::new(
+        schema(8192, 60_000, false, false, vec![(DataType::HttpReqCnt, None)]),
+        16,
+    )
+    .unwrap();
+    assert_eq!(large.shards(), 64);
+    assert_eq!(large.capacity(), 8192);
+}
+
+#[test]
+fn purge_some_bounds_work_over_pinned_entries_and_handles_max_timestamp() {
+    let t = StickTable::with_shards(
+        schema(2000, 1000, false, false, vec![(DataType::HttpReqCnt, None)]),
+        1,
+    )
+    .unwrap();
+    let guards: Vec<_> = (0..500u32).map(|i| t.track(&ip(i), 0).unwrap()).collect();
+    // 500 pinned entries expire at 1000, followed by 50 unpinned entries expiring at 1000.
+    for i in 500..550u32 {
+        t.lookup_or_insert(&ip(i), 0).unwrap();
+    }
+    // A single budgeted purge must not scan past its budget into the unpinned tail.
+    assert_eq!(t.purge_some(1000, 10), 0);
+    assert_eq!(t.len(), 550);
+
+    // Full purge at u64::MAX must terminate instead of spinning on pinned entries.
+    assert_eq!(t.purge(u64::MAX), 50);
+    assert_eq!(t.len(), 500);
+    drop(guards);
+}
+
+#[test]
+fn lookup_live_treats_expired_entries_as_absent_and_keeps_pinned_and_live_ones() {
+    let t = StickTable::with_shards(
+        schema(4096, 1000, false, true, vec![(DataType::Gpt0, None)]),
+        4,
+    )
+    .unwrap();
+    t.lookup_or_insert(&ip(1), 0).unwrap().set_gpt(0, 7, 0);
+    let pin = t.track(&ip(2), 0).unwrap();
+    pin.set_gpt(0, 9, 0);
+
+    // Live entry is returned without touching its expiry.
+    let e = t.lookup_live(&ip(1), 999).unwrap().expect("still live at 999");
+    assert_eq!(e.get(DataType::Gpt0, 999), Some(Value::Uint(7)));
+    assert_eq!(e.expire_at(), 1000);
+
+    // Once expired, an unpinned entry is absent and lazily removed from both table and update log.
+    assert!(t.lookup_live(&ip(1), 1000).unwrap().is_none());
+    assert_eq!(t.len(), 1);
+    assert_eq!(t.update_log_len(), 1);
+    assert_eq!(
+        t.entries_matching(&uniproxy_stick::Filter::default(), 1000).len(),
+        1
+    );
+
+    // A pinned entry remains live past its expiry timestamp.
+    let kept = t.lookup_live(&ip(2), 5000).unwrap().expect("pinned stays live");
+    assert_eq!(kept.get(DataType::Gpt0, 5000), Some(Value::Uint(9)));
+    drop(pin);
+    assert!(t.lookup_live(&ip(2), 5000).unwrap().is_none());
+    assert!(t.is_empty());
+
+    // Honest heavy use: thousands of active keys read via lookup_live all stay present.
+    for i in 10..2010u32 {
+        t.lookup_or_insert(&ip(i), 5000).unwrap().set_gpt(0, i, 5000);
+    }
+    for i in 10..2010u32 {
+        let got = t.lookup_live(&ip(i), 5500).unwrap().expect("active key must stay live");
+        assert_eq!(got.get(DataType::Gpt0, 5500), Some(Value::Uint(i)));
+        assert_eq!(got.expire_at(), 6000, "lookup_live must not refresh expiry");
+    }
+    assert_eq!(t.len(), 2000);
+}

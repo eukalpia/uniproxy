@@ -14,7 +14,7 @@ use uniproxy_config::model::AcceptProxy;
 use uniproxy_rt::Parting;
 use uniproxy_rules::TcpVerdict;
 
-use crate::client_conn::ClientConn;
+use crate::client_conn::{ClientConn, canonical_ends};
 use crate::place::Place;
 use crate::service::Worker;
 
@@ -37,7 +37,7 @@ impl Worker {
     /// The `quic-initial` rules on a client whose first datagram has come.
     pub(crate) fn judge(&self, attempt: &Attempt) -> Verdict {
         let Some(front) = &self.svc.front else { return Verdict::Accept };
-        let ends = Ends { client: attempt.from.into(), local: Some(attempt.to.into()) };
+        let ends = canonical_ends(Ends { client: attempt.from.into(), local: Some(attempt.to.into()) });
         let verdict = match front.rules.on_first_datagram(&self.outside(true), ends, front.stick.as_ref()) {
             TcpVerdict::Reject => Verdict::Refuse,
             TcpVerdict::SilentDrop { .. } => Verdict::Ignore,
@@ -52,6 +52,7 @@ impl Worker {
     /// the open connections, for which it may have to wait. `Err`: how it is turned away.
     /// `from`: whom this listener takes at all.
     pub(crate) async fn admit(&self, tls: bool, wire: Wire<'_>, ends: Ends, from: &AcceptProxy) -> Result<(Open, Guest), Parting> {
+        let ends = canonical_ends(ends);
         let front = self.svc.front.as_ref();
         let mut guest = Guest::new(ends, front.and_then(|f| f.stick.as_ref()));
         let welcome = || match front {
@@ -89,6 +90,7 @@ impl Worker {
         });
         carry_out(&edits, Wire::Session(&client.session), &mut ends, &mut vars);
         drop(vars);
+        let ends = canonical_ends(ends);
         (client.peer, client.local) = (ends.client, ends.local);
         if let Err(how) = verdict {
             client.session.part(how);

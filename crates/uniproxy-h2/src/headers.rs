@@ -38,9 +38,14 @@ where
         MessageKind::Trailers => 0,
     };
 
+    let is_request = matches!(
+        kind,
+        MessageKind::Request | MessageKind::ConnectRequest | MessageKind::ExtendedConnect
+    );
     let mut seen: u8 = 0;
     let mut regular_seen = false;
     let mut method: Option<&[u8]> = None;
+    let mut path: Option<&[u8]> = None;
     let mut authority: Option<&[u8]> = None;
     let mut host: Option<&[u8]> = None;
 
@@ -63,6 +68,7 @@ where
                 P_PATH if !(value.starts_with(b"/") || value == b"*") || value.iter().any(|b| !b.is_ascii_graphic() || *b == b'#') => {
                     return Err(bad());
                 }
+                P_PATH => path = Some(value),
                 P_PROTOCOL if value.is_empty() || !value.iter().all(|&b| is_token(b) || b == b'/') => {
                     return Err(bad());
                 }
@@ -81,7 +87,7 @@ where
             | b"upgrade" => {
                 return Err(bad());
             }
-            b"te" if value != b"trailers" => return Err(bad()),
+            b"te" if !is_request || value != b"trailers" => return Err(bad()),
             b"host" if host.is_some() => return Err(bad()),
             b"host" => host = Some(value),
             _ => {}
@@ -96,17 +102,35 @@ where
             if method == Some(b"CONNECT") {
                 return Err(bad());
             }
+            if path == Some(b"*") && method != Some(b"OPTIONS") {
+                return Err(bad());
+            }
+            if !authority.is_none_or(is_valid_host) {
+                return Err(bad());
+            }
+            if !host.is_none_or(|h| h.is_empty() || is_valid_host(h)) {
+                return Err(bad());
+            }
             if disagree(authority, host) {
                 return Err(bad());
             }
         }
         MessageKind::ConnectRequest => {
-            if seen != P_METHOD | P_AUTHORITY || method != Some(b"CONNECT") {
+            if seen != P_METHOD | P_AUTHORITY
+                || method != Some(b"CONNECT")
+                || !authority.is_some_and(is_valid_connect_authority)
+                || disagree(authority, host)
+            {
                 return Err(bad());
             }
         }
         MessageKind::ExtendedConnect => {
-            if seen != P_EXTENDED || method != Some(b"CONNECT") || disagree(authority, host) {
+            if seen != P_EXTENDED
+                || method != Some(b"CONNECT")
+                || path == Some(b"*")
+                || !authority.is_some_and(is_valid_host)
+                || disagree(authority, host)
+            {
                 return Err(bad());
             }
         }
@@ -131,6 +155,50 @@ const P_EXTENDED: u8 = P_METHOD | P_SCHEME | P_PATH | P_AUTHORITY | P_PROTOCOL;
 /// Whether `:authority` and `host` name different hosts.
 fn disagree(authority: Option<&[u8]>, host: Option<&[u8]>) -> bool {
     matches!((authority, host), (Some(a), Some(h)) if a != h)
+}
+
+/// Strict `host [ ":" port ]` matching HTTP/1.1 `Host` rules: reg-name characters, IPv4,
+/// or a valid bracketed IPv6 literal, with an optional port in `0..=65535`.
+fn split_host_port(value: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    if value.is_empty() {
+        return None;
+    }
+    let (host, port) = if value[0] == b'[' {
+        let close = value.iter().position(|&b| b == b']')?;
+        let inner = std::str::from_utf8(&value[1..close]).ok()?;
+        inner.parse::<std::net::Ipv6Addr>().ok()?;
+        match &value[close + 1..] {
+            [] => (&value[..=close], None),
+            [b':', port @ ..] => (&value[..=close], Some(port)),
+            _ => return None,
+        }
+    } else {
+        match value.iter().position(|&b| b == b':') {
+            Some(i) => (&value[..i], Some(&value[i + 1..])),
+            None => (value, None),
+        }
+    };
+    if host.first() != Some(&b'[')
+        && (host.is_empty()
+            || !host.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')))
+    {
+        return None;
+    }
+    if let Some(port) = port {
+        let digits_ok = !port.is_empty() && port.len() <= 5 && port.iter().all(u8::is_ascii_digit);
+        if !digits_ok || port.iter().fold(0u32, |a, &d| a * 10 + u32::from(d - b'0')) > 65_535 {
+            return None;
+        }
+    }
+    Some((host, port))
+}
+
+fn is_valid_host(value: &[u8]) -> bool {
+    split_host_port(value).is_some()
+}
+
+fn is_valid_connect_authority(value: &[u8]) -> bool {
+    matches!(split_host_port(value), Some((_, Some(_))))
 }
 
 /// RFC 3986 section 3.1.

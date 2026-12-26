@@ -115,3 +115,18 @@ fn a_wrong_checksum_or_length_and_anything_behind_the_end_is_an_error() {
 fn brotli_is_not_decoded_here() {
     assert!(Decoder::new(Algo::Brotli).is_none());
 }
+
+#[test]
+fn oversized_gzip_header_text_and_repeated_empty_members_are_refused() {
+    // A gzip FNAME or FCOMMENT without a zero terminator must be bounded rather than consuming
+    // unlimited bytes with zero decoded output.
+    for flag in [8u8, 16u8] {
+        let mut bad = vec![0x1f, 0x8b, 8, flag, 0, 0, 0, 0, 0, 3];
+        bad.resize(bad.len() + 16 * 1024, b'a');
+        assert_eq!(decoded(Algo::Gzip, &bad, 1024), Err(DecodeError::Corrupt), "flag {flag}");
+    }
+    // Concatenated empty gzip members must not run forever without producing output.
+    let empty_member = gzip(b"");
+    let many: Vec<u8> = std::iter::repeat_n(&empty_member, 32).flatten().copied().collect();
+    assert_eq!(decoded(Algo::Gzip, &many, 64), Err(DecodeError::Corrupt));
+}

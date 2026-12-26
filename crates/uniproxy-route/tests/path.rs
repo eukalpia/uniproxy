@@ -33,6 +33,11 @@ fn suspicious_paths_table() {
         b"/a#b",
         b"./a",
         b"/%u002e%u002e/x",
+        b"/a\r\nb",
+        b"/a\x01b",
+        b"/a\x7fb",
+        b"/%f8%80%80%80%af",
+        b"/%fc%80%80%80%80%af",
     ];
     for c in cases {
         assert!(is_suspicious_path(c), "должен быть подозрительным: {:?}", String::from_utf8_lossy(c));

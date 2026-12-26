@@ -14,6 +14,12 @@ use crate::Algo;
 /// already, if that is more).
 pub const STEP: usize = 64 * 1024;
 
+/// Longest optional gzip filename or comment (RFC 1952 2.3.1).
+const MAX_HEADER_TEXT: usize = 8 * 1024;
+
+/// Consecutive empty gzip members allowed in one stream.
+const MAX_EMPTY_MEMBERS: u8 = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
     /// This is not what the coding says, or its checksum is wrong.
@@ -64,6 +70,10 @@ pub struct Decoder {
     stage: Stage,
     /// Of the gzip member so far. (Its length is in it as well.)
     crc: Crc,
+    /// Whether the current gzip member has produced any plain bytes.
+    member_nonempty: bool,
+    /// Consecutive empty gzip members finished so far.
+    empty_members: u8,
 }
 
 impl Decoder {
@@ -74,7 +84,14 @@ impl Decoder {
             Algo::Deflate => true,
             Algo::Brotli => return None,
         };
-        Some(Decoder { algo, inflate: Decompress::new(zlib), stage: Stage::Start, crc: Crc::new() })
+        Some(Decoder {
+            algo,
+            inflate: Decompress::new(zlib),
+            stage: Stage::Start,
+            crc: Crc::new(),
+            member_nonempty: false,
+            empty_members: 0,
+        })
     }
 
     /// Decodes some of `input` into the end of `out`.
@@ -120,6 +137,7 @@ impl Decoder {
                 if header.take(byte)? {
                     self.inflate.reset(false);
                     self.crc.reset();
+                    self.member_nonempty = false;
                     self.stage = Stage::Data;
                 }
             }
@@ -142,6 +160,14 @@ impl Decoder {
                     if (u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h])) != (self.crc.sum(), self.crc.amount()) {
                         return Err(DecodeError::Corrupt);
                     }
+                    if self.member_nonempty {
+                        self.empty_members = 0;
+                    } else {
+                        self.empty_members += 1;
+                        if self.empty_members > MAX_EMPTY_MEMBERS {
+                            return Err(DecodeError::Corrupt);
+                        }
+                    }
                     self.stage = Stage::Over;
                 }
             }
@@ -158,8 +184,9 @@ impl Decoder {
         let (had, before) = (out.len(), self.inflate.total_in());
         let status = self.inflate.decompress_vec(input, out, FlushDecompress::None).map_err(|_| DecodeError::Corrupt)?;
         let used = (self.inflate.total_in() - before) as usize;
-        if self.algo == Algo::Gzip {
+        if self.algo == Algo::Gzip && out.len() > had {
             self.crc.update(&out[had..]);
+            self.member_nonempty = true;
         }
         if status == Status::StreamEnd {
             self.stage = if self.algo == Algo::Gzip { Stage::Tail([0; 8], 0) } else { Stage::Over };
@@ -230,7 +257,12 @@ impl Header {
                     self.next();
                 }
             }
-            Part::Name | Part::Comment if byte != 0 => {}
+            Part::Name | Part::Comment if byte != 0 => {
+                self.left += 1;
+                if self.left > MAX_HEADER_TEXT {
+                    return Err(DecodeError::Corrupt);
+                }
+            }
             Part::Name | Part::Comment => self.next(),
             Part::Checksum => {
                 self.left += 1;

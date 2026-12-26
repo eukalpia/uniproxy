@@ -250,6 +250,41 @@ fn urlp_val_converts_integer_value() {
 }
 
 #[test]
+fn url_param_splits_at_first_question_mark_only_and_scales_linearly() {
+    // A second '?' is part of the preceding value, not a new parameter delimiter.
+    let nested = at("/?a=b?admin=1");
+    assert!(run("url_param", &nested, &[s("admin")]).is_none());
+    assert_eq!(text(run("url_param", &nested, &[s("a")])).as_deref(), Some("b?admin=1"));
+
+    // Honest heavy query string: hundreds of legitimate parameters work cleanly.
+    let mut heavy = String::from("/search?");
+    for i in 0..300 {
+        if i > 0 {
+            heavy.push('&');
+        }
+        heavy.push_str(&format!("k{i}=v{i}"));
+    }
+    let heavy_ctx = at(&heavy);
+    assert_eq!(text(run("url_param", &heavy_ctx, &[s("k299")])).as_deref(), Some("v299"));
+
+    // Pathological repeated '?' must remain O(n), not O(n^2): 16 KiB completes in well under 50 ms
+    // even in unoptimized debug builds (quadratic took hundreds of milliseconds).
+    let mut qs = String::with_capacity(16 * 1024 + 1);
+    qs.push('/');
+    for _ in 0..(16 * 1024) {
+        qs.push('?');
+    }
+    let abuse = at(&qs);
+    let t0 = std::time::Instant::now();
+    assert!(run("url_param", &abuse, &[s("admin")]).is_none());
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(50),
+        "16 KiB of '?' took {elapsed:?} (expected linear time)"
+    );
+}
+
+#[test]
 fn method_and_meth_are_strings() {
     let c = TestCtx {
         method: Some(b"PUT".to_vec()),

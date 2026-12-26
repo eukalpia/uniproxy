@@ -1,5 +1,5 @@
-//! What the tasks of one `peers` section share. The section runs on thread 0 only, so the state
-//! is in `Cell`s and `RefCell`s and the tasks reach it through an `Rc`.
+//! What the tasks of one `peers` section share. The section runs on the dedicated peers thread
+//! only, so the state is in `Cell`s and `RefCell`s and the tasks reach it through an `Rc`.
 //!
 //! Rules, as peers.c has them:
 //! - Of two sessions with the same remote member, the one that was accepted last stays; the older
@@ -32,7 +32,7 @@ use super::tls::Tls;
 /// until its handshake times out.
 pub(super) const MAX_ACCEPTED: usize = 64;
 
-/// One section, as the tasks of thread 0 see it.
+/// One section, as the tasks of the peers thread see it.
 pub(crate) struct Hub {
     pub(super) name: String,
     pub(super) local: String,
@@ -57,6 +57,8 @@ pub(crate) struct Hub {
     /// When a refusal of a handshake (an unknown peer, a certificate that does not name it) was
     /// last told.
     handshake_refusal_at: Cell<Option<Instant>>,
+    /// When an unknown table name sent by a peer was last logged.
+    unknown_table_at: Cell<Option<Instant>>,
     /// Remote learning waits until this instant (hub clock, ms), for a teacher of this machine.
     hold_until: Option<u64>,
     /// The shards whose members have answered with a full table (HAProxy's resync per shard).
@@ -106,6 +108,7 @@ impl Hub {
             allow: parts.allow,
             refused_at: Cell::new(None),
             handshake_refusal_at: Cell::new(None),
+            unknown_table_at: Cell::new(None),
             hold_until,
             covered: RefCell::new(BTreeSet::new()),
             told_in_part: RefCell::new(BTreeSet::new()),
@@ -157,7 +160,10 @@ impl Hub {
     pub(super) fn is_self(&self, from: Option<IpAddr>) -> bool {
         match from {
             None => true,
-            Some(ip) => ip.is_loopback() || self.listen_ip == Some(ip),
+            Some(ip) => {
+                let canon = ip.to_canonical();
+                canon.is_loopback() || self.listen_ip.is_some_and(|l| l.to_canonical() == canon)
+            }
         }
     }
 
@@ -339,7 +345,9 @@ impl Hub {
                     CloseReason::Timeout | CloseReason::Shutdown => {}
                 },
                 Event::TableDefined { matched: false, name, .. } => {
-                    note!("peers {}: {} defines table \"{name}\" that is not here; its updates are skipped", self.name, s.remote_name());
+                    if may_note(&self.unknown_table_at) {
+                        note!("{}", unknown_table_text(&self.name, s.remote_name(), &name));
+                    }
                 }
                 Event::TableDefined { .. } | Event::Acked { .. } | Event::ResyncRequested | Event::Heartbeat => {}
             }
@@ -535,6 +543,12 @@ pub(super) fn uncertified_peer_text(section: &str, claimed: &str, names: &[Strin
     )
 }
 
+/// What is told when a peer defines a table that this machine does not have. The name comes
+/// from the network and is shown quoted so no control byte can forge log lines.
+pub(super) fn unknown_table_text(section: &str, peer: &str, name: &str) -> String {
+    format!("peers {section}: {peer} defines table {name:?} that is not here; its updates are skipped")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,9 +557,11 @@ mod tests {
     fn a_member_with_the_wrong_certificate_is_told_apart_from_a_stranger() {
         let stranger = unknown_peer_text("pp", "evil\n");
         let wrong = uncertified_peer_text("pp", "pa", &["pb".to_string()]);
+        let table = unknown_table_text("pp", "pa", "bad\nforged");
         assert!(stranger.contains("not a member") && !stranger.contains("certificate"));
         assert!(wrong.contains("certificate names [\"pb\"], not \"pa\"") && wrong.contains("any_name: true"));
-        assert!(!stranger.contains('\n') && !wrong.contains('\n'), "a name from the network must not end the line");
+        assert!(table.contains("\"bad\\nforged\""));
+        assert!(!stranger.contains('\n') && !wrong.contains('\n') && !table.contains('\n'), "a name from the network must not end the line");
     }
 
     #[test]

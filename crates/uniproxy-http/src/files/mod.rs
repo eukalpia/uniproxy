@@ -30,8 +30,8 @@ pub(crate) struct Files {
     root: PathBuf,
     index: Vec<String>,
     fallback: Option<String>,
-    /// So many parts at the beginning of a name belong to the path of the route alone.
-    strip: usize,
+    /// Exact leading path segments belonging to the route prefix when `strip` is enabled.
+    strip: Vec<Vec<u8>>,
     names: Options,
     listing: bool,
     /// The compressed neighbours that are looked for, the best first.
@@ -78,8 +78,12 @@ const CONDITIONS: [&[u8]; 6] = [b"if-match", b"if-none-match", b"if-modified-sin
 impl Files {
     pub fn new(of: &model::Files, path: &PathMatch, alone: bool, config_dir: Option<&Path>) -> Arc<Files> {
         let strip = match path {
-            PathMatch::Prefix(p) if of.strip => p.split('/').filter(|part| !part.is_empty()).count(),
-            _ => 0,
+            PathMatch::Prefix(p) if of.strip => p
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .map(|part| part.as_bytes().to_vec())
+                .collect(),
+            _ => Vec::new(),
         };
         Arc::new(Files {
             root: config_dir.map_or_else(|| of.root.clone(), |dir| dir.join(&of.root)),
@@ -121,14 +125,24 @@ impl Files {
             return None;
         }
         let target = crate::head::split_target(req.target).1;
-        let (path, query) = split_query(target);
+        if target.as_ref() != came {
+            // Even after a rewrite, what the client sent must be in its canonical spelling so
+            // rules evaluated on the original path saw the same path segments.
+            let (came_path, came_query) = split_query(came);
+            match name(came_path, self.names) {
+                Named::File { .. } => {}
+                Named::Elsewhere(at) => return or(Ask::Elsewhere([&at, came_query].concat())),
+                Named::NotFound => return or(Ask::NotFound),
+            }
+        }
+        let (path, query) = split_query(&target);
         let elsewhere;
         let (file, dir) = match name(path, self.names) {
             Named::File { file, dir } => (file, dir),
             Named::NotFound => return or(Ask::NotFound),
             // The client is sent to the one path that the rules know, unless it is a rule that
             // wrote this one: the client does not know of that.
-            Named::Elsewhere(at) if target == came => return or(Ask::Elsewhere([&at, query].concat())),
+            Named::Elsewhere(at) if target.as_ref() == came => return or(Ask::Elsewhere([&at, query].concat())),
             Named::Elsewhere(at) => {
                 elsewhere = at;
                 match name(&elsewhere, self.names) {
@@ -137,7 +151,7 @@ impl Files {
                 }
             }
         };
-        let Some(name) = strip(&file, self.strip) else { return or(Ask::NotFound) };
+        let Some(name) = strip(&file, &self.strip) else { return or(Ask::NotFound) };
         if is_program_source(name) {
             return or(Ask::NotFound);
         }
@@ -172,14 +186,19 @@ fn split_query(target: &[u8]) -> (&[u8], &[u8]) {
     target.split_at(target.iter().position(|b| *b == b'?').unwrap_or(target.len()))
 }
 
-/// `name` without its first `parts` parts; `None` if it does not have as many.
-fn strip(name: &[u8], parts: usize) -> Option<&[u8]> {
-    if parts == 0 {
+/// Removes `prefix` segments from `name` only when each leading segment matches the route's
+/// prefix exactly; `None` if `name` has fewer segments or any leading segment differs.
+fn strip<'a>(name: &'a [u8], prefix: &[Vec<u8>]) -> Option<&'a [u8]> {
+    if prefix.is_empty() {
         return Some(name);
     }
-    let mut left = name.splitn(parts + 1, |b| *b == b'/');
-    let had = left.by_ref().take(parts).filter(|part| !part.is_empty()).count();
-    (had == parts).then(|| left.next().unwrap_or(b""))
+    let mut left = name.splitn(prefix.len() + 1, |b| *b == b'/');
+    for expected in prefix {
+        if left.next() != Some(expected.as_slice()) {
+            return None;
+        }
+    }
+    Some(left.next().unwrap_or(b""))
 }
 
 /// Whether `name` is an SVG compressed with gzip (`.svgz`), which is sent as such.
@@ -193,12 +212,14 @@ mod tests {
 
     #[test]
     fn the_path_of_the_route_is_taken_off() {
-        assert_eq!(strip(b"a/b/c", 0), Some(&b"a/b/c"[..]));
-        assert_eq!(strip(b"a/b/c", 1), Some(&b"b/c"[..]));
-        assert_eq!(strip(b"a/b/c", 2), Some(&b"c"[..]));
-        assert_eq!(strip(b"a/b/c", 3), Some(&b""[..]));
-        assert_eq!(strip(b"a", 2), None);
-        assert_eq!(strip(b"", 1), None);
+        let p = |parts: &[&[u8]]| -> Vec<Vec<u8>> { parts.iter().map(|s| s.to_vec()).collect() };
+        assert_eq!(strip(b"a/b/c", &p(&[])), Some(&b"a/b/c"[..]));
+        assert_eq!(strip(b"a/b/c", &p(&[b"a"])), Some(&b"b/c"[..]));
+        assert_eq!(strip(b"a/b/c", &p(&[b"a", b"b"])), Some(&b"c"[..]));
+        assert_eq!(strip(b"a/b/c", &p(&[b"a", b"b", b"c"])), Some(&b""[..]));
+        assert_eq!(strip(b"a;x/b/c", &p(&[b"a"])), None);
+        assert_eq!(strip(b"a", &p(&[b"a", b"b"])), None);
+        assert_eq!(strip(b"", &p(&[b"a"])), None);
     }
 
     #[test]
@@ -209,5 +230,30 @@ mod tests {
         for name in ["php", "a.php/b.css", "x.phpx", "x.html", "php.html", "x.php-notes.txt", ""] {
             assert!(!is_program_source(name.as_bytes()), "{name}");
         }
+    }
+
+    #[test]
+    fn strip_rejects_segments_with_path_parameters_that_differ_from_route_prefix() {
+        let mut cfg = model::Files::new("/tmp");
+        cfg.strip = true;
+        let files = Files::new(&cfg, &PathMatch::Prefix("/assets".to_owned()), true, None);
+        let shelf = Shelf::new(1, 32);
+        let req = Request { method: Method::Get, target: b"/assets;x/private/a.txt", version: uniproxy_h1::Version::Http11, headers: &[] };
+        let ask = files.ask((&shelf, 0), &req, b"/assets;x/private/a.txt", false, BodyKind::None);
+        assert!(matches!(ask, Some(Ask::NotFound)), "path parameter segment must not be stripped as /assets");
+    }
+
+    #[test]
+    fn non_canonical_client_path_redirects_even_after_rewrite() {
+        let cfg = model::Files::new("/tmp");
+        let files = Files::new(&cfg, &PathMatch::Prefix("/app".to_owned()), true, None);
+        let shelf = Shelf::new(1, 32);
+        // Client sent `/app/%70rivate/x`; a rule rewrote `/app` away leaving `/%70rivate/x`.
+        let req = Request { method: Method::Get, target: b"/%70rivate/x", version: uniproxy_h1::Version::Http11, headers: &[] };
+        let ask = files.ask((&shelf, 0), &req, b"/app/%70rivate/x", false, BodyKind::None);
+        assert!(
+            matches!(ask, Some(Ask::Elsewhere(ref at)) if at == b"/app/private/x"),
+            "non-canonical client path must redirect to canonical spelling before serving"
+        );
     }
 }

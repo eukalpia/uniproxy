@@ -32,9 +32,9 @@ impl AcmeClient {
         let mut answers = Vec::new();
         for authz_url in &order.authorizations {
             let authz = parse_authz(&self.fetch_json(authz_url).await?)?;
-            // The CA's answer is not trusted: only an identifier we asked for is ours to answer.
-            let asked = names.iter().any(|n| n.strip_prefix("*.").unwrap_or(n) == authz.identifier);
-            if !asked {
+            // The CA's answer is not trusted: only an identifier we asked for (including whether
+            // it is a wildcard) is ours to answer.
+            if !crate::parse::authorization_was_requested(names, &authz) {
                 return Err(Error::Protocol(format!("the CA sent an authorization for {}, which was not asked for", authz.identifier)));
             }
             match authz.status.as_str() {
@@ -78,7 +78,7 @@ impl AcmeClient {
         // The wait for the operator and the delay have their own limits. The order's deadline
         // starts again after them, so a long wait does not use up the time the CA needs.
         self.wait_for_records(published).await?;
-        let deadline = Instant::now() + self.order_deadline;
+        let deadline = deadline_after(self.order_deadline)?;
         for (_, challenge_url) in &answers {
             self.signed_post(challenge_url, Some(&json!({})), None).await?;
         }
@@ -121,7 +121,7 @@ impl AcmeClient {
             return Ok(());
         }
         if self.dns_cli {
-            let limit = Instant::now() + self.dns_timeout;
+            let limit = deadline_after(self.dns_timeout)?;
             while !published.domains.iter().all(|d| self.dns.is_ready(d)) {
                 if Instant::now() >= limit {
                     return Err(Error::Failed(format!("the TXT records were not marked ready within {:?}", self.dns_timeout)));
@@ -145,7 +145,7 @@ impl AcmeClient {
         let Some(txt) = self.txt.clone() else {
             return Err(Error::Failed("challenge-ready dns: no resolvers are configured for the lookup".into()));
         };
-        let limit = Instant::now() + self.dns_timeout;
+        let limit = deadline_after(self.dns_timeout)?;
         loop {
             let mut all_seen = true;
             for (record, value) in &published.records {
@@ -164,6 +164,13 @@ impl AcmeClient {
             uniproxy_rt::sleep(POLL_MIN).await;
         }
     }
+}
+
+/// Computes a future deadline without panicking on extreme durations.
+fn deadline_after(duration: Duration) -> Result<Instant, Error> {
+    Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| Error::Config("ACME deadline exceeds the representable clock range".into()))
 }
 
 /// Withdraws published tokens when dropped, on every path out of an order.

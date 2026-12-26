@@ -73,11 +73,17 @@ pub(crate) fn parse_http_url(text: &str) -> Result<Url, Failure> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    if authority.is_empty() || authority.contains(['@', '[', ' ', '\t']) {
+    if authority.is_empty() || authority.contains(['@', '[', ']', '?', '#', ' ', '\t']) || path.contains('#') {
         return Err(unsupported("bad host"));
     }
     let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) => (host, port.parse::<u16>().map_err(|_| unsupported("bad port"))?),
+        Some((host, port)) => {
+            let port = port.parse::<u16>().map_err(|_| unsupported("bad port"))?;
+            if port == 0 {
+                return Err(unsupported("bad port"));
+            }
+            (host, port)
+        }
         None => (authority, 80),
     };
     // It goes into the request as it is: nothing in it may end a line, or the target.
@@ -96,6 +102,9 @@ pub(crate) fn parse_answer(raw: &[u8], eof: bool) -> Result<Option<Vec<u8>>, Fai
         }
         return if eof { Err(Failure::Protocol("the connection closed before the head".into())) } else { Ok(None) };
     };
+    if head_end > MAX_HEAD {
+        return Err(Failure::TooLarge);
+    }
     let head = std::str::from_utf8(&raw[..head_end]).map_err(|_| Failure::Protocol("the head is not text".into()))?;
     let mut lines = head.split("\r\n");
     let status_line = lines.next().unwrap_or_default();
@@ -220,7 +229,21 @@ mod tests {
         assert_eq!(parse_http_url("http://ocsp.test/x"), Ok(Url { host: "ocsp.test".into(), port: 80, path: "/x".into() }));
         assert_eq!(parse_http_url("HTTP://ocsp.test:8080"), Ok(Url { host: "ocsp.test".into(), port: 8080, path: "/".into() }));
         assert!(matches!(parse_http_url("https://ocsp.test/"), Err(Failure::Unsupported(_))));
-        for bad in ["ftp://x", "http://", "http://user@h/", "http://[::1]/", "http://h:99999/", "http://h:x/", "http:///p", "http://h/a b", "http://h/a\r\nX: y", "http://h/\u{e9}"] {
+        for bad in [
+            "ftp://x",
+            "http://",
+            "http://user@h/",
+            "http://[::1]/",
+            "http://h:0/",
+            "http://h:99999/",
+            "http://h:x/",
+            "http:///p",
+            "http://h/a b",
+            "http://h/a\r\nX: y",
+            "http://h/\u{e9}",
+            "http://h/x#frag",
+            "http://h?x/y",
+        ] {
             assert!(matches!(parse_http_url(bad), Err(Failure::Unsupported(_))), "{bad}");
         }
     }
@@ -264,5 +287,9 @@ mod tests {
         assert_eq!(parse_answer(&at_limit, true).map(|b| b.map(|b| b.len())), Ok(Some(MAX_ANSWER)));
         let endless_head = vec![b'h'; MAX_HEAD + 1];
         assert_eq!(parse_answer(&endless_head, false), Err(Failure::TooLarge));
+        let mut oversized_complete_head = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+        oversized_complete_head.extend(vec![b'a'; MAX_HEAD]);
+        oversized_complete_head.extend_from_slice(b"\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(parse_answer(&oversized_complete_head, false), Err(Failure::TooLarge));
     }
 }

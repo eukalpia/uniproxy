@@ -403,23 +403,61 @@ pub fn unknown_command(words: &[String]) -> String {
     let mut out = format!(
         "Unknown command: '{first}', but maybe one of the following ones is a better match:\n"
     );
-    let len = first.chars().count();
-    // A long word is not a mistyped command; comparing it costs a row per character.
-    if len <= MAX_SUGGESTED_WORD {
-        let mut scored: Vec<(usize, &'static str)> = crate::keywords::DOCUMENTED
-            .iter()
-            .map(|(n, _)| {
-                let head = n.split(' ').next().unwrap_or("");
-                (edit_distance(first, head), *n)
-            })
-            .collect();
-        scored.sort_by_key(|(d, n)| (*d, *n));
-        scored.dedup_by(|a, b| a.1 == b.1);
-        // Only near misses are worth listing; a word far from every command lists nothing.
-        let threshold = (len / 2).max(2);
-        for (_, name) in scored.into_iter().filter(|(d, _)| *d <= threshold).take(5) {
-            out.push_str(&format!("  {name}\n"));
+    // A long word is not a mistyped command; stop once it passes the bound so suggestions stay
+    // stack-allocated and bounded in time.
+    let mut first_chars = ['\0'; MAX_SUGGESTED_WORD];
+    let mut len = 0usize;
+    for ch in first.chars() {
+        if len == MAX_SUGGESTED_WORD {
+            return out;
         }
+        first_chars[len] = ch;
+        len += 1;
+    }
+    // Only near misses are worth listing; a word far from every command lists nothing.
+    let threshold = (len / 2).max(2);
+    let mut best = [(usize::MAX, ""); 5];
+    let mut count = 0usize;
+    let mut prev_head: Option<(&str, usize)> = None;
+    for (name, _) in crate::keywords::DOCUMENTED {
+        let head = name.split(' ').next().unwrap_or("");
+        let dist = match prev_head {
+            Some((h, d)) if h == head => d,
+            _ => {
+                let d = if len.abs_diff(head.len()) > threshold {
+                    usize::MAX
+                } else {
+                    edit_distance(&first_chars[..len], head)
+                };
+                prev_head = Some((head, d));
+                d
+            }
+        };
+        if dist > threshold {
+            continue;
+        }
+        let entry = (dist, *name);
+        if best[..count].contains(&entry) {
+            continue;
+        }
+        if count < best.len() {
+            best[count] = entry;
+            count += 1;
+        } else if entry < best[count - 1] {
+            best[count - 1] = entry;
+        } else {
+            continue;
+        }
+        let mut i = count - 1;
+        while i > 0 && best[i] < best[i - 1] {
+            best.swap(i, i - 1);
+            i -= 1;
+        }
+    }
+    for (_, name) in &best[..count] {
+        out.push_str("  ");
+        out.push_str(name);
+        out.push('\n');
     }
     out
 }
@@ -427,19 +465,23 @@ pub fn unknown_command(words: &[String]) -> String {
 /// The longest word that gets suggestions.
 const MAX_SUGGESTED_WORD: usize = 64;
 
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur = vec![0; b.len() + 1];
-    for (i, ca) in a.chars().enumerate() {
+fn edit_distance(a: &[char], b: &str) -> usize {
+    let m = a.len();
+    let mut buf_a = [0usize; MAX_SUGGESTED_WORD + 1];
+    let mut buf_b = [0usize; MAX_SUGGESTED_WORD + 1];
+    let (mut prev, mut cur) = (&mut buf_a[..=m], &mut buf_b[..=m]);
+    for (j, slot) in prev.iter_mut().enumerate() {
+        *slot = j;
+    }
+    for (i, cb) in b.chars().enumerate() {
         cur[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let sub = prev[j] + usize::from(ca != *cb);
+        for j in 0..m {
+            let sub = prev[j] + usize::from(a[j] != cb);
             cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
         }
         std::mem::swap(&mut prev, &mut cur);
     }
-    prev[b.len()]
+    prev[m]
 }
 
 /// `help`: the commands a session at `level` may run.

@@ -32,6 +32,10 @@ pub use event::{CloseReason, Counts, Event, Role, TableCursor};
 /// Most tables a session can define or hold (`number of tables per session <= 256`).
 pub const MAX_TABLES: usize = 256;
 
+/// Entries expired per table on one `on_tick` call so a burst of simultaneous expiries drains
+/// incrementally without stalling the peers loop.
+const EXPIRE_PER_TICK: usize = 256;
+
 /// One peers session. See the module docs for the calling convention.
 #[derive(Debug)]
 pub struct Session {
@@ -374,7 +378,7 @@ impl Session {
                         self.heartbeat_pending = true;
                     }
                     for t in &self.tables {
-                        lock(&t.store).expire(now);
+                        lock(&t.store).expire_some(now, EXPIRE_PER_TICK);
                     }
                 }
             }

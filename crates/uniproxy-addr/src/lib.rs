@@ -42,7 +42,7 @@ impl Addr {
 
     /// Only this machine can reach it.
     pub fn is_local(self) -> bool {
-        self.ip().is_none_or(|ip| ip.is_loopback())
+        self.ip().is_none_or(|ip| ip.to_canonical().is_loopback())
     }
 }
 

@@ -73,6 +73,18 @@ fn the_most_specific_network_wins() {
     assert_eq!(value(&l, w, Probe::Ip("10.1.2.3".parse().unwrap())).as_deref(), Some("b"));
 }
 
+#[test]
+fn six_to_four_and_loopback_v6_respect_actual_specificity() {
+    let l = list("10.0.0.0/8 v4_8\n10.1.2.3/32 v4_32\n0.0.0.0/0 v4_all\n::/0 v6_all\n2002:0a01:0204::/48 v6_48\n2002:0a01:0203:0001::/64 v6_64\n");
+    let w = l.way(Way { method: Method::Ip, ..TEXT }).unwrap();
+    // 2002:0a01:0204::/48 is more specific than 10.0.0.0/8 (only 16+8=24 bits of the 6to4 prefix).
+    assert_eq!(value(&l, w, Probe::Ip("2002:0a01:0204::1".parse().unwrap())).as_deref(), Some("v6_48"));
+    // 2002:0a01:0203:1::/64 is more specific than 10.1.2.3/32 (16+32=48 bits of the 6to4 prefix).
+    assert_eq!(value(&l, w, Probe::Ip("2002:0a01:0203:0001::1".parse().unwrap())).as_deref(), Some("v6_64"));
+    // ::1 is IPv6 loopback, not IPv4 0.0.0.1, so it matches ::/0 rather than 0.0.0.0/0.
+    assert_eq!(value(&l, w, Probe::Ip("::1".parse().unwrap())).as_deref(), Some("v6_all"));
+}
+
 /// A key that is wrong for one of the ways changes nothing.
 #[test]
 fn a_key_has_to_suit_every_use_of_the_list() {
@@ -109,14 +121,14 @@ fn a_version_comes_into_force_at_one_stroke() {
 #[test]
 fn a_name_is_one_list() {
     let lists = Lists::default();
-    let a = lists.open("virt@a", None, Columns::Key).unwrap();
-    let same = lists.open("virt@a", None, Columns::Key).unwrap();
+    let a = lists.open("virt@a", None, Columns::Key, false).unwrap();
+    let same = lists.open("virt@a", None, Columns::Key, false).unwrap();
     assert!(Arc::ptr_eq(&a, &same) && Arc::ptr_eq(&a, &lists.get("#0").unwrap()));
-    assert!(lists.open("virt@a", None, Columns::KeyAndValue).unwrap_err().contains("without values"));
-    let missing = lists.open("opt@/nonexistent/list", None, Columns::KeyAndValue).unwrap();
+    assert!(lists.open("virt@a", None, Columns::KeyAndValue, false).unwrap_err().contains("without values"));
+    let missing = lists.open("opt@/nonexistent/list", None, Columns::KeyAndValue, false).unwrap();
     assert!(missing.is_empty() && Arc::ptr_eq(&missing, &lists.get("/nonexistent/list").unwrap()));
-    assert!(lists.open("/nonexistent/other", None, Columns::Key).is_err());
-    assert!(lists.open("file@virt@a", Some(Path::new("/nonexistent")), Columns::KeyAndValue).is_err());
+    assert!(lists.open("/nonexistent/other", None, Columns::Key, false).is_err());
+    assert!(lists.open("file@virt@a", Some(Path::new("/nonexistent")), Columns::KeyAndValue, false).is_err());
     assert!(lists.get("#7").is_none() && lists.get("#x").is_none());
     assert_eq!(lists.all().len(), 2);
 }
@@ -283,4 +295,25 @@ fn a_rule_adds_no_more_regular_expressions_than_its_limit() {
         }
     }
     assert_eq!(added, super::list::MAX_REGEXES_BY_RULES);
+}
+
+#[test]
+fn set_by_rule_enforces_the_byte_budget_across_duplicate_keys_and_allows_shrinking() {
+    // Many entries with one key: setting a large value updates all of them and must not blow past
+    // MAX_BYTES_BY_RULES.
+    let copies = super::list::MAX_BYTES_BY_RULES / super::list::MAX_ENTRY_BYTES + 4;
+    let text = "dup\n".repeat(copies);
+    let l = list(&text);
+    let big = vec![b'x'; super::list::MAX_ENTRY_BYTES];
+    assert!(l.set_by_rule(b"dup", &big).is_err());
+
+    // At the byte budget, shrinking an existing entry's value must still succeed.
+    let l = list("");
+    let val = vec![b'a'; super::list::MAX_ENTRY_BYTES];
+    for i in 0..(super::list::MAX_BYTES_BY_RULES / super::list::MAX_ENTRY_BYTES) {
+        let mut key = vec![b'k'; 8];
+        key.copy_from_slice(format!("{i:08}").as_bytes());
+        let _ = l.set_by_rule(&key, &val);
+    }
+    assert!(l.set_by_rule(b"00000000", b"s").is_ok());
 }

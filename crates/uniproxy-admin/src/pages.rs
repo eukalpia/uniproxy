@@ -36,6 +36,10 @@ impl Reply {
         Reply::text("403 Forbidden", why)
     }
 
+    pub(crate) fn busy(why: &'static str) -> Reply {
+        Reply::text("503 Service Unavailable", why)
+    }
+
     fn of_ui(content_type: &'static str, body: &str) -> Reply {
         Reply { extra: UI_HEADERS, ..Reply::ok(content_type, body.to_owned()) }
     }
@@ -53,6 +57,14 @@ impl Reply {
 
 pub(crate) fn bad_request(why: &str) -> Reply {
     Reply::text("400 Bad Request", why)
+}
+
+/// Whether `what` asks for a snapshot page whose size scales with the proxy configuration.
+pub(crate) fn is_snapshot_page(what: &What) -> bool {
+    matches!(
+        what,
+        What::Get(p) if matches!(p.as_slice(), b"/metrics" | b"/stats.json" | b"/stats.csv" | b"/peers.json")
+    )
 }
 
 pub(crate) fn reply(admin: &Admin, request: &Request) -> Reply {
@@ -98,7 +110,14 @@ pub(crate) fn level(admin: &Admin, request: &Request) -> Level {
 
 /// Equality whose time depends only on the lengths.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
 }
 
 #[cfg(test)]

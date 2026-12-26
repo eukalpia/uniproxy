@@ -405,7 +405,12 @@ impl Gate {
                         // Nobody may have rested for long enough yet.
                         again.as_mut().poll(cx).map(|()| Err(Duration::ZERO))
                     }
-                    Err(No::Yet(after)) => Poll::Ready(Err(after)),
+                    Err(No::Yet(after)) => {
+                        // Leave the room-waiter queue while sleeping for a rate limit so a freed
+                        // slot wakes a room-starved waiter instead of this sleeping task.
+                        self.global.line.leave(place.number);
+                        Poll::Ready(Err(after))
+                    }
                 }
             })
             .await;
@@ -533,6 +538,15 @@ impl Line {
         }
         self.len.store(line.len(), Ordering::Relaxed);
         fence(Ordering::SeqCst);
+    }
+
+    /// Leaves the line without handing off a slot (the waiter is pausing on a rate limit).
+    fn leave(&self, number: u64) {
+        let mut line = self.lock();
+        if let Ok(at) = line.binary_search_by_key(&number, |(n, ..)| *n) {
+            line.remove(at);
+            self.len.store(line.len(), Ordering::Relaxed);
+        }
     }
 
     /// Wakes the first one that can have a place now.

@@ -334,7 +334,11 @@ impl Index {
                         t.get(&net).and_then(Slots::first).map(|at| (*len, at))
                     })
                 };
-                let four = as_v4.and_then(|bits| find(v4, bits));
+                let four = as_v4.and_then(|bits| find(v4, bits)).map(|(len, at)| {
+                    // For 6to4 (`2002:IPV4::`), an IPv4 /p constrains 16 + p bits, not 96 + p.
+                    let effective = if IpPat::is_6to4(ip) { len.saturating_sub(80) } else { len };
+                    (effective, at)
+                });
                 let six = as_v6.and_then(|bits| find(v6, bits));
                 four.into_iter().chain(six).max_by_key(|(len, at)| (*len, std::cmp::Reverse(at.seq))).map(|(_, at)| at)
             }

@@ -37,12 +37,22 @@ impl PublicKey {
 /// The key in `path`: that of the first certificate or public key there. A file of HAProxy may
 /// have the private key as well, which is skipped.
 pub fn read(path: &Path) -> Result<PublicKey, String> {
+    use std::io::Read as _;
     let shown = path.display();
     let unreadable = |e: std::io::Error| format!("cannot read '{shown}': {e}");
-    if std::fs::metadata(path).map_err(unreadable)?.len() > MAX_FILE {
+    let pre = std::fs::metadata(path).map_err(unreadable)?;
+    if !pre.is_file() {
+        return Err(format!("'{shown}' is not a regular file"));
+    }
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err(format!("'{shown}' is not a regular file"));
+    }
+    let mut text = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut text).map_err(unreadable)?;
+    if text.len() as u64 > MAX_FILE {
         return Err(format!("'{shown}' is too large for a key"));
     }
-    let text = std::fs::read(path).map_err(unreadable)?;
     for block in Pem::iter_from_buffer(&text) {
         let block = block.map_err(|_| format!("'{shown}' is not a PEM file"))?;
         let der = &block.contents;

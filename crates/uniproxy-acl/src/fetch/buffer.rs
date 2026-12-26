@@ -111,7 +111,7 @@ fn payload_lv<'b>(buf: &'b [u8], args: &[Arg]) -> Option<&'b [u8]> {
 /// `req.ssl_sni`: the first `host_name` of the ClientHello at the start of the request.
 pub(super) fn req_ssl_sni<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     match tls::client_hello(ctx.req_payload()?) {
-        Parse::Complete(ch) => ch.sni.map(|s| Sample::Str(Cow::Borrowed(s))),
+        Parse::Complete(ch) => ch.sni.map(Sample::Str),
         _ => None,
     }
 }
@@ -146,7 +146,7 @@ fn hello_type(buf: &[u8]) -> Option<Sample<'_>> {
 }
 
 /// The first ClientHello's ALPN extension, read from the request buffer.
-fn hello_alpn(ctx: &dyn Ctx) -> Option<&[u8]> {
+fn hello_alpn(ctx: &dyn Ctx) -> Option<Cow<'_, [u8]>> {
     match tls::client_hello(ctx.req_payload()?) {
         Parse::Complete(ch) => ch.alpn,
         _ => None,
@@ -155,16 +155,19 @@ fn hello_alpn(ctx: &dyn Ctx) -> Option<&[u8]> {
 
 /// `req.ssl_alpn`: the first ALPN protocol name the client sent.
 pub(super) fn req_ssl_alpn<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let name = tls::alpn_names(hello_alpn(ctx)?).next()?;
-    Some(Sample::Str(Cow::Borrowed(name)))
+    match hello_alpn(ctx)? {
+        Cow::Borrowed(data) => tls::alpn_names(data).next().map(|n| Sample::Str(Cow::Borrowed(n))),
+        Cow::Owned(data) => tls::alpn_names(&data).next().map(|n| Sample::Str(Cow::Owned(n.to_vec()))),
+    }
 }
 
 /// `req.ssl_alpn` in an ACL: every protocol name, in order.
 pub(super) fn req_ssl_alpn_each<'c>(ctx: &'c dyn Ctx, _args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
-    let Some(data) = hello_alpn(ctx) else {
-        return false;
-    };
-    tls::alpn_names(data).any(|name| f(Sample::Str(Cow::Borrowed(name))))
+    match hello_alpn(ctx) {
+        Some(Cow::Borrowed(data)) => tls::alpn_names(data).any(|name| f(Sample::Str(Cow::Borrowed(name)))),
+        Some(Cow::Owned(data)) => tls::alpn_names(&data).any(|name| f(Sample::Str(Cow::Owned(name.to_vec())))),
+        None => false,
+    }
 }
 
 /// `req.ssl_ec_ext`: the client sent the elliptic curves extension.
@@ -178,7 +181,7 @@ pub(super) fn req_ssl_ec_ext<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Samp
 /// `req.ssl_cipherlist`: the cipher suites the client offers, as the bytes of its list.
 pub(super) fn req_ssl_cipherlist<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     match tls::client_hello(ctx.req_payload()?) {
-        Parse::Complete(ch) => Some(Sample::Bin(Cow::Borrowed(ch.cipher_suites))),
+        Parse::Complete(ch) => Some(Sample::Bin(ch.cipher_suites)),
         _ => None,
     }
 }
@@ -186,7 +189,7 @@ pub(super) fn req_ssl_cipherlist<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<
 /// `req.ssl_supported_groups`: the supported groups list of the client, as bytes.
 pub(super) fn req_ssl_supported_groups<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     match tls::client_hello(ctx.req_payload()?) {
-        Parse::Complete(ch) => ch.supported_groups.map(|g| Sample::Bin(Cow::Borrowed(g))),
+        Parse::Complete(ch) => ch.supported_groups.map(Sample::Bin),
         _ => None,
     }
 }
@@ -194,7 +197,7 @@ pub(super) fn req_ssl_supported_groups<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> O
 /// `req.ssl_sigalgs`: the signature algorithms list of the client, as bytes.
 pub(super) fn req_ssl_sigalgs<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     match tls::client_hello(ctx.req_payload()?) {
-        Parse::Complete(ch) => ch.sigalgs.map(|s| Sample::Bin(Cow::Borrowed(s))),
+        Parse::Complete(ch) => ch.sigalgs.map(Sample::Bin),
         _ => None,
     }
 }
@@ -202,7 +205,7 @@ pub(super) fn req_ssl_sigalgs<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sam
 /// `req.ssl_keyshare_groups`: the group of each key share the client sent, two bytes each.
 pub(super) fn req_ssl_keyshare_groups<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     match tls::client_hello(ctx.req_payload()?) {
-        Parse::Complete(ch) => tls::keyshare_groups(ch.keyshare?).map(|g| Sample::Bin(Cow::Owned(g))),
+        Parse::Complete(ch) => tls::keyshare_groups(&ch.keyshare?).map(|g| Sample::Bin(Cow::Owned(g))),
         _ => None,
     }
 }

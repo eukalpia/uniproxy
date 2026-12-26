@@ -56,8 +56,13 @@ async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, fu
                 continue;
             }
         };
+        // Only serve HTTP/3 connections: any other negotiated ALPN (such as acme-tls/1) ends here.
+        if quic.protocol().as_deref() != Some(b"h3") {
+            quic.close(0, "");
+            continue;
+        }
         let way = OverQuic(Rc::downgrade(&quic));
-        let ends = Ends { client: quic.peer_addr().into(), local: Some(quic.local_addr().into()) };
+        let ends = Ends { client: quic.accepted_from().into(), local: Some(quic.accepted_to().into()) };
         full.set(true);
         let admitted = worker.admit(true, Wire::NewOver(&way), ends, &uniproxy_config::model::AcceptProxy::No).await;
         full.set(false);
@@ -141,5 +146,85 @@ fn known(quic: &Connection, guest: Guest, session: Session) -> ClientConn {
         speaks: Speaks::Http3,
         ready: rt::now(),
         ..ClientConn::of(guest, quic.since(), session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use uniproxy_io::sock::ListenOpts;
+    use uniproxy_quic::{Dialer, Event, Settings as QuicSettings};
+
+    use super::*;
+    use crate::{HttpOptions, HttpService};
+
+    #[test]
+    fn non_h3_alpn_such_as_acme_tls_is_closed_and_not_served() {
+        rt::block_on(async {
+            let made = rcgen::generate_simple_self_signed(["a.test".to_owned()]).unwrap();
+            let cert = made.cert.der().clone();
+            let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut server_tls = rustls::ServerConfig::builder_with_provider(provider.clone())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.clone()], key.into())
+                .unwrap();
+            server_tls.alpn_protocols = vec![b"acme-tls/1".to_vec(), b"h3".to_vec()];
+
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(cert).unwrap();
+            let mut acme_client_tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(roots.clone())
+                .with_no_client_auth();
+            acme_client_tls.alpn_protocols = vec![b"acme-tls/1".to_vec()];
+
+            let config = uniproxy_config::from_yaml("sites: { a.test: { to: [\"127.0.0.1:1\"] } }", "test.yaml").unwrap();
+            let address = |_: &uniproxy_config::model::Address| Ok(SocketAddr::from(([127, 0, 0, 1], 1)));
+            let svc = Arc::new(HttpService::build(&config, HttpOptions::default(), address).unwrap());
+            let worker = Rc::new(Worker::new(svc, 0, None));
+
+            let listener = Listener::open(
+                ([127, 0, 0, 1], 0).into(),
+                1,
+                &ListenOpts::default(),
+                Arc::new(server_tls),
+                QuicSettings::default(),
+            )
+            .unwrap();
+            let addr = listener.local_addr();
+            let close = listener.close_handle();
+            let server_task = rt::spawn(serve_http3(&listener, &ThreadCtx { index: 0, threads: 1 }, worker).unwrap());
+
+            let dialer = Dialer::new(false, QuicSettings::default()).unwrap();
+            let conn = dialer.connect(addr, "a.test", &dialer.tls(Arc::new(acme_client_tls)).unwrap()).await.unwrap();
+            assert_eq!(conn.protocol().as_deref(), Some(&b"acme-tls/1"[..]));
+
+            let lost = rt::timeout(Duration::from_millis(500), async {
+                loop {
+                    while let Some(ev) = conn.event() {
+                        if let Event::Lost(why) = ev {
+                            return why;
+                        }
+                    }
+                    conn.changed().await;
+                }
+            })
+            .await;
+
+            close.close();
+            server_task.abort();
+            assert!(
+                matches!(lost, Ok(Lost::Closed(_))),
+                "non-h3 ALPN connection must be closed immediately without serving HTTP/3, got {lost:?}"
+            );
+        });
     }
 }

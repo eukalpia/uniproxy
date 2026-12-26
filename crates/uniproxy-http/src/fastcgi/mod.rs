@@ -99,14 +99,20 @@ impl App {
         let holds = |cond: &Option<Condition>, scratch: &mut Scratch| cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
         let target = split_target(ctx.req.target).1;
         let mut path = Vec::new();
-        decode_path(uniproxy_fcgi::split_target(target).0, &mut path).ok()?;
+        decode_path(uniproxy_fcgi::split_target(&target).0, &mut path).ok()?;
         let pass = (0..self.pass_header.len()).filter(|&i| holds(&self.pass_header[i].1, scratch)).collect();
         let mut set = Vec::new();
-        for (i, (_, format, cond)) in self.set_param.iter().enumerate() {
+        for (i, (name, format, cond)) in self.set_param.iter().enumerate() {
             if holds(cond, scratch) {
                 let mut value = Vec::new();
                 format.render(ctx, &RuleInfo(ctx), scratch, &mut value);
                 if !is_value(&value) {
+                    return None;
+                }
+                if !value.is_empty()
+                    && (name.eq_ignore_ascii_case("SCRIPT_NAME") || name.eq_ignore_ascii_case("PATH_INFO"))
+                    && uniproxy_fcgi::check_decoded(&value).is_err()
+                {
                     return None;
                 }
                 set.push((i, value));
@@ -166,4 +172,38 @@ fn path_regex(re: &str) -> Result<Regex, regex::Error> {
 fn split_path(re: &Regex, path: &[u8]) -> Option<PathSplit> {
     let found = re.captures(path)?;
     Some(PathSplit { script: found.get(1)?.range(), info: found.get(2).map(|m| m.range()) })
+}
+
+#[cfg(test)]
+impl App {
+    pub(super) fn for_test() -> App {
+        App {
+            name: "test".to_owned(),
+            docroot: b"/srv".to_vec(),
+            index: Vec::new(),
+            path_info: None,
+            log_stderr: false,
+            keep_conn: true,
+            pass_header: Vec::new(),
+            set_param: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Asked {
+    pub(super) fn for_test(app: Arc<App>) -> Asked {
+        Asked {
+            app,
+            path: b"/index".to_vec(),
+            split: None,
+            pass: Vec::new(),
+            set: Vec::new(),
+            client: None,
+            server: None,
+            https: false,
+            version: HttpVersion::Http11,
+            user: None,
+        }
+    }
 }

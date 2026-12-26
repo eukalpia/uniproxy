@@ -5,7 +5,7 @@
 //! node. Peers push from this log. Values applied from a peer do not enter the log, so a
 //! node never relays what it learned, as in HAProxy (`stktable_touch_remote`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use crate::error::Error;
@@ -36,9 +36,10 @@ pub struct TableStore {
     starts: Vec<usize>,
     /// Ordered by key, so that a full resync can walk every entry with a cursor.
     slots: BTreeMap<Vec<u8>, Slot>,
+    /// Entries ordered by `(expire_at, key)` so expiry and eviction take the earliest entry in
+    /// O(log n) instead of scanning the whole table.
+    by_expire: BTreeSet<(u64, Vec<u8>)>,
     changes: BTreeMap<u32, Vec<u8>>,
-    /// No entry expires before this time (ms). A lower bound: `expire` scans only when it is due.
-    next_expire: u64,
     localupdate: u32,
     max_entries: usize,
     /// Shards of the section (0: none), see [`crate::shard`]. Nothing is hashed without them.
@@ -64,8 +65,8 @@ impl TableStore {
             def,
             starts,
             slots: BTreeMap::new(),
+            by_expire: BTreeSet::new(),
             changes: BTreeMap::new(),
-            next_expire: u64::MAX,
             localupdate: 0,
             max_entries,
             shards: 0,
@@ -117,27 +118,57 @@ impl TableStore {
         self.localupdate
     }
 
+    /// Evicts the entry with the earliest expiry time. Returns `false` if the store is empty.
+    fn evict_oldest(&mut self) -> bool {
+        let Some((_, key)) = self.by_expire.pop_first() else {
+            return false;
+        };
+        if let Some(slot) = self.slots.remove(&key)
+            && let Some(id) = slot.change
+        {
+            self.changes.remove(&id);
+        }
+        true
+    }
+
     /// Writes an entry locally and queues it for peers. Returns the new update id.
     ///
-    /// Fails if the key or the values do not fit the definition, or if the key is new and
-    /// the store is full.
+    /// When the store is at capacity, a new key evicts the earliest-expiring entry so peer
+    /// replication keeps pace with the stick table's own eviction. Fails if the key or values do
+    /// not fit the definition, or if `max_entries` is zero.
     pub fn upsert(&mut self, now: u64, key: &[u8], values: Vec<Vec<Scalar>>) -> Result<u32, Error> {
         self.def.validate_key(key)?;
         self.def.validate_values(&values)?;
-        if !self.slots.contains_key(key) && self.slots.len() >= self.max_entries {
+        if self.max_entries == 0 {
             return Err(Error::Full);
+        }
+        let existing = self.slots.get(key).map(|s| (s.expire_at, s.change));
+        if existing.is_none() {
+            while self.slots.len() >= self.max_entries {
+                if !self.evict_oldest() {
+                    return Err(Error::Full);
+                }
+            }
         }
         self.localupdate = self.localupdate.wrapping_add(1);
         let id = self.localupdate;
         let expire_at = now.saturating_add(u64::from(self.def.expire_ms));
-        self.next_expire = self.next_expire.min(expire_at);
-        if let Some(old) = self.slots.get(key).and_then(|s| s.change) {
-            self.changes.remove(&old);
+        let owned = key.to_vec();
+        if let Some((old_expire, old_change)) = existing {
+            if old_expire != expire_at {
+                self.by_expire.remove(&(old_expire, owned.clone()));
+                self.by_expire.insert((expire_at, owned.clone()));
+            }
+            if let Some(old_id) = old_change {
+                self.changes.remove(&old_id);
+            }
+        } else {
+            self.by_expire.insert((expire_at, owned.clone()));
         }
-        self.changes.insert(id, key.to_vec());
+        self.changes.insert(id, owned.clone());
         let flat: Box<[Scalar]> = values.into_iter().flatten().collect();
         self.slots.insert(
-            key.to_vec(),
+            owned,
             Slot {
                 values: flat,
                 expire_at,
@@ -149,7 +180,7 @@ impl TableStore {
 
     /// Stores a value learned from a peer. Does not touch the update log. `incoming` lists
     /// `(data index, values)` pairs; each replaces the leading elements of that data type.
-    /// Returns `false` if the entry is new and the store is full.
+    /// Evicts the earliest-expiring entry when full; returns `false` only if `max_entries` is 0.
     pub(crate) fn apply_remote(
         &mut self,
         now: u64,
@@ -157,14 +188,27 @@ impl TableStore {
         incoming: &[(usize, Vec<Scalar>)],
         expire_ms: u32,
     ) -> bool {
-        // Every write of an expiry time also lowers `next_expire`: `expire` relies on it.
+        if self.max_entries == 0 {
+            return false;
+        }
         let expire_at = now.saturating_add(u64::from(expire_ms));
-        if !self.slots.contains_key(key) {
-            if self.slots.len() >= self.max_entries {
-                return false;
+        let old_expire = self.slots.get(key).map(|s| s.expire_at);
+        if old_expire.is_none() {
+            while self.slots.len() >= self.max_entries {
+                if !self.evict_oldest() {
+                    return false;
+                }
             }
+            let owned = key.to_vec();
             let zero = self.def.zero_values().into_iter().flatten().collect();
-            self.slots.insert(key.to_vec(), Slot { values: zero, expire_at, change: None });
+            self.by_expire.insert((expire_at, owned.clone()));
+            self.slots.insert(owned, Slot { values: zero, expire_at, change: None });
+        } else if let Some(prev) = old_expire
+            && prev != expire_at
+        {
+            let owned = key.to_vec();
+            self.by_expire.remove(&(prev, owned.clone()));
+            self.by_expire.insert((expire_at, owned));
         }
         let Some(slot) = self.slots.get_mut(key) else {
             return false;
@@ -177,7 +221,6 @@ impl TableStore {
             }
         }
         slot.expire_at = expire_at;
-        self.next_expire = self.next_expire.min(expire_at);
         true
     }
 
@@ -224,24 +267,30 @@ impl TableStore {
 
     /// Removes entries whose lifetime ended at or before `now`. Returns how many went.
     pub fn expire(&mut self, now: u64) -> usize {
-        if now < self.next_expire {
-            return 0;
-        }
+        self.expire_some(now, usize::MAX)
+    }
+
+    /// Removes at most `budget` entries whose lifetime ended at or before `now`, earliest first,
+    /// so each tick does bounded O(budget * log n) work even on a wave of simultaneous expiries.
+    pub fn expire_some(&mut self, now: u64, budget: usize) -> usize {
         let mut removed = 0;
-        let mut next = u64::MAX;
-        let changes = &mut self.changes;
-        self.slots.retain(|_, slot| {
-            if slot.expire_at > now {
-                next = next.min(slot.expire_at);
-                return true;
+        while removed < budget {
+            let Some((exp, _)) = self.by_expire.first() else {
+                break;
+            };
+            if *exp > now {
+                break;
             }
-            if let Some(id) = slot.change {
-                changes.remove(&id);
+            let Some((_, key)) = self.by_expire.pop_first() else {
+                break;
+            };
+            if let Some(slot) = self.slots.remove(&key)
+                && let Some(id) = slot.change
+            {
+                self.changes.remove(&id);
             }
             removed += 1;
-            false
-        });
-        self.next_expire = next;
+        }
         removed
     }
 

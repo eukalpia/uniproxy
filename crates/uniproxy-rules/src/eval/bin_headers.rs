@@ -129,6 +129,9 @@ pub(super) fn set_or_add(
         }
         let mut escaped = Vec::with_capacity(value.len());
         put_safe(&mut escaped, value);
+        if !response && name.eq_ignore_ascii_case(b"host") && !crate::uri::is_valid_host(&escaped) {
+            return Err(Malformed);
+        }
         taken.push((name, escaped));
     }
     let mut replaced: Vec<&[u8]> = Vec::new();

@@ -50,7 +50,7 @@ impl Cids {
         u32::from_be_bytes([a, b, c, d])
     }
 
-    fn make(&self, keeper: Keeper) -> [u8; LEN] {
+    pub(crate) fn make(&self, keeper: Keeper) -> [u8; LEN] {
         let mut id = [0; LEN];
         SystemRandom::new().fill(&mut id[..RANDOM]).expect("the system has random numbers");
         let who = u32::from(keeper.generation) << THREAD_BITS | keeper.thread as u32;

@@ -20,15 +20,18 @@ pub struct HostNames {
 
 /// Why `request` is refused, as the text of the reply; `None`: it may be answered.
 pub(crate) fn refusal(request: &Request, names: &HostNames) -> Option<&'static str> {
-    // Every browser sends it.
-    let host = request.host.as_deref()?;
-    let is_watched = matches!(&request.what, What::Get(path) if path == b"/metrics" || path == b"/healthz");
-    if !(host_allowed(host, &names.allowed) || names.is_public && is_watched) {
-        return Some("the endpoint answers to localhost, IP addresses and the names in listen.admin.names only\n");
-    }
-    if let Some(origin) = request.origin.as_deref()
-        && !same_origin(origin, host)
-    {
+    if let Some(host) = request.host.as_deref() {
+        let is_watched = matches!(&request.what, What::Get(path) if path == b"/metrics" || path == b"/healthz");
+        if !(host_allowed(host, &names.allowed) || names.is_public && is_watched) {
+            return Some("the endpoint answers to localhost, IP addresses and the names in listen.admin.names only\n");
+        }
+        if let Some(origin) = request.origin.as_deref()
+            && !same_origin(origin, host)
+        {
+            return Some("cross-origin requests are refused\n");
+        }
+    } else if request.origin.is_some() {
+        // Without a Host header, an Origin cannot be shown to match this endpoint.
         return Some("cross-origin requests are refused\n");
     }
     if let Some(site) = request.fetch_site.as_deref() {
@@ -47,21 +50,36 @@ fn host_allowed(host: &[u8], names: &[String]) -> bool {
     let Ok(text) = std::str::from_utf8(host) else {
         return false;
     };
-    let name = host_name(text);
+    let Some(name) = host_name(text) else {
+        return false;
+    };
     name.eq_ignore_ascii_case("localhost")
         || name.parse::<IpAddr>().is_ok()
         || names.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 /// The host of a `Host` value without its port: `[::1]:9090` is `::1`, `localhost:9090` is
-/// `localhost`, and a bare address stays as it is.
-fn host_name(text: &str) -> &str {
+/// `localhost`, and a bare address stays as it is. Trailing junk or an invalid port is refused.
+fn host_name(text: &str) -> Option<&str> {
     if let Some(rest) = text.strip_prefix('[') {
-        return rest.split_once(']').map_or("", |(name, _)| name);
+        let (name, after) = rest.split_once(']')?;
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return None;
+            }
+        }
+        return name.parse::<std::net::Ipv6Addr>().ok().map(|_| name);
     }
     match text.rsplit_once(':') {
-        Some((name, port)) if !name.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) => name,
-        _ => text,
+        Some((name, port)) if !name.contains(':') => {
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return None;
+            }
+            Some(name)
+        }
+        Some(_) => None,
+        None => Some(text),
     }
 }
 
@@ -163,5 +181,16 @@ mod tests {
         // The same name of another origin still does not pass.
         let other = post(Some("admin.example.com:9090"), Some("http://evil.example"), None);
         assert!(refusal(&other, &names).is_some());
+    }
+
+    #[test]
+    fn missing_host_still_enforces_origin_and_fetch_site_and_rejects_malformed_hosts() {
+        // Without a Host header, browser headers still cannot slip through.
+        assert!(refusal(&post(None, Some("http://evil.example"), None), NO_NAMES).is_some());
+        assert!(refusal(&post(None, None, Some("cross-site")), NO_NAMES).is_some());
+        // Malformed bracketed IPv6 or port forms are not accepted as valid loopback hosts.
+        for bad in ["[::1]evil.example", "[::1]:abc", "[localhost]:9090", "localhost:", "127.0.0.1:80:80", "127.0.0.1:99999"] {
+            assert!(refusal(&post(Some(bad), None, None), NO_NAMES).is_some(), "{bad}");
+        }
     }
 }

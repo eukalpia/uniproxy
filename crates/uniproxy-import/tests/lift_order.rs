@@ -213,3 +213,77 @@ fn a_pattern_delete_after_a_set_keeps_the_set_in_place() {
         assert_eq!(texts(&site(&cfg, "*").http_request), ["set-header X-A 1".to_string(), delete.to_string()]);
     }
 }
+
+#[test]
+fn a_cookie_header_read_by_cook_fetch_is_not_lifted() {
+    let src = "frontend web\n\
+        \x20   bind :8080\n\
+        \x20   mode http\n\
+        \x20   http-request del-header Cookie\n\
+        \x20   acl has_sess req.cook(SESS) -m found\n\
+        \x20   use_backend authed if has_sess\n\
+        \x20   default_backend app\n\
+    backend authed\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.2:8080\n\
+    backend app\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert!(!lifted(&cfg, "*", "cookie"));
+    assert_eq!(texts(&site(&cfg, "*").http_request), ["del-header Cookie"]);
+}
+
+#[test]
+fn an_allow_rule_keeps_surrounding_header_rules_in_place() {
+    let src = "frontend web\n\
+        \x20   bind :8080\n\
+        \x20   mode http\n\
+        \x20   http-request set-header X-Role guest\n\
+        \x20   http-request allow if { path /public }\n\
+        \x20   http-request set-header X-Role member\n\
+        \x20   default_backend app\n\
+    backend app\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert!(!lifted(&cfg, "*", "x-role"));
+    assert_eq!(
+        texts(&site(&cfg, "*").http_request),
+        ["set-header X-Role guest", "allow if { path /public }", "set-header X-Role member"]
+    );
+}
+
+#[test]
+fn a_bin_headers_writer_keeps_header_rules_in_place() {
+    let src = "frontend web\n\
+        \x20   bind :8080\n\
+        \x20   mode http\n\
+        \x20   http-request del-header X-Admin\n\
+        \x20   http-request add-headers-bin var(txn.h)\n\
+        \x20   default_backend app\n\
+    backend app\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert!(!lifted(&cfg, "*", "x-admin"));
+    assert_eq!(
+        texts(&site(&cfg, "*").http_request),
+        ["del-header X-Admin", "add-headers-bin var(txn.h)"]
+    );
+}
+
+#[test]
+fn framing_header_is_not_lifted_into_native_headers() {
+    let src = "frontend web\n\
+        \x20   bind :8080\n\
+        \x20   mode http\n\
+        \x20   http-request set-header Connection keep-alive\n\
+        \x20   default_backend app\n\
+    backend app\n\
+        \x20   mode http\n\
+        \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert!(!lifted(&cfg, "*", "connection"));
+    assert_eq!(texts(&site(&cfg, "*").http_request), ["set-header Connection keep-alive"]);
+}

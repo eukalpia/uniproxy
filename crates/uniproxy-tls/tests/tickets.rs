@@ -9,12 +9,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use common::{Ca, Leaf, both, ca, leaf, recv_exact, run, send_bytes};
+use common::{Ca, Leaf, both, ca, crl, leaf, leaf_serial, leaf_validity, recv_exact, run, send_bytes};
+use rustls::SignatureScheme;
 use rustls::pki_types::ServerName;
 use uniproxy_rt::{TcpListener, TcpStream};
 use uniproxy_tls::{
-    CertStore, ClientAuthPem, ClientConfig, ClientOptions, RootsChoice, ServerConfig, TicketKeys, TlsClientStream, TlsParams, TlsStream, TlsVersion,
-    client_config_with, server_config_params,
+    CertStore, ClientAuthPem, ClientConfig, ClientOptions, ClientSetup, RootsChoice, ServedCerts, ServerConfig, TicketKeys, TlsClientStream,
+    TlsParams, TlsStream, TlsVersion, TrustKind, client_config_with, server_config_params,
 };
 
 /// A key of `len` random bytes, in base64 as `openssl base64 -A` writes it.
@@ -229,6 +230,165 @@ fn a_ticket_older_than_the_lifetime_is_not_opened() {
             assert!(!resumes(zero.clone(), zero, client(&ca, min, max)).await, "a ticket of lifetime 0: {min:?}");
             let long = sessions(&srv, true, 20_000, Duration::from_secs(3600), min, max);
             assert!(resumes(long.clone(), long, client(&ca, min, max)).await, "a ticket of an hour: {min:?}");
+        }
+    });
+}
+
+fn client_with_cert(ca: &Ca, identity: &Leaf, min: TlsVersion, max: TlsVersion) -> Arc<ClientConfig> {
+    let o = ClientOptions {
+        roots: RootsChoice::CustomCaPem(ca.pem.as_bytes().to_vec()),
+        identity: Some((identity.cert_pem.as_bytes().to_vec(), identity.key_pem.as_bytes().to_vec())),
+        params: params(None, min, max),
+        ..ClientOptions::default()
+    };
+    client_config_with(o).unwrap()
+}
+
+/// Two listeners that share `ticket_keys` and the same CA must not accept each other's tickets
+/// when their `client_sigalgs` policies differ.
+#[test]
+fn a_ticket_does_not_open_under_stricter_client_sigalgs() {
+    run(async {
+        let ca = ca();
+        let srv = leaf(&ca, &["localhost"]);
+        let p256_client = leaf(&ca, &["client.test"]);
+        let text = file(&[&key(80), &key(80), &key(80)]);
+        for (min, max) in BOTH {
+            let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None };
+            let loose_store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());
+            let strict_store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());
+            let loose = server_config_params(loose_store, &[], &params(Some(keys_of(&text)), min, max), Some(auth)).unwrap();
+            let mut strict_params = params(Some(keys_of(&text)), min, max);
+            strict_params.client_sigalgs = vec![SignatureScheme::ECDSA_NISTP384_SHA384];
+            let strict = server_config_params(strict_store, &[], &strict_params, Some(auth)).unwrap();
+
+            let client = client_with_cert(&ca, &p256_client, min, max);
+            // The P-256 client authenticates to `loose` and receives a ticket, then tries `strict`.
+            assert!(resumes(loose.clone(), loose, client.clone()).await, "{min:?}");
+            let (s, _) = handshake(strict, client).await;
+            assert!(s.is_err(), "P-256 ticket must not bypass P-384 client_sigalgs: {min:?}");
+        }
+    });
+}
+
+/// Revoking a client certificate via `commit_trust` must invalidate tickets issued before the CRL
+/// update, even when shared `ticket_keys` stay the same.
+#[test]
+fn committing_a_new_crl_invalidates_tickets_for_revoked_clients() {
+    run(async {
+        let ca = ca();
+        let srv = leaf(&ca, &["localhost"]);
+        let cli = leaf_serial(&ca, &["client.test"], 7);
+        let next_update = time::OffsetDateTime::now_utc() + time::Duration::days(7);
+        let empty_crl = crl(&ca, &[], next_update);
+        let revoked_crl = crl(&ca, &[7], next_update);
+        let text = file(&[&key(80), &key(80), &key(80)]);
+        for (min, max) in BOTH {
+            let served = Arc::new(ServedCerts::default());
+            let store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());
+            let p = params(Some(keys_of(&text)), min, max);
+            let setup = ClientSetup {
+                ca: ("ca.pem", ca.pem.as_bytes()),
+                crl: Some(("crl.pem", empty_crl.as_bytes())),
+                verify: None,
+                required: true,
+                ca_names: true,
+                alpn: &[],
+                params: &p,
+            };
+            let live = served.client_config(store, setup).unwrap();
+            let client = client_with_cert(&ca, &cli, min, max);
+            // Valid before revocation: resumes normally.
+            assert!(resumes(live.get(), live.get(), client.clone()).await, "{min:?}");
+            // Commit a CRL revoking serial 7: old ticket must not resume, and full handshake must fail.
+            served.set_trust(TrustKind::Crl, "crl.pem", &revoked_crl, false).unwrap();
+            served.commit_trust(TrustKind::Crl, "crl.pem").unwrap();
+            let (s, _) = handshake(live.get(), client).await;
+            assert!(s.is_err(), "revoked client resumed after CRL commit: {min:?}");
+        }
+    });
+}
+
+async fn handshake_sni(cfg: Arc<ServerConfig>, client: Arc<ClientConfig>) -> (io::Result<TlsStream>, io::Result<TlsClientStream>) {
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).expect("bind");
+    let addr = l.local_addr().expect("local addr");
+    let server = async {
+        let (tcp, _) = l.accept().await?;
+        TlsStream::accept_with(tcp, None, |_| cfg, Duration::from_secs(10)).await
+    };
+    let connect = async {
+        let tcp = TcpStream::connect(addr).await?;
+        TlsClientStream::connect(tcp, ServerName::try_from("localhost".to_string()).unwrap(), client).await
+    };
+    both(server, connect).await
+}
+
+/// An expired client certificate must not keep authenticating via session resumption (tickets or
+/// session cache, TLS 1.2 or TLS 1.3, accept or accept_with), while a still-valid certificate
+/// stays a genuine resumption without falling back to a full handshake.
+#[test]
+fn an_expired_client_certificate_does_not_resume_while_a_valid_one_does() {
+    run(async {
+        let ca = ca();
+        let srv = leaf(&ca, &["localhost"]);
+        let now = time::OffsetDateTime::now_utc();
+        let short_end = now + time::Duration::seconds(2);
+        let short_cert = leaf_validity(&ca, &["short.test"], now - time::Duration::seconds(60), short_end);
+        let long_cert = leaf_validity(&ca, &["long.test"], now - time::Duration::seconds(60), now + time::Duration::hours(1));
+        let text = file(&[&key(80), &key(80), &key(80)]);
+        let auth = ClientAuthPem { ca_pem: ca.pem.as_bytes(), required: true, crl_pem: None, verify_pem: None };
+
+        let make = |p: &TlsParams| {
+            let store = Arc::new(CertStore::from_pem(srv.cert_pem.as_bytes(), srv.key_pem.as_bytes()).unwrap());
+            server_config_params(store, &[], p, Some(auth)).unwrap()
+        };
+
+        // Five modes: TLS 1.2 & 1.3 shared ticket_keys, TLS 1.2 & 1.3 stateful SessionCache, and TLS 1.3 accept_with + Random tickets.
+        let mut cases = Vec::new();
+        for (tag, min, max) in [("tls12-tickets", TlsVersion::Tls12, TlsVersion::Tls12), ("tls13-tickets", TlsVersion::Tls13, TlsVersion::Tls13)] {
+            let p = TlsParams { min, max, ticket_keys: Some(keys_of(&text)), session_lifetime: Duration::from_secs(3600), ..TlsParams::default() };
+            cases.push((tag, make(&p), make(&p), client_with_cert(&ca, &short_cert, min, max), client_with_cert(&ca, &long_cert, min, max), false));
+        }
+        for (tag, min, max) in [("tls12-cache", TlsVersion::Tls12, TlsVersion::Tls12), ("tls13-cache", TlsVersion::Tls13, TlsVersion::Tls13)] {
+            let p = TlsParams { min, max, tickets: false, session_cache: 100, session_lifetime: Duration::from_secs(3600), ..TlsParams::default() };
+            let cfg = make(&p);
+            cases.push((tag, cfg.clone(), cfg, client_with_cert(&ca, &short_cert, min, max), client_with_cert(&ca, &long_cert, min, max), false));
+        }
+        {
+            let p = TlsParams { min: TlsVersion::Tls13, max: TlsVersion::Tls13, session_lifetime: Duration::from_secs(3600), ..TlsParams::default() };
+            let cfg = make(&p);
+            cases.push(("tls13-sni-random", cfg.clone(), cfg, client_with_cert(&ca, &short_cert, TlsVersion::Tls13, TlsVersion::Tls13), client_with_cert(&ca, &long_cert, TlsVersion::Tls13, TlsVersion::Tls13), true));
+        }
+
+        // Before `short_cert` expires: both clients authenticate and resume (including a resumed
+        // round that may issue a refreshed ticket).
+        for (tag, s1, s2, short_cli, long_cli, use_sni) in &cases {
+            for (who, cli) in [("short", short_cli), ("long", long_cli)] {
+                let (s, c) = if *use_sni { handshake_sni(s1.clone(), cli.clone()).await } else { handshake(s1.clone(), cli.clone()).await };
+                let (s, c) = (s.unwrap_or_else(|e| panic!("{tag}/{who} first server: {e}")), c.unwrap_or_else(|e| panic!("{tag}/{who} first client: {e}")));
+                assert!(!s.negotiated().unwrap().resumed, "{tag}/{who} first should be full");
+                both(send_bytes(&s, b"x"), recv_exact(&c, 1)).await.0.expect("exchange");
+                let (s, c) = if *use_sni { handshake_sni(s2.clone(), cli.clone()).await } else { handshake(s2.clone(), cli.clone()).await };
+                let (s, c) = (s.unwrap_or_else(|e| panic!("{tag}/{who} resumed server: {e}")), c.unwrap_or_else(|e| panic!("{tag}/{who} resumed client: {e}")));
+                assert!(s.negotiated().unwrap().resumed, "{tag}/{who} should resume while still valid");
+                both(send_bytes(&s, b"y"), recv_exact(&c, 1)).await.0.expect("exchange 2");
+            }
+        }
+
+        // Wait until `short_cert` is strictly past its `not_after`.
+        let wait_until = short_end + time::Duration::seconds(2);
+        let remaining = (wait_until - time::OffsetDateTime::now_utc()).max(time::Duration::ZERO);
+        uniproxy_rt::sleep(Duration::from_millis(remaining.whole_milliseconds() as u64)).await;
+
+        // After expiry: `short_cert` must be refused, while `long_cert` must STILL resume!
+        for (tag, _, s2, short_cli, long_cli, use_sni) in &cases {
+            let (s, _) = if *use_sni { handshake_sni(s2.clone(), short_cli.clone()).await } else { handshake(s2.clone(), short_cli.clone()).await };
+            assert!(s.is_err(), "{tag}: expired client certificate resumed after expiry");
+
+            let (s, c) = if *use_sni { handshake_sni(s2.clone(), long_cli.clone()).await } else { handshake(s2.clone(), long_cli.clone()).await };
+            let (s, c) = (s.unwrap_or_else(|e| panic!("{tag}/long after server: {e}")), c.unwrap_or_else(|e| panic!("{tag}/long after client: {e}")));
+            assert!(s.negotiated().unwrap().resumed, "{tag}: still-valid client certificate must stay a resumption");
+            assert!(c.negotiated().unwrap().resumed, "{tag}: client must observe resumption");
         }
     });
 }

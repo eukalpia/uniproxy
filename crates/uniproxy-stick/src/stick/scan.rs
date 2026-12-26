@@ -4,6 +4,7 @@
 use std::sync::atomic::Ordering;
 use crate::error::KeyError;
 use crate::filter::Filter;
+use crate::shard::Lru as _;
 use super::Row;
 use super::remote::UpdateRecord;
 use std::sync::{Arc, Weak};
@@ -45,52 +46,61 @@ impl StickTable {
             .iter()
             .map(|m| {
                 let mut shard = lock(m);
-                shard.purge(
-                    usize::MAX,
-                    now,
-                    &is_expired,
-                    &|r, now| core.refresh(r, now),
-                    &mut |r: &Row| core.unrecord(r),
-                )
+                shard
+                    .purge(
+                        usize::MAX,
+                        now,
+                        &is_expired,
+                        &|r, now| core.refresh(r, now),
+                        &mut |r: &Row| core.unrecord(r),
+                    )
+                    .0
             })
             .sum()
     }
 
-    /// Incremental purge: removes at most `budget` expired entries, starting where the last
-    /// call stopped, so the cost of one call is bounded.
+    /// Incremental purge: inspects at most `budget` expired entries across shards, starting where
+    /// the last call stopped, so the cost of one call is bounded even when entries are pinned.
     pub fn purge_some(&self, now: u64, budget: usize) -> usize {
         let core = &*self.core;
         let n = core.shards.len();
         let start = core.purge_cursor.load(Ordering::Relaxed) % n;
         let mut removed = 0;
+        let mut inspected = 0;
         let mut at = start;
         for step in 0..n {
-            if removed >= budget {
+            if inspected >= budget {
                 break;
             }
             at = (start + step) % n;
             let mut shard = lock(&core.shards[at]);
-            removed += shard.purge(
-                budget - removed,
+            let (got, seen) = shard.purge(
+                budget - inspected,
                 now,
                 &is_expired,
                 &|r, now| core.refresh(r, now),
                 &mut |r: &Row| core.unrecord(r),
             );
+            removed += got;
+            inspected += seen;
         }
-        // Stay on the shard that used up the budget, otherwise move on.
-        let next = if removed >= budget { at } else { (at + 1) % n };
+        // Stay on a shard that still has removable entries; otherwise move on so a shard full
+        // of pinned entries does not starve the others.
+        let next = if inspected >= budget && removed > 0 { at } else { (at + 1) % n };
         core.purge_cursor.store(next, Ordering::Relaxed);
         removed
     }
 
-    /// Every entry that matches `filter` at `now`. Scans the table, so use it for operator
+    /// Every live entry that matches `filter` at `now`. Scans the table, so use it for operator
     /// commands (`show table`), not on the hot path.
     pub fn entries_matching(&self, filter: &Filter, now: u64) -> Vec<StickEntry> {
         let mut out = Vec::new();
         for m in self.core.shards.iter() {
             let shard = lock(m);
             for (_, row) in shard.iter() {
+                if is_expired(row, now) && !row.pinned() {
+                    continue;
+                }
                 let e = StickEntry {
                     table: self.clone(),
                     row: Arc::clone(row),
@@ -101,6 +111,38 @@ impl StickTable {
             }
         }
         out
+    }
+
+    /// Visits entries in small batches across shards, releasing each shard lock between
+    /// batches. Stops immediately when `f` returns `false`, so bounded dumps do not materialize
+    /// the whole table or hold a shard lock for long.
+    pub fn visit_entries(&self, mut f: impl FnMut(StickEntry) -> bool) {
+        const BATCH: usize = 256;
+        for m in self.core.shards.iter() {
+            let mut from = Some(0);
+            while let Some(at) = from {
+                let (rows, next) = {
+                    let shard = lock(m);
+                    shard.page_values(at, BATCH)
+                };
+                for row in rows {
+                    let entry = StickEntry {
+                        table: self.clone(),
+                        row,
+                    };
+                    if !f(entry) {
+                        return;
+                    }
+                }
+                from = next;
+            }
+        }
+    }
+
+    /// Like [`visit_entries`](Self::visit_entries), skipping entries that have expired at `now`
+    /// and are not pinned.
+    pub fn visit_live_entries(&self, now: u64, mut f: impl FnMut(StickEntry) -> bool) {
+        self.visit_entries(|entry| if entry.is_live(now) { f(entry) } else { true });
     }
 
     /// Local changes with an id greater than `after`, in id order, one per key (its latest

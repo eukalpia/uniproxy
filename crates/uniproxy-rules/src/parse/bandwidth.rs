@@ -33,7 +33,10 @@ pub(super) fn set_bandwidth_limit(cx: &Cx) -> PResult<Action> {
     let per = match limit.per() {
         None => None,
         Some(text) => match cx.acls.expr(text) {
-            Ok(per) => Some(per),
+            Ok(per) => {
+                cx.note_expr(&per);
+                Some(per)
+            }
             Err(e) => return perr(name.pos, format!("the key of the bandwidth limit '{}', {text}: {}", name.text, e.message)),
         },
     };

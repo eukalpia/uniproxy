@@ -9,7 +9,7 @@ use crate::value;
 
 use super::http2::{decode_http2, decode_http2_upstream};
 use super::http3::decode_http3;
-use super::util::{LIST_MSG, bool_value, fields, get, text, typed};
+use super::util::{LIST_MSG, bool_value, fields, get, path_text, text, typed};
 
 const API_KEYS: &[&str] = &["token"];
 const RUN_KEYS: &[&str] = &[
@@ -116,7 +116,7 @@ pub(super) fn decode_server_state(d: &mut Diags, node: &Node) -> Option<ServerSt
         d.err(node.pos, "server_state: нужен file (путь к файлу состояния)", None);
         return None;
     };
-    let file = PathBuf::from(text(d, &e.value)?);
+    let file = path_text(d, &e.value)?;
     let save = match get(entries, "save") {
         Some(e) => bool_value(d, &e.value)?,
         None => true,
@@ -129,6 +129,10 @@ pub(super) fn decode_stats_file(d: &mut Diags, node: &Node) -> Option<std::path:
     let path = text(d, node)?;
     if path.is_empty() {
         d.err(node.pos, "stats_file: пустой путь", None);
+        return None;
+    }
+    if path.chars().any(char::is_control) {
+        d.err(node.pos, "в пути не может быть управляющих символов", None);
         return None;
     }
     Some(std::path::PathBuf::from(path))
@@ -147,7 +151,11 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
     }
     if let Some(e) = get(entries, "chroot") {
         match text(d, &e.value) {
-            Some(p) if p.starts_with('/') => r.chroot = Some(PathBuf::from(p)),
+            Some(p) if p.starts_with('/') && !p.chars().any(char::is_control) => r.chroot = Some(PathBuf::from(p)),
+            Some(p) if p.chars().any(char::is_control) => {
+                d.err(e.value.pos, "в пути не может быть управляющих символов", None);
+                ok = false;
+            }
             Some(p) => {
                 d.err(e.value.pos, format!("chroot должен быть абсолютным путём: \"{p}\""), None);
                 ok = false;
@@ -157,7 +165,11 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
     }
     if let Some(e) = get(entries, "pidfile") {
         match text(d, &e.value) {
-            Some(p) if p.starts_with('/') => r.pidfile = Some(PathBuf::from(p)),
+            Some(p) if p.starts_with('/') && !p.chars().any(char::is_control) => r.pidfile = Some(PathBuf::from(p)),
+            Some(p) if p.chars().any(char::is_control) => {
+                d.err(e.value.pos, "в пути не может быть управляющих символов", None);
+                ok = false;
+            }
             Some(p) => {
                 d.err(e.value.pos, format!("pidfile должен быть абсолютным путём: \"{p}\""), None);
                 ok = false;

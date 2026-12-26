@@ -44,14 +44,52 @@ fn epoch_ms() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-/// The same of the loop beside those of the clients, see [`crate::beside`].
-static BESIDE_BEAT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Maximum background event-loop threads started via [`crate::beside`].
+pub(crate) const MAX_BESIDE: usize = 16;
+/// Heartbeats for background event-loop threads (`0` means slot unused).
+static BESIDE_BEAT_MS: [std::sync::atomic::AtomicU64; MAX_BESIDE] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; MAX_BESIDE];
+/// Names of active background event-loop threads for watchdog diagnostics.
+static BESIDE_NAMES: std::sync::Mutex<[Option<String>; MAX_BESIDE]> =
+    std::sync::Mutex::new([const { None }; MAX_BESIDE]);
 
-/// Shows the watchdog that this loop runs. It says nothing of how busy the process is: nobody waits
-/// for this one.
-pub(crate) async fn beat_beside() {
+/// Reserves a watchdog slot for a [`crate::beside`] thread, releasing it on drop.
+pub(crate) struct BesideWatch(Option<usize>);
+
+impl BesideWatch {
+    pub(crate) fn enter(name: &str) -> BesideWatch {
+        let mut names = BESIDE_NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = names.iter().position(Option::is_none);
+        if let Some(i) = slot {
+            names[i] = Some(name.to_owned());
+            BESIDE_BEAT_MS[i].store(epoch_ms(), Relaxed);
+        }
+        BesideWatch(slot)
+    }
+
+    pub(crate) fn slot(&self) -> Option<usize> {
+        self.0
+    }
+}
+
+impl Drop for BesideWatch {
+    fn drop(&mut self) {
+        if let Some(i) = self.0.take() {
+            BESIDE_BEAT_MS[i].store(0, Relaxed);
+            let mut names = BESIDE_NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            names[i] = None;
+        }
+    }
+}
+
+/// Shows the watchdog that this background loop runs. It says nothing of how busy client threads
+/// are: nobody waits for this one.
+pub(crate) async fn beat_beside(slot: Option<usize>) {
+    let Some(i) = slot else {
+        return;
+    };
     loop {
-        BESIDE_BEAT_MS.store(epoch_ms(), Relaxed);
+        BESIDE_BEAT_MS[i].store(epoch_ms(), Relaxed);
         crate::sleep(TICK).await;
     }
 }
@@ -74,12 +112,27 @@ pub(crate) fn start_watchdog() {
                 std::thread::sleep(Duration::from_secs(1));
                 let now = epoch_ms();
                 let n = (THREADS.load(Relaxed) as usize).min(MAX_THREADS);
-                let of_clients = THREAD_BEAT_MS[..n].iter().enumerate().map(|(i, beat)| (i.to_string(), beat));
-                for (i, beat) in of_clients.chain([("beside".to_owned(), &BESIDE_BEAT_MS)]) {
+                for (i, beat) in THREAD_BEAT_MS[..n].iter().enumerate() {
                     let last = beat.load(Relaxed);
                     if last != 0 && now.saturating_sub(last) > WATCHDOG.as_millis() as u64 {
                         note!(
                             "watchdog: event loop of thread {i} has not run for {} ms (stuck task or blocking call); exiting so the supervisor restarts the process",
+                            now - last
+                        );
+                        note::flush();
+                        std::process::abort();
+                    }
+                }
+                for (i, beat) in BESIDE_BEAT_MS.iter().enumerate() {
+                    let last = beat.load(Relaxed);
+                    if last != 0 && now.saturating_sub(last) > WATCHDOG.as_millis() as u64 {
+                        let label = BESIDE_NAMES
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)[i]
+                            .clone()
+                            .unwrap_or_else(|| format!("beside-{i}"));
+                        note!(
+                            "watchdog: event loop of thread {label} has not run for {} ms (stuck task or blocking call); exiting so the supervisor restarts the process",
                             now - last
                         );
                         note::flush();
@@ -169,7 +222,7 @@ pub(crate) async fn monitor(index: usize, threads: usize) {
         let passed = half.0.elapsed();
         if passed >= Duration::from_millis(500) {
             let slept = crate::exec::slept();
-            let part = (slept - half.1).as_micros() * 100 / passed.as_micros();
+            let part = slept.saturating_sub(half.1).as_micros() * 100 / passed.as_micros().max(1);
             IDLE.set(part.min(100) as u8);
             THREAD_IDLE[index].store(part.min(100) as u8, Relaxed);
             half = (Instant::now(), slept);

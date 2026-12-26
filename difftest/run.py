@@ -412,8 +412,8 @@ def classify(h, u):
     ambiguous = {}
     for side, res in (("haproxy", h), ("uniproxy", u)):
         flags = sorted({a for i in res["backend_items"] if i["kind"] == "req" for a in i["anomalies"]} & AMBIGUOUS_FLAGS)
-        if "te+cl" in {a for i in res["backend_items"] if i["kind"] == "req" for a in i["anomalies"]}:
-            flags = sorted(set(flags) | {"te+cl"})
+        if any(i["kind"] == "unparsed" for i in res["backend_items"]):
+            flags = sorted(set(flags) | {"unparsed"})
         if flags:
             ambiguous[side] = flags
     return bucket, notes, ambiguous

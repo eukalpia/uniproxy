@@ -46,6 +46,37 @@ fn a_server_is_found_right_after_the_weights_have_fallen() {
     }
 }
 
+/// After a server's weight drops sharply, smooth WRR must immediately resume balanced rotation
+/// instead of starving the reduced server for hundreds of requests.
+#[test]
+fn round_robin_stays_smooth_after_a_weight_drop() {
+    let p = pool(&[(1001, 256, false), (1002, 1, false)], Algo::RoundRobin);
+    let picker = p.picker(0);
+    // Run halfway through the 257-step cycle so server 0 accumulates deep negative credit (-128).
+    for _ in 0..128 {
+        index_of(&picker);
+    }
+    p.servers()[0].set_weight(1);
+    let next: Vec<usize> = (0..10).map(|_| index_of(&picker)).collect();
+    let s0 = next.iter().filter(|&&i| i == 0).count();
+    let s1 = next.iter().filter(|&&i| i == 1).count();
+    assert_eq!((s0, s1), (5, 5), "weight drop starved server 0: {next:?}");
+}
+
+/// Ramping a server's weight upward (as during slowstart) must not reset rotation onto server 0.
+#[test]
+fn round_robin_does_not_bias_server_zero_when_weights_rise() {
+    let p = pool(&[(1001, 10, false), (1002, 10, false), (1003, 1, false)], Algo::RoundRobin);
+    let picker = p.picker(0);
+    let mut counts = [0usize; 3];
+    for step in 1..=20u16 {
+        p.servers()[2].set_weight(step);
+        counts[index_of(&picker)] += 1;
+    }
+    // Without resetting to server 0 on each step, server 1 gets roughly as much traffic as server 0.
+    assert!(counts[1] >= 5, "server 1 was starved during weight ramp: {counts:?}");
+}
+
 /// `set server health stopping`: no new clients, but those that are meant for the server still
 /// come to it (persistence and `use_server`), and the state can be lifted again.
 #[test]
@@ -436,4 +467,25 @@ fn minconn_ramps_the_limit_with_the_pool_load() {
     let picker = q.picker(0);
     let held: Vec<_> = (0..3).filter_map(|_| picker.pick(client(4), &[])).collect();
     assert_eq!(held.len(), 3, "the ramp reaches max_connections at fullconn");
+}
+
+#[test]
+fn tracking_cycles_and_self_tracking_are_refused() {
+    let p = Pool::new(vec![(sa(3101), 1, false), (sa(3102), 1, false), (sa(3103), 1, false)], Algo::RoundRobin);
+    let [a, b, c] = [&p.servers()[0], &p.servers()[1], &p.servers()[2]];
+    // Self-tracking is refused.
+    a.track(a);
+    assert!(!a.is_tracking());
+
+    // Valid chain a -> b -> c works, while closing the loop c -> a is refused.
+    a.track(b);
+    b.track(c);
+    c.track(a);
+    assert!(a.is_tracking());
+    assert!(b.is_tracking());
+    assert!(!c.is_tracking(), "a cycle-forming track edge must be refused");
+
+    // Propagating a state change through the acyclic chain completes without deadlock.
+    c.set_up(false);
+    assert!(!a.is_up() && !b.is_up() && !c.is_up());
 }

@@ -89,6 +89,10 @@ fn root_path(d: &mut Diags, node: &Node) -> Option<PathBuf> {
         d.err(node.pos, "корень files содержит NUL", None);
         return None;
     }
+    if t.chars().any(char::is_control) {
+        d.err(node.pos, "в корне files не может быть управляющих символов", None);
+        return None;
+    }
     Some(PathBuf::from(t))
 }
 

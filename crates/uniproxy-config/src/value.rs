@@ -67,6 +67,10 @@ pub fn parse_close_spread(s: &str) -> Result<CloseSpread, ValueError> {
     if s == "never" { Ok(CloseSpread::Never) } else { parse_duration(s).map(CloseSpread::Over) }
 }
 
+/// Upper bound on any configured duration (100 years in milliseconds): well above any
+/// operational timeout or TTL, and small enough that `Instant::now() + d` cannot overflow.
+const MAX_DURATION_MS: u64 = 100 * 365 * 86_400_000;
+
 pub fn parse_duration(s: &str) -> Result<Duration, ValueError> {
     let Some((digits, suffix)) = split_digits(s) else {
         return Err(ValueError::with_hint(
@@ -101,6 +105,9 @@ pub fn parse_duration(s: &str) -> Result<Duration, ValueError> {
     let ms = n.checked_mul(unit_ms).ok_or_else(too_large)?;
     if ms == 0 {
         return Err(ValueError::new("длительность должна быть больше 0"));
+    }
+    if ms > MAX_DURATION_MS {
+        return Err(too_large());
     }
     Ok(Duration::from_millis(ms))
 }
@@ -623,7 +630,11 @@ fn parse_uri_opts(words: &[&str]) -> Result<UriOpts, String> {
 
 /// Каталог ACME: `https://`-адрес без пробелов.
 pub fn parse_acme_ca(s: &str) -> Result<String, ValueError> {
-    if s.starts_with("https://") && s.len() > "https://".len() && !s.contains(char::is_whitespace) {
+    if s.starts_with("https://")
+        && s.len() > "https://".len()
+        && !s.contains(char::is_whitespace)
+        && !s.chars().any(char::is_control)
+    {
         Ok(s.to_string())
     } else {
         Err(ValueError::with_hint(
@@ -637,6 +648,8 @@ pub fn parse_acme_ca(s: &str) -> Result<String, ValueError> {
 pub fn parse_dir(s: &str) -> Result<std::path::PathBuf, ValueError> {
     if s.is_empty() {
         Err(ValueError::new("путь не может быть пустым"))
+    } else if s.chars().any(char::is_control) {
+        Err(ValueError::new("в пути не может быть управляющих символов"))
     } else {
         Ok(std::path::PathBuf::from(s))
     }

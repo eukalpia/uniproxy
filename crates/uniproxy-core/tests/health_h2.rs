@@ -252,3 +252,19 @@ fn grpc_health_sends_the_service_name_in_the_request() {
         assert_eq!(body, [&[0u8, 0, 0, 0, 8, 0x0a, 6][..], b"api.v1"].concat());
     });
 }
+
+#[test]
+fn an_http2_reply_with_oversized_trailers_fails() {
+    rt::block_on(async {
+        static BIG: &[u8] = &[b't'; 5 * 1024];
+        let (addr, rx) = h2_server(|_| Answer {
+            status: 200,
+            body: vec![],
+            trailers: vec![(b"x-t1", BIG), (b"x-t2", BIG), (b"x-t3", BIG), (b"x-t4", BIG)],
+        });
+        let pool = pool_of(&one(addr, "path: /up, h2: true, expect: [{status: \"200\"}]"));
+        let _ = got(&rx).await;
+        let s = pool.servers()[0].clone();
+        settle(Duration::from_secs(5), || !s.is_up(), "oversized HTTP/2 trailers must fail the check").await;
+    });
+}

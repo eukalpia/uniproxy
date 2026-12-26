@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use uniproxy_buf::Buf;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{Patience, pipe_at};
-use uniproxy_h1::{BodyKind, H1Error, Limits, Response, Status, expects_continue, parse_request, request_body};
+use uniproxy_h1::{BodyKind, H1Error, Header, Limits, Request, Response, Status, Version, expects_continue, parse_request, request_body};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, AsyncStream, Leaving};
 
@@ -174,7 +174,7 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
         let head_only = head.starts_with(b"HEAD ");
         let mut memo = Memo::new(came);
         memo.quick = true;
-        let mut asked = Asked { w, conn, client, leaving: &mut *leaving, buf: &mut *buf, head_len };
+        let mut asked = Asked { w, conn, client, leaving: &mut *leaving, buf: &mut *buf, head_len, sent_continue: false };
         let decided = match asked.decide(&mut memo) {
             Ok(plan) => Ok(plan),
             Err(Halt::Over(over)) => Err(over),
@@ -228,7 +228,7 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
                 access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
                 return Pause::Over;
             }
-            Err(Over::Reply(OwnReply { mut bytes, denied, mut close, delay, cached, pace })) => {
+            Err(Over::Reply(OwnReply { mut bytes, shared, denied, mut close, delay, cached, pace })) => {
                 if let Some(d) = delay {
                     // (A client that leaves gives up its place.)
                     stays(leaving, d).await;
@@ -238,9 +238,16 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
                     close = true;
                 }
                 ex.answered(&bytes);
+                if let Some(b) = &shared
+                    && !head_only
+                {
+                    ex.bytes_out.set(ex.bytes_out.get() + b.len() as u64);
+                }
                 (ex.cached, ex.denied) = (cached, denied);
                 // The body nobody asked for must not be taken for the next request.
-                out.answer(bytes, head_only, &pace).await.is_ok() && !close && skip_body(client, buf, memo.follows, w).await
+                out.answer_shared(bytes, shared, head_only, &pace).await.is_ok()
+                    && !close
+                    && skip_body(client, buf, memo.follows, w).await
             }
         };
         access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
@@ -268,6 +275,7 @@ struct Asked<'a, C> {
     leaving: &'a mut Leaving,
     buf: &'a mut Option<Buf>,
     head_len: usize,
+    sent_continue: bool,
 }
 
 impl<C> Asked<'_, C> {
@@ -278,6 +286,7 @@ impl<C> Asked<'_, C> {
 
 impl<C: AsyncStream> Waiting for Asked<'_, C> {
     fn decide(&self, memo: &mut Memo) -> Result<Plan, Halt> {
+        memo.sent_continue |= self.sent_continue;
         decide_head(self.w, self.conn, self.head(), memo)
     }
 
@@ -295,13 +304,19 @@ impl<C: AsyncStream> Waiting for Asked<'_, C> {
         let mut fields = Room::within(self.head(), limits);
         let Ok(Status::Complete { value: req, .. }) = parse_request(self.head(), limits, fields.get()) else { return Err(Broken::Refused(400)) };
         let body = request_body(&req).map_err(|e| Broken::Refused(e.status_code()))?;
-        // A client that waits for a 100 would wait for us, and we for it.
-        if expects_continue(req.headers) && self.buf.as_ref().is_some_and(|b| b.len() == self.head_len) {
+        // A client that waits for a 100 would wait for us, and we for it (HTTP/1.1 only, once).
+        if !self.sent_continue
+            && req.version == uniproxy_h1::Version::Http11
+            && expects_continue(req.headers)
+            && self.buf.as_ref().is_some_and(|b| b.len() == self.head_len)
+        {
             let go_on = b"HTTP/1.1 100 Continue\r\n\r\n".to_vec();
             send_bytes(self.client, go_on, self.w.svc.opts.head_timeout).await.map_err(|_| Broken::Gone)?;
+            self.sent_continue = true;
         }
-        io::peek_body(self.client, self.buf, self.head_len, body, enough, limits, time).await.map_err(|e| match e {
-            BodyError::Framing(_) | BodyError::Coding | BodyError::TooLarge => Broken::Refused(400),
+        io::peek_body(self.client, self.buf, self.head_len, body, enough, self.w.svc.opts.max_body, limits, time).await.map_err(|e| match e {
+            BodyError::TooLarge => Broken::Refused(413),
+            BodyError::Framing(_) | BodyError::Coding => Broken::Refused(400),
             BodyError::Timeout => Broken::Refused(408),
             BodyError::Source | BodyError::Sink | BodyError::SinkTimeout => Broken::Gone,
         })
@@ -333,9 +348,22 @@ fn decide_head(w: &Worker, conn: &Rc<ClientConn>, head: &[u8], memo: &mut Memo) 
         Ok(Status::Partial) => return Err(decide::error(w, 400)),
         Err(e) => return Err(refused(w, conn, head, e)),
     };
+    let named = implied_host(&req);
+    let req = named.as_deref().map_or(req, |headers| Request { headers, ..req });
     let body = request_body(&req).map_err(|e| refused(w, conn, head, e))?;
     memo.follows = (body != BodyKind::None).then(|| Follows { framing: body, waits: expects_continue(req.headers) });
     decide::decide(w, conn, &req, body, memo)
+}
+
+/// The fields with the `Host` that an absolute target of HTTP/1.0 stands for, when none is there
+/// (RFC 9112 3.2.2; HAProxy adds it as well). The rules, the log, the cache and the server then see the
+/// host that the site is found with.
+fn implied_host<'a>(req: &Request<'a, 'a>) -> Option<Vec<Header<'a>>> {
+    if req.version != Version::Http10 || req.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"host")) {
+        return None;
+    }
+    let host = crate::head::split_target(req.target).0?;
+    Some(std::iter::once(Header { name: b"host", value: host }).chain(req.headers.iter().copied()).collect())
 }
 
 fn refused(w: &Worker, conn: &ClientConn, head: &[u8], error: H1Error) -> Halt {
@@ -544,6 +572,30 @@ impl<C: AsyncStream> Http1Out<'_, C> {
         }
         spare(head);
         Ok(())
+    }
+
+    async fn answer_shared(
+        &mut self,
+        response: Vec<u8>,
+        body: Option<Rc<[u8]>>,
+        head_only: bool,
+        pace: &Pace,
+    ) -> Result<(), Gone> {
+        let Some(body) = body.filter(|_| !head_only) else {
+            return self.answer(response, head_only, pace).await;
+        };
+        if pace.limits(Way::Down) {
+            send_bytes(self.io, response, self.write_timeout).await.map_err(|_| Gone)?;
+            let slowly = Idle::from(self.write_timeout).at(pace, Way::Down);
+            let mut rest = &body[..];
+            while !rest.is_empty() {
+                let n = slowly.turn(rest.len()).await;
+                send_parts(self.io, [&rest[..n], &[]], slowly).await.map_err(|_| Gone)?;
+                rest = &rest[n..];
+            }
+            return Ok(());
+        }
+        send_parts(self.io, [&response, &body], Idle::from(self.write_timeout)).await.map_err(|_| Gone)
     }
 }
 

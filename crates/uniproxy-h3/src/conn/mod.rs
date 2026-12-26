@@ -98,6 +98,7 @@ pub struct Connection {
     empty_frames: WindowCounter,
     unknown_frames: WindowCounter,
     unknown_streams: WindowCounter,
+    qpack_decoder_instructions: WindowCounter,
     /// How often the peer has gone against the protocol.
     glitches: u32,
 }
@@ -142,6 +143,7 @@ impl Connection {
             empty_frames: WindowCounter::default(),
             unknown_frames: WindowCounter::default(),
             unknown_streams: WindowCounter::default(),
+            qpack_decoder_instructions: WindowCounter::default(),
             glitches: 0,
         };
         c.open_local_uni_streams();
@@ -260,6 +262,32 @@ impl Connection {
     /// Request streams the machine holds.
     pub fn open_streams(&self) -> usize {
         self.open_requests as usize
+    }
+
+    /// Resets any server-side request stream that has stayed in `Phase::Head` for at least
+    /// `max_age_ms`, releasing its stream slot and buffered header bytes.
+    pub fn expire_incomplete_heads(&mut self, max_age_ms: u64, now_ms: u64) -> Result<(), ConnError> {
+        if let Some(e) = self.closed {
+            return Err(e);
+        }
+        if self.role != Role::Server {
+            return Ok(());
+        }
+        let mut stale = Vec::new();
+        for (&id, slot) in &self.streams {
+            if let Slot::Request(req) = slot
+                && req.phase == request::Phase::Head
+                && now_ms.saturating_sub(req.head_since) >= max_age_ms
+            {
+                stale.push(id);
+            }
+        }
+        for id in stale {
+            if let Some(Slot::Request(req)) = self.streams.remove(&id) {
+                self.stream_error(id, &req, ErrorCode::H3_REQUEST_INCOMPLETE, false, now_ms)?;
+            }
+        }
+        Ok(())
     }
 
     /// How often the peer has gone against the protocol: with messages that had to be reset, and

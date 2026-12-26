@@ -66,11 +66,18 @@ pub(crate) fn open(defs: &[LogForwardDef], global: &[RuleText], tag: &str, hostn
         .collect()
 }
 
-/// Stops a configuration in which messages go round: a target that is the port of a listener of
-/// the same forwarder, or a chain of forwarders that leads back to the first. A loop through
-/// another machine is not seen here.
+/// One address a forwarder sends to or listens on, for cycle detection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Endpoint {
+    Ip(SocketAddr),
+    Unix(std::path::PathBuf),
+}
+
+/// Stops a configuration in which messages go round: a target that is the port or unix path of a
+/// listener of the same forwarder, or a chain of forwarders that leads back to the first. A loop
+/// through another machine is not seen here.
 fn check_loops(defs: &[LogForwardDef], global: &[RuleText]) -> Result<(), String> {
-    let outs: Vec<Vec<SocketAddr>> = defs
+    let outs: Vec<Vec<Endpoint>> = defs
         .iter()
         .map(|def| {
             let own = if def.global { global } else { &[] };
@@ -78,23 +85,25 @@ fn check_loops(defs: &[LogForwardDef], global: &[RuleText]) -> Result<(), String
                 .chain(&def.targets)
                 .filter_map(|t| uniproxy_log::LogDirective::parse(&t.text).ok())
                 .flat_map(|d| match d.destination {
-                    uniproxy_log::Destination::Udp(addr) => vec![addr],
-                    uniproxy_log::Destination::Tcp(addrs) => addrs,
+                    uniproxy_log::Destination::Udp(addr) => vec![Endpoint::Ip(addr)],
+                    uniproxy_log::Destination::Tcp(addrs) => addrs.into_iter().map(Endpoint::Ip).collect(),
+                    uniproxy_log::Destination::Unix(path) => vec![Endpoint::Unix(path)],
                     _ => Vec::new(),
                 })
                 .collect()
         })
         .collect();
-    let listens: Vec<Vec<SocketAddr>> = defs
+    let listens: Vec<Vec<Endpoint>> = defs
         .iter()
         .map(|def| {
             def.bind
                 .iter()
                 .chain(&def.dgram_bind)
                 .filter_map(|a| match a {
-                    Address::Ip(addr) => Some(*addr),
-                    Address::Any { port } => Some(SocketAddr::from(([0, 0, 0, 0], *port))),
-                    Address::Name { .. } | Address::Unix(_) => None,
+                    Address::Ip(addr) => Some(Endpoint::Ip(*addr)),
+                    Address::Any { port } => Some(Endpoint::Ip(SocketAddr::from(([0, 0, 0, 0], *port)))),
+                    Address::Unix(u) => u.path().map(|p| Endpoint::Unix(p.to_path_buf())),
+                    Address::Name { .. } => None,
                 })
                 .collect()
         })
@@ -110,8 +119,14 @@ fn check_loops(defs: &[LogForwardDef], global: &[RuleText]) -> Result<(), String
 
 /// An edge of a cycle among the forwarders, as (sender, receiver): forwarder `from` has a target
 /// that a listener of forwarder `to` takes. `None` when the forwarders form no cycle.
-fn loop_edge(outs: &[Vec<SocketAddr>], listens: &[Vec<SocketAddr>]) -> Option<(usize, usize)> {
-    let takes = |dest: &SocketAddr, listen: &SocketAddr| dest.port() == listen.port() && (listen.ip().is_unspecified() || listen.ip() == dest.ip());
+fn loop_edge(outs: &[Vec<Endpoint>], listens: &[Vec<Endpoint>]) -> Option<(usize, usize)> {
+    let takes = |dest: &Endpoint, listen: &Endpoint| match (dest, listen) {
+        (Endpoint::Ip(d), Endpoint::Ip(l)) => {
+            d.port() == l.port() && (l.ip().is_unspecified() || l.ip().to_canonical() == d.ip().to_canonical())
+        }
+        (Endpoint::Unix(d), Endpoint::Unix(l)) => d == l,
+        _ => false,
+    };
     let adj: Vec<Vec<usize>> = outs
         .iter()
         .map(|dests| (0..listens.len()).filter(|&g| dests.iter().any(|d| listens[g].iter().any(|l| takes(d, l)))).collect())
@@ -331,11 +346,11 @@ async fn datagrams(from: UdpListener, relay: Arc<Relay>) {
 
 #[cfg(test)]
 mod tests {
-    use super::loop_edge;
+    use super::{Endpoint, loop_edge};
     use std::net::SocketAddr;
 
-    fn addr(s: &str) -> SocketAddr {
-        s.parse().unwrap()
+    fn addr(s: &str) -> Endpoint {
+        Endpoint::Ip(s.parse::<SocketAddr>().unwrap())
     }
 
     #[test]
@@ -365,5 +380,18 @@ mod tests {
         let outs = vec![vec![addr("127.0.0.1:601")], vec![addr("127.0.0.1:602")], vec![]];
         let listens = vec![vec![addr("127.0.0.1:600")], vec![addr("127.0.0.1:601")], vec![addr("127.0.0.1:602")]];
         assert_eq!(loop_edge(&outs, &listens), None);
+    }
+
+    #[test]
+    fn a_unix_socket_target_looping_back_to_its_listener_is_detected() {
+        let cfg = uniproxy_config::from_yaml(
+            "log_forwards:\n  in:\n    bind: [\"unix:/tmp/uniproxy-loop-test.sock\"]\n    log: [\"unix:/tmp/uniproxy-loop-test.sock local0\"]\n",
+            "t.yaml",
+        )
+        .unwrap();
+        assert!(
+            super::check_loops(&cfg.log_forwards, &[]).is_err(),
+            "a forwarder targeting its own unix listener must be refused"
+        );
     }
 }

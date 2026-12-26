@@ -26,6 +26,9 @@ fn host_values_that_confuse_routing_are_rejected() {
         "evil.com:",
         "evil.com:8a",
         "[::1",
+        "[dead.beef]",
+        "[:::]",
+        "[1.2.3.4]",
         "::1",
         "a;b",
         "evil.com?x",
@@ -33,6 +36,18 @@ fn host_values_that_confuse_routing_are_rejected() {
         "%65vil.com",
     ] {
         assert_eq!(with_host(bad), Err(H1Error::InvalidHost), "accepted Host: {bad}");
+    }
+}
+
+#[test]
+fn malformed_connect_authorities_are_rejected() {
+    for bad in [
+        "CONNECT [bad:443 HTTP/1.1\r\nHost: a\r\n\r\n",
+        "CONNECT [dead.beef]:443 HTTP/1.1\r\nHost: a\r\n\r\n",
+        "CONNECT a,b:443 HTTP/1.1\r\nHost: a\r\n\r\n",
+        "CONNECT %2f:443 HTTP/1.1\r\nHost: a\r\n\r\n",
+    ] {
+        assert_eq!(parse(bad.as_bytes()), Err(H1Error::InvalidTarget), "accepted {bad}");
     }
 }
 

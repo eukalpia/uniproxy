@@ -80,6 +80,9 @@ pub fn parse_basic(header: &[u8]) -> Result<Credentials, BasicAuthError> {
         DecodeError::Malformed => BasicAuthError::Malformed,
         DecodeError::TooLong => BasicAuthError::TooLong,
     })?;
+    if decoded.contains(&0) {
+        return Err(BasicAuthError::Malformed);
+    }
     let colon = decoded
         .iter()
         .position(|&b| b == b':')

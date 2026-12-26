@@ -13,8 +13,12 @@ pub fn text(path: &Path) -> io::Result<String> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(io::Error::other("не обычный файл"));
     }
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("не обычный файл"));
+    }
     let mut buf = String::new();
-    File::open(path)?.take(LIMIT + 1).read_to_string(&mut buf)?;
+    file.take(LIMIT + 1).read_to_string(&mut buf)?;
     if buf.len() as u64 > LIMIT {
         return Err(io::Error::other(format!("длиннее {LIMIT} байт")));
     }

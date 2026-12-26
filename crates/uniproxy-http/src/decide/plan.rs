@@ -43,13 +43,15 @@ pub(crate) struct Plan {
     pub post: bool,
     /// GET, HEAD, OPTIONS or TRACE.
     pub safe: bool,
+    /// It carries credentials that the server takes for those of the connection (NTLM, Negotiate).
+    pub proves_connection: bool,
     /// The client connection ends after the response.
     pub client_close: bool,
     /// The client waits for a `100 Continue` before its body.
     pub expect_continue: bool,
     pub upgrade: bool,
-    /// The protocols that an `upgrade` offers.
-    pub offers: Vec<u8>,
+    /// What a protocol switch asked for, when `upgrade` is set.
+    pub upgrade_info: Option<Box<Upgrade>>,
     /// The client knows of interim responses.
     pub interim: bool,
     /// The 103 responses of `early-hint` rules, sent before the answer. Empty for most sites.
@@ -84,6 +86,14 @@ pub(crate) struct Plan {
     pub packets: Packets,
     /// The bandwidth limits of the request and its response.
     pub pace: Pace,
+}
+
+/// What a protocol switch asked for, kept only for requests that ask for one.
+pub(crate) struct Upgrade {
+    /// The offered protocols, joined.
+    pub offers: Vec<u8>,
+    /// The expected `Sec-WebSocket-Accept` when the client sent a `Sec-WebSocket-Key`.
+    pub ws_accept: Option<String>,
 }
 
 /// The timeouts and retries of one request: those of its route, as the rules have changed them.
@@ -172,14 +182,22 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     }
     let fastcgi = decided.fastcgi.take().map(Rc::new);
     let headers = decided.headers(received);
-    let wants_upgrade = fastcgi.is_none() && received.version == Version::Http11 && connection_tokens(received.headers).upgrade;
+    let edits = decided.edits.as_ref();
+    let method = edits.and_then(|e| e.method()).map_or(received.method, head::method_from);
+    let wants_upgrade = fastcgi.is_none() && received.version == Version::Http11 && d.seen.connection.upgrade && connection_tokens(&headers).upgrade;
     let offers = if wants_upgrade { offers(&headers) } else { Vec::new() };
-    let upgrade = !offers.is_empty();
     // A protocol switch is a bodiless GET (RFC 6455 4.1); anything else would let body bytes
     // be read as the new protocol's data after the 101.
-    if upgrade && (received.method != Method::Get || d.body != BodyKind::None) {
+    if !offers.is_empty() && (received.method != Method::Get || d.body != BodyKind::None) {
         return Err(d.error(Some(route), 400));
     }
+    let upgrade = !offers.is_empty() && method == Method::Get;
+    let websocket = upgrade && offers.eq_ignore_ascii_case(b"websocket");
+    let ws_accept = if upgrade && protocols(&offers).any(|p| p.eq_ignore_ascii_case(b"websocket")) {
+        websocket_accept(&headers).map_err(|()| d.error(Some(route), 400))?
+    } else {
+        None
+    };
 
     let cookie = proxy.cookie.as_deref().filter(|_| !persistence.ignored);
     persistence.cookie = cookie.and_then(|c| c.request_cookie(&headers, unix_now32()));
@@ -188,9 +206,8 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         true => headers,
         false => Cow::Owned(crate::persist::apply_rewrites(&headers, &rewrites)),
     };
-    let edits = decided.edits.as_ref();
     let req = Request {
-        method: edits.and_then(|e| e.method()).map_or(received.method, head::method_from),
+        method,
         target: edits.and_then(|e| e.uri()).unwrap_or(received.target),
         version: received.version,
         headers: &headers,
@@ -205,12 +222,12 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let onward = for_server(&d.w.svc, proxy, &req, d.body).map_err(|()| d.error(Some(route), 415))?;
     let sent_body = if onward.body.is_some() { BodyKind::Chunked } else { d.body };
     let files = proxy.files.as_deref();
-    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, d.target.origin, received.method == Method::Head, d.body));
+    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, &d.target.origin, received.method == Method::Head, d.body));
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
-    let (cache_ticket, cache_inval) = match if upgrade || alone { Ok((None, None)) } else { cache(d, &req, host, route) } {
+    let (cache_ticket, cache_inval) = match if upgrade || alone { Ok((None, None)) } else { cache(d, &req, host, route, edits) } {
         Ok(cached) => cached,
-        Err(bytes) => return Err(Halt::Over(Over::Reply(OwnReply { cached: true, pace, ..OwnReply::of(bytes, d.close) }))),
+        Err((head, shared)) => return Err(Halt::Over(Over::Reply(OwnReply { shared, cached: true, pace, ..OwnReply::of(head, d.close) }))),
     };
     Ok(Plan {
         route,
@@ -223,16 +240,17 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         idempotent: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace | Method::Put | Method::Delete),
         post: req.method == Method::Post,
         safe: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace),
+        proves_connection: d.seen.proves_connection,
         client_close: d.close,
-        expect_continue: expects_continue(received.headers),
+        expect_continue: d.seen.has_expect && !d.sent_continue && received.version == Version::Http11 && expects_continue(received.headers),
         upgrade,
-        websocket: offers.eq_ignore_ascii_case(b"websocket"),
-        offers,
+        websocket,
+        upgrade_info: upgrade.then(|| Box::new(Upgrade { offers, ws_accept })),
         interim: received.version != Version::Http10,
         early_hints: hints_for(edits, received.version != Version::Http10),
         ask,
         fastcgi,
-        wants_trailers: header(received.headers, b"te").is_some_and(names_trailers),
+        wants_trailers: d.seen.has_te && header(received.headers, b"te").is_some_and(names_trailers),
         hash_key: proxy.hash_by.as_ref().and_then(|h| h.key(req.target, req.headers)),
         persistence,
         txn: d.parts.txn.clone(),
@@ -261,14 +279,14 @@ fn names_trailers(te: &[u8]) -> bool {
     te.split(|&b| b == b',').any(|p| p.trim_ascii().eq_ignore_ascii_case(b"trailers"))
 }
 
-/// The protocols that the `Upgrade` fields offer, in one list. Empty if HTTP/2 is among them: a
-/// client that got a server to take that up would talk to it inside of a tunnel that no rule looks
-/// into ("h2c smuggling"). The offer is ignored then, as RFC 9110 7.8 allows, and the request goes
-/// on as HTTP/1.1.
+/// The protocols that the `Upgrade` fields offer, in one list. Empty if any entry is malformed
+/// or names HTTP/2: a client that got a server to take HTTP/2 up would talk to it inside of a
+/// tunnel that no rule looks into. The offer is ignored then, as RFC 9110 7.8 allows, and the
+/// request goes on as HTTP/1.1.
 fn offers(headers: &[Header<'_>]) -> Vec<u8> {
     let values = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"upgrade")).map(|h| h.value);
     let all: Vec<&[u8]> = values.flat_map(protocols).collect();
-    if all.iter().any(|p| is_h2(p)) { Vec::new() } else { all.join(&b", "[..]) }
+    if all.iter().any(|p| !valid_protocol(p) || is_h2(p)) { Vec::new() } else { all.join(&b", "[..]) }
 }
 
 /// The protocols in the value of an `Upgrade` field.
@@ -276,29 +294,74 @@ fn protocols(value: &[u8]) -> impl Iterator<Item = &[u8]> {
     value.split(|&b| b == b',').map(<[u8]>::trim_ascii).filter(|p| !p.is_empty())
 }
 
+/// `protocol = token [ "/" token ]` (RFC 9110 7.8).
+fn valid_protocol(protocol: &[u8]) -> bool {
+    let is_tchar = |b: &u8| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+    };
+    let mut parts = protocol.split(|&b| b == b'/');
+    let Some(name) = parts.next() else { return false };
+    if name.is_empty() || !name.iter().all(is_tchar) {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, _) => true,
+        (Some(ver), None) => !ver.is_empty() && ver.iter().all(is_tchar),
+        (Some(_), Some(_)) => false,
+    }
+}
+
 fn is_h2(protocol: &[u8]) -> bool {
-    let name = protocol.split(|&b| b == b'/').next().unwrap_or(b"");
+    let name = protocol.split(|&b| b == b'/').next().unwrap_or(b"").trim_ascii();
     name.eq_ignore_ascii_case(b"h2c") || name.eq_ignore_ascii_case(b"h2")
 }
 
-/// Whether a 101 with these fields takes up one of `offers`, as RFC 9110 7.8 demands of it.
-pub(crate) fn takes_up(offers: &[u8], answer: &[Header<'_>]) -> bool {
+/// The expected `Sec-WebSocket-Accept` for a single valid `Sec-WebSocket-Key`, `None` when no key
+/// was sent, and `Err(())` when the key is repeated or not valid text.
+fn websocket_accept(headers: &[Header<'_>]) -> Result<Option<String>, ()> {
+    let mut keys = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"sec-websocket-key")).map(|h| h.value.trim_ascii());
+    let Some(key) = keys.next() else { return Ok(None) };
+    if keys.next().is_some() || key.is_empty() {
+        return Err(());
+    }
+    let key = std::str::from_utf8(key).map_err(|_| ())?;
+    Ok(Some(crate::websocket::accept_of(key)))
+}
+
+/// Whether a 101 with these fields takes up one of `asked.offers`, as RFC 9110 7.8 demands of it,
+/// and proves the client's WebSocket key when one was sent (RFC 6455 4.2.2).
+pub(crate) fn takes_up(asked: &Upgrade, answer: &[Header<'_>]) -> bool {
     let mut taken = answer.iter().filter(|h| h.name.eq_ignore_ascii_case(b"upgrade")).flat_map(|h| protocols(h.value)).peekable();
-    connection_tokens(answer).upgrade
-        && taken.peek().is_some()
-        && taken.all(|t| !is_h2(t) && protocols(offers).any(|o| o.eq_ignore_ascii_case(t)))
+    if !connection_tokens(answer).upgrade || taken.peek().is_none() {
+        return false;
+    }
+    let mut is_ws = false;
+    for t in taken {
+        if !valid_protocol(t) || is_h2(t) || !protocols(&asked.offers).any(|o| o.eq_ignore_ascii_case(t)) {
+            return false;
+        }
+        is_ws |= t.eq_ignore_ascii_case(b"websocket");
+    }
+    match (is_ws, asked.ws_accept.as_deref()) {
+        (true, Some(expected)) => {
+            let mut accepts = answer.iter().filter(|h| h.name.eq_ignore_ascii_case(b"sec-websocket-accept")).map(|h| h.value.trim_ascii());
+            accepts.next() == Some(expected.as_bytes()) && accepts.next().is_none()
+        }
+        _ => true,
+    }
 }
 
 /// The file that `d` asks for, if it is at hand and nothing is to be done but to send it.
 fn quick(d: &Deciding<'_>, decided: &Decided, proxy: &ProxyRoute) -> Option<Quick> {
     let (route, req) = (decided.route, &d.parts.req);
     let files = proxy.files.as_deref().filter(|f| f.alone)?;
-    let plain = req.method == Method::Get && d.body == BodyKind::None && !connection_tokens(req.headers).upgrade;
+    let plain = req.method == Method::Get && d.body == BodyKind::None && !d.seen.connection.upgrade;
     let untouched = decided.edits.is_none() && decided.sticking.is_none() && d.parts.txn.is_none();
     if !plain || !untouched || proxy.compress.is_some() || rules_on_response(d, route) {
         return None;
     }
-    match files.ask((&d.w.shelf, route), req, d.target.origin, false, d.body)? {
+    match files.ask((&d.w.shelf, route), req, &d.target.origin, false, d.body)? {
         Ask::Here(entry, None) if entry.is_in_memory() => Some(Quick { entry, route, close: d.close, idle: Times::of(proxy, None).towards_client() }),
         _ => None,
     }
@@ -323,18 +386,27 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
     let mut extra = crate::site_opts::server_headers(&ext.options, d.conn, host);
     if let (Some(u), Some(id)) = (&ext.unique_id, d.parts.txn.as_ref().and_then(|t| t.id()))
         && let Some(h) = &u.header
+        && !head::is_framing_or_hop(h.as_bytes())
+        && !h.eq_ignore_ascii_case("host")
     {
         extra.push((h.clone(), String::from_utf8_lossy(id).into_owned()));
     }
-    // Copied only when the site adds something.
-    let set: Cow<'_, [(String, String)]> = match extra.is_empty() {
-        true => Cow::Borrowed(&rules.set),
-        false => Cow::Owned(rules.set.iter().cloned().chain(extra).collect()),
+    let send_name = ext
+        .options
+        .send_name_header
+        .as_deref()
+        .filter(|h| !head::is_framing_or_hop(h.as_bytes()) && !h.eq_ignore_ascii_case("host"));
+    let collides = |n: &str| send_name.is_some_and(|s| n.eq_ignore_ascii_case(s));
+    // Copied only when the site adds something or overrides a route header with `send_name_header`.
+    let set: Cow<'_, [(String, String)]> = if extra.is_empty() && !rules.set.iter().any(|(n, _)| collides(n)) {
+        Cow::Borrowed(&rules.set)
+    } else {
+        Cow::Owned(rules.set.iter().cloned().chain(extra).filter(|(n, _)| !collides(n)).collect())
     };
     // This one we write ourselves: what a client says there is not for the server.
-    let remove: Cow<'_, [String]> = match &ext.options.send_name_header {
+    let remove: Cow<'_, [String]> = match send_name {
         None => Cow::Borrowed(&rules.remove),
-        Some(name) => Cow::Owned(rules.remove.iter().chain([name]).cloned().collect()),
+        Some(name) => Cow::Owned(rules.remove.iter().map(String::as_str).chain([name]).map(str::to_owned).collect()),
     };
     let mut out = Vec::with_capacity(512);
     let how = Outgoing {
@@ -342,6 +414,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
         host,
         body,
         upgrade,
+        strip_expect: d.sent_continue,
         edits,
         set: &set,
         remove: &remove,
@@ -350,11 +423,13 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, (host, bo
     out
 }
 
+/// The head of an answer from the cache, and its body, which the cache keeps as well.
+type FromCache = (Vec<u8>, Option<Rc<[u8]>>);
 type CacheOutcome = (Option<Box<uniproxy_cache::StoreTicket>>, Option<Box<CacheKey>>);
 
 /// The site's response cache: a hit answers the request (`Err` is the response); a miss gives the
 /// ticket to store the answer; an unsafe method names the entry to forget.
-fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize) -> Result<CacheOutcome, Vec<u8>> {
+fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize, edits: Option<&Edits>) -> Result<CacheOutcome, FromCache> {
     use uniproxy_cache::{Lookup, RequestView};
     let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok((None, None)) };
     // A rule has made a HEAD of a GET or the other way round: what the server says is not what the
@@ -362,8 +437,44 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize) -> 
     if (d.parts.req.method == Method::Head) != (req.method == Method::Head) {
         return Ok((None, None));
     }
-    let headers: Vec<(&[u8], &[u8])> = req.headers.iter().map(|h| (h.name, h.value)).collect();
-    let key = CacheKey::of(d.conn, host, req, route);
+    let route_rules = &d.w.svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
+    let host = route_rules
+        .set
+        .iter()
+        .rev()
+        .find(|(n, _)| n.eq_ignore_ascii_case("host"))
+        .map_or(host, |(_, v)| v.as_bytes());
+    let mut nominated: Vec<&[u8]> = req
+        .headers
+        .iter()
+        .filter(|h| h.name.eq_ignore_ascii_case(b"connection"))
+        .flat_map(|h| h.value.split(|&b| b == b','))
+        .map(|t| t.trim_ascii())
+        .filter(|t| !t.is_empty())
+        .collect();
+    nominated.sort_by(|a, b| cmp_ascii_ci(a, b));
+    let listed = |name: &[u8]| !nominated.is_empty() && nominated.binary_search_by(|t| cmp_ascii_ci(t, name)).is_ok();
+    let ruled = |name: &[u8]| edits.is_some_and(|e| e.wrote(name));
+    // Build the cache view from the fields that actually reach the server: hop-by-hop fields,
+    // fields nominated in Connection (unless set by a rule), and route-removed/replaced fields
+    // are dropped just as in `head::request_head` so they cannot poison Vary variants.
+    let mut headers: Vec<(&[u8], &[u8])> = req
+        .headers
+        .iter()
+        .filter(|h| {
+            !uniproxy_h1::is_hop_by_hop(h.name)
+                && !(listed(h.name) && !ruled(h.name))
+                && !route_rules.remove.iter().any(|r| h.name.eq_ignore_ascii_case(r.as_bytes()))
+                && !route_rules.set.iter().any(|(n, _)| h.name.eq_ignore_ascii_case(n.as_bytes()))
+        })
+        .map(|h| (h.name, h.value))
+        .collect();
+    for (n, v) in &route_rules.set {
+        if !head::is_framing_or_hop(n.as_bytes()) {
+            headers.push((n.as_bytes(), v.as_bytes()));
+        }
+    }
+    let key = CacheKey::of(d.conn, host, req.target, &headers, route);
     let view = RequestView {
         method: method_bytes(&req.method),
         scheme: &key.scheme,
@@ -377,8 +488,16 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize) -> 
     match cache.lookup(&view, unix_now()) {
         // The copy is from before `http-after-response`, which runs on it now as on any response.
         Lookup::Hit(c) | Lookup::NotModified(c) => {
-            let bytes = reply::cached(&c, d.w.svc.alternative(d.conn, d.site.index()), d.close);
-            Err(d.after(Some(route), bytes, d.close))
+            let alt = d.w.svc.alternative(d.conn, d.site.index());
+            let (head, body) = reply::cached_head(&c, alt, d.close);
+            let mut ctx = d.parts.ctx();
+            ctx.place.route = Some(route);
+            let mut ex = crate::exchange::Exchange::new(0);
+            ex.answered(&head);
+            if let Some(b) = &body {
+                ex.bytes_out.set(ex.bytes_out.get() + b.len() as u64);
+            }
+            Err(reply::after_response_with_body(&ctx, &ex, head, body, d.close))
         }
         Lookup::Miss(t) => Ok((Some(Box::new(t)), None)),
         Lookup::Bypass => {
@@ -394,44 +513,103 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize) -> 
 pub(crate) struct CacheKey {
     scheme: Vec<u8>,
     host: Vec<u8>,
+    authority: Vec<u8>,
     target: Vec<u8>,
     scope: Vec<u8>,
 }
 
+fn norm_authority(host: &[u8], https: bool) -> Vec<u8> {
+    let mut out = host.to_ascii_lowercase();
+    let default_port: &[u8] = if https { b":443" } else { b":80" };
+    if let Some(stripped) = out.strip_suffix(default_port)
+        && host_without_port(&out) == stripped
+    {
+        out.truncate(stripped.len());
+    }
+    out
+}
+
+fn origin_of(path: &[u8]) -> Cow<'_, [u8]> {
+    if path.is_empty() {
+        Cow::Borrowed(&b"/"[..])
+    } else if path[0] == b'?' {
+        let mut owned = Vec::with_capacity(1 + path.len());
+        owned.push(b'/');
+        owned.extend_from_slice(path);
+        Cow::Owned(owned)
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+fn cmp_ascii_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    a.iter().map(u8::to_ascii_lowercase).cmp(b.iter().map(u8::to_ascii_lowercase))
+}
+
 impl CacheKey {
-    fn of(conn: &crate::client_conn::ClientConn, host: &[u8], req: &Request<'_, '_>, route: usize) -> CacheKey {
+    fn of(conn: &crate::client_conn::ClientConn, host: &[u8], target: &[u8], headers: &[(&[u8], &[u8])], route: usize) -> CacheKey {
         /// Many a framework takes these for the address or for the method, and does not say so in
         /// `Vary`. A client can send them.
-        const TOLD: [&[u8]; 10] = [
-            b"x-forwarded-port", b"x-forwarded-prefix", b"x-forwarded-scheme", b"x-forwarded-server", b"x-host",
-            b"x-http-method", b"x-http-method-override", b"x-original-host", b"x-original-url", b"x-rewrite-url",
+        const TOLD: [&[u8]; 15] = [
+            b"front-end-https", b"x-forwarded-port", b"x-forwarded-prefix", b"x-forwarded-protocol",
+            b"x-forwarded-scheme", b"x-forwarded-server", b"x-forwarded-ssl", b"x-forwarded-uri",
+            b"x-host", b"x-http-method", b"x-http-method-override", b"x-original-host",
+            b"x-original-url", b"x-rewrite-url", b"x-url-scheme",
         ];
+        let https = conn.https();
         let forwarded = conn.via.as_ref().and_then(|v| v.host.as_deref()).unwrap_or_default();
         // (No space is in a host, and no line end in a field.)
         let mut scope = [&route.to_be_bytes(), host, b" ", forwarded].concat();
         scope.make_ascii_lowercase();
-        for h in req.headers.iter().filter(|h| TOLD.iter().any(|name| h.name.eq_ignore_ascii_case(name))) {
-            scope.extend_from_slice(&[b"\n", &*h.name.to_ascii_lowercase(), b":", h.value].concat());
+        for &(name, value) in headers.iter().filter(|(name, _)| TOLD.iter().any(|t| name.eq_ignore_ascii_case(t))) {
+            scope.extend_from_slice(&[b"\n", &*name.to_ascii_lowercase(), b":", value].concat());
         }
         CacheKey {
-            scheme: if conn.https() { b"https".to_vec() } else { b"http".to_vec() },
+            scheme: if https { b"https".to_vec() } else { b"http".to_vec() },
             host: host_without_port(host).to_ascii_lowercase(),
-            target: head::split_target(req.target).1.to_vec(),
+            authority: norm_authority(host, https),
+            target: head::split_target(target).1.into_owned(),
             scope,
         }
     }
 
     pub(crate) fn view(&self) -> uniproxy_cache::RequestView<'_> {
+        self.view_for(&self.target)
+    }
+
+    pub(crate) fn view_for<'a>(&'a self, target: &'a [u8]) -> uniproxy_cache::RequestView<'a> {
         uniproxy_cache::RequestView {
             method: b"GET",
             scheme: &self.scheme,
             host: &self.host,
-            target: &self.target,
+            target,
             scope: &self.scope,
             version_at_least_1_1: true,
             has_body: false,
             headers: &[],
         }
+    }
+
+    /// The origin-form target of a `Location` or `Content-Location` value when it shares this
+    /// request's origin (RFC 9111 4.4); `None` for another origin or an unresolvable reference.
+    pub(crate) fn same_origin_target<'a>(&self, raw: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+        let clean = raw.trim_ascii().split(|&b| b == b'#').next().unwrap_or(b"");
+        if clean.is_empty() {
+            return None;
+        }
+        let https = self.scheme == b"https";
+        if let Some(rest) = clean.strip_prefix(b"//") {
+            let end = rest.iter().position(|&b| b == b'/' || b == b'?').unwrap_or(rest.len());
+            return (norm_authority(&rest[..end], https) == self.authority).then(|| origin_of(&rest[end..]));
+        }
+        if clean.starts_with(b"/") {
+            return Some(Cow::Borrowed(clean));
+        }
+        if let (Some(auth), origin) = head::split_target(clean) {
+            let scheme = clean.split(|&b| b == b':').next()?;
+            return (scheme.eq_ignore_ascii_case(&self.scheme) && norm_authority(auth, https) == self.authority).then_some(origin);
+        }
+        None
     }
 }
 
@@ -442,4 +620,218 @@ pub(crate) fn unix_now() -> u64 {
 /// Seconds since the epoch as cookie dates hold them.
 pub(crate) fn unix_now32() -> u32 {
     u32::try_from(unix_now()).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use uniproxy_core::front_rules::Guest;
+    use uniproxy_core::greeting::Ends;
+    use uniproxy_core::sessions::Session;
+    use uniproxy_h1::{BodyKind, Header, Method, Request, Version};
+    use uniproxy_rt as rt;
+
+    use crate::client_conn::{ClientConn, Speaks};
+    use crate::decide::{Memo, decide};
+    use crate::reply::{Halt, Over};
+    use crate::timeline::Arrival;
+    use crate::{HttpOptions, HttpService, Worker};
+
+    #[test]
+    fn http2_cache_hits_share_body_rc_instead_of_copying_per_stream() {
+        rt::block_on(async {
+            let yaml = "\
+sites:
+  a.test:
+    cache:
+      size: 16m
+      max_object: 8m
+    to: [\"127.0.0.1:1\"]
+";
+            let config = uniproxy_config::from_yaml(yaml, "test.yaml").unwrap();
+            let address = |_: &uniproxy_config::model::Address| Ok(SocketAddr::from(([127, 0, 0, 1], 1)));
+            let svc = Arc::new(HttpService::build(&config, HttpOptions::default(), address).unwrap());
+            let worker = Rc::new(Worker::new(svc, 0, None));
+            let peer: SocketAddr = ([127, 0, 0, 1], 50000).into();
+            let local: SocketAddr = ([127, 0, 0, 1], 443).into();
+            let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
+            let mut conn = ClientConn::of(guest, rt::now(), Session::unlisted(peer.into()));
+            conn.speaks = Speaks::Http2;
+            let conn = Rc::new(conn);
+
+            let headers = [Header { name: b"host", value: b"a.test" }];
+            let req = Request { method: Method::Get, target: b"/big", version: Version::Http11, headers: &headers };
+
+            // First request misses and produces a cache StoreTicket; populate it with a 4 MiB object.
+            let mut memo = Memo::new(Arrival::now());
+            let Ok(mut plan) = decide(&worker, &conn, &req, BodyKind::None, &mut memo) else {
+                panic!("expected cache miss plan");
+            };
+            let ticket = plan.cache_ticket.take().expect("cache miss ticket");
+            let big = vec![b'Z'; 4 * 1024 * 1024];
+            let cl = big.len().to_string();
+            let resp_headers: [(&[u8], &[u8]); 2] = [(b"cache-control", b"public, max-age=60"), (b"content-length", cl.as_bytes())];
+            let mut writer = ticket
+                .accept_head(&uniproxy_cache::ResponseView { status: 200, headers: &resp_headers }, super::unix_now())
+                .expect("cacheable");
+            assert!(writer.body(&big));
+            assert!(writer.finish(super::unix_now()));
+
+            // Now 100 concurrent H2 streams hit the cached object; none may copy the 4 MiB body into OwnReply::bytes.
+            let mut held = Vec::with_capacity(100);
+            for _ in 0..100 {
+                let mut memo = Memo::new(Arrival::now());
+                let Err(Halt::Over(Over::Reply(own))) = decide(&worker, &conn, &req, BodyKind::None, &mut memo) else {
+                    panic!("expected cache hit");
+                };
+                assert!(own.cached);
+                assert!(own.bytes.len() < 1024, "cached body was copied into OwnReply::bytes ({} bytes)", own.bytes.len());
+                let body = own.shared.expect("shared cached body");
+                assert_eq!(body.len(), big.len());
+                held.push((own.bytes, body));
+            }
+            let first = &held[0].1;
+            assert!(held.iter().all(|(_, b)| Rc::ptr_eq(first, b)), "all streams must share one Rc allocation");
+            assert!(Rc::strong_count(first) >= 101, "expected >= 101 refs (100 streams + cache), got {}", Rc::strong_count(first));
+        });
+    }
+
+    #[test]
+    fn http2_cache_hit_with_after_response_rules_keeps_shared_body() {
+        rt::block_on(async {
+            let yaml = "\
+sites:
+  a.test:
+    cache:
+      size: 16m
+      max_object: 8m
+    http_after_response:
+      - \"add-header x-after yes\"
+    to: [\"127.0.0.1:1\"]
+";
+            let config = uniproxy_config::from_yaml(yaml, "test.yaml").unwrap();
+            let address = |_: &uniproxy_config::model::Address| Ok(SocketAddr::from(([127, 0, 0, 1], 1)));
+            let svc = Arc::new(HttpService::build(&config, HttpOptions::default(), address).unwrap());
+            let worker = Rc::new(Worker::new(svc, 0, None));
+            let peer: SocketAddr = ([127, 0, 0, 1], 50001).into();
+            let local: SocketAddr = ([127, 0, 0, 1], 443).into();
+            let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
+            let mut conn = ClientConn::of(guest, rt::now(), Session::unlisted(peer.into()));
+            conn.speaks = Speaks::Http2;
+            let conn = Rc::new(conn);
+
+            let headers = [Header { name: b"host", value: b"a.test" }];
+            let req = Request { method: Method::Get, target: b"/big", version: Version::Http11, headers: &headers };
+            let mut memo = Memo::new(Arrival::now());
+            let Ok(mut plan) = decide(&worker, &conn, &req, BodyKind::None, &mut memo) else { panic!() };
+            let ticket = plan.cache_ticket.take().unwrap();
+            let big = vec![b'A'; 2 * 1024 * 1024];
+            let cl = big.len().to_string();
+            let resp_headers: [(&[u8], &[u8]); 2] = [(b"cache-control", b"public, max-age=60"), (b"content-length", cl.as_bytes())];
+            let mut writer = ticket
+                .accept_head(&uniproxy_cache::ResponseView { status: 200, headers: &resp_headers }, super::unix_now())
+                .unwrap();
+            assert!(writer.body(&big));
+            assert!(writer.finish(super::unix_now()));
+
+            let mut memo = Memo::new(Arrival::now());
+            let Err(Halt::Over(Over::Reply(own))) = decide(&worker, &conn, &req, BodyKind::None, &mut memo) else {
+                panic!("expected cache hit");
+            };
+            let body = own.shared.expect("shared cached body");
+            let head_text = String::from_utf8_lossy(&own.bytes);
+            assert!(own.bytes.len() < 1024, "body must not be copied by after-response");
+            assert!(head_text.contains("x-after: yes\r\n"), "{head_text}");
+            assert!(head_text.contains(&format!("content-length: {}\r\n", big.len())), "{head_text}");
+            assert_eq!(body.len(), big.len());
+        });
+    }
+
+    #[test]
+    fn connection_nominated_origin_cannot_poison_vary_cache_variant() {
+        rt::block_on(async {
+            let yaml = "\
+sites:
+  a.test:
+    cache:
+      size: 4m
+      max_object: 1m
+      vary: true
+    http_request:
+      - \"set-header connection origin if { hdr(x-strip) -m str 1 }\"
+    to: [\"127.0.0.1:1\"]
+";
+            let config = uniproxy_config::from_yaml(yaml, "test.yaml").unwrap();
+            let address = |_: &uniproxy_config::model::Address| Ok(SocketAddr::from(([127, 0, 0, 1], 1)));
+            let svc = Arc::new(HttpService::build(&config, HttpOptions::default(), address).unwrap());
+            let worker = Rc::new(Worker::new(svc, 0, None));
+            let peer: SocketAddr = ([127, 0, 0, 1], 50002).into();
+            let local: SocketAddr = ([127, 0, 0, 1], 80).into();
+            let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
+            let conn = Rc::new(ClientConn::of(guest, rt::now(), Session::unlisted(peer.into())));
+
+            // Case 1: client sends `Connection: Origin` directly alongside `Origin`.
+            let h_direct = [
+                Header { name: b"host", value: b"a.test" },
+                Header { name: b"origin", value: b"https://app.example" },
+                Header { name: b"connection", value: b"Origin" },
+            ];
+            let req_direct = Request { method: Method::Get, target: b"/cors1", version: Version::Http11, headers: &h_direct };
+            let mut memo = Memo::new(Arrival::now());
+            let Ok(mut plan) = decide(&worker, &conn, &req_direct, BodyKind::None, &mut memo) else { panic!() };
+            assert!(!String::from_utf8_lossy(&plan.head).to_ascii_lowercase().contains("\r\norigin:"));
+            let ticket = plan.cache_ticket.take().unwrap();
+            let resp_headers: [(&[u8], &[u8]); 3] = [
+                (b"cache-control", b"public, max-age=60"),
+                (b"vary", b"Origin"),
+                (b"content-length", b"7"),
+            ];
+            let mut w = ticket
+                .accept_head(&uniproxy_cache::ResponseView { status: 200, headers: &resp_headers }, super::unix_now())
+                .unwrap();
+            assert!(w.body(b"no-cors"));
+            assert!(w.finish(super::unix_now()));
+
+            let h_clean = [
+                Header { name: b"host", value: b"a.test" },
+                Header { name: b"origin", value: b"https://app.example" },
+            ];
+            let req_clean = Request { method: Method::Get, target: b"/cors1", version: Version::Http11, headers: &h_clean };
+            let mut memo = Memo::new(Arrival::now());
+            assert!(
+                decide(&worker, &conn, &req_clean, BodyKind::None, &mut memo).is_ok(),
+                "clean Origin request must miss the variant stored from Connection: Origin"
+            );
+
+            // Case 2: a rule adds `Connection: origin` after initial client stripping, so head::request_head drops `Origin`.
+            let h_rule = [
+                Header { name: b"host", value: b"a.test" },
+                Header { name: b"origin", value: b"https://app.example" },
+                Header { name: b"x-strip", value: b"1" },
+            ];
+            let req_rule = Request { method: Method::Get, target: b"/cors2", version: Version::Http11, headers: &h_rule };
+            let mut memo = Memo::new(Arrival::now());
+            let Ok(mut plan) = decide(&worker, &conn, &req_rule, BodyKind::None, &mut memo) else { panic!() };
+            assert!(
+                !String::from_utf8_lossy(&plan.head).to_ascii_lowercase().contains("\r\norigin:"),
+                "precondition: forwarded head must not contain Origin"
+            );
+            let ticket = plan.cache_ticket.take().unwrap();
+            let mut w = ticket
+                .accept_head(&uniproxy_cache::ResponseView { status: 200, headers: &resp_headers }, super::unix_now())
+                .unwrap();
+            assert!(w.body(b"no-cors"));
+            assert!(w.finish(super::unix_now()));
+
+            let req_clean2 = Request { method: Method::Get, target: b"/cors2", version: Version::Http11, headers: &h_clean };
+            let mut memo = Memo::new(Arrival::now());
+            assert!(
+                decide(&worker, &conn, &req_clean2, BodyKind::None, &mut memo).is_ok(),
+                "clean Origin request must miss the variant whose Origin was dropped via Connection"
+            );
+        });
+    }
 }

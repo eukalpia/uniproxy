@@ -136,6 +136,11 @@ fn the_planning_follows_ssl_ocsp_c() {
     assert_eq!(next_after_failure(&p, now, 1), now + 120);
     assert_eq!(next_after_failure(&p, now, 2), now + 240);
     assert_eq!(next_after_failure(&p, now, 10), now + 3600, "never more than the maximum");
+
+    let extreme = OcspPolicy { min_delay: i64::MAX, max_delay: i64::MAX, ..OcspPolicy::default() };
+    assert_eq!(next_after_success(&extreme, now, now + 1000, false), now + 1000 - MARGIN);
+    assert_eq!(next_after_success(&extreme, now, now + 1000, true), i64::MAX);
+    assert_eq!(next_after_failure(&extreme, now, 1), now + 120);
 }
 
 #[test]

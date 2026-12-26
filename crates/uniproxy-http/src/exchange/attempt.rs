@@ -12,7 +12,7 @@ use super::respond::{Answered, Asked, respond};
 use super::{Caller, Exchange, Fail, From, Outlet, Request};
 use crate::decide::Plan;
 use crate::fields::Room;
-use crate::io::{BodyError, HeadError, read_head, send};
+use crate::io::{HeadError, SendError, read_head, send_checked};
 use crate::reply::{Pages, status_of};
 use crate::server_conn::is_refusal;
 use crate::service::{ProxyRoute, Worker};
@@ -97,11 +97,20 @@ async fn ask<O: Outlet>(
         let miss = match got {
             Ok(got) => {
                 let bytes = &got.buf.as_ref().expect("buffer").as_slice()[..got.len];
-                let again = answers && tries.left() && (retry_on.statuses.contains(&status_of(bytes)) || (retry_on.junk_response && !parses(bytes, w)));
+                let status = status_of(bytes);
+                let mut junk = false;
+                let again = answers
+                    && tries.left()
+                    && (retry_on.statuses.contains(&status)
+                        || (retry_on.junk_response && {
+                            junk = !parses(bytes, w);
+                            junk
+                        }));
                 if !again {
                     ex.stages.answered = Some(rt::now());
                     return Ok((conn, got));
                 }
+                conn.lease.server().passive().report_response((!junk).then_some(status));
                 tries.failed(conn.lease.server().number(), choice.is_pinned(&conn.lease));
                 continue;
             }
@@ -143,21 +152,26 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
     // All that is waited for is the answer.
     let sent = match conn.server.post(bytes) {
         Ok(()) => Ok(()),
-        Err(bytes) => send(&conn.server, bytes, plan.times.idle.into()).await.map(drop),
+        Err(bytes) => send_checked(&conn.server, bytes, plan.times.idle.into()).await.map(drop),
     };
     match sent {
         Ok(()) => {}
-        Err(BodyError::SinkTimeout) => return Err(Miss::Timeout),
+        Err(SendError::Timeout) => return Err(Miss::Timeout),
         // An HTTP/2 server can end a request that it has not read to its end, with an answer or
         // without: reading tells.
-        Err(BodyError::Sink) if conn.server.cannot_ask() => return Err(Miss::Final(Fail::Answer(431, "PR"))),
-        Err(BodyError::Sink) if conn.server.is_http2() => {}
-        Err(_) => return Err(Miss::NotSent),
+        Err(SendError::NothingSent | SendError::Partial) if conn.server.cannot_ask() => return Err(Miss::Final(Fail::Answer(431, "PR"))),
+        Err(SendError::NothingSent | SendError::Partial) if conn.server.is_http2() => {}
+        // Only a plain TCP write that failed before the first byte guarantees nothing reached the server.
+        Err(SendError::NothingSent) if conn.server.as_tcp().is_some() => return Err(Miss::NotSent),
+        Err(SendError::NothingSent | SendError::Partial) => return Err(Miss::Empty),
     }
     let mut buf = Some(w.sizes[plan.route].buf(out.takes_pipes() && conn.server.takes_pipes()));
+    // One deadline for the final response head: interim responses do not extend it.
+    let deadline = rt::now() + plan.times.request;
+    let mut left = plan.times.request;
     let mut interims = Interims::new(plan, w);
     loop {
-        let len = read_head(&conn.server, &mut buf, w.svc.opts.max_response_head, plan.times.request).await.map_err(|e| match e {
+        let len = read_head(&conn.server, &mut buf, w.svc.opts.max_response_head, left).await.map_err(|e| match e {
             HeadError::Closed => Miss::Empty,
             HeadError::Timeout { .. } => Miss::Timeout,
             HeadError::Io(e) if is_refusal(&e) => Miss::Refused,
@@ -166,6 +180,11 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
         })?;
         if !interims.pass(out, &mut buf, len).await.map_err(Miss::Final)? {
             return Ok(GotHead { buf, len });
+        }
+        left = deadline.saturating_duration_since(rt::now());
+        let has_head = buf.as_ref().is_some_and(|b| crate::io::find_head_end(b.as_slice(), &mut 0).is_some());
+        if left.is_zero() && !has_head {
+            return Err(Miss::Timeout);
         }
     }
 }
@@ -181,8 +200,8 @@ pub(super) struct Interims<'a> {
 }
 
 impl<'a> Interims<'a> {
-    /// A server that sends more of them does not come to an answer: each gives it more time.
-    const MOST: u32 = 100;
+    /// A server that sends more of them does not come to an answer.
+    const MOST: u32 = 16;
 
     pub fn new(plan: &Plan, w: &'a Worker) -> Interims<'a> {
         Interims { w, known: plan.interim, waits: plan.expect_continue, left: Self::MOST }

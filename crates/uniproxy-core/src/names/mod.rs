@@ -23,7 +23,7 @@ mod stats;
 mod system;
 mod table;
 
-pub use dns::DnsConfig;
+pub use dns::{DnsConfig, random_u16};
 pub use stats::{Counts, Resolver};
 pub use system::{Lookup, Pace};
 

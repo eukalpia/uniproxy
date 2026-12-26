@@ -100,6 +100,7 @@ impl Picker {
             rr: RefCell::new(RrState {
                 mask: vec![false; n],
                 current: vec![0; n],
+                last_total: 0,
             }),
             lc_next: Cell::new(thread_index % n.max(1)),
             rng: Cell::new(mix64(thread_index as u64 ^ RNG_SALT) | 1),
@@ -129,7 +130,7 @@ impl Picker {
         for of_each in [&self.eligible, &self.tier] {
             *of_each.borrow_mut() = vec![false; n];
         }
-        *self.rr.borrow_mut() = RrState { mask: vec![false; n], current: vec![0; n] };
+        *self.rr.borrow_mut() = RrState { mask: vec![false; n], current: vec![0; n], last_total: 0 };
         self.table.borrow_mut().forget();
         *self.servers.borrow_mut() = servers;
         self.version.set(version);

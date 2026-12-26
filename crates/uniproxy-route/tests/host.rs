@@ -163,3 +163,25 @@ fn the_star_site_takes_every_host_nobody_else_has() {
         assert_eq!(index(other), Some(0), "{other}");
     }
 }
+
+#[test]
+fn malformed_hosts_ports_and_brackets_never_match_named_or_wildcard_sites() {
+    let r = router(&["example.com", "*.example.com"]);
+    for bad in [
+        &b"example.com:80@evil.com"[..],
+        b"example.com:99999",
+        b"example.com:abc",
+        b"example.com:443.",
+        b"[example.com]",
+        b"[example.com]:443",
+        b"[not-ipv6]",
+        b"intranet/.example.com",
+        b"evil.com@.example.com",
+        b"a b.example.com",
+        b"a\r\n.example.com",
+        b"a?b.example.com",
+        b"a#b.example.com",
+    ] {
+        assert_eq!(r.site(bad), None, "must not match: {:?}", String::from_utf8_lossy(bad));
+    }
+}

@@ -398,7 +398,7 @@ pub(crate) async fn on_session_and_content(
         // Somebody else is asked (`do-resolve`, `do-ocsp-request`): the rules run again with the answer.
         if let (TcpVerdict::NeedMoreData, Some(Suspend::Lookup), Some(question)) = (&verdict, edits.suspended(), edits.wanted().cloned()) {
             let answer = {
-                let mut work = std::pin::pin!(r.lookups.answer(&question));
+                let mut work = std::pin::pin!(r.lookups.answer_for(&question, visit.ends.client.ip()));
                 client.leaving().unless(work.as_mut()).await
             };
             let Some(answer) = answer else { return Err(Parting::Reset) };

@@ -138,6 +138,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     // Every port is open and every key file read: drop root now, before serving.
     let rights = services.rights(&config);
     lifecycle::drop_privileges(&config.run, rights)?;
+    services.start_after_drop(&config)?;
     // With no master, this process writes its own state, from here on without the rights it had.
     if !worker && let Some(state) = config.server_state.as_ref().filter(|s| s.save) {
         server_state::check_dir(&server_state::path_of(state, args.source.dir()))?;

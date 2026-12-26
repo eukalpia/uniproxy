@@ -175,3 +175,55 @@ fn answers_are_those_of_haproxy() {
     }
     assert_eq!(CALLS.take(), ["add Some(2) [(\"k\", \"v\")]", "add None [(\"bad\", \"\")]"]);
 }
+
+struct HugeMap {
+    pages: std::cell::Cell<usize>,
+}
+
+impl MapTable for HugeMap {
+    fn page(&self, version: Option<u32>, from: usize, max: usize) -> Option<(Vec<MapRow>, Option<usize>)> {
+        if version.is_some() {
+            return None;
+        }
+        self.pages.set(self.pages.get() + 1);
+        let key = vec![b'k'; 2048];
+        let val = vec![b'v'; 2048];
+        let count = max.min(5_000usize.saturating_sub(from));
+        let rows = (0..count).map(|i| MapRow { id: (from + i) as u64, key: key.clone(), value: val.clone() }).collect();
+        let next = (from + count < 5_000).then_some(from + count);
+        Some((rows, next))
+    }
+    fn lookup(&self, _: &str) -> Vec<MapMatch> { Vec::new() }
+    fn add(&self, _: Option<u32>, _: &[(String, String)]) -> Result<(), String> { Ok(()) }
+    fn del(&self, _: &MapEntry) -> bool { false }
+    fn set(&self, _: &MapEntry, _: &str) -> bool { false }
+    fn clear(&self, _: Option<u32>) -> Result<(), String> { Ok(()) }
+    fn prepare(&self) -> Result<u32, String> { Ok(1) }
+    fn commit(&self, _: u32) -> Result<(), String> { Ok(()) }
+}
+
+struct HugeBackend {
+    pages: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Backend for HugeBackend {
+    fn info(&self) -> Info { Info::default() }
+    fn stats(&self) -> Vec<StatRow> { Vec::new() }
+    fn servers(&self) -> Vec<ServerState> { Vec::new() }
+    fn backend_names(&self) -> Vec<String> { Vec::new() }
+    fn server(&mut self, _: &str, _: &str) -> Option<&mut dyn ServerControl> { None }
+    fn frontend(&mut self, _: &str) -> Option<&mut dyn FrontendControl> { None }
+    fn map(&self, _: MapKind, name: &str) -> Option<Box<dyn MapTable>> {
+        (name == "big").then(|| Box::new(HugeMap { pages: std::cell::Cell::new(0) }) as Box<dyn MapTable>)
+    }
+}
+
+#[test]
+fn show_map_stops_at_the_output_bound() {
+    let mut be = HugeBackend { pages: std::rc::Rc::new(std::cell::Cell::new(0)) };
+    let mut session = Session::new(Level::Admin);
+    let reply = execute(&one("show map big"), &mut session, &mut be);
+    assert!(reply.text.len() <= 16 * 1024 * 1024 + 128, "len={}", reply.text.len());
+    assert!(reply.text.ends_with("# output truncated at 16777216 bytes\n"), "tail={:?}", &reply.text[reply.text.len().saturating_sub(80)..]);
+    let _ = &be.pages;
+}

@@ -158,7 +158,13 @@ impl Sink<'_> {
                 let style = if self.style == Style::Log { Style::Name } else { self.style };
                 self.plain_text(parts, style, false);
             }
-            Value::Raw(bytes) => self.out.extend_from_slice(bytes),
+            Value::Raw(bytes) => {
+                if self.style == Style::Header {
+                    put_literal(self.out, self.style, bytes);
+                } else {
+                    self.out.extend_from_slice(bytes);
+                }
+            }
             Value::Ip(Some(ip)) => {
                 if self.flags & HEXA != 0 {
                     put_hex_ip(self.out, ip);

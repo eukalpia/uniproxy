@@ -78,20 +78,61 @@ impl Connection {
 
     /// Whether the stream was reset, and if so, whether by the peer.
     pub(super) fn tombstone_of(&self, sid: u32) -> Option<bool> {
-        self.tombstones.iter().find(|(id, _)| *id == sid).map(|(_, by_peer)| *by_peer)
+        self.tombstones.iter().find(|t| t.id == sid).map(|t| t.by_peer)
     }
 
     pub(super) fn tombstone(&mut self, sid: u32, by_peer: bool) {
         if self.tombstones.len() == TOMBSTONES {
             self.tombstones.pop_front();
         }
-        self.tombstones.push_back((sid, by_peer));
+        let data_budget = if by_peer {
+            0
+        } else if self.role == Role::Server {
+            self.stream_window
+        } else {
+            u32::MAX
+        };
+        self.tombstones.push_back(Tombstone { id: sid, by_peer, data_budget });
     }
 
-    /// A frame has come for a stream that was reset. It may have crossed our reset on its way; who has
-    /// reset it himself knows better (RFC 9113 section 5.1).
-    pub(super) fn after_reset(&mut self, by_peer: bool) -> Step {
-        if by_peer { self.glitch() } else { Ok(()) }
+    /// Records that the peer has closed its side of a tombstoned stream.
+    pub(super) fn mark_peer_closed(&mut self, sid: u32) {
+        if let Some(t) = self.tombstones.iter_mut().find(|t| t.id == sid) {
+            t.by_peer = true;
+            t.data_budget = 0;
+        }
+    }
+
+    /// A HEADERS block arrived for a reset stream. One crossing block after our reset is
+    /// tolerated; anything after `END_STREAM`, or a further client block, is a glitch.
+    pub(super) fn after_reset_headers(&mut self, sid: u32, by_peer: bool, end_stream: bool) -> Step {
+        if by_peer {
+            return self.glitch();
+        }
+        if end_stream || self.role == Role::Server {
+            self.mark_peer_closed(sid);
+        }
+        Ok(())
+    }
+
+    /// A DATA frame arrived for a reset stream, or `None` if `sid` has no tombstone.
+    /// On a server, in-flight bytes up to the stream window we granted are tolerated once;
+    /// anything beyond that, or after the peer has closed its side, is a glitch.
+    pub(super) fn after_reset_data(&mut self, sid: u32, flow_len: u32, end_stream: bool) -> Option<Step> {
+        let t = self.tombstones.iter_mut().find(|t| t.id == sid)?;
+        if t.by_peer || flow_len > t.data_budget {
+            t.by_peer = true;
+            t.data_budget = 0;
+            return Some(self.glitch());
+        }
+        if self.role == Role::Server {
+            t.data_budget -= flow_len;
+        }
+        if end_stream {
+            t.by_peer = true;
+            t.data_budget = 0;
+        }
+        Some(Ok(()))
     }
 
     /// Counts an event against the protocol that the connection survives. At 3/4 of the
@@ -129,6 +170,18 @@ impl Connection {
             > self.cfg.abuse.priority_per_window
         {
             return Err(self.fail(ErrorCode::ENHANCE_YOUR_CALM, "PRIORITY flood"));
+        }
+        Ok(())
+    }
+
+    /// (Browsers send some that we do not know, such as PRIORITY_UPDATE, for each picture of a page.)
+    pub(super) fn count_unknown(&mut self) -> Step {
+        if self
+            .unknown_frames
+            .hit(self.last_now, self.cfg.abuse.window_ms)
+            > self.cfg.abuse.empty_frames_per_window.saturating_mul(10)
+        {
+            return Err(self.fail(ErrorCode::ENHANCE_YOUR_CALM, "unknown frame flood"));
         }
         Ok(())
     }

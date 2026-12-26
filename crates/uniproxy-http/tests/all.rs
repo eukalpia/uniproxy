@@ -81,6 +81,7 @@ mod retry;
 mod route_conditions;
 mod route_headers;
 mod rules;
+mod seen_by_rules;
 mod send_proxy;
 mod server_options;
 mod server_reuse;

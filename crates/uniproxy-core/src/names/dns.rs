@@ -114,6 +114,11 @@ impl Rng for OsRng {
     }
 }
 
+/// Cryptographically random 16-bit DNS transaction id from the operating system CSPRNG.
+pub fn random_u16() -> u16 {
+    (getrandom::u32().expect("the system gives random numbers") & 0xffff) as u16
+}
+
 struct Query {
     server: usize,
     message: Vec<u8>,

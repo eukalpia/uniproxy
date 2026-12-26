@@ -127,10 +127,12 @@ fn a_directory_whose_only_index_is_a_program_is_not_redirected_to() {
     let dir = Dir::new("phpdir", &[("d/index.php", b"<?php echo 1;")]);
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let yaml = format!("sites:\n  a.test:\n    files: {{ root: {} }}\n    to: [\"{}\"]\n", dir.root(), b.addr);
-        let p = proxy(&yaml, HttpOptions::default());
-        let r = client(move || get(p, "/d", "")).await;
-        assert_eq!(r.status, 200, "{}", r.head);
-        assert_eq!(r.body, b"x");
+        for index in ["", ", index: [index.php]"] {
+            let yaml = format!("sites:\n  a.test:\n    files: {{ root: {}{index} }}\n    to: [\"{}\"]\n", dir.root(), b.addr);
+            let p = proxy(&yaml, HttpOptions::default());
+            let r = client(move || get(p, "/d", "")).await;
+            assert_eq!(r.status, 200, "index={index}: {}", r.head);
+            assert_eq!(r.body, b"x", "index={index}");
+        }
     });
 }

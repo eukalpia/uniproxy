@@ -180,3 +180,32 @@ fn mworker_max_reloads_is_carried_over_and_zero_is_an_error() {
     let d = fail(&global("    mworker-max-reloads 0"));
     assert!(has_error(&d, 2, "mworker-max-reloads"), "{d:#?}");
 }
+
+#[test]
+fn http_error_file_requires_base_dir_and_refuses_non_regular_files() {
+    let dir = std::env::temp_dir().join(format!("uniproxy-import-errfile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let page = dir.join("err.txt");
+    std::fs::write(&page, "secret page\n").unwrap();
+    let src_secret = one_rule(&format!(
+        "    http-error status 503 content-type text/plain file {}\n",
+        page.display()
+    ));
+    let c_no_base = convert(&src_secret, "haproxy.cfg", None);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(c_no_base.yaml.is_none(), "must not read file without base_dir: {:?}", c_no_base.yaml);
+    assert!(
+        c_no_base.diagnostics.iter().any(|d| d.severity == Severity::Error),
+        "{:#?}",
+        c_no_base.diagnostics
+    );
+
+    let src_dev = one_rule("    http-error status 503 content-type text/plain file /dev/zero\n");
+    let c_dev = convert(&src_dev, "haproxy.cfg", Some(std::env::temp_dir().as_path()));
+    assert!(c_dev.yaml.is_none());
+    assert!(
+        c_dev.diagnostics.iter().any(|d| d.severity == Severity::Error && d.message.contains("не обычный файл")),
+        "{:#?}",
+        c_dev.diagnostics
+    );
+}

@@ -230,6 +230,25 @@ fn table_shrink_evicts_and_zero_clears() {
 }
 
 #[test]
+fn table_recycling_does_not_amplify_heap_capacity() {
+    let max_size = 4096;
+    let mut t = DynamicTable::new(max_size);
+    for k in 0..64 {
+        let big_len = max_size - 32 - k * 32;
+        t.insert(b"", &vec![b'x'; big_len]);
+        for _ in 0..=k {
+            t.insert(b"", b"");
+        }
+    }
+    let cap = t.allocated_bytes();
+    let limit = max_size * 4 + t.len() * 256;
+    assert!(
+        cap <= limit,
+        "retained capacity {cap} exceeds bounded limit {limit} for max_size {max_size}"
+    );
+}
+
+#[test]
 fn lookup_uses_static_then_dynamic_indices() {
     let mut t = DynamicTable::new(4096);
     t.insert(b"x-test", b"v");

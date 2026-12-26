@@ -58,6 +58,7 @@ pub(crate) struct Services {
     admin: Mutex<Option<AdminSlot>>,
     logs: ThreadLogs,
     tcp_logs: TcpLogs,
+    rings: Arc<RingSet>,
     log_forwards: Vec<Forwarder>,
     /// Follows the addresses of the servers until dropped.
     _names: Arc<Names>,
@@ -65,8 +66,10 @@ pub(crate) struct Services {
     ocsp: Mutex<Option<uniproxy_tls::OcspUpdater>>,
     /// The `mailers` sections, when the configuration has any.
     mail: Option<Arc<Mail>>,
-    /// The `peers` sections with stick tables: their tasks start on thread 0.
+    /// The `peers` sections with stick tables: run on their own background thread (`uniproxy-peers`).
     peers: Option<Peers>,
+    /// Shared stick tables for periodic expiry purging on the checks background thread.
+    stick: stick::Shared,
 }
 
 /// The handles of one thread, one per logger, each taken once.
@@ -169,7 +172,6 @@ impl Services {
         let routes = config.log_routes()?;
         let rings = Arc::new(rings::create(&config.rings)?);
         let loggers = loggers(config, &routes, &rings)?;
-        rings::forward(&rings, &config.rings)?;
         let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &rings, runtime)?;
         log_forwards.iter().for_each(|f| lifecycle::at_the_end(f.last_words()));
         // Each thread gets its own handle per handle spec: its ring, and the tag of the spec.
@@ -250,7 +252,22 @@ impl Services {
         }
         // Now, for the threads begin with their clients whenever each of them is ready.
         let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
-        Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, log_forwards })
+        Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, stick, admin: Mutex::new(admin), ocsp: Mutex::new(ocsp), logs, tcp_logs, rings, log_forwards })
+    }
+
+    /// Starts background network tasks that must run under the final unprivileged credentials
+    /// (after [`lifecycle::drop_privileges`]).
+    pub(crate) fn start_after_drop(&self, config: &Config) -> Result<(), String> {
+        rings::forward(&self.rings, &config.rings)?;
+        if config.run.chroot.is_some()
+            && self.http.as_ref().is_some_and(|h| h.acme.lock().unwrap_or_else(|p| p.into_inner()).is_some())
+        {
+            note!(
+                "warning: run.chroot is set while ACME is enabled; ensure the ACME state directory, \
+                 CA trust store, and resolver configuration exist inside the chroot"
+            );
+        }
+        Ok(())
     }
 
     /// Tells the workers before this one that it serves now. Nothing may fail after it.
@@ -278,11 +295,14 @@ impl Services {
     pub(crate) fn run_on(&self, ctx: &ThreadCtx) {
         if ctx.index == 0 {
             self.run_beside();
+            if let Some(p) = &self.peers
+                && let Err(e) = p.start()
+            {
+                note!("no thread for peers: {e}");
+                lifecycle::end(1);
+            }
         }
         self.log_forwards.iter().for_each(|f| f.run_on(ctx));
-        if let Some(p) = &self.peers {
-            p.run_on(ctx);
-        }
         if let Some(h) = &self.http {
             let log = self.logs[ctx.index].lock().unwrap().take();
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
@@ -325,43 +345,62 @@ impl Services {
 }
 
 impl Services {
-    /// What is not for clients has a thread of its own: the answers of the admin endpoint, the checks of
-    /// the servers, the certificates and the mail. A long answer or a handshake there holds up nobody.
+    /// Background work that is not for clients runs off the client threads:
+    /// - `uniproxy-checks`: server health checks, alert mailers, and stick-table expiry sweeps.
+    ///   Isolated from the admin endpoint so slow or heavy admin queries can never delay health
+    ///   checks and mark healthy servers down.
+    /// - `uniproxy-admin`: the admin endpoint, ACME renewals, and OCSP staple updates.
     fn run_beside(&self) {
         let mail: Vec<_> = self.mail.iter().flat_map(|m| m.sections()).cloned().collect();
         let checks = std::mem::take(&mut *self.checks.lock().unwrap());
+        let stick = self.stick.clone();
+        if !mail.is_empty() || !checks.is_empty() || !stick.tables.is_empty() {
+            let work = move || async move {
+                for section in mail {
+                    rt::spawn(section.run());
+                }
+                checks.into_iter().for_each(Begun::run);
+                if !stick.tables.is_empty() {
+                    rt::spawn(stick::purge_loop(stick));
+                }
+                std::future::pending::<()>().await
+            };
+            if let Err(e) = rt::beside("uniproxy-checks", work) {
+                note!("no thread for the health checks: {e}");
+                lifecycle::end(1);
+            }
+        }
+
         let acme = self.http.as_ref().and_then(|h| h.acme.lock().unwrap().take());
         let ocsp = self.ocsp.lock().unwrap().take();
         let admin = self.admin.lock().unwrap().take();
-        let work = move || async move {
-            for section in mail {
-                rt::spawn(section.run());
-            }
-            checks.into_iter().for_each(Begun::run);
-            if let Some(acme) = acme {
-                rt::spawn(acme.run());
-            }
-            if let Some(ocsp) = ocsp {
-                rt::spawn(ocsp.run());
-            }
-            if let Some((l, admin, tls)) = admin {
-                let accept = l.local(&ThreadCtx { index: 0, threads: 1 });
-                match tls {
-                    None => uniproxy_admin::serve(accept, admin, |tcp| async move { Some(tcp) }).await,
-                    Some(cfg) => {
-                        let handshake = move |tcp| {
-                            let cfg = cfg.clone();
-                            async move { uniproxy_tls::TlsStream::accept(tcp, cfg.get(), ADMIN_HANDSHAKE).await.ok() }
-                        };
-                        uniproxy_admin::serve(accept, admin, handshake).await
+        if acme.is_some() || ocsp.is_some() || admin.is_some() {
+            let work = move || async move {
+                if let Some(acme) = acme {
+                    rt::spawn(acme.run());
+                }
+                if let Some(ocsp) = ocsp {
+                    rt::spawn(ocsp.run());
+                }
+                if let Some((l, admin, tls)) = admin {
+                    let accept = l.local(&ThreadCtx { index: 0, threads: 1 });
+                    match tls {
+                        None => uniproxy_admin::serve(accept, admin, |tcp| async move { Some(tcp) }).await,
+                        Some(cfg) => {
+                            let handshake = move |tcp| {
+                                let cfg = cfg.clone();
+                                async move { uniproxy_tls::TlsStream::accept(tcp, cfg.get(), ADMIN_HANDSHAKE).await.ok() }
+                            };
+                            uniproxy_admin::serve(accept, admin, handshake).await
+                        }
                     }
                 }
+                std::future::pending::<()>().await
+            };
+            if let Err(e) = rt::beside("uniproxy-admin", work) {
+                note!("no thread for the admin endpoint: {e}");
+                lifecycle::end(1);
             }
-            std::future::pending::<()>().await
-        };
-        if let Err(e) = rt::beside("uniproxy-beside", work) {
-            note!("no thread for the checks and the admin endpoint: {e}");
-            lifecycle::end(1);
         }
     }
 }
@@ -616,9 +655,36 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
     }
 }
 
+/// Effective listener options for `listen.admin`: filesystem Unix sockets default to owner-only
+/// `0600` when no `mode` is specified, and an explicit world-accessible mode (`mode & 0o007 != 0`)
+/// is returned so the caller logs a warning.
+pub(crate) fn admin_unix_opts(address: &Address, opts: &ListenOptions) -> (ListenOptions, Option<u32>) {
+    let Address::Unix(u) = address else {
+        return (opts.clone(), None);
+    };
+    if u.path().is_none() {
+        return (opts.clone(), None);
+    }
+    match opts.mode {
+        None => {
+            let mut restricted = opts.clone();
+            restricted.mode = Some(0o600);
+            (restricted, None)
+        }
+        Some(mode) => (opts.clone(), (mode & 0o007 != 0).then_some(mode)),
+    }
+}
+
 fn admin_listener(address: &Address, opts: &ListenOptions) -> Result<SharedListener, String> {
+    let (effective, world_mode) = admin_unix_opts(address, opts);
+    if let Some(mode) = world_mode {
+        note!(
+            "warning: listen.admin {address} has mode {mode:04o}, allowing other local users to reach \
+             the admin socket; prefer 0600 or 0660"
+        );
+    }
     // One thread serves it: a single socket.
-    let shared = listen(&Runtime::new(1), address, opts)?;
+    let shared = listen(&Runtime::new(1), address, &effective)?;
     let addr = shared.local_addr();
     if !addr.is_local() {
         note!(
@@ -631,5 +697,53 @@ fn admin_listener(address: &Address, opts: &ListenOptions) -> Result<SharedListe
         Addr::Unix(addr) => note!("admin {addr} (HTTP: /metrics)"),
     }
     Ok(shared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn admin_unix_socket_defaults_to_0600_and_warns_on_world_access() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-admin-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("admin.sock");
+        let unix = uniproxy_addr::UnixAddr::parse(&format!("unix:{}", sock.display()))
+            .unwrap()
+            .unwrap();
+        let addr = Address::Unix(unix);
+
+        // Default mode on a Unix admin socket must be 0600 with no warning.
+        let (eff, warn) = admin_unix_opts(&addr, &ListenOptions::default());
+        assert_eq!(eff.mode, Some(0o600));
+        assert_eq!(warn, None);
+
+        // Explicit group-only mode is preserved without a world-access warning.
+        let group = ListenOptions { mode: Some(0o660), ..ListenOptions::default() };
+        let (eff, warn) = admin_unix_opts(&addr, &group);
+        assert_eq!(eff.mode, Some(0o660));
+        assert_eq!(warn, None);
+
+        // Explicit world-accessible mode triggers the warning.
+        let world = ListenOptions { mode: Some(0o666), ..ListenOptions::default() };
+        let (eff, warn) = admin_unix_opts(&addr, &world);
+        assert_eq!(eff.mode, Some(0o666));
+        assert_eq!(warn, Some(0o666));
+
+        // TCP address is untouched.
+        let tcp = Address::Ip("127.0.0.1:0".parse().unwrap());
+        let (eff, warn) = admin_unix_opts(&tcp, &ListenOptions::default());
+        assert_eq!(eff.mode, None);
+        assert_eq!(warn, None);
+
+        // Binding a real Unix admin socket with default options sets 0600 on disk.
+        let listener = admin_listener(&addr, &ListenOptions::default()).unwrap();
+        let mode = std::fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

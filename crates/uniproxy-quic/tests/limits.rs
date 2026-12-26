@@ -184,3 +184,86 @@ fn rubbish_harms_nobody() {
         assert_eq!(ask(&client, b"hello".to_vec()).await, b"hello");
     });
 }
+
+#[test]
+fn migration_before_accept_does_not_change_accepted_from() {
+    rt::block_on(async {
+        let seen_from = Rc::new(Cell::new(None));
+        let capture = seen_from.clone();
+        let pair = Pair::new(Settings::default(), Settings::default(), move |attempt| {
+            capture.set(Some(attempt.from));
+            Verdict::Accept
+        });
+        let relay = relay(pair.addr);
+        let client = pair.dialer.connect(relay.addr, NAME, &pair.tls).await.unwrap();
+        let handshake_from = seen_from.get().expect("handshake attempt recorded");
+        // Wait for the server to receive the client's Finished and send HANDSHAKE_DONE
+        // before migrating the UDP path (while accept() is still not polled).
+        let _ = rt::timeout(Duration::from_millis(50), client.changed()).await;
+
+        // Move the client to a new UDP port and flush a 1-RTT packet before calling accept().
+        relay.network.moves.store(true, Ordering::Relaxed);
+        while relay.network.moves.load(Ordering::Relaxed) {
+            rt::sleep(Duration::from_millis(1)).await;
+        }
+        client.ping();
+        let _ = rt::timeout(Duration::from_millis(20), client.changed()).await;
+        rt::sleep(Duration::from_millis(50)).await;
+
+        let server = pair.endpoint.accept().await.expect("not closed").expect("a whole handshake");
+        assert_ne!(server.peer_addr(), handshake_from, "precondition: migration before accept must happen");
+        assert_eq!(server.accepted_from(), handshake_from);
+        assert_eq!(server.accepted_to(), pair.addr);
+        drop(client);
+    });
+}
+
+#[test]
+fn one_address_cannot_fill_all_handshake_slots() {
+    rt::block_on(async {
+        let accepted = Rc::new(Cell::new(0usize));
+        let count = accepted.clone();
+        let settings = Settings {
+            handshakes: 4,
+            retry_from: 100,
+            handshake_timeout: Duration::from_millis(350),
+            ..Settings::default()
+        };
+        let client_settings = Settings {
+            handshake_timeout: Duration::from_millis(350),
+            ..Settings::default()
+        };
+        let Pair { endpoint, dialer, tls, addr } = Pair::new(settings, client_settings, move |_| {
+            count.set(count.get() + 1);
+            Verdict::Accept
+        });
+        let r = relay(addr);
+        let dialer = Rc::new(dialer);
+        let tls = Rc::new(tls);
+
+        // Start 4 handshakes from one address whose replies are dropped so they stay unfinished.
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let (d, t, to, net) = (dialer.clone(), tls.clone(), r.addr, r.network.clone());
+            tasks.push(rt::spawn(async move {
+                // Drop server responses by cutting the relay once the initial packet is in flight.
+                let _ = d.connect(to, NAME, &t).await;
+                let _ = net;
+            }));
+        }
+        // Let the first packets reach the server, then drop all packets so handshakes stall.
+        rt::sleep(Duration::from_millis(1)).await;
+        r.network.loses_one_of.store(1, Ordering::Relaxed);
+        rt::sleep(Duration::from_millis(50)).await;
+
+        assert!(
+            accepted.get() < 4,
+            "one address filled all {} of 4 handshake slots",
+            accepted.get()
+        );
+        for task in tasks {
+            task.abort();
+        }
+        drop(endpoint);
+    });
+}

@@ -1,9 +1,9 @@
 //! Clients that want to connect: who is let in, and the connections that are ready.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,6 +79,7 @@ impl Listener {
             server: self.server.clone(),
             admit: Box::new(admit),
             handshakes: Cell::default(),
+            per_peer: RefCell::default(),
             ready: RefCell::default(),
             is_ready: Notify::default(),
             is_over: Cell::default(),
@@ -183,10 +184,38 @@ impl Drop for Endpoint {
     }
 }
 
+
+/// Canonical peer key for per-address handshake limits: IPv4 address or IPv6 /64 prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PeerKey {
+    V4([u8; 4]),
+    V6([u8; 8]),
+}
+
+impl PeerKey {
+    fn of(ip: IpAddr) -> PeerKey {
+        match ip.to_canonical() {
+            IpAddr::V4(v4) => PeerKey::V4(v4.octets()),
+            IpAddr::V6(v6) => {
+                let b = v6.octets();
+                PeerKey::V6([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+            }
+        }
+    }
+}
+
+/// Unfinished handshakes of one address (IPv6: one /64). Half of all: that leaves room for the others, and
+/// the customers of a carrier, thousands behind one address, do not run into it.
+fn per_peer_limit(handshakes: usize) -> usize {
+    (handshakes / 2).max(1)
+}
+
 pub(crate) struct Accepting {
     pub server: Arc<ServerConfig>,
     admit: Box<dyn Fn(&Attempt) -> Verdict>,
     handshakes: Cell<usize>,
+    /// Unfinished handshakes per peer address (IPv4) or /64 prefix (IPv6).
+    per_peer: RefCell<HashMap<PeerKey, usize>>,
     /// What nobody has taken yet from [`Endpoint::accept`].
     ready: RefCell<VecDeque<Result<Connection, Failed>>>,
     is_ready: Notify,
@@ -199,9 +228,30 @@ impl Accepting {
         if attempt.handshakes >= settings.handshakes {
             return Verdict::Ignore;
         }
+        let key = PeerKey::of(attempt.from.ip());
+        if self.per_peer.borrow().get(&key).copied().unwrap_or(0) >= per_peer_limit(settings.handshakes) {
+            return Verdict::Ignore;
+        }
         match (self.admit)(attempt) {
             Verdict::Accept if attempt.handshakes >= settings.retry_from => Verdict::Retry,
             verdict => verdict,
+        }
+    }
+
+    fn note_handshake(&self, ip: IpAddr) {
+        self.handshakes.set(self.handshakes.get() + 1);
+        *self.per_peer.borrow_mut().entry(PeerKey::of(ip)).or_insert(0) += 1;
+    }
+
+    fn finish_handshake(&self, ip: IpAddr) {
+        self.handshakes.set(self.handshakes.get() - 1);
+        let key = PeerKey::of(ip);
+        let mut per_peer = self.per_peer.borrow_mut();
+        if let Some(count) = per_peer.get_mut(&key) {
+            *count -= 1;
+            if *count == 0 {
+                per_peer.remove(&key);
+            }
         }
     }
 }
@@ -232,7 +282,7 @@ impl Inner {
             Verdict::Accept | Verdict::Retry => match quic.accept(incoming, rt::now(), out, None) {
                 Ok((handle, connection)) => {
                     drop(quic);
-                    accepting.handshakes.set(accepting.handshakes.get() + 1);
+                    accepting.note_handshake(attempt.from.ip());
                     rt::spawn(self.clone().let_in(self.add(handle, connection), attempt));
                 }
                 Err(e) => {
@@ -252,10 +302,44 @@ impl Inner {
     async fn let_in(self: Rc<Self>, link: Rc<Link>, Attempt { from, to, .. }: Attempt) {
         let connected = handshake(link, rt::now() + self.shared.settings.handshake_timeout).await;
         let Some(accepting) = &self.accepting else { return };
-        accepting.handshakes.set(accepting.handshakes.get() - 1);
+        accepting.finish_handshake(from.ip());
         if !accepting.is_over.get() {
-            accepting.ready.borrow_mut().push_back(connected.map_err(|why| Failed { from, to, why }));
+            let ready = connected.map(|c| c.with_accepted(from, to)).map_err(|why| Failed { from, to, why });
+            accepting.ready.borrow_mut().push_back(ready);
         }
         accepting.is_ready.notify(); // or there is one less to wait for
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+
+    #[test]
+    fn peer_key_groups_ipv6_by_64_and_canonicalizes_mapped_ipv4() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+        let mapped = IpAddr::V6(Ipv4Addr::new(198, 51, 100, 7).to_ipv6_mapped());
+        assert_eq!(PeerKey::of(v4), PeerKey::of(mapped));
+
+        let a: IpAddr = Ipv6Addr::new(0x2001, 0x0db8, 0x0001, 0x0002, 0, 0, 0, 1).into();
+        let b: IpAddr = Ipv6Addr::new(0x2001, 0x0db8, 0x0001, 0x0002, 0xffff, 0, 0, 9).into();
+        let c: IpAddr = Ipv6Addr::new(0x2001, 0x0db8, 0x0001, 0x0003, 0, 0, 0, 1).into();
+        assert_eq!(PeerKey::of(a), PeerKey::of(b));
+        assert_ne!(PeerKey::of(a), PeerKey::of(c));
+    }
+
+    #[test]
+    fn per_peer_cap_leaves_slots_for_other_addresses() {
+        assert_eq!(per_peer_limit(4), 2);
+        assert_eq!(per_peer_limit(1000), 500);
+        let mut per_peer: HashMap<PeerKey, usize> = HashMap::new();
+        let limit = per_peer_limit(4);
+        let peer_a = PeerKey::of(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)));
+        let peer_b = PeerKey::of(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 2)));
+        *per_peer.entry(peer_a).or_insert(0) += 2;
+        assert!(per_peer.get(&peer_a).copied().unwrap_or(0) >= limit);
+        assert!(per_peer.get(&peer_b).copied().unwrap_or(0) < limit);
     }
 }

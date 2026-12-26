@@ -165,3 +165,51 @@ fn a_fastcgi_ping_that_answers_503_takes_the_server_down() {
         settle(Duration::from_secs(5), || !s.is_up(), "a 503 from the application must fail the check").await;
     });
 }
+
+#[test]
+fn a_fastcgi_ping_with_excessive_stderr_fails_before_timeout() {
+    const STDERR: u8 = 7;
+    rt::block_on(async {
+        let l = StdListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                // Stream 320 KiB of STDERR records, then a valid 200 STDOUT so without a wire cap
+                // the check would pass instead of failing.
+                let chunk = vec![b'e'; 32 * 1024];
+                for _ in 0..10 {
+                    if s.write_all(&record(STDERR, 1, &chunk)).is_err() {
+                        return;
+                    }
+                }
+                let mut out = record(STDOUT, 1, b"Status: 200 OK\r\n\r\npong");
+                out.extend(record(STDOUT, 1, &[]));
+                out.extend(record(END_REQUEST, 1, &[0; 8]));
+                let _ = s.write_all(&out);
+            }
+        });
+        let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
+        rt::spawn(run_checks(pool.clone(), Checks::alike(check("/ping", 200, fcgi_app()), 1)));
+        let s = pool.servers()[0].clone();
+        settle(Duration::from_secs(5), || !s.is_up(), "excessive FastCGI stderr wire bytes must fail the check").await;
+    });
+}
+
+#[test]
+fn a_fastcgi_ping_with_a_24k_reply_passes_without_truncation() {
+    rt::block_on(async {
+        let mut body = b"Status: 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_vec();
+        body.extend(vec![b'p'; 24 * 1024]);
+        let reply: &'static [u8] = Box::leak(body.into_boxed_slice());
+        let (addr, rx) = responder(reply);
+        let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
+        rt::spawn(run_checks(pool.clone(), Checks::alike(check("/ping", 200, fcgi_app()), 1)));
+        let _ = got(&rx).await;
+        let s = pool.servers()[0].clone();
+        rt::sleep(Duration::from_millis(100)).await;
+        assert!(s.is_up(), "a 24 KiB FastCGI STDOUT response within the 64 KiB cap must pass cleanly");
+    });
+}

@@ -82,7 +82,7 @@ pub struct Connection {
     /// Streams the peer has opened on this connection (for `max_total_streams`).
     opened: u32,
     /// Streams that were reset, and whether the peer did it.
-    tombstones: VecDeque<(u32, bool)>,
+    tombstones: VecDeque<Tombstone>,
     block: Option<Block>,
 
     decoder: Decoder,
@@ -129,8 +129,17 @@ pub struct Connection {
     asked: bool,
     priority_frames: WindowCounter,
     empty_frames: WindowCounter,
+    unknown_frames: WindowCounter,
     /// How often the peer has gone against the protocol.
     glitches: u32,
+}
+
+/// A recently reset stream, with the in-flight DATA budget tolerated when we reset it.
+#[derive(Clone, Copy)]
+struct Tombstone {
+    id: u32,
+    by_peer: bool,
+    data_budget: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +169,8 @@ struct Block {
     kind: Kind,
     buf: Vec<u8>,
     continuations: u32,
+    /// Monotonic time in milliseconds when the opening HEADERS frame arrived.
+    started_ms: u64,
 }
 
 /// What a completed header block means for its stream.
@@ -200,10 +211,15 @@ impl Connection {
         clamp(&mut settings);
         let conn_window = settings.connection_window_size;
         let stream_window = settings.initial_window_size;
+        // Until the peer acknowledges our initial SETTINGS, it uses RFC 9113's default 4096-byte
+        // HPACK table, while a higher advertised limit may be adopted as soon as it arrives.
+        let initial_table_limit = (settings.header_table_size as usize).max(DEFAULT_TABLE_SIZE);
+        let mut decoder = Decoder::new(DEFAULT_TABLE_SIZE);
+        decoder.set_table_size_limit(initial_table_limit);
         let mut conn = Self {
             role,
-            decoder: Decoder::new(settings.header_table_size as usize),
-            decoder_limit: settings.header_table_size as usize,
+            decoder,
+            decoder_limit: initial_table_limit,
             decode_limits: DecodeLimits {
                 max_header_list_size: settings.max_header_list_size as usize,
                 max_header_size: settings.max_header_list_size as usize,
@@ -248,6 +264,7 @@ impl Connection {
             asked: false,
             priority_frames: WindowCounter::default(),
             empty_frames: WindowCounter::default(),
+            unknown_frames: WindowCounter::default(),
             glitches: 0,
             cfg: settings,
         };
@@ -391,6 +408,12 @@ impl Connection {
         &self.out[self.out_start..]
     }
 
+    /// True when the queued output has reached its bound and `feed` holds input back until it
+    /// drains.
+    pub fn is_output_full(&self) -> bool {
+        self.out_len() >= self.cfg.max_pending_output
+    }
+
     /// Releases `n` bytes from the front of `pending_output`. `n` larger than the
     /// pending length is clamped. May queue `Writable` events for streams that waited for
     /// room in the output.
@@ -451,6 +474,11 @@ impl Connection {
     /// Bytes of the header block being assembled across CONTINUATION frames.
     pub fn buffered_header_bytes(&self) -> usize {
         self.block.as_ref().map_or(0, |b| b.buf.len())
+    }
+
+    /// When the open header block began, in monotonic milliseconds, if a CONTINUATION is awaited.
+    pub fn incomplete_head_since(&self) -> Option<u64> {
+        self.block.as_ref().map(|b| b.started_ms)
     }
 }
 

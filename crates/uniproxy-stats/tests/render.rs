@@ -909,3 +909,74 @@ fn maintenance_and_drain_show_as_the_status_of_a_server() {
     assert_eq!((status("drain", "DRAIN"), status("drain", "UP")), (1.0, 0.0));
     assert_eq!((status("ready", "UP"), status("ready", "MAINT")), (1.0, 0.0));
 }
+
+#[test]
+fn csv_json_and_prometheus_report_maint_and_drain_consistently() {
+    let mut b = RegistryBuilder::new();
+    let be = b.backend("be");
+    let reg = b.build(1).expect("registry");
+    let now = reg.now_ms();
+    reg.add_server(be, "maint-up", false, ServerState { up: true, admin: Admin::Maint, ..ServerState::default() }).unwrap();
+    reg.add_server(be, "maint-down", false, ServerState { up: false, admin: Admin::Maint, ..ServerState::default() }).unwrap();
+    reg.add_server(be, "drain-up", false, ServerState { up: true, admin: Admin::Drain, ..ServerState::default() }).unwrap();
+    reg.add_server(be, "drain-down", false, ServerState { up: false, admin: Admin::Drain, ..ServerState::default() }).unwrap();
+    let snap = reg.snapshot(now + 1);
+
+    let json: serde_json::Value = serde_json::from_str(&snap.to_json()).expect("valid JSON");
+    let json_status: Vec<(&str, &str)> = json["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        json_status,
+        vec![
+            ("maint-up", "MAINT"),
+            ("maint-down", "MAINT"),
+            ("drain-up", "DRAIN"),
+            ("drain-down", "DOWN"),
+        ]
+    );
+
+    let csv = snap.csv();
+    let header: Vec<&str> = csv.lines().next().unwrap().trim_start_matches("# ").split(',').collect();
+    let name_col = header.iter().position(|&c| c == "svname").unwrap();
+    let status_col = header.iter().position(|&c| c == "status").unwrap();
+    let csv_status: Vec<(String, String)> = csv
+        .lines()
+        .skip(1)
+        .map(split_csv)
+        .filter(|cols| cols[name_col] != "BACKEND")
+        .map(|cols| (cols[name_col].clone(), cols[status_col].clone()))
+        .collect();
+    assert_eq!(
+        csv_status,
+        vec![
+            ("maint-up".into(), "MAINT".into()),
+            ("maint-down".into(), "MAINT".into()),
+            ("drain-up".into(), "DRAIN".into()),
+            ("drain-down".into(), "DOWN".into()),
+        ]
+    );
+
+    let mut prom = String::new();
+    snap.prometheus(&mut prom);
+    let samples = validate(&prom).expect("valid Prometheus output");
+    let active_state = |srv: &str| {
+        samples
+            .iter()
+            .find(|s| {
+                s.name == "haproxy_server_status"
+                    && s.value == 1.0
+                    && s.labels.iter().any(|(k, v)| k == "server" && v == srv)
+            })
+            .and_then(|s| s.labels.iter().find(|(k, _)| k == "state"))
+            .map(|(_, v)| v.as_str())
+            .unwrap()
+    };
+    assert_eq!(active_state("maint-up"), "MAINT");
+    assert_eq!(active_state("maint-down"), "MAINT");
+    assert_eq!(active_state("drain-up"), "DRAIN");
+    assert_eq!(active_state("drain-down"), "DOWN");
+}

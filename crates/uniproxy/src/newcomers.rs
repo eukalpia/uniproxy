@@ -40,9 +40,15 @@ impl ServerMaker for Maker {
     }
 
     fn make(&self, mode: Mode, backend: &str, server: &str, words: &[String]) -> Result<Made, String> {
-        let dir = self.dir.as_deref();
+        // Reject file-reading converters in runtime expressions before `server_line` compiles them.
+        for pair in words.windows(2) {
+            if matches!(pair[0].as_str(), "sni" | "pool-conn-name") {
+                uniproxy_core::newcomer::reject_file_converters(&pair[1], &pair[0])?;
+            }
+        }
         let read = |around| {
-            let line = server_line(around, server, words, dir)?;
+            // Pass `None` as `base_dir` so parsing the server line never opens files on disk.
+            let line = server_line(around, server, words, None)?;
             let addrs = addrs(&line.backend.addr)?;
             // The loader numbers a server that writes no id: only a written number is taken.
             let written = line.backend.id_at.is_some();

@@ -122,6 +122,12 @@ impl Pki {
         Pki { issuer: issuer.der().to_vec(), leaf: leaf.der().to_vec(), signers }
     }
 
+    /// A minimal PKI from an existing issuer and leaf DER + PKCS#8 keys, for multi-level chain tests.
+    pub(crate) fn from_parts(issuer: Vec<u8>, issuer_pkcs8: Vec<u8>, leaf: Vec<u8>, leaf_pkcs8: Vec<u8>) -> Pki {
+        let signers = vec![("issuer", issuer.clone(), issuer_pkcs8), ("leaf", leaf.clone(), leaf_pkcs8)];
+        Pki { issuer, leaf, signers }
+    }
+
     /// The leaf with its key, as a certificate of the store: its chain is the leaf and, unless
     /// `alone`, the issuer after it.
     pub(crate) fn certified(&self, alone: bool) -> crate::cert::Certified {

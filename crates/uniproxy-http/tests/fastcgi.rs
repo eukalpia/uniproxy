@@ -239,13 +239,16 @@ fn what_an_application_could_misread_does_not_get_there() {
     let got = given("", "", request);
     assert_eq!((got.get("HTTP_X_REAL_IP"), got.get("HTTP_PROXY"), got.get("HTTP_CONTENT_LENGTH")), ("", "", ""));
     let got = given("", "    options: { restrict_req_hdr_names: preserve }\n", request);
-    assert_eq!((got.get("HTTP_X_REAL_IP"), got.get("HTTP_PROXY")), ("6.6.6.6", ""));
+    assert_eq!((got.get("HTTP_X_REAL_IP"), got.get("HTTP_PROXY"), got.get("HTTP_CONTENT_LENGTH")), ("6.6.6.6", "", ""));
     let a = hello();
     let paths = ["/a%0ab", "/a%00.php", "/%2e%2e/etc/passwd", "/a/..%2fb"];
     for path in paths {
         let r = ask(site(&[a.addr], "", ""), &[&format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n")]);
         assert_eq!(r[0].status, 400, "{path}");
     }
+    let bad_override = "      set_param:\n        - { name: SCRIPT_NAME, value: \"%[req.hdr(x-script)]\" }\n";
+    let r = ask(site(&[a.addr], bad_override, ""), &["GET / HTTP/1.1\r\nHost: a.test\r\nX-Script: /a/../etc/passwd\r\n\r\n"]);
+    assert_eq!(r[0].status, 400);
     assert_eq!(a.connections(), 0);
 }
 

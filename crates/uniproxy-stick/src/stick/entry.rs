@@ -35,6 +35,11 @@ impl StickEntry {
         self.row.conn_cur.load(Ordering::Acquire)
     }
 
+    /// Whether the entry is still live at `now`: pinned by an active connection, or not yet expired.
+    pub fn is_live(&self, now: u64) -> bool {
+        self.conn_cur() > 0 || self.expire_at() > now
+    }
+
     /// Value of `ty` at `now`. Rates are computed at `now`. `None` if the table does not store
     /// the type. Gpc0, gpc1, gpc0_rate, gpc1_rate and gpt0 fall back to their array elements.
     pub fn get(&self, ty: DataType, now: u64) -> Option<Value> {
@@ -156,28 +161,22 @@ impl StickEntry {
         });
     }
 
-    /// Whether the table stores general purpose counter `idx`, as a count or as a rate.
-    fn gpc_stored(&self, idx: u32) -> bool {
-        let c = &*self.table.core;
-        gpc_target(c, idx).is_some_and(|(cnt, rate, _)| c.layout.has(cnt) || c.layout.has(rate))
-    }
-
     /// `sc-inc-gpc` and the `inc_gpc` fetch: increments general purpose counter `idx` and its
     /// rate. Returns what HAProxy's fetch returns: the counter after the increment, or the
     /// current rate bucket when only the rate is stored. `None` when the table stores neither
     /// (the entry is then not touched) or the entry is gone.
     pub fn inc_gpc(&self, idx: u32, now: u64) -> Option<u32> {
-        if !self.gpc_stored(idx) {
+        let (cnt, rate) = gpc_slots(&self.table.core, idx);
+        if cnt.is_none() && rate.is_none() {
             return None;
         }
         self.write(now, |r, c| {
-            let (cnt, rate_ty, j) = gpc_target(c, idx)?;
             let mut value = None;
-            if let Some(f) = rate_at(r, c, rate_ty, j) {
+            if let Some(f) = rate.and_then(|(ty, j)| rate_at(r, c, ty, j)) {
                 f.add(now, 1);
                 value = Some(f.current() as u32);
             }
-            if let Some(a) = counter_at(r, c, cnt, j) {
+            if let Some(a) = cnt.and_then(|(ty, j)| counter_at(r, c, ty, j)) {
                 let v = (a.load(Ordering::Acquire) as u32).wrapping_add(1);
                 a.store(u64::from(v), Ordering::Release);
                 value = Some(v);
@@ -191,18 +190,16 @@ impl StickEntry {
     /// 2^32 as HAProxy's does, and the rate counts `n` events. Returns `false`, without touching
     /// the entry, when the table stores neither the counter nor its rate.
     pub fn add_gpc(&self, idx: u32, n: u32, now: u64) -> bool {
-        if !self.gpc_stored(idx) {
+        let (cnt, rate) = gpc_slots(&self.table.core, idx);
+        if cnt.is_none() && rate.is_none() {
             return false;
         }
         self.write(now, |r, c| {
-            let Some((cnt, rate_ty, j)) = gpc_target(c, idx) else {
-                return false;
-            };
-            if let Some(a) = counter_at(r, c, cnt, j) {
+            if let Some(a) = cnt.and_then(|(ty, j)| counter_at(r, c, ty, j)) {
                 let v = (a.load(Ordering::Acquire) as u32).wrapping_add(n);
                 a.store(u64::from(v), Ordering::Release);
             }
-            if let Some(f) = rate_at(r, c, rate_ty, j) {
+            if let Some(f) = rate.and_then(|(ty, j)| rate_at(r, c, ty, j)) {
                 f.add(now, u64::from(n));
             }
             true
@@ -220,12 +217,11 @@ impl StickEntry {
     /// previous value. `None` when the table does not store the counter (the entry is then not
     /// touched).
     pub fn take_gpc(&self, idx: u32, now: u64) -> Option<u32> {
-        if !self.gpc_stored(idx) {
+        let (Some((cnt_ty, j)), _) = gpc_slots(&self.table.core, idx) else {
             return None;
-        }
+        };
         self.write(now, |r, c| {
-            let (cnt, _, j) = gpc_target(c, idx)?;
-            let a = counter_at(r, c, cnt, j)?;
+            let a = counter_at(r, c, cnt_ty, j)?;
             Some(a.swap(0, Ordering::AcqRel) as u32)
         })
         .flatten()
@@ -251,19 +247,20 @@ impl StickEntry {
     /// Sets general purpose tag `idx` (gpt0, or `gpt[idx]`) to `value`. Returns whether the
     /// table stores it.
     pub fn set_gpt(&self, idx: u32, value: u32, now: u64) -> bool {
-        self.write(now, |r, c| {
-            let ty = if c.layout.has(DataType::Gpt) {
-                DataType::Gpt
-            } else {
-                DataType::Gpt0
-            };
-            match counter_at(r, c, ty, idx) {
-                Some(a) => {
-                    a.store(u64::from(value), Ordering::Release);
-                    true
-                }
-                None => false,
+        let ty = if self.table.core.layout.has(DataType::Gpt) {
+            DataType::Gpt
+        } else {
+            DataType::Gpt0
+        };
+        if !self.table.core.has_index(ty, idx) {
+            return false;
+        }
+        self.write(now, |r, c| match counter_at(r, c, ty, idx) {
+            Some(a) => {
+                a.store(u64::from(value), Ordering::Release);
+                true
             }
+            None => false,
         })
         .unwrap_or(false)
     }
@@ -295,16 +292,37 @@ impl StickEntry {
     }
 }
 
-/// `(counter type, rate type, element)` of general purpose counter `idx`.
-fn gpc_target(c: &Core, idx: u32) -> Option<(DataType, DataType, u32)> {
-    if c.layout.has(DataType::Gpc) {
-        return Some((DataType::Gpc, DataType::GpcRate, idx));
+/// A data type of an entry and the element of it.
+type Slot = (DataType, u32);
+
+/// Stored `(counter, rate)` slots for general purpose counter `idx`.
+/// Counter and rate layouts are resolved independently so a table with only `gpc_rate`
+/// (or a mix of scalar and array forms) still addresses every in-bounds element, and
+/// out-of-bounds indices return `(None, None)` before touching the entry.
+fn gpc_slots(c: &Core, idx: u32) -> (Option<Slot>, Option<Slot>) {
+    let cnt = if c.layout.has(DataType::Gpc) {
+        Some((DataType::Gpc, idx))
+    } else {
+        match idx {
+            0 => Some((DataType::Gpc0, 0)),
+            1 => Some((DataType::Gpc1, 0)),
+            _ => None,
+        }
     }
-    match idx {
-        0 => Some((DataType::Gpc0, DataType::Gpc0Rate, 0)),
-        1 => Some((DataType::Gpc1, DataType::Gpc1Rate, 0)),
-        _ => None,
+    .filter(|&(ty, j)| c.has_index(ty, j));
+
+    let rate = if c.layout.has(DataType::GpcRate) {
+        Some((DataType::GpcRate, idx))
+    } else {
+        match idx {
+            0 => Some((DataType::Gpc0Rate, 0)),
+            1 => Some((DataType::Gpc1Rate, 0)),
+            _ => None,
+        }
     }
+    .filter(|&(ty, j)| c.has_index(ty, j));
+
+    (cnt, rate)
 }
 
 /// The counter `ty[idx]` of `r`, with the fallbacks of [`Core::resolve`].

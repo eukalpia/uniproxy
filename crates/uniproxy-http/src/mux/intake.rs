@@ -25,7 +25,7 @@ impl<S: Stream> MuxIn<S> {
     async fn next_piece(&self, idle: Idle<'_>) -> Result<Option<Vec<u8>>, BodyError> {
         let inbox = self.stream.inbox();
         loop {
-            if let Some(piece) = inbox.pop() {
+            if let Some(piece) = inbox.pop_for_send() {
                 return Ok(Some(piece));
             }
             if inbox.has_ended() {
@@ -113,4 +113,78 @@ fn chunk(data: &[u8], out: &mut Vec<u8>) {
     out.extend_from_slice(format!("{:x}\r\n", data.len()).as_bytes());
     out.extend_from_slice(data);
     out.extend_from_slice(b"\r\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::io;
+    use std::time::Duration;
+
+    use uniproxy_rt as rt;
+
+    use super::*;
+    use crate::mux::{Cut, Inbox};
+
+    #[derive(Clone, Copy)]
+    struct MemStream<'a>(&'a Inbox);
+
+    impl Stream for MemStream<'_> {
+        fn inbox(&self) -> &Inbox {
+            self.0
+        }
+        fn consumed(&self, n: usize) {
+            self.0.repay(n);
+        }
+        fn send_fields(&self, _: &[(&[u8], &[u8])], _: bool) -> Result<(), ()> {
+            Ok(())
+        }
+        fn offer(&self, data: &[u8], _: bool) -> Option<usize> {
+            Some(data.len())
+        }
+        fn reset(&self, _: Cut) -> bool {
+            true
+        }
+    }
+
+    struct CountingSink {
+        writes: Cell<usize>,
+        received: RefCell<Vec<u8>>,
+    }
+
+    impl AsyncStream for CountingSink {
+        async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+            (Ok(0), buf)
+        }
+        async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
+            self.writes.set(self.writes.get() + 1);
+            self.received.borrow_mut().extend_from_slice(buf.as_slice());
+            (Ok(()), buf)
+        }
+        async fn shutdown_write(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn send_body_batches_small_queued_pieces() {
+        rt::block_on(async {
+            let inbox = Inbox::default();
+            // Mix a 1-byte piece followed by 16 KiB pieces and another 1-byte burst.
+            for _ in 0..65_535 {
+                inbox.push(vec![b'a'], false);
+            }
+            inbox.push(Vec::new(), true);
+
+            let sink = CountingSink { writes: Cell::new(0), received: RefCell::new(Vec::new()) };
+            let mut intake = MuxIn { stream: MemStream(&inbox), extended: false };
+            let limits = Limits::default();
+            let how = BodyLimits { framing: &limits, max: None, idle: Idle::from(Duration::from_secs(5)), trailers: false };
+            let arrived = Cell::new(0);
+            intake.send_body(&sink, BodyKind::Length(65_535), 0, &how, &arrived).await.unwrap();
+
+            assert_eq!(sink.received.borrow().len(), 65_535);
+            assert!(sink.writes.get() <= 5, "expected at most 5 writes, got {}", sink.writes.get());
+        });
+    }
 }

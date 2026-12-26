@@ -150,3 +150,30 @@ fn an_after_response_rule_that_breaks_the_reply_gives_haproxys_500() {
         assert_eq!(b.seen.borrow().len(), 0);
     });
 }
+
+#[test]
+fn after_response_edits_the_408_and_413_from_waiting_for_a_body() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let cfg = format!(
+            "limits:\n  max_body: 10b\nsites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"wait-for-body time 120ms at-least 4\"\n    http_after_response:\n      - \"set-header X-After yes\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let (timeout, too_big) = client(move || {
+            let timeout = one(p, b"POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 4\r\n\r\n").unwrap();
+            let too_big = one(
+                p,
+                b"POST / HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n01234567890\r\n0\r\n\r\n",
+            )
+            .unwrap();
+            (timeout, too_big)
+        })
+        .await;
+        assert_eq!(timeout.status, 408);
+        assert_eq!(timeout.header("x-after").as_deref(), Some("yes"), "{}", timeout.head);
+        assert_eq!(too_big.status, 413);
+        assert_eq!(too_big.header("x-after").as_deref(), Some("yes"), "{}", too_big.head);
+        assert_eq!(b.seen.borrow().len(), 0);
+    });
+}

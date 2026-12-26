@@ -86,10 +86,14 @@ fn is_self_path(path: &[u8]) -> bool {
     path.len() >= 2 && path[0] == b'/' && (path[1] == b'/' || path[1] == b'\\')
 }
 
-/// A host as a Host header may carry it: a name, an IPv4 address, or a bracketed IPv6 address,
-/// with an optional port. Empty is allowed, as without a Host header.
-fn is_host(host: &[u8]) -> bool {
-    host.iter().all(|&b| b.is_ascii_alphanumeric() || b"-._~:[]!$&'()*+,;=%".contains(&b))
+/// RFC 3986 scheme: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
+fn is_scheme(scheme: &[u8]) -> bool {
+    matches!(
+        scheme.split_first(),
+        Some((first, rest))
+            if first.is_ascii_alphabetic()
+                && rest.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    )
 }
 
 /// The redirect reply, or `None` when `ignore-empty` skips an empty target.
@@ -112,17 +116,24 @@ pub(super) fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch
         RedirectKind::Prefix => {
             let tail = tail_of(r, &parts, parts.path);
             let mut loc = if target == b"/" { Vec::new() } else { target };
-            // Nothing in front of the path: "//host" would be a location on another host.
-            if loc.is_empty() && is_self_path(&tail) {
-                loc.extend_from_slice(b"/.");
+            if loc.is_empty() {
+                if !tail.starts_with(b"/") {
+                    loc.push(b'/');
+                } else if is_self_path(&tail) {
+                    // Nothing in front of the path: "//host" would be a location on another host.
+                    loc.extend_from_slice(b"/.");
+                }
             }
             loc.extend_from_slice(&tail);
             loc
         }
         RedirectKind::Scheme => {
+            if !is_scheme(&target) {
+                return Some(super::bad_request());
+            }
             let host = header_value(view, b"host").unwrap_or(b"");
-            if !is_host(host) {
-                // The Host is copied into the location: one that is not a host is refused.
+            if !uri::is_valid_host(host) {
+                // The Host is copied into the location: a missing or malformed Host is refused.
                 return Some(super::bad_request());
             }
             let path: &[u8] = if parts.path.is_empty() || parts.path == b"*" {

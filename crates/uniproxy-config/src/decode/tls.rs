@@ -178,7 +178,12 @@ fn decode_ocsp(d: &mut Diags, node: &Node) -> Option<OcspUpdate> {
     }
     if let Some(e) = get(entries, "proxy") {
         let text = text(d, &e.value)?;
-        if !text.starts_with("http://") {
+        let rest = text.strip_prefix("http://").unwrap_or("");
+        if !text.starts_with("http://")
+            || rest.is_empty()
+            || text.contains(char::is_whitespace)
+            || text.chars().any(char::is_control)
+        {
             d.err(e.value.pos, format!("недопустимый адрес прокси \"{text}\""), Some("прокси: http://<узел>[:<порт>]".into()));
             return None;
         }
@@ -315,7 +320,7 @@ fn decode_cert_ref(d: &mut Diags, node: &Node) -> Option<CertRef> {
 /// `client_auth: { ca: <PEM>, verify: required | optional, crl: <PEM> }`.
 pub(super) fn decode_client_auth(d: &mut Diags, node: &Node) -> Option<ClientAuth> {
     let entries = fields(d, node, CLIENT_AUTH_KEYS)?;
-    let ca = required(d, entries, node.pos, "ca").and_then(|n| text(d, n)).map(PathBuf::from);
+    let ca = required(d, entries, node.pos, "ca").and_then(|n| path_text(d, n));
     let required_ = match get(entries, "verify") {
         Some(e) => match text(d, &e.value) {
             Some("required") => Some(true),

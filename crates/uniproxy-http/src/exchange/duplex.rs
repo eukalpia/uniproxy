@@ -94,7 +94,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
             let mut buf = Some(w.sizes[plan.route].buf(to.out.takes_pipes() && conn.server.takes_pipes()));
             let mut to = Caller { out: &mut *to.out, watch: to.watch.once(&between.sent) };
             let head_len = {
-                let answer = pin!(answer(&conn.server, to.out, &mut buf, w.svc.opts.max_response_head, &between, times.request, Interims::new(plan, w)));
+                let answer = pin!(answer(&conn.server, to.out, &mut buf, w.svc.opts.max_response_head, &between, Interims::new(plan, w)));
                 to.watch.during(answer).await.unwrap_or(Err(LEFT))?
             };
             ex.stages.answered = Some(rt::now());
@@ -170,7 +170,6 @@ async fn answer<O: Outlet>(
     buf: &mut Option<Buf>,
     max_head: usize,
     between: &Between,
-    limit: Duration,
     mut interims: Interims<'_>,
 ) -> Result<usize, Fail> {
     loop {
@@ -196,9 +195,6 @@ async fn answer<O: Outlet>(
         };
         if !interims.pass(out, buf, len).await? {
             return Ok(len);
-        }
-        if between.sent.get() {
-            between.head_by.set(Some(Instant::now() + limit));
         }
     }
 }

@@ -20,8 +20,8 @@ const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
 const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
 const SPEED: &str = "^[1-9][0-9]*(b|k|m|g)/(s|m|h|[1-9][0-9]*(ms|s|m|h))$";
 const RATE: &str = "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$";
-const BALANCE: &str = "^(round-robin|least-conn|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+)$";
-const TCP_BALANCE: &str = "^(round-robin|least-conn|random( draws [0-9]+)?|source|first)$";
+const BALANCE: &str = "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+|hash .+|rdp-cookie(\\([^)]+\\))?)$";
+const TCP_BALANCE: &str = "^(round-robin|least-conn|static-rr|random( draws [0-9]+)?|source|first|hash .+|rdp-cookie(\\([^)]+\\))?)$";
 
 /// `{from: [...]}` of `proxy_protocol` and `accept_proxy`.
 fn proxy_from() -> Value {
@@ -235,7 +235,8 @@ fn schema() -> Value {
                 "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
                 "verify": { "enum": ["required", "optional"], "default": "required" },
                 "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." },
-                "ca_names": { "type": "boolean", "default": true, "description": "Называть CA в запросе сертификата клиента (как HAProxy); false — не называть (bind no-ca-names)." }
+                "ca_names": { "type": "boolean", "default": true, "description": "Называть CA в запросе сертификата клиента (как HAProxy); false — не называть (bind no-ca-names)." },
+                "ca_verify": { "type": "string", "minLength": 1, "description": "PEM с дополнительными CA для проверки цепочки клиентского сертификата (ca-verify-file)." }
             }), &["ca"]),
             "hash": sites::hash_schema(),
         }
@@ -797,7 +798,12 @@ fn tcp_route_schema() -> Value {
         }
     }
     props.insert("name".into(), json!({ "type": "string", "minLength": 1, "description": "Имя маршрута: без пробелов, уникально в листенере. В статистике: <листенер>/<имя>." }));
+    props.insert("id".into(), json!({ "type": "integer", "minimum": 1, "maximum": 4294967295_u64, "description": "Номер прокси (HAProxy id). Уникален во всей конфигурации." }));
+    props.insert("guid".into(), json!({ "type": "string", "minLength": 1, "maxLength": 127, "pattern": "^[A-Za-z0-9._:-]+$", "description": "Глобальное имя (HAProxy guid). Уникально во всей конфигурации." }));
+    props.insert("by_name".into(), json!({ "enum": [true, false, "only"], "description": "Формат use_route другого маршрута может назвать этот; only — и сам по себе он не выбирается." }));
+    props.insert("use_route".into(), json!({ "type": "string", "minLength": 1, "description": "Вместо to: соединение берёт пул маршрута с этим именем (или формат %[...] для маршрутов с by_name)." }));
     props.insert("if".into(), json!({ "type": "string", "minLength": 1, "description": "Условие ACL-выражением, например \"{ req.ssl_sni -i mail.example.com }\". Без него маршрут подходит всем." }));
+    props.insert("unless".into(), json!({ "type": "string", "minLength": 1, "description": "Условие наоборот: маршрут подходит, если оно не выполняется. Вместе с if нельзя." }));
     props.insert(
         "timeouts".into(),
         object(
@@ -810,6 +816,8 @@ fn tcp_route_schema() -> Value {
             &[],
         ),
     );
-    object(Value::Object(props), &["to"])
+    let mut v = object(Value::Object(props), &[]);
+    v["oneOf"] = json!([{ "required": ["to"] }, { "required": ["use_route"] }]);
+    v
 }
 

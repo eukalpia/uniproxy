@@ -1,9 +1,9 @@
 //! The access log file. Root opens it before it drops its rights, so the open leads only to the file
 //! that the operator named.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -66,24 +66,15 @@ impl Write for LogFile {
 /// `/dev/stdout` is a link to the descriptor of the process. Nobody but root can put them there.
 const LINKED_NAMES: [&str; 3] = ["/dev/stdout", "/dev/stderr", "/dev/null"];
 
-/// Opens `path` for appending, and creates it with mode 0640. The last name is not followed when
-/// it is a link, unless it is one of [`LINKED_NAMES`]. What opens must be a regular file, a
-/// character device or a pipe.
+/// Opens `path` for appending, and creates it with mode 0640. Parent links owned by another user
+/// are refused when running as root; the last name is not followed when it is a link, unless it is
+/// one of [`LINKED_NAMES`]. What opens must be a regular file, a character device or a pipe.
 fn open(path: &Path) -> io::Result<File> {
     let linked = LINKED_NAMES.iter().any(|name| path == Path::new(name));
-    let no_follow = if linked { 0 } else { libc::O_NOFOLLOW };
-    // O_NONBLOCK: a FIFO that nobody reads fails at once, and does not hold the start.
-    let flags = libc::O_NONBLOCK | libc::O_NOCTTY | no_follow;
-    let file = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o640)
-        .custom_flags(flags)
-        .open(path)
-        .map_err(|e| match e.raw_os_error() {
-            Some(libc::ELOOP) if !linked => io::Error::other(format!("{}: this is a link: name the file itself", path.display())),
-            _ => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
-        })?;
+    let file = uniproxy_io::file::open_append_no_follow(path, 0o640, linked).map_err(|e| match e.raw_os_error() {
+        Some(libc::ELOOP) if !linked => io::Error::other(format!("{}: this is a link: name the file itself", path.display())),
+        _ => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
+    })?;
     // The type of the open file, not of the name: nothing can be swapped in between.
     let kind = file.metadata()?.file_type();
     if kind.is_file() || kind.is_char_device() || kind.is_fifo() {

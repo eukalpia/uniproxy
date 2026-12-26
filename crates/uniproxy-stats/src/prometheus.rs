@@ -32,8 +32,7 @@ const CLASS_CODES: [&str; HTTP_CLASSES] = ["1xx", "2xx", "3xx", "4xx", "5xx", "o
 /// Backend `state` values. Index 1 is UP.
 const BACKEND_STATES: [&str; 2] = ["DOWN", "UP"];
 
-/// Server `state` values, as HAProxy's exporter emits them. Index 1 is UP. The registry
-/// does not model MAINT, DRAIN or NOLB yet, so those series are always 0.
+/// Server `state` values, as HAProxy's exporter emits them. Index 1 is UP.
 const SERVER_STATES: [&str; 5] = ["DOWN", "UP", "MAINT", "DRAIN", "NOLB"];
 
 /// The `le` label of each bucket: the bucket bound in seconds, `+Inf` last.
@@ -267,12 +266,14 @@ fn backends(snap: &Snapshot, out: &mut String) {
     );
 }
 
-/// The index in [`SERVER_STATES`] of the status of a server: the administrative state first, then up or down.
+/// The index in [`SERVER_STATES`] of the status of a server, matching HAProxy's
+/// `promex_srv_status`: MAINT wins over health checks; DRAIN applies only while up.
 fn server_state_index(s: &ServerStats) -> usize {
     match s.admin {
         Admin::Maint => 2,
-        Admin::Drain => 3,
-        Admin::Ready => usize::from(s.up),
+        Admin::Drain if s.up => 3,
+        _ if s.up => 1,
+        _ => 0,
     }
 }
 

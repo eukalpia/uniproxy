@@ -256,3 +256,123 @@ fn repeated_regular_fields_are_allowed() {
         .is_ok()
     );
 }
+
+#[test]
+fn asterisk_path_is_only_allowed_for_options() {
+    assert!(
+        check(
+            MessageKind::Request,
+            &[(":method", "OPTIONS"), (":scheme", "https"), (":path", "*")]
+        )
+        .is_ok()
+    );
+    assert_malformed(
+        MessageKind::Request,
+        &[(":method", "GET"), (":scheme", "https"), (":path", "*")],
+    );
+    assert_malformed(
+        MessageKind::Request,
+        &[(":path", "*"), (":scheme", "https"), (":method", "POST")],
+    );
+    assert_malformed(
+        MessageKind::ExtendedConnect,
+        &[
+            (":method", "CONNECT"),
+            (":protocol", "websocket"),
+            (":scheme", "https"),
+            (":path", "*"),
+            (":authority", "example.com"),
+        ],
+    );
+}
+
+#[test]
+fn authority_and_host_must_be_valid_hosts() {
+    for ok in ["example.com", "example.com:8443", "127.0.0.1", "[::1]", "[2001:db8::1]:443"] {
+        let with_auth = [
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":path", "/"),
+            (":authority", ok),
+        ];
+        assert!(check(MessageKind::Request, &with_auth).is_ok(), "rejected :authority {ok}");
+        let with_host = [
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":path", "/"),
+            ("host", ok),
+        ];
+        assert!(check(MessageKind::Request, &with_host).is_ok(), "rejected host {ok}");
+    }
+    for bad in [
+        "",
+        "user@example.com",
+        "example.com evil",
+        "example.com\tevil",
+        "example.com/path",
+        "example.com:99999",
+        "example.com:",
+        "example.com:abc",
+        "[::1",
+        "[dead.beef]",
+        "[:::]",
+        "::1",
+    ] {
+        let with_auth = [
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":path", "/"),
+            (":authority", bad),
+        ];
+        assert_malformed(MessageKind::Request, &with_auth);
+        if !bad.is_empty() {
+            let with_host = [
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":path", "/"),
+                ("host", bad),
+            ];
+            assert_malformed(MessageKind::Request, &with_host);
+        }
+    }
+}
+
+#[test]
+fn connect_authority_requires_port_and_host_agreement() {
+    assert!(
+        check(
+            MessageKind::ConnectRequest,
+            &[(":method", "CONNECT"), (":authority", "[::1]:443"), ("host", "[::1]:443")]
+        )
+        .is_ok()
+    );
+    assert_malformed(
+        MessageKind::ConnectRequest,
+        &[(":method", "CONNECT"), (":authority", "")],
+    );
+    assert_malformed(
+        MessageKind::ConnectRequest,
+        &[(":method", "CONNECT"), (":authority", "example.com")],
+    );
+    assert_malformed(
+        MessageKind::ConnectRequest,
+        &[(":method", "CONNECT"), (":authority", "user@example.com:443")],
+    );
+    assert_malformed(
+        MessageKind::ConnectRequest,
+        &[
+            (":method", "CONNECT"),
+            (":authority", "a.example:443"),
+            ("host", "b.example:443"),
+        ],
+    );
+}
+
+#[test]
+fn te_is_only_allowed_in_requests() {
+    assert_malformed(
+        MessageKind::Response,
+        &[(":status", "200"), ("te", "trailers")],
+    );
+    assert_malformed(MessageKind::Trailers, &[("te", "trailers")]);
+}

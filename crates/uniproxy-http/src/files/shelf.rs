@@ -72,6 +72,11 @@ impl Verified {
 }
 
 impl Held {
+    #[cfg(test)]
+    pub(crate) fn new_for_test(file: File) -> Held {
+        Held { file, verified: Verified::default() }
+    }
+
     pub fn is_unchanged(&self) -> bool {
         self.verified.or(|| self.file.is_unchanged().unwrap_or(false))
     }
@@ -177,6 +182,9 @@ impl Shelf {
 
     async fn has_index(&self, route: usize, files: &Arc<Files>, name: &[u8]) -> io::Result<bool> {
         for index in &files.index {
+            if is_program_source(index.as_bytes()) {
+                continue;
+            }
             if let Got::File(_) = self.get(route, files, &below(name, index)).await? {
                 return Ok(true);
             }
@@ -533,13 +541,14 @@ impl Known {
 
     /// Under the present key, which is in neither half.
     fn put(&mut self, slot: Slot) {
-        if self.young.open + slot.sheaf.weight(&self.key).1 > self.half_open {
-            slot.sheaf.let_go();
-        }
         let (bytes, open) = slot.sheaf.weight(&self.key);
         if self.young.bytes + bytes > self.half || self.young.open + open > self.half_open {
             self.old = std::mem::take(&mut self.young);
         }
+        if self.young.open + open > self.half_open {
+            slot.sheaf.let_go();
+        }
+        let (bytes, open) = slot.sheaf.weight(&self.key);
         self.young.bytes += bytes;
         self.young.open += open;
         self.young.slots.insert(self.key.clone(), slot);
@@ -553,5 +562,39 @@ impl Half {
         self.bytes -= bytes;
         self.open -= open;
         Some(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use uniproxy_rt::file::Links;
+
+    #[test]
+    fn known_rotates_before_dropping_open_file_handles() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-known-rot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let data = vec![b'x'; WORTH_A_CALL as usize];
+        for name in ["a", "b", "c"] {
+            fs::write(dir.join(name), &data).unwrap();
+        }
+        let root = Dir::at(&dir, Disk::Wait).unwrap();
+        let mut known = Known { half: 1024 * 1024, half_open: 2, ..Known::default() };
+        let now = Instant::now();
+        let mut newest = None;
+        for name in [b"a".as_slice(), b"b", b"c"] {
+            let Opened::File(file) = root.open(name, Links::Inside, &|_| true, Disk::Wait).unwrap() else { panic!() };
+            let (entry, _) = Entry::of(name, None, false, None, Raw { file, bytes: Some(data.clone()) });
+            let Opened::File(held_file) = root.open(name, Links::Inside, &|_| true, Disk::Wait).unwrap() else { panic!() };
+            let sheaf = Rc::new(Sheaf { plain: entry.clone(), packed: Vec::new() });
+            known.insert(0, name, Slot { looked: now, verified: Verified::default(), sheaf }, vec![Some(held_file)]);
+            newest = Some(entry);
+        }
+        assert!(newest.unwrap().open().is_some(), "newest entry keeps its open file after rotation");
+        assert_eq!((known.young.open, known.old.open), (1, 2));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

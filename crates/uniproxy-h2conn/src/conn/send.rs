@@ -194,6 +194,22 @@ impl Connection {
         Ok(())
     }
 
+    /// Resets a stream whose request was rejected as malformed, counting toward own-reset and
+    /// glitch limits so repeated bad requests close the connection.
+    pub fn reject_stream(&mut self, stream: u32, code: ErrorCode) {
+        if self.closed.is_some() {
+            return;
+        }
+        let _ = self.streams.remove(&stream);
+        self.tombstone(stream, false);
+        self.write_rst(stream, code);
+        if self.own_resets.hit(self.last_now, self.cfg.abuse.window_ms) > self.cfg.abuse.own_resets_per_window {
+            let _ = self.fail(ErrorCode::ENHANCE_YOUR_CALM, "too many resets from errors");
+            return;
+        }
+        let _ = self.glitch();
+    }
+
     /// Asks the peer whether it is still there. It has to answer at once (RFC 9113, section 6.7).
     pub fn ping(&mut self) {
         if self.closed.is_none() && !self.asked {

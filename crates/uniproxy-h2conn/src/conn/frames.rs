@@ -63,7 +63,7 @@ impl Connection {
                 stream_id,
                 increment,
             } => self.on_window_update(stream_id, increment),
-            Frame::Unknown { .. } => Ok(()),
+            Frame::Unknown { .. } => self.count_unknown(),
         }
     }
 
@@ -136,17 +136,26 @@ impl Connection {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "SETTINGS ACK without SETTINGS"));
         };
         if entry.is_none() {
-            // From here on the peer goes by our window. What it has sent before may be more: then the
-            // stream's window is below zero until enough of that is consumed.
+            // From here on the peer goes by our initial window and header table size. What it sent
+            // before may exceed them: a smaller window goes below zero until consumed, and a
+            // smaller table size obliges a dynamic table size update on the next block.
             let less = self.stream_window - self.cfg.initial_window_size;
             self.stream_window = self.cfg.initial_window_size;
             for st in self.streams.values_mut() {
                 st.recv_window -= i64::from(less);
             }
+            let size = self.cfg.header_table_size as usize;
+            if size < self.decoder_limit {
+                if self.decoder.table_max_size() > size {
+                    self.expect_table_update = true;
+                }
+                self.decoder_limit = size;
+                self.decoder.set_table_size_limit(size);
+            }
         }
         if let Some(size) = entry {
             let size = size as usize;
-            if size < self.decoder_limit {
+            if size < self.decoder_limit && self.decoder.table_max_size() > size {
                 self.expect_table_update = true;
             }
             self.decoder_limit = size;
@@ -194,10 +203,12 @@ impl Connection {
             self.wake_stream(sid);
             return Ok(());
         }
-        if sid > self.highest {
+        if sid.is_multiple_of(2) || sid > self.highest {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "WINDOW_UPDATE on idle stream"));
         }
-        // It has crossed the end of the stream (RFC 9113 section 5.1).
+        // It has crossed the end of the stream (RFC 9113 section 5.1). They are not counted: a proxy in
+        // front of us that takes thousands of answers a second over one connection sends as many of
+        // them, and one costs no more than that of an open stream.
         Ok(())
     }
 
@@ -218,10 +229,11 @@ impl Connection {
             });
             return Ok(());
         }
-        if sid > self.highest {
+        if sid.is_multiple_of(2) || sid > self.highest {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "RST_STREAM on idle stream"));
         }
         // It has crossed the end of the stream. (How many come is limited above.)
+        self.mark_peer_closed(sid);
         Ok(())
     }
 
@@ -234,6 +246,8 @@ impl Connection {
         if data.is_empty() && !end_stream {
             self.count_empty()?;
         }
+        // (Small ones are not counted: a stream of small gRPC messages is made of them. Whoever takes the
+        // data puts them together.)
         let state = match self.streams.get(&sid) {
             Some(st) => st.state,
             None => {
@@ -242,8 +256,8 @@ impl Connection {
                 }
                 // Closed or reset: the bytes are discarded, their credit returned.
                 self.release(None, flow_len);
-                if let Some(by_peer) = self.tombstone_of(sid) {
-                    return self.after_reset(by_peer);
+                if let Some(step) = self.after_reset_data(sid, flow_len, end_stream) {
+                    return step;
                 }
                 return Err(self.fail(ErrorCode::STREAM_CLOSED, "DATA after END_STREAM"));
             }

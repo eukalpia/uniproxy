@@ -121,10 +121,10 @@ impl RuleSet {
             let before = rule.asks.then(|| edits.clone());
             let flow = self.run(&rule.action, ctx, scratch, edits);
             edits.settle(!ctx.undecided());
-            if let Some(before) = before
-                && ctx.undecided()
-            {
-                *edits = before;
+            if ctx.undecided() {
+                if let Some(before) = before {
+                    *edits = before;
+                }
                 edits.suspend(Suspend::Answer, index);
                 return Verdict::Continue;
             }
@@ -188,6 +188,9 @@ impl RuleSet {
             }
             Action::SetHeader { name, fmt } => {
                 let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                if !response && name.eq_ignore_ascii_case("host") && !crate::uri::is_valid_host(&value) {
+                    return Flow::Next;
+                }
                 let list = edits.headers_mut(response, ctx);
                 list.retain(|(n, _)| !n.eq_ignore_ascii_case(name.as_bytes()));
                 list.push((name.as_bytes().to_vec(), value));
@@ -197,6 +200,9 @@ impl RuleSet {
             }
             Action::AddHeader { name, fmt } => {
                 let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                if !response && name.eq_ignore_ascii_case("host") && !crate::uri::is_valid_host(&value) {
+                    return Flow::Next;
+                }
                 edits
                     .headers_mut(response, ctx)
                     .push((name.as_bytes().to_vec(), value));
@@ -245,10 +251,13 @@ impl RuleSet {
                 fmt,
                 per_value,
             } => {
-                let updates = {
+                let mut updates = {
                     let view = EditedCtx::new(ctx, &*edits);
                     header_updates(&view, response, name, re, fmt, *per_value, scratch)
                 };
+                if !response && name.eq_ignore_ascii_case("host") {
+                    updates.retain(|(_, value)| crate::uri::is_valid_host(value));
+                }
                 if !response && !updates.is_empty() {
                     edits.note_written(name.as_bytes());
                 }
@@ -263,11 +272,18 @@ impl RuleSet {
                     let value = render(fmt, &view, scratch, None);
                     set_uri_part(&view, *part, value)
                 };
-                edits.set_uri(new);
+                if let Some(new) = new {
+                    edits.set_uri(new);
+                }
             }
             Action::SetMethod(fmt) => {
-                let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
-                if is_token(&value) {
+                let ok = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    let value = render(fmt, &view, scratch, None);
+                    (is_token(&value) && view.url().is_none_or(|u| crate::uri::is_valid_target(&value, u)))
+                        .then_some(value)
+                };
+                if let Some(value) = ok {
                     edits.set_method(value);
                 }
             }

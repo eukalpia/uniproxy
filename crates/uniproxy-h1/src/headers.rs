@@ -12,24 +12,35 @@ pub struct ConnFlags {
     pub keep_alive: bool,
     /// `upgrade` was listed.
     pub upgrade: bool,
+    /// Something else was listed: the names of fields that are for this connection only.
+    pub others: bool,
+}
+
+impl ConnFlags {
+    /// Adds what the value of one more `Connection` field lists. Matching is case-insensitive.
+    pub fn add(&mut self, value: &[u8]) {
+        for token in list_elements(value) {
+            if eq_ci(token, "close") {
+                self.close = true;
+            } else if eq_ci(token, "keep-alive") {
+                self.keep_alive = true;
+            } else if eq_ci(token, "upgrade") {
+                self.upgrade = true;
+            } else {
+                self.others = true;
+            }
+        }
+    }
 }
 
 /// Collects `close`, `keep-alive`, and `upgrade` from all `Connection` fields.
 ///
-/// Matching is case-insensitive. Unknown tokens are ignored. Several fields are merged.
+/// Several fields are merged.
 #[must_use]
 pub fn connection_tokens(headers: &[Header<'_>]) -> ConnFlags {
     let mut flags = ConnFlags::default();
     for header in headers.iter().filter(|h| eq_ci(h.name, "connection")) {
-        for token in list_elements(header.value) {
-            if eq_ci(token, "close") {
-                flags.close = true;
-            } else if eq_ci(token, "keep-alive") {
-                flags.keep_alive = true;
-            } else if eq_ci(token, "upgrade") {
-                flags.upgrade = true;
-            }
-        }
+        flags.add(header.value);
     }
     flags
 }

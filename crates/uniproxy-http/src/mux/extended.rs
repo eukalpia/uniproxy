@@ -34,18 +34,19 @@ impl Extended {
         self.key.is_some() && name == KEY
     }
 
-    /// Adds what makes the fields of the request those of HTTP/1.1.
+    /// Adds what makes the fields of the request those of HTTP/1.1. Only supported protocols
+    /// (`websocket`) are promoted to an HTTP/1.1 upgrade; any other stays without `Upgrade`
+    /// so the intake refuses it with 501.
     pub fn ask(&self, fields: &mut Fields) {
+        let Some(key) = &self.key else { return };
         fields.push(b"connection", b"upgrade");
         fields.push(b"upgrade", &self.protocol);
-        if let Some(key) = &self.key {
-            fields.push(KEY, key.as_bytes());
-        }
+        fields.push(KEY, key.as_bytes());
     }
 
     /// Whether a 101 with these fields answers this request.
     pub fn is_answered_by(&self, headers: &[Header<'_>]) -> bool {
-        self.key.as_ref().is_none_or(|key| {
+        self.key.as_ref().is_some_and(|key| {
             let accept = websocket::accept_of(key);
             headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"sec-websocket-accept") && h.value == accept.as_bytes())
         })
@@ -113,5 +114,43 @@ impl<S: Stream> AsyncStream for Tunnel<S> {
 
     async fn shutdown_write(&self) -> io::Result<()> {
         self.send(&[], true).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_protocol_does_not_upgrade_or_accept_101() {
+        for proto in [&b"h2c"[..], b"h2", b"custom-proto", b"TLS/1.0"] {
+            let ext = Extended::new(proto.to_vec());
+            let mut fields = Fields::new();
+            ext.ask(&mut fields);
+            assert!(
+                fields.get(b"upgrade").is_none() && fields.get(b"connection").is_none(),
+                "unsupported protocol {:?} must not emit upgrade headers",
+                String::from_utf8_lossy(proto),
+            );
+            assert!(
+                !ext.is_answered_by(&[]),
+                "unsupported protocol {:?} must not accept a 101 response",
+                String::from_utf8_lossy(proto),
+            );
+        }
+    }
+
+    #[test]
+    fn websocket_protocol_emits_upgrade_and_verifies_accept() {
+        let ext = Extended::new(b"WebSocket".to_vec());
+        let mut fields = Fields::new();
+        ext.ask(&mut fields);
+        assert_eq!(fields.get(b"connection"), Some(&b"upgrade"[..]));
+        assert_eq!(fields.get(b"upgrade"), Some(&b"WebSocket"[..]));
+        let key = std::str::from_utf8(fields.get(KEY).expect("websocket key")).unwrap();
+        let good = websocket::accept_of(key);
+        assert!(!ext.is_answered_by(&[]));
+        assert!(!ext.is_answered_by(&[Header { name: b"sec-websocket-accept", value: b"wrong" }]));
+        assert!(ext.is_answered_by(&[Header { name: b"sec-websocket-accept", value: good.as_bytes() }]));
     }
 }

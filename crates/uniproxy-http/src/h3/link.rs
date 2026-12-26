@@ -27,6 +27,8 @@ const ROOM: usize = 64 * 1024;
 const _: () = assert!(uniproxy_rules::MOST_BODY <= ROOM / 2);
 /// Bytes read at once from the streams that are not requests.
 const CONTROL: usize = 4 * 1024;
+/// Resumed streams handled per turn before giving other connections on the thread a chance.
+const RESUME_BURST: usize = 16;
 
 /// A stream while its request is being served.
 #[derive(Default)]
@@ -35,6 +37,8 @@ struct Served {
     task: Cell<Option<JoinHandle>>,
     /// It was not read to the end, because the inbox was full.
     held_back: Cell<bool>,
+    /// It is already queued in `behind_others` waiting for connection-wide untaken room.
+    behind: Cell<bool>,
     /// Bytes of a DATA frame whose header is on its way, and which are still to come.
     announced: Cell<usize>,
     /// When the request began, for `show quic`.
@@ -56,7 +60,7 @@ pub(super) struct Link {
     streams: RefCell<HashMap<u64, Rc<Served>>>,
     unsent: RefCell<HashMap<u64, Unsent>>,
     /// Streams that were held back and have room again.
-    resumed: RefCell<Vec<u64>>,
+    resumed: RefCell<VecDeque<u64>>,
     /// Bytes of all requests that nobody has taken yet, and how many there may be.
     untaken: Rc<Cell<usize>>,
     most_untaken: usize,
@@ -94,8 +98,13 @@ impl Link {
     pub async fn run(self: &Rc<Self>) {
         self.carry_out(); // our SETTINGS
         while self.take_events() {
-            for id in self.resumed.take() {
+            for _ in 0..RESUME_BURST {
+                let Some(id) = self.resumed.borrow_mut().pop_front() else { break };
                 self.read(id);
+            }
+            if !self.resumed.borrow().is_empty() {
+                rt::yield_now().await;
+                continue;
             }
             self.quic.changed().await;
         }
@@ -137,7 +146,17 @@ impl Link {
     /// Lets those go on that waited for the others, if there is room for them.
     fn let_others_go_on(&self) {
         if !self.behind_others.borrow().is_empty() && self.untaken.get() < self.most_untaken {
-            self.resumed.borrow_mut().append(&mut self.behind_others.borrow_mut());
+            let waiting = self.behind_others.take();
+            let streams = self.streams.borrow();
+            let mut resumed = self.resumed.borrow_mut();
+            for id in waiting {
+                if let Some(served) = streams.get(&id) {
+                    served.behind.set(false);
+                    resumed.push_back(id);
+                }
+            }
+            drop(resumed);
+            drop(streams);
             self.quic.wake();
         }
     }
@@ -165,7 +184,10 @@ impl Link {
                     }
                     let room = own.min(self.most_untaken.saturating_sub(self.untaken.get()));
                     if room == 0 {
-                        return self.behind_others.borrow_mut().push(id);
+                        if !served.behind.replace(true) {
+                            self.behind_others.borrow_mut().push(id);
+                        }
+                        return;
                     }
                     room
                 }
@@ -232,6 +254,8 @@ impl Link {
                     let served = self.streams.borrow_mut().remove(&stream);
                     if let Some(served) = served {
                         served.stop();
+                        drop(served);
+                        self.let_others_go_on();
                     }
                 }
                 // The first two are for clients. When the connection has failed, QUIC says so too.
@@ -245,7 +269,9 @@ impl Link {
     /// Starts serving a request in a task of its own; a reset of the stream ends the task.
     fn start(self: &Rc<Self>, id: u64, headers: Fields, end: bool) {
         let Some(request) = Request::of(&self.client, id, &headers, end) else {
-            let _ = self.http.borrow_mut().send_reset(id, ErrorCode::H3_MESSAGE_ERROR);
+            Request::rejected(&self.client, id, &headers);
+            let now = self.now_ms();
+            self.http.borrow_mut().reject_stream(id, ErrorCode::H3_MESSAGE_ERROR, now);
             return;
         };
         let served = Rc::new(Served { opened: Some(rt::now()), inbox: Inbox::among(self.untaken.clone()), ..Served::default() });
@@ -346,7 +372,7 @@ impl Stream for Http3<'_> {
         inbox.repay(n);
         if held_back.get() && inbox.owed() <= ROOM / 2 {
             held_back.set(false);
-            self.link.resumed.borrow_mut().push(self.id);
+            self.link.resumed.borrow_mut().push_back(self.id);
             self.link.quic.wake();
         }
         self.link.let_others_go_on();
@@ -439,8 +465,16 @@ impl Held for Link {
     }
 
     /// A connection on which nothing moves is over for QUIC, also when a server takes its time for
-    /// an answer: then the client has to be heard of.
+    /// an answer: then the client has to be heard of. Incomplete request heads time out at
+    /// `head_timeout` even while other streams stay open.
     fn tick(&self) -> bool {
+        let head_timeout = self.client.w.svc.opts.head_timeout.as_millis().min(u128::from(u64::MAX)) as u64;
+        let sound = self.http.borrow_mut().expire_incomplete_heads(head_timeout, self.now_ms()).is_ok();
+        self.client.heard_glitches(self.http.borrow().glitches());
+        self.carry_out();
+        if !sound {
+            return false;
+        }
         let now = rt::now();
         let quiet = now.saturating_duration_since(self.last_heard.get().max(self.pinged.get()));
         if !self.streams.borrow().is_empty() && quiet >= self.ping_every {
@@ -471,5 +505,153 @@ impl Held for Link {
             http.close(ErrorCode::H3_NO_ERROR, "");
         }
         self.carry_out();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use uniproxy_core::front_rules::Guest;
+    use uniproxy_core::greeting::Ends;
+    use uniproxy_core::sessions::Session;
+    use uniproxy_io::sock::ListenOpts;
+    use uniproxy_quic::{Dialer, Listener, Settings as QuicSettings, Verdict};
+    use uniproxy_rt::ThreadCtx;
+
+    use super::*;
+    use crate::client_conn::ClientConn;
+    use crate::{HttpOptions, HttpService, Worker};
+
+    fn test_tls() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
+        let made = rcgen::generate_simple_self_signed(["a.test".to_owned()]).unwrap();
+        let cert = made.cert.der().clone();
+        let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut server = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key.into())
+            .unwrap();
+        server.alpn_protocols = vec![b"h3".to_vec()];
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let mut client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client.alpn_protocols = vec![b"h3".to_vec()];
+        (Arc::new(server), Arc::new(client))
+    }
+
+    fn test_client(peer: SocketAddr, local: SocketAddr) -> Client {
+        let config = uniproxy_config::from_yaml("sites: { a.test: { to: [\"127.0.0.1:1\"] } }", "test.yaml").unwrap();
+        let address = |_: &uniproxy_config::model::Address| Ok(SocketAddr::from(([127, 0, 0, 1], 1)));
+        let svc = Arc::new(HttpService::build(&config, HttpOptions::default(), address).unwrap());
+        let worker = Rc::new(Worker::new(svc, 0, None));
+        let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
+        let conn = ClientConn::of(guest, rt::now(), Session::unlisted(peer.into()));
+        Client::new(worker, conn)
+    }
+
+    #[test]
+    fn repeated_reads_while_connection_window_is_full_do_not_grow_behind_others() {
+        rt::block_on(async {
+            let (server_tls, client_tls) = test_tls();
+            let listener = Listener::open(([127, 0, 0, 1], 0).into(), 1, &ListenOpts::default(), server_tls, QuicSettings::default()).unwrap();
+            let addr = listener.local_addr();
+            let endpoint = listener.local(&ThreadCtx { index: 0, threads: 1 }, |_| Verdict::Accept).unwrap();
+            let dialer = Dialer::new(false, QuicSettings::default()).unwrap();
+            let tls = dialer.tls(client_tls).unwrap();
+            let _client_quic = dialer.connect(addr, "a.test", &tls).await.unwrap();
+            let server_quic = Rc::new(endpoint.accept().await.unwrap().unwrap());
+
+            let link = Link::new(test_client(server_quic.peer_addr(), server_quic.local_addr()), server_quic);
+            let served = Rc::new(Served { inbox: Inbox::among(link.untaken.clone()), ..Served::default() });
+            link.streams.borrow_mut().insert(0, served);
+            link.untaken.set(link.most_untaken);
+
+            for _ in 0..1000 {
+                link.read(0);
+            }
+            assert!(
+                link.behind_others.borrow().len() <= 1,
+                "behind_others grew to {} for one stalled stream",
+                link.behind_others.borrow().len()
+            );
+
+            // Releasing room resumes the stream once and allows it to wait again later.
+            link.untaken.set(0);
+            link.let_others_go_on();
+            assert!(link.behind_others.borrow().is_empty());
+            assert_eq!(link.resumed.borrow().len(), 1);
+            link.resumed.borrow_mut().clear();
+
+            link.untaken.set(link.most_untaken);
+            link.read(0);
+            link.read(0);
+            assert_eq!(link.behind_others.borrow().len(), 1);
+        });
+    }
+
+    #[test]
+    fn repeated_rejected_requests_count_glitches_and_close_connection() {
+        rt::block_on(async {
+            let (server_tls, client_tls) = test_tls();
+            let listener = Listener::open(([127, 0, 0, 1], 0).into(), 1, &ListenOpts::default(), server_tls, QuicSettings::default()).unwrap();
+            let addr = listener.local_addr();
+            let endpoint = listener.local(&ThreadCtx { index: 0, threads: 1 }, |_| Verdict::Accept).unwrap();
+            let dialer = Dialer::new(false, QuicSettings::default()).unwrap();
+            let tls = dialer.tls(client_tls).unwrap();
+            let _client_quic = dialer.connect(addr, "a.test", &tls).await.unwrap();
+            let server_quic = Rc::new(endpoint.accept().await.unwrap().unwrap());
+
+            let link = Link::new(test_client(server_quic.accepted_from(), server_quic.accepted_to()), server_quic);
+            let mut client_h3 = Connection::client(uniproxy_h3::Settings {
+                max_request_streams: 200,
+                ..uniproxy_h3::Settings::client()
+            });
+            let mut sent = Vec::new();
+            for _ in 0..101 {
+                client_h3
+                    .open(
+                        &[(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/"), (b":authority", b"a.test")],
+                        true,
+                    )
+                    .unwrap();
+            }
+            while let Some(out) = client_h3.poll_output() {
+                if let Output::Data { stream, data, fin } = out {
+                    sent.push((stream, data, fin));
+                }
+            }
+            let mut bad = Fields::new();
+            bad.push(b":method", b"GET");
+            bad.push(b":path", b"/");
+            bad.push(b":authority", b"bad host");
+            for (stream, mut data, fin) in sent {
+                if link.http.borrow().is_closed() {
+                    break;
+                }
+                let now = link.now_ms();
+                if link.http.borrow_mut().recv(stream, &mut data, fin, now).is_err() {
+                    break;
+                }
+                loop {
+                    let ev = link.http.borrow_mut().poll_event();
+                    let Some(ev) = ev else { break };
+                    if let Event::Request { stream, end_stream, .. } = ev {
+                        link.start(stream, bad.clone(), end_stream);
+                    }
+                }
+                link.carry_out();
+            }
+            assert!(link.glitches() >= 75, "expected glitches >= 75, got {}", link.glitches());
+            assert!(link.http.borrow().is_closed(), "expected H3 connection to close after repeated bad requests");
+        });
     }
 }

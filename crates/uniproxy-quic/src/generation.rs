@@ -102,17 +102,13 @@ impl Generation {
     }
 
     fn adopt(text: &str) -> Option<Generation> {
-        let mut ends = text.split(',').map(|end| {
-            let (number, fd) = end.split_once('=')?;
-            Some((number.parse().ok().filter(|n| *n < COUNT)?, fd.parse().ok()?))
-        });
-        let (number, fd) = ends.next()??;
+        let ((number, fd), older_fds) = parse_env(text)?;
         let inbox = Inbox::adopt(fd)?;
         let mut secret = [0; 32];
         if inbox.recv(&mut secret).ok()? != secret.len() {
             return None;
         }
-        let older = ends.flatten().filter_map(|(n, fd)| Some((n, Outbox::adopt(fd)?))).collect();
+        let older = older_fds.into_iter().filter_map(|(n, fd)| Some((n, Outbox::adopt(fd)?))).collect();
         Some(Generation { number, secret, inbox: Mutex::new(Some(inbox)), older })
     }
 
@@ -177,13 +173,28 @@ pub(crate) enum Word<'a> {
     Datagram(Arrival, &'a [u8]),
 }
 
+/// The number of a generation and the descriptor of its end.
+pub(crate) type End = (u8, std::os::fd::RawFd);
+
+/// Parses [`ENV`] into `(own, older)` pairs of `(generation, fd)` without touching any OS file
+/// descriptor.
+pub(crate) fn parse_env(text: &str) -> Option<(End, Vec<End>)> {
+    let mut ends = text.split(',').map(|end| {
+        let (number, fd) = end.split_once('=')?;
+        Some((number.parse().ok().filter(|n| *n < COUNT)?, fd.parse().ok()?))
+    });
+    let first = ends.next()??;
+    let older = ends.flatten().collect();
+    Some((first, older))
+}
+
 const READS: u8 = 1;
 const DATAGRAM: u8 = 2;
 /// What stands before the bytes of a datagram: the kind, two addresses, and two bytes.
-const BEFORE_DATAGRAM: usize = 1 + 2 * 23 + 2;
+pub(crate) const BEFORE_DATAGRAM: usize = 1 + 2 * 23 + 2;
 
 impl<'a> Word<'a> {
-    fn write(&self, out: &mut Vec<u8>) {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
         match self {
             Word::Reads(addr) => {
                 out.push(READS);

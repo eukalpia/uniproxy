@@ -146,6 +146,11 @@ impl Decoder {
     pub fn dynamic_table_size(&self) -> usize {
         self.table.size()
     }
+
+    /// Current dynamic table capacity in RFC 7541 units.
+    pub fn table_max_size(&self) -> usize {
+        self.table.max_size()
+    }
 }
 
 fn next_count(count: usize, limits: &DecodeLimits) -> Result<usize, HpackError> {

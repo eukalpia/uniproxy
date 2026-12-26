@@ -225,3 +225,32 @@ fn stick_id_of(name: &str) -> i32 {
     let pool = pool_of(&[(name, "127.0.0.1:1".parse().unwrap())]);
     server_named(&pool, name).stick_id()
 }
+
+#[test]
+fn an_expired_entry_does_not_match_or_get_refreshed_by_stick_match() {
+    let (a, b) = (named_server(b'A'), named_server(b'B'));
+    let pool = pool_of(&[("A", a), ("B", b)]);
+    let schema = TableSchema {
+        name: "t".into(),
+        key_type: KeyType::Ip,
+        key_len: 0,
+        size: 100,
+        expire: Duration::from_millis(200),
+        nopurge: false,
+        peers: false,
+        data: vec![(DataType::ServerId, None)],
+        gpc_rate_len: 0,
+    };
+    let t = Arc::new(StickTable::new(schema, 1).unwrap());
+    let entry = t.lookup_or_insert(&Key::Ip(LOOPBACK), 0).unwrap();
+    entry.set(DataType::ServerId, 0, Value::Sint(stick_id_of("B")), 0).unwrap();
+    let original_expire = entry.expire_at();
+    let cfg = config(&pool, &t, &["match src table t"]).unwrap();
+    let t2 = t.clone();
+    serving(pool, cfg, move |addr| {
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(who(addr), b'A', "expired stick match entry must fall back to round robin");
+        let after_expire = t2.lookup(&Key::Ip(LOOPBACK)).unwrap().map(|e| e.expire_at());
+        assert_eq!(after_expire, Some(original_expire), "stick match must not refresh an expired entry");
+    });
+}

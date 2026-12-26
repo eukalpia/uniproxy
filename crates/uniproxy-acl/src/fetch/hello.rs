@@ -56,7 +56,7 @@ fn list_sample(list: &[u8], args: &[Arg]) -> Sample<'static> {
 }
 
 /// The suite ids, two bytes each, as the client sent them.
-fn cipher_bytes(ctx: &dyn Ctx) -> Option<&[u8]> {
+fn cipher_bytes(ctx: &dyn Ctx) -> Option<Cow<'_, [u8]>> {
     Some(hello(ctx)?.cipher_suites)
 }
 
@@ -64,8 +64,8 @@ fn cipher_bytes(ctx: &dyn Ctx) -> Option<&[u8]> {
 pub(in crate::fetch) fn cipherlist_bin<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     let list = cipher_bytes(ctx)?;
     Some(match filtered(args) {
-        true => Sample::Bin(Cow::Owned(without_grease(list))),
-        false => Sample::Bin(Cow::Borrowed(list)),
+        true => Sample::Bin(Cow::Owned(without_grease(&list))),
+        false => Sample::Bin(list),
     })
 }
 
@@ -104,15 +104,15 @@ pub(in crate::fetch) fn cipherlist_str<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Op
 
 /// `ssl_fc_cipherlist_xxh`: XXH64 of the cipher list, all of it.
 pub(in crate::fetch) fn cipherlist_xxh<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    Some(Sample::Int(xxh64(cipher_bytes(ctx)?, 0) as i64))
+    Some(Sample::Int(xxh64(&cipher_bytes(ctx)?, 0) as i64))
 }
 
 /// `ssl_fc_extlist_bin([<filter_option>])`: the types of the extensions, in the order sent, two
 /// bytes each.
 pub(in crate::fetch) fn extlist_bin<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
-    let block = hello(ctx)?.extensions;
+    let ch = hello(ctx)?;
     let mut types = Vec::new();
-    let mut rest = block;
+    let mut rest: &[u8] = &ch.extensions;
     while let [t0, t1, l0, l1, tail @ ..] = rest {
         types.extend_from_slice(&[*t0, *t1]);
         let len = usize::from(u16::from_be_bytes([*l0, *l1]));
@@ -123,22 +123,22 @@ pub(in crate::fetch) fn extlist_bin<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Optio
 
 /// `ssl_fc_eclist_bin([<filter_option>])`: the supported groups, as sent.
 pub(in crate::fetch) fn eclist_bin<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
-    Some(list_sample(hello(ctx)?.supported_groups?, args))
+    Some(list_sample(&hello(ctx)?.supported_groups?, args))
 }
 
 /// `ssl_fc_ecformats_bin`: the EC point formats, as sent.
 pub(in crate::fetch) fn ecformats_bin<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    Some(Sample::Bin(Cow::Borrowed(hello(ctx)?.ec_formats?)))
+    Some(Sample::Bin(hello(ctx)?.ec_formats?))
 }
 
 /// `ssl_fc_sigalgs_bin([<filter_option>])`: the signature algorithms, as sent.
 pub(in crate::fetch) fn sigalgs_bin<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
-    Some(list_sample(hello(ctx)?.sigalgs?, args))
+    Some(list_sample(&hello(ctx)?.sigalgs?, args))
 }
 
 /// `ssl_fc_supported_versions_bin([<filter_option>])`: the supported versions, as sent.
 pub(in crate::fetch) fn supported_versions_bin<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
-    Some(list_sample(hello(ctx)?.supported_versions?, args))
+    Some(list_sample(&hello(ctx)?.supported_versions?, args))
 }
 
 /// `ssl_fc_protocol_hello_id`: the version of the hello (`legacy_version`), as HAProxy reads it.

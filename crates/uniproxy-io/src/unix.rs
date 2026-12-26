@@ -3,11 +3,12 @@
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, chown};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use uniproxy_addr::{Addr, UnixAddr};
 
+use crate::file::safe;
 use crate::sock::{ListenOpts, Sock, new_socket};
 use crate::sys::{self, cvt};
 
@@ -36,6 +37,7 @@ pub fn socket() -> io::Result<Sock> {
 /// one that somebody listens on, or that is something else, is not.
 pub(crate) fn listen(at: UnixAddr, opts: &ListenOpts) -> io::Result<Sock> {
     if let Some(path) = at.path() {
+        safe::verify_parent_for_bind(path)?;
         make_room(path, at)?;
     }
     let s = socket()?;
@@ -45,15 +47,14 @@ pub(crate) fn listen(at: UnixAddr, opts: &ListenOpts) -> io::Result<Sock> {
     let listening = || {
         if let Some(path) = at.path() {
             // Nobody can connect before `listen`: so nobody comes in before the rights are right.
-            chown(path, opts.access.uid, opts.access.gid)?;
-            fs::set_permissions(path, fs::Permissions::from_mode(opts.access.mode))?;
+            safe::set_socket_access(path, opts.access.uid, opts.access.gid, opts.access.mode)?;
         }
         // SAFETY: listen(2) has no memory preconditions.
         cvt(unsafe { libc::listen(s.as_raw_fd(), opts.backlog) }).map(drop)
     };
     if let Err(e) = listening() {
         if let Some(path) = at.path() {
-            let _ = fs::remove_file(path);
+            let _ = safe::unlink_socket_no_follow(path, None);
         }
         return Err(e);
     }
@@ -71,7 +72,7 @@ fn make_room(path: &Path, at: UnixAddr) -> io::Result<()> {
     }
     match connect(&socket()?, at) {
         // Nobody listens there any more.
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && !is_full(&e) => fs::remove_file(path),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && !is_full(&e) => safe::unlink_socket_no_follow(path, None),
         Ok(()) => Err(io::ErrorKind::AddrInUse.into()),
         Err(e) if is_full(&e) => Err(io::ErrorKind::AddrInUse.into()),
         Err(e) => Err(e),
@@ -132,9 +133,7 @@ fn id(path: &Path) -> Option<(u64, u64)> {
 
 impl Drop for SocketFile {
     fn drop(&mut self) {
-        if id(&self.path) == Some(self.id) {
-            // What stays is replaced by the next listener.
-            let _ = fs::remove_file(&self.path);
-        }
+        // What stays is replaced by the next listener.
+        let _ = safe::unlink_socket_no_follow(&self.path, Some(self.id));
     }
 }

@@ -1,9 +1,12 @@
 //! HAProxy `track`: a server that runs no checks and takes the state of another one.
 
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use super::server::Server;
+
+/// Serializes wiring of `track` edges so concurrent calls cannot form a cycle.
+static TRACK_LOCK: Mutex<()> = Mutex::new(());
 
 impl Server {
     pub fn is_tracking(&self) -> bool {
@@ -21,8 +24,17 @@ impl Server {
     }
 
     /// Takes the state of `target` from now on. Called once, before any check runs. `target` may
-    /// track another server itself; the configuration has no loops.
+    /// track another server itself; self-tracking and cycles are refused so state propagation can
+    /// never recurse infinitely or deadlock.
     pub fn track(self: &Arc<Self>, target: &Arc<Server>) {
+        let _guard = TRACK_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cur = Some(target.clone());
+        while let Some(next) = cur {
+            if Arc::ptr_eq(&next, self) {
+                return;
+            }
+            cur = next.tracked.get().cloned();
+        }
         if self.tracked.set(target.clone()).is_ok() {
             target.followers().push(Arc::downgrade(self));
             target.pass_on(true);

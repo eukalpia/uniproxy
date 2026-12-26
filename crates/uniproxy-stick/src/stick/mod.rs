@@ -15,7 +15,7 @@ use crate::error::SchemaError;
 use crate::log::UpdateLog;
 use crate::freq::FreqCounter;
 use crate::shard::Shard;
-use self::engine::lock;
+use self::engine::{is_expired, lock};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use crate::error::{KeyError, StickError};
@@ -76,11 +76,19 @@ pub struct StickTable {
     core: Arc<Core>,
 }
 
+/// Minimum entries per shard for [`StickTable::new`]. Keeping small tables in fewer shards
+/// prevents uneven hashing from evicting keys well below the table's nominal capacity.
+const MIN_PER_SHARD: usize = 64;
+
 impl StickTable {
-    /// Builds a table with `4 * threads` shards (rounded to a power of two, and never more
-    /// than `size`). Validates the schema.
+    /// Builds a table with up to `4 * threads` shards (rounded to a power of two, and reduced
+    /// so each shard holds at least 64 entries when `size` allows). Validates the schema.
     pub fn new(schema: TableSchema, threads: usize) -> Result<Self, SchemaError> {
-        Self::with_shards(schema, 4 * threads.max(1))
+        let mut shards = (4 * threads.max(1)).next_power_of_two();
+        while shards > 1 && schema.size / shards < MIN_PER_SHARD {
+            shards /= 2;
+        }
+        Self::with_shards(schema, shards)
     }
 
     /// Builds a table with `shards` shards (rounded down to a power of two, and never more
@@ -185,12 +193,29 @@ impl StickTable {
     }
 
     /// The entry for `key` if it is present. Does not touch or create it, so it never refreshes
-    /// the expiry. An expired entry that has not been purged yet is returned as it is: compare
-    /// [`StickEntry::expire_at`] with `now` if that matters.
+    /// the expiry. An expired entry that has not been purged yet is returned as it is: prefer
+    /// [`lookup_live`](Self::lookup_live) whenever expired entries must be treated as absent.
     pub fn lookup(&self, key: &Key<'_>) -> Result<Option<StickEntry>, KeyError> {
         let key = self.normalize(key)?;
         let shard = lock(self.core.shard_for(&key));
         let Some(i) = shard.find_index(&key) else {
+            return Ok(None);
+        };
+        Ok(Some(StickEntry {
+            table: self.clone(),
+            row: Arc::clone(shard.value(i)),
+        }))
+    }
+
+    /// The entry for `key` if it is present and live at `now`. Does not touch or create it, so
+    /// it never refreshes the expiry. An expired, unpinned entry is removed lazily and reported
+    /// absent; a pinned entry stays live past its expiry timestamp.
+    pub fn lookup_live(&self, key: &Key<'_>, now: u64) -> Result<Option<StickEntry>, KeyError> {
+        let key = self.normalize(key)?;
+        let core = &*self.core;
+        let mut shard = lock(core.shard_for(&key));
+        let mut drop_hook = |r: &Row| core.unrecord(r);
+        let Some(i) = shard.find(&key, now, &is_expired, &mut drop_hook) else {
             return Ok(None);
         };
         Ok(Some(StickEntry {

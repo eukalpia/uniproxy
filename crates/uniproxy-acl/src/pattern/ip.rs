@@ -16,11 +16,11 @@ fn mask128(prefix: u8) -> u128 {
 }
 
 /// The IPv4 address embedded in an IPv6 address, for the 2002:IPV4::, ::IPV4 and ::ffff:IPV4
-/// forms of 7.1.6.
+/// forms of 7.1.6. `::` and `::1` are unspecified and IPv6 loopback (RFC 4291), not IPv4 addresses.
 fn embedded_v4(a: u128) -> Option<u32> {
     if (a >> 112) == 0x2002 {
         Some(((a >> 80) & 0xffff_ffff) as u32)
-    } else if (a >> 32) == 0 || (a >> 32) == 0xffff {
+    } else if ((a >> 32) == 0 && a > 1) || (a >> 32) == 0xffff {
         Some(a as u32)
     } else {
         None
@@ -83,6 +83,12 @@ impl IpPat {
 
     pub(crate) fn mask(prefix: u8) -> u128 {
         mask128(prefix)
+    }
+
+    /// Whether `ip` is a 6to4 IPv6 address (`2002::/16`), where an embedded IPv4 `/p` fixes
+    /// `16 + p` bits of the 128-bit address rather than `96 + p`.
+    pub(crate) fn is_6to4(ip: IpAddr) -> bool {
+        matches!(ip, IpAddr::V6(a) if (u128::from(a) >> 112) == 0x2002)
     }
 
     /// What `ip` is compared with IPv4 and with IPv6 networks as (the mixing rules of 7.1.6).

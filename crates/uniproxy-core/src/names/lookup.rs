@@ -23,6 +23,23 @@ use super::stats::Counts;
 const MAX_NAME: usize = 253;
 /// Lookups at once (the next one gets no address until one ends), and good answers kept.
 const BOUNDS: rt::Bounds = rt::Bounds { at_once: 256, kept: 4096 };
+/// Distinct uncached in-flight lookups one client address (IPv4 or IPv6 /64) may hold at once.
+/// Cached hits and concurrent callers sharing an already in-flight name are not limited.
+const PER_CLIENT_IN_FLIGHT: usize = 32;
+
+/// Compact bucket key for per-client in-flight DNS lookup fairness: exact IPv4 address
+/// (canonicalizing IPv4-mapped IPv6), or the /64 prefix for IPv6, with a family tag bit so IPv4
+/// and IPv6 keys never collide.
+fn owner_key(ip: IpAddr) -> u128 {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => u128::from(u32::from(v4)),
+        IpAddr::V6(v6) => {
+            let b = v6.octets();
+            let prefix = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+            (1u128 << 64) | u128::from(prefix)
+        }
+    }
+}
 
 /// One `resolvers` section: how its servers are asked, and how long a good answer is kept.
 pub struct Section {
@@ -57,13 +74,18 @@ impl LookupSet {
         let mut out = HashMap::new();
         for (name, Section { config, valid }) in sections {
             let config = Arc::new(config);
-            let desk = rt::Desk::open(&format!("uniproxy-lookup-{name}"), BOUNDS, move |(host, ipv4_first): Key| {
-                let config = config.clone();
-                async move {
-                    let ip = lookup(&config, &host, ipv4_first).await;
-                    (ip, if ip.is_some() { valid } else { Duration::ZERO })
-                }
-            });
+            let desk = rt::Desk::open_per_owner(
+                &format!("uniproxy-lookup-{name}"),
+                BOUNDS,
+                PER_CLIENT_IN_FLIGHT,
+                move |(host, ipv4_first): Key| {
+                    let config = config.clone();
+                    async move {
+                        let ip = lookup(&config, &host, ipv4_first).await;
+                        (ip, if ip.is_some() { valid } else { Duration::ZERO })
+                    }
+                },
+            );
             out.insert(name.clone(), desk.map_err(|e| format!("cannot start a thread for resolvers {name}: {e}"))?);
         }
         Ok(LookupSet { sections: out, revocations: OnceLock::new() })
@@ -77,8 +99,16 @@ impl LookupSet {
 
     /// The answer to a question of the rules.
     pub async fn answer(&self, question: &Question) -> Answer {
+        self.answer_for(question, None).await
+    }
+
+    /// The answer to a question of the rules on behalf of `client`, bounding how many distinct
+    /// uncached DNS lookups one client address may hold in flight at once.
+    pub async fn answer_for(&self, question: &Question, client: Option<IpAddr>) -> Answer {
         match question {
-            Question::Address(Lookup { resolvers, name, ipv4_first }) => Answer::Address(self.resolve(resolvers, name, *ipv4_first).await),
+            Question::Address(Lookup { resolvers, name, ipv4_first }) => {
+                Answer::Address(self.resolve_for(resolvers, name, *ipv4_first, client).await)
+            }
             Question::Revocation { cert, chain } => {
                 let checked = match self.revocations.get() {
                     Some(r) => r.of(cert, chain.as_deref()).await,
@@ -97,11 +127,16 @@ impl LookupSet {
     /// The first address of `name` in the `resolvers` section, `None` when there is none, or when
     /// the lookup fails or is too slow. Waits without blocking the thread.
     pub async fn resolve(&self, resolvers: &str, name: &str, ipv4_first: bool) -> Option<IpAddr> {
+        self.resolve_for(resolvers, name, ipv4_first, None).await
+    }
+
+    /// Like [`LookupSet::resolve`], attributing a new uncached in-flight lookup to `client`.
+    pub async fn resolve_for(&self, resolvers: &str, name: &str, ipv4_first: bool, client: Option<IpAddr>) -> Option<IpAddr> {
         let desk = self.sections.get(resolvers)?;
         if name.is_empty() || name.len() > MAX_NAME {
             return None;
         }
-        desk.ask((name.to_owned(), ipv4_first)).await.flatten()
+        desk.ask_for((name.to_owned(), ipv4_first), client.map(owner_key)).await.flatten()
     }
 }
 
@@ -142,5 +177,30 @@ async fn lookup(config: &Config, name: &str, ipv4_first: bool) -> Option<IpAddr>
                 false => resolvers.on_datagram(server, &bytes, now),
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_key_canonicalizes_ipv4_and_groups_ipv6_by_slash_64() {
+        let v4: IpAddr = "192.0.2.1".parse().unwrap();
+        let mapped: IpAddr = "::ffff:192.0.2.1".parse().unwrap();
+        let v4_other: IpAddr = "192.0.2.2".parse().unwrap();
+        assert_eq!(owner_key(v4), owner_key(mapped));
+        assert_ne!(owner_key(v4), owner_key(v4_other));
+
+        let v6_a: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let v6_b: IpAddr = "2001:db8:1:2::9999".parse().unwrap();
+        let v6_other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(owner_key(v6_a), owner_key(v6_b));
+        assert_ne!(owner_key(v6_a), owner_key(v6_other));
+
+        // Even an IPv6 address whose upper 64 bits match a numeric IPv4 never collides with IPv4.
+        let v6_zero_prefix: IpAddr = "::1".parse().unwrap();
+        let v4_zero: IpAddr = "0.0.0.0".parse().unwrap();
+        assert_ne!(owner_key(v6_zero_prefix), owner_key(v4_zero));
     }
 }

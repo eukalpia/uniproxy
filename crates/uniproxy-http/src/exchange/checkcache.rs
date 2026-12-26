@@ -14,30 +14,60 @@ pub(super) fn blocks(safe: bool, status: u16, headers: &[Header<'_>]) -> bool {
     if status < 200 || !has(b"set-cookie") || of(b"pragma").any(|v| v.trim_ascii().eq_ignore_ascii_case(b"no-cache")) {
         return false;
     }
-    // Whether a cache may keep the response, and the cookie with it.
-    let (mut response, mut cookie) = [(safe && CACHEABLE_BY_DEFAULT.contains(&status)); 2].into();
-    let (mut fresh, mut stale) = (false, false);
+    let mut response = safe && CACHEABLE_BY_DEFAULT.contains(&status);
+    let (mut forbidden, mut cookie_hidden) = (false, false);
+    let (mut fresh, mut max_age_zero, mut s_maxage_pos) = (false, false, false);
     for word in of(b"cache-control").flat_map(words) {
-        let is = |name: &[u8]| word.eq_ignore_ascii_case(name);
-        let begins = |name: &[u8]| word.get(..name.len()).is_some_and(|start| start.eq_ignore_ascii_case(name));
-        let bare_or_with_fields = |name: &[u8]| is(name) || (begins(name) && word[name.len()] == b'=');
-        if is(b"public") {
-            (response, cookie) = (true, true);
-        } else if is(b"max-age=0") {
-            stale = true;
-        } else if is(b"no-cache=\"set-cookie\"") {
-            cookie = false;
-        } else if is(b"s-maxage=0") || [&b"private"[..], b"no-cache", b"no-store"].into_iter().any(bare_or_with_fields) {
-            (response, cookie) = (false, false);
-        } else if begins(b"s-maxage") {
-            // It goes before `max-age`, whatever that says.
-            (fresh, stale) = (true, false);
-        } else if begins(b"max-age") {
-            fresh = true;
+        let (name, arg) = match word.iter().position(|&b| b == b'=') {
+            Some(i) => (word[..i].trim_ascii(), Some(word[i + 1..].trim_ascii())),
+            None => (word, None),
+        };
+        if name.eq_ignore_ascii_case(b"public") {
+            response = true;
+        } else if name.eq_ignore_ascii_case(b"no-store") {
+            forbidden = true;
+        } else if name.eq_ignore_ascii_case(b"private") || name.eq_ignore_ascii_case(b"no-cache") {
+            match arg {
+                None => forbidden = true,
+                // Field-scoped `private="x"` / `no-cache="x"` only restricts the named fields
+                // (RFC 9111 5.2.2.4, 5.2.2.7), so Set-Cookie stays cacheable unless named.
+                Some(fields) => {
+                    if names_set_cookie(fields) {
+                        cookie_hidden = true;
+                    }
+                }
+            }
+        } else if name.eq_ignore_ascii_case(b"s-maxage") {
+            if let Some(v) = arg.map(unquote) {
+                if v == b"0" {
+                    forbidden = true;
+                } else if !v.is_empty() {
+                    fresh = true;
+                    s_maxage_pos = true;
+                }
+            }
+        } else if name.eq_ignore_ascii_case(b"max-age")
+            && let Some(v) = arg.map(unquote)
+        {
+            if v == b"0" {
+                max_age_zero = true;
+            } else if !v.is_empty() {
+                fresh = true;
+            }
         }
     }
+    let stale = max_age_zero && !s_maxage_pos;
     // Without a lifetime or a validator no cache keeps it.
-    response && cookie && !stale && (fresh || has(b"expires") || has(b"etag") || has(b"last-modified"))
+    response && !forbidden && !cookie_hidden && !stale && (fresh || has(b"expires") || has(b"etag") || has(b"last-modified"))
+}
+
+fn unquote(v: &[u8]) -> &[u8] {
+    v.strip_prefix(b"\"").and_then(|s| s.strip_suffix(b"\"")).unwrap_or(v).trim_ascii()
+}
+
+/// Whether a field-scoped directive value (e.g. `"x-foo, Set-Cookie"`) names `set-cookie`.
+fn names_set_cookie(raw: &[u8]) -> bool {
+    unquote(raw).split(|&b| b == b',').any(|f| f.trim_ascii().eq_ignore_ascii_case(b"set-cookie"))
 }
 
 /// The words of a list between commas. A comma in quotes is none.
@@ -65,15 +95,25 @@ mod tests {
         assert!(blocks(true, 200, &[cookie, h(b"Cache-Control", b"public, max-age=60")]));
         assert!(blocks(true, 200, &[cookie, h(b"ETag", b"\"x\"")]));
         assert!(blocks(true, 200, &[cookie, h(b"Cache-Control", b"max-age=0, s-maxage=9")]));
+        assert!(blocks(true, 200, &[cookie, h(b"Cache-Control", b"s-maxage=9, max-age=0")]));
+        // Field-scoped private / no-cache that do not name Set-Cookie leave the cookie cacheable.
+        assert!(blocks(true, 200, &[cookie, h(b"Cache-Control", b"max-age=60, private=\"x-foo\"")]));
+        assert!(blocks(true, 200, &[cookie, h(b"Cache-Control", b"max-age=60, no-cache=\"x-foo\"")]));
+        assert!(blocks(true, 200, &[cookie, h(b"Cache-Control", b"max-age=60, private=\"a,public,b\"")]));
     }
 
     #[test]
     fn a_response_that_is_private_or_unsafe_or_without_cookie_passes() {
         let cookie = h(b"Set-Cookie", b"s=1");
         assert!(!blocks(true, 200, &[cookie, h(b"Cache-Control", b"private, max-age=60")]));
+        assert!(!blocks(true, 200, &[cookie, h(b"Cache-Control", b"private, public, max-age=60")]));
+        assert!(!blocks(true, 200, &[cookie, h(b"Cache-Control", b"no-store, public, max-age=60")]));
         assert!(!blocks(true, 200, &[cookie, h(b"Cache-Control", b"no-cache=\"set-cookie\", max-age=60")]));
+        assert!(!blocks(true, 200, &[cookie, h(b"Cache-Control", b"no-cache=\"x-foo, Set-Cookie\", max-age=60")]));
+        assert!(!blocks(true, 200, &[cookie, h(b"Cache-Control", b"private=\"x-foo, Set-Cookie\", max-age=60")]));
         assert!(!blocks(true, 200, &[cookie, h(b"Cache-Control", b"public, max-age=0")]));
-        assert!(!blocks(true, 200, &[cookie, h(b"Cache-Control", b"max-age=60, private=\"a,public,b\"")]));
+        // Quoted `public` inside a field-scoped directive must not make a non-cacheable status cacheable.
+        assert!(!blocks(true, 500, &[cookie, h(b"Cache-Control", b"max-age=60, private=\"a,public,b\"")]));
         assert!(!blocks(true, 200, &[cookie, h(b"ETag", b"x"), h(b"Pragma", b"no-cache")]));
         // Unsafe method: nothing makes the response cacheable, but `public` does (http_ana.c sets the
         // flags for it whatever the method).

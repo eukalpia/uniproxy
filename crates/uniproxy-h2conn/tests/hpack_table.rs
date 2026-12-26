@@ -109,3 +109,28 @@ fn response_headers_use_the_dynamic_table_the_client_can_follow() {
         ]
     );
 }
+
+#[test]
+fn initial_zero_header_table_size_allows_pre_ack_default_table_then_enforces_zero() {
+    let mut conn = server_with(|s| s.header_table_size = 0);
+    let mut client = Client::new();
+    handshake(&mut conn);
+    let req: &[(&[u8], &[u8])] = &[
+        (b":method", b"GET"),
+        (b":scheme", b"https"),
+        (b":path", b"/"),
+        (b":authority", b"example.com"),
+        (b"x-custom", b"indexed-before-ack"),
+    ];
+    // Before ACKing our SETTINGS(HEADER_TABLE_SIZE=0), the peer still uses the RFC default 4096 table.
+    feed_all(&mut conn, &client.headers(1, req, true)).unwrap();
+    feed_all(&mut conn, &client.headers(3, req, true)).unwrap();
+    let evs = events(&mut conn);
+    assert_eq!(evs.len(), 2, "both pre-ACK requests must decode: {evs:?}");
+
+    // Once the peer ACKs our initial SETTINGS, the 0-byte limit takes effect.
+    feed_all(&mut conn, &Client::settings_ack()).unwrap();
+    client.encoder().set_table_size_limit(0);
+    feed_all(&mut conn, &client.headers(5, req, true)).unwrap();
+    assert_eq!(events(&mut conn).len(), 1);
+}

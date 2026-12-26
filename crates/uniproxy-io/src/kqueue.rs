@@ -97,10 +97,15 @@ impl Poller {
     }
 
     pub(crate) fn wait(&mut self, events: &mut Vec<Event>, timeout: Option<Duration>) -> io::Result<()> {
+        // Cap tv_sec well below the BSD/macOS kevent limit so extreme durations cannot EINVAL or wrap.
+        const MAX_KEVENT_SECS: u64 = 100_000_000;
         let ts;
         let ts_ptr = match timeout {
             Some(d) => {
-                ts = libc::timespec { tv_sec: d.as_secs() as libc::time_t, tv_nsec: d.subsec_nanos() as libc::c_long };
+                ts = libc::timespec {
+                    tv_sec: d.as_secs().min(MAX_KEVENT_SECS) as libc::time_t,
+                    tv_nsec: d.subsec_nanos() as libc::c_long,
+                };
                 &ts as *const libc::timespec
             }
             None => ptr::null(),

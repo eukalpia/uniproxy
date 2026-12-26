@@ -15,30 +15,58 @@ pub(super) const LIST_MSG: &str = "ожидался список";
 const BOOL_MSG: &str = "ожидалось true или false";
 const BOOL_HINT: &str = "в YAML 1.2 yes, no, on и off — это строки; используйте true или false";
 
+/// Longest key measured for "did you mean?" suggestions.
+const MAX_HINT_KEY: usize = 64;
+
 /// Сколько правок превращают один ключ в другой: вставка, удаление, замена или перестановка
 /// соседних букв (`tsl` и `tls` отличаются на одну).
-/// The hint asks only for distances up to two, so a pair of keys whose lengths differ by more is
-/// not measured: that keeps the table small for a key of any length.
+/// The hint asks only for distances up to two, so long keys and pairs whose lengths differ by more
+/// are rejected without allocating.
 fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    if a.len().abs_diff(b.len()) > 2 {
+    let mut ac = ['\0'; MAX_HINT_KEY];
+    let mut alen = 0usize;
+    for ch in a.chars() {
+        if alen == MAX_HINT_KEY {
+            return usize::MAX;
+        }
+        ac[alen] = ch;
+        alen += 1;
+    }
+    let mut bc = ['\0'; MAX_HINT_KEY];
+    let mut blen = 0usize;
+    for ch in b.chars() {
+        if blen == MAX_HINT_KEY {
+            return usize::MAX;
+        }
+        bc[blen] = ch;
+        blen += 1;
+    }
+    if alen.abs_diff(blen) > 2 {
         return usize::MAX;
     }
-    let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for i in 0..=a.len() {
-        for j in 0..=b.len() {
-            rows[i][j] = match (i, j) {
-                (0, _) => j,
-                (_, 0) => i,
-                _ => {
-                    let replaced = rows[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
-                    let swapped = if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { rows[i - 2][j - 2] + 1 } else { usize::MAX };
-                    replaced.min(swapped).min(rows[i - 1][j] + 1).min(rows[i][j - 1] + 1)
-                }
-            };
-        }
+    let mut r0 = [0usize; MAX_HINT_KEY + 1];
+    let mut r1 = [0usize; MAX_HINT_KEY + 1];
+    let mut r2 = [0usize; MAX_HINT_KEY + 1];
+    let (mut prev2, mut prev1, mut cur) = (&mut r0[..=blen], &mut r1[..=blen], &mut r2[..=blen]);
+    for (j, slot) in prev1.iter_mut().enumerate() {
+        *slot = j;
     }
-    rows[a.len()][b.len()]
+    for i in 1..=alen {
+        cur[0] = i;
+        for j in 1..=blen {
+            let replaced = prev1[j - 1] + usize::from(ac[i - 1] != bc[j - 1]);
+            let swapped = if i > 1 && j > 1 && ac[i - 1] == bc[j - 2] && ac[i - 2] == bc[j - 1] {
+                prev2[j - 2] + 1
+            } else {
+                usize::MAX
+            };
+            cur[j] = replaced.min(swapped).min(prev1[j] + 1).min(cur[j - 1] + 1);
+        }
+        // Rotate the three stack rows without copying.
+        std::mem::swap(&mut prev2, &mut prev1);
+        std::mem::swap(&mut prev1, &mut cur);
+    }
+    prev1[blen]
 }
 
 /// Узел-блок: пары ключ-значение. Ошибки типа сообщаются здесь.
@@ -279,4 +307,22 @@ pub(super) fn has_ctl(s: &str) -> bool {
 /// Имя HTTP-заголовка (токен): буквы, цифры, `-` и `_`.
 pub(super) fn valid_header_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Framing, hop-by-hop, and routing headers that the proxy owns itself and must not be
+/// overwritten by metadata options such as `send_name_header` or `unique_id.header`.
+pub(super) fn is_reserved_header(s: &str) -> bool {
+    [
+        "host",
+        "connection",
+        "content-length",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ]
+    .iter()
+    .any(|h| s.eq_ignore_ascii_case(h))
 }

@@ -73,3 +73,17 @@ fn without_a_key_there_is_nothing_to_turn_on() {
     assert_eq!(cookies.turn(true), Err("No dynamic cookie key is set for this backend."));
     assert_eq!(cookies.turn(false), Ok(()));
 }
+
+#[test]
+fn an_empty_dynamic_cookie_key_is_refused() {
+    let cookies = DynamicCookies::new(Some(""));
+    assert_eq!(cookies.turn(true), Err("No dynamic cookie key is set for this backend."));
+    let pool = Pool::with_cookies(
+        vec![spec("10.0.0.1:8080", "d1")],
+        Algo::RoundRobin,
+        PoolOptions::default(),
+        Some(Arc::new(DynamicCookies::new(None))),
+    );
+    assert!(pool.set_dynamic_key(b"").is_err());
+    assert_eq!(pool.dynamic_cookies().unwrap().turn(true), Err("No dynamic cookie key is set for this backend."));
+}

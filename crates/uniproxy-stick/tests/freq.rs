@@ -257,3 +257,44 @@ fn a_snapshot_with_the_rotation_bit_does_not_lock_the_counter() {
     let (read, later) = rx.recv_timeout(Duration::from_secs(5)).expect("the counter returned, it is not locked");
     assert!(read > 0 || later > 0);
 }
+
+#[test]
+fn add_with_high_bit_timestamp_does_not_lock_the_counter() {
+    let c = Arc::new(counter());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = Arc::clone(&c);
+    thread::spawn(move || {
+        worker.add((1u64 << 63) | 5_000, 1);
+        let r = worker.read_rate(5_000);
+        let _ = tx.send(r);
+    });
+    let r = rx.recv_timeout(Duration::from_secs(2)).expect("counter must not lock when bit 63 is set in now_ms");
+    assert!(r >= 1);
+}
+
+#[test]
+fn set_snapshot_with_same_tick_never_yields_a_torn_read() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use uniproxy_stick::FreqSnapshot;
+    let c = Arc::new(counter());
+    c.set_snapshot(FreqSnapshot { tick_ms: 5_000, curr: 10, prev: 10 });
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let c = Arc::clone(&c);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            let mut flip = false;
+            while !stop.load(Ordering::Relaxed) {
+                let v = if flip { 10 } else { 90 };
+                c.set_snapshot(FreqSnapshot { tick_ms: 5_000, curr: v, prev: v });
+                flip = !flip;
+            }
+        })
+    };
+    for _ in 0..50_000 {
+        let s = c.snapshot();
+        assert_eq!(s.curr, s.prev, "torn snapshot: {s:?}");
+    }
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+}

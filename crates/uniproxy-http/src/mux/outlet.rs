@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
@@ -43,6 +44,36 @@ impl<'a, S: Stream> MuxOut<'a, S> {
             (true, false) => _ = self.stream.reset(Cut::NotNeeded),
             (false, _) => _ = self.stream.reset(self.cut),
         }
+    }
+
+    /// Sends a proxy-generated response whose body may live in a shared `Rc<[u8]>` (e.g. a
+    /// cached object) rather than appended to `response`.
+    pub(super) async fn answer_shared(
+        &mut self,
+        response: Vec<u8>,
+        shared_body: Option<Rc<[u8]>>,
+        head_only: bool,
+        pace: &Pace,
+    ) -> Result<(), Gone> {
+        let (mut parsed, limits) = Room::for_own(&response);
+        let Ok(Status::Complete { value: resp, head_len }) = parse_response(&response, &limits, parsed.get()) else {
+            return Err(Gone);
+        };
+        if self.extended.is_some() && (200..300).contains(&resp.status) {
+            return Err(Gone); // see `start`
+        }
+        let body = match &shared_body {
+            Some(b) => &b[..],
+            None => &response[head_len..],
+        };
+        let end = head_only || body.is_empty();
+        let fields = resp.headers.iter().filter(|h| !uniproxy_h1::is_hop_by_hop(h.name)).map(|h| (h.name, h.value));
+        self.send_head(resp.status, fields, end).map_err(|()| Gone)?;
+        if !end {
+            send_data(self.stream, body, true, Idle::from(self.write_timeout).at(pace, Way::Down)).await.map_err(|_| Gone)?;
+        }
+        self.done = true;
+        Ok(())
     }
 
     fn send_head<'f>(&self, status: u16, fields: impl Iterator<Item = (&'f [u8], &'f [u8])>, end: bool) -> Result<(), ()> {
@@ -124,6 +155,8 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
         let flush = matches!(kind, BodyKind::Chunked | BodyKind::UntilClose);
         let mut out = Outflow { stream: self.stream, coding, tap, flush, idle, sent };
         match kind {
+            // A non-final head (for example with compression) still needs an end-of-stream marker.
+            BodyKind::Length(0) => out.push(&[], true).await?,
             BodyKind::Length(mut left) => {
                 while left > 0 {
                     widen(buf, left);
@@ -186,22 +219,7 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
     }
 
     async fn answer(&mut self, response: Vec<u8>, head_only: bool, pace: &Pace) -> Result<(), Gone> {
-        let (mut parsed, limits) = Room::for_own(&response);
-        let Ok(Status::Complete { value: resp, head_len }) = parse_response(&response, &limits, parsed.get()) else {
-            return Err(Gone);
-        };
-        if self.extended.is_some() && (200..300).contains(&resp.status) {
-            return Err(Gone); // see `start`
-        }
-        let body = &response[head_len..];
-        let end = head_only || body.is_empty();
-        let fields = resp.headers.iter().filter(|h| !uniproxy_h1::is_hop_by_hop(h.name)).map(|h| (h.name, h.value));
-        self.send_head(resp.status, fields, end).map_err(|()| Gone)?;
-        if !end {
-            send_data(self.stream, body, true, Idle::from(self.write_timeout).at(pace, Way::Down)).await.map_err(|_| Gone)?;
-        }
-        self.done = true;
-        Ok(())
+        self.answer_shared(response, None, head_only, pace).await
     }
 }
 
@@ -282,5 +300,92 @@ async fn fill(source: Source<'_>, buf: &mut Option<Buf>, idle: Idle<'_>) -> Resu
             *buf = Some(rt::buf_pool().get()); // the cancelled read took the old one with it
             Err(BodyError::Timeout)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use uniproxy_config::model::HeaderRules;
+    use uniproxy_h1::{Limits, Version};
+
+    use super::*;
+    use crate::files::{Content as FileContent, Reader};
+    use crate::mux::Inbox;
+
+    #[derive(Default)]
+    struct MockStream {
+        inbox: Inbox,
+        heads: RefCell<Vec<bool>>,
+        chunks: RefCell<Vec<(Vec<u8>, bool)>>,
+        resets: RefCell<Vec<Cut>>,
+    }
+
+    impl Stream for &MockStream {
+        fn inbox(&self) -> &Inbox {
+            &self.inbox
+        }
+        fn consumed(&self, _: usize) {}
+        fn send_fields(&self, _: &[(&[u8], &[u8])], end: bool) -> Result<(), ()> {
+            self.heads.borrow_mut().push(end);
+            Ok(())
+        }
+        fn offer(&self, data: &[u8], end: bool) -> Option<usize> {
+            self.chunks.borrow_mut().push((data.to_vec(), end));
+            Some(data.len())
+        }
+        fn reset(&self, why: Cut) -> bool {
+            self.resets.borrow_mut().push(why);
+            true
+        }
+    }
+
+    #[test]
+    fn zero_length_body_after_chunked_head_ends_stream() {
+        rt::block_on(async {
+            let stream = MockStream::default();
+            stream.inbox.end();
+            let mut out = MuxOut::new(&stream, None, Duration::from_secs(1));
+            let rules = HeaderRules::default();
+            let resp = Response { version: Version::Http11, status: 200, reason: b"OK", headers: &[] };
+            let head = Head {
+                resp,
+                rules: [&rules, &rules],
+                body: BodyKind::Chunked,
+                keep_length: None,
+                close: false,
+                upgrade: false,
+                alt_svc: None,
+                varies: false,
+            };
+            out.start(&head).unwrap();
+            assert_eq!(*stream.heads.borrow(), [false]);
+
+            let reader = Reader::new(FileContent::Memory(Rc::from([])), &uniproxy_files::Content::Nothing);
+            let mut buf = Some(rt::buf_pool().get());
+            let limits = Limits::default();
+            let sent = Cell::new(0);
+            let body = Body {
+                source: Source::Files(&reader),
+                buf: &mut buf,
+                kind: BodyKind::Length(0),
+                limits: &limits,
+                idle: Duration::from_secs(1).into(),
+                coding: None,
+                tap: None,
+                trailers: true,
+                sent: &sent,
+            };
+            out.relay(body).await.unwrap();
+            out.close();
+
+            assert!(
+                stream.chunks.borrow().iter().any(|(_, end)| *end),
+                "END_STREAM was never sent for a zero-length body after a non-final head"
+            );
+            assert!(stream.resets.borrow().is_empty());
+        });
     }
 }

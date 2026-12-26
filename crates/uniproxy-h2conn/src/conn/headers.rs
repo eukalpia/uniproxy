@@ -42,7 +42,14 @@ impl Connection {
         if end_headers {
             return self.finish_block(sid, end_stream, kind, block);
         }
-        self.block = Some(Block { stream: sid, end_stream, kind, buf: block.to_vec(), continuations: 0 });
+        self.block = Some(Block {
+            stream: sid,
+            end_stream,
+            kind,
+            buf: block.to_vec(),
+            continuations: 0,
+            started_ms: self.last_now,
+        });
         Ok(())
     }
 
@@ -95,7 +102,7 @@ impl Connection {
             return Err(self.fail(ErrorCode::COMPRESSION_ERROR, "HPACK decoding failed"));
         }
         match kind {
-            Kind::Discard { by_peer } => self.after_reset(by_peer),
+            Kind::Discard { by_peer } => self.after_reset_headers(stream, by_peer, end_stream),
             Kind::Refused { after_shutdown } => self.refuse(stream, after_shutdown),
             Kind::Trailers => self.on_trailers(stream, end_stream, fields),
             Kind::New => self.on_request(stream, end_stream, fields),
