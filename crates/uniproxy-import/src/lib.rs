@@ -98,6 +98,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             h1_case: Default::default(),
             origins: Default::default(),
             tracked: Default::default(),
+            dns: Default::default(),
             socks4: sections.iter().flat_map(|s| &s.body).any(|d| d.words.iter().any(|w| w.is("socks4"))),
             lift: lift::Lift::of(&directives, sections.iter().any(|s| s.kind == Kind::Cache)),
         };

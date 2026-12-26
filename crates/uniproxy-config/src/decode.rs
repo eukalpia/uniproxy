@@ -33,6 +33,7 @@ mod health_links;
 mod health_udp;
 mod server_check;
 mod server_ids;
+mod server_resolve;
 mod server_socket;
 mod signed;
 mod sockets;

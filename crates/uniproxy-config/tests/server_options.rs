@@ -284,3 +284,29 @@ fn a_redirect_of_a_server_is_a_whole_address() {
         assert!(e.iter().any(|m| m.contains("redirect")), "{bad}: {e:?}");
     }
 }
+
+#[test]
+fn a_server_may_say_what_it_wants_of_its_name() {
+    let servers = |to: &str| proxy_of(&format!("sites:\n  a.test:\n    to: [{to}]\n")).backends.clone();
+    let b = servers("{addr: \"app.test:80\", resolve: {prefer: ipv6, networks: [10.0.0.0/8]}}, {addr: \"app.test:81\"}");
+    let said = b[0].resolve.as_deref().unwrap();
+    assert_eq!((said.prefer, said.networks.as_ref().map(Vec::len), said.distinct, said.apart.len()), (Some(IpFamily::V6), Some(1), Distinct::No, 0));
+    assert_eq!(b[1].resolve, None);
+
+    let b = servers("{addr: \"app.test:80\", resolve: {distinct: true}}, {addr: \"x.test:80\", resolve: {distinct: true}}, {addr: \"app.test:82\", resolve: {distinct: prefer}}, \"app.test:83\"");
+    let apart = |i: usize| b[i].resolve.as_deref().unwrap().apart.clone();
+    assert_eq!((apart(0), apart(1)), (vec![(80, false), (82, true)], vec![(80, false)]));
+    assert_eq!(apart(2), apart(0));
+
+    for (to, word) in [
+        ("{addr: \"10.0.0.1:80\", resolve: {prefer: ipv4}}", "нет имени"),
+        ("{addr: \"app.test:80\", resolve: {prefer: ipv5}}", "ipv5"),
+        ("{addr: \"app.test:80\", resolve: {ignore_weight: true}}", "SRV"),
+        ("{addr: \"app.test:80\", resolve: {distinct: maybe}}", "maybe"),
+        ("{addr: \"app.test:80\", replicas: 3, resolve: {distinct: true}}", "replicas"),
+    ] {
+        let e = errors(&format!("sites:\n  a.test:\n    to: [{to}]\n"));
+        assert!(e.iter().any(|m| m.contains(word)), "{to}: {e:?}");
+    }
+    assert!(servers("{addr: _http._tcp.app.test, resolve: {ignore_weight: true}}")[0].resolve.as_deref().unwrap().ignore_weight);
+}

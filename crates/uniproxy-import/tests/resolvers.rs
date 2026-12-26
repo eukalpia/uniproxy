@@ -274,12 +274,10 @@ fn server_resolution_params_are_checked_with_their_line() {
                \x20 server a8 10.0.0.8:80 check resolvers gone\n";
     let d = fail(src);
     assert!(has_error(&d, 12, "ipv5"), "{d:#?}");
-    assert!(has_error(&d, 13, "10.1.0.0/8"), "{d:#?}");
     assert!(has_error(&d, 14, "bogus"), "{d:#?}");
     assert!(has_error(&d, 17, "gone"), "{d:#?}");
-    assert!(has_warning(&d, 11, "ignore-weight"), "{d:#?}");
-    assert!(has_warning(&d, 11, "prevent-dup-ip"), "{d:#?}");
-    assert!(!d.iter().any(|x| x.line == 10), "allow-dup-ip молча: {d:#?}");
+    assert!(has_error(&d, 13, "10.1.0.0/8"), "{d:#?}");
+    assert!(!d.iter().any(|x| [10, 11].contains(&x.line)), "{d:#?}");
     assert!(d.iter().any(|x| x.line == 15 && x.severity == Severity::Warning), "{d:#?}");
 }
 
@@ -325,4 +323,52 @@ fn dns_accept_family_is_of_the_whole_process() {
     };
     assert_eq!((of("dns-accept-family ipv4"), of("dns-accept-family auto"), of("dns-accept-family ipv6,ipv4")), (AcceptFamily::Ipv4, AcceptFamily::Auto, AcceptFamily::Both));
     assert!(fail("global\n    dns-accept-family ipv5\n").iter().any(|d| d.message.contains("dns-accept-family")));
+}
+
+/// What a server says of its name is in the block `dns` if that is the same for all, and with the server otherwise.
+#[test]
+fn a_server_says_itself_what_differs_from_the_block() {
+    use uniproxy_config::model::{Action, Distinct, IpFamily};
+    let wishes = |servers: &str| {
+        let (cfg, d) = ok(&format!("resolvers r\n  nameserver d1 10.0.0.2\n{}", with_backend(servers)));
+        assert!(d.iter().all(|x| x.severity != Severity::Error), "{d:#?}");
+        let Action::Proxy(p) = &cfg.sites[0].routes[0].action else { panic!("no proxy") };
+        (cfg.dns.main.clone(), p.backends.iter().map(|b| b.resolve.as_deref().cloned()).collect::<Vec<_>>())
+    };
+    let (main, of) = wishes("  server a one.test:80 resolvers r resolve-prefer ipv4 resolve-net 10.0.0.0/8\n  server b two.test:80 resolvers r resolve-prefer ipv4 resolve-net 10.0.0.0/8\n");
+    assert_eq!((main.prefer, main.networks.len()), (IpFamily::V4, 1));
+    assert_eq!(of, [None, None]);
+
+    let (main, of) = wishes("  server a one.test:80 resolvers r\n  server b two.test:80 resolvers r resolve-prefer ipv4 resolve-net 10.0.0.0/8,192.168.0.0/16\n");
+    assert_eq!((main.prefer, main.networks.len()), (IpFamily::V6, 0));
+    assert_eq!(of[0], None);
+    let b = of[1].as_ref().unwrap();
+    assert_eq!((b.prefer, b.networks.as_ref().map(Vec::len), b.distinct), (Some(IpFamily::V4), Some(2), Distinct::No));
+}
+
+/// HAProxy keeps the addresses of servers of one name apart, unless it is told not to; without `resolvers`
+/// it does not look.
+#[test]
+fn servers_of_one_name_have_different_addresses() {
+    use uniproxy_config::model::{Action, Distinct};
+    let distinct = |params: &str| {
+        let servers = format!("  server a app.test:80 {params}\n  server b app.test:81 {params}\n  server c other.test:80 {params}\n");
+        let (cfg, _) = ok(&format!("resolvers r\n  nameserver d1 10.0.0.2\n{}", with_backend(&servers)));
+        let Action::Proxy(p) = &cfg.sites[0].routes[0].action else { panic!("no proxy") };
+        p.backends.iter().map(|b| b.resolve.as_deref().map_or(Distinct::No, |r| r.distinct)).collect::<Vec<_>>()
+    };
+    assert_eq!(distinct("resolvers r"), [Distinct::Always, Distinct::Always, Distinct::No]);
+    assert_eq!(distinct("resolvers r resolve-opts prevent-dup-ip"), [Distinct::Always, Distinct::Always, Distinct::No]);
+    assert_eq!(distinct("resolvers r resolve-opts allow-dup-ip"), [Distinct::Prefer, Distinct::Prefer, Distinct::No]);
+    assert_eq!(distinct(""), [Distinct::No; 3]);
+}
+
+#[test]
+fn the_weights_of_srv_records_may_be_ignored() {
+    let of = |params: &str| {
+        let (cfg, _) = ok(&format!("resolvers r\n  nameserver d1 10.0.0.2\n{}", with_backend(&format!("  server-template s 3 _http._tcp.app.test resolvers r {params}\n"))));
+        let uniproxy_config::model::Action::Proxy(p) = &cfg.sites[0].routes[0].action else { panic!("no proxy") };
+        p.backends[0].resolve.as_deref().is_some_and(|r| r.ignore_weight)
+    };
+    assert!(of("resolve-opts ignore-weight") && !of(""));
 }

@@ -126,10 +126,13 @@ impl System {
 
     fn look_up(&self, i: usize) {
         self.table.asking(i);
-        let (Target::One { host, port } | Target::Each { host, port, .. }) = &self.table.targets()[i] else {
-            unreachable!("the system is not asked about SRV records")
+        let (host, port) = match &self.table.targets()[i].target {
+            Target::One { host, port } | Target::Each { host, port, .. } => (host, *port),
+            // (Each of them has a port of its own.)
+            Target::Apart { host, .. } => (host, 0),
+            Target::Srv { .. } => unreachable!("the system is not asked about SRV records"),
         };
-        match (self.lookup)(host, *port) {
+        match (self.lookup)(host, port) {
             Ok(list) if !list.is_empty() => self.table.learn(i, Found::Addrs(list), None),
             Ok(_) => self.table.learn(i, Found::Nothing, Some("no addresses".into())),
             Err(e) => self.table.learn(i, Found::Nothing, Some(e.to_string())),

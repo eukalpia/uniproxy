@@ -362,6 +362,11 @@ impl Server {
         self.place.name()
     }
 
+    /// What the resolver of its name knows it by.
+    pub(crate) fn asked_as(&self) -> &str {
+        self.place.asked_as()
+    }
+
     /// Its host and port as a `Host` or an `:authority` has them, for a request of our own.
     pub fn authority(&self) -> String {
         self.place.authority()

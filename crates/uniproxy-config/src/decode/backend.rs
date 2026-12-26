@@ -15,7 +15,7 @@ use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "pool_max_conn", "pool_purge_delay", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name", "id", "guid", "non_stick", "redirect"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "resolve", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "pool_max_conn", "pool_purge_delay", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name", "id", "guid", "non_stick", "redirect"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -192,7 +192,9 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, around: &Around<'_>) -
         }
         out.push((backend, item.pos));
     }
-    Some(out.into_iter().map(|(b, _)| b).collect())
+    let mut out: Vec<Backend> = out.into_iter().map(|(b, _)| b).collect();
+    super::server_resolve::part(&mut out);
+    Some(out)
 }
 
 /// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
@@ -370,6 +372,10 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
             if replicas != Replicas::One && !check_replicas(d, entries, &addr, node.pos) {
                 return None;
             }
+            let resolve = match get(entries, "resolve") {
+                Some(e) => Some(super::server_resolve::decode_server_resolve(d, &e.value, &addr, replicas)?),
+                None => None,
+            };
             let own_socket = own_socket?;
             if !leads_to(d, own_socket.as_deref().unwrap_or(&around.socket), &addr, node.pos) {
                 return None;
@@ -391,6 +397,7 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     name: name_of?,
                     minconn: minconn?,
                     replicas,
+                    resolve,
                     send_proxy,
                     proxy_v2,
                     disabled: disabled?,

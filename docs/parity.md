@@ -14,7 +14,7 @@
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 150 | 27 | 15 | 6 | 3 | 91.5% |
 | Действия правил (4.3 / 4.4) | 82 | 71 | 3 | 4 | 1 | 3 | 94.4% |
 | Опции bind (5.1) | 82 | 45 | 11 | 8 | 9 | 9 | 80.1% |
-| Опции server и default-server (5.2) | 129 | 103 | 9 | 4 | 5 | 8 | 89.9% |
+| Опции server и default-server (5.2) | 129 | 106 | 6 | 4 | 5 | 8 | 91.1% |
 | Секция resolvers (5.3.2) | 7 | 4 | 2 | 1 | 0 | 0 | 85.7% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 76 | 47 | 1 | 15 | 15 | 72.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1492** | **178** | **73** | **226** | **66** | **91.4%** |
+| **Итого** | **2035** | **1495** | **175** | **73** | **226** | **66** | **91.5%** |
 
 ## Обозначения статусов
 
@@ -870,9 +870,9 @@
 | `redir` | 5.2 (стр. 20684) | done | sites[].routes[].to[].redirect -> crates/uniproxy-http/src/exchange/moved.rs; тесты a_server_with_a_redirect_sends_readers_elsewhere, only_the_server_with_the_redirect_sends_away, a_redirect_of_a_server_is_a_whole_address, redir_is_carried_to_an_http_route | адрес только полный (http:// или https://): относительный и одно / — ошибка, клиент ходил бы по кругу; HAProxy не ставит перенаправляемый запрос в очередь занятого сервера, здесь он ждёт места, как все |
 | `renegotiate` | 5.2 (стр. 20704) | todo |  |  |
 | `rise` | 5.2 (стр. 20719) | done | crates/uniproxy-import/tests/server_line.rs (a_line_says_all_of_one_server); crates/uniproxy-core/tests/health_checks.rs (state_machine_matches_haproxy_counter) |  |
-| `resolve-opts` | 5.2 (стр. 20726) | partial | импорт: crates/uniproxy-import/src/interp/server_dns.rs, тест server_resolution_params_are_checked_with_their_line | allow-dup-ip — поведение по умолчанию; prevent-dup-ip и ignore-weight — предупреждение, UniProxy их не делает |
-| `resolve-prefer` | 5.2 (стр. 20767) | partial | dns.prefer; тест prefer_ipv6_asks_for_aaaa_first; импорт: crates/uniproxy-import/src/routes/dns.rs, тест server_resolution_params_are_checked_with_their_line | на домен, а не на сервер; импорт пишет prefer явно (умолчание HAProxy — ipv6); разные значения у имён одного блока — ошибка |
-| `resolve-net` | 5.2 (стр. 20782) | partial | dns.networks; тест resolve_net_moves_matching_addresses_to_the_front; импорт: crates/uniproxy-import/src/interp/server_dns.rs | на домен, а не на сервер; разные значения у имён одного блока — ошибка импорта |
+| `resolve-opts` | 5.2 (стр. 20726) | done | to[].resolve: ignore_weight, distinct -> crates/uniproxy-core/src/names/table.rs (apart), crates/uniproxy-config/src/decode/server_resolve.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты servers_of_one_name_share_no_address_unless_they_may, the_weights_of_records_may_be_ignored, servers_of_one_name_have_different_addresses, the_weights_of_srv_records_may_be_ignored | prevent-dup-ip — умолчание и в импорте: distinct: true у серверов одного имени с resolvers в одном бэкенде |
+| `resolve-prefer` | 5.2 (стр. 20767) | done | dns.prefer и to[].resolve.prefer -> crates/uniproxy-core/src/names/wish.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты prefer_ipv6_asks_for_aaaa_first, what_the_system_gives_is_ordered_too, a_server_says_itself_what_differs_from_the_block | импорт пишет prefer явно (умолчание HAProxy — ipv6): общее — в блок dns, отличия — у сервера |
+| `resolve-net` | 5.2 (стр. 20782) | done | dns.networks и to[].resolve.networks -> crates/uniproxy-core/src/names/wish.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты resolve_net_moves_matching_addresses_to_the_front, a_server_may_prefer_other_addresses_than_its_source, a_server_says_itself_what_differs_from_the_block | адрес, который уже в работе, остаётся, пока он есть у имени: в HAProxy его сменил бы появившийся адрес из этих сетей |
 | `resolvers` | 5.2 (стр. 20796) | replaced | dns и dns.zones; тест zones_have_dns_servers_of_their_own; импорт: crates/uniproxy-import/src/routes/dns.rs, тест two_sections_the_most_used_is_main_and_each_name_of_the_other_is_a_zone | DNS-серверы выбирает домен имени, а не строка сервера; одно имя с двумя секциями — ошибка импорта |
 | `send-proxy` | 5.2 (стр. 20811) | done | to[].send_proxy: v1; тесты send_proxy_names_the_client_and_a_connection_serves_that_client_only, send_proxy_of_an_http_server_becomes_its_backend_send_proxy |  |
 | `send-proxy-v2` | 5.2 (стр. 20831) | done | to[].send_proxy: v2; тесты send_proxy_of_an_http_server_becomes_its_backend_send_proxy, encoder_output_matches_spec_bytes | ALPN клиента передаётся всегда, как в HAProxy |

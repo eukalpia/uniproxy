@@ -151,6 +151,7 @@ fn term(t: Term<'_>, acls: &[AclDef], cx: &mut Ctx<'_>, line: usize) -> Vec<Prim
             h1_case: Default::default(),
             origins: Default::default(),
             tracked: Default::default(),
+            dns: Default::default(),
             diags: &mut tried,
             base_dir: cx.base_dir,
             acls: cx.acls.clone(),

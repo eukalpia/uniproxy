@@ -530,6 +530,17 @@ pub(super) fn backend_item_schema() -> Value {
                 "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },
                 "pool_max_conn": { "type": "integer", "minimum": -1, "description": "Сколько простаивающих соединений к этому серверу держать на весь процесс; -1 — без лимита. Без ключа — как у маршрута (HAProxy pool-max-conn)." },
                 "pool_purge_delay": { "$ref": "#/$defs/duration", "description": "Сколько простаивающее соединение ждёт нового запроса. Без ключа — как у маршрута (HAProxy pool-purge-delay)." },
+                "resolve": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Что этот сервер сам хочет от адресов своего имени; остальное — как в dns (HAProxy resolve-prefer, resolve-net, resolve-opts).",
+                    "properties": {
+                        "prefer": { "enum": ["ipv4", "ipv6"], "description": "Какие адреса брать первыми." },
+                        "networks": { "type": "array", "items": { "type": "string" }, "description": "Адреса из этих сетей идут первыми." },
+                        "ignore_weight": { "type": "boolean", "default": false, "description": "Не брать веса из записей SRV." },
+                        "distinct": { "enum": [true, false, "prefer"], "default": false, "description": "У серверов одного имени в этом списке разные адреса: true — всегда (кому не хватило, тот без запросов), prefer — пока адресов хватает." }
+                    }
+                },
                 "max_reuse": { "type": "integer", "minimum": -1, "description": "Сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. -1 — без лимита, 0 — без keep-alive (HAProxy max-reuse)." },
                 "non_stick": { "type": "boolean", "default": false, "description": "Для запросов, на которые ответил этот сервер, stick-записи не пишутся (non-stick в HAProxy)." },
                 "redirect": { "type": "string", "pattern": "^https?://[^\\s]+$", "description": "GET и HEAD к этому серверу не передаются: клиент получает 302 на этот адрес, за которым следует путь запроса (HAProxy redir). Остальные методы сервер обслуживает как обычно." },

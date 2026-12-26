@@ -144,6 +144,8 @@ pub struct Ctx<'a> {
     pub origins: server_from::Origins,
     /// The servers that others `track`, as (backend, server).
     pub tracked: std::collections::HashSet<(String, String)>,
+    /// The block `dns` of the result: a server says itself only what is not in it.
+    pub dns: uniproxy_config::model::Dns,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -5322,17 +5322,17 @@
   ours: "dns и dns.zones; тест zones_have_dns_servers_of_their_own; импорт: crates/uniproxy-import/src/routes/dns.rs, тест two_sections_the_most_used_is_main_and_each_name_of_the_other_is_a_zone"
   note: "DNS-серверы выбирает домен имени, а не строка сервера; одно имя с двумя секциями — ошибка импорта"
 "server/resolve-prefer":
-  status: partial
-  ours: "dns.prefer; тест prefer_ipv6_asks_for_aaaa_first; импорт: crates/uniproxy-import/src/routes/dns.rs, тест server_resolution_params_are_checked_with_their_line"
-  note: "на домен, а не на сервер; импорт пишет prefer явно (умолчание HAProxy — ipv6); разные значения у имён одного блока — ошибка"
+  status: done
+  ours: "dns.prefer и to[].resolve.prefer -> crates/uniproxy-core/src/names/wish.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты prefer_ipv6_asks_for_aaaa_first, what_the_system_gives_is_ordered_too, a_server_says_itself_what_differs_from_the_block"
+  note: "импорт пишет prefer явно (умолчание HAProxy — ipv6): общее — в блок dns, отличия — у сервера"
 "server/resolve-net":
-  status: partial
-  ours: "dns.networks; тест resolve_net_moves_matching_addresses_to_the_front; импорт: crates/uniproxy-import/src/interp/server_dns.rs"
-  note: "на домен, а не на сервер; разные значения у имён одного блока — ошибка импорта"
+  status: done
+  ours: "dns.networks и to[].resolve.networks -> crates/uniproxy-core/src/names/wish.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты resolve_net_moves_matching_addresses_to_the_front, a_server_may_prefer_other_addresses_than_its_source, a_server_says_itself_what_differs_from_the_block"
+  note: "адрес, который уже в работе, остаётся, пока он есть у имени: в HAProxy его сменил бы появившийся адрес из этих сетей"
 "server/resolve-opts":
-  status: partial
-  ours: "импорт: crates/uniproxy-import/src/interp/server_dns.rs, тест server_resolution_params_are_checked_with_their_line"
-  note: "allow-dup-ip — поведение по умолчанию; prevent-dup-ip и ignore-weight — предупреждение, UniProxy их не делает"
+  status: done
+  ours: "to[].resolve: ignore_weight, distinct -> crates/uniproxy-core/src/names/table.rs (apart), crates/uniproxy-config/src/decode/server_resolve.rs; импорт: crates/uniproxy-import/src/routes/dns.rs (wish); тесты servers_of_one_name_share_no_address_unless_they_may, the_weights_of_records_may_be_ignored, servers_of_one_name_have_different_addresses, the_weights_of_srv_records_may_be_ignored"
+  note: "prevent-dup-ip — умолчание и в импорте: distinct: true у серверов одного имени с resolvers в одном бэкенде"
 "resolvers/accepted_payload_size":
   status: done
   ours: "dns.packet_size (1232); тест datagram_larger_than_accepted_payload_is_dropped; импорт: crates/uniproxy-import/src/resolvers.rs, тест hold_and_timeouts_with_units_and_limits"

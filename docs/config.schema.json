@@ -387,6 +387,41 @@
               "minimum": 1,
               "type": "integer"
             },
+            "resolve": {
+              "additionalProperties": false,
+              "description": "Что этот сервер сам хочет от адресов своего имени; остальное — как в dns (HAProxy resolve-prefer, resolve-net, resolve-opts).",
+              "properties": {
+                "distinct": {
+                  "default": false,
+                  "description": "У серверов одного имени в этом списке разные адреса: true — всегда (кому не хватило, тот без запросов), prefer — пока адресов хватает.",
+                  "enum": [
+                    true,
+                    false,
+                    "prefer"
+                  ]
+                },
+                "ignore_weight": {
+                  "default": false,
+                  "description": "Не брать веса из записей SRV.",
+                  "type": "boolean"
+                },
+                "networks": {
+                  "description": "Адреса из этих сетей идут первыми.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "prefer": {
+                  "description": "Какие адреса брать первыми.",
+                  "enum": [
+                    "ipv4",
+                    "ipv6"
+                  ]
+                }
+              },
+              "type": "object"
+            },
             "send_proxy": {
               "description": "Заголовок PROXY protocol перед каждым новым соединением к этому серверу, с адресами клиента, чей запрос его открыл (HAProxy send-proxy, send-proxy-v2). По умолчанию off.",
               "enum": [

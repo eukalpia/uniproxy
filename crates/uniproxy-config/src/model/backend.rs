@@ -6,6 +6,7 @@ use std::time::Duration;
 use uniproxy_tls::TlsVersion;
 
 use super::listen::{Address, ProxyProtocol};
+use super::{IpFamily, IpNet};
 use super::server_socket::ServerSocket;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +44,8 @@ pub struct Backend {
     pub minconn: Option<u32>,
     /// How many servers the name stands for.
     pub replicas: Replicas,
+    /// `resolve`: what it wants of the addresses of its name itself. `None`: nothing.
+    pub resolve: Option<Box<ServerResolve>>,
     /// PROXY protocol header sent first on every new connection to this server (HAProxy
     /// `send-proxy`, `send-proxy-v2`). Its addresses are those of the client whose request opens
     /// the connection.
@@ -112,6 +115,32 @@ pub struct Track {
     pub col: usize,
 }
 
+/// HAProxy `resolve-prefer`, `resolve-net` and `resolve-opts` of a server. What is `None` is as the block `dns`
+/// has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerResolve {
+    pub prefer: Option<IpFamily>,
+    pub networks: Option<Vec<IpNet>>,
+    /// The weights of SRV records are not taken.
+    pub ignore_weight: bool,
+    pub distinct: Distinct,
+    /// Those of the same list and name that are to have other addresses, itself included: their ports, and
+    /// whether each may share. In the order of the list; empty unless `distinct` says something.
+    pub apart: Vec<(u16, bool)>,
+}
+
+/// Whether servers of the same name in one list have different addresses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Distinct {
+    /// Each has the first address, and the others for when that does not answer.
+    #[default]
+    No,
+    /// As long as there are enough of them (HAProxy `allow-dup-ip`).
+    Prefer,
+    /// Always: who gets none has no address (HAProxy `prevent-dup-ip`).
+    Always,
+}
+
 /// How many servers stand behind the name of a backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Replicas {
@@ -153,6 +182,7 @@ impl Backend {
             name: None,
             minconn: None,
             replicas: Replicas::One,
+            resolve: None,
             send_proxy: ProxyProtocol::Off,
             proxy_v2: None,
             disabled: false,
