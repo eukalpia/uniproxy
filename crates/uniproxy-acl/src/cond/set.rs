@@ -41,6 +41,7 @@ pub struct AclSet {
     predefined: Arc<Predefined>,
     /// Disables opening new files from disk when compiling runtime expressions.
     no_file_reads: bool,
+    no_environment: bool,
 }
 
 type Predefined = HashMap<&'static str, Result<Arc<Acl>, String>>;
@@ -60,7 +61,7 @@ impl AclSet {
     pub fn with_registry(registry: Registry) -> Self {
         static SHARED: std::sync::OnceLock<Arc<Predefined>> = std::sync::OnceLock::new();
         let standard = registry.fetches.is_empty() && registry.convs.is_empty();
-        let mut set = AclSet { registry, base_dir: None, tables: None, names: None, lists: Arc::default(), bandwidth: Arc::default(), named: HashMap::new(), predefined: Arc::default(), no_file_reads: false };
+        let mut set = AclSet { registry, base_dir: None, tables: None, names: None, lists: Arc::default(), bandwidth: Arc::default(), named: HashMap::new(), predefined: Arc::default(), no_file_reads: false, no_environment: false };
         set.predefined = if standard {
             SHARED.get_or_init(|| Arc::new(set.compile_predefined())).clone()
         } else {
@@ -138,8 +139,15 @@ impl AclSet {
         !self.no_file_reads
     }
 
+    /// Forbids `env` in what is compiled from now on: for expressions of those who may not see the
+    /// whole environment of the process (`show env` hides the secrets in it).
+    pub fn without_environment(mut self) -> Self {
+        self.no_environment = true;
+        self
+    }
+
     fn env(&self) -> PrepEnv<'_> {
-        PrepEnv { base_dir: self.base_dir.as_deref(), tables: self.tables.as_deref(), names: self.names.as_deref(), lists: Some(&self.lists), acls: Some(&self.named), no_file_reads: self.no_file_reads }
+        PrepEnv { base_dir: self.base_dir.as_deref(), tables: self.tables.as_deref(), names: self.names.as_deref(), lists: Some(&self.lists), acls: Some(&self.named), no_file_reads: self.no_file_reads, no_environment: self.no_environment }
     }
 
     /// Checks the table of `track-sc`: it has to exist, and without a name there has to be

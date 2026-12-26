@@ -169,6 +169,8 @@ pub struct PrepEnv<'a> {
     /// When true, compiling an expression may not open new files from disk (already-loaded lists
     /// and `virt@` lists remain usable). Set for runtime-compiled expressions.
     pub no_file_reads: bool,
+    /// When true, an expression may not read the environment of the process (`env`).
+    pub no_environment: bool,
 }
 
 impl PrepEnv<'_> {

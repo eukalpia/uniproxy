@@ -121,6 +121,17 @@ fn without_file_reads_refuses_new_disk_files_while_keeping_loaded_lists() {
     assert!(runtime.expr("var(txn.token),jwt_verify(RS256,loaded.map)").is_err());
     let mut rt_acl = runtime.clone();
     assert!(rt_acl.add_line("acl x path -f unopened.map").is_err());
+    assert!(runtime.expr("env(PATH)").is_ok(), "this is about files alone");
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn without_environment_refuses_what_reads_it() {
+    let set = AclSet::new().without_environment();
+    for text in ["env(PATH)", "env(PATH),bytes(0,3),hex", "str(a),concat(,,)"] {
+        assert_eq!(set.expr(text).is_err(), text.starts_with("env"), "{text}");
+    }
+    assert!(set.condition("{ env(PATH) -m found }").is_err());
+    assert!(AclSet::new().expr("env(PATH)").is_ok());
 }

@@ -197,6 +197,9 @@ pub fn check_args(def: &FetchDef, args: &[Arg]) -> Result<(), ArgError> {
 
 /// Checks that what the arguments of `def` name is there.
 pub(crate) fn check_names(def: &FetchDef, args: &[Arg], env: &PrepEnv<'_>) -> Result<(), String> {
+    if env.no_environment && def.name == "env" {
+        return Err("env() is for the configuration only".into());
+    }
     slots(def.name).iter().zip(args).try_for_each(|(slot, arg)| match (slot, arg) {
         (Slot::Table, Arg::Str(name)) => env.check_table(name),
         (Slot::Frontend, Arg::Str(name)) => env.names.map_or(Ok(()), |n| n.check_frontend(name)),
