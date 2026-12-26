@@ -1,0 +1,26 @@
+[package]
+autotests = false
+name = "uniproxy-import-caddy"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+regex = "1.13"
+uniproxy-import-base = { path = "../uniproxy-import-base" }
+uniproxy-config = { path = "../uniproxy-config" }
+uniproxy-acl = { path = "../uniproxy-acl" }
+uniproxy-rules = { path = "../uniproxy-rules" }
+
+[dev-dependencies]
+proptest = { workspace = true }
+uniproxy-buf = { workspace = true }
+uniproxy-h1 = { workspace = true }
+uniproxy-http = { path = "../uniproxy-http" }
+uniproxy-rt = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

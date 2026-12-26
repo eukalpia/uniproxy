@@ -40,7 +40,7 @@ simpler configuration, memory safety, and more speed.
   one has the address after a few seconds
 - Overload protection: exact connection limits; when all places are taken, idle connections make
   room for new clients
-- `uniproxy-import`: translates an `haproxy.cfg`
+- `uniproxy-import`: translates an `haproxy.cfg` or a `Caddyfile`, in the order in which Caddy runs its directives
 
 Linux is the target; macOS works and is meant for development. FreeBSD has code paths but is not
 tested yet.

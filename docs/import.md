@@ -1,5 +1,7 @@
 # Импорт `haproxy.cfg` в UniProxy
 
+Та же программа переводит и конфиг Caddy: [«Импорт `Caddyfile`»](#импорт-caddyfile), в конце этого файла.
+
 `uniproxy-import` переводит конфиг HAProxy в YAML-формат UniProxy (`docs/config.md`). Он не
 переносит всё подряд: то, что нельзя перенести без потери безопасности или маршрутизации, даёт
 ошибку. Импортёр никогда не выдаёт YAML, который не проходит `uniproxy_config::from_yaml`, и никогда
@@ -542,3 +544,139 @@ issuer: I, ocsp_update: true}]`; относительные `R` и `I` идут 
 - `cli.rs` — коды выхода и вывод.
 
 Каждый тест, который выдаёт YAML, загружает его через `from_yaml`.
+
+# Импорт `Caddyfile`
+
+```sh
+uniproxy-import Caddyfile > uniproxy.yaml
+uniproxy-import --caddy любое-имя > uniproxy.yaml
+```
+
+Caddyfile узнаётся по имени: `Caddyfile`, `Caddyfile.*`, `*.caddyfile`; для других имён есть `--caddy`. Вывод, коды
+выхода и обещание те же, что у `haproxy.cfg`: каждая строка либо перенесена, либо названа в предупреждении, либо
+остановила импорт ошибкой с номером. То, что кого-то не пускает (`basic_auth`, `client_auth`, `remote_ip`,
+`request_body`, фильтры журнала), одним предупреждением не теряется никогда: или перенесено, или ошибка. Готовый YAML
+проверяет сам UniProxy.
+
+Файлы из `import` и страницы из `handle_errors` читаются рядом с Caddyfile, `{$ИМЯ}` берётся из окружения импорта. Значение
+попадает в YAML как есть, об этом сказано в предупреждении; переменная без значения и без умолчания — ошибка: Caddy
+поставил бы пустую строку. Ошибка во вставленном файле называет строку `import`, а в тексте — сам файл и его строку.
+
+## Порядок директив
+
+Caddy выполняет директивы не в порядке файла, а в своём: `redir` раньше `rewrite`, `rewrite` раньше `handle`,
+`handle` раньше `respond`, `respond` раньше `reverse_proxy`, `file_server` последним; из одноимённых первой идёт та, у
+которой путь длиннее, без матчера — последней. Написанный порядок хранит только `route`. Импорт проходит сайт так, как это
+сделал бы Caddy:
+
+- то, что стоит до первой развилки, становится правилами сайта (`http_request`), в порядке Caddy;
+- каждый конец пути — `reverse_proxy`, `file_server`, ответ внутри `handle` — становится маршрутом, а то, что было по дороге к нему, — его
+  правилами. Маршруты стоят в том порядке, в котором Caddy дошёл бы до них;
+- из блоков `handle` одного уровня срабатывает один. Блок, из которого вышли без ответа, продолжается тем, что за ним;
+- условие, которое видит уже изменённый запрос (путь после `handle_path`, заголовок после `request_header`), таким его и
+  видит: такие изменения переходят в правила сайта под меткой `txn.way…`;
+- `order` в глобальных настройках учитывается.
+
+Директива, до которой запрос не доходит ни в одном случае, названа в предупреждении: в Caddy она тоже не действует. Блоки, из которых
+можно выйти без ответа, удваивают число путей; больше 500 маршрутов у сайта — ошибка.
+
+**Пути.** Caddy не различает в них регистр, раскодирует `%XX` и убирает двойные `/`. `path` маршрута UniProxy регистр различает, а
+`/api/*` в нём — это и сам `/api`. Поэтому импорт пишет условие на переменную `txn.path`: первое правило сайта кладёт
+туда путь в одном написании, и `/ADMIN`, `//admin`, `/%61dmin` попадают в тот же блок, что `/admin`.
+
+## Соответствие Caddy → UniProxy
+
+| Caddy | UniProxy | Примечание |
+|---|---|---|
+| адрес сайта: имя, `*.имя`, `:порт`, `http://`, `https://`, несколько через запятую | `sites`, `listen`, `listen.more` | блок с несколькими адресами пишется один раз, в `snippets`; порты кроме главных — `listen.more.port_N`. Один хост с разным содержимым для HTTP и HTTPS — один сайт с `http: serve` и условием `{ ssl_fc }` |
+| `bind`, `default_bind` | адреса в `listen` | IP и `unix//путь`; имя интерфейса — ошибка |
+| `tls` без слов, `tls почта`, `ca`, `issuer acme` | `tls: auto`, секции `acme` | |
+| `tls файл ключ`, `load` | `tls: {cert, key}`, `tls.certs` | |
+| `tls internal`, `local_certs`, имена `localhost`, `*.internal`, `*.local`, `*.home.arpa` | `tls: internal` | корень у UniProxy свой: клиентам его нужно установить заново |
+| `protocols`, `ciphers`, `curves` | `tls.min_version`, `max_version`, `cipher_suites`, `curves` | в UniProxy одни на все сайты: разные у разных сайтов — ошибка |
+| `client_auth` с `trust_pool file` | `client_auth` сайта | режимы `request` и `require` (никто не проверяет) — ошибка |
+| `handle`, `handle_path`, `route`, `invoke` и `&(имя)` | маршруты | см. «Порядок директив» |
+| `reverse_proxy`: адреса, `to`, `unix/`, `h2c://`, `https://`, диапазон портов | `to` | подстановка в адресе — ошибка |
+| `dynamic srv`, `dynamic a` | `to: _служба._протокол.имя`, `replicas: 20` | |
+| `lb_policy` | `balance`, `weight`, `cookie` | без него и с несколькими серверами — `random`, как в Caddy |
+| `lb_retries`, `lb_try_duration` | `retries` | не больше 10 |
+| `health_*` | `health` | без них `health: off`: Caddy сам никого не проверяет |
+| `fail_duration`, `max_fails`, `unhealthy_status` | `health: {type: tcp, observe, error_limit, on_error: mark-down}` | сервер возвращает не время, а удачное соединение |
+| `unhealthy_request_count`, `max_conns_per_host` | `to[].max_connections` | лишние запросы ждут в очереди |
+| `header_up`, `header_down`, `method`, `rewrite` | правила маршрута, `headers` | |
+| `transport http`: таймауты, `tls_*`, `versions`, `keepalive`, `proxy_protocol` | `timeouts`, `backend_tls`, `h2://`, `pool_*`, `send_proxy` | |
+| `handle_response`, `replace_status` | `http_response` маршрута | внутри переносятся `respond`, `redir`, `header`, `copy_response` |
+| `php_fastcgi`, `transport fastcgi` | `fastcgi` | см. ниже |
+| `root`, `file_server`, `index`, `browse`, `precompressed`, `hide`, `status`, `pass_thru` | `files`, правила | |
+| `try_files {path} … файл` или `=404` перед `file_server` | `files.fallback` | первым — только `{path}` |
+| матчер `file` у `file_server` или у `handle`, в котором только он | `files` вместе с `to` | файл, если он есть, иначе то, что дальше. Остальные условия на файлы — ошибка |
+| `rewrite`, `uri`, `method` | `set-path`, `set-pathq`, `set-query`, `replace-path`, `set-method` | |
+| `redir`, `respond`, `error`, `abort` | `redirect`, `return`, `deny`, `reject` | |
+| `handle_errors` | `errors` сайта | текст, файл или `redir`: у UniProxy на код одна страница. Файл становится частью конфигурации; `reverse_proxy` — ошибка |
+| `header`, `request_header` | `http_after_response`, `http_response`, `http_request` | см. «Заголовки ответа» |
+| `basic_auth` (bcrypt) | `userlists` и правило `auth` | другие хеши — ошибка |
+| `forward_auth` | `forward_auth` и маршрут с `by_name: only` | `Поле>Другое` в `copy_headers` — правилами маршрута |
+| `request_body max_size` | `max_body` маршрута | |
+| `encode` | `compress` сайта | в UniProxy сжатие одно на сайт; `zstd` нет, остаётся `gzip` |
+| `vars`, `map` | `set-var-fmt` | |
+| матчеры `path`, `path_regexp`, `host`, `method`, `header`, `header_regexp`, `query`, `remote_ip`, `client_ip`, `protocol`, `vars`, `vars_regexp`, `not` | `if` маршрута и правил | группы выражений — `{re.имя.1}` |
+| `expression` | то же | сравнения с постоянной, `in`, `startsWith` и подобные, матчеры-функции, `&&`, `\|\|`, `!`; остальное — ошибка |
+| `log` | `log`, `log` сайта | см. ниже |
+| `log_skip`, `log_append` | `set-log-level silent`, `log.fields` | |
+| `email`, `acme_ca`, `http_port`, `https_port`, `auto_https`, `grace_period`, `key_type` | `tls.acme_*`, `listen`, `http` сайта, `run.hard_stop_after` | |
+| `servers`: `timeouts`, `trusted_proxies static`, `client_ip_headers`, `protocols`, `max_header_size`, `proxy_protocol` | `limits`, `trusted_proxies`, правило `set-src`, `listen` | |
+
+**Подстановки** (`{host}`, `{uri}`, `{header.X}`, `{remote_host}` и длинные имена) становятся выборками `%[…]`. Незнакомая — ошибка.
+
+**Заголовки ответа.** `header Имя значение` Caddy пишет до ответа, и заголовок сервера с тем же именем встаёт рядом. Импорт делает так
+же: `add-header`. Для полей, которые бывают одни (`Content-Type`, `ETag`, `Location`), остаётся значение сервера, а
+`Strict-Transport-Security` ставится своё: клиенты берут первое. С `>`, `defer`, `match` или удалением в том же блоке поле заменяет то, что прислал
+сервер, — `set-header`.
+
+**PHP.** `php_fastcgi` — это `files` (то, что лежит на диске, кроме исходников PHP) и `to` с `fastcgi`: пути с `.php` идут приложению
+как есть, остальные — `index.php`. Есть ли скрипт на диске, UniProxy не смотрит: на несуществующий `.php` ответит PHP-FPM, а
+не `index.php`.
+
+**Журнал.** Без `log` его нет, как в Caddy. Строки — UniProxy (`client`, `method`, `path`, `status`), а не Caddy: разбор журнала надо
+поправить. Файл журнала в UniProxy один на все сайты: строки сайта со своим файлом идут в общий, с предупреждением. Делить
+файл — дело `logrotate`. Что скрывает фильтр (`ip_mask`, `delete`, `query`), того нет и в новом журнале: импорт пишет для этого свой `format`.
+
+## Чем UniProxy отличается от Caddy
+
+О большинстве этих мест импорт говорит предупреждением, об остальных — нет: они есть у каждого сайта.
+
+| Что | Caddy | После импорта |
+|---|---|---|
+| HTTPS и перенаправление с HTTP | сами, `308` | так же; для сайта на другом порту перенаправление пишется правилом |
+| HTTP/2, HTTP/3 | включены | так же (`listen.http3: on`); откройте UDP |
+| `X-Forwarded-For`, `-Proto`, `-Host` | пишет сам, чужим не верит | так же. За своим прокси клиент — первый справа адрес, который не в `trusted_proxies` (в Caddy так с `trusted_proxies_strict`) |
+| `Server: Caddy`, `Via` | добавляет | не добавляет; `Server` сервера проходит |
+| `Host` серверу с `https://` | адрес сервера (с версии 2.11) | так же; у нескольких серверов с разными именами — ошибка |
+| неизвестный хост | пустой ответ 200 | 404 |
+| ни одна директива не ответила | пустой ответ 200 | так же |
+| ответа сервера ждёт | сколько угодно | 1 час (`request`, `idle`), туннель — сутки. Соединение — 3 с, как в Caddy |
+| клиент молчит посреди тела | 1 минута | так же (`timeouts.client`) |
+| заголовки запроса | 1 минута, до 1 МБ | 10 секунд, до 16 КБ (`limits.header_timeout`, `max_header`), если `servers` не говорит другого |
+| простаивающее соединение | 5 минут | 60 секунд (`limits.keepalive_timeout`), если `idle` не задан |
+| отказ соединения с сервером | ответ 502 | сначала до трёх повторов, на другом сервере, если он есть |
+| остановка | ждёт запросы без срока | 30 секунд (`run.hard_stop_after`), если нет `grace_period` |
+| файлы с точки, ссылки наружу, исходники PHP | отдаёт | нет; первые два разрешают `files.hidden` и `files.symlinks` |
+| каталог без `/` в конце, `try_files {path} /index.html` | `/index.html` | перенаправление на каталог |
+| `Cache-Control` из `header` на ошибках самого прокси (404 файла, 502) | есть | нет: страница ошибки не должна жить в кеше год |
+| хранилище сертификатов | своё | своё: при первом запуске сертификаты выпускаются заново. Лимиты Let's Encrypt считают их вместе |
+
+## Что из Caddyfile не переносится
+
+| Директива | Причина |
+|---|---|
+| `tls { dns … }`, `acme_dns`, сайт `*.имя` без своего сертификата | провайдеров DNS в UniProxy нет |
+| `on_demand`, `get_certificate`, сайт `https://` без имени и сертификата | сертификатов во время рукопожатия UniProxy не выпускает |
+| `acme_eab` | ключи привязки читаются из файлов: `tls.acme_eab` |
+| HTTPS на IP-адресе без своего сертификата | свои сертификаты UniProxy выпускает только на имена |
+| матчер `file` как условие, `try_files`, где первым не `{path}` или есть `?` | условия на файлы нет |
+| `try_files` перед `reverse_proxy` или условием по пути | Caddy сначала перепишет путь, и условие увидит уже `/index.html`. Обычно это ошибка в самом Caddyfile: поместите то и другое в свои `handle` |
+| `templates`, `intercept`, `metrics`, `acme_server`, `fs`, плагины | в UniProxy этого нет |
+| `push`, `tracing`, `timeouts`, `log_name`, `storage`, `admin`, `debug` и подобное | предупреждение с тем, что есть вместо |
+
+Проверяют это тесты `crates/uniproxy-import-caddy/tests`: почти все они спрашивают запущенный сервис через сокет. `simulated.rs` составляет сайты
+наугад и сравнивает ответы с маленькой моделью Caddy.

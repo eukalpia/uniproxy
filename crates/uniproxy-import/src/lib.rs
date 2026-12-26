@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub use diag::{Diagnostic, Severity};
+pub use output::{Conversion, OWN_BUG};
 pub use read_file::text as read_config;
 pub use server_line::{Around, SERVER_KEYWORDS, ServerLine, server_line};
 
@@ -20,7 +21,6 @@ mod bases;
 mod certstore;
 mod cond;
 mod crt_list_file;
-mod diag;
 mod emit;
 mod env;
 mod error_pages;
@@ -34,8 +34,6 @@ mod log_profiles;
 mod loggers_section;
 mod mailers;
 mod peers;
-mod read_file;
-mod refused;
 mod resolvers;
 mod rings;
 mod routes;
@@ -47,38 +45,11 @@ mod spoe;
 mod time;
 
 use diag::Diags;
+use output::failed;
+use uniproxy_import_base::{diag, output, read_file};
 use interp::{Ctx, GlobalOpts, Proxy};
 use sections::{Directive, Kind, Section};
 use uniproxy_acl::cond::AclSet;
-
-/// Так начинается сообщение о том, что импортёр сам себя не понял: это ошибка импортёра, а не файла.
-pub const OWN_BUG: &str = "сгенерированный конфиг не прошёл проверку UniProxy (внутренняя ошибка)";
-
-/// Результат конвертации.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Conversion {
-    /// YAML, если конвертация прошла без ошибок. Иначе `None`.
-    pub yaml: Option<String>,
-    /// Предупреждения и ошибки, по возрастанию строки.
-    pub diagnostics: Vec<Diagnostic>,
-}
-
-impl Conversion {
-    /// Код выхода CLI: 0 — чисто, 1 — есть ошибки, 2 — только предупреждения.
-    pub fn exit_code(&self) -> i32 {
-        if self
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error)
-        {
-            1
-        } else if !self.diagnostics.is_empty() {
-            2
-        } else {
-            0
-        }
-    }
-}
 
 /// Конвертирует текст `haproxy.cfg`. `file_name` попадает в шапку YAML.
 /// `base_dir` — каталог, относительно которого ищутся map-файлы (если `None`, map — ошибка).
@@ -124,53 +95,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
     }
 
     let body = emit::render(&built);
-    let diagnostics = diags.into_sorted();
-    let mut yaml = String::new();
-    yaml.push_str(&format!(
-        "# Сгенерировано uniproxy-import из {}.\n",
-        comment(file_name)
-    ));
-    let warnings: Vec<&Diagnostic> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Warning)
-        .collect();
-    if warnings.is_empty() {
-        yaml.push_str("# Предупреждений нет.\n");
-    } else {
-        yaml.push_str(&format!("# Предупреждения ({}):\n", warnings.len()));
-        for w in warnings {
-            let loc = if w.line == 0 {
-                "весь файл".to_string()
-            } else {
-                format!("строка {}", w.line)
-            };
-            yaml.push_str(&format!("#   {loc}: {}\n", comment(&w.message)));
-        }
-    }
-    yaml.push_str(&body);
-    // Validate the final YAML with its comment header included, so the importer never emits text
-    // that uniproxy-config did not accept.
-    if let Err(errors) = uniproxy_config::from_yaml(&yaml, "uniproxy.yaml") {
-        let mut diags = Diags::new();
-        for d in diagnostics {
-            match d.severity {
-                Severity::Warning => diags.warn(d.line, d.message),
-                Severity::Error => diags.error(d.line, d.message),
-            }
-        }
-        match refused::by_lines(&errors, &yaml, &sections) {
-            Some(told) => told.into_iter().for_each(|(line, message)| diags.error(line, message)),
-            None => {
-                let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
-                diags.error(0, format!("{OWN_BUG}: {}", text.join("; ")));
-            }
-        }
-        return failed(diags);
-    }
-    Conversion {
-        yaml: Some(yaml),
-        diagnostics,
-    }
+    output::finish(file_name, &body, diags, &sections::lines(&sections))
 }
 
 /// Два listener-а на одном порту с пересекающимися адресами — ошибка. Проверяем заранее, чтобы
@@ -204,28 +129,6 @@ fn apart(all: &[(String, uniproxy_config::model::Address)], diags: &mut Diags) {
             diags.error(0, format!("слушатели {other} и {name} конфликтуют: один порт и пересекающиеся адреса"));
         }
         same.push(i);
-    }
-}
-
-/// Text for a comment of the YAML. A line break or any other character that YAML reads as one would
-/// end the comment, and what follows would be read as configuration: such characters are escaped.
-/// So is a byte order mark, with which YAML refuses the whole file.
-fn comment(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FEFF}') {
-            out.push_str(&format!("\\u{:04X}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn failed(diags: Diags) -> Conversion {
-    Conversion {
-        yaml: None,
-        diagnostics: diags.into_sorted(),
     }
 }
 

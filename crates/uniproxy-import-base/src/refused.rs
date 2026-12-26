@@ -1,24 +1,33 @@
 //! Words that go over as they are, and that UniProxy does not take: a name, a log target, a condition. It
-//! names a place of the output, and whoever runs the import needs the line of haproxy.cfg with that word.
+//! names a place of the output, and whoever runs the import needs the line of the source with that word.
 //! Each keyword could look at its words itself; what one of them forgets is found here.
 
 use uniproxy_config::ConfigError;
 
-use crate::sections::Section;
+/// A line of the source.
+#[derive(Debug, Clone, Default)]
+pub struct Line<'a> {
+    pub line: usize,
+    pub words: Vec<&'a str>,
+    /// What stands from each word to the end of the line, as it is written. May be empty.
+    pub tails: Vec<&'a str>,
+    /// The line begins with a value, and not with a keyword.
+    pub no_keyword: bool,
+}
 
 /// So many of the errors are looked up: the first ones are read.
 const MOST: usize = 50;
 
 /// The errors with the lines that their words are in; 0 where there is none. `None`: not one of the words is
 /// in the file, and the output is wrong by itself.
-pub fn by_lines(errors: &[ConfigError], yaml: &str, sections: &[Section]) -> Option<Vec<(usize, String)>> {
+pub fn by_lines(errors: &[ConfigError], yaml: &str, source: &[Line<'_>]) -> Option<Vec<(usize, String)>> {
     // What is left out because of an error is missing elsewhere, which tells nobody anything.
     let follows = |e: &&ConfigError| ["нет маршрута", "нет секции", "не объявлен", "неизвестный SPOE-движок"].iter().any(|text| e.message.contains(text));
     let (after, first): (Vec<&ConfigError>, Vec<&ConfigError>) = errors.iter().partition(follows);
     let lines: Vec<&str> = yaml.lines().collect();
     let line_of = |e: &ConfigError| {
         let value = value_at(lines.get(e.line.checked_sub(1)?)?, e.col).filter(|_| !is_ours(&e.message))?;
-        lines_with(&value, sections)
+        lines_with(&value, source)
     };
     let told: Vec<(usize, String)> = if first.is_empty() { after } else { first }
         .into_iter()
@@ -38,7 +47,7 @@ fn is_ours(message: &str) -> bool {
     ["синтаксическая ошибка", "дублирующийся ключ", "неизвестный ключ"].iter().any(|begin| message.starts_with(begin)) || message.contains("уже ")
 }
 
-/// The text in quotes at this column of a line of the output: every text of haproxy.cfg stands in them.
+/// The text in quotes at this column of a line of the output: every text of the source stands in them.
 fn value_at(line: &str, col: usize) -> Option<String> {
     let mut chars = line.chars().skip(col.checked_sub(1)?);
     if chars.next()? != '"' {
@@ -61,17 +70,12 @@ fn value_at(line: &str, col: usize) -> Option<String> {
 }
 
 /// The first line that has `value`, and the others.
-fn lines_with(value: &str, sections: &[Section]) -> Option<(usize, Vec<String>)> {
+fn lines_with(value: &str, source: &[Line<'_>]) -> Option<(usize, Vec<String>)> {
     let is_it = |text: &str| text.eq_ignore_ascii_case(value);
-    let whole = |s: &Section| -> Vec<usize> {
-        let named = s.name.as_deref().is_some_and(is_it).then_some(s.line);
-        let body = s.body.iter().filter(|d| {
-            let texts: Vec<&str> = d.words.iter().map(|w| w.text.as_str()).collect();
-            texts.iter().any(|w| is_it(w)) || (1..texts.len()).any(|from| is_it(d.tail(from)) || is_it(&texts[from..].join(" ")))
-        });
-        named.into_iter().chain(body.map(|d| d.line)).collect()
+    let whole = |l: &&Line<'_>| {
+        l.words.iter().any(|w| is_it(w)) || l.tails.iter().any(|t| is_it(t)) || (1..l.words.len()).any(|from| is_it(&l.words[from..].join(" ")))
     };
-    let mut found: Vec<usize> = sections.iter().flat_map(whole).collect();
+    let mut found: Vec<usize> = source.iter().filter(whole).map(|l| l.line).collect();
     if found.is_empty() {
         // A part of a word (`a,b`), or a text made of one (`/base/a`): the longest that there is.
         let small = value.to_ascii_lowercase();
@@ -83,11 +87,11 @@ fn lines_with(value: &str, sections: &[Section]) -> Option<(usize, Vec<String>)>
                 _ => 0,
             }
         };
-        let of = |s: &Section| -> Vec<(usize, usize)> {
-            let name = s.name.iter().map(|n| (common(n), s.line));
-            name.chain(s.body.iter().map(|d| (d.words[1..].iter().map(|w| common(&w.text)).max().unwrap_or(0), d.line))).collect()
+        let of = |l: &Line<'_>| {
+            let values = &l.words[usize::from(!l.no_keyword).min(l.words.len())..];
+            (values.iter().map(|w| common(w)).max().unwrap_or(0), l.line)
         };
-        let all: Vec<(usize, usize)> = sections.iter().flat_map(of).collect();
+        let all: Vec<(usize, usize)> = source.iter().map(of).collect();
         let most = all.iter().map(|(n, _)| *n).max().filter(|n| *n > 0)?;
         found = all.into_iter().filter(|(n, _)| *n == most).map(|(_, line)| line).collect();
     }
@@ -100,7 +104,7 @@ fn lines_with(value: &str, sections: &[Section]) -> Option<(usize, Vec<String>)>
 #[cfg(test)]
 mod tests {
     use super::value_at;
-    use crate::emit::quote;
+    use crate::text::quote;
 
     #[test]
     fn a_value_is_read_as_it_was_written() {

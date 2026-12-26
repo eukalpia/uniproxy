@@ -20,6 +20,7 @@ use self::server_socket::server_socket;
 use self::rules::{acl_block, headers, rule_list};
 use crate::routes::Built;
 use crate::time::format_ms;
+pub(crate) use uniproxy_import_base::text::{quote, size};
 use std::fmt::Write;
 use uniproxy_config::model::{
     Affinity, NodeKey,
@@ -27,31 +28,6 @@ use uniproxy_config::model::{
     HashConfig, HashFunction, HashMethod, MailersDef, PathMatch, Route, Site, SiteCache,
     SyslogLevel, TcpClientTimeouts, TcpListener, TcpPool, TcpRoute, TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
 };
-
-/// Строка YAML в двойных кавычках с экранированием.
-pub fn quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            // YAML reads the first two as line breaks too, and nobody sees a byte order mark.
-            '\u{2028}' | '\u{2029}' | '\u{FEFF}' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c if c.is_control() => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
 
 pub fn addr(a: &Address) -> String {
     a.to_string()
@@ -154,21 +130,6 @@ fn timeouts(t: &Timeouts) -> String {
 /// `, name: time` of those that are set.
 fn set_timeouts(all: &[(&str, Option<std::time::Duration>)]) -> String {
     all.iter().filter_map(|(name, d)| Some(format!(", {name}: {}", quote(&format_ms((*d)?.as_millis() as u64))))).collect()
-}
-
-pub(super) fn size(bytes: u64) -> String {
-    const G: u64 = 1 << 30;
-    const M: u64 = 1 << 20;
-    const K: u64 = 1 << 10;
-    if bytes.is_multiple_of(G) {
-        format!("{}g", bytes / G)
-    } else if bytes.is_multiple_of(M) {
-        format!("{}m", bytes / M)
-    } else if bytes.is_multiple_of(K) {
-        format!("{}k", bytes / K)
-    } else {
-        format!("{bytes}b")
-    }
 }
 
 fn algo_name(a: CompressAlgo) -> &'static str {

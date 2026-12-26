@@ -4,6 +4,7 @@
 //! секции пропускается целиком: разбирать его нет смысла, и каждая строка дала бы шум.
 
 use crate::diag::Diags;
+use uniproxy_import_base::refused::Line;
 use crate::env::{self, Env};
 use crate::lexer::{self, LexError, Word};
 use std::collections::HashSet;
@@ -67,6 +68,23 @@ pub struct Section {
     pub from: Option<String>,
     pub line: usize,
     pub body: Vec<Directive>,
+}
+
+/// The lines of the file, for the look-up of a word that UniProxy has not taken.
+pub fn lines(sections: &[Section]) -> Vec<Line<'_>> {
+    sections
+        .iter()
+        .flat_map(|s| {
+            let name = s.name.iter().map(|n| Line { line: s.line, words: vec![n.as_str()], no_keyword: true, ..Line::default() });
+            let body = s.body.iter().map(|d| Line {
+                line: d.line,
+                words: d.words.iter().map(|w| w.text.as_str()).collect(),
+                tails: (1..d.words.len()).map(|from| d.tail(from)).collect(),
+                no_keyword: false,
+            });
+            name.chain(body)
+        })
+        .collect()
 }
 
 /// Секции, которые не переносятся. Их тело пропускается.

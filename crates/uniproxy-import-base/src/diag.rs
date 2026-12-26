@@ -1,4 +1,4 @@
-//! Диагностика конвертации: предупреждения и ошибки с номером строки `haproxy.cfg`.
+//! Диагностика конвертации: предупреждения и ошибки с номером строки исходного файла.
 
 /// Уровень диагностики. Порядок важен для сортировки: предупреждения раньше ошибок.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -13,7 +13,7 @@ pub enum Severity {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Diagnostic {
-    /// Строка в `haproxy.cfg`, с единицы. Ноль значит «весь файл».
+    /// Строка исходного файла, с единицы. Ноль значит «весь файл».
     pub line: usize,
     pub severity: Severity,
     pub message: String,
