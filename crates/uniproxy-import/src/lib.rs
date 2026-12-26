@@ -95,6 +95,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             unix_bind: interp::UnixBind::default(),
             tls_defaults: Default::default(),
             h1_case: Default::default(),
+            origins: Default::default(),
             socks4: sections.iter().flat_map(|s| &s.body).any(|d| d.words.iter().any(|w| w.is("socks4"))),
             lift: lift::Lift::of(&directives, sections.iter().any(|s| s.kind == Kind::Cache)),
         };
@@ -243,9 +244,13 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         if s.kind != Kind::Defaults {
             continue;
         }
-        let _ = chain(i, sections, &named, &mut Vec::new(), cx);
-        let own: Vec<&Directive> = s.body.iter().collect();
-        interp::interpret(Kind::Defaults, s.name.clone(), s.line, &own, 0, cx);
+        let mut body = chain(i, sections, &named, &mut Vec::new(), cx);
+        // Of what it inherits only the server settings matter here: `from be:NAME` copies them.
+        let own = body.split_off(body.len() - s.body.len());
+        body.retain(|d| d.words[0].is("default-server"));
+        let own_from = body.len();
+        body.extend(own);
+        interp::interpret(Kind::Defaults, s.name.clone(), s.line, &body, own_from, cx);
     }
 
     let caches = extras::caches(sections, cx.diags);

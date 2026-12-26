@@ -123,6 +123,13 @@ pub fn server_line(around: Around, name: &str, words: &[String], base_dir: Optio
     let [address, options @ ..] = words else {
         return Err("'server' expects <name> and <addr>[:<port>] as arguments.".into());
     };
+    // A new server begins with nothing, as in HAProxy. What the configuration had in its
+    // `default-server` lines is not known any more.
+    let options = match options {
+        [from, origin, rest @ ..] if from == "from" && origin == "none" => rest,
+        [from, ..] if from == "from" => return Err("'from' takes only 'none' here: the 'default-server' lines are not kept.".into()),
+        all => all,
+    };
     let mut line = format!("server {} {}", quoted(name)?, quoted(address)?);
     let (mut track, mut checked, mut rest) = (None, false, options);
     while let [word, after @ ..] = rest {

@@ -3,7 +3,7 @@
 //! address of the name, or for each SRV record (`_http._tcp.app`).
 
 use super::server::{server_addr, server_params, Server};
-use super::{Ctx, Proxy};
+use super::{server_from, Ctx, Proxy};
 use crate::lexer::Word;
 use uniproxy_config::model::{Address, Replicas};
 
@@ -22,7 +22,7 @@ pub(super) fn server_template(p: &mut Proxy, args: &[Word], line: usize, cx: &mu
             return;
         }
     };
-    let mut params = p.default_server.clone();
+    let Some((mut params, rest)) = server_from::begin(p, rest, || p.default_server.clone(), line, cx) else { return };
     server_params(&mut params, rest, line, cx);
     let Some((addr, replicas)) = template_addr(&fqdn.text, None, count, line, cx) else {
         return;

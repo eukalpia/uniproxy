@@ -37,6 +37,7 @@ pub(crate) mod place;
 pub(crate) mod quic;
 mod server;
 mod server_dns;
+pub mod server_from;
 mod server_more;
 mod server_proxy;
 mod server_socket;
@@ -136,6 +137,8 @@ pub struct Ctx<'a> {
     pub h1_case: h1_case::H1Case,
     /// Header rules that may become the native `headers:` of a route, see `lift`.
     pub lift: crate::lift::Lift,
+    /// The sections that have been read, for `from` of a server line.
+    pub origins: server_from::Origins,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +161,8 @@ pub struct Proxy {
     pub quic: Vec<quic::QuicBind>,
     pub servers: Vec<Server>,
     pub default_server: ServerParams,
+    /// `default-server name NAME` lines of the section itself.
+    pub named_defaults: HashMap<String, ServerParams>,
     pub default_backend: Option<(String, usize)>,
     pub uses: Vec<UseRule>,
     pub acls: Vec<AclDef>,
@@ -242,6 +247,7 @@ impl Proxy {
             quic: Vec::new(),
             servers: Vec::new(),
             default_server: ServerParams::default(),
+            named_defaults: HashMap::new(),
             default_backend: None,
             uses: Vec::new(),
             acls: Vec::new(),
@@ -349,6 +355,7 @@ pub fn interpret(
         }
     }
     monitor::rules(&mut p, cx);
+    cx.origins.keep(&p);
     p
 }
 

@@ -6543,6 +6543,10 @@
 "server/shard":
   status: done
   ours: "peers.*.members.*.shard -> crates/uniproxy-peers/src/shard.rs; тесты an_entry_goes_only_to_the_members_of_its_shard, shards_and_a_member_shard_become_the_shards_of_the_output"
+"server/from":
+  status: done
+  ours: "импорт: crates/uniproxy-import/src/interp/server_from.rs (server, default-server [name NAME], server-template); тесты a_server_begins_with_the_settings_that_from_names, a_default_server_line_can_begin_anew, a_name_that_is_not_there_is_an_error, a_server_of_the_runtime_api_begins_with_nothing"
+  note: "add server принимает только from none (так новый сервер и начинает, как в HAProxy): строк default-server работающий прокси не хранит"
 "global/tune.memory.hot-size":
   status: n/a
   ours: "crates/uniproxy-import/src/lib.rs (global: tune.*): предупреждение при импорте"

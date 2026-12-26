@@ -14,7 +14,7 @@
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 110 | 43 | 22 | 5 | 21 | 78.3% |
 | Действия правил (4.3 / 4.4) | 82 | 65 | 7 | 4 | 4 | 2 | 92.9% |
 | Опции bind (5.1) | 82 | 44 | 11 | 8 | 9 | 10 | 78.8% |
-| Опции server и default-server (5.2) | 129 | 94 | 16 | 2 | 5 | 12 | 83.9% |
+| Опции server и default-server (5.2) | 129 | 95 | 16 | 2 | 5 | 11 | 84.7% |
 | Секция resolvers (5.3.2) | 7 | 4 | 2 | 1 | 0 | 0 | 85.7% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 6 | 1 | 0 | 0 | 0 | 92.9% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 73 | 47 | 1 | 15 | 18 | 70.1% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 2 | 6 | 2 | 50.0% |
-| **Итого** | **2035** | **1395** | **219** | **77** | **228** | **116** | **87.5%** |
+| **Итого** | **2035** | **1396** | **219** | **77** | **228** | **115** | **87.6%** |
 
 ## Обозначения статусов
 
@@ -773,7 +773,7 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `from` | 5.2 (стр. 19319) | todo |  |  |
+| `from` | 5.2 (стр. 19319) | done | импорт: crates/uniproxy-import/src/interp/server_from.rs (server, default-server [name NAME], server-template); тесты a_server_begins_with_the_settings_that_from_names, a_default_server_line_can_begin_anew, a_name_that_is_not_there_is_an_error, a_server_of_the_runtime_api_begins_with_nothing | add server принимает только from none (так новый сервер и начинает, как в HAProxy): строк default-server работающий прокси не хранит |
 | `addr` | 5.2 (стр. 19356) | done | to[].check.addr и health.addr; тест a_check_addr_is_dialled_with_the_server_port (core, адрес ::1); импортёр port_and_addr_of_a_server_are_its_check_address | адрес проверки; на macOS 127.0.0.2 не назначен, поэтому тест берёт ::1 |
 | `agent-check` | 5.2 (стр. 19366) | done | health.agent -> crates/uniproxy-core/src/health.rs (agent_loop), crates/uniproxy-core/src/agent.rs; тесты agent_reply_sets_weight_maxconn_and_drain, a_server_gets_traffic_only_when_checks_and_agent_both_allow_it |  |
 | `agent-send` | 5.2 (стр. 19444) | done | health.agent.send -> crates/uniproxy-core/src/health/agent_check.rs (agent_once); тест agent_send_goes_to_the_agent_as_soon_as_it_is_connected; импорт: тест agent_check_maps_port_interval_and_send | строка отправляется как есть сразу после соединения, как в HAProxy |
