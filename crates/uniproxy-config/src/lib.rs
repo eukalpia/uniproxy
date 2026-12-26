@@ -15,6 +15,7 @@ mod decode;
 mod error;
 pub mod log_routes;
 mod schema_json;
+pub mod stats_guard;
 mod syntax;
 
 pub use error::ConfigError;

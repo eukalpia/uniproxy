@@ -18,7 +18,7 @@ use crate::exchange::{CompressReq, Recoded, for_server};
 use crate::fastcgi::Asked;
 use crate::files::{Ask, Quick};
 use crate::head::{self, Outgoing, method_bytes, own_response};
-use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot};
+use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot, Shared};
 use crate::service::{HttpService, ProxyRoute, RouteRt};
 use crate::stick::Sticking;
 use crate::txn::Txn;
@@ -170,8 +170,8 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         RouteRt::Redirect { to, code } => {
             return Err(d.answer(Some(route), own_response(*code, &[("location", to)], d.close), d.close));
         }
-        // (It has been followed when the route was chosen.)
-        RouteRt::Use(_) => return Err(d.error(Some(route), 500)),
+        // (These have been followed and answered when the route was chosen.)
+        RouteRt::Use(_) | RouteRt::Stats(_) => return Err(d.error(Some(route), 500)),
     };
     let received = &d.parts.req;
     if received.method == Method::Connect {
@@ -227,7 +227,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let alone = files.is_some_and(|f| f.alone);
     let (cache_ticket, cache_inval) = match if upgrade || alone { Ok((None, None)) } else { cache(d, &req, host, route, edits) } {
         Ok(cached) => cached,
-        Err((head, shared)) => return Err(Halt::Over(Over::Reply(OwnReply { shared, cached: true, pace, ..OwnReply::of(head, d.close) }))),
+        Err((head, shared)) => return Err(Halt::Over(Over::Reply(OwnReply { shared: shared.map(Shared::Cached), cached: true, pace, ..OwnReply::of(head, d.close) }))),
     };
     Ok(Plan {
         route,
@@ -690,9 +690,16 @@ mod tests {
 
     use crate::client_conn::{ClientConn, Speaks};
     use crate::decide::{Memo, decide};
-    use crate::reply::{Halt, Over};
+    use crate::reply::{Halt, Over, Shared};
     use crate::timeline::Arrival;
     use crate::{HttpOptions, HttpService, Worker};
+
+    fn cached(body: Option<Shared>) -> Rc<[u8]> {
+        match body {
+            Some(Shared::Cached(body)) => body,
+            _ => panic!("no shared cached body"),
+        }
+    }
 
     #[test]
     fn http2_cache_hits_share_body_rc_instead_of_copying_per_stream() {
@@ -743,7 +750,7 @@ sites:
                 };
                 assert!(own.cached);
                 assert!(own.bytes.len() < 1024, "cached body was copied into OwnReply::bytes ({} bytes)", own.bytes.len());
-                let body = own.shared.expect("shared cached body");
+                let body = cached(own.shared);
                 assert_eq!(body.len(), big.len());
                 held.push((own.bytes, body));
             }
@@ -795,7 +802,7 @@ sites:
             let Err(Halt::Over(Over::Reply(own))) = decide(&worker, &conn, &req, BodyKind::None, &mut memo) else {
                 panic!("expected cache hit");
             };
-            let body = own.shared.expect("shared cached body");
+            let body = cached(own.shared);
             let head_text = String::from_utf8_lossy(&own.bytes);
             assert!(own.bytes.len() < 1024, "body must not be copied by after-response");
             assert!(head_text.contains("x-after: yes\r\n"), "{head_text}");

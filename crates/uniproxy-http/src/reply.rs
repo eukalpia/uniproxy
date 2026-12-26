@@ -4,7 +4,9 @@
 //! The protocol adapters turn such a message into what their client reads: HTTP/1 sends the
 //! bytes (without the body for HEAD), HTTP/2 converts them to frames.
 
+use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_core::pace::Pace;
@@ -19,6 +21,7 @@ use crate::head::{method_bytes, method_from};
 use crate::place::Place;
 use crate::service::Worker;
 use crate::site_opts::CaptureSlots;
+use crate::stats_page::{Ask, Text};
 use crate::timeline::Arrival;
 use crate::files::Quick;
 use crate::txn::Txn;
@@ -45,7 +48,7 @@ pub(crate) enum Over {
 pub(crate) struct OwnReply {
     pub bytes: Vec<u8>,
     /// The body, if others have it too (it is in the cache): `bytes` is only the head then.
-    pub shared: Option<Rc<[u8]>>,
+    pub shared: Option<Shared>,
     /// A rule has refused the request.
     pub denied: bool,
     /// The connection ends afterwards.
@@ -56,6 +59,25 @@ pub(crate) struct OwnReply {
     pub cached: bool,
     /// The bandwidth limits that its body is under.
     pub pace: Pace,
+}
+
+/// The body of an answer that others have too.
+pub(crate) enum Shared {
+    /// Of the cache of this thread.
+    Cached(Rc<[u8]>),
+    /// A statistics page.
+    Page(Arc<Text>),
+}
+
+impl Deref for Shared {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Shared::Cached(body) => body,
+            Shared::Page(text) => text,
+        }
+    }
 }
 
 /// What a request waits for.
@@ -70,6 +92,8 @@ pub(crate) enum Wait {
     Lookup(uniproxy_rules::Question),
     /// A service is asked whether the request may go on (`forward_auth`).
     Vouch(Box<crate::forward_auth::Question>),
+    /// The statistics page is made, or changes servers.
+    Statistics(Ask),
 }
 
 /// Which request-phase rule list [`Resume`] stopped inside.
@@ -226,15 +250,15 @@ pub(crate) fn after_response(ctx: &ReqCtx<'_>, ex: &Exchange, bytes: Vec<u8>, cl
     apply_after(sets().copied(), ctx, ex, &bytes, close, slots).unwrap_or_else(|| w.svc.errors.generated(Some(site), 500, &[], close))
 }
 
-/// `http-after-response` for a response whose body is kept separate in a shared `Rc<[u8]>`
-/// (cache hits on HTTP/2 and HTTP/3). Runs the rules over the head alone without copying the body.
-pub(crate) fn after_response_with_body(
+/// `http-after-response` for a response whose body is kept separate, for others have it too (a hit
+/// of the cache, a statistics page). Runs the rules over the head alone without copying the body.
+pub(crate) fn after_response_with_body<B: Deref<Target = [u8]>>(
     ctx: &ReqCtx<'_>,
     ex: &Exchange,
     head: Vec<u8>,
-    body: Option<Rc<[u8]>>,
+    body: Option<B>,
     close: bool,
-) -> (Vec<u8>, Option<Rc<[u8]>>) {
+) -> (Vec<u8>, Option<B>) {
     let Place { w, site: Some(site), route, .. } = ctx.place else { return (head, body) };
     let own = [route.map(|r| &w.svc.route_after[r]), Some(&w.svc.site_rules[site].after)];
     let sets = || own.iter().flatten().filter(|s| !s.is_empty());
@@ -340,7 +364,7 @@ pub(crate) fn serialize<'h>(
     out
 }
 
-fn serialize_head<'h>(
+pub(crate) fn serialize_head<'h>(
     status: u16,
     reason: &[u8],
     headers: impl Iterator<Item = (&'h [u8], &'h [u8])>,

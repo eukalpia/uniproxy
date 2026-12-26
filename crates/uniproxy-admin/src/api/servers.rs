@@ -134,7 +134,7 @@ fn state(b: &Backend, be_id: u32, srv: &Server) -> ServerState {
     }
 }
 
-pub(super) struct ServerCtl(pub Arc<Server>);
+pub(crate) struct ServerCtl(pub Arc<Server>);
 
 /// `set server ... weight <p>%`: the share of the initial weight. A percent of any size is
 /// clamped, so the caller's check against the largest weight refuses it.

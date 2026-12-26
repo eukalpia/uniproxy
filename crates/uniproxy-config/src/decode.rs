@@ -44,6 +44,7 @@ mod route;
 mod rules;
 mod site;
 mod spoe;
+mod stats_page;
 mod stick;
 mod track;
 mod use_route;
@@ -259,6 +260,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
     track::check_tracks(d, &sites);
     use_route::check(d, &sites);
+    stats_page::check(d, &sites, &listen.tcp_request, &listen.acls);
     let mailers = match get(entries, "mailers") {
         Some(e) => decode_mailers(d, &e.value),
         None => Vec::new(),

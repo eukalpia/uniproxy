@@ -26,6 +26,7 @@ mod error_page_headers;
 mod http_codes;
 mod server_state_key;
 mod stats_file;
+mod stats_page;
 mod keep_alive_queue;
 mod item4_options;
 mod json_schema;

@@ -87,7 +87,7 @@ impl HttpService {
                 _ => None,
             })
             .collect();
-        let routes = routes(&router, &opts, &acls, servers, &route_names, &frontends_maxconn(config))?;
+        let mut routes = routes(&router, &opts, &acls, servers, &route_names, &frontends_maxconn(config))?;
         let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
@@ -125,6 +125,7 @@ impl HttpService {
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let mut route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
+        crate::stats_page::compile_admin(&router, &mut routes, &site_rules, &mut errors);
         let route_on_server = agents::attach(config, &router, &spoe_registry, &mut site_rules, &mut route_rules, &mut errors);
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &routes, &site_rules, &mut errors)).collect();
         let route_sticks = router.route_ids().map(|id| sticks_of_route(&router, id, &routes, &site_rules, &stick_tables, &mut errors)).collect();
@@ -137,7 +138,7 @@ impl HttpService {
             }
             let taken_by = match &routes[id.index()] {
                 RouteRt::Use(UseRoute::Known(route)) => Some(*route),
-                RouteRt::Use(UseRoute::Named(_)) => None,
+                RouteRt::Use(UseRoute::Named(_)) | RouteRt::Stats(_) => None,
                 RouteRt::Proxy(_) | RouteRt::Redirect { .. } => Some(id.index()),
             };
             ext.default_route = taken_by.filter(|_| route.matcher.takes_all());
@@ -189,6 +190,7 @@ impl HttpService {
             route_after.push(r.after);
             route_main.push((r.req, r.resp));
         }
+        let stats_office = crate::stats_page::Office::of(crate::stats_page::pages(config, &router));
         let hosts: Vec<String> = config.sites.iter().map(|s| s.host.clone()).collect();
         let log_routes = config.log_routes()?;
         let log = crate::log_line::LogLayouts::of(&log_routes, &hosts, config.log.separate_errors, &acls)?;
@@ -256,6 +258,7 @@ impl HttpService {
             route_on_server,
             route_conds,
             routes_for_requests,
+            stats_office,
             route_body,
             route_pins,
             route_sticks,
@@ -288,6 +291,11 @@ fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'
             }
             Action::Use(name) => {
                 out.push(RouteRt::Use(use_route(name, route_names, acls)?));
+                firsts.push(None);
+            }
+            Action::Stats(page) => {
+                let number = out.iter().filter(|r| matches!(r, RouteRt::Stats(_))).count();
+                out.push(RouteRt::Stats(Box::new(crate::stats_page::StatsRoute::new(page, number))));
                 firsts.push(None);
             }
             Action::Proxy(p) => {
@@ -781,7 +789,8 @@ fn check_userlist_refs(
             check(&a.body.text, &a.body.file, a.body.line);
         }
         let route_rules = site.routes.iter().flat_map(|r| r.http_request.iter().chain(&r.http_response));
-        for r in site.http_request.iter().chain(&site.http_response).chain(route_rules) {
+        let admin = site.routes.iter().filter_map(|r| if let Action::Stats(p) = &r.action { Some(&p.admin) } else { None }).flatten();
+        for r in site.http_request.iter().chain(&site.http_response).chain(route_rules).chain(admin) {
             check(&r.text, &r.file, r.line);
         }
     }

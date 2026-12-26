@@ -8,6 +8,7 @@ use super::{Memo, Plan, Vouched, own_error};
 use crate::forward_auth::{self, Said};
 use crate::reply::{Halt, Over, Wait};
 use crate::service::Worker;
+use crate::stats_page::Answer;
 
 /// Why a wait has not ended as it should.
 pub(crate) enum Broken {
@@ -91,6 +92,10 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
                 Ok(Err(status)) => Err(Broken::Refused(status)),
                 Err(gone) => Err(gone),
             },
+            Wait::Statistics(ask) => {
+                let made = async { if let Some(office) = &w.svc.stats_office { office.ask(ask).await } else { Answer::Busy } };
+                request.unless_gone(Box::pin(made)).await.map(|answer| memo.statistics = Some(answer))
+            }
         };
         match waited {
             Ok(()) => {}

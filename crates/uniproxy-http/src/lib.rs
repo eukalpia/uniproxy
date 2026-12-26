@@ -45,6 +45,7 @@ mod service;
 pub mod site_opts;
 #[cfg(test)]
 mod state_sizes;
+pub mod stats_page;
 mod stick;
 mod timeline;
 mod trace;

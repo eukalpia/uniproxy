@@ -12,6 +12,7 @@ mod run;
 mod server_socket;
 mod site_opts;
 mod spoe;
+mod stats_page;
 mod stick;
 
 use self::backend::{backend_tls, backends};
@@ -342,6 +343,9 @@ fn route(out: &mut String, r: &Route) {
     match &r.action {
         Action::Use(name) => {
             let _ = writeln!(out, "        use_route: {}", quote(&name.text));
+        }
+        Action::Stats(page) => {
+            let _ = writeln!(out, "        stats: {}", stats_page::page(page));
         }
         Action::Redirect(rd) => {
             let _ = writeln!(

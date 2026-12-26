@@ -15,6 +15,7 @@ mod budget;
 mod guard;
 mod pages;
 mod request;
+mod stats_page;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -124,6 +125,7 @@ impl Events for NoEvents {
 }
 
 pub use guard::HostNames;
+pub use stats_page::StatsKeeper;
 pub use uniproxy_api::events::MAX_EVENT_LINES;
 
 /// `run.anon_key`: the key of `set anon on` when a session gives none.

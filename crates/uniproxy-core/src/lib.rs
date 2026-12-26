@@ -28,6 +28,7 @@ pub mod path;
 pub mod pipe;
 pub mod proxy_protocol;
 pub mod sessions;
+pub mod stats_page;
 pub mod stick;
 pub mod stop;
 pub mod tcp;

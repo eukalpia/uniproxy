@@ -194,6 +194,11 @@ impl fmt::Debug for Registry {
 }
 
 impl Registry {
+    /// The names of the backends, in declaration order.
+    pub fn backend_names(&self) -> impl Iterator<Item = &str> {
+        self.backend_names.iter().map(String::as_str)
+    }
+
     /// How many threads count.
     pub fn threads(&self) -> usize {
         self.block.threads()

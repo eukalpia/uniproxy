@@ -92,6 +92,7 @@ mod server_socket;
 mod show_quic;
 mod show_sess;
 mod spoe;
+mod stats_page;
 mod stick_counters;
 mod stick_fetches;
 mod stick_rules;

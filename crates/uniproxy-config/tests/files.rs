@@ -243,7 +243,7 @@ fn site_short_form_refuses_server_keys_and_routes() {
 
 #[test]
 fn a_route_needs_to_files_or_redirect_and_names_all_three() {
-    one("sites:\n  example.com:\n    routes:\n      - path: /x/*\n", "config.yaml:4:9: маршрут должен содержать to, files, redirect или use_route");
+    one("sites:\n  example.com:\n    routes:\n      - path: /x/*\n", "config.yaml:4:9: маршрут должен содержать to, files, redirect, use_route или stats");
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn the_schema_has_files_on_routes_and_sites_and_refuses_server_keys_without_to()
     assert_eq!(defs["files"]["anyOf"][1]["required"], json!(["root"]));
 
     // A route needs to, files or redirect, and not both to and redirect.
-    assert!(defs["route"]["anyOf"].as_array().is_some_and(|a| a.len() == 3));
+    assert!(defs["route"]["anyOf"].as_array().is_some_and(|a| a.len() == 5));
     // A site has routes alone, or to and/or files.
     assert!(defs["site"]["oneOf"].as_array().is_some_and(|a| a.len() == 2));
 

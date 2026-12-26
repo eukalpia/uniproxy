@@ -22,7 +22,7 @@ use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet,
 use crate::fields::Room;
 use crate::files::{Quick, post_parts, send_file, send_parts};
 use crate::io::{self, WORTH_A_PIPE, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_soon, send, send_bytes};
-use crate::reply::{self, Halt, Over, OwnReply};
+use crate::reply::{self, Halt, Over, OwnReply, Shared};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
 use crate::timeline::Arrival;
@@ -582,7 +582,7 @@ impl<C: AsyncStream> Http1Out<'_, C> {
     async fn answer_shared(
         &mut self,
         response: Vec<u8>,
-        body: Option<Rc<[u8]>>,
+        body: Option<Shared>,
         head_only: bool,
         pace: &Pace,
     ) -> Result<(), Gone> {

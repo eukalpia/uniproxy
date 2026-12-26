@@ -19,6 +19,7 @@ use uniproxy_route::Router;
 use uniproxy_stick::{RateLimiter, StickKey};
 
 use crate::pool::IdlePool;
+use crate::stats_page::{Office, StatsRoute};
 
 mod build;
 
@@ -116,6 +117,8 @@ pub(crate) enum RouteRt {
     Redirect { to: String, code: u16 },
     /// Another route takes the request.
     Use(UseRoute),
+    /// The statistics page.
+    Stats(Box<StatsRoute>),
 }
 
 pub(crate) enum UseRoute {
@@ -129,7 +132,7 @@ impl RouteRt {
     pub(crate) fn proxy(&self) -> Option<&ProxyRoute> {
         match self {
             RouteRt::Proxy(p) => Some(p),
-            RouteRt::Redirect { .. } | RouteRt::Use(_) => None,
+            RouteRt::Redirect { .. } | RouteRt::Use(_) | RouteRt::Stats(_) => None,
         }
     }
 }
@@ -376,6 +379,8 @@ pub struct HttpService {
     pub(crate) route_rules: Vec<(uniproxy_rules::RuleSet, uniproxy_rules::RuleSet)>,
     /// Per route: implicit SPOE `on-server-session` rules (run once a backend connection opens).
     pub(crate) route_on_server: Vec<uniproxy_rules::RuleSet>,
+    /// Makes the statistics pages; `None`: no route has one.
+    pub(crate) stats_office: Option<Office>,
     /// The routes with `by_name`: those that a request may name.
     pub(crate) routes_for_requests: std::collections::HashMap<String, usize>,
     /// Per route: its `if` or `unless`.
@@ -413,6 +418,17 @@ impl HttpService {
     /// The spans that the collector has taken, and those that were dropped.
     pub fn trace_counts(&self) -> (u64, u64) {
         self.tracing.as_ref().map_or((0, 0), |t| (t.exporter().sent(), t.exporter().dropped()))
+    }
+
+    /// Whether a route is a statistics page: then somebody has to [`HttpService::show_statistics`].
+    pub fn has_statistics(&self) -> bool {
+        self.stats_office.is_some()
+    }
+
+    /// Who knows the servers, for the statistics pages. Until then they answer 503. Returns what the
+    /// operator should know.
+    pub fn show_statistics(&self, keeper: Arc<dyn uniproxy_core::stats_page::Keeper>) -> Result<Vec<String>, String> {
+        self.stats_office.as_ref().map_or_else(|| Ok(Vec::new()), |office| office.open(keeper))
     }
 
     /// The lookups of the `resolvers` sections, for `do-resolve`.
