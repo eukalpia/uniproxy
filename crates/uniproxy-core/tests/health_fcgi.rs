@@ -213,3 +213,28 @@ fn a_fastcgi_ping_with_a_24k_reply_passes_without_truncation() {
         assert!(s.is_up(), "a 24 KiB FastCGI STDOUT response within the 64 KiB cap must pass cleanly");
     });
 }
+
+/// It ends the request with a protocol status of its own, whatever it has written before.
+#[test]
+fn a_fastcgi_application_that_refuses_the_request_fails_the_check() {
+    for (status, passes) in [(0, true), (1, false), (2, false), (3, false)] {
+        rt::block_on(async move {
+            let l = StdListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let _ = s.read(&mut [0u8; 4096]);
+                let mut out = record(STDOUT, 1, b"Status: 200 OK\r\n\r\npong");
+                out.extend(record(END_REQUEST, 1, &[0, 0, 0, 0, status, 0, 0, 0]));
+                let _ = s.write_all(&out);
+                let _ = tx.send(HashMap::new());
+            });
+            let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
+            rt::spawn(run_checks(pool.clone(), Checks::alike(check("/ping", 200, fcgi_app()), 1)));
+            got(&rx).await;
+            rt::sleep(Duration::from_millis(100)).await;
+            assert_eq!(pool.servers()[0].is_up(), passes, "protocol status {status}");
+        });
+    }
+}

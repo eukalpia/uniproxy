@@ -77,6 +77,7 @@ impl<'a> ChecksBuilder<'a> {
             (None, None) => None,
         };
         let check = check.map(|mut c| {
+            c.links.iter_mut().for_each(|link| link.backend = self.backend.clone());
             c.backend = self.backend.clone();
             c
         });
