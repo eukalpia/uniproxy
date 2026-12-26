@@ -278,3 +278,17 @@ fn loggers_sections_and_log_to_names_carry_over() {
     let rules = &site(&cfg, "a.example.com").http_request;
     assert!(rules.iter().any(|r| r.text == "do-log profile p to audit"), "{rules:?}");
 }
+
+/// `no log` takes back all that `defaults` say of where the lines go, and as what.
+#[test]
+fn no_log_forgets_the_lists_and_the_profile() {
+    let src = "log-profile old\n    on any format old\nloggers audit\n    log 10.0.0.5:514 local1\ndefaults\n    mode http\n    log to audit\n    log 127.0.0.1:514 local0 profile old\n\
+               frontend web\n    bind :80\n    no log\n    log 127.0.0.2:514 local0\n    default_backend app\n\
+               frontend quiet\n    bind :81\n    no log\n    default_backend app\n\
+               backend app\n    server s1 10.0.0.1:80\n";
+    let (cfg, _) = ok(src);
+    let logs: Vec<_> = cfg.sites.iter().map(|s| s.log.clone().unwrap()).collect();
+    assert_eq!(logs[0].targets.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["127.0.0.2:514 local0"]);
+    assert!(logs[0].to.is_empty() && logs[0].format.is_none() && !logs[0].off, "{:?}", logs[0]);
+    assert!(logs[1].off && logs[1].to.is_empty(), "{:?}", logs[1]);
+}
