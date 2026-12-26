@@ -51,6 +51,11 @@ fn free_places_are_counted_unless_a_server_has_no_limit() {
     assert_eq!(all(&p, &names[1..3]), [Some(7), Some(-1)], "any number may wait");
     let p = pool(vec![limited(1, 3, 5), server(2)], true);
     assert_eq!(all(&p, &names[1..3]), [Some(-1), Some(-1)]);
+    // `set maxconn server` takes any number.
+    let p = pool(vec![limited(1, 3, 5), limited(2, 4, 6)], true);
+    p.servers().iter().for_each(|s| s.set_max_connections(u32::MAX));
+    let most = i64::from(u32::MAX);
+    assert_eq!(all(&p, &["be_conn_free", "connslots"]), [Some(2 * most), Some(2 * most + 11)]);
 }
 
 #[test]
