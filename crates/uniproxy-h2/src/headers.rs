@@ -20,6 +20,12 @@ pub enum MessageKind {
     Trailers,
 }
 
+/// Fields that carry a secret: nobody on the way may put them into a table that others share (RFC 7541 section
+/// 7.1.3, RFC 9204 section 7.1.3).
+pub fn is_secret(name: &[u8]) -> bool {
+    matches!(name, b"authorization" | b"cookie" | b"set-cookie" | b"proxy-authorization")
+}
+
 pub fn validate_fields<'a, I>(
     stream_id: StreamId,
     kind: MessageKind,

@@ -20,7 +20,7 @@ use uniproxy_h2::frame::{
     self, DEFAULT_MAX_FRAME_SIZE, EncodeError, Frame, MAX_FRAME_SIZE_LIMIT, MAX_WINDOW_SIZE,
     setting_id,
 };
-use uniproxy_h2::headers::{MessageKind, validate_fields};
+use uniproxy_h2::headers::{MessageKind, is_secret, validate_fields};
 use uniproxy_h2::hpack::{DecodeLimits, Decoder, Encoder, Indexing};
 use uniproxy_h2::preface::{CLIENT_PREFACE, check_client_preface};
 

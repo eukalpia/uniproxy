@@ -203,3 +203,20 @@ proptest! {
         prop_assert!(out.len() <= 16);
     }
 }
+
+/// RFC 9204 section 7.1.3: who passes them on may not put them into a table either.
+#[test]
+fn secrets_say_that_they_must_not_be_indexed() {
+    let line = |name: &[u8], value: &[u8]| {
+        let mut out = Vec::new();
+        encode_section([(name, value)], &mut out);
+        assert_eq!(decode_ok(&out), vec![(name.to_vec(), value.to_vec())]);
+        out[2]
+    };
+    for name in [&b"cookie"[..], b"set-cookie", b"authorization"] {
+        assert_eq!(line(name, b"secret") & 0xf0, 0x70, "a literal with the name from the table");
+    }
+    assert_eq!(line(b"proxy-authorization", b"secret") & 0xf0, 0x30, "a literal with its own name");
+    assert_eq!(line(b":path", b"/one") & 0xf0, 0x50);
+    assert_eq!(line(b"x-own", b"1") & 0xf0, 0x20);
+}

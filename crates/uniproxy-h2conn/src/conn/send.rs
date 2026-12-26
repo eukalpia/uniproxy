@@ -281,8 +281,5 @@ impl Connection {
 
 /// Fields that must not enter the shared dynamic table.
 fn indexing_for(name: &[u8]) -> Indexing {
-    match name {
-        b"authorization" | b"cookie" | b"set-cookie" | b"proxy-authorization" => Indexing::Never,
-        _ => Indexing::Incremental,
-    }
+    if is_secret(name) { Indexing::Never } else { Indexing::Incremental }
 }
