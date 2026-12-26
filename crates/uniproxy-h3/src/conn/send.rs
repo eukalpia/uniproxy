@@ -210,11 +210,7 @@ impl Connection {
     fn close_send(&mut self, stream: u64) {
         if let Some(Slot::Request(mut r)) = self.streams.remove(&stream) {
             r.send_open = false;
-            if r.is_done() {
-                self.forget(stream, &r);
-            } else {
-                self.streams.insert(stream, Slot::Request(r));
-            }
+            self.keep(stream, r);
         }
     }
 

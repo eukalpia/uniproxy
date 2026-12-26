@@ -232,3 +232,35 @@ fn heads_that_wait_for_their_end_are_bounded_together() {
     feed(&mut s, 12, begun, false, 0).unwrap();
     assert_eq!(drain_outputs(&mut s), []);
 }
+
+/// The trailers are the end of a request, also when the end of its stream does not come: the stream does not stay
+/// open for it, whichever of the two ways is over first.
+#[test]
+fn a_stream_does_not_wait_for_its_end_after_the_trailers() {
+    let bytes = request(&post(None), &[b"half"], true);
+    let trailers_at = request(&post(None), &[b"half"], false).len();
+    let answer = |s: &mut Connection| {
+        s.send_headers(0, &[(b":status", b"200")], true).unwrap();
+        drain_outputs(s)
+    };
+    let (mut s, events, _) = served(&bytes, false);
+    assert!(matches!(events.last(), Some(Event::Trailers { .. })), "{events:?}");
+    assert_eq!(s.open_streams(), 1, "the answer is still to come");
+    assert_eq!(answer(&mut s).last(), Some(&stop(ErrorCode::H3_NO_ERROR)));
+    assert_eq!(s.open_streams(), 0);
+    // The answer was first.
+    let (mut s, _, _) = served(&bytes[..trailers_at], false);
+    answer(&mut s);
+    assert_eq!(s.open_streams(), 1, "the body goes on");
+    feed(&mut s, 0, &bytes[trailers_at..], false, 0).unwrap();
+    assert!(matches!(s.poll_event(), Some(Event::Trailers { .. })));
+    assert_eq!(drain_outputs(&mut s), [stop(ErrorCode::H3_NO_ERROR)]);
+    assert_eq!((s.open_streams(), s.glitches()), (0, 0));
+    // The usual end, a moment later.
+    feed(&mut s, 0, &[], true, 0).unwrap();
+    assert_eq!((s.open_streams(), s.poll_event()), (0, None));
+    // With the end nothing has to be stopped.
+    let (mut s, _, _) = served(&bytes, true);
+    assert_eq!(answer(&mut s).iter().filter(|o| matches!(o, Output::StopSending { .. })).count(), 0);
+    assert_eq!(s.open_streams(), 0);
+}

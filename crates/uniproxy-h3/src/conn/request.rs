@@ -117,12 +117,8 @@ impl Connection {
             result = self.finish_request(stream, &mut req);
         }
         let failed = match result {
-            Ok(()) if req.is_done() => {
-                self.forget(stream, &req);
-                return Ok(());
-            }
             Ok(()) => {
-                self.streams.insert(stream, Slot::Request(req));
+                self.keep(stream, req);
                 return Ok(());
             }
             Err(failed) => failed,
@@ -137,6 +133,17 @@ impl Connection {
                 self.stream_error(stream, &req, code, notify, now)
             }
             Fail::TooLarge => self.answer_too_large(stream, &mut req, now),
+        }
+    }
+
+    /// Puts a request back into `streams`, unless nothing more is to come of it: both ways are over, or we have
+    /// said everything and the trailers have come. After these there is only the end of the stream, for which
+    /// nobody waits (RFC 9114 section 4.1).
+    pub(super) fn keep(&mut self, stream: u64, req: Box<Request>) {
+        if req.is_done() || (!req.send_open && req.end_emitted) {
+            self.cancel(stream, &req, ErrorCode::H3_NO_ERROR);
+        } else {
+            self.streams.insert(stream, Slot::Request(req));
         }
     }
 
