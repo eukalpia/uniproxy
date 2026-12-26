@@ -250,6 +250,33 @@ fn the_service_of_a_site_is_asked_whoever_sends_requests_to_its_routes() {
     });
 }
 
+/// A page hears of a visitor what a service has said, and nothing of a signature that was good.
+#[test]
+fn a_page_believes_no_visitor() {
+    rt::block_on(async {
+        let page = "<!--# if expr=\"$http_remote_user = admin\" -->all secrets<!--# endif --><!--# echo var=\"http_remote_user\" default=\"nobody\" -->|<!--# echo var=\"args\" -->|<!--# echo var=\"cookie_sign\" default=\"-\" -->";
+        let html = |body: &str| format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\n\r\n{body}", body.len()).into_bytes();
+        let b = backend(move |_| html(page));
+        let sso = backend(|s| format!("HTTP/1.1 200 OK\r\n{}content-length: 0\r\n\r\n", if s.header("cookie").is_some_and(|c| c.contains("anna")) { "remote-user: anna\r\n" } else { "" }).into_bytes());
+        let yaml = format!(
+            "sites:\n  a.test:\n    ssi: on\n    forward_auth: {{ route: sso, copy_headers: [Remote-User] }}\n    routes:\n      - {{ path: /link, to: [\"{b}\"], signed: {{ keys: {KEY} }} }}\n      - {{ path: /cookie, to: [\"{b}\"], signed: {{ keys: {KEY}, place: cookie }} }}\n      - {{ path: /own, to: [\"{b}\"], forward_auth: off }}\n      - {{ to: [\"{b}\"] }}\n  login.test:\n    routes:\n      - {{ name: sso, to: [\"{}\"] }}\n",
+            sso.addr,
+            b = b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || {
+            let of = |path: &str, fields: &str| text(&ask(p, path, &format!("remote-user: admin\r\nremote_user: admin\r\n{fields}"))).to_owned();
+            assert_eq!(of("/?a=1", ""), "nobody|a=1|-");
+            assert_eq!(of("/", "cookie: who=anna\r\n"), "anna||-");
+            assert_eq!(of("/own", ""), "nobody||-");
+            assert_eq!(of(&signed("/link?a=1", "sign", KEY), ""), "nobody|a=1|-");
+            let cookie = signed("/cookie", "sign", KEY).replace("/cookie?", "");
+            assert_eq!(of("/cookie", &format!("cookie: {cookie}; b=2\r\n")), "nobody||-");
+        })
+        .await;
+    });
+}
+
 #[test]
 fn a_body_is_as_large_as_both_sites_take() {
     rt::block_on(async {
