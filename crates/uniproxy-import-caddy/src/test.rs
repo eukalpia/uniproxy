@@ -58,7 +58,10 @@ impl Flow<'_, '_> {
             Part::Path(all) => self.paths(st, all, name, spot),
             Part::Host(all) => self.hosts(all, name, spot),
             Part::Method(all) => Some(Cond::of(Atom::new(&format!("method {}", patterns_of(all)), [Dep::Method]))),
-            Part::RemoteIp(all) => self.addresses(if self.cx.options.trusted.is_empty() { "src" } else { "fc_src" }, all, spot),
+            Part::RemoteIp(all) => {
+                let peer = self.cx.peer();
+                self.addresses(peer, all, spot)
+            }
             Part::ClientIp(all) => self.addresses("src", all, spot),
             Part::Header(field, values) => {
                 let sample = Sample::new(format!("req.fhdr({})", arg(field)), [Dep::Header(field.to_ascii_lowercase())]);
@@ -180,7 +183,7 @@ impl Flow<'_, '_> {
 
     fn addresses(&mut self, of: &str, all: &[String], spot: &Spot) -> Option<Cond> {
         match ranges(all) {
-            Ok(nets) => Some(Cond::of(Atom::new(&format!("{of} {}", nets.join(" ")), []))),
+            Ok(nets) => Some(Cond::of(Atom::new(&format!("{of} -m ip {}", nets.join(" ")), []))),
             Err(word) => {
                 spot.error(self.cx.diags, format!("\"{word}\" — не адрес и не диапазон адресов"));
                 None

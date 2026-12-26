@@ -10,7 +10,7 @@ use crate::lexer::{Bad, Token};
 const DEEPEST: usize = 48;
 
 /// Where something is written: the line of the Caddyfile, and the place in a file that this line imports.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Spot {
     pub line: usize,
     pub inner: Option<Rc<str>>,

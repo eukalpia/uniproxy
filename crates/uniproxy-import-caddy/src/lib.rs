@@ -63,7 +63,10 @@ pub fn convert(src: &str, file_name: &str, place: &dyn Place) -> Conversion {
     };
     let mut lines = Vec::new();
     lines_of(&source.options, &mut lines);
-    lines_of(&source.sites, &mut lines);
+    for site in &source.sites {
+        lines.push(Line { line: site.spot.line, words: site.words.iter().map(|w| w.text.as_str()).collect(), no_keyword: true, ..Line::default() });
+        lines_of(site.body(), &mut lines);
+    }
     source.named_routes.values().for_each(|route| lines_of(route.body(), &mut lines));
     output::finish(file_name, &body, diags, &lines)
 }
@@ -76,7 +79,7 @@ fn lines_of<'a>(all: &'a [Stmt], out: &mut Vec<Line<'a>>) {
 }
 
 fn body(source: &source::Source, place: &dyn Place, diags: &mut Diags) -> Option<String> {
-    let mut cx = Cx { diags, place, options: Default::default(), order: Default::default(), named_routes: source.named_routes.clone(), lists: Vec::new(), steps: 0, names: 0, said: Vec::new() };
+    let mut cx = Cx { diags, place, options: Default::default(), order: Default::default(), named_routes: source.named_routes.clone(), lists: Vec::new(), steps: 0, names: 0, wants_peer: false, reached: Default::default(), said: Vec::new() };
     options::read(&mut cx, &source.options);
     options::trust_of_proxies(&mut cx, &source.sites);
     if source.sites.is_empty() {

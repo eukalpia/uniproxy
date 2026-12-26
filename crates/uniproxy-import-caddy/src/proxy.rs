@@ -537,8 +537,8 @@ impl Flow<'_, '_> {
         Some(keys)
     }
 
-    pub fn to_of(&mut self, said_servers: &[Upstream], spot: &Spot) -> Option<String> {
-        self.to(&Said { servers: said_servers.to_vec(), ..Said::default() }, spot)
+    pub fn servers_yaml(&mut self, servers: &[Upstream], spot: &Spot) -> Option<String> {
+        self.to(&Said { servers: servers.to_vec(), ..Said::default() }, spot)
     }
 
     fn to(&mut self, said: &Said, spot: &Spot) -> Option<String> {

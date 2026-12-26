@@ -45,10 +45,6 @@ impl Format {
             text => word(text),
         }
     }
-
-    pub fn of_text(text: &str) -> Format {
-        Format { text: literal(text), plain: Some(text.to_owned()), deps: Deps::new() }
-    }
 }
 
 /// A piece of a text.
@@ -182,8 +178,8 @@ impl Flow<'_, '_> {
             ("header", field) if !field.is_empty() => Sample::new(format!("req.fhdr({})", arg(field)), [header(field)]),
             ("cookie", cookie) if !cookie.is_empty() => Sample::new(format!("req.cook({})", arg(cookie)), [header("cookie")]),
             // The connection itself; behind trusted proxies `src` is who they say.
-            ("remote_host", "") => Sample::fixed(if self.cx.options.trusted.is_empty() { "src" } else { "fc_src" }),
-            ("remote_port", "") => Sample::fixed(if self.cx.options.trusted.is_empty() { "src_port" } else { "fc_src_port" }),
+            ("remote_host", "") => Sample::fixed(self.cx.peer()),
+            ("remote_port", "") if self.cx.options.trusted.is_empty() => Sample::fixed("src_port"),
             ("server_port", "") => Sample::fixed("dst_port"),
             ("orig_uri", part @ ("" | "path" | "query")) => {
                 self.site.wants_original = true;

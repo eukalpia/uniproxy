@@ -293,7 +293,13 @@ impl Reader<'_> {
 
     /// The line with the arguments of its `import` in it. `Some(None)`: it was `{block}`, and `out` has that.
     fn with_args(&mut self, mut stmt: Stmt, scope: &Scope<'_>, out: &mut Vec<Stmt>) -> Option<Option<Stmt>> {
-        let Some(args) = scope.args else { return Some(Some(stmt)) };
+        let Some(args) = scope.args else {
+            if stmt.words.iter().any(|w| ["{args[", "{args.", "{block}", "{blocks."].iter().any(|p| w.text.contains(p))) {
+                stmt.spot.error(self.diags, "{args[…]} и {block} бывают только в том, что вставляет import");
+                return None;
+            }
+            return Some(Some(stmt));
+        };
         if let [only] = stmt.words.as_slice()
             && stmt.block.is_none()
             && only.plain

@@ -82,7 +82,7 @@ impl Flow<'_, '_> {
     }
 
     fn app_route(&mut self, st: State, app: App, with_files: bool, spot: &Spot) {
-        let Some(to) = self.to_of(&app.servers, spot) else { return };
+        let Some(to) = self.servers_yaml(&app.servers, spot) else { return };
         let own = app.root.clone();
         self.with_root(st, &own, spot, |flow, mut st, root| {
             if !root.starts_with('/') {

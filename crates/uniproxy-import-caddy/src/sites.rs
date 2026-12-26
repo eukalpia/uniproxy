@@ -54,6 +54,13 @@ impl Place {
     }
 }
 
+/// An address of `listen.more` with its hosts and their blocks.
+struct More {
+    name: String,
+    place: Place,
+    hosts: Vec<(String, usize)>,
+}
+
 /// The blocks that make a site: that for clients without TLS, and that for the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 struct Made {
@@ -62,6 +69,9 @@ struct Made {
     /// Clients without TLS are not sent to HTTPS, and there is nothing for them.
     alone: bool,
 }
+
+/// The rule that keeps the address of a connection before the request says who it is for.
+const PEER: &str = "session set-var(sess.peer) src";
 
 /// Everything that the sites give.
 #[derive(Debug, Default)]
@@ -110,6 +120,10 @@ fn block(cx: &mut Cx<'_>, stmt: &Stmt, shared: &mut Shared) -> Option<Block> {
                 return None;
             }
         }
+    }
+    if addresses.is_empty() {
+        stmt.spot.error(cx.diags, "у сайта нет адреса");
+        return None;
     }
     let mut out = Block { addresses, binds: cx.options.default_bind.clone(), tls: Tls::default(), has_tls: false, log: None, errors: Vec::new(), items: Vec::new(), spot: stmt.spot.clone() };
     out.tls.acme = Acme { email: cx.options.email.clone(), ca: cx.options.acme_ca.clone(), profile: None, curve: cx.options.key_curve };
@@ -192,17 +206,20 @@ impl Sites<'_, '_> {
             }
         }
         let main: Vec<(String, Made)> = self.main_sites(http.as_ref(), https.as_ref());
-        let more: Vec<(String, Place, Vec<(String, usize)>)> = self
+        let more: Vec<More> = self
             .hosts
             .iter()
             .filter(|(p, _)| Some(*p) != http.as_ref() && Some(*p) != https.as_ref())
             .enumerate()
-            .map(|(i, (p, hosts))| (format!("port_{}{}", p.port, if self.hosts.keys().filter(|q| q.port == p.port).count() > 1 { format!("_{i}") } else { String::new() }), p.clone(), hosts.clone()))
+            .map(|(i, (p, hosts))| {
+                let is_only = self.hosts.keys().filter(|q| q.port == p.port).count() == 1;
+                let name = if is_only { format!("port_{}", p.port) } else { format!("port_{}_{i}", p.port) };
+                More { name, place: p.clone(), hosts: hosts.clone() }
+            })
             .collect();
 
-        self.listen(http.as_ref(), https.as_ref(), &more);
         let mut all: Vec<(String, Made)> = main;
-        for (name, place, hosts) in &more {
+        for More { name, place, hosts } in &more {
             all.extend(hosts.iter().map(|(host, i)| (format!("{host}@{name}"), if place.tls { Made { tls: Some(*i), ..Made::default() } } else { Made { plain: Some(*i), ..Made::default() } })));
         }
         self.logs();
@@ -237,7 +254,29 @@ impl Sites<'_, '_> {
         if let (Some(_), true) = (&https, options.redirects) {
             self.redirects(&more, &all, options.http_port);
         }
+        self.unreached();
         self.tls_keys(http.is_some());
+        self.listen(http.as_ref(), https.as_ref(), &more);
+    }
+
+    /// Tells of the directives that no request comes to: Caddy does not run them either.
+    fn unreached(&mut self) {
+        // (An error has cut the way short.)
+        if self.cx.diags.has_errors() {
+            return;
+        }
+        for block in &self.blocks {
+            // What `php_fastcgi` leaves to it is in its route.
+            let has_php = block.items.iter().any(|i| i.name == "php_fastcgi");
+            let mut left: Vec<&Item> = block.items.iter().collect();
+            while let Some(item) = left.pop() {
+                if self.cx.reached.contains(&(item.name.clone(), item.spot().clone())) {
+                    left.extend(&item.inner);
+                } else if !(has_php && item.name == "file_server") {
+                    item.spot().warn(self.cx.diags, format!("{}: сюда запрос не доходит, раньше отвечает другая директива (порядок у Caddy свой, а не тот, что в файле). В Caddy строка тоже не действует", item.stmt.name()));
+                }
+            }
+        }
     }
 
     /// The hosts of the main addresses, and the blocks of each.
@@ -259,30 +298,35 @@ impl Sites<'_, '_> {
         out
     }
 
-    fn listen(&mut self, http: Option<&Place>, https: Option<&Place>, more: &[(String, Place, Vec<(String, usize)>)]) {
+    fn listen(&mut self, http: Option<&Place>, https: Option<&Place>, more: &[More]) {
         let options = &self.cx.options;
         let trust = options.proxy_protocol.as_ref().map(|from| match from.as_slice() {
             [] => "proxy_protocol: accept".to_owned(),
             from => format!("proxy_protocol: {{from: [{}]}}", from.iter().map(|n| quote(n)).collect::<Vec<_>>().join(", ")),
         });
-        let value = |place: &Place, tls: bool| {
+        let peer = self.cx.wants_peer;
+        let value = |place: &Place, tls: bool, is_more: bool| {
             let mut keys = vec![format!("address: {}", place.yaml())];
             keys.extend(tls.then(|| "tls: true".to_owned()));
             keys.extend(trust.clone());
+            keys.extend((is_more && peer).then(|| format!("tcp_request: [{}]", quote(PEER))));
             if keys.len() == 1 { place.yaml() } else { format!("{{{}}}", keys.join(", ")) }
         };
         let out = &mut self.out.listen;
         out.push_str("listen:\n");
-        let _ = writeln!(out, "  http: {}", http.map_or("off".into(), |p| value(p, false)));
-        let _ = writeln!(out, "  https: {}", https.map_or("off".into(), |p| value(p, false)));
+        let _ = writeln!(out, "  http: {}", http.map_or("off".into(), |p| value(p, false, false)));
+        let _ = writeln!(out, "  https: {}", https.map_or("off".into(), |p| value(p, false, false)));
         let is_socket = https.is_some_and(|p| p.binds.iter().any(|b| b.starts_with("unix")));
         if https.is_some() && options.http3 && !is_socket && options.proxy_protocol.is_none() {
             out.push_str("  http3: on\n");
         }
+        if peer {
+            let _ = writeln!(out, "  tcp_request:\n    - {}", quote(PEER));
+        }
         if !more.is_empty() {
             out.push_str("  more:\n");
-            for (name, place, _) in more {
-                let _ = writeln!(out, "    {name}: {}", value(place, place.tls));
+            for More { name, place, .. } in more {
+                let _ = writeln!(out, "    {name}: {}", value(place, place.tls, true));
             }
         }
     }
@@ -395,9 +439,9 @@ impl Sites<'_, '_> {
     }
 
     /// Sites on other ports with TLS: their clients come to port 80 as well, and are sent there.
-    fn redirects(&mut self, more: &[(String, Place, Vec<(String, usize)>)], all: &[(String, Made)], http_port: u16) {
+    fn redirects(&mut self, more: &[More], all: &[(String, Made)], http_port: u16) {
         let mut done: Vec<String> = Vec::new();
-        for (_, place, hosts) in more.iter().filter(|(_, p, _)| p.tls) {
+        for More { place, hosts, .. } in more.iter().filter(|m| m.place.tls) {
             for (host, _) in hosts {
                 if host == "*" || done.contains(host) || all.iter().any(|(key, _)| key == host) {
                     continue;
@@ -482,8 +526,9 @@ fn first_rules(cx: &mut Cx<'_>, site: &crate::flow::SiteOut, made: Made, spot: &
     let mut push = |text: String, cond: Cond| out.push(Rule { text, cond, changes: Deps::new(), spot: spot.clone() });
     // Who the client is, when a trusted proxy says it in a field of its own. The best of them speaks last.
     if !cx.options.trusted.is_empty() {
-        for name in cx.options.ip_headers.iter().rev().filter(|n| !n.eq_ignore_ascii_case("x-forwarded-for")) {
-            let trusted = Atom::new(&format!("fc_src {}", cx.options.trusted.join(" ")), []);
+        for name in cx.options.ip_headers.clone().iter().rev().filter(|n| !n.eq_ignore_ascii_case("x-forwarded-for")) {
+            let peer = cx.peer();
+            let trusted = Atom::new(&format!("{peer} -m ip {}", cx.options.trusted.join(" ")), []);
             let given = Atom::new(&format!("req.hdr({name}) -m found"), []);
             if let Ok(cond) = Cond::of(trusted).and(&Cond::of(given)) {
                 push(format!("set-src req.hdr_ip({name})"), cond);

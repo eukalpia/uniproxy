@@ -11,7 +11,7 @@
 //! run. Then the way up to there is moved to the rules of the site ([`Flow::lift`]), under a mark that says which
 //! requests are on it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use uniproxy_import_base::diag::Diags;
@@ -45,11 +45,24 @@ pub struct Cx<'a> {
     pub steps: usize,
     /// How many routes have been named: a name is unique in the whole configuration.
     pub names: usize,
+    /// The address of the connection itself is asked for: behind trusted proxies `src` is who they say.
+    pub wants_peer: bool,
+    /// The directives that some request comes to.
+    pub reached: HashSet<(String, Spot)>,
     /// What is to be said once has been said.
     pub said: Vec<&'static str>,
 }
 
 impl Cx<'_> {
+    /// The sample with the address that a connection comes from, whoever it speaks for.
+    pub fn peer(&mut self) -> &'static str {
+        if self.options.trusted.is_empty() {
+            return "src";
+        }
+        self.wants_peer = true;
+        "var(sess.peer)"
+    }
+
     pub fn once(&mut self, spot: &Spot, text: &'static str) {
         if !self.said.contains(&text) {
             self.said.push(text);
@@ -243,13 +256,15 @@ pub struct Flow<'a, 'b> {
     pub unanswered: Vec<Cond>,
     /// The last directive on the way.
     last: Spot,
+    /// Rules of the site answer some requests.
+    pub answered: bool,
     /// An error has ended the walk.
     pub stopped: bool,
 }
 
 impl<'a, 'b> Flow<'a, 'b> {
     pub fn new(cx: &'b mut Cx<'a>) -> Flow<'a, 'b> {
-        Flow { cx, site: SiteOut::default(), mapped: HashMap::new(), vars: 0, owned: Vec::new(), blocks: 0, unanswered: Vec::new(), last: Spot::default(), stopped: false }
+        Flow { cx, site: SiteOut::default(), mapped: HashMap::new(), vars: 0, owned: Vec::new(), blocks: 0, unanswered: Vec::new(), last: Spot::default(), answered: false, stopped: false }
     }
 
     /// All directives of a site.
@@ -345,16 +360,17 @@ impl<'a, 'b> Flow<'a, 'b> {
             }
         }
         let here = Cond::of(here);
-        for rule in std::mem::take(&mut st.pending) {
-            let cond = here.and(&rule.cond);
-            let cond = self.sane(cond, &rule.spot)?;
-            self.site.request.push(Rule { cond, ..rule });
-        }
         // An answer of these rules comes without a route: the headers are the site's as well.
         for op in std::mem::take(&mut st.heads) {
             let cond = here.and(&op.cond);
             let cond = self.sane(cond, &op.spot)?;
             self.site.heads.push(HeadOp { cond, ..op });
+        }
+        for rule in std::mem::take(&mut st.pending) {
+            let cond = here.and(&rule.cond);
+            let cond = self.sane(cond, &rule.spot)?;
+            let text = self.marked_for_site(rule.text);
+            self.site.request.push(Rule { text, cond, ..rule });
         }
         st.cond = here;
         Some(())
@@ -395,6 +411,7 @@ impl<'a, 'b> Flow<'a, 'b> {
                 return;
             }
             self.last = item.spot().clone();
+            self.cx.reached.insert((item.name.clone(), self.last.clone()));
             let after = Rest { items: &items[i + 1..], handled, next };
             match item.name.as_str() {
                 "handle" if handled => {}

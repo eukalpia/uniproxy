@@ -74,6 +74,10 @@ fn is_by_route(op: &HeadOp) -> bool {
     matches!(class(&op.name), Class::Single | Class::Cache) && op.op != Op::Delete
 }
 
+/// The variables that say that a rule of the site has answered, or one of a route.
+const ANSWERED: &str = "txn.answered";
+const ANSWERED_IN_ROUTE: &str = "txn.answered_here";
+
 /// Fields that frame a message or belong to the connection: nobody but the proxy writes them.
 fn is_framing(name: &str) -> bool {
     ["connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "trailer", "proxy-connection"].iter().any(|n| n.eq_ignore_ascii_case(name))
@@ -355,6 +359,9 @@ impl Flow<'_, '_> {
             special.iter_mut().for_each(|r| r.cond = r.cond.and(&found).unwrap_or_else(|_| r.cond.clone()));
         }
         if kind == Kind::Own { after.extend(special) } else { response.extend(special) }
+        if kind != Kind::Own && st.pending.iter().any(|r| r.text.contains(ANSWERED_IN_ROUTE)) {
+            after.extend(of_answers(&single, ANSWERED_IN_ROUTE));
+        }
         // What the route has been chosen by need not be asked again.
         for list in [&mut response, &mut after] {
             list.retain_mut(|rule: &mut Rule| {
@@ -365,10 +372,33 @@ impl Flow<'_, '_> {
         (request, response, after)
     }
 
+    /// A rule is about to answer the requests of `cond`: those on the answer of a server or a file, with the
+    /// fields that each route writes by itself, will not run.
+    pub fn mark_answer(&mut self, st: &mut State, cond: Cond, spot: &Spot) {
+        if self.site.heads.iter().chain(&st.heads).any(is_by_route) {
+            self.answered |= st.at_site;
+            let var = if st.at_site { ANSWERED } else { ANSWERED_IN_ROUTE };
+            self.rule(st, format!("set-var({var}) bool(true)"), cond, [], spot);
+        }
+    }
+
+    /// The text of a rule of a route that becomes one of the site.
+    pub fn marked_for_site(&mut self, text: String) -> String {
+        if !text.contains(ANSWERED_IN_ROUTE) {
+            return text;
+        }
+        self.answered = true;
+        text.replace(ANSWERED_IN_ROUTE, ANSWERED)
+    }
+
     /// The rules of the site for the fields that all of its routes have.
     pub fn site_heads(&mut self) {
         let all: Vec<HeadOp> = self.site.heads.iter().filter(|op| !is_by_route(op)).cloned().collect();
         self.site.after = rules(&all, Kind::Proxy, &self.owned);
+        if self.answered {
+            let single: Vec<HeadOp> = self.site.heads.iter().filter(|op| is_by_route(op)).cloned().collect();
+            self.site.after.extend(of_answers(&single, ANSWERED));
+        }
     }
 
     /// The value of a field that is written for all answers from here, if it is a text and the same for all.
@@ -379,6 +409,12 @@ impl Flow<'_, '_> {
             _ => None,
         }
     }
+}
+
+/// The rules for the answers that `var` tells of.
+fn of_answers(ops: &[HeadOp], var: &str) -> Vec<Rule> {
+    let answered = Cond::of(Atom::is_set(var));
+    rules(ops, Kind::Own, &[]).into_iter().map(|r| Rule { cond: r.cond.and(&answered).unwrap_or(r.cond), ..r }).collect()
 }
 
 /// Whether what is written about `pattern` is about the field `name`.

@@ -86,20 +86,13 @@ impl Flow<'_, '_> {
             spot.error(self.cx.diags, "ответ после file_server с pass_thru или с матчером file не переносится: за файлами может стоять только reverse_proxy");
             return None;
         }
+        self.mark_answer(&mut st, cond.clone(), spot);
         self.rule(&mut st, rule, cond, [], spot);
         if ends {
             self.end(st, Action::Nothing, Kind::Own, spot);
             return None;
         }
         Some(st)
-    }
-
-    /// The fields that Caddy has written before it answers by itself, and that the rules on answers leave to each
-    /// route: an answer to some requests of a site has none.
-    fn lasting(&self, st: &State) -> String {
-        let all = ["Cache-Control", "Expires", "ETag", "Last-Modified", "Retry-After", "Content-Disposition", "Content-Language", "Location"];
-        let of = |name: &&str| self.written(st, name).map(|value| format!(" hdr {name} {}", Format::of_text(&value).word()));
-        if st.at_site { all.iter().filter_map(of).collect() } else { String::new() }
     }
 
     fn respond(&mut self, item: &Item, cond: Cond, mut st: State) -> Option<State> {
@@ -147,11 +140,10 @@ impl Flow<'_, '_> {
             let format = self.format(&mut st, &body, &spot)?;
             rule.push_str(&format!(" content-type {}", word(&kind)));
             match &format.plain {
-                Some(text) => rule.push_str(&format!(" string {}", one_word(text))),
-                None => rule.push_str(&format!(" lf-string {}", format.word())),
+                Some(text) if !matches!(text.as_str(), "if" | "unless") => rule.push_str(&format!(" string {}", word(text))),
+                _ => rule.push_str(&format!(" lf-string {}", format.word())),
             }
         }
-        rule.push_str(&self.lasting(&st));
         self.answer(st, rule, cond, &spot)
     }
 
@@ -184,7 +176,6 @@ impl Flow<'_, '_> {
             }
         };
         let target = self.format(&mut st, to, &spot)?;
-        let extra = self.lasting(&st);
         let rule = match code {
             "html" => {
                 let Some(to) = &target.plain else {
@@ -193,7 +184,7 @@ impl Flow<'_, '_> {
                 };
                 let safe: String = to.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
                 let page = format!("<!DOCTYPE html>\n<html><head><title>Redirecting...</title><meta http-equiv=\"refresh\" content=\"0; URL='{safe}'\"></head><body>Redirecting to <a href=\"{safe}\">{safe}</a>...</body></html>\n");
-                format!("return status 200 content-type \"text/html; charset=utf-8\" string {}{extra}", one_word(&page))
+                format!("return status 200 content-type \"text/html; charset=utf-8\" string {}", word(&page))
             }
             code => {
                 let code = match code {
@@ -202,8 +193,8 @@ impl Flow<'_, '_> {
                     code => code.parse::<u16>().unwrap_or(0),
                 };
                 match code {
-                    301 | 302 | 303 | 307 | 308 if extra.is_empty() => format!("redirect location {} code {code}", target.word()),
-                    300..=399 | 401 => format!("return status {code} hdr Location {}{extra}", target.word()),
+                    301 | 302 | 303 | 307 | 308 => format!("redirect location {} code {code}", target.word()),
+                    300..=399 | 401 => format!("return status {code} hdr Location {}", target.word()),
                     _ => {
                         spot.error(self.cx.diags, "redir: код — 3xx, 401, permanent, temporary или html");
                         return None;
@@ -579,14 +570,6 @@ fn escaped(text: &str) -> String {
         }
     }
     out
-}
-
-/// A text that is no format, as one word that does not begin a condition.
-fn one_word(text: &str) -> String {
-    match text {
-        "if" | "unless" => format!("\"{text}\""),
-        text => word(text),
-    }
 }
 
 /// `10MB`, `2GiB`, `512`: units of a thousand, and those with an `i` of 1024.

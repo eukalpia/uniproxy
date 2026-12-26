@@ -113,7 +113,7 @@ impl Flow<'_, '_> {
         if !uri.starts_with('/') {
             return spot.error(self.cx.diags, "forward_auth uri: путь начинается с /");
         }
-        let Some(to) = self.to_of(&servers, &spot) else { return };
+        let Some(to) = self.servers_yaml(&servers, &spot) else { return };
         let cond = self.kept(st, cond, &spot);
         // What stands before the question is done before it.
         if !st.pending.is_empty() && self.settle(st, &spot).is_none() {
@@ -127,7 +127,8 @@ impl Flow<'_, '_> {
             name
         });
         let copied: Vec<String> = copied.iter().map(|c| quote(c)).collect();
-        let value = format!("{{route: {}, uri: {}, copy_headers: [{}]}}", quote(&name), quote(&uri), copied.join(", "));
+        let copied = if copied.is_empty() { String::new() } else { format!(", copy_headers: [{}]", copied.join(", ")) };
+        let value = format!("{{route: {}, uri: {}{copied}}}", quote(&name), quote(&uri));
         st.asked.push((cond, Asked { value, renamed, spot }));
         st.at_site = false;
     }

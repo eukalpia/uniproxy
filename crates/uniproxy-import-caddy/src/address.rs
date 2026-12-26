@@ -45,6 +45,13 @@ pub fn parse(text: &str) -> Result<Address, String> {
     if !host.is_ascii() {
         return Err(format!("адрес {text}: имя не латиницей пишется в punycode (xn--…)"));
     }
+    let is_label = |l: &&str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !matches!(host.as_str(), "" | "*") && (host.len() > 253 || !labels.iter().skip(usize::from(labels[0] == "*")).all(is_label)) {
+        return Err(format!("адрес {text}: \"{host}\" — не имя хоста"));
+    }
+    if host == "import" {
+        return Err("сайт import: так в конфигурации UniProxy зовётся вставка сниппета".into());
+    }
     Ok(Address { https, host: if host.is_empty() { "*".into() } else { host }, port })
 }
 
@@ -95,7 +102,7 @@ mod tests {
             assert_eq!((a.host.as_str(), a.place(&options, false)), (host, (port, tls)), "{text}");
         }
         assert_eq!(parse(":8443").unwrap().place(&options, true), (8443, true));
-        for text in ["", "a.com/b", "ftp://a", "a:0", "a:x", "a.*.com", "x*.com", "[::1]:80", "{host}"] {
+        for text in ["", "a.com/b", "ftp://a", "a:0", "a:x", "a.*.com", "x*.com", "[::1]:80", "{host}", "a_b.com", "-a.com", "a..com", "$x"] {
             assert!(parse(text).is_err(), "{text}");
         }
     }
