@@ -29,10 +29,8 @@ fn proxy(answer: &'static [u8]) -> (SocketAddr, Receiver<Vec<u8>>) {
             while (request.len() < 9 || request.last() != Some(&0)) && client.read_exact(&mut byte).is_ok() {
                 request.push(byte[0]);
             }
-            if !answer.is_empty() {
-                client.write_all(answer).unwrap();
-            }
-            client.shutdown(Shutdown::Write).unwrap();
+            // (A check that has seen enough closes at once, and then there is nobody to tell.)
+            let _ = client.write_all(answer).and_then(|()| client.shutdown(Shutdown::Write));
             if tell.send(request).is_err() {
                 break;
             }
