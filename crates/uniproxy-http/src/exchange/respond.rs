@@ -348,6 +348,7 @@ pub(super) async fn respond<O: Outlet>(
         upgrade,
         alt_svc: if upgrade { None } else { plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten() },
         varies,
+        goes_on: kind == BodyKind::Length(0) && shown_kind == kind && coding.is_none() && server.goes_on(),
     };
     let close_client = shown.close;
     // What is for one client is not stored. Nor is an answer that nobody can tell from a cut one, or whose head does
@@ -360,7 +361,7 @@ pub(super) async fn respond<O: Outlet>(
     // What the cache keeps is the response before `http-after-response`, as HAProxy's cache-store
     // (which runs among the http-response rules) keeps it.
     let mut writer = None;
-    let length = Digits::of(if let BodyKind::Length(n) = shown.body { n } else { 0 });
+    let length = Digits::of(if let (BodyKind::Length(n), Some(_)) = (shown.body, &ticket) { n } else { 0 });
     match (ticket, plan.lead.take()) {
         (Some(ticket), lead) if renews => {
             let mut fields = stored_fields(&shown, &length);

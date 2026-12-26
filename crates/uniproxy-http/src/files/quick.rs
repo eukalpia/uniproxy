@@ -49,7 +49,7 @@ impl Quick {
         let headers = room.hold(std::iter::once(Header { name: b"date", value: &date }).chain(of_file));
         let resp = Response { version: Version::Http11, status: whole.status, reason: b"OK", headers };
         let body = BodyKind::Length(whole.len);
-        response_head(&Head { resp, rules, body, keep_length: None, close, upgrade: false, alt_svc, varies: false }, out);
+        response_head(&Head { resp, rules, body, keep_length: None, close, upgrade: false, alt_svc, varies: false, goes_on: false }, out);
         // (Unless a rule has taken the date away, or has put one there.)
         if !close && let Some(at) = memchr::memmem::find(out, &date) {
             *ready.borrow_mut() = Some(Ready { bytes: out.as_slice().into(), date: at });

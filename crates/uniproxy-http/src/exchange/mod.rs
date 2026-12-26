@@ -273,6 +273,8 @@ pub(crate) struct Head<'a> {
     pub alt_svc: Option<&'a [u8]>,
     /// Whether it is compressed depends on `Accept-Encoding`.
     pub varies: bool,
+    /// Behind an empty body trailers may follow.
+    pub goes_on: bool,
 }
 
 impl<'a> Head<'a> {

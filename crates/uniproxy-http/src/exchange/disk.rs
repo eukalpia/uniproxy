@@ -229,6 +229,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         upgrade: false,
         alt_svc: plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten(),
         varies,
+        goes_on: false,
     };
     let open = !shown.close;
     out.start(&shown).map_err(|()| Fail::Answer(500, "ID"))?;
