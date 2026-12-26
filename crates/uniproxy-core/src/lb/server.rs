@@ -1,7 +1,7 @@
 //! A backend server: weight, admin state, health and the connection count.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed, fence};
 
@@ -144,8 +144,8 @@ pub struct Server {
     /// `health stopping`: no new clients, while those that are meant for it still come (as HAProxy's
     /// `SRV_ST_STOPPING`). A tracking server takes it from the server it follows.
     pub(super) stopping: AtomicBool,
-    /// Serializes the changes of this server (see [`Server::change`]). Only taken by `change`, and
-    /// never while another server's lock is wanted: tracking is a tree.
+    /// Serializes the changes of this server (see [`Server::change`]). Who has it may want that of a
+    /// server which tracks this one, and never the other way round: tracking is a tree.
     changing: Mutex<()>,
     /// How many wait for this server and no other.
     pub(super) own_queue: Length,
@@ -600,12 +600,17 @@ impl Server {
         });
     }
 
+    /// The right to change its state.
+    pub(super) fn turn(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Changes the state with `how`, and does all that follows from it. One change at a time: the state
     /// before `how` is the one that the transitions are judged by, so two changes must not read it
     /// in between each other's writes (a short down that another thread has already undone would
     /// otherwise end no sessions).
     pub(super) fn change<T>(&self, how: impl FnOnce() -> T) -> T {
-        let _turn = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = self.turn();
         let (was_up, was_in_service) = (self.is_up(), self.takes_its_own());
         let (was_usable, was_in_maintenance) = (self.usable(), self.admin_state() == AdminState::Maint);
         let done = how();

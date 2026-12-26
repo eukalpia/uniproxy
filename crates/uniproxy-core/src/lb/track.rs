@@ -36,8 +36,12 @@ impl Server {
             cur = next.tracked.get().cloned();
         }
         if self.tracked.set(target.clone()).is_ok() {
-            target.followers().push(Arc::downgrade(self));
-            target.pass_on(true);
+            let mut followers = target.followers();
+            // Servers come and go: those that have gone are not kept for as long as this one lives.
+            followers.retain(|f| f.strong_count() > 0);
+            followers.push(Arc::downgrade(self));
+            drop(followers);
+            target.pass_on_quietly();
         }
     }
 
@@ -51,22 +55,51 @@ impl Server {
     }
 
     /// Gives the state to the servers that track this one: up or down, and draining or in
-    /// maintenance. The lock is held until they have it, so that of two threads which change the
-    /// state the one that reads it last is the one that gives it last. `quiet`: at the start,
+    /// maintenance. Its [turn](Server::turn) is held until they have it, so that of two threads which
+    /// change the state the one that reads it last is the one that gives it last. `quiet`: at the start,
     /// where it does not count as a change.
     pub(super) fn pass_on(&self, quiet: bool) {
-        for f in self.followers().iter().filter_map(Weak::upgrade) {
+        // Out of the list first. A follower that is back looks at the servers of its pool, and whoever
+        // removes one of those has them locked and looks at this list.
+        let followers: Vec<Arc<Server>> = self.followers().iter().filter_map(Weak::upgrade).collect();
+        for f in followers {
             let take = || {
                 f.up.store(self.is_up(), Relaxed);
                 f.inherited_admin.store(self.admin_state() as u8, Relaxed);
                 f.stopping.store(self.is_stopping(), Relaxed);
             };
             if quiet {
+                let _turn = f.turn();
                 take();
                 f.pass_on(true);
             } else {
                 f.change(take);
             }
         }
+    }
+
+    /// [`Server::pass_on`] for a server that is being set up.
+    pub(super) fn pass_on_quietly(&self) {
+        let _turn = self.turn();
+        self.pass_on(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Algo, Pool, ServerSpec};
+
+    #[test]
+    fn followers_that_have_gone_are_forgotten() {
+        let of = |port: u16| Pool::with_limits(vec![ServerSpec::new(std::net::SocketAddr::from(([127, 0, 0, 1], port)))], Algo::RoundRobin);
+        let target = of(1).servers()[0].clone();
+        let stays = of(2).servers()[0].clone();
+        stays.track(&target);
+        for port in 3..100 {
+            of(port).servers()[0].track(&target);
+        }
+        assert!(target.followers().len() <= 2, "{}", target.followers().len());
+        target.set_up(false);
+        assert!(!stays.is_up());
     }
 }

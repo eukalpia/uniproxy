@@ -80,7 +80,7 @@ impl Server {
             self.up.store(up, Relaxed);
             self.kept.set_health(health);
         }
-        self.pass_on(true);
+        self.pass_on_quietly();
     }
 
     /// Up or down by its checks, and the counter of them.

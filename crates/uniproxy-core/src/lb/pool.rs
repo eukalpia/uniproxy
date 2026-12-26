@@ -289,7 +289,8 @@ impl Pool {
 
     /// Takes a server out while the proxy runs. It must be in maintenance, and nothing may use it
     /// or name it. Its name and its id are free again, and its idle connections are closed. A
-    /// request that is just getting a place on it ends as usual.
+    /// request that is just getting a place on it ends as usual. (While the list is locked, nothing may
+    /// wait for somebody who wants to read it: nobody changes a server, or gets in line, in here.)
     pub fn remove(&self, server: &Arc<Server>) -> Result<(), Stays> {
         self.list.change(|now| {
             if !now.iter().any(|s| Arc::ptr_eq(s, server)) {

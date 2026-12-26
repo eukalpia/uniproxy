@@ -69,7 +69,7 @@ impl Server {
             self.set_agent_enabled(false);
         }
         self.restore_address(saved);
-        self.pass_on(true);
+        self.pass_on_quietly();
     }
 
     /// The admin state, as HAProxy's order of rules gives it: the configuration wins when it
