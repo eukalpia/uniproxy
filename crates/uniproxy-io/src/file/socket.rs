@@ -4,6 +4,7 @@
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::safe::{lstat_at, open_parent, trusted_link_owner, unlink_at};
@@ -34,6 +35,17 @@ impl SocketName {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// Makes sure that `path` still leads to the socket in the directory that was found, and to no other place.
+    pub(crate) fn is_what_stands_at(&self, path: &Path) -> io::Result<()> {
+        let moved = || io::Error::other("the directory of the unix socket has been changed meanwhile");
+        let held = lstat_at(self.dir.as_raw_fd(), &self.name).map_err(|_| moved())?;
+        let there = std::fs::symlink_metadata(path).map_err(|_| moved())?;
+        // (The types of these numbers differ from system to system.)
+        #[allow(clippy::unnecessary_cast)]
+        let is_same = (held.st_dev as u64, held.st_ino as u64) == (there.dev(), there.ino());
+        if is_same && is_socket(&held) { Ok(()) } else { Err(moved()) }
     }
 
     /// Removes the socket; if `id` says which one (device and inode), no other.
@@ -97,13 +109,21 @@ fn change_mode(file: &OwnedFd, mode: u32) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         done => return done.map(drop),
     }
-    // Without /proc: `fchmodat2`, which came with Linux 6.6 and has this number everywhere. (`libc` does not
-    // have it for all of them.)
+    change_mode_in_place(file, mode)
+}
+
+/// The same where /proc is not mounted: with `fchmodat2`, which came with Linux 6.6 and takes such a file. An older
+/// system has no way to it that a link could not lead elsewhere.
+#[cfg(target_os = "linux")]
+fn change_mode_in_place(file: &OwnedFd, mode: u32) -> io::Result<()> {
+    /// The same number on every machine. (`libc` does not have it for all of them.)
     const FCHMODAT2: libc::c_long = 452;
     let (fd, mode, itself) = (file.as_raw_fd(), mode as libc::c_uint, libc::AT_EMPTY_PATH as libc::c_uint);
     // SAFETY: `file` is open, the name is empty and ends with a zero byte, and the rest are numbers.
     match cvt(unsafe { libc::syscall(FCHMODAT2, fd, c"".as_ptr(), mode, itself) } as libc::c_int) {
-        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => Err(io::Error::new(e.kind(), "cannot set the mode of a unix socket: /proc is not mounted")),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL)) => {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "cannot set the mode of a unix socket: that takes /proc, which is not mounted, or Linux 6.6"))
+        }
         done => done.map(drop),
     }
 }
@@ -127,7 +147,7 @@ fn set_access(at: &SocketName, uid: u32, gid: u32, mode: u32) -> io::Result<()> 
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -198,9 +218,12 @@ mod tests {
         let before = mode(&path);
         at.set_access(None, None, 0o606).unwrap();
         assert_eq!((mode(&moved.join("s.sock")), mode(&path)), (0o606, before));
+        assert!(at.is_what_stands_at(&path).is_err(), "the path leads to the other one");
+        at.is_what_stands_at(&moved.join("s.sock")).unwrap();
         at.remove(None).unwrap();
         assert!(path.exists() && !moved.join("s.sock").exists());
         assert!(!at.is_taken().unwrap());
+        assert!(at.is_what_stands_at(&path).is_err() && at.is_what_stands_at(&moved.join("s.sock")).is_err());
     }
 
     /// The name stands for a socket and for a link in turn, all the time.
@@ -236,6 +259,33 @@ mod tests {
             over.store(true, Relaxed);
         });
         assert_eq!(mode(&victim), 0o600);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_proc_the_mode_is_set_if_the_system_can() {
+        let dir = Dir::new("in-place");
+        let (path, link) = (dir.0.join("s.sock"), dir.0.join("link"));
+        let _listener = UnixListener::bind(&path).unwrap();
+        symlink(&path, &link).unwrap();
+        let place = |path: &Path| {
+            let at = SocketName::at(path).unwrap();
+            super::super::safe::openat(at.dir.as_raw_fd(), &at.name, libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC).unwrap()
+        };
+        // SAFETY: the name ends with a zero byte, and there is no directory with this number.
+        let there_is_none = unsafe { libc::syscall(452, -1, c"x".as_ptr(), 0, 0) };
+        let can = there_is_none == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
+        let before = mode(&path);
+        for wanted in [0o600, 0o666, 0o640] {
+            match change_mode_in_place(&place(&path), wanted) {
+                Ok(()) => assert_eq!((can, mode(&path)), (true, wanted)),
+                Err(e) => assert!(!can && e.to_string().contains("6.6") && mode(&path) == before, "{e}"),
+            }
+        }
+        // A link is not followed.
+        let before = mode(&path);
+        let _ = change_mode_in_place(&place(&link), 0o777);
+        assert_eq!(mode(&path), before);
     }
 
     #[cfg(target_os = "linux")]
