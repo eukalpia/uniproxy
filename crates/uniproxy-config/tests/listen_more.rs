@@ -144,6 +144,18 @@ fn a_listener_of_sites_may_have_several_addresses() {
     refused("tcp:\n  - { listen: [\":1\", \":2\"], to: \"10.0.0.1:1\" }\n", &["только у слушателей сайтов"]);
 }
 
+/// A machine for many customers has many addresses.
+#[test]
+fn there_is_room_for_many_addresses() {
+    let list = |n: usize| (0..n).map(|i| format!("\"10.0.0.{i}:80\"")).collect::<Vec<_>>().join(", ");
+    assert!(load(&with(&format!("  http: [{}]\n", list(64)), &["a.test"])).is_ok());
+    refused(&with(&format!("  http: [{}]\n", list(65)), &["a.test"]), &["от 1 до 64"]);
+    let more: String = (0..500).map(|i| format!("    c{i}: \":{}\"\n", 10_000 + i)).collect();
+    let keys: Vec<String> = (0..500).map(|i| format!("a.test@c{i}")).collect();
+    let c = load(&with(&format!("  more:\n{more}"), &keys.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+    assert_eq!((c.listen.more.len(), c.sites.len()), (500, 500));
+}
+
 #[test]
 fn no_two_listeners_have_one_port() {
     let more = "  more: { x: \":81\", y: { address: [\":82\", \"127.0.0.1:81\"] } }\n";

@@ -1,6 +1,7 @@
 //! The rules on a client before its first request (`listen.tcp_request`): they turn away who is not
 //! wanted, say who a client is, and count it in the stick tables, whatever version of HTTP it speaks.
-//! Each of `listen.more` has its own. Those of `listen.quic_initial` do so before a client of HTTP/3 has a connection.
+//! Each of `listen.more` has its own. Those of `listen.quic_initial` do so before a client of HTTP/3 has a
+//! connection.
 
 use uniproxy_core::client_ctx::{Around, ClientCtx, Wire};
 use uniproxy_core::front_rules::{FrontRules, Guest, carry_out};
