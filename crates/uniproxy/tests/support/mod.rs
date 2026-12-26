@@ -28,7 +28,10 @@ pub fn free_port() -> u16 {
     loop {
         let n = std::process::id().wrapping_mul(EACH).wrapping_add(TAKEN.fetch_add(1, Ordering::Relaxed));
         let port = 10_000 + (n % 22_000) as u16;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        // A program that another test is just starting has a copy of this listener until it runs, and as long as it
+        // has, nobody can listen there.
+        let is_free = || TcpStream::connect(("127.0.0.1", port)).is_err();
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() && (0..1000).any(|_| is_free() || { std::thread::sleep(Duration::from_millis(2)); false }) {
             return port;
         }
     }

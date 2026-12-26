@@ -25,7 +25,8 @@ fn socat(socket: &Path, commands: &str) -> std::io::Result<String> {
     let mut s = UnixStream::connect(socket)?;
     s.set_read_timeout(Some(PATIENCE))?;
     s.write_all(commands.as_bytes())?;
-    s.shutdown(Shutdown::Write)?;
+    // (An error: the answer is there already, and the other side has closed.)
+    let _ = s.shutdown(Shutdown::Write);
     let mut said = String::new();
     s.read_to_string(&mut said)?;
     Ok(said)

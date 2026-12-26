@@ -42,7 +42,8 @@ fn open(socket: &Path) -> UnixStream {
 fn socat(socket: &Path, commands: &str) -> String {
     let mut s = open(socket);
     s.write_all(commands.as_bytes()).unwrap();
-    s.shutdown(Shutdown::Write).unwrap();
+    // (An error: the answer is there already, and the other side has closed.)
+    let _ = s.shutdown(Shutdown::Write);
     let mut said = String::new();
     s.read_to_string(&mut said).unwrap();
     said

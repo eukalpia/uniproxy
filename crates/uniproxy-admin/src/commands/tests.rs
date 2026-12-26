@@ -42,7 +42,8 @@ fn connect(addr: SocketAddr) -> Client {
 fn socat(addr: SocketAddr, text: &str) -> String {
     let mut s = connect(addr);
     s.write_all(text.as_bytes()).unwrap();
-    s.shutdown(Shutdown::Write).unwrap();
+    // (An error: the answer is there already, and the other side has closed.)
+    let _ = s.shutdown(Shutdown::Write);
     rest(s)
 }
 
