@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use uniproxy_acl::names::Names;
 use uniproxy_config::Config;
-use uniproxy_config::model::{LogFormat, PathMatch, RuleText};
+use uniproxy_config::model::{LogFormat, LogProfile, PathMatch, ProfileLine, RuleText};
 use uniproxy_route::Router;
 
 use crate::service::RouteRt;
@@ -62,11 +62,23 @@ pub(super) fn reads_last_rule(config: &Config) -> bool {
     let any = |rules: &[RuleText]| rules.iter().any(|r| asks(&r.text));
     let format = |f: &LogFormat| matches!(f, LogFormat::Haproxy(text) if asks(text));
     let sd = |t: &Option<String>| t.as_deref().is_some_and(asks);
+    let fields = |f: &[(String, RuleText)]| f.iter().any(|(_, text)| asks(&text.text));
     let of_log = [&config.log.format, &config.log.tcp_format, &config.log.error_format].into_iter().any(format)
         || sd(&config.log.format_sd)
-        || config.sites.iter().filter_map(|s| s.log.as_ref()).any(|l| l.format.as_ref().is_some_and(format) || l.error_format.as_ref().is_some_and(format) || sd(&l.format_sd))
-        || config.streams().filter_map(|t| t.log.as_ref()).any(|l| l.format.as_ref().is_some_and(format) || l.error_format.as_ref().is_some_and(format) || sd(&l.format_sd));
+        || fields(&config.log.fields)
+        || config
+            .sites
+            .iter()
+            .filter_map(|s| s.log.as_ref())
+            .chain(config.streams().filter_map(|t| t.log.as_ref()))
+            .any(|l| l.format.as_ref().is_some_and(format) || l.error_format.as_ref().is_some_and(format) || sd(&l.format_sd) || fields(&l.fields));
+    let line = |l: &ProfileLine| l.format.as_ref().is_some_and(format);
+    let of_profiles = config.log_profiles.iter().any(|(_, p)| {
+        let LogProfile { request, response, after_response, steps, tag: _ } = p;
+        [request, response, after_response].into_iter().flatten().chain(steps.iter().map(|(_, l)| l)).any(line)
+    });
     of_log
+        || of_profiles
         || config.sites.iter().any(|s| {
             s.acls.iter().any(|a| asks(&a.body.text))
                 || [&s.http_request, &s.http_response, &s.http_after_response].into_iter().any(|r| any(r))
