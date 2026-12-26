@@ -82,6 +82,8 @@ struct Setup {
     ca: Ca,
     panel: Panel,
     https: u16,
+    /// Another address for HTTPS, with a site of its own.
+    second: u16,
     admin: u16,
     stderr: PathBuf,
 }
@@ -91,23 +93,24 @@ fn setup(tag: &str, settings: &str) -> Setup {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("on-demand-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let (http, https, admin) = (free_port(), free_port(), free_port());
+    let (http, https, second, admin) = (free_port(), free_port(), free_port(), free_port());
     let roots = dir.join("roots.pem");
     let ca = start_ca(http, &roots, false);
     let (panel, backend) = (Panel::start(), backend());
     let config = dir.join("uniproxy.yaml");
     let text = format!(
-        "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", http3: on, admin: \"127.0.0.1:{admin}\" }}\n\
+        "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", http3: on, admin: \"127.0.0.1:{admin}\",\n\
+         \x20 more: {{ second: {{ address: \"127.0.0.1:{second}\", tls: true }} }} }}\n\
          api: {{ token: {TOKEN} }}\n\
          log: {{ access: off }}\n\
          run: {{ hard_stop_after: 20s }}\n\
          tls:\n  acme_ca: \"{}\"\n  storage: storage\n  on_demand: {{ ask: \"http://127.0.0.1:{}/check\"{settings} }}\n\
-         sites:\n  \"*\":\n    to: \"127.0.0.1:{backend}\"\n    health: off\n    tls: on_demand\n",
+         sites:\n  \"*\":\n    to: \"127.0.0.1:{backend}\"\n    health: off\n    tls: on_demand\n  \"*@second\":\n    to: \"127.0.0.1:{backend}\"\n    health: off\n    tls: on_demand\n",
         ca.url, panel.port
     );
     std::fs::write(&config, text).unwrap();
     let stderr = dir.join("stderr.txt");
-    Setup { dir, config, roots, ca, panel, https, admin, stderr }
+    Setup { dir, config, roots, ca, panel, https, second, admin, stderr }
 }
 
 impl Setup {
@@ -193,6 +196,10 @@ fn many_first_clients_get_one_certificate_and_all_protocols_are_served() {
         }
     });
     assert_eq!(s.orders(), 3);
+    // Another address has the same certificates, and gets new ones as well.
+    assert_eq!(seen(s.second, name), s.seen(name));
+    let new = seen(s.second, "shop4.uniproxy-e2e.com");
+    assert!(new.is_some() && new == s.seen("shop4.uniproxy-e2e.com") && s.orders() == 4);
     let row = s.status(name).expect("acme status lists it");
     assert_eq!((row[1].as_str(), row[2].as_str()), ("default", "Scheduled"), "{row:?}");
 }
