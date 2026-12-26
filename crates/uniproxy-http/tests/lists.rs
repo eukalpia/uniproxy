@@ -16,7 +16,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// Starts a proxy with these rules, and its admin endpoint; `files` are there for `-f` and `map`. Runs `f` with the two ports.
 fn with_rules<T: Send + 'static>(
-    files: &[(&str, &str)],
+    files: &[(&str, &[u8])],
     rules: &str,
     f: impl FnOnce(SocketAddr, SocketAddr) -> T + Send + 'static,
 ) -> T {
@@ -94,7 +94,7 @@ fn a_map_is_changed_by_responses_and_by_the_api() {
       - "set-map(paths.map) /seen %[status]"
 "#;
     let file = "# path  value\n/a first\n/a/b second one\n/gone here\n";
-    with_rules(&[("paths.map", file)], rules, |p, admin| {
+    with_rules(&[("paths.map", file.as_bytes())], rules, |p, admin| {
         let value = |path| String::from_utf8(get(p, path, "").body).unwrap();
         assert_eq!((value("/a/x"), value("/a/b/c"), value("/c")), ("first".into(), "second one".into(), "none".into()));
         assert_eq!(value("/seen"), "200");
@@ -115,5 +115,27 @@ fn a_map_is_changed_by_responses_and_by_the_api() {
         let shown = api(admin, "show map paths.map");
         assert!(shown.ends_with(" /a new\n") && shown.lines().count() == 1, "{shown}");
         assert_eq!(value("/a/b"), "new");
+    });
+}
+
+/// A MaxMind database with one network, 0.0.0.0/1.
+#[test]
+fn a_database_says_where_a_client_is_from() {
+    let mut file = vec![0, 0, 17, 0, 0, 1];
+    file.extend([0; 16]);
+    file.extend(b"\xe1\x47country\xe1\x48iso_code\x42FR");
+    file.extend(b"\xab\xcd\xefMaxMind.com\xe4\x5bbinary_format_major_version\xa1\x02\x4aip_version\xa1\x04\x4anode_count\xa1\x01\x4brecord_size\xa1\x18");
+    let rules = r#"    http_request:
+      - "deny status 403 if { path /closed } { src,mmdb(geo.mmdb,country.iso_code) -m str FR }"
+      - "deny status 429 if { path /open } { src,mmdb(geo.mmdb,country.iso_code) -m str DE }"
+      - "set-header X-Map %[src,mmdb(geo.mmdb,country.iso_code)]/%[req.hdr(x-client),mmdb(geo.mmdb,country.iso_code,none)]"
+"#;
+    with_rules(&[("geo.mmdb", &file)], rules, |p, _| {
+        assert_eq!((get(p, "/closed", "").status, get(p, "/open", "").status), (403, 200));
+        // (What is no address is not asked about at all, and has no default.)
+        for (ip, body) in [("9.9.9.9", "FR/FR"), ("192.0.2.1", "FR/none"), ("2001:db8::1", "FR/none"), ("nobody", "FR/")] {
+            let r = get(p, "/", &format!("X-Client: {ip}\r\n"));
+            assert_eq!(String::from_utf8(r.body).unwrap(), body, "{ip}");
+        }
     });
 }

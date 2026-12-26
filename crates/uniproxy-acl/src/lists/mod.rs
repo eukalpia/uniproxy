@@ -19,6 +19,8 @@ mod list;
 #[cfg(test)]
 mod tests;
 
+use crate::mmdb::Database;
+
 pub use content::{Entry, EntryId};
 pub use file::Columns;
 pub use index::{Probe, Way};
@@ -30,6 +32,8 @@ pub struct Lists {
     all: Mutex<Vec<Arc<List>>>,
     /// Names that rules change.
     wanted: Mutex<Vec<String>>,
+    /// The databases that `mmdb` reads, by their names. No rule changes them.
+    databases: Mutex<Vec<(String, Arc<Database>)>>,
 }
 
 /// A list that a rule changes. What reads the list may stand after the rule in the
@@ -90,6 +94,21 @@ impl Lists {
             Some(n) => all.get(n.parse::<usize>().ok()?).cloned(),
             None => all.iter().find(|l| l.name() == plain(name).0).cloned(),
         }
+    }
+
+    /// The MaxMind database `name`, which is read when it is named for the first time, as a list is.
+    pub(crate) fn database(&self, name: &str, dir: Option<&Path>, no_file_reads: bool) -> Result<Arc<Database>, String> {
+        let mut all = self.databases.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, database)) = all.iter().find(|(n, _)| n == name) {
+            return Ok(database.clone());
+        }
+        if no_file_reads {
+            return Err(format!("reading '{name}' from disk is not allowed here"));
+        }
+        let bytes = file::read(&dir.map_or_else(|| name.into(), |dir| dir.join(name)), false)?;
+        let database = Arc::new(Database::new(bytes).map_err(|e| format!("'{name}' {e}"))?);
+        all.push((name.to_owned(), database.clone()));
+        Ok(database)
     }
 
     /// The list `name`, which is read from its file when it is named for the first time. A

@@ -29,6 +29,7 @@ mod hdr_direction;
 mod json_limits;
 mod jwt;
 mod jwt_spelling;
+mod mmdb;
 mod mqtt;
 mod multi_value;
 mod names;

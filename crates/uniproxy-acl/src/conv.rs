@@ -47,6 +47,7 @@ mod json;
 mod jwt;
 mod jwt_key;
 mod map;
+mod mmdb;
 mod mqtt;
 mod net;
 mod not_impl;
@@ -67,6 +68,7 @@ pub use effect::Effect;
 pub use hash::{crc32c, xxh64};
 pub use json::{JsonPath, JsonStep};
 pub use map::Lookup;
+pub use mmdb::Question as MmdbQuestion;
 pub(crate) use table::takes_table;
 use addr::{c_host_only, c_ipmask, c_port_only, prep_ipmask};
 use date::{c_date, c_http_date, c_ltime, c_ms_ltime, c_ms_utime, c_us_ltime, c_us_utime, c_utime, prep_http_date, prep_time};
@@ -75,6 +77,7 @@ use hash::{c_crc32, c_crc32c, c_digest, c_djb2, c_hmac, c_sdbm, c_sha1, c_sha2, 
 use int::{c_add, c_and, c_bool, c_cpl, c_div, c_even, c_hdng_rej_name, c_htonl, c_iif, c_mod, c_mul, c_neg, c_not, c_odd, c_or, c_sub, c_xor};
 use json::{c_json, c_json_query, c_jwt_header_query, c_jwt_payload_query, prep_json, prep_json_query, prep_jwt_query};
 use map::{c_map, prep_map_named};
+use mmdb::{c_mmdb, prep_mmdb};
 use string::{c_add_item, c_concat, c_cut_crlf, c_field, c_language, c_length, c_lower, c_ltrim, c_nbsrv, c_regsub, c_reverse, c_reverse_dom, c_rtrim, c_secure_memcmp, c_strcmp, c_upper, c_word, prep_add_item, prep_char_set, prep_field, prep_language, prep_regsub};
 use tr::{c_has_ctl, c_tr, prep_has_ctl, prep_tr};
 use capture_write::{c_capture, prep_capture_req, prep_capture_res};
@@ -113,6 +116,8 @@ pub enum Data {
     Set(Box<[bool; 256]>),
     Subst { re: Regex, repl: String, global: bool },
     Map(Arc<Lookup>),
+    /// `mmdb`: the database, and what is asked of it.
+    Mmdb(Arc<mmdb::Question>),
     Json { path: JsonPath, int: bool },
     Digest(&'static digest::Algorithm),
     Hmac { alg: &'static hmac::Algorithm, key: Option<Arc<[u8]>> },
@@ -171,6 +176,13 @@ impl PrepEnv<'_> {
         match self.lists {
             Some(lists) => lists.open(name, self.base_dir, columns, self.no_file_reads),
             None => Lists::default().open(name, self.base_dir, columns, self.no_file_reads),
+        }
+    }
+
+    pub(crate) fn database(&self, name: &str) -> Result<Arc<crate::mmdb::Database>, String> {
+        match self.lists {
+            Some(lists) => lists.database(name, self.base_dir, self.no_file_reads),
+            None => Lists::default().database(name, self.base_dir, self.no_file_reads),
         }
     }
 
@@ -417,6 +429,7 @@ pub static TABLE: &[ConvDef] = &[
     ConvDef { name: "reverse", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Str, prep: None, f: c_reverse },
     ConvDef { name: "reverse_dom", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Str, prep: None, f: c_reverse_dom },
     ConvDef { name: "cut_crlf", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Str, prep: None, f: c_cut_crlf },
+    ConvDef { name: "mmdb", args: some(2, 3), sig: "sss", input: IP_IN, out: Kind::Str, prep: Some(prep_mmdb), f: c_mmdb },
     ConvDef { name: "ltrim", args: some(1, 1), sig: "s", input: STR_IN, out: Kind::Str, prep: Some(prep_char_set), f: c_ltrim },
     ConvDef { name: "rtrim", args: some(1, 1), sig: "s", input: STR_IN, out: Kind::Str, prep: Some(prep_char_set), f: c_rtrim },
     ConvDef { name: "concat", args: some(0, 3), sig: "svs", input: STR_IN, out: Kind::Str, prep: None, f: c_concat },
