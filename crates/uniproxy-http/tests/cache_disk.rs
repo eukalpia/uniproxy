@@ -481,13 +481,15 @@ fn the_operator_sees_the_cache_and_clears_it() {
         let at = place.clone();
         client(move || {
             at.get(p, "/large", "");
-            let shown = command("show cache", false);
+            let shown = command("show cache", true);
             let line = shown.lines().find(|l| l.starts_with("operator.test (disk, files:2, bytes:")).unwrap_or_else(|| panic!("{shown}"));
             assert!(line.ends_with(", size:104857600, hits:1, misses:2, stored:2, given up:0, evicted:0)"), "{line}");
             assert_eq!(["files", "hits_total", "misses_total", "stored_total", "given_up_total", "limit_bytes"].map(metric), [2, 1, 2, 2, 0, 104_857_600]);
             assert!(metric("bytes") > LARGE as u64);
 
-            assert!(command("clear cache", false).contains("Permission denied"), "{}", command("clear cache", false));
+            for each in ["show cache", "clear cache"] {
+                assert!(command(each, false).contains("Permission denied"), "{}", command(each, false));
+            }
             assert!(command("clear cache none.test", true).contains("No such cache."));
             assert!(at.get(p, "/large", "").header("age").is_some() && at.get(p, "/small", "").header("age").is_some());
             let said = command("clear cache operator.test", true);
