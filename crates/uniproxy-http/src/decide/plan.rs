@@ -732,7 +732,7 @@ sites:
             let peer: SocketAddr = ([127, 0, 0, 1], 50000).into();
             let local: SocketAddr = ([127, 0, 0, 1], 443).into();
             let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
-            let mut conn = ClientConn::of(guest, rt::now(), Session::unlisted(peer.into()));
+            let mut conn = ClientConn::of(crate::FrontId::HTTP, guest, rt::now(), Session::unlisted(peer.into()));
             conn.speaks = Speaks::Http2;
             let conn = Rc::new(conn);
 
@@ -793,7 +793,7 @@ sites:
             let peer: SocketAddr = ([127, 0, 0, 1], 50001).into();
             let local: SocketAddr = ([127, 0, 0, 1], 443).into();
             let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
-            let mut conn = ClientConn::of(guest, rt::now(), Session::unlisted(peer.into()));
+            let mut conn = ClientConn::of(crate::FrontId::HTTP, guest, rt::now(), Session::unlisted(peer.into()));
             conn.speaks = Speaks::Http2;
             let conn = Rc::new(conn);
 
@@ -845,7 +845,7 @@ sites:
             let peer: SocketAddr = ([127, 0, 0, 1], 50002).into();
             let local: SocketAddr = ([127, 0, 0, 1], 80).into();
             let guest = Guest::new(Ends { client: peer.into(), local: Some(local.into()) }, None);
-            let conn = Rc::new(ClientConn::of(guest, rt::now(), Session::unlisted(peer.into())));
+            let conn = Rc::new(ClientConn::of(crate::FrontId::HTTP, guest, rt::now(), Session::unlisted(peer.into())));
 
             // Case 1: client sends `Connection: Origin` directly alongside `Origin`.
             let h_direct = [

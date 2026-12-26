@@ -1,11 +1,9 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Backend, ByName, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, ServerCookie, Site};
+use uniproxy_config::model::{Backend, ByName, FastcgiAppDef, FastcgiSource, Proxy, ServerCookie, Site};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_core::announce::Introduction;
-use uniproxy_core::front_rules::FrontRules;
-use uniproxy_core::gate::{Frontend, Gate, Global};
 use uniproxy_core::health::ChecksBuilder;
 use uniproxy_core::mail::Alert;
 use uniproxy_core::lb::{Addrs, ServerSpec};
@@ -23,7 +21,7 @@ mod names;
 mod agents;
 use crate::errors::ErrorStore;
 use crate::files::Files;
-use crate::front::Front;
+use crate::frontend;
 use crate::site_opts::{BodyWatch, CaptureSlots, SiteExt, UniqueIdRt};
 
 /// The servers that a backend of the configuration stands for.
@@ -62,6 +60,7 @@ impl HttpService {
         opts.h2_client = crate::h2::settings::client(&config.limits.http2_upstream, config.limits.max_header_fields);
         opts.h2_enabled = config.limits.http2.enabled;
         opts.h3 = crate::h3::settings::Http3::of(&config.limits);
+        frontend::check_number(config)?;
         let router = Router::build(config);
         let mut acls = uniproxy_acl::cond::AclSet::new()
             .with_tables(config.stick_tables.iter().map(|t| t.name.clone()))
@@ -87,8 +86,8 @@ impl HttpService {
                 _ => None,
             })
             .collect();
-        let mut routes = routes(&router, &opts, &acls, servers, &route_names, &frontends_maxconn(config))?;
-        let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
+        let mut routes = routes(&router, &opts, &acls, servers, &route_names, config)?;
+        let Statistics { registry: stats, frontends: counters, ids: backend_ids, backends } = statistics(config, &routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
         let userlists = build_userlists(config, &mut errors, &mut warnings);
@@ -97,7 +96,7 @@ impl HttpService {
             None => (Arc::new(crate::stick::build_tables(config, opts.threads, &mut errors)), std::time::Instant::now()),
         };
         check_userlist_refs(config, &userlists, &mut errors);
-        let acls = acls.with_names(names::of_rules(&route_names, &routes));
+        let acls = acls.with_names(names::of_rules(config, &route_names, &routes));
         let route_fastcgi = router
             .route_ids()
             .zip(&route_names)
@@ -111,17 +110,7 @@ impl HttpService {
                 uniproxy_rules::spoe::SpoeRegistry::new()
             }
         };
-        let mut front = FrontRules::compile(&config.listen.acls, &config.listen.tcp_request, &config.listen.quic_initial, acls.clone())
-            .unwrap_or_else(|e| {
-                errors.push(e);
-                None
-            })
-            .map(|rules| Front { rules, stick });
-        if let Some(f) = front.as_mut()
-            && let Err(e) = f.rules.bind_spoe(&spoe_registry)
-        {
-            errors.push(e);
-        }
+        let front_rules = frontend::rules(config, &acls, stick.as_ref(), &spoe_registry, &mut errors);
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let mut route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
@@ -185,7 +174,7 @@ impl HttpService {
             made => made?,
         };
         let keeps_state = !stick_tables.is_empty()
-            || front.as_ref().is_some_and(|f| f.rules.leaves_state())
+            || front_rules.iter().flatten().any(|f| f.rules.leaves_state())
             || names::reads_last_rule(config)
             || site_ext.iter().any(|s| s.unique_id.is_some() || s.captures.iter().any(|c| c.count > 0))
             || site_rules.iter().flat_map(|s| [&s.req, &s.switching, &s.backend, &s.on_server, &s.on_response, &s.resp, &s.after]).any(RuleSet::leaves_state)
@@ -198,33 +187,20 @@ impl HttpService {
             route_main.push((r.req, r.resp));
         }
         let stats_office = crate::stats_page::Office::of(crate::stats_page::pages(config, &router));
-        let hosts: Vec<String> = config.sites.iter().map(|s| s.host.clone()).collect();
+        let site_keys: Vec<String> = config.sites.iter().map(|s| s.key().into_owned()).collect();
         let log_routes = config.log_routes()?;
-        let log = crate::log_line::LogLayouts::of(&log_routes, &hosts, config.log.separate_errors, &acls)?;
+        let log = crate::log_line::LogLayouts::of(&log_routes, &site_keys, counters.len(), config.log.separate_errors, &acls)?;
         let log_profiles = crate::log_line::compile_profiles(&config.log_profiles, &acls, &log_routes.profile_tags)?;
         // Every rule, ACL, health check and log format is compiled now: tell the handshakes.
         uniproxy_core::greeting::keep_what_rules_read();
-        let global = Global::of(&config.limits);
-        let gate = |tls: bool, o: &ListenOptions| {
-            let limits = Frontend {
-                max_connections: o.max_connections.unwrap_or(config.limits.max_connections),
-                max_per_second: o.max_connections_per_second.unwrap_or(0),
-                tls,
-            };
-            Gate::of(names::FRONTENDS[usize::from(tls)], limits, global.clone())
-        };
-        let gates = [gate(false, &config.listen.http_opts), gate(true, &config.listen.https_opts)];
-        let listener = |o: &ListenOptions| Listener { id: o.names.id, name: o.names.name.clone() };
-        let listeners = [listener(&config.listen.http_opts), listener(&config.listen.https_opts)];
         Ok(HttpService {
-            gates,
-            listeners,
+            frontends: frontend::build(config, &counters, front_rules),
             route_after,
             errors: pages,
             site_ext,
-            site_hosts: config.sites.iter().map(|s| s.host.clone()).collect(),
+            site_keys,
             stats,
-            ids,
+            backend_ids,
             routes_by_name: route_names.iter().cloned().zip(0..).collect(),
             route_names,
             state_files,
@@ -249,7 +225,6 @@ impl HttpService {
             lookups: Arc::new(uniproxy_core::names::lookup::LookupSet::default()),
             trusted_proxies: config.trusted_proxies.clone(),
             https_sites: Vec::new(),
-            crt: None,
             https_port: None,
             alt_svc: None,
             site_rules,
@@ -258,7 +233,6 @@ impl HttpService {
             client_auth: config.sites.iter().map(|s| s.client_auth.as_ref().map(|c| c.required)).collect(),
             userlists,
             stick_tables,
-            front,
             keeps_state,
             tracing,
             warnings,
@@ -276,17 +250,7 @@ impl HttpService {
     }
 }
 
-/// The maxconn of the frontends that reach an HTTP route: each HTTP and HTTPS listener, at its own
-/// `max_connections` or the global one. HAProxy's automatic `fullconn` is 10 % of their sum.
-fn frontends_maxconn(config: &Config) -> u64 {
-    let of = |on: bool, own: Option<u32>| on.then(|| u64::from(own.unwrap_or(config.limits.max_connections)));
-    [of(config.listen.http.is_some(), config.listen.http_opts.max_connections), of(config.listen.https.is_some(), config.listen.https_opts.max_connections)]
-        .into_iter()
-        .flatten()
-        .sum()
-}
-
-fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>, route_names: &[String], frontends: &u64) -> Result<Vec<RouteRt>, String> {
+fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>, route_names: &[String], config: &Config) -> Result<Vec<RouteRt>, String> {
     let mut tls = TlsBuilder::new(opts.config_dir.clone());
     let mut out = Vec::new();
     // Per proxy route: the index of its first server for each backend, for `track`.
@@ -310,7 +274,7 @@ fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'
                 let site = router.site_config(router.site_of(id));
                 let codings = (site.compress.as_ref(), site.decompress.as_ref());
                 let alert = route_alert(router, id, &route_names[i], p, opts)?;
-                let (mut route, first) = proxy_route(p, codings, &mut tls, acls, servers, (alert, &route_names[i]), *frontends)?;
+                let (mut route, first) = proxy_route(p, codings, &mut tls, acls, servers, (alert, &route_names[i]), frontend::connections_to(config, site))?;
                 route.files = p.files.as_ref().map(|f| Files::new(f, &router.route_config(id).matcher.path, p.backends.is_empty(), opts.config_dir.as_deref()));
                 out.push(RouteRt::Proxy(Box::new(route)));
                 firsts.push(Some(first));
@@ -339,7 +303,7 @@ fn route_alert(router: &Router, id: uniproxy_route::RouteId, route_name: &str, p
         return Err(format!("{route_name}: alerts without a mailers section"));
     };
     let label = match &router.route_config(id).name {
-        Some(own) => format!("{}/{}", router.site_config(router.site_of(id)).host, own.name),
+        Some(own) => format!("{}/{}", router.site_config(router.site_of(id)).key(), own.name),
         None => route_name.to_string(),
     };
     mail.alert(a, &label).map(Some)
@@ -433,15 +397,18 @@ pub(super) fn cookie_of(p: &Proxy, b: &Backend, addrs: &Addrs) -> Option<String>
 /// The counters: frontends are the listeners, backends the routes.
 struct Statistics {
     registry: Arc<uniproxy_stats::Registry>,
-    ids: StatIds,
+    /// By [`FrontId`].
+    frontends: Vec<uniproxy_stats::FrontendId>,
+    /// Of each route.
+    ids: Vec<uniproxy_stats::BackendId>,
     /// The routes to servers.
     backends: Vec<overview::Backend>,
 }
 
-fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<Statistics, String> {
+fn statistics(config: &Config, routes: &[RouteRt], names: &[String], threads: usize) -> Result<Statistics, String> {
     let mut registry = uniproxy_stats::RegistryBuilder::new();
-    let [http, https] = names::FRONTENDS.map(|name| registry.frontend(name));
-    let mut ids = StatIds { http, https, backends: Vec::new() };
+    let frontends = frontend::names(config).map(|name| registry.frontend(name)).collect();
+    let mut ids = Vec::new();
     let mut backends = Vec::new();
     for (route, name) in routes.iter().zip(names) {
         let id = registry.backend(name);
@@ -458,12 +425,12 @@ fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<St
                 published: Some(p.published.clone()),
             });
         }
-        ids.backends.push(id);
+        ids.push(id);
     }
     let failed = |e| format!("stats: {e}");
     let registry = Arc::new(registry.build(threads.max(1)).map_err(failed)?);
     backends.iter().try_for_each(|b| overview::count_servers(&registry, b.id, &b.pool)).map_err(failed)?;
-    Ok(Statistics { registry, ids, backends })
+    Ok(Statistics { registry, frontends, ids, backends })
 }
 
 fn rate_limit(site: &Site, threads: usize) -> Option<SiteLimit> {
@@ -504,8 +471,8 @@ fn rule_sets(
 ) -> RouteRules {
     let mut compile = |texts, phase, declared: &[uniproxy_config::model::CaptureSpec], slots: &mut Vec<usize>| {
         let set = compile_rules(texts, acls, phase, tarpit, errors);
-        check_capture_ids(&site.host, &set, declared, errors);
-        check_converter_captures(&site.host, &set, &site.captures, errors);
+        check_capture_ids(&site.key(), &set, declared, errors);
+        check_converter_captures(&site.key(), &set, &site.captures, errors);
         set.bind_captures(slots)
     };
     RouteRules {
@@ -588,7 +555,7 @@ fn extras_of_site(config: &Config, site: &Site, rules: &SiteRules, errors: &mut 
     let unique_id = site.unique_id.as_ref().and_then(|u| match uniproxy_rules::LogFmt::compile(&u.format, &rules.acls, false) {
         Ok(fmt) => Some(UniqueIdRt { fmt, header: u.header.clone() }),
         Err(e) => {
-            errors.push(format!("site {}: unique_id format: {e}", site.host));
+            errors.push(format!("site {}: unique_id format: {e}", site.key()));
             None
         }
     });

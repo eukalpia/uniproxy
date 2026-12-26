@@ -60,7 +60,7 @@ impl SiteCaches {
 pub(super) fn of_sites(config: &Config, config_dir: Option<&Path>, errors: &mut Vec<String>) -> Vec<Option<SiteCaches>> {
     let of = |site: &Site| {
         let made = SiteCaches::of(site.cache.as_ref()?, config_dir);
-        made.map_err(|e| errors.push(format!("site {}: {e}", site.host))).ok()
+        made.map_err(|e| errors.push(format!("site {}: {e}", site.key()))).ok()
     };
     config.sites.iter().map(of).collect()
 }
@@ -108,7 +108,7 @@ fn shape(site: &Site, route: &Route) -> String {
     let texts = |rules: &[RuleText]| rules.iter().map(|r| r.text.clone()).collect::<Vec<_>>();
     let acls: Vec<_> = site.acls.iter().map(|acl| (&acl.name, &acl.body.text)).collect();
     let matcher = &route.matcher;
-    let of_site = (&site.host, acls, texts(&site.http_request), texts(&site.http_response), &site.response_headers, &site.compress, &site.decompress, texts(&site.spoe));
+    let of_site = (site.key(), acls, texts(&site.http_request), texts(&site.http_response), &site.response_headers, &site.compress, &site.decompress, texts(&site.spoe));
     let of_route = (texts(&route.http_request), texts(&route.http_response), &route.headers, &route.response_headers, texts(&route.spoe));
     let takes = (route.name.as_ref().map(|n| &n.name), &matcher.path, &matcher.methods, &matcher.headers, &matcher.query, matcher.cond.as_ref().map(|c| &c.text));
     format!("{of_site:?}{of_route:?}{takes:?}")
@@ -116,7 +116,7 @@ fn shape(site: &Site, route: &Route) -> String {
 
 impl HttpService {
     fn on_disk(&self) -> impl Iterator<Item = (&String, &SiteCaches, &OnDisk)> {
-        self.site_hosts.iter().zip(&self.site_caches).filter_map(|(host, caches)| {
+        self.site_keys.iter().zip(&self.site_caches).filter_map(|(host, caches)| {
             let caches = caches.as_ref()?;
             Some((host, caches, caches.disk.as_ref()?))
         })

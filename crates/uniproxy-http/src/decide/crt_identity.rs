@@ -23,7 +23,7 @@ pub(super) fn crt_identity(d: &Deciding<'_>) -> Result<(), Halt> {
     {
         return Err(d.error(None, 421));
     }
-    let Some(shared) = d.w.svc.crt.as_ref() else { return Ok(()) };
+    let Some(shared) = d.w.svc.frontend(d.conn.front).crt.as_ref() else { return Ok(()) };
     // Nothing to check when no line asks for a certificate.
     if !shared.asks_client_cert() {
         return Ok(());

@@ -176,7 +176,7 @@ fn assemble(
     crate::cert_compression::set(&mut cfg, params.cert_compression);
     cfg.max_fragment_size = params.max_record.map(|n| usize::from(n) + RECORD_HEADER);
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
-    let (rules, lifetime) = (Rules::of(client.as_ref(), &params.client_sigalgs), params.session_lifetime.min(WEEK));
+    let (rules, lifetime) = (Rules::of(client.as_ref(), &params.client_sigalgs).at(params.tickets_at.as_deref()), params.session_lifetime.min(WEEK));
     if params.tickets {
         cfg.ticketer = match params.ticket_keys.clone() {
             Some(keys) => Arc::new(OfFile { keys, rules, lifetime }),

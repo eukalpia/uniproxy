@@ -176,7 +176,7 @@ impl<'a> Choice<'a> {
         Choice {
             w: pages.w,
             route,
-            backend: pages.w.svc.ids.backends[plan.route],
+            backend: pages.w.svc.backend_ids[plan.route],
             pages,
             picker: pages.w.pickers[plan.route].as_ref().expect("a picker for every proxy route"),
             client_ip: from.peer.ip(),

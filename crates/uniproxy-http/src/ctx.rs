@@ -448,7 +448,7 @@ mod tests {
             req: &req,
             auth: None,
             speaks: Speaks::Http1,
-            place: Place { w: &worker(), tls: tls.is_some(), site: None, route: None },
+            place: Place { w: &worker(), front: crate::frontend::FrontId::HTTPS, site: None, route: None },
             txn: None,
         };
         f(&ctx)

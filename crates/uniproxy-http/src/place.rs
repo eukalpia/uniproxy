@@ -10,6 +10,7 @@ use uniproxy_core::lb::Pool;
 use uniproxy_core::proxy_protocol::Tlvs;
 
 use crate::exchange::Exchange;
+use crate::frontend::FrontId;
 use crate::service::{ProxyRoute, Worker};
 use crate::timeline::Arrival;
 use crate::txn::Txn;
@@ -17,8 +18,7 @@ use crate::txn::Txn;
 #[derive(Clone, Copy)]
 pub(crate) struct Place<'a> {
     pub w: &'a Worker,
-    /// The frontend is that of the clients that speak TLS.
-    pub tls: bool,
+    pub front: FrontId,
     pub site: Option<usize>,
     pub route: Option<usize>,
 }
@@ -38,7 +38,7 @@ impl<'a> Place<'a> {
     }
 
     fn gate(&self) -> &'a Gate {
-        self.w.svc.gate(self.tls)
+        self.w.svc.gate(self.front)
     }
 
     fn proxy(&self, route: Option<usize>) -> Option<&'a ProxyRoute> {
@@ -68,7 +68,7 @@ impl<'a> Place<'a> {
                 _ => {
                     let route = self.named(arg)?;
                     match name {
-                        "be_sess_rate" => i64::try_from(self.w.svc.stats.backend_rate(self.w.svc.ids.backends[route])).ok(),
+                        "be_sess_rate" => i64::try_from(self.w.svc.stats.backend_rate(self.w.svc.backend_ids[route])).ok(),
                         _ => self.proxy(Some(route))?.pool.counter(name),
                     }
                 }
@@ -86,15 +86,14 @@ impl<'a> Place<'a> {
 
     fn of_frontend(&self, name: &str, frontend: Option<&str>) -> Option<i64> {
         let svc = &self.w.svc;
-        let tls = match frontend {
-            Some(f) => svc.gates.iter().position(|g| g.name() == f)? == 1,
-            None => self.tls,
+        let front = match frontend {
+            Some(name) => svc.frontends.iter().find(|f| f.gate.name() == name)?,
+            None => svc.frontend(self.front),
         };
-        let id = if tls { svc.ids.https } else { svc.ids.http };
         i64::try_from(match name {
-            "fe_conn" => svc.gate(tls).open() as u64,
-            "fe_sess_rate" => svc.stats.connection_rate(id),
-            "fe_req_rate" => svc.stats.request_rate(id),
+            "fe_conn" => front.gate.open() as u64,
+            "fe_sess_rate" => svc.stats.connection_rate(front.counters),
+            "fe_req_rate" => svc.stats.request_rate(front.counters),
             // `fe_exists`: the frontend is there (the lookup above found it).
             "fe_exists" => 1,
             _ => return None,
@@ -117,19 +116,20 @@ impl<'a> Place<'a> {
     /// Names and limits, as they are in the configuration.
     pub fn fact(&self, which: Fact) -> Option<Sample<'a>> {
         let svc = &self.w.svc;
-        let frontend = || (self.gate().name(), if self.tls { svc.ids.https } else { svc.ids.http }.index() + 1);
+        let front = svc.frontend(self.front);
+        let frontend = || (front.gate.name(), front.counters.index() + 1);
         // The numbers of `show stat`: the frontends come first.
         let backend = || match self.route {
-            Some(r) => (svc.route_names[r].as_str(), svc.gates.len() + svc.ids.backends[r].index() + 1),
+            Some(r) => (svc.route_names[r].as_str(), svc.frontends.len() + svc.backend_ids[r].index() + 1),
             None => frontend(),
         };
         let route = || self.proxy(self.route);
         let time = match which {
             Fact::FrontendName => return Some(Sample::Str(frontend().0.as_bytes().into())),
             Fact::FrontendId => return Some(Sample::Int(frontend().1 as i64)),
-            Fact::ListenerId => return Some(Sample::Int(i64::from(svc.listeners[usize::from(self.tls)].id))),
+            Fact::ListenerId => return Some(Sample::Int(i64::from(front.id))),
             Fact::ListenerName => {
-                let name = svc.listeners[usize::from(self.tls)].name.as_deref()?;
+                let name = front.name.as_deref()?;
                 return Some(Sample::Str(Cow::Borrowed(name.as_bytes())));
             }
             Fact::BackendName => return Some(Sample::Str(backend().0.as_bytes().into())),
@@ -179,8 +179,8 @@ impl<'a> Known<'a> {
             }
             // A cache is known by the site that it belongs to.
             Fact::CacheName => {
-                let host = &self.place.w.svc.site_hosts[self.place.site?];
-                self.ex?.cached.then(|| Sample::Str(host.as_bytes().into()))
+                let site = &self.place.w.svc.site_keys[self.place.site?];
+                self.ex?.cached.then(|| Sample::Str(site.as_bytes().into()))
             }
             _ => self.ex.and_then(|ex| ex.fact(which)).or_else(|| self.place.fact(which)),
         }

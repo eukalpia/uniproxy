@@ -237,6 +237,9 @@ pub struct TlsParams {
     pub client_sigalgs: Vec<SignatureScheme>,
     /// `None`: random ones, which change all the time.
     pub ticket_keys: Option<Arc<TicketKeys>>,
+    /// Of a server: a ticket that it gives opens only at listeners of this name, also where several have
+    /// one file of keys. `None`: at all those that have no name.
+    pub tickets_at: Option<Arc<str>>,
     /// How long a client may come back with a session (`tune.ssl.lifetime`).
     pub session_lifetime: Duration,
     /// The most sessions of clients without tickets that are kept (`tune.ssl.cachesize`). 0: none.
@@ -260,6 +263,7 @@ impl Default for TlsParams {
             sigalgs: Vec::new(),
             client_sigalgs: Vec::new(),
             ticket_keys: None,
+            tickets_at: None,
             session_lifetime: Duration::from_secs(300),
             session_cache: 20_000,
             cert_compression: true,

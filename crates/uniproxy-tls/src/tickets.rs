@@ -139,6 +139,15 @@ impl Rules {
         }
         Rules(all.finish())
     }
+
+    /// The same at the listener `name`: nobody comes with what one listener has given to another.
+    pub fn at(self, name: Option<&str>) -> Rules {
+        let Some(name) = name else { return self };
+        let mut all = digest::Context::new(&digest::SHA256);
+        all.update(self.0.as_ref());
+        all.update(name.as_bytes());
+        Rules(all.finish())
+    }
 }
 
 struct Key {
@@ -386,6 +395,10 @@ mod tests {
             with(b"ca", true, Some(b"root"), None, &[]),
             with(b"ca", true, None, None, &[p384]),
             with(b"ca", true, None, None, &[p256, p384]),
+            everybody().at(Some("internal")),
+            everybody().at(Some("")),
+            of(b"ca", true, None).at(Some("internal")),
+            of(b"ca", true, None).at(Some("stats")),
         ];
         let key = Key::random().unwrap();
         for (i, given) in all.iter().enumerate() {

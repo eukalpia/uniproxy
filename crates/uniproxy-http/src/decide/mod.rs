@@ -310,7 +310,7 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
         conn,
         came: memo.came,
         req: cleaned,
-        place: Place { w, tls: conn.tls.is_some(), site: Some(site.index()), route: None },
+        place: Place { w, front: conn.front, site: Some(site.index()), route: None },
         txn: memo.txn.clone(),
     };
     if let (Some(u), Some(txn)) = (&ext.unique_id, &parts.txn) {

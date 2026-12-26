@@ -150,6 +150,28 @@ fn a_ticket_does_not_open_a_server_that_asks_clients_for_more() {
     });
 }
 
+/// Several listeners of a process have one file of keys.
+#[test]
+fn a_ticket_does_not_open_another_listener() {
+    run(async {
+        let ca = ca();
+        let srv = leaf(&ca, &["localhost"]);
+        let text = file(&[&key(80), &key(80), &key(80)]);
+        for (min, max) in BOTH {
+            let at = |name: Option<&str>| server(&srv, &TlsParams { tickets_at: name.map(Arc::from), ..params(Some(keys_of(&text)), min, max) });
+            for (given, shown, opens) in [
+                (None, None, true),
+                (Some("a"), Some("a"), true),
+                (None, Some("a"), false),
+                (Some("a"), None, false),
+                (Some("a"), Some("b"), false),
+            ] {
+                assert_eq!(resumes(at(given), at(shown), client(&ca, min, max)).await, opens, "{min:?} {given:?} {shown:?}");
+            }
+        }
+    });
+}
+
 /// The error of a file, and its text.
 fn refused(text: &str) -> String {
     TicketKeys::parse(text).expect_err("a bad file is refused").to_string()

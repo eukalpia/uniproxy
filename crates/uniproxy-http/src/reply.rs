@@ -204,7 +204,7 @@ impl ReqSnapshot {
             txn: self.txn.as_deref(),
             body: None,
             speaks: self.conn.speaks,
-            place: Place { w, tls: self.conn.tls.is_some(), site: Some(site), route: Some(route) },
+            place: Place { w, front: self.conn.front, site: Some(site), route: Some(route) },
         })
     }
 }

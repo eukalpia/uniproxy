@@ -9,20 +9,18 @@ use uniproxy_route::Router;
 
 use crate::service::RouteRt;
 
-/// The frontend of the clients that speak plain HTTP, and that of those that speak TLS.
-pub(super) const FRONTENDS: [&str; 2] = ["http", "https"];
-
-/// The name of each route: its own, or that of its host, with `_2`, `_3` and so on from the second
-/// route of the host on.
+/// The name of each route: its own, or that of its site (the host, or `<host>@<address>`), with `_2`,
+/// `_3` and so on from the second route of the site on.
 pub(super) fn of_routes(router: &Router) -> Result<Vec<String>, String> {
-    let mut of_host = HashMap::<&str, usize>::new();
+    let mut of_site = HashMap::<usize, usize>::new();
     let mut names = Vec::new();
     for id in router.route_ids() {
-        let host = router.site_config(router.site_of(id)).host.as_str();
-        let n = of_host.entry(host).or_insert(0);
+        let site = router.site_of(id);
+        let host = router.site_config(site).key();
+        let n = of_site.entry(site.index()).or_insert(0);
         names.push(match (&router.route_config(id).name, *n) {
             (Some(own), _) => own.name.clone(),
-            (None, 0) => host.to_owned(),
+            (None, 0) => host.into_owned(),
             (None, n) => format!("{host}_{}", n + 1),
         });
         *n += 1;
@@ -40,7 +38,7 @@ pub(super) fn check_paths(config: &Config) -> Result<(), String> {
         for route in &site.routes {
             let (PathMatch::Exact(path) | PathMatch::Prefix(path)) = &route.matcher.path;
             if uniproxy_route::plain_path(path.as_bytes()).is_none() {
-                return Err(format!("сайт {}: путь маршрута \"{path}\" не встретится ни в одном запросе: такие получают 400", site.host));
+                return Err(format!("сайт {}: путь маршрута \"{path}\" не встретится ни в одном запросе: такие получают 400", site.key()));
             }
         }
     }
@@ -48,10 +46,10 @@ pub(super) fn check_paths(config: &Config) -> Result<(), String> {
 }
 
 /// What the rules can name: in `nbsrv(<backend>)`, `srv_conn(<backend>/<server>)` and the like.
-pub(super) fn of_rules(route_names: &[String], routes: &[RouteRt]) -> Names {
+pub(super) fn of_rules(config: &Config, route_names: &[String], routes: &[RouteRt]) -> Names {
     let servers = |route: &RouteRt| route.proxy().map(|p| p.pool.servers().iter().map(|s| s.name().to_owned()).collect()).unwrap_or_default();
     Names {
-        frontends: FRONTENDS.iter().map(|&name| name.to_owned()).collect(),
+        frontends: crate::frontend::names(config).map(str::to_owned).collect(),
         backends: route_names.iter().cloned().zip(routes.iter().map(servers)).collect(),
     }
 }
